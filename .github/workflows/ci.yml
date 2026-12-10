@@ -71,6 +71,18 @@ jobs:
         run: cmake --build build --config ${{ matrix.config }} --parallel
       - name: Test
         run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure
+      # Annotations are readable without signing in; the job log on this
+      # repository is not. Put the failing assertions where they can be read.
+      - name: Annotate the failed tests
+        if: failure()
+        shell: bash
+        run: |
+          log=build/Testing/Temporary/LastTest.log
+          [ -f "$log" ] || exit 0
+          msg=$(grep -a -E "FAIL|Failed|ERROR: AddressSanitizer|SUMMARY: AddressSanitizer|runtime error|LeakSanitizer|TC-[A-Z]|Test #[0-9]" "$log" | tail -n 40)
+          msg=${msg//'%'/'%25'}
+          msg=${msg//$'\n'/'%0A'}
+          echo "::error title=ctest log::$msg"
       - name: Version
         shell: bash
         run: |
@@ -106,8 +118,19 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
       # The test log is the only place a sanitizer report and the failed
-      # assertions appear. Put it on the summary, where it is readable without
-      # the job log (which needs a signed-in account on this repository).
+      # assertions appear. Annotations are readable without signing in; the
+      # job log on this repository is not. The summary keeps the full log for
+      # whoever can open it.
+      - name: Annotate the failed tests
+        if: failure()
+        shell: bash
+        run: |
+          log=build/Testing/Temporary/LastTest.log
+          [ -f "$log" ] || exit 0
+          msg=$(grep -a -E "FAIL|Failed|ERROR: AddressSanitizer|SUMMARY: AddressSanitizer|runtime error|LeakSanitizer|TC-[A-Z]|Test #[0-9]" "$log" | tail -n 40)
+          msg=${msg//'%'/'%25'}
+          msg=${msg//$'\n'/'%0A'}
+          echo "::error title=ctest log::$msg"
       - name: Publish the test log
         if: failure()
         run: |
