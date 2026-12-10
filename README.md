@@ -37,7 +37,7 @@ Linux 与 macOS 用 `cmake -S . -B build && cmake --build build && ctest --test-
 | 05 | [非功能需求](docs/05-nfr.md) | 启动、延迟、内存、稳定性各要达到什么数值，怎样度量 | 开发、测试、项目管理 |
 | 06 | [TDD 开发计划](docs/06-tdd-plan.md) | 十二个里程碑各自的红-绿-重构循环序列、测试范围、关键用例和验收标准 | 开发、测试、项目管理 |
 | 07 | [风险与优先级](docs/07-risks-and-priorities.md) | 优先级怎样判定、进度不足时先裁掉什么、有哪些风险以及各自的应对 | 项目管理、开发 |
-| — | [M0 验收报告](docs/verification/m0-report.md) | M0 交付了什么、测试与实测数据、十项技术验证的结论、首帧指标的结论与 Typora 对照的准备情况 | 所有人 |
+| — | [M0 验收报告](docs/verification/m0-report.md) | M0 交付了什么、测试与实测数据、十项技术验证的结论、首帧指标的结论 | 所有人 |
 | — | [M0 目标核对清单](docs/verification/m0-checklist.md) | 目标的每一项落在哪个文件、由哪个用例证明 | 所有人 |
 | — | [M0 技术验证原始输出](docs/verification/m0-verification-output.txt) | V1 至 V10 的逐条 JSON 输出 | 开发 |
 
@@ -91,7 +91,7 @@ Linux 与 macOS 用 `cmake -S . -B build && cmake --build build && ctest --test-
 - 文档中关于 CUI 的陈述，是 2026-12-10 对照 CUI 的 `master` 分支上的源文件与文档核实的，头文件中的版本号为 1.5.0。个别接口只存在于 `master` 分支而没有包含在 1.5.0 的发布版中，文档中已经单独注明。
 - 文档中关于 Typora 的陈述，取自同一天抓取的 typora.io 首页和 support.typora.io 的公开文档。官方文档没有说明的事项汇总在 02 的 2.18 节。
 - 文档中关于规范与标准的陈述：Markdown 规范采用 CommonMark 0.31.2（2024 年 1 月发布，含 652 个示例）和基于 CommonMark 0.29 的 GFM 规范。
-- 05 中的全部数值都是目标，不是测量结果。M0 已经在单机上建立第一组实测数据，见 [M0 报告](docs/verification/m0-report.md)；基准机上的数据与对 Typora 的对照测量仍待补测。
+- 05 中的全部数值都是目标，不是测量结果。M0 已经在单机上建立第一组实测数据，见 [M0 报告](docs/verification/m0-report.md)；基准机上的数据仍待补测。与 Typora 的对照测量已按 05 的 5.2.5 降为可选参考，不参与验收。
 - 仓库中 `third_party/cui/` 是 CUI 1.5.0 的固定版本（master 分支提交 5f1f2f0），许可证为 MIT。升级它必须作为独立变更，并跑完全量测试（05 的 NFR-STAB-014）。
 
 ## 调研来源
