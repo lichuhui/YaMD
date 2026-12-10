@@ -47,6 +47,28 @@ static void build_frame(cui_ctx *ui, startup_state *st) {
     }
 }
 
+/* Copies `in` to `out` with the escapes JSON needs. A Windows font path is full
+ * of backslashes, which are not legal in a JSON string as they stand. */
+static void json_escape(char *out, size_t cap, const char *in) {
+    size_t used = 0;
+    if (!in) in = "";
+    for (; *in && used + 2 < cap; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (c == '"' || c == '\\') {
+            out[used++] = '\\';
+            out[used++] = (char)c;
+        } else if (c == '\n') {
+            out[used++] = '\\';
+            out[used++] = 'n';
+        } else if (c < 0x20) {
+            used += (size_t)snprintf(out + used, cap - used, "\\u%04x", c);
+        } else {
+            out[used++] = (char)c;
+        }
+    }
+    out[used] = '\0';
+}
+
 int main(int argc, char **argv) {
     startup_state st;
     cui_app_desc desc;
@@ -104,11 +126,13 @@ int main(int argc, char **argv) {
             if (st.frames >= st.wanted) {
                 double total = (yamd_clock_system() - st.t0) * 1e3;
                 double create = (st.created - st.t0) * 1e3;
+                char font_json[1024];
+                json_escape(font_json, sizeof font_json,
+                            st.load_font ? (st.font ? st.font : "(none)") : "(none)");
                 printf("{\"frames\":%d,\"shown\":%s,\"font\":\"%s\","
                        "\"window_create_ms\":%.3f,\"font_load_ms\":%.3f,"
                        "\"first_frame_ms\":%.3f}\n",
-                       st.frames, st.shown ? "true" : "false",
-                       st.load_font ? (st.font ? st.font : "(none)") : "(none)",
+                       st.frames, st.shown ? "true" : "false", font_json,
                        create, st.font_ms, total);
                 fflush(stdout);
                 cui_app_quit(app);

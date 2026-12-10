@@ -37,8 +37,9 @@ Linux 与 macOS 用 `cmake -S . -B build && cmake --build build && ctest --test-
 | 05 | [非功能需求](docs/05-nfr.md) | 启动、延迟、内存、稳定性各要达到什么数值，怎样度量 | 开发、测试、项目管理 |
 | 06 | [TDD 开发计划](docs/06-tdd-plan.md) | 十二个里程碑各自的红-绿-重构循环序列、测试范围、关键用例和验收标准 | 开发、测试、项目管理 |
 | 07 | [风险与优先级](docs/07-risks-and-priorities.md) | 优先级怎样判定、进度不足时先裁掉什么、有哪些风险以及各自的应对 | 项目管理、开发 |
-| — | [M0 验收报告](docs/verification/m0-report.md) | M0 交付了什么、测试与实测数据、十项技术验证的结论、未达标项的原因 | 所有人 |
-| — | [M0 目标核对清单](docs/verification/m0-checklist.md) | 目标的每一项落在哪个文件、由哪个用例证明 | 所有人 |`n| — | [M0 技术验证原始输出](docs/verification/m0-verification-output.txt) | V1 至 V10 的逐条 JSON 输出 | 开发 |
+| — | [M0 验收报告](docs/verification/m0-report.md) | M0 交付了什么、测试与实测数据、十项技术验证的结论、首帧指标的结论与 Typora 对照的准备情况 | 所有人 |
+| — | [M0 目标核对清单](docs/verification/m0-checklist.md) | 目标的每一项落在哪个文件、由哪个用例证明 | 所有人 |
+| — | [M0 技术验证原始输出](docs/verification/m0-verification-output.txt) | V1 至 V10 的逐条 JSON 输出 | 开发 |
 
 建议的阅读顺序：
 
