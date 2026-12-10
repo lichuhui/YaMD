@@ -287,6 +287,11 @@ static void case_doc_fixture(void) {
     YAMD_CHECK(yamd_fixture_doc_from(&doc, "你好"));
     YAMD_CHECK_INT(doc.len, 6);
     YAMD_CHECK(strstr(yamd_fixture_doc_state(&doc), "len=6") != NULL);
+    /* The fixture starts a document from scratch, so the first one must be
+     * disposed before it is reused: otherwise its buffer is lost (the leak
+     * LeakSanitizer reports). The refused text is then tried on a fresh,
+     * empty document, which is also what a caller would do. */
+    yamd_fixture_doc_dispose(&doc);
     YAMD_CHECK_FALSE(yamd_fixture_doc_from(&doc, "\xff"));
     yamd_fixture_doc_dispose(&doc);
 }

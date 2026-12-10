@@ -19,6 +19,9 @@
 #  include <sys/wait.h>
 #  include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
 
 /* ---- per-case state ---- */
 
@@ -145,9 +148,21 @@ int yamd_test_run_all(const yamd_test_suite *const *suites, int suite_count, int
 /* ---- child processes ---- */
 
 int yamd_test_self_path(char *out, size_t cap) {
-    size_t got;
+    size_t got = 0;
+    if (!out || cap == 0) return 0;
 #if defined(_WIN32)
     got = (size_t)GetModuleFileNameA(NULL, out, (DWORD)cap);
+#elif defined(__APPLE__)
+    /* macOS has no /proc/self/exe; the dyld API is the documented way to ask
+     * a process for its own executable. */
+    {
+        uint32_t size = (uint32_t)cap;
+        if (_NSGetExecutablePath(out, &size) != 0) {
+            out[0] = '\0';
+            return 0;
+        }
+        got = strlen(out);
+    }
 #else
     got = (size_t)readlink("/proc/self/exe", out, cap - 1);
     if (got > 0 && got < cap) out[got] = '\0';
