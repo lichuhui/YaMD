@@ -237,7 +237,7 @@ static void case_dataset_repeat(void) {
     yamd_fixture_doc_from(&a, "# title\n\nbody\n");
     yamd_fixture_doc_from(&b, "# title\n\nbody\n");
     YAMD_CHECK_INT(a.len, b.len);
-    YAMD_CHECK_MEM(a.buf, b.buf, a.len);
+    YAMD_CHECK_MEM(yamd_doc_text(&a), yamd_doc_text(&b), a.len);
     yamd_fixture_doc_dispose(&a);
     yamd_fixture_doc_dispose(&b);
 }

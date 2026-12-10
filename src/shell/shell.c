@@ -84,7 +84,7 @@ static void build_status_bar(yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
     int line = 1, col = 1;
-    yamd_text_line_col(doc->buf ? doc->buf : "", doc->len, doc->caret, &line, &col);
+    yamd_text_line_col(yamd_doc_text(doc), doc->len, doc->caret, &line, &col);
     snprintf(left, sizeof left, "Ln %d, Col %d", line, col);
 
     cui_status_bar_begin(ctx, "status", NULL);

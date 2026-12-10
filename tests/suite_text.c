@@ -6,12 +6,14 @@
 #include "test.h"
 
 #include "fixtures/fixture_clock.h"
+#include "fixtures/fixture_random.h"
 
 #include "core/doc.h"
 #include "core/text_util.h"
 #include "core/utf8.h"
 #include "shell/editor_view.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static void case_insert(void) {
@@ -19,7 +21,7 @@ static void case_insert(void) {
     yamd_doc_init(&doc);
     YAMD_CHECK(yamd_doc_insert(&doc, "abc", 3));
     YAMD_CHECK_INT(doc.len, 3);
-    YAMD_CHECK_STR(doc.buf, "abc");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
     YAMD_CHECK_INT(doc.caret, 3);
     yamd_doc_free(&doc);
 }
@@ -29,13 +31,13 @@ static void case_multi_edit(void) {
     yamd_doc_init(&doc);
     YAMD_CHECK(yamd_doc_insert(&doc, "abc", 3));
     YAMD_CHECK(yamd_doc_backspace(&doc));
-    YAMD_CHECK_STR(doc.buf, "ab");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ab");
     YAMD_CHECK(yamd_doc_insert(&doc, "d", 1));
-    YAMD_CHECK_STR(doc.buf, "abd");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abd");
     yamd_doc_left(&doc);
     YAMD_CHECK_INT(doc.caret, 2);
     YAMD_CHECK(yamd_doc_backspace(&doc));
-    YAMD_CHECK_STR(doc.buf, "ad");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ad");
     yamd_doc_free(&doc);
 }
 
@@ -81,7 +83,7 @@ static void case_backspace_utf8(void) {
     YAMD_CHECK_INT(doc.caret, 6);
     YAMD_CHECK(yamd_doc_backspace(&doc));
     YAMD_CHECK_INT(doc.len, 3);
-    YAMD_CHECK_STR(doc.buf, "你");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "你");
     YAMD_CHECK(yamd_utf8_valid(doc.buf, doc.len));
     YAMD_CHECK(yamd_doc_backspace(&doc));
     YAMD_CHECK_INT(doc.len, 0);
@@ -147,15 +149,15 @@ static void case_transaction_undo(void) {
     YAMD_CHECK(yamd_doc_replace(&doc, 1, 2, "XY", 2));
     YAMD_CHECK(yamd_doc_replace(&doc, 4, 5, "", 0));
     yamd_doc_end_transaction(&doc);
-    YAMD_CHECK_STR(doc.buf, "aXYcef");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "aXYcef");
     YAMD_CHECK(yamd_doc_can_undo(&doc));
     YAMD_CHECK(yamd_doc_undo(&doc));
-    YAMD_CHECK_STR(doc.buf, "abcdef");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abcdef");
     YAMD_CHECK_INT(doc.caret, 2);
     YAMD_CHECK_INT(doc.anchor, 4);
     YAMD_CHECK(yamd_doc_can_redo(&doc));
     YAMD_CHECK(yamd_doc_redo(&doc));
-    YAMD_CHECK_STR(doc.buf, "aXYcef");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "aXYcef");
     YAMD_CHECK_INT(doc.caret, 3);
     YAMD_CHECK_INT(doc.anchor, 4);
     yamd_doc_free(&doc);
@@ -173,11 +175,11 @@ static void case_input_merge(void) {
         yamd_fixture_clock_advance(0.1);
         YAMD_CHECK(yamd_doc_insert(&doc, &c, 1));
     }
-    YAMD_CHECK_STR(doc.buf, "abcde");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abcde");
     YAMD_CHECK(yamd_doc_undo(&doc));
     YAMD_CHECK_INT(doc.len, 0);
     YAMD_CHECK(yamd_doc_redo(&doc));
-    YAMD_CHECK_STR(doc.buf, "abcde");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abcde");
     yamd_doc_free(&doc);
     yamd_fixture_clock_uninstall();
 }
@@ -190,11 +192,11 @@ static void case_position_mapping(void) {
     doc.caret = 4;
     doc.anchor = 4;
     YAMD_CHECK(yamd_doc_replace(&doc, 1, 1, "XYZ", 3));
-    YAMD_CHECK_STR(doc.buf, "aXYZbcdef");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "aXYZbcdef");
     YAMD_CHECK_INT(doc.caret, 7);
     YAMD_CHECK_INT(doc.anchor, 7);
     YAMD_CHECK(yamd_doc_undo(&doc));
-    YAMD_CHECK_STR(doc.buf, "abcdef");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abcdef");
     YAMD_CHECK_INT(doc.caret, 4);
     yamd_doc_free(&doc);
 }
@@ -213,13 +215,13 @@ static void case_undo_limit(void) {
         yamd_fixture_clock_advance(1.1);
         YAMD_CHECK(yamd_doc_insert(&doc, &c, 1));
     }
-    YAMD_CHECK_STR(doc.buf, "abcde");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abcde");
     YAMD_CHECK(yamd_doc_undo(&doc));
     YAMD_CHECK(yamd_doc_undo(&doc));
     YAMD_CHECK(yamd_doc_undo(&doc));
-    YAMD_CHECK_STR(doc.buf, "ab");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ab");
     YAMD_CHECK_FALSE(yamd_doc_undo(&doc));
-    YAMD_CHECK_STR(doc.buf, "ab");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ab");
     yamd_doc_free(&doc);
     yamd_fixture_clock_uninstall();
 }
@@ -233,13 +235,87 @@ static void case_offset_validity(void) {
     YAMD_CHECK(yamd_doc_set_text(&doc, "你好", 6));
     YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 1, 6, "x", 1));
     YAMD_CHECK_INT(doc.len, 6);
-    YAMD_CHECK_MEM(doc.buf, "你好", 6);
+    YAMD_CHECK_MEM(yamd_doc_text(&doc), "你好", 6);
     YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 0, 4, "x", 1));
     YAMD_CHECK_INT(doc.len, 6);
-    YAMD_CHECK_MEM(doc.buf, "你好", 6);
+    YAMD_CHECK_MEM(yamd_doc_text(&doc), "你好", 6);
     YAMD_CHECK(yamd_doc_replace(&doc, 0, 3, "x", 1));
     YAMD_CHECK_INT(doc.len, 4);
-    YAMD_CHECK_MEM(doc.buf, "x好", 4);
+    YAMD_CHECK_MEM(yamd_doc_text(&doc), "x好", 4);
+    yamd_doc_free(&doc);
+}
+
+
+/* A small reference implementation: the same bytes in one array. It is the
+ * oracle for the piece table; ASCII keeps every offset a character boundary. */
+static void ref_replace(char *buf, size_t *len, size_t start, size_t end,
+                        const char *text, size_t text_len) {
+    memmove(buf + start + text_len, buf + end, *len - end);
+    if (text_len) memcpy(buf + start, text, text_len);
+    *len = *len - (end - start) + text_len;
+    buf[*len] = '\0';
+}
+
+/* TC-TXT-010-SMOKE: 20 thousand random edits must leave the piece table
+ * byte-for-byte equal to the naive array. The full 10-million-operation fuzz
+ * (TC-TXT-010) is a later, longer run; this one is fast enough for every CI
+ * job and still exercises splits, removals and materialization. */
+static void case_random_edits(void) {
+    enum { OPS = 20000, CAP = 200000 };
+    static const char *const texts[] = { "a", "bc", "\n", "xyz", " " };
+    yamd_doc doc;
+    yamd_random r;
+    char *ref = (char *)malloc(CAP);
+    size_t ref_len = 0;
+    int i, failed = 0;
+
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    YAMD_CHECK(ref != NULL);
+    if (!ref) {
+        yamd_doc_free(&doc);
+        return;
+    }
+    ref[0] = '\0';
+    yamd_random_seed(&r, 20261210u);
+
+    for (i = 0; i < OPS && !failed; i++) {
+        int kind = yamd_random_range(&r, 0, 2);
+        size_t start = yamd_random_below(&r, (uint32_t)(ref_len + 1));
+        size_t end = start;
+        const char *text = "";
+        size_t text_len = 0;
+
+        if (kind != 0)
+            end = start + yamd_random_below(&r, (uint32_t)(ref_len - start + 1));
+        if (kind != 1) {
+            const char *pick = texts[yamd_random_below(&r, 5)];
+            text = pick;
+            text_len = strlen(pick);
+        }
+        if (!yamd_doc_replace(&doc, start, end, text, text_len)) {
+            yamd_test_fail(__FILE__, __LINE__, "random edit",
+                           "seed %llu op %d: replace [%lu,%lu) failed",
+                           (unsigned long long)r.seed, i,
+                           (unsigned long)start, (unsigned long)end);
+            failed = 1;
+            break;
+        }
+        ref_replace(ref, &ref_len, start, end, text, text_len);
+        if ((i % 1000) == 0) {
+            YAMD_CHECK_INT(doc.len, ref_len);
+            if (doc.len != ref_len) {
+                failed = 1;
+                break;
+            }
+            YAMD_CHECK_MEM(yamd_doc_text(&doc), ref, ref_len);
+        }
+    }
+    if (!failed) {
+        YAMD_CHECK_INT(doc.len, ref_len);
+        if (doc.len == ref_len) YAMD_CHECK_MEM(yamd_doc_text(&doc), ref, ref_len);
+    }
+    free(ref);
     yamd_doc_free(&doc);
 }
 
@@ -257,7 +333,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-TXT-006", "事务撤销：一个事务两处修改，撤销与重做逐字节恢复", 1, case_transaction_undo },
     { "TC-TXT-007", "输入合并：100 毫秒内输入 5 个字符，撤销一次全部消失", 1, case_input_merge },
     { "TC-TXT-008", "位置映射：选区之前插入 3 个字节，两个端点各加 3", 1, case_position_mapping },
-    { "TC-TXT-009", "撤销上限：超过上限时最早的事务被丢弃，撤销仍正确", 1, case_undo_limit }
+    { "TC-TXT-009", "撤销上限：超过上限时最早的事务被丢弃，撤销仍正确", 1, case_undo_limit },
+    { "TC-TXT-010-SMOKE", "随机编辑对照：2 万次编辑后与朴素实现逐字节一致", 2, case_random_edits }
 };
 
 const yamd_test_suite yamd_suite_text = { "text", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

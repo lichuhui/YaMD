@@ -20,7 +20,7 @@ void yamd_editor_init(yamd_editor_view *view) {
  * the break bytes are not drawn. The canvas does not wrap — the break
  * opportunity rules and wrapping arrive with `layout` in M3 (docs/06 §6.5.4). */
 static void build_lines(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc) {
-    const char *base = doc->buf ? doc->buf : "";
+    const char *base = yamd_doc_text(doc);
     int count = yamd_doc_line_count(doc);
     int i;
     view->line_count = 0;
@@ -54,7 +54,7 @@ static void place_lines(yamd_editor_view *view) {
  * it. Measuring that prefix is all M0 needs; hit testing in both directions
  * arrives with the display model (docs/04 §4.4.4). */
 static void place_caret(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc) {
-    const char *base = doc->buf ? doc->buf : "";
+    const char *base = yamd_doc_text(doc);
     int i;
     for (i = 0; i < view->line_count; i++) {
         const yamd_editor_line *line = &view->lines[i];
@@ -88,7 +88,7 @@ static cui_color text_color(void) { return CUI_COLOR_FOREGROUND; }
 void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
                        float width, float height) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
-    const char *base = doc->buf ? doc->buf : "";
+    const char *base = yamd_doc_text(doc);
     int i;
 
     build_lines(view, ctx, doc);

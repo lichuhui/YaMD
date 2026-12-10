@@ -13,6 +13,8 @@
 #define YAMD_MERGE_INSERT 1
 #define YAMD_MERGE_BACKSPACE 2
 
+#define YAMD_PIECE_BLOCK 128
+
 typedef struct yamd_txn_edit {
     size_t start;          /* offset in the buffer before this edit */
     char *removed;         /* copy of the bytes the edit removed */
@@ -53,6 +55,267 @@ static char *copy_bytes(const char *s, size_t n) {
     out = (char *)malloc(n);
     if (out) memcpy(out, s, n);
     return out;
+}
+
+/* ---- piece table (treap) ---- */
+
+struct yamd_piece {
+    unsigned char source;  /* 0 = original, 1 = added */
+    size_t start;
+    size_t len;
+    size_t bytes;          /* bytes in this subtree */
+    uint32_t prio;
+    struct yamd_piece *left, *right;
+};
+
+static uint32_t g_piece_prio = 0x9E3779B9u;
+
+static uint32_t next_prio(void) {
+    uint32_t x = g_piece_prio;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_piece_prio = x;
+    return x;
+}
+
+static const char *piece_data(const yamd_doc *doc, const struct yamd_piece *p) {
+    return p->source ? doc->added + p->start : doc->original + p->start;
+}
+
+static size_t node_bytes(const struct yamd_piece *n) {
+    return n ? n->bytes : 0;
+}
+
+static void node_update(struct yamd_piece *n) {
+    if (n) n->bytes = node_bytes(n->left) + n->len + node_bytes(n->right);
+}
+
+static struct yamd_piece *node_new(unsigned char source, size_t start, size_t len) {
+    struct yamd_piece *n = (struct yamd_piece *)malloc(sizeof *n);
+    if (!n) return NULL;
+    n->source = source;
+    n->start = start;
+    n->len = len;
+    n->bytes = len;
+    n->prio = next_prio();
+    n->left = n->right = NULL;
+    return n;
+}
+
+static void tree_free(struct yamd_piece *n) {
+    if (!n) return;
+    tree_free(n->left);
+    tree_free(n->right);
+    free(n);
+}
+
+static struct yamd_piece *merge(struct yamd_piece *a, struct yamd_piece *b) {
+    if (!a) return b;
+    if (!b) return a;
+    if (a->prio > b->prio) {
+        a->right = merge(a->right, b);
+        node_update(a);
+        return a;
+    }
+    b->left = merge(a, b->left);
+    node_update(b);
+    return b;
+}
+
+/* Splits the tree at a byte offset. `spare` holds one preallocated node for
+ * the case where the offset falls inside a piece; it is set to NULL when
+ * consumed, so the caller can free it when it was not needed. */
+static int split_tree(struct yamd_piece *root, size_t offset,
+                      struct yamd_piece **a, struct yamd_piece **b,
+                      struct yamd_piece **spare) {
+    size_t left;
+    if (!root) {
+        *a = NULL;
+        *b = NULL;
+        return 1;
+    }
+    left = node_bytes(root->left);
+    if (offset < left) {
+        if (!split_tree(root->left, offset, a, &root->left, spare)) return 0;
+        node_update(root);
+        *b = root;
+        return 1;
+    }
+    if (offset > left + root->len) {
+        if (!split_tree(root->right, offset - left - root->len, &root->right, b, spare)) return 0;
+        node_update(root);
+        *a = root;
+        return 1;
+    }
+    if (offset == left) {
+        *a = root->left;
+        root->left = NULL;
+        node_update(root);
+        *b = root;
+        return 1;
+    }
+    if (offset == left + root->len) {
+        *b = root->right;
+        root->right = NULL;
+        node_update(root);
+        *a = root;
+        return 1;
+    }
+    {
+        struct yamd_piece *half, *right;
+        size_t within = offset - left;
+        if (!*spare) return 0;
+        half = *spare;
+        *spare = NULL;
+        right = root->right;
+        half->source = root->source;
+        half->start = root->start + within;
+        half->len = root->len - within;
+        half->bytes = half->len;
+        half->prio = next_prio();
+        half->left = NULL;
+        half->right = NULL;
+        root->len = within;
+        root->right = NULL;
+        node_update(root);
+        *a = root;
+        *b = merge(half, right);
+        return 1;
+    }
+}
+
+static int added_reserve(yamd_doc *doc, size_t need) {
+    size_t cap;
+    char *added;
+    if (need <= doc->added_cap) return 1;
+    cap = doc->added_cap ? doc->added_cap : 256;
+    while (cap < need) cap *= 2;
+    added = (char *)realloc(doc->added, cap);
+    if (!added) return 0;
+    doc->added = added;
+    doc->added_cap = cap;
+    return 1;
+}
+
+static int cache_reserve(yamd_doc *doc, size_t need) {
+    size_t cap;
+    char *buf;
+    if (need <= doc->cap) return 1;
+    cap = doc->cap ? doc->cap : 64;
+    while (cap < need) cap *= 2;
+    buf = (char *)realloc(doc->buf, cap);
+    if (!buf) return 0;
+    doc->buf = buf;
+    doc->cap = cap;
+    return 1;
+}
+
+static void materialize_node(const yamd_doc *doc, const struct yamd_piece *n, char **out) {
+    if (!n) return;
+    materialize_node(doc, n->left, out);
+    if (n->len) {
+        memcpy(*out, piece_data(doc, n), n->len);
+        *out += n->len;
+    }
+    materialize_node(doc, n->right, out);
+}
+
+static int materialize(yamd_doc *doc) {
+    char *out;
+    if (!cache_reserve(doc, doc->len + 1)) return 0;
+    out = doc->buf;
+    materialize_node(doc, doc->pieces, &out);
+    doc->buf[doc->len] = '\0';
+    doc->materialized = 1;
+    return 1;
+}
+
+const char *yamd_doc_text(const yamd_doc *doc) {
+    yamd_doc *mutable_doc = (yamd_doc *)doc;   /* the cache is not content */
+    if (!mutable_doc->materialized && !materialize(mutable_doc))
+        return mutable_doc->buf ? mutable_doc->buf : "";
+    return mutable_doc->buf ? mutable_doc->buf : "";
+}
+
+static void copy_node_range(const yamd_doc *doc, const struct yamd_piece *n, size_t base,
+                            size_t start, size_t end, char *out, size_t *out_at) {
+    size_t left, node_start, from, to;
+    if (!n) return;
+    left = node_bytes(n->left);
+    node_start = base + left;
+    if (start < node_start)
+        copy_node_range(doc, n->left, base, start, end, out, out_at);
+    from = start > node_start ? start : node_start;
+    to = end < node_start + n->len ? end : node_start + n->len;
+    if (to > from) {
+        memcpy(out + *out_at, piece_data(doc, n) + (from - node_start), to - from);
+        *out_at += to - from;
+    }
+    if (end > node_start + n->len)
+        copy_node_range(doc, n->right, node_start + n->len, start, end, out, out_at);
+}
+
+static void copy_range(const yamd_doc *doc, size_t start, size_t end, char *out) {
+    size_t out_at = 0;
+    copy_node_range(doc, doc->pieces, 0, start, end, out, &out_at);
+}
+
+/* Replaces [start,end): split, drop the middle pieces, insert one piece for
+ * the new bytes. Two spare nodes make a split inside a piece allocation-free
+ * after this function has checked for OOM. */
+static int pieces_replace(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len) {
+    struct yamd_piece *spare1 = node_new(0, 0, 0);
+    struct yamd_piece *spare2 = node_new(0, 0, 0);
+    struct yamd_piece *ins = NULL;
+    struct yamd_piece *a, *b, *mid, *c;
+    size_t added_start = doc->added_len;
+
+    if (!spare1 || !spare2) {
+        free(spare1);
+        free(spare2);
+        return 0;
+    }
+    if (len) {
+        ins = node_new(1, added_start, len);
+        if (!ins) {
+            free(spare1);
+            free(spare2);
+            return 0;
+        }
+    }
+    if (!added_reserve(doc, added_start + len)) {
+        free(spare1);
+        free(spare2);
+        free(ins);
+        return 0;
+    }
+    if (len) memcpy(doc->added + added_start, text, len);
+
+    if (!split_tree(doc->pieces, start, &a, &b, &spare1)) {
+        free(spare1);
+        free(spare2);
+        free(ins);
+        return 0;
+    }
+    if (!split_tree(b, end - start, &mid, &c, &spare2)) {
+        free(spare1);
+        free(spare2);
+        free(ins);
+        return 0;
+    }
+    tree_free(mid);
+    if (len) {
+        doc->added_len += len;
+        doc->pieces = merge(a, merge(ins, c));
+    } else {
+        doc->pieces = merge(a, c);
+    }
+    free(spare1);
+    free(spare2);
+    doc->len = doc->len - (end - start) + len;
+    doc->materialized = 0;
+    return 1;
 }
 
 /* ---- undo transactions ---- */
@@ -100,15 +363,16 @@ static void txn_recount(yamd_txn *t) {
     t->bytes = bytes;
 }
 
-static int pending_prepare(yamd_pending_edit *p, const char *buf, size_t start, size_t end,
+static int pending_prepare(yamd_pending_edit *p, const yamd_doc *doc, size_t start, size_t end,
                            const char *text, size_t len) {
     memset(p, 0, sizeof *p);
     p->start = start;
     p->removed_len = end - start;
     p->inserted_len = len;
     if (p->removed_len) {
-        p->removed = copy_bytes(buf + start, p->removed_len);
+        p->removed = (char *)malloc(p->removed_len);
         if (!p->removed) return 0;
+        copy_range(doc, start, end, p->removed);
     }
     if (p->inserted_len) {
         p->inserted = copy_bytes(text, p->inserted_len);
@@ -119,6 +383,13 @@ static int pending_prepare(yamd_pending_edit *p, const char *buf, size_t start, 
         }
     }
     return 1;
+}
+
+static void pending_free(yamd_pending_edit *p) {
+    free(p->removed);
+    free(p->inserted);
+    p->removed = NULL;
+    p->inserted = NULL;
 }
 
 static void pending_append(yamd_txn *t, const yamd_pending_edit *p) {
@@ -185,9 +456,6 @@ static int txn_pure_delete(const yamd_txn *t) {
     return t->count > 0;
 }
 
-/* Typing merges only when it continues exactly where the previous transaction
- * ended; backspacing merges only when it continues leftwards. A gap or a
- * different merge key starts a new undo step. */
 static int txn_can_merge(const yamd_txn *last, const yamd_txn *t) {
     const yamd_txn_edit *le, *ne;
     if (!last || last->merge_key != t->merge_key || t->merge_key == YAMD_MERGE_NONE) return 0;
@@ -219,6 +487,17 @@ static int txn_absorb(yamd_doc *doc, yamd_txn *last, yamd_txn *t) {
     return 1;
 }
 
+static void clear_history(yamd_doc *doc) {
+    size_t i;
+    for (i = 0; i < doc->undo_count; i++) txn_free(doc->undo[i]);
+    doc->undo_count = 0;
+    doc->undo_bytes = 0;
+    clear_redo(doc);
+    if (doc->open_txn) txn_free(doc->open_txn);
+    doc->open_txn = NULL;
+    doc->txn_open = 0;
+}
+
 void yamd_doc_begin_transaction(yamd_doc *doc) {
     if (doc->txn_open) return;
     doc->open_txn = txn_new(doc, YAMD_MERGE_NONE);
@@ -244,23 +523,18 @@ void yamd_doc_end_transaction(yamd_doc *doc) {
 
 /* ---- buffer edits ---- */
 
-static int reserve(yamd_doc *doc, size_t need) {
-    char *buf;
-    size_t cap;
-    if (need + 1 <= doc->cap) return 1;
-    cap = doc->cap ? doc->cap : 64;
-    while (cap < need + 1) cap *= 2;
-    buf = (char *)realloc(doc->buf, cap);
-    if (!buf) return 0;
-    doc->buf = buf;
-    doc->cap = cap;
+static int byte_at(const yamd_doc *doc, size_t at, unsigned char *out) {
+    if (at >= doc->len) return 0;
+    copy_range(doc, at, at + 1, (char *)out);
     return 1;
 }
 
 static int is_boundary(const yamd_doc *doc, size_t at) {
+    unsigned char c;
     if (at > doc->len) return 0;
     if (at == 0 || at == doc->len) return 1;
-    return ((unsigned char)doc->buf[at] & 0xC0) != 0x80;
+    if (!byte_at(doc, at, &c)) return 0;
+    return (c & 0xC0) != 0x80;
 }
 
 static size_t map_offset(size_t p, size_t start, size_t end, size_t new_len) {
@@ -269,49 +543,34 @@ static size_t map_offset(size_t p, size_t start, size_t end, size_t new_len) {
     return start + new_len;
 }
 
-/* Applies one edit without recording it or touching the transaction state.
- * Used by undo and redo, where the selection is restored separately. */
 static int apply_raw(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len) {
-    size_t tail;
     if (start > end || end > doc->len) return 0;
     if (len && !text) return 0;
-    if (!reserve(doc, doc->len - (end - start) + len)) return 0;
-    tail = doc->len - end;
-    if (tail) memmove(doc->buf + start + len, doc->buf + end, tail);
-    if (len) memcpy(doc->buf + start, text, len);
-    doc->len = doc->len - (end - start) + len;
-    doc->buf[doc->len] = '\0';
+    if (!pieces_replace(doc, start, end, text, len)) return 0;
     doc->line_valid = 0;
     doc->modified = 1;
     return 1;
 }
 
-/* Applies one edit; when a transaction is open, records the inverse in it.
- * `move_caret` is true for typing and deleting, false for a programmatic
- * replacement, where the selection is mapped instead (TC-TXT-008). */
 static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len,
                          int move_caret) {
     yamd_txn *t = doc->open_txn;
     yamd_pending_edit pending;
-    size_t tail;
     int have_pending = 0;
 
     if (start > end || end > doc->len) return 0;
     if (!is_boundary(doc, start) || !is_boundary(doc, end)) return 0;
     if (len && !text) return 0;
     if (len && !yamd_utf8_valid(text, len)) return 0;
-    if (!reserve(doc, doc->len - (end - start) + len)) return 0;
     if (t) {
         if (!txn_reserve(t, t->count + 1)) return 0;
-        if (!pending_prepare(&pending, doc->buf, start, end, text, len)) return 0;
+        if (!pending_prepare(&pending, doc, start, end, text, len)) return 0;
         have_pending = 1;
     }
-
-    tail = doc->len - end;
-    if (tail) memmove(doc->buf + start + len, doc->buf + end, tail);
-    if (len) memcpy(doc->buf + start, text, len);
-    doc->len = doc->len - (end - start) + len;
-    doc->buf[doc->len] = '\0';
+    if (!pieces_replace(doc, start, end, text, len)) {
+        if (have_pending) pending_free(&pending);
+        return 0;
+    }
     if (have_pending) pending_append(t, &pending);
     doc->line_valid = 0;
     doc->modified = 1;
@@ -334,37 +593,47 @@ void yamd_doc_init(yamd_doc *doc) {
     doc->undo_limit_bytes = 32u * 1024u * 1024u;
 }
 
-static void clear_history(yamd_doc *doc) {
-    size_t i;
-    for (i = 0; i < doc->undo_count; i++) txn_free(doc->undo[i]);
-    doc->undo_count = 0;
-    doc->undo_bytes = 0;
-    clear_redo(doc);
-    if (doc->open_txn) txn_free(doc->open_txn);
-    doc->open_txn = NULL;
-    doc->txn_open = 0;
-}
-
 void yamd_doc_free(yamd_doc *doc) {
     clear_history(doc);
     free(doc->undo);
     free(doc->redo);
     free(doc->line_starts);
     free(doc->buf);
+    free(doc->original);
+    free(doc->added);
+    tree_free(doc->pieces);
     free(doc->path);
     memset(doc, 0, sizeof *doc);
 }
 
 int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len) {
+    char *original;
+    size_t cap;
+
     if (!text && len) return 0;
     if (!yamd_utf8_valid(text, len)) return 0;
-    if (!reserve(doc, len)) return 0;
-    if (len) memcpy(doc->buf, text, len);
-    doc->buf[len] = '\0';
+    if (len > doc->original_cap) {
+        cap = doc->original_cap ? doc->original_cap : 64;
+        while (cap < len) cap *= 2;
+        original = (char *)realloc(doc->original, cap);
+        if (!original) return 0;
+        doc->original = original;
+        doc->original_cap = cap;
+    }
+    {
+        struct yamd_piece *root = node_new(0, 0, len);
+        if (!root) return 0;
+        if (len) memcpy(doc->original, text, len);
+        doc->original_len = len;
+        doc->added_len = 0;
+        tree_free(doc->pieces);
+        doc->pieces = root;
+    }
     doc->len = len;
     doc->caret = 0;
     doc->anchor = 0;
     doc->modified = 0;
+    doc->materialized = 0;
     doc->line_valid = 0;
     clear_history(doc);
     return 1;
@@ -405,7 +674,7 @@ int yamd_doc_backspace(yamd_doc *doc) {
     if (start == end) {
         int n;
         if (doc->caret == 0) return 0;
-        n = yamd_utf8_prev(doc->buf, doc->len, doc->caret);
+        n = yamd_utf8_prev(yamd_doc_text(doc), doc->len, doc->caret);
         start = doc->caret - (size_t)n;
         end = doc->caret;
     }
@@ -501,7 +770,7 @@ void yamd_doc_left(yamd_doc *doc) {
     }
     if (doc->caret == 0) return;
     {
-        int n = yamd_utf8_prev(doc->buf, doc->len, doc->caret);
+        int n = yamd_utf8_prev(yamd_doc_text(doc), doc->len, doc->caret);
         doc->caret -= (size_t)n;
         doc->anchor = doc->caret;
     }
@@ -516,19 +785,19 @@ int yamd_doc_has_selection(const yamd_doc *doc) { return doc->caret != doc->anch
 
 /* ---- line index ---- */
 
-
 static int line_index_build(yamd_doc *doc) {
     size_t starts_cap = 32;
     size_t *starts = (size_t *)malloc(starts_cap * sizeof *starts);
     size_t count = 0, i = 0;
+    const char *text = yamd_doc_text(doc);
 
     if (!starts) return 0;
     starts[count++] = 0;
     while (i < doc->len) {
         size_t br = 0;
-        if (doc->buf[i] == '\r')
-            br = (i + 1 < doc->len && doc->buf[i + 1] == '\n') ? 2 : 1;
-        else if (doc->buf[i] == '\n')
+        if (text[i] == '\r')
+            br = (i + 1 < doc->len && text[i + 1] == '\n') ? 2 : 1;
+        else if (text[i] == '\n')
             br = 1;
         if (br) {
             i += br;
@@ -592,7 +861,7 @@ void yamd_doc_line_col(const yamd_doc *doc, size_t offset, int *line, int *col) 
     }
     start = doc->line_starts[lo];
     if (line) *line = (int)lo + 1;
-    base = doc->buf ? doc->buf : "";
+    base = yamd_doc_text(doc);
     if (col) *col = (int)yamd_utf8_count(base + start, offset - start) + 1;
 }
 

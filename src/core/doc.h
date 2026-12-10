@@ -20,9 +20,13 @@ typedef enum yamd_eol {
 } yamd_eol;
 
 struct yamd_txn;
+struct yamd_piece;
 
 typedef struct yamd_doc {
-    char *buf;           /* UTF-8, no BOM */
+    /* The materialized view: valid after yamd_doc_text(). `len` is always
+     * authoritative; `buf` may be stale after an edit until it is asked for.
+     * The piece table below owns the bytes (docs/04 §4.4.1). */
+    char *buf;
     size_t len;
     size_t cap;
     size_t caret;        /* byte offset; always a character boundary */
@@ -44,6 +48,17 @@ typedef struct yamd_doc {
     size_t undo_limit_steps;
     size_t undo_limit_bytes;
 
+    /* Piece table: the original text and an append-only store for insertions.
+     * A piece names one range in one of the two; edits only change pieces.
+     * `pieces` is the root of a treap ordered by text position, with subtree
+     * byte counts, so finding and splitting an offset are O(log n). */
+    char *original;
+    size_t original_len, original_cap;
+    char *added;
+    size_t added_len, added_cap;
+    struct yamd_piece *pieces;
+    int materialized;
+
     /* Line index (docs/04 §4.4.1): the byte offset of each line's first
      * character, rebuilt lazily after an edit. A break is CRLF, LF or CR; a
      * trailing break does not open an extra line. */
@@ -54,6 +69,11 @@ typedef struct yamd_doc {
 
 void yamd_doc_init(yamd_doc *doc);
 void yamd_doc_free(yamd_doc *doc);
+
+/* The document's text as one contiguous, NUL-terminated buffer. The first call
+ * after an edit materializes the piece table into `buf`; callers that only
+ * need a range should not hold the pointer across an edit. */
+const char *yamd_doc_text(const yamd_doc *doc);
 
 /* Replaces the buffer, as opening a file does. The caret goes to the start and
  * the undo history is cleared. */

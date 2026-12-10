@@ -21,6 +21,6 @@ const char *yamd_fixture_doc_state(const yamd_doc *doc) {
     snprintf(buf, sizeof buf,
              "len=%zu caret=%zu anchor=%zu modified=%d eol=%d text=\"%.400s\"",
              doc->len, doc->caret, doc->anchor, doc->modified, (int)doc->eol,
-             doc->buf ? doc->buf : "");
+             yamd_doc_text(doc));
     return buf;
 }

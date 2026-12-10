@@ -169,7 +169,7 @@ int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
     }
     free(data);
     doc->bom = bom;
-    doc->eol = yamd_text_detect_eol(doc->buf, doc->len);
+    doc->eol = yamd_text_detect_eol(yamd_doc_text(doc), doc->len);
     /* Opening puts the caret at the end: the M0 flow is "open a file, type,
      * save" and docs/06 TC-INFRA-007 expects the typed character at the end.
      * M4's editor puts the caret where the user clicks instead. */
@@ -216,7 +216,7 @@ int yamd_file_save(yamd_doc *doc, char *err, size_t err_cap) {
 #endif
             offset = 3;
         }
-        if (write_len) memcpy(payload + offset, doc->buf, write_len);
+        if (write_len) memcpy(payload + offset, yamd_doc_text(doc), write_len);
         r = g_active->write_temp(g_active->user, doc->path, payload, write_len + offset, temp, sizeof temp);
         free(payload);
     }

@@ -43,7 +43,7 @@ static void case_bom_round_trip(void) {
     yamd_memfs_put("/bom.md", kBomFile, 8);
     YAMD_CHECK(yamd_file_open(&doc, "/bom.md", err, sizeof err));
     YAMD_CHECK_INT(doc.len, 5);           /* the BOM is not in the buffer */
-    YAMD_CHECK_STR(doc.buf, "hello");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
     YAMD_CHECK_INT(doc.bom, 1);
     YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
     text = yamd_memfs_get("/bom.md", &len);

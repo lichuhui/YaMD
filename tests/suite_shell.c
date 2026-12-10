@@ -61,7 +61,7 @@ static void case_type_draws_text(void) {
     yamd_ui_end(ui);
 
     YAMD_CHECK_INT(app.doc.len, 6);
-    YAMD_CHECK_STR(app.doc.buf, "你好");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "你好");
     /* The text was handed to the canvas to draw. */
     YAMD_CHECK(yamd_ui_drew_text(ui, "你好"));
     for (i = 0; i < 2; i++) {
@@ -89,7 +89,7 @@ static void case_backspace_removes(void) {
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
 
-    YAMD_CHECK_STR(app.doc.buf, "a");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a");
     YAMD_CHECK(yamd_ui_drew_text(ui, "a"));
     YAMD_CHECK_FALSE(yamd_ui_drew_text(ui, "ab"));
 
