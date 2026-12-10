@@ -1,0 +1,50 @@
+/* Registers the suites and runs them, or writes the reviewable reference data
+ * (docs/06 §6.3.4: a reference file is generated once and looked at before it
+ * is committed).
+ */
+#include "test.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "fixtures/fixture_metrics.h"
+#include "shell/ui_cui.h"
+
+extern const yamd_test_suite yamd_suite_infra;
+extern const yamd_test_suite yamd_suite_text;
+extern const yamd_test_suite yamd_suite_file;
+extern const yamd_test_suite yamd_suite_cli;
+extern const yamd_test_suite yamd_suite_shell;
+extern const yamd_test_suite yamd_suite_tools;
+
+static const yamd_test_suite *const k_suites[] = {
+    &yamd_suite_infra,
+    &yamd_suite_text,
+    &yamd_suite_file,
+    &yamd_suite_cli,
+    &yamd_suite_shell,
+    &yamd_suite_tools
+};
+
+int main(int argc, char **argv) {
+    int count = (int)(sizeof k_suites / sizeof k_suites[0]);
+    if (argc == 3 && strcmp(argv[1], "--write-metrics") == 0) {
+        yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+        int ok;
+        if (!ui) {
+            fprintf(stderr, "cannot create a measurement context\n");
+            return 1;
+        }
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        yamd_ui_end(ui);
+        ok = yamd_fixture_metrics_write(yamd_ui_ctx(ui), argv[2]);
+        yamd_ui_destroy(ui);
+        if (!ok) {
+            fprintf(stderr, "cannot write %s\n", argv[2]);
+            return 1;
+        }
+        printf("wrote %s\n", argv[2]);
+        return 0;
+    }
+    return yamd_test_run_all(k_suites, count, argc, argv);
+}

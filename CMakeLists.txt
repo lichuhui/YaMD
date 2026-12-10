@@ -1,0 +1,180 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(yamd
+    VERSION 0.1.0
+    DESCRIPTION "YaMD: a Markdown editor for the desktop, built in C on CUI"
+    LANGUAGES C)
+
+# ---------------------------------------------------------------------------
+# Global settings
+# ---------------------------------------------------------------------------
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+
+option(YAMD_STRICT_WARNINGS "Compile with strict warnings" ON)
+option(YAMD_WERROR "Treat warnings as errors" ON)
+option(YAMD_BUILD_TESTS "Build the test suite" ON)
+option(YAMD_BUILD_BENCH "Build the benchmark program" ON)
+option(YAMD_SANITIZE "Build with address and undefined behavior sanitizers" OFF)
+option(YAMD_USE_SYSTEM_CUI "Use an installed CUI package instead of third_party/cui" OFF)
+
+# Warnings: strict everywhere. docs/06 §6.3.6 asks for zero warnings on all
+# three platforms under strict settings.
+function(yamd_set_warnings target)
+    if(MSVC)
+        # /utf-8: the sources are UTF-8, and the strings in them are Chinese.
+        # _CRT_SECURE_NO_WARNINGS: the C library's fopen is portable and used
+        #   as the C standard defines it; the "safe" variants are Windows only.
+        target_compile_options(${target} PRIVATE /utf-8)
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(NOT YAMD_STRICT_WARNINGS)
+        return()
+    endif()
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+        if(YAMD_WERROR)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+            -Wno-unused-parameter)
+        if(YAMD_WERROR)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+endfunction()
+
+if(YAMD_SANITIZE)
+    if(MSVC)
+        # MSVC has no UBSan; the CI matrix uses AddressSanitizer alone there.
+        add_compile_options(/fsanitize=address)
+        add_link_options(/fsanitize=address)
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# CUI, the UI library YaMD is built on (docs/04 §4.2, docs/05 NFR-STAB-014)
+# ---------------------------------------------------------------------------
+
+if(YAMD_USE_SYSTEM_CUI)
+    find_package(cui REQUIRED)
+    set(YAMD_CUI_TARGET cui::cui)
+else()
+    # The vendored copy is a fixed release: NFR-STAB-014 pins CUI to a version
+    # YaMD has been tested against, and upgrading it is a separate change.
+    set(CUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(CUI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    add_subdirectory(third_party/cui EXCLUDE_FROM_ALL)
+    set(YAMD_CUI_TARGET cui::cui)
+endif()
+
+# ---------------------------------------------------------------------------
+# Sources, by layer (docs/04 §4.12)
+# ---------------------------------------------------------------------------
+
+# The core layer: no CUI, no window, testable in a plain process.
+add_library(yamd_core STATIC
+    src/core/version.c
+    src/core/utf8.c
+    src/core/text_util.c
+    src/core/doc.c
+    src/support/arena.c
+    src/support/clock.c
+    src/support/log.c
+    src/support/trace.c
+    src/service/file.c
+)
+target_include_directories(yamd_core PUBLIC src)
+yamd_set_warnings(yamd_core)
+
+# The command line, parsed before any window exists.
+add_library(yamd_cli STATIC
+    src/app/cli.c
+)
+target_link_libraries(yamd_cli PUBLIC yamd_core)
+yamd_set_warnings(yamd_cli)
+
+# The UI: the only place that calls CUI (docs/04 §4.1 rule 2).
+add_library(yamd_shell STATIC
+    src/shell/ui_cui.c
+    src/shell/editor_view.c
+    src/shell/shell.c
+    src/shell/app.c
+)
+target_link_libraries(yamd_shell PUBLIC yamd_cli ${YAMD_CUI_TARGET})
+yamd_set_warnings(yamd_shell)
+
+# ---------------------------------------------------------------------------
+# Programs
+# ---------------------------------------------------------------------------
+
+add_executable(yamd src/main.c)
+target_link_libraries(yamd PRIVATE yamd_shell)
+yamd_set_warnings(yamd)
+include(third_party/cui/cmake/CuiApp.cmake)
+cui_app_target(yamd)
+
+# The benchmark gate's comparison rule, shared by the program and its test.
+add_library(yamd_tool_gate STATIC tools/bench/gate.c)
+target_include_directories(yamd_tool_gate PUBLIC tools/bench)
+yamd_set_warnings(yamd_tool_gate)
+
+add_executable(yamd_dataset tools/dataset/yamd_dataset.c)
+yamd_set_warnings(yamd_dataset)
+
+# The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
+# tool, not part of the product: it answers questions with measurements.
+add_executable(yamd_verify tools/verify/verify.c)
+target_link_libraries(yamd_verify PRIVATE yamd_core ${YAMD_CUI_TARGET})
+yamd_set_warnings(yamd_verify)
+
+# The measurement tools docs/05 §5.2.4 asks for: the external start-up timer
+# and the platform memory counter.
+add_executable(yamd_startup tools/startup/startup.c)
+target_link_libraries(yamd_startup PRIVATE yamd_core ${YAMD_CUI_TARGET})
+yamd_set_warnings(yamd_startup)
+
+add_executable(yamd_measure tools/measure/measure.c)
+target_link_libraries(yamd_measure PRIVATE yamd_core ${YAMD_CUI_TARGET})
+yamd_set_warnings(yamd_measure)
+if(WIN32)
+    target_link_libraries(yamd_measure PRIVATE psapi)
+endif()
+
+# Which half of the OpenGL start-up path costs what (see the M0 report's
+# note on NFR-PERF-001).
+add_executable(yamd_gldiag tools/diag/gldiag.c)
+target_link_libraries(yamd_gldiag PRIVATE yamd_core)
+yamd_set_warnings(yamd_gldiag)
+if(WIN32)
+    target_link_libraries(yamd_gldiag PRIVATE opengl32 gdi32 user32)
+endif()
+
+if(YAMD_BUILD_BENCH)
+    add_executable(yamd_bench tools/bench/bench.c)
+    target_link_libraries(yamd_bench PRIVATE yamd_core yamd_tool_gate)
+    yamd_set_warnings(yamd_bench)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+if(YAMD_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

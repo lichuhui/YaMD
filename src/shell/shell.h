@@ -1,0 +1,49 @@
+/* The window's frame: menu bar, tab strip, editing canvas and status bar
+ * (docs/03 §3.2, §3.3). Every region here is a CUI component; what YaMD owns
+ * is the content and the commands behind them.
+ */
+#ifndef YAMD_SHELL_SHELL_H
+#define YAMD_SHELL_SHELL_H
+
+#include "core/doc.h"
+#include "shell/editor_view.h"
+#include "shell/ui_cui.h"
+
+typedef enum yamd_shell_command {
+    YAMD_CMD_NONE = 0,
+    YAMD_CMD_NEW,
+    YAMD_CMD_OPEN,
+    YAMD_CMD_SAVE,
+    YAMD_CMD_SAVE_AS,
+    YAMD_CMD_EXIT,
+    YAMD_CMD_UNDO,
+    YAMD_CMD_REDO,
+    YAMD_CMD_CUT,
+    YAMD_CMD_COPY,
+    YAMD_CMD_PASTE,
+    YAMD_CMD_FIND,
+    YAMD_CMD_SOURCE_MODE,
+    YAMD_CMD_TOGGLE_DARK,
+    YAMD_CMD_ABOUT
+} yamd_shell_command;
+
+typedef struct yamd_shell {
+    yamd_editor_view editor;
+    int dark;
+    /* What the last frame laid out, for the tests and the report. */
+    float canvas_x, canvas_y, canvas_w, canvas_h;
+    int frames_built;
+} yamd_shell;
+
+typedef struct yamd_shell_frame {
+    const yamd_doc *doc;
+    const char *title;      /* the window title: the file's base name */
+} yamd_shell_frame;
+
+void yamd_shell_init(yamd_shell *shell);
+
+/* Builds one frame. Returns the command the user asked for this frame, or
+ * YAMD_CMD_NONE. */
+yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame);
+
+#endif /* YAMD_SHELL_SHELL_H */

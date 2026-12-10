@@ -1,0 +1,38 @@
+/* The application object: the open documents, the window title and the frame
+ * callback (docs/04 §4.2 `app`). M0 holds one document; M5 grows this into the
+ * tab set and the session.
+ */
+#ifndef YAMD_SHELL_APP_H
+#define YAMD_SHELL_APP_H
+
+#include "core/doc.h"
+#include "shell/shell.h"
+#include "shell/ui_cui.h"
+
+typedef struct yamd_app {
+    yamd_doc doc;
+    yamd_shell shell;
+    char title[512];
+    int quit;
+    int trace;
+    char message[256];   /* the status message of the last failed action */
+} yamd_app;
+
+void yamd_app_init(yamd_app *app);
+void yamd_app_free(yamd_app *app);
+
+/* Loads the file named on the command line, or starts an empty document. */
+int yamd_app_start(yamd_app *app, const char *path);
+
+/* One frame of a real window: builds the shell, applies the keyboard, and
+ * returns the command the user chose. */
+yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui);
+
+/* Carries out a command. Returns false when the command could not be done,
+ * with `app->message` set. */
+int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
+
+/* The window title: the file's base name plus the modified mark. */
+const char *yamd_app_title(yamd_app *app);
+
+#endif /* YAMD_SHELL_APP_H */

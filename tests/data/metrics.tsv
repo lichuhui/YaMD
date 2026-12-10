@@ -1,0 +1,7 @@
+# YaMD measured text widths: text<TAB>width at 15 pt, CUI built-in body font.
+# Reviewed by hand when written; a change here is a deliberate change.
+Hello	35.493
+0123456789	87.618
+你好	29.736
+Hello 你好	69.315
+前面**粗体**后面	118.739

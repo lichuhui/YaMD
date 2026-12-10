@@ -1,0 +1,117 @@
+name: CI
+
+# The jobs docs/06 §6.7 requires: a build and a fast test run on each of the
+# three platforms, a sanitizer build, and the performance comparison against
+# the committed baseline. A red job blocks a merge.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Build with the strictest warnings and run L1 to L4 on all three platforms.
+  build:
+    name: build (${{ matrix.os }}, ${{ matrix.cc }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            cc: msvc
+            generator: "Visual Studio 17 2022"
+            arch: "-A x64"
+          - os: ubuntu-22.04
+            cc: gcc
+            generator: "Unix Makefiles"
+            arch: ""
+          - os: ubuntu-22.04
+            cc: clang
+            generator: "Unix Makefiles"
+            arch: ""
+          - os: macos-14
+            cc: clang
+            generator: "Unix Makefiles"
+            arch: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo ${{ matrix.arch }}
+        shell: bash
+      - name: Build
+        run: cmake --build build --config RelWithDebInfo --parallel
+      - name: Test
+        run: ctest --test-dir build --build-config RelWithDebInfo --output-on-failure
+      - name: Version
+        run: ./build/bin/yamd --version || ./build/bin/RelWithDebInfo/yamd.exe --version
+        shell: bash
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-${{ matrix.os }}-${{ matrix.cc }}
+          path: build/Testing
+
+  # AddressSanitizer and UndefinedBehaviorSanitizer over L1 to L3.
+  sanitizer:
+    name: sanitizer
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DYAMD_SANITIZE=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Fuzz the parsers and the text kernel
+        run: |
+          # M1 onward: the fuzz targets run here for a short fixed time.
+          echo "fuzz targets arrive with M1 and M2 (docs/06 §6.5.2, §6.5.3)"
+
+  # The performance gate: three runs, median compared with the baseline. A case
+  # more than 25% slower fails the job (docs/05 §5.11).
+  bench:
+    name: performance gate
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run the benchmark three times
+        run: |
+          mkdir -p bench-out
+          for i in 1 2 3; do
+            ./build/bin/yamd_bench --baseline tests/data/bench-baseline.tsv \
+              --max-regression 25 > "bench-out/run-$i.json" || exit 1
+          done
+          cat bench-out/run-1.json
+      - name: Upload the benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-out
+
+  # The recorded text metrics must still match, so a font change is noticed.
+  # Runs beside the build because it needs a GPU-less CUI context, which the
+  # test suite already builds.
+  styles:
+    name: snapshots and metrics
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -R "yamd_tests"

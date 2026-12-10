@@ -1,0 +1,116 @@
+/* The adapter: the only module that calls CUI (docs/04 §4.1 rule 2).
+ *
+ * Everything above it — the shell, the editor canvas, the app — speaks in the
+ * terms declared here, so a CUI upgrade is checked in one file.
+ */
+#ifndef YAMD_SHELL_UI_CUI_H
+#define YAMD_SHELL_UI_CUI_H
+
+#include <stddef.h>
+
+#include <cui/cui.h>
+#include <cui/cui_app.h>
+
+typedef enum yamd_ui_key {
+    YAMD_UI_KEY_NONE = 0,
+    YAMD_UI_KEY_BACKSPACE,
+    YAMD_UI_KEY_ENTER,
+    YAMD_UI_KEY_TAB,
+    YAMD_UI_KEY_LEFT,
+    YAMD_UI_KEY_RIGHT,
+    YAMD_UI_KEY_UP,
+    YAMD_UI_KEY_DOWN,
+    YAMD_UI_KEY_HOME,
+    YAMD_UI_KEY_END,
+    YAMD_UI_KEY_ESCAPE,
+    YAMD_UI_KEY_S,
+    YAMD_UI_KEY_OTHER
+} yamd_ui_key;
+
+/* One input event, in YaMD's own terms. The adapter turns CUI events into
+ * these, so the editor never names a CUI type (docs/04 §4.3 step 1). */
+typedef struct yamd_ui_event {
+    int kind;            /* YAMD_UI_EVENT_* */
+    int key;             /* yamd_ui_key for key events */
+    int ctrl, shift, alt;
+    int repeat;
+    const char *text;    /* borrowed; valid during the callback */
+    size_t text_len;
+} yamd_ui_event;
+
+enum {
+    YAMD_UI_EVENT_KEY = 1,
+    YAMD_UI_EVENT_TEXT,
+    YAMD_UI_EVENT_MOUSE_DOWN,
+    YAMD_UI_EVENT_MOUSE_UP,
+    YAMD_UI_EVENT_MOUSE_MOVE,
+    YAMD_UI_EVENT_SCROLL,
+    YAMD_UI_EVENT_FOCUS,
+    YAMD_UI_EVENT_FILE_DROP
+};
+
+typedef int (*yamd_ui_route_fn)(void *user, const yamd_ui_event *ev);
+
+/* One text run the frame asked CUI to draw, recorded so that the interaction
+ * tests can assert on what was drawn without reading pixels
+ * (docs/06 §6.3.2 "结果读取"). */
+typedef struct yamd_ui_text_run {
+    const char *text;    /* arena-owned, valid until the next frame */
+    float x, y;
+    float size;
+    int is_bold;
+} yamd_ui_text_run;
+
+typedef struct yamd_ui yamd_ui;
+
+/* Creates a context that draws with the software renderer into a buffer of
+ * `width` x `height` points at `scale`. Headless: no window is involved, which
+ * is what the interaction tests use (docs/06 §6.3.2). */
+yamd_ui *yamd_ui_create(int width, int height, float scale);
+/* Creates the context for a real window, or NULL when there is none. */
+yamd_ui *yamd_ui_create_in_app(cui_app *app);
+/* Wraps a context the window owns, for a frame callback that is handed one. */
+yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx);
+void yamd_ui_destroy(yamd_ui *ui);
+
+cui_ctx *yamd_ui_ctx(yamd_ui *ui);
+/* The adapter that owns this CUI context, for paint callbacks that receive
+ * only the context. */
+yamd_ui *yamd_ui_from_ctx(cui_ctx *ctx);
+
+/* A frame: begin, the caller's build callback, end. The inside of one frame. */
+void yamd_ui_begin(yamd_ui *ui, float dt);
+void yamd_ui_end(yamd_ui *ui);
+/* Records a text run drawn this frame; called from the adapter's paint helpers. */
+void yamd_ui_record_text(yamd_ui *ui, const char *text, size_t len, float x, float y, float size);
+
+/* Input, queued until the next frame dispatches it (docs/04 §4.3). */
+void yamd_ui_push_event(yamd_ui *ui, const yamd_ui_event *ev);
+void yamd_ui_push_key(yamd_ui *ui, yamd_ui_key key, int ctrl, int shift, int alt);
+void yamd_ui_push_text(yamd_ui *ui, const char *utf8);
+void yamd_ui_push_mouse(yamd_ui *ui, int kind, float x, float y);
+/* Dispatches the queued events through `route`; called between begin and end. */
+void yamd_ui_dispatch(yamd_ui *ui, yamd_ui_route_fn route, void *user);
+int yamd_ui_pending_events(const yamd_ui *ui);
+
+/* The text runs of the last completed frame. */
+const yamd_ui_text_run *yamd_ui_text_runs(const yamd_ui *ui, int *count);
+/* True when some text run of the last frame contains `needle`. */
+int yamd_ui_drew_text(const yamd_ui *ui, const char *needle);
+
+/* Renders the last completed frame into `rgba` (width*height*4 bytes). */
+void yamd_ui_render(yamd_ui *ui, unsigned char *rgba, int width, int height);
+/* Writes the last frame to a PNG, for a person to look at. */
+int yamd_ui_write_png(yamd_ui *ui, const char *path);
+
+/* The document font: a system font with CJK coverage when one is found, so
+ * that Chinese text is drawn, not boxes (docs/04 §4.10.1, V4). Returns -1
+ * when only the built-in Latin font is available. */
+cui_font yamd_ui_document_font(yamd_ui *ui);
+/* The path of the font that covers CJK, or NULL. Recorded for the M0 report. */
+const char *yamd_ui_cjk_font_path(yamd_ui *ui);
+
+/* Theme: light or dark. */
+void yamd_ui_set_dark(yamd_ui *ui, int dark);
+
+#endif /* YAMD_SHELL_UI_CUI_H */

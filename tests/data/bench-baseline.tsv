@@ -1,0 +1,7 @@
+# yamd_bench baseline: case<TAB>microseconds per iteration (median of 5 rounds)
+utf8_valid_10k	32.6100
+utf8_valid_1m	3348.5200
+line_count_10k	8.1675
+line_count_1m	853.5350
+insert_1m	32.3007
+utf8_count_200	0.6505

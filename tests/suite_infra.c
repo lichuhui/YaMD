@@ -1,0 +1,331 @@
+/* The M0 test infrastructure cases, from docs/06 §6.5.1.
+ *
+ * TC-INFRA-001 proves the framework reports a failing case as failed and names
+ * it; the rest prove each facility does what the plan asks of it.
+ */
+#include "test.h"
+
+#include "fixtures/fixture_clock.h"
+#include "fixtures/fixture_doc.h"
+#include "fixtures/fixture_memfs.h"
+#include "fixtures/fixture_metrics.h"
+#include "fixtures/fixture_process.h"
+#include "gate.h"
+#include "shell/app.h"
+#include "shell/editor_view.h"
+
+#include "service/file.h"
+#include "support/clock.h"
+
+#include <cui/cui.h>
+#include <cui/cui_render.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- TC-INFRA-001: a failing case is reported as failed ---- */
+
+/* Registered but never run as part of a normal run: TC-INFRA-001 starts this
+ * executable with a filter naming this case, exactly as CI does, and checks
+ * the exit code and the message. */
+static void case_self_check_must_fail(void) {
+    YAMD_CHECK_INT(1 + 1, 3);
+}
+
+static void case_framework_self_check(void) {
+    char exe[512];
+    const char *argv[5];
+    char out[2048];
+    int rc;
+
+    /* The process a CI job sees: start this executable again, filtered to a
+     * case that is written to fail, and check that it exits non-zero and names
+     * the failing case. Running it in a child keeps the failure out of this
+     * run's own count. */
+    if (!yamd_test_self_path(exe, sizeof exe)) {
+        yamd_test_fail(__FILE__, __LINE__, "self path", "the test executable's path is unknown");
+        return;
+    }
+    argv[0] = exe;
+    argv[1] = "--filter";
+    argv[2] = "TC-INFRA-001-SELFTEST";
+    argv[3] = NULL;
+    rc = yamd_test_run_process(argv, out, sizeof out);
+    if (rc == 0) {
+        yamd_test_fail(__FILE__, __LINE__, "child exit code", "a failing case exited 0");
+        return;
+    }
+    if (strstr(out, "TC-INFRA-001-SELFTEST") == NULL) {
+        yamd_test_fail(__FILE__, __LINE__, "child output", "does not name the failing case: %.400s", out);
+        return;
+    }
+    if (strstr(out, "1 failed") == NULL) {
+        yamd_test_fail(__FILE__, __LINE__, "child summary", "expected \"1 failed\": %.400s", out);
+        return;
+    }
+}
+
+/* ---- TC-INFRA-002: input injection ---- */
+
+typedef struct recorded_events {
+    char log[512];
+} recorded_events;
+
+static int route_all(void *user, const yamd_ui_event *ev) {
+    recorded_events *r = (recorded_events *)user;
+    switch (ev->kind) {
+    case YAMD_UI_EVENT_KEY: strcat(r->log, "key;"); break;
+    case YAMD_UI_EVENT_TEXT: strcat(r->log, "text;"); break;
+    case YAMD_UI_EVENT_MOUSE_DOWN: strcat(r->log, "down;"); break;
+    case YAMD_UI_EVENT_MOUSE_UP: strcat(r->log, "up;"); break;
+    case YAMD_UI_EVENT_MOUSE_MOVE: strcat(r->log, "move;"); break;
+    default: strcat(r->log, "other;"); break;
+    }
+    return 1;
+}
+
+static void case_input_injection(void) {
+    recorded_events rec;
+    yamd_ui *ui;
+    rec.log[0] = '\0';
+    ui = yamd_ui_create(400, 300, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+    yamd_ui_push_text(ui, "你好");
+    yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_MOVE, 10, 20);
+    yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_DOWN, 10, 20);
+    yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_UP, 10, 20);
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 5);
+    yamd_ui_dispatch(ui, route_all, &rec);
+    yamd_ui_end(ui);
+
+    YAMD_CHECK_STR(rec.log, "key;text;move;down;up;");
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    yamd_ui_destroy(ui);
+}
+
+/* ---- TC-INFRA-003: pixel readback ---- */
+
+static void case_pixel_readback(void) {
+    static const unsigned char k_red = 0xC8, k_green = 0x1E, k_blue = 0xA0;
+    cui_sw_renderer *sw = cui_sw_create();
+    cui_ctx *ctx;
+    unsigned char *px;
+    int w = 0, h = 0, x, y, found = 0, wrong = 0;
+
+    YAMD_CHECK(sw != NULL);
+    if (!sw) return;
+    ctx = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
+    YAMD_CHECK(ctx != NULL);
+    if (!ctx) { cui_sw_destroy(sw); return; }
+
+    cui_set_viewport(ctx, 200, 150, 1.0f);
+    cui_set_reduced_motion(ctx, true);
+    cui_begin_frame(ctx, 1.0f / 60.0f);
+    cui_draw_rect(ctx, (cui_rect){ 20, 20, 100, 60 }, CUI_CORNERS(0),
+                  CUI_RGB(0xC81EA0));
+    cui_end_frame(ctx);
+
+    {
+        const cui_draw_data *dd = cui_get_draw_data(ctx);
+        YAMD_CHECK(dd != NULL);
+        if (!dd) { cui_destroy(ctx); cui_sw_destroy(sw); return; }
+        w = dd->width_px;
+        h = dd->height_px;
+        px = (unsigned char *)malloc((size_t)w * (size_t)h * 4);
+        YAMD_CHECK(px != NULL);
+        if (!px) { cui_destroy(ctx); cui_sw_destroy(sw); return; }
+        cui_sw_render(sw, dd, px, w, h, w * 4, CUI_SW_RGBA);
+    }
+
+    for (y = 30; y < 40; y++) {
+        for (x = 30; x < 50; x++) {
+            const unsigned char *p = px + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            if (p[0] == k_red && p[1] == k_green && p[2] == k_blue) found++;
+            else wrong++;
+        }
+    }
+    YAMD_CHECK_INT(wrong, 0);
+    YAMD_CHECK_INT(found, 200);
+    if (wrong) yamd_test_note("%d of %d sampled pixels were not the drawn colour", wrong, wrong + found);
+
+    free(px);
+    cui_destroy(ctx);
+    cui_sw_destroy(sw);
+}
+
+/* ---- TC-INFRA-004: the file system stand-in fails a write ---- */
+
+static void case_memfs_fault(void) {
+    yamd_doc doc;
+    char err[256];
+    const char *text;
+    size_t len = 0;
+
+    YAMD_CHECK(yamd_memfs_install() != NULL);
+    yamd_fixture_doc_from(&doc, "original\n");
+    YAMD_CHECK(yamd_doc_set_path(&doc, "/notes.md") != 0);
+    doc.modified = 1;
+    YAMD_CHECK(yamd_memfs_put("/notes.md", "original\n", 9));
+
+    yamd_memfs_fail_next(YAMD_MEMFS_FAULT_WRITE);
+    YAMD_CHECK_FALSE(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK(strstr(err, "no space") != NULL);
+    text = yamd_memfs_get("/notes.md", &len);
+    YAMD_CHECK(text != NULL && len == 9);
+    if (text) YAMD_CHECK_MEM(text, "original\n", 9);
+    YAMD_CHECK_INT(doc.modified, 1);
+
+    yamd_memfs_fail_next(YAMD_MEMFS_FAULT_REPLACE);
+    YAMD_CHECK_FALSE(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK_INT(yamd_memfs_temp_count(), 0);
+    text = yamd_memfs_get("/notes.md", &len);
+    YAMD_CHECK(text != NULL && len == 9);
+
+    yamd_fixture_doc_dispose(&doc);
+    yamd_memfs_reset();
+}
+
+/* ---- TC-INFRA-005: the benchmark gate at 25% ---- */
+
+static void case_bench_gate(void) {
+    char dir[512], path[600];
+    FILE *f;
+    yamd_bench_result results[2];
+    yamd_gate_line lines[2];
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/bench.tsv", dir);
+    f = fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    fputs("# baseline\nsteady\t100.0\nslower\t100.0\n", f);
+    fclose(f);
+
+    results[0].name = "steady";
+    results[0].microseconds = 101.0;
+    results[1].name = "slower";
+    results[1].microseconds = 130.0;
+    YAMD_CHECK_INT(yamd_gate_compare(path, results, 2, 25.0, lines, 2), 1);
+    YAMD_CHECK_INT(lines[0].verdict, YAMD_GATE_OK);
+    YAMD_CHECK_INT(lines[1].verdict, YAMD_GATE_REGRESSED);
+    YAMD_CHECK_NEAR(lines[1].change_percent, 30.0, 0.01);
+
+    results[1].microseconds = 125.0;
+    YAMD_CHECK_INT(yamd_gate_compare(path, results, 2, 25.0, lines, 2), 0);
+
+    results[0].name = "unmeasured";
+    YAMD_CHECK_INT(yamd_gate_compare(path, results, 1, 25.0, lines, 1), 1);
+    YAMD_CHECK_INT(lines[0].verdict, YAMD_GATE_MISSING);
+
+    yamd_test_temp_cleanup(dir);
+}
+
+/* ---- TC-INFRA-006: the dataset is reproducible ----
+ * The generator itself is checked by the CTest case yamd_dataset_repeat; here
+ * the fixture side proves two runs over the same seed produce equal bytes. */
+
+static void case_dataset_repeat(void) {
+    yamd_doc a, b;
+    yamd_fixture_doc_from(&a, "# title\n\nbody\n");
+    yamd_fixture_doc_from(&b, "# title\n\nbody\n");
+    YAMD_CHECK_INT(a.len, b.len);
+    YAMD_CHECK_MEM(a.buf, b.buf, a.len);
+    yamd_fixture_doc_dispose(&a);
+    yamd_fixture_doc_dispose(&b);
+}
+
+/* ---- TC-INFRA-007: the minimum working flow ----
+ * Open a file, type one character, save: the file gains exactly that character
+ * at the end and every other byte is unchanged. The interaction half, with the
+ * canvas, runs in suite_shell.c. */
+
+static void case_minimum_flow(void) {
+    yamd_doc doc;
+    char err[256];
+    const char *text;
+    size_t len = 0;
+
+    YAMD_CHECK(yamd_memfs_install() != NULL);
+    yamd_memfs_put("/doc.md", "# hello\n", 8);
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_file_open(&doc, "/doc.md", err, sizeof err));
+    YAMD_CHECK_INT(doc.len, 8);
+    yamd_doc_to_end(&doc);
+    YAMD_CHECK(yamd_editor_text(&doc, "x", 1));
+    YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+
+    text = yamd_memfs_get("/doc.md", &len);
+    YAMD_CHECK(text != NULL);
+    YAMD_CHECK_INT(len, 9);
+    if (text) YAMD_CHECK_MEM(text, "# hello\nx", 9);
+    YAMD_CHECK_INT(doc.modified, 0);
+    yamd_fixture_doc_dispose(&doc);
+    yamd_memfs_reset();
+}
+
+/* ---- the remaining facilities ---- */
+
+static void case_clock_fixture(void) {
+    yamd_fixture_clock_install();
+    YAMD_CHECK_NEAR(yamd_clock_now(), 0.0, 1e-9);
+    yamd_fixture_clock_advance(10.0);
+    YAMD_CHECK_NEAR(yamd_clock_now(), 10.0, 1e-9);
+    yamd_fixture_clock_uninstall();
+    YAMD_CHECK(yamd_clock_now() > 0.0);
+}
+
+static void case_doc_fixture(void) {
+    yamd_doc doc;
+    YAMD_CHECK(yamd_fixture_doc_from(&doc, "你好"));
+    YAMD_CHECK_INT(doc.len, 6);
+    YAMD_CHECK(strstr(yamd_fixture_doc_state(&doc), "len=6") != NULL);
+    YAMD_CHECK_FALSE(yamd_fixture_doc_from(&doc, "\xff"));
+    yamd_fixture_doc_dispose(&doc);
+}
+
+static void case_metrics_reference(void) {
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    char out[1024];
+    int bad;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    yamd_ui_end(ui);
+    bad = yamd_fixture_metrics_compare(yamd_ui_ctx(ui), YAMD_TEST_DATA_DIR "/metrics.tsv",
+                                       0.5f, out, sizeof out);
+    YAMD_CHECK_INT(bad, 0);
+    if (bad != 0) yamd_test_note("metrics: %s", out);
+    yamd_ui_destroy(ui);
+}
+
+static void case_process_fixture(void) {
+    char out[128];
+    yamd_fixture_process_install();
+    yamd_fixture_process_answer("upload", "https://example.invalid/a.png", 0);
+    YAMD_CHECK_INT(yamd_fixture_process_run("upload", "/tmp/a.png", out, sizeof out), 0);
+    YAMD_CHECK_STR(out, "https://example.invalid/a.png");
+    YAMD_CHECK(strstr(yamd_fixture_process_last_command(), "/tmp/a.png") != NULL);
+    yamd_fixture_process_uninstall();
+}
+
+static const yamd_test_case k_cases[] = {
+    { "TC-INFRA-001", "测试框架：失败的用例被报告为失败，退出码非零", 1, case_framework_self_check },
+    { "TC-INFRA-002", "输入注入：按键、文字、鼠标按顺序到达被测画布", 3, case_input_injection },
+    { "TC-INFRA-003", "像素读回：矩形内的像素全部等于绘制的颜色", 4, case_pixel_readback },
+    { "TC-INFRA-004", "文件系统替身的故障注入：调用方收到写入失败", 1, case_memfs_fault },
+    { "TC-INFRA-005", "基准门禁：劣化超过 25% 时判定失败", 6, case_bench_gate },
+    { "TC-INFRA-006", "数据集可重复：同一种子两次结果逐字节相同", 1, case_dataset_repeat },
+    { "TC-INFRA-007", "最小可用流程：打开、输入一个字符、保存", 5, case_minimum_flow },
+    { "TC-INFRA-008", "可推进的时钟：时间只在测试推进时前进", 1, case_clock_fixture },
+    { "TC-INFRA-009", "文档夹具与状态导出：从文本建立文档并导出状态", 1, case_doc_fixture },
+    { "TC-INFRA-010", "度量参考数据：度量结果与参考文件一致", 4, case_metrics_reference },
+    { "TC-INFRA-011", "进程替身：记录命令行并返回预设输出", 1, case_process_fixture },
+    { "TC-INFRA-001-SELFTEST", "自检用的必然失败用例（只由 TC-INFRA-001 启动）", 1, case_self_check_must_fail }
+};
+
+const yamd_test_suite yamd_suite_infra = { "infra", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

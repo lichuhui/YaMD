@@ -1,0 +1,33 @@
+# Build output
+build/
+build-*/
+out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.lib
+*.exe
+*.dll
+Testing/
+
+# Generated test data: the datasets are produced by tools/dataset from a seed,
+# so they do not need to be in the repository (docs/05 §5.2.2).
+tests/data/dataset/
+tests/data/tmp/
+
+# Editor and OS noise
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
