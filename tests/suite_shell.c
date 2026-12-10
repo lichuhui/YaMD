@@ -183,6 +183,37 @@ static void case_newline_preserved(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* The caret at the end of a document that ends with a break: the break is not
+ * drawn, but the caret still belongs at the end of the last line (M1 line
+ * index integration). */
+static void case_caret_at_trailing_break(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_shell shell;
+    yamd_shell_frame frame;
+    yamd_doc doc;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_shell_init(&shell);
+    YAMD_CHECK(yamd_fixture_doc_from(&doc, "a\n"));
+    doc.caret = doc.len;
+    doc.anchor = doc.len;
+    frame.doc = &doc;
+    frame.title = "Untitled";
+
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_shell_build(&shell, ui, &frame);
+    yamd_ui_end(ui);
+
+    YAMD_CHECK_INT(shell.editor.line_count, 1);
+    YAMD_CHECK_NEAR(shell.editor.caret_y, shell.editor.padding, 0.01);
+    YAMD_CHECK(shell.editor.caret_x > shell.editor.padding);
+
+    yamd_ui_destroy(ui);
+    yamd_fixture_doc_dispose(&doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -190,7 +221,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-004", "窗口标题：以文件路径启动后标题等于文件名", 5, case_title_from_path },
     { "TC-SHELL-005", "窗口标题：新文档的标题为 Untitled", 1, case_title_untitled },
     { "TC-SHELL-006", "最小流程：注入一个字符并保存，文件末尾多出该字符", 5, case_type_and_save },
-    { "TC-SHELL-007", "换行符：CRLF 文件打开后保持 CRLF", 1, case_newline_preserved }
+    { "TC-SHELL-007", "换行符：CRLF 文件打开后保持 CRLF", 1, case_newline_preserved },
+    { "TC-SHELL-008", "光标位置：文档以换行结尾时光标仍在最后一行的末尾", 3, case_caret_at_trailing_break }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

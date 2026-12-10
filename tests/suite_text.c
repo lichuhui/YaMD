@@ -5,6 +5,8 @@
  */
 #include "test.h"
 
+#include "fixtures/fixture_clock.h"
+
 #include "core/doc.h"
 #include "core/text_util.h"
 #include "core/utf8.h"
@@ -104,6 +106,143 @@ static void case_utf8_prev(void) {
     YAMD_CHECK_INT(yamd_utf8_prev("a", 1, 0), 0);
 }
 
+
+/* ---- M1: line index, transactions and undo (docs/06 §6.5.2) ---- */
+
+/* TC-TXT-003: mixed newline styles, and the index agrees with them. */
+static void case_line_index(void) {
+    yamd_doc doc;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "a\nb\r\nc\rd", strlen("a\nb\r\nc\rd")));
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 4);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 1), 0);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 2), 2);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 3), 5);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 4), 7);
+    {
+        int line = 0, col = 0;
+        yamd_doc_line_col(&doc, 5, &line, &col);
+        YAMD_CHECK_INT(line, 3);
+        YAMD_CHECK_INT(col, 1);
+        yamd_doc_line_col(&doc, 8, &line, &col);
+        YAMD_CHECK_INT(line, 4);
+        YAMD_CHECK_INT(col, 2);
+    }
+    /* The free helpers use the same definition of a break. */
+    YAMD_CHECK_INT(yamd_text_line_count("a\rb", 3), 2);
+    YAMD_CHECK_INT(yamd_text_line_count("a\r\nb", 4), 2);
+    YAMD_CHECK_INT(yamd_text_line_count("a\r\n", 3), 1);
+    yamd_doc_free(&doc);
+}
+
+/* TC-TXT-006: two edits in one transaction; undo and redo restore both the
+ * bytes and the selection. */
+static void case_transaction_undo(void) {
+    yamd_doc doc;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abcdef", 6));
+    doc.caret = 2;
+    doc.anchor = 4;
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK(yamd_doc_replace(&doc, 1, 2, "XY", 2));
+    YAMD_CHECK(yamd_doc_replace(&doc, 4, 5, "", 0));
+    yamd_doc_end_transaction(&doc);
+    YAMD_CHECK_STR(doc.buf, "aXYcef");
+    YAMD_CHECK(yamd_doc_can_undo(&doc));
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(doc.buf, "abcdef");
+    YAMD_CHECK_INT(doc.caret, 2);
+    YAMD_CHECK_INT(doc.anchor, 4);
+    YAMD_CHECK(yamd_doc_can_redo(&doc));
+    YAMD_CHECK(yamd_doc_redo(&doc));
+    YAMD_CHECK_STR(doc.buf, "aXYcef");
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 4);
+    yamd_doc_free(&doc);
+}
+
+/* TC-TXT-007: five characters typed 100 ms apart are one undo step. */
+static void case_input_merge(void) {
+    yamd_doc doc;
+    int i;
+    yamd_fixture_clock_install();
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    for (i = 0; i < 5; i++) {
+        char c = (char)('a' + i);
+        yamd_fixture_clock_advance(0.1);
+        YAMD_CHECK(yamd_doc_insert(&doc, &c, 1));
+    }
+    YAMD_CHECK_STR(doc.buf, "abcde");
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_INT(doc.len, 0);
+    YAMD_CHECK(yamd_doc_redo(&doc));
+    YAMD_CHECK_STR(doc.buf, "abcde");
+    yamd_doc_free(&doc);
+    yamd_fixture_clock_uninstall();
+}
+
+/* TC-TXT-008: an insertion before the selection shifts both endpoints. */
+static void case_position_mapping(void) {
+    yamd_doc doc;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abcdef", 6));
+    doc.caret = 4;
+    doc.anchor = 4;
+    YAMD_CHECK(yamd_doc_replace(&doc, 1, 1, "XYZ", 3));
+    YAMD_CHECK_STR(doc.buf, "aXYZbcdef");
+    YAMD_CHECK_INT(doc.caret, 7);
+    YAMD_CHECK_INT(doc.anchor, 7);
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(doc.buf, "abcdef");
+    YAMD_CHECK_INT(doc.caret, 4);
+    yamd_doc_free(&doc);
+}
+
+/* TC-TXT-009: the oldest transaction is dropped at the limit; the rest still
+ * undo in order. */
+static void case_undo_limit(void) {
+    yamd_doc doc;
+    int i;
+    yamd_fixture_clock_install();
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    yamd_doc_set_undo_limit(&doc, 3, 0);
+    for (i = 0; i < 5; i++) {
+        char c = (char)('a' + i);
+        yamd_fixture_clock_advance(1.1);
+        YAMD_CHECK(yamd_doc_insert(&doc, &c, 1));
+    }
+    YAMD_CHECK_STR(doc.buf, "abcde");
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(doc.buf, "ab");
+    YAMD_CHECK_FALSE(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(doc.buf, "ab");
+    yamd_doc_free(&doc);
+    yamd_fixture_clock_uninstall();
+}
+
+
+/* TC-TXT-005: an offset inside a multi-byte character is refused; the buffer
+ * does not change. */
+static void case_offset_validity(void) {
+    yamd_doc doc;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "你好", 6));
+    YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 1, 6, "x", 1));
+    YAMD_CHECK_INT(doc.len, 6);
+    YAMD_CHECK_MEM(doc.buf, "你好", 6);
+    YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 0, 4, "x", 1));
+    YAMD_CHECK_INT(doc.len, 6);
+    YAMD_CHECK_MEM(doc.buf, "你好", 6);
+    YAMD_CHECK(yamd_doc_replace(&doc, 0, 3, "x", 1));
+    YAMD_CHECK_INT(doc.len, 4);
+    YAMD_CHECK_MEM(doc.buf, "x好", 4);
+    yamd_doc_free(&doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TXT-M0-001", "插入：向空缓冲区插入 abc 后读到 abc", 1, case_insert },
     { "TC-TXT-M0-002", "多处编辑：插入、删除、移动后的内容正确", 1, case_multi_edit },
@@ -112,7 +251,13 @@ static const yamd_test_case k_cases[] = {
     { "TC-TXT-M0-005", "行列换算：列按字符计数而不是字节", 1, case_line_col },
     { "TC-TXT-M0-006", "退格：删除一个多字节字符后缓冲区仍是合法 UTF-8", 1, case_backspace_utf8 },
     { "TC-TXT-M0-007", "UTF-8 校验：截断、代理项、过长编码都被拒绝", 1, case_utf8_validation },
-    { "TC-TXT-M0-008", "前一个字符：多字节字符的边界正确", 1, case_utf8_prev }
+    { "TC-TXT-M0-008", "前一个字符：多字节字符的边界正确", 1, case_utf8_prev },
+    { "TC-TXT-003", "行索引：LF、CRLF、CR 混用时的行数与各行起点", 1, case_line_index },
+    { "TC-TXT-005", "偏移合法性：落在多字节字符中间的偏移被拒绝", 1, case_offset_validity },
+    { "TC-TXT-006", "事务撤销：一个事务两处修改，撤销与重做逐字节恢复", 1, case_transaction_undo },
+    { "TC-TXT-007", "输入合并：100 毫秒内输入 5 个字符，撤销一次全部消失", 1, case_input_merge },
+    { "TC-TXT-008", "位置映射：选区之前插入 3 个字节，两个端点各加 3", 1, case_position_mapping },
+    { "TC-TXT-009", "撤销上限：超过上限时最早的事务被丢弃，撤销仍正确", 1, case_undo_limit }
 };
 
 const yamd_test_suite yamd_suite_text = { "text", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -1,6 +1,11 @@
-/* The document model's M0 slice: a UTF-8 buffer with a cursor and a selection,
- * edits expressed as transactions so that save and undo agree (docs/04 §4.4.1,
- * §4.4.6, §4.4.7). The rest of the model arrives in M1.
+/* The document model. M0 delivered a UTF-8 buffer with a cursor and a
+ * selection; M1 adds the line index and the transaction/undo history
+ * (docs/04 §4.4.1, §4.4.7, docs/06 §6.5.2).
+ *
+ * The buffer is still one contiguous array. The piece table of docs/04
+ * §4.4.1 replaces the storage behind this interface when the 1 MB editing
+ * case (TC-TXT-011) is taken up; callers already use offsets rather than
+ * pointers into the buffer, so that change stays local to doc.c.
  */
 #ifndef YAMD_CORE_DOC_H
 #define YAMD_CORE_DOC_H
@@ -14,6 +19,8 @@ typedef enum yamd_eol {
     YAMD_EOL_CR          /* \r */
 } yamd_eol;
 
+struct yamd_txn;
+
 typedef struct yamd_doc {
     char *buf;           /* UTF-8, no BOM */
     size_t len;
@@ -24,12 +31,32 @@ typedef struct yamd_doc {
     int bom;             /* the file had a byte order mark */
     yamd_eol eol;        /* the file's newline style, preserved on save */
     char *path;          /* absolute path, or NULL for a new document */
+
+    /* Undo and redo (docs/04 §4.4.7). Each stack entry is one transaction;
+     * only doc.c knows its shape. */
+    struct yamd_txn **undo;
+    size_t undo_count, undo_cap;
+    size_t undo_bytes;
+    struct yamd_txn **redo;
+    size_t redo_count, redo_cap;
+    struct yamd_txn *open_txn;
+    int txn_open;
+    size_t undo_limit_steps;
+    size_t undo_limit_bytes;
+
+    /* Line index (docs/04 §4.4.1): the byte offset of each line's first
+     * character, rebuilt lazily after an edit. A break is CRLF, LF or CR; a
+     * trailing break does not open an extra line. */
+    size_t *line_starts;
+    size_t line_count, line_cap;
+    int line_valid;
 } yamd_doc;
 
 void yamd_doc_init(yamd_doc *doc);
 void yamd_doc_free(yamd_doc *doc);
 
-/* Replaces the buffer, as opening a file does. The caret goes to the start. */
+/* Replaces the buffer, as opening a file does. The caret goes to the start and
+ * the undo history is cleared. */
 int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len);
 
 /* Inserts UTF-8 text at the caret and puts the caret after it. Returns false,
@@ -40,13 +67,40 @@ int yamd_doc_insert(yamd_doc *doc, const char *text, size_t len);
  * selection. Returns false when there is nothing to delete. */
 int yamd_doc_backspace(yamd_doc *doc);
 
-/* Moves the caret one character left, dropping any selection. */
+/* Replaces [start, end) with text without moving the caret past the edit:
+ * a position before the range keeps its distance, a position inside it is
+ * clamped to the end of the inserted text (TC-TXT-008). Both boundaries must
+ * be character boundaries; otherwise the document is left untouched. */
+int yamd_doc_replace(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len);
+
+/* Groups all edits until the matching end into one undo step. A transaction
+ * with no successful edit is discarded. */
+void yamd_doc_begin_transaction(yamd_doc *doc);
+void yamd_doc_end_transaction(yamd_doc *doc);
+
+int yamd_doc_undo(yamd_doc *doc);
+int yamd_doc_redo(yamd_doc *doc);
+int yamd_doc_can_undo(const yamd_doc *doc);
+int yamd_doc_can_redo(const yamd_doc *doc);
+
+/* History limits; 0 means no limit. The defaults are 2000 steps and 32 MB
+ * (docs/04 §4.4.7). */
+void yamd_doc_set_undo_limit(yamd_doc *doc, size_t steps, size_t bytes);
+
+/* Moves the caret one character left, dropping any selection. Grapheme
+ * clusters (TC-TXT-004) replace the character step in a later M1 loop. */
 void yamd_doc_left(yamd_doc *doc);
 /* Moves the caret to the end of the buffer. */
 void yamd_doc_to_end(yamd_doc *doc);
 
 /* True when the selection is non-empty. */
 int yamd_doc_has_selection(const yamd_doc *doc);
+
+/* Line index: lines are 1-based; an invalid line returns the buffer length
+ * from yamd_doc_line_start. The column counts characters, not bytes. */
+int yamd_doc_line_count(const yamd_doc *doc);
+size_t yamd_doc_line_start(const yamd_doc *doc, int line);
+void yamd_doc_line_col(const yamd_doc *doc, size_t offset, int *line, int *col);
 
 /* Sets the path (copied) and clears the modified flag. */
 int yamd_doc_set_path(yamd_doc *doc, const char *path);

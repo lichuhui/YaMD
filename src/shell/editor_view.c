@@ -16,22 +16,26 @@ void yamd_editor_init(yamd_editor_view *view) {
 }
 
 /* One line of text: where it starts, where it ends, and how wide it is. The
- * M0 canvas does not wrap — the break opportunity rules and the line index
- * arrive with `layout` in M3 (docs/06 §6.5.4) — so a line ends at a newline
- * or at the buffer's end. */
+ * line index says where each line starts; CRLF, LF and CR all end a line, and
+ * the break bytes are not drawn. The canvas does not wrap — the break
+ * opportunity rules and wrapping arrive with `layout` in M3 (docs/06 §6.5.4). */
 static void build_lines(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc) {
-    size_t i = 0, start = 0;
+    const char *base = doc->buf ? doc->buf : "";
+    int count = yamd_doc_line_count(doc);
+    int i;
     view->line_count = 0;
-    while (i <= doc->len) {
-        if (i == doc->len || doc->buf[i] == '\n' || view->line_count == YAMD_EDITOR_MAX_LINES - 1) {
-            yamd_editor_line *line = &view->lines[view->line_count++];
-            line->start = start;
-            line->end = i;
-            line->w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, doc->buf + start, (int)(i - start)).width;
-            start = i + 1;
-            if (i == doc->len) break;
-        }
-        i++;
+    for (i = 0; i < count && view->line_count < YAMD_EDITOR_MAX_LINES; i++) {
+        yamd_editor_line *line;
+        size_t start = yamd_doc_line_start(doc, i + 1);
+        size_t end = (i + 1 < count) ? yamd_doc_line_start(doc, i + 2) : doc->len;
+        /* The next line starts after the break; do not draw the break. */
+        if (end > start && base[end - 1] == '\n') end--;
+        if (end > start && base[end - 1] == '\r') end--;
+        line = &view->lines[view->line_count++];
+        line->start = start;
+        line->end = end;
+        line->w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + start,
+                                   (int)(end - start)).width;
     }
     view->total_height = view->padding + (float)view->line_count * view->font_size * view->line_height;
 }
@@ -50,17 +54,29 @@ static void place_lines(yamd_editor_view *view) {
  * it. Measuring that prefix is all M0 needs; hit testing in both directions
  * arrives with the display model (docs/04 §4.4.4). */
 static void place_caret(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc) {
+    const char *base = doc->buf ? doc->buf : "";
     int i;
     for (i = 0; i < view->line_count; i++) {
         const yamd_editor_line *line = &view->lines[i];
         if (doc->caret >= line->start && doc->caret <= line->end) {
-            float w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, doc->buf + line->start,
+            float w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
                                        (int)(doc->caret - line->start)).width;
             view->caret_x = line->x + w;
             view->caret_y = line->y;
             view->caret_h = view->font_size * 1.2f;
             return;
         }
+    }
+    /* The caret can sit after the last line's break, which is not drawn; put
+     * it at the end of that line rather than at the canvas origin. */
+    if (view->line_count > 0) {
+        const yamd_editor_line *last = &view->lines[view->line_count - 1];
+        float w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + last->start,
+                                   (int)(last->end - last->start)).width;
+        view->caret_x = last->x + w;
+        view->caret_y = last->y;
+        view->caret_h = view->font_size * 1.2f;
+        return;
     }
     view->caret_x = view->padding;
     view->caret_y = view->padding;
@@ -72,6 +88,7 @@ static cui_color text_color(void) { return CUI_COLOR_FOREGROUND; }
 void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
                        float width, float height) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
+    const char *base = doc->buf ? doc->buf : "";
     int i;
 
     build_lines(view, ctx, doc);
@@ -85,8 +102,8 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
         size_t len = line->end - line->start;
         if (len == 0) continue;
         cui_draw_text(ctx, CUI_FONT_BODY, view->font_size, (cui_vec2){ line->x, line->y },
-                      text_color(), doc->buf + line->start, (int)len);
-        yamd_ui_record_text(ui, doc->buf + line->start, len, line->x, line->y, view->font_size);
+                      text_color(), base + line->start, (int)len);
+        yamd_ui_record_text(ui, base + line->start, len, line->x, line->y, view->font_size);
     }
 
     if (view->caret_visible) {
