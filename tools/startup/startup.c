@@ -43,7 +43,7 @@ static void build_frame(cui_ctx *ui, startup_state *st) {
         }
     }
     cui_column(ui, .pad = 8, .gap = 4) {
-        cui_text(ui, "YaMD startup measurement");
+        cui_text_ex(ui, "YaMD startup measurement", NULL);
     }
 }
 

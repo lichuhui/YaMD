@@ -47,7 +47,7 @@ static cui_ctx *headless_ctx(cui_sw_renderer **out_sw, int width, int height) {
 static void frame_minimal(cui_ctx *ctx) {
     cui_begin_frame(ctx, 1.0f / 60.0f);
     cui_column(ctx, .pad = 8) {
-        cui_text(ctx, "verify");
+        cui_text_ex(ctx, "verify", NULL);
     }
     cui_end_frame(ctx);
 }

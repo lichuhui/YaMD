@@ -2,6 +2,8 @@
 
 #include "support/clock.h"
 
+#include <stddef.h>
+
 static double g_now;
 
 static double fixture_now(void *user) {

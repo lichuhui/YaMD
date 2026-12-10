@@ -6,6 +6,19 @@
 #include <stdio.h>
 #include <string.h>
 
+/* CUI's component macros take the options as a variadic `...`, and its
+ * CUI__OPTS helper expands a call that omits it to an initializer with a trailing
+ * comma. Clang treats an omitted variadic argument as a C23 extension and, with
+ * the -Wpedantic this project compiles with (docs/05 §5.9 NFR-MAINT-006),
+ * -Werror turns it into a build failure on the Linux Clang job. GCC accepts it
+ * silently, which is why it only appeared on CI.
+ *
+ * So the options-carrying macros are called here through their _ex forms with
+ * NULL for "no options" whenever the options would otherwise be empty. Where an
+ * option is present the macro is kept, because it is then a plain variadic call
+ * and not the extension. The convention is worth keeping: a CUI upgrade that
+ * adds an option to one of these calls should keep using the _ex form. */
+
 void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
     yamd_editor_init(&shell->editor);
@@ -19,34 +32,38 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_shell_command chosen = YAMD_CMD_NONE;
 
-    cui_menu_bar(ctx, "menubar") {
-        cui_menu_bar_menu(ctx, "File") {
-            if (cui_menu_item(ctx, "New")) chosen = YAMD_CMD_NEW;
-            if (cui_menu_item(ctx, "Open...")) chosen = YAMD_CMD_OPEN;
-            if (cui_menu_item(ctx, "Save", .shortcut = "Ctrl+S", .disabled = doc->path == NULL))
-                chosen = YAMD_CMD_SAVE;
-            if (cui_menu_item(ctx, "Save As...", .shortcut = "Ctrl+Shift+S")) chosen = YAMD_CMD_SAVE_AS;
-            cui_menu_separator(ctx);
-            if (cui_menu_item(ctx, "Exit")) chosen = YAMD_CMD_EXIT;
-        }
-        cui_menu_bar_menu(ctx, "Edit") {
-            if (cui_menu_item(ctx, "Undo", .shortcut = "Ctrl+Z", .disabled = true)) chosen = YAMD_CMD_UNDO;
-            if (cui_menu_item(ctx, "Redo", .shortcut = "Ctrl+Y", .disabled = true)) chosen = YAMD_CMD_REDO;
-            cui_menu_separator(ctx);
-            if (cui_menu_item(ctx, "Cut", .shortcut = "Ctrl+X", .disabled = true)) chosen = YAMD_CMD_CUT;
-            if (cui_menu_item(ctx, "Copy", .shortcut = "Ctrl+C", .disabled = true)) chosen = YAMD_CMD_COPY;
-            if (cui_menu_item(ctx, "Paste", .shortcut = "Ctrl+V")) chosen = YAMD_CMD_PASTE;
-            cui_menu_separator(ctx);
-            if (cui_menu_item(ctx, "Find...", .shortcut = "Ctrl+F")) chosen = YAMD_CMD_FIND;
-        }
-        cui_menu_bar_menu(ctx, "View") {
-            if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/")) chosen = YAMD_CMD_SOURCE_MODE;
-            if (cui_menu_item(ctx, "Dark mode", .checked = shell->dark != 0)) chosen = YAMD_CMD_TOGGLE_DARK;
-        }
-        cui_menu_bar_menu(ctx, "Help") {
-            if (cui_menu_item(ctx, "About YaMD")) chosen = YAMD_CMD_ABOUT;
-        }
+    cui_menu_bar_begin(ctx, "menubar", NULL);
+    if (cui_menu_bar_menu_begin(ctx, "File", NULL)) {
+        if (cui_menu_item_ex(ctx, "New", NULL)) chosen = YAMD_CMD_NEW;
+        if (cui_menu_item_ex(ctx, "Open...", NULL)) chosen = YAMD_CMD_OPEN;
+        if (cui_menu_item(ctx, "Save", .shortcut = "Ctrl+S", .disabled = doc->path == NULL))
+            chosen = YAMD_CMD_SAVE;
+        if (cui_menu_item(ctx, "Save As...", .shortcut = "Ctrl+Shift+S")) chosen = YAMD_CMD_SAVE_AS;
+        cui_menu_separator(ctx);
+        if (cui_menu_item_ex(ctx, "Exit", NULL)) chosen = YAMD_CMD_EXIT;
+        cui_menu_bar_menu_end(ctx);
     }
+    if (cui_menu_bar_menu_begin(ctx, "Edit", NULL)) {
+        if (cui_menu_item(ctx, "Undo", .shortcut = "Ctrl+Z", .disabled = true)) chosen = YAMD_CMD_UNDO;
+        if (cui_menu_item(ctx, "Redo", .shortcut = "Ctrl+Y", .disabled = true)) chosen = YAMD_CMD_REDO;
+        cui_menu_separator(ctx);
+        if (cui_menu_item(ctx, "Cut", .shortcut = "Ctrl+X", .disabled = true)) chosen = YAMD_CMD_CUT;
+        if (cui_menu_item(ctx, "Copy", .shortcut = "Ctrl+C", .disabled = true)) chosen = YAMD_CMD_COPY;
+        if (cui_menu_item(ctx, "Paste", .shortcut = "Ctrl+V")) chosen = YAMD_CMD_PASTE;
+        cui_menu_separator(ctx);
+        if (cui_menu_item(ctx, "Find...", .shortcut = "Ctrl+F")) chosen = YAMD_CMD_FIND;
+        cui_menu_bar_menu_end(ctx);
+    }
+    if (cui_menu_bar_menu_begin(ctx, "View", NULL)) {
+        if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/")) chosen = YAMD_CMD_SOURCE_MODE;
+        if (cui_menu_item(ctx, "Dark mode", .checked = shell->dark != 0)) chosen = YAMD_CMD_TOGGLE_DARK;
+        cui_menu_bar_menu_end(ctx);
+    }
+    if (cui_menu_bar_menu_begin(ctx, "Help", NULL)) {
+        if (cui_menu_item_ex(ctx, "About YaMD", NULL)) chosen = YAMD_CMD_ABOUT;
+        cui_menu_bar_menu_end(ctx);
+    }
+    cui_menu_bar_end(ctx);
     return chosen;
 }
 
@@ -70,13 +87,13 @@ static void build_status_bar(yamd_ui *ui, const yamd_doc *doc) {
     yamd_text_line_col(doc->buf ? doc->buf : "", doc->len, doc->caret, &line, &col);
     snprintf(left, sizeof left, "Ln %d, Col %d", line, col);
 
-    cui_status_bar(ctx, "status") {
-        cui_status_bar_text(ctx, left);
-        cui_status_bar_spacer(ctx);
-        cui_status_bar_text(ctx, "UTF-8");
-        cui_status_bar_text(ctx, doc->eol == YAMD_EOL_CRLF ? "CRLF" : doc->eol == YAMD_EOL_CR ? "CR" : "LF");
-        cui_status_bar_text(ctx, doc->modified ? "Unsaved" : "Saved");
-    }
+    cui_status_bar_begin(ctx, "status", NULL);
+    cui_status_bar_text_ex(ctx, left, NULL);
+    cui_status_bar_spacer(ctx);
+    cui_status_bar_text_ex(ctx, "UTF-8", NULL);
+    cui_status_bar_text_ex(ctx, doc->eol == YAMD_EOL_CRLF ? "CRLF" : doc->eol == YAMD_EOL_CR ? "CR" : "LF", NULL);
+    cui_status_bar_text_ex(ctx, doc->modified ? "Unsaved" : "Saved", NULL);
+    cui_status_bar_end(ctx);
 }
 
 /* The paint callback runs after layout, with this frame's final rectangle, so

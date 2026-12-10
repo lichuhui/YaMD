@@ -53,10 +53,21 @@ set_tests_properties(yamd_dataset_repeat PROPERTIES TIMEOUT 120)
 # comparable within one platform, so the baseline file is chosen by platform
 # (docs/05 §5.11).
 #
-# A sanitized or unoptimized build is several times slower than the release
-# build the baseline came from, so the gate is not registered there: docs/06
-# §6.7 runs the performance task as its own job, not inside the sanitizer one.
-if(NOT YAMD_SANITIZE AND NOT (CMAKE_BUILD_TYPE STREQUAL "Debug"))
+# Registration is controlled by YAMD_BENCH_GATE (default ON):
+#
+#   * OFF: the gate is not registered, for a machine whose clock state or
+#     thermal behaviour swings more than the 25% threshold. The development
+#     laptop used for M0 is such a machine: tests/data/bench-baseline-windows.tsv
+#     records three sessions of `insert_1m` spanning 51 to 69 us with no code
+#     change, against a 25% gate. A red gate there is noise, and a test that
+#     cries wolf is worse than no test.
+#
+#   * ON: registered, for the reference machine of docs/05 §5.2.1 and for CI.
+#
+# It is never registered on a sanitized or unoptimized build: those are several
+# times slower than the release build the baseline came from, and docs/06 §6.7
+# runs the performance task as its own job.
+if(YAMD_BENCH_GATE AND NOT YAMD_SANITIZE AND NOT (CMAKE_BUILD_TYPE STREQUAL "Debug"))
     if(WIN32)
         set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-windows.tsv")
     else()

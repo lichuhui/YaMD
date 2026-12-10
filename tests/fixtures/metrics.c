@@ -43,21 +43,22 @@ int yamd_fixture_metrics_compare(cui_ctx *ctx, const char *reference_path, float
     if (!f) return -1;
 
     while (fgets(line, (int)sizeof line, f)) {
-        char text[128];
+        const char *text = line;   /* the field before the tab, in place */
+        const char *tab;
         float expected, live, diff;
-        char *tab;
+        size_t text_len;
         int i;
         if (line[0] == '#' || line[0] == '\n') continue;
         tab = strchr(line, '\t');
         if (!tab) continue;
-        *tab = '\0';
-        snprintf(text, sizeof text, "%s", line);
+        text_len = (size_t)(tab - line);
         expected = (float)atof(tab + 1);
-        /* A text that carries bytes a line cannot hold arrives escaped; the
-         * samples are plain, so a mismatch here just fails the comparison. */
+        /* The sample is matched by its length and bytes rather than copied into
+         * a smaller buffer: copying was truncation the compiler could prove,
+         * and a silently shortened name would never match. */
         live = 0.0f;
         for (i = 0; i < YAMD_METRIC_COUNT; i++) {
-            if (strcmp(k_texts[i], text) == 0) {
+            if (strlen(k_texts[i]) == text_len && memcmp(k_texts[i], text, text_len) == 0) {
                 live = yamd_fixture_metrics_live(ctx, k_texts[i], YAMD_METRIC_FONT_SIZE);
                 break;
             }
@@ -66,9 +67,9 @@ int yamd_fixture_metrics_compare(cui_ctx *ctx, const char *reference_path, float
         found++;
         diff = live - expected;
         if (diff < 0) diff = -diff;
-        if (out && out_cap) {
-            int n = snprintf(out + used, out_cap - used, "%s%s expected %.2f, got %.2f",
-                             used ? "; " : "", text, expected, live);
+        if (out && out_cap && used < out_cap) {
+            int n = snprintf(out + used, out_cap - used, "%s%.*s expected %.2f, got %.2f",
+                             used ? "; " : "", (int)text_len, text, expected, live);
             if (n > 0 && (size_t)n < out_cap - used) used += (size_t)n;
         }
         if (diff > tolerance) bad++;

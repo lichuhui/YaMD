@@ -23,6 +23,9 @@ option(YAMD_STRICT_WARNINGS "Compile with strict warnings" ON)
 option(YAMD_WERROR "Treat warnings as errors" ON)
 option(YAMD_BUILD_TESTS "Build the test suite" ON)
 option(YAMD_BUILD_BENCH "Build the benchmark program" ON)
+option(YAMD_BENCH_GATE
+    "Register the 25% benchmark gate as a test; turn it off on a machine whose timing noise exceeds the threshold (see tests/CMakeLists.txt)"
+    ON)
 option(YAMD_SANITIZE "Build with address and undefined behavior sanitizers" OFF)
 option(YAMD_USE_SYSTEM_CUI "Use an installed CUI package instead of third_party/cui" OFF)
 
