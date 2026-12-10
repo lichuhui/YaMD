@@ -34,7 +34,7 @@
 ```
 > yamd_tests
 ...
-46 cases, 334 checks, 0 failed
+46 cases, 335 checks, 0 failed
 ```
 
 ```
