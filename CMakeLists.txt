@@ -75,6 +75,11 @@ if(YAMD_USE_SYSTEM_CUI)
 else()
     # The vendored copy is a fixed release: NFR-STAB-014 pins CUI to a version
     # YaMD has been tested against, and upgrading it is a separate change.
+    #
+    # CUI sets its own warning level (it builds with /W4 and a list of
+    # suppressed codes, and without /WX). YaMD's zero-warning rule in
+    # docs/06 §6.3.6 is about YaMD's own code; a warning inside the vendored
+    # library is fixed upstream, not by changing its settings here.
     set(CUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(CUI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
