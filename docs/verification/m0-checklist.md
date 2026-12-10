@@ -66,7 +66,7 @@ Windows 与 macOS 自带中文字体，Linux CI 在测试前安装 `fonts-wqy-mi
 
 | 要求（06 的 6.7） | `.github/workflows/ci.yml` |
 |---|---|
-| 三个平台 | `windows-2022`、`ubuntu-22.04`、`macos-14` |
+| 三个平台 | `windows-2022`、`ubuntu-22.04`、`macos-latest`（macOS 14 镜像已于 2026-11 退役） |
 | 两类编译器 | Linux 上 GCC 与 Clang 各一个矩阵项 |
 | 消毒器 | `sanitizer` 任务，`-DYAMD_SANITIZE=ON` |
 | 性能比较 | `bench` 任务，按平台取基线，`--max-regression 25` |
