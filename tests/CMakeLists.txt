@@ -52,16 +52,22 @@ set_tests_properties(yamd_dataset_repeat PROPERTIES TIMEOUT 120)
 # must pass against the baseline recorded for this platform. Timings are only
 # comparable within one platform, so the baseline file is chosen by platform
 # (docs/05 §5.11).
-if(WIN32)
-    set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-windows.tsv")
-else()
-    set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-linux.tsv")
-endif()
+#
+# A sanitized or unoptimized build is several times slower than the release
+# build the baseline came from, so the gate is not registered there: docs/06
+# §6.7 runs the performance task as its own job, not inside the sanitizer one.
+if(NOT YAMD_SANITIZE AND NOT (CMAKE_BUILD_TYPE STREQUAL "Debug"))
+    if(WIN32)
+        set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-windows.tsv")
+    else()
+        set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-linux.tsv")
+    endif()
 
-add_test(NAME yamd_bench_gate
-    COMMAND ${CMAKE_COMMAND}
-        -DBENCH=$<TARGET_FILE:yamd_bench>
-        -DBASELINE=${YAMD_BENCH_BASELINE}
-        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/bench
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bench_gate.cmake)
-set_tests_properties(yamd_bench_gate PROPERTIES TIMEOUT 180)
+    add_test(NAME yamd_bench_gate
+        COMMAND ${CMAKE_COMMAND}
+            -DBENCH=$<TARGET_FILE:yamd_bench>
+            -DBASELINE=${YAMD_BENCH_BASELINE}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/bench
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bench_gate.cmake)
+    set_tests_properties(yamd_bench_gate PROPERTIES TIMEOUT 180)
+endif()

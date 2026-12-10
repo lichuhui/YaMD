@@ -219,7 +219,7 @@ Total Test time (real) =   2.12 sec
 | 内存与进程计数 | `tools/measure/measure.c` | `GetProcessMemoryInfo` 读私有工作集与峰值 |
 | OpenGL 启动诊断 | `tools/diag/gldiag.c` | 把窗口创建、像素格式、WGL 上下文与着色器编译分开计时 |
 | 数据集生成 | `tools/dataset/yamd_dataset.c` | 固定种子可复现，CTest `yamd_dataset_repeat` 检查 |
-| 消毒器 | CMake 选项 `YAMD_SANITIZE` | CI 的 `sanitizer` 任务：Windows 用 AddressSanitizer，Linux 用 AddressSanitizer 加 UndefinedBehaviorSanitizer |
+| 消毒器 | CMake 选项 `YAMD_SANITIZE` | CI 的 `sanitizer` 任务：Windows 用 AddressSanitizer，Linux 用 AddressSanitizer 加 UndefinedBehaviorSanitizer。消毒器构建不注册性能门禁，因为未优化的耗时与 Release 基线不可比（06 的 6.7 把两者分成不同任务） |
 
 基准基线（本机，`tests/data/bench-baseline-windows.tsv`）：
 
