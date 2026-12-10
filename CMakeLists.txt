@@ -164,6 +164,12 @@ if(WIN32)
     target_link_libraries(yamd_gldiag PRIVATE opengl32 gdi32 user32)
 endif()
 
+# A probe for what a real hidden window does, step by step, for when a window
+# case hangs (see tests/fixtures/fixture_window.h for the fixture it explains).
+add_executable(yamd_windowprobe tools/diag/windowprobe.c)
+target_link_libraries(yamd_windowprobe PRIVATE ${YAMD_CUI_TARGET})
+yamd_set_warnings(yamd_windowprobe)
+
 if(YAMD_BUILD_BENCH)
     add_executable(yamd_bench tools/bench/bench.c)
     target_link_libraries(yamd_bench PRIVATE yamd_core yamd_tool_gate)

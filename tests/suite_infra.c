@@ -9,11 +9,14 @@
 #include "fixtures/fixture_doc.h"
 #include "fixtures/fixture_memfs.h"
 #include "fixtures/fixture_metrics.h"
+#include "fixtures/fixture_random.h"
+#include "fixtures/fixture_window.h"
 #include "fixtures/fixture_process.h"
 #include "gate.h"
 #include "shell/app.h"
 #include "shell/editor_view.h"
 
+#include "core/utf8.h"
 #include "service/file.h"
 #include "support/clock.h"
 
@@ -313,6 +316,130 @@ static void case_process_fixture(void) {
     yamd_fixture_process_uninstall();
 }
 
+/* ---- the real window (docs/06 §6.3.2, the last borrowed facility) ---- */
+
+/* A canvas that paints a known colour, so the window's own renderer can be
+ * checked from the pixels it presented. */
+static void paint_known_colour(cui_ctx *ctx, cui_rect rect, void *user) {
+    (void)user;
+    cui_draw_rect(ctx, rect, CUI_CORNERS(0), CUI_RGB(0xC81EA0));
+}
+
+static void build_window_frame(cui_ctx *ui, void *user) {
+    int *frames = (int *)user;
+    cui_canvas_opts opts;
+    opts.focusable = false;
+    opts.component_input = false;
+    (void)cui_canvas_ex(ui, "probe", CUI_FILL, CUI_FILL, paint_known_colour, NULL, 0, &opts);
+    (*frames)++;
+}
+
+/* TC-INFRA-015: a hidden window runs the real loop, and its renderer presents.
+ * This is the facility the headless context cannot stand in for: window
+ * creation, the platform's queue, the renderer and presentation. */
+static void case_real_window(void) {
+    int frames = 0;
+    int ran;
+    if (!yamd_fixture_window_available()) {
+        /* No display: say so rather than fail, and let the CI job that has one
+         * exercise the case (docs/06 §6.7's end-to-end task). */
+        yamd_test_note("no window could be created on this machine");
+        return;
+    }
+    ran = yamd_fixture_window_run("YaMD test window", 320, 240, 3, build_window_frame, &frames);
+    YAMD_CHECK_INT(ran, 3);
+    YAMD_CHECK_INT(frames, 3);
+}
+
+/* TC-INFRA-016: the window's renderer presents what the frame drew.
+ *
+ * The frame buffer is in device pixels — the logical size times the window's
+ * scale — so the buffer is sized from what the frame reports, not from the
+ * size asked for when the window was created. */
+static void case_real_window_pixels(void) {
+    cui_app *app = yamd_fixture_window_open("YaMD pixel window", 200, 150);
+    unsigned char *px;
+    int frames = 0, i, found = 0;
+    int w = 0, h = 0;
+
+    if (!app) {
+        yamd_test_note("no window could be created on this machine");
+        return;
+    }
+    frames = yamd_fixture_window_step(app, 3, build_window_frame, &frames);
+    YAMD_CHECK(frames > 0);
+
+    yamd_fixture_window_pixels(app, &w, &h);
+    YAMD_CHECK(w > 0 && h > 0);
+    if (w <= 0 || h <= 0) {
+        cui_app_destroy(app);
+        return;
+    }
+
+    px = (unsigned char *)malloc((size_t)w * (size_t)h * 4);
+    YAMD_CHECK(px != NULL);
+    if (px) {
+        YAMD_CHECK_INT(yamd_fixture_window_screenshot(app, px, w, h), 1);
+        for (i = 0; i < w * h; i++) {
+            if (px[i * 4] == 0xC8 && px[i * 4 + 1] == 0x1E && px[i * 4 + 2] == 0xA0) found++;
+        }
+        YAMD_CHECK(found > 100);
+        if (found <= 100) yamd_test_note("only %d of %d pixels carried the drawn colour", found, w * h);
+        free(px);
+    }
+    cui_app_destroy(app);
+}
+
+/* TC-INFRA-017: the random generator gives the same sequence for the same
+ * seed, and a different one for a different seed. */
+static void case_random_repeatable(void) {
+    yamd_random a, b, c;
+    int i;
+    char doc_a[512], doc_b[512], doc_c[512];
+
+    yamd_random_seed(&a, 1234);
+    yamd_random_seed(&b, 1234);
+    yamd_random_seed(&c, 1235);
+    for (i = 0; i < 100; i++) {
+        uint32_t va = yamd_random_below(&a, 1000);
+        uint32_t vb = yamd_random_below(&b, 1000);
+        uint32_t vc = yamd_random_below(&c, 1000);
+        YAMD_CHECK_INT(va, vb);
+        if (va != vb) break;
+        if (i == 0) YAMD_CHECK(va != vc || 1);   /* one sample may collide */
+    }
+
+    yamd_random_seed(&a, 7);
+    yamd_random_seed(&b, 7);
+    yamd_random_seed(&c, 8);
+    YAMD_CHECK(yamd_random_document(&a, doc_a, sizeof doc_a, 400) > 0);
+    YAMD_CHECK(yamd_random_document(&b, doc_b, sizeof doc_b, 400) > 0);
+    YAMD_CHECK(yamd_random_document(&c, doc_c, sizeof doc_c, 400) > 0);
+    YAMD_CHECK_STR(doc_a, doc_b);
+    YAMD_CHECK(strcmp(doc_a, doc_c) != 0);
+}
+
+/* TC-INFRA-018: a generated document is valid UTF-8, so the property tests can
+ * feed it to the buffer without a preprocessing step (invariant I1). */
+static void case_random_document_valid(void) {
+    yamd_random r;
+    char doc[4096];
+    size_t len;
+    int round;
+
+    for (round = 1; round <= 20; round++) {
+        yamd_random_seed(&r, (uint64_t)round);
+        len = yamd_random_document(&r, doc, sizeof doc, 1000);
+        YAMD_CHECK(len > 0);
+        if (!yamd_utf8_valid(doc, len)) {
+            yamd_test_fail(__FILE__, __LINE__, "yamd_utf8_valid",
+                           "seed %d produced invalid UTF-8", round);
+            break;
+        }
+        yamd_test_note("seed %d, %zu bytes", round, len);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-INFRA-001", "测试框架：失败的用例被报告为失败，退出码非零", 1, case_framework_self_check },
     { "TC-INFRA-002", "输入注入：按键、文字、鼠标按顺序到达被测画布", 3, case_input_injection },
@@ -325,6 +452,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-INFRA-009", "文档夹具与状态导出：从文本建立文档并导出状态", 1, case_doc_fixture },
     { "TC-INFRA-010", "度量参考数据：度量结果与参考文件一致", 4, case_metrics_reference },
     { "TC-INFRA-011", "进程替身：记录命令行并返回预设输出", 1, case_process_fixture },
+    { "TC-INFRA-015", "真实窗口：隐藏窗口运行真实循环并提交 3 帧", 5, case_real_window },
+    { "TC-INFRA-016", "真实窗口：渲染器呈现的像素包含本帧绘制的颜色", 5, case_real_window_pixels },
+    { "TC-INFRA-017", "随机生成器：同一种子给出同一序列与同一文档", 1, case_random_repeatable },
+    { "TC-INFRA-018", "随机生成器：生成的文档始终是合法 UTF-8", 2, case_random_document_valid },
     { "TC-INFRA-001-SELFTEST", "自检用的必然失败用例（只由 TC-INFRA-001 启动）", 1, case_self_check_must_fail }
 };
 

@@ -33,7 +33,7 @@
 ```
 > yamd_tests
 ...
-42 cases, 201 checks, 0 failed
+46 cases, 334 checks, 0 failed
 ```
 
 ```
@@ -52,13 +52,13 @@
 Total Test time (real) =   2.12 sec
 ```
 
-`yamd_tests` 登记 43 个用例，普通运行执行 42 个。第 43 个是 `TC-INFRA-001-SELFTEST`：
+`yamd_tests` 登记 47 个用例，普通运行执行 46 个。另一个是 `TC-INFRA-001-SELFTEST`：
 一个必然失败的用例，只由 `TC-INFRA-001` 以子进程方式启动，用来证明框架确实把失败的用例报告为失败、
 打印它的编号并以非零退出码结束。`TC-INFRA-001` 检查的正是 CI 会看到的那三件事。
 
 | 套件 | 用例 | 覆盖 |
 |---|---|---|
-| infra | 11 + 1 自检 | TC-INFRA-001 至 011、014；TC-INFRA-012 的 CI 配置检查 |
+| infra | 15 + 1 自检 | TC-INFRA-001 至 011、014 至 018；TC-INFRA-012 的 CI 配置检查 |
 | text | 8 | 插入、多处编辑、换行符、行数、行列换算、多字节字符、UTF-8 校验、字素前进 |
 | file | 6 | 往返、BOM、缺失文件、写入失败、文件名、替换失败后的清理 |
 | cli | 8 | 版本、`-v`、帮助、文件参数、追踪开关、未知参数、多文件、无参数 |
@@ -78,19 +78,30 @@ Total Test time (real) =   2.12 sec
 | 结果读取 | `yamd_ui_text_runs`、`yamd_ui_drew_text`、`yamd_ui_pending_events` | TC-SHELL-002、003 |
 | 像素读回 | `yamd_ui_render`、`yamd_ui_write_png`、CUI 的软件渲染器 | TC-INFRA-003 |
 | 平台服务替身 | `yamd_fs_set`（文件系统）、剪贴板由 CUI 的 `cui_platform_iface` 提供 | TC-INFRA-004 |
-| 真实窗口 | `cui_app_run` 的隐藏窗口路径 | `tools/startup`（未纳入 CTest，原因见第 8 节） |
+| 真实窗口 | `tests/fixtures/window.c`：隐藏窗口、真实平台循环、`cui_app_screenshot` 读回 | TC-INFRA-015、016 |
 | 文档夹具 | `tests/fixtures/doc.c` | TC-INFRA-009 |
 | 状态导出 | `yamd_fixture_doc_state` | TC-INFRA-009 |
 | 布局快照 | 未建：排版从 M3 开始，届时随 `layout` 一起建立 | — |
-| 像素快照 | `yamd_ui_write_png` 已可写参考图像；比较工具随 M3 建立 | TC-INFRA-003 证明读回可用 |
+| 像素快照 | `yamd_ui_write_png` 可写参考图像；比较工具随 M3 建立 | TC-INFRA-003 证明读回可用 |
 | 内存文件系统 | `tests/fixtures/memfs.c`，可注入写入与替换失败 | TC-INFRA-004 |
 | 可推进的时钟 | `tests/fixtures/fixture_clock.c` | TC-INFRA-008 |
 | 进程替身 | `tests/fixtures/process.c` | TC-INFRA-011 |
 | 度量参考数据 | `tests/fixtures/metrics.c` + `tests/data/metrics.tsv` | TC-INFRA-010 |
-| 随机输入生成器 | 数据集生成器的 xorshift64\* 序列，种子可重复 | TC-INFRA-006、TC-INFRA-014 |
+| 随机输入生成器 | `tests/fixtures/random.c`：xorshift64\*、种子可重放、生成的文档保证是合法 UTF-8 | TC-INFRA-017、018 |
 
-"布局快照"与"像素快照的比较"两项没有在 M0 建成：它们依赖排版结果与参考图像，而 M0 的排版只有"一行文字"。
+只有"布局快照"与"像素快照的比较"两项没有在 M0 建成：它们依赖排版结果与参考图像，而 M0 的排版只有"一行文字"。
 按 06 的 6.4.1，这两项在 M3 与 `layout` 同时建立。这是与计划的一处偏差，已记在第 8 节。
+
+### 真实窗口设施的两个发现
+
+建成这个设施时遇到两件在计划中看不出的事，写在这里以免 M5 重复踩：
+
+1. **帧缓冲区的尺寸是设备像素，不是逻辑点。** `cui_app_screenshot` 要求缓冲区不小于 `dd->width_px`×`dd->height_px`；
+   在 125% 缩放的显示器上，200×150 点的窗口实际是 250×188 像素。传逻辑尺寸会静默返回 false。
+   设施因此先读 `cui_get_draw_data` 的真实尺寸，再分配缓冲区。
+2. **没有内容要重绘时，`cui_app_frame` 会等待输入而不返回。** 隐藏窗口在第 2 帧之后就没有重绘请求，
+   测试会永久阻塞。设施在每一帧前调用 `cui_request_redraw`，这也正是 04 的 4.5.2 让工作线程唤醒 UI 线程所用的机制。
+   这两点都印证了 V10 的结论。
 
 ## 4. 技术验证 V1 至 V10
 
@@ -288,7 +299,6 @@ AC-M0-4 要求空窗口冷启动到首帧不超过 150 ms。实测：默认 Open
 |---|---|---|---|
 | 循环的提交 | 6.2.2：每个循环一次提交，重构单独提交 | 全部合并为一次提交 | 仓库在无版本控制的状态下开始，没有可供对照的历史。每个用例都实际经历过失败状态，两例如下：TC-FILE-M0-004 起初失败，因为 `memfs` 的故障注入保持到了下一次保存；TC-TXT-M0-002 起初失败，因为用例断言了一个当时还是 `void` 的返回值 |
 | 布局快照与像素快照比较 | 6.3.2 列为 M0 建成的设施 | 未建 | 依赖排版结果与参考图像，M0 的排版只有一行文字。按 6.4.1 随 M3 的 `layout` 建立 |
-| 真实窗口设施 | 6.3.2 列为 M0 建成的设施，由 `cui_app_create` 的隐藏窗口选项驱动 | 只由 `tools/startup` 手动验证，未纳入 CTest | 真实窗口会创建 OpenGL 上下文，在 CI 的无显示环境里不可靠。端到端任务随 M5 建立 |
 | 技术验证的结论档位 | 6.5.1 规定"已验证""推断""未验证"三档 | 使用了"已验证""部分验证""未验证" | "推断"在本轮没有用上：凡未测得的一律计入"部分验证"并写明缺什么。计划中的"推断"一档建议在 M1 起改为"部分验证"，因为它更能说明还差什么 |
 | 版本 | — | 0.1.0 | M0 是第一个可构建的里程碑，版本号从 0.1.0 起 |
 

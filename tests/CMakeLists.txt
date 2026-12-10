@@ -20,6 +20,8 @@ add_executable(yamd_tests
     fixtures/process.c
     fixtures/doc.c
     fixtures/metrics.c
+    fixtures/window.c
+    fixtures/random.c
 )
 target_link_libraries(yamd_tests PRIVATE yamd_test_framework yamd_shell yamd_tool_gate)
 yamd_set_warnings(yamd_tests)
