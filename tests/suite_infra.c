@@ -302,7 +302,17 @@ static void case_metrics_reference(void) {
     bad = yamd_fixture_metrics_compare(yamd_ui_ctx(ui), YAMD_TEST_DATA_DIR "/metrics.tsv",
                                        0.5f, out, sizeof out);
     YAMD_CHECK_INT(bad, 0);
-    if (bad != 0) yamd_test_note("metrics: %s", out);
+    if (bad != 0) {
+        /* The reference widths are the fallback's full-width advance plus
+         * CUI's optical tracking, so a full-width CJK font gives the same
+         * numbers; a missing one gives .notdef advances instead. Say which file was used
+         * so the next reader knows whether to install a font or review the
+         * measurement. */
+        const char *cjk = yamd_ui_cjk_font_path(ui);
+        yamd_test_note("metrics: %s", out);
+        if (cjk) yamd_test_note("CJK fallback font: %s", cjk);
+        else yamd_test_note("no CJK fallback font found; install fonts-wqy-microhei or fonts-noto-cjk");
+    }
     yamd_ui_destroy(ui);
 }
 

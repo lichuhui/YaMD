@@ -36,6 +36,11 @@
 `06` 的 6.3.2 另列了"布局快照"与"像素快照的比较"两项，目标没有点名；它们依赖排版结果（M3），
 按 6.4.1 在 M3 建立。两者都已在报告中说明，不是遗漏。
 
+TC-INFRA-010 的参考值来自系统中文回退字体：CUI 只提供拉丁字体，中文由 `src/shell/ui_cui.c`
+从系统加载。参考值是"全角 1 em 加光学字距"：微软雅黑与文泉驿已实测为同一组数字，苹方与 Noto CJK 的中文字同为全角 1 em；
+没有中文字体时量到的是缺字框（`.notdef`），用例会失败并指出没有找到回退字体。
+Windows 与 macOS 自带中文字体，Linux CI 在测试前安装 `fonts-wqy-microhei`（见 `ci.yml`）。
+
 ## 3. 最小可用流程
 
 | 环节 | 实现 | 用例 |
@@ -50,8 +55,8 @@
 | 工具 | 位置 | 检查 |
 |---|---|---|
 | 基准程序 | `tools/bench/bench.c` | 6 个用例，输出 JSON |
-| 25% 门禁 | `tools/bench/gate.c` | TC-INFRA-005；CTest `yamd_bench_gate` |
-| 按平台基线 | `tests/data/bench-baseline-windows.tsv`、`bench-baseline-linux.tsv` | `check_bench_gate.cmake` 缺基线即失败 |
+| 25% 门禁 | `tools/bench/gate.c` | TC-INFRA-005；CTest `yamd_bench_gate`，无平台基线时注册为 `yamd_bench_gate_logic` |
+| 按平台基线 | `tests/data/bench-baseline-windows.tsv`；Linux 与 macOS 尚未记录 | 有基线时比对（超过 25% 失败）；无基线时不伪造比对，只验证判定逻辑，并由 `bench` 任务（Linux、Windows）或手工 `--write-baseline` 记录一份供评审 |
 | 数据集生成器 | `tools/dataset/yamd_dataset.c` | TC-INFRA-014；CTest `yamd_dataset_repeat` |
 | 启动计时 | `tools/startup/startup.c` | 报告第 6 节 |
 | 内存计数 | `tools/measure/measure.c` | 报告 V8 |
@@ -65,9 +70,12 @@
 | 两类编译器 | Linux 上 GCC 与 Clang 各一个矩阵项 |
 | 消毒器 | `sanitizer` 任务，`-DYAMD_SANITIZE=ON` |
 | 性能比较 | `bench` 任务，按平台取基线，`--max-regression 25` |
+| 测试环境的中文字体 | Linux 的构建与消毒器任务在测试前安装 `fonts-wqy-microhei`，供 TC-INFRA-010 的中文度量 |
 | 配置不被悄悄削弱 | TC-INFRA-012 逐项检查 |
 
-尚未在 GitHub Actions 上实际运行（本机无法运行），故 AC-M0-1 记"部分"，见报告第 7 节。
+已在 GitHub Actions 上运行。Linux 的首次结果暴露两处环境问题：测试机没有中文字体（TC-INFRA-010 量到缺字框），
+以及 CTest 在 Linux 上要求一份尚未记录的性能基线。两处都已修正（`ci.yml`、`tests/CMakeLists.txt`
+与 `check_bench_gate.cmake`），AC-M0-1 仍记"部分"，待三个平台全绿后再改，见报告第 7 节。
 
 ## 6. 十项技术验证
 

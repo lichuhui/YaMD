@@ -26,6 +26,10 @@ ctest --test-dir build --output-on-failure
 
 Linux 与 macOS 用 `cmake -S . -B build && cmake --build build && ctest --test-dir build`。
 
+测试需要一个覆盖中文的系统字体：Windows 用微软雅黑，macOS 用苹方；最小化的 Linux 环境需要
+`fonts-wqy-microhei` 或 `fonts-noto-cjk`（CI 在测试前安装前者，字体路径见 `src/shell/ui_cui.c`）。
+缺少时 TC-INFRA-010 会失败，并指出没有找到中文回退字体。
+
 ## 文档地图
 
 | 编号 | 文档 | 回答的问题 | 主要读者 |

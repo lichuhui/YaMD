@@ -212,7 +212,7 @@ Total Test time (real) =   2.12 sec
 |---|---|---|
 | 内置追踪 | `src/support/trace.c`，`--trace` 或 `YAMD_TRACE=1` | 每帧一个 JSON 行，含输入、事务、解析、排版、提交五个时间点 |
 | 基准程序 | `tools/bench/bench.c` | 6 个纯计算用例，输出 JSON |
-| 性能门禁 | `tools/bench/gate.c` | 超过 25% 判失败，恰好 25% 通过；TC-INFRA-005 与 CTest `yamd_bench_gate` 各验一次。基线按平台分开，`tests/data/bench-baseline-windows.tsv` 与 `bench-baseline-linux.tsv`：跨平台的耗时不可比（05 的 5.11） |
+| 性能门禁 | `tools/bench/gate.c` | 超过 25% 判失败，恰好 25% 通过；TC-INFRA-005 与 CTest 各验一次。基线按平台分开，跨平台的耗时不可比（05 的 5.11）：已有 `tests/data/bench-baseline-windows.tsv`，没有基线的平台注册为 `yamd_bench_gate_logic`，只验证判定逻辑，基线由 CI 的 `bench` 任务录制供评审 |
 | 启动计时 | `tools/startup/startup.c` | 窗口创建与首帧分开计时；可指定字体与渲染器 |
 | 内存与进程计数 | `tools/measure/measure.c` | `GetProcessMemoryInfo` 读私有工作集与峰值 |
 | OpenGL 启动诊断 | `tools/diag/gldiag.c` | 把窗口创建、像素格式、WGL 上下文与着色器编译分开计时 |
@@ -299,7 +299,7 @@ AC-M0-4 要求空窗口冷启动到首帧不超过 150 ms。实测：默认 Open
 
 | 编号 | 标准 | 依据 | 结论 |
 |---|---|---|---|
-| AC-M0-1 | 三个平台的持续集成全部任务通过 | 配置已就位（`.github/workflows/ci.yml`），本机无法运行 GitHub Actions | **部分**：Windows 构建与测试通过；三个平台的 CI 尚未在仓库上运行 |
+| AC-M0-1 | 三个平台的持续集成全部任务通过 | 配置已就位（`.github/workflows/ci.yml`）；已在 GitHub Actions 上运行，Linux 首次结果暴露的中文字体与无平台基线两处问题已修正 | **部分**：Windows 构建与测试通过；三个平台的 CI 尚未全绿 |
 | AC-M0-2 | TC-INFRA-001 至 007 全部通过 | 第 2 节 | **通过** |
 | AC-M0-3 | 10 项技术验证都有结论，风险登记册已更新 | 第 4 节；风险登记册见 [07 的 7.2 节](../07-risks-and-priorities.md) | **通过** |
 | AC-M0-4 | 空窗口冷启动到首帧达标：GPU 渲染器 P50 ≤ 250 ms，软件渲染器 P50 ≤ 60 ms（NFR-PERF-001a 与 001b） | 第 6 节：实测 207 ms 与 32 ms | **通过**（单机数据，基准机复测见第 9 节） |

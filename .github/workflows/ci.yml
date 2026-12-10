@@ -53,6 +53,14 @@ jobs:
       CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@v4
+      # TC-INFRA-010 measures Chinese text, and CUI falls back to the system's
+      # Chinese font. Windows and macOS runners carry one; the Ubuntu image
+      # does not, so the fallback is .notdef and every CJK width is wrong.
+      - name: Install a CJK font
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
       - name: Configure
         run: >
           cmake -S . -B build
@@ -86,6 +94,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      # The metrics case needs the same CJK fallback as the build jobs.
+      - name: Install a CJK font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DYAMD_SANITIZE=ON
       - name: Build

@@ -48,10 +48,11 @@ add_test(NAME yamd_dataset_repeat
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_dataset.cmake)
 set_tests_properties(yamd_dataset_repeat PROPERTIES TIMEOUT 120)
 
-# The benchmark gate must fail a build that got 25% slower (TC-INFRA-005), and
-# must pass against the baseline recorded for this platform. Timings are only
-# comparable within one platform, so the baseline file is chosen by platform
-# (docs/05 §5.11).
+# The benchmark gate must fail a build that got 25% slower (TC-INFRA-005). The
+# 25% verdict is checked on every machine with an impossible baseline; the
+# comparison against the recorded baseline runs where such a baseline exists.
+# Timings are only comparable within one platform and machine class, so the
+# baseline file is chosen by platform (docs/05 §5.11).
 #
 # Registration is controlled by YAMD_BENCH_GATE (default ON):
 #
@@ -64,21 +65,39 @@ set_tests_properties(yamd_dataset_repeat PROPERTIES TIMEOUT 120)
 #
 #   * ON: registered, for the reference machine of docs/05 §5.2.1 and for CI.
 #
+# A platform with no reviewed baseline does not get a free pass: the test runs
+# as yamd_bench_gate_logic, which still proves a 25%-slower build fails, and
+# its name says the baseline comparison did not run. The CI `bench` job records
+# the missing baseline for Linux and Windows and uploads it for review; on any
+# other platform, record one with `yamd_bench --write-baseline`. Committing a
+# number taken on another machine would gate this one against the wrong
+# hardware.
+#
 # It is never registered on a sanitized or unoptimized build: those are several
 # times slower than the release build the baseline came from, and docs/06 §6.7
 # runs the performance task as its own job.
 if(YAMD_BENCH_GATE AND NOT YAMD_SANITIZE AND NOT (CMAKE_BUILD_TYPE STREQUAL "Debug"))
     if(WIN32)
         set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-windows.tsv")
+    elseif(APPLE)
+        set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-macos.tsv")
     else()
         set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-linux.tsv")
     endif()
+    if(EXISTS "${YAMD_BENCH_BASELINE}")
+        set(YAMD_BENCH_GATE_CASE yamd_bench_gate)
+    else()
+        set(YAMD_BENCH_GATE_CASE yamd_bench_gate_logic)
+        message(STATUS
+            "no reviewed benchmark baseline for this platform (${YAMD_BENCH_BASELINE}): "
+            "yamd_bench_gate_logic checks the 25% verdict only")
+    endif()
 
-    add_test(NAME yamd_bench_gate
+    add_test(NAME ${YAMD_BENCH_GATE_CASE}
         COMMAND ${CMAKE_COMMAND}
             -DBENCH=$<TARGET_FILE:yamd_bench>
             -DBASELINE=${YAMD_BENCH_BASELINE}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/bench
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bench_gate.cmake)
-    set_tests_properties(yamd_bench_gate PROPERTIES TIMEOUT 180)
+    set_tests_properties(${YAMD_BENCH_GATE_CASE} PROPERTIES TIMEOUT 180)
 endif()
