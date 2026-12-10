@@ -516,18 +516,6 @@ int yamd_doc_has_selection(const yamd_doc *doc) { return doc->caret != doc->anch
 
 /* ---- line index ---- */
 
-static int grow_starts(yamd_doc *doc, size_t need) {
-    size_t cap;
-    size_t *starts;
-    if (need <= doc->line_cap) return 1;
-    cap = doc->line_cap ? doc->line_cap : 32;
-    while (cap < need) cap *= 2;
-    starts = (size_t *)realloc(doc->line_starts, cap * sizeof *starts);
-    if (!starts) return 0;
-    doc->line_starts = starts;
-    doc->line_cap = cap;
-    return 1;
-}
 
 static int line_index_build(yamd_doc *doc) {
     size_t starts_cap = 32;
