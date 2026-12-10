@@ -48,10 +48,20 @@ add_test(NAME yamd_dataset_repeat
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_dataset.cmake)
 set_tests_properties(yamd_dataset_repeat PROPERTIES TIMEOUT 120)
 
-# The benchmark gate must fail a build that got 25% slower (TC-INFRA-005).
+# The benchmark gate must fail a build that got 25% slower (TC-INFRA-005), and
+# must pass against the baseline recorded for this platform. Timings are only
+# comparable within one platform, so the baseline file is chosen by platform
+# (docs/05 §5.11).
+if(WIN32)
+    set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-windows.tsv")
+else()
+    set(YAMD_BENCH_BASELINE "${CMAKE_SOURCE_DIR}/tests/data/bench-baseline-linux.tsv")
+endif()
+
 add_test(NAME yamd_bench_gate
     COMMAND ${CMAKE_COMMAND}
         -DBENCH=$<TARGET_FILE:yamd_bench>
+        -DBASELINE=${YAMD_BENCH_BASELINE}
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/bench
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bench_gate.cmake)
 set_tests_properties(yamd_bench_gate PROPERTIES TIMEOUT 180)

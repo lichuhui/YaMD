@@ -24,8 +24,14 @@ static int read_file(const char *path, char *buf, size_t cap) {
 static void case_ci_config(void) {
     char buf[131072];
     char path[1024];
+    /* Three platforms, at least one of which is built with two compilers
+     * (§6.7 asks for MSVC and MinGW on Windows, GCC and Clang on Linux), plus
+     * the sanitizer job and the performance comparison. */
     static const char *const k_required[] = {
-        "windows", "ubuntu", "macos", "sanitizer", "bench", "YAMD_SANITIZE=ON"
+        "windows-2022", "ubuntu-22.04", "macos-14",
+        "clang", "sanitizer", "bench",
+        "YAMD_SANITIZE=ON", "YAMD_SANITIZE=ON",
+        "max-regression", "bench-baseline-windows"
     };
     size_t i;
 
@@ -38,6 +44,10 @@ static void case_ci_config(void) {
         if (!strstr(buf, k_required[i]))
             yamd_test_fail(__FILE__, __LINE__, "ci.yml", "is missing \"%s\"", k_required[i]);
     }
+    /* The performance job must compare against a per-platform baseline: a
+     * baseline taken on another platform is a number that cannot be compared
+     * with (docs/05 §5.11). */
+    YAMD_CHECK(strstr(buf, "bench-baseline-linux") != NULL);
 }
 
 /* TC-INFRA-014: the dataset generator gives the same bytes for the same seed,

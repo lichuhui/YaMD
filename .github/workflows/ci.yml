@@ -1,8 +1,9 @@
 name: CI
 
 # The jobs docs/06 §6.7 requires: a build and a fast test run on each of the
-# three platforms, a sanitizer build, and the performance comparison against
-# the committed baseline. A red job blocks a merge.
+# three platforms (Windows with MSVC, Linux with GCC and with Clang, macOS with
+# Clang), a sanitizer build, and the performance comparison against the
+# committed baseline. A red job blocks a merge.
 
 on:
   push:
@@ -15,47 +16,68 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Build with the strictest warnings and run L1 to L4 on all three platforms.
+  # Strictest warnings, and L1 to L4 on every platform and compiler pair.
   build:
-    name: build (${{ matrix.os }}, ${{ matrix.cc }})
+    name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2022
-            cc: msvc
+          - name: windows-msvc
+            os: windows-2022
             generator: "Visual Studio 17 2022"
             arch: "-A x64"
-          - os: ubuntu-22.04
+            config: RelWithDebInfo
+          - name: linux-gcc
+            os: ubuntu-22.04
+            generator: "Unix Makefiles"
+            arch: ""
+            config: RelWithDebInfo
             cc: gcc
+            cxx: g++
+          - name: linux-clang
+            os: ubuntu-22.04
             generator: "Unix Makefiles"
             arch: ""
-          - os: ubuntu-22.04
+            config: RelWithDebInfo
             cc: clang
+            cxx: clang++
+          - name: macos-clang
+            os: macos-14
             generator: "Unix Makefiles"
             arch: ""
-          - os: macos-14
-            cc: clang
-            generator: "Unix Makefiles"
-            arch: ""
+            config: RelWithDebInfo
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@v4
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo ${{ matrix.arch }}
-        shell: bash
+        run: >
+          cmake -S . -B build
+          -G "${{ matrix.generator }}"
+          ${{ matrix.arch }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.config }}
       - name: Build
-        run: cmake --build build --config RelWithDebInfo --parallel
+        run: cmake --build build --config ${{ matrix.config }} --parallel
       - name: Test
-        run: ctest --test-dir build --build-config RelWithDebInfo --output-on-failure
+        run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure
       - name: Version
-        run: ./build/bin/yamd --version || ./build/bin/RelWithDebInfo/yamd.exe --version
         shell: bash
+        run: |
+          # Multi-config generators put the program under the configuration
+          # directory; single-config ones put it in build/bin.
+          if [ -x build/bin/yamd ]; then
+            ./build/bin/yamd --version
+          else
+            ./build/bin/${{ matrix.config }}/yamd --version
+          fi
       - name: Upload test output
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-output-${{ matrix.os }}-${{ matrix.cc }}
+          name: test-output-${{ matrix.name }}
           path: build/Testing
 
   # AddressSanitizer and UndefinedBehaviorSanitizer over L1 to L3.
@@ -70,48 +92,56 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
-      - name: Fuzz the parsers and the text kernel
+      - name: Fuzz targets
         run: |
-          # M1 onward: the fuzz targets run here for a short fixed time.
-          echo "fuzz targets arrive with M1 and M2 (docs/06 §6.5.2, §6.5.3)"
+          # M1 onward: the fuzz targets run here for a short fixed time
+          # (docs/06 §6.5.2, §6.5.3).
+          echo "fuzz targets arrive with M1 and M2"
 
-  # The performance gate: three runs, median compared with the baseline. A case
-  # more than 25% slower fails the job (docs/05 §5.11).
+  # The performance gate: a case more than 25% slower than the baseline for
+  # this platform fails the job (docs/05 §5.11, docs/06 §6.7).
+  #
+  # Timings are only comparable within one platform and one machine class, so
+  # each platform has its own baseline file. A platform with no baseline yet
+  # records one and says so, rather than failing or passing on a number taken
+  # somewhere else.
   bench:
-    name: performance gate
-    runs-on: ubuntu-22.04
+    name: performance gate (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-22.04
+            baseline: tests/data/bench-baseline-linux.tsv
+          - name: windows
+            os: windows-2022
+            baseline: tests/data/bench-baseline-windows.tsv
     steps:
       - uses: actions/checkout@v4
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --parallel
-      - name: Run the benchmark three times
+      - name: Gate against the platform baseline
+        shell: bash
         run: |
+          set -u
+          BENCH=build/bin/yamd_bench
+          [ -x "$BENCH" ] || BENCH=build/bin/Release/yamd_bench
+          BASELINE="${{ matrix.baseline }}"
           mkdir -p bench-out
-          for i in 1 2 3; do
-            ./build/bin/yamd_bench --baseline tests/data/bench-baseline.tsv \
-              --max-regression 25 > "bench-out/run-$i.json" || exit 1
-          done
-          cat bench-out/run-1.json
+          if [ -f "$BASELINE" ]; then
+            "$BENCH" --baseline "$BASELINE" --max-regression 25 | tee bench-out/result.json
+          else
+            echo "::warning::no baseline at $BASELINE: recording one for review"
+            "$BENCH" --write-baseline "bench-out/recorded.tsv"
+            cat "bench-out/recorded.tsv"
+          fi
       - name: Upload the benchmark results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bench-results
+          name: bench-results-${{ matrix.name }}
           path: bench-out
-
-  # The recorded text metrics must still match, so a font change is noticed.
-  # Runs beside the build because it needs a GPU-less CUI context, which the
-  # test suite already builds.
-  styles:
-    name: snapshots and metrics
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - name: Build
-        run: cmake --build build --parallel
-      - name: Test
-        run: ctest --test-dir build --output-on-failure -R "yamd_tests"

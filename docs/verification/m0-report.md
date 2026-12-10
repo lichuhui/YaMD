@@ -19,12 +19,12 @@
 | 最小可用流程 | 以路径启动、画布显示文字、输入字符、原子保存 | 完成 |
 | 测试框架 | `tests/test_framework.c`：登记、断言、逐用例隔离、退出码、`--filter`、`--list`、自检用例 | 完成 |
 | 测试设施（`06` 的 6.3.2 全部 16 项） | `tests/fixtures/`、`tests/test_framework.c`、`src/support/`、`src/shell/ui_cui.c` | 完成 |
-| 基准程序与门禁 | `tools/bench/bench.c`、`tools/bench/gate.c`；基线 `tests/data/bench-baseline.tsv` | 完成 |
+| 基准程序与门禁 | `tools/bench/bench.c`、`tools/bench/gate.c`；基线 `tests/data/bench-baseline-windows.tsv` | 完成 |
 | 数据集生成器 | `tools/dataset/yamd_dataset.c`：D-S、D-M、D-L、D-XL 与 D-P 的六种病态形状 | 完成 |
 | 度量工具链 | `tools/startup/`、`tools/measure/`、`tools/diag/`、`tools/verify/`、内置追踪 `src/support/trace.c` | 完成 |
 | 持续集成 | `.github/workflows/ci.yml`：三个平台、消毒器、性能门禁、样式与度量 | 完成 |
 | 技术验证 | V1 至 V10，见第 4 节 | 完成 |
-| 测试数据 | `tests/data/metrics.tsv`（度量参考）、`tests/data/bench-baseline.tsv`（性能基线） | 完成 |
+| 测试数据 | `tests/data/metrics.tsv`（度量参考）、`tests/data/bench-baseline-windows.tsv`（性能基线） | 完成 |
 
 代码规模：`src/` 约 2,800 行 C，`tests/` 约 2,400 行，`tools/` 约 1,800 行。
 
@@ -214,14 +214,14 @@ Total Test time (real) =   2.12 sec
 |---|---|---|
 | 内置追踪 | `src/support/trace.c`，`--trace` 或 `YAMD_TRACE=1` | 每帧一个 JSON 行，含输入、事务、解析、排版、提交五个时间点 |
 | 基准程序 | `tools/bench/bench.c` | 6 个纯计算用例，输出 JSON |
-| 性能门禁 | `tools/bench/gate.c` | 超过 25% 判失败，恰好 25% 通过；TC-INFRA-005 与 CTest `yamd_bench_gate` 各验一次 |
+| 性能门禁 | `tools/bench/gate.c` | 超过 25% 判失败，恰好 25% 通过；TC-INFRA-005 与 CTest `yamd_bench_gate` 各验一次。基线按平台分开，`tests/data/bench-baseline-windows.tsv` 与 `bench-baseline-linux.tsv`：跨平台的耗时不可比（05 的 5.11） |
 | 启动计时 | `tools/startup/startup.c` | 窗口创建与首帧分开计时；可指定字体与渲染器 |
 | 内存与进程计数 | `tools/measure/measure.c` | `GetProcessMemoryInfo` 读私有工作集与峰值 |
 | OpenGL 启动诊断 | `tools/diag/gldiag.c` | 把窗口创建、像素格式、WGL 上下文与着色器编译分开计时 |
 | 数据集生成 | `tools/dataset/yamd_dataset.c` | 固定种子可复现，CTest `yamd_dataset_repeat` 检查 |
 | 消毒器 | CMake 选项 `YAMD_SANITIZE` | CI 的 `sanitizer` 任务：Windows 用 AddressSanitizer，Linux 用 AddressSanitizer 加 UndefinedBehaviorSanitizer |
 
-基准基线（本机，`tests/data/bench-baseline.tsv`）：
+基准基线（本机，`tests/data/bench-baseline-windows.tsv`）：
 
 ```
 # yamd_bench baseline: case<TAB>microseconds per iteration (median of 5 rounds)
