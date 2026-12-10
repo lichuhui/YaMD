@@ -13,6 +13,7 @@
 #  include <process.h>
 #  include <windows.h>
 #else
+#  include <dirent.h>
 #  include <sys/stat.h>
 #  include <sys/types.h>
 #  include <sys/wait.h>
@@ -225,14 +226,58 @@ int yamd_test_temp_dir(char *out, size_t cap) {
     return -1;
 }
 
+#if !defined(_WIN32)
+/* Removes a directory and everything below it. Returns the number of entries
+ * that could not be removed.
+ *
+ * This used to be `system("rm -rf ...")`, which had three problems: glibc marks
+ * `system` warn_unused_result, so casting the result to void did not silence
+ * -Werror=unused-result on GCC; the path went through a shell, so a directory
+ * name with a quote in it would have run something else; and the call needed a
+ * shell to exist at all. Every result below is checked, which is both what the
+ * attribute asks for and what the return value is for. */
+static int remove_tree(const char *path) {
+    DIR *d = opendir(path);
+    struct dirent *entry;
+    int failed = 0;
+    if (d) {
+        while ((entry = readdir(d)) != NULL) {
+            char child[1024];
+            struct stat st;
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+            if (snprintf(child, sizeof child, "%s/%s", path, entry->d_name) >= (int)sizeof child) {
+                failed++;
+                continue;
+            }
+            if (lstat(child, &st) != 0) {
+                failed++;
+                continue;
+            }
+            if (S_ISDIR(st.st_mode)) failed += remove_tree(child);
+            else if (unlink(child) != 0) failed++;
+        }
+        if (closedir(d) != 0) failed++;
+    }
+    if (rmdir(path) != 0) failed++;
+    return failed;
+}
+#endif
+
 void yamd_test_temp_cleanup(const char *dir) {
 #if defined(_WIN32)
+    /* Windows has no recursive remove in the C library, so the shell is the
+     * shortest correct way; its exit code is checked rather than cast away. */
     char cmd[1024];
+    int rc;
     snprintf(cmd, sizeof cmd, "rmdir /s /q \"%s\"", dir);
-    (void)system(cmd);
+    rc = system(cmd);
+    if (rc != 0) {
+        /* Leaving a temporary directory behind does not fail a test, but it
+         * should be visible when it happens. */
+        fprintf(stderr, "note: could not remove %s (system returned %d)\n", dir, rc);
+    }
 #else
-    char cmd[1024];
-    snprintf(cmd, sizeof cmd, "rm -rf \"%s\"", dir);
-    (void)system(cmd);
+    int failed = remove_tree(dir);
+    if (failed != 0) fprintf(stderr, "note: %d entries of %s could not be removed\n", failed, dir);
 #endif
 }

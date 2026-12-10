@@ -16,19 +16,19 @@
 
 /* ---- the disk implementation ---- */
 
+#if !defined(_WIN32)
+/* Maps errno to YaMD's result. Windows reports failures through the Win32 API
+ * rather than errno, so this is only built where it is used: as a static
+ * function nothing calls it there, which -Wunused-function rightly reports. */
 static yamd_fs_result disk_errno_result(int e) {
-#if defined(_WIN32)
-    (void)e;
-    return YAMD_FS_IO;
-#else
     switch (e) {
     case ENOENT: return YAMD_FS_NOT_FOUND;
     case EACCES: case EPERM: case EROFS: return YAMD_FS_ACCESS;
     case ENOSPC: return YAMD_FS_NO_SPACE;
     default: return YAMD_FS_IO;
     }
-#endif
 }
+#endif
 
 static yamd_fs_result disk_read_file(void *user, const char *path, char **out, size_t *len) {
     FILE *f;
