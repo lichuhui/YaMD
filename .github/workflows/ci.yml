@@ -79,7 +79,8 @@ jobs:
         run: |
           log=build/Testing/Temporary/LastTest.log
           [ -f "$log" ] || exit 0
-          msg=$(grep -a -E "FAIL|Failed|ERROR: AddressSanitizer|SUMMARY: AddressSanitizer|runtime error|LeakSanitizer|TC-[A-Z]|Test #[0-9]" "$log" | tail -n 40)
+          msg=$(grep -a -E "LeakSanitizer|AddressSanitizer|runtime error|Direct leak|Indirect leak|allocated from|#[0-9]+ 0x|FAIL|Failed|Test #[0-9]" "$log" | tail -n 60 | cut -c1-180)
+          msg=${msg:0:3500}
           msg=${msg//'%'/'%25'}
           msg=${msg//$'\n'/'%0A'}
           echo "::error title=ctest log::$msg"
@@ -127,7 +128,8 @@ jobs:
         run: |
           log=build/Testing/Temporary/LastTest.log
           [ -f "$log" ] || exit 0
-          msg=$(grep -a -E "FAIL|Failed|ERROR: AddressSanitizer|SUMMARY: AddressSanitizer|runtime error|LeakSanitizer|TC-[A-Z]|Test #[0-9]" "$log" | tail -n 40)
+          msg=$(grep -a -E "LeakSanitizer|AddressSanitizer|runtime error|Direct leak|Indirect leak|allocated from|#[0-9]+ 0x|FAIL|Failed|Test #[0-9]" "$log" | tail -n 60 | cut -c1-180)
+          msg=${msg:0:3500}
           msg=${msg//'%'/'%25'}
           msg=${msg//$'\n'/'%0A'}
           echo "::error title=ctest log::$msg"
