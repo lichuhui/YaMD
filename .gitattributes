@@ -1,0 +1,5 @@
+# Encoding fixtures are byte sequences, not text: Git must not convert them.
+tests/data/encoding/** -text
+
+# Unicode test data is line-oriented and must stay LF on every platform.
+tests/data/GraphemeBreakTest.txt text eol=lf

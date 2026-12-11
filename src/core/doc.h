@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/encoding.h"
+
 typedef enum yamd_eol {
     YAMD_EOL_LF = 0,     /* \n */
     YAMD_EOL_CRLF,       /* \r\n */
@@ -32,7 +34,8 @@ typedef struct yamd_doc {
     size_t caret;        /* byte offset; always a character boundary */
     size_t anchor;       /* the other end of the selection; == caret when none */
     int modified;        /* changed since the last save */
-    int bom;             /* the file had a byte order mark */
+    int bom;             /* the file had a UTF-8 byte order mark */
+    yamd_encoding encoding; /* the file's encoding, preserved on save */
     yamd_eol eol;        /* the file's newline style, preserved on save */
     char *path;          /* absolute path, or NULL for a new document */
 

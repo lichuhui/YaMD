@@ -1,6 +1,6 @@
-/* File services for the M0 flow: read, and save by atomic replacement
- * (docs/04 §4.7.2, docs/05 NFR-STAB-009). The full service — encodings beyond
- * UTF-8, recovery snapshots, external-change checks — arrives in M5.
+/* File services: read, encode, and save by atomic replacement
+ * (docs/04 §4.7.2, docs/05 NFR-STAB-009, NFR-COMPAT-008). Recovery snapshots
+ * and external-change checks arrive in M5.
  *
  * All access goes through a small file-system interface so that tests can
  * replace the disk with a memory stand-in and inject write failures
@@ -42,10 +42,14 @@ yamd_fs *yamd_fs_disk_mutable(void);
 /* Installs a replacement, returning the previous one. NULL restores the disk. */
 const yamd_fs *yamd_fs_set(const yamd_fs *fs);
 
-/* Reads a file into the document. Strips a UTF-8 BOM and records it, detects the
- * newline style, and validates UTF-8. Returns false and writes a message to
- * `err` when the file cannot be read or is not UTF-8. */
+/* Reads a file into the document. A UTF-8 BOM is stripped and recorded; UTF-8
+ * is tried first, then GB18030, Big5 and Shift_JIS (the order is the best a
+ * detector without the user's choice can do). The newline style is recorded. */
 int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap);
+
+/* Reads a file with a known encoding; used when the caller chooses one. */
+int yamd_file_open_encoding(yamd_doc *doc, const char *path, yamd_encoding encoding,
+                            char *err, size_t err_cap);
 
 /* Writes the document: same directory temporary file, then replace. Returns
  * false and writes a message to `err` on failure, leaving the original intact. */

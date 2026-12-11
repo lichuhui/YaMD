@@ -1,7 +1,7 @@
-/* File cases for M0: reading, the BOM, newline style, and the atomic save that
- * keeps the original intact when a write fails (docs/04 §4.7.2,
- * docs/05 NFR-STAB-009). The recovery snapshot, external-change detection and
- * encodings beyond UTF-8 are M5's (docs/06 §6.5.6).
+/* File cases: reading, the BOM, newline style, the atomic save that keeps the
+ * original intact when a write fails (docs/04 §4.7.2, docs/05 NFR-STAB-009),
+ * and the M1 encoding round trip (TC-TXT-014, NFR-COMPAT-008). Recovery
+ * snapshots and external-change detection are M5's.
  */
 #include "test.h"
 
@@ -9,6 +9,8 @@
 #include "fixtures/fixture_memfs.h"
 #include "service/file.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void case_round_trip(void) {
@@ -123,13 +125,96 @@ static void case_failed_replace_cleans_up(void) {
     yamd_memfs_reset();
 }
 
+
+static char *read_all_bytes(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    char *buf;
+    long size;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    size = ftell(f);
+    if (size < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    buf = (char *)malloc((size_t)size + 1);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)size, f) != (size_t)size) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    buf[size] = '\0';
+    *out_len = (size_t)size;
+    return buf;
+}
+
+/* TC-TXT-014: a file in each supported non-UTF-8 encoding opens to the same
+ * text and saves back to the same bytes. */
+static void case_encoding_roundtrip(void) {
+    static const struct {
+        const char *file;
+        yamd_encoding encoding;
+        const char *needle;
+    } cases[] = {
+        { "gb18030.txt", YAMD_ENC_GB18030, "你好" },
+        { "big5.txt", YAMD_ENC_BIG5, "測試" },
+        { "shift_jis.txt", YAMD_ENC_SHIFT_JIS, "日本語" }
+    };
+    char dir[512], err[256];
+    size_t i;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char src[1024], dst[1024];
+        size_t src_len = 0, saved_len = 0;
+        char *src_data, *saved;
+        yamd_doc doc;
+        FILE *f;
+
+        snprintf(src, sizeof src, "%s/encoding/%s", YAMD_TEST_DATA_DIR, cases[i].file);
+        snprintf(dst, sizeof dst, "%s/%s", dir, cases[i].file);
+        src_data = read_all_bytes(src, &src_len);
+        YAMD_CHECK(src_data != NULL);
+        if (!src_data) continue;
+        f = fopen(dst, "wb");
+        YAMD_CHECK(f != NULL);
+        if (!f) {
+            free(src_data);
+            continue;
+        }
+        YAMD_CHECK_INT(fwrite(src_data, 1, src_len, f), src_len);
+        fclose(f);
+
+        yamd_doc_init(&doc);
+        YAMD_CHECK(yamd_file_open_encoding(&doc, dst, cases[i].encoding, err, sizeof err));
+        YAMD_CHECK_INT(doc.encoding, cases[i].encoding);
+        YAMD_CHECK_INT(doc.bom, 0);
+        YAMD_CHECK(doc.len > 0);
+        YAMD_CHECK(strstr(yamd_doc_text(&doc), cases[i].needle) != NULL);
+        if (!yamd_file_save(&doc, err, sizeof err)) {
+            yamd_test_fail(__FILE__, __LINE__, "yamd_file_save", "%s: %s", cases[i].file, err);
+            free(src_data);
+            yamd_doc_free(&doc);
+            continue;
+        }
+        saved = read_all_bytes(dst, &saved_len);
+        YAMD_CHECK(saved != NULL);
+        YAMD_CHECK_INT(saved_len, src_len);
+        if (saved && saved_len == src_len) YAMD_CHECK_MEM(saved, src_data, src_len);
+        free(saved);
+        free(src_data);
+        yamd_doc_free(&doc);
+    }
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
     { "TC-FILE-M0-003", "不存在的文件：读取失败并给出原因", 1, case_missing_file },
     { "TC-FILE-M0-004", "写入失败：原文件不变，文档保持未保存状态", 1, case_failed_save_keeps_original },
     { "TC-FILE-M0-005", "文件名：从任意路径取出基名", 1, case_base_name },
-    { "TC-FILE-M0-006", "替换失败：不留下临时文件，原文件不变", 1, case_failed_replace_cleans_up }
+    { "TC-FILE-M0-006", "替换失败：不留下临时文件，原文件不变", 1, case_failed_replace_cleans_up },
+    { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip }
 };
 
 const yamd_test_suite yamd_suite_file = { "file", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

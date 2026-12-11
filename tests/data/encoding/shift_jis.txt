@@ -1,0 +1,3 @@
+YaMD encoding test
+line1: ‚±‚ñ‚É‚¿‚Í¢ŠE
+line2: “ú–{Œê

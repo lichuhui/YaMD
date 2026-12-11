@@ -1,0 +1,3 @@
+YaMD encoding test
+line1: ÄãºÃ, ÊÀ½ç
+line2: ²âÊÔ

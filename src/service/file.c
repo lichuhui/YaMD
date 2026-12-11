@@ -1,5 +1,6 @@
 #include "service/file.h"
 #include "core/text_util.h"
+#include "core/utf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,35 +141,8 @@ static const char *result_text(yamd_fs_result r) {
     }
 }
 
-int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
-    char *data = NULL;
-    size_t len = 0, offset = 0;
-    int bom = 0;
-    yamd_fs_result r;
-
-    if (!path || !path[0]) {
-        if (err) snprintf(err, err_cap, "no path given");
-        return 0;
-    }
-    /* The caller supplies an initialised document (see core/doc.h); opening
-     * replaces its contents, so a re-open does not keep the previous file. */
-    r = g_active->read_file(g_active->user, path, &data, &len);
-    if (r != YAMD_FS_OK) {
-        if (err) snprintf(err, err_cap, "cannot read %s: %s", path, result_text(r));
-        return 0;
-    }
-    if (len >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB &&
-        (unsigned char)data[2] == 0xBF) {
-        bom = 1;
-        offset = 3;
-    }
-    if (!yamd_doc_set_text(doc, data + offset, len - offset)) {
-        free(data);
-        if (err) snprintf(err, err_cap, "%s is not valid UTF-8", path);
-        return 0;
-    }
-    free(data);
-    doc->bom = bom;
+/* Shared tail of opening: the document is already UTF-8. */
+static int finish_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
     doc->eol = yamd_text_detect_eol(yamd_doc_text(doc), doc->len);
     /* Opening puts the caret at the end: the M0 flow is "open a file, type,
      * save" and docs/06 TC-INFRA-007 expects the typed character at the end.
@@ -183,28 +157,144 @@ int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
     return 1;
 }
 
+static int open_utf8_data(yamd_doc *doc, const char *path, const char *data, size_t len,
+                          char *err, size_t err_cap) {
+    size_t offset = 0;
+    int bom = 0;
+    if (len >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB &&
+        (unsigned char)data[2] == 0xBF) {
+        bom = 1;
+        offset = 3;
+    }
+    if (!yamd_doc_set_text(doc, data + offset, len - offset)) {
+        if (err) snprintf(err, err_cap, "%s is not valid UTF-8", path);
+        return 0;
+    }
+    doc->encoding = YAMD_ENC_UTF8;
+    doc->bom = bom;
+    return finish_open(doc, path, err, err_cap);
+}
+
+static int open_encoded_data(yamd_doc *doc, const char *path, const char *data, size_t len,
+                             yamd_encoding encoding, char *err, size_t err_cap) {
+    char *utf8 = NULL;
+    size_t utf8_len = 0;
+    if (!yamd_encoding_decode(encoding, data, len, &utf8, &utf8_len)) {
+        if (err) snprintf(err, err_cap, "%s is not valid %s", path, yamd_encoding_name(encoding));
+        return 0;
+    }
+    if (!yamd_doc_set_text(doc, utf8, utf8_len)) {
+        free(utf8);
+        if (err) snprintf(err, err_cap, "out of memory");
+        return 0;
+    }
+    free(utf8);
+    doc->encoding = encoding;
+    doc->bom = 0;
+    return finish_open(doc, path, err, err_cap);
+}
+
+static int open_data(yamd_doc *doc, const char *path, const char *data, size_t len,
+                     yamd_encoding encoding, char *err, size_t err_cap) {
+    if (encoding == YAMD_ENC_UTF8) return open_utf8_data(doc, path, data, len, err, err_cap);
+    return open_encoded_data(doc, path, data, len, encoding, err, err_cap);
+}
+
+int yamd_file_open_encoding(yamd_doc *doc, const char *path, yamd_encoding encoding,
+                            char *err, size_t err_cap) {
+    char *data = NULL;
+    size_t len = 0;
+    yamd_fs_result r;
+
+    if (!path || !path[0]) {
+        if (err) snprintf(err, err_cap, "no path given");
+        return 0;
+    }
+    r = g_active->read_file(g_active->user, path, &data, &len);
+    if (r != YAMD_FS_OK) {
+        if (err) snprintf(err, err_cap, "cannot read %s: %s", path, result_text(r));
+        return 0;
+    }
+    {
+        int ok = open_data(doc, path, data, len, encoding, err, err_cap);
+        free(data);
+        return ok;
+    }
+}
+
+int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
+    static const yamd_encoding k_fallbacks[] = {
+        YAMD_ENC_GB18030, YAMD_ENC_BIG5, YAMD_ENC_SHIFT_JIS
+    };
+    char *data = NULL;
+    size_t len = 0;
+    yamd_fs_result r;
+    size_t i;
+
+    if (!path || !path[0]) {
+        if (err) snprintf(err, err_cap, "no path given");
+        return 0;
+    }
+    r = g_active->read_file(g_active->user, path, &data, &len);
+    if (r != YAMD_FS_OK) {
+        if (err) snprintf(err, err_cap, "cannot read %s: %s", path, result_text(r));
+        return 0;
+    }
+    if (len >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB &&
+        (unsigned char)data[2] == 0xBF) {
+        int ok = open_utf8_data(doc, path, data, len, err, err_cap);
+        free(data);
+        return ok;
+    }
+    if (yamd_utf8_valid(data, len)) {
+        int ok = open_utf8_data(doc, path, data, len, err, err_cap);
+        free(data);
+        return ok;
+    }
+    for (i = 0; i < sizeof k_fallbacks / sizeof k_fallbacks[0]; i++) {
+        char *utf8 = NULL;
+        size_t utf8_len = 0;
+        if (yamd_encoding_decode(k_fallbacks[i], data, len, &utf8, &utf8_len)) {
+            int ok;
+            free(utf8);
+            ok = open_encoded_data(doc, path, data, len, k_fallbacks[i], err, err_cap);
+            free(data);
+            return ok;
+        }
+    }
+    free(data);
+    if (err) snprintf(err, err_cap, "%s is not UTF-8, GB18030, Big5 or Shift_JIS", path);
+    return 0;
+}
+
 int yamd_file_save(yamd_doc *doc, char *err, size_t err_cap) {
     char temp[1024];
+    char *encoded = NULL;
+    size_t encoded_len = 0;
     yamd_fs_result r;
-    size_t write_len;
 
     if (!doc->path) {
         if (err) snprintf(err, err_cap, "the document has no path");
         return 0;
     }
-    /* The BOM is restored on the way out so an untouched file round trips byte for byte. */
-    write_len = doc->len;
+    if (!yamd_encoding_encode(doc->encoding, yamd_doc_text(doc), doc->len, &encoded, &encoded_len)) {
+        if (err)
+            snprintf(err, err_cap, "cannot encode %s as %s: a character has no mapping",
+                     doc->path, yamd_encoding_name(doc->encoding));
+        return 0;
+    }
     {
         char *payload;
         size_t offset = 0;
-        payload = (char *)malloc(write_len + 3);
+        size_t payload_len = encoded_len + (doc->bom ? 3u : 0u);
+        payload = (char *)malloc(payload_len ? payload_len : 1);
         if (!payload) {
+            free(encoded);
             if (err) snprintf(err, err_cap, "out of memory");
             return 0;
         }
         if (doc->bom) {
 #if defined(_WIN32)
-            /* char is signed there, so the BOM is written through an unsigned view. */
             unsigned char *bytes = (unsigned char *)payload;
             bytes[0] = 0xEFu;
             bytes[1] = 0xBBu;
@@ -216,8 +306,9 @@ int yamd_file_save(yamd_doc *doc, char *err, size_t err_cap) {
 #endif
             offset = 3;
         }
-        if (write_len) memcpy(payload + offset, yamd_doc_text(doc), write_len);
-        r = g_active->write_temp(g_active->user, doc->path, payload, write_len + offset, temp, sizeof temp);
+        if (encoded_len) memcpy(payload + offset, encoded, encoded_len);
+        free(encoded);
+        r = g_active->write_temp(g_active->user, doc->path, payload, payload_len, temp, sizeof temp);
         free(payload);
     }
     if (r != YAMD_FS_OK) {

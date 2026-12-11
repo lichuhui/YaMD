@@ -99,6 +99,7 @@ add_library(yamd_core STATIC
     src/core/version.c
     src/core/utf8.c
     src/core/grapheme.c
+    src/core/encoding.c
     src/core/text_util.c
     src/core/doc.c
     src/support/arena.c
@@ -109,6 +110,11 @@ add_library(yamd_core STATIC
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)
+# Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.
+if(NOT WIN32)
+    find_package(Iconv REQUIRED)
+    target_link_libraries(yamd_core PUBLIC Iconv::Iconv)
+endif()
 
 # The command line, parsed before any window exists.
 add_library(yamd_cli STATIC

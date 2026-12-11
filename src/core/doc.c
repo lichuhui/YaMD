@@ -590,6 +590,7 @@ static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *te
 void yamd_doc_init(yamd_doc *doc) {
     memset(doc, 0, sizeof *doc);
     doc->eol = YAMD_EOL_LF;
+    doc->encoding = YAMD_ENC_UTF8;
     doc->undo_limit_steps = 2000;
     doc->undo_limit_bytes = 32u * 1024u * 1024u;
 }
