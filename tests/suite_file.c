@@ -208,6 +208,126 @@ static void case_encoding_roundtrip(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* Rewrites LF bytes to the requested newline without touching any other
+ * byte. All supported encodings are ASCII-compatible at 0x0A, so the encoded
+ * sample keeps its characters and only its line breaks change. */
+static char *rewrite_newlines(const char *src, size_t src_len, const char *eol,
+                              size_t eol_len, size_t *out_len) {
+    size_t breaks = 0, i, at = 0;
+    char *out;
+
+    for (i = 0; i < src_len; i++)
+        if (src[i] == '\n') breaks++;
+    out = (char *)malloc(src_len + breaks * (eol_len - 1) + 1);
+    if (!out) return NULL;
+    for (i = 0; i < src_len; i++) {
+        if (src[i] == '\n') {
+            memcpy(out + at, eol, eol_len);
+            at += eol_len;
+        } else {
+            out[at++] = src[i];
+        }
+    }
+    out[at] = '\0';
+    *out_len = at;
+    return out;
+}
+
+/* AC-M1-5: open, save without editing, and compare every byte for each
+ * supported encoding and each newline style. */
+static void case_eol_roundtrip(void) {
+    static const struct {
+        yamd_encoding encoding;
+        const char *file;      /* NULL means the inline UTF-8 sample */
+        const char *needle;
+    } encodings[] = {
+        { YAMD_ENC_UTF8, NULL, "你好" },
+        { YAMD_ENC_GB18030, "gb18030.txt", "你好" },
+        { YAMD_ENC_BIG5, "big5.txt", "測試" },
+        { YAMD_ENC_SHIFT_JIS, "shift_jis.txt", "日本語" }
+    };
+    static const struct {
+        const char *name;
+        const char *bytes;
+        size_t len;
+        yamd_eol eol;
+    } eols[] = {
+        { "LF", "\n", 1, YAMD_EOL_LF },
+        { "CRLF", "\r\n", 2, YAMD_EOL_CRLF },
+        { "CR", "\r", 1, YAMD_EOL_CR }
+    };
+    static const char kInlineUtf8[] = "YaMD encoding test\nline1: 你好\nline2: 测试\n";
+    char dir[512], err[256];
+    size_t ei, ni;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    for (ei = 0; ei < sizeof encodings / sizeof encodings[0]; ei++) {
+        char *src_data = NULL;
+        size_t src_len = 0;
+
+        if (encodings[ei].file) {
+            char src[1024];
+            snprintf(src, sizeof src, "%s/encoding/%s",
+                     YAMD_TEST_DATA_DIR, encodings[ei].file);
+            src_data = read_all_bytes(src, &src_len);
+        } else {
+            src_len = sizeof kInlineUtf8 - 1;
+            src_data = (char *)malloc(src_len + 1);
+            if (src_data) {
+                memcpy(src_data, kInlineUtf8, src_len);
+                src_data[src_len] = '\0';
+            }
+        }
+        YAMD_CHECK(src_data != NULL);
+        if (!src_data) continue;
+
+        for (ni = 0; ni < sizeof eols / sizeof eols[0]; ni++) {
+            char path[600];
+            char *variant, *saved;
+            size_t variant_len = 0, saved_len = 0;
+            yamd_doc doc;
+            FILE *f;
+
+            variant = rewrite_newlines(src_data, src_len, eols[ni].bytes,
+                                       eols[ni].len, &variant_len);
+            YAMD_CHECK(variant != NULL);
+            if (!variant) continue;
+            snprintf(path, sizeof path, "%s/%s-%s.md", dir,
+                     yamd_encoding_name(encodings[ei].encoding), eols[ni].name);
+            f = fopen(path, "wb");
+            YAMD_CHECK(f != NULL);
+            if (!f) {
+                free(variant);
+                continue;
+            }
+            YAMD_CHECK_INT(fwrite(variant, 1, variant_len, f), variant_len);
+            fclose(f);
+
+            yamd_doc_init(&doc);
+            YAMD_CHECK(yamd_file_open_encoding(&doc, path, encodings[ei].encoding,
+                                               err, sizeof err));
+            YAMD_CHECK_INT(doc.encoding, encodings[ei].encoding);
+            YAMD_CHECK_INT(doc.bom, 0);
+            YAMD_CHECK_INT(doc.eol, eols[ni].eol);
+            YAMD_CHECK_INT(doc.modified, 0);
+            YAMD_CHECK(strstr(yamd_doc_text(&doc), encodings[ei].needle) != NULL);
+            YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+            YAMD_CHECK_INT(doc.modified, 0);
+
+            saved = read_all_bytes(path, &saved_len);
+            YAMD_CHECK(saved != NULL);
+            YAMD_CHECK_INT(saved_len, variant_len);
+            if (saved && saved_len == variant_len)
+                YAMD_CHECK_MEM(saved, variant, variant_len);
+            free(saved);
+            yamd_doc_free(&doc);
+            free(variant);
+        }
+        free(src_data);
+    }
+    yamd_test_temp_cleanup(dir);
+}
+
 /* Encoding edges the round-trip case does not need: names, empty input, and
  * the strict failures that keep an unmappable character from being replaced. */
 static void case_encoding_errors(void) {
@@ -385,6 +505,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-005", "文件名：从任意路径取出基名", 1, case_base_name },
     { "TC-FILE-M0-006", "替换失败：不留下临时文件，原文件不变", 1, case_failed_replace_cleans_up },
     { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip },
+    { "TC-TXT-014-EOL", "无修改往返：四种编码 × LF/CRLF/CR 逐字节一致", 1, case_eol_roundtrip },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom }
 };

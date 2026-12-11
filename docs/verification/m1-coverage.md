@@ -10,7 +10,7 @@
 ## 工具与命令
 
 Clang 23.1.7 + LLVM 源覆盖率（`-fprofile-instr-generate -fcoverage-mapping`），Debug 构建，
-运行完整的 `yamd_tests`（65 cases、856 checks），不包含单独的 10M fuzz 可执行文件。
+运行完整的 `yamd_tests`（66 cases、1029 checks），不包含单独的 10M fuzz 可执行文件。
 
 ```
 cmake -S . -B build-cov -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug \
@@ -71,6 +71,9 @@ AC-M1-4 的原文是"`text` 与 `model` 模块的行覆盖率不低于 90%，分
 `encoding.c` 也接入了同样的测试钩子 `yamd_encoding_test_fail_alloc_after`。
 `TC-TXT-014-OOM` 失败 UTF-8 副本、空输入的非 UTF-8 缓冲区、宽字符缓冲区、UTF-8 输出缓冲区、
 编码输出缓冲区以及回读校验缓冲区，检查每次失败后 `*out` 仍为空、部分缓冲区被释放。
+
+`TC-TXT-014-EOL` 另外覆盖 AC-M1-5：UTF-8、GB18030、Big5、Shift_JIS 与
+LF/CRLF/CR 的 12 组组合，打开后不修改直接保存，再逐字节比较。
 
 ## 剩余缺口
 
