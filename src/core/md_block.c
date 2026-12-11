@@ -692,6 +692,27 @@ static int md_admonition_kind(const md_parser *p) {
     return 0;
 }
 
+static int md_start_toc(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->next_nonspace;
+    size_t k;
+    yamd_md_node *node;
+    if (!p->doc->options.toc || p->indent >= 4) return 0;
+    if (i + 5 > p->line_end || src[i] != '[') return 0;
+    if (!md_starts_ci(src, p->line_end, i + 1, "toc")) return 0;
+    if (src[i + 4] != ']') return 0;
+    k = i + 5;
+    while (k < p->line_end && (src[k] == ' ' || src[k] == '\t')) k++;
+    if (k < p->line_end) return 0;
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_TOC, i);
+    if (!node) return -1;
+    node->end = p->next_line;
+    md_finalize(p, node);
+    p->pos = p->line_end;
+    return 2;
+}
+
 static int md_start_footnote_def(md_parser *p) {
     const char *src = p->doc->source;
     size_t i = p->next_nonspace;
@@ -1386,6 +1407,7 @@ static int md_maybe_special(const md_parser *p) {
 static int md_try_starts(md_parser *p, yamd_md_node *container) {
     int result;
     if ((result = md_start_front_matter(p)) != 0) return result;
+    if ((result = md_start_toc(p)) != 0) return result;
     if ((result = md_start_footnote_def(p)) != 0) return result;
     if ((result = md_start_block_quote(p)) != 0) return result;
     if ((result = md_start_atx_heading(p)) != 0) return result;
@@ -1488,7 +1510,10 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
 static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
-        if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER) continue;
+        if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER ||
+            child->type == YAMD_MD_TOC) {
+            continue;
+        }
         if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING ||
             child->type == YAMD_MD_FOOTNOTE_DEF) {
             size_t consumed = child->inline_offset;
@@ -1507,6 +1532,7 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
                 p->doc->failed = 1;
                 return;
             }
+            if (child->type == YAMD_MD_HEADING) md_assign_heading_anchor(p, child);
         } else {
             md_walk_inlines(p, child);
         }

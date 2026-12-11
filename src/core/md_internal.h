@@ -39,6 +39,11 @@ struct md_ref {
     struct md_ref *next;
 };
 
+struct md_slug {
+    char *text;
+    struct md_slug *next;
+};
+
 struct md_footnote {
     char *label;
     yamd_md_node *node;
@@ -54,6 +59,7 @@ struct yamd_md_document {
     struct md_ref *refs;
     struct md_footnote *footnotes;
     struct md_footnote *footnotes_tail;
+    struct md_slug *slugs;
     int failed;
 };
 
@@ -155,5 +161,8 @@ void md_register_footnote(md_parser *parser, yamd_md_node *node, const char *lab
                           size_t label_len);
 const struct md_footnote *md_lookup_footnote(const yamd_md_document *doc, const char *label);
 int md_footnote_number(const yamd_md_document *doc, const char *label);
+
+/* Assigns a unique anchor to a heading after its inlines are parsed. */
+void md_assign_heading_anchor(md_parser *parser, yamd_md_node *heading);
 
 #endif /* YAMD_CORE_MD_INTERNAL_H */

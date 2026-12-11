@@ -340,6 +340,7 @@ void yamd_md_options_typora(yamd_md_options *options) {
     options->superscript = 1;
     options->emoji = 1;
     options->footnotes = 1;
+    options->toc = 1;
 }
 
 /* ---- footnotes ---- */
@@ -386,6 +387,103 @@ int md_footnote_number(const yamd_md_document *doc, const char *label) {
     return 0;
 }
 
+static void md_collect_plain_text(const yamd_md_node *node, yamd_md_buf *out) {
+    const yamd_md_node *child;
+    if (node->type == YAMD_MD_TEXT || node->type == YAMD_MD_CODE) {
+        yamd_md_buf_append(out, node->literal ? node->literal : "", node->literal_len);
+        return;
+    }
+    if (node->type == YAMD_MD_SOFTBREAK || node->type == YAMD_MD_LINEBREAK) {
+        md_buf_putc(out, ' ');
+        return;
+    }
+    if (node->type == YAMD_MD_FOOTNOTE_REF) return;
+    for (child = node->first_child; child; child = child->next) {
+        md_collect_plain_text(child, out);
+    }
+}
+
+void md_assign_heading_anchor(md_parser *parser, yamd_md_node *heading) {
+    yamd_md_document *doc = parser->doc;
+    yamd_md_buf plain;
+    yamd_md_buf slug;
+    size_t i;
+    char *result;
+    struct md_slug *entry;
+
+    if (!heading || heading->anchor || !parser->doc->options.toc) return;
+    yamd_md_buf_init(&plain);
+    md_collect_plain_text(heading, &plain);
+    yamd_md_buf_init(&slug);
+    for (i = 0; i < plain.len; i++) {
+        unsigned char c = (unsigned char)plain.data[i];
+        if (c >= 0x80) {
+            md_buf_putc(&slug, (char)c);
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            md_buf_putc(&slug, (char)c);
+        } else if (c >= 'A' && c <= 'Z') {
+            md_buf_putc(&slug, (char)(c + ('a' - 'A')));
+        } else if (c == ' ' || c == '\t' || c == '-') {
+            if (slug.len > 0 && slug.data[slug.len - 1] != '-') md_buf_putc(&slug, '-');
+        }
+    }
+    while (slug.len > 0 && slug.data[slug.len - 1] == '-') slug.len--;
+    if (slug.len == 0) yamd_md_buf_puts(&slug, "section");
+    if (!slug.data) {
+        yamd_md_buf_free(&plain);
+        return;
+    }
+    result = md_arena_strndup(&doc->arena, slug.data, slug.len);
+    if (!result) {
+        doc->failed = 1;
+        yamd_md_buf_free(&plain);
+        yamd_md_buf_free(&slug);
+        return;
+    }
+    {
+        char *base = result;
+        int suffix = 1;
+        for (;;) {
+            struct md_slug *used = doc->slugs;
+            int found = 0;
+            char number[24];
+            int n;
+            char *candidate;
+            while (used) {
+                if (strcmp(used->text, result) == 0) {
+                    found = 1;
+                    break;
+                }
+                used = used->next;
+            }
+            if (!found) break;
+            n = snprintf(number, sizeof number, "-%d", suffix++);
+            if (n < 0) break;
+            candidate = (char *)md_arena_alloc(&doc->arena,
+                                               strlen(base) + (size_t)n + 1);
+            if (!candidate) {
+                doc->failed = 1;
+                break;
+            }
+            memcpy(candidate, base, strlen(base));
+            memcpy(candidate + strlen(base), number, (size_t)n);
+            candidate[strlen(base) + (size_t)n] = '\0';
+            result = candidate;
+        }
+    }
+    heading->anchor = result;
+    entry = (struct md_slug *)md_arena_alloc(&doc->arena, sizeof *entry);
+    if (entry) {
+        entry->text = result;
+        entry->next = doc->slugs;
+        doc->slugs = entry;
+    } else {
+        doc->failed = 1;
+    }
+    yamd_md_buf_free(&plain);
+    yamd_md_buf_free(&slug);
+}
+
 /* ---- document ---- */
 
 yamd_md_node *yamd_md_root(yamd_md_document *doc) {
@@ -409,6 +507,7 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_THEMATIC_BREAK: return "thematic_break";
     case YAMD_MD_FRONT_MATTER: return "front_matter";
     case YAMD_MD_FOOTNOTE_DEF: return "footnote_def";
+    case YAMD_MD_TOC: return "toc";
     case YAMD_MD_TABLE: return "table";
     case YAMD_MD_TABLE_ROW: return "table_row";
     case YAMD_MD_TABLE_CELL: return "table_cell";

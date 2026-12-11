@@ -4,9 +4,12 @@
  */
 #include "core/md_internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static int g_tagfilter;
+static const yamd_md_node **g_headings;
+static size_t g_heading_count;
 
 static int md_tagfilter_at(const char *s, size_t len, size_t i) {
     static const char *const tags[] = { "title", "textarea", "style", "xmp", "iframe",
@@ -246,6 +249,81 @@ static void md_render_item(const yamd_md_node *node, yamd_md_buf *out) {
     yamd_md_buf_free(&inner);
 }
 
+static void md_collect_headings(const yamd_md_node *node, const yamd_md_node ***items,
+                                size_t *count, size_t *cap) {
+    const yamd_md_node *child;
+    for (child = node->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_HEADING) {
+            if (*count == *cap) {
+                size_t next = *cap ? *cap * 2 : 16;
+                const yamd_md_node **grown =
+                    (const yamd_md_node **)realloc((void *)*items, next * sizeof *grown);
+                if (!grown) return;
+                *items = grown;
+                *cap = next;
+            }
+            (*items)[(*count)++] = child;
+        } else if (child->type == YAMD_MD_BLOCK_QUOTE || child->type == YAMD_MD_LIST ||
+                   child->type == YAMD_MD_ITEM) {
+            md_collect_headings(child, items, count, cap);
+        }
+    }
+}
+
+static void md_heading_text(const yamd_md_node *node, yamd_md_buf *out) {
+    const yamd_md_node *child;
+    if (node->type == YAMD_MD_TEXT || node->type == YAMD_MD_CODE) {
+        yamd_md_buf_append(out, node->literal ? node->literal : "", node->literal_len);
+        return;
+    }
+    if (node->type == YAMD_MD_SOFTBREAK || node->type == YAMD_MD_LINEBREAK) {
+        md_buf_putc(out, ' ');
+        return;
+    }
+    if (node->type == YAMD_MD_FOOTNOTE_REF) return;
+    for (child = node->first_child; child; child = child->next) md_heading_text(child, out);
+}
+
+static void md_render_toc_level(yamd_md_buf *out, size_t *index, int level) {
+    yamd_md_buf_puts(out, "<ul>");
+    md_buf_putc(out, 10);
+    while (*index < g_heading_count) {
+        const yamd_md_node *heading = g_headings[*index];
+        if (heading->level < level) break;
+        if (heading->level > level) {
+            md_render_toc_level(out, index, heading->level);
+            continue;
+        }
+        yamd_md_buf_puts(out, "<li><a href=\"#");
+        md_buf_put_escaped_html(out, heading->anchor ? heading->anchor : "section",
+                                strlen(heading->anchor ? heading->anchor : "section"));
+        yamd_md_buf_puts(out, "\">");
+        {
+            yamd_md_buf text;
+            yamd_md_buf_init(&text);
+            md_heading_text(heading, &text);
+            md_buf_put_escaped_html(out, text.data ? text.data : "", text.len);
+            yamd_md_buf_free(&text);
+        }
+        yamd_md_buf_puts(out, "</a>");
+        (*index)++;
+        if (*index < g_heading_count && g_headings[*index]->level > level) {
+            md_buf_putc(out, 10);
+            md_render_toc_level(out, index, g_headings[*index]->level);
+        }
+        yamd_md_buf_puts(out, "</li>");
+        md_buf_putc(out, 10);
+    }
+    yamd_md_buf_puts(out, "</ul>");
+    md_buf_putc(out, 10);
+}
+
+static void md_render_toc(yamd_md_buf *out) {
+    size_t index = 0;
+    if (g_heading_count == 0) return;
+    md_render_toc_level(out, &index, g_headings[0]->level);
+}
+
 static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     switch (node->type) {
     case YAMD_MD_PARAGRAPH:
@@ -256,11 +334,17 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     case YAMD_MD_HEADING:
         yamd_md_buf_puts(out, "<h");
         md_buf_put_uint(out, (unsigned int)node->level);
+        if (node->anchor) {
+            yamd_md_buf_puts(out, " id=\"");
+            md_buf_put_escaped_html(out, node->anchor, strlen(node->anchor));
+            md_buf_putc(out, '"');
+        }
         md_buf_putc(out, '>');
         md_render_inlines(node, out);
         yamd_md_buf_puts(out, "</h");
         md_buf_put_uint(out, (unsigned int)node->level);
-        yamd_md_buf_puts(out, ">\n");
+        yamd_md_buf_puts(out, ">");
+        md_buf_putc(out, 10);
         break;
     case YAMD_MD_THEMATIC_BREAK:
         yamd_md_buf_puts(out, "<hr />\n");
@@ -277,6 +361,9 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         yamd_md_buf_puts(out, "</code></pre>\n");
         break;
     case YAMD_MD_FRONT_MATTER:
+        break;
+    case YAMD_MD_TOC:
+        md_render_toc(out);
         break;
     case YAMD_MD_FOOTNOTE_DEF:
         break;
@@ -424,10 +511,18 @@ static void md_render_footnotes(const yamd_md_document *doc, yamd_md_buf *out) {
 
 void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     const yamd_md_node *child;
+    const yamd_md_node **headings = NULL;
+    size_t heading_count = 0, heading_cap = 0;
     if (!doc || !doc->root) return;
     g_tagfilter = doc->options.tagfilter;
+    md_collect_headings(doc->root, &headings, &heading_count, &heading_cap);
+    g_headings = headings;
+    g_heading_count = heading_count;
     for (child = doc->root->first_child; child; child = child->next) {
         md_render_block(child, out);
     }
     md_render_footnotes(doc, out);
+    free((void *)headings);
+    g_headings = NULL;
+    g_heading_count = 0;
 }

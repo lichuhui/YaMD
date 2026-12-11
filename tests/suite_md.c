@@ -552,7 +552,7 @@ static void case_front_matter(void) {
     yamd_md_options options;
     yamd_md_document *doc;
     const yamd_md_node *node;
-    md_check_typora(text, "<h1>Hello</h1>\n", "Front Matter 后的正文正常渲染");
+    md_check_typora(text, "<h1 id=\"hello\">Hello</h1>\n", "Front Matter 后的正文正常渲染");
     yamd_md_options_typora(&options);
     doc = yamd_md_parse(text, strlen(text), &options);
     YAMD_CHECK(doc != NULL);
@@ -564,7 +564,7 @@ static void case_front_matter(void) {
         YAMD_CHECK(node->next && node->next->type == YAMD_MD_HEADING);
     }
     yamd_md_free(doc);
-    md_check_typora("# Hi\n\n---\n", "<h1>Hi</h1>\n<hr />\n",
+    md_check_typora("# Hi\n\n---\n", "<h1 id=\"hi\">Hi</h1>\n<hr />\n",
                     "非首行的 --- 仍是分隔线");
 }
 
@@ -616,6 +616,38 @@ static void case_footnotes(void) {
                     "没有定义的脚注引用保持原文");
 }
 
+static void case_toc(void) {
+    md_check_typora(
+        "[TOC]\n\n# 一级标题\n## 二级 A\n### 三级\n## 二级 B\n",
+        "<ul>\n"
+        "<li><a href=\"#一级标题\">一级标题</a>\n"
+        "<ul>\n"
+        "<li><a href=\"#二级-a\">二级 A</a>\n"
+        "<ul>\n"
+        "<li><a href=\"#三级\">三级</a></li>\n"
+        "</ul>\n"
+        "</li>\n"
+        "<li><a href=\"#二级-b\">二级 B</a></li>\n"
+        "</ul>\n"
+        "</li>\n"
+        "</ul>\n"
+        "<h1 id=\"一级标题\">一级标题</h1>\n"
+        "<h2 id=\"二级-a\">二级 A</h2>\n"
+        "<h3 id=\"三级\">三级</h3>\n"
+        "<h2 id=\"二级-b\">二级 B</h2>\n",
+        "目录的嵌套层级与标题锚点");
+    md_check_typora(
+        "[toc]\n\n# Hello *World*\n# Hello *World*\n",
+        "<ul>\n"
+        "<li><a href=\"#hello-world\">Hello World</a></li>\n"
+        "<li><a href=\"#hello-world-1\">Hello World</a></li>\n"
+        "</ul>\n"
+        "<h1 id=\"hello-world\">Hello <em>World</em></h1>\n"
+        "<h1 id=\"hello-world-1\">Hello <em>World</em></h1>\n",
+        "小写标记、纯文本目录项与重复标题去重");
+    md_check_typora("[TOC]\n", "", "没有标题时目录不输出内容");
+}
+
 static void case_tree_shape(void) {
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
@@ -658,6 +690,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-014", "Front Matter：文档开头的元数据区与正文分离", 1, case_front_matter },
     { "TC-MD-017", "提示块：NOTE、WARNING 与标记后文字的边界", 1, case_admonitions },
     { "TC-MD-018", "可选行内扩展：下标、上标与高亮，且不破坏删除线", 1, case_inline_extensions },
+    { "TC-MD-016", "目录：嵌套层级、标题锚点、重复标题去重与空目录", 1, case_toc },
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
