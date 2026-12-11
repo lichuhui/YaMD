@@ -1,0 +1,144 @@
+/* Shared internals of the Markdown kernel. Not part of the public API. */
+#ifndef YAMD_CORE_MD_INTERNAL_H
+#define YAMD_CORE_MD_INTERNAL_H
+
+#include "core/md.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct md_parser;
+
+/* ---- memory ---- */
+
+typedef union md_align {
+    long double ld;
+    void *ptr;
+    long l;
+    double d;
+} md_align;
+
+typedef struct md_arena_block {
+    struct md_arena_block *next;
+    size_t used;
+    size_t cap;
+    md_align data[1];
+} md_arena_block;
+
+typedef struct md_arena {
+    md_arena_block *head;
+} md_arena;
+
+void *md_arena_alloc(md_arena *arena, size_t size);
+char *md_arena_strndup(md_arena *arena, const char *text, size_t len);
+
+struct md_ref {
+    char *label; /* normalized: case-folded, whitespace collapsed */
+    char *url;
+    char *title;
+    struct md_ref *next;
+};
+
+struct yamd_md_document {
+    md_arena arena;
+    yamd_md_node *root;
+    yamd_md_options options;
+    char *source;
+    size_t source_len;
+    struct md_ref *refs;
+    int failed;
+};
+
+/* ---- buffers ---- */
+
+int md_buf_putc(yamd_md_buf *buf, char c);
+int md_buf_put_uint(yamd_md_buf *buf, unsigned int value);
+int md_buf_put_escaped_html(yamd_md_buf *buf, const char *text, size_t len);
+int md_buf_put_escaped_url(yamd_md_buf *buf, const char *text, size_t len);
+
+/* ---- text helpers ---- */
+
+/* Decodes one UTF-8 code point. Returns its byte length, or 0 on an invalid or
+ * truncated sequence. */
+size_t md_utf8_decode(const char *text, size_t len, unsigned int *cp);
+int md_is_unicode_punct(unsigned int cp);
+int md_is_unicode_space(unsigned int cp);
+int md_is_ascii_punct(unsigned int c);
+int md_is_space_or_tab(int c);
+
+/* Finds a named character reference (without the leading '&' and trailing
+ * ';'). Returns the UTF-8 bytes and sets *len, or NULL. */
+const char *md_entity_lookup(const char *name, size_t name_len, size_t *len);
+
+/* Decodes one entity starting at '&' into `out`. Returns bytes consumed, or 0. */
+size_t md_decode_entity(const char *s, size_t i, size_t end, yamd_md_buf *out);
+
+/* Scanners shared with inline links; both work on raw content, not source. */
+int md_scan_destination(const char *s, size_t *pos, size_t end, size_t *from, size_t *to);
+int md_scan_title(const char *s, size_t *pos, size_t end, size_t *from, size_t *to);
+
+/* Processes backslash escapes and entities; returns an arena string. */
+char *md_unescape_text(struct md_parser *p, const char *s, size_t len, size_t *out_len);
+
+/* ---- tree ---- */
+
+yamd_md_node *md_node_new(yamd_md_document *doc, yamd_md_type type, size_t start);
+void md_node_append(yamd_md_node *parent, yamd_md_node *child);
+void md_node_unlink(yamd_md_node *node);
+void md_node_insert_after(yamd_md_node *node, yamd_md_node *sibling);
+
+/* ---- parser ---- */
+
+/* One run of leaf content bytes that maps 1:1 onto the source. Virtual spaces
+ * from a partially consumed tab map to the tab's source byte. */
+typedef struct md_seg {
+    size_t raw_start;
+    size_t src_start;
+    size_t len;
+} md_seg;
+
+typedef struct md_parser {
+    yamd_md_document *doc;
+    size_t line_start;
+    size_t line_end;   /* one past the last byte before the line ending */
+    size_t next_line;  /* one past the line ending */
+    size_t pos;        /* current byte offset in the line */
+    size_t column;     /* current visual column, 0-based */
+    int partially_consumed_tab;
+    size_t next_nonspace;
+    size_t next_nonspace_column;
+    size_t indent;
+    int blank;
+    yamd_md_node *tip;
+    yamd_md_node *oldtip;
+    yamd_md_node *last_matched;
+    int all_closed;
+    yamd_md_buf content;      /* pending leaf content, one line at a time */
+    yamd_md_node *content_node;
+    md_seg *segs;             /* content byte -> source byte, built with content */
+    size_t seg_count;
+    size_t seg_cap;
+} md_parser;
+
+int md_parse_blocks(yamd_md_document *doc);
+
+/* Maps a byte offset in the pending content to a source offset. */
+size_t md_raw_to_source(const md_seg *segs, size_t seg_count, size_t raw, size_t raw_len);
+
+/* Parses inlines from `text` (pending content at `base`), appending child
+ * nodes to `block`. Ranges are mapped to source offsets through `segs`. */
+int md_parse_inlines(md_parser *parser, yamd_md_node *block, const char *text, size_t len,
+                     size_t base, const md_seg *segs, size_t seg_count);
+
+/* Parses link reference definitions at the start of a paragraph's raw content.
+ * Returns the number of bytes consumed and may turn the paragraph into an
+ * empty node (which the caller then removes). */
+size_t md_parse_reference_definitions(md_parser *parser, yamd_md_node *paragraph);
+size_t md_parse_reference_definitions_text(md_parser *parser, const char *text, size_t len);
+
+/* Normalizes a link label as CommonMark does: trim, collapse internal
+ * whitespace, case-fold ASCII. Returns an arena copy. */
+char *md_normalize_label(md_parser *parser, const char *text, size_t len);
+const struct md_ref *md_lookup_ref(const yamd_md_document *doc, const char *label);
+
+#endif /* YAMD_CORE_MD_INTERNAL_H */

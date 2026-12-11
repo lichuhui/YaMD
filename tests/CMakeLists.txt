@@ -15,6 +15,7 @@ add_executable(yamd_tests
     suite_cli.c
     suite_shell.c
     suite_tools.c
+    suite_md.c
     fixtures/memfs.c
     fixtures/fixture_clock.c
     fixtures/process.c
@@ -45,6 +46,12 @@ set_tests_properties(yamd_version PROPERTIES
 add_test(NAME yamd_text_fuzz
     COMMAND yamd_text_fuzz --iterations 10000000 --seed 20261211)
 set_tests_properties(yamd_text_fuzz PROPERTIES TIMEOUT 900)
+
+# A deterministic parser smoke: random documents, invariant I2 after each
+# parse (TC-MD-011). The full nightly run passes --iterations 100000000.
+add_test(NAME yamd_md_fuzz
+    COMMAND yamd_md_fuzz --iterations 100000 --seed 20261211)
+set_tests_properties(yamd_md_fuzz PROPERTIES TIMEOUT 300)
 
 # The dataset generator must be reproducible from its seed (TC-INFRA-006).
 add_test(NAME yamd_dataset_repeat

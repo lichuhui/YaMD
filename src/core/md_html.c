@@ -1,0 +1,312 @@
+/* The reference HTML renderer. Its output is what the CommonMark and GFM
+ * spec tests compare against (docs/06 §6.5.3); the editor itself uses the
+ * tree, not this renderer.
+ */
+#include "core/md_internal.h"
+
+#include <string.h>
+
+static void md_render_inlines(const yamd_md_node *node, yamd_md_buf *out);
+static void md_render_block(const yamd_md_node *node, yamd_md_buf *out);
+
+static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
+    const yamd_md_node *child;
+    for (child = node->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_TEXT) {
+            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
+                                    child->literal_len);
+        } else if (child->type == YAMD_MD_SOFTBREAK) {
+            yamd_md_buf_puts(out, "\n");
+        } else if (child->type == YAMD_MD_LINEBREAK) {
+            yamd_md_buf_puts(out, "<br />\n");
+        } else if (child->type == YAMD_MD_CODE) {
+            yamd_md_buf_puts(out, "<code>");
+            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
+                                    child->literal_len);
+            yamd_md_buf_puts(out, "</code>");
+        } else if (child->type == YAMD_MD_HTML_INLINE) {
+            yamd_md_buf_append(out, child->literal ? child->literal : "", child->literal_len);
+        } else if (child->type == YAMD_MD_EMPH) {
+            yamd_md_buf_puts(out, "<em>");
+            md_render_inlines(child, out);
+            yamd_md_buf_puts(out, "</em>");
+        } else if (child->type == YAMD_MD_STRONG) {
+            yamd_md_buf_puts(out, "<strong>");
+            md_render_inlines(child, out);
+            yamd_md_buf_puts(out, "</strong>");
+        } else if (child->type == YAMD_MD_DEL) {
+            yamd_md_buf_puts(out, "<del>");
+            md_render_inlines(child, out);
+            yamd_md_buf_puts(out, "</del>");
+        } else if (child->type == YAMD_MD_LINK) {
+            yamd_md_buf_puts(out, "<a href=\"");
+            md_buf_put_escaped_url(out, child->url ? child->url : "",
+                                   child->url ? strlen(child->url) : 0);
+            md_buf_putc(out, '"');
+            if (child->title) {
+                yamd_md_buf_puts(out, " title=\"");
+                md_buf_put_escaped_html(out, child->title, strlen(child->title));
+                md_buf_putc(out, '"');
+            }
+            md_buf_putc(out, '>');
+            md_render_inlines(child, out);
+            yamd_md_buf_puts(out, "</a>");
+        } else if (child->type == YAMD_MD_IMAGE) {
+            yamd_md_buf_puts(out, "<img src=\"");
+            md_buf_put_escaped_url(out, child->url ? child->url : "",
+                                   child->url ? strlen(child->url) : 0);
+            yamd_md_buf_puts(out, "\" alt=\"");
+            {
+                yamd_md_buf alt;
+                yamd_md_buf_init(&alt);
+                {
+                    const yamd_md_node *sub;
+                    for (sub = child->first_child; sub; sub = sub->next) {
+                        if (sub->type == YAMD_MD_TEXT || sub->type == YAMD_MD_CODE ||
+                            sub->type == YAMD_MD_HTML_INLINE) {
+                            yamd_md_buf_append(&alt, sub->literal ? sub->literal : "",
+                                               sub->literal_len);
+                        } else if (sub->type == YAMD_MD_SOFTBREAK ||
+                                   sub->type == YAMD_MD_LINEBREAK) {
+                            md_buf_putc(&alt, ' ');
+                        } else {
+                            md_render_inlines(sub, &alt);
+                        }
+                    }
+                }
+                md_buf_put_escaped_html(out, alt.data ? alt.data : "", alt.len);
+                yamd_md_buf_free(&alt);
+            }
+            md_buf_putc(out, '"');
+            if (child->title) {
+                yamd_md_buf_puts(out, " title=\"");
+                md_buf_put_escaped_html(out, child->title, strlen(child->title));
+                md_buf_putc(out, '"');
+            }
+            yamd_md_buf_puts(out, " />");
+        } else {
+            md_render_inlines(child, out);
+        }
+    }
+}
+
+static void md_render_inlines(const yamd_md_node *node, yamd_md_buf *out) {
+    md_render_children(node, out);
+}
+
+static void md_render_info_language(const char *info, size_t len, yamd_md_buf *out) {
+    size_t start = 0;
+    size_t end = len;
+    size_t i;
+    yamd_md_buf decoded;
+    while (start < end && (info[start] == ' ' || info[start] == '\t')) start++;
+    while (end > start && (info[end - 1] == ' ' || info[end - 1] == '\t')) end--;
+    for (i = start; i < end; i++) {
+        if (info[i] == ' ' || info[i] == '\t') {
+            end = i;
+            break;
+        }
+    }
+    yamd_md_buf_init(&decoded);
+    i = start;
+    while (i < end) {
+        if (info[i] == '\\' && i + 1 < end && md_is_ascii_punct((unsigned char)info[i + 1])) {
+            md_buf_putc(&decoded, info[i + 1]);
+            i += 2;
+        } else if (info[i] == '&') {
+            size_t used = md_decode_entity(info, i, end, &decoded);
+            if (used) i += used;
+            else md_buf_putc(&decoded, info[i++]);
+        } else {
+            md_buf_putc(&decoded, info[i++]);
+        }
+    }
+    md_buf_put_escaped_html(out, decoded.data ? decoded.data : "", decoded.len);
+    yamd_md_buf_free(&decoded);
+}
+
+static void md_render_checkbox(int task, yamd_md_buf *out) {
+    if (task == 2) {
+        yamd_md_buf_puts(out, "<input checked=\"\" disabled=\"\" type=\"checkbox\"> ");
+    } else {
+        yamd_md_buf_puts(out, "<input disabled=\"\" type=\"checkbox\"> ");
+    }
+}
+
+static void md_render_item(const yamd_md_node *node, yamd_md_buf *out) {
+    yamd_md_buf inner;
+    const yamd_md_node *child;
+    const yamd_md_node *last;
+    int tight = node->parent && node->parent->tight;
+
+    yamd_md_buf_init(&inner);
+    for (child = node->first_child; child; child = child->next) {
+        if (child == node->first_child && child->type == YAMD_MD_PARAGRAPH && node->task) {
+            if (!tight) yamd_md_buf_puts(&inner, "<p>");
+            md_render_checkbox(node->task, &inner);
+            md_render_inlines(child, &inner);
+            if (!tight) yamd_md_buf_puts(&inner, "</p>");
+            md_buf_putc(&inner, 10);
+        } else if (tight && child->type == YAMD_MD_PARAGRAPH) {
+            md_render_inlines(child, &inner);
+            md_buf_putc(&inner, 10);
+        } else {
+            md_render_block(child, &inner);
+        }
+    }
+    last = node->last_child;
+    if (tight && last && last->type == YAMD_MD_PARAGRAPH && inner.len > 0 &&
+        inner.data[inner.len - 1] == '\n') {
+        inner.len--;
+        inner.data[inner.len] = '\0';
+    }
+    if (!node->first_child) {
+        yamd_md_buf_puts(out, "<li></li>");
+        md_buf_putc(out, 10);
+    } else if (tight && node->first_child->type == YAMD_MD_PARAGRAPH) {
+        yamd_md_buf_puts(out, "<li>");
+        yamd_md_buf_append(out, inner.data ? inner.data : "", inner.len);
+        yamd_md_buf_puts(out, "</li>");
+        md_buf_putc(out, 10);
+    } else {
+        yamd_md_buf_puts(out, "<li>");
+        md_buf_putc(out, 10);
+        yamd_md_buf_append(out, inner.data ? inner.data : "", inner.len);
+        yamd_md_buf_puts(out, "</li>");
+        md_buf_putc(out, 10);
+    }
+    yamd_md_buf_free(&inner);
+}
+
+static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
+    switch (node->type) {
+    case YAMD_MD_PARAGRAPH:
+        yamd_md_buf_puts(out, "<p>");
+        md_render_inlines(node, out);
+        yamd_md_buf_puts(out, "</p>\n");
+        break;
+    case YAMD_MD_HEADING:
+        yamd_md_buf_puts(out, "<h");
+        md_buf_put_uint(out, (unsigned int)node->level);
+        md_buf_putc(out, '>');
+        md_render_inlines(node, out);
+        yamd_md_buf_puts(out, "</h");
+        md_buf_put_uint(out, (unsigned int)node->level);
+        yamd_md_buf_puts(out, ">\n");
+        break;
+    case YAMD_MD_THEMATIC_BREAK:
+        yamd_md_buf_puts(out, "<hr />\n");
+        break;
+    case YAMD_MD_CODE_BLOCK:
+        yamd_md_buf_puts(out, "<pre><code");
+        if (node->info && node->info_len) {
+            yamd_md_buf_puts(out, " class=\"language-");
+            md_render_info_language(node->info, node->info_len, out);
+            md_buf_putc(out, '"');
+        }
+        md_buf_putc(out, '>');
+        md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
+        yamd_md_buf_puts(out, "</code></pre>\n");
+        break;
+    case YAMD_MD_HTML_BLOCK:
+        if (node->literal) yamd_md_buf_append(out, node->literal, node->literal_len);
+        break;
+    case YAMD_MD_TABLE: {
+        const yamd_md_node *row;
+        int body_open = 0;
+        yamd_md_buf_puts(out, "<table>");
+        md_buf_putc(out, 10);
+        for (row = node->first_child; row; row = row->next) {
+            if (row->header) {
+                yamd_md_buf_puts(out, "<thead>");
+                md_buf_putc(out, 10);
+            } else if (!body_open) {
+                yamd_md_buf_puts(out, "<tbody>");
+                md_buf_putc(out, 10);
+                body_open = 1;
+            }
+            md_render_block(row, out);
+            if (row->header) {
+                yamd_md_buf_puts(out, "</thead>");
+                md_buf_putc(out, 10);
+            }
+        }
+        if (body_open) {
+            yamd_md_buf_puts(out, "</tbody>");
+            md_buf_putc(out, 10);
+        }
+        yamd_md_buf_puts(out, "</table>");
+        md_buf_putc(out, 10);
+        break;
+    }
+    case YAMD_MD_TABLE_ROW: {
+        const yamd_md_node *cell;
+        yamd_md_buf_puts(out, "<tr>");
+        md_buf_putc(out, 10);
+        for (cell = node->first_child; cell; cell = cell->next) {
+            const char *tag = node->header ? "th" : "td";
+            yamd_md_buf_puts(out, "<");
+            yamd_md_buf_puts(out, tag);
+            if (cell->align) {
+                yamd_md_buf_puts(out, " align=\"");
+                yamd_md_buf_puts(out, cell->align == 1 ? "left" : cell->align == 2 ? "center" : "right");
+                md_buf_putc(out, '"');
+            }
+            md_buf_putc(out, '>');
+            md_render_inlines(cell, out);
+            yamd_md_buf_puts(out, "</");
+            yamd_md_buf_puts(out, tag);
+            md_buf_putc(out, '>');
+            md_buf_putc(out, 10);
+        }
+        yamd_md_buf_puts(out, "</tr>");
+        md_buf_putc(out, 10);
+        break;
+    }
+    case YAMD_MD_BLOCK_QUOTE:
+        yamd_md_buf_puts(out, "<blockquote>\n");
+        {
+            const yamd_md_node *child;
+            for (child = node->first_child; child; child = child->next) {
+                md_render_block(child, out);
+            }
+        }
+        yamd_md_buf_puts(out, "</blockquote>\n");
+        break;
+    case YAMD_MD_LIST:
+        if (node->ordered) {
+            yamd_md_buf_puts(out, "<ol");
+            if (node->list_start != 1) {
+                yamd_md_buf_puts(out, " start=\"");
+                md_buf_put_uint(out, (unsigned int)node->list_start);
+                md_buf_putc(out, '"');
+            }
+            yamd_md_buf_puts(out, ">\n");
+        } else {
+            yamd_md_buf_puts(out, "<ul>\n");
+        }
+        {
+            const yamd_md_node *child;
+            for (child = node->first_child; child; child = child->next) {
+                md_render_item(child, out);
+            }
+        }
+        if (node->ordered) yamd_md_buf_puts(out, "</ol>");
+        else yamd_md_buf_puts(out, "</ul>");
+        md_buf_putc(out, 10);
+        break;
+    case YAMD_MD_ITEM:
+        md_render_item(node, out);
+        break;
+    default:
+        break;
+    }
+}
+
+void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
+    const yamd_md_node *child;
+    if (!doc || !doc->root) return;
+    for (child = doc->root->first_child; child; child = child->next) {
+        md_render_block(child, out);
+    }
+}

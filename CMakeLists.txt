@@ -102,6 +102,11 @@ add_library(yamd_core STATIC
     src/core/encoding.c
     src/core/text_util.c
     src/core/doc.c
+    src/core/md.c
+    src/core/md_block.c
+    src/core/md_inline.c
+    src/core/md_ref.c
+    src/core/md_html.c
     src/support/arena.c
     src/support/clock.c
     src/support/log.c
@@ -156,6 +161,12 @@ yamd_set_warnings(yamd_dataset)
 add_executable(yamd_text_fuzz tools/fuzz/text_fuzz.c)
 target_link_libraries(yamd_text_fuzz PRIVATE yamd_core)
 yamd_set_warnings(yamd_text_fuzz)
+
+# TC-MD-011: the Markdown parser fuzzer. The nightly job runs it for one
+# hundred million inputs; CTest runs a short deterministic smoke first.
+add_executable(yamd_md_fuzz tools/fuzz/md_fuzz.c)
+target_link_libraries(yamd_md_fuzz PRIVATE yamd_core)
+yamd_set_warnings(yamd_md_fuzz)
 
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.

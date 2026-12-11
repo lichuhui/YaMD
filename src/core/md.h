@@ -1,0 +1,158 @@
+/* The Markdown parsing kernel: blocks, inlines, source ranges (docs/04 §4.4.3,
+ * docs/06 §6.5.3).
+ *
+ * The tree keeps byte offsets into the parsed source. Every node's range
+ * contains its children's ranges, and siblings are ordered and do not overlap
+ * (invariant I2). Callers get the source back through the node ranges; the
+ * parser keeps its own copy of the text, so the caller's buffer may be freed
+ * after yamd_md_parse returns.
+ */
+#ifndef YAMD_CORE_MD_H
+#define YAMD_CORE_MD_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum yamd_md_type {
+    YAMD_MD_DOCUMENT = 0,
+    YAMD_MD_BLOCK_QUOTE,
+    YAMD_MD_LIST,
+    YAMD_MD_ITEM,
+    YAMD_MD_CODE_BLOCK,
+    YAMD_MD_HTML_BLOCK,
+    YAMD_MD_PARAGRAPH,
+    YAMD_MD_HEADING,
+    YAMD_MD_THEMATIC_BREAK,
+    YAMD_MD_TABLE,
+    YAMD_MD_TABLE_ROW,
+    YAMD_MD_TABLE_CELL,
+    YAMD_MD_TEXT,
+    YAMD_MD_SOFTBREAK,
+    YAMD_MD_LINEBREAK,
+    YAMD_MD_CODE,
+    YAMD_MD_HTML_INLINE,
+    YAMD_MD_EMPH,
+    YAMD_MD_STRONG,
+    YAMD_MD_DEL,
+    YAMD_MD_LINK,
+    YAMD_MD_IMAGE
+} yamd_md_type;
+
+typedef struct yamd_md_node {
+    yamd_md_type type;
+    struct yamd_md_node *parent;
+    struct yamd_md_node *first_child;
+    struct yamd_md_node *last_child;
+    struct yamd_md_node *prev;
+    struct yamd_md_node *next;
+
+    /* The node's full range, including its markers, and the range of its
+     * content without markers (docs/04 §4.4.3). Byte offsets into the source
+     * passed to yamd_md_parse. */
+    size_t start;
+    size_t end;
+    size_t content_start;
+    size_t content_end;
+
+    /* Leaf content: paragraph text, code block text, HTML block text, or the
+     * decoded text of a text/code inline. NULL for container nodes. */
+    const char *literal;
+    size_t literal_len;
+
+    /* Links and images. */
+    const char *url;
+    const char *title;
+
+    /* Headings 1 to 6; list start number; fence character and length. */
+    int level;
+    int list_start;
+    int ordered;
+    int tight;
+    int columns;
+    int align; /* table cell: 0 none, 1 left, 2 center, 3 right */
+    int header; /* table row */
+    int fenced;
+    int html_type;
+    char bullet;
+    char list_delim;
+    char fence_char;
+    int fence_len;
+    int fence_offset; /* how far the opening fence was indented */
+
+    /* The info string of a fenced code block (raw; the renderer unescapes it),
+     * and the list marker geometry the continuation rule needs. */
+    const char *info;
+    size_t info_len;
+    int marker_offset;
+    int padding;
+
+    /* Internal parser state; callers should not rely on it. */
+    int open;
+    int last_line_blank;
+    int task; /* 0: not a task item, 1: unchecked, 2: checked */
+
+    /* Deferred inline parsing: the raw content and the mapping from content
+     * bytes back to source bytes, kept until every reference definition in
+     * the document has been collected. */
+    const void *inline_segs;
+    size_t inline_seg_count;
+    size_t inline_offset;
+} yamd_md_node;
+
+/* Parser options. The CommonMark reader leaves every extension off; the GFM
+ * reader turns on the extensions docs/02 §2.3 lists for Typora's dialect.
+ * `strict` is Typora's stricter GFM mode (FR-WYS-020); it is accepted now and
+ * takes effect with the extensions it constrains. */
+typedef struct yamd_md_options {
+    int strict;
+    int tables;
+    int strikethrough;
+    int tasklists;
+    int autolinks;
+    int front_matter;
+} yamd_md_options;
+
+void yamd_md_options_init(yamd_md_options *options);
+void yamd_md_options_gfm(yamd_md_options *options);
+
+typedef struct yamd_md_document yamd_md_document;
+
+/* Parses `len` bytes of UTF-8. Returns NULL when the input cannot be parsed
+ * because memory ran out. An empty input is a document with no children. */
+yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_options *options);
+void yamd_md_free(yamd_md_document *doc);
+
+yamd_md_node *yamd_md_root(yamd_md_document *doc);
+const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc);
+
+/* The stable name used in diagnostics and tests, e.g. "paragraph". */
+const char *yamd_md_type_name(yamd_md_type type);
+
+/* A growable byte buffer, used by the renderer and by tests. */
+typedef struct yamd_md_buf {
+    char *data;
+    size_t len;
+    size_t cap;
+} yamd_md_buf;
+
+void yamd_md_buf_init(yamd_md_buf *buf);
+void yamd_md_buf_free(yamd_md_buf *buf);
+int yamd_md_buf_append(yamd_md_buf *buf, const char *data, size_t len);
+int yamd_md_buf_puts(yamd_md_buf *buf, const char *text);
+
+/* Renders the tree as CommonMark's HTML, the reference output the spec tests
+ * compare against (docs/06 §6.5.3, TC-MD-001/002). */
+void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out);
+
+/* A compact tree dump for failing tests: one node per line, with type, source
+ * range and, for leaves, the literal. */
+void yamd_md_dump(const yamd_md_document *doc, yamd_md_buf *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* YAMD_CORE_MD_H */

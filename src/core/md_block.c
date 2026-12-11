@@ -1,0 +1,1424 @@
+/* Block parsing: the line-by-line container stack of docs/06 §6.5.3 and
+ * CommonMark 0.31.2. Each line is matched against the open containers, then
+ * new block starts are tried in the order the spec defines.
+ */
+#include "core/md_internal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define MD_TABLE_MAX_COLUMNS 64
+
+static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, size_t len,
+                             size_t base, const md_seg *segs, size_t seg_count, int header,
+                             const int *aligns);
+
+typedef struct md_list_data {
+    int ordered;
+    int start;
+    int blank;
+    char delim;
+    char bullet;
+    size_t marker_offset;
+    size_t padding;
+} md_list_data;
+
+static const char *const k_block_tags[] = {
+    "address", "article", "aside", "base", "basefont", "blockquote", "body",
+    "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir",
+    "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+    "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+    "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu",
+    "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param",
+    "section", "source", "summary", "table", "tbody", "td", "tfoot", "th",
+    "thead", "title", "tr", "track", "ul"
+};
+
+static int md_peek(const md_parser *p) {
+    if (p->pos >= p->line_end) return -1;
+    return (unsigned char)p->doc->source[p->pos];
+}
+
+static int md_peek_at(const md_parser *p, size_t at) {
+    if (at >= p->line_end) return -1;
+    return (unsigned char)p->doc->source[at];
+}
+
+static void md_advance_offset(md_parser *p, size_t count, int columns) {
+    const char *src = p->doc->source;
+    while (count > 0 && p->pos < p->line_end) {
+        unsigned char c = (unsigned char)src[p->pos];
+        if (c == '\t') {
+            size_t chars_to_tab = 4 - (p->column % 4);
+            if (columns) {
+                size_t take = chars_to_tab > count ? count : chars_to_tab;
+                p->partially_consumed_tab = chars_to_tab > count;
+                p->column += take;
+                if (!p->partially_consumed_tab) p->pos++;
+                count -= take;
+            } else {
+                p->partially_consumed_tab = 0;
+                p->column += chars_to_tab;
+                p->pos++;
+                count--;
+            }
+        } else {
+            p->partially_consumed_tab = 0;
+            p->pos++;
+            p->column++;
+            count--;
+        }
+    }
+}
+
+static void md_advance_next_nonspace(md_parser *p) {
+    p->pos = p->next_nonspace;
+    p->column = p->next_nonspace_column;
+    p->partially_consumed_tab = 0;
+}
+
+static void md_find_next_nonspace(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->pos;
+    size_t cols = p->column;
+    while (i < p->line_end) {
+        char c = src[i];
+        if (c == ' ') {
+            i++;
+            cols++;
+        } else if (c == '\t') {
+            i++;
+            cols += 4 - (cols % 4);
+        } else {
+            break;
+        }
+    }
+    p->blank = (i >= p->line_end);
+    p->next_nonspace = i;
+    p->next_nonspace_column = cols;
+    p->indent = cols - p->column;
+}
+
+static int md_accepts_lines(yamd_md_type type) {
+    return type == YAMD_MD_PARAGRAPH || type == YAMD_MD_CODE_BLOCK ||
+           type == YAMD_MD_HTML_BLOCK || type == YAMD_MD_TABLE;
+}
+
+static int md_can_contain(yamd_md_type parent, yamd_md_type child) {
+    if (parent == YAMD_MD_DOCUMENT || parent == YAMD_MD_BLOCK_QUOTE ||
+        parent == YAMD_MD_ITEM) {
+        return child >= YAMD_MD_BLOCK_QUOTE && child <= YAMD_MD_TABLE_CELL;
+    }
+    if (parent == YAMD_MD_LIST) return child == YAMD_MD_ITEM;
+    return 0;
+}
+
+static size_t md_strip_trailing_blank_lines(const char *text, size_t len) {
+    while (len > 0 && text[len - 1] == '\n') {
+        size_t line_start = len - 1;
+        size_t i;
+        int blank = 1;
+        while (line_start > 0 && text[line_start - 1] != '\n') line_start--;
+        for (i = line_start; i + 1 < len; i++) {
+            if (text[i] != ' ' && text[i] != '\t') {
+                blank = 0;
+                break;
+            }
+        }
+        if (!blank) break;
+        len = line_start;
+    }
+    return len;
+}
+
+static int md_add_seg(md_parser *p, size_t raw_start, size_t src_start, size_t len) {
+    md_seg *seg;
+    if (len == 0) return 1;
+    if (p->seg_count == p->seg_cap) {
+        size_t cap = p->seg_cap ? p->seg_cap * 2 : 16;
+        md_seg *grown = (md_seg *)realloc(p->segs, cap * sizeof *grown);
+        if (!grown) return 0;
+        p->segs = grown;
+        p->seg_cap = cap;
+    }
+    seg = &p->segs[p->seg_count++];
+    seg->raw_start = raw_start;
+    seg->src_start = src_start;
+    seg->len = len;
+    return 1;
+}
+
+static int md_add_line(md_parser *p) {
+    const char *src = p->doc->source;
+    if (p->content_node != p->tip) {
+        p->content.len = 0;
+        p->seg_count = 0;
+        p->content_node = p->tip;
+        p->tip->content_start = p->pos;
+    }
+    if (p->partially_consumed_tab) {
+        size_t chars = 4 - (p->column % 4);
+        size_t i;
+        size_t raw_start = p->content.len;
+        size_t src_start = p->pos;
+        p->pos++;
+        for (i = 0; i < chars; i++) {
+            if (!md_buf_putc(&p->content, ' ')) return 0;
+        }
+        if (!md_add_seg(p, raw_start, src_start, chars)) return 0;
+    }
+    if (p->pos < p->line_end) {
+        size_t raw_start = p->content.len;
+        size_t len = p->line_end - p->pos;
+        if (!yamd_md_buf_append(&p->content, src + p->pos, len)) return 0;
+        if (!md_add_seg(p, raw_start, p->pos, len)) return 0;
+    }
+    {
+        size_t raw_start = p->content.len;
+        if (!md_buf_putc(&p->content, '\n')) return 0;
+        if (!md_add_seg(p, raw_start, p->line_end, 1)) return 0;
+    }
+    p->tip->content_end = p->next_line;
+    p->tip->end = p->next_line;
+    return 1;
+}
+
+size_t md_raw_to_source(const md_seg *segs, size_t seg_count, size_t raw, size_t raw_len) {
+    size_t i;
+    for (i = 0; i < seg_count; i++) {
+        size_t end = segs[i].raw_start + segs[i].len;
+        if (raw < end) {
+            if (raw < segs[i].raw_start) return segs[i].src_start;
+            return segs[i].src_start + (raw - segs[i].raw_start);
+        }
+        if (raw == end && i + 1 < seg_count) continue;
+        if (raw == end) return segs[i].src_start + segs[i].len;
+    }
+    if (seg_count) return segs[seg_count - 1].src_start + segs[seg_count - 1].len;
+    return raw_len;
+}
+
+static int md_ends_with_blank_line(const yamd_md_node *node) {
+    while (node) {
+        if (node->last_line_blank) return 1;
+        if ((node->type == YAMD_MD_LIST || node->type == YAMD_MD_ITEM) && node->last_child) {
+            node = node->last_child;
+            continue;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+/* Finalizes `node`: flushes its accumulated lines, parses inlines for leaf
+ * text blocks, and makes its parent the new tip. */
+static void md_finalize(md_parser *p, yamd_md_node *node) {
+    yamd_md_node *parent = node->parent;
+    char *raw = NULL;
+    size_t raw_len = 0;
+
+    if (p->content_node == node) {
+        raw = md_arena_strndup(&p->doc->arena, p->content.data ? p->content.data : "",
+                               p->content.len);
+        raw_len = p->content.len;
+        if (p->seg_count) {
+            md_seg *copy = (md_seg *)md_arena_alloc(&p->doc->arena,
+                                                    p->seg_count * sizeof *copy);
+            if (copy) {
+                memcpy(copy, p->segs, p->seg_count * sizeof *copy);
+                node->inline_segs = copy;
+                node->inline_seg_count = p->seg_count;
+            }
+        }
+        p->content_node = NULL;
+        p->content.len = 0;
+        if (!raw) {
+            p->doc->failed = 1;
+            raw = (char *)"";
+            raw_len = 0;
+        }
+    }
+    node->literal = raw;
+    node->literal_len = raw_len;
+
+    switch (node->type) {
+    case YAMD_MD_CODE_BLOCK:
+        if (!node->fenced && raw) {
+            node->literal_len = md_strip_trailing_blank_lines(raw, raw_len);
+        }
+        break;
+    case YAMD_MD_HTML_BLOCK:
+        break;
+    case YAMD_MD_LIST: {
+        const yamd_md_node *item;
+        node->tight = 1;
+        for (item = node->first_child; item; item = item->next) {
+            const yamd_md_node *subitem;
+            if (md_ends_with_blank_line(item) && item->next) {
+                node->tight = 0;
+                break;
+            }
+            for (subitem = item->first_child; subitem; subitem = subitem->next) {
+                if (md_ends_with_blank_line(subitem) && (item->next || subitem->next)) {
+                    node->tight = 0;
+                    break;
+                }
+            }
+            if (!node->tight) break;
+        }
+        break;
+    }
+    case YAMD_MD_TABLE: {
+        int aligns[MD_TABLE_MAX_COLUMNS];
+        size_t c;
+        for (c = 0; c < (size_t)node->columns && c < MD_TABLE_MAX_COLUMNS; c++) aligns[c] = 0;
+        if (node->first_child) {
+            const yamd_md_node *cell = node->first_child->first_child;
+            for (c = 0; c < (size_t)node->columns && cell; c++, cell = cell->next) {
+                aligns[c] = cell->align;
+            }
+        }
+        if (raw && raw_len) {
+            size_t pos = 0;
+            while (pos < raw_len) {
+                size_t line_start = pos;
+                size_t line_len;
+                while (pos < raw_len && raw[pos] != 10) pos++;
+                line_len = pos - line_start;
+                if (pos < raw_len) pos++;
+                if (line_len == 0) continue;
+                if (!md_make_table_row(p, node, raw + line_start, line_len, line_start, p->segs,
+                                       p->seg_count, 0, aligns)) {
+                    p->doc->failed = 1;
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    case YAMD_MD_PARAGRAPH:
+        if (raw) {
+            size_t consumed = md_parse_reference_definitions(p, node);
+            node->inline_offset = consumed;
+            if (consumed >= raw_len) md_node_unlink(node);
+        }
+        break;
+    case YAMD_MD_HEADING:
+        node->inline_offset = 0;
+        break;
+    default:
+        break;
+    }
+    p->seg_count = 0;
+    if (node->first_child && node->end < node->last_child->end) {
+        node->end = node->last_child->end;
+    }
+    if (node->content_end < node->end) node->content_end = node->end;
+    node->open = 0;
+    if (p->tip == node) p->tip = parent;
+}
+
+static void md_close_unmatched(md_parser *p) {
+    if (p->all_closed) return;
+    while (p->tip != p->last_matched && p->tip && p->tip->parent) {
+        md_finalize(p, p->tip);
+    }
+    p->all_closed = 1;
+}
+
+static yamd_md_node *md_add_child(md_parser *p, yamd_md_type type, size_t start) {
+    yamd_md_node *node;
+    while (!md_can_contain(p->tip->type, type)) {
+        md_finalize(p, p->tip);
+    }
+    node = md_node_new(p->doc, type, start);
+    if (!node) return NULL;
+    md_node_append(p->tip, node);
+    p->tip = node;
+    return node;
+}
+
+static int md_table_line_ends_block(md_parser *p);
+
+static int md_continue(md_parser *p, yamd_md_node *node) {
+    switch (node->type) {
+    case YAMD_MD_BLOCK_QUOTE:
+        if (p->indent < 4 && md_peek_at(p, p->next_nonspace) == '>') {
+            md_advance_next_nonspace(p);
+            md_advance_offset(p, 1, 0);
+            if (md_peek(p) == ' ' || md_peek(p) == '\t') md_advance_offset(p, 1, 1);
+            return 0;
+        }
+        return 1;
+    case YAMD_MD_ITEM:
+        if (p->blank) {
+            if (!node->first_child) return 1;
+            md_advance_next_nonspace(p);
+            return 0;
+        }
+        if (p->indent >= (size_t)(node->marker_offset + node->padding)) {
+            md_advance_offset(p, (size_t)(node->marker_offset + node->padding), 1);
+            return 0;
+        }
+        return 1;
+    case YAMD_MD_CODE_BLOCK:
+        if (node->fenced) {
+            if (p->indent < 4) {
+                size_t i = p->next_nonspace;
+                size_t count = 0;
+                while (i < p->line_end && p->doc->source[i] == node->fence_char) {
+                    count++;
+                    i++;
+                }
+                if (count >= (size_t)node->fence_len) {
+                    while (i < p->line_end &&
+                           (p->doc->source[i] == ' ' || p->doc->source[i] == '\t')) {
+                        i++;
+                    }
+                    if (i >= p->line_end) {
+                        md_finalize(p, node);
+                        return 2;
+                    }
+                }
+            }
+            if (p->indent > 0) {
+                size_t n = p->indent < (size_t)node->fence_offset
+                               ? p->indent
+                               : (size_t)node->fence_offset;
+                if (n) md_advance_offset(p, n, 1);
+            }
+            return 0;
+        }
+        if (p->indent >= 4) {
+            md_advance_offset(p, 4, 1);
+            return 0;
+        }
+        if (p->blank) {
+            md_advance_next_nonspace(p);
+            return 0;
+        }
+        return 1;
+    case YAMD_MD_HTML_BLOCK:
+        if (p->blank && node->html_type >= 6) return 1;
+        return 0;
+    case YAMD_MD_PARAGRAPH:
+        return p->blank ? 1 : 0;
+    case YAMD_MD_LIST:
+        return 0;
+    case YAMD_MD_TABLE:
+        if (p->blank) return 1;
+        return md_table_line_ends_block(p) ? 1 : 0;
+    default:
+        return 1;
+    }
+}
+
+/* ---- HTML block recognition ---- */
+
+static int md_lower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+static int md_is_alpha(int c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static int md_is_digit(int c) {
+    return c >= '0' && c <= '9';
+}
+
+static int md_is_alnum(int c) {
+    return md_is_alpha(c) || md_is_digit(c);
+}
+
+static int md_starts_ci(const char *src, size_t end, size_t at, const char *literal) {
+    size_t i = 0;
+    while (literal[i]) {
+        if (at + i >= end || md_lower((unsigned char)src[at + i]) != literal[i]) return 0;
+        i++;
+    }
+    return 1;
+}
+
+static size_t md_contains(const char *src, size_t from, size_t to, const char *literal) {
+    size_t len = strlen(literal);
+    size_t i;
+    if (len == 0 || to - from < len) return 0;
+    for (i = from; i + len <= to; i++) {
+        if (memcmp(src + i, literal, len) == 0) return 1;
+    }
+    return 0;
+}
+
+static size_t md_contains_ci(const char *src, size_t from, size_t to, const char *literal) {
+    size_t len = strlen(literal);
+    size_t i;
+    if (len == 0 || to - from < len) return 0;
+    for (i = from; i + len <= to; i++) {
+        size_t j = 0;
+        while (j < len && md_lower((unsigned char)src[i + j]) == md_lower((unsigned char)literal[j])) {
+            j++;
+        }
+        if (j == len) return 1;
+    }
+    return 0;
+}
+
+static size_t md_tag_name_end(const char *src, size_t end, size_t i) {
+    if (i >= end || !md_is_alpha((unsigned char)src[i])) return 0;
+    i++;
+    while (i < end && (md_is_alnum((unsigned char)src[i]) || src[i] == '-')) i++;
+    return i;
+}
+
+static int md_is_block_tag(const char *name, size_t len) {
+    size_t i;
+    for (i = 0; i < sizeof k_block_tags / sizeof k_block_tags[0]; i++) {
+        size_t j = strlen(k_block_tags[i]);
+        if (j != len) continue;
+        if (md_starts_ci(name, len, 0, k_block_tags[i])) return 1;
+    }
+    return 0;
+}
+
+/* Scans an open tag starting at '<'. Returns one past '>', or 0. */
+static size_t md_scan_open_tag(const char *src, size_t end, size_t at) {
+    size_t i = at + 1;
+    i = md_tag_name_end(src, end, i);
+    if (!i) return 0;
+    for (;;) {
+        size_t space_start = i;
+        while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
+        if (i >= end) return 0;
+        if (src[i] == '>') return i + 1;
+        if (src[i] == '/' && i + 1 < end && src[i + 1] == '>') return i + 2;
+        if (i == space_start) return 0;
+        if (!(md_is_alpha((unsigned char)src[i]) || src[i] == '_' || src[i] == ':')) return 0;
+        i++;
+        while (i < end &&
+               (md_is_alnum((unsigned char)src[i]) || src[i] == '_' || src[i] == '.' ||
+                src[i] == ':' || src[i] == '-')) {
+            i++;
+        }
+        {
+            size_t save = i;
+            while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
+            if (i < end && src[i] == '=') {
+                i++;
+                while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
+                if (i >= end) return 0;
+                if (src[i] == '"' || src[i] == '\'') {
+                    char quote = src[i++];
+                    while (i < end && src[i] != quote) i++;
+                    if (i >= end) return 0;
+                    i++;
+                } else {
+                    if (src[i] == '<' || src[i] == '"' || src[i] == '\'' || src[i] == '=') return 0;
+                    while (i < end && src[i] != ' ' && src[i] != '\t' && src[i] != '"' &&
+                           src[i] != '\'' && src[i] != '=' && src[i] != '<' && src[i] != '>' &&
+                           src[i] != '`') {
+                        i++;
+                    }
+                }
+            } else {
+                i = save;
+            }
+        }
+    }
+}
+
+/* Scans a closing tag starting at "</". Returns one past '>', or 0. */
+static size_t md_scan_close_tag(const char *src, size_t end, size_t at) {
+    size_t i = at + 2;
+    i = md_tag_name_end(src, end, i);
+    if (!i) return 0;
+    while (i < end && (src[i] == ' ' || src[i] == '\t')) i++;
+    if (i < end && src[i] == '>') return i + 1;
+    return 0;
+}
+
+static int md_html_type1_name(const md_parser *p, const char **name) {
+    static const char *const names[] = { "script", "pre", "style", "textarea" };
+    size_t i = p->next_nonspace + 1;
+    size_t k;
+    for (k = 0; k < sizeof names / sizeof names[0]; k++) {
+        size_t len = strlen(names[k]);
+        if (!md_starts_ci(p->doc->source, p->line_end, i, names[k])) continue;
+        if (i + len >= p->line_end || p->doc->source[i + len] == ' ' ||
+            p->doc->source[i + len] == '\t' || p->doc->source[i + len] == '>') {
+            *name = names[k];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int md_html_block_type(md_parser *p, const yamd_md_node *container, const char **name) {
+    const char *src = p->doc->source;
+    size_t end = p->line_end;
+    size_t i = p->next_nonspace;
+    size_t j;
+    size_t name_end;
+
+    *name = NULL;
+    if (p->indent >= 4) return 0;
+    if (i >= end || src[i] != '<') return 0;
+    if (md_html_type1_name(p, name)) return 1;
+    if (i + 4 <= end && memcmp(src + i, "<!--", 4) == 0) return 2;
+    if (i + 2 <= end && src[i + 1] == '?') return 3;
+    if (i + 2 <= end && src[i + 1] == '!' && md_is_alpha((unsigned char)src[i + 2])) return 4;
+    if (i + 9 <= end && memcmp(src + i, "<![CDATA[", 9) == 0) return 5;
+
+    j = i + 1;
+    if (j < end && src[j] == '/') j++;
+    name_end = md_tag_name_end(src, end, j);
+    if (name_end) {
+        size_t len = name_end - j;
+        int boundary = name_end >= end || src[name_end] == ' ' || src[name_end] == '\t' ||
+                       src[name_end] == '>';
+        if (!boundary && src[name_end] == '/' && name_end + 1 < end && src[name_end + 1] == '>') {
+            boundary = 1;
+        }
+        if (boundary && md_is_block_tag(src + j, len)) return 6;
+    }
+
+    if (container->type != YAMD_MD_PARAGRAPH) {
+        size_t tag_end = 0;
+        if (src[i + 1] == '/') tag_end = md_scan_close_tag(src, end, i);
+        else tag_end = md_scan_open_tag(src, end, i);
+        if (tag_end) {
+            size_t k = tag_end;
+            while (k < end && (src[k] == ' ' || src[k] == '\t')) k++;
+            if (k >= end) return 7;
+        }
+    }
+    return 0;
+}
+
+static int md_html_block_ends(const yamd_md_node *node, const char *src, size_t from, size_t to) {
+    char close[16];
+    switch (node->html_type) {
+    case 1: {
+        size_t len = node->info ? node->info_len : 0;
+        if (len + 4 >= sizeof close) return 0;
+        close[0] = '<';
+        close[1] = '/';
+        if (len) memcpy(close + 2, node->info, len);
+        close[2 + len] = '>';
+        close[3 + len] = '\0';
+        return (int)md_contains_ci(src, from, to, close);
+    }
+    case 2: return (int)md_contains(src, from, to, "-->");
+    case 3: return (int)md_contains(src, from, to, "?>");
+    case 4: return (int)md_contains(src, from, to, ">");
+    case 5: return (int)md_contains(src, from, to, "]]>");
+    default: return 0;
+    }
+}
+
+/* ---- block starts ---- */
+
+static int md_start_block_quote(md_parser *p) {
+    size_t start;
+    if (p->indent >= 4 || md_peek_at(p, p->next_nonspace) != '>') return 0;
+    start = p->next_nonspace;
+    md_advance_next_nonspace(p);
+    md_advance_offset(p, 1, 0);
+    if (md_peek(p) == ' ' || md_peek(p) == '\t') md_advance_offset(p, 1, 1);
+    md_close_unmatched(p);
+    if (!md_add_child(p, YAMD_MD_BLOCK_QUOTE, start)) return -1;
+    return 1;
+}
+
+static int md_start_atx_heading(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t end = p->line_end;
+    size_t i;
+    size_t level = 0;
+    size_t cstart, cend, hashes;
+    yamd_md_node *node;
+    if (p->indent >= 4) return 0;
+    i = p->next_nonspace;
+    while (i < end && src[i] == '#' && level < 7) {
+        level++;
+        i++;
+    }
+    if (level < 1 || level > 6) return 0;
+    if (i < end && src[i] != ' ' && src[i] != '\t') return 0;
+    cstart = i;
+    while (cstart < end && (src[cstart] == ' ' || src[cstart] == '\t')) cstart++;
+    cend = end;
+    while (cend > cstart && (src[cend - 1] == ' ' || src[cend - 1] == '\t')) cend--;
+    hashes = cend;
+    while (hashes > cstart && src[hashes - 1] == '#') hashes--;
+    if (hashes < cend &&
+        (hashes == cstart || src[hashes - 1] == ' ' || src[hashes - 1] == '\t')) {
+        cend = hashes;
+        while (cend > cstart && (src[cend - 1] == ' ' || src[cend - 1] == '\t')) cend--;
+    }
+
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_HEADING, p->next_nonspace);
+    if (!node) return -1;
+    node->level = (int)level;
+    node->end = p->next_line;
+    p->content.len = 0;
+    p->seg_count = 0;
+    p->content_node = node;
+    node->content_start = cstart;
+    node->content_end = cend;
+    if (cend > cstart) {
+        if (!yamd_md_buf_append(&p->content, src + cstart, cend - cstart)) return -1;
+        if (!md_add_seg(p, 0, cstart, cend - cstart)) return -1;
+    }
+    md_finalize(p, node);
+    p->pos = end;
+    return 2;
+}
+
+static int md_start_fenced_code(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t end = p->line_end;
+    size_t i = p->next_nonspace;
+    char fence;
+    size_t count = 0;
+    size_t info_start, info_end;
+    yamd_md_node *node;
+    if (p->indent >= 4) return 0;
+    if (i >= end) return 0;
+    fence = src[i];
+    if (fence != '`' && fence != '~') return 0;
+    while (i + count < end && src[i + count] == fence) count++;
+    if (count < 3) return 0;
+    if (fence == '`') {
+        size_t k;
+        for (k = i + count; k < end; k++) {
+            if (src[k] == '`') return 0;
+        }
+    }
+    info_start = i + count;
+    info_end = end;
+    while (info_start < info_end && (src[info_start] == ' ' || src[info_start] == '\t')) info_start++;
+    while (info_end > info_start && (src[info_end - 1] == ' ' || src[info_end - 1] == '\t')) info_end--;
+
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_CODE_BLOCK, p->next_nonspace);
+    if (!node) return -1;
+    node->fenced = 1;
+    node->fence_char = fence;
+    node->fence_len = (int)count;
+    node->fence_offset = (int)p->indent;
+    node->end = p->next_line;
+    node->content_start = end;
+    node->content_end = end;
+    if (info_end > info_start) {
+        node->info = md_arena_strndup(&p->doc->arena, src + info_start, info_end - info_start);
+        if (!node->info) return -1;
+        node->info_len = info_end - info_start;
+    }
+    p->pos = end;
+    return 2;
+}
+
+static int md_start_thematic_break(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i;
+    char marker;
+    size_t count = 0;
+    yamd_md_node *node;
+    if (p->indent >= 4) return 0;
+    i = p->next_nonspace;
+    if (i >= p->line_end) return 0;
+    marker = src[i];
+    if (marker != '*' && marker != '-' && marker != '_') return 0;
+    while (i < p->line_end) {
+        if (src[i] == marker) count++;
+        else if (src[i] != ' ' && src[i] != '\t') return 0;
+        i++;
+    }
+    if (count < 3) return 0;
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_THEMATIC_BREAK, p->next_nonspace);
+    if (!node) return -1;
+    node->end = p->next_line;
+    md_finalize(p, node);
+    p->pos = p->line_end;
+    return 2;
+}
+
+/* ---- GFM tables ---- */
+
+
+static size_t md_cell_trim(const char *s, size_t start, size_t end, size_t *out_start,
+                           size_t *out_end) {
+    while (start < end && (s[start] == ' ' || s[start] == '\t')) start++;
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+    *out_start = start;
+    *out_end = end;
+    return end - start;
+}
+
+/* Splits one table row into cell ranges. Pipes inside code spans and escaped
+ * pipes do not split. */
+static int md_split_cells(const char *s, size_t len, size_t *starts, size_t *ends,
+                          size_t max, size_t *count) {
+    size_t i = 0, cell_start = 0, n = 0;
+    int had_pipe = 0;
+    if (len > 0 && s[0] == '|') {
+        i = 1;
+        cell_start = 1;
+    }
+    while (i < len) {
+        if (s[i] == '\\' && i + 1 < len) {
+            i += 2;
+            continue;
+        }
+        if (s[i] == '`') {
+            size_t run = 0;
+            size_t j;
+            int found = 0;
+            while (i + run < len && s[i + run] == '`') run++;
+            j = i + run;
+            while (j < len) {
+                if (s[j] == '`') {
+                    size_t run2 = 0;
+                    while (j + run2 < len && s[j + run2] == '`') run2++;
+                    if (run2 == run) {
+                        j += run2;
+                        found = 1;
+                        break;
+                    }
+                    j += run2;
+                } else {
+                    j++;
+                }
+            }
+            i = found ? j : i + run;
+            continue;
+        }
+        if (s[i] == '|') {
+            if (n < max) {
+                md_cell_trim(s, cell_start, i, &starts[n], &ends[n]);
+                n++;
+            }
+            had_pipe = 1;
+            i++;
+            cell_start = i;
+            continue;
+        }
+        i++;
+    }
+    if (cell_start < len || !had_pipe || (len > 0 && s[len - 1] != '|')) {
+        if (n < max) {
+            md_cell_trim(s, cell_start, len, &starts[n], &ends[n]);
+            n++;
+        }
+    }
+    *count = n;
+    return 1;
+}
+
+static int md_parse_delimiter_row(const char *s, size_t len, int *aligns, size_t *count) {
+    size_t starts[MD_TABLE_MAX_COLUMNS];
+    size_t ends[MD_TABLE_MAX_COLUMNS];
+    size_t n = 0, i;
+    int has_pipe = 0;
+    for (i = 0; i < len; i++) {
+        if (s[i] == '|') has_pipe = 1;
+    }
+    if (!has_pipe) return 0;
+    md_split_cells(s, len, starts, ends, MD_TABLE_MAX_COLUMNS, &n);
+    if (n == 0) return 0;
+    for (i = 0; i < n; i++) {
+        size_t a = starts[i], b = ends[i];
+        int left = 0, right = 0, dashes = 0;
+        if (a < b && s[a] == ':') {
+            left = 1;
+            a++;
+        }
+        if (b > a && s[b - 1] == ':') {
+            right = 1;
+            b--;
+        }
+        while (a < b && s[a] == '-') {
+            dashes++;
+            a++;
+        }
+        if (a != b || dashes == 0) return 0;
+        if (left && right) aligns[i] = 2;
+        else if (left) aligns[i] = 1;
+        else if (right) aligns[i] = 3;
+        else aligns[i] = 0;
+    }
+    *count = n;
+    return 1;
+}
+
+static int md_table_add_seg(md_seg **segs, size_t *count, size_t *cap, size_t raw_start,
+                            size_t src_start) {
+    if (*count > 0) {
+        md_seg *last = &(*segs)[*count - 1];
+        if (last->raw_start + last->len == raw_start &&
+            last->src_start + last->len == src_start) {
+            last->len++;
+            return 1;
+        }
+    }
+    if (*count == *cap) {
+        size_t next = *cap ? *cap * 2 : 16;
+        md_seg *grown = (md_seg *)realloc(*segs, next * sizeof *grown);
+        if (!grown) return 0;
+        *segs = grown;
+        *cap = next;
+    }
+    (*segs)[*count].raw_start = raw_start;
+    (*segs)[*count].src_start = src_start;
+    (*segs)[*count].len = 1;
+    (*count)++;
+    return 1;
+}
+
+static int md_parse_table_cell(md_parser *p, yamd_md_node *cell, const char *s, size_t start,
+                               size_t end, size_t base, const md_seg *segs,
+                               size_t seg_count) {
+    yamd_md_buf text;
+    md_seg *local = NULL;
+    size_t local_count = 0, local_cap = 0;
+    size_t i = start;
+    int ok = 1;
+    cell->start = md_raw_to_source(segs, seg_count, base + start, base + end);
+    cell->end = md_raw_to_source(segs, seg_count, base + end, base + end);
+    yamd_md_buf_init(&text);
+    while (i < end) {
+        size_t src = md_raw_to_source(segs, seg_count, base + i, base + end);
+        if (s[i] == '\\' && i + 1 < end && s[i + 1] == '|') {
+            if (!md_buf_putc(&text, '|')) {
+                ok = 0;
+                break;
+            }
+            if (!md_table_add_seg(&local, &local_count, &local_cap, text.len - 1, src)) {
+                ok = 0;
+                break;
+            }
+            i += 2;
+        } else {
+            if (!md_buf_putc(&text, s[i])) {
+                ok = 0;
+                break;
+            }
+            if (!md_table_add_seg(&local, &local_count, &local_cap, text.len - 1, src)) {
+                ok = 0;
+                break;
+            }
+            i++;
+        }
+    }
+    if (ok) {
+        if (!md_parse_inlines(p, cell, text.data ? text.data : "", text.len, 0, local,
+                              local_count)) {
+            ok = 0;
+        }
+    }
+    yamd_md_buf_free(&text);
+    free(local);
+    if (!ok) p->doc->failed = 1;
+    return ok;
+}
+
+static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, size_t len,
+                             size_t base, const md_seg *segs, size_t seg_count, int header,
+                             const int *aligns) {
+    size_t starts[MD_TABLE_MAX_COLUMNS];
+    size_t ends[MD_TABLE_MAX_COLUMNS];
+    size_t count = 0, c;
+    yamd_md_node *row;
+    if (!md_split_cells(s, len, starts, ends, MD_TABLE_MAX_COLUMNS, &count)) return 0;
+    row = md_node_new(p->doc, YAMD_MD_TABLE_ROW,
+                      md_raw_to_source(segs, seg_count, base, base + len));
+    if (!row) return 0;
+    row->end = md_raw_to_source(segs, seg_count, base + len, base + len);
+    row->content_start = row->start;
+    row->content_end = row->end;
+    row->header = header;
+    row->open = 0;
+    md_node_append(table, row);
+    for (c = 0; c < (size_t)table->columns; c++) {
+        yamd_md_node *cell = md_node_new(p->doc, YAMD_MD_TABLE_CELL, row->start);
+        size_t a = len, b = len;
+        if (!cell) return 0;
+        if (c < count) {
+            a = starts[c];
+            b = ends[c];
+        }
+        cell->align = (int)c < table->columns ? aligns[c] : 0;
+        cell->open = 0;
+        md_node_append(row, cell);
+        if (!md_parse_table_cell(p, cell, s, a, b, base, segs, seg_count)) return 0;
+        if (cell->end > row->end) row->end = cell->end;
+    }
+    return 1;
+}
+
+static int md_table_line_ends_block(md_parser *p) {
+    int c;
+    size_t i, j;
+    if (p->indent >= 4) return 0;
+    c = md_peek_at(p, p->next_nonspace);
+    if (c == '>' || c == '#' || c == '<' || c == '`' || c == '~') return 1;
+    i = p->next_nonspace;
+    if (i >= p->line_end) return 1;
+    if (p->doc->source[i] == '*' || p->doc->source[i] == '-' || p->doc->source[i] == '_') {
+        char marker = p->doc->source[i];
+        size_t count = 0, k = i;
+        while (k < p->line_end) {
+            if (p->doc->source[k] == marker) count++;
+            else if (p->doc->source[k] != ' ' && p->doc->source[k] != '\t') break;
+            k++;
+        }
+        if (k >= p->line_end && count >= 3) return 1;
+    }
+    if (p->doc->source[i] == '-' || p->doc->source[i] == '+' || p->doc->source[i] == '*' ||
+        md_is_digit((unsigned char)p->doc->source[i])) {
+        j = i;
+        if (md_is_digit((unsigned char)p->doc->source[j])) {
+            while (j < p->line_end && md_is_digit((unsigned char)p->doc->source[j])) j++;
+            if (j < p->line_end && (p->doc->source[j] == '.' || p->doc->source[j] == ')')) {
+                j++;
+                if (j >= p->line_end || p->doc->source[j] == ' ' || p->doc->source[j] == '\t') {
+                    return 1;
+                }
+            }
+        } else if (j + 1 >= p->line_end || p->doc->source[j + 1] == ' ' ||
+                   p->doc->source[j + 1] == '\t') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int md_start_table(md_parser *p, yamd_md_node *container) {
+    const char *src = p->doc->source;
+    const char *header;
+    size_t header_len, header_count, delimiter_count;
+    size_t hstarts[MD_TABLE_MAX_COLUMNS];
+    size_t hends[MD_TABLE_MAX_COLUMNS];
+    int aligns[MD_TABLE_MAX_COLUMNS];
+    yamd_md_node *node;
+    size_t i;
+
+    if (!p->doc->options.tables) return 0;
+    if (container->type != YAMD_MD_PARAGRAPH || p->indent >= 4) return 0;
+    if (!p->content.data || p->content.len < 2) return 0;
+    header_len = p->content.len;
+    if (header_len > 0 && p->content.data[header_len - 1] == 10) header_len--;
+    if (memchr(p->content.data, 10, header_len) != NULL) return 0;
+    if (!md_parse_delimiter_row(src + p->next_nonspace, p->line_end - p->next_nonspace,
+                                aligns, &delimiter_count)) {
+        return 0;
+    }
+    header = p->content.data;
+    md_split_cells(header, header_len, hstarts, hends, MD_TABLE_MAX_COLUMNS, &header_count);
+    if (header_count != delimiter_count || header_count == 0) return 0;
+
+    node = container;
+    node->type = YAMD_MD_TABLE;
+    node->columns = (int)delimiter_count;
+    node->end = p->next_line;
+    node->content_end = p->next_line;
+    for (i = 0; i < delimiter_count; i++) {
+        /* alignments are copied into the cells by md_make_table_row */
+    }
+    if (!md_make_table_row(p, node, header, header_len, 0, p->segs, p->seg_count, 1,
+                           aligns)) {
+        return -1;
+    }
+    p->content.len = 0;
+    p->seg_count = 0;
+    p->content_node = NULL;
+    p->pos = p->line_end;
+    return 2;
+}
+
+static int md_start_setext_heading(md_parser *p, yamd_md_node *container) {
+    const char *src = p->doc->source;
+    size_t i;
+    char marker;
+    size_t count = 0;
+    size_t consumed;
+    yamd_md_node *node;
+
+    if (container->type != YAMD_MD_PARAGRAPH) return 0;
+    if (p->indent >= 4) return 0;
+    i = p->next_nonspace;
+    if (i >= p->line_end) return 0;
+    marker = src[i];
+    if (marker != '=' && marker != '-') return 0;
+    while (i < p->line_end && src[i] == marker) {
+        count++;
+        i++;
+    }
+    while (i < p->line_end && (src[i] == ' ' || src[i] == '\t')) i++;
+    if (i < p->line_end || count < 1) return 0;
+
+    /* Link reference definitions at the start of the paragraph are removed
+     * before the setext underline decides whether this is a heading. */
+    consumed = md_parse_reference_definitions_text(p, p->content.data, p->content.len);
+    if (consumed > 0) {
+        size_t new_count = 0;
+        size_t k;
+        if (consumed >= p->content.len) {
+            p->content.len = 0;
+            p->seg_count = 0;
+            p->content_node = NULL;
+            return 0;
+        }
+        node = container;
+        node->content_start =
+            md_raw_to_source(p->segs, p->seg_count, consumed, p->content.len);
+        memmove(p->content.data, p->content.data + consumed, p->content.len - consumed);
+        p->content.len -= consumed;
+        for (k = 0; k < p->seg_count; k++) {
+            md_seg seg = p->segs[k];
+            if (seg.raw_start + seg.len <= consumed) continue;
+            if (seg.raw_start < consumed) {
+                seg.src_start += consumed - seg.raw_start;
+                seg.len -= consumed - seg.raw_start;
+                seg.raw_start = 0;
+            } else {
+                seg.raw_start -= consumed;
+            }
+            p->segs[new_count++] = seg;
+        }
+        p->seg_count = new_count;
+    }
+    node = container;
+    node->type = YAMD_MD_HEADING;
+    node->level = marker == '=' ? 1 : 2;
+    node->end = p->next_line;
+    md_finalize(p, node);
+    p->pos = p->line_end;
+    return 2;
+}
+
+static int md_start_html_block(md_parser *p) {
+    const char *name = NULL;
+    int type = md_html_block_type(p, p->tip, &name);
+    yamd_md_node *node;
+    if (!type) return 0;
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_HTML_BLOCK, p->next_nonspace);
+    if (!node) return -1;
+    node->html_type = type;
+    if (name) {
+        node->info = md_arena_strndup(&p->doc->arena, name, strlen(name));
+        if (!node->info) return -1;
+        node->info_len = strlen(name);
+    }
+    if (!md_add_line(p)) return -1;
+    node->end = p->next_line;
+    if (type >= 1 && type <= 5 &&
+        md_html_block_ends(node, p->doc->source, p->line_start, p->line_end)) {
+        md_finalize(p, node);
+    }
+    p->pos = p->line_end;
+    return 2;
+}
+
+static int md_scan_list_marker(md_parser *p, md_list_data *data) {
+    const char *src = p->doc->source;
+    size_t end = p->line_end;
+    size_t i = p->next_nonspace;
+    size_t marker_width = 0;
+    size_t spaces_start_col, spaces_start_offset, spaces;
+    int blank_item;
+
+    memset(data, 0, sizeof *data);
+    if (p->indent >= 4 || i >= end) return 0;
+    if (src[i] == '*' || src[i] == '+' || src[i] == '-') {
+        if (i + 1 < end && src[i + 1] != ' ' && src[i + 1] != '\t') return 0;
+        data->ordered = 0;
+        data->bullet = src[i];
+        marker_width = 1;
+    } else if (md_is_digit((unsigned char)src[i])) {
+        size_t digits = 0;
+        unsigned long value = 0;
+        while (i + digits < end && md_is_digit((unsigned char)src[i + digits]) && digits < 9) {
+            value = value * 10 + (unsigned long)(src[i + digits] - '0');
+            digits++;
+        }
+        if (digits < 1 || digits > 9) return 0;
+        if (i + digits >= end || (src[i + digits] != '.' && src[i + digits] != ')')) return 0;
+        if (i + digits + 1 < end && src[i + digits + 1] != ' ' &&
+            src[i + digits + 1] != '\t') {
+            return 0;
+        }
+        data->ordered = 1;
+        data->start = (int)value;
+        data->delim = src[i + digits];
+        marker_width = digits + 1;
+    } else {
+        return 0;
+    }
+
+    p->pos = p->next_nonspace + marker_width;
+    p->column = p->next_nonspace_column + marker_width;
+    p->partially_consumed_tab = 0;
+    spaces_start_col = p->column;
+    spaces_start_offset = p->pos;
+    do {
+        md_advance_offset(p, 1, 1);
+    } while (p->column - spaces_start_col < 5 && md_is_space_or_tab(md_peek(p)));
+    blank_item = md_peek(p) < 0;
+    data->blank = blank_item;
+    spaces = p->column - spaces_start_col;
+    if (spaces >= 5 || spaces < 1 || blank_item) {
+        data->padding = marker_width + 1;
+        p->pos = spaces_start_offset;
+        p->column = spaces_start_col;
+        p->partially_consumed_tab = 0;
+        if (md_is_space_or_tab(md_peek(p))) md_advance_offset(p, 1, 1);
+    } else {
+        data->padding = marker_width + spaces;
+    }
+    data->marker_offset = p->indent;
+    return 1;
+}
+
+static int md_lists_match(const yamd_md_node *list, const md_list_data *data) {
+    if (list->ordered != data->ordered) return 0;
+    if (data->ordered) return list->list_delim == data->delim;
+    return list->bullet == data->bullet;
+}
+
+static int md_start_list_item(md_parser *p, yamd_md_node *container) {
+    md_list_data data;
+    size_t save_pos = p->pos;
+    size_t save_col = p->column;
+    int save_partial = p->partially_consumed_tab;
+    size_t marker_start;
+    yamd_md_node *list;
+    yamd_md_node *item;
+    if (!md_scan_list_marker(p, &data)) return 0;
+    if (container->type == YAMD_MD_PARAGRAPH &&
+        ((data.ordered && data.start != 1) || data.blank)) {
+        p->pos = save_pos;
+        p->column = save_col;
+        p->partially_consumed_tab = save_partial;
+        return 0;
+    }
+    marker_start = p->next_nonspace;
+    md_close_unmatched(p);
+    list = p->tip;
+    if (list->type != YAMD_MD_LIST || !md_lists_match(list, &data)) {
+        list = md_add_child(p, YAMD_MD_LIST, marker_start);
+        if (!list) return -1;
+        list->list_start = data.ordered ? data.start : 0;
+        list->ordered = data.ordered;
+        list->list_delim = data.delim;
+        list->bullet = data.bullet;
+        list->tight = 1;
+    }
+    item = md_add_child(p, YAMD_MD_ITEM, marker_start);
+    if (!item) return -1;
+    item->marker_offset = (int)data.marker_offset;
+    item->padding = (int)data.padding;
+    item->list_start = data.ordered ? data.start : 0;
+    item->ordered = data.ordered;
+    item->list_delim = data.delim;
+    item->bullet = data.bullet;
+    if (p->doc->options.tasklists && p->pos + 2 < p->line_end &&
+        p->doc->source[p->pos] == '[' && p->doc->source[p->pos + 2] == ']' &&
+        (p->doc->source[p->pos + 1] == ' ' || p->doc->source[p->pos + 1] == 'x' ||
+         p->doc->source[p->pos + 1] == 'X')) {
+        size_t after = p->pos + 3;
+        if (after >= p->line_end || p->doc->source[after] == ' ' ||
+            p->doc->source[after] == '	') {
+            item->task = p->doc->source[p->pos + 1] == ' ' ? 1 : 2;
+            p->column += after - p->pos;
+            p->pos = after;
+            if (p->pos < p->line_end &&
+                (p->doc->source[p->pos] == ' ' || p->doc->source[p->pos] == '	')) {
+                md_advance_offset(p, 1, 1);
+            }
+        }
+    }
+    return 1;
+}
+
+static int md_start_indented_code(md_parser *p) {
+    yamd_md_node *node;
+    size_t start = p->pos;
+    if (p->indent < 4 || p->blank || p->tip->type == YAMD_MD_PARAGRAPH) return 0;
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_CODE_BLOCK, start);
+    if (!node) return -1;
+    node->fenced = 0;
+    md_advance_offset(p, 4, 1);
+    return 1;
+}
+
+static int md_maybe_special(const md_parser *p) {
+    int c = md_peek_at(p, p->next_nonspace);
+    if (c < 0) return 0;
+    return c == '#' || c == '`' || c == '~' || c == '*' || c == '+' || c == '_' ||
+           c == '=' || c == '<' || c == '>' || c == '-' || c == '|' || c == ':' ||
+           md_is_digit(c);
+}
+
+static int md_try_starts(md_parser *p, yamd_md_node *container) {
+    int result;
+    if ((result = md_start_block_quote(p)) != 0) return result;
+    if ((result = md_start_atx_heading(p)) != 0) return result;
+    if ((result = md_start_fenced_code(p)) != 0) return result;
+    if ((result = md_start_html_block(p)) != 0) return result;
+    if ((result = md_start_table(p, container)) != 0) return result;
+    if ((result = md_start_setext_heading(p, container)) != 0) return result;
+    if ((result = md_start_thematic_break(p)) != 0) return result;
+    if ((result = md_start_list_item(p, container)) != 0) return result;
+    if ((result = md_start_indented_code(p)) != 0) return result;
+    return 0;
+}
+
+/* ---- line and document ---- */
+
+static void md_process_line(md_parser *p, size_t line_start, size_t line_end, size_t next_line) {
+    yamd_md_node *container = p->doc->root;
+    int all_matched = 1;
+    int matched_leaf;
+    int result;
+
+    p->line_start = line_start;
+    p->line_end = line_end;
+    p->next_line = next_line;
+    p->pos = line_start;
+    p->column = 0;
+    p->partially_consumed_tab = 0;
+    p->blank = 0;
+    p->oldtip = p->tip;
+
+    while (container->last_child && container->last_child->open) {
+        container = container->last_child;
+        md_find_next_nonspace(p);
+        result = md_continue(p, container);
+        if (result == 1) {
+            all_matched = 0;
+            container = container->parent;
+            break;
+        }
+        if (result == 2) return;
+    }
+    (void)all_matched;
+    p->all_closed = (container == p->oldtip);
+    p->last_matched = container;
+    matched_leaf = container->type != YAMD_MD_PARAGRAPH && md_accepts_lines(container->type);
+
+    while (!matched_leaf) {
+        md_find_next_nonspace(p);
+        if (p->indent < 4 && !md_maybe_special(p)) {
+            md_advance_next_nonspace(p);
+            break;
+        }
+        result = md_try_starts(p, container);
+        if (result == 2) return;
+        if (result < 0) {
+            p->doc->failed = 1;
+            return;
+        }
+        if (result == 0) {
+            md_advance_next_nonspace(p);
+            break;
+        }
+        container = p->tip;
+        if (container->type == YAMD_MD_PARAGRAPH || md_accepts_lines(container->type)) {
+            matched_leaf = 1;
+        }
+    }
+
+    if (!p->all_closed && !p->blank && p->tip->type == YAMD_MD_PARAGRAPH) {
+        /* Lazy paragraph continuation: the line does not start with the
+         * container markers but still belongs to the open paragraph. */
+        if (!md_add_line(p)) p->doc->failed = 1;
+    } else {
+        md_close_unmatched(p);
+        if (p->blank && container->last_child) container->last_child->last_line_blank = 1;
+        if (md_accepts_lines(container->type)) {
+            if (!md_add_line(p)) p->doc->failed = 1;
+            if (container->type == YAMD_MD_HTML_BLOCK && container->html_type >= 1 &&
+                container->html_type <= 5 &&
+                md_html_block_ends(container, p->doc->source, p->line_start, p->line_end)) {
+                md_finalize(p, container);
+            }
+        } else if (p->pos < p->line_end && !p->blank) {
+            yamd_md_node *paragraph = md_add_child(p, YAMD_MD_PARAGRAPH, p->next_nonspace);
+            if (!paragraph) {
+                p->doc->failed = 1;
+                return;
+            }
+            md_advance_next_nonspace(p);
+            if (!md_add_line(p)) p->doc->failed = 1;
+        }
+    }
+}
+
+static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
+    yamd_md_node *child;
+    for (child = node->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_TABLE) continue;
+        if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING) {
+            size_t consumed = child->inline_offset;
+            size_t len = child->literal_len - consumed;
+            if (len > 0 && child->literal[child->literal_len - 1] == 10) len--;
+            if (child->type == YAMD_MD_HEADING) {
+                while (len > consumed &&
+                       (child->literal[consumed + len - 1] == ' ' ||
+                        child->literal[consumed + len - 1] == '	')) {
+                    len--;
+                }
+            }
+            if (!md_parse_inlines(p, child, child->literal + consumed, len, consumed,
+                                  (const md_seg *)child->inline_segs,
+                                  child->inline_seg_count)) {
+                p->doc->failed = 1;
+                return;
+            }
+        } else {
+            md_walk_inlines(p, child);
+        }
+    }
+}
+
+int md_parse_blocks(yamd_md_document *doc) {
+    md_parser parser;
+    size_t i = 0;
+
+    memset(&parser, 0, sizeof parser);
+    parser.doc = doc;
+    parser.tip = doc->root;
+    parser.oldtip = doc->root;
+    parser.last_matched = doc->root;
+    parser.all_closed = 1;
+    yamd_md_buf_init(&parser.content);
+
+    while (i < doc->source_len) {
+        size_t start = i;
+        size_t end;
+        while (i < doc->source_len && doc->source[i] != '\n' && doc->source[i] != '\r') i++;
+        end = i;
+        if (i < doc->source_len) {
+            if (doc->source[i] == '\r' && i + 1 < doc->source_len && doc->source[i + 1] == '\n') {
+                i += 2;
+            } else {
+                i++;
+            }
+        }
+        md_process_line(&parser, start, end, i);
+        if (doc->failed) break;
+    }
+    if (!doc->failed) {
+        while (parser.tip != doc->root) md_finalize(&parser, parser.tip);
+    }
+    if (!doc->failed) md_walk_inlines(&parser, doc->root);
+    yamd_md_buf_free(&parser.content);
+    free(parser.segs);
+    return !doc->failed;
+}

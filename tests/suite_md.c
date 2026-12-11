@@ -1,0 +1,573 @@
+/* M2 cases: the CommonMark spec suite (docs/06 §6.5.3, TC-MD-001/002/010) and
+ * a few tree-shape checks the spec HTML cannot show.
+ *
+ * The spec JSON is read at run time. The reader below knows the exact shape of
+ * spec.commonmark.org's spec.json: one object per example with markdown, html,
+ * example and section keys, in that order.
+ */
+#include "test.h"
+
+#include "core/md.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct md_example {
+    char *markdown;
+    char *html;
+    int number;
+    char *section;
+} md_example;
+
+typedef struct md_spec {
+    md_example *items;
+    int count;
+} md_spec;
+
+static char *md_read_file(const char *path, size_t *out_len) {
+    FILE *file = fopen(path, "rb");
+    long size;
+    char *data;
+    if (!file) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    size = ftell(file);
+    if (size < 0 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    data = (char *)malloc((size_t)size + 1);
+    if (!data) {
+        fclose(file);
+        return NULL;
+    }
+    if (fread(data, 1, (size_t)size, file) != (size_t)size) {
+        free(data);
+        fclose(file);
+        return NULL;
+    }
+    data[size] = '\0';
+    fclose(file);
+    *out_len = (size_t)size;
+    return data;
+}
+
+static size_t md_put_utf8(unsigned int cp, char *out) {
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+/* Decodes the JSON string that starts at the opening quote. Returns the first
+ * byte after the closing quote, or NULL. */
+static const char *md_json_string(const char *at, char **out) {
+    const char *p = at;
+    char *buffer;
+    size_t used = 0;
+    if (*p != '"') return NULL;
+    buffer = (char *)malloc(strlen(p) + 1);
+    if (!buffer) return NULL;
+    p++;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p++;
+        if (c != '\\') {
+            buffer[used++] = (char)c;
+            continue;
+        }
+        c = (unsigned char)*p++;
+        switch (c) {
+        case '"': buffer[used++] = '"'; break;
+        case '\\': buffer[used++] = '\\'; break;
+        case '/': buffer[used++] = '/'; break;
+        case 'b': buffer[used++] = '\b'; break;
+        case 'f': buffer[used++] = '\f'; break;
+        case 'n': buffer[used++] = '\n'; break;
+        case 'r': buffer[used++] = '\r'; break;
+        case 't': buffer[used++] = '\t'; break;
+        case 'u': {
+            unsigned int cp = 0;
+            int i;
+            for (i = 0; i < 4; i++) {
+                int digit;
+                char h = *p++;
+                if (h >= '0' && h <= '9') digit = h - '0';
+                else if (h >= 'a' && h <= 'f') digit = h - 'a' + 10;
+                else if (h >= 'A' && h <= 'F') digit = h - 'A' + 10;
+                else {
+                    free(buffer);
+                    return NULL;
+                }
+                cp = (cp << 4) | (unsigned int)digit;
+            }
+            if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u') {
+                unsigned int low = 0;
+                p += 2;
+                for (i = 0; i < 4; i++) {
+                    int digit;
+                    char h = *p++;
+                    if (h >= '0' && h <= '9') digit = h - '0';
+                    else if (h >= 'a' && h <= 'f') digit = h - 'a' + 10;
+                    else if (h >= 'A' && h <= 'F') digit = h - 'A' + 10;
+                    else {
+                        free(buffer);
+                        return NULL;
+                    }
+                    low = (low << 4) | (unsigned int)digit;
+                }
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+            }
+            used += md_put_utf8(cp, buffer + used);
+            break;
+        }
+        default:
+            free(buffer);
+            return NULL;
+        }
+    }
+    if (*p != '"') {
+        free(buffer);
+        return NULL;
+    }
+    buffer[used] = '\0';
+    *out = buffer;
+    return p + 1;
+}
+
+static const char *md_find_key(const char *from, const char *key) {
+    char pattern[64];
+    snprintf(pattern, sizeof pattern, "\"%s\"", key);
+    return strstr(from, pattern);
+}
+
+static int md_load_spec(const char *path, md_spec *spec) {
+    size_t len = 0;
+    char *data = md_read_file(path, &len);
+    const char *p;
+    int cap = 0;
+    (void)len;
+    memset(spec, 0, sizeof *spec);
+    if (!data) return 0;
+    p = data;
+    for (;;) {
+        const char *key = md_find_key(p, "markdown");
+        const char *q;
+        md_example item;
+        char *markdown = NULL;
+        char *html = NULL;
+        char *section = NULL;
+        if (!key) break;
+        q = strchr(key, ':');
+        if (!q) break;
+        q++;
+        while (*q == ' ' || *q == '\n' || *q == '\r' || *q == '\t') q++;
+        q = md_json_string(q, &markdown);
+        if (!q) break;
+        key = md_find_key(q, "html");
+        if (!key) {
+            free(markdown);
+            break;
+        }
+        q = strchr(key, ':');
+        if (!q) {
+            free(markdown);
+            break;
+        }
+        q++;
+        while (*q == ' ' || *q == '\n' || *q == '\r' || *q == '\t') q++;
+        q = md_json_string(q, &html);
+        if (!q) {
+            free(markdown);
+            break;
+        }
+        key = md_find_key(q, "example");
+        if (!key) {
+            free(markdown);
+            free(html);
+            break;
+        }
+        q = strchr(key, ':');
+        if (!q) {
+            free(markdown);
+            free(html);
+            break;
+        }
+        item.number = atoi(q + 1);
+        key = md_find_key(q, "section");
+        if (key) {
+            q = strchr(key, ':');
+            if (q) {
+                q++;
+                while (*q == ' ' || *q == '\n' || *q == '\r' || *q == '\t') q++;
+                q = md_json_string(q, &section);
+            }
+        }
+        item.markdown = markdown;
+        item.html = html;
+        item.section = section;
+        if (spec->count == cap) {
+            int next = cap ? cap * 2 : 64;
+            md_example *grown = (md_example *)realloc(spec->items, (size_t)next * sizeof *grown);
+            if (!grown) {
+                free(markdown);
+                free(html);
+                free(section);
+                break;
+            }
+            spec->items = grown;
+            cap = next;
+        }
+        spec->items[spec->count++] = item;
+        p = q ? q : q;
+        if (!q) break;
+    }
+    free(data);
+    return spec->count > 0;
+}
+
+
+static int md_render_example(const md_example *item, const yamd_md_options *options,
+                             yamd_md_buf *out, yamd_md_document **doc_out) {
+    yamd_md_document *doc;
+    doc = yamd_md_parse(item->markdown, strlen(item->markdown), options);
+    if (!doc) return 0;
+    yamd_md_buf_init(out);
+    yamd_md_render_html(doc, out);
+    *doc_out = doc;
+    return 1;
+}
+
+static void md_report_mismatch(const md_example *item, const yamd_md_buf *actual,
+                               const yamd_md_document *doc) {
+    yamd_md_buf dump;
+    yamd_md_buf_init(&dump);
+    yamd_md_dump(doc, &dump);
+    yamd_test_note("example %d (%s)\n--- markdown ---\n%s--- expected ---\n%s--- actual ---\n%s"
+                   "--- tree ---\n%s",
+                   item->number, item->section ? item->section : "?",
+                   item->markdown, item->html, actual->data ? actual->data : "",
+                   dump.data ? dump.data : "");
+    yamd_md_buf_free(&dump);
+}
+
+static int md_check_example(const md_example *item, int report) {
+    yamd_md_options options;
+    yamd_md_buf actual;
+    yamd_md_document *doc = NULL;
+    int ok;
+    yamd_md_options_init(&options);
+    if (!md_render_example(item, &options, &actual, &doc)) return 0;
+    ok = strcmp(actual.data ? actual.data : "", item->html) == 0;
+    if (!ok && report) md_report_mismatch(item, &actual, doc);
+    yamd_md_buf_free(&actual);
+    yamd_md_free(doc);
+    return ok;
+}
+
+static int md_check_ranges(const yamd_md_node *node, size_t file_len, char *why, size_t cap) {
+    const yamd_md_node *child;
+    size_t previous_end = 0;
+    int first = 1;
+    if (node->start > node->end || node->end > file_len) {
+        snprintf(why, cap, "%s [%llu,%llu) outside the document", yamd_md_type_name(node->type),
+                 (unsigned long long)node->start, (unsigned long long)node->end);
+        return 0;
+    }
+    for (child = node->first_child; child; child = child->next) {
+        if (child->start < node->start || child->end > node->end) {
+            snprintf(why, cap, "%s [%llu,%llu) outside %s [%llu,%llu)",
+                     yamd_md_type_name(child->type), (unsigned long long)child->start,
+                     (unsigned long long)child->end, yamd_md_type_name(node->type),
+                     (unsigned long long)node->start, (unsigned long long)node->end);
+            return 0;
+        }
+        if (!first && child->start < previous_end) {
+            snprintf(why, cap, "%s starts at %llu before the previous sibling ends at %llu",
+                     yamd_md_type_name(child->type), (unsigned long long)child->start,
+                     (unsigned long long)previous_end);
+            return 0;
+        }
+        if (!md_check_ranges(child, file_len, why, cap)) return 0;
+        previous_end = child->end;
+        first = 0;
+    }
+    return 1;
+}
+
+static const md_spec *md_get_gfm_spec(void) {
+    static md_spec spec;
+    static int loaded = 0;
+    static int ok = 0;
+    if (!loaded) {
+        loaded = 1;
+        ok = md_load_spec(YAMD_TEST_DATA_DIR "/gfm-0.29-extensions.json", &spec);
+    }
+    return ok ? &spec : NULL;
+}
+
+static const md_spec *md_get_spec(void) {
+    static md_spec spec;
+    static int loaded = 0;
+    static int ok = 0;
+    if (!loaded) {
+        loaded = 1;
+        ok = md_load_spec(YAMD_TEST_DATA_DIR "/commonmark-0.31.2.json", &spec);
+    }
+    return ok ? &spec : NULL;
+}
+
+static void case_spec_first(void) {
+    const md_spec *spec = md_get_spec();
+    YAMD_CHECK(spec != NULL);
+    if (!spec || spec->count == 0) return;
+    YAMD_CHECK_INT(spec->items[0].number, 1);
+    YAMD_CHECK(md_check_example(&spec->items[0], 1));
+}
+
+static void case_spec_all(void) {
+    const md_spec *spec = md_get_spec();
+    int passed = 0;
+    int i;
+    int threshold;
+    YAMD_CHECK(spec != NULL);
+    if (!spec) return;
+    for (i = 0; i < spec->count; i++) {
+        if (md_check_example(&spec->items[i], 0)) {
+            passed++;
+        } else {
+            fprintf(stderr, "FAIL %d %s", spec->items[i].number,
+                    spec->items[i].section ? spec->items[i].section : "?");
+            fputc(10, stderr);
+            fflush(stderr);
+        }
+    }
+    printf("CommonMark 0.31.2: %d/%d examples pass\n", passed, spec->count);
+    threshold = spec->count;
+    if (passed < threshold) {
+        for (i = 0; i < spec->count; i++) {
+            if (!md_check_example(&spec->items[i], 0)) {
+                yamd_test_note("first failure follows");
+                (void)md_check_example(&spec->items[i], 1);
+                break;
+            }
+        }
+    }
+    YAMD_CHECK(passed >= threshold);
+}
+
+static void case_emphasis_section(void) {
+    const md_spec *spec = md_get_spec();
+    int passed = 0;
+    int total = 0;
+    int i;
+    YAMD_CHECK(spec != NULL);
+    if (!spec) return;
+    for (i = 0; i < spec->count; i++) {
+        if (!spec->items[i].section ||
+            strcmp(spec->items[i].section, "Emphasis and strong emphasis") != 0) {
+            continue;
+        }
+        total++;
+        if (md_check_example(&spec->items[i], 0)) {
+            passed++;
+        } else {
+            YAMD_CHECK(0);
+            md_check_example(&spec->items[i], 1);
+        }
+    }
+    printf("Emphasis: %d/%d examples pass\n", passed, total);
+    YAMD_CHECK(total > 0 && passed == total);
+}
+
+static void case_chinese_emphasis(void) {
+    static const struct {
+        const char *markdown;
+        const char *html;
+    } cases[] = {
+        { "前面**粗体**后面\n", "<p>前面<strong>粗体</strong>后面</p>\n" },
+        { "中文*斜体*，标点\n", "<p>中文<em>斜体</em>，标点</p>\n" },
+        { "**中文**与**英文**\n", "<p><strong>中文</strong>与<strong>英文</strong></p>\n" },
+        { "中文_下划线_不生效\n", "<p>中文_下划线_不生效</p>\n" },
+        { "前面~~删除~~后面\n", "<p>前面~~删除~~后面</p>\n" }
+    };
+    size_t i;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        md_example item;
+        yamd_md_options options;
+        yamd_md_buf actual;
+        yamd_md_document *doc = NULL;
+        item.markdown = (char *)cases[i].markdown;
+        item.html = (char *)cases[i].html;
+        item.number = (int)i + 1;
+        item.section = (char *)"中文相邻的强调";
+        yamd_md_options_init(&options);
+        YAMD_CHECK(md_render_example(&item, &options, &actual, &doc));
+        if (actual.data || cases[i].html[0]) {
+            int ok = strcmp(actual.data ? actual.data : "", cases[i].html) == 0;
+            if (!ok) {
+                YAMD_CHECK(0);
+                md_report_mismatch(&item, &actual, doc);
+            }
+        }
+        yamd_md_buf_free(&actual);
+        yamd_md_free(doc);
+    }
+}
+
+static void case_source_ranges(void) {
+    const md_spec *spec = md_get_spec();
+    int i;
+    YAMD_CHECK(spec != NULL);
+    if (!spec) return;
+    for (i = 0; i < spec->count; i++) {
+        yamd_md_options options;
+        yamd_md_document *doc;
+        yamd_md_options_init(&options);
+        doc = yamd_md_parse(spec->items[i].markdown, strlen(spec->items[i].markdown), &options);
+        if (!doc) {
+            yamd_test_note("example %d did not parse", spec->items[i].number);
+            YAMD_CHECK(0);
+            continue;
+        }
+        {
+            char why[256];
+            if (!md_check_ranges(yamd_md_root_const(doc), strlen(spec->items[i].markdown), why,
+                                 sizeof why)) {
+                yamd_test_note("example %d (%s): %s", spec->items[i].number,
+                               spec->items[i].section ? spec->items[i].section : "?", why);
+                yamd_test_note("markdown: %s", spec->items[i].markdown);
+                YAMD_CHECK(0);
+            }
+        }
+        yamd_md_free(doc);
+    }
+}
+
+static int md_gfm_section_wanted(const char *section) {
+    if (!section) return 0;
+    return strcmp(section, "Tables (extension)") == 0 ||
+           strcmp(section, "Task list items (extension)") == 0 ||
+           strcmp(section, "Strikethrough (extension)") == 0 ||
+           strcmp(section, "Autolinks (extension)") == 0;
+}
+
+static void case_gfm_extensions(void) {
+    const md_spec *spec = md_get_gfm_spec();
+    yamd_md_options options;
+    int passed = 0;
+    int total = 0;
+    int i;
+    YAMD_CHECK(spec != NULL);
+    if (!spec) return;
+    yamd_md_options_gfm(&options);
+    for (i = 0; i < spec->count; i++) {
+        yamd_md_buf actual;
+        yamd_md_document *doc = NULL;
+        if (!md_gfm_section_wanted(spec->items[i].section)) continue;
+        total++;
+        if (!md_render_example(&spec->items[i], &options, &actual, &doc)) {
+            yamd_test_note("example %d (%s) did not parse", spec->items[i].number,
+                           spec->items[i].section);
+            continue;
+        }
+        if (strcmp(actual.data ? actual.data : "", spec->items[i].html) == 0) {
+            passed++;
+        } else {
+            YAMD_CHECK(0);
+            yamd_test_note("example %d (%s)", spec->items[i].number, spec->items[i].section);
+            md_report_mismatch(&spec->items[i], &actual, doc);
+        }
+        yamd_md_buf_free(&actual);
+        yamd_md_free(doc);
+    }
+    printf("GFM extensions: %d/%d examples pass\n", passed, total);
+    YAMD_CHECK(passed == total);
+}
+
+static void case_table_ranges(void) {
+    const char *text = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n";
+    yamd_md_options options;
+    yamd_md_document *doc;
+    char why[256];
+    yamd_md_options_gfm(&options);
+    doc = yamd_md_parse(text, strlen(text), &options);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    if (!md_check_ranges(yamd_md_root_const(doc), strlen(text), why, sizeof why)) {
+        YAMD_CHECK(0);
+        yamd_test_note("%s", why);
+        {
+            yamd_md_buf dump;
+            yamd_md_buf_init(&dump);
+            yamd_md_dump(doc, &dump);
+            yamd_test_note("%s", dump.data ? dump.data : "");
+            yamd_md_buf_free(&dump);
+        }
+    }
+    yamd_md_free(doc);
+}
+
+static void case_tree_shape(void) {
+    const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
+    yamd_md_options options;
+    yamd_md_document *doc;
+    const yamd_md_node *node;
+    yamd_md_options_gfm(&options);
+    doc = yamd_md_parse(text, strlen(text), &options);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    node = yamd_md_root_const(doc)->first_child;
+    YAMD_CHECK(node && node->type == YAMD_MD_HEADING);
+    if (node) YAMD_CHECK_INT(node->level, 1);
+    if (node) node = node->next;
+    YAMD_CHECK(node && node->type == YAMD_MD_BLOCK_QUOTE);
+    if (node) node = node->next;
+    YAMD_CHECK(node && node->type == YAMD_MD_LIST);
+    if (node) {
+        YAMD_CHECK_INT(node->tight, 1);
+        YAMD_CHECK(node->first_child && node->first_child->next);
+    }
+    if (node) node = node->next;
+    YAMD_CHECK(node && node->type == YAMD_MD_PARAGRAPH);
+    if (node) {
+        const yamd_md_node *link = node->first_child;
+        YAMD_CHECK(link && link->type == YAMD_MD_LINK);
+        if (link) {
+            YAMD_CHECK_STR(link->url, "https://example.com");
+            YAMD_CHECK_STR(link->title, "t");
+        }
+    }
+    yamd_md_free(doc);
+}
+
+static const yamd_test_case k_cases[] = {
+    { "TC-MD-001", "规范首例：CommonMark 第 1 个示例的 HTML 与规范一致", 2, case_spec_first },
+    { "TC-MD-002", "规范全集：CommonMark 0.31.2 的 652 个示例全部通过", 2, case_spec_all },
+    { "TC-MD-010", "源码范围：全部示例满足不变量 I2（包含且不重叠）", 2, case_source_ranges },
+    { "TC-MD-003", "行内强调：规范中强调相关的 132 个示例全部通过", 2, case_emphasis_section },
+    { "TC-MD-004", "GFM 扩展：表格、任务列表、删除线与裸链接的 23 个示例全部通过", 2, case_gfm_extensions },
+    { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
+    { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
+    { "TC-MD-TABLE-RANGE", "表格源码范围：表头与数据行满足不变量 I2", 1, case_table_ranges },
+};
+
+const yamd_test_suite yamd_suite_md = { "md", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

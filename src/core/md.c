@@ -1,0 +1,420 @@
+/* The Markdown kernel: memory, buffers, text helpers and the document object.
+ * Block parsing lives in md_block.c, inline parsing in md_inline.c and the
+ * reference HTML renderer in md_html.c.
+ */
+#include "core/md_internal.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "md_entities.inc"
+#include "md_unicode.inc"
+
+/* ---- arena ---- */
+
+#define MD_ARENA_BLOCK 16384u
+
+void *md_arena_alloc(md_arena *arena, size_t size) {
+    md_arena_block *block;
+    size_t align = sizeof(md_align);
+    size_t offset;
+    void *result;
+
+    if (size == 0) size = 1;
+    size = (size + align - 1) & ~(align - 1);
+    block = arena->head;
+    if (!block || block->used + size > block->cap) {
+        size_t cap = size > MD_ARENA_BLOCK ? size : MD_ARENA_BLOCK;
+        block = (md_arena_block *)malloc(offsetof(md_arena_block, data) + cap);
+        if (!block) return NULL;
+        block->next = arena->head;
+        block->used = 0;
+        block->cap = cap;
+        arena->head = block;
+    }
+    offset = block->used;
+    block->used += size;
+    result = (void *)((unsigned char *)block->data + offset);
+    return result;
+}
+
+char *md_arena_strndup(md_arena *arena, const char *text, size_t len) {
+    char *copy = (char *)md_arena_alloc(arena, len + 1);
+    if (!copy) return NULL;
+    if (len) memcpy(copy, text, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+static void md_arena_free(md_arena *arena) {
+    md_arena_block *block = arena->head;
+    while (block) {
+        md_arena_block *next = block->next;
+        free(block);
+        block = next;
+    }
+    arena->head = NULL;
+}
+
+/* ---- buffers ---- */
+
+void yamd_md_buf_init(yamd_md_buf *buf) {
+    buf->data = NULL;
+    buf->len = 0;
+    buf->cap = 0;
+}
+
+void yamd_md_buf_free(yamd_md_buf *buf) {
+    free(buf->data);
+    buf->data = NULL;
+    buf->len = 0;
+    buf->cap = 0;
+}
+
+int yamd_md_buf_append(yamd_md_buf *buf, const char *data, size_t len) {
+    size_t need;
+    if (len == 0) return 1;
+    need = buf->len + len + 1;
+    if (need > buf->cap) {
+        size_t cap = buf->cap ? buf->cap : 256;
+        char *grown;
+        while (cap < need) cap *= 2;
+        grown = (char *)realloc(buf->data, cap);
+        if (!grown) return 0;
+        buf->data = grown;
+        buf->cap = cap;
+    }
+    memcpy(buf->data + buf->len, data, len);
+    buf->len += len;
+    buf->data[buf->len] = '\0';
+    return 1;
+}
+
+int yamd_md_buf_puts(yamd_md_buf *buf, const char *text) {
+    return yamd_md_buf_append(buf, text, strlen(text));
+}
+
+int md_buf_putc(yamd_md_buf *buf, char c) {
+    return yamd_md_buf_append(buf, &c, 1);
+}
+
+int md_buf_put_uint(yamd_md_buf *buf, unsigned int value) {
+    char text[16];
+    int n = snprintf(text, sizeof text, "%u", value);
+    if (n < 0) return 0;
+    return yamd_md_buf_append(buf, text, (size_t)n);
+}
+
+int md_buf_put_escaped_html(yamd_md_buf *buf, const char *text, size_t len) {
+    size_t i;
+    for (i = 0; i < len; i++) {
+        const char *replacement = NULL;
+        switch (text[i]) {
+        case '&': replacement = "&amp;"; break;
+        case '<': replacement = "&lt;"; break;
+        case '>': replacement = "&gt;"; break;
+        case '"': replacement = "&quot;"; break;
+        default: break;
+        }
+        if (replacement) {
+            if (!yamd_md_buf_puts(buf, replacement)) return 0;
+        } else if (!md_buf_putc(buf, text[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int md_buf_put_escaped_url(yamd_md_buf *buf, const char *text, size_t len) {
+    size_t i;
+    static const char hex[] = "0123456789ABCDEF";
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == '&') {
+            if (!yamd_md_buf_puts(buf, "&amp;")) return 0;
+        } else if (c == '\'') {
+            if (!yamd_md_buf_puts(buf, "&#x27;")) return 0;
+        } else if (c >= 0x80 || !(isalnum(c) || strchr("-_.+!*(),%#@?=;:/&$~", c))) {
+            char esc[3];
+            esc[0] = '%';
+            esc[1] = hex[c >> 4];
+            esc[2] = hex[c & 0x0F];
+            if (!yamd_md_buf_append(buf, esc, 3)) return 0;
+        } else if (!md_buf_putc(buf, (char)c)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* ---- UTF-8 and Unicode classes ---- */
+
+size_t md_utf8_decode(const char *text, size_t len, unsigned int *cp) {
+    unsigned char c;
+    unsigned int value;
+    size_t need, i;
+    if (len == 0) return 0;
+    c = (unsigned char)text[0];
+    if (c < 0x80) {
+        *cp = c;
+        return 1;
+    }
+    if ((c & 0xE0) == 0xC0) {
+        need = 1;
+        value = c & 0x1F;
+        if (value == 0) return 0; /* overlong */
+    } else if ((c & 0xF0) == 0xE0) {
+        need = 2;
+        value = c & 0x0F;
+    } else if ((c & 0xF8) == 0xF0) {
+        need = 3;
+        value = c & 0x07;
+    } else {
+        return 0;
+    }
+    if (len < need + 1) return 0;
+    for (i = 1; i <= need; i++) {
+        unsigned char next = (unsigned char)text[i];
+        if ((next & 0xC0) != 0x80) return 0;
+        value = (value << 6) | (next & 0x3F);
+    }
+    if (need == 2 && value < 0x800) return 0;
+    if (need == 3 && value < 0x10000) return 0;
+    if (value > 0x10FFFF) return 0;
+    if (value >= 0xD800 && value <= 0xDFFF) return 0;
+    *cp = value;
+    return need + 1;
+}
+
+static int md_in_ranges(const md_cp_range *ranges, size_t count, unsigned int cp) {
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (cp < ranges[mid].lo) {
+            hi = mid;
+        } else if (cp > ranges[mid].hi) {
+            lo = mid + 1;
+        } else {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int md_is_unicode_punct(unsigned int cp) {
+    if (cp < 0x80) return md_is_ascii_punct(cp);
+    return md_in_ranges(k_md_punct_ranges,
+                        sizeof k_md_punct_ranges / sizeof k_md_punct_ranges[0], cp);
+}
+
+int md_is_unicode_space(unsigned int cp) {
+    if (cp == '\t' || cp == '\n' || cp == '\f' || cp == '\r' || cp == ' ') return 1;
+    if (cp < 0x80) return 0;
+    return md_in_ranges(k_md_space_ranges,
+                        sizeof k_md_space_ranges / sizeof k_md_space_ranges[0], cp);
+}
+
+int md_is_ascii_punct(unsigned int c) {
+    return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) ||
+           (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E);
+}
+
+int md_is_space_or_tab(int c) {
+    return c == ' ' || c == '\t';
+}
+
+const char *md_entity_lookup(const char *name, size_t name_len, size_t *len) {
+    size_t lo = 0, hi = (size_t)MD_ENTITY_COUNT;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const char *other = k_md_entities[mid].name;
+        size_t other_len = strlen(other);
+        size_t common = name_len < other_len ? name_len : other_len;
+        int cmp = memcmp(name, other, common);
+        if (cmp == 0) {
+            if (name_len < other_len) cmp = -1;
+            else if (name_len > other_len) cmp = 1;
+        }
+        if (cmp == 0) {
+            *len = strlen(k_md_entities[mid].utf8);
+            return k_md_entities[mid].utf8;
+        }
+        if (cmp < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    return NULL;
+}
+
+/* ---- tree ---- */
+
+yamd_md_node *md_node_new(yamd_md_document *doc, yamd_md_type type, size_t start) {
+    yamd_md_node *node = (yamd_md_node *)md_arena_alloc(&doc->arena, sizeof *node);
+    if (!node) {
+        doc->failed = 1;
+        return NULL;
+    }
+    memset(node, 0, sizeof *node);
+    node->type = type;
+    node->start = start;
+    node->end = start;
+    node->content_start = start;
+    node->content_end = start;
+    node->open = 1;
+    return node;
+}
+
+void md_node_append(yamd_md_node *parent, yamd_md_node *child) {
+    child->parent = parent;
+    child->prev = parent->last_child;
+    child->next = NULL;
+    if (parent->last_child) parent->last_child->next = child;
+    else parent->first_child = child;
+    parent->last_child = child;
+}
+
+void md_node_insert_after(yamd_md_node *node, yamd_md_node *sibling) {
+    sibling->parent = node->parent;
+    sibling->prev = node;
+    sibling->next = node->next;
+    if (node->next) node->next->prev = sibling;
+    else if (node->parent) node->parent->last_child = sibling;
+    node->next = sibling;
+}
+
+void md_node_unlink(yamd_md_node *node) {
+    if (node->prev) node->prev->next = node->next;
+    else if (node->parent) node->parent->first_child = node->next;
+    if (node->next) node->next->prev = node->prev;
+    else if (node->parent) node->parent->last_child = node->prev;
+    node->parent = NULL;
+    node->prev = NULL;
+    node->next = NULL;
+}
+
+/* ---- options ---- */
+
+void yamd_md_options_init(yamd_md_options *options) {
+    memset(options, 0, sizeof *options);
+}
+
+void yamd_md_options_gfm(yamd_md_options *options) {
+    yamd_md_options_init(options);
+    options->tables = 1;
+    options->strikethrough = 1;
+    options->tasklists = 1;
+    options->autolinks = 1;
+    options->front_matter = 1;
+}
+
+/* ---- document ---- */
+
+yamd_md_node *yamd_md_root(yamd_md_document *doc) {
+    return doc ? doc->root : NULL;
+}
+
+const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc) {
+    return doc ? doc->root : NULL;
+}
+
+const char *yamd_md_type_name(yamd_md_type type) {
+    switch (type) {
+    case YAMD_MD_DOCUMENT: return "document";
+    case YAMD_MD_BLOCK_QUOTE: return "block_quote";
+    case YAMD_MD_LIST: return "list";
+    case YAMD_MD_ITEM: return "item";
+    case YAMD_MD_CODE_BLOCK: return "code_block";
+    case YAMD_MD_HTML_BLOCK: return "html_block";
+    case YAMD_MD_PARAGRAPH: return "paragraph";
+    case YAMD_MD_HEADING: return "heading";
+    case YAMD_MD_THEMATIC_BREAK: return "thematic_break";
+    case YAMD_MD_TABLE: return "table";
+    case YAMD_MD_TABLE_ROW: return "table_row";
+    case YAMD_MD_TABLE_CELL: return "table_cell";
+    case YAMD_MD_TEXT: return "text";
+    case YAMD_MD_SOFTBREAK: return "softbreak";
+    case YAMD_MD_LINEBREAK: return "linebreak";
+    case YAMD_MD_CODE: return "code";
+    case YAMD_MD_HTML_INLINE: return "html_inline";
+    case YAMD_MD_EMPH: return "emph";
+    case YAMD_MD_STRONG: return "strong";
+    case YAMD_MD_DEL: return "del";
+    case YAMD_MD_LINK: return "link";
+    case YAMD_MD_IMAGE: return "image";
+    default: return "?";
+    }
+}
+
+yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_options *options) {
+    yamd_md_document *doc;
+    if (!text && len) return NULL;
+    doc = (yamd_md_document *)calloc(1, sizeof *doc);
+    if (!doc) return NULL;
+    if (options) doc->options = *options;
+    else yamd_md_options_init(&doc->options);
+    doc->source = md_arena_strndup(&doc->arena, text ? text : "", len);
+    if (!doc->source) {
+        yamd_md_free(doc);
+        return NULL;
+    }
+    doc->source_len = len;
+    doc->root = md_node_new(doc, YAMD_MD_DOCUMENT, 0);
+    if (!doc->root) {
+        yamd_md_free(doc);
+        return NULL;
+    }
+    doc->root->end = len;
+    doc->root->content_start = 0;
+    doc->root->content_end = len;
+    if (!md_parse_blocks(doc)) {
+        yamd_md_free(doc);
+        return NULL;
+    }
+    doc->root->open = 0;
+    doc->root->end = len;
+    doc->root->content_end = len;
+    return doc;
+}
+
+void yamd_md_free(yamd_md_document *doc) {
+    if (!doc) return;
+    md_arena_free(&doc->arena);
+    free(doc);
+}
+
+/* ---- diagnostics ---- */
+
+static void md_dump_node(const yamd_md_node *node, yamd_md_buf *out, int depth) {
+    int i;
+    for (i = 0; i < depth; i++) yamd_md_buf_puts(out, "  ");
+    yamd_md_buf_puts(out, yamd_md_type_name(node->type));
+    md_buf_putc(out, '[');
+    md_buf_put_uint(out, (unsigned int)node->start);
+    md_buf_putc(out, ',');
+    md_buf_put_uint(out, (unsigned int)node->end);
+    md_buf_putc(out, ')');
+    if (node->literal) {
+        size_t j;
+        yamd_md_buf_puts(out, " \"");
+        for (j = 0; j < node->literal_len; j++) {
+            char c = node->literal[j];
+            if (c == '\n') yamd_md_buf_puts(out, "\\n");
+            else if (c == '\r') yamd_md_buf_puts(out, "\\r");
+            else if (c == '\t') yamd_md_buf_puts(out, "\\t");
+            else if (c == '"') yamd_md_buf_puts(out, "\\\"");
+            else if (c == '\\') yamd_md_buf_puts(out, "\\\\");
+            else md_buf_putc(out, c);
+        }
+        md_buf_putc(out, '"');
+    }
+    md_buf_putc(out, '\n');
+    for (node = node->first_child; node; node = node->next) {
+        md_dump_node(node, out, depth + 1);
+    }
+}
+
+void yamd_md_dump(const yamd_md_document *doc, yamd_md_buf *out) {
+    if (!doc || !doc->root) return;
+    md_dump_node(doc->root, out, 0);
+}
