@@ -324,6 +324,17 @@ static const md_spec *md_get_gfm_spec(void) {
     return ok ? &spec : NULL;
 }
 
+static const md_spec *md_get_typora_spec(void) {
+    static md_spec spec;
+    static int loaded = 0;
+    static int ok = 0;
+    if (!loaded) {
+        loaded = 1;
+        ok = md_load_spec(YAMD_TEST_DATA_DIR "/typora-extensions.json", &spec);
+    }
+    return ok ? &spec : NULL;
+}
+
 static const md_spec *md_get_spec(void) {
     static md_spec spec;
     static int loaded = 0;
@@ -713,6 +724,43 @@ static void case_strict_mode(void) {
                           "严格模式仍保留 GFM 删除线");
 }
 
+static void case_typora_suite(void) {
+    const md_spec *spec = md_get_typora_spec();
+    yamd_md_options options;
+    int passed = 0;
+    int reported = 0;
+    int i;
+    YAMD_CHECK(spec != NULL);
+    if (!spec) return;
+    yamd_md_options_typora(&options);
+    for (i = 0; i < spec->count; i++) {
+        yamd_md_buf actual;
+        yamd_md_document *doc = NULL;
+        if (!md_render_example(&spec->items[i], &options, &actual, &doc)) {
+            if (reported++ < 5) {
+                yamd_test_note("example %d (%s) did not parse", spec->items[i].number,
+                               spec->items[i].section ? spec->items[i].section : "?");
+            }
+            continue;
+        }
+        if (strcmp(actual.data ? actual.data : "", spec->items[i].html) == 0) {
+            passed++;
+        } else {
+            fprintf(stderr, "FAIL %d %s", spec->items[i].number,
+                    spec->items[i].section ? spec->items[i].section : "?");
+            fputc(10, stderr);
+            if (reported++ < 5) {
+                YAMD_CHECK(0);
+                md_report_mismatch(&spec->items[i], &actual, doc);
+            }
+        }
+        yamd_md_buf_free(&actual);
+        yamd_md_free(doc);
+    }
+    printf("Typora extensions: %d/%d examples pass\n", passed, spec->count);
+    YAMD_CHECK(passed == spec->count);
+}
+
 static void case_tree_shape(void) {
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
@@ -757,6 +805,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-018", "可选行内扩展：下标、上标与高亮，且不破坏删除线", 1, case_inline_extensions },
     { "TC-MD-016", "目录：嵌套层级、标题锚点、重复标题去重与空目录", 1, case_toc },
     { "TC-MD-007", "严格模式：同一输入在 Typora 与严格模式下结果不同", 1, case_strict_mode },
+    { "TC-MD-005", "Typora 扩展测试集：300 个方言示例全部通过", 2, case_typora_suite },
     { "TC-MD-022", "公式：行内公式、块级公式、转义与未闭合边界", 1, case_math },
     { "TC-MD-023", "图表：mermaid、flow 与普通代码块的回退", 1, case_diagrams },
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },

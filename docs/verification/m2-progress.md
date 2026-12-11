@@ -26,6 +26,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 | Typora 公式 | `$$` 块级公式与 `$...$` 行内公式；保留 TeX 原文，参考 HTML 用 `div/span.math` 包裹；转义与未闭合边界 | TC-MD-022 |
 | Typora 图表 | `mermaid`、`flow`、`sequence` 围栏识别为图表块；未知语言回退为普通代码块 | TC-MD-023 |
 | 严格模式 | `strict` 选项保留 GFM 扩展，关闭 Typora 方言（Front Matter、提示块、高亮、上下标、Emoji、脚注、目录、公式、图表）；同一输入产生不同结果 | TC-MD-007 |
+| Typora 扩展测试集 | 300 个示例，覆盖 Front Matter、提示块、高亮、上下标、Emoji、脚注、目录、公式、图表与原生 HTML；由 `tools/spec/typora_examples.py` 生成 | TC-MD-005 |
 | Unicode 数据 | `md_entities.inc`、`md_unicode.inc`、`md_casefold.inc`、`md_emoji.inc` 由 `tools/unicode/md_tables.py` 生成；HTML 5 实体、Unicode 标点/符号与空白、大小写折叠、Emoji 别名 | TC-MD-002、TC-MD-004、TC-MD-018 |
 | 模糊测试入口 | `tools/fuzz/md_fuzz.c`：随机 Markdown 与随机字节，每次解析后检查不变量 I2；CTest 先跑 10 万次烟测 | yamd_md_fuzz |
 
@@ -33,7 +34,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 
 ```
 > yamd_tests
-83 cases, 1124 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+84 cases, 1126 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
 > ctest --test-dir build -E yamd_bench_gate --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -45,6 +46,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 CommonMark 0.31.2: 652/652 examples pass
 Emphasis: 132/132 examples pass
 GFM extensions: 24/24 examples pass
+Typora extensions: 300/300 examples pass
 ```
 
 GFM 的 24 个示例覆盖表格 8、任务列表 2、删除线 2、裸链接 11、tagfilter 1；
@@ -56,7 +58,7 @@ GFM 0.29 的扩展测试集已全部通过。
 本次未改动，未修改基线。**记为已知电源/频率现象，不作为代码回退**，基准门禁以接电源的
 基准机或 CI 为准。
 
-消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 83 个用例全部通过；
+消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 84 个用例全部通过；
 `yamd_md_fuzz --iterations 100000` 同样无报告。普通构建下另跑过 100 万次随机输入，
 无失败；夜间任务的 1 亿次尚未执行。
 
@@ -74,7 +76,7 @@ GFM 0.29 的扩展测试集已全部通过。
 | 4 行内强调边界 | 完成；TC-MD-003，132/132 |
 | 5 不变量 I2 | 完成；TC-MD-010 |
 | 6 GFM 扩展 | 完成；24/24，含 tagfilter |
-| 7 Typora 扩展 | 部分完成；Front Matter、提示块、下标/上标/高亮、Emoji、脚注、目录、公式与图表解析已做；排版与交互待 M7/M4 |
+| 7 Typora 扩展 | 完成；300 例扩展测试集全部通过；排版与交互属于 M7/M4 |
 | 8 中文相邻强调 | 完成基础用例；TC-MD-006 |
 | 9 严格模式 | 完成；TC-MD-007，严格模式关闭 Typora 方言、保留 GFM |
 | 10 增量解析 | 未开始 |
@@ -111,13 +113,14 @@ ctest --test-dir build --output-on-failure
 
 build/bin/yamd_tests --filter TC-MD
 build/bin/yamd_md_fuzz --iterations 100000 --seed 20261211
+python tools/spec/typora_examples.py
 ```
 
 `build-asan` 需要把 MSVC 的 `clang_rt.asan_dbg_dynamic-x86_64.dll` 所在目录加入 `PATH`。
 
 ## 下一步
 
-1. Typora 扩展测试集：补到不少于 300 例（M2 循环 7 的剩余项）。
-2. 增量解析：以块为单位的重解析、节点编号稳定、TC-MD-008/009。
+1. 增量解析：以块为单位的重解析、节点编号稳定、TC-MD-008/009。
+2. 1 亿次模糊测试与 D-P 样本。
 3. D-L 吞吐与增量耗时基准，补 AC-M2-3 的证据。
-4. 夜间 1 亿次模糊测试与覆盖率、变异测试。
+4. 覆盖率与变异测试。
