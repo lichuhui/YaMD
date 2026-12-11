@@ -252,6 +252,12 @@ static int iconv_convert(const char *to, const char *from, const char *in, size_
             return 0;
         }
     }
+    if (out_left == 0 && !grow_buffer(&buf, &cap, &outp, &out_left)) {
+        free(buf);
+        iconv_close(cd);
+        return 0;
+    }
+    *outp = '\0';
     *out = buf;
     *out_len = (size_t)(outp - buf);
     iconv_close(cd);
