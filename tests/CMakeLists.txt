@@ -40,6 +40,12 @@ set_tests_properties(yamd_version PROPERTIES
     PASS_REGULAR_EXPRESSION "YaMD [0-9]+\\.[0-9]+\\.[0-9]+"
     TIMEOUT 60)
 
+# The text kernel fuzzer: ten million random edits, checked against a naive
+# array and invariants I1/I8 after every operation (TC-TXT-010).
+add_test(NAME yamd_text_fuzz
+    COMMAND yamd_text_fuzz --iterations 10000000 --seed 20261211)
+set_tests_properties(yamd_text_fuzz PROPERTIES TIMEOUT 900)
+
 # The dataset generator must be reproducible from its seed (TC-INFRA-006).
 add_test(NAME yamd_dataset_repeat
     COMMAND ${CMAKE_COMMAND}

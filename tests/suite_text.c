@@ -354,6 +354,14 @@ static void case_graphemes(void) {
     YAMD_CHECK_INT(yamd_grapheme_next(keycap, strlen(keycap), 0), strlen(keycap));
     YAMD_CHECK_INT(yamd_grapheme_next("a\x01", 2, 0), 1);
     YAMD_CHECK_INT(yamd_grapheme_prev("a\x01", 2, 2), 1);
+    YAMD_CHECK(yamd_grapheme_is_boundary(flags, 16, 0));
+    YAMD_CHECK(yamd_grapheme_is_boundary(flags, 16, 8));
+    YAMD_CHECK(yamd_grapheme_is_boundary(flags, 16, 16));
+    YAMD_CHECK_FALSE(yamd_grapheme_is_boundary(flags, 16, 4));
+    YAMD_CHECK(yamd_grapheme_is_boundary(family, strlen(family), strlen(family)));
+    YAMD_CHECK_FALSE(yamd_grapheme_is_boundary(family, strlen(family), 4));
+    YAMD_CHECK(yamd_grapheme_is_boundary(e_acute, 3, 3));
+    YAMD_CHECK_FALSE(yamd_grapheme_is_boundary(e_acute, 3, 1));
 
     /* The caret and Backspace use the same clusters. */
     yamd_doc_init(&doc);

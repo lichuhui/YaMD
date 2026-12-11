@@ -15,4 +15,7 @@ size_t yamd_grapheme_next(const char *s, size_t len, size_t at);
  * is inside a cluster (not a boundary), this returns that cluster's start. */
 size_t yamd_grapheme_prev(const char *s, size_t len, size_t at);
 
+/* True when `at` is a grapheme cluster boundary (invariant I8). */
+int yamd_grapheme_is_boundary(const char *s, size_t len, size_t at);
+
 #endif /* YAMD_CORE_GRAPHEME_H */

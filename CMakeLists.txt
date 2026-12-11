@@ -151,6 +151,12 @@ yamd_set_warnings(yamd_tool_gate)
 add_executable(yamd_dataset tools/dataset/yamd_dataset.c)
 yamd_set_warnings(yamd_dataset)
 
+# TC-TXT-010: the text kernel fuzzer. It links the core only; the CTest entry
+# in tests/CMakeLists.txt runs the full ten million operations.
+add_executable(yamd_text_fuzz tools/fuzz/text_fuzz.c)
+target_link_libraries(yamd_text_fuzz PRIVATE yamd_core)
+yamd_set_warnings(yamd_text_fuzz)
+
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.
 add_executable(yamd_verify tools/verify/verify.c)

@@ -143,3 +143,31 @@ size_t yamd_grapheme_prev(const char *s, size_t len, size_t at) {
         if (++rounds > 64) return p;
     }
 }
+
+int yamd_grapheme_is_boundary(const char *s, size_t len, size_t at) {
+    size_t base, p;
+    int rounds;
+
+    if (at > len) return 0;
+    if (at == 0 || at == len) return 1;
+    base = at;
+    for (rounds = 0; rounds < 64; rounds++) {
+        int k, first = 1;
+        p = base;
+        while (p < at) {
+            size_t e = yamd_grapheme_next(s, len, p);
+            if (e == at) return 1;
+            if (e > at) {
+                /* p was reached as a cluster end, so at is inside p's cluster;
+                 * when p is still the arbitrary base, move the window back. */
+                if (!first) return 0;
+                break;
+            }
+            p = e;
+            first = 0;
+        }
+        if (base == 0) return 0;
+        for (k = 0; k < 64 && base > 0; k++) base = prev_code_point(s, base);
+    }
+    return 0;
+}

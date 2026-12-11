@@ -10,7 +10,7 @@
 | 仓库 | `CMakeLists.txt`、`src/`、`tests/`、`tools/`、`third_party/cui/`、`.github/` | 三个提交；`git status` 干净 |
 | CMake 构建 | `CMakeLists.txt`，`core`/`cli`/`shell` 三个库加六个可执行目标 | `cmake --build build` 全部链接成功 |
 | 严格警告并把警告视为错误 | `yamd_set_warnings`：MSVC `/W4 /WX`，GCC/Clang `-Wall -Wextra -Wpedantic -Wshadow -Werror` | 构建无警告（06 的 6.3.6） |
-| 消毒器 | `YAMD_SANITIZE` | `build-asan` 下 4 个 CTest 全通过 |
+| 消毒器 | `YAMD_SANITIZE` | `build-asan` 下 5 个 CTest 全通过（含 M1 的 yamd_text_fuzz） |
 | CUI 固定版本 | `third_party/cui/`，1.5.0，MIT | `tests/data` 之外无动态依赖 |
 
 ## 2. 测试基础设施（目标点名的 15 项）
@@ -107,7 +107,7 @@ Windows 与 macOS 自带中文字体，Linux CI 在测试前安装 `fonts-wqy-mi
 
 ## 8. 总计
 
-`yamd_tests` 登记 47 个用例，普通运行执行 46 个、335 项断言，0 失败；4 个 CTest 全部通过，
+`yamd_tests` 登记 47 个用例，普通运行执行 46 个、335 项断言，0 失败；5 个 CTest 全部通过，
 消毒器构建下 3 个全部通过（性能门禁不在未优化且消毒的构建中注册）。
 
 AC-M0-4 在 D6 按渲染器分设门槛后判定为通过：GPU 路径 207 ms ≤ 250 ms，软件路径 32 ms ≤ 60 ms，

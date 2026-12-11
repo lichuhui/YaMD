@@ -23,16 +23,20 @@ AC-M1-1 至 AC-M1-5 还没有全部满足，未完成项在文末列出。
 | 字素簇 | `core/grapheme.c`：UAX #29 的 GB3 至 GB13，含 Unicode 17 的 GB9c（InCB 连写辅音）；属性表由 `tools/unicode/grapheme_data.py` 从 UCD 17.0.0 生成 | TC-TXT-004、TC-TXT-004-UAX |
 | 字素导航 | 光标左右、退格按字素簇移动；编辑器右方向键接上 `yamd_doc_right` | TC-TXT-004 |
 | 编码往返 | `core/encoding.c`：POSIX 用 iconv，Windows 用代码页 API（GB18030 54936、Big5 950、Shift_JIS 932）；`yamd_doc.encoding` 记录原编码，保存按原编码写回 | TC-TXT-014 |
+| 文本模糊测试 | `tools/fuzz/text_fuzz.c`：1000 万次随机编辑，逐步检查 I1（UTF-8 合法）、I8（选区在字素边界）并与朴素数组逐字节对照；CTest `yamd_text_fuzz`，种子 20261211 | TC-TXT-010 |
 
 ## 验证
 
 ```
 > yamd_tests
-57 cases, 523 checks, 0 failed
+57 cases, 531 checks, 0 failed
 
 > ctest --test-dir build --output-on-failure
-100% tests passed, 0 tests failed out of 4
+100% tests passed, 0 tests failed out of 5
 ```
+
+`yamd_text_fuzz` 正常构建下 10,000,000 次约 50 秒；MSVC AddressSanitizer 下约 6 分 25 秒，
+无内存报告。
 
 UAX #29 的官方 `GraphemeBreakTest.txt`（767 条）全部通过；该文件放在 `tests/data/`，
 由 TC-TXT-004-UAX 逐行读取。MSVC AddressSanitizer 的 Debug 构建同样通过。
@@ -72,7 +76,6 @@ TC-TXT-012 已作为 `line_lookup_10m` 进入同一门禁：10 MB 文档、行�
 | 用例 | 还缺什么 |
 |---|---|
 | TC-TXT-001、002 | 行为已由 M0 的 TC-TXT-M0-001、002 覆盖；M1 收口时补上正式编号或明确映射 |
-| TC-TXT-010 | 1000 万次随机编辑的模糊测试与不变量检查；2 万次的对照已作为 SMOKE 用例先行 |
 | TC-TXT-013 | BOM 往返已由 TC-FILE-M0-002 覆盖；M1 收口时补上正式映射 |
 
-下一步补 TC-TXT-010（1000 万次模糊测试与不变量检查）。
+M1 功能与基准已完成；收口前还差 TC-TXT-001/002/013 的正式编号映射，以及 AC-M1-4 的覆盖率测量。
