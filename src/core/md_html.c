@@ -354,6 +354,14 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     case YAMD_MD_THEMATIC_BREAK:
         yamd_md_buf_puts(out, "<hr />\n");
         break;
+    case YAMD_MD_DIAGRAM_BLOCK:
+        yamd_md_buf_puts(out, "<div class=\"diagram ");
+        md_render_info_language(node->info, node->info_len, out);
+        yamd_md_buf_puts(out, "\">");
+        md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
+        yamd_md_buf_puts(out, "</div>");
+        md_buf_putc(out, 10);
+        break;
     case YAMD_MD_CODE_BLOCK:
         yamd_md_buf_puts(out, "<pre><code");
         if (node->info && node->info_len) {

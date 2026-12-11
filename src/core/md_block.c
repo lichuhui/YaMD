@@ -115,6 +115,15 @@ static int md_can_contain(yamd_md_type parent, yamd_md_type child) {
     return 0;
 }
 
+static int md_starts_ci(const char *src, size_t end, size_t at, const char *literal);
+
+static int md_info_is(const char *info, size_t len, const char *word) {
+    size_t word_len = strlen(word);
+    if (!info || len < word_len) return 0;
+    if (!md_starts_ci(info, len, 0, word)) return 0;
+    return len == word_len || info[word_len] == ' ' || info[word_len] == '\t';
+}
+
 static size_t md_strip_trailing_blank_lines(const char *text, size_t len) {
     while (len > 0 && text[len - 1] == '\n') {
         size_t line_start = len - 1;
@@ -247,6 +256,12 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
     case YAMD_MD_CODE_BLOCK:
         if (!node->fenced && raw) {
             node->literal_len = md_strip_trailing_blank_lines(raw, raw_len);
+        }
+        if (node->fenced && p->doc->options.diagrams &&
+            (md_info_is(node->info, node->info_len, "mermaid") ||
+             md_info_is(node->info, node->info_len, "flow") ||
+             md_info_is(node->info, node->info_len, "sequence"))) {
+            node->type = YAMD_MD_DIAGRAM_BLOCK;
         }
         break;
     case YAMD_MD_HTML_BLOCK:
@@ -1551,7 +1566,8 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
         if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER ||
-            child->type == YAMD_MD_TOC || child->type == YAMD_MD_MATH_BLOCK) {
+            child->type == YAMD_MD_TOC || child->type == YAMD_MD_MATH_BLOCK ||
+            child->type == YAMD_MD_DIAGRAM_BLOCK) {
             continue;
         }
         if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING ||

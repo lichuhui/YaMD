@@ -661,6 +661,20 @@ static void case_math(void) {
     md_check_typora("$$\n$$\n", "<div class=\"math\"></div>\n", "空公式块");
 }
 
+static void case_diagrams(void) {
+    md_check_typora("```mermaid\ngraph TD; A-->B;\n```\n",
+                    "<div class=\"diagram mermaid\">graph TD; A--&gt;B;\n</div>\n",
+                    "mermaid 图表块");
+    md_check_typora("```flow\nst=>start: Start\n```\n",
+                    "<div class=\"diagram flow\">st=&gt;start: Start\n</div>\n",
+                    "flow 图表块");
+    md_check_typora("```python\nprint(1)\n```\n",
+                    "<pre><code class=\"language-python\">print(1)\n</code></pre>\n",
+                    "未知语言仍是普通代码块");
+    md_check_typora("```\nplain\n```\n", "<pre><code>plain\n</code></pre>\n",
+                    "无信息字符串仍是普通代码块");
+}
+
 static void case_tree_shape(void) {
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
@@ -705,6 +719,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-018", "可选行内扩展：下标、上标与高亮，且不破坏删除线", 1, case_inline_extensions },
     { "TC-MD-016", "目录：嵌套层级、标题锚点、重复标题去重与空目录", 1, case_toc },
     { "TC-MD-022", "公式：行内公式、块级公式、转义与未闭合边界", 1, case_math },
+    { "TC-MD-023", "图表：mermaid、flow 与普通代码块的回退", 1, case_diagrams },
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },

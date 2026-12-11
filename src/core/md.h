@@ -30,6 +30,7 @@ typedef enum yamd_md_type {
     YAMD_MD_FOOTNOTE_DEF,
     YAMD_MD_TOC,
     YAMD_MD_MATH_BLOCK,
+    YAMD_MD_DIAGRAM_BLOCK,
     YAMD_MD_TABLE,
     YAMD_MD_TABLE_ROW,
     YAMD_MD_TABLE_CELL,
@@ -137,6 +138,7 @@ typedef struct yamd_md_options {
     int footnotes;
     int toc;
     int math;
+    int diagrams;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);
