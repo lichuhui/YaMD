@@ -341,6 +341,7 @@ void yamd_md_options_typora(yamd_md_options *options) {
     options->emoji = 1;
     options->footnotes = 1;
     options->toc = 1;
+    options->math = 1;
 }
 
 /* ---- footnotes ---- */
@@ -508,6 +509,7 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_FRONT_MATTER: return "front_matter";
     case YAMD_MD_FOOTNOTE_DEF: return "footnote_def";
     case YAMD_MD_TOC: return "toc";
+    case YAMD_MD_MATH_BLOCK: return "math_block";
     case YAMD_MD_TABLE: return "table";
     case YAMD_MD_TABLE_ROW: return "table_row";
     case YAMD_MD_TABLE_CELL: return "table_cell";
@@ -523,6 +525,7 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_SUB: return "subscript";
     case YAMD_MD_SUP: return "superscript";
     case YAMD_MD_FOOTNOTE_REF: return "footnote_ref";
+    case YAMD_MD_MATH_INLINE: return "math_inline";
     case YAMD_MD_LINK: return "link";
     case YAMD_MD_IMAGE: return "image";
     default: return "?";

@@ -102,7 +102,8 @@ static void md_find_next_nonspace(md_parser *p) {
 static int md_accepts_lines(yamd_md_type type) {
     return type == YAMD_MD_PARAGRAPH || type == YAMD_MD_CODE_BLOCK ||
            type == YAMD_MD_HTML_BLOCK || type == YAMD_MD_TABLE ||
-           type == YAMD_MD_FRONT_MATTER || type == YAMD_MD_FOOTNOTE_DEF;
+           type == YAMD_MD_FRONT_MATTER || type == YAMD_MD_FOOTNOTE_DEF ||
+           type == YAMD_MD_MATH_BLOCK;
 }
 
 static int md_can_contain(yamd_md_type parent, yamd_md_type child) {
@@ -418,6 +419,24 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
         return md_table_line_ends_block(p) ? 1 : 0;
     case YAMD_MD_FRONT_MATTER:
         return 0;
+    case YAMD_MD_MATH_BLOCK:
+        if (p->indent < 4) {
+            size_t i = p->next_nonspace;
+            size_t k;
+            if (i + 2 <= p->line_end && p->doc->source[i] == '$' &&
+                p->doc->source[i + 1] == '$') {
+                k = i + 2;
+                while (k < p->line_end && (p->doc->source[k] == ' ' ||
+                                            p->doc->source[k] == '	')) {
+                    k++;
+                }
+                if (k >= p->line_end) {
+                    md_finalize(p, node);
+                    return 2;
+                }
+            }
+        }
+        return 0;
     case YAMD_MD_FOOTNOTE_DEF:
         if (p->blank) return 0;
         if (p->indent >= 4) {
@@ -690,6 +709,26 @@ static int md_admonition_kind(const md_parser *p) {
         if (after >= p->line_end) return (int)k + 1;
     }
     return 0;
+}
+
+static int md_start_math_block(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->next_nonspace;
+    size_t k;
+    yamd_md_node *node;
+    if (!p->doc->options.math || p->indent >= 4) return 0;
+    if (i + 2 > p->line_end || src[i] != '$' || src[i + 1] != '$') return 0;
+    k = i + 2;
+    while (k < p->line_end && (src[k] == ' ' || src[k] == '\t')) k++;
+    if (k < p->line_end) return 0;
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_MATH_BLOCK, i);
+    if (!node) return -1;
+    node->end = p->next_line;
+    node->content_start = p->next_line;
+    node->content_end = p->next_line;
+    p->pos = p->line_end;
+    return 2;
 }
 
 static int md_start_toc(md_parser *p) {
@@ -1401,13 +1440,14 @@ static int md_maybe_special(const md_parser *p) {
     if (c < 0) return 0;
     return c == '#' || c == '`' || c == '~' || c == '*' || c == '+' || c == '_' ||
            c == '=' || c == '<' || c == '>' || c == '-' || c == '|' || c == ':' || c == '[' ||
-           md_is_digit(c);
+           c == '$' || md_is_digit(c);
 }
 
 static int md_try_starts(md_parser *p, yamd_md_node *container) {
     int result;
     if ((result = md_start_front_matter(p)) != 0) return result;
     if ((result = md_start_toc(p)) != 0) return result;
+    if ((result = md_start_math_block(p)) != 0) return result;
     if ((result = md_start_footnote_def(p)) != 0) return result;
     if ((result = md_start_block_quote(p)) != 0) return result;
     if ((result = md_start_atx_heading(p)) != 0) return result;
@@ -1511,7 +1551,7 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
         if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER ||
-            child->type == YAMD_MD_TOC) {
+            child->type == YAMD_MD_TOC || child->type == YAMD_MD_MATH_BLOCK) {
             continue;
         }
         if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING ||

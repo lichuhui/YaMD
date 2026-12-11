@@ -29,6 +29,7 @@ typedef enum yamd_md_type {
     YAMD_MD_FRONT_MATTER,
     YAMD_MD_FOOTNOTE_DEF,
     YAMD_MD_TOC,
+    YAMD_MD_MATH_BLOCK,
     YAMD_MD_TABLE,
     YAMD_MD_TABLE_ROW,
     YAMD_MD_TABLE_CELL,
@@ -44,6 +45,7 @@ typedef enum yamd_md_type {
     YAMD_MD_SUB,
     YAMD_MD_SUP,
     YAMD_MD_FOOTNOTE_REF,
+    YAMD_MD_MATH_INLINE,
     YAMD_MD_LINK,
     YAMD_MD_IMAGE
 } yamd_md_type;
@@ -134,6 +136,7 @@ typedef struct yamd_md_options {
     int emoji;
     int footnotes;
     int toc;
+    int math;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);

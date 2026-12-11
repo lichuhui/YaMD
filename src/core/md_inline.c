@@ -190,6 +190,29 @@ static int md_handle_footnote_ref(md_inline *c) {
     return 1;
 }
 
+static int md_handle_math_inline(md_inline *c) {
+    size_t start = c->pos;
+    size_t i = start + 1;
+    yamd_md_node *node;
+    if (start + 1 >= c->len || c->text[start + 1] == '$') return 0;
+    while (i < c->len) {
+        if (c->text[i] == 92 && i + 1 < c->len) {
+            i += 2;
+            continue;
+        }
+        if (c->text[i] == '$') break;
+        if (c->text[i] == 10 || c->text[i] == 13) return 0;
+        i++;
+    }
+    if (i >= c->len || c->text[i] != '$' || i == start + 1) return 0;
+    if (!md_flush_text(c)) return 0;
+    node = md_new_inline(c, YAMD_MD_MATH_INLINE, start, i + 1);
+    if (!node) return 0;
+    if (!md_set_literal(c, node, c->text + start + 1, i - start - 1)) return 0;
+    c->pos = i + 1;
+    return 1;
+}
+
 static int md_handle_emoji(md_inline *c) {
     size_t start = c->pos;
     size_t i = start + 1;
@@ -1209,6 +1232,8 @@ int md_parse_inlines(md_parser *p, yamd_md_node *block, const char *text, size_t
             /* superscript node is complete */
         } else if (ch == ':' && p->doc->options.emoji && md_handle_emoji(&c)) {
             /* emoji node is complete */
+        } else if (ch == '$' && p->doc->options.math && md_handle_math_inline(&c)) {
+            /* inline math node is complete */
         } else if (ch == '~' && p->doc->options.strikethrough) {
             md_handle_delimiter(&c, ch);
         } else if (ch == '\n') {

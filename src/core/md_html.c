@@ -100,6 +100,11 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             md_buf_put_escaped_html(out, child->literal ? child->literal : "",
                                     child->literal_len);
             yamd_md_buf_puts(out, "</sup>");
+        } else if (child->type == YAMD_MD_MATH_INLINE) {
+            yamd_md_buf_puts(out, "<span class=\"math\">");
+            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
+                                    child->literal_len);
+            yamd_md_buf_puts(out, "</span>");
         } else if (child->type == YAMD_MD_FOOTNOTE_REF) {
             const char *label = child->label ? child->label : "";
             yamd_md_buf_puts(out, "<sup><a href=\"#fn:");
@@ -364,6 +369,12 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         break;
     case YAMD_MD_TOC:
         md_render_toc(out);
+        break;
+    case YAMD_MD_MATH_BLOCK:
+        yamd_md_buf_puts(out, "<div class=\"math\">");
+        md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
+        yamd_md_buf_puts(out, "</div>");
+        md_buf_putc(out, 10);
         break;
     case YAMD_MD_FOOTNOTE_DEF:
         break;
