@@ -16,6 +16,35 @@
 
 #define YAMD_PIECE_BLOCK 128
 
+/* Test seam: the allocation after `n` successful ones fails once, then the
+ * counter disables itself. -1 keeps the normal allocator. Tests use this to
+ * reach the out-of-memory cleanup paths; the product never calls it. */
+static int g_alloc_fail_after = -1;
+
+void yamd_doc_test_fail_alloc_after(int n) { g_alloc_fail_after = n; }
+
+static int test_alloc_fails(void) {
+    if (g_alloc_fail_after < 0) return 0;
+    if (g_alloc_fail_after == 0) {
+        g_alloc_fail_after = -1;
+        return 1;
+    }
+    g_alloc_fail_after--;
+    return 0;
+}
+
+static void *doc_malloc(size_t n) { return test_alloc_fails() ? NULL : malloc(n); }
+static void *doc_calloc(size_t n, size_t size) {
+    return test_alloc_fails() ? NULL : calloc(n, size);
+}
+static void *doc_realloc(void *ptr, size_t n) {
+    return test_alloc_fails() ? NULL : realloc(ptr, n);
+}
+
+#define malloc(n) doc_malloc(n)
+#define calloc(n, size) doc_calloc(n, size)
+#define realloc(ptr, n) doc_realloc(ptr, n)
+
 typedef struct yamd_txn_edit {
     size_t start;          /* offset in the buffer before this edit */
     char *removed;         /* copy of the bytes the edit removed */
@@ -795,10 +824,13 @@ int yamd_doc_has_selection(const yamd_doc *doc) { return doc->caret != doc->anch
 
 static int line_index_build(yamd_doc *doc) {
     size_t starts_cap = 32;
-    size_t *starts = (size_t *)malloc(starts_cap * sizeof *starts);
+    size_t *starts;
     size_t count = 0, i = 0;
-    const char *text = yamd_doc_text(doc);
+    const char *text;
 
+    if (!doc->materialized && !materialize(doc)) return 0;
+    text = doc->buf ? doc->buf : "";
+    starts = (size_t *)malloc(starts_cap * sizeof *starts);
     if (!starts) return 0;
     starts[count++] = 0;
     while (i < doc->len) {

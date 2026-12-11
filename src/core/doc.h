@@ -130,4 +130,8 @@ void yamd_doc_line_col(const yamd_doc *doc, size_t offset, int *line, int *col);
 /* Sets the path (copied) and clears the modified flag. */
 int yamd_doc_set_path(yamd_doc *doc, const char *path);
 
+/* Test seam: the allocation after `n` successful ones in doc.c fails once.
+ * -1 disables it. The product never calls this. */
+void yamd_doc_test_fail_alloc_after(int n);
+
 #endif /* YAMD_CORE_DOC_H */

@@ -10,7 +10,7 @@ YaMD 是一款用 C 语言开发、基于 [CUI](https://github.com/yappologistic
 | 里程碑 | 状态 | 依据 |
 |---|---|---|
 | M0 工程基线与技术验证 | 已实现，验收 5 项通过 | [M0 验收报告](docs/verification/m0-report.md) |
-| M1 文本内核 | 进行中：功能、基准与 1000 万次模糊测试已完成；收口待覆盖率测量 | [M1 进展](docs/verification/m1-progress.md) |
+| M1 文本内核 | 进行中：功能、基准、1000 万次模糊测试与覆盖率（text 92.27/85.64，model 97.87/85.02）已完成；待最终验收 | [M1 进展](docs/verification/m1-progress.md) |
 | M2 至 M11 | 未开始 | — |
 
 M0 交付了：可构建的仓库、测试框架与 `docs/06` 6.3.2 列出的十六项测试设施中的十四项、最小可用流程（以路径启动、
@@ -46,6 +46,7 @@ Linux 与 macOS 用 `cmake -S . -B build && cmake --build build && ctest --test-
 | — | [M0 目标核对清单](docs/verification/m0-checklist.md) | 目标的每一项落在哪个文件、由哪个用例证明 | 所有人 |
 | — | [M0 技术验证原始输出](docs/verification/m0-verification-output.txt) | V1 至 V10 的逐条 JSON 输出 | 开发 |
 | — | [M1 文本内核进展](docs/verification/m1-progress.md) | 行索引、事务撤销、片段表、字素簇、编码与基准做到了哪里、还缺哪些 M1 用例 | 开发 |
+| — | [M1 覆盖率测量](docs/verification/m1-coverage.md) | AC-M1-4 的行/分支覆盖率、口径与缺口 | 开发 |
 
 建议的阅读顺序：
 

@@ -494,6 +494,399 @@ static void case_uax29_file(void) {
     YAMD_CHECK_INT(failures, 0);
 }
 
+/* Extra M1 kernel paths that the milestone cases do not need but the coverage
+ * gate measures: the UTF-8 helpers and the document's edge paths. */
+static void case_utf8_helpers(void) {
+    char out[8];
+    char bad[2];
+    size_t used;
+
+    bad[0] = 'a';
+    bad[1] = (char)-1;
+    used = 0;
+    YAMD_CHECK_INT(yamd_utf8_encode('A', out, sizeof out, &used), 1);
+    YAMD_CHECK_INT(used, 1);
+    YAMD_CHECK_INT((unsigned char)out[0], 'A');
+
+    used = 0;
+    YAMD_CHECK_INT(yamd_utf8_encode(0x00E9, out, sizeof out, &used), 2);
+    YAMD_CHECK_INT(used, 2);
+    YAMD_CHECK_INT((unsigned char)out[0], 0xC3);
+    YAMD_CHECK_INT((unsigned char)out[1], 0xA9);
+
+    used = 0;
+    YAMD_CHECK_INT(yamd_utf8_encode(0x4F60, out, sizeof out, &used), 3);
+    YAMD_CHECK_INT((unsigned char)out[0], 0xE4);
+    YAMD_CHECK_INT((unsigned char)out[1], 0xBD);
+    YAMD_CHECK_INT((unsigned char)out[2], 0xA0);
+
+    used = 0;
+    YAMD_CHECK_INT(yamd_utf8_encode(0x1F600, out, sizeof out, &used), 4);
+    YAMD_CHECK_INT((unsigned char)out[0], 0xF0);
+    YAMD_CHECK_INT((unsigned char)out[1], 0x9F);
+    YAMD_CHECK_INT((unsigned char)out[2], 0x98);
+    YAMD_CHECK_INT((unsigned char)out[3], 0x80);
+
+    used = 0;
+    YAMD_CHECK_INT(yamd_utf8_encode(0xD800, out, sizeof out, &used), 0);
+    YAMD_CHECK_INT(yamd_utf8_encode(0x110000, out, sizeof out, &used), 0);
+    YAMD_CHECK_INT(yamd_utf8_encode('A', out, 1, &used), 0);
+    used = 0;
+    YAMD_CHECK_INT(yamd_utf8_encode('A', out, 2, &used), 1);
+    YAMD_CHECK_INT(yamd_utf8_encode('A', out, sizeof out, NULL), 1);
+
+    YAMD_CHECK_INT(yamd_utf8_line_start("a\nb\nc", 5, 0), 0);
+    YAMD_CHECK_INT(yamd_utf8_line_start("a\nb\nc", 5, 1), 2);
+    YAMD_CHECK_INT(yamd_utf8_line_start("a\nb\nc", 5, 2), 4);
+    YAMD_CHECK_INT(yamd_utf8_line_start("a\nb\nc", 5, 3), 5);
+    YAMD_CHECK_INT(yamd_utf8_line_start("a\nb\nc", 5, 4), 5);
+    YAMD_CHECK_INT(yamd_utf8_line_start("a\nb\nc", 5, -1), 0);
+    YAMD_CHECK_INT(yamd_utf8_prev(bad, 2, 2), 1);
+}
+
+static void case_doc_edges(void) {
+    yamd_doc doc;
+    char lines[200];
+    size_t i;
+    int line = 0, col = 0;
+
+    yamd_doc_init(&doc);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 1);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 0), 0);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 2), 0);
+    yamd_doc_line_col(&doc, 99, &line, &col);
+    YAMD_CHECK_INT(line, 1);
+    YAMD_CHECK_INT(col, 1);
+    YAMD_CHECK_FALSE(yamd_doc_insert(&doc, NULL, 1));
+    YAMD_CHECK_FALSE(yamd_doc_undo(&doc));
+    YAMD_CHECK_FALSE(yamd_doc_redo(&doc));
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+    YAMD_CHECK_FALSE(yamd_doc_can_redo(&doc));
+    yamd_doc_begin_transaction(&doc);
+    yamd_doc_begin_transaction(&doc);
+    yamd_doc_end_transaction(&doc);
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abcdef", 6));
+    YAMD_CHECK(yamd_doc_replace(&doc, 0, 0, "", 0));
+    YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 0, 0, NULL, 1));
+    YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 3, 1, "x", 1));
+    yamd_doc_line_col(&doc, 0, NULL, &col);
+    yamd_doc_line_col(&doc, 0, &line, NULL);
+    yamd_text_line_col("abc", 3, 1, NULL, &col);
+    yamd_text_line_col("abc", 3, 1, &line, NULL);
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK_FALSE(yamd_doc_undo(&doc));
+    YAMD_CHECK_FALSE(yamd_doc_redo(&doc));
+    yamd_doc_end_transaction(&doc);
+    doc.caret = 5;
+    doc.anchor = 2;
+    YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abXf");
+    doc.caret = 3;
+    doc.anchor = 1;
+    yamd_doc_left(&doc);
+    YAMD_CHECK_INT(doc.caret, 1);
+    YAMD_CHECK_INT(doc.anchor, 1);
+    doc.caret = 1;
+    doc.anchor = 3;
+    yamd_doc_right(&doc);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abcdef", 6));
+    doc.caret = 5;
+    doc.anchor = 2;
+    YAMD_CHECK(yamd_doc_backspace(&doc));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abf");
+
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abcdef", 6));
+    doc.caret = 3;
+    doc.anchor = 3;
+    YAMD_CHECK(yamd_doc_replace(&doc, 1, 5, "XY", 2));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "aXYf");
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    yamd_doc_line_col(&doc, 99, &line, &col);
+    YAMD_CHECK_INT(line, 1);
+    YAMD_CHECK_INT(col, 4);
+
+    yamd_doc_set_undo_limit(&doc, 1, 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, "a", 1));
+    yamd_doc_end_transaction(&doc);
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, "b", 1));
+    yamd_doc_end_transaction(&doc);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ab");
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "a");
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+    YAMD_CHECK(yamd_doc_redo(&doc));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ab");
+
+    /* A byte-limited history trims even when the step count is unlimited. */
+    yamd_doc_set_undo_limit(&doc, 0, 1);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, "a", 1));
+    yamd_doc_end_transaction(&doc);
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, "b", 1));
+    yamd_doc_end_transaction(&doc);
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "a");
+
+    /* Grow the undo array past its initial capacity. */
+    yamd_doc_set_undo_limit(&doc, 0, 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    for (i = 0; i < 20; i++) {
+        yamd_doc_begin_transaction(&doc);
+        YAMD_CHECK(yamd_doc_insert(&doc, "a", 1));
+        yamd_doc_end_transaction(&doc);
+    }
+    YAMD_CHECK(yamd_doc_can_undo(&doc));
+
+    /* A new edit after undo clears the redo stack. */
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK(yamd_doc_can_redo(&doc));
+    YAMD_CHECK(yamd_doc_insert(&doc, "b", 1));
+    YAMD_CHECK_FALSE(yamd_doc_can_redo(&doc));
+
+    /* A clock that goes backwards must not merge into the previous step. */
+    yamd_fixture_clock_install();
+    yamd_fixture_clock_set(0.0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    YAMD_CHECK(yamd_doc_insert(&doc, "a", 1));
+    yamd_fixture_clock_set(2.0);
+    YAMD_CHECK(yamd_doc_insert(&doc, "b", 1));
+    yamd_fixture_clock_set(1.0);
+    YAMD_CHECK(yamd_doc_insert(&doc, "c", 1));
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ab");
+    yamd_fixture_clock_uninstall();
+
+    for (i = 0; i < 100; i++) {
+        lines[2 * i] = 'a';
+        lines[2 * i + 1] = '\n';
+    }
+    YAMD_CHECK(yamd_doc_set_text(&doc, lines, sizeof lines));
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 100);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 100), 198);
+
+    yamd_text_line_col("a\r\nb", 4, 2, &line, &col);
+    YAMD_CHECK_INT(line, 1);
+    YAMD_CHECK_INT(col, 3);
+    yamd_text_line_col("a\r\nb", 4, 3, &line, &col);
+    YAMD_CHECK_INT(line, 2);
+    YAMD_CHECK_INT(col, 1);
+    YAMD_CHECK(yamd_doc_set_path(&doc, NULL));
+    yamd_doc_free(&doc);
+}
+
+static void oom_reset(yamd_doc *doc) {
+    yamd_doc_test_fail_alloc_after(-1);
+    yamd_doc_free(doc);
+    yamd_doc_init(doc);
+}
+
+/* Allocation failures must not corrupt the document: every edit either
+ * completes or leaves the old text and history intact. The seam fails the
+ * allocation after `k` successes, so the loop walks each allocation site. */
+static void case_alloc_failures(void) {
+    yamd_doc doc;
+    char big[201];
+    char lines[81];
+    size_t i;
+    int k, ok, count;
+
+    memset(big, 'x', 200);
+    big[200] = '\0';
+    for (i = 0; i < 80; i += 2) {
+        lines[i] = 'a';
+        lines[i + 1] = '\n';
+    }
+    lines[80] = '\0';
+
+    yamd_doc_init(&doc);
+
+    /* Growing the original buffer fails on an empty document. */
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_doc_set_text(&doc, big, 200));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    YAMD_CHECK_INT(doc.len, 0);
+
+    /* The root piece fails while the old buffer still fits. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "old", 3));
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_doc_set_text(&doc, "new", 3));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "old");
+
+    /* The buffer grows, then the root piece fails; the old text survives. */
+    yamd_doc_test_fail_alloc_after(1);
+    YAMD_CHECK_FALSE(yamd_doc_set_text(&doc, big, 200));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "old");
+
+    /* Materializing the cache fails; the next call succeeds. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, big, 200));
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), big);
+
+    /* A transaction allocation fails; no edit is recorded. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_doc_insert(&doc, "X", 1));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+
+    /* Backspace's transaction allocation fails the same way. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    yamd_doc_to_end(&doc);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_doc_backspace(&doc));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+
+    /* A failed begin_transaction leaves the editor usable. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    yamd_doc_test_fail_alloc_after(0);
+    yamd_doc_begin_transaction(&doc);
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_FALSE(doc.txn_open);
+    YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "Xabc");
+
+    /* Walk every allocation in replace: transaction growth, the removed and
+     * inserted copies, the three piece nodes and the added-buffer growth. */
+    for (k = 0; k <= 8; k++) {
+        oom_reset(&doc);
+        YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+        yamd_doc_begin_transaction(&doc);
+        yamd_doc_test_fail_alloc_after(k);
+        ok = yamd_doc_replace(&doc, 1, 2, "Z", 1);
+        yamd_doc_test_fail_alloc_after(-1);
+        if (ok) {
+            YAMD_CHECK_STR(yamd_doc_text(&doc), "aZc");
+        } else {
+            YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+        }
+        yamd_doc_end_transaction(&doc);
+    }
+
+    /* An implicit transaction fails before any piece is touched. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_doc_replace(&doc, 0, 0, "X", 1));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+
+    /* Committing fails: the edit stays, but it is not undoable. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    yamd_doc_begin_transaction(&doc);
+    YAMD_CHECK(yamd_doc_replace(&doc, 1, 2, "Z", 1));
+    yamd_doc_test_fail_alloc_after(0);
+    yamd_doc_end_transaction(&doc);
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "aZc");
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+
+    /* Undo: two piece nodes, then the redo-stack growth. */
+    for (k = 0; k <= 3; k++) {
+        oom_reset(&doc);
+        YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+        YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+        yamd_doc_test_fail_alloc_after(k);
+        ok = yamd_doc_undo(&doc);
+        yamd_doc_test_fail_alloc_after(-1);
+        if (k < 2) {
+            YAMD_CHECK_FALSE(ok);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), "Xabc");
+            YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+        } else if (k == 2) {
+            YAMD_CHECK_FALSE(ok);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+            YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+            YAMD_CHECK_FALSE(yamd_doc_can_redo(&doc));
+        } else {
+            YAMD_CHECK(ok);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+            YAMD_CHECK(yamd_doc_can_redo(&doc));
+        }
+    }
+
+    /* Redo: the two piece nodes and the inserted piece. */
+    for (k = 0; k <= 2; k++) {
+        oom_reset(&doc);
+        YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+        YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+        YAMD_CHECK(yamd_doc_undo(&doc));
+        yamd_doc_test_fail_alloc_after(k);
+        ok = yamd_doc_redo(&doc);
+        yamd_doc_test_fail_alloc_after(-1);
+        YAMD_CHECK_FALSE(ok);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "abc");
+        YAMD_CHECK_FALSE(yamd_doc_can_redo(&doc));
+    }
+
+    /* A clean redo restores the text and the undo entry. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "abc", 3));
+    YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+    YAMD_CHECK(yamd_doc_undo(&doc));
+    YAMD_CHECK(yamd_doc_redo(&doc));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "Xabc");
+    YAMD_CHECK(yamd_doc_can_undo(&doc));
+
+    /* The line index: cache growth, the initial table and its grow step. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, lines, 80));
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 0);
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 40);
+
+    /* Keep the cache, invalidate only the line table. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, lines, 80));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), lines);
+    for (k = 0; k <= 2; k++) {
+        yamd_doc_test_fail_alloc_after(k);
+        count = yamd_doc_line_count(&doc);
+        yamd_doc_test_fail_alloc_after(-1);
+        if (k < 2) {
+            YAMD_CHECK_INT(count, 0);
+        } else {
+            YAMD_CHECK_INT(count, 40);
+        }
+    }
+
+    /* The path copy fails without clearing the current path. */
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_doc_set_path(&doc, "a.md"));
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK(doc.path == NULL);
+    YAMD_CHECK(yamd_doc_set_path(&doc, "a.md"));
+    YAMD_CHECK_STR(doc.path, "a.md");
+
+    yamd_doc_free(&doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TXT-M0-001", "插入：向空缓冲区插入 abc 后读到 abc", 1, case_insert },
     { "TC-TXT-M0-002", "多处编辑：插入、删除、移动后的内容正确", 1, case_multi_edit },
@@ -516,7 +909,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-TXT-007", "输入合并：100 毫秒内输入 5 个字符，撤销一次全部消失", 1, case_input_merge },
     { "TC-TXT-008", "位置映射：选区之前插入 3 个字节，两个端点各加 3", 1, case_position_mapping },
     { "TC-TXT-009", "撤销上限：超过上限时最早的事务被丢弃，撤销仍正确", 1, case_undo_limit },
-    { "TC-TXT-010-SMOKE", "随机编辑对照：2 万次编辑后与朴素实现逐字节一致", 2, case_random_edits }
+    { "TC-TXT-010-SMOKE", "随机编辑对照：2 万次编辑后与朴素实现逐字节一致", 2, case_random_edits },
+    { "TC-TXT-M1-UTF8", "UTF-8 辅助：编码、行起点与非法字节回退", 1, case_utf8_helpers },
+    { "TC-TXT-M1-EDGE", "文档边界：空文档、选区反向、映射、撤销上限与行索引增长", 1, case_doc_edges },
+    { "TC-TXT-M1-OOM", "内存分配失败：编辑、撤销、重做与索引保持文档一致", 1, case_alloc_failures }
 };
 
 const yamd_test_suite yamd_suite_text = { "text", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -207,6 +207,48 @@ static void case_encoding_roundtrip(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* Encoding edges the round-trip case does not need: names, empty input, and
+ * the strict failures that keep an unmappable character from being replaced. */
+static void case_encoding_errors(void) {
+    char *out = NULL;
+    size_t len = 0;
+    char bad[1];
+    char gb[1];
+    int e;
+
+    YAMD_CHECK_STR(yamd_encoding_name(YAMD_ENC_UTF8), "UTF-8");
+    YAMD_CHECK_STR(yamd_encoding_name(YAMD_ENC_GB18030), "GB18030");
+    YAMD_CHECK_STR(yamd_encoding_name(YAMD_ENC_BIG5), "Big5");
+    YAMD_CHECK_STR(yamd_encoding_name(YAMD_ENC_SHIFT_JIS), "Shift_JIS");
+
+    for (e = YAMD_ENC_UTF8; e <= YAMD_ENC_SHIFT_JIS; e++) {
+        out = NULL;
+        len = 0;
+        YAMD_CHECK(yamd_encoding_decode((yamd_encoding)e, "", 0, &out, &len));
+        YAMD_CHECK_INT(len, 0);
+        free(out);
+        out = NULL;
+        len = 0;
+        YAMD_CHECK(yamd_encoding_encode((yamd_encoding)e, "", 0, &out, &len));
+        YAMD_CHECK_INT(len, 0);
+        free(out);
+    }
+
+    bad[0] = (char)-1;
+    gb[0] = (char)-127;
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_UTF8, bad, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, gb, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_BIG5, bad, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_SHIFT_JIS, bad, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_BIG5, "😀", 4, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_SHIFT_JIS, "😀", 4, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, bad, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, NULL, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, "", 0, NULL, NULL));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, NULL, 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "", 0, NULL, NULL));
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -217,7 +259,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-004", "写入失败：原文件不变，文档保持未保存状态", 1, case_failed_save_keeps_original },
     { "TC-FILE-M0-005", "文件名：从任意路径取出基名", 1, case_base_name },
     { "TC-FILE-M0-006", "替换失败：不留下临时文件，原文件不变", 1, case_failed_replace_cleans_up },
-    { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip }
+    { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip },
+    { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors }
 };
 
 const yamd_test_suite yamd_suite_file = { "file", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
