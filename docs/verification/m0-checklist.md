@@ -54,7 +54,7 @@ Windows 与 macOS 自带中文字体，Linux CI 在测试前安装 `fonts-wqy-mi
 
 | 工具 | 位置 | 检查 |
 |---|---|---|
-| 基准程序 | `tools/bench/bench.c` | 6 个用例，输出 JSON |
+| 基准程序 | `tools/bench/bench.c` | 7 个用例（6 个纯计算、1 个编辑），输出 JSON |
 | 25% 门禁 | `tools/bench/gate.c` | TC-INFRA-005；CTest `yamd_bench_gate`，无平台基线时注册为 `yamd_bench_gate_logic` |
 | 按平台基线 | `tests/data/bench-baseline-windows.tsv`；Linux 与 macOS 尚未记录 | 有基线时比对（超过 25% 失败）；无基线时不伪造比对，只验证判定逻辑，并由 `bench` 任务（Linux、Windows）或手工 `--write-baseline` 记录一份供评审 |
 | 数据集生成器 | `tools/dataset/yamd_dataset.c` | TC-INFRA-014；CTest `yamd_dataset_repeat` |

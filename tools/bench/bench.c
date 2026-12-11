@@ -56,6 +56,8 @@ typedef struct bench_input {
     char *text;
     size_t len;
     yamd_doc doc;
+    uint64_t rng;
+    unsigned edits;
 } bench_input;
 
 static void case_utf8_valid(void *user) {
@@ -68,6 +70,26 @@ static void case_line_count(void *user) {
     bench_input *in = (bench_input *)user;
     volatile int n = yamd_text_line_count(in->text, in->len);
     (void)n;
+}
+
+/* TC-TXT-011: one random one-byte replacement through the public edit path.
+ * Ten thousand of these make one round; the text is reset at the end so the
+ * next round starts from the same 1 MB document. */
+static void case_random_edit(void *user) {
+    bench_input *in = (bench_input *)user;
+    uint64_t x = in->rng;
+    size_t pos;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    in->rng = x;
+    if (in->doc.len == 0) return;
+    pos = (size_t)((x * 0x2545F4914F6CDD1Dull) % (uint64_t)in->doc.len);
+    (void)yamd_doc_replace(&in->doc, pos, pos + 1, "x", 1);
+    if (++in->edits == 10000u) {
+        yamd_doc_set_text(&in->doc, in->text, in->len);
+        in->edits = 0;
+    }
 }
 
 static void case_insert(void *user) {
@@ -93,6 +115,7 @@ static bench_input *make_input(size_t size) {
     in->len = i;
     yamd_doc_init(&in->doc);
     yamd_doc_set_text(&in->doc, in->text, in->len);
+    in->rng = 0x9E3779B97F4A7C15ull;
     return in;
 }
 
@@ -134,6 +157,7 @@ int main(int argc, char **argv) {
     run_case("utf8_valid_1m", case_utf8_valid, medium, 5, 5);
     run_case("line_count_10k", case_line_count, small, 5, 200);
     run_case("line_count_1m", case_line_count, medium, 5, 20);
+    run_case("edit_random_1m", case_random_edit, medium, 5, 10000);
     run_case("insert_1m", case_insert, medium, 5, 300);
     run_case("utf8_count_200", case_measure_prefix, medium, 5, 2000);
 

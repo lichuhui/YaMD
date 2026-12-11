@@ -31,3 +31,8 @@ line_count_10k	12.9085
 line_count_1m	1846.2650
 insert_1m	51.4847
 utf8_count_200	1.1569
+
+# edit_random_1m is TC-TXT-011: 1 MB, 10,000 random one-byte replacements per
+# round through yamd_doc_replace, median of 5 rounds. Median of three recording
+# runs on 2026-12-11 (the same M0 laptop; the target is 20 us per edit).
+edit_random_1m	5.8892
