@@ -107,9 +107,11 @@ int yamd_doc_can_redo(const yamd_doc *doc);
  * (docs/04 §4.4.7). */
 void yamd_doc_set_undo_limit(yamd_doc *doc, size_t steps, size_t bytes);
 
-/* Moves the caret one character left, dropping any selection. Grapheme
- * clusters (TC-TXT-004) replace the character step in a later M1 loop. */
+/* Moves the caret one grapheme cluster left, dropping any selection
+ * (TC-TXT-004). */
 void yamd_doc_left(yamd_doc *doc);
+/* Moves the caret one grapheme cluster right, dropping any selection. */
+void yamd_doc_right(yamd_doc *doc);
 /* Moves the caret to the end of the buffer. */
 void yamd_doc_to_end(yamd_doc *doc);
 

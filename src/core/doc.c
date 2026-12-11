@@ -1,4 +1,5 @@
 #include "core/doc.h"
+#include "core/grapheme.h"
 #include "core/utf8.h"
 #include "support/clock.h"
 
@@ -672,10 +673,8 @@ int yamd_doc_backspace(yamd_doc *doc) {
         end = t;
     }
     if (start == end) {
-        int n;
         if (doc->caret == 0) return 0;
-        n = yamd_utf8_prev(yamd_doc_text(doc), doc->len, doc->caret);
-        start = doc->caret - (size_t)n;
+        start = yamd_grapheme_prev(yamd_doc_text(doc), doc->len, doc->caret);
         end = doc->caret;
     }
     if (implicit) {
@@ -769,11 +768,19 @@ void yamd_doc_left(yamd_doc *doc) {
         return;
     }
     if (doc->caret == 0) return;
-    {
-        int n = yamd_utf8_prev(yamd_doc_text(doc), doc->len, doc->caret);
-        doc->caret -= (size_t)n;
-        doc->anchor = doc->caret;
+    doc->caret = yamd_grapheme_prev(yamd_doc_text(doc), doc->len, doc->caret);
+    doc->anchor = doc->caret;
+}
+
+void yamd_doc_right(yamd_doc *doc) {
+    if (yamd_doc_has_selection(doc)) {
+        size_t end = doc->caret > doc->anchor ? doc->caret : doc->anchor;
+        doc->caret = doc->anchor = end;
+        return;
     }
+    if (doc->caret >= doc->len) return;
+    doc->caret = yamd_grapheme_next(yamd_doc_text(doc), doc->len, doc->caret);
+    doc->anchor = doc->caret;
 }
 
 void yamd_doc_to_end(yamd_doc *doc) {

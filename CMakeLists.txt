@@ -98,6 +98,7 @@ endif()
 add_library(yamd_core STATIC
     src/core/version.c
     src/core/utf8.c
+    src/core/grapheme.c
     src/core/text_util.c
     src/core/doc.c
     src/support/arena.c

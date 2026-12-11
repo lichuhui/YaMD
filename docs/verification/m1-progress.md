@@ -18,18 +18,21 @@ AC-M1-1 至 AC-M1-5 还没有全部满足，未完成项在文末列出。
 | 偏移合法性 | 编辑边界必须落在字符边界上；落在多字节字符中间的请求被拒绝，缓冲区不变 | TC-TXT-005 |
 | 片段表 | 原文与追加段两段存储，片段以 treap 组织并带子树字节数；查找、拆分、合并都是 O(log n)，编辑不再搬移全文；`yamd_doc_text` 按需物化缓存 | TC-TXT-010-SMOKE、TC-TXT-011 |
 | 随机对照 | 2 万次随机插入/删除/替换后，片段表与朴素数组逐字节一致 | TC-TXT-010-SMOKE |
+| 字素簇 | `core/grapheme.c`：UAX #29 的 GB3 至 GB13，含 Unicode 17 的 GB9c（InCB 连写辅音）；属性表由 `tools/unicode/grapheme_data.py` 从 UCD 17.0.0 生成 | TC-TXT-004、TC-TXT-004-UAX |
+| 字素导航 | 光标左右、退格按字素簇移动；编辑器右方向键接上 `yamd_doc_right` | TC-TXT-004 |
 
 ## 验证
 
 ```
 > yamd_tests
-54 cases, 453 checks, 0 failed
+56 cases, 489 checks, 0 failed
 
 > ctest --test-dir build --output-on-failure
 100% tests passed, 0 tests failed out of 4
 ```
 
-MSVC AddressSanitizer 的 Debug 构建同样通过。
+UAX #29 的官方 `GraphemeBreakTest.txt`（767 条）全部通过；该文件放在 `tests/data/`，
+由 TC-TXT-004-UAX 逐行读取。MSVC AddressSanitizer 的 Debug 构建同样通过。
 
 基准门禁仍然通过；`line_count` 的扫描保持内联循环，没有因为支持 CRLF 而退化：
 
@@ -63,10 +66,9 @@ edits=10000 len=1048576 avg_us=2.340 total_ms=23.4
 | 用例 | 还缺什么 |
 |---|---|
 | TC-TXT-001、002 | 行为已由 M0 的 TC-TXT-M0-001、002 覆盖；M1 收口时补上正式编号或明确映射 |
-| TC-TXT-004 | 字素簇分段与测试矢量（组合字符、肤色修饰、ZWJ、中文标点） |
 | TC-TXT-010 | 1000 万次随机编辑的模糊测试与不变量检查；2 万次的对照已作为 SMOKE 用例先行 |
 | TC-TXT-012 | 10 MB、10 万次行定位的基准；当前数组索引是惰性重建，查询已是二分 |
 | TC-TXT-013 | BOM 往返已由 TC-FILE-M0-002 覆盖；M1 收口时补上正式映射 |
 | TC-TXT-014 | GB18030、Big5、Shift_JIS 的读入与按原编码保存 |
 
-下一步补字素簇（TC-TXT-004）与编码（TC-TXT-014），并把 TC-TXT-011 做成基准用例、连同基线一起入库。
+下一步补编码（TC-TXT-014），并把 TC-TXT-011 做成基准用例、连同基线一起入库。

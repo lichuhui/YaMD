@@ -122,6 +122,9 @@ int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt
     case YAMD_UI_KEY_LEFT:
         yamd_doc_left(doc);
         return 0;
+    case YAMD_UI_KEY_RIGHT:
+        yamd_doc_right(doc);
+        return 0;
     case YAMD_UI_KEY_END:
         yamd_doc_to_end(doc);
         return 0;
