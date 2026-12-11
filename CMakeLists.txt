@@ -168,6 +168,11 @@ add_executable(yamd_md_fuzz tools/fuzz/md_fuzz.c)
 target_link_libraries(yamd_md_fuzz PRIVATE yamd_core)
 yamd_set_warnings(yamd_md_fuzz)
 
+# AC-M2-3's reproducible incremental-update measurement.
+add_executable(yamd_md_update_bench tools/bench/md_update.c)
+target_link_libraries(yamd_md_update_bench PRIVATE yamd_core)
+yamd_set_warnings(yamd_md_update_bench)
+
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.
 add_executable(yamd_verify tools/verify/verify.c)

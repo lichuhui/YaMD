@@ -56,10 +56,15 @@ struct yamd_md_document {
     yamd_md_options options;
     char *source;
     size_t source_len;
+    size_t source_cap;
+    size_t next_id;
     struct md_ref *refs;
     struct md_footnote *footnotes;
     struct md_footnote *footnotes_tail;
     struct md_slug *slugs;
+    yamd_md_node **top_blocks;
+    size_t top_count;
+    size_t top_cap;
     int failed;
 };
 
@@ -114,6 +119,7 @@ typedef struct md_seg {
 
 typedef struct md_parser {
     yamd_md_document *doc;
+    yamd_md_node *root;
     size_t line_start;
     size_t line_end;   /* one past the last byte before the line ending */
     size_t next_line;  /* one past the line ending */
@@ -136,6 +142,7 @@ typedef struct md_parser {
 } md_parser;
 
 int md_parse_blocks(yamd_md_document *doc);
+int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node *root);
 
 /* Maps a byte offset in the pending content to a source offset. */
 size_t md_raw_to_source(const md_seg *segs, size_t seg_count, size_t raw, size_t raw_len);

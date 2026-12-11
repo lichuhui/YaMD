@@ -1479,7 +1479,7 @@ static int md_try_starts(md_parser *p, yamd_md_node *container) {
 /* ---- line and document ---- */
 
 static void md_process_line(md_parser *p, size_t line_start, size_t line_end, size_t next_line) {
-    yamd_md_node *container = p->doc->root;
+    yamd_md_node *container = p->root;
     int all_matched = 1;
     int matched_leaf;
     int result;
@@ -1595,38 +1595,42 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     }
 }
 
-int md_parse_blocks(yamd_md_document *doc) {
+int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node *root) {
     md_parser parser;
-    size_t i = 0;
+    size_t i = from;
 
     memset(&parser, 0, sizeof parser);
     parser.doc = doc;
-    parser.tip = doc->root;
-    parser.oldtip = doc->root;
-    parser.last_matched = doc->root;
+    parser.root = root;
+    parser.tip = root;
+    parser.oldtip = root;
+    parser.last_matched = root;
     parser.all_closed = 1;
     yamd_md_buf_init(&parser.content);
 
-    while (i < doc->source_len) {
+    while (i < to) {
         size_t start = i;
         size_t end;
-        while (i < doc->source_len && doc->source[i] != '\n' && doc->source[i] != '\r') i++;
+        while (i < to && doc->source[i] != '\n' && doc->source[i] != '\r') i++;
         end = i;
-        if (i < doc->source_len) {
-            if (doc->source[i] == '\r' && i + 1 < doc->source_len && doc->source[i + 1] == '\n') {
-                i += 2;
-            } else {
-                i++;
-            }
+        if (i < to) {
+            if (doc->source[i] == '\r' && i + 1 < to && doc->source[i + 1] == '\n') i += 2;
+            else i++;
         }
         md_process_line(&parser, start, end, i);
         if (doc->failed) break;
     }
     if (!doc->failed) {
-        while (parser.tip != doc->root) md_finalize(&parser, parser.tip);
+        while (parser.tip != root) md_finalize(&parser, parser.tip);
     }
-    if (!doc->failed) md_walk_inlines(&parser, doc->root);
+    if (!doc->failed) md_walk_inlines(&parser, root);
+    root->end = to;
+    root->content_end = to;
     yamd_md_buf_free(&parser.content);
     free(parser.segs);
     return !doc->failed;
+}
+
+int md_parse_blocks(yamd_md_document *doc) {
+    return md_parse_region(doc, 0, doc->source_len, doc->root);
 }

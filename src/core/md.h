@@ -53,6 +53,7 @@ typedef enum yamd_md_type {
 
 typedef struct yamd_md_node {
     yamd_md_type type;
+    size_t id; /* stable across an incremental update */
     struct yamd_md_node *parent;
     struct yamd_md_node *first_child;
     struct yamd_md_node *last_child;
@@ -151,6 +152,12 @@ typedef struct yamd_md_document yamd_md_document;
  * because memory ran out. An empty input is a document with no children. */
 yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_options *options);
 void yamd_md_free(yamd_md_document *doc);
+
+/* Applies one edit to `doc` in place. `edit_start` and `edit_end` are offsets
+ * in the old source; `text` is the full new source. Returns false when the
+ * edit or the new source cannot be applied. */
+int yamd_md_update(yamd_md_document *doc, const char *text, size_t len,
+                   size_t edit_start, size_t edit_end);
 
 yamd_md_node *yamd_md_root(yamd_md_document *doc);
 const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc);
