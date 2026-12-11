@@ -34,4 +34,10 @@ int yamd_encoding_encode(yamd_encoding encoding, const char *utf8, size_t len,
  * once. -1 disables it. The product never calls this. */
 void yamd_encoding_test_fail_alloc_after(int n);
 
+#if defined(_WIN32)
+/* Test seam: the Win32 conversion call after `n` successful ones fails once.
+ * -1 disables it. The product never calls this. */
+void yamd_encoding_test_fail_winapi_after(int n);
+#endif
+
 #endif /* YAMD_CORE_ENCODING_H */

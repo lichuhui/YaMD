@@ -25,6 +25,7 @@
 | 编码往返 | `core/encoding.c`：POSIX 用 iconv，Windows 用代码页 API（GB18030 54936、Big5 950、Shift_JIS 932）；`yamd_doc.encoding` 记录原编码，保存按原编码写回 | TC-TXT-014 |
 | 编码分配失败 | 转换器的缓冲区分配走测试钩子，逐点失败 UTF-8 副本、空输入、宽字符、输出与回读校验缓冲区 | TC-TXT-014-OOM |
 | 无修改往返 | 打开后不修改直接保存；UTF-8、GB18030、Big5、Shift_JIS 与 LF/CRLF/CR 的 12 组组合逐字节一致 | TC-TXT-014-EOL |
+| Win32 API 失败 | 逐次失败 `MultiByteToWideChar` / `WideCharToMultiByte` 的第一次和第二次调用，清理部分缓冲区 | TC-TXT-014-WINAPI |
 | 文本模糊测试 | `tools/fuzz/text_fuzz.c`：1000 万次随机编辑，逐步检查 I1（UTF-8 合法）、I8（选区在字素边界）并与朴素数组逐字节对照；CTest `yamd_text_fuzz`，种子 20261211 | TC-TXT-010 |
 | 正式编号映射 | TC-TXT-001/002 复用 M0 的插入与多处编辑用例，TC-TXT-013 复用 M0 的 BOM 用例，均以 M1 编号登记 | TC-TXT-001、002、013 |
 | 文档分配失败 | `doc.c` 的 `malloc`/`calloc`/`realloc` 走测试钩子，逐点失败编辑、事务、撤销/重做、行索引与路径副本；文档保持旧内容或完成编辑，不留下半更新状态 | TC-TXT-M1-OOM |
@@ -33,7 +34,7 @@
 
 ```
 > yamd_tests
-66 cases, 1029 checks, 0 failed
+67 cases, 1063 checks, 0 failed（Windows；POSIX 少一个 Windows 专用 API 用例）
 
 > ctest --test-dir build --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -78,15 +79,14 @@ TC-TXT-012 已作为 `line_lookup_10m` 进入同一门禁：10 MB 文档、行�
 ## AC-M1-4 与 AC-M1-5 收口
 
 M1 的 TC-TXT-001 至 014 都已用正式编号登记并通过。AC-M1-4 已测量，见
-[M1 覆盖率](m1-coverage.md)：`text` 模块行 94.01%、分支 89.51%；`model`（doc.c）
-行 97.87%、分支 85.02%。按分模块口径两个模块都过线，按两模块合计为行 96.42%、
-分支 87.20%，两种口径均达标。
+[M1 覆盖率](m1-coverage.md)：`text` 模块行 98.51%、分支 91.15%；`model`（doc.c）
+行 97.87%、分支 85.02%。按分模块口径两个模块都过线，按两模块合计为行 98.11%、
+分支 88.03%，两种口径均达标。
 
 AC-M1-5 已补 TC-TXT-014-EOL：四种受支持编码 × LF/CRLF/CR 共 12 组，
 执行打开 → 不修改 → 保存 → 逐字节比较。Windows 本地与 Linux GCC/Clang、
 sanitizer 的 CI 运行均通过（运行 48736163463）。
 
 `doc.c` 剩余未覆盖分支主要是公共 API 已提前校验的内部前置条件与不可达防御分支，
-OOM 清理路径已由 TC-TXT-M1-OOM 覆盖。`encoding.c` 的分支覆盖已由
-TC-TXT-014-OOM 与边界用例提升到 92.22%；按单个文件看，行覆盖 86.30% 仍低于 90%，
-剩余的是 Win32 API 第二次调用失败等正常输入不可达的防御分支。
+OOM 清理路径已由 TC-TXT-M1-OOM 覆盖。`encoding.c` 已由 TC-TXT-014-OOM 与
+TC-TXT-014-WINAPI 提升到行 100.00%、分支 98.98%，按单文件行覆盖也过线。

@@ -49,6 +49,35 @@ static int copy_utf8(const char *in, size_t in_len, char **out, size_t *out_len)
 #include <limits.h>
 #include <windows.h>
 
+/* Test seam for the Win32 conversion calls: the call after `n` successful
+ * ones returns 0 once. This reaches the second-call and empty-result cleanup
+ * branches that valid input cannot reach. -1 keeps the real API. */
+static int g_winapi_fail_after = -1;
+
+void yamd_encoding_test_fail_winapi_after(int n) { g_winapi_fail_after = n; }
+
+static int test_winapi_fails(void) {
+    if (g_winapi_fail_after < 0) return 0;
+    if (g_winapi_fail_after == 0) {
+        g_winapi_fail_after = -1;
+        return 1;
+    }
+    g_winapi_fail_after--;
+    return 0;
+}
+
+static int test_mb_to_wc(UINT cp, DWORD flags, const char *in, int in_len,
+                         wchar_t *out, int out_len) {
+    if (test_winapi_fails()) return 0;
+    return MultiByteToWideChar(cp, flags, in, in_len, out, out_len);
+}
+
+static int test_wc_to_mb(UINT cp, DWORD flags, const wchar_t *in, int in_len,
+                         char *out, int out_len, const char *def, BOOL *used) {
+    if (test_winapi_fails()) return 0;
+    return WideCharToMultiByte(cp, flags, in, in_len, out, out_len, def, used);
+}
+
 static UINT code_page(yamd_encoding encoding) {
     switch (encoding) {
     case YAMD_ENC_GB18030: return 54936;
@@ -72,15 +101,15 @@ static int win_decode(UINT cp, const char *in, size_t in_len, char **out, size_t
         *out_len = 0;
         return 1;
     }
-    wlen = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, in, (int)in_len, NULL, 0);
+    wlen = test_mb_to_wc(cp, MB_ERR_INVALID_CHARS, in, (int)in_len, NULL, 0);
     if (wlen <= 0) return 0;
     wide = (wchar_t *)enc_malloc((size_t)wlen * sizeof *wide);
     if (!wide) return 0;
-    if (MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, in, (int)in_len, wide, wlen) != wlen) {
+    if (test_mb_to_wc(cp, MB_ERR_INVALID_CHARS, in, (int)in_len, wide, wlen) != wlen) {
         free(wide);
         return 0;
     }
-    ulen = WideCharToMultiByte(CP_UTF8, 0, wide, wlen, NULL, 0, NULL, NULL);
+    ulen = test_wc_to_mb(CP_UTF8, 0, wide, wlen, NULL, 0, NULL, NULL);
     if (ulen <= 0) {
         free(wide);
         return 0;
@@ -90,7 +119,7 @@ static int win_decode(UINT cp, const char *in, size_t in_len, char **out, size_t
         free(wide);
         return 0;
     }
-    if (WideCharToMultiByte(CP_UTF8, 0, wide, wlen, utf8, ulen, NULL, NULL) != ulen) {
+    if (test_wc_to_mb(CP_UTF8, 0, wide, wlen, utf8, ulen, NULL, NULL) != ulen) {
         free(wide);
         free(utf8);
         return 0;
@@ -117,17 +146,17 @@ static int win_encode(UINT cp, const char *utf8, size_t len, char **out, size_t 
         *out_len = 0;
         return 1;
     }
-    wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, NULL, 0);
+    wlen = test_mb_to_wc(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, NULL, 0);
     if (wlen <= 0) return 0;
     wide = (wchar_t *)enc_malloc((size_t)wlen * sizeof *wide);
     if (!wide) return 0;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, wide, wlen) != wlen) {
+    if (test_mb_to_wc(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, wide, wlen) != wlen) {
         free(wide);
         return 0;
     }
     /* WC_NO_BEST_FIT_CHARS is rejected for GB18030 (ERROR_INVALID_FLAGS), so
      * convert normally and prove the mapping by decoding the result again. */
-    blen = WideCharToMultiByte(cp, 0, wide, wlen, NULL, 0, NULL, NULL);
+    blen = test_wc_to_mb(cp, 0, wide, wlen, NULL, 0, NULL, NULL);
     if (blen <= 0) {
         free(wide);
         return 0;
@@ -137,7 +166,7 @@ static int win_encode(UINT cp, const char *utf8, size_t len, char **out, size_t 
         free(wide);
         return 0;
     }
-    if (WideCharToMultiByte(cp, 0, wide, wlen, bytes, blen, NULL, NULL) != blen) {
+    if (test_wc_to_mb(cp, 0, wide, wlen, bytes, blen, NULL, NULL) != blen) {
         free(wide);
         free(bytes);
         return 0;

@@ -10,7 +10,7 @@
 ## 工具与命令
 
 Clang 23.1.7 + LLVM 源覆盖率（`-fprofile-instr-generate -fcoverage-mapping`），Debug 构建，
-运行完整的 `yamd_tests`（66 cases、1029 checks），不包含单独的 10M fuzz 可执行文件。
+运行完整的 `yamd_tests`（Windows 67 cases、1063 checks；POSIX 少一个 Windows 专用 API 用例，checks 也相应减少），不包含单独的 10M fuzz 可执行文件。
 
 ```
 cmake -S . -B build-cov -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug \
@@ -31,18 +31,18 @@ llvm-cov report build-cov/bin/yamd_tests.exe -instr-profile=build-cov/yamd_tests
 | `utf8.c` | 100.00% (103/103) | 89.58% (86/96) |
 | `text_util.c` | 100.00% (54/54) | 87.04% (47/54) |
 | `grapheme.c` | 95.27% (141/148) | 88.82% (151/170) |
-| `encoding.c` | 86.30% (126/146) | 92.22% (83/90) |
-| **text 合计** | **94.01% (424/451)** | **89.51% (367/410)** |
+| `encoding.c` | 100.00% (164/164) | 98.98% (97/98) |
+| **text 合计** | **98.51% (462/469)** | **91.15% (381/418)** |
 | **model (`doc.c`)** | **97.87% (734/750)** | **85.02% (369/434)** |
-| **text + model 合计** | **96.42% (1158/1201)** | **87.20% (736/844)** |
+| **text + model 合计** | **98.11% (1196/1219)** | **88.03% (750/852)** |
 
 ## AC-M1-4 判定
 
 AC-M1-4 的原文是"`text` 与 `model` 模块的行覆盖率不低于 90%，分支覆盖率不低于 80%"。
 
-- **按模块分别计算**：`text` 行 94.01%、分支 89.51%；`model` 行 97.87%、分支 85.02%。
+- **按模块分别计算**：`text` 行 98.51%、分支 91.15%；`model` 行 97.87%、分支 85.02%。
   两个模块都过线，**达标**。
-- **按两个模块合并计算**：行 96.42%、分支 87.20%，同样**达标**。
+- **按两个模块合并计算**：行 98.11%、分支 88.03%，同样**达标**。
 
 本轮结论：按分模块口径，AC-M1-4 已达标。
 
@@ -72,6 +72,10 @@ AC-M1-4 的原文是"`text` 与 `model` 模块的行覆盖率不低于 90%，分
 `TC-TXT-014-OOM` 失败 UTF-8 副本、空输入的非 UTF-8 缓冲区、宽字符缓冲区、UTF-8 输出缓冲区、
 编码输出缓冲区以及回读校验缓冲区，检查每次失败后 `*out` 仍为空、部分缓冲区被释放。
 
+Windows 路径另外有 `yamd_encoding_test_fail_winapi_after` 测试钩子。
+`TC-TXT-014-WINAPI` 逐次失败 `MultiByteToWideChar` / `WideCharToMultiByte` 的第一次和第二次调用，
+覆盖第二次转换失败、`ulen/blen <= 0` 与回读校验失败的清理分支；该用例只在 Windows 注册。
+
 `TC-TXT-014-EOL` 另外覆盖 AC-M1-5：UTF-8、GB18030、Big5、Shift_JIS 与
 LF/CRLF/CR 的 12 组组合，打开后不修改直接保存，再逐字节比较。
 
@@ -86,7 +90,5 @@ LF/CRLF/CR 的 12 组组合，打开后不修改直接保存，再逐字节比�
 - `txn_pure_insert`/`txn_pure_delete` 的混合事务返回值；
 - 选区导航与行索引的空值/越界保护。
 
-另外，按单个文件看，`encoding.c` 的分支覆盖为 92.22%，已过 80%；行覆盖为 86.30%，
-仍低于 90%。剩余 20 行集中在 Win32 API 的第二次调用失败与 `ulen/blen <= 0` 防御分支，
-正常输入不可达。AC-M1-4 的模块口径下 `text` 合计为 94.01% / 89.51%；如果验收改为
-"每个源文件的行覆盖都过线"，`encoding.c` 还需为这些防御分支加 API 级故障注入。
+另外，按单个文件看，`encoding.c` 已达到行 100.00%、分支 98.98%；仅剩 `back_len` 校验的
+一个分支未覆盖。AC-M1-4 的模块口径下 `text` 为 98.51% / 91.15%，按单文件行覆盖也都已过线。

@@ -494,6 +494,54 @@ static void case_encoding_oom(void) {
     yamd_encoding_test_fail_alloc_after(-1);
 }
 
+#if defined(_WIN32)
+/* The Win32 API calls are the only way to reach the second conversion and
+ * empty-result cleanup branches. Fail each API call in turn; a successful
+ * call after the injected index must still return the right bytes. */
+static void case_winapi_failures(void) {
+    char gb_text[2];
+    char *out;
+    size_t len;
+    int k, ok;
+
+    gb_text[0] = (char)-42;   /* 0xD6 */
+    gb_text[1] = (char)-48;   /* 0xD0 */
+
+    for (k = 0; k < 6; k++) {
+        out = NULL;
+        len = 0;
+        yamd_encoding_test_fail_winapi_after(k);
+        ok = yamd_encoding_decode(YAMD_ENC_GB18030, gb_text, 2, &out, &len);
+        yamd_encoding_test_fail_winapi_after(-1);
+        if (ok) {
+            YAMD_CHECK_INT(len, 3);
+            YAMD_CHECK_STR(out, "中");
+            free(out);
+        } else {
+            YAMD_CHECK(out == NULL);
+            YAMD_CHECK_INT(len, 0);
+        }
+    }
+
+    for (k = 0; k < 10; k++) {
+        out = NULL;
+        len = 0;
+        yamd_encoding_test_fail_winapi_after(k);
+        ok = yamd_encoding_encode(YAMD_ENC_GB18030, "中", 3, &out, &len);
+        yamd_encoding_test_fail_winapi_after(-1);
+        if (ok) {
+            YAMD_CHECK_INT(len, 2);
+            YAMD_CHECK_INT((unsigned char)out[0], 0xD6);
+            YAMD_CHECK_INT((unsigned char)out[1], 0xD0);
+            free(out);
+        } else {
+            YAMD_CHECK(out == NULL);
+            YAMD_CHECK_INT(len, 0);
+        }
+    }
+}
+#endif
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -507,7 +555,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip },
     { "TC-TXT-014-EOL", "无修改往返：四种编码 × LF/CRLF/CR 逐字节一致", 1, case_eol_roundtrip },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
-    { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom }
+    { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
+#if defined(_WIN32)
+    { "TC-TXT-014-WINAPI", "Win32 API 失败：第二次转换与空结果错误被清理", 1, case_winapi_failures }
+#endif
 };
 
 const yamd_test_suite yamd_suite_file = { "file", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
