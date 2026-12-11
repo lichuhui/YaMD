@@ -10,7 +10,7 @@ YaMD 是一款用 C 语言开发、基于 [CUI](https://github.com/yappologistic
 | 里程碑 | 状态 | 依据 |
 |---|---|---|
 | M0 工程基线与技术验证 | 已实现，验收 5 项通过 | [M0 验收报告](docs/verification/m0-report.md) |
-| M1 文本内核 | 进行中：功能、基准、1000 万次模糊测试与覆盖率（text 92.27/85.64，model 97.87/85.02）已完成；待最终验收 | [M1 进展](docs/verification/m1-progress.md) |
+| M1 文本内核 | 进行中：功能、基准、1000 万次模糊测试与覆盖率（text 94.01/89.51，model 97.87/85.02）已完成；待最终验收 | [M1 进展](docs/verification/m1-progress.md) |
 | M2 至 M11 | 未开始 | — |
 
 M0 交付了：可构建的仓库、测试框架与 `docs/06` 6.3.2 列出的十六项测试设施中的十四项、最小可用流程（以路径启动、

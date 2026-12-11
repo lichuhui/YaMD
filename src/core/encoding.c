@@ -4,6 +4,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Test seam: the allocation after `n` successful ones fails once, then the
+ * counter disables itself. -1 keeps the normal allocator. Tests use this to
+ * reach the converter's out-of-memory branches. */
+static int g_alloc_fail_after = -1;
+
+void yamd_encoding_test_fail_alloc_after(int n) { g_alloc_fail_after = n; }
+
+static int test_alloc_fails(void) {
+    if (g_alloc_fail_after < 0) return 0;
+    if (g_alloc_fail_after == 0) {
+        g_alloc_fail_after = -1;
+        return 1;
+    }
+    g_alloc_fail_after--;
+    return 0;
+}
+
+static void *enc_malloc(size_t n) { return test_alloc_fails() ? NULL : malloc(n); }
+
 const char *yamd_encoding_name(yamd_encoding encoding) {
     switch (encoding) {
     case YAMD_ENC_GB18030: return "GB18030";
@@ -16,7 +35,7 @@ const char *yamd_encoding_name(yamd_encoding encoding) {
 static int copy_utf8(const char *in, size_t in_len, char **out, size_t *out_len) {
     char *copy;
     if (!yamd_utf8_valid(in, in_len)) return 0;
-    copy = (char *)malloc(in_len + 1);
+    copy = (char *)enc_malloc(in_len + 1);
     if (!copy) return 0;
     if (in_len) memcpy(copy, in, in_len);
     copy[in_len] = '\0';
@@ -46,7 +65,7 @@ static int win_decode(UINT cp, const char *in, size_t in_len, char **out, size_t
 
     if (in_len > (size_t)INT_MAX) return 0;
     if (in_len == 0) {
-        utf8 = (char *)malloc(1);
+        utf8 = (char *)enc_malloc(1);
         if (!utf8) return 0;
         utf8[0] = '\0';
         *out = utf8;
@@ -55,7 +74,7 @@ static int win_decode(UINT cp, const char *in, size_t in_len, char **out, size_t
     }
     wlen = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, in, (int)in_len, NULL, 0);
     if (wlen <= 0) return 0;
-    wide = (wchar_t *)malloc((size_t)wlen * sizeof *wide);
+    wide = (wchar_t *)enc_malloc((size_t)wlen * sizeof *wide);
     if (!wide) return 0;
     if (MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, in, (int)in_len, wide, wlen) != wlen) {
         free(wide);
@@ -66,7 +85,7 @@ static int win_decode(UINT cp, const char *in, size_t in_len, char **out, size_t
         free(wide);
         return 0;
     }
-    utf8 = (char *)malloc((size_t)ulen + 1);
+    utf8 = (char *)enc_malloc((size_t)ulen + 1);
     if (!utf8) {
         free(wide);
         return 0;
@@ -91,7 +110,7 @@ static int win_encode(UINT cp, const char *utf8, size_t len, char **out, size_t 
 
     if (len > (size_t)INT_MAX) return 0;
     if (len == 0) {
-        bytes = (char *)malloc(1);
+        bytes = (char *)enc_malloc(1);
         if (!bytes) return 0;
         bytes[0] = '\0';
         *out = bytes;
@@ -100,7 +119,7 @@ static int win_encode(UINT cp, const char *utf8, size_t len, char **out, size_t 
     }
     wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, NULL, 0);
     if (wlen <= 0) return 0;
-    wide = (wchar_t *)malloc((size_t)wlen * sizeof *wide);
+    wide = (wchar_t *)enc_malloc((size_t)wlen * sizeof *wide);
     if (!wide) return 0;
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, (int)len, wide, wlen) != wlen) {
         free(wide);
@@ -113,7 +132,7 @@ static int win_encode(UINT cp, const char *utf8, size_t len, char **out, size_t 
         free(wide);
         return 0;
     }
-    bytes = (char *)malloc((size_t)blen + 1);
+    bytes = (char *)enc_malloc((size_t)blen + 1);
     if (!bytes) {
         free(wide);
         return 0;
@@ -162,6 +181,10 @@ int yamd_encoding_encode(yamd_encoding encoding, const char *utf8, size_t len,
 #include <errno.h>
 #include <iconv.h>
 
+static void *enc_realloc(void *ptr, size_t n) {
+    return test_alloc_fails() ? NULL : realloc(ptr, n);
+}
+
 static const char *iconv_name(yamd_encoding encoding) {
     switch (encoding) {
     case YAMD_ENC_GB18030: return "GB18030";
@@ -174,7 +197,7 @@ static const char *iconv_name(yamd_encoding encoding) {
 static int grow_buffer(char **buf, size_t *cap, char **outp, size_t *out_left) {
     size_t used = (size_t)(*outp - *buf);
     size_t next = *cap * 2;
-    char *grown = (char *)realloc(*buf, next);
+    char *grown = (char *)enc_realloc(*buf, next);
     if (!grown) return 0;
     *buf = grown;
     *cap = next;
@@ -191,7 +214,7 @@ static int iconv_convert(const char *to, const char *from, const char *in, size_
 
     if (cd == (iconv_t)-1) return 0;
     cap = in_len ? in_len * 4 + 16 : 16;
-    buf = (char *)malloc(cap);
+    buf = (char *)enc_malloc(cap);
     if (!buf) {
         iconv_close(cd);
         return 0;

@@ -9,6 +9,7 @@
 #include "fixtures/fixture_memfs.h"
 #include "service/file.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,6 +248,130 @@ static void case_encoding_errors(void) {
     YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, "", 0, NULL, NULL));
     YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, NULL, 1, &out, &len));
     YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "", 0, NULL, NULL));
+
+    /* The other half of each NULL check: one output pointer is valid. */
+    out = NULL;
+    len = 0;
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, "a", 1, NULL, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, "a", 1, &out, NULL));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "a", 1, NULL, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "a", 1, &out, NULL));
+
+    /* NULL with zero length is the empty document, not an error. */
+    out = NULL;
+    len = 1;
+    YAMD_CHECK(yamd_encoding_decode(YAMD_ENC_GB18030, NULL, 0, &out, &len));
+    YAMD_CHECK_INT(len, 0);
+    free(out);
+    out = NULL;
+    len = 1;
+    YAMD_CHECK(yamd_encoding_encode(YAMD_ENC_GB18030, NULL, 0, &out, &len));
+    YAMD_CHECK_INT(len, 0);
+    free(out);
+
+    /* An unknown enum falls back to UTF-8, like the name table. */
+    YAMD_CHECK_STR(yamd_encoding_name((yamd_encoding)99), "UTF-8");
+    out = NULL;
+    len = 0;
+    YAMD_CHECK(yamd_encoding_decode((yamd_encoding)99, "a", 1, &out, &len));
+    YAMD_CHECK_STR(out, "a");
+    free(out);
+    out = NULL;
+    len = 0;
+    YAMD_CHECK(yamd_encoding_encode((yamd_encoding)99, "a", 1, &out, &len));
+    YAMD_CHECK_STR(out, "a");
+    free(out);
+
+    /* The converter guards the int-sized Win32 length before reading. */
+#if defined(_WIN32) && defined(SIZE_MAX) && SIZE_MAX > UINT_MAX
+    out = NULL;
+    len = 0;
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, "x",
+                                          (size_t)INT_MAX + 1, &out, &len));
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "x",
+                                          (size_t)INT_MAX + 1, &out, &len));
+#endif
+}
+
+/* Allocation failures in the converter: every partial buffer is released and
+ * the output stays empty. */
+static void case_encoding_oom(void) {
+    char *out = NULL;
+    size_t len = 0;
+    char gb_text[2];
+    int e;
+
+    gb_text[0] = (char)-42;   /* 0xD6 */
+    gb_text[1] = (char)-48;   /* 0xD0 */   /* 中 in GB18030 */
+
+    yamd_encoding_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_UTF8, "a", 1, &out, &len));
+    YAMD_CHECK(out == NULL);
+    YAMD_CHECK_INT(len, 0);
+    yamd_encoding_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_UTF8, "a", 1, &out, &len));
+    YAMD_CHECK(out == NULL);
+    YAMD_CHECK_INT(len, 0);
+    yamd_encoding_test_fail_alloc_after(-1);
+
+    for (e = YAMD_ENC_GB18030; e <= YAMD_ENC_SHIFT_JIS; e++) {
+        out = NULL;
+        len = 0;
+        yamd_encoding_test_fail_alloc_after(0);
+        YAMD_CHECK_FALSE(yamd_encoding_decode((yamd_encoding)e, "", 0, &out, &len));
+        YAMD_CHECK(out == NULL);
+        yamd_encoding_test_fail_alloc_after(0);
+        YAMD_CHECK_FALSE(yamd_encoding_encode((yamd_encoding)e, "", 0, &out, &len));
+        YAMD_CHECK(out == NULL);
+        yamd_encoding_test_fail_alloc_after(-1);
+    }
+
+    /* Decode: the first allocation is the conversion buffer on both
+     * platforms; on Windows the second one is the UTF-8 result. */
+    out = NULL;
+    len = 0;
+    yamd_encoding_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, gb_text, 2, &out, &len));
+    YAMD_CHECK(out == NULL);
+#if defined(_WIN32)
+    yamd_encoding_test_fail_alloc_after(1);
+    YAMD_CHECK_FALSE(yamd_encoding_decode(YAMD_ENC_GB18030, gb_text, 2, &out, &len));
+    YAMD_CHECK(out == NULL);
+#endif
+    yamd_encoding_test_fail_alloc_after(-1);
+
+    /* Encode: the first allocation is the conversion buffer on both
+     * platforms; Windows then allocates the wide and encoded buffers. */
+    out = NULL;
+    len = 0;
+    yamd_encoding_test_fail_alloc_after(0);
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "中", 3, &out, &len));
+    YAMD_CHECK(out == NULL);
+#if defined(_WIN32)
+    yamd_encoding_test_fail_alloc_after(1);
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "中", 3, &out, &len));
+    YAMD_CHECK(out == NULL);
+    yamd_encoding_test_fail_alloc_after(2);
+    YAMD_CHECK_FALSE(yamd_encoding_encode(YAMD_ENC_GB18030, "中", 3, &out, &len));
+    YAMD_CHECK(out == NULL);
+#endif
+    yamd_encoding_test_fail_alloc_after(-1);
+
+    /* The clean paths still round-trip after the failures. */
+    out = NULL;
+    len = 0;
+    YAMD_CHECK(yamd_encoding_decode(YAMD_ENC_GB18030, gb_text, 2, &out, &len));
+    YAMD_CHECK_INT(len, 3);
+    YAMD_CHECK_STR(out, "中");
+    free(out);
+    out = NULL;
+    len = 0;
+    YAMD_CHECK(yamd_encoding_encode(YAMD_ENC_GB18030, "中", 3, &out, &len));
+    YAMD_CHECK_INT(len, 2);
+    YAMD_CHECK_INT((unsigned char)out[0], 0xD6);
+    YAMD_CHECK_INT((unsigned char)out[1], 0xD0);
+    free(out);
+    yamd_encoding_test_fail_alloc_after(-1);
 }
 
 static const yamd_test_case k_cases[] = {
@@ -260,7 +385,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-005", "文件名：从任意路径取出基名", 1, case_base_name },
     { "TC-FILE-M0-006", "替换失败：不留下临时文件，原文件不变", 1, case_failed_replace_cleans_up },
     { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip },
-    { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors }
+    { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
+    { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom }
 };
 
 const yamd_test_suite yamd_suite_file = { "file", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

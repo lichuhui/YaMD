@@ -30,4 +30,8 @@ int yamd_encoding_decode(yamd_encoding encoding, const char *in, size_t in_len,
 int yamd_encoding_encode(yamd_encoding encoding, const char *utf8, size_t len,
                          char **out, size_t *out_len);
 
+/* Test seam: the allocation after `n` successful ones in encoding.c fails
+ * once. -1 disables it. The product never calls this. */
+void yamd_encoding_test_fail_alloc_after(int n);
+
 #endif /* YAMD_CORE_ENCODING_H */

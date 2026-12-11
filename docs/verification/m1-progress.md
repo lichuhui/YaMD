@@ -23,15 +23,16 @@
 | 字素簇 | `core/grapheme.c`：UAX #29 的 GB3 至 GB13，含 Unicode 17 的 GB9c（InCB 连写辅音）；属性表由 `tools/unicode/grapheme_data.py` 从 UCD 17.0.0 生成 | TC-TXT-004、TC-TXT-004-UAX |
 | 字素导航 | 光标左右、退格按字素簇移动；编辑器右方向键接上 `yamd_doc_right` | TC-TXT-004 |
 | 编码往返 | `core/encoding.c`：POSIX 用 iconv，Windows 用代码页 API（GB18030 54936、Big5 950、Shift_JIS 932）；`yamd_doc.encoding` 记录原编码，保存按原编码写回 | TC-TXT-014 |
+| 编码分配失败 | 转换器的缓冲区分配走测试钩子，逐点失败 UTF-8 副本、空输入、宽字符、输出与回读校验缓冲区 | TC-TXT-014-OOM |
 | 文本模糊测试 | `tools/fuzz/text_fuzz.c`：1000 万次随机编辑，逐步检查 I1（UTF-8 合法）、I8（选区在字素边界）并与朴素数组逐字节对照；CTest `yamd_text_fuzz`，种子 20261211 | TC-TXT-010 |
 | 正式编号映射 | TC-TXT-001/002 复用 M0 的插入与多处编辑用例，TC-TXT-013 复用 M0 的 BOM 用例，均以 M1 编号登记 | TC-TXT-001、002、013 |
-| 分配失败 | `doc.c` 的 `malloc`/`calloc`/`realloc` 走测试钩子，逐点失败编辑、事务、撤销/重做、行索引与路径副本；文档保持旧内容或完成编辑，不留下半更新状态 | TC-TXT-M1-OOM |
+| 文档分配失败 | `doc.c` 的 `malloc`/`calloc`/`realloc` 走测试钩子，逐点失败编辑、事务、撤销/重做、行索引与路径副本；文档保持旧内容或完成编辑，不留下半更新状态 | TC-TXT-M1-OOM |
 
 ## 验证
 
 ```
 > yamd_tests
-64 cases, 806 checks, 0 failed
+65 cases, 856 checks, 0 failed
 
 > ctest --test-dir build --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -76,10 +77,11 @@ TC-TXT-012 已作为 `line_lookup_10m` 进入同一门禁：10 MB 文档、行�
 ## AC-M1-4 收口
 
 M1 的 TC-TXT-001 至 014 都已用正式编号登记并通过。AC-M1-4 已测量，见
-[M1 覆盖率](m1-coverage.md)：`text` 模块行 92.27%、分支 85.64%；`model`（doc.c）
-行 97.87%、分支 85.02%。按分模块口径两个模块都过线，按两模块合计为行 95.80%、
-分支 85.32%，两种口径均达标。
+[M1 覆盖率](m1-coverage.md)：`text` 模块行 94.01%、分支 89.51%；`model`（doc.c）
+行 97.87%、分支 85.02%。按分模块口径两个模块都过线，按两模块合计为行 96.42%、
+分支 87.20%，两种口径均达标。
 
 `doc.c` 剩余未覆盖分支主要是公共 API 已提前校验的内部前置条件与不可达防御分支，
-OOM 清理路径已由 TC-TXT-M1-OOM 覆盖。按单个文件看，`encoding.c` 的分支覆盖
-73.81% 仍低于 80%；若后续验收改成逐文件口径，需要为它补例。
+OOM 清理路径已由 TC-TXT-M1-OOM 覆盖。`encoding.c` 的分支覆盖已由
+TC-TXT-014-OOM 与边界用例提升到 92.22%；按单个文件看，行覆盖 86.30% 仍低于 90%，
+剩余的是 Win32 API 第二次调用失败等正常输入不可达的防御分支。
