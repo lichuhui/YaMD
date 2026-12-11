@@ -503,6 +503,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-TXT-M0-006", "退格：删除一个多字节字符后缓冲区仍是合法 UTF-8", 1, case_backspace_utf8 },
     { "TC-TXT-M0-007", "UTF-8 校验：截断、代理项、过长编码都被拒绝", 1, case_utf8_validation },
     { "TC-TXT-M0-008", "前一个字符：多字节字符的边界正确", 1, case_utf8_prev },
+    /* AC-M1-1 wants the M1 numbers; these two behaviors are the ones the M0
+     * cases above already prove, so the same functions are registered again
+     * rather than copied. */
+    { "TC-TXT-001", "插入：向空缓冲区插入 abc 后读到 abc", 1, case_insert },
+    { "TC-TXT-002", "多处编辑：插入、删除、移动后的内容正确", 1, case_multi_edit },
     { "TC-TXT-003", "行索引：LF、CRLF、CR 混用时的行数与各行起点", 1, case_line_index },
     { "TC-TXT-004", "字素簇：组合字符、肤色修饰、ZWJ、旗帜、Hangul 与中文标点", 1, case_graphemes },
     { "TC-TXT-004-UAX", "UAX #29 官方测试：GraphemeBreakTest.txt 全部一致", 1, case_uax29_file },

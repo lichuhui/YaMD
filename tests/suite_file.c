@@ -210,6 +210,9 @@ static void case_encoding_roundtrip(void) {
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
+    /* The M1 number for the same behavior (AC-M1-1); the M0 case above is
+     * the implementation, not a second copy. */
+    { "TC-TXT-013", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
     { "TC-FILE-M0-003", "不存在的文件：读取失败并给出原因", 1, case_missing_file },
     { "TC-FILE-M0-004", "写入失败：原文件不变，文档保持未保存状态", 1, case_failed_save_keeps_original },
     { "TC-FILE-M0-005", "文件名：从任意路径取出基名", 1, case_base_name },

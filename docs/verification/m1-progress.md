@@ -24,12 +24,13 @@ AC-M1-1 至 AC-M1-5 还没有全部满足，未完成项在文末列出。
 | 字素导航 | 光标左右、退格按字素簇移动；编辑器右方向键接上 `yamd_doc_right` | TC-TXT-004 |
 | 编码往返 | `core/encoding.c`：POSIX 用 iconv，Windows 用代码页 API（GB18030 54936、Big5 950、Shift_JIS 932）；`yamd_doc.encoding` 记录原编码，保存按原编码写回 | TC-TXT-014 |
 | 文本模糊测试 | `tools/fuzz/text_fuzz.c`：1000 万次随机编辑，逐步检查 I1（UTF-8 合法）、I8（选区在字素边界）并与朴素数组逐字节对照；CTest `yamd_text_fuzz`，种子 20261211 | TC-TXT-010 |
+| 正式编号映射 | TC-TXT-001/002 复用 M0 的插入与多处编辑用例，TC-TXT-013 复用 M0 的 BOM 用例，均以 M1 编号登记 | TC-TXT-001、002、013 |
 
 ## 验证
 
 ```
 > yamd_tests
-57 cases, 531 checks, 0 failed
+60 cases, 551 checks, 0 failed
 
 > ctest --test-dir build --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -73,9 +74,5 @@ TC-TXT-012 已作为 `line_lookup_10m` 进入同一门禁：10 MB 文档、行�
 
 ## 尚未完成
 
-| 用例 | 还缺什么 |
-|---|---|
-| TC-TXT-001、002 | 行为已由 M0 的 TC-TXT-M0-001、002 覆盖；M1 收口时补上正式编号或明确映射 |
-| TC-TXT-013 | BOM 往返已由 TC-FILE-M0-002 覆盖；M1 收口时补上正式映射 |
-
-M1 功能与基准已完成；收口前还差 TC-TXT-001/002/013 的正式编号映射，以及 AC-M1-4 的覆盖率测量。
+M1 的 TC-TXT-001 至 014 都已用正式编号登记并通过；收口前只剩 AC-M1-4：
+`text` 与 `model` 模块的行覆盖率不低于 90%、分支覆盖率不低于 80%，还没有测量。
