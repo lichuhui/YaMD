@@ -83,7 +83,8 @@ M1 的 TC-TXT-001 至 014 都已用正式编号登记并通过。AC-M1-4 已测�
 分支 87.20%，两种口径均达标。
 
 AC-M1-5 已补 TC-TXT-014-EOL：四种受支持编码 × LF/CRLF/CR 共 12 组，
-执行打开 → 不修改 → 保存 → 逐字节比较；Windows 全部通过，Linux iconv 路径待 CI 复核。
+执行打开 → 不修改 → 保存 → 逐字节比较。Windows 本地与 Linux GCC/Clang、
+sanitizer 的 CI 运行均通过（运行 48736163463）。
 
 `doc.c` 剩余未覆盖分支主要是公共 API 已提前校验的内部前置条件与不可达防御分支，
 OOM 清理路径已由 TC-TXT-M1-OOM 覆盖。`encoding.c` 的分支覆盖已由
