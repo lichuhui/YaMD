@@ -164,6 +164,50 @@ static md_delim *md_delim_add(md_inline *c, yamd_md_node *node, char ch, int len
     return d;
 }
 
+static int md_handle_emoji(md_inline *c) {
+    size_t start = c->pos;
+    size_t i = start + 1;
+    size_t name_len;
+    size_t emoji_len = 0;
+    const char *emoji;
+    yamd_md_node *node;
+    while (i < c->len && i - start <= 64 &&
+           ((c->text[i] >= 'a' && c->text[i] <= 'z') ||
+            (c->text[i] >= '0' && c->text[i] <= '9') || c->text[i] == '_' ||
+            c->text[i] == '+' || c->text[i] == '-')) {
+        i++;
+    }
+    if (i >= c->len || c->text[i] != ':') return 0;
+    name_len = i - start - 1;
+    if (name_len == 0) return 0;
+    emoji = md_emoji_lookup(c->text + start + 1, name_len, &emoji_len);
+    if (!emoji) return 0;
+    if (!md_flush_text(c)) return 0;
+    node = md_new_inline(c, YAMD_MD_TEXT, start, i + 1);
+    if (!node) return 0;
+    if (!md_set_literal(c, node, emoji, emoji_len)) return 0;
+    c->pos = i + 1;
+    return 1;
+}
+
+static int md_handle_script(md_inline *c, char delim, yamd_md_type type) {
+    size_t start = c->pos;
+    size_t i = start + 1;
+    yamd_md_node *node;
+    while (i < c->len && c->text[i] != delim && c->text[i] != ' ' && c->text[i] != '\t' &&
+           c->text[i] != '\n' && c->text[i] != '\r') {
+        i++;
+    }
+    if (i >= c->len || c->text[i] != delim || i == start + 1) return 0;
+    if (i + 1 < c->len && c->text[i + 1] == delim) return 0;
+    if (!md_flush_text(c)) return 0;
+    node = md_new_inline(c, type, start, i + 1);
+    if (!node) return 0;
+    if (!md_set_literal(c, node, c->text + start + 1, i - start - 1)) return 0;
+    c->pos = i + 1;
+    return 1;
+}
+
 static void md_process_emphasis(md_inline *c, md_delim *bottom) {
     md_delim *closer = bottom ? bottom->next : c->delims_first;
     while (closer) {
@@ -176,10 +220,11 @@ static void md_process_emphasis(md_inline *c, md_delim *bottom) {
         opener = closer->prev;
         while (opener && opener != bottom) {
             if (opener->ch == closer->ch && opener->can_open) {
-                int odd = closer->ch != '~' &&
+                int odd = (closer->ch == '*' || closer->ch == '_') &&
                           (closer->can_open || opener->can_close) &&
                           (closer->orig_len % 3) != 0 &&
                           ((opener->orig_len + closer->orig_len) % 3) == 0;
+                if (closer->ch == '=' && (opener->len < 2 || closer->len < 2)) odd = 1;
                 if (!odd) {
                     found = 1;
                     break;
@@ -208,7 +253,9 @@ static void md_process_emphasis(md_inline *c, md_delim *bottom) {
             emph = md_node_new(c->p->doc,
                                closer->ch == '~'
                                    ? YAMD_MD_DEL
-                                   : (use == 2 ? YAMD_MD_STRONG : YAMD_MD_EMPH),
+                                   : (closer->ch == '='
+                                          ? YAMD_MD_HIGHLIGHT
+                                          : (use == 2 ? YAMD_MD_STRONG : YAMD_MD_EMPH)),
                                emph_start);
             if (!emph) {
                 c->failed = 1;
@@ -264,6 +311,14 @@ static void md_handle_delimiter(md_inline *c, char ch) {
     yamd_md_node *node;
 
     while (c->pos + count < c->len && c->text[c->pos + count] == ch) count++;
+    if (ch == '=' && count < 2) {
+        size_t k;
+        for (k = 0; k < count; k++) {
+            if (!md_ctx_putc(c, '=')) return;
+        }
+        c->pos += count;
+        return;
+    }
     if (!md_flush_text(c)) return;
     node = md_node_new(c->p->doc, YAMD_MD_TEXT, md_map(c, start));
     if (!node) {
@@ -1114,6 +1169,17 @@ int md_parse_inlines(md_parser *p, yamd_md_node *block, const char *text, size_t
             md_handle_close_bracket(&c);
         } else if (ch == '*' || ch == '_') {
             md_handle_delimiter(&c, ch);
+        } else if (ch == '=' && p->doc->options.highlight) {
+            md_handle_delimiter(&c, ch);
+        } else if (ch == '~' && p->doc->options.subscript &&
+                   (c.pos + 1 >= c.len || text[c.pos + 1] != '~') &&
+                   md_handle_script(&c, '~', YAMD_MD_SUB)) {
+            /* subscript node is complete */
+        } else if (ch == '^' && p->doc->options.superscript &&
+                   md_handle_script(&c, '^', YAMD_MD_SUP)) {
+            /* superscript node is complete */
+        } else if (ch == ':' && p->doc->options.emoji && md_handle_emoji(&c)) {
+            /* emoji node is complete */
         } else if (ch == '~' && p->doc->options.strikethrough) {
             md_handle_delimiter(&c, ch);
         } else if (ch == '\n') {

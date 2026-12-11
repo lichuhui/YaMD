@@ -69,6 +69,7 @@ int md_is_space_or_tab(int c);
 /* Finds a named character reference (without the leading '&' and trailing
  * ';'). Returns the UTF-8 bytes and sets *len, or NULL. */
 const char *md_entity_lookup(const char *name, size_t name_len, size_t *len);
+const char *md_emoji_lookup(const char *name, size_t name_len, size_t *len);
 
 /* Decodes one entity starting at '&' into `out`. Returns bytes consumed, or 0. */
 size_t md_decode_entity(const char *s, size_t i, size_t end, yamd_md_buf *out);

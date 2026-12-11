@@ -6,6 +6,51 @@
 
 #include <string.h>
 
+static int g_tagfilter;
+
+static int md_tagfilter_at(const char *s, size_t len, size_t i) {
+    static const char *const tags[] = { "title", "textarea", "style", "xmp", "iframe",
+                                        "noembed", "noframes", "script", "plaintext" };
+    size_t j = i + 1;
+    size_t start, k;
+    if (!g_tagfilter || i >= len || s[i] != '<') return 0;
+    if (j < len && s[j] == '/') j++;
+    start = j;
+    while (j < len && ((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') ||
+                       (s[j] >= '0' && s[j] <= '9'))) {
+        j++;
+    }
+    if (j == start) return 0;
+    if (j < len && s[j] != ' ' && s[j] != 9 && s[j] != 10 && s[j] != 13 &&
+        s[j] != '>' && s[j] != '/') {
+        return 0;
+    }
+    for (k = 0; k < sizeof tags / sizeof tags[0]; k++) {
+        size_t n = strlen(tags[k]);
+        size_t p;
+        if (j - start != n) continue;
+        for (p = 0; p < n; p++) {
+            char a = s[start + p];
+            char b = tags[k][p];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+            if (a != b) break;
+        }
+        if (p == n) return 1;
+    }
+    return 0;
+}
+
+static void md_render_raw_html(const char *s, size_t len, yamd_md_buf *out) {
+    size_t i;
+    for (i = 0; i < len; i++) {
+        if (md_tagfilter_at(s, len, i)) {
+            yamd_md_buf_puts(out, "&lt;");
+        } else {
+            md_buf_putc(out, s[i]);
+        }
+    }
+}
+
 static void md_render_inlines(const yamd_md_node *node, yamd_md_buf *out);
 static void md_render_block(const yamd_md_node *node, yamd_md_buf *out);
 
@@ -25,7 +70,7 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
                                     child->literal_len);
             yamd_md_buf_puts(out, "</code>");
         } else if (child->type == YAMD_MD_HTML_INLINE) {
-            yamd_md_buf_append(out, child->literal ? child->literal : "", child->literal_len);
+            md_render_raw_html(child->literal ? child->literal : "", child->literal_len, out);
         } else if (child->type == YAMD_MD_EMPH) {
             yamd_md_buf_puts(out, "<em>");
             md_render_inlines(child, out);
@@ -38,6 +83,20 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             yamd_md_buf_puts(out, "<del>");
             md_render_inlines(child, out);
             yamd_md_buf_puts(out, "</del>");
+        } else if (child->type == YAMD_MD_HIGHLIGHT) {
+            yamd_md_buf_puts(out, "<mark>");
+            md_render_inlines(child, out);
+            yamd_md_buf_puts(out, "</mark>");
+        } else if (child->type == YAMD_MD_SUB) {
+            yamd_md_buf_puts(out, "<sub>");
+            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
+                                    child->literal_len);
+            yamd_md_buf_puts(out, "</sub>");
+        } else if (child->type == YAMD_MD_SUP) {
+            yamd_md_buf_puts(out, "<sup>");
+            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
+                                    child->literal_len);
+            yamd_md_buf_puts(out, "</sup>");
         } else if (child->type == YAMD_MD_LINK) {
             yamd_md_buf_puts(out, "<a href=\"");
             md_buf_put_escaped_url(out, child->url ? child->url : "",
@@ -208,8 +267,10 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
         yamd_md_buf_puts(out, "</code></pre>\n");
         break;
+    case YAMD_MD_FRONT_MATTER:
+        break;
     case YAMD_MD_HTML_BLOCK:
-        if (node->literal) yamd_md_buf_append(out, node->literal, node->literal_len);
+        if (node->literal) md_render_raw_html(node->literal, node->literal_len, out);
         break;
     case YAMD_MD_TABLE: {
         const yamd_md_node *row;
@@ -264,14 +325,38 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         break;
     }
     case YAMD_MD_BLOCK_QUOTE:
-        yamd_md_buf_puts(out, "<blockquote>\n");
-        {
-            const yamd_md_node *child;
-            for (child = node->first_child; child; child = child->next) {
-                md_render_block(child, out);
+        if (node->admonition) {
+            static const char *const names[] = { "note", "tip", "important", "warning",
+                                                 "caution" };
+            static const char *const titles[] = { "Note", "Tip", "Important", "Warning",
+                                                  "Caution" };
+            int kind = node->admonition >= 1 && node->admonition <= 5 ? node->admonition : 1;
+            yamd_md_buf_puts(out, "<div class=\"admonition ");
+            yamd_md_buf_puts(out, names[kind - 1]);
+            yamd_md_buf_puts(out, "\">");
+            md_buf_putc(out, 10);
+            yamd_md_buf_puts(out, "<p class=\"admonition-title\">");
+            yamd_md_buf_puts(out, titles[kind - 1]);
+            yamd_md_buf_puts(out, "</p>");
+            md_buf_putc(out, 10);
+            {
+                const yamd_md_node *child;
+                for (child = node->first_child; child; child = child->next) {
+                    md_render_block(child, out);
+                }
             }
+            yamd_md_buf_puts(out, "</div>");
+            md_buf_putc(out, 10);
+        } else {
+            yamd_md_buf_puts(out, "<blockquote>\n");
+            {
+                const yamd_md_node *child;
+                for (child = node->first_child; child; child = child->next) {
+                    md_render_block(child, out);
+                }
+            }
+            yamd_md_buf_puts(out, "</blockquote>\n");
         }
-        yamd_md_buf_puts(out, "</blockquote>\n");
         break;
     case YAMD_MD_LIST:
         if (node->ordered) {
@@ -306,6 +391,7 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
 void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     const yamd_md_node *child;
     if (!doc || !doc->root) return;
+    g_tagfilter = doc->options.tagfilter;
     for (child = doc->root->first_child; child; child = child->next) {
         md_render_block(child, out);
     }

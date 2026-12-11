@@ -467,7 +467,8 @@ static int md_gfm_section_wanted(const char *section) {
     return strcmp(section, "Tables (extension)") == 0 ||
            strcmp(section, "Task list items (extension)") == 0 ||
            strcmp(section, "Strikethrough (extension)") == 0 ||
-           strcmp(section, "Autolinks (extension)") == 0;
+           strcmp(section, "Autolinks (extension)") == 0 ||
+           strcmp(section, "Disallowed Raw HTML (extension)") == 0;
 }
 
 static void case_gfm_extensions(void) {
@@ -526,6 +527,75 @@ static void case_table_ranges(void) {
     yamd_md_free(doc);
 }
 
+static void md_check_typora(const char *markdown, const char *expected, const char *what) {
+    yamd_md_options options;
+    yamd_md_buf actual;
+    yamd_md_document *doc = NULL;
+    md_example item;
+    yamd_md_options_typora(&options);
+    item.markdown = (char *)markdown;
+    item.html = (char *)expected;
+    item.number = 0;
+    item.section = (char *)what;
+    YAMD_CHECK(md_render_example(&item, &options, &actual, &doc));
+    if (strcmp(actual.data ? actual.data : "", expected) != 0) {
+        YAMD_CHECK(0);
+        yamd_test_note("%s", what);
+        md_report_mismatch(&item, &actual, doc);
+    }
+    yamd_md_buf_free(&actual);
+    yamd_md_free(doc);
+}
+
+static void case_front_matter(void) {
+    const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
+    yamd_md_options options;
+    yamd_md_document *doc;
+    const yamd_md_node *node;
+    md_check_typora(text, "<h1>Hello</h1>\n", "Front Matter 后的正文正常渲染");
+    yamd_md_options_typora(&options);
+    doc = yamd_md_parse(text, strlen(text), &options);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    node = yamd_md_root_const(doc)->first_child;
+    YAMD_CHECK(node && node->type == YAMD_MD_FRONT_MATTER);
+    if (node) {
+        YAMD_CHECK_STR(node->literal, "title: Test\ntags:\n  - a\n");
+        YAMD_CHECK(node->next && node->next->type == YAMD_MD_HEADING);
+    }
+    yamd_md_free(doc);
+    md_check_typora("# Hi\n\n---\n", "<h1>Hi</h1>\n<hr />\n",
+                    "非首行的 --- 仍是分隔线");
+}
+
+static void case_admonitions(void) {
+    md_check_typora("> [!NOTE]\n> Useful information.\n",
+                    "<div class=\"admonition note\">\n"
+                    "<p class=\"admonition-title\">Note</p>\n"
+                    "<p>Useful information.</p>\n"
+                    "</div>\n",
+                    "NOTE 提示块");
+    md_check_typora("> [!WARNING]\n> Be careful.\n",
+                    "<div class=\"admonition warning\">\n"
+                    "<p class=\"admonition-title\">Warning</p>\n"
+                    "<p>Be careful.</p>\n"
+                    "</div>\n",
+                    "WARNING 提示块");
+    md_check_typora("> [!NOTE] text\n",
+                    "<blockquote>\n<p>[!NOTE] text</p>\n</blockquote>\n",
+                    "标记后有文字时不当作提示块");
+}
+
+static void case_inline_extensions(void) {
+    md_check_typora("H~2~O\n", "<p>H<sub>2</sub>O</p>\n", "下标");
+    md_check_typora("X^2^\n", "<p>X<sup>2</sup></p>\n", "上标");
+    md_check_typora("这是==高亮==文字\n", "<p>这是<mark>高亮</mark>文字</p>\n", "高亮");
+    md_check_typora("~~删除~~\n", "<p><del>删除</del></p>\n", "删除线不被下标干扰");
+    md_check_typora("==未闭合\n", "<p>==未闭合</p>\n", "未闭合的高亮标记保持原文");
+    md_check_typora(":smile: 和 :rocket:\n", "<p>😄 和 🚀</p>\n", "Emoji 名称表");
+    md_check_typora(":not-an-emoji:\n", "<p>:not-an-emoji:</p>\n", "未知 Emoji 名称保持原文");
+}
+
 static void case_tree_shape(void) {
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
@@ -564,7 +634,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-002", "规范全集：CommonMark 0.31.2 的 652 个示例全部通过", 2, case_spec_all },
     { "TC-MD-010", "源码范围：全部示例满足不变量 I2（包含且不重叠）", 2, case_source_ranges },
     { "TC-MD-003", "行内强调：规范中强调相关的 132 个示例全部通过", 2, case_emphasis_section },
-    { "TC-MD-004", "GFM 扩展：表格、任务列表、删除线与裸链接的 23 个示例全部通过", 2, case_gfm_extensions },
+    { "TC-MD-004", "GFM 扩展：表格、任务列表、删除线、裸链接与 tagfilter 的 24 个示例全部通过", 2, case_gfm_extensions },
+    { "TC-MD-014", "Front Matter：文档开头的元数据区与正文分离", 1, case_front_matter },
+    { "TC-MD-017", "提示块：NOTE、WARNING 与标记后文字的边界", 1, case_admonitions },
+    { "TC-MD-018", "可选行内扩展：下标、上标与高亮，且不破坏删除线", 1, case_inline_extensions },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
     { "TC-MD-TABLE-RANGE", "表格源码范围：表头与数据行满足不变量 I2", 1, case_table_ranges },

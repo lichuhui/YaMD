@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "md_emoji.inc"
 #include "md_entities.inc"
 #include "md_unicode.inc"
 
@@ -225,6 +226,28 @@ int md_is_space_or_tab(int c) {
     return c == ' ' || c == '\t';
 }
 
+const char *md_emoji_lookup(const char *name, size_t name_len, size_t *len) {
+    size_t lo = 0, hi = (size_t)MD_EMOJI_COUNT;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const char *other = k_md_emoji[mid].name;
+        size_t other_len = strlen(other);
+        size_t common = name_len < other_len ? name_len : other_len;
+        int cmp = memcmp(name, other, common);
+        if (cmp == 0) {
+            if (name_len < other_len) cmp = -1;
+            else if (name_len > other_len) cmp = 1;
+        }
+        if (cmp == 0) {
+            *len = strlen(k_md_emoji[mid].utf8);
+            return k_md_emoji[mid].utf8;
+        }
+        if (cmp < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    return NULL;
+}
+
 const char *md_entity_lookup(const char *name, size_t name_len, size_t *len) {
     size_t lo = 0, hi = (size_t)MD_ENTITY_COUNT;
     while (lo < hi) {
@@ -305,7 +328,17 @@ void yamd_md_options_gfm(yamd_md_options *options) {
     options->strikethrough = 1;
     options->tasklists = 1;
     options->autolinks = 1;
+    options->tagfilter = 1;
+}
+
+void yamd_md_options_typora(yamd_md_options *options) {
+    yamd_md_options_gfm(options);
     options->front_matter = 1;
+    options->admonitions = 1;
+    options->highlight = 1;
+    options->subscript = 1;
+    options->superscript = 1;
+    options->emoji = 1;
 }
 
 /* ---- document ---- */
@@ -329,6 +362,7 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_PARAGRAPH: return "paragraph";
     case YAMD_MD_HEADING: return "heading";
     case YAMD_MD_THEMATIC_BREAK: return "thematic_break";
+    case YAMD_MD_FRONT_MATTER: return "front_matter";
     case YAMD_MD_TABLE: return "table";
     case YAMD_MD_TABLE_ROW: return "table_row";
     case YAMD_MD_TABLE_CELL: return "table_cell";
@@ -340,6 +374,9 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_EMPH: return "emph";
     case YAMD_MD_STRONG: return "strong";
     case YAMD_MD_DEL: return "del";
+    case YAMD_MD_HIGHLIGHT: return "highlight";
+    case YAMD_MD_SUB: return "subscript";
+    case YAMD_MD_SUP: return "superscript";
     case YAMD_MD_LINK: return "link";
     case YAMD_MD_IMAGE: return "image";
     default: return "?";

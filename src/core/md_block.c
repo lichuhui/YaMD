@@ -101,7 +101,8 @@ static void md_find_next_nonspace(md_parser *p) {
 
 static int md_accepts_lines(yamd_md_type type) {
     return type == YAMD_MD_PARAGRAPH || type == YAMD_MD_CODE_BLOCK ||
-           type == YAMD_MD_HTML_BLOCK || type == YAMD_MD_TABLE;
+           type == YAMD_MD_HTML_BLOCK || type == YAMD_MD_TABLE ||
+           type == YAMD_MD_FRONT_MATTER;
 }
 
 static int md_can_contain(yamd_md_type parent, yamd_md_type child) {
@@ -408,6 +409,8 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
     case YAMD_MD_TABLE:
         if (p->blank) return 1;
         return md_table_line_ends_block(p) ? 1 : 0;
+    case YAMD_MD_FRONT_MATTER:
+        return 0;
     default:
         return 1;
     }
@@ -618,15 +621,81 @@ static int md_html_block_ends(const yamd_md_node *node, const char *src, size_t 
 
 /* ---- block starts ---- */
 
+static int md_is_front_matter_close(const md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->next_nonspace;
+    size_t k;
+    if (i + 3 > p->line_end) return 0;
+    if (!((src[i] == '-' && src[i + 1] == '-' && src[i + 2] == '-') ||
+          (src[i] == '.' && src[i + 1] == '.' && src[i + 2] == '.'))) {
+        return 0;
+    }
+    k = i + 3;
+    while (k < p->line_end && (src[k] == ' ' || src[k] == '\t')) k++;
+    return k >= p->line_end;
+}
+
+static int md_start_front_matter(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->next_nonspace;
+    size_t k;
+    yamd_md_node *node;
+
+    if (!p->doc->options.front_matter) return 0;
+    if (p->line_start != 0 || p->doc->root->first_child != NULL) return 0;
+    if (p->indent >= 4) return 0;
+    if (i + 3 > p->line_end || memcmp(src + i, "---", 3) != 0) return 0;
+    for (k = i + 3; k < p->line_end; k++) {
+        if (src[k] != ' ' && src[k] != '\t') return 0;
+    }
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_FRONT_MATTER, i);
+    if (!node) return -1;
+    node->end = p->next_line;
+    node->content_start = p->next_line;
+    node->content_end = p->next_line;
+    p->pos = p->line_end;
+    return 2;
+}
+
+static int md_admonition_kind(const md_parser *p) {
+    static const char *const names[] = { "note", "tip", "important", "warning", "caution" };
+    const char *src = p->doc->source;
+    size_t i = p->pos;
+    size_t k;
+    if (!p->doc->options.admonitions) return 0;
+    if (i + 2 >= p->line_end || src[i] != '[' || src[i + 1] != '!') return 0;
+    i += 2;
+    for (k = 0; k < sizeof names / sizeof names[0]; k++) {
+        size_t len = strlen(names[k]);
+        size_t after;
+        if (!md_starts_ci(src, p->line_end, i, names[k])) continue;
+        if (i + len >= p->line_end || src[i + len] != ']') continue;
+        after = i + len + 1;
+        while (after < p->line_end && (src[after] == ' ' || src[after] == '\t')) after++;
+        if (after >= p->line_end) return (int)k + 1;
+    }
+    return 0;
+}
+
 static int md_start_block_quote(md_parser *p) {
     size_t start;
+    int kind;
+    yamd_md_node *node;
     if (p->indent >= 4 || md_peek_at(p, p->next_nonspace) != '>') return 0;
     start = p->next_nonspace;
     md_advance_next_nonspace(p);
     md_advance_offset(p, 1, 0);
     if (md_peek(p) == ' ' || md_peek(p) == '\t') md_advance_offset(p, 1, 1);
+    kind = md_admonition_kind(p);
     md_close_unmatched(p);
-    if (!md_add_child(p, YAMD_MD_BLOCK_QUOTE, start)) return -1;
+    node = md_add_child(p, YAMD_MD_BLOCK_QUOTE, start);
+    if (!node) return -1;
+    if (kind) {
+        node->admonition = kind;
+        p->pos = p->line_end;
+        return 2;
+    }
     return 1;
 }
 
@@ -1267,6 +1336,7 @@ static int md_maybe_special(const md_parser *p) {
 
 static int md_try_starts(md_parser *p, yamd_md_node *container) {
     int result;
+    if ((result = md_start_front_matter(p)) != 0) return result;
     if ((result = md_start_block_quote(p)) != 0) return result;
     if ((result = md_start_atx_heading(p)) != 0) return result;
     if ((result = md_start_fenced_code(p)) != 0) return result;
@@ -1342,7 +1412,12 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
         md_close_unmatched(p);
         if (p->blank && container->last_child) container->last_child->last_line_blank = 1;
         if (md_accepts_lines(container->type)) {
-            if (!md_add_line(p)) p->doc->failed = 1;
+            if (container->type == YAMD_MD_FRONT_MATTER && md_is_front_matter_close(p)) {
+                container->end = p->next_line;
+                md_finalize(p, container);
+            } else if (!md_add_line(p)) {
+                p->doc->failed = 1;
+            }
             if (container->type == YAMD_MD_HTML_BLOCK && container->html_type >= 1 &&
                 container->html_type <= 5 &&
                 md_html_block_ends(container, p->doc->source, p->line_start, p->line_end)) {
@@ -1363,7 +1438,7 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
 static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
-        if (child->type == YAMD_MD_TABLE) continue;
+        if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER) continue;
         if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING) {
             size_t consumed = child->inline_offset;
             size_t len = child->literal_len - consumed;

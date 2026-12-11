@@ -29,7 +29,9 @@ static const char *const k_fragments[] = {
     "www.example.com", "https://example.com/a?b=1&c=2", "foo@bar.example",
     "<div>raw</div>\n", "<!-- comment -->\n", "&amp; &#65; &nope;", "\\*escaped\\*",
     "中文，标点。", "👍🏽", "\t", "\n\n", "   ", "---\n", "Setext\n===\n",
-    "![image](x.png)", "<http://a.example>", "***bold emph***", "_under_"
+    "![image](x.png)", "<http://a.example>", "***bold emph***", "_under_",
+    "---\ntitle: fuzz\ntags: [a]\n---\n", "> [!NOTE]\n> alert\n",
+    "> [!WARNING]\n", "==highlight==", "H~2~O", "X^2^", ":smile:", ":rocket:"
 };
 
 static int md_check_ranges(const yamd_md_node *node, size_t len) {

@@ -8,12 +8,14 @@ Outputs, all under src/core/:
   md_entities.inc  HTML 5 named character references (semicolon form only)
   md_unicode.inc   Unicode punctuation/symbol and whitespace ranges
   md_casefold.inc  simple case folding for link-label normalization
+  md_emoji.inc     :alias: table from tools/unicode/gemoji_aliases.json
 
 The Unicode tables follow the version of Python's unicodedata that runs this
 script; CommonMark's tests are written against Unicode 17.0.0, which is what
 Python 3.14 ships.
 """
 import html.entities
+import json
 import os
 import sys
 import unicodedata
@@ -161,13 +163,52 @@ def write_casefold():
     return len(items)
 
 
+def write_emoji():
+    path = os.path.join(ROOT, "tools", "unicode", "gemoji_aliases.json")
+    if not os.path.exists(path):
+        return 0
+    with open(path, encoding="utf-8") as f:
+        aliases = json.load(f)
+    items = sorted(aliases.items())
+    lines = [
+        "/* Generated from GitHub's gemoji database (MIT). Aliases are sorted by",
+        " * name; do not edit by hand. Regenerate with tools/unicode/md_tables.py",
+        " * after updating tools/unicode/gemoji_aliases.json. */",
+        "#ifndef YAMD_CORE_MD_EMOJI_INC",
+        "#define YAMD_CORE_MD_EMOJI_INC",
+        "",
+        "typedef struct md_emoji {",
+        "    const char *name;",
+        "    const char *utf8;",
+        "} md_emoji;",
+        "",
+        "static const md_emoji k_md_emoji[] = {",
+    ]
+    for name, value in items:
+        lines.append('    { "%s", %s },' % (name, c_bytes(value)))
+    lines += [
+        "};",
+        "",
+        "enum { MD_EMOJI_COUNT = (int)(sizeof k_md_emoji / sizeof k_md_emoji[0]) };",
+        "",
+        "#endif",
+        "",
+    ]
+    with open(os.path.join(OUT, "md_emoji.inc"), "w", encoding="utf-8", newline=chr(10)) as f:
+        f.write(chr(10).join(lines))
+    return len(items)
+
+
 def main():
     entities = write_entities()
     punct, space = write_unicode()
     casefold = write_casefold()
+    emoji = write_emoji()
     print("entities: %d" % entities)
     print("punctuation ranges: %d, whitespace ranges: %d" % (punct, space))
     print("case folding mappings: %d" % casefold)
+    if emoji:
+        print("emoji aliases: %d" % emoji)
     print("Unicode version: %s" % unicodedata.unidata_version)
     return 0
 

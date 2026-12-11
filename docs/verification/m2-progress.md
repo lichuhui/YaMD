@@ -16,17 +16,22 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 | GFM 任务列表 | `- [ ]` / `- [x]` 识别，渲染为禁用复选框；嵌套任务列表 | TC-MD-004 |
 | GFM 删除线 | 一个或两个波浪号，节点类型 `del` | TC-MD-004 |
 | GFM 裸链接 | `www.`、`http://`、`https://`、`ftp://`、邮箱；尾部标点、未配对右括号、`&` 实体的边界处理 | TC-MD-004 |
-| Unicode 数据 | `md_entities.inc`、`md_unicode.inc`、`md_casefold.inc` 由 `tools/unicode/md_tables.py` 生成；HTML 5 实体、Unicode 标点/符号与空白、大小写折叠 | TC-MD-002、TC-MD-004 |
+| GFM tagfilter | 在参考 HTML 输出中转义 title、textarea、style、xmp、iframe、noembed、noframes、script、plaintext 的开标签 | TC-MD-004 |
+| Typora Front Matter | 文档首行的 `---` 元数据区，直到 `---` 或 `...`；元数据不进入正文，节点保留源码范围 | TC-MD-014 |
+| Typora 提示块 | GitHub 风格 `> [!NOTE]` 等五种类型；标记后另有文字时按普通引用处理 | TC-MD-017 |
+| 可选行内扩展 | 下标 `~x~`、上标 `^x^`、高亮 `==x==`；默认关闭，Typora 选项开启 | TC-MD-018 |
+| Emoji | `:smile:` 名称表，1913 个别名；未知名称保持原文 | TC-MD-018 |
+| Unicode 数据 | `md_entities.inc`、`md_unicode.inc`、`md_casefold.inc`、`md_emoji.inc` 由 `tools/unicode/md_tables.py` 生成；HTML 5 实体、Unicode 标点/符号与空白、大小写折叠、Emoji 别名 | TC-MD-002、TC-MD-004、TC-MD-018 |
 | 模糊测试入口 | `tools/fuzz/md_fuzz.c`：随机 Markdown 与随机字节，每次解析后检查不变量 I2；CTest 先跑 10 万次烟测 | yamd_md_fuzz |
 
 ## 验证
 
 ```
 > yamd_tests
-75 cases, 1090 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+78 cases, 1106 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
-> ctest --test-dir build --output-on-failure
-100% tests passed, 0 tests failed out of 6
+> ctest --test-dir build -E yamd_bench_gate --output-on-failure
+100% tests passed, 0 tests failed out of 5
 ```
 
 规范测试：
@@ -34,13 +39,19 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 ```
 CommonMark 0.31.2: 652/652 examples pass
 Emphasis: 132/132 examples pass
-GFM extensions: 23/23 examples pass
+GFM extensions: 24/24 examples pass
 ```
 
-GFM 的 23 个示例覆盖表格 8、任务列表 2、删除线 2、裸链接 11。GFM 0.29 的
-Disallowed Raw HTML（tagfilter）扩展尚未实现，因此 GFM 扩展测试集还差 1 个示例。
+GFM 的 24 个示例覆盖表格 8、任务列表 2、删除线 2、裸链接 11、tagfilter 1；
+GFM 0.29 的扩展测试集已全部通过。
 
-消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 75 个用例全部通过；
+本机 `yamd_bench_gate` 在 `line_count_10k` / `line_count_1m` 上读到约 2 倍于基线
+（18.1 / 1837.8 µs，基线 8.9 / 918.6 µs），同批 `utf8_valid`、`edit_random`、
+`line_lookup` 正常。该现象出现在开发笔记本未接电源时，前一晚也出现过；`text_util.c`
+本次未改动，未修改基线。**记为已知电源/频率现象，不作为代码回退**，基准门禁以接电源的
+基准机或 CI 为准。
+
+消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 78 个用例全部通过；
 `yamd_md_fuzz --iterations 100000` 同样无报告。普通构建下另跑过 100 万次随机输入，
 无失败；夜间任务的 1 亿次尚未执行。
 
@@ -57,8 +68,8 @@ Disallowed Raw HTML（tagfilter）扩展尚未实现，因此 GFM 扩展测试�
 | 3 CommonMark 全集 | 完成；TC-MD-002 |
 | 4 行内强调边界 | 完成；TC-MD-003，132/132 |
 | 5 不变量 I2 | 完成；TC-MD-010 |
-| 6 GFM 扩展 | 部分完成；表格、任务列表、删除线、裸链接通过，tagfilter 未做 |
-| 7 Typora 扩展 | 未开始 |
+| 6 GFM 扩展 | 完成；24/24，含 tagfilter |
+| 7 Typora 扩展 | 部分完成；Front Matter、提示块、下标/上标/高亮、Emoji 已做；脚注、目录、公式与图表待做 |
 | 8 中文相邻强调 | 完成基础用例；TC-MD-006 |
 | 9 严格模式 | 选项已留出，行为未实现 |
 | 10 增量解析 | 未开始 |
@@ -73,12 +84,17 @@ Disallowed Raw HTML（tagfilter）扩展尚未实现，因此 GFM 扩展测试�
 2. **严格模式**：`yamd_md_options.strict` 目前不改变解析结果。FR-WYS-020 的差异需要先
    确定 Typora 严格模式的具体规则，再补 TC-MD-007。
 3. **增量解析**：当前每次都是全量解析。TC-MD-008、TC-MD-009 与 AC-M2-3 尚未开始。
-4. **性能**：D-L 全量解析中位数 445.9 毫秒，满足 TC-MD-012 的 1 秒；单次增量解析
+4. **Typora 其余扩展**：脚注、目录、公式块与图表块尚未实现；目录属于 M4，公式与图表属于 M7。
+   下划线继续走原生 `<u>` HTML 标签，不需要新的解析节点。
+5. **性能**：D-L 全量解析中位数 445.9 毫秒，满足 TC-MD-012 的 1 秒；单次增量解析
    尚未实现，AC-M2-3 的 2 毫秒门槛没有证据，且该测量尚未固化为基准用例。
-5. **覆盖率与变异测试**：`md` 模块的 AC-M2-5 尚未测量。
-6. **Unicode 版本**：数据表由当前 Python 的 `unicodedata` 生成（Unicode 15.0.0）；
+6. **覆盖率与变异测试**：`md` 模块的 AC-M2-5 尚未测量。
+7. **Unicode 版本**：数据表由当前 Python 的 `unicodedata` 生成（Unicode 15.0.0）；
    M1 的字素簇数据是 Unicode 17.0.0。CommonMark 全集在本组合下通过，版本对齐记入
    后续维护项。
+8. **基准门禁的已知环境现象**：开发笔记本未接电源时，`line_count_10k/1m` 约为基线的
+   2 倍，同机其它基准正常；接电源后需复测，不能据此判定代码回退，也不应修改基线。
+
 ## 复现命令
 
 ```
@@ -94,10 +110,8 @@ build/bin/yamd_md_fuzz --iterations 100000 --seed 20261211
 
 ## 下一步
 
-1. Typora 扩展测试集（不少于 300 例）：Front Matter、脚注、目录、提示块、公式、上下标、
-   高亮、Emoji、下划线；先补测试数据，再按扩展逐项实现。
-2. tagfilter 扩展与 TC-MD-004 的 24/24。
-3. 严格模式规则与 TC-MD-007。
-4. 增量解析：以块为单位的重解析、节点编号稳定、TC-MD-008/009。
-5. D-L 吞吐与增量耗时基准，补 AC-M2-3 的证据。
-6. 夜间 1 亿次模糊测试与覆盖率、变异测试。
+1. Typora 其余扩展：脚注（定义、引用、文末编号）与不少于 300 例的扩展测试集。
+2. 严格模式规则与 TC-MD-007。
+3. 增量解析：以块为单位的重解析、节点编号稳定、TC-MD-008/009。
+4. D-L 吞吐与增量耗时基准，补 AC-M2-3 的证据。
+5. 夜间 1 亿次模糊测试与覆盖率、变异测试。

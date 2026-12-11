@@ -26,6 +26,7 @@ typedef enum yamd_md_type {
     YAMD_MD_PARAGRAPH,
     YAMD_MD_HEADING,
     YAMD_MD_THEMATIC_BREAK,
+    YAMD_MD_FRONT_MATTER,
     YAMD_MD_TABLE,
     YAMD_MD_TABLE_ROW,
     YAMD_MD_TABLE_CELL,
@@ -37,6 +38,9 @@ typedef enum yamd_md_type {
     YAMD_MD_EMPH,
     YAMD_MD_STRONG,
     YAMD_MD_DEL,
+    YAMD_MD_HIGHLIGHT,
+    YAMD_MD_SUB,
+    YAMD_MD_SUP,
     YAMD_MD_LINK,
     YAMD_MD_IMAGE
 } yamd_md_type;
@@ -71,6 +75,7 @@ typedef struct yamd_md_node {
     int list_start;
     int ordered;
     int tight;
+    int admonition; /* 0 none, 1 note, 2 tip, 3 important, 4 warning, 5 caution */
     int columns;
     int align; /* table cell: 0 none, 1 left, 2 center, 3 right */
     int header; /* table row */
@@ -103,7 +108,8 @@ typedef struct yamd_md_node {
 } yamd_md_node;
 
 /* Parser options. The CommonMark reader leaves every extension off; the GFM
- * reader turns on the extensions docs/02 §2.3 lists for Typora's dialect.
+ * reader turns on the GitHub extensions, and the Typora reader adds the
+ * dialect's Front Matter, admonitions, highlight, sub/superscript and Emoji.
  * `strict` is Typora's stricter GFM mode (FR-WYS-020); it is accepted now and
  * takes effect with the extensions it constrains. */
 typedef struct yamd_md_options {
@@ -112,11 +118,19 @@ typedef struct yamd_md_options {
     int strikethrough;
     int tasklists;
     int autolinks;
+    int tagfilter;
     int front_matter;
+    int admonitions;
+    int highlight;
+    int subscript;
+    int superscript;
+    int emoji;
+    int footnotes;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);
 void yamd_md_options_gfm(yamd_md_options *options);
+void yamd_md_options_typora(yamd_md_options *options);
 
 typedef struct yamd_md_document yamd_md_document;
 
