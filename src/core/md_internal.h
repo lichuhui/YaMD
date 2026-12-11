@@ -39,6 +39,12 @@ struct md_ref {
     struct md_ref *next;
 };
 
+struct md_footnote {
+    char *label;
+    yamd_md_node *node;
+    struct md_footnote *next;
+};
+
 struct yamd_md_document {
     md_arena arena;
     yamd_md_node *root;
@@ -46,6 +52,8 @@ struct yamd_md_document {
     char *source;
     size_t source_len;
     struct md_ref *refs;
+    struct md_footnote *footnotes;
+    struct md_footnote *footnotes_tail;
     int failed;
 };
 
@@ -141,5 +149,11 @@ size_t md_parse_reference_definitions_text(md_parser *parser, const char *text, 
  * whitespace, case-fold ASCII. Returns an arena copy. */
 char *md_normalize_label(md_parser *parser, const char *text, size_t len);
 const struct md_ref *md_lookup_ref(const yamd_md_document *doc, const char *label);
+
+/* Footnote definitions, in document order. */
+void md_register_footnote(md_parser *parser, yamd_md_node *node, const char *label,
+                          size_t label_len);
+const struct md_footnote *md_lookup_footnote(const yamd_md_document *doc, const char *label);
+int md_footnote_number(const yamd_md_document *doc, const char *label);
 
 #endif /* YAMD_CORE_MD_INTERNAL_H */

@@ -102,7 +102,7 @@ static void md_find_next_nonspace(md_parser *p) {
 static int md_accepts_lines(yamd_md_type type) {
     return type == YAMD_MD_PARAGRAPH || type == YAMD_MD_CODE_BLOCK ||
            type == YAMD_MD_HTML_BLOCK || type == YAMD_MD_TABLE ||
-           type == YAMD_MD_FRONT_MATTER;
+           type == YAMD_MD_FRONT_MATTER || type == YAMD_MD_FOOTNOTE_DEF;
 }
 
 static int md_can_contain(yamd_md_type parent, yamd_md_type child) {
@@ -269,6 +269,13 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
         }
         break;
     }
+    case YAMD_MD_FOOTNOTE_DEF:
+        if (raw) {
+            node->literal_len = md_strip_trailing_blank_lines(raw, raw_len);
+            node->inline_offset = 0;
+            md_register_footnote(p, node, node->label, node->label_len);
+        }
+        break;
     case YAMD_MD_TABLE: {
         int aligns[MD_TABLE_MAX_COLUMNS];
         size_t c;
@@ -411,6 +418,13 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
         return md_table_line_ends_block(p) ? 1 : 0;
     case YAMD_MD_FRONT_MATTER:
         return 0;
+    case YAMD_MD_FOOTNOTE_DEF:
+        if (p->blank) return 0;
+        if (p->indent >= 4) {
+            md_advance_offset(p, 4, 1);
+            return 0;
+        }
+        return 1;
     default:
         return 1;
     }
@@ -676,6 +690,41 @@ static int md_admonition_kind(const md_parser *p) {
         if (after >= p->line_end) return (int)k + 1;
     }
     return 0;
+}
+
+static int md_start_footnote_def(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->next_nonspace;
+    size_t label_start, j;
+    yamd_md_node *node;
+
+    if (!p->doc->options.footnotes || p->indent >= 4) return 0;
+    if (i + 2 >= p->line_end || src[i] != '[' || src[i + 1] != '^') return 0;
+    p->pos = i;
+    p->column = p->next_nonspace_column;
+    p->partially_consumed_tab = 0;
+    label_start = i + 2;
+    j = label_start;
+    while (j < p->line_end && src[j] != ']' && src[j] != '[' && src[j] != ' ' &&
+           src[j] != '\t') {
+        j++;
+    }
+    if (j >= p->line_end || src[j] != ']' || j == label_start) return 0;
+    if (j + 1 >= p->line_end || src[j + 1] != ':') return 0;
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_FOOTNOTE_DEF, i);
+    if (!node) return -1;
+    node->label = md_arena_strndup(&p->doc->arena, src + label_start, j - label_start);
+    if (!node->label) return -1;
+    node->label_len = j - label_start;
+    node->marker_offset = (int)p->indent;
+    node->padding = 4;
+    p->pos = j + 2;
+    p->column += (j + 2) - i;
+    if (md_peek(p) == ' ' || md_peek(p) == '\t') md_advance_offset(p, 1, 1);
+    node->content_start = p->pos;
+    node->end = p->next_line;
+    return 1;
 }
 
 static int md_start_block_quote(md_parser *p) {
@@ -1330,13 +1379,14 @@ static int md_maybe_special(const md_parser *p) {
     int c = md_peek_at(p, p->next_nonspace);
     if (c < 0) return 0;
     return c == '#' || c == '`' || c == '~' || c == '*' || c == '+' || c == '_' ||
-           c == '=' || c == '<' || c == '>' || c == '-' || c == '|' || c == ':' ||
+           c == '=' || c == '<' || c == '>' || c == '-' || c == '|' || c == ':' || c == '[' ||
            md_is_digit(c);
 }
 
 static int md_try_starts(md_parser *p, yamd_md_node *container) {
     int result;
     if ((result = md_start_front_matter(p)) != 0) return result;
+    if ((result = md_start_footnote_def(p)) != 0) return result;
     if ((result = md_start_block_quote(p)) != 0) return result;
     if ((result = md_start_atx_heading(p)) != 0) return result;
     if ((result = md_start_fenced_code(p)) != 0) return result;
@@ -1439,7 +1489,8 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
         if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER) continue;
-        if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING) {
+        if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING ||
+            child->type == YAMD_MD_FOOTNOTE_DEF) {
             size_t consumed = child->inline_offset;
             size_t len = child->literal_len - consumed;
             if (len > 0 && child->literal[child->literal_len - 1] == 10) len--;

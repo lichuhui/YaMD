@@ -596,6 +596,26 @@ static void case_inline_extensions(void) {
     md_check_typora(":not-an-emoji:\n", "<p>:not-an-emoji:</p>\n", "未知 Emoji 名称保持原文");
 }
 
+static void case_footnotes(void) {
+    md_check_typora(
+        "正文[^1]与[^note]。\n\n[^1]: 第一条脚注\n[^note]: 第二条脚注\n",
+        "<p>正文<sup><a href=\"#fn:1\" id=\"fnref:1\">1</a></sup>与"
+        "<sup><a href=\"#fn:note\" id=\"fnref:note\">2</a></sup>。</p>\n"
+        "<hr />\n<ol>\n"
+        "<li id=\"fn:1\">第一条脚注 <a href=\"#fnref:1\">↩</a></li>\n"
+        "<li id=\"fn:note\">第二条脚注 <a href=\"#fnref:note\">↩</a></li>\n"
+        "</ol>\n",
+        "脚注引用按定义顺序编号");
+    md_check_typora(
+        "引用[^a]\n\n[^a]: first\n    second\n",
+        "<p>引用<sup><a href=\"#fn:a\" id=\"fnref:a\">1</a></sup></p>\n"
+        "<hr />\n<ol>\n<li id=\"fn:a\">first\nsecond <a href=\"#fnref:a\">↩</a></li>\n"
+        "</ol>\n",
+        "脚注定义的续行");
+    md_check_typora("正文[^missing]\n", "<p>正文[^missing]</p>\n",
+                    "没有定义的脚注引用保持原文");
+}
+
 static void case_tree_shape(void) {
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
@@ -638,6 +658,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-014", "Front Matter：文档开头的元数据区与正文分离", 1, case_front_matter },
     { "TC-MD-017", "提示块：NOTE、WARNING 与标记后文字的边界", 1, case_admonitions },
     { "TC-MD-018", "可选行内扩展：下标、上标与高亮，且不破坏删除线", 1, case_inline_extensions },
+    { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
     { "TC-MD-TABLE-RANGE", "表格源码范围：表头与数据行满足不变量 I2", 1, case_table_ranges },

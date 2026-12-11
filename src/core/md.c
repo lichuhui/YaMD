@@ -339,6 +339,51 @@ void yamd_md_options_typora(yamd_md_options *options) {
     options->subscript = 1;
     options->superscript = 1;
     options->emoji = 1;
+    options->footnotes = 1;
+}
+
+/* ---- footnotes ---- */
+
+void md_register_footnote(md_parser *parser, yamd_md_node *node, const char *label,
+                          size_t label_len) {
+    yamd_md_document *doc = parser->doc;
+    struct md_footnote *entry;
+    if (md_lookup_footnote(doc, label)) return;
+    entry = (struct md_footnote *)md_arena_alloc(&doc->arena, sizeof *entry);
+    if (!entry) {
+        doc->failed = 1;
+        return;
+    }
+    entry->label = md_arena_strndup(&doc->arena, label, label_len);
+    if (!entry->label) {
+        doc->failed = 1;
+        return;
+    }
+    entry->node = node;
+    entry->next = NULL;
+    if (doc->footnotes_tail) doc->footnotes_tail->next = entry;
+    else doc->footnotes = entry;
+    doc->footnotes_tail = entry;
+}
+
+const struct md_footnote *md_lookup_footnote(const yamd_md_document *doc, const char *label) {
+    const struct md_footnote *entry = doc->footnotes;
+    while (entry) {
+        if (strcmp(entry->label, label) == 0) return entry;
+        entry = entry->next;
+    }
+    return NULL;
+}
+
+int md_footnote_number(const yamd_md_document *doc, const char *label) {
+    const struct md_footnote *entry = doc->footnotes;
+    int number = 1;
+    while (entry) {
+        if (strcmp(entry->label, label) == 0) return number;
+        number++;
+        entry = entry->next;
+    }
+    return 0;
 }
 
 /* ---- document ---- */
@@ -363,6 +408,7 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_HEADING: return "heading";
     case YAMD_MD_THEMATIC_BREAK: return "thematic_break";
     case YAMD_MD_FRONT_MATTER: return "front_matter";
+    case YAMD_MD_FOOTNOTE_DEF: return "footnote_def";
     case YAMD_MD_TABLE: return "table";
     case YAMD_MD_TABLE_ROW: return "table_row";
     case YAMD_MD_TABLE_CELL: return "table_cell";
@@ -377,6 +423,7 @@ const char *yamd_md_type_name(yamd_md_type type) {
     case YAMD_MD_HIGHLIGHT: return "highlight";
     case YAMD_MD_SUB: return "subscript";
     case YAMD_MD_SUP: return "superscript";
+    case YAMD_MD_FOOTNOTE_REF: return "footnote_ref";
     case YAMD_MD_LINK: return "link";
     case YAMD_MD_IMAGE: return "image";
     default: return "?";

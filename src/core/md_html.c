@@ -97,6 +97,15 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             md_buf_put_escaped_html(out, child->literal ? child->literal : "",
                                     child->literal_len);
             yamd_md_buf_puts(out, "</sup>");
+        } else if (child->type == YAMD_MD_FOOTNOTE_REF) {
+            const char *label = child->label ? child->label : "";
+            yamd_md_buf_puts(out, "<sup><a href=\"#fn:");
+            md_buf_put_escaped_html(out, label, strlen(label));
+            yamd_md_buf_puts(out, "\" id=\"fnref:");
+            md_buf_put_escaped_html(out, label, strlen(label));
+            yamd_md_buf_puts(out, "\">");
+            md_buf_put_uint(out, (unsigned int)(child->level > 0 ? child->level : 1));
+            yamd_md_buf_puts(out, "</a></sup>");
         } else if (child->type == YAMD_MD_LINK) {
             yamd_md_buf_puts(out, "<a href=\"");
             md_buf_put_escaped_url(out, child->url ? child->url : "",
@@ -269,6 +278,8 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         break;
     case YAMD_MD_FRONT_MATTER:
         break;
+    case YAMD_MD_FOOTNOTE_DEF:
+        break;
     case YAMD_MD_HTML_BLOCK:
         if (node->literal) md_render_raw_html(node->literal, node->literal_len, out);
         break;
@@ -388,6 +399,29 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     }
 }
 
+static void md_render_footnotes(const yamd_md_document *doc, yamd_md_buf *out) {
+    const struct md_footnote *entry = doc->footnotes;
+    if (!entry) return;
+    yamd_md_buf_puts(out, "<hr />");
+    md_buf_putc(out, 10);
+    yamd_md_buf_puts(out, "<ol>");
+    md_buf_putc(out, 10);
+    while (entry) {
+        const char *label = entry->label ? entry->label : "";
+        yamd_md_buf_puts(out, "<li id=\"fn:");
+        md_buf_put_escaped_html(out, label, strlen(label));
+        yamd_md_buf_puts(out, "\">");
+        md_render_inlines(entry->node, out);
+        yamd_md_buf_puts(out, " <a href=\"#fnref:");
+        md_buf_put_escaped_html(out, label, strlen(label));
+        yamd_md_buf_puts(out, "\">↩</a></li>");
+        md_buf_putc(out, 10);
+        entry = entry->next;
+    }
+    yamd_md_buf_puts(out, "</ol>");
+    md_buf_putc(out, 10);
+}
+
 void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     const yamd_md_node *child;
     if (!doc || !doc->root) return;
@@ -395,4 +429,5 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     for (child = doc->root->first_child; child; child = child->next) {
         md_render_block(child, out);
     }
+    md_render_footnotes(doc, out);
 }

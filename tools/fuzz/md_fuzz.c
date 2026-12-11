@@ -31,7 +31,8 @@ static const char *const k_fragments[] = {
     "中文，标点。", "👍🏽", "\t", "\n\n", "   ", "---\n", "Setext\n===\n",
     "![image](x.png)", "<http://a.example>", "***bold emph***", "_under_",
     "---\ntitle: fuzz\ntags: [a]\n---\n", "> [!NOTE]\n> alert\n",
-    "> [!WARNING]\n", "==highlight==", "H~2~O", "X^2^", ":smile:", ":rocket:"
+    "> [!WARNING]\n", "==highlight==", "H~2~O", "X^2^", ":smile:", ":rocket:",
+    "ref[^n]\n\n[^n]: note\n"
 };
 
 static int md_check_ranges(const yamd_md_node *node, size_t len) {

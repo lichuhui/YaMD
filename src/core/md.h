@@ -27,6 +27,7 @@ typedef enum yamd_md_type {
     YAMD_MD_HEADING,
     YAMD_MD_THEMATIC_BREAK,
     YAMD_MD_FRONT_MATTER,
+    YAMD_MD_FOOTNOTE_DEF,
     YAMD_MD_TABLE,
     YAMD_MD_TABLE_ROW,
     YAMD_MD_TABLE_CELL,
@@ -41,6 +42,7 @@ typedef enum yamd_md_type {
     YAMD_MD_HIGHLIGHT,
     YAMD_MD_SUB,
     YAMD_MD_SUP,
+    YAMD_MD_FOOTNOTE_REF,
     YAMD_MD_LINK,
     YAMD_MD_IMAGE
 } yamd_md_type;
@@ -69,6 +71,8 @@ typedef struct yamd_md_node {
     /* Links and images. */
     const char *url;
     const char *title;
+    const char *label;
+    size_t label_len;
 
     /* Headings 1 to 6; list start number; fence character and length. */
     int level;

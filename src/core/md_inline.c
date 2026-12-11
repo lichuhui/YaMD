@@ -164,6 +164,32 @@ static md_delim *md_delim_add(md_inline *c, yamd_md_node *node, char ch, int len
     return d;
 }
 
+static int md_handle_footnote_ref(md_inline *c) {
+    size_t start = c->pos;
+    size_t i = start + 2;
+    size_t label_start = i;
+    char *label;
+    int number;
+    yamd_md_node *node;
+    while (i < c->len && c->text[i] != ']' && c->text[i] != '[' &&
+           c->text[i] != '\n' && c->text[i] != ' ' && c->text[i] != '\t') {
+        i++;
+    }
+    if (i >= c->len || c->text[i] != ']' || i == label_start) return 0;
+    label = md_arena_strndup(&c->p->doc->arena, c->text + label_start, i - label_start);
+    if (!label) return 0;
+    number = md_footnote_number(c->p->doc, label);
+    if (number == 0) return 0;
+    if (!md_flush_text(c)) return 0;
+    node = md_new_inline(c, YAMD_MD_FOOTNOTE_REF, start, i + 1);
+    if (!node) return 0;
+    node->label = label;
+    node->label_len = i - label_start;
+    node->level = number;
+    c->pos = i + 1;
+    return 1;
+}
+
 static int md_handle_emoji(md_inline *c) {
     size_t start = c->pos;
     size_t i = start + 1;
@@ -1163,6 +1189,9 @@ int md_parse_inlines(md_parser *p, yamd_md_node *block, const char *text, size_t
             md_handle_lt(&c);
         } else if (ch == '!' && c.pos + 1 < c.len && text[c.pos + 1] == '[') {
             md_push_bracket(&c, 1);
+        } else if (ch == '[' && p->doc->options.footnotes && c.pos + 2 < c.len &&
+                   text[c.pos + 1] == '^' && md_handle_footnote_ref(&c)) {
+            /* footnote reference node is complete */
         } else if (ch == '[') {
             md_push_bracket(&c, 0);
         } else if (ch == ']') {
