@@ -68,7 +68,21 @@ jobs:
           ${{ matrix.arch }}
           -DCMAKE_BUILD_TYPE=${{ matrix.config }}
       - name: Build
-        run: cmake --build build --config ${{ matrix.config }} --parallel
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config ${{ matrix.config }} --parallel 2>&1 | tee build.log
+      # A compiler error is not in the (signed-in only) job log otherwise.
+      - name: Annotate the build errors
+        if: failure()
+        shell: bash
+        run: |
+          log=build.log
+          [ -f "$log" ] || exit 0
+          msg=$(grep -a -E "error:|Error|undefined reference|warning:" "$log" | tail -n 40 | cut -c1-240)
+          msg=${msg//'%'/'%25'}
+          msg=${msg//$'\n'/'%0A'}
+          echo "::error title=build log::$msg"
       - name: Test
         run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure
       # Annotations are readable without signing in; the job log on this
