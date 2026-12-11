@@ -37,12 +37,13 @@ AC-M1-1 至 AC-M1-5 还没有全部满足，未完成项在文末列出。
 UAX #29 的官方 `GraphemeBreakTest.txt`（767 条）全部通过；该文件放在 `tests/data/`，
 由 TC-TXT-004-UAX 逐行读取。MSVC AddressSanitizer 的 Debug 构建同样通过。
 
-基准门禁仍然通过；`line_count` 的扫描保持内联循环，没有因为支持 CRLF 而退化；`edit_random_1m` 也在同一门禁里，录制中位数为 5.8892 µs/次：
+基准门禁仍然通过；`make_input` 已改为复制 17 字节的完整行（含换行），`line_count_10k/1m` 因此真正统计换行，
+重新录制为 8.8815 / 918.645 µs（三次中位数）；`edit_random_1m` 也在同一门禁里，录制中位数为 5.8892 µs/次：
 
 ```
-line_count_10k  12.2315 us  baseline 12.9085 us  -5.24%  ok
-line_count_1m 1254.9400 us baseline 1846.2650 us -32.03% ok
-line_lookup_10m 0.70 us baseline 1.0596 us (slowest of three recordings) ok
+line_count_10k  8.8815 us  baseline 8.8815 us  0.00%  ok
+line_count_1m 918.6450 us baseline 918.6450 us 0.00%  ok
+line_lookup_10m 0.51 us baseline 1.0596 us (slowest of three recordings) ok
 ```
 
 TC-TXT-011 已作为 `edit_random_1m` 进入 bench 程序与 CTest 门禁。三种录制运行的中位数

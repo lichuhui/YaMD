@@ -132,24 +132,6 @@ static void case_measure_prefix(void *user) {
 }
 
 static bench_input *make_input(size_t size) {
-    bench_input *in = (bench_input *)calloc(1, sizeof *in);
-    size_t i;
-    if (!in) return NULL;
-    in->text = (char *)malloc(size + 17);
-    if (!in->text) { free(in); return NULL; }
-    for (i = 0; i + 16 <= size; i += 16) memcpy(in->text + i, "line of text abc\n", 16);
-    in->text[i] = '\0';
-    in->len = i;
-    yamd_doc_init(&in->doc);
-    yamd_doc_set_text(&in->doc, in->text, in->len);
-    in->rng = 0x9E3779B97F4A7C15ull;
-    return in;
-}
-
-/* A 10 MB document with real line breaks: the other inputs use a fixed
- * 16-byte copy that omits the newline, which is fine for byte scans but not
- * for a line index. */
-static bench_input *make_line_input(size_t size) {
     static const char k_line[] = "line of text abc\n";
     const size_t line_len = sizeof k_line - 1;   /* 17, including the newline */
     bench_input *in = (bench_input *)calloc(1, sizeof *in);
@@ -198,7 +180,7 @@ int main(int argc, char **argv) {
 
     small = make_input(10 * 1024);
     medium = make_input(1024 * 1024);
-    large = make_line_input(10u * 1024u * 1024u);
+    large = make_input(10u * 1024u * 1024u);
     if (!small || !medium || !large) {
         fprintf(stderr, "yamd_bench: out of memory\n");
         free_input(small);

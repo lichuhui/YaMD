@@ -25,10 +25,15 @@
 # re-record them when the machine's state changes, and say so in the commit.
 #
 # The values are the median of three recording runs, taken on an idle machine.
+#
+# 2026-12-11: make_input now copies the newline in each 17-byte line, so the
+# line_count cases finally count real lines. Their two values below are the
+# median of three recordings after that correction; the other values are
+# earlier records and stay conservative (slower than the current machine).
 utf8_valid_10k	57.9720
 utf8_valid_1m	5977.1400
-line_count_10k	12.9085
-line_count_1m	1846.2650
+line_count_10k	8.8815
+line_count_1m	918.6450
 insert_1m	51.4847
 utf8_count_200	1.1569
 
