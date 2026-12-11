@@ -30,8 +30,10 @@ static void record(const char *name, double microseconds) {
 typedef void (*bench_fn)(void *user);
 
 /* Runs `fn` `iterations` times in each of `rounds` rounds and records the
- * median microseconds per iteration. */
-static void run_case(const char *name, bench_fn fn, void *user, int rounds, int iterations) {
+ * median microseconds per iteration, divided by `scale` when one call does
+ * several operations (TC-TXT-012 batches 100 lookups). */
+static void run_case_scaled(const char *name, bench_fn fn, void *user, int rounds, int iterations,
+                            double scale) {
     double samples[16];
     int r;
     if (rounds > 16) rounds = 16;
@@ -39,7 +41,7 @@ static void run_case(const char *name, bench_fn fn, void *user, int rounds, int 
         double t0 = yamd_clock_system();
         int i;
         for (i = 0; i < iterations; i++) fn(user);
-        samples[r] = (yamd_clock_system() - t0) * 1e6 / (double)iterations;
+        samples[r] = (yamd_clock_system() - t0) * 1e6 / (double)iterations / scale;
     }
     for (r = 1; r < rounds; r++) {
         double v = samples[r];
@@ -50,6 +52,10 @@ static void run_case(const char *name, bench_fn fn, void *user, int rounds, int 
     record(name, samples[rounds / 2]);
 }
 
+static void run_case(const char *name, bench_fn fn, void *user, int rounds, int iterations) {
+    run_case_scaled(name, fn, user, rounds, iterations, 1.0);
+}
+
 /* ---- the cases ---- */
 
 typedef struct bench_input {
@@ -58,6 +64,7 @@ typedef struct bench_input {
     yamd_doc doc;
     uint64_t rng;
     unsigned edits;
+    volatile int sink;
 } bench_input;
 
 static void case_utf8_valid(void *user) {
@@ -92,6 +99,26 @@ static void case_random_edit(void *user) {
     }
 }
 
+/* TC-TXT-012: one random offset-to-line/column lookup in a 10 MB document.
+ * The line index is built once before the timed rounds. */
+static void case_line_lookup(void *user) {
+    enum { LOOKUPS_PER_CALL = 100 };
+    bench_input *in = (bench_input *)user;
+    int line = 0, col = 0;
+    int k;
+    for (k = 0; k < LOOKUPS_PER_CALL; k++) {
+        uint64_t x = in->rng;
+        size_t offset;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        in->rng = x;
+        offset = (size_t)((x * 0x2545F4914F6CDD1Dull) % (uint64_t)in->len);
+        yamd_doc_line_col(&in->doc, offset, &line, &col);
+    }
+    in->sink = line + col;
+}
+
 static void case_insert(void *user) {
     bench_input *in = (bench_input *)user;
     (void)yamd_doc_insert(&in->doc, "x", 1);
@@ -119,6 +146,31 @@ static bench_input *make_input(size_t size) {
     return in;
 }
 
+/* A 10 MB document with real line breaks: the other inputs use a fixed
+ * 16-byte copy that omits the newline, which is fine for byte scans but not
+ * for a line index. */
+static bench_input *make_line_input(size_t size) {
+    static const char k_line[] = "line of text abc\n";
+    const size_t line_len = sizeof k_line - 1;   /* 17, including the newline */
+    bench_input *in = (bench_input *)calloc(1, sizeof *in);
+    size_t i;
+    if (!in) return NULL;
+    in->text = (char *)malloc(size + line_len);
+    if (!in->text) { free(in); return NULL; }
+    for (i = 0; i + line_len <= size; i += line_len) memcpy(in->text + i, k_line, line_len);
+    in->text[i] = '\0';
+    in->len = i;
+    yamd_doc_init(&in->doc);
+    if (!yamd_doc_set_text(&in->doc, in->text, in->len)) {
+        yamd_doc_free(&in->doc);
+        free(in->text);
+        free(in);
+        return NULL;
+    }
+    in->rng = 0x9E3779B97F4A7C15ull;
+    return in;
+}
+
 static void free_input(bench_input *in) {
     if (!in) return;
     yamd_doc_free(&in->doc);
@@ -129,7 +181,7 @@ static void free_input(bench_input *in) {
 int main(int argc, char **argv) {
     const char *baseline = NULL, *write_baseline = NULL;
     double max_regression = 25.0;
-    bench_input *small, *medium;
+    bench_input *small, *medium, *large;
     yamd_gate_line lines[MAX_CASES];
     int i, bad;
 
@@ -146,23 +198,30 @@ int main(int argc, char **argv) {
 
     small = make_input(10 * 1024);
     medium = make_input(1024 * 1024);
-    if (!small || !medium) {
+    large = make_line_input(10u * 1024u * 1024u);
+    if (!small || !medium || !large) {
         fprintf(stderr, "yamd_bench: out of memory\n");
         free_input(small);
         free_input(medium);
+        free_input(large);
         return 1;
     }
+    /* Building the index is the one-time cost; every timed lookup is query
+     * only, as TC-TXT-012 specifies. */
+    (void)yamd_doc_line_count(&large->doc);
 
     run_case("utf8_valid_10k", case_utf8_valid, small, 5, 50);
     run_case("utf8_valid_1m", case_utf8_valid, medium, 5, 5);
     run_case("line_count_10k", case_line_count, small, 5, 200);
     run_case("line_count_1m", case_line_count, medium, 5, 20);
+    run_case_scaled("line_lookup_10m", case_line_lookup, large, 5, 1000, 100.0);
     run_case("edit_random_1m", case_random_edit, medium, 5, 10000);
     run_case("insert_1m", case_insert, medium, 5, 300);
     run_case("utf8_count_200", case_measure_prefix, medium, 5, 2000);
 
     free_input(small);
     free_input(medium);
+    free_input(large);
 
     if (write_baseline) {
         FILE *f = fopen(write_baseline, "wb");

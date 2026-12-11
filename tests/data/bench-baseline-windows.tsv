@@ -36,3 +36,9 @@ utf8_count_200	1.1569
 # round through yamd_doc_replace, median of 5 rounds. Median of three recording
 # runs on 2026-12-11 (the same M0 laptop; the target is 20 us per edit).
 edit_random_1m	5.8892
+
+# line_lookup_10m is TC-TXT-012: 10 MB, 100,000 random offset-to-line/column
+# lookups per round, index built once. Three recordings on 2026-12-11 spanned
+# 0.56-1.06 us on the M0 laptop; the slowest is recorded so the 25% gate does
+# not fire on the machine's clock state. Target: 2 us per lookup.
+line_lookup_10m	1.0596

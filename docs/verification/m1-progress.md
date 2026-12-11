@@ -18,6 +18,7 @@ AC-M1-1 至 AC-M1-5 还没有全部满足，未完成项在文末列出。
 | 偏移合法性 | 编辑边界必须落在字符边界上；落在多字节字符中间的请求被拒绝，缓冲区不变 | TC-TXT-005 |
 | 片段表 | 原文与追加段两段存储，片段以 treap 组织并带子树字节数；查找、拆分、合并都是 O(log n)，编辑不再搬移全文；`yamd_doc_text` 按需物化缓存 | TC-TXT-010-SMOKE |
 | 编辑性能基准 | `tools/bench` 的 `edit_random_1m`：1 MB、每轮 1 万次随机单字节替换；基线 5.8892 µs/次，25% 门禁，目标 20 µs | TC-TXT-011 |
+| 行定位基准 | `tools/bench` 的 `line_lookup_10m`：10 MB、索引建一次、每轮 10 万次随机偏移→行列；基线 1.0596 µs/次（三次中最慢），25% 门禁，目标 2 µs | TC-TXT-012 |
 | 随机对照 | 2 万次随机插入/删除/替换后，片段表与朴素数组逐字节一致 | TC-TXT-010-SMOKE |
 | 字素簇 | `core/grapheme.c`：UAX #29 的 GB3 至 GB13，含 Unicode 17 的 GB9c（InCB 连写辅音）；属性表由 `tools/unicode/grapheme_data.py` 从 UCD 17.0.0 生成 | TC-TXT-004、TC-TXT-004-UAX |
 | 字素导航 | 光标左右、退格按字素簇移动；编辑器右方向键接上 `yamd_doc_right` | TC-TXT-004 |
@@ -41,11 +42,16 @@ UAX #29 的官方 `GraphemeBreakTest.txt`（767 条）全部通过；该文件�
 ```
 line_count_10k  12.2315 us  baseline 12.9085 us  -5.24%  ok
 line_count_1m 1254.9400 us baseline 1846.2650 us -32.03% ok
+line_lookup_10m 0.70 us baseline 1.0596 us (slowest of three recordings) ok
 ```
 
 TC-TXT-011 已作为 `edit_random_1m` 进入 bench 程序与 CTest 门禁。三种录制运行的中位数
 为 5.8892 µs/次（1 MB，每轮 1 万次随机单字节替换），写在
 `tests/data/bench-baseline-windows.tsv`；`yamd_bench_gate` 以 25% 为上限。
+
+TC-TXT-012 已作为 `line_lookup_10m` 进入同一门禁：10 MB 文档、行索引只建一次、每轮
+10 万次随机偏移→行列查询。三次录制在 0.56–1.06 µs 之间，基线记录最慢的 1.0596 µs，
+避免 25% 门禁被这台笔记本的时钟状态触发；目标 2 µs。
 ```
 
 ## 与循环顺序的偏差
@@ -66,7 +72,6 @@ TC-TXT-011 已作为 `edit_random_1m` 进入 bench 程序与 CTest 门禁。三�
 |---|---|
 | TC-TXT-001、002 | 行为已由 M0 的 TC-TXT-M0-001、002 覆盖；M1 收口时补上正式编号或明确映射 |
 | TC-TXT-010 | 1000 万次随机编辑的模糊测试与不变量检查；2 万次的对照已作为 SMOKE 用例先行 |
-| TC-TXT-012 | 10 MB、10 万次行定位的基准；当前数组索引是惰性重建，查询已是二分 |
 | TC-TXT-013 | BOM 往返已由 TC-FILE-M0-002 覆盖；M1 收口时补上正式映射 |
 
-下一步补 TC-TXT-012（10 MB 行定位基准）与 TC-TXT-010（1000 万次模糊测试）。
+下一步补 TC-TXT-010（1000 万次模糊测试与不变量检查）。

@@ -30,7 +30,8 @@ file(WRITE "${WORK}/impossible.tsv"
      "# case<TAB>microseconds: impossible values\n"
      "utf8_valid_10k\t0.001\n"
      "line_count_10k\t0.001\n"
-     "edit_random_1m\t0.001\n")
+     "edit_random_1m\t0.001\n"
+     "line_lookup_10m\t0.001\n")
 
 execute_process(COMMAND "${BENCH}" --baseline "${WORK}/impossible.tsv"
                 RESULT_VARIABLE rc

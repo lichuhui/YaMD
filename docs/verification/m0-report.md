@@ -211,7 +211,7 @@ Total Test time (real) =   2.12 sec
 | 工具 | 位置 | 输出与检查 |
 |---|---|---|
 | 内置追踪 | `src/support/trace.c`，`--trace` 或 `YAMD_TRACE=1` | 每帧一个 JSON 行，含输入、事务、解析、排版、提交五个时间点 |
-| 基准程序 | `tools/bench/bench.c` | 7 个用例（6 个纯计算、1 个编辑），输出 JSON |
+| 基准程序 | `tools/bench/bench.c` | 8 个用例（6 个纯计算、1 个编辑、1 个行定位），输出 JSON |
 | 性能门禁 | `tools/bench/gate.c` | 超过 25% 判失败，恰好 25% 通过；TC-INFRA-005 与 CTest 各验一次。基线按平台分开，跨平台的耗时不可比（05 的 5.11）：已有 `tests/data/bench-baseline-windows.tsv`，没有基线的平台注册为 `yamd_bench_gate_logic`，只验证判定逻辑，基线由 CI 的 `bench` 任务录制供评审 |
 | 启动计时 | `tools/startup/startup.c` | 窗口创建与首帧分开计时；可指定字体与渲染器 |
 | 内存与进程计数 | `tools/measure/measure.c` | `GetProcessMemoryInfo` 读私有工作集与峰值 |
