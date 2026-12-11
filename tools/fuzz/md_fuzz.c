@@ -85,12 +85,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "md_fuzz: out of memory\n");
         return 2;
     }
-    yamd_md_options_gfm(&options);
+    yamd_md_options_typora(&options);
     state = seed ? seed : 0x9E3779B97F4A7C15ull;
 
     for (i = 0; i < iterations; i++) {
         size_t len = 0;
         size_t pieces = 1 + (size_t)(md_next_random(&state) % 24u);
+        options.strict = (i & 1u) ? 1 : 0;
         size_t p;
         yamd_md_document *doc;
         for (p = 0; p < pieces && len < max_len; p++) {

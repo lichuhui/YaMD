@@ -541,6 +541,20 @@ yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_opti
     if (!doc) return NULL;
     if (options) doc->options = *options;
     else yamd_md_options_init(&doc->options);
+    if (doc->options.strict) {
+        /* Strict mode keeps the GFM extensions and turns off the Typora
+         * dialect additions; the caller's options remain untouched. */
+        doc->options.front_matter = 0;
+        doc->options.admonitions = 0;
+        doc->options.highlight = 0;
+        doc->options.subscript = 0;
+        doc->options.superscript = 0;
+        doc->options.emoji = 0;
+        doc->options.footnotes = 0;
+        doc->options.toc = 0;
+        doc->options.math = 0;
+        doc->options.diagrams = 0;
+    }
     doc->source = md_arena_strndup(&doc->arena, text ? text : "", len);
     if (!doc->source) {
         yamd_md_free(doc);

@@ -25,6 +25,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 | Typora 目录 | `[TOC]` / `[toc]` 块；按标题层级生成嵌套列表，标题生成 id 锚点，重复标题自动加后缀 | TC-MD-016 |
 | Typora 公式 | `$$` 块级公式与 `$...$` 行内公式；保留 TeX 原文，参考 HTML 用 `div/span.math` 包裹；转义与未闭合边界 | TC-MD-022 |
 | Typora 图表 | `mermaid`、`flow`、`sequence` 围栏识别为图表块；未知语言回退为普通代码块 | TC-MD-023 |
+| 严格模式 | `strict` 选项保留 GFM 扩展，关闭 Typora 方言（Front Matter、提示块、高亮、上下标、Emoji、脚注、目录、公式、图表）；同一输入产生不同结果 | TC-MD-007 |
 | Unicode 数据 | `md_entities.inc`、`md_unicode.inc`、`md_casefold.inc`、`md_emoji.inc` 由 `tools/unicode/md_tables.py` 生成；HTML 5 实体、Unicode 标点/符号与空白、大小写折叠、Emoji 别名 | TC-MD-002、TC-MD-004、TC-MD-018 |
 | 模糊测试入口 | `tools/fuzz/md_fuzz.c`：随机 Markdown 与随机字节，每次解析后检查不变量 I2；CTest 先跑 10 万次烟测 | yamd_md_fuzz |
 
@@ -32,7 +33,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 
 ```
 > yamd_tests
-82 cases, 1121 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+83 cases, 1124 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
 > ctest --test-dir build -E yamd_bench_gate --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -55,7 +56,7 @@ GFM 0.29 的扩展测试集已全部通过。
 本次未改动，未修改基线。**记为已知电源/频率现象，不作为代码回退**，基准门禁以接电源的
 基准机或 CI 为准。
 
-消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 82 个用例全部通过；
+消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 83 个用例全部通过；
 `yamd_md_fuzz --iterations 100000` 同样无报告。普通构建下另跑过 100 万次随机输入，
 无失败；夜间任务的 1 亿次尚未执行。
 
@@ -75,7 +76,7 @@ GFM 0.29 的扩展测试集已全部通过。
 | 6 GFM 扩展 | 完成；24/24，含 tagfilter |
 | 7 Typora 扩展 | 部分完成；Front Matter、提示块、下标/上标/高亮、Emoji、脚注、目录、公式与图表解析已做；排版与交互待 M7/M4 |
 | 8 中文相邻强调 | 完成基础用例；TC-MD-006 |
-| 9 严格模式 | 选项已留出，行为未实现 |
+| 9 严格模式 | 完成；TC-MD-007，严格模式关闭 Typora 方言、保留 GFM |
 | 10 增量解析 | 未开始 |
 | 11 模糊测试 1 亿次 | 入口已就绪；1 亿次夜间运行与 D-P 样本待跑 |
 | 12 D-L 解析吞吐 | 全量解析已测（中位数 445.9 ms）；增量耗时未测 |
@@ -85,10 +86,10 @@ GFM 0.29 的扩展测试集已全部通过。
 1. **表格单元格的行内解析时机**：表格在块解析阶段就解析单元格内容，因此文档后面才出现的
    链接引用定义不会在表格单元格内生效。CommonMark 与 GFM 扩展示例不涉及这一组合；
    后续把单元格也纳入延迟行内解析，作为重构项。
-2. **严格模式**：`yamd_md_options.strict` 目前不改变解析结果。FR-WYS-020 的差异需要先
-   确定 Typora 严格模式的具体规则，再补 TC-MD-007。
+2. **严格模式的口径**：当前定义是“保留 GFM、关闭 Typora 方言”；Typora 官方没有逐条列出
+   严格模式的差异，后续若拿到更明确的规则需要调整并更新 TC-MD-007。
 3. **增量解析**：当前每次都是全量解析。TC-MD-008、TC-MD-009 与 AC-M2-3 尚未开始。
-4. **Typora 其余扩展**：图表块、公式的解析与参考 HTML 已就绪；公式排版、图表布局属于 M7，目录的编辑器交互属于 M4。
+4. **Typora 其余扩展**：图表块与公式的解析、参考 HTML 已就绪；公式排版与图表布局属于 M7，目录的编辑器交互属于 M4，均不在 M2 范围。
    下划线继续走原生 `<u>` HTML 标签，不需要新的解析节点。
 5. **脚注的范围**：当前实现按单个行内段落解析定义内容，编号按定义顺序而非首次引用顺序；
    多段落脚注与引用顺序编号留作后续细化，已由 TC-MD-015 固定当前行为。
@@ -116,8 +117,7 @@ build/bin/yamd_md_fuzz --iterations 100000 --seed 20261211
 
 ## 下一步
 
-1. Typora 其余扩展：公式排版与图表布局（M7）、目录在编辑器中的交互（M4），以及不少于 300 例的扩展测试集。
-2. 严格模式规则与 TC-MD-007。
-3. 增量解析：以块为单位的重解析、节点编号稳定、TC-MD-008/009。
-4. D-L 吞吐与增量耗时基准，补 AC-M2-3 的证据。
-5. 夜间 1 亿次模糊测试与覆盖率、变异测试。
+1. Typora 扩展测试集：补到不少于 300 例（M2 循环 7 的剩余项）。
+2. 增量解析：以块为单位的重解析、节点编号稳定、TC-MD-008/009。
+3. D-L 吞吐与增量耗时基准，补 AC-M2-3 的证据。
+4. 夜间 1 亿次模糊测试与覆盖率、变异测试。

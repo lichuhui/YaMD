@@ -527,17 +527,16 @@ static void case_table_ranges(void) {
     yamd_md_free(doc);
 }
 
-static void md_check_typora(const char *markdown, const char *expected, const char *what) {
-    yamd_md_options options;
+static void md_check_with_options(const char *markdown, const yamd_md_options *options,
+                                  const char *expected, const char *what) {
     yamd_md_buf actual;
     yamd_md_document *doc = NULL;
     md_example item;
-    yamd_md_options_typora(&options);
     item.markdown = (char *)markdown;
     item.html = (char *)expected;
     item.number = 0;
     item.section = (char *)what;
-    YAMD_CHECK(md_render_example(&item, &options, &actual, &doc));
+    YAMD_CHECK(md_render_example(&item, options, &actual, &doc));
     if (strcmp(actual.data ? actual.data : "", expected) != 0) {
         YAMD_CHECK(0);
         yamd_test_note("%s", what);
@@ -546,6 +545,13 @@ static void md_check_typora(const char *markdown, const char *expected, const ch
     yamd_md_buf_free(&actual);
     yamd_md_free(doc);
 }
+
+static void md_check_typora(const char *markdown, const char *expected, const char *what) {
+    yamd_md_options options;
+    yamd_md_options_typora(&options);
+    md_check_with_options(markdown, &options, expected, what);
+}
+
 
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
@@ -675,6 +681,38 @@ static void case_diagrams(void) {
                     "无信息字符串仍是普通代码块");
 }
 
+static void case_strict_mode(void) {
+    const char *markdown =
+        "---\ntitle: x\n...\n\n# 标题\n\n[TOC]\n\n==高亮== 和 :smile:\n\n"
+        "> [!NOTE]\n> 提示\n";
+    yamd_md_options normal;
+    yamd_md_options strict;
+    yamd_md_options_typora(&normal);
+    yamd_md_options_typora(&strict);
+    strict.strict = 1;
+    md_check_with_options(
+        markdown, &normal,
+        "<h1 id=\"标题\">标题</h1>\n"
+        "<ul>\n<li><a href=\"#标题\">标题</a></li>\n</ul>\n"
+        "<p><mark>高亮</mark> 和 😄</p>\n"
+        "<div class=\"admonition note\">\n"
+        "<p class=\"admonition-title\">Note</p>\n"
+        "<p>提示</p>\n"
+        "</div>\n",
+        "Typora 方言下的 Front Matter、目录、高亮、Emoji 与提示块");
+    md_check_with_options(
+        markdown, &strict,
+        "<hr />\n"
+        "<p>title: x\n...</p>\n"
+        "<h1>标题</h1>\n"
+        "<p>[TOC]</p>\n"
+        "<p>==高亮== 和 :smile:</p>\n"
+        "<blockquote>\n<p>[!NOTE]\n提示</p>\n</blockquote>\n",
+        "严格模式关闭 Typora 方言扩展");
+    md_check_with_options("~~del~~\n", &strict, "<p><del>del</del></p>\n",
+                          "严格模式仍保留 GFM 删除线");
+}
+
 static void case_tree_shape(void) {
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
@@ -718,6 +756,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-017", "提示块：NOTE、WARNING 与标记后文字的边界", 1, case_admonitions },
     { "TC-MD-018", "可选行内扩展：下标、上标与高亮，且不破坏删除线", 1, case_inline_extensions },
     { "TC-MD-016", "目录：嵌套层级、标题锚点、重复标题去重与空目录", 1, case_toc },
+    { "TC-MD-007", "严格模式：同一输入在 Typora 与严格模式下结果不同", 1, case_strict_mode },
     { "TC-MD-022", "公式：行内公式、块级公式、转义与未闭合边界", 1, case_math },
     { "TC-MD-023", "图表：mermaid、flow 与普通代码块的回退", 1, case_diagrams },
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
