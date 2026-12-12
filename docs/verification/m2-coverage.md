@@ -35,6 +35,11 @@ Windows 下需在 `vcvars64.bat` 环境中构建，`clang` 才能找到 MSVC 头
 
 ## 变异测试
 
-仓库还没有变异测试入口；AC-M2-5 的“变异测试得分不低于 70%”尚未测量。下一步需要
-增加一个可复现的变异 runner（至少覆盖 `md.c`、`md_block.c`、`md_inline.c`），
-用现有 88 个用例作为测试预言，记录 killed / total。
+已用临时 runner 对 `md.c`、`md_block.c`、`md_inline.c` 做 100 个单点变异
+（运算符替换与 `return 0/1` 翻转，seed 2）：
+
+- valid 100，killed 67，survived 33，score 67.0%；
+- 低于 6.3.6 的 70% 门槛。survivors 集中在错误返回和少见边界分支。
+
+runner 目前是工作区脚本，尚未作为正式工具提交；运行大样本时曾因外部 1200 秒上限
+被终止，下一轮需要先恢复源文件并分小批跑。AC-M2-5 仍未关闭。
