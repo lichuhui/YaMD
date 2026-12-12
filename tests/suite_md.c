@@ -815,6 +815,34 @@ static void case_autolink_entity_edges(void) {
     }
 }
 
+
+static void case_html_inline_edges(void) {
+    static const char *const inputs[] = {
+        "x <a\n",
+        "x <a \n",
+        "x <a href=\"\n",
+        "x <a href='\n",
+        "x <a href=\"x\n",
+        "x <a href=\n",
+        "x <!DOCTYPE\n",
+        "x <!-- unclosed\n",
+        "x <?unclosed\n",
+        "x <![CDATA[unclosed\n",
+    };
+    yamd_md_options options;
+    size_t i;
+
+    yamd_md_options_typora(&options);
+    for (i = 0; i < sizeof inputs / sizeof inputs[0]; i++) {
+        yamd_md_document *doc = yamd_md_parse(inputs[i], strlen(inputs[i]), &options);
+        YAMD_CHECK(doc != NULL);
+        if (!doc) continue;
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_HTML_INLINE) == NULL);
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_HTML_BLOCK) == NULL);
+        yamd_md_free(doc);
+    }
+}
+
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
@@ -1156,6 +1184,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-INLINE-MUT", "行内变异守卫：公式换行、下标边界、长标签、autolink 与实体", 1, case_inline_mutation_guards },
     { "TC-MD-LINK-EDGE", "链接边界：空尖括号、email/www autolink、末尾标点与 999/1000 字符 label", 1, case_link_autolink_edges },
     { "TC-MD-AUTOLINK-ENTITY", "autolink 实体边界：十进制/十六进制位数与重复 @ 的 email", 1, case_autolink_entity_edges },
+    { "TC-MD-HTML-EDGE", "HTML 行内边界：截断标签、属性、注释、PI 与 CDATA", 1, case_html_inline_edges },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
