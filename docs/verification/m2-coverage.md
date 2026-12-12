@@ -16,7 +16,7 @@ llvm-cov report build-cov/bin/yamd_tests.exe -instr-profile=coverage/all.profdat
 
 Windows 下需在 `vcvars64.bat` 环境中构建，`clang` 才能找到 MSVC 头文件。
 
-## 结果（全部 88 个用例）
+## 结果（覆盖率基线测量时 88 个用例；当前 90 个）
 
 | 文件 | 行覆盖 | 分支覆盖 | 未覆盖行 / 分支 |
 |---|---:|---:|---:|
@@ -52,5 +52,5 @@ timeout 视为该变异被杀死（说明测试能发现异常），但不混入
 主要缺口仍是 `md.c`（54.6%）与 `md_inline.c` 的错误/边界分支。
 
 12 个批次全部正常结束，没有再出现假死；源文件每批恢复，最终 `yamd_tests`
-88/5242 通过。runner 的进程树终止、低优先级和分批机制见
+90/5280 通过。runner 的进程树终止、低优先级和分批机制见
 [m2-mutation-runner.md](m2-mutation-runner.md)。AC-M2-5 仍未关闭。

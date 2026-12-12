@@ -675,6 +675,93 @@ static void case_inline_mutation_guards(void) {
     md_check_typora("~x\n", "<p>~x</p>\n", "未闭合下标保持原文");
 }
 
+
+static yamd_md_document *md_parse_ref_label(size_t n, const yamd_md_options *options) {
+    char *text = (char *)malloc(n * 2 + 32);
+    yamd_md_document *doc;
+    size_t p = 0;
+    size_t i;
+    if (!text) return NULL;
+    text[p++] = '[';
+    text[p++] = 'x';
+    text[p++] = ']';
+    text[p++] = '[';
+    for (i = 0; i < n; i++) text[p++] = 'a';
+    text[p++] = ']';
+    text[p++] = '\n';
+    text[p++] = '\n';
+    text[p++] = '[';
+    for (i = 0; i < n; i++) text[p++] = 'a';
+    text[p++] = ']';
+    text[p++] = ':';
+    text[p++] = ' ';
+    text[p++] = '/';
+    text[p++] = 'u';
+    text[p++] = '\n';
+    doc = yamd_md_parse(text, p, options);
+    free(text);
+    return doc;
+}
+
+static void case_link_autolink_edges(void) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    const yamd_md_node *link;
+
+    yamd_md_options_typora(&options);
+
+    doc = yamd_md_parse("<\n<>\n", 5, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("<a@b.example>\n", 14, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        link = md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK);
+        YAMD_CHECK(link != NULL);
+        if (link) YAMD_CHECK_STR(link->url, "mailto:a@b.example");
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("www.example.com\n", 16, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        link = md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK);
+        YAMD_CHECK(link != NULL);
+        if (link) YAMD_CHECK_STR(link->url, "http://www.example.com");
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("http://example.com.\n", 19, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        link = md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK);
+        YAMD_CHECK(link != NULL);
+        if (link) {
+            YAMD_CHECK_STR(link->url, "http://example.com");
+            YAMD_CHECK(link->end < 19);
+        }
+        yamd_md_free(doc);
+    }
+
+    doc = md_parse_ref_label(999, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) != NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = md_parse_ref_label(1000, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+        yamd_md_free(doc);
+    }
+}
+
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
@@ -1014,6 +1101,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
     { "TC-MD-INLINE-MUT", "行内变异守卫：公式换行、下标边界、长标签、autolink 与实体", 1, case_inline_mutation_guards },
+    { "TC-MD-LINK-EDGE", "链接边界：空尖括号、email/www autolink、末尾标点与 999/1000 字符 label", 1, case_link_autolink_edges },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
