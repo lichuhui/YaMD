@@ -727,6 +727,13 @@ static void case_link_autolink_edges(void) {
         yamd_md_free(doc);
     }
 
+    doc = yamd_md_parse("www.\n", 5, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+        yamd_md_free(doc);
+    }
+
     doc = yamd_md_parse("www.example.com\n", 16, &options);
     YAMD_CHECK(doc != NULL);
     if (doc) {
