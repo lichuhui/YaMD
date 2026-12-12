@@ -8,6 +8,7 @@
 #include "test.h"
 
 #include "core/md.h"
+#include "core/md_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -863,6 +864,7 @@ static void case_buf_empty_append(void) {
     YAMD_CHECK(yamd_md_buf_puts(&buf, "x") == 1);
     YAMD_CHECK(buf.len == 1 && buf.data && buf.data[0] == 'x');
     yamd_md_buf_free(&buf);
+    YAMD_CHECK(md_test_ctx_append_empty() == 1);
 }
 
 static void case_front_matter(void) {

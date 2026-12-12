@@ -9,6 +9,9 @@
 
 struct md_parser;
 
+/* Test-only white-box hook for md_inline.c's internal append path. */
+int md_test_ctx_append_empty(void);
+
 /* ---- memory ---- */
 
 typedef union md_align {
