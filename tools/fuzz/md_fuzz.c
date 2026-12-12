@@ -4,10 +4,13 @@
  * --iterations so the same binary serves both.
  *
  *   yamd_md_fuzz [--iterations N] [--seed S] [--max-len N] [--quiet]
+ *   yamd_md_fuzz --input <file.md>
  */
 #include "core/md.h"
+#include "support/clock.h"
 
 #include <stdint.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +57,7 @@ static int md_check_ranges(const yamd_md_node *node, size_t len) {
 int main(int argc, char **argv) {
     size_t iterations = 100000;
     size_t max_len = 2048;
+    const char *input = NULL;
     uint64_t seed = 20261211ull;
     uint64_t state;
     yamd_md_options options;
@@ -70,6 +74,8 @@ int main(int argc, char **argv) {
             max_len = (size_t)strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--quiet") == 0) {
             quiet = 1;
+        } else if (strcmp(argv[i], "--input") == 0 && i + 1 < (size_t)argc) {
+            input = argv[++i];
         } else {
             fprintf(stderr, "usage: yamd_md_fuzz [--iterations N] [--seed S] "
                             "[--max-len N] [--quiet]\n");
@@ -80,12 +86,61 @@ int main(int argc, char **argv) {
         fprintf(stderr, "md_fuzz: max-len must be between 32 and 1048576\n");
         return 2;
     }
+    yamd_md_options_typora(&options);
+    if (input) {
+        FILE *file = fopen(input, "rb");
+        long size;
+        char *buffer;
+        yamd_md_document *doc;
+        double t0, t1;
+        if (!file) {
+            fprintf(stderr, "md_fuzz: cannot open %s\n", input);
+            return 2;
+        }
+        fseek(file, 0, SEEK_END);
+        size = ftell(file);
+        fseek(file, 0, SEEK_SET);
+        if (size < 0) {
+            fclose(file);
+            return 2;
+        }
+        buffer = (char *)malloc((size_t)size + 1);
+        if (!buffer) {
+            fclose(file);
+            return 2;
+        }
+        if (fread(buffer, 1, (size_t)size, file) != (size_t)size) {
+            fclose(file);
+            free(buffer);
+            return 2;
+        }
+        fclose(file);
+        buffer[size] = '\0';
+        t0 = yamd_clock_system();
+        doc = yamd_md_parse(buffer, (size_t)size, &options);
+        t1 = yamd_clock_system();
+        if (!doc) {
+            fprintf(stderr, "md_fuzz: %s: parse returned NULL\n", input);
+            free(buffer);
+            return 1;
+        }
+        if (!md_check_ranges(yamd_md_root_const(doc), (size_t)size)) {
+            fprintf(stderr, "md_fuzz: %s: invariant I2 failed\n", input);
+            yamd_md_free(doc);
+            free(buffer);
+            return 1;
+        }
+        printf("{\"file\":\"%s\",\"bytes\":%ld,\"parse_ms\":%.3f}\n",
+               input, size, (t1 - t0) * 1000.0);
+        yamd_md_free(doc);
+        free(buffer);
+        return 0;
+    }
     text = (char *)malloc(max_len + 1);
     if (!text) {
         fprintf(stderr, "md_fuzz: out of memory\n");
         return 2;
     }
-    yamd_md_options_typora(&options);
     state = seed ? seed : 0x9E3779B97F4A7C15ull;
 
     for (i = 0; i < iterations; i++) {
@@ -114,7 +169,41 @@ int main(int argc, char **argv) {
             }
         }
         text[len] = '\0';
-        doc = yamd_md_parse(text, len, &options);
+        {
+            double t0 = yamd_clock_system();
+            clock_t cpu0 = clock();
+            clock_t cpu1;
+            double ms;
+            double cpu_ms;
+            doc = yamd_md_parse(text, len, &options);
+            ms = (yamd_clock_system() - t0) * 1000.0;
+            cpu1 = clock();
+            cpu_ms = (double)(cpu1 - cpu0) * 1000.0 / (double)CLOCKS_PER_SEC;
+            /* A loaded machine can preempt even a tiny parse. Reparse once so a
+             * scheduler outlier does not masquerade as a parser timeout. */
+            if (doc && cpu_ms > 50.0) {
+                yamd_md_free(doc);
+                t0 = yamd_clock_system();
+                cpu0 = clock();
+                doc = yamd_md_parse(text, len, &options);
+                ms = (yamd_clock_system() - t0) * 1000.0;
+                cpu1 = clock();
+                cpu_ms = (double)(cpu1 - cpu0) * 1000.0 / (double)CLOCKS_PER_SEC;
+            }
+            if (cpu_ms > 50.0) {
+                FILE *dump = fopen("md_fuzz_timeout.bin", "wb");
+                if (dump) {
+                    fwrite(text, 1, len, dump);
+                    fclose(dump);
+                }
+                fprintf(stderr,
+                        "md_fuzz: seed %llu iteration %lu: parse took %.3f ms CPU (%.3f ms wall)\n",
+                        (unsigned long long)seed, (unsigned long)i, cpu_ms, ms);
+                yamd_md_free(doc);
+                free(text);
+                return 1;
+            }
+        }
         if (!doc) {
             fprintf(stderr, "md_fuzz: seed %llu iteration %lu: parse returned NULL\n",
                     (unsigned long long)seed, (unsigned long)i);
