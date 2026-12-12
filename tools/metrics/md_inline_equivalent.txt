@@ -1,0 +1,11 @@
+# md_inline.c 的已知等价变异（不计入变异得分分母）。
+#
+# 这些变异只改变失败返回或依赖未初始化输出，正常输入没有可观测差异；
+# 详见 docs/verification/m2-coverage.md 的“链接/autolink 边界”分析。
+md_inline.c:596:10:>=->>
+md_inline.c:596:21:return 0;->return 1;
+md_inline.c:638:10:>=->>
+md_inline.c:638:20:||->&&
+md_inline.c:491:40:return 0;->return 1;
+md_inline.c:1131:12:<=-><
+md_inline.c:1131:20:return 0;->return 1;

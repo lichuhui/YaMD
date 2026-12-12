@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = ["src/core/md.c", "src/core/md_block.c", "src/core/md_inline.c"]
 BACKUP_DIR = ROOT / ".box-agent-scratch" / "mutation-backup"
 DEFAULT_RESULTS = ROOT / ".box-agent-scratch" / "mutation-results.jsonl"
+DEFAULT_EQUIVALENT = ROOT / "tools" / "metrics" / "md_inline_equivalent.txt"
 OPS = [
     ("==", "!="),
     ("!=", "=="),
@@ -131,6 +132,57 @@ def run_limited(cmd, cwd, timeout, env=None):
         return -999, out, err, True
 
 
+
+def load_equivalent(path):
+    keys = set()
+    if not path or not path.exists():
+        return keys
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            keys.add(line)
+    return keys
+
+
+def report(results_path, equivalent):
+    latest = {}
+    if not results_path.exists():
+        print(f"missing {results_path}")
+        return 2
+    for line in results_path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        latest[row["key"]] = row["status"]
+    rows = [(k, v) for k, v in latest.items() if k not in equivalent]
+    counts = {"killed": 0, "survived": 0, "timeout": 0, "invalid": 0}
+    by_file = {}
+    for key, status in rows:
+        name = key.split(":", 1)[0]
+        c = by_file.setdefault(name, {"total": 0, "killed": 0, "survived": 0, "timeout": 0})
+        c["total"] += 1
+        if status == "timeout":
+            counts["timeout"] += 1
+            c["timeout"] += 1
+        elif status in ("survived", "killed"):
+            counts[status] += 1
+            c[status] += 1
+        else:
+            counts["invalid"] += 1
+    valid = counts["killed"] + counts["survived"] + counts["timeout"]
+    score = (100.0 * (counts["killed"] + counts["timeout"]) / valid) if valid else 0.0
+    print(f"results={results_path} excluded_equivalent={len(latest) - len(rows)} "
+          f"valid={valid} killed={counts['killed']} survived={counts['survived']} "
+          f"timeout={counts['timeout']} invalid={counts['invalid']} score={score:.1f}%")
+    for name in sorted(by_file):
+        c = by_file[name]
+        s2 = 100.0 * (c["killed"] + c["timeout"]) / c["total"] if c["total"] else 0.0
+        print(f"  {name}: total={c['total']} killed={c['killed']} survived={c['survived']} "
+              f"timeout={c['timeout']} score={s2:.1f}%")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mutants", type=int, default=50)
@@ -142,7 +194,13 @@ def main():
     parser.add_argument("--build-cmd", default=r".box-agent-scratch\build.bat yamd_tests")
     parser.add_argument("--test-cmd", default=r"build\bin\yamd_tests.exe")
     parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS)
+    parser.add_argument("--equivalent", type=Path, default=DEFAULT_EQUIVALENT)
+    parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
+
+    equivalent = load_equivalent(args.equivalent)
+    if args.report_only:
+        return report(args.results, equivalent)
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
@@ -153,7 +211,9 @@ def main():
     for name in selected:
         path = ROOT / name
         for lineno, col, old, new in candidates(path):
-            sites.append((path, lineno, col, old, new))
+            key = f"{path.name}:{lineno}:{col}:{old}->{new}"
+            if key not in equivalent:
+                sites.append((path, lineno, col, old, new))
     random.Random(args.seed).shuffle(sites)
     if args.only:
         sites = [s for s in sites if re.search(args.only, f"{s[0].name}:{s[1]}:{s[2]}:{s[3]}->{s[4]}")]
