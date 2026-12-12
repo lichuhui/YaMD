@@ -769,6 +769,52 @@ static void case_link_autolink_edges(void) {
     }
 }
 
+
+static void case_autolink_entity_edges(void) {
+    static const struct {
+        const char *markdown;
+        const char *needle;
+        int present;
+    } cases[] = {
+        { "http://a.example/?x=&#12851200;\n", "&#12851200;", 0 },
+        { "http://a.example/?x=&#128512;\n", "&#128512", 1 },
+        { "http://a.example/?x=&#x1234567;\n", "&#x1234567", 0 },
+        { "http://a.example/?x=&#x10FFFF;\n", "&#x10FFFF", 1 },
+    };
+    yamd_md_options options;
+    size_t i;
+
+    yamd_md_options_typora(&options);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        yamd_md_document *doc = yamd_md_parse(cases[i].markdown,
+                                              strlen(cases[i].markdown), &options);
+        const yamd_md_node *link;
+        YAMD_CHECK(doc != NULL);
+        if (!doc) continue;
+        link = md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK);
+        YAMD_CHECK(link != NULL);
+        if (link) {
+            const char *url = link->url ? link->url : "";
+            if (cases[i].present) {
+                if (strstr(url, cases[i].needle) == NULL) yamd_test_note("url=%s needle=%s", url, cases[i].needle);
+                YAMD_CHECK(strstr(url, cases[i].needle) != NULL);
+            } else {
+                YAMD_CHECK(strstr(url, cases[i].needle) == NULL);
+            }
+        }
+        yamd_md_free(doc);
+    }
+
+    {
+        yamd_md_document *doc = yamd_md_parse("<a@b@c>\n", 8, &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+            yamd_md_free(doc);
+        }
+    }
+}
+
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
@@ -1109,6 +1155,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
     { "TC-MD-INLINE-MUT", "行内变异守卫：公式换行、下标边界、长标签、autolink 与实体", 1, case_inline_mutation_guards },
     { "TC-MD-LINK-EDGE", "链接边界：空尖括号、email/www autolink、末尾标点与 999/1000 字符 label", 1, case_link_autolink_edges },
+    { "TC-MD-AUTOLINK-ENTITY", "autolink 实体边界：十进制/十六进制位数与重复 @ 的 email", 1, case_autolink_entity_edges },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
