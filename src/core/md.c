@@ -17,7 +17,21 @@
 
 #define MD_ARENA_BLOCK 16384u
 
+static long md_test_alloc_fail_at = -1;
+
+static int md_test_should_fail_alloc(void) {
+    if (md_test_alloc_fail_at < 0) return 0;
+    if (md_test_alloc_fail_at == 0) return 1;
+    md_test_alloc_fail_at--;
+    return 0;
+}
+
+void md_test_fail_alloc_after(long n) {
+    md_test_alloc_fail_at = n;
+}
+
 void *md_arena_alloc(md_arena *arena, size_t size) {
+    if (md_test_should_fail_alloc()) return NULL;
     md_arena_block *block;
     size_t align = sizeof(md_align);
     size_t offset;
@@ -79,6 +93,7 @@ int yamd_md_buf_append(yamd_md_buf *buf, const char *data, size_t len) {
     if (len == 0) return 1;
     need = buf->len + len + 1;
     if (need > buf->cap) {
+        if (md_test_should_fail_alloc()) return 0;
         size_t cap = buf->cap ? buf->cap : 256;
         char *grown;
         while (cap < need) cap *= 2;

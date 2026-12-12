@@ -12,6 +12,10 @@ struct md_parser;
 /* Test-only white-box hook for md_inline.c's internal append path. */
 int md_test_ctx_append_empty(void);
 
+/* Test-only allocation fault injection: fail the nth allocation (1-based);
+ * a negative value disables injection. */
+void md_test_fail_alloc_after(long n);
+
 /* ---- memory ---- */
 
 typedef union md_align {

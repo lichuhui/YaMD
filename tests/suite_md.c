@@ -874,6 +874,39 @@ static void case_buf_empty_append(void) {
     YAMD_CHECK(md_test_ctx_append_empty() == 1);
 }
 
+
+static void case_alloc_failure_edges(void) {
+    static const char text[] =
+        "---\ntitle: fail\n---\n# H\n\n> [!NOTE]\n> alert\n\n- [x] task\n\n"
+        "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n"
+        "~~del~~ ==hi== H~2~O X^2^ :smile:\n\n[^n]: note\n\nref[^n]\n\n"
+        "[TOC]\n\n$x$\n\n$$\ny\n$$\n\n```mermaid\ngraph TD; A-->B;\n```\n\n"
+        "www.example.com\n";
+    yamd_md_options options;
+    long n;
+    int saw_failure = 0;
+
+    yamd_md_options_typora(&options);
+    for (n = 1; n <= 400; n++) {
+        yamd_md_document *doc;
+        char why[128];
+        md_test_fail_alloc_after(n);
+        doc = yamd_md_parse(text, sizeof text - 1, &options);
+        md_test_fail_alloc_after(-1);
+        if (!doc) {
+            saw_failure = 1;
+            continue;
+        }
+        if (!md_check_ranges(yamd_md_root_const(doc), sizeof text - 1, why, sizeof why)) {
+            YAMD_CHECK(0);
+            yamd_md_free(doc);
+            return;
+        }
+        yamd_md_free(doc);
+    }
+    YAMD_CHECK(saw_failure);
+}
+
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
@@ -1217,6 +1250,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-AUTOLINK-ENTITY", "autolink 实体边界：十进制/十六进制位数与重复 @ 的 email", 1, case_autolink_entity_edges },
     { "TC-MD-HTML-EDGE", "HTML 行内边界：截断标签、属性、注释、PI 与 CDATA", 1, case_html_inline_edges },
     { "TC-MD-BUF-EMPTY", "缓冲区边界：空 append 返回成功且不改变长度", 1, case_buf_empty_append },
+    { "TC-MD-ALLOC-FAIL", "分配失败注入：第 N 次分配失败时安全返回或保持 I2", 1, case_alloc_failure_edges },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
