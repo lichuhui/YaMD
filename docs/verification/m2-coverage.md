@@ -41,5 +41,7 @@ Windows 下需在 `vcvars64.bat` 环境中构建，`clang` 才能找到 MSVC 头
 - valid 100，killed 67，survived 33，score 67.0%；
 - 低于 6.3.6 的 70% 门槛。survivors 集中在错误返回和少见边界分支。
 
-runner 目前是工作区脚本，尚未作为正式工具提交；运行大样本时曾因外部 1200 秒上限
-被终止，下一轮需要先恢复源文件并分小批跑。AC-M2-5 仍未关闭。
+runner 已加固为小批次运行：进程树超时终止、低优先级、双线程构建、源文件备份恢复、
+JSONL 断点续跑；详见 [m2-mutation-runner.md](m2-mutation-runner.md)。加固后的
+50 个变异批次（seed 42）为 28 killed / 17 survived / 4 timeout，得分 62.2%。
+AC-M2-5 仍未关闭。
