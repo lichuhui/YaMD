@@ -35,7 +35,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 
 ```
 > yamd_tests
-90 cases, 5280 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+90 cases, 5282 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
 > ctest --test-dir build -E yamd_bench_gate --output-on-failure
 100% tests passed, 0 tests failed out of 5

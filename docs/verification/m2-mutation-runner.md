@@ -36,5 +36,5 @@
   得分 66.9%；12 个批次全部正常结束，没有再假死。
 - 支持 `--file src/core/md_inline.c` 只跑单文件；补入 `TC-MD-INLINE-MUT` 后，
   `md_inline.c` 重跑 191 个变异为 110 killed / 67 survived / 14 timeout（64.9%）。
-- 每批结束都恢复源文件；最终 `yamd_tests` 90/5280 全通过。
+- 每批结束都恢复源文件；最终 `yamd_tests` 90/5282 全通过。
 - 得分仍低于 70% 门槛，AC-M2-5 未关闭；下一步补 `md.c` / `md_inline.c` 的断言。
