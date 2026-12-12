@@ -87,12 +87,6 @@ static int md_ctx_append(md_inline *c, const char *text, size_t len) {
     return 1;
 }
 
-int md_test_ctx_append_empty(void) {
-    md_inline c;
-    memset(&c, 0, sizeof c);
-    return md_ctx_append(&c, "", 0) == 1 && c.buf.len == 0 && !c.failed;
-}
-
 static int md_ctx_putc(md_inline *c, char ch) {
     return md_ctx_append(c, &ch, 1);
 }
@@ -1256,4 +1250,10 @@ int md_parse_inlines(md_parser *p, yamd_md_node *block, const char *text, size_t
     if (!c.failed) md_process_emphasis(&c, NULL);
     yamd_md_buf_free(&c.buf);
     return !c.failed;
+}
+
+int md_test_ctx_append_empty(void) {
+    md_inline c;
+    memset(&c, 0, sizeof c);
+    return md_ctx_append(&c, "", 0) == 1 && c.buf.len == 0 && !c.failed;
 }
