@@ -682,14 +682,30 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             last_idx = lo > 0 ? lo - 1 : 0;
             if (last_idx < first_idx) last_idx = first_idx;
         }
-        if (first_idx > 0) first_idx--;
-        if (last_idx + 1 < doc->top_count) last_idx++;
+        if (!(delta == 0 && edit_start > doc->top_blocks[first_idx]->start &&
+              edit_end < doc->top_blocks[first_idx]->end && first_idx == last_idx)) {
+            if (first_idx > 0) first_idx--;
+            if (last_idx + 1 < doc->top_count) last_idx++;
+        }
         first = doc->top_blocks[first_idx];
         last = doc->top_blocks[last_idx];
     }
     if (!first || !last) return md_full_reparse(doc, text, len);
 
+    {
+        yamd_md_node *scan;
+        for (scan = first;; scan = scan->next) {
+            yamd_md_type t = scan->type;
+            if (t == YAMD_MD_CODE_BLOCK || t == YAMD_MD_HTML_BLOCK || t == YAMD_MD_TABLE ||
+                t == YAMD_MD_MATH_BLOCK || t == YAMD_MD_DIAGRAM_BLOCK ||
+                t == YAMD_MD_FRONT_MATTER || t == YAMD_MD_FOOTNOTE_DEF) {
+                return md_full_reparse(doc, text, len);
+            }
+            if (scan == last) break;
+        }
+    }
     region_start = first->start;
+    while (region_start > 0 && doc->source[region_start - 1] != '\n') region_start--;
     region_end = last == doc->root->last_child ? old_len : last->end;
     if (region_end - region_start > (2u << 20)) return md_full_reparse(doc, text, len);
 

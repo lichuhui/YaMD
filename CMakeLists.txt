@@ -173,6 +173,11 @@ add_executable(yamd_md_update_bench tools/bench/md_update.c)
 target_link_libraries(yamd_md_update_bench PRIVATE yamd_core)
 yamd_set_warnings(yamd_md_update_bench)
 
+# AC-M2-3's D-L equivalence run.
+add_executable(yamd_md_update_equiv tools/bench/md_update_equiv.c)
+target_link_libraries(yamd_md_update_equiv PRIVATE yamd_core)
+yamd_set_warnings(yamd_md_update_equiv)
+
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.
 add_executable(yamd_verify tools/verify/verify.c)
