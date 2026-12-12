@@ -149,9 +149,9 @@ P95 2.767 毫秒，同批全量解析也接近翻倍。加入复杂度上限后�
    约 889 毫秒和 1.393 / 2.767 毫秒，按已知降频现象记录。1000 次跨文档随机编辑的
    混合平均为 125.4 毫秒，结构块附近回退全量是主因。两项都尚未纳入基准门禁。
 7. **覆盖率与变异测试**：`md*` 合计行覆盖 91.2%、分支覆盖 74.3%，行覆盖达标，
-   分支覆盖低于 80%；`md.c` 为 80.16% / 60.22%，是主要缺口。加固后的两个 50 变异批次合计
-   100 个：61 killed / 34 survived / 10 timeout，得分 64.2%，低于 70% 门槛。
-   详见 [m2-coverage.md](m2-coverage.md) 与
+   分支覆盖低于 80%；`md.c` 为 80.16% / 60.22%，是主要缺口。全部 679 个候选变异
+   已按 50 个一批跑完：416 killed / 225 survived / 38 timeout，得分 66.9%，
+   低于 70% 门槛；12 个批次均未再假死。详见 [m2-coverage.md](m2-coverage.md) 与
    [m2-mutation-runner.md](m2-mutation-runner.md)。
 8. **Unicode 版本**：数据表由当前 Python 的 `unicodedata` 生成（Unicode 15.0.0）；
    M1 的字素簇数据是 Unicode 17.0.0。CommonMark 全集在本组合下通过，版本对齐记入
@@ -180,4 +180,4 @@ python tools/spec/typora_examples.py
 1. 把代码块、表格等结构块纳入局部重解析，降低随机编辑的回退比例（AC-M2-3 后续优化）。
 2. 接电源后复测 D-L 全量解析 1 秒门禁（TC-MD-012）。
 3. 补 `md.c` 与 `md_inline.c` 的边界用例，把 `md*` 分支覆盖率从 74.3% 提到 80%。
-4. 增加变异测试 runner，测 `md.c`、`md_block.c`、`md_inline.c` 的得分（AC-M2-5）。
+4. 针对 `md.c` / `md_inline.c` 的 survivor 补断言，把变异得分从 66.9% 提到 70%（AC-M2-5）。
