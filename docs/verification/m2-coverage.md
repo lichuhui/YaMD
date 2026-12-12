@@ -1,0 +1,38 @@
+# M2 `md` 覆盖率基线（2026-12-12）
+
+命令：
+
+```
+cmake -S . -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_C_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate" \
+  -DYAMD_BENCH_GATE=OFF
+cmake --build build-cov --target yamd_tests --parallel
+LLVM_PROFILE_FILE="$PWD/coverage/all-%p.profraw" build-cov/bin/yamd_tests.exe
+llvm-profdata merge -sparse coverage/all-*.profraw -o coverage/all.profdata
+llvm-cov report build-cov/bin/yamd_tests.exe -instr-profile=coverage/all.profdata
+```
+
+Windows 下需在 `vcvars64.bat` 环境中构建，`clang` 才能找到 MSVC 头文件。
+
+## 结果（全部 87 个用例）
+
+| 文件 | 行覆盖 | 分支覆盖 | 未覆盖行 / 分支 |
+|---|---:|---:|---:|
+| `src/core/md.c` | 80.16% | 60.22% | 152 / 214 |
+| `src/core/md_block.c` | 94.20% | 76.38% | 87 / 342 |
+| `src/core/md_html.c` | 96.89% | 79.26% | 16 / 73 |
+| `src/core/md_inline.c` | 91.78% | 75.38% | 93 / 292 |
+| `src/core/md_ref.c` | 92.47% | 78.74% | 28 / 71 |
+| **`md*` 合计** | **91.2%** | **74.3%** | **376 / 992** |
+
+行覆盖率合计约 91.2%，达到 6.3.6 的 90% 门槛；分支覆盖率约 74.3%，低于 80%。
+主要缺口在 `md.c`（80.16% / 60.22%），其次是 `md_inline.c` 与 `md_block.c` 的
+错误/边界分支。AC-M2-5 尚未关闭。
+
+## 变异测试
+
+仓库还没有变异测试入口；AC-M2-5 的“变异测试得分不低于 70%”尚未测量。下一步需要
+增加一个可复现的变异 runner（至少覆盖 `md.c`、`md_block.c`、`md_inline.c`），
+用现有 87 个用例作为测试预言，记录 killed / total。
