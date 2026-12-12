@@ -16,7 +16,7 @@ llvm-cov report build-cov/bin/yamd_tests.exe -instr-profile=coverage/all.profdat
 
 Windows 下需在 `vcvars64.bat` 环境中构建，`clang` 才能找到 MSVC 头文件。
 
-## 结果（全部 87 个用例）
+## 结果（全部 88 个用例）
 
 | 文件 | 行覆盖 | 分支覆盖 | 未覆盖行 / 分支 |
 |---|---:|---:|---:|
@@ -29,10 +29,12 @@ Windows 下需在 `vcvars64.bat` 环境中构建，`clang` 才能找到 MSVC 头
 
 行覆盖率合计约 91.2%，达到 6.3.6 的 90% 门槛；分支覆盖率约 74.3%，低于 80%。
 主要缺口在 `md.c`（80.16% / 60.22%），其次是 `md_inline.c` 与 `md_block.c` 的
-错误/边界分支。AC-M2-5 尚未关闭。
+错误/边界分支。新增的 4096 种选项组合用例只把 `md_block.c` / `md_inline.c` 的
+分支覆盖提高了约 0.2 个百分点；剩余缺口大量是分配失败等防御分支，需要故障注入
+或调整统计口径。AC-M2-5 尚未关闭。
 
 ## 变异测试
 
 仓库还没有变异测试入口；AC-M2-5 的“变异测试得分不低于 70%”尚未测量。下一步需要
 增加一个可复现的变异 runner（至少覆盖 `md.c`、`md_block.c`、`md_inline.c`），
-用现有 87 个用例作为测试预言，记录 killed / total。
+用现有 88 个用例作为测试预言，记录 killed / total。

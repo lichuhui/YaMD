@@ -35,7 +35,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 
 ```
 > yamd_tests
-87 cases, 1146 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+88 cases, 5242 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
 > ctest --test-dir build -E yamd_bench_gate --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -75,7 +75,7 @@ GFM 0.29 的扩展测试集已全部通过。
 本次未改动，未修改基线。**记为已知电源/频率现象，不作为代码回退**，基准门禁以接电源的
 基准机或 CI 为准。
 
-消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 87 个用例全部通过；
+消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 88 个用例全部通过；
 `yamd_md_fuzz --iterations 100000` 同样无报告。
 
 AC-M2-4 的模糊测试部分已在加入复杂度上限后的解析器上跑满 1 亿次随机输入：
