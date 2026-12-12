@@ -66,6 +66,7 @@ struct yamd_md_document {
     size_t top_count;
     size_t top_cap;
     int failed;
+    int truncated;
 };
 
 /* ---- buffers ---- */

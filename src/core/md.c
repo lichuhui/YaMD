@@ -645,7 +645,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     if (doc->options.toc || doc->options.footnotes || doc->options.front_matter) {
         return md_full_reparse(doc, text, len);
     }
-    if (old_len < 1024 || !doc->root || !doc->root->first_child) {
+    if (old_len < 1024 || !doc->root || !doc->root->first_child || doc->truncated) {
         return md_full_reparse(doc, text, len);
     }
 
@@ -814,6 +814,10 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     doc->root->end = len;
     doc->root->content_end = len;
     return 1;
+}
+
+int yamd_md_truncated(const yamd_md_document *doc) {
+    return doc ? doc->truncated : 0;
 }
 
 void yamd_md_free(yamd_md_document *doc) {

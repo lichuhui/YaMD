@@ -4,6 +4,9 @@
  */
 #include "core/md_internal.h"
 
+#define MD_MAX_BLOCK_DEPTH 128
+#define MD_MAX_LINE_BYTES (1u << 20)
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -1616,6 +1619,18 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
         if (i < to) {
             if (doc->source[i] == '\r' && i + 1 < to && doc->source[i + 1] == '\n') i += 2;
             else i++;
+        }
+        {
+            const yamd_md_node *scan = parser.tip;
+            int depth = 0;
+            while (scan && scan != root) {
+                depth++;
+                scan = scan->parent;
+            }
+            if (depth > MD_MAX_BLOCK_DEPTH || end - start > MD_MAX_LINE_BYTES) {
+                doc->truncated = 1;
+                break;
+            }
         }
         md_process_line(&parser, start, end, i);
         if (doc->failed) break;

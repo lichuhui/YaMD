@@ -130,8 +130,8 @@ int main(int argc, char **argv) {
             free(buffer);
             return 1;
         }
-        printf("{\"file\":\"%s\",\"bytes\":%ld,\"parse_ms\":%.3f}\n",
-               input, size, (t1 - t0) * 1000.0);
+        printf("{\"file\":\"%s\",\"bytes\":%ld,\"parse_ms\":%.3f,\"truncated\":%d}\n",
+               input, size, (t1 - t0) * 1000.0, yamd_md_truncated(doc));
         yamd_md_free(doc);
         free(buffer);
         return 0;

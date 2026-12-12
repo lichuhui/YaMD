@@ -129,7 +129,8 @@ static void put_document(FILE *f, rng *r, long target_bytes) {
 static void put_pathological(FILE *f, rng *r, const char *shape) {
     if (strcmp(shape, "long-line") == 0) {
         long i;
-        for (i = 0; i < 100000; i++) fputs(k_words[rng_range(r, k_word_count)], f);
+        /* docs/05 §5.2.2 asks for a single 10 MB line. */
+        for (i = 0; i < 1650000; i++) fputs(k_words[rng_range(r, k_word_count)], f);
         fputc('\n', f);
     } else if (strcmp(shape, "deep-list") == 0) {
         int i;

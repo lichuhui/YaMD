@@ -794,6 +794,59 @@ static void case_tree_shape(void) {
     yamd_md_free(doc);
 }
 
+static void case_complexity_limit(void) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    char *text;
+    size_t len = 0;
+    size_t i, d;
+    char why[128];
+
+    yamd_md_options_gfm(&options);
+    text = (char *)malloc(200u * 420u);
+    YAMD_CHECK(text != NULL);
+    if (!text) return;
+    for (i = 0; i < 200; i++) {
+        for (d = 0; d < i; d++) {
+            text[len++] = ' ';
+            text[len++] = ' ';
+        }
+        text[len++] = '-';
+        text[len++] = ' ';
+        text[len++] = 'x';
+        text[len++] = '\n';
+    }
+    doc = yamd_md_parse(text, len, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(yamd_md_truncated(doc) != 0);
+        YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), len, why, sizeof why));
+        yamd_md_free(doc);
+    }
+    free(text);
+
+    len = (1u << 20) + 16u;
+    text = (char *)malloc(len);
+    YAMD_CHECK(text != NULL);
+    if (!text) return;
+    memset(text, 'a', len);
+    doc = yamd_md_parse(text, len, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(yamd_md_truncated(doc) != 0);
+        YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), len, why, sizeof why));
+        yamd_md_free(doc);
+    }
+    free(text);
+
+    doc = yamd_md_parse("# ok\n", 5, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(yamd_md_truncated(doc) == 0);
+        yamd_md_free(doc);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MD-001", "规范首例：CommonMark 第 1 个示例的 HTML 与规范一致", 2, case_spec_first },
     { "TC-MD-002", "规范全集：CommonMark 0.31.2 的 652 个示例全部通过", 2, case_spec_all },
@@ -810,6 +863,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-023", "图表：mermaid、flow 与普通代码块的回退", 1, case_diagrams },
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
+    { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
     { "TC-MD-TABLE-RANGE", "表格源码范围：表头与数据行满足不变量 I2", 1, case_table_ranges },
 };

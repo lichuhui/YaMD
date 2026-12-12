@@ -153,6 +153,12 @@ typedef struct yamd_md_document yamd_md_document;
 yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_options *options);
 void yamd_md_free(yamd_md_document *doc);
 
+/* Non-zero when the parser stopped early because the input exceeded a safety
+ * limit (nesting depth or a single line's length). The returned tree is a
+ * valid prefix; the caller should show a "content too complex" placeholder
+ * rather than presenting it as complete. */
+int yamd_md_truncated(const yamd_md_document *doc);
+
 /* Applies one edit to `doc` in place. `edit_start` and `edit_end` are offsets
  * in the old source; `text` is the full new source. Returns false when the
  * edit or the new source cannot be applied. */
