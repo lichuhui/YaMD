@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -136,6 +137,8 @@ def main():
     parser.add_argument("--skip", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--file", choices=FILES, help="only mutate one source file")
+    parser.add_argument("--only", help="only keys matching this regular expression")
     parser.add_argument("--build-cmd", default=r".box-agent-scratch\build.bat yamd_tests")
     parser.add_argument("--test-cmd", default=r"build\bin\yamd_tests.exe")
     parser.add_argument("--results", type=Path, default=DEFAULT_RESULTS)
@@ -146,11 +149,14 @@ def main():
     restore_pending()
 
     sites = []
-    for name in FILES:
+    selected = [args.file] if args.file else FILES
+    for name in selected:
         path = ROOT / name
         for lineno, col, old, new in candidates(path):
             sites.append((path, lineno, col, old, new))
     random.Random(args.seed).shuffle(sites)
+    if args.only:
+        sites = [s for s in sites if re.search(args.only, f"{s[0].name}:{s[1]}:{s[2]}:{s[3]}->{s[4]}")]
     sites = sites[args.skip:args.skip + args.mutants]
     if not sites:
         print("no mutation sites")

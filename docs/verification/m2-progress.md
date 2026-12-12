@@ -35,7 +35,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 
 ```
 > yamd_tests
-88 cases, 5242 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+89 cases, 5264 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
 > ctest --test-dir build -E yamd_bench_gate --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -150,8 +150,9 @@ P95 2.767 毫秒，同批全量解析也接近翻倍。加入复杂度上限后�
    混合平均为 125.4 毫秒，结构块附近回退全量是主因。两项都尚未纳入基准门禁。
 7. **覆盖率与变异测试**：`md*` 合计行覆盖 91.2%、分支覆盖 74.3%，行覆盖达标，
    分支覆盖低于 80%；`md.c` 为 80.16% / 60.22%，是主要缺口。全部 679 个候选变异
-   已按 50 个一批跑完：416 killed / 225 survived / 38 timeout，得分 66.9%，
-   低于 70% 门槛；12 个批次均未再假死。详见 [m2-coverage.md](m2-coverage.md) 与
+   已按 50 个一批跑完：416 killed / 225 survived / 38 timeout，得分 66.9%；
+   补入行内守卫用例后 `md_inline.c` 重跑为 64.9%（110/191，timeout 计入 killed），
+   全量估算约 67.6%，仍低于 70% 门槛。12 个批次均未再假死。详见 [m2-coverage.md](m2-coverage.md) 与
    [m2-mutation-runner.md](m2-mutation-runner.md)。
 8. **Unicode 版本**：数据表由当前 Python 的 `unicodedata` 生成（Unicode 15.0.0）；
    M1 的字素簇数据是 Unicode 17.0.0。CommonMark 全集在本组合下通过，版本对齐记入

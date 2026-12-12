@@ -564,6 +564,117 @@ static void md_check_typora(const char *markdown, const char *expected, const ch
 }
 
 
+
+static const yamd_md_node *md_find_type(const yamd_md_node *node, yamd_md_type type) {
+    const yamd_md_node *child;
+    if (!node) return NULL;
+    if (node->type == type) return node;
+    for (child = node->first_child; child; child = child->next) {
+        const yamd_md_node *found = md_find_type(child, type);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+
+static void case_inline_mutation_guards(void) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    char *long_label;
+    size_t i;
+
+    yamd_md_options_typora(&options);
+
+    doc = yamd_md_parse("$a\nb$\n", 6, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_MATH_INLINE) == NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("~x~ ~~y~~ a~\n", 14, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_SUB) != NULL);
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_DEL) != NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("~x y\n", 5, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_SUB) == NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("~~y~~\n", 6, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_SUB) == NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("&#1114111;\n", 10, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        const yamd_md_node *text = md_find_type(yamd_md_root_const(doc), YAMD_MD_TEXT);
+        YAMD_CHECK(text && text->literal_len == 4 &&
+                   (unsigned char)text->literal[0] == 0xF4);
+        yamd_md_free(doc);
+    }
+
+    long_label = (char *)malloc(2200);
+    YAMD_CHECK(long_label != NULL);
+    if (long_label) {
+        size_t n = 0;
+        long_label[n++] = '[';
+        long_label[n++] = 'x';
+        long_label[n++] = ']';
+        long_label[n++] = '[';
+        for (i = 0; i < 1000; i++) long_label[n++] = 'a';
+        long_label[n++] = ']';
+        long_label[n++] = '\n';
+        long_label[n++] = '\n';
+        long_label[n++] = '[';
+        for (i = 0; i < 1000; i++) long_label[n++] = 'a';
+        long_label[n++] = ']';
+        long_label[n++] = ':';
+        long_label[n++] = ' ';
+        long_label[n++] = '/';
+        long_label[n++] = 'u';
+        long_label[n++] = '\n';
+        doc = yamd_md_parse(long_label, n, &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+            yamd_md_free(doc);
+        }
+        free(long_label);
+    }
+
+    doc = yamd_md_parse("<1http://x>\n<@b.example>\n", 25, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+        yamd_md_free(doc);
+    }
+
+    doc = yamd_md_parse("<\n<a@>\nwww\n", 11, &options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+        yamd_md_free(doc);
+    }
+
+    md_check_typora(":smile:\n", "<p>😄</p>\n", "行首 Emoji 展开");
+    md_check_typora("&#128512; &#12851200;\n", "<p>😀 &amp;#12851200;</p>\n",
+                    "数字实体只接受合法位数");
+    md_check_typora("www.example.com xwww.example.com\n",
+                    "<p><a href=\"http://www.example.com\">www.example.com</a> "
+                    "xwww.example.com</p>\n", "www 自动链接边界");
+    md_check_typora("~x\n", "<p>~x</p>\n", "未闭合下标保持原文");
+}
+
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
@@ -902,6 +1013,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-023", "图表：mermaid、flow 与普通代码块的回退", 1, case_diagrams },
     { "TC-MD-015", "脚注：定义、引用编号、续行与未定义引用", 1, case_footnotes },
     { "TC-MD-006", "中文相邻强调：前后不留空格的中文内容范围正确", 2, case_chinese_emphasis },
+    { "TC-MD-INLINE-MUT", "行内变异守卫：公式换行、下标边界、长标签、autolink 与实体", 1, case_inline_mutation_guards },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },

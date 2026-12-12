@@ -34,5 +34,7 @@
 - 5 个变异：3 killed / 2 survived，无残留进程。
 - 全部 679 个候选变异按 50 个一批跑完：416 killed / 225 survived / 38 timeout，
   得分 66.9%；12 个批次全部正常结束，没有再假死。
+- 支持 `--file src/core/md_inline.c` 只跑单文件；补入 `TC-MD-INLINE-MUT` 后，
+  `md_inline.c` 重跑 191 个变异为 110 killed / 67 survived / 14 timeout（64.9%）。
 - 每批结束都恢复源文件；最终 `yamd_tests` 88/5242 全通过。
 - 得分仍低于 70% 门槛，AC-M2-5 未关闭；下一步补 `md.c` / `md_inline.c` 的断言。
