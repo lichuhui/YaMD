@@ -9,3 +9,9 @@ md_inline.c:638:20:||->&&
 md_inline.c:491:40:return 0;->return 1;
 md_inline.c:1131:12:<=-><
 md_inline.c:1131:20:return 0;->return 1;
+
+# HTML tag scanner: EOF after whitespace/attribute/quote still falls through to
+# the next loop's i >= len guard, so the >= -> > mutation remains unobservable.
+md_inline.c:694:14:>=->>
+md_inline.c:714:22:>=->>
+md_inline.c:718:26:>=->>

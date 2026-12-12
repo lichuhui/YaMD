@@ -37,7 +37,7 @@
 - 支持 `--file src/core/md_inline.c` 只跑单文件；`--equivalent` 读取等价变异清单，
   `--report-only` 可直接按清单重算已有结果。
 - 补入 `TC-MD-INLINE-MUT` 与 bare `http://` 用例后，`md_inline.c` 的 191 个变异中
-  7 个等价变异被剔除，184 个计分：122 killed / 47 survived / 15 timeout，
-  得分 74.5%。
+  7 个等价变异被剔除，181 个计分：122 killed / 44 survived / 15 timeout，
+  得分 75.7%。
 - 每批结束都恢复源文件；最终 `yamd_tests` 90/5282 全通过。
 - 得分仍低于 70% 门槛，AC-M2-5 未关闭；下一步补 `md.c` / `md_inline.c` 的断言。
