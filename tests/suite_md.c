@@ -806,6 +806,15 @@ static void case_autolink_entity_edges(void) {
     }
 
     {
+        yamd_md_document *doc = yamd_md_parse("<a@b!>\n", 7, &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK) == NULL);
+            yamd_md_free(doc);
+        }
+    }
+
+    {
         yamd_md_document *doc = yamd_md_parse("<a@b@c>\n", 8, &options);
         YAMD_CHECK(doc != NULL);
         if (doc) {
@@ -824,6 +833,8 @@ static void case_html_inline_edges(void) {
         "x <a href='\n",
         "x <a href=\"x\n",
         "x <a href=\n",
+        "x <a !\n",
+        "x <a b==\n",
         "x <!DOCTYPE\n",
         "x <!-- unclosed\n",
         "x <?unclosed\n",
@@ -841,6 +852,17 @@ static void case_html_inline_edges(void) {
         YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_HTML_BLOCK) == NULL);
         yamd_md_free(doc);
     }
+}
+
+
+static void case_buf_empty_append(void) {
+    yamd_md_buf buf;
+    yamd_md_buf_init(&buf);
+    YAMD_CHECK(yamd_md_buf_append(&buf, "", 0) == 1);
+    YAMD_CHECK(buf.len == 0);
+    YAMD_CHECK(yamd_md_buf_puts(&buf, "x") == 1);
+    YAMD_CHECK(buf.len == 1 && buf.data && buf.data[0] == 'x');
+    yamd_md_buf_free(&buf);
 }
 
 static void case_front_matter(void) {
@@ -1185,6 +1207,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-LINK-EDGE", "链接边界：空尖括号、email/www autolink、末尾标点与 999/1000 字符 label", 1, case_link_autolink_edges },
     { "TC-MD-AUTOLINK-ENTITY", "autolink 实体边界：十进制/十六进制位数与重复 @ 的 email", 1, case_autolink_entity_edges },
     { "TC-MD-HTML-EDGE", "HTML 行内边界：截断标签、属性、注释、PI 与 CDATA", 1, case_html_inline_edges },
+    { "TC-MD-BUF-EMPTY", "缓冲区边界：空 append 返回成功且不改变长度", 1, case_buf_empty_append },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },
