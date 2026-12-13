@@ -907,6 +907,349 @@ static void case_alloc_failure_edges(void) {
     YAMD_CHECK(saw_failure);
 }
 
+static void case_alloc_return_edges(void) {
+    /* Every inline allocation-failure check must answer "not handled" (0) when
+     * its allocation fails; the failure is then reported once at document
+     * level. The control run reaches the same allocation without injection and
+     * returns 1, so a flipped 0/1 cannot hide behind the document result.
+     * fail_after is how many allocations must succeed before the failing one. */
+    static const struct {
+        int site;
+        long fail_after;
+    } sites[] = {
+        { 1, 0 },  { 2, 0 },  { 3, 0 },  { 4, 1 },  { 5, 0 },  { 6, 1 },  { 7, 1 },
+        { 8, 0 },  { 9, 0 },  { 10, 1 }, { 11, 0 }, { 12, 0 }, { 13, 1 }, { 14, 0 },
+        { 15, 0 }, { 16, 1 }, { 17, 0 }, { 18, 0 }, { 19, 2 }, { 20, 0 }, { 21, 0 },
+        { 22, 0 }, { 23, 0 }, { 24, 0 }, { 25, 1 }, { 26, 1 }, { 27, 3 }, { 28, 2 },
+        { 29, 0 },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof sites / sizeof sites[0]; i++) {
+        int control = md_test_inline_alloc_site(sites[i].site, -1);
+        int failed = md_test_inline_alloc_site(sites[i].site, sites[i].fail_after);
+        md_test_fail_alloc_after(-1);
+        YAMD_CHECK_INT(control, 1);
+        YAMD_CHECK_INT(failed, 0);
+        if (control != 1 || failed != 0) {
+            yamd_test_note("inline allocation site %d, fail_after %ld: control %d, failed %d",
+                           sites[i].site, sites[i].fail_after, control, failed);
+        }
+    }
+}
+
+static void case_block_edges(void) {
+    yamd_md_options options;
+    char why[128];
+    size_t i;
+
+    yamd_md_options_typora(&options);
+
+    /* HTML block tag attribute scanning: quoted and unquoted attribute
+     * values, and the '<' / '"' / '\'' / '=' rejection inside an unquoted
+     * value (md_block.c md_scan_open_tag). */
+    {
+        static const char *const inputs[] = {
+            "<custom a=b>\n",
+            "<custom a=<x>\n",
+            "<custom a==b>\n",
+            "<custom a=\"b\">\n",
+            "<custom a='b'>\n",
+            "<custom a=\"b>\n",
+            "<custom a='b>\n",
+            "<custom a=b c>\n",
+            "<custom 1=b>\n",
+        };
+        for (i = 0; i < sizeof inputs / sizeof inputs[0]; i++) {
+            yamd_md_document *doc =
+                yamd_md_parse(inputs[i], strlen(inputs[i]), &options);
+            YAMD_CHECK(doc != NULL);
+            if (!doc) continue;
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(inputs[i]),
+                                       why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* A table is ended by a following line whose marker is not a table row. */
+    {
+        static const char *const lines[] = {
+            "# heading\n",
+            "> quote\n",
+            "<tag>\n",
+            "`code`\n",
+            "~~del~~\n",
+            "***\n",
+            "- item\n",
+            "* item\n",
+            "_ item\n",
+            "1. one\n",
+            "1) one\n",
+        };
+        for (i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+            const char *text = "| a | b |\n| - | - |\n| 1 | 2 |\n";
+            size_t tlen = strlen(text);
+            char *full = (char *)malloc(tlen + strlen(lines[i]) + 1);
+            yamd_md_document *doc;
+            YAMD_CHECK(full != NULL);
+            if (!full) continue;
+            memcpy(full, text, tlen);
+            memcpy(full + tlen, lines[i], strlen(lines[i]) + 1);
+            doc = yamd_md_parse(full, tlen + strlen(lines[i]), &options);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_TABLE) != NULL);
+                YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc),
+                                           tlen + strlen(lines[i]), why, sizeof why));
+                yamd_md_free(doc);
+            }
+            free(full);
+        }
+    }
+
+    /* A thematic break after a table closes the table at the last row. */
+    {
+        const char *text = "| a | b |\n| - | - |\n| 1 | 2 |\n***\n";
+        size_t tlen = strlen("| a | b |\n| - | - |\n| 1 | 2 |\n");
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            const yamd_md_node *table =
+                md_find_type(yamd_md_root_const(doc), YAMD_MD_TABLE);
+            YAMD_CHECK(table != NULL);
+            if (table) {
+                YAMD_CHECK_INT((long long)table->end <= (long long)tlen, 1);
+                if ((long long)table->end > (long long)tlen) {
+                    yamd_test_note("table end %llu past the thematic break at %llu",
+                                   (unsigned long long)table->end,
+                                   (unsigned long long)tlen);
+                }
+            }
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_THEMATIC_BREAK) != NULL);
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(text), why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* '***x' is not a thematic break: the marker count reaches 3 but the scan
+     * does not reach the line end, so the k >= line_end half of the guard is
+     * false and the table keeps the line. Pinning this keeps the && -> ||
+     * mutation observable. */
+    {
+        const char *text = "| a | b |\n| - | - |\n| 1 | 2 |\n***x\n";
+        size_t tlen = strlen("| a | b |\n| - | - |\n| 1 | 2 |\n");
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            const yamd_md_node *table =
+                md_find_type(yamd_md_root_const(doc), YAMD_MD_TABLE);
+            YAMD_CHECK(table != NULL);
+            if (table) {
+                YAMD_CHECK_INT((long long)table->end > (long long)tlen, 1);
+                if ((long long)table->end <= (long long)tlen) {
+                    yamd_test_note("table end %llu did not absorb '***x' at %llu",
+                                   (unsigned long long)table->end,
+                                   (unsigned long long)tlen);
+                }
+            }
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_PARAGRAPH) == NULL);
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(text), why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* Front matter start rejected by a non-blank character after '---'. */
+    {
+        const char *text = "---x\n# H\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_FRONT_MATTER) == NULL);
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(text), why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* yamd_md_parse / yamd_md_dump null guards. */
+    {
+        yamd_md_buf buf;
+        YAMD_CHECK(yamd_md_parse(NULL, 5, &options) == NULL);
+        yamd_md_buf_init(&buf);
+        yamd_md_dump(NULL, &buf);
+        yamd_md_buf_free(&buf);
+    }
+
+    /* A table is ended by a following ordered-list marker (digit + ./)). */
+    {
+        const char *text = "| a | b |\n| - | - |\n| 1 | 2 |\n1. one\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_TABLE) != NULL);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LIST) != NULL);
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(text), why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* Trailing whitespace after a block-start marker. */
+    {
+        static const char *const inputs[] = {
+            "---\ntitle: x\n---   \n# H\n",
+            "$$  \na^2\n$$\n",
+            "[TOC]  \n",
+        };
+        for (i = 0; i < sizeof inputs / sizeof inputs[0]; i++) {
+            yamd_md_document *doc =
+                yamd_md_parse(inputs[i], strlen(inputs[i]), &options);
+            YAMD_CHECK(doc != NULL);
+            if (!doc) continue;
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(inputs[i]),
+                                       why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* Code fence info strings: trailing whitespace and unknown words. */
+    {
+        static const char *const inputs[] = {
+            "```mermaid \ngraph TD; A-->B;\n```\n",
+            "```flow\tst=>start\n```\n",
+            "```python\nprint(1)\n```\n",
+            "```unknown\ntext\n```\n",
+        };
+        for (i = 0; i < sizeof inputs / sizeof inputs[0]; i++) {
+            yamd_md_document *doc =
+                yamd_md_parse(inputs[i], strlen(inputs[i]), &options);
+            YAMD_CHECK(doc != NULL);
+            if (!doc) continue;
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), strlen(inputs[i]),
+                                       why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
+    /* yamd_md_update input guards. */
+    {
+        yamd_md_document *doc = yamd_md_parse("# a\n", 4, &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK_INT(yamd_md_update(NULL, "x", 1, 0, 0), 0);
+            YAMD_CHECK_INT(yamd_md_update(doc, NULL, 1, 0, 0), 0);
+            YAMD_CHECK_INT(yamd_md_update(doc, "x", 1, 5, 2), 0);
+            YAMD_CHECK_INT(yamd_md_update(doc, "# a\n", 4, 0, 4), 1);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* toc / footnotes force a document-wide full reparse. */
+    {
+        yamd_md_options gfm;
+        yamd_md_options_gfm(&gfm);
+        gfm.toc = 1;
+        {
+            yamd_md_document *doc = yamd_md_parse("# a\n", 4, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK_INT(yamd_md_update(doc, "# a\n", 4, 0, 0), 1);
+                yamd_md_free(doc);
+            }
+        }
+        gfm.toc = 0;
+        gfm.footnotes = 1;
+        {
+            yamd_md_document *doc = yamd_md_parse("# a\n", 4, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK_INT(yamd_md_update(doc, "# a\n", 4, 0, 0), 1);
+                yamd_md_free(doc);
+            }
+        }
+    }
+
+    /* A long document with no top-level block takes the full-reparse path
+     * through the first-child guard; a truncated document does too. */
+    {
+        yamd_md_options gfm;
+        yamd_md_options_gfm(&gfm);
+        char *blank = (char *)malloc(1100);
+        yamd_md_document *doc;
+        YAMD_CHECK(blank != NULL);
+        if (blank) {
+            memset(blank, ' ', 1100);
+            doc = yamd_md_parse(blank, 1100, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK_INT(yamd_md_update(doc, blank, 1100, 0, 0), 1);
+                yamd_md_free(doc);
+            }
+            free(blank);
+        }
+    }
+    {
+        yamd_md_options gfm;
+        yamd_md_options_gfm(&gfm);
+        char *text = (char *)malloc(200u * 420u);
+        yamd_md_document *doc;
+        size_t len = 0;
+        size_t k, d;
+        YAMD_CHECK(text != NULL);
+        if (text) {
+            for (k = 0; k < 200; k++) {
+                for (d = 0; d < k; d++) {
+                    text[len++] = ' ';
+                    text[len++] = ' ';
+                }
+                text[len++] = '-';
+                text[len++] = ' ';
+                text[len++] = 'x';
+                text[len++] = '\n';
+            }
+            doc = yamd_md_parse(text, len, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_truncated(doc) != 0);
+                YAMD_CHECK_INT(yamd_md_update(doc, text, len, 0, 0), 1);
+                yamd_md_free(doc);
+            }
+            free(text);
+        }
+    }
+}
+
+static void case_inline_guard_edges(void) {
+    /* The inline handlers must report "not handled" (0) for these degenerate
+     * inputs; the white-box probe returns the handler's own result so a flipped
+     * 0/1 cannot hide behind the document-level parse. */
+    {
+        static const int sites[] = { 1, 2, 3, 4, 5 };
+        size_t i;
+        for (i = 0; i < sizeof sites / sizeof sites[0]; i++) {
+            int rc = md_test_inline_guard_site(sites[i]);
+            YAMD_CHECK_INT(rc, 0);
+            if (rc != 0) yamd_test_note("inline guard site %d returned %d", sites[i], rc);
+        }
+    }
+
+    /* An entity with an empty name (&;) ends the extended-autolink scan, so the
+     * link keeps only the part before it. */
+    {
+        const char *text = "http://x&;y\n";
+        yamd_md_options options;
+        yamd_md_document *doc;
+        const yamd_md_node *link;
+        yamd_md_options_typora(&options);
+        doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            link = md_find_type(yamd_md_root_const(doc), YAMD_MD_LINK);
+            YAMD_CHECK(link != NULL);
+            if (link) YAMD_CHECK_STR(link->url, "http://x");
+            yamd_md_free(doc);
+        }
+    }
+}
+
 static void case_front_matter(void) {
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
@@ -1113,6 +1456,8 @@ static void case_tree_shape(void) {
     doc = yamd_md_parse(text, strlen(text), &options);
     YAMD_CHECK(doc != NULL);
     if (!doc) return;
+    /* 可变与只读访问器必须指向同一个根。 */
+    YAMD_CHECK(yamd_md_root(doc) == yamd_md_root_const(doc));
     node = yamd_md_root_const(doc)->first_child;
     YAMD_CHECK(node && node->type == YAMD_MD_HEADING);
     if (node) YAMD_CHECK_INT(node->level, 1);
@@ -1182,6 +1527,52 @@ static void case_complexity_limit(void) {
     }
     free(text);
 
+    /* 截断文档的增量更新：把超长行换成短文本后，尾部必须一起被解析出来，
+     * 增量结果要与全量解析逐字节一致（截断状态不能成为跳过全量的理由）。 */
+    {
+        const char *head = "para\n\n";
+        size_t head_len = strlen(head);
+        size_t long_len = (1u << 20) + 16u;
+        size_t old_len = head_len + long_len + 1u;
+        const char *short_text = "pa\n\nshort\n";
+        size_t short_len = strlen(short_text);
+        char *old_text = (char *)malloc(old_len + 1);
+        yamd_md_document *inc = NULL;
+        yamd_md_document *full = NULL;
+        yamd_md_buf t1, t2;
+        YAMD_CHECK(old_text != NULL);
+        if (old_text) {
+            memcpy(old_text, head, head_len);
+            memset(old_text + head_len, 'a', long_len);
+            old_text[old_len - 1] = '\n';
+            old_text[old_len] = '\0';
+            inc = yamd_md_parse(old_text, old_len, &options);
+            full = yamd_md_parse(short_text, short_len, &options);
+            YAMD_CHECK(inc != NULL && full != NULL);
+            YAMD_CHECK(inc && yamd_md_truncated(inc) != 0);
+            if (inc && full) {
+                int same;
+                YAMD_CHECK(yamd_md_update(inc, short_text, short_len, 2, old_len) == 1);
+                yamd_md_buf_init(&t1);
+                yamd_md_buf_init(&t2);
+                yamd_md_dump(inc, &t1);
+                yamd_md_dump(full, &t2);
+                same = strcmp(t1.data ? t1.data : "", t2.data ? t2.data : "") == 0;
+                YAMD_CHECK(same);
+                if (!same) {
+                    yamd_test_note("截断文档更新后与全量不一致\n"
+                                   "--- incremental ---\n%s--- full ---\n%s",
+                                   t1.data ? t1.data : "", t2.data ? t2.data : "");
+                }
+                yamd_md_buf_free(&t1);
+                yamd_md_buf_free(&t2);
+            }
+            yamd_md_free(inc);
+            yamd_md_free(full);
+            free(old_text);
+        }
+    }
+
     doc = yamd_md_parse("# ok\n", 5, &options);
     YAMD_CHECK(doc != NULL);
     if (doc) {
@@ -1229,6 +1620,940 @@ static void case_option_matrix(void) {
     }
 }
 
+/* ---- 覆盖补强（2026-12-12）：md.c 工具函数、锚点与更新路径 ---- */
+
+static void case_utf8_decode_edges(void) {
+    static const struct {
+        const char *bytes;
+        size_t len;
+        size_t want_len;
+        unsigned int want_cp;
+    } cases[] = {
+        { "", 0, 0, 0 },                 /* 空输入 */
+        { "A", 1, 1, 'A' },
+        { "\xC2\xA2", 2, 2, 0xA2 },      /* 两字节最小值 */
+        { "\xC0\x80", 2, 0, 0 },         /* 两字节 overlong */
+        { "\xE0\x80\x80", 3, 0, 0 },     /* 三字节 overlong */
+        { "\xF0\x80\x80\x80", 4, 0, 0 }, /* 四字节 overlong */
+        { "\xE0\xA0\x80", 3, 3, 0x800 },
+        { "\xED\xA0\x80", 3, 0, 0 },     /* UTF-16 代理区下界 */
+        { "\xED\xBF\xBF", 3, 0, 0 },     /* 代理区上界 0xDFFF */
+        { "\xF4\x90\x80\x80", 4, 0, 0 }, /* 超过 U+10FFFF */
+        { "\xF4\x8F\xBF\xBF", 4, 4, 0x10FFFF },
+        { "\x80", 1, 0, 0 },             /* 孤立续字节 */
+        { "\xE0\xA0", 2, 0, 0 },         /* 截断序列 */
+        { "\xE0\x20\x80", 3, 0, 0 },     /* 续字节位置错误 */
+        { "\xF8\x88\x80\x80", 4, 0, 0 }, /* 非法首字节 */
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        unsigned int cp = 0xFFFFFFFFu;
+        size_t got = md_utf8_decode(cases[i].bytes, cases[i].len, &cp);
+        YAMD_CHECK_INT((long long)got, (long long)cases[i].want_len);
+        if (cases[i].want_len != 0) {
+            YAMD_CHECK_INT((long long)cp, (long long)cases[i].want_cp);
+        }
+    }
+}
+
+static void case_buf_alloc_edges(void) {
+    yamd_md_buf buf;
+
+    md_test_fail_alloc_after(-1);
+    md_test_fail_realloc_after(-1);
+
+    /* 注入计数用尽后必须恢复成功：每次 append 都从一个空缓冲区开始，
+     * 保证每条语句都要扩容、都会经过注入检查。 */
+    yamd_md_buf_init(&buf);
+    md_test_fail_alloc_after(1);
+    YAMD_CHECK_INT(yamd_md_buf_append(&buf, "abcd", 4), 1);
+    yamd_md_buf_free(&buf);
+    YAMD_CHECK_INT(yamd_md_buf_append(&buf, "abcd", 4), 0);
+    md_test_fail_alloc_after(-1);
+    yamd_md_buf_free(&buf);
+
+    /* 注入点只在第 N 次分配之后才失败：远大于实际分配次数的 N 必须成功。 */
+    {
+        yamd_md_options options;
+        yamd_md_document *doc;
+        md_test_fail_alloc_after(600);
+        yamd_md_options_typora(&options);
+        doc = yamd_md_parse("# a\n\npara\n", 11, &options);
+        YAMD_CHECK(doc != NULL);
+        yamd_md_free(doc);
+        md_test_fail_alloc_after(-1);
+    }
+
+    /* realloc 扩容失败：返回 0 而不是把 NULL 当作新缓冲区继续写。 */
+    yamd_md_buf_init(&buf);
+    md_test_fail_realloc_after(0);
+    YAMD_CHECK_INT(yamd_md_buf_append(&buf, "abcd", 4), 0);
+    md_test_fail_realloc_after(-1);
+    yamd_md_buf_free(&buf);
+    YAMD_CHECK_INT(yamd_md_buf_append(&buf, "abcd", 4), 1);
+    yamd_md_buf_free(&buf);
+
+    /* HTML 转义：替换分支与普通分支都把失败传出去，成功路径返回 1。 */
+    yamd_md_buf_init(&buf);
+    md_test_fail_alloc_after(0);
+    YAMD_CHECK_INT(md_buf_put_escaped_html(&buf, "&x", 2), 0);
+    md_test_fail_alloc_after(-1);
+    yamd_md_buf_free(&buf);
+    md_test_fail_alloc_after(0);
+    YAMD_CHECK_INT(md_buf_put_escaped_html(&buf, "x", 1), 0);
+    md_test_fail_alloc_after(-1);
+    yamd_md_buf_free(&buf);
+    YAMD_CHECK_INT(md_buf_put_escaped_html(&buf, "&x", 2), 1);
+    yamd_md_buf_free(&buf);
+
+    /* URL 转义：百分号编码分支和普通字符分支的失败都返回 0。 */
+    md_test_fail_alloc_after(0);
+    YAMD_CHECK_INT(md_buf_put_escaped_url(&buf, " ", 1), 0);
+    md_test_fail_alloc_after(-1);
+    yamd_md_buf_free(&buf);
+    md_test_fail_alloc_after(0);
+    YAMD_CHECK_INT(md_buf_put_escaped_url(&buf, "a b", 3), 0);
+    md_test_fail_alloc_after(-1);
+    yamd_md_buf_free(&buf);
+    YAMD_CHECK_INT(md_buf_put_escaped_url(&buf, "a b", 3), 1);
+    yamd_md_buf_free(&buf);
+}
+
+static void case_heading_anchor_edges(void) {
+    static const struct {
+        const char *markdown;
+        const char *anchor;
+    } cases[] = {
+        { "# Hello\n", "hello" },
+        { "# a `b`\n", "a-b" },            /* 代码段的文本进入锚点 */
+        { "foo\nbar\n===\n", "foo-bar" },  /* 软换行折成一个连字符 */
+        { "# --  \n", "section" },         /* 没有可用字符时退回 section */
+        { "# A\n# A\n", "a-1" },           /* 重复标题加后缀 */
+    };
+    yamd_md_options options;
+    size_t i;
+
+    yamd_md_options_typora(&options);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        yamd_md_document *doc =
+            yamd_md_parse(cases[i].markdown, strlen(cases[i].markdown), &options);
+        const yamd_md_node *heading;
+        YAMD_CHECK(doc != NULL);
+        if (!doc) continue;
+        heading = md_find_type(yamd_md_root_const(doc), YAMD_MD_HEADING);
+        YAMD_CHECK(heading != NULL);
+        if (heading) {
+            if (heading->next && heading->next->type == YAMD_MD_HEADING) {
+                heading = heading->next;
+            }
+            YAMD_CHECK_STR(heading->anchor, cases[i].anchor);
+        }
+        yamd_md_free(doc);
+    }
+
+    /* toc 关闭时不生成锚点。 */
+    {
+        yamd_md_options gfm;
+        yamd_md_document *doc;
+        const yamd_md_node *heading;
+        yamd_md_options_gfm(&gfm);
+        doc = yamd_md_parse("# Hello\n", 9, &gfm);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            heading = md_find_type(yamd_md_root_const(doc), YAMD_MD_HEADING);
+            YAMD_CHECK(heading != NULL);
+            if (heading) YAMD_CHECK(heading->anchor == NULL);
+            yamd_md_free(doc);
+        }
+    }
+}
+
+static char *md_long_document(size_t *out_len) {
+    char *text = (char *)malloc(4096);
+    size_t len = 0;
+    int i;
+    if (!text) return NULL;
+    for (i = 0; i < 60; i++) {
+        int n = snprintf(text + len, 4096 - len, "paragraph %02d text.\n\n", i);
+        if (n <= 0) break;
+        len += (size_t)n;
+    }
+    *out_len = len;
+    return text;
+}
+
+static void case_update_alloc_edges(void) {
+    yamd_md_options gfm;
+    char *text;
+    size_t len = 0;
+
+    md_test_fail_alloc_after(-1);
+    md_test_fail_realloc_after(-1);
+    yamd_md_options_gfm(&gfm);
+
+    /* 编辑范围越过旧长度：直接拒绝。 */
+    text = md_long_document(&len);
+    YAMD_CHECK(text != NULL);
+    if (text) {
+        yamd_md_document *doc = yamd_md_parse(text, len, &gfm);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK_INT(yamd_md_update(doc, text, len, 0, len + 1), 0);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 顶层块索引缺失时回退全量解析，而不是解引用空指针。 */
+    if (text) {
+        yamd_md_document *doc = yamd_md_parse(text, len, &gfm);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            free(doc->top_blocks);
+            doc->top_blocks = NULL;
+            doc->top_count = 0;
+            doc->top_cap = 0;
+            YAMD_CHECK_INT(yamd_md_update(doc, text, len, 2, 3), 1);
+            YAMD_CHECK(doc->top_count > 0);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 索引指针为空但计数不为零（内部状态不一致）：同样只能回退全量解析。 */
+    if (text) {
+        yamd_md_document *doc = yamd_md_parse(text, len, &gfm);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            free(doc->top_blocks);
+            doc->top_blocks = NULL;
+            doc->top_count = 3;
+            doc->top_cap = 3;
+            YAMD_CHECK_INT(yamd_md_update(doc, text, len, 2, 3), 1);
+            YAMD_CHECK(doc->top_count > 0);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 源缓冲区需要扩容而 realloc 失败：返回 0。 */
+    if (text) {
+        char *longer = (char *)malloc(len + 32);
+        yamd_md_document *doc;
+        YAMD_CHECK(longer != NULL);
+        if (longer) {
+            memcpy(longer, text, len);
+            memset(longer + len, 'x', 16);
+            longer[len + 16] = '\n';
+            doc = yamd_md_parse(text, len, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                md_test_fail_realloc_after(0);
+                YAMD_CHECK_INT(yamd_md_update(doc, longer, len + 17, 2, 3), 0);
+                md_test_fail_realloc_after(-1);
+                yamd_md_free(doc);
+            }
+            free(longer);
+        }
+    }
+
+    /* toc 文档的更新走全量重解析；分配失败时返回 0。 */
+    if (text) {
+        yamd_md_options toc;
+        yamd_md_document *doc;
+        yamd_md_options_typora(&toc);
+        toc.toc = 1;
+        doc = yamd_md_parse(text, len, &toc);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            md_test_fail_alloc_after(0);
+            YAMD_CHECK_INT(yamd_md_update(doc, text, len, 2, 3), 0);
+            md_test_fail_alloc_after(-1);
+            yamd_md_free(doc);
+        }
+    }
+    free(text);
+}
+
+static void case_block_guard_sites(void) {
+    static const struct {
+        int site;
+        int want;
+    } sites[] = {
+        { 1, -1 },  /* md_peek_at 在行尾返回 -1 */
+        { 2, 0 },   /* md_info_is：信息串短于关键字 */
+        { 3, 0 },   /* md_starts_ci：切片在关键字中途结束 */
+        { 4, 1 },
+        { 5, 0 },   /* md_contains 空关键字 */
+        { 6, 0 },   /* md_contains_ci 空关键字 */
+        { 7, 0 },   /* md_tag_name_end：起点在末尾 */
+        { 8, 0 },   /* md_tag_name_end：首字符不是字母 */
+        { 9, 0 },   /* <1 没有标签名 */
+        { 10, 0 },  /* <a␠ 截断 */
+        { 11, 0 },  /* <a! 名字后没有空白也没有 > */
+        { 12, 0 },  /* <a href= 截断 */
+        { 13, 0 },  /* <a href="x 引号未闭合 */
+        { 14, 0 },  /* <a href='x 引号未闭合 */
+        { 15, 10 }, /* <a href=x> 完整标签 */
+        { 16, 0 },  /* </ 截断 */
+        { 17, 0 },  /* </a 截断 */
+        { 18, 4 },  /* </a> 完整标签 */
+        { 19, 20 }, /* 段间空隙：映射到下一段的源起点 */
+        { 20, 10 }, /* 段边界处的续段 */
+        { 21, 0 },  /* md_add_seg 扩容失败 */
+        { 22, 0 },  /* 表格段数组扩容失败 */
+        { 23, 18 }, /* 连续段合并：1 段、长度 2 */
+        { 24, 36 }, /* 源位置不连续：2 段，第二段源起点 4 */
+        { 25, 1 },  /* 代码段里的管道不拆格 */
+        { 26, 0 },  /* md_add_line：行字节缓冲区扩容失败 */
+        { 27, 0 },  /* md_add_line：行字节段扩容失败 */
+        { 28, 0 },  /* md_add_line：部分消费制表符的空格段失败 */
+        { 29, 0 },  /* md_add_line：换行符段扩容失败 */
+        { 30, 1 },  /* 表格行：16 次注入都必须报告失败 */
+        { 31, 0 },  /* <a> 的切片上界停在 '>' 之前 */
+        { 32, 0 },  /* md_info_is：info 为 NULL 且长度非 0 */
+        { 33, 1 },  /* md_add_seg：长度 0 视为成功 */
+        { 34, 0 },  /* md_ends_with_blank_line：空节点 */
+        { 35, 0 },  /* type 1 的 12 字节标签名越过缓冲区上界 */
+        { 36, 0 },  /* type 1 的 12 字节标签名，正文无闭合标签 */
+        { 37, 0 },  /* type 6 的 HTML 块没有闭合标签 */
+        { 38, 1 },  /* 未知开放节点类型按可继续处理 */
+        { 39, 0 },  /* md_starts_ci：切片上界落在下一个字面量字符上 */
+        { 40, 0 },  /* 分隔行没有竖线，不是表格 */
+        { 41, 1 },  /* 空白行结束表格 */
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof sites / sizeof sites[0]; i++) {
+        int got = md_test_block_guard_site(sites[i].site);
+        YAMD_CHECK_INT(got, sites[i].want);
+        if (got != sites[i].want) {
+            yamd_test_note("block guard site %d expected %d, got %d", sites[i].site,
+                           sites[i].want, got);
+        }
+    }
+    md_test_fail_alloc_after(-1);
+    md_test_fail_realloc_after(-1);
+}
+
+/* 容器关系是一个类型区间的判定：文档/引用/列表项接受 [BLOCK_QUOTE,
+ * TABLE_CELL] 的块级子节点，列表只接受 ITEM，其余容器一律不接受。逐对
+ * 覆盖整个枚举，边界两端各差一个值都会被发现。 */
+static int md_expected_contain(int parent, int child) {
+    switch (parent) {
+    case YAMD_MD_DOCUMENT:
+    case YAMD_MD_BLOCK_QUOTE:
+    case YAMD_MD_ITEM:
+        return child >= YAMD_MD_BLOCK_QUOTE && child <= YAMD_MD_TABLE_CELL;
+    case YAMD_MD_LIST:
+        return child == YAMD_MD_ITEM;
+    default:
+        return 0;
+    }
+}
+
+static void case_can_contain_matrix(void) {
+    int parent;
+    int child;
+    int bad = 0;
+
+    for (parent = YAMD_MD_DOCUMENT; parent <= YAMD_MD_IMAGE; parent++) {
+        for (child = YAMD_MD_DOCUMENT; child <= YAMD_MD_IMAGE; child++) {
+            int got = md_test_can_contain(parent, child);
+            int want = md_expected_contain(parent, child);
+            if (got != want) {
+                bad++;
+                yamd_test_note("can_contain(%d, %d) expected %d, got %d", parent, child, want, got);
+            }
+        }
+    }
+    YAMD_CHECK(bad == 0);
+}
+
+/* ---- 增量更新必须与全量解析不可区分 ---- */
+
+/* '@' 标记编辑位置：一个标记是插入点，两个标记之间是删除区间。标记本身
+ * 不属于文档，构造时剔除。 */
+static char *md_marked_document(const char *core, size_t *out_len, size_t *marks, int *mark_count) {
+    char *out = (char *)malloc(strlen(core) + 1);
+    size_t len = 0;
+    int m = 0;
+    const char *p;
+
+    if (!out) return NULL;
+    for (p = core; *p; p++) {
+        if (*p == '@') {
+            if (m < 2) marks[m] = len;
+            m++;
+            continue;
+        }
+        out[len++] = *p;
+    }
+    out[len] = '\0';
+    *out_len = len;
+    *mark_count = m;
+    return out;
+}
+
+/* 尾部补足普通段落，让文档越过增量路径的 1024 字节门槛。 */
+static char *md_padded_document(const char *core, size_t *out_len) {
+    size_t core_len = strlen(core);
+    size_t cap = core_len + 64u * 48u + 1u;
+    char *text = (char *)malloc(cap);
+    size_t len = core_len;
+    int i;
+
+    if (!text) return NULL;
+    memcpy(text, core, core_len);
+    for (i = 0; i < 60 && len + 48 < cap; i++) {
+        int n = snprintf(text + len, cap - len, "filler paragraph %02d keeps the region long.\n\n", i);
+        if (n <= 0) break;
+        len += (size_t)n;
+    }
+    text[len] = '\0';
+    *out_len = len;
+    return text;
+}
+
+static int md_update_matches_full_parse(const char *core, const char *insert, const char *what,
+                                        const yamd_md_options *options) {
+    size_t core_len = 0, old_len = 0, new_len = 0, ins_len = strlen(insert);
+    size_t marks[2] = { 0, 0 };
+    int mark_count = 0;
+    size_t edit_start, edit_end;
+    char *clean = md_marked_document(core, &core_len, marks, &mark_count);
+    char *old_text = NULL, *new_text = NULL;
+    yamd_md_document *inc = NULL, *full = NULL;
+    yamd_md_buf inc_tree, full_tree, inc_html, full_html;
+    int ok = 0;
+
+    if (!clean || mark_count < 1 || mark_count > 2) {
+        free(clean);
+        return 0;
+    }
+    old_text = md_padded_document(clean, &old_len);
+    free(clean);
+    if (!old_text) return 0;
+    edit_start = marks[0];
+    edit_end = mark_count == 2 ? marks[1] : marks[0];
+    new_text = (char *)malloc(old_len + ins_len + 1);
+    yamd_md_buf_init(&inc_tree);
+    yamd_md_buf_init(&full_tree);
+    yamd_md_buf_init(&inc_html);
+    yamd_md_buf_init(&full_html);
+    if (!new_text) {
+        free(old_text);
+        return 0;
+    }
+    memcpy(new_text, old_text, edit_start);
+    memcpy(new_text + edit_start, insert, ins_len);
+    memcpy(new_text + edit_start + ins_len, old_text + edit_end, old_len - edit_end);
+    new_len = old_len - (edit_end - edit_start) + ins_len;
+    new_text[new_len] = '\0';
+
+    inc = yamd_md_parse(old_text, old_len, options);
+    full = yamd_md_parse(new_text, new_len, options);
+    if (!inc || !full) goto done;
+    if (!yamd_md_update(inc, new_text, new_len, edit_start, edit_end)) {
+        YAMD_CHECK(0);
+        yamd_test_note("%s：增量更新报告失败", what);
+        goto done;
+    }
+    yamd_md_dump(inc, &inc_tree);
+    yamd_md_dump(full, &full_tree);
+    yamd_md_render_html(inc, &inc_html);
+    yamd_md_render_html(full, &full_html);
+    ok = strcmp(inc_tree.data ? inc_tree.data : "", full_tree.data ? full_tree.data : "") == 0 &&
+         strcmp(inc_html.data ? inc_html.data : "", full_html.data ? full_html.data : "") == 0;
+    YAMD_CHECK(ok);
+    if (!ok) {
+        yamd_test_note("%s\n--- new text (first 240 bytes) ---\n%.240s\n"
+                       "--- incremental tree ---\n%s--- full tree ---\n%s"
+                       "--- incremental html ---\n%s--- full html ---\n%s",
+                       what, new_text,
+                       inc_tree.data ? inc_tree.data : "", full_tree.data ? full_tree.data : "",
+                       inc_html.data ? inc_html.data : "", full_html.data ? full_html.data : "");
+    }
+
+done:
+    yamd_md_buf_free(&inc_tree);
+    yamd_md_buf_free(&full_tree);
+    yamd_md_buf_free(&inc_html);
+    yamd_md_buf_free(&full_html);
+    yamd_md_free(inc);
+    yamd_md_free(full);
+    free(old_text);
+    free(new_text);
+    return ok;
+}
+
+static void case_update_differential(void) {
+    static const struct {
+        const char *core;
+        const char *insert;
+        int typora;
+        const char *what;
+    } cases[] = {
+        { "@alpha\n\nbeta\n\ngamma\n\n", "# h\n\n", 0, "文首插入标题" },
+        { "@alpha\n\n@beta\n\ngamma\n\n", "", 0, "删除首段" },
+        { "alp@ha\n\nbeta\n\n", "XY", 0, "词内插入" },
+        { "alpha\n\n@beta\n\n", "inserted\n\n", 0, "块边界插入" },
+        { "alpha\n\nbeta\n\n@", "tail\n\n", 0, "文末追加" },
+        { "alpha\n\n@# b\n\nbeta\n\n", "", 0, "删除中间标题" },
+        { "```\nco@de\n```\n\ntail\n\n", "re\n", 0, "围栏代码内部插入" },
+        { "@```\ncode\n```\n\n@tail\n\n", "", 0, "删除整个围栏代码块" },
+        { "    co@de\n\ntail\n\n", "xx", 0, "缩进代码内部插入" },
+        { "| a | b |\n| - | - |@\n| c | d |\n\ntail\n\n", "\n| e | f |", 0, "表格插入数据行" },
+        { "| a | b |\n| - | - |\n| @c@ | d |\n\ntail\n\n", "", 0, "表格单元格删除" },
+        { "- a\n- b\n\n@- c\n- d\n\ntail\n\n", "\n\n", 0, "列表项之间的空行" },
+        { "> q@\n\ntail\n\n", "uote", 0, "引用行内插入" },
+        { "@---\ntitle: t\n---\n\n@p\n\n", "", 1, "删除 front matter" },
+        { "$$\nx@\n$$\n\ntail\n\n", "y", 1, "公式块内部插入" },
+        { "<div>\nx@\n</div>\n\ntail\n\n", "y", 1, "HTML 块内部插入" },
+        { "@# a\n\n@p1\n\n# a\n\np2\n\n", "", 1, "删除首个重复标题后锚点重算" },
+        { "@a[^x]\n\n@b[^x]\n\n[^x]: n\n\n", "", 1, "删除首个脚注引用" },
+        { "alpha@\n@beta\n\ngamma\n\n", " ", 0, "段落分隔符改成空格：两段并成一段" },
+        { "```\ncode\n@```@\n\ntail\n\n", "~~~", 0, "围栏字符改变：代码块吞掉后续段落" },
+        { "<!--\nx\n@-->@\n\ntail\n\n", "--!>", 0, "注释终止符改变：HTML 块吞掉后续段落" },
+        { "$$\nx\n@$$@\n\ntail\n\n", "!!", 1, "公式终止符改变：公式块吞掉后续段落" },
+        { "| a | b |\n| @-@ | - |\n| c | d |\n\ntail\n\n", "x", 0, "分隔行不再是分隔行：表格退回段落" },
+    };
+    yamd_md_options gfm, typora;
+    size_t i;
+
+    yamd_md_options_gfm(&gfm);
+    yamd_md_options_typora(&typora);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        md_update_matches_full_parse(cases[i].core, cases[i].insert,
+                                     cases[i].what, cases[i].typora ? &typora : &gfm);
+    }
+}
+
+static void case_marker_indent_edges(void) {
+    static const struct {
+        const char *markdown;
+        yamd_md_type absent;
+    } indented[] = {
+        { "    ---\n    a: 1\n    ---\n", YAMD_MD_FRONT_MATTER },
+        { "    $$\n", YAMD_MD_MATH_BLOCK },
+        { "    [TOC]\n", YAMD_MD_TOC },
+        { "    [^a]: x\n", YAMD_MD_FOOTNOTE_DEF },
+        { "    - x\n", YAMD_MD_LIST },
+    };
+    yamd_md_options options;
+    char why[128];
+    size_t i;
+
+    yamd_md_options_typora(&options);
+    for (i = 0; i < sizeof indented / sizeof indented[0]; i++) {
+        size_t len = strlen(indented[i].markdown);
+        yamd_md_document *doc = yamd_md_parse(indented[i].markdown, len, &options);
+        const yamd_md_node *root;
+        YAMD_CHECK(doc != NULL);
+        if (!doc) continue;
+        root = yamd_md_root_const(doc);
+        YAMD_CHECK(md_find_type(root, indented[i].absent) == NULL);
+        YAMD_CHECK(root && root->first_child &&
+                   root->first_child->type == YAMD_MD_CODE_BLOCK);
+        YAMD_CHECK(md_check_ranges(root, len, why, sizeof why));
+        yamd_md_free(doc);
+    }
+
+    /* 扩展关闭时，块起始标记不应被识别。 */
+    {
+        yamd_md_options gfm;
+        yamd_md_options_gfm(&gfm);
+        {
+            yamd_md_document *doc = yamd_md_parse("$$\n", 3, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_MATH_BLOCK) == NULL);
+                yamd_md_free(doc);
+            }
+        }
+        {
+            yamd_md_document *doc = yamd_md_parse("[^a]: x\n", 9, &gfm);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(md_find_type(yamd_md_root_const(doc),
+                                        YAMD_MD_FOOTNOTE_DEF) == NULL);
+                yamd_md_free(doc);
+            }
+        }
+    }
+
+    /* 标记后还有内容：不是块起始。 */
+    {
+        static const char *const inputs[] = { "$$ x\n", "[TOC] x\n", "1234567890. x\n" };
+        for (i = 0; i < sizeof inputs / sizeof inputs[0]; i++) {
+            yamd_md_document *doc =
+                yamd_md_parse(inputs[i], strlen(inputs[i]), &options);
+            const yamd_md_node *root;
+            YAMD_CHECK(doc != NULL);
+            if (!doc) continue;
+            root = yamd_md_root_const(doc);
+            YAMD_CHECK(md_find_type(root, YAMD_MD_MATH_BLOCK) == NULL);
+            YAMD_CHECK(md_find_type(root, YAMD_MD_TOC) == NULL);
+            YAMD_CHECK(md_find_type(root, YAMD_MD_LIST) == NULL);
+            YAMD_CHECK(root && root->first_child &&
+                       root->first_child->type == YAMD_MD_PARAGRAPH);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 有序列表不能打断段落；四位缩进的标记属于代码块。 */
+    {
+        yamd_md_document *doc = yamd_md_parse("x\n3. y\n", 7, &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LIST) == NULL);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 空行不会在列表里造出空段落。 */
+    {
+        const char *text = "- a\n\n- b\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        const yamd_md_node *list;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            const yamd_md_node *child;
+            int items = 0, others = 0;
+            list = md_find_type(yamd_md_root_const(doc), YAMD_MD_LIST);
+            YAMD_CHECK(list != NULL);
+            for (child = list ? list->first_child : NULL; child; child = child->next) {
+                if (child->type == YAMD_MD_ITEM) items++;
+                else others++;
+            }
+            YAMD_CHECK_INT(items, 2);
+            YAMD_CHECK_INT(others, 0);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 空行结束脚注定义，不会把后面的段落吞进去。 */
+    {
+        const char *text = "[^a]: x\n\ny\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        const yamd_md_node *def;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            def = md_find_type(yamd_md_root_const(doc), YAMD_MD_FOOTNOTE_DEF);
+            YAMD_CHECK(def != NULL);
+            if (def) YAMD_CHECK_INT((long long)def->end, 9);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_PARAGRAPH) != NULL);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* Front matter 只能在第一行开始；短横线行 '--' 不是结束标记。 */
+    {
+        const char *text = "\n---\na: 1\n---\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_FRONT_MATTER) == NULL);
+            yamd_md_free(doc);
+        }
+    }
+    {
+        const char *text = "---\ntitle: x\n--\nbody\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        const yamd_md_node *front;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            front = md_find_type(yamd_md_root_const(doc), YAMD_MD_FRONT_MATTER);
+            YAMD_CHECK(front != NULL);
+            if (front) YAMD_CHECK_INT((long long)front->end, (long long)strlen(text));
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_PARAGRAPH) == NULL);
+            yamd_md_free(doc);
+        }
+    }
+}
+
+static void case_table_syntax_edges(void) {
+    yamd_md_options options;
+    static const struct {
+        const char *markdown;
+        int want_table;
+        const char *what;
+    } cases[] = {
+        { "`a|b`\n| - |\n", 1, "代码段里的管道不拆格" },
+        { "| a |\n| -x |\n", 0, "分隔行里有非短横线字符" },
+        { "| a |\n| - |\n- x\n", 1, "无序列表行结束表格（表格保留）" },
+        { "| a |\n| - |\n    - x\n", 1, "四位缩进的行被表格吸收" },
+        { "a | b\n    - | -\n", 0, "四位缩进的分隔行不构成表格" },
+        { "a\nb\n| - |\n", 0, "表头不能跨行" },
+        { "a\n|-|-|\n", 0, "表头与分隔行列数不一致" },
+    };
+    size_t i;
+
+    yamd_md_options_typora(&options);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        size_t len = strlen(cases[i].markdown);
+        yamd_md_document *doc = yamd_md_parse(cases[i].markdown, len, &options);
+        const yamd_md_node *table;
+        YAMD_CHECK(doc != NULL);
+        if (!doc) continue;
+        table = md_find_type(yamd_md_root_const(doc), YAMD_MD_TABLE);
+        YAMD_CHECK_INT(table != NULL, cases[i].want_table);
+        if (i == 2) {
+            /* 列表行被识别为新块：表格在下一条列表行之前结束。 */
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_LIST) != NULL);
+            if (table) YAMD_CHECK_INT((long long)table->end, 12);
+        }
+        if (i == 3 && table) {
+            /* '    - x' 不是表格行的终止条件：整份文档属于表格。 */
+            YAMD_CHECK_INT((long long)table->end, (long long)len);
+        }
+        yamd_md_free(doc);
+    }
+
+    /* 表头与分隔行列数不一致：分隔行必须继续交给后续块判定。这里它是一行
+     * 无序列表，所以结果是一个段落加一个列表，而不是被表格尝试吞掉。 */
+    {
+        const char *text = "a\n- | -\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            const yamd_md_node *first = yamd_md_root_const(doc)->first_child;
+            YAMD_CHECK(first != NULL);
+            YAMD_CHECK(first && first->type == YAMD_MD_PARAGRAPH);
+            YAMD_CHECK(first && first->next && first->next->type == YAMD_MD_LIST);
+            YAMD_CHECK(first && first->next && first->next->next == NULL);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_TABLE) == NULL);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 表头与分隔行列数不一致且没有别的块匹配：整段退化成普通段落，只有一行
+     * 顶层节点，并且必须渲染出内容（不能悄悄产出空 HTML）。 */
+    {
+        static const char *const texts[] = { "| a | b |\n| - |\n", "| a |\n| - | - |\n" };
+        size_t k;
+        for (k = 0; k < sizeof texts / sizeof texts[0]; k++) {
+            yamd_md_document *doc = yamd_md_parse(texts[k], strlen(texts[k]), &options);
+            const yamd_md_node *first;
+            yamd_md_buf html;
+            YAMD_CHECK(doc != NULL);
+            if (!doc) continue;
+            first = yamd_md_root_const(doc)->first_child;
+            YAMD_CHECK(first != NULL);
+            YAMD_CHECK(first && first->next == NULL);
+            YAMD_CHECK(first && first->type == YAMD_MD_PARAGRAPH);
+            yamd_md_buf_init(&html);
+            yamd_md_render_html(doc, &html);
+            YAMD_CHECK(html.len > 0);
+            YAMD_CHECK(html.data && strstr(html.data, "<p>") != NULL);
+            yamd_md_buf_free(&html);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* CDATA 块的结束标记也会结束 HTML 块。 */
+    {
+        const char *text = "<![CDATA[a]]>\nb\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        const yamd_md_node *html;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            html = md_find_type(yamd_md_root_const(doc), YAMD_MD_HTML_BLOCK);
+            YAMD_CHECK(html != NULL);
+            if (html) YAMD_CHECK_INT((long long)html->end, 14);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_PARAGRAPH) != NULL);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 引用定义被吃空后，下划线行是分隔线而不是 Setext 标题。 */
+    {
+        const char *text = "[ref]: /url\n---\n";
+        yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_HEADING) == NULL);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_THEMATIC_BREAK) != NULL);
+            yamd_md_free(doc);
+        }
+    }
+}
+
+/* 打开 toc 后锚点编号是文档级状态：任何一次编辑都必须走全量重解析，
+ * 否则重复标题的后缀会停留在旧编号上。这里直接比对增量与全量解析的树和
+ * HTML（HTML 里带 id，能看见锚点。）。 */
+static void case_update_global_features(void) {
+    yamd_md_options toc_only;
+    const char *unit = "## dup\n\nbody text here\n\n";
+    size_t unit_len = strlen(unit);
+    size_t old_len = unit_len * 60;
+    char *old_text = (char *)malloc(old_len + 1);
+    char *new_text = (char *)malloc(old_len + 1);
+    yamd_md_document *inc = NULL;
+    yamd_md_document *full = NULL;
+    yamd_md_buf inc_tree, full_tree, inc_html, full_html;
+    size_t i;
+    int ok = 0;
+
+    YAMD_CHECK(old_text != NULL && new_text != NULL);
+    if (!old_text || !new_text) {
+        free(old_text);
+        free(new_text);
+        return;
+    }
+    for (i = 0; i < 60; i++) memcpy(old_text + i * unit_len, unit, unit_len);
+    old_text[old_len] = '\0';
+    memcpy(new_text, old_text + 8, old_len - 8);
+    new_text[old_len - 8] = '\0';
+
+    yamd_md_options_gfm(&toc_only);
+    toc_only.toc = 1;
+    yamd_md_buf_init(&inc_tree);
+    yamd_md_buf_init(&full_tree);
+    yamd_md_buf_init(&inc_html);
+    yamd_md_buf_init(&full_html);
+    inc = yamd_md_parse(old_text, old_len, &toc_only);
+    full = yamd_md_parse(new_text, old_len - 8, &toc_only);
+    if (!inc || !full) goto done;
+    YAMD_CHECK(yamd_md_update(inc, new_text, old_len - 8, 0, 8) == 1);
+    yamd_md_dump(inc, &inc_tree);
+    yamd_md_dump(full, &full_tree);
+    yamd_md_render_html(inc, &inc_html);
+    yamd_md_render_html(full, &full_html);
+    ok = strcmp(inc_tree.data ? inc_tree.data : "", full_tree.data ? full_tree.data : "") == 0 &&
+         strcmp(inc_html.data ? inc_html.data : "", full_html.data ? full_html.data : "") == 0;
+    YAMD_CHECK(ok);
+    if (!ok) {
+        yamd_test_note("删除首个重复标题后，增量结果必须与全量解析一致\n"
+                       "--- incremental tree ---\n%s--- full tree ---\n%s",
+                       inc_tree.data ? inc_tree.data : "",
+                       full_tree.data ? full_tree.data : "");
+    }
+
+done:
+    yamd_md_buf_free(&inc_tree);
+    yamd_md_buf_free(&full_tree);
+    yamd_md_buf_free(&inc_html);
+    yamd_md_buf_free(&full_html);
+    yamd_md_free(inc);
+    yamd_md_free(full);
+    free(old_text);
+    free(new_text);
+}
+
+/* 增量更新的两条回退路由：它们绕过后不改变产出的树，只看结果永远杀不掉，
+ * 所以断言必须落在观测量上（截断标记是否清除、更新是否真的走了全量重解析）。 */
+static void case_update_route_guards(void) {
+    yamd_md_options options;
+    const char *head = "para\n\n";
+    size_t head_len = strlen(head);
+    size_t long_len = (1u << 20) + 16u;
+    size_t old_len = head_len + long_len + 1u;
+    const char *short_text = "pa\n\nshort\n";
+    size_t short_len = strlen(short_text);
+    char *old_text = (char *)malloc(old_len + 1);
+
+    /* 用默认选项：toc/脚注/front matter 会先把更新挡到全量路径上，
+     * 这里要的是“只由截断守卫决定走不走全量”的输入。 */
+    yamd_md_options_init(&options);
+
+    YAMD_CHECK(old_text != NULL);
+    if (old_text) {
+        yamd_md_document *inc = NULL;
+        yamd_md_document *full = NULL;
+        yamd_md_buf t1, t2;
+        memcpy(old_text, head, head_len);
+        memset(old_text + head_len, 'a', long_len);
+        old_text[old_len - 1] = '\n';
+        old_text[old_len] = '\0';
+        inc = yamd_md_parse(old_text, old_len, &options);
+        full = yamd_md_parse(short_text, short_len, &options);
+        YAMD_CHECK(inc != NULL && full != NULL);
+        if (inc && full) {
+            int same;
+            YAMD_CHECK(yamd_md_truncated(inc) != 0);
+            YAMD_CHECK(yamd_md_update(inc, short_text, short_len, 2, old_len) == 1);
+            YAMD_CHECK(md_test_update_route() == MD_ROUTE_TRUNCATED);
+            /* 超长行被换成短文本后文档不再截断：增量路径会留下旧标记，
+             * 只有真正全量重解析才能把标记清掉。 */
+            YAMD_CHECK(yamd_md_truncated(inc) == 0);
+            yamd_md_buf_init(&t1);
+            yamd_md_buf_init(&t2);
+            yamd_md_dump(inc, &t1);
+            yamd_md_dump(full, &t2);
+            same = strcmp(t1.data ? t1.data : "", t2.data ? t2.data : "") == 0;
+            YAMD_CHECK(same);
+            if (!same) {
+                yamd_test_note("截断文档更新后与全量不一致\n"
+                               "--- incremental ---\n%s--- full ---\n%s",
+                               t1.data ? t1.data : "", t2.data ? t2.data : "");
+            }
+            yamd_md_buf_free(&t1);
+            yamd_md_buf_free(&t2);
+        }
+        yamd_md_free(inc);
+        yamd_md_free(full);
+        free(old_text);
+    }
+
+    /* 编辑起点落在最后一个顶层块之后（文档尾部的空白）：二分查不到块，
+     * first_idx == top_count，必须整体回退全量，不能拿越界指针当块用。 */
+    {
+        const char *unit = "para\n\n";
+        size_t unit_len = strlen(unit);
+        size_t units = 200;
+        size_t body = units * unit_len;
+        size_t tail = 3;
+        size_t len = body + tail;
+        char *text = (char *)malloc(len + 2);
+        char *next;
+        char why[128];
+        yamd_md_document *inc;
+        yamd_md_document *full;
+        yamd_md_buf t1, t2;
+        size_t i;
+        int same;
+
+        YAMD_CHECK(text != NULL);
+        if (!text) return;
+        for (i = 0; i < units; i++) memcpy(text + i * unit_len, unit, unit_len);
+        memset(text + body, ' ', tail);
+        text[len] = '\0';
+        next = (char *)malloc(len + 2);
+        YAMD_CHECK(next != NULL);
+        if (!next) {
+            free(text);
+            return;
+        }
+        memcpy(next, text, body);
+        memcpy(next + body, "b\n", 2);
+        next[body + 2] = '\0';
+        inc = yamd_md_parse(text, len, &options);
+        full = yamd_md_parse(next, body + 2, &options);
+        YAMD_CHECK(inc != NULL && full != NULL);
+        if (inc && full) {
+            YAMD_CHECK(yamd_md_update(inc, next, body + 2, body, len) == 1);
+            YAMD_CHECK(md_test_update_route() == MD_ROUTE_PAST_END);
+            yamd_md_buf_init(&t1);
+            yamd_md_buf_init(&t2);
+            yamd_md_dump(inc, &t1);
+            yamd_md_dump(full, &t2);
+            same = strcmp(t1.data ? t1.data : "", t2.data ? t2.data : "") == 0;
+            YAMD_CHECK(same);
+            if (!same) {
+                yamd_test_note("尾部空白后的编辑与全量不一致\n"
+                               "--- incremental ---\n%s--- full ---\n%s",
+                               t1.data ? t1.data : "", t2.data ? t2.data : "");
+            }
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(inc), body + 2, why, sizeof why));
+            yamd_md_buf_free(&t1);
+            yamd_md_buf_free(&t2);
+        }
+        yamd_md_free(inc);
+        yamd_md_free(full);
+        free(next);
+        free(text);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MD-001", "规范首例：CommonMark 第 1 个示例的 HTML 与规范一致", 2, case_spec_first },
     { "TC-MD-002", "规范全集：CommonMark 0.31.2 的 652 个示例全部通过", 2, case_spec_all },
@@ -1251,6 +2576,20 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-HTML-EDGE", "HTML 行内边界：截断标签、属性、注释、PI 与 CDATA", 1, case_html_inline_edges },
     { "TC-MD-BUF-EMPTY", "缓冲区边界：空 append 返回成功且不改变长度", 1, case_buf_empty_append },
     { "TC-MD-ALLOC-FAIL", "分配失败注入：第 N 次分配失败时安全返回或保持 I2", 1, case_alloc_failure_edges },
+    { "TC-MD-ALLOC-RET", "分配失败返回值：行内 29 处分配失败返回 0，成功路径返回 1", 1, case_alloc_return_edges },
+    { "TC-MD-INLINE-GUARD", "行内守卫：空 Emoji 名、缺失/双定界符、未闭合标签与空实体名", 1, case_inline_guard_edges },
+    { "TC-MD-BLOCK-EDGE", "块级边界：HTML 标签属性、表格结束、尾随空白与更新守卫", 1, case_block_edges },
+    { "TC-MD-UTF8-EDGE", "UTF-8 解码边界：overlong、截断、代理区、上限与孤立续字节", 1, case_utf8_decode_edges },
+    { "TC-MD-BUF-EDGE", "缓冲区边界：扩容失败与注入计数用尽后的返回值", 1, case_buf_alloc_edges },
+    { "TC-MD-ANCHOR-EDGE", "标题锚点：代码段、软换行、空 slug 与重复标题后缀", 1, case_heading_anchor_edges },
+    { "TC-MD-UPDATE-EDGE", "增量更新边界：范围越界、索引缺失、扩容失败与全量重解析失败", 1, case_update_alloc_edges },
+    { "TC-MD-BLOCK-GUARD", "块级守卫探针：扫描器截断、段映射空隙与行内容分配失败", 1, case_block_guard_sites },
+    { "TC-MD-CONTAIN", "容器关系矩阵：文档/引用/列表项/列表与全部节点类型的配对判定", 1, case_can_contain_matrix },
+    { "TC-MD-UPDATE-DIFF", "增量更新等价性：各类块的插入删除与全量解析逐字节一致", 1, case_update_differential },
+    { "TC-MD-UPDATE-GLOBAL", "文档级状态：打开 toc 时增量更新必须与全量解析一致", 1, case_update_global_features },
+    { "TC-MD-UPDATE-ROUTE", "增量更新回退路由：截断标记必须清除，尾部空白后的编辑必须整体回退", 1, case_update_route_guards },
+    { "TC-MD-INDENT-EDGE", "块起始标记的缩进边界：四位缩进与关闭扩展时的判定", 1, case_marker_indent_edges },
+    { "TC-MD-TABLE-EDGE", "表格语法边界：代码段管道、分隔行校验、表头行数与表体终止", 1, case_table_syntax_edges },
     { "TC-MD-LIMIT", "复杂度上限：深层嵌套与超长单行安全截断，普通输入不受影响", 1, case_complexity_limit },
     { "TC-MD-OPTIONS", "选项矩阵：Typora/GFM 选项的 4096 种组合均可解析且满足 I2", 1, case_option_matrix },
     { "TC-MD-M2-TREE", "语法树：标题、引用、列表与链接的节点类型和属性", 1, case_tree_shape },

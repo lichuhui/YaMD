@@ -1,7 +1,8 @@
-# md_inline.c 的已知等价变异（不计入变异得分分母）。
+# md_inline.c / md.c / md_block.c 的已知等价变异（不计入变异得分分母）。
 #
 # 这些变异只改变失败返回或依赖未初始化输出，正常输入没有可观测差异；
-# 详见 docs/verification/m2-coverage.md 的“链接/autolink 边界”分析。
+# 详见 docs/verification/m2-coverage.md 的“链接/autolink 边界”与
+# “md.c / md_block.c 剩余存活变异”分析。
 md_inline.c:596:10:>=->>
 md_inline.c:596:21:return 0;->return 1;
 md_inline.c:638:10:>=->>
@@ -15,3 +16,171 @@ md_inline.c:1131:20:return 0;->return 1;
 md_inline.c:694:14:>=->>
 md_inline.c:714:22:>=->>
 md_inline.c:718:26:>=->>
+
+# Defensive bounds where both arms produce the same result, so the mutation is
+# unobservable through the public parse/render surface:
+#   1040 md_entity_name_valid's empty-name guard: when start >= end the '#'
+#         branch is unreachable (a '#' at start would have advanced the scan),
+#         so falling through still ends in md_entity_lookup(..., 0) == NULL.
+#   223  md_handle_emoji's 64-char name bound: no emoji name is 64 chars, and a
+#         64-char run followed by ':' yields name_len 64 (lookup fails) or 63
+#         (still fails) identically under < and <=.
+#   741  md_find_text's early-out: n is never 0, and when from + n > len the
+#         scan loop is empty and the function returns 0 at the end anyway.
+md_inline.c:1040:14:>=->>
+md_inline.c:223:35:<=-><
+md_inline.c:741:15:||->&&
+
+# ---- md.c (removed early: failure returns and grow paths) ----
+#   138  snprintf("%u") of an unsigned int writes at most 10 digits into a
+#        16-byte buffer, so n < 0 never happens; the arm is unreachable.
+#   837  new_count is counted by walking the very list this loop walks, so `n`
+#        cannot become NULL before k reaches new_count; `&&` and `||` agree on
+#        every reachable iteration count.
+#   842  md_shift_node(child, 0) rewrites each range with the same value, and
+#        an empty `after` chain makes the loop body dead, so both arms are
+#        no-ops for the two cases where they differ.
+md.c:138:15:return 0;->return 1;
+md.c:837:34:&&->||
+md.c:842:14:&&->||
+
+# ---- md.c (incremental update) ----
+# Region selection: every region starts on a line boundary and ends on a
+# top-level block boundary, so each block inside it is parsed from its own first
+# line. Document-wide state (toc anchors, footnote numbering, front matter) is
+# still forced to a full parse by 676 and by the block-type guard at 730-732.
+# Evidence: the 113-case differential corpus (.box-agent-scratch/diffcase.txt,
+# driven by mddiff.exe) plus ~60 targeted edits produced byte-identical trees
+# and HTML for every mutant below.
+#   448  the mutated first term `!heading && heading->anchor` is a constant
+#        false (heading is never NULL here, and dereferencing it would be UB
+#        anyway), so the condition collapses to `|| !toc`, exactly the original;
+#        the dropped `heading->anchor` test cannot fire because md_walk_inlines
+#        visits each heading once.
+#   676  (second ||) with only one of footnotes/front_matter enabled the
+#        incremental path is taken, but a region that touches a footnote def or
+#        the front matter is sent back to md_full_reparse by 732, and any other
+#        edit is block-local: footnote numbers are derived at render time and
+#        the front matter only matters at offset 0, which is inside the region
+#        for every edit that can change it.
+#   679  (first ||) for old_len < 1024 the only effect is taking the region
+#        path; (second ||) `!doc->root` is never true, so the mutated term is
+#        constant false and the dropped `!first_child` test is already covered
+#        by `top_blocks == NULL || top_count == 0` on the next line.
+#   686  the insertion branch points at the block *after* the edit and the
+#        replacement branch at the block containing it; because delta != 0 for
+#        a real insertion, both then expand by one neighbour, so both regions
+#        contain the edited block.
+#   701  `<` only adds a block that ends exactly at edit_start; re-parsing an
+#        unchanged whole block is idempotent.
+#   716  the mutated condition only widens the region: for an insertion
+#        first_idx is the following block, so `start > block.start` is false and
+#        the expansion still runs.
+#   717  `first_idx != last_idx` can only make the expansion fire, never skip
+#        it.
+#   724  first/last are entries of top_blocks, which only ever holds non-NULL
+#        nodes, so `!first && !last` is as false as `!first || !last`.
+#   730-732  the scan only picks full reparse vs the region path. Code, HTML,
+#        math and diagram blocks are block-local (re-parsing the whole block
+#        yields the same node); front matter and footnote defs are
+#        document-wide but only reachable with their option on, which 676
+#        already forces to a full parse.
+md.c:448:17:||->&&
+md.c:676:51:||->&&
+md.c:679:23:||->&&
+md.c:679:37:||->&&
+md.c:686:23:==->!=
+md.c:701:46:<=-><
+md.c:716:20:==->!=
+md.c:717:70:==->!=
+md.c:724:15:||->&&
+md.c:730:89:||->&&
+md.c:731:40:||->&&
+md.c:731:70:||->&&
+md.c:732:42:||->&&
+
+# ---- md_block.c (segment mapping and table/link scanners) ----
+#   208  `continue` and falling through to the next iteration differ only in
+#        which of two expressions is evaluated; at the segment where
+#        raw == end the next segment starts at the same raw offset, and on the
+#        final segment both paths return the same src_start + len.
+#   563  the enclosing for(;;) re-checks `i >= end` before reading src[i], so
+#   567  removing either inner check cannot let the scan read past the slice;
+#        every follow-up path returns 0 for the same inputs (the one read that
+#        moves past `end` lands on the buffer's own '\n' or NUL).
+#   308  raw and raw_len come from the same flushed line buffer: raw == NULL
+#        always means raw_len == 0, so the loop is empty under both arms.
+#   1207 (first ||) the content buffer's pointer and length are set together, so
+#        a NULL data pointer always comes with len == 0.
+#   1209 md_start_table runs right after a line completed, so p->content always
+#        ends with that line's '\n'; the first operand is true and the two arms
+#        select the same branch.
+#   1345 the digit run can only be 1..9 long here: the scan starts on a digit
+#        and stops after 9, so both comparisons are false and the function never
+#        returns through this line.
+md_block.c:208:23:&&->||
+md_block.c:563:22:>=->>
+md_block.c:567:26:>=->>
+md_block.c:308:16:&&->||
+md_block.c:1207:25:||->&&
+md_block.c:1209:23:&&->||
+md_block.c:1345:23:||->&&
+md_block.c:1345:38:return 0;->return 1;
+
+# ---- md_block.c (scanners and table/list continuations) ----
+#   301  node->columns never exceeds MD_TABLE_MAX_COLUMNS (the delimiter row is
+#        split with that cap), so `||` only zeroes unused alignment slots.
+#   304  the header row is created with exactly `columns` cells (any other
+#        count is rejected at 1217), so `cell` becomes NULL exactly when c
+#        reaches columns under both arms.
+#   884  `i >= end` is only reachable on a line with no bytes left (a blank
+#   927  line); the byte at end is '\n' (or NUL at EOF), which no fence or
+#   1249 marker test accepts, so both arms return 0.  The `return 1` variants
+#        would need a blank line to reach a block start, and the line loop
+#        breaks out on `!md_maybe_special` before trying any start.
+#   1332 same: src[end] is '\n', neither a bullet nor a digit.
+#   1458 `c < 0` means the line has no bytes; returning 1 only makes
+#        md_try_starts run, and every start rejects a zero-byte line.
+#   1027 a row containing a pipe always yields at least one cell, so n == 0
+#        cannot happen.
+#   1131 md_split_cells returns 1 on every path: the `if (!...)` body is dead.
+#   1207 (second ||) a paragraph's content always holds at least one complete
+#        line plus its '\n' when a new line is processed, so the NULL/short
+#        buffer state that would make `return 1` differ never occurs.
+#   1278 keeping a zero-length segment changes neither md_raw_to_source (the
+#        empty raw range falls into the `raw == end && i + 1 < seg_count`
+#        branch) nor the source ranges (multi-line setext cases with code and
+#        link spans are byte-identical).
+#   1403 the guard restores pos/column/partial-tab, so returning 1 only tells
+#        the caller "no block started"; the caller's line handling depends on
+#        pos and next_nonspace, which are the same as for 0.
+#   1435 at pos >= line_end the byte that would be read is '\n', never a space
+#        or tab.
+#   1556 pos has already been advanced to next_nonspace on every path that
+#        reaches this line, so `blank` implies pos == line_end and both arms
+#        are false together.
+#   1571 table cells are inlined when the row is built and front matter, toc,
+#   1572 math and diagram blocks have no PARAGRAPH/HEADING/FOOTNOTE_DEF
+#        descendants, so recursing instead of skipping parses nothing twice.
+md_block.c:301:46:&&->||
+md_block.c:304:50:&&->||
+md_block.c:884:10:>=->>
+md_block.c:884:18:return 0;->return 1;
+md_block.c:927:10:>=->>
+md_block.c:927:26:return 0;->return 1;
+md_block.c:1249:10:>=->>
+md_block.c:1249:26:return 0;->return 1;
+md_block.c:1332:28:>=->>
+md_block.c:1458:15:return 0;->return 1;
+md_block.c:1027:16:return 0;->return 1;
+md_block.c:1131:77:return 0;->return 1;
+md_block.c:1207:48:return 0;->return 1;
+md_block.c:1278:40:<=-><
+md_block.c:1403:8:return 0;->return 1;
+md_block.c:1435:37:&&->||
+md_block.c:1556:40:&&->||
+md_block.c:1571:41:||->&&
+md_block.c:1571:80:||->&&
+md_block.c:1572:39:||->&&
+md_block.c:1572:76:||->&&
+

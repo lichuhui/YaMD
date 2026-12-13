@@ -12,9 +12,51 @@ struct md_parser;
 /* Test-only white-box hook for md_inline.c's internal append path. */
 int md_test_ctx_append_empty(void);
 
+/* Test-only white-box probe for the inline allocation-failure returns: runs
+ * the handler that allocates at `site` and returns its result. `fail_after`
+ * lets that many allocations succeed and fails the rest; -1 is the control. */
+int md_test_inline_alloc_site(int site, long fail_after);
+
+/* Test-only white-box probe for the inline handler guards (empty emoji name,
+ * missing/double script delimiter, unclosed label, find_text past the end). */
+int md_test_inline_guard_site(int site);
+
+/* Test-only white-box probe for the block scanners' defensive boundaries:
+ * slice ends that land exactly on a guard, segment-to-source mapping at a gap,
+ * and the grow failures inside md_add_line and the table segment array. */
+int md_test_block_guard_site(int site);
+
+/* Test-only white-box view of the container/child predicate, so the type range
+ * edges (BLOCK_QUOTE..TABLE_CELL) can be checked pair by pair. */
+int md_test_can_contain(int parent, int child);
+
 /* Test-only allocation fault injection: fail the nth allocation (1-based);
  * a negative value disables injection. */
 void md_test_fail_alloc_after(long n);
+
+/* Test-only fault injection for the grow paths that call realloc directly
+ * (buffer growth, segment arrays, the update source buffer). Fails the nth
+ * such realloc (1-based); a negative value disables injection. */
+void md_test_fail_realloc_after(long n);
+void *md_test_realloc(void *ptr, size_t size);
+
+/* Test-only observer for the route yamd_md_update() takes. Guards that decide
+ * between the incremental re-parse and a full one leave no trace in the tree
+ * when they are bypassed — the result stays correct, the update only takes a
+ * path it was not meant for — so the mutation runner cannot see them through
+ * the public API. Two of them become visible once the tests look at the route
+ * itself: the truncated-input guard only shows as a stale yamd_md_truncated()
+ * flag, and the past-the-last-block guard only as an out-of-bounds read.
+ *
+ *   md_test_route_reset()     forget the previous route
+ *   md_test_route(code, ...)  record `code` and re-parse the document in full
+ *   md_test_update_route()    the code recorded by the last update */
+#define MD_ROUTE_NONE 0      /* no classified fallback: incremental, or another guard */
+#define MD_ROUTE_TRUNCATED 1 /* full: truncated / shorter than 1 KiB / no top blocks */
+#define MD_ROUTE_PAST_END 2  /* full: the edit starts past the last top-level block */
+void md_test_route_reset(void);
+int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len);
+int md_test_update_route(void);
 
 /* ---- memory ---- */
 

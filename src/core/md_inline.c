@@ -1257,3 +1257,285 @@ int md_test_ctx_append_empty(void) {
     memset(&c, 0, sizeof c);
     return md_ctx_append(&c, "", 0) == 1 && c.buf.len == 0 && !c.failed;
 }
+
+/* Test-only probe for the allocation-failure returns of the inline parser.
+ * Each site drives the handler that owns one `if (!alloc) return 0;` and
+ * returns the handler's own result, so a flipped 0/1 is observable instead of
+ * being hidden behind the document-level failure. Site numbers follow the
+ * source order of the checks:
+ *
+ *   1 set_literal          2 ctx_append          3,4 flush_text
+ *   5,7 footnote_ref       6 footnote_ref       8 math_inline
+ *   9,10 math_inline       11 emoji              12,13 emoji
+ *   14 script              15,16 script          17 empty destination
+ *   18 destination         19 title              20 URI autolink
+ *   21 email autolink      22,23,24 extended     25,26,27,28 extended handler
+ *   29 make_link
+ *
+ * Sites grouped on one case share a scenario; the caller's `fail_after`
+ * selects which allocation inside it fails. */
+int md_test_inline_alloc_site(int site, long fail_after) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    md_parser p;
+    md_inline c;
+    yamd_md_node *node;
+    md_bracket b;
+    const char *s;
+    size_t after = 0;
+    size_t end = 0;
+    char *url = NULL;
+    char *title = NULL;
+    int rc = -1;
+
+    md_test_fail_alloc_after(-1);
+    yamd_md_options_typora(&options);
+    doc = yamd_md_parse("", 0, &options);
+    if (!doc) return rc;
+    memset(&p, 0, sizeof p);
+    p.doc = doc;
+    memset(&c, 0, sizeof c);
+    c.p = &p;
+    c.block = doc->root;
+    yamd_md_buf_init(&c.buf);
+
+    switch (site) {
+    case 1:
+        node = md_node_new(doc, YAMD_MD_TEXT, 0);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_set_literal(&c, node, "x", 1);
+        break;
+    case 2:
+        md_test_fail_alloc_after(fail_after);
+        rc = md_ctx_append(&c, "x", 1);
+        break;
+    case 3:
+    case 4:
+        yamd_md_buf_append(&c.buf, "x", 1);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_flush_text(&c);
+        break;
+    case 5:
+    case 7:
+        md_register_footnote(&p, doc->root, "n", 1);
+        s = "[^n]";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_footnote_ref(&c);
+        break;
+    case 6:
+        md_register_footnote(&p, doc->root, "n", 1);
+        s = "[^n]";
+        c.text = s;
+        c.len = strlen(s);
+        yamd_md_buf_append(&c.buf, "x", 1);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_footnote_ref(&c);
+        break;
+    case 8:
+        s = "$x$";
+        c.text = s;
+        c.len = strlen(s);
+        yamd_md_buf_append(&c.buf, "x", 1);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_math_inline(&c);
+        break;
+    case 9:
+    case 10:
+        s = "$x$";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_math_inline(&c);
+        break;
+    case 11:
+        s = ":smile:";
+        c.text = s;
+        c.len = strlen(s);
+        yamd_md_buf_append(&c.buf, "x", 1);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_emoji(&c);
+        break;
+    case 12:
+    case 13:
+        s = ":smile:";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_emoji(&c);
+        break;
+    case 14:
+        s = "~x~";
+        c.text = s;
+        c.len = strlen(s);
+        yamd_md_buf_append(&c.buf, "x", 1);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_script(&c, '~', YAMD_MD_SUB);
+        break;
+    case 15:
+    case 16:
+        s = "~x~";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_script(&c, '~', YAMD_MD_SUB);
+        break;
+    case 17:
+        s = "()";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_parse_inline_link(&c, 0, &after, &url, &title);
+        break;
+    case 18:
+        s = "(x)";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_parse_inline_link(&c, 0, &after, &url, &title);
+        break;
+    case 19:
+        s = "(x \"t\")";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_parse_inline_link(&c, 0, &after, &url, &title);
+        break;
+    case 20:
+        s = "<http://x>";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_scan_uri_autolink(&c, &end, &url);
+        break;
+    case 21:
+        s = "<a@b.co>";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_scan_email_autolink(&c, &end, &url);
+        break;
+    case 22:
+        s = "www.x.co";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_scan_extended_autolink(&c, &end, &url);
+        break;
+    case 23:
+        s = "a@b.co";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_scan_extended_autolink(&c, &end, &url);
+        break;
+    case 24:
+        s = "http://x.co";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_scan_extended_autolink(&c, &end, &url);
+        break;
+    case 25:
+        s = "www.x.co";
+        c.text = s;
+        c.len = strlen(s);
+        yamd_md_buf_append(&c.buf, "x", 1);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_extended_autolink(&c);
+        break;
+    case 26:
+    case 27:
+    case 28:
+        s = "www.x.co";
+        c.text = s;
+        c.len = strlen(s);
+        md_test_fail_alloc_after(fail_after);
+        rc = md_handle_extended_autolink(&c);
+        break;
+    case 29:
+        node = md_node_new(doc, YAMD_MD_TEXT, 0);
+        memset(&b, 0, sizeof b);
+        b.node = node;
+        md_test_fail_alloc_after(fail_after);
+        rc = md_make_link(&c, &b, 1, NULL, NULL);
+        break;
+    default:
+        rc = -1;
+        break;
+    }
+
+    md_test_fail_alloc_after(-1);
+    yamd_md_buf_free(&c.buf);
+    yamd_md_free(doc);
+    return rc;
+}
+
+/* Test-only probe for the inline handler guards that the document-level checks
+ * cannot separate: each site drives the handler on a crafted input and returns
+ * its own result, so a flipped 0/1 or boundary is observable directly.
+ *
+ *   1 emoji with an empty name      2 script without the closing delimiter
+ *   3 script with a double delimiter 4 unclosed link label
+ *   5 find_text with the needle past the end */
+int md_test_inline_guard_site(int site) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    md_parser p;
+    md_inline c;
+    size_t lstart = 0, lend = 0, lafter = 0;
+    const char *s;
+    int rc = -1;
+
+    md_test_fail_alloc_after(-1);
+    yamd_md_options_typora(&options);
+    doc = yamd_md_parse("", 0, &options);
+    if (!doc) return rc;
+    memset(&p, 0, sizeof p);
+    p.doc = doc;
+    memset(&c, 0, sizeof c);
+    c.p = &p;
+    c.block = doc->root;
+    yamd_md_buf_init(&c.buf);
+
+    switch (site) {
+    case 1:
+        s = "::";
+        c.text = s;
+        c.len = strlen(s);
+        rc = md_handle_emoji(&c);
+        break;
+    case 2:
+        /* text[c.len] is the delimiter, so the "reached the end" guard is the
+         * only thing that can stop the handler. */
+        s = "~a~";
+        c.text = s;
+        c.len = 2;
+        rc = md_handle_script(&c, '~', YAMD_MD_SUB);
+        break;
+    case 3:
+        s = "~a~~";
+        c.text = s;
+        c.len = strlen(s);
+        rc = md_handle_script(&c, '~', YAMD_MD_SUB);
+        break;
+    case 4:
+        s = "[abc";
+        c.text = s;
+        c.len = strlen(s);
+        rc = md_scan_label(s, 0, c.len, &lstart, &lend, &lafter);
+        break;
+    case 5:
+        s = "<!--";
+        rc = (int)md_find_text(s, 2, 4, "-->");
+        break;
+    default:
+        rc = -1;
+        break;
+    }
+
+    yamd_md_buf_free(&c.buf);
+    yamd_md_free(doc);
+    return rc;
+}

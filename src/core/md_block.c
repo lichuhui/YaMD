@@ -150,7 +150,7 @@ static int md_add_seg(md_parser *p, size_t raw_start, size_t src_start, size_t l
     if (len == 0) return 1;
     if (p->seg_count == p->seg_cap) {
         size_t cap = p->seg_cap ? p->seg_cap * 2 : 16;
-        md_seg *grown = (md_seg *)realloc(p->segs, cap * sizeof *grown);
+        md_seg *grown = (md_seg *)md_test_realloc(p->segs, cap * sizeof *grown);
         if (!grown) return 0;
         p->segs = grown;
         p->seg_cap = cap;
@@ -1062,7 +1062,7 @@ static int md_table_add_seg(md_seg **segs, size_t *count, size_t *cap, size_t ra
     }
     if (*count == *cap) {
         size_t next = *cap ? *cap * 2 : 16;
-        md_seg *grown = (md_seg *)realloc(*segs, next * sizeof *grown);
+        md_seg *grown = (md_seg *)md_test_realloc(*segs, next * sizeof *grown);
         if (!grown) return 0;
         *segs = grown;
         *cap = next;
@@ -1649,3 +1649,287 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
 int md_parse_blocks(yamd_md_document *doc) {
     return md_parse_region(doc, 0, doc->source_len, doc->root);
 }
+
+/* ---- test-only white-box probes ----
+ *
+ * The scanners below are static and only reachable from a block start; most of
+ * their guards fire on truncated input, where the byte past the slice is '\0'
+ * or '\n' and every following check rejects it, so the public API cannot tell
+ * the guarded path from the unguarded one. These probes call the scanner with
+ * a slice end that lands exactly on the guard and return the scanner's own
+ * result, which is what the mutation score needs to see. */
+
+static md_parser md_test_probe_parser(yamd_md_document *doc, size_t line_start, size_t line_end,
+                                      size_t next_line) {
+    md_parser p;
+    memset(&p, 0, sizeof p);
+    p.doc = doc;
+    p.root = doc->root;
+    p.tip = doc->root;
+    p.oldtip = doc->root;
+    p.last_matched = doc->root;
+    p.all_closed = 1;
+    p.line_start = line_start;
+    p.line_end = line_end;
+    p.next_line = next_line;
+    p.pos = line_start;
+    yamd_md_buf_init(&p.content);
+    return p;
+}
+
+static int md_test_probe_add_line(int mode, const char *text, size_t len, size_t line_end,
+                                  size_t next_line) {
+    yamd_md_document *doc;
+    md_parser p;
+    int rc;
+
+    doc = yamd_md_parse(text, len, NULL);
+    if (!doc) return -1;
+    p = md_test_probe_parser(doc, 0, line_end, next_line);
+    switch (mode) {
+    case 1: /* 行字节的缓冲区扩容失败 */
+        md_test_fail_alloc_after(0);
+        rc = md_add_line(&p);
+        md_test_fail_alloc_after(-1);
+        break;
+    case 2: /* 行字节的段数组扩容失败（缓冲区扩容已消耗第 1 个计数） */
+        md_test_fail_realloc_after(1);
+        rc = md_add_line(&p);
+        md_test_fail_realloc_after(-1);
+        break;
+    case 3: /* 部分消费的制表符：空格段扩容失败 */
+        p.partially_consumed_tab = 1;
+        p.column = 0;
+        md_test_fail_realloc_after(1);
+        rc = md_add_line(&p);
+        md_test_fail_realloc_after(-1);
+        break;
+    default: /* 空行的换行符段扩容失败 */
+        md_test_fail_realloc_after(1);
+        rc = md_add_line(&p);
+        md_test_fail_realloc_after(-1);
+        break;
+    }
+    free(p.segs);
+    yamd_md_buf_free(&p.content);
+    yamd_md_free(doc);
+    return rc;
+}
+
+int md_test_block_guard_site(int site) {
+    static const md_seg gap_segs[] = { { 0, 10, 2 }, { 3, 20, 2 } };
+    static const md_seg join_segs[] = { { 0, 10, 2 }, { 1, 10, 1 }, { 2, 10, 1 } };
+    md_seg *segs = NULL;
+    size_t count = 0, cap = 0;
+    yamd_md_document *doc;
+    md_parser p;
+    size_t starts[4], ends[4], cells = 0;
+    int rc = -1;
+
+    md_test_fail_alloc_after(-1);
+    md_test_fail_realloc_after(-1);
+
+    /* Sites 1..18 are pure scanners. */
+    switch (site) {
+    case 1:
+        doc = yamd_md_parse("ab\n", 3, NULL);
+        if (!doc) return rc;
+        p = md_test_probe_parser(doc, 0, 2, 3);
+        rc = md_peek_at(&p, p.line_end);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    case 2: return md_info_is("mer", 3, "mermaid");
+    case 3: return md_starts_ci("ab", 2, 0, "abc");
+    case 4: return md_starts_ci("ABC", 3, 0, "abc");
+    case 5: return (int)md_contains("abc", 0, 3, "");
+    case 6: return (int)md_contains_ci("ABC", 0, 3, "");
+    case 7: return (int)md_tag_name_end("a", 0, 0);
+    case 8: return (int)md_tag_name_end("1a", 2, 0);
+    case 9: return (int)md_scan_open_tag("<1", 2, 0);
+    case 10: return (int)md_scan_open_tag("<a ", 3, 0);
+    case 11: return (int)md_scan_open_tag("<a!b>", 5, 0);
+    case 12: return (int)md_scan_open_tag("<a href=", 8, 0);
+    case 13: return (int)md_scan_open_tag("<a href=\"x", 9, 0);
+    case 14: return (int)md_scan_open_tag("<a href='x", 9, 0);
+    case 15: return (int)md_scan_open_tag("<a href=x>", 10, 0);
+    case 16: return (int)md_scan_close_tag("</", 2, 0);
+    case 17: return (int)md_scan_close_tag("</a", 3, 0);
+    case 18: return (int)md_scan_close_tag("</a>", 4, 0);
+    case 19: return (int)md_raw_to_source(gap_segs, 2, 2, 6);
+    case 20: return (int)md_raw_to_source(join_segs, 3, 2, 3);
+    case 21:
+        memset(&p, 0, sizeof p);
+        md_test_fail_realloc_after(0);
+        rc = md_add_seg(&p, 0, 0, 1);
+        md_test_fail_realloc_after(-1);
+        free(p.segs);
+        return rc;
+    case 22:
+        md_test_fail_realloc_after(0);
+        rc = md_table_add_seg(&segs, &count, &cap, 0, 0);
+        md_test_fail_realloc_after(-1);
+        free(segs);
+        return rc;
+    case 23:
+        rc = md_table_add_seg(&segs, &count, &cap, 0, 0);
+        if (!rc) { free(segs); return rc; }
+        rc = md_table_add_seg(&segs, &count, &cap, 1, 1);
+        if (!rc) { free(segs); return rc; }
+        /* 合并成功时只有一个段、长度 2：测得 1 * 16 + 2 */
+        rc = (int)count * 16 + (int)(count > 1 ? segs[1].len : segs[0].len);
+        free(segs);
+        return rc;
+    case 24:
+        rc = md_table_add_seg(&segs, &count, &cap, 0, 0);
+        if (!rc) { free(segs); return rc; }
+        /* 同一行内的制表符把源位置挪开：不连续，必须新增一个段 */
+        rc = md_table_add_seg(&segs, &count, &cap, 1, 4);
+        if (!rc) { free(segs); return rc; }
+        rc = (int)count * 16 + (int)(count > 1 ? segs[1].src_start : 0);
+        free(segs);
+        return rc;
+    case 25:
+        if (!md_split_cells("`a|b`", 5, starts, ends, 4, &cells)) return -1;
+        /* 长度 1 的反引号串在 `` 处不闭合，整段是一格：cells == 1 */
+        return (int)cells;
+    case 31:
+        /* 开标签的切片上界正好落在 '>' 上：上界之外的字节不属于本行。 */
+        return (int)md_scan_open_tag("<a>", 2, 0);
+    case 32:
+        /* 没有信息串时 info 为 NULL，长度也只可能是 0。 */
+        return md_info_is(NULL, 8, "mermaid");
+    case 33:
+        /* 段长度为 0 是"无需记录"的成功，不是失败。 */
+        memset(&p, 0, sizeof p);
+        rc = md_add_seg(&p, 0, 0, 0);
+        free(p.segs);
+        return rc;
+    case 34:
+        /* 空节点没有"以空行结尾"这回事。 */
+        return md_ends_with_blank_line(NULL);
+    case 35: {
+        /* type 1 的闭合标签名恰好 12 字节：缓冲区刚好放得下。 */
+        yamd_md_node node;
+        memset(&node, 0, sizeof node);
+        node.type = YAMD_MD_HTML_BLOCK;
+        node.html_type = 1;
+        node.info = "abcdefghijkl";
+        node.info_len = 12;
+        return md_html_block_ends(&node, "</abcdefghijkl>", 0, 15);
+    }
+    case 36: {
+        /* 同上，但正文里没有闭合标签：结果只能是 0。 */
+        yamd_md_node node;
+        memset(&node, 0, sizeof node);
+        node.type = YAMD_MD_HTML_BLOCK;
+        node.html_type = 1;
+        node.info = "abcdefghijkl";
+        node.info_len = 12;
+        return md_html_block_ends(&node, "body", 0, 4);
+    }
+    case 37: {
+        /* type 6/7 的 HTML 块没有"闭合标签"概念：默认分支必须返回 0。 */
+        yamd_md_node node;
+        memset(&node, 0, sizeof node);
+        node.type = YAMD_MD_HTML_BLOCK;
+        node.html_type = 6;
+        return md_html_block_ends(&node, "x>", 0, 2);
+    }
+    case 38: {
+        /* 未知的开放节点类型（页首/标题等在下一行就收尾的块）：按"可继续"
+         * 处理，交给后续行重新判定。 */
+        yamd_md_node *node;
+        doc = yamd_md_parse("", 0, NULL);
+        if (!doc) return -1;
+        node = md_node_new(doc, YAMD_MD_HEADING, 0);
+        if (!node) {
+            yamd_md_free(doc);
+            return -1;
+        }
+        node->open = 1;
+        p = md_test_probe_parser(doc, 0, 0, 0);
+        rc = md_continue(&p, node);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    }
+    case 39:
+        /* 切片上界正好落在"下一个要匹配的字面量字符"上：比较必须在 end 处
+         * 停下，不能读进缓冲区，也不能把截断的切片当成匹配成功。 */
+        return md_starts_ci("abcz", 2, 0, "abc");
+    case 40: {
+        /* 没有竖线的行永远不是分隔行；提前返回时 count 也不该被使用。 */
+        int probe_aligns[MD_TABLE_MAX_COLUMNS];
+        size_t probe_count = 0;
+        return md_parse_delimiter_row(":-:", 3, probe_aligns, &probe_count);
+    }
+    case 41: {
+        /* 空白行必须结束表格（这一行没有可读字节）。 */
+        yamd_md_node *node2;
+        doc = yamd_md_parse("x\n", 2, NULL);
+        if (!doc) return -1;
+        p = md_test_probe_parser(doc, 0, 1, 2);
+        p.next_nonspace = 1;
+        rc = md_table_line_ends_block(&p);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        (void)node2;
+        return rc;
+    }
+    case 30: {
+        /* 表格行的三处分配返回：行、单元格、单元格行内解析。逐次注入，
+         * 每一步都必须报告失败。 */
+        yamd_md_node *table;
+        int aligns[2];
+        int n, fails = 0, seen_ok = 0;
+        memset(&p, 0, sizeof p);
+        doc = yamd_md_parse("", 0, NULL);
+        if (!doc) return -1;
+        p.doc = doc;
+        p.root = doc->root;
+        p.tip = doc->root;
+        table = md_node_new(doc, YAMD_MD_TABLE, 0);
+        if (!table) {
+            yamd_md_free(doc);
+            return -1;
+        }
+        table->columns = 2;
+        aligns[0] = 0;
+        aligns[1] = 0;
+        rc = 1;
+        for (n = 0; n < 16; n++) {
+            int got;
+            md_test_fail_alloc_after(n);
+            got = md_make_table_row(&p, table, "a|b", 3, 0, p.segs, 0, 0, aligns);
+            md_test_fail_alloc_after(-1);
+            if (got) {
+                seen_ok = 1;
+            } else {
+                /* 失败必须出现在连续的失败前缀里；失败之后再成功说明
+                 * 某个分配返回点把失败吞掉了。 */
+                if (seen_ok) rc = 0;
+                fails++;
+            }
+            doc->failed = 0;
+        }
+        if (!fails) rc = 0;
+        yamd_md_free(doc);
+        return rc;
+    }
+    default:
+        /* 26..29: md_add_line 的分配失败路径 */
+        switch (site) {
+        case 26: return md_test_probe_add_line(1, "ab\n", 3, 2, 3);
+        case 27: return md_test_probe_add_line(2, "ab\n", 3, 2, 3);
+        case 28: return md_test_probe_add_line(3, "ab\n", 3, 2, 3);
+        default: return md_test_probe_add_line(4, "\n", 1, 0, 1);
+        }
+    }
+}
+
+int md_test_can_contain(int parent, int child) {
+    return md_can_contain((yamd_md_type)parent, (yamd_md_type)child);
+}
+
+

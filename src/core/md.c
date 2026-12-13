@@ -30,6 +30,22 @@ void md_test_fail_alloc_after(long n) {
     md_test_alloc_fail_at = n;
 }
 
+/* Grow-path fault injection: the arena and buffer growth checks above cover
+ * the arena and append paths, but realloc failures (segment arrays, the update
+ * source buffer) are otherwise unreachable in tests. One counter is enough:
+ * a caller arms it, every grow call consumes one slot. */
+static long md_test_realloc_fail_at = -1;
+
+void md_test_fail_realloc_after(long n) {
+    md_test_realloc_fail_at = n;
+}
+
+void *md_test_realloc(void *ptr, size_t size) {
+    if (md_test_realloc_fail_at == 0) return NULL;
+    if (md_test_realloc_fail_at > 0) md_test_realloc_fail_at--;
+    return realloc(ptr, size);
+}
+
 void *md_arena_alloc(md_arena *arena, size_t size) {
     if (md_test_should_fail_alloc()) return NULL;
     md_arena_block *block;
@@ -97,7 +113,7 @@ int yamd_md_buf_append(yamd_md_buf *buf, const char *data, size_t len) {
         size_t cap = buf->cap ? buf->cap : 256;
         char *grown;
         while (cap < need) cap *= 2;
-        grown = (char *)realloc(buf->data, cap);
+        grown = (char *)md_test_realloc(buf->data, cap);
         if (!grown) return 0;
         buf->data = grown;
         buf->cap = cap;
@@ -652,7 +668,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     size_t new_count = 0, tail_count = 0, needed = 0;
 
     if (!doc || (!text && len) || edit_start > edit_end) return 0;
-    old_len = doc->source_len;
+    md_test_route_reset(); old_len = doc->source_len;
     if (edit_end > old_len) return 0;
     delta = (ptrdiff_t)len - (ptrdiff_t)old_len;
 
@@ -661,7 +677,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
         return md_full_reparse(doc, text, len);
     }
     if (old_len < 1024 || !doc->root || !doc->root->first_child || doc->truncated) {
-        return md_full_reparse(doc, text, len);
+        return md_test_route(MD_ROUTE_TRUNCATED, doc, text, len);
     }
 
     if (!doc->top_blocks || doc->top_count == 0) return md_full_reparse(doc, text, len);
@@ -693,7 +709,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
                 if (doc->top_blocks[mid]->start < edit_end) lo = mid + 1;
                 else hi = mid;
             }
-            if (first_idx >= doc->top_count) return md_full_reparse(doc, text, len);
+            if (first_idx >= doc->top_count) return md_test_route(MD_ROUTE_PAST_END, doc, text, len);
             last_idx = lo > 0 ? lo - 1 : 0;
             if (last_idx < first_idx) last_idx = first_idx;
         }
@@ -751,7 +767,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
         size_t tail = old_len - edit_end;
         size_t source_needed = len + 1;
         if (source_needed > doc->source_cap) {
-            char *grown = (char *)realloc(doc->source, source_needed);
+            char *grown = (char *)md_test_realloc(doc->source, source_needed);
             if (!grown) return 0;
             doc->source = grown;
             doc->source_cap = source_needed;
@@ -877,4 +893,26 @@ static void md_dump_node(const yamd_md_node *node, yamd_md_buf *out, int depth) 
 void yamd_md_dump(const yamd_md_document *doc, yamd_md_buf *out) {
     if (!doc || !doc->root) return;
     md_dump_node(doc->root, out, 0);
+}
+
+/* ---- test-only update route observer ----
+ *
+ * yamd_md_update() records the route it took so the tests can see the two
+ * fallbacks that leave no trace in the produced tree; see md_internal.h for
+ * the codes. `md_test_route` notes the code and then does the full re-parse,
+ * so a guard can stay a single `return` on one line. */
+
+static int md_test_route_code = MD_ROUTE_NONE;
+
+void md_test_route_reset(void) {
+    md_test_route_code = MD_ROUTE_NONE;
+}
+
+int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len) {
+    md_test_route_code = code;
+    return md_full_reparse(doc, text, len);
+}
+
+int md_test_update_route(void) {
+    return md_test_route_code;
 }
