@@ -1112,9 +1112,23 @@ static int md_parse_table_cell(md_parser *p, yamd_md_node *cell, const char *s, 
         }
     }
     if (ok) {
-        if (!md_parse_inlines(p, cell, text.data ? text.data : "", text.len, 0, local,
-                              local_count)) {
+        /* The cell's inlines wait for md_walk_inlines, like a paragraph's: a
+         * link reference definition may come after the table, and only the
+         * walker runs once the whole block pass has collected them all. */
+        char *copy = md_arena_strndup(&p->doc->arena, text.data ? text.data : "", text.len);
+        md_seg *segs_copy = NULL;
+        if (copy && local_count) {
+            segs_copy = (md_seg *)md_arena_alloc(&p->doc->arena,
+                                                 local_count * sizeof *segs_copy);
+            if (segs_copy) memcpy(segs_copy, local, local_count * sizeof *segs_copy);
+        }
+        if (!copy || (local_count && !segs_copy)) {
             ok = 0;
+        } else {
+            cell->literal = copy;
+            cell->literal_len = text.len;
+            cell->inline_segs = segs_copy;
+            cell->inline_seg_count = local_count;
         }
     }
     yamd_md_buf_free(&text);
@@ -1567,12 +1581,31 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
     }
 }
 
+static void md_walk_table_inlines(md_parser *p, yamd_md_node *table) {
+    yamd_md_node *row;
+    for (row = table->first_child; row; row = row->next) {
+        yamd_md_node *cell;
+        for (cell = row->first_child; cell; cell = cell->next) {
+            if (!md_parse_inlines(p, cell, cell->literal ? cell->literal : "", cell->literal_len,
+                                  0, (const md_seg *)cell->inline_segs,
+                                  cell->inline_seg_count)) {
+                p->doc->failed = 1;
+                return;
+            }
+        }
+    }
+}
+
 static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
     yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
-        if (child->type == YAMD_MD_TABLE || child->type == YAMD_MD_FRONT_MATTER ||
-            child->type == YAMD_MD_TOC || child->type == YAMD_MD_MATH_BLOCK ||
-            child->type == YAMD_MD_DIAGRAM_BLOCK) {
+        if (child->type == YAMD_MD_TABLE) {
+            md_walk_table_inlines(p, child);
+            if (p->doc->failed) return;
+            continue;
+        }
+        if (child->type == YAMD_MD_FRONT_MATTER || child->type == YAMD_MD_TOC ||
+            child->type == YAMD_MD_MATH_BLOCK || child->type == YAMD_MD_DIAGRAM_BLOCK) {
             continue;
         }
         if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING ||
@@ -1638,6 +1671,7 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
         if (doc->failed) break;
     }
     if (!doc->failed) {
+        doc->region_open_at_end = parser.tip != root;
         while (parser.tip != root) md_finalize(&parser, parser.tip);
     }
     if (!doc->failed) md_walk_inlines(&parser, root);

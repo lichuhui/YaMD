@@ -2119,6 +2119,8 @@ static void case_update_differential(void) {
         { "```\nco@de\n```\n\ntail\n\n", "\n```\n", 0, "内容里插入闭合围栏：提前闭合后尾部重新开围栏" },
         { "$$\nx@y\n$$\n\ntail\n\n", "\n$$\n", 1, "公式块内容里插入终止行：提前终止" },
         { "```js\ncode\n```@\n\ntail\n\n", "~~~\n", 0, "在闭合围栏后追加新围栏：吞掉后续段落" },
+        { "> ```\n> co@de\n> ```\n\ntail\n\n", "xy", 0, "引用里的围栏内部插入：闭合围栏行不在引用范围内" },
+        { "| a | [b] |\n| - | - |\n| @1@ | [b] |\n\n[b]: /u\n\ntail\n\n", "", 0, "单元格与后置引用定义" },
     };
     yamd_md_options gfm, typora;
     size_t i;
@@ -2645,6 +2647,8 @@ static void case_update_bypass_guards(void) {
     const char *math_head = "$$\nx = 1\n$$\n";
     const char *diagram_head = "```mermaid\ngraph TD;\n```\n";
     const char *html_head = "<div>\nraw\n</div>\n";
+    const char *comment_head = "<!--\nx\n-->\n";
+    const char *quoted_code_head = "> ```\n> code\n> ```\n";
     size_t unit_len = strlen("para text\n\n");
 
     yamd_md_options_init(&plain);
@@ -2691,9 +2695,10 @@ static void case_update_bypass_guards(void) {
     /* 区域里有围栏代码块：无行内内容，走区域重解析。 */
     md_expect_route(code_head, 100, &plain, 7, 'C', MD_ROUTE_NONE, "围栏代码块");
 
-    /* 区域里有表格块（第 3 行第一格）：单元格行内解析发生在块阶段，区域重解析
-     * 会让它看到原解析看不到的定义，所以必须整体重解析。 */
-    md_expect_route(table_head, 120, &tables, 22, '9', MD_ROUTE_BLOCK, "表格");
+    /* 区域里有表格块（第 3 行第一格）：单元格的行内解析延后到块阶段结束之后，
+     * 与段落同构，所以区域重解析看到的引用定义集合与原解析相同。 */
+    md_expect_route(table_head, 120, &tables, 22, '9', MD_ROUTE_NONE, "表格");
+    md_expect_region(table_head, 120, &tables, 22, '9', 1, 3600, "表格就地编辑");
 
     /* 区域里有块级公式：同样无行内内容，区域重解析。 */
     md_expect_route(math_head, 120, &math, 3, 'y', MD_ROUTE_NONE, "公式块");
@@ -2701,8 +2706,18 @@ static void case_update_bypass_guards(void) {
     /* 区域里有图表块（mermaid 围栏内的首字母）：同上。 */
     md_expect_route(diagram_head, 120, &diagrams, 11, 'G', MD_ROUTE_NONE, "图表块");
 
-    /* 区域里有 HTML 块：终止符与块的边界不可在这里重新推导，整体重解析。 */
-    md_expect_route(html_head, 120, &plain, 6, 'V', MD_ROUTE_BLOCK, "HTML 块");
+    /* 区域里有 HTML 块（类型 6，靠空行结束）：终点字节与空行无关，就地重解析。 */
+    md_expect_route(html_head, 120, &plain, 6, 'V', MD_ROUTE_NONE, "HTML 块");
+
+    /* 注释块的终止符被打断：类型 1-5 的块会一路吞到文档末尾，区域的终点包不住
+     * 它的真实终点，只有全量解析知道它吞到哪。 */
+    md_expect_route(comment_head, 120, &plain, 8, 'x', MD_ROUTE_TAIL,
+                    "注释终止符被打断");
+
+    /* 引用里的围栏代码块：引用块的范围也停在闭合围栏那一行之前，区域会在
+     * 围栏打开的状态下结束，必须退回全量（不能只看顶层节点类型）。 */
+    md_expect_route(quoted_code_head, 120, &plain, 11, 'X', MD_ROUTE_TAIL,
+                    "引用里的围栏停在区域边界");
 
     /* 闭合围栏被打断：块的真实终点跑到区域之外，只有全量解析知道它吞到哪。 */
     md_expect_route(code_head, 100, &plain, 14, 'x', MD_ROUTE_TAIL, "闭合围栏被打断");

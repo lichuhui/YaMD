@@ -646,16 +646,61 @@ static void md_shift_node(yamd_md_node *node, ptrdiff_t delta) {
     for (child = node->first_child; child; child = child->next) md_shift_node(child, delta);
 }
 
-/* True when the last block of a re-parsed region is a fenced construct that ran
- * to the region boundary without closing. A closed fence always ends before the
- * boundary, because the region reaches past its closing line, so "ends exactly
- * at the boundary" is the same as "never closed". */
-static int md_region_tail_open(const yamd_md_node *container, size_t end) {
+/* Non-zero when [from, to) holds a link reference definition marker. A
+ * footnote definition is written `[^x]: …` and carries the same marker, and a
+ * document with footnotes on takes the GLOBAL route, so this one marker covers
+ * both forms. */
+static int md_has_definition(const char *s, size_t from, size_t to) {
+    size_t i = from;
+    while (i + 1 < to) {
+        const char *hit = (const char *)memchr(s + i, ']', to - 1 - i);
+        if (!hit) return 0;
+        i = (size_t)(hit - s);
+        if (s[i + 1] == ':') return 1;
+        i++;
+    }
+    return 0;
+}
+
+/* True when the last block of a re-parsed region is a construct whose extent
+ * depends on lines the region does not contain. `was_open` comes from
+ * md_parse_region: it says a block was still open when the region's last line
+ * had been read, so the edit may have moved that block's real end past the
+ * boundary. A closed fence always ends before the boundary, because the region
+ * reaches past its closing line.
+ *
+ * Only four kinds can be open at the boundary *and* end somewhere else if they
+ * stayed open: a fenced code block, a math block, a diagram block, and an HTML
+ * block of type 1 to 5, whose terminator may have been broken by the edit and
+ * which then runs on to the end of the document. Types 6 and 7 end on a blank
+ * line, and a table ends on its last row: for those the boundary byte is the
+ * true end either way.
+ *
+ * A block quote, list or item that ends on the boundary is descended into,
+ * because the construct that stayed open may be nested: a quote's own range
+ * stops before the closing fence line too. */
+static int md_region_tail_open(const yamd_md_node *container, size_t end, int was_open) {
     const yamd_md_node *node = container->last_child;
-    if (!node || node->end != end) return 0;
-    if (node->type == YAMD_MD_MATH_BLOCK) return 1;
-    if (node->type == YAMD_MD_DIAGRAM_BLOCK) return 1;
-    return node->type == YAMD_MD_CODE_BLOCK && node->fenced;
+    if (!was_open) return 0;
+    while (node && node->end == end) {
+        switch (node->type) {
+        case YAMD_MD_MATH_BLOCK:
+        case YAMD_MD_DIAGRAM_BLOCK:
+            return 1;
+        case YAMD_MD_HTML_BLOCK:
+            return node->html_type >= 1 && node->html_type <= 5;
+        case YAMD_MD_CODE_BLOCK:
+            return node->fenced;
+        case YAMD_MD_BLOCK_QUOTE:
+        case YAMD_MD_LIST:
+        case YAMD_MD_ITEM:
+            node = node->last_child;
+            continue;
+        default:
+            return 0;
+        }
+    }
+    return 0;
 }
 
 static int md_full_reparse(yamd_md_document *doc, const char *text, size_t len) {
@@ -731,17 +776,13 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
         {
             size_t k;
             int structural = 0;
+            /* Every block type left over can be re-parsed in place: cells get
+             * their inlines in md_walk_inlines, an HTML block whose terminator
+             * the edit broke is caught by md_region_tail_open, and front
+             * matter, footnotes and [TOC] carry document-wide state and took
+             * the GLOBAL route above. */
             for (k = first_idx; k <= last_idx; k++) {
                 yamd_md_type t = doc->top_blocks[k]->type;
-                /* Table cells are parsed during the block pass, so re-parsing a
-                 * region would resolve their reference links against
-                 * definitions the original pass never saw; front matter and
-                 * footnotes carry document-wide state; an HTML block ends on a
-                 * terminator this path cannot re-derive. */
-                if (t == YAMD_MD_TABLE || t == YAMD_MD_HTML_BLOCK ||
-                    t == YAMD_MD_FRONT_MATTER || t == YAMD_MD_FOOTNOTE_DEF) {
-                    return md_test_route(MD_ROUTE_BLOCK, doc, text, len);
-                }
                 if (t == YAMD_MD_CODE_BLOCK || t == YAMD_MD_MATH_BLOCK ||
                     t == YAMD_MD_DIAGRAM_BLOCK) {
                     structural = 1;
@@ -782,16 +823,16 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
         if (new_end > len) new_end = len;
     }
 
-    /* A definition or footnote edited in the region can affect nodes outside
-     * it; use the full parser for those edits. */
-    {
-        size_t i;
-        for (i = new_start; i + 1 < new_end; i++) {
-            if ((text[i] == ']' && text[i + 1] == ':') ||
-                (text[i] == '[' && text[i + 1] == '^')) {
-                return md_full_reparse(doc, text, len);
-            }
-        }
+    /* A definition edited in the region can affect nodes outside it, so those
+     * edits take the full parser. Both versions of the region have to be
+     * inspected: a new marker means a definition appeared, and an old one means
+     * one may have disappeared — deleting a whole definition line leaves no
+     * trace in the new text, but doc->refs keeps the stale entry and every
+     * later inline would resolve against a destination the source no longer
+     * has. */
+    if (md_has_definition(text, new_start, new_end) ||
+        md_has_definition(doc->source, region_start, region_end)) {
+        return md_full_reparse(doc, text, len);
     }
 
     {
@@ -820,10 +861,10 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
         doc->failed = 0;
         return md_full_reparse(doc, text, len);
     }
-    /* A fence that is still open at the end of the region may have had its
-     * real end moved past it by the edit, and only the full parser can see how
-     * far it reaches. */
-    if (md_region_tail_open(&temp, new_end)) {
+    /* A block that is still open at the end of the region may have had its real
+     * end moved past it by the edit, and only the full parser can see how far
+     * it reaches. */
+    if (md_region_tail_open(&temp, new_end, doc->region_open_at_end)) {
         doc->failed = 0;
         return md_test_route(MD_ROUTE_TAIL, doc, text, len);
     }

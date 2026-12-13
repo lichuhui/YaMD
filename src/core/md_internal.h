@@ -58,9 +58,8 @@ void *md_test_realloc(void *ptr, size_t size);
 #define MD_ROUTE_TRUNCATED 1 /* full: truncated / shorter than 1 KiB / no top blocks */
 #define MD_ROUTE_PAST_END 2  /* full: the edit starts past the last top-level block */
 #define MD_ROUTE_GLOBAL 3    /* full: toc / footnote / front-matter options are on */
-#define MD_ROUTE_BLOCK 4     /* full: the region holds an html/table/front-matter/footnote block */
-#define MD_ROUTE_REGION 5    /* full: the region is larger than the 2 MiB cap */
-#define MD_ROUTE_TAIL 6      /* full: the re-parsed tail is a fence that never closed */
+#define MD_ROUTE_REGION 4    /* full: the region is larger than the 2 MiB cap */
+#define MD_ROUTE_TAIL 5      /* full: the re-parsed tail is a construct that never closed */
 void md_test_route_reset(void);
 int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len);
 int md_test_update_route(void);
@@ -129,6 +128,12 @@ struct yamd_md_document {
     size_t top_cap;
     int failed;
     int truncated;
+    /* Set by md_parse_region: a block was still open when the region's last
+     * line had been read. A region always closes what it opened, so the update
+     * needs to know this before the blocks are finalized — a block that ends
+     * exactly on the region boundary because it never closed may really end
+     * further on. */
+    int region_open_at_end;
 };
 
 /* ---- buffers ---- */
