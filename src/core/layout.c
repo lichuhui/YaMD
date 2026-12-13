@@ -126,7 +126,15 @@ static void lay_flatten(const yamd_md_node *node, unsigned style,
 }
 
 /* ---------------------------------------------------------------------------
- * Break classification (UAX #14, the subset the reference metric supports).
+ * Break classification.
+ *
+ * The policy is "a break is allowed unless something forbids it": that is what
+ * makes Chinese wrap between any two characters without a per-pair table, and
+ * it is also what UAX #14 amounts to for Latin text once words and the marks
+ * that may not be stranded are excluded. So there is deliberately no "East
+ * Asian wide" range here - under this policy a Han character needs no rule of
+ * its own, and a rule with no effect is worse than no rule. What does need
+ * stating is the small set of pairs that must not be split.
  * ------------------------------------------------------------------------- */
 
 static int lay_is_space(uint32_t cp) { return cp == ' ' || cp == '\t'; }
@@ -134,24 +142,6 @@ static int lay_is_space(uint32_t cp) { return cp == ' ' || cp == '\t'; }
 static int lay_is_word(uint32_t cp) {
     return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9') ||
            cp == '_' || cp == '\'' || cp == 0x2019;
-}
-
-/* East Asian wide and fullwidth ranges: every one of them allows a break on
- * both sides, which is what lets a Chinese paragraph wrap anywhere. */
-static int lay_is_wide(uint32_t cp) {
-    return (cp >= 0x1100 && cp <= 0x115F) ||   /* Hangul Jamo */
-           (cp >= 0x2E80 && cp <= 0x303E) ||   /* CJK radicals, punctuation */
-           (cp >= 0x3041 && cp <= 0x33FF) ||   /* Kana, CJK compatibility */
-           (cp >= 0x3400 && cp <= 0x4DBF) ||   /* CJK ext A */
-           (cp >= 0x4E00 && cp <= 0x9FFF) ||   /* CJK unified */
-           (cp >= 0xA000 && cp <= 0xA4CF) ||   /* Yi */
-           (cp >= 0xAC00 && cp <= 0xD7A3) ||   /* Hangul syllables */
-           (cp >= 0xF900 && cp <= 0xFAFF) ||   /* CJK compatibility ideographs */
-           (cp >= 0xFE30 && cp <= 0xFE4F) ||   /* CJK compatibility forms */
-           (cp >= 0xFF00 && cp <= 0xFF60) ||   /* fullwidth forms */
-           (cp >= 0xFFE0 && cp <= 0xFFE6) ||
-           (cp >= 0x1F300 && cp <= 0x1F9FF) || /* emoji: one wide cell */
-           (cp >= 0x20000 && cp <= 0x3FFFD);   /* CJK ext B and beyond */
 }
 
 /* Punctuation that may not start a line. */
@@ -187,13 +177,26 @@ static int lay_break_before(const lay_atom *items, size_t i) {
     uint32_t cur = items[i].cp;
 
     if (items[i - 1].hard) return 1;
+    /* A space is a break opportunity in its own right, and the space itself
+     * never reaches the next line because a trailing space is trimmed. That is
+     * why this rule sits above the closing-mark rule: cutting after the space
+     * and letting the mark open the next line is the break UAX #14 describes,
+     * while forbidding it here moves the cut to *before* the space, so the
+     * following line starts with a space instead.
+     *
+     * Coupling to watch: a line's *leading* spaces are not trimmed today
+     * (lay_trim_end only trims the tail), which is the only reason this rule
+     * changes anything visible - `ab ,c` at 20 points comes out "ab" / ",c"
+     * with it and "ab" / " ,c" without. Once leading spaces are trimmed both
+     * policies produce the same line, this rule becomes unobservable, and it
+     * should be deleted along with that fix: a rule with no effect is worse
+     * than no rule. */
     if (lay_is_space(prev)) return 1;
     /* A closing mark belongs to what precedes it, an opening mark to what
      * follows: neither may be stranded at the other end of a line. */
     if (lay_is_closing(cur)) return 0;
     if (lay_is_opening(prev)) return 0;
     if (lay_is_word(prev) && lay_is_word(cur)) return 0;
-    if (lay_is_wide(prev) || lay_is_wide(cur)) return 1;
     return 1;
 }
 

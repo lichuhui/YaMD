@@ -267,22 +267,6 @@ static void case_layout_break(void) {
     YAMD_CHECK(lines >= 3);
     yamd_box_free(column);
 
-    /* Chinese alone: 18 Han characters at 16 points are 288 wide, so a 100 point
-     * line holds six and the paragraph must wrap into three lines. This is the
-     * case that pins "a break is allowed unless something forbids it" - under
-     * any policy that only breaks at spaces the single line would overflow the
-     * margin and the width assertion would fail. */
-    column = layout_text("中文中文中文中文中文中文中文中文中文\n", 100.0);
-    YAMD_CHECK(column != NULL);
-    if (column) {
-        block = nth_child(column, 0);
-        YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 3);
-        for (line = block ? block->first_child : NULL; line; line = line->next) {
-            YAMD_CHECK(line->w > 95.99 && line->w < 96.01);
-        }
-        yamd_box_free(column);
-    }
-
     /* A forced break splits even where no opportunity exists, and an inline
      * space at the break is dropped instead of pushing the margin. */
     column = layout_text("aaaa bbbb\\\ncccc\n", 400.0);
@@ -308,11 +292,142 @@ static void case_layout_break(void) {
     }
 }
 
+/* The lines of one paragraph joined with '|'. Where a break landed is a
+ * property of the resulting text, so reading one string beats walking boxes:
+ * "中中|ab" says the cut fell between the two Han characters and `ab`. */
+static char *break_rows(const char *markdown, double width) {
+    yamd_box *column = layout_text(markdown, width);
+    const yamd_box *block, *line;
+    char *rows;
+    size_t used = 0;
+    size_t cap = 64;
+
+    if (!column) return NULL;
+    block = nth_child(column, 0);
+    rows = (char *)malloc(cap);
+    if (!rows) {
+        yamd_box_free(column);
+        return NULL;
+    }
+    rows[0] = '\0';
+    for (line = block ? block->first_child : NULL; line; line = line->next) {
+        char *text = yamd_layout_line_text(line);
+        size_t len = text ? strlen(text) : 0;
+        size_t need = used + len + 2;
+        if (need > cap) {
+            char *grown;
+            while (cap < need) cap *= 2;
+            grown = (char *)realloc(rows, cap);
+            if (!grown) {
+                free(text);
+                free(rows);
+                yamd_box_free(column);
+                return NULL;
+            }
+            rows = grown;
+        }
+        if (used) rows[used++] = '|';
+        if (len) memcpy(rows + used, text, len);
+        used += len;
+        rows[used] = '\0';
+        free(text);
+    }
+    yamd_box_free(column);
+    return rows;
+}
+
+/* The input goes into the failure message, not into a note: a note is printed
+ * only after a failure and then picks up the notes of the checks that followed
+ * it, so a row string read from a note can belong to a different input. */
+static void check_rows(const char *markdown, double width, const char *expected, const char *what) {
+    char *rows = break_rows(markdown, width);
+    yamd_test_count_check();
+    if (!rows || strcmp(rows, expected) != 0) {
+        yamd_test_fail(__FILE__, __LINE__, what, "%.0f 点内应折成 \"%s\"，实际 \"%s\"", width,
+                       expected, rows ? rows : "(null)");
+    }
+    free(rows);
+}
+
+/* TC-LAY-004, second half: the fallback policy and its four exceptions.
+ *
+ * The policy is "a break is allowed unless something forbids it". Every probe
+ * below is shaped so the answer is observable: "ab " comes first, which is an
+ * opportunity the space guarantees, then the pair under test, and the width is
+ * exactly up to the first half of the pair. The cut therefore has to fall on
+ * one side of the pair, and which side it fell on is the whole result.
+ *
+ * The shape matters. A probe whose margin is exceeded at the pair itself -
+ * "中文ab中" at 32 points, say - reads the same under both policies, because
+ * the greedy pass cuts at the overflowing atom when no opportunity exists at
+ * all. That shape is a green that means nothing, so it is not used here.
+ *
+ * The permitted pairs are the ones a per-pair table would have needed: Han/Han
+ * first, then the two directions of a script switch, then a dash and an emoji -
+ * neither of the last two is in any "wide" range, so each of them can only
+ * break because of the fallback.
+ *
+ * The forbidden pairs are the same shape, and the only difference is the
+ * exception: inside a Latin word, before a mark that may not open a line, and
+ * after a mark that may not end one. */
+static void case_layout_break_fallback(void) {
+    /* Allowed: nothing forbids these, so the cut lands between the pair. */
+    check_rows("ab 中文\n", 36.0, "ab 中|文", "汉字与汉字之间");
+    check_rows("ab 中a\n", 36.0, "ab 中|a", "汉字与拉丁字母之间");
+    check_rows("ab a文\n", 28.0, "ab a|文", "拉丁字母与汉字之间");
+    check_rows("ab —中\n", 36.0, "ab —|中", "破折号与汉字之间");
+    check_rows("ab 😀中\n", 36.0, "ab 😀|中", "Emoji 与汉字之间");
+
+    /* Forbidden: the same shape, and the cut falls back to the space. */
+    check_rows("ab abc\n", 28.0, "ab|abc", "拉丁单词内部不许断");
+    check_rows("ab 中，\n", 36.0, "ab|中，", "行首禁则标点不许起行");
+    check_rows("ab （中\n", 36.0, "ab|（中", "行尾禁则标点不许煞行");
+
+    /* But a space is an opportunity in its own right, and it outranks the
+     * closing-mark rule: the break is taken at the space, so the mark after it
+     * opens the next line and the space is trimmed away.
+     *
+     * What this row can see today is the absence of a leading space - a line's
+     * leading spaces are not trimmed yet (`lay_trim_end` only trims the tail),
+     * so dropping the space rule shows up as "ab| ,c" rather than as a
+     * different break. Once that trim lands the row stays green and stops
+     * telling the two policies apart; the note in core/layout.c records that
+     * the rule then has no visible effect left and should go. */
+    check_rows("ab ,c\n", 20.0, "ab|,c", "空格之后可以断，即使随后是行首禁则标点");
+
+    /* The same policy at document scale: 18 Han characters at 16 points are 288
+     * wide, so a 100 point line holds six and the paragraph must wrap into
+     * three lines of 96. A policy that only breaks at spaces leaves one 288
+     * point line overflowing the margin. */
+    {
+        yamd_box *column = layout_text("中文中文中文中文中文中文中文中文中文\n", 100.0);
+        const yamd_box *block, *line;
+        YAMD_CHECK(column != NULL);
+        if (column) {
+            block = nth_child(column, 0);
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 3);
+            for (line = block ? block->first_child : NULL; line; line = line->next) {
+                YAMD_CHECK(line->w > 95.99 && line->w < 96.01);
+            }
+            yamd_box_free(column);
+        }
+    }
+}
+
+/* TC-LAY-004 is one property in the plan ("the break positions are all legal"),
+ * so it stays one case with one id: the first half checks every break of a real
+ * paragraph, the second half checks the policy that decides them. */
+static void case_layout_break_all(void) {
+    case_layout_break();
+    case_layout_break_fallback();
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
     { "TC-LAY-002", "行内样式：粗体与行内代码的片段字体与宽度", 4, case_layout_inline_style },
-    { "TC-LAY-004", "断行：中英混排的换行位置全部合法", 4, case_layout_break }
+    { "TC-LAY-004", "断行：中英混排的换行位置全部合法，兜底政策与四个例外", 4,
+      case_layout_break_all }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,
