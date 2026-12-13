@@ -31,3 +31,13 @@ CMakeFiles/
 cmake_install.cmake
 CTestTestfile.cmake
 compile_commands.json
+
+# Local verification artifacts: coverage profiles, mutation result sets, probe
+# programs and hand-off notes are produced per machine and must not be tracked
+# (the numbers they back are recorded in docs/verification).
+coverage/
+.box-agent-scratch/
+.box-agent/
+.workbuddy/
+__pycache__/
+*.pyc
