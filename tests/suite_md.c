@@ -2155,6 +2155,8 @@ static void case_update_differential(void) {
         { "```js\ncode\n```@\n\ntail\n\n", "~~~\n", 0, "在闭合围栏后追加新围栏：吞掉后续段落" },
         { "> ```\n> co@de\n> ```\n\ntail\n\n", "xy", 0, "引用里的围栏内部插入：闭合围栏行不在引用范围内" },
         { "| a | [b] |\n| - | - |\n| @1@ | [b] |\n\n[b]: /u\n\ntail\n\n", "", 0, "单元格与后置引用定义" },
+        { "seed [b]\n\n@[b]: /u@\n\ntail\n\n", "", 0, "删除整行引用定义" },
+        { "seed [b]\n\n@@\n\ntail\n\n", "[b]: /u\n", 0, "插入引用定义行" },
     };
     yamd_md_options gfm, typora;
     size_t i;
@@ -2682,6 +2684,8 @@ static void case_update_bypass_guards(void) {
     const char *diagram_head = "```mermaid\ngraph TD;\n```\n";
     const char *html_head = "<div>\nraw\n</div>\n";
     const char *comment_head = "<!--\nx\n-->\n";
+    const char *pre_head = "<pre>\nraw\n</pre>\n";
+    const char *cdata_head = "<![CDATA[\nx\n]]>\n";
     const char *quoted_code_head = "> ```\n> code\n> ```\n";
     size_t unit_len = strlen("para text\n\n");
 
@@ -2755,6 +2759,14 @@ static void case_update_bypass_guards(void) {
     md_expect_route(comment_head, 120, &plain, 8, 'x', MD_ROUTE_TAIL,
                     "注释终止符被打断");
 
+    /* 类型 1（<pre>）与类型 5（<![CDATA[）的终止符被打断：两者与类型 2 一样会
+     * 一路吞到文档末尾，尾部判定必须按 html_type 的上下界都覆盖到——漏掉 1 或 5
+     * 的任何一个，区域重解析就会以为终点还留在区域里。 */
+    md_expect_route(pre_head, 120, &plain, 12, 'x', MD_ROUTE_TAIL,
+                    "pre 终止符被打断");
+    md_expect_route(cdata_head, 120, &plain, 13, 'x', MD_ROUTE_TAIL,
+                    "CDATA 终止符被打断");
+
     /* 引用里的围栏代码块，闭合围栏完好：区域把邻居拉进来后围栏在里面闭合，
      * 就地重解析即可。 */
     md_expect_route(quoted_code_head, 120, &plain, 11, 'X', MD_ROUTE_NONE,
@@ -2781,6 +2793,44 @@ static void case_update_bypass_guards(void) {
      * 分隔线），剩下的文本会并进前一个块，只重解析编辑点所在的块就会把邻居
      * 的终点留在旧位置。区域因此是三个顶层块，但仍然只覆盖这三块。 */
     md_expect_region("alpha\n\n", 120, &plain, 10, 'A', 11, 41, "段落就地编辑扩张两个邻居");
+    /* 区域里出现 `]` 但后面不是冒号：这不是引用定义，必须继续走区域重解析。
+     * 把它当成定义会静默退回全量，路由码与区域跨度都会暴露这一点。 */
+    md_expect_region("a]b\n\n", 120, &plain, 10, 'A', 11, 200, "含 ] 的段落仍走区域");
+    md_expect_route("a]b\n\n", 120, &plain, 10, 'A', MD_ROUTE_NONE, "含 ] 的段落仍走区域");
+    /* 区域里确实有引用定义：定义是文档全局的，改它可能影响区域外的行内解析，
+     * 所以这条守卫有自己的路由码，不能与“定义凭空出现”混在一起。 */
+    md_expect_route("seed [b]\n\n[b]: /u\n\ntail\n\n", 120, &plain, 16, 'v',
+                    MD_ROUTE_DEFINITION, "区域里出现引用定义");
+    /* 区域文本的倒数第二个字节是 `]`（后面只有一个换行，`to` 是开区间）：
+     * 扫描在循环边界上收尾，走的是“扫完没找到冒号”的落空分支，而不是中途
+     * `!hit` 早退的那一条。 */
+    {
+        size_t units = 120;
+        size_t tail_len = strlen("tail]\n");
+        size_t len = units * unit_len + tail_len;
+        char *text = (char *)malloc(len + 1);
+        char *next = (char *)malloc(len + 1);
+        yamd_md_document *doc;
+        size_t i, pos = units * unit_len + 2;
+
+        YAMD_CHECK(text != NULL && next != NULL);
+        if (text && next) {
+            for (i = 0; i < units; i++) memcpy(text + i * unit_len, "para text\n\n", unit_len);
+            memcpy(text + units * unit_len, "tail]\n", tail_len);
+            text[len] = '\0';
+            memcpy(next, text, len + 1);
+            next[pos] = 'x';
+            doc = yamd_md_parse(text, len, &plain);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, next, len, pos, pos + 1) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(text);
+        free(next);
+    }
     {
         size_t code_span_head = strlen(code_head);
         md_expect_region(code_head, 100, &plain, 7, 'C', code_span_head + 1, 200,
@@ -2815,6 +2865,100 @@ static void case_update_bypass_guards(void) {
         }
         free(old_text);
         free(new_text);
+    }
+
+    /* 文末的类型 6 HTML 块（靠空行结束）停在文件末尾：它没有终止符，边界就是
+     * 它的真实结尾，尾部判定不能因为“块还开着”就回退全量——类型 6-7 与表格
+     * 的终点由空行/最后一行决定，区域停在块尾时终点字节不变。 */
+    {
+        size_t units = 120;
+        size_t tail_len = strlen("<div>\nraw\n");
+        size_t len = units * unit_len + tail_len;
+        char *text = (char *)malloc(len + 1);
+        char *next = (char *)malloc(len + 1);
+        yamd_md_document *doc;
+        size_t i, pos = units * unit_len + 6;
+
+        YAMD_CHECK(text != NULL && next != NULL);
+        if (text && next) {
+            for (i = 0; i < units; i++) memcpy(text + i * unit_len, "para text\n\n", unit_len);
+            memcpy(text + units * unit_len, "<div>\nraw\n", tail_len);
+            text[len] = '\0';
+            memcpy(next, text, len + 1);
+            next[pos] = 'R';
+            doc = yamd_md_parse(text, len, &plain);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, next, len, pos, pos + 1) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(text);
+        free(next);
+    }
+
+    /* 文末已闭合的公式块，后面还跟一个空行：区域最后一块就是它，但块已经闭合
+     * （`was_open` 是假），而且它的终点比区域终点早几个字节。尾部判定必须先看
+     * “有没有块开着”，再看终点是否落在边界上——只看最后一块的类型，任何以公式
+     * 块结尾的文档每次编辑都会回退全量。 */
+    {
+        size_t units = 120;
+        size_t tail_len = strlen("$$\nx = 1\n$$\n\n");
+        size_t len = units * unit_len + tail_len;
+        char *text = (char *)malloc(len + 1);
+        char *next = (char *)malloc(len + 1);
+        yamd_md_document *doc;
+        size_t i, pos = units * unit_len + 3;
+
+        YAMD_CHECK(text != NULL && next != NULL);
+        if (text && next) {
+            for (i = 0; i < units; i++) memcpy(text + i * unit_len, "para text\n\n", unit_len);
+            memcpy(text + units * unit_len, "$$\nx = 1\n$$\n\n", tail_len);
+            text[len] = '\0';
+            memcpy(next, text, len + 1);
+            next[pos] = 'y';
+            doc = yamd_md_parse(text, len, &math);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, next, len, pos, pos + 1) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(text);
+        free(next);
+    }
+
+    /* 文末已闭合的围栏代码块，且文件末尾没有换行：块的终点正好落在区域终点上，
+     * 但块已经闭合（`was_open` 是假）。尾部判定必须先看“有没有块开着”，
+     * 不能只看最后一块的类型和终点位置。 */
+    {
+        size_t units = 120;
+        size_t tail_len = strlen("```\ncode\n```");
+        size_t len = units * unit_len + tail_len;
+        char *text = (char *)malloc(len + 1);
+        char *next = (char *)malloc(len + 1);
+        yamd_md_document *doc;
+        size_t i, pos = units * unit_len + 7;
+
+        YAMD_CHECK(text != NULL && next != NULL);
+        if (text && next) {
+            for (i = 0; i < units; i++) memcpy(text + i * unit_len, "para text\n\n", unit_len);
+            memcpy(text + units * unit_len, "```\ncode\n```", tail_len);
+            text[len] = '\0';
+            memcpy(next, text, len + 1);
+            next[pos] = 'C';
+            doc = yamd_md_parse(text, len, &plain);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, next, len, pos, pos + 1) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(text);
+        free(next);
     }
 
     /* 文末的缩进代码块：它没有围栏，边界就是它的真实结尾，就地编辑不能因为

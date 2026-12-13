@@ -60,6 +60,7 @@ void *md_test_realloc(void *ptr, size_t size);
 #define MD_ROUTE_GLOBAL 3    /* full: the edit can create or destroy front matter */
 #define MD_ROUTE_REGION 4    /* full: the region is larger than the 2 MiB cap */
 #define MD_ROUTE_TAIL 5      /* full: the re-parsed tail is a construct that never closed */
+#define MD_ROUTE_DEFINITION 6 /* full: the region can add or drop a link reference definition */
 void md_test_route_reset(void);
 int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len);
 int md_test_update_route(void);

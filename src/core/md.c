@@ -721,7 +721,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
      * has. */
     if (md_has_definition(text, new_start, new_end) ||
         md_has_definition(doc->source, region_start, region_end)) {
-        return md_full_reparse(doc, text, len);
+        return md_test_route(MD_ROUTE_DEFINITION, doc, text, len);
     }
 
     {
