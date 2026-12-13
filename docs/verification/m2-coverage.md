@@ -203,14 +203,17 @@ timeout 视为该变异被杀死（测试能发现异常：解析在原地打转
 `TC-MD-LINK-EDGE` 两组用例与上面列的逐条理由兜底。生成器与驱动器在
 `.box-agent-scratch/gen_corpus.py`、`diffsearch.py`、`exp.py`。
 
-结果文件：`.box-agent-scratch/mutation-final5.jsonl`（`mutation-final3` +
+结果文件：`.box-agent-scratch/mutation-final6.jsonl`（`mutation-final3` +
 `mutation-md-route2` + `mutation-md-bypass2` + `mutation-block-guard2c` +
-`mutation-inline-guard2b` 拼接；每行一个 `key,status`，`key` 是
-`文件:行:列:原算子->新算子`）。复算：
+`mutation-inline-guard2b` + `mutation-eqa` 拼接；每行一个 `key,status`，`key` 是
+`文件:行:列:原算子->新算子`）。它覆盖全部 685 个站点键，复算：
 
 ```
-python tools/metrics/mutate.py --report-only --results .box-agent-scratch/mutation-final5.jsonl
+python tools/metrics/mutate.py --report-only --results .box-agent-scratch/mutation-final6.jsonl
 ```
+
+输出应为 `excluded_equivalent=44 valid=641 killed=596 survived=0 timeout=45
+score=100.0%`，与上表逐行相同。
 
 ### 本轮新增的用例
 

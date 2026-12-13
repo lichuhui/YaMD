@@ -98,11 +98,13 @@ PY
 ```
 
 当前基线（`mutation-final3` + `mutation-md-route2` + `mutation-md-bypass2` +
-`mutation-block-guard2c` + `mutation-inline-guard2b` 合并成 `mutation-final5.jsonl`）：
+`mutation-block-guard2c` + `mutation-inline-guard2b` + `mutation-eqa` 合并成
+`mutation-final6.jsonl`）：
 `md.c` 100.0%（116 计分 / 115 killed / 0 survived / 1 timeout，另 9 条等价）、
 `md_block.c` 100.0%（346 / 319 / 0 / 27，另 23 条等价）、`md_inline.c` 100.0%
 （179 / 162 / 0 / 17，另 12 条等价），三文件计分口径 100.0%、严格口径 93.6%，
-`yamd_tests` 111/5814 全通过。
+`yamd_tests` 111/5814 全通过。这份结果集覆盖全部 685 个站点键，`--report-only`
+的输出与文档表格逐行一致（`excluded_equivalent=44`）。
 
 最后两条 `md.c` 守卫（`679:64`、`712:26`）是**单点复验**收掉的，没有重跑整批：
 改动没有动任何已有行，站点键（`文件:行:列:算子->算子`）全部保持不变，所以
@@ -112,8 +114,10 @@ PY
 
 把已登记等价的站点再跑一遍是有意义的例行检查：`--equivalent` 指向一个空清单
 （`.box-agent-scratch/eq-empty.txt`）再用 `--only` 限定行号，就能验证“这些站点在
-新用例下是否仍然存活”。本轮 `md_inline.c` 的 13 条重跑后全部仍然存活，登记成立；
-如果哪天其中一条被新用例杀掉，等价清单就该删掉那一行。
+新用例下是否仍然存活”。本轮把 `md_inline.c` 的 12 条等价全部重跑（10 条从未进过
+结果集、2 条本就在集里），12 条仍然全部存活，登记成立；如果哪天其中一条被新用例
+杀掉，等价清单就该删掉那一行。这也是 `mutation-final6.jsonl` 能覆盖 685 个键的
+原因：剔除清单只影响计分，不该让站点缺失实跑记录。
 
 存活者的判定不再只靠“再跑一遍测试集”，而是差分：`mddiff.exe` 对 113 例语料
 （`.box-agent-scratch/diffcase.txt`）同时输出语法树 dump 与 HTML，基线保存后逐个

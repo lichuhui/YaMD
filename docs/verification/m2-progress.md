@@ -35,7 +35,7 @@ AC-M2-1 至 AC-M2-5 的最终状态以 docs/06 的验收表为准。
 
 ```
 > yamd_tests
-90 cases, 5282 checks, 0 failed（Windows，MSVC RelWithDebInfo）
+111 cases, 5814 checks, 0 failed（Windows，MSVC RelWithDebInfo）
 
 > ctest --test-dir build -E yamd_bench_gate --output-on-failure
 100% tests passed, 0 tests failed out of 5
@@ -75,7 +75,7 @@ GFM 0.29 的扩展测试集已全部通过。
 本次未改动，未修改基线。**记为已知电源/频率现象，不作为代码回退**，基准门禁以接电源的
 基准机或 CI 为准。
 
-消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 106 个用例全部通过；
+消毒器：`build-asan`（MSVC AddressSanitizer，Debug）下 111 个用例全部通过；
 `yamd_md_fuzz --iterations 100000` 同样无报告。
 
 AC-M2-4 的模糊测试部分已在加入复杂度上限后的解析器上跑满 1 亿次随机输入：
@@ -148,15 +148,15 @@ P95 2.767 毫秒，同批全量解析也接近翻倍。加入复杂度上限后�
    段落替换历史读数中位 0.421 毫秒、P95 0.470 毫秒。2026-12-12 未接电源复测分别为
    约 889 毫秒和 1.393 / 2.767 毫秒，按已知降频现象记录。1000 次跨文档随机编辑的
    混合平均为 125.4 毫秒，结构块附近回退全量是主因。两项都尚未纳入基准门禁。
-7. **覆盖率与变异测试**：`md*` 合计行覆盖 95.5%、分支覆盖 **81.2%**，行覆盖与
-   分支覆盖均达标，**AC-M2-5 关闭**；`md.c` 为 85.46% / 65.57%，是剩余主要缺口。
-   全部 679 个候选变异已按 50 个一批跑完。补入逐站点分配失败断言
-   （`TC-MD-ALLOC-RET`，29 个分配返回点）、行内守卫断言（`TC-MD-INLINE-GUARD`）
-   与块级边界断言（`TC-MD-BLOCK-EDGE`）后，`md_inline.c` 的 13 个等价变异被剔除，
-   178 个计分为 161 killed / 0 survived / 17 timeout，得分 **100.0%**；
-   `md_block.c:1174` 的 4 个存活变异也被杀死。按同口径全量约 **77.6%**，
-   变异得分达标。`md.c` 的旧记录在分配注入钩子加入后行号失效，下一次全量基线需
-   重跑。12 个批次均未再假死。详见 [m2-coverage.md](m2-coverage.md) 与
+7. **覆盖率与变异测试**：`md*` 合计行覆盖 **96.70%**、分支覆盖 **84.91%**
+   （`md.c` 95.47% / 84.55%、`md_block.c` 96.83% / 86.56%、
+   `md_inline.c` 97.54% / 85.34%），**AC-M2-5 关闭**。未覆盖行集中在白盒探针的
+   防御分支上，生产路径没有新增未覆盖行。三个核心文件全部 685 个候选变异已按
+   最终测试集（111 用例）跑完：`md.c` 125 候选、剔除 9 条等价后 115 killed /
+   1 timeout；`md_block.c` 369、剔除 23 条后 319 / 27；`md_inline.c` 191、剔除
+   12 条后 162 / 17。计分口径 **641 计分 / 596 killed / 0 survived / 45 timeout
+   = 100.0%**，不计等价剔除的严格口径 **93.6%**。等价清单从 58 条收到 44 条，
+   每条都有实跑记录与书面理由。详见 [m2-coverage.md](m2-coverage.md) 与
    [m2-mutation-runner.md](m2-mutation-runner.md)。
 8. **Unicode 版本**：数据表由当前 Python 的 `unicodedata` 生成（Unicode 15.0.0）；
    M1 的字素簇数据是 Unicode 17.0.0。CommonMark 全集在本组合下通过，版本对齐记入
@@ -192,9 +192,10 @@ python tools/spec/typora_examples.py
    严格口径 **93.6%**。`679:64` / `712:26` 由 `TC-MD-UPDATE-ROUTE` 收敛，14 条原先
    登记等价的旁路守卫由路由观测量与两组白盒探针收掉，做法记在
    [m2-coverage.md](m2-coverage.md)。
-4. `md_inline.c` 的 13 条等价登记已核对：该文件这一轮的改动全部追加在
-   `md_test_inline_alloc_site` 之后（1258 行起），变异站点行号没有漂移；13 条在
-   不给剔除清单的条件下重跑仍然全部存活，登记依旧成立。
+4. `md_inline.c` 的 12 条等价登记已核对：该文件这两轮的改动全部追加在
+   `md_test_inline_alloc_site` 之后，变异站点行号没有漂移；12 条在不给剔除清单的
+   条件下重跑仍然全部存活，登记依旧成立。44 条等价的每一次实跑都记在
+   `mutation-final6.jsonl` 里（685 个站点键一个不缺）。
 5. 变异存活判定靠“113 例差分语料 + 41 个白盒探针站点 + 1 个更新路由观测量”：
    语料脚本在 `.box-agent-scratch/gen_corpus.py` / `diffsearch.py`，下一轮补用例时
    可以直接复用；新增的边界用例优先走“真实输入”，构造不出来才加探针站点，
