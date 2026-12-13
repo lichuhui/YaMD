@@ -2115,6 +2115,10 @@ static void case_update_differential(void) {
         { "<!--\nx\n@-->@\n\ntail\n\n", "--!>", 0, "注释终止符改变：HTML 块吞掉后续段落" },
         { "$$\nx\n@$$@\n\ntail\n\n", "!!", 1, "公式终止符改变：公式块吞掉后续段落" },
         { "| a | b |\n| @-@ | - |\n| c | d |\n\ntail\n\n", "x", 0, "分隔行不再是分隔行：表格退回段落" },
+        { "``@`\ncode\n```\n\ntail\n\n", "x", 0, "开围栏被打断：段落与后续围栏重新划分" },
+        { "```\nco@de\n```\n\ntail\n\n", "\n```\n", 0, "内容里插入闭合围栏：提前闭合后尾部重新开围栏" },
+        { "$$\nx@y\n$$\n\ntail\n\n", "\n$$\n", 1, "公式块内容里插入终止行：提前终止" },
+        { "```js\ncode\n```@\n\ntail\n\n", "~~~\n", 0, "在闭合围栏后追加新围栏：吞掉后续段落" },
     };
     yamd_md_options gfm, typora;
     size_t i;
@@ -2570,15 +2574,16 @@ static char *md_pad_text(const char *head, size_t units, size_t *out_len) {
     return text;
 }
 
-/* 把 at 处的字节换成 ch（长度不变），断言更新走的是 expected 路由。 */
-static void md_expect_route(const char *head, size_t units, const yamd_md_options *options,
-                            size_t at, char ch, int expected, const char *what) {
+/* 把 at 处的字节换成 ch（长度不变），返回路由码与区域字节数。 */
+static void md_run_update(const char *head, size_t units, const yamd_md_options *options,
+                          size_t at, char ch, int *route, size_t *span) {
     size_t len = 0;
     char *old_text = md_pad_text(head, units, &len);
     char *new_text;
     yamd_md_document *doc;
-    int route;
 
+    *route = -1;
+    *span = 0;
     YAMD_CHECK(old_text != NULL);
     if (!old_text) return;
     new_text = (char *)malloc(len + 1);
@@ -2590,11 +2595,8 @@ static void md_expect_route(const char *head, size_t units, const yamd_md_option
         YAMD_CHECK(doc != NULL);
         if (doc) {
             YAMD_CHECK(yamd_md_update(doc, new_text, len, at, at + 1) == 1);
-            route = md_test_update_route();
-            if (route != expected) {
-                yamd_test_note("%s：路由 %d，期望 %d", what, route, expected);
-            }
-            YAMD_CHECK(route == expected);
+            *route = md_test_update_route();
+            *span = md_test_region();
             yamd_md_free(doc);
         }
         free(new_text);
@@ -2602,9 +2604,39 @@ static void md_expect_route(const char *head, size_t units, const yamd_md_option
     free(old_text);
 }
 
+/* 把 at 处的字节换成 ch（长度不变），断言更新走的是 expected 路由。 */
+static void md_expect_route(const char *head, size_t units, const yamd_md_options *options,
+                            size_t at, char ch, int expected, const char *what) {
+    int route;
+    size_t span;
+
+    md_run_update(head, units, options, at, ch, &route, &span);
+    if (route != expected) {
+        yamd_test_note("%s：路由 %d，期望 %d", what, route, expected);
+    }
+    YAMD_CHECK(route == expected);
+}
+
+/* 区域选择不可见地影响结果，只能看它覆盖了多少字节：区域内联块必须把左右
+ * 邻居拉进来，普通段落就地编辑则只能覆盖自己。 */
+static void md_expect_region(const char *head, size_t units, const yamd_md_options *options,
+                             size_t at, char ch, size_t min_span, size_t max_span,
+                             const char *what) {
+    int route;
+    size_t span;
+
+    md_run_update(head, units, options, at, ch, &route, &span);
+    if (span < min_span || span > max_span) {
+        yamd_test_note("%s：区域 %u 字节，期望 [%u, %u]", what, (unsigned)span,
+                       (unsigned)min_span, (unsigned)max_span);
+    }
+    YAMD_CHECK(span >= min_span && span <= max_span);
+}
+
 /* 增量更新“该不该走全量”的各条守卫：绕过后树都还是对的，只有路由不同，
- * 所以逐条断言路由码。小文档、无块文档、front matter 等全局特性、区域里
- * 有结构块（代码/表格/公式/图表）、在文档末尾插入，各自有明确的路由。 */
+ * 所以逐条断言路由码。小文档、front matter 等全局特性、区域里有表格块、
+ * 在文档末尾插入，各自有明确的路由；代码/HTML/公式/图表块没有行内内容，
+ * 走区域重解析。 */
 static void case_update_bypass_guards(void) {
     yamd_md_options plain, global_only, tables, math, diagrams;
     const char *front_head = "---\ntitle: x\n---\n";
@@ -2612,6 +2644,7 @@ static void case_update_bypass_guards(void) {
     const char *table_head = "| a | b |\n| - | - |\n| 1 | 2 |\n";
     const char *math_head = "$$\nx = 1\n$$\n";
     const char *diagram_head = "```mermaid\ngraph TD;\n```\n";
+    const char *html_head = "<div>\nraw\n</div>\n";
     size_t unit_len = strlen("para text\n\n");
 
     yamd_md_options_init(&plain);
@@ -2655,17 +2688,44 @@ static void case_update_bypass_guards(void) {
     md_expect_route(front_head, 120, &global_only, strlen(front_head) + 1, 'A',
                     MD_ROUTE_GLOBAL, "front matter");
 
-    /* 区域里有围栏代码块：整体重解析。 */
-    md_expect_route(code_head, 100, &plain, 7, 'C', MD_ROUTE_BLOCK, "围栏代码块");
+    /* 区域里有围栏代码块：无行内内容，走区域重解析。 */
+    md_expect_route(code_head, 100, &plain, 7, 'C', MD_ROUTE_NONE, "围栏代码块");
 
-    /* 区域里有表格块（第 3 行第一格）。 */
+    /* 区域里有表格块（第 3 行第一格）：单元格行内解析发生在块阶段，区域重解析
+     * 会让它看到原解析看不到的定义，所以必须整体重解析。 */
     md_expect_route(table_head, 120, &tables, 22, '9', MD_ROUTE_BLOCK, "表格");
 
-    /* 区域里有块级公式。 */
-    md_expect_route(math_head, 120, &math, 3, 'y', MD_ROUTE_BLOCK, "公式块");
+    /* 区域里有块级公式：同样无行内内容，区域重解析。 */
+    md_expect_route(math_head, 120, &math, 3, 'y', MD_ROUTE_NONE, "公式块");
 
-    /* 区域里有图表块（mermaid 围栏内的首字母）。 */
-    md_expect_route(diagram_head, 120, &diagrams, 11, 'G', MD_ROUTE_BLOCK, "图表块");
+    /* 区域里有图表块（mermaid 围栏内的首字母）：同上。 */
+    md_expect_route(diagram_head, 120, &diagrams, 11, 'G', MD_ROUTE_NONE, "图表块");
+
+    /* 区域里有 HTML 块：终止符与块的边界不可在这里重新推导，整体重解析。 */
+    md_expect_route(html_head, 120, &plain, 6, 'V', MD_ROUTE_BLOCK, "HTML 块");
+
+    /* 闭合围栏被打断：块的真实终点跑到区域之外，只有全量解析知道它吞到哪。 */
+    md_expect_route(code_head, 100, &plain, 14, 'x', MD_ROUTE_TAIL, "闭合围栏被打断");
+
+    /* 公式终止行被打断：同理。 */
+    md_expect_route(math_head, 120, &math, 9, '!', MD_ROUTE_TAIL, "公式终止行被打断");
+
+    /* 图表块的闭合围栏被打断：同样交给全量解析。 */
+    md_expect_route(diagram_head, 120, &diagrams, 21, 'x', MD_ROUTE_TAIL, "图表闭合围栏被打断");
+
+    /* 段落就地编辑：不扩张、不回退。 */
+    md_expect_route("alpha\n\n", 120, &plain, 10, 'A', MD_ROUTE_NONE, "段落就地编辑");
+
+    /* 区域跨度：普通段落就地编辑只覆盖自己；内联块必须把左右邻居拉进来
+     * （闭合围栏那一行不属于任何块，扩张后才落进区域）。 */
+    md_expect_region("alpha\n\n", 120, &plain, 10, 'A', 1, 11, "段落就地编辑不扩张");
+    {
+        size_t code_span_head = strlen(code_head);
+        md_expect_region(code_head, 100, &plain, 7, 'C', code_span_head + 1, 200,
+                         "代码块就地编辑扩张");
+        md_expect_region(math_head, 120, &math, 3, 'y', strlen(math_head) + 1, 200,
+                         "公式块就地编辑扩张");
+    }
 
     /* 在文档末尾插入（edit_start == edit_end == len）：这是正常的区域路径，
      * 不能因为插入分支被换成就近的回退。 */
@@ -2688,6 +2748,94 @@ static void case_update_bypass_guards(void) {
             if (doc) {
                 YAMD_CHECK(yamd_md_update(doc, new_text, old_len + 5, old_len, old_len) == 1);
                 YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(old_text);
+        free(new_text);
+    }
+
+    /* 文末的缩进代码块：它没有围栏，边界就是它的真实结尾，就地编辑不能因为
+     * “最后一块停在区域边界上”就回退全量。 */
+    {
+        size_t units = 120;
+        size_t tail_len = strlen("    code line\n    more code\n");
+        size_t len = units * unit_len + tail_len;
+        char *text = (char *)malloc(len + 1);
+        char *next = (char *)malloc(len + 1);
+        yamd_md_document *doc;
+        size_t i, pos = units * unit_len + 5;
+
+        YAMD_CHECK(text != NULL && next != NULL);
+        if (text && next) {
+            for (i = 0; i < units; i++) memcpy(text + i * unit_len, "para text\n\n", unit_len);
+            memcpy(text + units * unit_len, "    code line\n    more code\n", tail_len);
+            text[len] = '\0';
+            memcpy(next, text, len + 1);
+            next[pos] = 'C';
+            doc = yamd_md_parse(text, len, &plain);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, next, len, pos, pos + 1) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(text);
+        free(next);
+    }
+
+    /* 文末已闭合的围栏代码块：最后一块就是它自己，闭合围栏在区域里，
+     * 不能因为“它停在区域边界上”而回退。 */
+    {
+        size_t units = 120;
+        size_t tail_len = strlen("```\ncode line\n```\n");
+        size_t len = units * unit_len + tail_len;
+        char *text = (char *)malloc(len + 1);
+        char *next = (char *)malloc(len + 1);
+        yamd_md_document *doc;
+        size_t i, pos = units * unit_len + 6;
+
+        YAMD_CHECK(text != NULL && next != NULL);
+        if (text && next) {
+            for (i = 0; i < units; i++) memcpy(text + i * unit_len, "para text\n\n", unit_len);
+            memcpy(text + units * unit_len, "```\ncode line\n```\n", tail_len);
+            text[len] = '\0';
+            memcpy(next, text, len + 1);
+            next[pos] = 'C';
+            doc = yamd_md_parse(text, len, &plain);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, next, len, pos, pos + 1) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                yamd_md_free(doc);
+            }
+        }
+        free(text);
+        free(next);
+    }
+
+    /* 整篇替换成只有空白行的文档：区域重解析出 0 个块，尾部检查必须能处理
+     * 空链表。 */
+    {
+        size_t n = 1100;
+        char *old_text = (char *)malloc(n + 10);
+        char *new_text = (char *)malloc(n + 10);
+        yamd_md_document *doc;
+
+        YAMD_CHECK(old_text != NULL && new_text != NULL);
+        if (old_text && new_text) {
+            memcpy(old_text, "```\n", 4);
+            memset(old_text + 4, 'x', n);
+            memcpy(old_text + 4 + n, "\n```\n", 5);
+            memset(new_text, ' ', n + 9);
+            new_text[n + 9] = '\0';
+            doc = yamd_md_parse(old_text, n + 9, &plain);
+            YAMD_CHECK(doc != NULL);
+            if (doc) {
+                YAMD_CHECK(yamd_md_update(doc, new_text, n + 9, 0, n + 9) == 1);
+                YAMD_CHECK(md_test_update_route() == MD_ROUTE_NONE);
+                YAMD_CHECK(yamd_md_root_const(doc)->first_child == NULL);
                 yamd_md_free(doc);
             }
         }
@@ -2749,7 +2897,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MD-UPDATE-DIFF", "增量更新等价性：各类块的插入删除与全量解析逐字节一致", 1, case_update_differential },
     { "TC-MD-UPDATE-GLOBAL", "文档级状态：打开 toc 时增量更新必须与全量解析一致", 1, case_update_global_features },
     { "TC-MD-UPDATE-ROUTE", "增量更新回退路由：截断标记必须清除，尾部空白后的编辑必须整体回退", 1, case_update_route_guards },
-    { "TC-MD-UPDATE-BYPASS", "增量更新旁路守卫：文档过小、全局特性、结构块与末尾插入各自的路由", 1, case_update_bypass_guards },
+    { "TC-MD-UPDATE-BYPASS", "增量更新旁路守卫：文档过小、全局特性、表格块与末尾插入的路由", 1, case_update_bypass_guards },
     { "TC-MD-BLOCK-GUARD2", "块级守卫探针二：空行上的围栏/分隔线/setext/列表标记与段映射", 1, case_block_guard_sites2 },
     { "TC-MD-INLINE-GUARD2", "行内守卫探针二：autolink 切片用尽与非法首字符", 1, case_inline_guard_sites2 },
     { "TC-MD-INDENT-EDGE", "块起始标记的缩进边界：四位缩进与关闭扩展时的判定", 1, case_marker_indent_edges },

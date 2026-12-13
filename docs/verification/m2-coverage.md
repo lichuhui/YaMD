@@ -22,30 +22,23 @@ Windows 下 `clang` 需要 MSVC 的头文件与库搜索路径。沙箱里 `vcva
 `reg.exe`，因此直接导出环境变量（见 `.box-agent-scratch/build.bat` 的 `INCLUDE` / `LIB`）；
 `.box-agent-scratch/cov.ps1` 把上面几步串成一个脚本（`-NoRun` 只复算不重跑）。
 
-## 结果（当前 111 个用例，5814 次断言）
+## 结果（当前 111 个用例，5871 次断言）
 
-| 文件 | 行覆盖 | 分支覆盖 | 未覆盖行 / 分支 | 上轮（108 用例） |
+| 文件 | 行覆盖 | 分支覆盖 | 未覆盖行 / 分支 | 第七轮前 |
 |---|---:|---:|---:|---:|
-| `src/core/md.c` | 95.47% | 84.55% | 36 / 550（85 未覆盖） | 95.47% / 83.82% |
-| `src/core/md_block.c` | 96.83% | 86.56% | 59 / 1622（218 未覆盖） | 98.33% / 86.99% |
+| `src/core/md.c` | 95.87% | 85.26% | 34 / 570（84 未覆盖） | 95.47% / 84.55% |
+| `src/core/md_block.c` | 96.83% | 86.56% | 59 / 1622（218 未覆盖） | 96.83% / 86.56% |
 | `src/core/md_html.c` | 96.89% | 80.11% | 16 / 352（70 未覆盖） | 96.89% / 80.11% |
-| `src/core/md_inline.c` | 97.54% | 85.34% | 35 / 1276（187 未覆盖） | 97.69% / 85.33% |
+| `src/core/md_inline.c` | 97.54% | 85.42% | 35 / 1276（186 未覆盖） | 97.54% / 85.34% |
 | `src/core/md_ref.c` | 95.16% | 80.84% | 18 / 334（64 未覆盖） | 95.16% / 80.84% |
-| **`md*` 合计** | **96.70%** | **84.91%** | **164 / 4134（624 未覆盖）** | 97.28% / 84.95% |
+| **`md*` 合计** | **96.76%** | **85.03%** | **162 / 4154（622 未覆盖）** | 96.70% / 84.91% |
 
-行覆盖 96.70%、分支覆盖 84.91%，都高于 6.3.6 的门槛（行 90%、分支 80%）。
-`md.c` 的分支覆盖由 65.57% 升到 **84.55%**（550 条分支中还有 85 条未覆盖），
-主要来自新增的 `yamd_md_update` 差分用例、路由观测用例与分配失败探针。
-`md_block.c` 的行覆盖从 98.33% 降到 96.83%，是这一轮新增的 119 行测试专用探针
-（`md_test_block_guard_site2`）里有一部分是“分配失败/空文档”的防御分支，正常
-运行时走不到；生产路径没有新增未覆盖行。`md_inline.c` 同理（35 行未覆盖里
-新增的全在 `md_test_inline_guard_site2`）。
-
-
-`md_block.c` 的未覆盖行从上轮的 27 行升到 29 行，是测试专用探针段
-（`md_test_can_contain` 与 31–41 号站点）新增的行本身，生产路径没有新增未覆盖行；
-本轮还补了 `yamd_md_root` 的断言（只读/可写访问器必须指向同一个根），
-`md.c` 与 `md_block.c` 的函数覆盖率都是 100%。
+行覆盖 96.76%、分支覆盖 85.03%，都高于 6.3.6 的门槛（行 90%、分支 80%）。
+`md.c` 的分支覆盖升到 **85.26%**（570 条分支还剩 84 条），行覆盖 95.87%：
+第七轮新增的区域选择、尾部检查与两个新观测量都写了用例，未覆盖的 34 行集中在
+探针与分配失败注入的防御分支上，生产路径没有新增未覆盖行。
+`md_block.c` 与 `md_inline.c` 的未覆盖行同样集中在测试专用探针段
+（`md_test_block_guard_site2`、`md_test_inline_guard_site2`），正常运行时走不到。
 
 ## 分配失败注入
 
@@ -140,42 +133,36 @@ HTML，两者必须逐字节一致。
   `first_idx == top_count`，把 `>=` 改成 `>` 就会把越界指针当块用，测试即便
   不崩溃也会因为路由码不符而失败。
 - 这两个钩子写在 `md.c` 里时**没有增删任何已有行**（新语句并进第 671 行、两处
-  `return` 就地换成 `md_test_route(...)`、新函数体追加到文件末尾），所以 685 个
+  `return` 就地换成 `md_test_route(...)`、新函数体追加到文件末尾），所以当时的 685 个
   站点键全部保持不变，最后两个站点只需 `--only` 单点复验。
 
 
 ## 变异测试（全量）
 
-三个核心文件的全部 685 个候选单点变异（运算符替换与 `return 0/1` 翻转，seed 42）
-已按最终测试集（111 用例）全部跑完：`md.c` + `md_block.c` 一轮
-（`mutation-final.jsonl`），`md_inline.c` 的 178 个非等价站点单独一轮
-（`mutation-inline-r11.jsonl`），另外把 13 个已登记等价的 `md_inline.c` 站点在
-**不给剔除清单**的条件下重跑一次（`mutation-inline-eq-r11.jsonl`）：13 个仍然全部
-存活，说明新增的 1223 行断言没有让这些登记失效。`md.c` 最后两条守卫
-（`679:64`、`712:26`）在 `TC-MD-UPDATE-ROUTE` 落地后单点复跑
-（`mutation-md-route.jsonl`），两个都变成 killed。再往后一轮不再只盯“存活的
-守卫”，而是逐条审核等价清单本身：新加的路由观测量（`MD_ROUTE_GLOBAL/BLOCK`）
-与两组白盒探针（`md_test_block_guard_site2`、`md_test_inline_guard_site2`）
-把 14 条原先登记等价的站点也变成可杀，清单从 58 条收到 44 条，四份新结果
-（`mutation-md-bypass2` / `mutation-block-guard2c` / `mutation-inline-guard2b`）
-与旧结果合并成 `mutation-final5.jsonl`。最后再补一轮：清单里还有 10 条
-`md_inline.c` 站点从没进过结果集（原先一直被剔除清单挡在门外），这次在不给剔除
-清单的条件下单点跑一遍（`mutation-eqa.jsonl`），10 个全部存活；把两份合并成
-`mutation-final6.jsonl` 后，**685 个站点键一个不缺**，
-`python tools/metrics/mutate.py --report-only --results .box-agent-scratch/mutation-final6.jsonl`
-会直接打印下面这张表，44 条等价每一条都有实跑记录，不是纸面登记。
+三个核心文件的全部 694 个候选单点变异（运算符替换与 `return 0/1` 翻转，seed 42）
+已按最终测试集（111 用例）全部跑完。第七轮的输出是 `mutation-md-r7f.jsonl`
+（`md.c`，127 个计分站点）与 `mutation-block-r7.jsonl`（`md_block.c`，346 个）；
+`md_inline.c` 这一轮没有改动，沿用 `mutation-final6.jsonl` 里的 179 条。
+
+`md.c` 必须整轮重跑，因为拆分结构块判定改了行数；`md_block.c` 也一样——给围栏
+闭合加的两行 `fence_close_end` 赋值让 405 行之后的站点整体下移 2 行，等价清单
+按新行号重新登记。第七轮新增的 9 个 `md.c` 站点里，有 8 个是“回退到全量也算对”
+的守卫，全部用两个新观测量收掉：路由码 `MD_ROUTE_TAIL`（重解析尾部仍是未闭合
+围栏）与区域跨度 `md_test_region`/`md_expect_region`（多扩一个邻居块）。顺带把
+原先登记等价的 `delta == 0`、`first_idx == last_idx` 两条也变成可杀——区域跨度
+能看出“多扩了一个邻居块”，它们不再是等价。清单从 44 条收到 **42 条**。
 
 | 文件 | 候选 | 等价剔除 | 计分 | killed | survived | timeout | 得分 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `md.c` | 125 | 9 | 116 | 115 | 0 | 1 | **100.0%** |
+| `md.c` | 134 | 7 | 127 | 126 | 0 | 1 | **100.0%** |
 | `md_block.c` | 369 | 23 | 346 | 319 | 0 | 27 | **100.0%** |
 | `md_inline.c` | 191 | 12 | 179 | 162 | 0 | 17 | **100.0%** |
-| **三文件合计** | **685** | **44** | **641** | **596** | **0** | **45** | **100.0%** |
+| **三文件合计** | **694** | **42** | **652** | **607** | **0** | **45** | **100.0%** |
 
 timeout 视为该变异被杀死（测试能发现异常：解析在原地打转），但不混入 killed 列。
 这一判据是可校验的：基线整套 `yamd_tests` 跑完只要 1.3 s，runner 给每个变异体
 10 s，只有变异体真的卡死才会超时，不会把“跑得慢”误判成“杀掉了”。
-不计等价剔除的严格口径是 641 / 685 = **93.6%**；剔除的 44 条都在
+不计等价剔除的严格口径是 652 / 694 = **93.9%**；剔除的 42 条都在
 `tools/metrics/md_inline_equivalent.txt` 里逐条写了“两臂为何相同”，按该文件的
 小节分组如下（条数可直接核对）：
 
@@ -186,7 +173,7 @@ timeout 视为该变异被杀死（测试能发现异常：解析在原地打转
   （空实体名、emoji 的 64 字符上界、`md_find_text` 早退）。
 - **分配与计数不变量（`md.c` 3 条）**：`snprintf("%u")` 写不出负值、计数循环与被
   计数的链表同源、零位移重写与空 `after` 链使循环体成为死代码。
-- **区域选择（`md.c` 6 条）**：增量更新的重解析区域总是从行首开始、在顶层块
+- **区域选择（`md.c` 4 条）**：增量更新的重解析区域总是从行首开始、在顶层块
   边界结束，区域内的每个块都从自己的第一行重新解析；而锚点、脚注编号、
   front matter 这些文档级状态另有两道守卫（676 与 730–732）负责回退全量。
   因此“多解析或少解析一个相邻块”只是工作量差异。
@@ -198,22 +185,24 @@ timeout 视为该变异被杀死（测试能发现异常：解析在原地打转
   空行在 `md_maybe_special` 就已被截住。
 
 证据：113 例差分语料（`.box-agent-scratch/diffcase.txt`，用 `mddiff.exe` 同时
-比对语法树 dump 与 HTML）对 `md.c` / `md_block.c` 的 32 个已登记等价站点逐个跑过，
+比对语法树 dump 与 HTML）对 `md.c` / `md_block.c` 的已登记等价站点逐个跑过，
 **全部逐字节相同**；`md_inline.c` 的 12 条另有 `TC-MD-ALLOC-RET`、
 `TC-MD-LINK-EDGE` 两组用例与上面列的逐条理由兜底。生成器与驱动器在
 `.box-agent-scratch/gen_corpus.py`、`diffsearch.py`、`exp.py`。
 
-结果文件：`.box-agent-scratch/mutation-final6.jsonl`（`mutation-final3` +
-`mutation-md-route2` + `mutation-md-bypass2` + `mutation-block-guard2c` +
-`mutation-inline-guard2b` + `mutation-eqa` 拼接；每行一个 `key,status`，`key` 是
-`文件:行:列:原算子->新算子`）。它覆盖全部 685 个站点键，复算：
+结果文件：第七轮的口径拆在两个文件里，`md.c` 用 `mutation-md-r7f.jsonl`，
+`md_block.c` 用 `mutation-block-r7.jsonl`（行号漂移后旧结果作废，两份都是整轮
+重跑；`md_inline.c` 未改动，沿用 `mutation-final6.jsonl` 的 179 条）。每行一个
+`key,status`，`key` 是 `文件:行:列:原算子->新算子`。复算：
 
 ```
-python tools/metrics/mutate.py --report-only --results .box-agent-scratch/mutation-final6.jsonl
+python tools/metrics/mutate.py --report-only --results .box-agent-scratch/mutation-md-r7f.jsonl
+python tools/metrics/mutate.py --report-only --results .box-agent-scratch/mutation-block-r7.jsonl
 ```
 
-输出应为 `excluded_equivalent=44 valid=641 killed=596 survived=0 timeout=45
-score=100.0%`，与上表逐行相同。
+输出应为 `md.c: total=127 killed=126 survived=0 timeout=1 score=100.0%` 与
+`md_block.c: total=346 killed=319 survived=0 timeout=27 score=100.0%`，与上表逐行
+相同。
 
 ### 本轮新增的用例
 
@@ -228,9 +217,9 @@ score=100.0%`，与上表逐行相同。
 | `TC-MD-INDENT-EDGE` | 四位缩进下的 front matter / 公式 / 目录 / 脚注 / 列表判定，`$$ x`、`[TOC] x`、`1234567890. x` 不是块起始，`--` 不结束 front matter |
 | `TC-MD-TABLE-EDGE` | 代码段里的管道、`\| -x \|` 不是分隔行、表头与分隔行列数不一致时该行仍要交给后续块（列表）判定、表体终止、四位缩进的行被表格吸收、CDATA 块结束 |
 | `TC-MD-CONTAIN` | 30×30 容器/子节点配对矩阵 |
-| `TC-MD-UPDATE-DIFF` | 18 组定向编辑的增量/全量等价性 |
+| `TC-MD-UPDATE-DIFF` | 23 组定向编辑的增量/全量等价性（含围栏被打断、内容里插入闭合围栏、公式终止行被改） |
 | `TC-MD-UPDATE-ROUTE` | 两条回退路由：截断标记随解析结果清除、编辑起点在最后一个顶层块之后必须整体回退 |
-| `TC-MD-UPDATE-BYPASS` | 旁路守卫：小文档、无块文档、front matter 等全局特性、区域内有代码/表格/公式/图表块、文档末尾插入，各自的路由码 |
+| `TC-MD-UPDATE-BYPASS` | 旁路守卫与区域选择：小文档、无块文档、front matter、表格块、文末插入、段落就地编辑、闭合围栏被打断、公式/图表终止行被打断、文末围栏块与缩进代码块、整篇替换成空白（区域 0 块）、区域跨度 |
 | `TC-MD-BLOCK-GUARD2` | 空行上的围栏/分隔线/setext/列表标记、有序标记落在段落里、空行不建段落、段内 raw 映射 |
 | `TC-MD-INLINE-GUARD2` | autolink 切片用尽与非法首字符 |
 
@@ -255,23 +244,37 @@ score=100.0%`，与上表逐行相同。
 | `md_block.c:1403:8` | `TC-MD-BLOCK-GUARD2` | 段落里“2.”开头的行被当成列表项起始（本应撤销） |
 | `md_inline.c:596:21` | `TC-MD-INLINE-GUARD2` | URI autolink 在切片用尽时返回 1 |
 
-### 剩余存活变异：0，等价登记从 58 条收到 44 条
+### 第七轮新代码杀掉的 12 个变异（10 个新站点 + 2 条原等价）
 
-严格口径的缺口现在只剩 44 条登记等价。这一轮逐条审核了清单本身：能靠“树是否变化”
+| 位置 | 触发用例 | 触发的行为差异 |
+|---|---|---|
+| `md.c:655:14` | `TC-MD-UPDATE-BYPASS`（整篇替换成空白） | 区域重解析出 0 个块时，`!node \|\| ...` 改成 `&&` 会解引用空链表 |
+| `md.c:655:35` | 同上（段落就地编辑） | 尾部检查一律返回“开”，所有就地编辑都退化成全量，路由码 NONE → TAIL |
+| `md.c:656:42` | 公式终止行被打断 | 未闭合的公式块不再判定为“开”，树与全量解析不同 |
+| `md.c:657:45` | 图表闭合围栏被打断 | 图表块同上 |
+| `md.c:658:44` | 文末缩进代码块 | `type == CODE && fenced` 改成 `\|\|`，缩进代码块被当成未闭合围栏 |
+| `md.c:745:22`、`745:49`、`746:22` | `md_expect_region`（段落就地编辑不扩张） | 段落被误判成结构块，区域多扩两个邻居块 |
+| `md.c:745:44`、`745:71` | `md_expect_region`（代码/公式就地编辑扩张） | 结构块不再扩张，闭合围栏那一行落在区域外 |
+| `md.c:754:38`（原登记等价） | `md_expect_region` | `delta == 0` 改成 `!=` 后多扩一个邻居，跨度变了 |
+| `md.c:756:42`（原登记等价） | `md_expect_region` | `first_idx == last_idx` 改成 `!=` 同上 |
+
+### 剩余存活变异：0，等价登记从 58 条收到 42 条
+
+严格口径的缺口现在只剩 42 条登记等价。这一轮逐条审核了清单本身：能靠“树是否变化”
 区分的早就在这里杀掉了，剩下的要么是**常量条件**（例如 `!heading` 恒假、`n == 0`
 不可能发生、`digits` 必在 1..9），要么是**不可达状态**（`blank` 与 `pos` 由同一套
 扫描维护、front matter/footnote 选项打开时 676 已经接管），探针能构造出值但两臂
 仍返回同一个值。每条的具体理由写在 `tools/metrics/md_inline_equivalent.txt`，
 包括这一轮试过但失败的（段映射 `208:23`、`md_process_line` 的 `1556:40`、
-表头缓冲 `1207`、任务标记 `1435`、表格对齐 `304:50` 等）。这 44 条不是靠“没测到”
-登记的：`mutation-final6.jsonl` 里每一条都有一次实跑，状态都是 survived（111 例
+表头缓冲 `1207`、任务标记 `1435`、表格对齐 `304:50` 等）。这 42 条不是靠“没测到”
+登记的：`mutation-md-r7f` / `mutation-block-r7` / `mutation-final6` 里每一条都有一次实跑，状态都是 survived（111 例
 套件分辨不出两臂），所以成立与否取决于文中的论证，而不是缺测试。
 
 最后两轮共 16 次批量运行（`mutation-run4` 全量、`run5` 两批、`run6`、`run7`、
 `run8`、`run9`、`run10` 覆盖 74 个候选站点、`run-inline-r11` 两批 191 个站点、
 `md-route` / `md-route2` / `md-bypass` / `md-bypass2` / `block-guard2` 系列、
 `inline-guard2` 系列），全部正常结束；源文件每批恢复，最终 `yamd_tests`
-111/5814 通过，`build-asan`（MSVC AddressSanitizer，Debug）同一结果。runner 的
+111/5871 通过，`build-asan`（MSVC AddressSanitizer，Debug）同一结果。runner 的
 进程树终止、低优先级和分批机制见 [m2-mutation-runner.md](m2-mutation-runner.md)。
 AC-M2-5 的分支覆盖与变异得分两部分均已达标。
 

@@ -47,39 +47,41 @@ md_inline.c:223:35:<=-><
 #   741  md_find_text 的早退：n 永不为 0，from + n > len 时后面的扫描循环体为空。
 md_inline.c:741:15:||->&&
 
-# ---- md.c：文档级状态与区域选择（9 条）----
+# ---- md.c：文档级状态与区域选择（7 条）----
 #   138  md_buf_put_uint 的 `n < 0`：`%u` 进 16 字节缓冲最多写 10 位，snprintf
 #        不返回负数，这一臂不可达。
-#   837  top_blocks 回填循环的 `&&`：new_count 与 n 来自同一次链遍历，n 不可能
+#   877  top_blocks 回填循环的 `&&`：new_count 与 n 来自同一次链遍历，n 不可能
 #        先变 NULL；`||` 只会让同一批写入多跑一次空指针解引用，不可达。
-#   842  `after && delta != 0`：delta 为 0 时 md_shift_node 是恒等，after 为空时
+#   882  `after && delta != 0`：delta 为 0 时 md_shift_node 是恒等，after 为空时
 #        循环体是空的，两臂在这两种情况下都没有副作用。
-md.c:138:15:return 0;->return 1;
-md.c:837:34:&&->||
-md.c:842:14:&&->||
-
+#
 #   448  `!heading || heading->anchor || !toc` 的第一个 `||`：heading 永不为
 #        NULL，`!heading && heading->anchor` 恒为 false，等于原式；heading 只被
 #        md_walk_inlines 访问一次，anchor 在该时刻必为 NULL。
-#   701  `top_blocks[mid]->end <= edit_start` 的 `<=`：多选中的那一块整块
+#   716  `top_blocks[mid]->end <= edit_start` 的 `<=`：多选中的那一块整块
 #        重解析是幂等的；而且编辑起点正好落在块尾时，region_end < edit_end
-#        会让两种写法都回退全量（743 行）。
-#   716  区域扩张条件的 `delta == 0`：改成 `!=` 只影响“扩不扩邻居”，扩张只会
-#        把一个整块放进区域，重解析幂等，树与路由都不变。
-#   717  `first_idx == last_idx` 同上：`!=` 只会让扩张多触发一次。
-#   724  `!first || !last`：两者都是 top_blocks 的元素，数组里只有非空节点，
-#        改成 `&&` 与 `||` 都为 false，不可达。
-#   732  `t == FRONT_MATTER || t == FOOTNOTE_DEF`：前者在 front_matter 选项打开
+#        会让两种写法都回退全量。区域跨度观测器看不到这一处：两种写法选出的
+#        区域在字节范围上相同。
+#   742  `t == FRONT_MATTER || t == FOOTNOTE_DEF`：前者在 front_matter 选项打开
 #        时已被 676 强制全量，后者在 footnotes 选项打开时同样被 676 接走，
 #        因此这一臂永远到不了；`&&` 不可观测。
+#   764  `!first || !last`：两者都是 top_blocks 的元素，数组里只有非空节点，
+#        改成 `&&` 与 `||` 都为 false，不可达。
+#
+#   第七轮原先登记的两条（`delta == 0` 与 `first_idx == last_idx`）已经被杀掉：
+#   新增的区域跨度观测器（`md_test_region` + `TC-MD-UPDATE-BYPASS` 的
+#   `md_expect_region`）能看出“多扩了一个邻居块”，不再是等价。
+md.c:138:15:return 0;->return 1;
+md.c:877:34:&&->||
+md.c:882:14:&&->||
 md.c:448:17:||->&&
-md.c:701:46:<=-><
-md.c:716:20:==->!=
-md.c:717:70:==->!=
-md.c:724:15:||->&&
-md.c:732:42:||->&&
+md.c:716:46:<=-><
+md.c:742:46:||->&&
+md.c:764:15:||->&&
 
 # ---- md_block.c：段映射、扫描器与表格（23 条）----
+#   第七轮给围栏闭合加了两行 fence_close_end 赋值，本文件 405 行之后的
+#   站点整体下移 2 行，这里按新行号重新登记；判定理由不变。
 #   208  `raw == end && i + 1 < seg_count` 的 `&&`：走到这一行时必有 raw >= end，
 #        因此 raw == end 成立时两臂都 continue（i+1 < seg_count 也为真），
 #        不成立时两臂都往下走；探针用 raw 落在段内会提前在上一分支返回。
@@ -115,25 +117,25 @@ md.c:732:42:||->&&
 #   1572 front matter / toc / math / diagram 没有段落或标题子节点，递归进去
 #        也解析不出任何东西。
 md_block.c:208:23:&&->||
-md_block.c:563:22:>=->>
-md_block.c:567:26:>=->>
+md_block.c:565:22:>=->>
+md_block.c:569:26:>=->>
 md_block.c:308:16:&&->||
-md_block.c:1207:25:||->&&
-md_block.c:1207:48:return 0;->return 1;
-md_block.c:1209:23:&&->||
-md_block.c:1345:23:||->&&
-md_block.c:1345:38:return 0;->return 1;
+md_block.c:1209:25:||->&&
+md_block.c:1209:48:return 0;->return 1;
+md_block.c:1211:23:&&->||
+md_block.c:1347:23:||->&&
+md_block.c:1347:38:return 0;->return 1;
 md_block.c:301:46:&&->||
 md_block.c:304:50:&&->||
-md_block.c:884:10:>=->>
-md_block.c:927:10:>=->>
-md_block.c:1249:10:>=->>
-md_block.c:1027:16:return 0;->return 1;
-md_block.c:1131:77:return 0;->return 1;
-md_block.c:1278:40:<=-><
-md_block.c:1435:37:&&->||
-md_block.c:1556:40:&&->||
-md_block.c:1571:41:||->&&
-md_block.c:1571:80:||->&&
-md_block.c:1572:39:||->&&
-md_block.c:1572:76:||->&&
+md_block.c:886:10:>=->>
+md_block.c:929:10:>=->>
+md_block.c:1251:10:>=->>
+md_block.c:1029:16:return 0;->return 1;
+md_block.c:1133:77:return 0;->return 1;
+md_block.c:1280:40:<=-><
+md_block.c:1437:37:&&->||
+md_block.c:1558:40:&&->||
+md_block.c:1573:41:||->&&
+md_block.c:1573:80:||->&&
+md_block.c:1574:39:||->&&
+md_block.c:1574:76:||->&&

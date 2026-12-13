@@ -45,6 +45,7 @@ static int node_equal(const yamd_md_node *a, const yamd_md_node *b) {
         a->bullet != b->bullet || a->list_delim != b->list_delim ||
         a->fence_char != b->fence_char || a->fence_len != b->fence_len ||
         a->fence_offset != b->fence_offset || a->marker_offset != b->marker_offset ||
+        a->fence_close_end != b->fence_close_end ||
         a->padding != b->padding) {
         return 0;
     }

@@ -52,16 +52,24 @@ void *md_test_realloc(void *ptr, size_t size);
  *
  *   md_test_route_reset()     forget the previous route
  *   md_test_route(code, ...)  record `code` and re-parse the document in full
- *   md_test_update_route()    the code recorded by the last update */
+ *   md_test_update_route()    the code recorded by the last update
+ *   md_test_region()          the byte span the update chose to re-parse */
 #define MD_ROUTE_NONE 0      /* no classified fallback: incremental, or an unclassified one */
 #define MD_ROUTE_TRUNCATED 1 /* full: truncated / shorter than 1 KiB / no top blocks */
 #define MD_ROUTE_PAST_END 2  /* full: the edit starts past the last top-level block */
 #define MD_ROUTE_GLOBAL 3    /* full: toc / footnote / front-matter options are on */
-#define MD_ROUTE_BLOCK 4     /* full: the region holds a code/html/table/math/etc block */
+#define MD_ROUTE_BLOCK 4     /* full: the region holds an html/table/front-matter/footnote block */
 #define MD_ROUTE_REGION 5    /* full: the region is larger than the 2 MiB cap */
+#define MD_ROUTE_TAIL 6      /* full: the re-parsed tail is a fence that never closed */
 void md_test_route_reset(void);
 int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len);
 int md_test_update_route(void);
+size_t md_test_region(void);
+
+/* The region the last update chose, in bytes of the *old* document. Every
+ * fallback leaves the choice unobservable, so the tests need to see it to pin
+ * down which blocks pull their neighbours into the region. */
+void md_test_region_note(size_t start, size_t end);
 
 /* ---- memory ---- */
 

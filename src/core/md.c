@@ -640,7 +640,22 @@ static void md_shift_node(yamd_md_node *node, ptrdiff_t delta) {
     node->end = (size_t)((ptrdiff_t)node->end + delta);
     node->content_start = (size_t)((ptrdiff_t)node->content_start + delta);
     node->content_end = (size_t)((ptrdiff_t)node->content_end + delta);
+    if (node->fence_close_end) {
+        node->fence_close_end = (size_t)((ptrdiff_t)node->fence_close_end + delta);
+    }
     for (child = node->first_child; child; child = child->next) md_shift_node(child, delta);
+}
+
+/* True when the last block of a re-parsed region is a fenced construct that ran
+ * to the region boundary without closing. A closed fence always ends before the
+ * boundary, because the region reaches past its closing line, so "ends exactly
+ * at the boundary" is the same as "never closed". */
+static int md_region_tail_open(const yamd_md_node *container, size_t end) {
+    const yamd_md_node *node = container->last_child;
+    if (!node || node->end != end) return 0;
+    if (node->type == YAMD_MD_MATH_BLOCK) return 1;
+    if (node->type == YAMD_MD_DIAGRAM_BLOCK) return 1;
+    return node->type == YAMD_MD_CODE_BLOCK && node->fenced;
 }
 
 static int md_full_reparse(yamd_md_document *doc, const char *text, size_t len) {
@@ -713,32 +728,50 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             last_idx = lo > 0 ? lo - 1 : 0;
             if (last_idx < first_idx) last_idx = first_idx;
         }
-        if (!(delta == 0 && edit_start > doc->top_blocks[first_idx]->start &&
-              edit_end < doc->top_blocks[first_idx]->end && first_idx == last_idx)) {
-            if (first_idx > 0) first_idx--;
-            if (last_idx + 1 < doc->top_count) last_idx++;
+        {
+            size_t k;
+            int structural = 0;
+            for (k = first_idx; k <= last_idx; k++) {
+                yamd_md_type t = doc->top_blocks[k]->type;
+                /* Table cells are parsed during the block pass, so re-parsing a
+                 * region would resolve their reference links against
+                 * definitions the original pass never saw; front matter and
+                 * footnotes carry document-wide state; an HTML block ends on a
+                 * terminator this path cannot re-derive. */
+                if (t == YAMD_MD_TABLE || t == YAMD_MD_HTML_BLOCK ||
+                    t == YAMD_MD_FRONT_MATTER || t == YAMD_MD_FOOTNOTE_DEF) {
+                    return md_test_route(MD_ROUTE_BLOCK, doc, text, len);
+                }
+                if (t == YAMD_MD_CODE_BLOCK || t == YAMD_MD_MATH_BLOCK ||
+                    t == YAMD_MD_DIAGRAM_BLOCK) {
+                    structural = 1;
+                }
+            }
+            /* A fence can lose its opening and merge backwards into the block
+             * before it, so a structural block always pulls in both
+             * neighbours; that also puts the closing fence line inside the
+             * region. */
+            if (structural || !(delta == 0 && edit_start > doc->top_blocks[first_idx]->start &&
+                                edit_end < doc->top_blocks[first_idx]->end &&
+                                first_idx == last_idx)) {
+                if (first_idx > 0) first_idx--;
+                if (last_idx + 1 < doc->top_count) last_idx++;
+            }
         }
         first = doc->top_blocks[first_idx];
         last = doc->top_blocks[last_idx];
     }
     if (!first || !last) return md_full_reparse(doc, text, len);
 
-    {
-        yamd_md_node *scan;
-        for (scan = first;; scan = scan->next) {
-            yamd_md_type t = scan->type;
-            if (t == YAMD_MD_CODE_BLOCK || t == YAMD_MD_HTML_BLOCK || t == YAMD_MD_TABLE ||
-                t == YAMD_MD_MATH_BLOCK || t == YAMD_MD_DIAGRAM_BLOCK ||
-                t == YAMD_MD_FRONT_MATTER || t == YAMD_MD_FOOTNOTE_DEF) {
-                return md_test_route(MD_ROUTE_BLOCK, doc, text, len);
-            }
-            if (scan == last) break;
-        }
-    }
     region_start = first->start;
     while (region_start > 0 && doc->source[region_start - 1] != '\n') region_start--;
-    region_end = last == doc->root->last_child ? old_len : last->end;
+    /* A closing fence belongs to no block, so the region has to reach past it:
+     * otherwise the re-parse sees a fence that never closed. */
+    region_end = last == doc->root->last_child
+                     ? old_len
+                     : (last->fence_close_end > last->end ? last->fence_close_end : last->end);
     if (region_end - region_start > (2u << 20)) return md_test_route(MD_ROUTE_REGION, doc, text, len);
+    md_test_region_note(region_start, region_end);
 
     if (region_end < edit_end) return md_full_reparse(doc, text, len);
     new_start = region_start;
@@ -786,6 +819,13 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     if (!md_parse_region(doc, new_start, new_end, &temp)) {
         doc->failed = 0;
         return md_full_reparse(doc, text, len);
+    }
+    /* A fence that is still open at the end of the region may have had its
+     * real end moved past it by the edit, and only the full parser can see how
+     * far it reaches. */
+    if (md_region_tail_open(&temp, new_end)) {
+        doc->failed = 0;
+        return md_test_route(MD_ROUTE_TAIL, doc, text, len);
     }
 
     {
@@ -903,9 +943,11 @@ void yamd_md_dump(const yamd_md_document *doc, yamd_md_buf *out) {
  * so a guard can stay a single `return` on one line. */
 
 static int md_test_route_code = MD_ROUTE_NONE;
+static size_t md_test_region_span = 0;
 
 void md_test_route_reset(void) {
     md_test_route_code = MD_ROUTE_NONE;
+    md_test_region_span = 0;
 }
 
 int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len) {
@@ -915,4 +957,12 @@ int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len)
 
 int md_test_update_route(void) {
     return md_test_route_code;
+}
+
+void md_test_region_note(size_t start, size_t end) {
+    md_test_region_span = end - start;
+}
+
+size_t md_test_region(void) {
+    return md_test_region_span;
 }

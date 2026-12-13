@@ -97,14 +97,18 @@ print(sum(1 for f in m.FILES for (ln, col, old, new) in m.candidates(m.ROOT / f)
 PY
 ```
 
-当前基线（`mutation-final3` + `mutation-md-route2` + `mutation-md-bypass2` +
-`mutation-block-guard2c` + `mutation-inline-guard2b` + `mutation-eqa` 合并成
-`mutation-final6.jsonl`）：
-`md.c` 100.0%（116 计分 / 115 killed / 0 survived / 1 timeout，另 9 条等价）、
+当前基线（第七轮）：`md.c` 用 `mutation-md-r7f.jsonl`、`md_block.c` 用
+`mutation-block-r7.jsonl`、`md_inline.c` 沿用 `mutation-final6.jsonl`。
+`md.c` 100.0%（127 计分 / 126 killed / 0 survived / 1 timeout，另 7 条等价）、
 `md_block.c` 100.0%（346 / 319 / 0 / 27，另 23 条等价）、`md_inline.c` 100.0%
-（179 / 162 / 0 / 17，另 12 条等价），三文件计分口径 100.0%、严格口径 93.6%，
-`yamd_tests` 111/5814 全通过。这份结果集覆盖全部 685 个站点键，`--report-only`
-的输出与文档表格逐行一致（`excluded_equivalent=44`）。
+（179 / 162 / 0 / 17，另 12 条等价），三文件计分口径 100.0%、严格口径 93.9%，
+`yamd_tests` 111/5871 全通过。
+
+**改行数就是改基线**：第七轮给 `md_block.c` 加了两行 `fence_close_end` 赋值，
+405 行之后的站点整体下移 2 行，`mutation-final6` 里 23 条等价登记有 19 条键失效
+（表现为“新出现的存活者”），必须按新行号重新登记；`md.c` 同理整轮重跑。改完代码
+先用 `python tools/metrics/mutate.py --report-only --results <旧文件>` 看一眼
+`total` 是否与 `candidates()` 的条数一致，对不上就是行号漂移，别急着相信分数。
 
 最后两条 `md.c` 守卫（`679:64`、`712:26`）是**单点复验**收掉的，没有重跑整批：
 改动没有动任何已有行，站点键（`文件:行:列:算子->算子`）全部保持不变，所以

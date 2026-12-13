@@ -115,6 +115,12 @@ typedef struct yamd_md_node {
     const void *inline_segs;
     size_t inline_seg_count;
     size_t inline_offset;
+
+    /* Where the closing fence line ends, for code, math and diagram blocks.
+     * A block's own range stops *before* its closing fence, so the incremental
+     * update needs this to include that line in the region it re-parses; zero
+     * means the fence never closed. */
+    size_t fence_close_end;
 } yamd_md_node;
 
 /* Parser options. The CommonMark reader leaves every extension off; the GFM

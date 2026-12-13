@@ -403,6 +403,7 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
                         i++;
                     }
                     if (i >= p->line_end) {
+                        node->fence_close_end = p->next_line;
                         md_finalize(p, node);
                         return 2;
                     }
@@ -449,6 +450,7 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
                     k++;
                 }
                 if (k >= p->line_end) {
+                    node->fence_close_end = p->next_line;
                     md_finalize(p, node);
                     return 2;
                 }
