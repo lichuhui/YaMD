@@ -485,27 +485,33 @@ static yamd_math_node *parse_row(math_parser *p, int stop_right) {
         if (starts_with(p, "\\end")) break;
         atom = parse_atom(p);
         if (!atom) break;
-        while (1) {
+        {
+            /* One script node per atom: `\sum_{i=1}^{n}` has both limits on the
+             * same node, and `x^2_1` likewise. Creating the node inside the
+             * loop nested a second SCRIPT around the first, which hid the sub
+             * from the layout and made the dump read inside-out. */
             yamd_math_node *script = NULL;
-            skip_ws(p);
-            if (p->pos < p->len && (p->s[p->pos] == '^' || p->s[p->pos] == '_')) {
-                char which = p->s[p->pos++];
-                yamd_math_node *arg = parse_script_arg(p);
-                if (!script) {
-                    script = node_new(YAMD_MATH_SCRIPT);
-                    if (!script) break;
-                    script->base = atom;
-                }
-                if (which == '^') {
-                    if (script->sup) yamd_math_free(script->sup);
-                    script->sup = arg;
+            while (1) {
+                skip_ws(p);
+                if (p->pos < p->len && (p->s[p->pos] == '^' || p->s[p->pos] == '_')) {
+                    char which = p->s[p->pos++];
+                    yamd_math_node *arg = parse_script_arg(p);
+                    if (!script) {
+                        script = node_new(YAMD_MATH_SCRIPT);
+                        if (!script) break;
+                        script->base = atom;
+                    }
+                    if (which == '^') {
+                        if (script->sup) yamd_math_free(script->sup);
+                        script->sup = arg;
+                    } else {
+                        if (script->sub) yamd_math_free(script->sub);
+                        script->sub = arg;
+                    }
+                    atom = script;
                 } else {
-                    if (script->sub) yamd_math_free(script->sub);
-                    script->sub = arg;
+                    break;
                 }
-                atom = script;
-            } else {
-                break;
             }
         }
         node_append(row, atom);
@@ -600,6 +606,8 @@ static void scale_box(yamd_box *box, double scale) {
 }
 
 static yamd_box *layout_node(const yamd_math_node *node, double scale);
+static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
+                           const yamd_math_node *sub_node, double scale);
 
 static yamd_box *layout_row(const yamd_math_node *node, double scale) {
     yamd_box *box = yamd_box_new(YAMD_BOX_ROW);
@@ -628,11 +636,22 @@ static yamd_box *layout_row(const yamd_math_node *node, double scale) {
 }
 
 static yamd_box *layout_script(const yamd_math_node *node, double scale) {
-    yamd_box *box = yamd_box_new(YAMD_BOX_SCRIPT);
-    yamd_box *base = node->base ? layout_node(node->base, scale) : NULL;
-    yamd_box *sup = node->sup ? layout_node(node->sup, scale * 0.7) : NULL;
-    yamd_box *sub = node->sub ? layout_node(node->sub, scale * 0.7) : NULL;
+    yamd_box *box;
+    yamd_box *base;
+    yamd_box *sup;
+    yamd_box *sub;
     double above, below;
+    /* A big operator's limits stack on the operator itself; `x^2` keeps the
+     * script to the right. The tree is the same shape in both cases, so the
+     * base's type is what decides. */
+    if (node->base && node->base->type == YAMD_MATH_BIGOP) {
+        yamd_box *stacked = bigop_box(node->base->text, node->sup, node->sub, scale);
+        if (stacked) return stacked;
+    }
+    box = yamd_box_new(YAMD_BOX_SCRIPT);
+    base = node->base ? layout_node(node->base, scale) : NULL;
+    sup = node->sup ? layout_node(node->sup, scale * 0.7) : NULL;
+    sub = node->sub ? layout_node(node->sub, scale * 0.7) : NULL;
     if (!box) return NULL;
     if (base) yamd_box_append(box, base);
     if (sup) yamd_box_append(box, sup);
@@ -720,16 +739,27 @@ static yamd_box *layout_sqrt(const yamd_math_node *node, double scale) {
     return box;
 }
 
-static yamd_box *layout_bigop(const yamd_math_node *node, double scale) {
+/* A big operator with its limits. In display style the limits sit above and
+ * below the glyph, so the operator and its limits are one atom; `\sum` inside
+ * running text would put them to the right instead, which needs the text-style
+ * flag the layout does not carry yet. */
+static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
+                           const yamd_math_node *sub_node, double scale) {
     yamd_box *box = yamd_box_new(YAMD_BOX_BIGOP);
-    const char *symbol = node->text ? node->text : "sum";
-    yamd_box *main = yamd_box_text(strcmp(symbol, "sum") == 0 ? "∑"
-                                 : strcmp(symbol, "int") == 0 ? "∫" : "∏");
-    yamd_box *sup = node->sup ? layout_node(node->sup, scale * 0.7) : NULL;
-    yamd_box *sub = node->sub ? layout_node(node->sub, scale * 0.7) : NULL;
-    double above = sup ? sup->h + 2.0 : 0.0;
-    double below = sub ? sub->h + 2.0 : 0.0;
+    const char *name = symbol ? symbol : "sum";
+    yamd_box *main;
+    yamd_box *sup = NULL;
+    yamd_box *sub = NULL;
+    double above;
+    double below;
     if (!box) return NULL;
+    main = yamd_box_text(strcmp(name, "sum") == 0 ? "∑"
+                         : strcmp(name, "int") == 0 ? "∫"
+                                                    : "∏");
+    if (sup_node) sup = layout_node(sup_node, scale * 0.7);
+    if (sub_node) sub = layout_node(sub_node, scale * 0.7);
+    above = sup ? sup->h + 2.0 : 0.0;
+    below = sub ? sub->h + 2.0 : 0.0;
     if (main) {
         scale_box(main, scale * 1.4);
         main->x = 0.0;
@@ -752,6 +782,10 @@ static yamd_box *layout_bigop(const yamd_math_node *node, double scale) {
     box->h = above + (main ? main->h : YAMD_BOX_FONT_SIZE) + below;
     box->baseline = above + (main ? main->baseline : YAMD_BOX_FONT_SIZE * 0.75);
     return box;
+}
+
+static yamd_box *layout_bigop(const yamd_math_node *node, double scale) {
+    return bigop_box(node->text, node->sup, node->sub, scale);
 }
 
 static yamd_box *layout_delim(const yamd_math_node *node, double scale) {

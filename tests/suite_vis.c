@@ -163,6 +163,72 @@ static void case_math_sqrt_delim(void) {
     yamd_math_free(node);
 }
 
+/* TC-MATH-005: a big operator in display style carries its limits above and
+ * below the glyph, and the glyph itself is set larger than body text. The
+ * distinction matters: `x^2` puts the exponent to the right, `\sum^{n}` stacks
+ * it. Both come out of the same SCRIPT node, so the layout has to look at the
+ * base's type rather than at the script itself. */
+static void case_math_bigop(void) {
+    const char *tex = "\\sum_{i=1}^{n} i";
+    yamd_math_error error;
+    yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+    yamd_box *box;
+    const yamd_box *op;
+    const yamd_box *glyph = NULL;
+    const yamd_box *sup = NULL;
+    const yamd_box *sub = NULL;
+    const yamd_box *child;
+    int index;
+    YAMD_CHECK(node != NULL);
+    if (!node) return;
+    box = yamd_math_layout(node);
+    YAMD_CHECK(box != NULL);
+    if (!box) {
+        yamd_math_free(node);
+        return;
+    }
+    index = 0;
+    op = find_box(box, YAMD_BOX_BIGOP, &index);
+    YAMD_CHECK(op != NULL);
+    if (op) {
+        for (child = op->first_child; child; child = child->next) {
+            if (child->type == YAMD_BOX_TEXT) {
+                glyph = child;
+            } else if (!sup) {
+                sup = child;
+            } else if (!sub) {
+                sub = child;
+            }
+        }
+        YAMD_CHECK(glyph != NULL);
+        YAMD_CHECK(sup != NULL);
+        YAMD_CHECK(sub != NULL);
+        if (glyph) YAMD_CHECK(glyph->h > YAMD_BOX_FONT_SIZE * 1.2);
+        if (glyph && sup) YAMD_CHECK(sup->y + sup->h <= glyph->y + 0.01);
+        if (glyph && sub) YAMD_CHECK(sub->y >= glyph->y + glyph->h - 0.01);
+    }
+    /* The operator with its limits is one atom: no separate script box. */
+    index = 0;
+    YAMD_CHECK(find_box(box, YAMD_BOX_SCRIPT, &index) == NULL);
+    yamd_box_free(box);
+    {
+        /* ...and one script node in the tree. `_` and `^` used to build a
+         * second SCRIPT around the first, so the sub hung off the inner node
+         * and the dump read inside-out. */
+        char *dump = yamd_math_dump(node);
+        int scripts = 0;
+        const char *at = dump;
+        YAMD_CHECK(dump != NULL);
+        while (dump && (at = strstr(at, "script")) != NULL) {
+            scripts++;
+            at++;
+        }
+        YAMD_CHECK_INT(scripts, 1);
+        free(dump);
+    }
+    yamd_math_free(node);
+}
+
 static void case_math_matrix(void) {
     const char *tex = "\\begin{matrix}a&b&c\\\\d&e&f\\\\g&h&i\\end{matrix}";
     yamd_math_error error;
@@ -279,6 +345,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
     { "TC-MATH-003", "分式：横线宽度等于分子分母中较宽者", 4, case_math_frac },
     { "TC-MATH-004", "根式：高度覆盖被开方内容", 4, case_math_sqrt_delim },
+    { "TC-MATH-005", "大型运算符：求和符号与上下限的堆叠位置", 4, case_math_bigop },
     { "TC-MATH-006", "可伸长分隔符：括号高度覆盖分式", 4, case_math_sqrt_delim },
     { "TC-MATH-007", "矩阵：三行三列并对齐各列", 4, case_math_matrix },
     { "TC-MATH-009", "公式错误：未闭合花括号报告位置", 1, case_math_parse },
