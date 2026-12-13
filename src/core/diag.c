@@ -475,12 +475,14 @@ static yamd_box *diagram_box(yamd_box_type type, const char *text, double w, dou
     return box;
 }
 
+/* Longest-path layering, relaxed edge by edge. The pass count is capped at the
+ * node count so a cycle (`A-->B`, `B-->A`) terminates: it layers one node per
+ * pass and the diagram ends up as tall as it has nodes, which is ugly but
+ * bounded and stable. A real cycle report belongs to the syntax diagnostics,
+ * not here. */
 static void compute_layers(yamd_diag *diag) {
     int i, changed, pass;
-    int *incoming = (int *)calloc((size_t)diag->node_count, sizeof *incoming);
-    if (!incoming) return;
-    for (i = 0; i < diag->edge_count; i++) incoming[diag->edges[i].to]++;
-    for (i = 0; i < diag->node_count; i++) diag->nodes[i].layer = incoming[i] == 0 ? 0 : 0;
+    for (i = 0; i < diag->node_count; i++) diag->nodes[i].layer = 0;
     for (pass = 0; pass < diag->node_count; pass++) {
         changed = 0;
         for (i = 0; i < diag->edge_count; i++) {
@@ -493,7 +495,6 @@ static void compute_layers(yamd_diag *diag) {
         }
         if (!changed) break;
     }
-    free(incoming);
 }
 
 static yamd_box *layout_flow(yamd_diag *diag) {
