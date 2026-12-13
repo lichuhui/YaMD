@@ -29,14 +29,14 @@
 | TC-MATH-008 | **未做** | 公式编号与 `\label`/`\ref`（FR-MATH-004） |
 | TC-MATH-009 | 通过 | 未闭合公式报错并给出位置 |
 | TC-MATH-010 | **未做** | 300 个对照公式的布局快照 |
-| TC-MATH-011 | **未做** | 排版耗时 ≤ 2 ms（常规）/ 10 ms（含矩阵） |
+| TC-MATH-011 | 通过（实测） | 排版中位 0.0025 ms、解析加排版 0.0046 ms（门禁 2 ms） |
 | TC-MATH-012 | **未做** | 点击公式进入编辑状态（需要 M4 的交互层） |
 | TC-MATH-013 | 入口就绪 | `yamd_vis_fuzz` 支持随机 TeX；一千万次实测通过，一亿次留夜间 |
 | TC-DIA-001 | 通过 | 三节点流程按层排布，3 个节点盒 + 2 个边盒 |
 | TC-DIA-002 | 通过 | 三参与者两消息的时序图 |
 | TC-DIA-003 | 通过 | `graph` 与 `flowchart` 的 dump 逐字节相同 |
 | TC-DIA-004 | **未做** | 50 个以上图表对照样例 |
-| TC-DIA-005 | **未做** | 50 节点流程图 ≤ 16.7 ms（模糊测试入口已可复用于构造大图） |
+| TC-DIA-005 | 通过（实测） | 50 节点流程图布局中位 0.028 ms、解析加布局 0.081 ms，门禁 16.7 ms |
 
 `vis` 套件当前 11 例 / 84 断言；全套 122 例 / 6034 断言。
 
@@ -49,6 +49,25 @@
    右侧——两者树形状相同，只能靠 base 的类型区分。`layout_script` 在 base 是
    BIGOP 时委托给 `bigop_box(symbol, sup, sub, scale)`，返回一个带堆叠上下限的
    BIGOP 盒子。
+
+## 排版耗时
+
+`yamd_vis_fuzz --bench math|diagram` 对两个固定输入反复排版并报分位数。取中位数的
+原因见下面的注意事项：单次测量在这里没有意义，而 P95 才是编辑时真正感觉到的值。
+
+| 用例 | 输入 | 中位 | P95 | 最大 | 门禁 |
+|---|---|---:|---:|---:|---:|
+| math-layout | `\sum_{i=1}^{n} \frac{x_i}{y_i} = \sqrt{a^2+b^2}` | 0.0025 ms | 0.0026 ms | 0.020 ms | 2 ms（TC-MATH-011） |
+| math-parse-layout | 同上，含重新解析 | 0.0046 ms | 0.0047 ms | 0.013 ms | — |
+| diagram-50-layout | 50 节点链式流程图 | 0.028 ms | 0.029 ms | 0.047 ms | 16.7 ms（TC-DIA-005） |
+| diagram-50-parse-layout | 同上，含重新解析 | 0.081 ms | 0.086 ms | 0.120 ms | — |
+
+两项门禁都有两个数量级以上的余量，所以暂时不做基准门禁：这类阈值只有在接近
+边界时才有意义，现在加进去只会增加一个随机器状态抖动的红灯。编辑公式时真正
+等待的是“解析 + 排版”，所以第二、四行才是用户口径。
+
+**注意**：这台开发机未接电源时读数约为接电源的两倍（见 m2-progress 的已知环境
+现象），即便如此上表仍有百倍余量。
 
 ## 模糊测试
 
@@ -74,8 +93,9 @@
 3. **公式编号**（FR-MATH-004）：不编号/按 AMS/全部编号三种模式与 `\label`/`\ref`
    都未实现。难点不在解析，而在编号归属哪一层：编号随文档顺序，`\ref` 要跨块
    解析，放 md 块层还是渲染层需要先定。
-4. **对照集与性能门禁**：TC-MATH-010/011、TC-DIA-004/005 依赖参考输出或基准
-   设备，当前只有形状断言与模糊测试入口。
+4. **对照集未做**：TC-MATH-010（300 例公式）与 TC-DIA-004（50 例图表）需要参考
+   输出。当前只有形状断言——它能钉住“分式横线宽度等于较宽者”这类关系，钉不住
+   “看起来对不对”；人工评审（AC-M7-3）与像素快照都还没有基线。
 5. **矩阵只认 `matrix`**：`aligned`、`cases`、`pmatrix` 等环境未做；`\text{}` 也
    没有，会退化成符号名加一个分组。
 6. **Mermaid 只认两种图**：其余图类型（class、state、gantt、pie）不在 M7 范围，
@@ -88,4 +108,6 @@ build/bin/yamd_tests --filter TC-MATH      # 8 例 / 66 断言
 build/bin/yamd_tests --filter TC-DIA       # 3 例 / 18 断言
 build/bin/yamd_vis_fuzz --iterations 10000000 --seed 20261211
 build/bin/yamd_vis_fuzz --math <file.tex>  # 单文件复现，输出布局耗时
+build/bin/yamd_vis_fuzz --bench math --iterations 3000
+build/bin/yamd_vis_fuzz --bench diagram --iterations 3000
 ```

@@ -269,11 +269,117 @@ static char *vis_read_file(const char *path) {
     return buffer;
 }
 
+/* TC-MATH-011 / TC-DIA-005: the layout budget. Two fixed inputs — a formula
+ * with a summation, a fraction and a radical, and a fifty-node flowchart — are
+ * laid out repeatedly and the distribution is reported. The budget is per
+ * layout, so the median is what matters; the max is printed because a single
+ * 20 ms outlier is what the user feels while typing. */
+static int compare_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return da < db ? -1 : (da > db ? 1 : 0);
+}
+
+static void vis_report(const char *name, double *samples, size_t count) {
+    qsort(samples, count, sizeof *samples, compare_double);
+    printf("{\"case\":\"%s\",\"iterations\":%u,\"median_ms\":%.4f,\"p95_ms\":%.4f,"
+           "\"max_ms\":%.4f}\n",
+           name, (unsigned)count, samples[count / 2], samples[(count * 95) / 100],
+           samples[count - 1]);
+}
+
+static int vis_bench_math(size_t iterations) {
+    static const char *const tex =
+        "\\sum_{i=1}^{n} \\frac{x_i}{y_i} = \\sqrt{a^2 + b^2}";
+    yamd_math_error error;
+    yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+    double *samples = (double *)calloc(iterations ? iterations : 1, sizeof *samples);
+    double *full = (double *)calloc(iterations ? iterations : 1, sizeof *full);
+    size_t i;
+    if (!node || !samples || !full) {
+        yamd_math_free(node);
+        free(samples);
+        free(full);
+        fprintf(stderr, "vis_fuzz: bench math: setup failed\n");
+        return 1;
+    }
+    for (i = 0; i < iterations; i++) {
+        double t0 = yamd_clock_system();
+        yamd_box *box = yamd_math_layout(node);
+        samples[i] = (yamd_clock_system() - t0) * 1000.0;
+        yamd_box_free(box);
+    }
+    /* Editing a formula re-parses it: that, not the layout alone, is what the
+     * user waits for on a keystroke. */
+    for (i = 0; i < iterations; i++) {
+        yamd_math_error err;
+        double t0 = yamd_clock_system();
+        yamd_math_node *parsed = yamd_math_parse(tex, strlen(tex), &err);
+        yamd_box *box = parsed ? yamd_math_layout(parsed) : NULL;
+        full[i] = (yamd_clock_system() - t0) * 1000.0;
+        yamd_box_free(box);
+        yamd_math_free(parsed);
+    }
+    vis_report("math-layout", samples, iterations);
+    vis_report("math-parse-layout", full, iterations);
+    free(samples);
+    free(full);
+    yamd_math_free(node);
+    return 0;
+}
+
+static int vis_bench_diagram(size_t iterations) {
+    char source[4096];
+    size_t len = 0;
+    int i;
+    yamd_diag *diag;
+    double *samples;
+    double *full;
+    len += (size_t)snprintf(source + len, sizeof source - len, "graph TD\n");
+    for (i = 0; i < 50 && len + 32 < sizeof source; i++) {
+        len += (size_t)snprintf(source + len, sizeof source - len, "N%d[Node %d]\n", i, i);
+        if (i > 0) {
+            len += (size_t)snprintf(source + len, sizeof source - len, "N%d --> N%d\n", i - 1, i);
+        }
+    }
+    diag = yamd_diag_parse(source, len, 0);
+    samples = (double *)calloc(iterations ? iterations : 1, sizeof *samples);
+    full = (double *)calloc(iterations ? iterations : 1, sizeof *full);
+    if (!diag || !samples || !full) {
+        yamd_diag_free(diag);
+        free(samples);
+        free(full);
+        fprintf(stderr, "vis_fuzz: bench diagram: setup failed\n");
+        return 1;
+    }
+    for (i = 0; i < (int)iterations; i++) {
+        double t0 = yamd_clock_system();
+        yamd_box *box = yamd_diag_layout(diag);
+        samples[i] = (yamd_clock_system() - t0) * 1000.0;
+        yamd_box_free(box);
+    }
+    for (i = 0; i < (int)iterations; i++) {
+        double t0 = yamd_clock_system();
+        yamd_diag *parsed = yamd_diag_parse(source, len, 0);
+        yamd_box *box = parsed ? yamd_diag_layout(parsed) : NULL;
+        full[i] = (yamd_clock_system() - t0) * 1000.0;
+        yamd_box_free(box);
+        yamd_diag_free(parsed);
+    }
+    vis_report("diagram-50-layout", samples, iterations);
+    vis_report("diagram-50-parse-layout", full, iterations);
+    free(samples);
+    free(full);
+    yamd_diag_free(diag);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     size_t iterations = 100000;
     size_t max_len = 2048;
     const char *math_input = NULL;
     const char *diag_input = NULL;
+    const char *bench = NULL;
     uint64_t seed = 20261211ull;
     uint64_t state;
     char *text;
@@ -293,14 +399,23 @@ int main(int argc, char **argv) {
             math_input = argv[++i];
         } else if (strcmp(argv[i], "--diagram") == 0 && i + 1 < (size_t)argc) {
             diag_input = argv[++i];
+        } else if (strcmp(argv[i], "--bench") == 0 && i + 1 < (size_t)argc) {
+            bench = argv[++i];
         } else {
             fprintf(stderr, "usage: yamd_vis_fuzz [--iterations N] [--seed S] "
-                            "[--max-len N] [--quiet] [--math F] [--diagram F]\n");
+                            "[--max-len N] [--quiet] [--math F] [--diagram F] "
+                            "[--bench math|diagram]\n");
             return 2;
         }
     }
     if (max_len < 32 || max_len > (1u << 20)) {
         fprintf(stderr, "vis_fuzz: max-len must be between 32 and 1048576\n");
+        return 2;
+    }
+    if (bench) {
+        if (strcmp(bench, "math") == 0) return vis_bench_math(iterations);
+        if (strcmp(bench, "diagram") == 0) return vis_bench_diagram(iterations);
+        fprintf(stderr, "vis_fuzz: --bench takes math or diagram\n");
         return 2;
     }
     if (math_input || diag_input) {
