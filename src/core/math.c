@@ -107,6 +107,7 @@ const char *yamd_math_type_name(yamd_math_type type) {
     case YAMD_MATH_BIGOP: return "bigop";
     case YAMD_MATH_DELIM: return "delim";
     case YAMD_MATH_MATRIX: return "matrix";
+    case YAMD_MATH_LABEL: return "label";
     default: return "?";
     }
 }
@@ -127,9 +128,22 @@ static void skip_ws(math_parser *p) {
     }
 }
 
+static int math_is_alpha(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
 static int starts_with(const math_parser *p, const char *text) {
     size_t n = strlen(text);
-    return p->pos + n <= p->len && memcmp(p->s + p->pos, text, n) == 0;
+    if (p->pos + n > p->len || memcmp(p->s + p->pos, text, n) != 0) return 0;
+    /* A command name ends where a non-letter begins. Without this, `\right`
+     * matches the prefix of `\rightarrow`, so `\left( x \rightarrow y \right)`
+     * closes the group at the arrow and reports "unclosed \left"; `\label`
+     * would likewise swallow `\labelsep`. */
+    if (n > 0 && math_is_alpha(text[n - 1]) && p->pos + n < p->len &&
+        math_is_alpha(p->s[p->pos + n])) {
+        return 0;
+    }
+    return 1;
 }
 
 static yamd_math_node *parse_row(math_parser *p, int stop_right);
@@ -354,6 +368,41 @@ static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
     return matrix;
 }
 
+/* `\label{name}` records a name and nothing else. The node stays in the tree so
+ * the renderer can find it while walking the block, but it has no width: the
+ * layout returns NULL for it and the formula keeps the shape it had without the
+ * label. */
+static yamd_math_node *parse_label(math_parser *p, size_t command_start) {
+    yamd_math_node *node;
+    size_t name_start, name_len;
+    skip_ws(p);
+    if (p->pos >= p->len || p->s[p->pos] != '{') {
+        fail(p, command_start, "\\label needs a name in braces");
+        return NULL;
+    }
+    p->pos++;
+    name_start = p->pos;
+    while (p->pos < p->len && p->s[p->pos] != '}' && p->s[p->pos] != '{') p->pos++;
+    name_len = p->pos - name_start;
+    if (p->pos >= p->len || p->s[p->pos] != '}') {
+        fail(p, command_start, "unclosed \\label");
+        return NULL;
+    }
+    p->pos++;
+    if (name_len == 0) {
+        fail(p, command_start, "empty \\label");
+        return NULL;
+    }
+    node = node_new(YAMD_MATH_LABEL);
+    if (!node) return NULL;
+    node->text = math_strndup(p->s + name_start, name_len);
+    if (!node->text) {
+        free(node);
+        return NULL;
+    }
+    return node;
+}
+
 static yamd_math_node *parse_atom(math_parser *p) {
     yamd_math_node *node;
     skip_ws(p);
@@ -422,6 +471,9 @@ static yamd_math_node *parse_atom(math_parser *p) {
             node->text = math_strndup(delim, 1);
             node_append(node, content);
             return node;
+        }
+        if (name_len == 5 && memcmp(p->s + name_start, "label", 5) == 0) {
+            return parse_label(p, command_start);
         }
         if (name_len == 5 && memcmp(p->s + name_start, "begin", 5) == 0) {
             return parse_matrix(p, command_start);
@@ -892,10 +944,47 @@ static yamd_box *layout_node(const yamd_math_node *node, double scale) {
     case YAMD_MATH_BIGOP: return layout_bigop(node, scale);
     case YAMD_MATH_DELIM: return layout_delim(node, scale);
     case YAMD_MATH_MATRIX: return layout_matrix(node, scale);
+    /* A label has no width: layout_row skips the NULL it gets back, so the
+     * formula's shape is the same with or without `\label`. */
+    case YAMD_MATH_LABEL: return NULL;
     default: return NULL;
     }
 }
 
 yamd_box *yamd_math_layout(const yamd_math_node *node) {
     return layout_node(node, 1.0);
+}
+
+/* The tree has two ways to hold a child - the `first_child` list, and the
+ * dedicated base/sup/sub and cells pointers - so a plain list walk would miss a
+ * label written inside `x^2_{\label{a}}` or a matrix cell. Walk both. */
+static const char *find_label(const yamd_math_node *node) {
+    const yamd_math_node *child;
+    const char *found;
+    int i;
+    if (!node) return NULL;
+    if (node->type == YAMD_MATH_LABEL) return node->text;
+    if (node->type == YAMD_MATH_SCRIPT) {
+        found = find_label(node->base);
+        if (found) return found;
+        found = find_label(node->sup);
+        if (found) return found;
+        return find_label(node->sub);
+    }
+    if (node->type == YAMD_MATH_MATRIX) {
+        for (i = 0; node->cells && i < node->rows * node->cols; i++) {
+            found = find_label(node->cells[i]);
+            if (found) return found;
+        }
+        return NULL;
+    }
+    for (child = node->first_child; child; child = child->next) {
+        found = find_label(child);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+const char *yamd_math_label(const yamd_math_node *node) {
+    return find_label(node);
 }

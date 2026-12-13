@@ -1,5 +1,5 @@
 /* M7 pure-logic cases: the math parser/layout and the diagram parser/layout
- * (docs/06 §6.5.8, TC-MATH-001/002/003/004/006/007/009 and TC-DIA-001/002/003).
+ * (docs/06 §6.5.8, TC-MATH-001/002/003/004/006/007/008/009 and TC-DIA-001/002/003).
  * These are layout-shape checks, not pixel snapshots; the font and render
  * modules arrive with M3/M7 integration.
  */
@@ -8,6 +8,7 @@
 #include "core/diag.h"
 #include "core/display.h"
 #include "core/math.h"
+#include "core/md.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -340,6 +341,264 @@ static void case_mermaid_compat(void) {
     yamd_diag_free(b);
 }
 
+/* TC-MATH-008: `\label` records a name and changes nothing else. The renderer
+ * numbers formulas in document order and resolves `\ref` from that same pass
+ * (docs/07 FR-MATH-004), so the kernel's whole job is to keep the name reachable
+ * in the tree and stay out of layout's way. The command-name boundary that
+ * `\label` needs is the same one `\right` needs against `\rightarrow`, so both
+ * are checked here. */
+static void case_math_label(void) {
+    const char *plain = "x^2+\\frac{a}{b}";
+    const char *tagged = "x^2+\\frac{a}{b}\\label{eq:quad}";
+    yamd_math_error error;
+    yamd_math_node *untagged = yamd_math_parse(plain, strlen(plain), &error);
+    yamd_math_node *labelled;
+    yamd_box *box_untagged;
+    yamd_box *box_labelled;
+    YAMD_CHECK(untagged != NULL);
+    if (!untagged) return;
+    labelled = yamd_math_parse(tagged, strlen(tagged), &error);
+    YAMD_CHECK(labelled != NULL);
+    if (labelled) {
+        const char *name = yamd_math_label(labelled);
+        char *dump;
+        YAMD_CHECK(name != NULL);
+        if (name) YAMD_CHECK(strcmp(name, "eq:quad") == 0);
+        dump = yamd_math_dump(labelled);
+        YAMD_CHECK(dump != NULL);
+        if (dump) {
+            YAMD_CHECK(strstr(dump, "label \"eq:quad\"") != NULL);
+            /* The dump must still describe the formula, not just the label. */
+            YAMD_CHECK(strstr(dump, "frac") != NULL);
+            free(dump);
+        }
+    }
+    YAMD_CHECK(yamd_math_label(untagged) == NULL);
+
+    /* Zero width: the two formulas lay out to the same size and the same number
+     * of glyph boxes. A label that shifted the baseline would move every
+     * following atom on the line. */
+    box_untagged = yamd_math_layout(untagged);
+    box_labelled = labelled ? yamd_math_layout(labelled) : NULL;
+    YAMD_CHECK(box_untagged != NULL && box_labelled != NULL);
+    if (box_untagged && box_labelled) {
+        YAMD_CHECK_NEAR(box_untagged->w, box_labelled->w, 0.01);
+        YAMD_CHECK_NEAR(box_untagged->h, box_labelled->h, 0.01);
+        YAMD_CHECK_INT(count_boxes(box_labelled, YAMD_BOX_TEXT),
+                       count_boxes(box_untagged, YAMD_BOX_TEXT));
+    }
+    if (box_untagged) yamd_box_free(box_untagged);
+    if (box_labelled) yamd_box_free(box_labelled);
+    if (labelled) yamd_math_free(labelled);
+    yamd_math_free(untagged);
+
+    /* A label inside a script hangs off base/sup/sub, not off the child list, so
+     * the lookup has to walk both kinds of edge. */
+    {
+        const char *nested = "x^{\\label{eq:exp}2}";
+        yamd_math_node *node = yamd_math_parse(nested, strlen(nested), &error);
+        const char *name;
+        YAMD_CHECK(node != NULL);
+        name = yamd_math_label(node);
+        YAMD_CHECK(name != NULL);
+        if (name) YAMD_CHECK(strcmp(name, "eq:exp") == 0);
+        yamd_math_free(node);
+    }
+
+    /* `\labelsep` is a different command: a name ends at a non-letter. Read
+     * greedily, it is one unknown symbol rather than a label followed by junk. */
+    {
+        const char *other = "x\\labelsep";
+        yamd_math_node *node = yamd_math_parse(other, strlen(other), &error);
+        YAMD_CHECK(node != NULL);
+        if (node) {
+            YAMD_CHECK(yamd_math_label(node) == NULL);
+            yamd_math_free(node);
+        }
+    }
+
+    /* The same boundary inside `\left...\right`: without it `\right` matches the
+     * prefix of `\rightarrow`, the group closes at the arrow and the arrow's
+     * tail is left over as loose atoms. So the check has to look at what ended up
+     * inside the delimiter - just finding a DELIM box is not enough, because the
+     * mangled tree also has one. */
+    {
+        const char *tex = "\\left(x\\rightarrow y\\right)";
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+        char *dump;
+        YAMD_CHECK(node != NULL);
+        if (!node) return;
+        dump = yamd_math_dump(node);
+        YAMD_CHECK(dump != NULL);
+        if (dump) {
+            YAMD_CHECK(strstr(dump, "symbol \"\xe2\x86\x92\"") != NULL);
+            YAMD_CHECK(strstr(dump, "\\right") == NULL);
+            free(dump);
+        }
+        {
+            yamd_box *box = yamd_math_layout(node);
+            int index = 0;
+            YAMD_CHECK(box != NULL);
+            if (box) {
+                YAMD_CHECK(find_box(box, YAMD_BOX_DELIM, &index) != NULL);
+                yamd_box_free(box);
+            }
+        }
+        yamd_math_free(node);
+    }
+
+    /* A broken label reports instead of quietly dropping the name: a dropped
+     * label makes every `\ref` to it dangle, and the author sees the reference
+     * fail far from the typo. */
+    {
+        const char *bad[] = { "x\\label", "x\\label{eq:1", "x\\label{}" };
+        size_t i;
+        for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            yamd_math_node *node;
+            memset(&error, 0, sizeof error);
+            node = yamd_math_parse(bad[i], strlen(bad[i]), &error);
+            YAMD_CHECK(node == NULL);
+            YAMD_CHECK(error.set);
+            if (error.set) YAMD_CHECK(error.message != NULL);
+            yamd_math_free(node);
+        }
+    }
+}
+
+/* Renders `markdown` with `numbering` and returns the HTML (caller frees). */
+static char *render_with_numbering(const char *markdown, int numbering) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    yamd_md_buf html;
+    char *text = NULL;
+    yamd_md_options_typora(&options);
+    options.math = 1;
+    options.math_numbering = numbering;
+    doc = yamd_md_parse(markdown, strlen(markdown), &options);
+    if (!doc) return NULL;
+    yamd_md_buf_init(&html);
+    yamd_md_render_html(doc, &html);
+    if (html.data) {
+        text = (char *)malloc(html.len + 1);
+        if (text) {
+            memcpy(text, html.data, html.len + 1);
+        }
+    }
+    yamd_md_buf_free(&html);
+    yamd_md_free(doc);
+    return text;
+}
+
+/* Renders the same document in the three modes and checks what the numbering
+ * layer did to it: which formulas got a number, what the references resolved to,
+ * and that the default mode still emits the old HTML byte for byte. */
+static void case_math_numbering(void) {
+    const char *md = "$$\n"
+                     "a=b\\label{eq:first}\n"
+                     "$$\n"
+                     "\n"
+                     "$$\n"
+                     "c=d\n"
+                     "$$\n"
+                     "\n"
+                     "$$\n"
+                     "e=f\\label{eq:second}\n"
+                     "$$\n"
+                     "\n"
+                     "see \\ref{eq:second} and \\ref{eq:first}, broken \\ref{eq:none}\n";
+
+    /* Default: the feature is off, so nothing is numbered, no reference is
+     * rewritten and the labels stay in the TeX. */
+    {
+        char *html = render_with_numbering(md, YAMD_MD_MATH_NUMBER_NONE);
+        YAMD_CHECK(html != NULL);
+        if (html) {
+            YAMD_CHECK(strstr(html, "id=\"eq:") == NULL);
+            YAMD_CHECK(strstr(html, "eqno") == NULL);
+            YAMD_CHECK(strstr(html, "\\ref{eq:first}") != NULL);
+            YAMD_CHECK(strstr(html, "\\label{eq:first}") != NULL);
+            free(html);
+        }
+    }
+
+    /* LABELLED: only the two labelled formulas are numbered, and they are
+     * numbered 1 and 2 - the unlabelled one between them does not consume a
+     * number, which is the AMS rule. */
+    {
+        char *html = render_with_numbering(md, YAMD_MD_MATH_NUMBER_LABELLED);
+        YAMD_CHECK(html != NULL);
+        if (html) {
+            YAMD_CHECK(strstr(html, "id=\"eq:1\"") != NULL);
+            YAMD_CHECK(strstr(html, "id=\"eq:2\"") != NULL);
+            YAMD_CHECK(strstr(html, "id=\"eq:3\"") == NULL);
+            YAMD_CHECK(strstr(html, "eqno\">(1)</span>") != NULL);
+            YAMD_CHECK(strstr(html, "eqno\">(2)</span>") != NULL);
+            YAMD_CHECK(strstr(html, "eqno\">(3)</span>") == NULL);
+            /* The unlabelled block keeps the plain opening tag. The block's
+             * literal keeps the newline before the closing fence, so the closing
+             * tag sits on the next line. */
+            YAMD_CHECK(strstr(html, "<div class=\"math\">c=d\n</div>") != NULL);
+            /* References resolve to the numbers the labels were given. */
+            YAMD_CHECK(strstr(html, "see (2) and (1), broken") != NULL);
+            /* The unresolved name is left as written, not replaced by a
+             * placeholder that would hide the typo. */
+            YAMD_CHECK(strstr(html, "\\ref{eq:none}") != NULL);
+            /* A label is metadata: it does not reach the output. */
+            YAMD_CHECK(strstr(html, "\\label") == NULL);
+            free(html);
+        }
+    }
+
+    /* ALL: every display formula is numbered, labelled or not. */
+    {
+        char *html = render_with_numbering(md, YAMD_MD_MATH_NUMBER_ALL);
+        YAMD_CHECK(html != NULL);
+        if (html) {
+            YAMD_CHECK(strstr(html, "id=\"eq:1\"") != NULL);
+            YAMD_CHECK(strstr(html, "id=\"eq:2\"") != NULL);
+            YAMD_CHECK(strstr(html, "id=\"eq:3\"") != NULL);
+            YAMD_CHECK(strstr(html, "<div class=\"math\" id=\"eq:2\">c=d\n"
+                                     "<span class=\"eqno\">(2)</span></div>") != NULL);
+            /* The unlabelled block's number is not a reference target, but the
+             * labelled ones still resolve to their own numbers. */
+            YAMD_CHECK(strstr(html, "see (3) and (1), broken") != NULL);
+            free(html);
+        }
+    }
+
+    /* An inline reference inside a formula resolves too, and `\label` never
+     * reaches the output from either place. */
+    {
+        const char *doc = "$$\nq\\label{eq:q}\n$$\n\ninline $\\ref{eq:q}$ here\n";
+        char *html = render_with_numbering(doc, YAMD_MD_MATH_NUMBER_LABELLED);
+        YAMD_CHECK(html != NULL);
+        if (html) {
+            YAMD_CHECK(strstr(html, "<span class=\"math\">(1)</span>") != NULL);
+            free(html);
+        }
+    }
+
+    /* Numbering is a rendering option, so it survives a document with no
+     * formulas at all and one where the tree is unchanged between modes. */
+    {
+        char *plain = render_with_numbering("no formulas here\n", YAMD_MD_MATH_NUMBER_ALL);
+        YAMD_CHECK(plain != NULL);
+        if (plain) {
+            YAMD_CHECK(strcmp(plain, "<p>no formulas here</p>\n") == 0);
+            free(plain);
+        }
+    }
+}
+
+/* TC-MATH-008 is one acceptance criterion - "a label and its reference agree on
+ * the number" - so the case covers both halves of it: the kernel keeps the name
+ * and gives the label no width, the renderer hands out the numbers and resolves
+ * the references. Splitting them would leave the interesting half untested. */
+static void case_math_label_refs(void) {
+    case_math_label();
+    case_math_numbering();
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MATH-001", "公式解析：x 的平方与 a/b 分式的结构", 1, case_math_parse },
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
@@ -348,6 +607,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-MATH-005", "大型运算符：求和符号与上下限的堆叠位置", 4, case_math_bigop },
     { "TC-MATH-006", "可伸长分隔符：括号高度覆盖分式", 4, case_math_sqrt_delim },
     { "TC-MATH-007", "矩阵：三行三列并对齐各列", 4, case_math_matrix },
+    { "TC-MATH-008", "公式编号：标签记录与引用得到一致编号", 4, case_math_label_refs },
     { "TC-MATH-009", "公式错误：未闭合花括号报告位置", 1, case_math_parse },
     { "TC-DIA-001", "流程图：三个节点的分层布局", 4, case_flow_layout },
     { "TC-DIA-002", "时序图：三个参与者与两条消息", 4, case_sequence_layout },

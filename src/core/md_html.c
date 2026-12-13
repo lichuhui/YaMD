@@ -15,6 +15,34 @@ static char **g_anchors;
 static size_t g_anchor_count;
 static size_t g_heading_cursor;
 
+/* ---- formula numbering (FR-MATH-004) ----
+ *
+ * Two passes over the document. The first walks the blocks in document order and
+ * decides which display formulas get a number and what each `\label` maps to; the
+ * second renders and picks the numbers up from that table. The numbers live here
+ * rather than in the tree so that an option change or an edit elsewhere does not
+ * have to touch the parse result - the same reason heading anchors and footnote
+ * numbers are handed out at render time rather than during parse.
+ *
+ * Like the anchor state above, these are file statics, so rendering is not
+ * re-entrant. That is the existing contract of this renderer, not a new one. */
+typedef struct md_eq_label {
+    char *name;
+    unsigned int number;
+} md_eq_label;
+
+static md_eq_label *g_eq_labels;
+static size_t g_eq_label_count;
+static size_t g_eq_label_cap;
+/* The numbered blocks, in document order, so the render pass does not have to
+ * repeat the "does this one get a number" decision. */
+static const yamd_md_node **g_eq_blocks;
+static unsigned int *g_eq_numbers;
+static size_t g_eq_block_count;
+static size_t g_eq_block_cap;
+static size_t g_eq_cursor;
+static int g_eq_mode;
+
 static int md_tagfilter_at(const char *s, size_t len, size_t i) {
     static const char *const tags[] = { "title", "textarea", "style", "xmp", "iframe",
                                         "noembed", "noframes", "script", "plaintext" };
@@ -58,6 +86,165 @@ static void md_render_raw_html(const char *s, size_t len, yamd_md_buf *out) {
     }
 }
 
+/* ---- formula numbering ---- */
+
+/* Matches `\label{name}` or `\ref{name}` at `s[i]` and reports the name's offset
+ * and length plus the offset just past the closing brace. A name cannot contain
+ * a brace, so the scan stops at either brace and no depth counter is needed; the
+ * command name has to be followed directly by '{', which is also what keeps
+ * `\labelsep` from matching `\label`. */
+static int md_eq_command(const char *s, size_t len, size_t i, const char *command,
+                         size_t *name_start, size_t *name_len, size_t *after) {
+    size_t n = strlen(command);
+    size_t j;
+    if (i + n + 2 > len) return 0;
+    if (memcmp(s + i, command, n) != 0) return 0;
+    if (s[i + n] != '{') return 0;
+    j = i + n + 1;
+    while (j < len && s[j] != '}' && s[j] != '{') j++;
+    if (j >= len || s[j] != '}') return 0;
+    *name_start = i + n + 1;
+    *name_len = j - (i + n + 1);
+    *after = j + 1;
+    return 1;
+}
+
+static const unsigned int *md_eq_lookup(const char *name, size_t len) {
+    size_t i;
+    for (i = 0; i < g_eq_label_count; i++) {
+        if (strlen(g_eq_labels[i].name) == len && memcmp(g_eq_labels[i].name, name, len) == 0) {
+            return &g_eq_labels[i].number;
+        }
+    }
+    return NULL;
+}
+
+/* The first definition of a name wins. LaTeX lets the last one win and warns; a
+ * document that labels two formulas the same way is broken either way, and the
+ * first one is the one the reader reaches first. */
+static int md_eq_register(const char *name, size_t len, unsigned int number) {
+    char *copy;
+    if (len == 0) return 1;
+    if (md_eq_lookup(name, len)) return 1;
+    if (g_eq_label_count == g_eq_label_cap) {
+        size_t cap = g_eq_label_cap ? g_eq_label_cap * 2 : 8;
+        md_eq_label *grown = (md_eq_label *)realloc(g_eq_labels, cap * sizeof *grown);
+        if (!grown) return 0;
+        g_eq_labels = grown;
+        g_eq_label_cap = cap;
+    }
+    copy = (char *)malloc(len + 1);
+    if (!copy) return 0;
+    memcpy(copy, name, len);
+    copy[len] = '\0';
+    g_eq_labels[g_eq_label_count].name = copy;
+    g_eq_labels[g_eq_label_count].number = number;
+    g_eq_label_count++;
+    return 1;
+}
+
+static int md_eq_remember_block(const yamd_md_node *node, unsigned int number) {
+    if (g_eq_block_count == g_eq_block_cap) {
+        size_t cap = g_eq_block_cap ? g_eq_block_cap * 2 : 8;
+        const yamd_md_node **blocks =
+            (const yamd_md_node **)realloc(g_eq_blocks, cap * sizeof *blocks);
+        unsigned int *numbers;
+        if (!blocks) return 0;
+        g_eq_blocks = blocks;
+        numbers = (unsigned int *)realloc(g_eq_numbers, cap * sizeof *numbers);
+        if (!numbers) return 0;
+        g_eq_numbers = numbers;
+        g_eq_block_cap = cap;
+    }
+    g_eq_blocks[g_eq_block_count] = node;
+    g_eq_numbers[g_eq_block_count] = number;
+    g_eq_block_count++;
+    return 1;
+}
+
+/* Assigns the numbers, in document order, to the display formulas that the mode
+ * says are numbered, and records what each `\label` maps to.
+ *
+ * Footnote definitions are skipped: their bodies are rendered at the end of the
+ * document, so numbering them here would hand out a number in one position and
+ * print it in another. An AMS footnote cannot hold a numbered equation either. */
+static void md_number_formulas(const yamd_md_node *node, int mode) {
+    const yamd_md_node *child;
+    if (!node) return;
+    if (node->type == YAMD_MD_FOOTNOTE_DEF) return;
+    if (node->type == YAMD_MD_MATH_BLOCK) {
+        const char *s = node->literal ? node->literal : "";
+        size_t len = node->literal_len;
+        size_t i;
+        unsigned int number = 0;
+        for (i = 0; i < len; i++) {
+            size_t name_start, name_len, after;
+            if (s[i] != '\\') continue;
+            if (!md_eq_command(s, len, i, "\\label", &name_start, &name_len, &after)) continue;
+            /* The first label is what makes a block numbered in LABELLED mode,
+             * so the number is taken here rather than before the scan. */
+            if (number == 0) {
+                if (!md_eq_remember_block(node, (unsigned int)(g_eq_block_count + 1))) return;
+                number = (unsigned int)g_eq_block_count;
+            }
+            md_eq_register(s + name_start, name_len, number);
+            i = after - 1;
+        }
+        /* No label and the mode numbers everything: the block still counts,
+         * because ALL means every display formula gets a number. */
+        if (number == 0 && mode == YAMD_MD_MATH_NUMBER_ALL) {
+            md_eq_remember_block(node, (unsigned int)(g_eq_block_count + 1));
+        }
+    }
+    for (child = node->first_child; child; child = child->next) md_number_formulas(child, mode);
+}
+
+/* Writes TeX into the output. With numbering on, `\ref{name}` becomes the number
+ * of the formula it names and `\label{...}` is dropped from a formula: a label is
+ * metadata, the layout gives it zero width, and MathJax would print it. Outside a
+ * formula the label text is left alone - `\label` in running text is prose, not a
+ * command.
+ *
+ * An unresolved name is left exactly as written. A silent "?" hides the typo at
+ * the place where the author is not looking; `\ref{eq:typo}` in the output points
+ * straight at it. */
+static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_labels) {
+    size_t i = 0, run = 0;
+    if (g_eq_mode == YAMD_MD_MATH_NUMBER_NONE) {
+        md_buf_put_escaped_html(out, s, len);
+        return;
+    }
+    while (i < len) {
+        size_t name_start, name_len, after;
+        if (s[i] != '\\') {
+            i++;
+            continue;
+        }
+        if (strip_labels && md_eq_command(s, len, i, "\\label", &name_start, &name_len, &after)) {
+            if (run < i) md_buf_put_escaped_html(out, s + run, i - run);
+            i = after;
+            run = i;
+            continue;
+        }
+        if (md_eq_command(s, len, i, "\\ref", &name_start, &name_len, &after)) {
+            const unsigned int *number = md_eq_lookup(s + name_start, name_len);
+            if (number) {
+                if (run < i) md_buf_put_escaped_html(out, s + run, i - run);
+                md_buf_putc(out, '(');
+                md_buf_put_uint(out, *number);
+                md_buf_putc(out, ')');
+                i = after;
+                run = i;
+                continue;
+            }
+            i = after;
+            continue;
+        }
+        i++;
+    }
+    if (run < len) md_buf_put_escaped_html(out, s + run, len - run);
+}
+
 static void md_render_inlines(const yamd_md_node *node, yamd_md_buf *out);
 static void md_render_block(const yamd_md_node *node, yamd_md_buf *out);
 
@@ -65,8 +252,7 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
     const yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
         if (child->type == YAMD_MD_TEXT) {
-            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
-                                    child->literal_len);
+            md_put_tex(out, child->literal ? child->literal : "", child->literal_len, 0);
         } else if (child->type == YAMD_MD_SOFTBREAK) {
             yamd_md_buf_puts(out, "\n");
         } else if (child->type == YAMD_MD_LINEBREAK) {
@@ -106,8 +292,7 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             yamd_md_buf_puts(out, "</sup>");
         } else if (child->type == YAMD_MD_MATH_INLINE) {
             yamd_md_buf_puts(out, "<span class=\"math\">");
-            md_buf_put_escaped_html(out, child->literal ? child->literal : "",
-                                    child->literal_len);
+            md_put_tex(out, child->literal ? child->literal : "", child->literal_len, 1);
             yamd_md_buf_puts(out, "</span>");
         } else if (child->type == YAMD_MD_FOOTNOTE_REF) {
             const char *label = child->label ? child->label : "";
@@ -549,12 +734,29 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     case YAMD_MD_TOC:
         md_render_toc(out);
         break;
-    case YAMD_MD_MATH_BLOCK:
-        yamd_md_buf_puts(out, "<div class=\"math\">");
-        md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
+    case YAMD_MD_MATH_BLOCK: {
+        unsigned int number = 0;
+        if (g_eq_cursor < g_eq_block_count && g_eq_blocks[g_eq_cursor] == node) {
+            number = g_eq_numbers[g_eq_cursor];
+            g_eq_cursor++;
+        }
+        yamd_md_buf_puts(out, "<div class=\"math\"");
+        if (number) {
+            yamd_md_buf_puts(out, " id=\"eq:");
+            md_buf_put_uint(out, number);
+            md_buf_putc(out, '"');
+        }
+        md_buf_putc(out, '>');
+        md_put_tex(out, node->literal ? node->literal : "", node->literal_len, 1);
+        if (number) {
+            yamd_md_buf_puts(out, "<span class=\"eqno\">(");
+            md_buf_put_uint(out, number);
+            yamd_md_buf_puts(out, ")</span>");
+        }
         yamd_md_buf_puts(out, "</div>");
         md_buf_putc(out, 10);
         break;
+    }
     case YAMD_MD_FOOTNOTE_DEF:
         break;
     case YAMD_MD_HTML_BLOCK:
@@ -706,6 +908,7 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     yamd_md_buf anchor_store;
     md_anchor_set seen;
     char **anchors = NULL;
+    size_t i;
     if (!doc || !doc->root) return;
     g_tagfilter = doc->options.tagfilter;
     md_collect_headings(doc->root, &headings, &heading_count, &heading_cap);
@@ -719,6 +922,16 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     g_anchors = anchors;
     g_anchor_count = anchors ? heading_count : 0;
     g_heading_cursor = 0;
+    g_eq_labels = NULL;
+    g_eq_label_count = 0;
+    g_eq_label_cap = 0;
+    g_eq_blocks = NULL;
+    g_eq_numbers = NULL;
+    g_eq_block_count = 0;
+    g_eq_block_cap = 0;
+    g_eq_cursor = 0;
+    g_eq_mode = doc->options.math_numbering;
+    if (g_eq_mode != YAMD_MD_MATH_NUMBER_NONE) md_number_formulas(doc->root, g_eq_mode);
     for (child = doc->root->first_child; child; child = child->next) {
         md_render_block(child, out);
     }
@@ -727,6 +940,19 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     free(anchors);
     md_anchor_set_free(&seen);
     yamd_md_buf_free(&anchor_store);
+    for (i = 0; i < g_eq_label_count; i++) free(g_eq_labels[i].name);
+    free(g_eq_labels);
+    free((void *)g_eq_blocks);
+    free(g_eq_numbers);
+    g_eq_labels = NULL;
+    g_eq_label_count = 0;
+    g_eq_label_cap = 0;
+    g_eq_blocks = NULL;
+    g_eq_numbers = NULL;
+    g_eq_block_count = 0;
+    g_eq_block_cap = 0;
+    g_eq_cursor = 0;
+    g_eq_mode = YAMD_MD_MATH_NUMBER_NONE;
     g_headings = NULL;
     g_heading_count = 0;
     g_anchors = NULL;

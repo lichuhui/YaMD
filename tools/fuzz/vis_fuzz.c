@@ -71,6 +71,9 @@ static int vis_check_boxes(const yamd_box *box) {
  * rejects everything looks just as green as one that covers the code. */
 static size_t vis_math_laid_out;
 static size_t vis_math_rejected;
+/* Formulas whose tree carried a label. The label check is worthless if the
+ * generator never emits one, so the count goes in the report. */
+static size_t vis_math_labelled;
 static size_t vis_diag_laid_out;
 static size_t vis_diag_declined;
 
@@ -93,7 +96,7 @@ static void gen_math(char *out, size_t cap, size_t *len, uint64_t *state, int de
         *len += n;
         return;
     }
-    pick = (int)(vis_next_random(state) % 8u);
+    pick = (int)(vis_next_random(state) % 9u);
     switch (pick) {
     case 0: {
         const char *head = "\\frac{";
@@ -180,12 +183,39 @@ static void gen_math(char *out, size_t cap, size_t *len, uint64_t *state, int de
         gen_math(out, cap, len, state, depth - 1);
         if (*len < cap) out[(*len)++] = '}';
         break;
+    case 7: {
+        /* `\label` has to survive every nesting the generator reaches - inside a
+         * fraction's numerator, a script, a matrix cell - and come back out of
+         * yamd_math_label unchanged. */
+        char tag[24];
+        int written = snprintf(tag, sizeof tag, "\\label{eq%d}",
+                              (int)(vis_next_random(state) % 100u));
+        size_t n = written > 0 ? (size_t)written : 0;
+        if (n == 0 || n >= sizeof tag) return;
+        if (n > room) return;
+        memcpy(out + *len, tag, n);
+        *len += n;
+        break;
+    }
     default:
         gen_math(out, cap, len, state, depth - 1);
         if (*len < cap) out[(*len)++] = '+';
         gen_math(out, cap, len, state, depth - 1);
         break;
     }
+}
+
+/* Does the source mention `\label{`? Only used after a successful parse, where
+ * every occurrence is a real label command rather than a fragment. */
+static int vis_contains_label(const char *source, size_t len) {
+    static const char needle[] = "\\label{";
+    size_t n = sizeof needle - 1;
+    size_t i;
+    if (len < n) return 0;
+    for (i = 0; i + n <= len; i++) {
+        if (memcmp(source + i, needle, n) == 0) return 1;
+    }
+    return 0;
 }
 
 static int vis_check_math(const char *source, size_t len, int quiet) {
@@ -201,12 +231,23 @@ static int vis_check_math(const char *source, size_t len, int quiet) {
         return 1;
     }
     vis_math_laid_out++;
+    if (yamd_math_label(node)) vis_math_labelled++;
     {
         char *dump = yamd_math_dump(node);
         yamd_box *box = yamd_math_layout(node);
         int ok = 1;
         if (!dump || !box) ok = 0;
         if (ok && !vis_check_boxes(box)) ok = 0;
+        /* A formula that parsed keeps every label it was given: the renderer
+         * numbers formulas from these names and resolves `\ref` from the same
+         * table, so a label lost in parsing becomes a dangling reference far
+         * from the typo that caused it. */
+        if (ok && vis_contains_label(source, len) && !yamd_math_label(node)) {
+            if (!quiet) {
+                fprintf(stderr, "vis_fuzz: math: label lost in \"%.*s\"\n", (int)len, source);
+            }
+            ok = 0;
+        }
         if (!ok && !quiet) {
             fprintf(stderr, "vis_fuzz: math: bad layout for \"%.*s\"\n", (int)len, source);
         }
@@ -497,10 +538,11 @@ int main(int argc, char **argv) {
     free(text);
     if (!quiet) {
         printf("{\"iterations\":%u,\"seed\":%llu,\"failed\":0,"
-               "\"math_laid_out\":%u,\"math_rejected\":%u,"
+               "\"math_laid_out\":%u,\"math_rejected\":%u,\"math_labelled\":%u,"
                "\"diag_laid_out\":%u,\"diag_declined\":%u}\n",
                (unsigned)iterations, (unsigned long long)seed, (unsigned)vis_math_laid_out,
-               (unsigned)vis_math_rejected, (unsigned)vis_diag_laid_out,
+               (unsigned)vis_math_rejected, (unsigned)vis_math_labelled,
+               (unsigned)vis_diag_laid_out,
                (unsigned)vis_diag_declined);
     }
     return 0;

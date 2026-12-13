@@ -128,6 +128,23 @@ typedef struct yamd_md_node {
  * footnotes and the [TOC] block.
  * `strict` is Typora's stricter GFM mode (FR-WYS-020); it is accepted now and
  * takes effect with the extensions it constrains. */
+/* How display formulas are numbered (FR-MATH-004).
+ *
+ * The numbers are not part of the tree: yamd_md_render_html hands them out in
+ * document order, the same way it hands out heading anchors and footnote
+ * numbers. Keeping them out of the tree means the parser's output is a function
+ * of the text alone, so switching the mode does not invalidate a parse and an
+ * edit in the middle of a document does not renumber nodes. It is a rendering
+ * option, so `strict` leaves it alone. */
+typedef enum yamd_md_math_numbering {
+    /* No numbers, no `\ref` resolution: the current output, byte for byte. */
+    YAMD_MD_MATH_NUMBER_NONE = 0,
+    /* Only formulas carrying a `\label`, the AMS `equation` rule. */
+    YAMD_MD_MATH_NUMBER_LABELLED = 1,
+    /* Every display formula. */
+    YAMD_MD_MATH_NUMBER_ALL = 2
+} yamd_md_math_numbering;
+
 typedef struct yamd_md_options {
     int strict;
     int tables;
@@ -145,6 +162,8 @@ typedef struct yamd_md_options {
     int toc;
     int math;
     int diagrams;
+    /* One of yamd_md_math_numbering. */
+    int math_numbering;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);

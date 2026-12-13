@@ -36,7 +36,12 @@ static const char *const k_fragments[] = {
     "---\ntitle: fuzz\ntags: [a]\n---\n", "> [!NOTE]\n> alert\n",
     "> [!WARNING]\n", "==highlight==", "H~2~O", "X^2^", ":smile:", ":rocket:",
     "ref[^n]\n\n[^n]: note\n", "[TOC]\n\n# fuzz heading\n## sub\n",
-    "$x^2$", "$$\na+b\n$$", "```mermaid\ngraph TD; A-->B;\n```\n"
+    "$x^2$", "$$\na+b\n$$", "```mermaid\ngraph TD; A-->B;\n```\n",
+    /* Formula numbering: labels and references reach the renderer's scanner,
+     * which walks them byte by byte looking for braces, so half-open and
+     * unbalanced forms belong here. */
+    "$$\nb=c\\label{eq:b}\n$$\n", "$$\nc=d\\label{eq:c}\\ref{eq:b}\n$$\n",
+    "$\\ref{eq:a}$", "\\ref{eq:missing}", "\\label{", "$$\\ref{\n$$", "\\ref{}"
 };
 
 static int md_check_ranges(const yamd_md_node *node, size_t len) {
@@ -52,6 +57,84 @@ static int md_check_ranges(const yamd_md_node *node, size_t len) {
         first = 0;
     }
     return 1;
+}
+
+/* Counts non-overlapping occurrences of `needle` in `text`. */
+static size_t md_count(const char *text, size_t len, const char *needle) {
+    size_t n = strlen(needle);
+    size_t i, count = 0;
+    if (n == 0 || len < n) return 0;
+    for (i = 0; i + n <= len; i++) {
+        if (memcmp(text + i, needle, n) == 0) {
+            count++;
+            i += n - 1;
+        }
+    }
+    return count;
+}
+
+/* Renders the document twice and checks what formula numbering promises
+ * (FR-MATH-004). The numbering tables are file statics that are reset at the
+ * start and cleared at the end of a render, so two renders of the same document
+ * have to agree - if the reset ever goes missing, the second render continues
+ * where the first stopped and only a repeated render shows it.
+ *
+ * The other two checks are the ones a cursor walk can get wrong: every numbered
+ * block must carry both an id and a visible number, and the numbers must run
+ * 1..N in document order with no gap and no repeat. */
+/* How many numbered blocks the run actually rendered. A check that never sees a
+ * number is green for the wrong reason. */
+static size_t g_numbered_blocks;
+
+static int md_check_numbering(const yamd_md_document *doc, const char *text, size_t len,
+                              int quiet) {
+    yamd_md_buf first;
+    yamd_md_buf second;
+    size_t ids, numbers, i, expected = 1;
+    int ok = 1;
+    yamd_md_buf_init(&first);
+    yamd_md_render_html(doc, &first);
+    yamd_md_buf_init(&second);
+    yamd_md_render_html(doc, &second);
+    /* An empty render is a valid result (an unterminated front matter block
+     * swallows the document and draws nothing), so NULL means empty here rather
+     * than failure. */
+    if (first.len != second.len) ok = 0;
+    if (ok && first.len > 0) {
+        if (!first.data || !second.data || memcmp(first.data, second.data, first.len) != 0) ok = 0;
+    }
+    if (ok && first.len > 0) {
+        static const char eqno[] = "class=\"eqno\">(";
+        const size_t eqno_len = sizeof eqno - 1;
+        ids = md_count(first.data, first.len, "id=\"eq:");
+        numbers = md_count(first.data, first.len, eqno);
+        g_numbered_blocks += ids;
+        if (ids != numbers) ok = 0;
+        for (i = 0; ok && i + eqno_len <= first.len; i++) {
+            size_t j;
+            unsigned int value = 0;
+            if (memcmp(first.data + i, eqno, eqno_len) != 0) continue;
+            j = i + eqno_len;
+            while (j < first.len && first.data[j] >= '0' && first.data[j] <= '9') {
+                value = value * 10u + (unsigned int)(first.data[j] - '0');
+                j++;
+            }
+            if (value != expected) ok = 0;
+            expected++;
+        }
+    }
+    if (!ok && !quiet) {
+        FILE *dump = fopen("md_fuzz_numbering.bin", "wb");
+        if (dump) {
+            fwrite(text, 1, len, dump);
+            fclose(dump);
+        }
+        fprintf(stderr, "md_fuzz: numbering: bad render for %u bytes\n", (unsigned)len);
+        fwrite(text, 1, len, stderr);
+    }
+    yamd_md_buf_free(&first);
+    yamd_md_buf_free(&second);
+    return ok;
 }
 
 int main(int argc, char **argv) {
@@ -87,6 +170,9 @@ int main(int argc, char **argv) {
         return 2;
     }
     yamd_md_options_typora(&options);
+    /* Numbering is fixed at parse time because the document keeps its options;
+     * --input renders with every formula numbered. */
+    options.math_numbering = YAMD_MD_MATH_NUMBER_ALL;
     if (input) {
         FILE *file = fopen(input, "rb");
         long size;
@@ -130,6 +216,11 @@ int main(int argc, char **argv) {
             free(buffer);
             return 1;
         }
+        if (!md_check_numbering(doc, buffer, (size_t)size, 0)) {
+            yamd_md_free(doc);
+            free(buffer);
+            return 1;
+        }
         printf("{\"file\":\"%s\",\"bytes\":%ld,\"parse_ms\":%.3f,\"truncated\":%d}\n",
                input, size, (t1 - t0) * 1000.0, yamd_md_truncated(doc));
         yamd_md_free(doc);
@@ -147,6 +238,10 @@ int main(int argc, char **argv) {
         size_t len = 0;
         size_t pieces = 1 + (size_t)(md_next_random(&state) % 24u);
         options.strict = (i & 1u) ? 1 : 0;
+        /* Rotate the numbering mode so one run covers all three. Under
+         * strict the parser turns math off, so those inputs exercise the
+         * no-formula path instead. */
+        options.math_numbering = (int)(i % 3u);
         size_t p;
         yamd_md_document *doc;
         for (p = 0; p < pieces && len < max_len; p++) {
@@ -225,12 +320,18 @@ int main(int argc, char **argv) {
             free(text);
             return 1;
         }
+        if (!md_check_numbering(doc, text, len, quiet)) {
+            yamd_md_free(doc);
+            free(text);
+            return 1;
+        }
         yamd_md_free(doc);
     }
     free(text);
     if (!quiet) {
-        printf("md_fuzz: %lu iterations, seed %llu, no failure\n", (unsigned long)iterations,
-               (unsigned long long)seed);
+        printf("md_fuzz: %lu iterations, seed %llu, numbered_blocks %lu, no failure\n",
+               (unsigned long)iterations, (unsigned long long)seed,
+               (unsigned long)g_numbered_blocks);
     }
     return 0;
 }
