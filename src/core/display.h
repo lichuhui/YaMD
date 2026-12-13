@@ -39,6 +39,12 @@ struct yamd_box {
     double w;
     double h;
     double baseline; /* distance from the top to the baseline */
+    /* Space above and below a block box, in points (core/layout.h). The vertical
+     * stacker adds the previous block's margin_bottom to the next block's
+     * margin_top; margins do not collapse, because the only margin interaction a
+     * reading view needs is "how far apart are two blocks". */
+    double margin_top;
+    double margin_bottom;
     char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN */
     unsigned style;  /* RUN: YAMD_FONT_* bits from core/font.h */
     int rows;

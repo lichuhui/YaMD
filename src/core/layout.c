@@ -5,6 +5,7 @@
 #include "core/md.h"
 #include "core/utf8.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,7 +14,6 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->width = 640.0;
     options->font_size = YAMD_BOX_FONT_SIZE;
     options->line_height = 1.6;
-    options->block_gap = 0.0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -275,6 +275,16 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
     return line;
 }
 
+/* Appends a line under the last one. A block's lines stack on their own, so the
+ * y of every line after the first is decided here rather than left at zero: only
+ * a one-line block would survive the mistake, and every other block would draw
+ * its lines on top of each other. */
+static void lay_append_line(yamd_box *block, yamd_box *line) {
+    line->x = 0.0;
+    line->y = block->last_child ? block->last_child->y + block->last_child->h : 0.0;
+    yamd_box_append(block, line);
+}
+
 /* Breaks the atoms of one block into lines and stacks them into a block box. */
 static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options *options) {
     yamd_box *block = yamd_box_new(YAMD_BOX_BLOCK);
@@ -293,7 +303,7 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
             yamd_box *line = lay_make_line(items, line_start, lay_trim_end(items, line_start, i),
                                            options, NULL);
             if (!line) goto fail;
-            yamd_box_append(block, line);
+            lay_append_line(block, line);
             i++;
             line_start = i;
             cursor = 0.0;
@@ -305,7 +315,7 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
             yamd_box *line = lay_make_line(items, line_start,
                                            lay_trim_end(items, line_start, cut), options, NULL);
             if (!line) goto fail;
-            yamd_box_append(block, line);
+            lay_append_line(block, line);
             line_start = cut;
             cursor = lay_measure(items, line_start, i);
             have_opportunity = 0;
@@ -322,7 +332,7 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
         yamd_box *line = lay_make_line(items, line_start, lay_trim_end(items, line_start, count),
                                        options, NULL);
         if (!line) goto fail;
-        yamd_box_append(block, line);
+        lay_append_line(block, line);
     }
     {
         const yamd_box *line;
@@ -357,10 +367,261 @@ static yamd_box *lay_inline_block(const yamd_md_node *node, const yamd_layout_op
     return block;
 }
 
+/* ---------------------------------------------------------------------------
+ * Block metrics.
+ *
+ * These are this project's reference numbers, not a browser's defaults. They
+ * are all exact at the 16 point base size, which is what lets a snapshot name
+ * them without rounding: 0.6 x 32 = 19.2, 0.15 x 32 = 4.8, 0.75 x 16 = 12,
+ * 1.5 x 16 = 24, 0.5 x 16 = 8.
+ * ------------------------------------------------------------------------- */
+
+#define LAY_RULE_THICKNESS 1.0
+#define LAY_QUOTE_INDENT 24.0       /* where a quote's content starts */
+#define LAY_MARKER_GAP 8.0          /* between a list marker and its text */
+#define LAY_PARAGRAPH_SPACE 12.0    /* below a paragraph, a quote or a list */
+#define LAY_RULE_SPACE 12.0         /* above and below a thematic break */
+#define LAY_LOOSE_ITEM_SPACE 8.0    /* between the items of a loose list */
+#define LAY_HEADING_SPACE_ABOVE 0.6 /* times the heading's own size */
+#define LAY_HEADING_SPACE_BELOW 0.15
+
+/* h1 twice the body, h2 1.5, h3 1.25, h4 to h6 the body size. */
+static const double lay_heading_scale[6] = { 2.0, 1.5, 1.25, 1.0, 1.0, 1.0 };
+
+static double lay_heading_size(int level, double base) {
+    if (level < 1 || level > 6) return base;
+    return base * lay_heading_scale[level - 1];
+}
+
+/* Space above and below a block, in points. Kept on the box rather than inside
+ * its height so a snapshot names the spacing separately from the content. */
+static void lay_space(yamd_box *box, double above, double below) {
+    box->margin_top = above;
+    box->margin_bottom = below;
+}
+
+typedef struct lay_context {
+    const yamd_layout_options *options;
+    /* Inside a list item the item owns the spacing, so the blocks it contains
+     * add none: a paragraph keeping its 12 points inside a tight list is
+     * exactly what "tight" says not to do. */
+    int in_list;
+} lay_context;
+
+/* Lays out the inline content of `node` at `width` and `font_size`, so a
+ * heading is the same code path at a larger size. */
+static yamd_box *lay_text_block(const yamd_md_node *node, double width, double font_size,
+                                const lay_context *ctx) {
+    yamd_layout_options scaled = *ctx->options;
+    scaled.width = width;
+    scaled.font_size = font_size;
+    return lay_inline_block(node, &scaled);
+}
+
+/* Stacks the block children of `parent` into a box of `type`, each child laid
+ * out at `width`. The container's height is its content: the last child's
+ * bottom edge, with no trailing margin, so a document ends where its text ends.
+ * Returns NULL only when an allocation failed. */
+static yamd_box *lay_blocks(const yamd_md_node *parent, yamd_box_type type, double width,
+                            const lay_context *ctx);
+
+/* The marker a list item shows. A canonical bullet replaces whatever character
+ * the source used: the marker is a property of the list, not of the text. */
+static void lay_item_marker(const yamd_md_node *list, int index, char *out, size_t cap) {
+    if (list->ordered) {
+        snprintf(out, cap, "%d%c", list->list_start + index, list->list_delim ? list->list_delim : '.');
+    } else {
+        /* U+2022 BULLET. Written as an escape so the byte sequence does not
+         * depend on the source encoding; four bytes, terminator included. */
+        memcpy(out, "\xE2\x80\xA2", 4);
+    }
+}
+
+/* One item: the marker hanging on the left, the content column next to it.
+ * The content is laid out at the reduced width, so every line of it - not just
+ * the first - starts at the same x. That is the hanging indent. */
+static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_node *list,
+                          double width, const lay_context *ctx) {
+    lay_context inner = *ctx;
+    yamd_font_metrics vertical = yamd_font_vertical(ctx->options->font_size);
+    double content_height = vertical.ascent + vertical.descent;
+    double leading =
+        ctx->options->line_height * ctx->options->font_size - content_height;
+    char marker[16];
+    char *text;
+    size_t len;
+    double marker_w, content_x;
+    yamd_box *box = yamd_box_new(YAMD_BOX_BLOCK);
+    yamd_box *label, *content;
+
+    if (!box) return NULL;
+    lay_item_marker(list, index, marker, sizeof marker);
+    len = strlen(marker);
+    marker_w = yamd_font_advance(marker, len, YAMD_FONT_REGULAR, ctx->options->font_size);
+    /* The content column is the marker plus the gap, so a marker wider than the
+     * indent pushes the text right instead of overlapping it: a bullet or a
+     * one-digit number is 16 points wide and lands on 24, while "10." is 24 and
+     * lands on 32. There is deliberately no "at least the indent" clamp - it
+     * could never fire, because every marker is at least two characters wide,
+     * and an unreachable branch is as bad as an unused rule. */
+    content_x = marker_w + LAY_MARKER_GAP;
+
+    inner.in_list = 1;
+    content = lay_blocks(item, YAMD_BOX_BLOCK, width - content_x, &inner);
+    if (!content) {
+        yamd_box_free(box);
+        return NULL;
+    }
+    text = (char *)malloc(len + 1);
+    label = yamd_box_new(YAMD_BOX_RUN);
+    if (!text || !label) {
+        free(text);
+        yamd_box_free(label);
+        yamd_box_free(content);
+        yamd_box_free(box);
+        return NULL;
+    }
+    memcpy(text, marker, len + 1);
+    label->text = text;
+    label->style = YAMD_FONT_REGULAR;
+    label->w = marker_w;
+    label->h = content_height;
+    /* Same vertical geometry as a run inside a line, so the marker's baseline
+     * sits on the first line's baseline. */
+    label->x = 0.0;
+    label->y = leading / 2.0;
+    label->baseline = vertical.ascent;
+    content->x = content_x;
+    content->y = 0.0;
+    yamd_box_append(box, label);
+    yamd_box_append(box, content);
+    box->w = content_x + content->w;
+    box->h = content->h;
+    box->baseline = content->baseline;
+    return box;
+}
+
+/* A list is a stack of items. A tight list puts them edge to edge; a loose one -
+ * any blank line between two items - separates them. */
+static yamd_box *lay_list(const yamd_md_node *node, double width, const lay_context *ctx) {
+    yamd_box *box = yamd_box_new(YAMD_BOX_BLOCK);
+    const yamd_md_node *item;
+    double cursor = 0.0;
+    double widest = 0.0;
+    int index = 0;
+
+    if (!box) return NULL;
+    for (item = node->first_child; item; item = item->next) {
+        yamd_box *laid;
+        if (item->type != YAMD_MD_ITEM) continue;
+        laid = lay_item(item, index, node, width, ctx);
+        if (!laid) {
+            yamd_box_free(box);
+            return NULL;
+        }
+        laid->x = 0.0;
+        laid->y = box->last_child ? cursor + (node->tight ? 0.0 : LAY_LOOSE_ITEM_SPACE) : 0.0;
+        cursor = laid->y + laid->h;
+        if (laid->w > widest) widest = laid->w;
+        yamd_box_append(box, laid);
+        index++;
+    }
+    box->w = widest;
+    box->h = cursor;
+    lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+    return box;
+}
+
+/* Lays out one child node. Returns 0 with a box, 1 when the type is not laid
+ * out yet, and -1 when an allocation failed; NULL alone would not say which. */
+static int lay_one_block(const yamd_md_node *node, double width, const lay_context *ctx,
+                         yamd_box **out) {
+    double base = ctx->options->font_size;
+    yamd_box *box = NULL;
+
+    *out = NULL;
+    switch (node->type) {
+    case YAMD_MD_PARAGRAPH:
+        box = lay_text_block(node, width, base, ctx);
+        if (box) lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        break;
+    case YAMD_MD_HEADING: {
+        double size = lay_heading_size(node->level, base);
+        box = lay_text_block(node, width, size, ctx);
+        /* The space scales with the heading, not with the body: an h1 that
+         * pushed the same 19.2 points as an h4 would look bolted on. */
+        if (box) {
+            lay_space(box, ctx->in_list ? 0.0 : size * LAY_HEADING_SPACE_ABOVE,
+                      ctx->in_list ? 0.0 : size * LAY_HEADING_SPACE_BELOW);
+        }
+        break;
+    }
+    case YAMD_MD_THEMATIC_BREAK:
+        box = yamd_box_rule(width, LAY_RULE_THICKNESS);
+        if (box) lay_space(box, LAY_RULE_SPACE, LAY_RULE_SPACE);
+        break;
+    case YAMD_MD_BLOCK_QUOTE: {
+        yamd_box *child;
+        box = lay_blocks(node, YAMD_BOX_BLOCK, width - LAY_QUOTE_INDENT, ctx);
+        if (box) {
+            for (child = box->first_child; child; child = child->next) {
+                child->x = LAY_QUOTE_INDENT;
+            }
+            /* The indent is part of the quote's width, so the box still hugs its
+             * content the way a paragraph does. */
+            box->w += LAY_QUOTE_INDENT;
+            lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        }
+        break;
+    }
+    case YAMD_MD_LIST:
+        box = lay_list(node, width, ctx);
+        break;
+    default:
+        return 1; /* not laid out yet; see the note in core/layout.h */
+    }
+    if (!box) return -1;
+    *out = box;
+    return 0;
+}
+
+static yamd_box *lay_blocks(const yamd_md_node *parent, yamd_box_type type, double width,
+                            const lay_context *ctx) {
+    yamd_box *box = yamd_box_new(type);
+    const yamd_md_node *child;
+    double cursor = 0.0;
+    double widest = 0.0;
+
+    if (!box) return NULL;
+    for (child = parent->first_child; child; child = child->next) {
+        yamd_box *block = NULL;
+        int rc = lay_one_block(child, width, ctx, &block);
+        if (rc < 0) {
+            yamd_box_free(box);
+            return NULL;
+        }
+        if (rc > 0) continue;
+        block->x = 0.0;
+        /* The first block ignores its margin_top: the container owns the space
+         * above it, so a quote's first paragraph does not start 12 points down
+         * and a document does not open with a blank band. */
+        block->y = box->last_child
+                       ? cursor + box->last_child->margin_bottom + block->margin_top
+                       : 0.0;
+        cursor = block->y + block->h;
+        if (block->x + block->w > widest) widest = block->x + block->w;
+        yamd_box_append(box, block);
+    }
+    box->w = widest;
+    box->h = cursor;
+    box->baseline = box->first_child ? box->first_child->baseline : cursor;
+    return box;
+}
+
 yamd_box *yamd_layout_document(const yamd_md_document *doc, const yamd_layout_options *options) {
     yamd_layout_options defaults;
-    const yamd_md_node *root, *child;
-    yamd_box *column;
+    lay_context ctx;
+    const yamd_md_node *root;
 
     if (!doc) return NULL;
     if (!options) {
@@ -369,37 +630,9 @@ yamd_box *yamd_layout_document(const yamd_md_document *doc, const yamd_layout_op
     }
     root = yamd_md_root_const(doc);
     if (!root) return NULL;
-    column = yamd_box_new(YAMD_BOX_COLUMN);
-    if (!column) return NULL;
-    for (child = root->first_child; child; child = child->next) {
-        yamd_box *block = NULL;
-        if (child->type == YAMD_MD_PARAGRAPH) {
-            block = lay_inline_block(child, options);
-        } else {
-            continue; /* not laid out yet; see the note in core/layout.h */
-        }
-        if (!block) {
-            yamd_box_free(column);
-            return NULL;
-        }
-        block->y = column->last_child
-                       ? column->last_child->y + column->last_child->h + options->block_gap
-                       : 0.0;
-        block->x = 0.0;
-        yamd_box_append(column, block);
-    }
-    {
-        const yamd_box *block;
-        double widest = 0.0;
-        double height = 0.0;
-        for (block = column->first_child; block; block = block->next) {
-            if (block->w > widest) widest = block->w;
-            height = block->y + block->h;
-        }
-        column->w = widest;
-        column->h = height;
-    }
-    return column;
+    ctx.options = options;
+    ctx.in_list = 0;
+    return lay_blocks(root, YAMD_BOX_COLUMN, options->width, &ctx);
 }
 
 char *yamd_layout_line_text(const yamd_box *line) {

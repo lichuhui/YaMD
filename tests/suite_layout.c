@@ -422,12 +422,259 @@ static void case_layout_break_all(void) {
     case_layout_break_fallback();
 }
 
+/* TC-LAY-005: every block type this milestone lays out has the geometry the
+ * reference metrics in core/layout.c describe - the outer box, the spacing
+ * around it, and where its content starts.
+ *
+ * The numbers are derived from the metric table, not read off a run: 1.5 em of
+ * 16 points is 24, 0.6 x 32 is 19.2, 0.15 x 32 is 4.8, 0.75 x 16 is 12. Each
+ * y below is the sum of the heights and margins above it, written out in the
+ * comment so a wrong margin cannot pass for a wrong height.
+ *
+ * The snapshot at the end is a regression guard, not a specification: it was
+ * taken from the implementation *after* the arithmetic above was checked by
+ * hand. Its value is that it reds on any change to the geometry, including one
+ * this case does not name.
+ */
+static void case_layout_blocks(void) {
+    const char *markdown = "para one\n\n# Title\n\n> quoted\n\n- alpha\n- beta\n\n***\n\nlast\n";
+    yamd_box *column = layout_text(markdown, 400.0);
+    const yamd_box *para, *heading, *quote, *list, *rule, *last;
+
+    YAMD_CHECK(column != NULL);
+    if (!column) return;
+    para = nth_child(column, 0);
+    heading = nth_child(column, 1);
+    quote = nth_child(column, 2);
+    list = nth_child(column, 3);
+    rule = nth_child(column, 4);
+    last = nth_child(column, 5);
+    YAMD_CHECK(para != NULL);
+    YAMD_CHECK(heading != NULL);
+    YAMD_CHECK(quote != NULL);
+    YAMD_CHECK(list != NULL);
+    YAMD_CHECK(rule != NULL);
+    YAMD_CHECK(last != NULL);
+    YAMD_CHECK(nth_child(column, 6) == NULL);
+
+    if (para) {
+        /* The first block in a container ignores its margin_top: the document
+         * does not open with a blank band. */
+        YAMD_CHECK_NEAR(para->y, 0.0, 0.001);
+        YAMD_CHECK_NEAR(para->margin_top, 0.0, 0.001);
+        YAMD_CHECK_NEAR(para->margin_bottom, 12.0, 0.001);
+    }
+    if (heading) {
+        const yamd_box *line = nth_child(heading, 0);
+        const yamd_box *run = line ? nth_child(line, 0) : NULL;
+        YAMD_CHECK_NEAR(heading->margin_top, 19.2, 0.001);    /* 0.6 x 32 */
+        YAMD_CHECK_NEAR(heading->margin_bottom, 4.8, 0.001);  /* 0.15 x 32 */
+        /* 25.6 of paragraph + 12 below it + 19.2 above the heading. */
+        YAMD_CHECK_NEAR(heading->y, 56.8, 0.001);
+        YAMD_CHECK(run != NULL);
+        if (run) {
+            YAMD_CHECK_STR(run->text, "Title");
+            YAMD_CHECK_NEAR(run->h, 32.0, 0.001); /* h1 is twice the body size */
+        }
+        if (line) YAMD_CHECK_NEAR(line->h, 51.2, 0.001); /* 32 x 1.6 */
+    }
+    if (quote) {
+        const yamd_box *inner = nth_child(quote, 0);
+        YAMD_CHECK(inner != NULL);
+        if (inner) {
+            YAMD_CHECK_NEAR(inner->x, 24.0, 0.001);
+            YAMD_CHECK(inner->w <= 400.0 - 24.0);
+        }
+        /* The indent is part of the quote's own width, so it still hugs its
+         * content: 24 of indent + 48 of text. */
+        YAMD_CHECK_NEAR(quote->w, 72.0, 0.001);
+    }
+    if (list) {
+        const yamd_box *item = nth_child(list, 0);
+        const yamd_box *marker = item ? nth_child(item, 0) : NULL;
+        const yamd_box *content = item ? nth_child(item, 1) : NULL;
+        /* One line per item: the runs inside those lines are the item text, so
+         * counting runs would count the markers and the text twice over. */
+        YAMD_CHECK_INT((long long)count_type(list, YAMD_BOX_LINE), 2);
+        YAMD_CHECK(marker != NULL && content != NULL);
+        if (marker) {
+            YAMD_CHECK(marker->type == YAMD_BOX_RUN);
+            YAMD_CHECK_STR(marker->text, "•");
+            YAMD_CHECK_NEAR(marker->x, 0.0, 0.001);
+            YAMD_CHECK_NEAR(marker->w, 16.0, 0.001);
+        }
+        if (content) YAMD_CHECK_NEAR(content->x, 24.0, 0.001);
+        YAMD_CHECK_NEAR(list->margin_bottom, 12.0, 0.001);
+        YAMD_CHECK_NEAR(list->y, 150.4, 0.001); /* 112.8 + 25.6 + 12 */
+    }
+    if (rule) {
+        YAMD_CHECK(rule->type == YAMD_BOX_RULE);
+        YAMD_CHECK_NEAR(rule->w, 400.0, 0.001); /* a thematic break spans the column */
+        YAMD_CHECK_NEAR(rule->h, 1.0, 0.001);
+        YAMD_CHECK_NEAR(rule->margin_top, 12.0, 0.001);
+        YAMD_CHECK_NEAR(rule->margin_bottom, 12.0, 0.001);
+        YAMD_CHECK_NEAR(rule->y, 225.6, 0.001); /* 150.4 + 51.2 + 12 + 12 */
+        if (last) YAMD_CHECK_NEAR(last->y, 238.6, 0.001); /* 225.6 + 1 + 12 */
+    }
+    yamd_box_free(column);
+
+    /* The heading scale: h1 twice the body, then 1.5, 1.25, and the body size
+     * from h4 on. The run height is the evidence, not a level field. */
+    column = layout_text("# a\n\n## b\n\n### c\n\n#### d\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        static const double expected[] = { 32.0, 24.0, 20.0, 16.0 };
+        size_t i;
+        for (i = 0; i < 4; i++) {
+            const yamd_box *line = nth_child(nth_child(column, i), 0);
+            const yamd_box *run = line ? nth_child(line, 0) : NULL;
+            YAMD_CHECK(run != NULL);
+            if (run) YAMD_CHECK_NEAR(run->h, expected[i], 0.001);
+            if (line) YAMD_CHECK_NEAR(line->h, expected[i] * 1.6, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* An ordered list numbers its items from the list's start, and a marker
+     * wider than the indent pushes the content right instead of overlapping it:
+     * "10." is 24 points, so the content starts at 32, not 24. */
+    column = layout_text("9. nine\n10. ten\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *item0 = nth_child(nth_child(column, 0), 0);
+        const yamd_box *item1 = nth_child(nth_child(column, 0), 1);
+        const yamd_box *marker0 = item0 ? nth_child(item0, 0) : NULL;
+        const yamd_box *marker1 = item1 ? nth_child(item1, 0) : NULL;
+        YAMD_CHECK(marker0 && marker0->text);
+        if (marker0 && marker0->text) YAMD_CHECK_STR(marker0->text, "9.");
+        YAMD_CHECK(marker1 && marker1->text);
+        if (marker1 && marker1->text) YAMD_CHECK_STR(marker1->text, "10.");
+        if (marker1) YAMD_CHECK_NEAR(marker1->w, 24.0, 0.001);
+        if (item0 && nth_child(item0, 1)) {
+            YAMD_CHECK_NEAR(nth_child(item0, 1)->x, 24.0, 0.001);
+        }
+        if (item1 && nth_child(item1, 1)) {
+            YAMD_CHECK_NEAR(nth_child(item1, 1)->x, 32.0, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* Hanging indent: the item text is laid out at 120 minus the 24 point
+     * indent, so a wrapped line lands under the first one instead of running
+     * back under the marker. The evidence is the width the text was broken to
+     * (96, not 120) plus the content column's offset - a line's own x is
+     * relative to its block and always 0, so asserting on it would be checking
+     * the coordinate system, not the indent. */
+    column = layout_text("- alpha beta gamma delta epsilon zeta eta theta iota kappa\n", 120.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *content = nth_child(nth_child(nth_child(column, 0), 0), 1);
+        const yamd_box *inner = content ? nth_child(content, 0) : NULL;
+        const yamd_box *line;
+        size_t lines = 0;
+        YAMD_CHECK(content != NULL);
+        if (content) {
+            YAMD_CHECK_NEAR(content->x, 24.0, 0.001);
+            YAMD_CHECK(content->w <= 96.0);
+        }
+        YAMD_CHECK(inner != NULL);
+        for (line = inner ? inner->first_child : NULL; line; line = line->next) {
+            /* The lines stack: the y of each is the sum of the heights above
+             * it. Without this, five line boxes would all sit at y = 0 and only
+             * the block's height would be right - which is how the defect this
+             * assertion pins stayed invisible until a block had two lines. */
+            YAMD_CHECK_NEAR(line->y, (double)lines * 25.6, 0.001);
+            lines++;
+            YAMD_CHECK(line->w <= 96.0);
+        }
+        YAMD_CHECK_INT((long long)lines, 5);
+        yamd_box_free(column);
+    }
+
+    /* A tight list puts its items edge to edge; a loose one - a blank line
+     * between two items - separates them by 8 points. */
+    column = layout_text("- one\n- two\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *list_box = nth_child(column, 0);
+        const yamd_box *item1 = nth_child(list_box, 1);
+        YAMD_CHECK(item1 != NULL);
+        if (item1) YAMD_CHECK_NEAR(item1->y, 25.6, 0.001);
+        yamd_box_free(column);
+    }
+    column = layout_text("- one\n\n- two\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *list_box = nth_child(column, 0);
+        const yamd_box *item1 = nth_child(list_box, 1);
+        YAMD_CHECK(item1 != NULL);
+        if (item1) YAMD_CHECK_NEAR(item1->y, 33.6, 0.001); /* 25.6 + 8 */
+        yamd_box_free(column);
+    }
+
+    /* A block type that has no layout yet contributes no box and no height.
+     * Half a block would be worse than none: the height index and scroll
+     * anchoring would believe it. */
+    column = layout_text("```\ncode\n```\n\nafter\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        YAMD_CHECK_INT((long long)count_type(column, YAMD_BOX_BLOCK), 1);
+        YAMD_CHECK_NEAR(column->h, 25.6, 0.001);
+        yamd_box_free(column);
+    }
+
+    /* The whole tree, as the snapshot every later change to the geometry has to
+     * agree with. */
+    column = layout_text(markdown, 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        char *snapshot = yamd_box_snapshot(column);
+        static const char expected[] =
+            "column 0.0 0.0 400.0 264.2\n"
+            "  block 0.0 0.0 60.0 25.6\n"
+            "    line 0.0 0.0 60.0 25.6\n"
+            "      run 0.0 4.8 60.0 16.0 \"para one\"\n"
+            "  block 0.0 56.8 80.0 51.2\n"
+            "    line 0.0 56.8 80.0 51.2\n"
+            "      run 0.0 66.4 80.0 32.0 \"Title\"\n"
+            "  block 0.0 112.8 72.0 25.6\n"
+            "    block 24.0 112.8 48.0 25.6\n"
+            "      line 24.0 112.8 48.0 25.6\n"
+            "        run 24.0 117.6 48.0 16.0 \"quoted\"\n"
+            "  block 0.0 150.4 64.0 51.2\n"
+            "    block 0.0 150.4 64.0 25.6\n"
+            "      run 0.0 155.2 16.0 16.0 \"•\"\n"
+            "      block 24.0 150.4 40.0 25.6\n"
+            "        block 24.0 150.4 40.0 25.6\n"
+            "          line 24.0 150.4 40.0 25.6\n"
+            "            run 24.0 155.2 40.0 16.0 \"alpha\"\n"
+            "    block 0.0 176.0 56.0 25.6\n"
+            "      run 0.0 180.8 16.0 16.0 \"•\"\n"
+            "      block 24.0 176.0 32.0 25.6\n"
+            "        block 24.0 176.0 32.0 25.6\n"
+            "          line 24.0 176.0 32.0 25.6\n"
+            "            run 24.0 180.8 32.0 16.0 \"beta\"\n"
+            "  rule 0.0 225.6 400.0 1.0\n"
+            "  block 0.0 238.6 32.0 25.6\n"
+            "    line 0.0 238.6 32.0 25.6\n"
+            "      run 0.0 243.4 32.0 16.0 \"last\"\n";
+        yamd_test_count_check();
+        if (!snapshot || strcmp(snapshot, expected) != 0) {
+            yamd_test_fail(__FILE__, __LINE__, "布局快照", "期望:\n%s实际:\n%s", expected,
+                           snapshot ? snapshot : "(null)");
+        }
+        free(snapshot);
+        yamd_box_free(column);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
     { "TC-LAY-002", "行内样式：粗体与行内代码的片段字体与宽度", 4, case_layout_inline_style },
     { "TC-LAY-004", "断行：中英混排的换行位置全部合法，兜底政策与四个例外", 4,
-      case_layout_break_all }
+      case_layout_break_all },
+    { "TC-LAY-005", "块类型：标题、引用、列表、分隔线的外框与间距", 4, case_layout_blocks }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

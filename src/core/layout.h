@@ -6,10 +6,19 @@
  * touches a window, a GPU or a font file, so the whole thing is testable in a
  * plain process and its snapshots are reproducible.
  *
- * Scope so far: paragraphs and the inline content inside them. Every other
- * block type is skipped (no box, no height) until its own case lands - a
- * half-laid-out table would be worse than a missing one, because the height
- * index and scroll anchoring would believe it.
+ * Scope so far: paragraphs, headings, block quotes, lists and thematic breaks.
+ * Code blocks, tables, images, math and diagrams are skipped (no box, no
+ * height) until their own case lands - a half-laid-out table would be worse
+ * than a missing one, because the height index and scroll anchoring would
+ * believe it.
+ *
+ * The block metrics are reference numbers of this project, not a browser's
+ * defaults; core/layout.c states them and TC-LAY-005 pins them. A block's space
+ * above and below lives on the box (`margin_top`, `margin_bottom`) instead of
+ * inside its height, so a snapshot can name the spacing separately from the
+ * content: two blocks are `margin_bottom + margin_top` apart, and the first
+ * block inside a container ignores its margin_top because the container owns
+ * the outside space.
  */
 #ifndef YAMD_CORE_LAYOUT_H
 #define YAMD_CORE_LAYOUT_H
@@ -28,10 +37,9 @@ typedef struct yamd_layout_options {
     double width;       /* content width in points */
     double font_size;   /* base font size in points */
     double line_height; /* line box height as a multiple of font_size */
-    double block_gap;   /* vertical space between two blocks */
 } yamd_layout_options;
 
-/* Width 640, size 16, line height 1.6, gap 0. */
+/* Width 640, size 16, line height 1.6. */
 void yamd_layout_options_init(yamd_layout_options *options);
 
 /* Lays out the document into a YAMD_BOX_COLUMN. Returns NULL when the document
