@@ -171,6 +171,12 @@ add_executable(yamd_md_fuzz tools/fuzz/md_fuzz.c)
 target_link_libraries(yamd_md_fuzz PRIVATE yamd_core)
 yamd_set_warnings(yamd_md_fuzz)
 
+# TC-MATH-013 / TC-DIA-005: the formula and diagram fuzzer (AC-M7-4). Same
+# split as above: a short smoke in CTest, the hundred million run at night.
+add_executable(yamd_vis_fuzz tools/fuzz/vis_fuzz.c)
+target_link_libraries(yamd_vis_fuzz PRIVATE yamd_core)
+yamd_set_warnings(yamd_vis_fuzz)
+
 # AC-M2-3's reproducible incremental-update measurement.
 add_executable(yamd_md_update_bench tools/bench/md_update.c)
 target_link_libraries(yamd_md_update_bench PRIVATE yamd_core)

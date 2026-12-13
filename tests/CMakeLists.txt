@@ -55,6 +55,12 @@ add_test(NAME yamd_md_fuzz
     COMMAND yamd_md_fuzz --iterations 100000 --seed 20261211)
 set_tests_properties(yamd_md_fuzz PROPERTIES TIMEOUT 300)
 
+# The formula and diagram fuzz smoke (TC-MATH-013 / TC-DIA-005). Half the
+# iterations are random TeX, half are random Mermaid-shaped sources.
+add_test(NAME yamd_vis_fuzz
+    COMMAND yamd_vis_fuzz --iterations 100000 --seed 20261211)
+set_tests_properties(yamd_vis_fuzz PROPERTIES TIMEOUT 300)
+
 # The dataset generator must be reproducible from its seed (TC-INFRA-006).
 add_test(NAME yamd_dataset_repeat
     COMMAND ${CMAKE_COMMAND}
