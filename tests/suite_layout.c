@@ -615,13 +615,17 @@ static void case_layout_blocks(void) {
     /* A block type that has no layout yet contributes no box and no height.
      * Half a block would be worse than none: the height index and scroll
      * anchoring would believe it. */
-    column = layout_text("```\ncode\n```\n\nafter\n", 400.0);
+    column = layout_text("| a | b |\n| - | - |\n| 1 | 2 |\n\nafter\n", 400.0);
     YAMD_CHECK(column != NULL);
     if (column) {
         YAMD_CHECK_INT((long long)count_type(column, YAMD_BOX_BLOCK), 1);
         YAMD_CHECK_NEAR(column->h, 25.6, 0.001);
         yamd_box_free(column);
     }
+    /* This fixture has to keep naming a type that is still unlaid, which is why
+     * it is not the code block any more: TC-LAY-006 gave that one a box. A table
+     * is the honest stand-in until TC-LAY-007 does the same to it, and then this
+     * check has to move again rather than be deleted. */
 
     /* The whole tree, as the snapshot every later change to the geometry has to
      * agree with. */
@@ -668,13 +672,236 @@ static void case_layout_blocks(void) {
     }
 }
 
+/* The number run and the text run of a code line, in that order. */
+static const yamd_box *code_number(const yamd_box *line) {
+    return line ? nth_child(line, 0) : NULL;
+}
+
+static const yamd_box *code_source(const yamd_box *line) {
+    return line ? nth_child(line, 1) : NULL;
+}
+
+/* TC-LAY-006: a fenced code block keeps its own column - monospace text, the
+ * line number right-aligned in a gutter, and no wrapping however wide a line
+ * gets.
+ *
+ * Reference metrics (core/layout.c): a monospace character is 0.6 em, so 9.6
+ * points at 16; the gutter starts LAY_CODE_INSET = 8 from the block edge, is as
+ * wide as the widest number, and the code column starts LAY_CODE_GAP = 12 after
+ * it. Number and text share the body's 25.6 line box.
+ *
+ * The "no wrapping" check is a contrast rather than a width bound: the same
+ * forty characters in the same 100 points are four lines as a paragraph and one
+ * line as code. A bound like `block->w <= width` would stay green if the code
+ * path started wrapping at the column edge and reported the last line's width,
+ * so the case lays out both and compares the line counts.
+ */
+static void case_layout_code_block(void) {
+    yamd_box *column;
+    const yamd_box *block, *first, *second, *num, *src;
+
+    /* Two source lines. One digit, so the gutter is 9.6 and the code column
+     * starts at 8 + 9.6 + 12 = 29.6. "cccc" is 4 x 9.6 = 38.4, so the second
+     * line is 29.6 + 38.4 = 68 wide. */
+    column = layout_text("```\naa\ncccc\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 2);
+            YAMD_CHECK_NEAR(block->h, 51.2, 0.001); /* 2 x 25.6 */
+            YAMD_CHECK_NEAR(block->w, 68.0, 0.001);
+            first = nth_child(block, 0);
+            second = nth_child(block, 1);
+            num = code_number(first);
+            src = code_source(second);
+            YAMD_CHECK(num != NULL);
+            YAMD_CHECK(src != NULL);
+            if (num) {
+                /* One digit, right-aligned in the gutter: the number ends where
+                 * the gutter ends, 8 + 9.6 = 17.6 from the block edge. */
+                YAMD_CHECK_NEAR(num->x, 8.0, 0.001);
+                YAMD_CHECK_NEAR(num->w, 9.6, 0.001);
+                YAMD_CHECK_NEAR(num->x + num->w, 17.6, 0.001);
+            }
+            if (src) {
+                YAMD_CHECK_NEAR(src->x, 29.6, 0.001);
+                YAMD_CHECK_NEAR(src->w, 38.4, 0.001);
+                /* Every run in a line sits on that line's baseline. */
+                YAMD_CHECK(src->y > first->y);
+                YAMD_CHECK_NEAR(src->x + src->w, second->w, 0.001);
+            }
+            /* The line box is the body's, not a run's: 25.6 either way. */
+            YAMD_CHECK_NEAR(first->h, 25.6, 0.001);
+            YAMD_CHECK_NEAR(second->y - first->y, 25.6, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* Monospace, measured against the body face instead of asserted through the
+     * style bit: the same four characters are 4 x 9.6 = 38.4 in code and 4 x 8 =
+     * 32 in a paragraph. Reading the flag alone would stay green if the
+     * monospace advance were made equal to the regular one. */
+    column = layout_text("cccc\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *para_line = nth_child(nth_child(column, 0), 0);
+        const yamd_box *para_run = nth_child(para_line, 0);
+        YAMD_CHECK(para_run != NULL);
+        if (para_run) {
+            YAMD_CHECK_NEAR(para_run->w, 32.0, 0.001);
+            YAMD_CHECK_NEAR(38.4 - para_run->w, 6.4, 0.001); /* 4 x 1.6 */
+        }
+        yamd_box_free(column);
+    }
+
+    /* Ten lines. The gutter widens to two digits (19.2) and the code column
+     * moves right with it, from 29.6 to 8 + 19.2 + 12 = 39.2 - on every line,
+     * not just the wide ones, so the column stays straight. The numbers are
+     * right-aligned inside that 19.2: a one-digit number starts at 17.6, a
+     * two-digit one at 8, and both end at 27.2. That pair is what makes the
+     * alignment observable; a single-digit block alone cannot tell
+     * right-alignment from a fixed inset. */
+    column = layout_text("```\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        size_t n = 0;
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 10);
+            YAMD_CHECK_NEAR(block->h, 256.0, 0.001); /* 10 x 25.6 */
+            for (first = block->first_child; first; first = first->next) {
+                const yamd_box *number = code_number(first);
+                const yamd_box *text = code_source(first);
+                YAMD_CHECK(number != NULL);
+                YAMD_CHECK(text != NULL);
+                if (number) YAMD_CHECK_NEAR(number->x + number->w, 8.0 + 19.2, 0.001);
+                if (text) YAMD_CHECK_NEAR(text->x, 39.2, 0.001);
+                YAMD_CHECK_NEAR(first->y, (double)n * 25.6, 0.001);
+                n++;
+            }
+            YAMD_CHECK_INT((long long)n, 10);
+            /* The two ends of the gutter, named so a change to either one reds
+             * with a number that says which. */
+            num = code_number(nth_child(block, 0));
+            src = code_number(nth_child(block, 9));
+            if (num) YAMD_CHECK_NEAR(num->x, 17.6, 0.001); /* 27.2 - 9.6 */
+            if (src) YAMD_CHECK_NEAR(src->x, 8.0, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* Forty characters in 100 points. As code: one line, 29.6 + 40 x 9.6 =
+     * 413.6 wide, which is wider than the column - the viewport scrolls, the
+     * block does not fold. As a paragraph: four lines of twelve, twelve,
+     * twelve and four. */
+    column = layout_text("```\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\n", 100.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 1);
+            YAMD_CHECK_NEAR(block->w, 413.6, 0.001);
+            YAMD_CHECK(block->w > 100.0);
+            YAMD_CHECK_NEAR(column->w, 413.6, 0.001);
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", 100.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 4);
+        yamd_box_free(column);
+    }
+
+    /* An empty literal is one empty line, and a trailing newline closes the last
+     * line instead of opening another: the literal "abc\n" is one line, not two. */
+    column = layout_text("```\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 1);
+            src = code_source(nth_child(block, 0));
+            YAMD_CHECK(src != NULL);
+            if (src) {
+                YAMD_CHECK_NEAR(src->w, 0.0, 0.001);
+                YAMD_CHECK_NEAR(nth_child(block, 0)->w, 29.6, 0.001); /* the gutter alone */
+            }
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("```\nabc\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_LINE), 1);
+            src = code_source(nth_child(block, 0));
+            if (src) YAMD_CHECK_NEAR(src->w, 28.8, 0.001); /* 3 x 9.6 */
+        }
+        yamd_box_free(column);
+    }
+
+    /* The space below the block is the paragraph's 12 points, so a following
+     * paragraph starts at 25.6 + 12 = 37.6; inside a list item the item owns the
+     * spacing, so a code block that follows the item's text starts at 25.6 with
+     * no band in between. */
+    column = layout_text("```\naa\n```\n\nafter\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        second = nth_child(column, 1);
+        YAMD_CHECK(second != NULL);
+        if (second) YAMD_CHECK_NEAR(second->y, 37.6, 0.001);
+        yamd_box_free(column);
+    }
+    column = layout_text("- one\n\n  ```\n  aa\n  ```\n\n  two\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *item = nth_child(nth_child(column, 0), 0);
+        const yamd_box *content = nth_child(item, 1);
+        const yamd_box *third = nth_child(content, 2);
+        block = nth_child(content, 1);
+        YAMD_CHECK(block != NULL);
+        YAMD_CHECK(third != NULL);
+        if (block) {
+            YAMD_CHECK_NEAR(block->y, 25.6, 0.001); /* no 12-point band */
+            /* Coordinates are relative to the parent (core/display.h), so the
+             * absolute position is a sum: item content at 24, the code block at
+             * 0 inside it, its own inset 8 - the number lands 32 points in. Each
+             * level is asserted where it lives; asking for 32 on one of them
+             * would be asking the wrong coordinate system. */
+            YAMD_CHECK_NEAR(content->x, 24.0, 0.001);
+            YAMD_CHECK_NEAR(block->x, 0.0, 0.001);
+            num = code_number(nth_child(block, 0));
+            YAMD_CHECK(num != NULL);
+            if (num) YAMD_CHECK_NEAR(num->x, 8.0, 0.001);
+        }
+        /* The reason the block *followed* by a paragraph matters: a block's
+         * margin_bottom shows on the next block, not on itself, so a code block
+         * that ends the item would keep this assertion green with the in_list
+         * rule deleted. "two" at 25.6 + 25.6 = 51.2 says the item's spacing
+         * really is the item's: with the 12 points added back it lands 63.2. */
+        if (third) YAMD_CHECK_NEAR(third->y, 51.2, 0.001);
+        yamd_box_free(column);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
     { "TC-LAY-002", "行内样式：粗体与行内代码的片段字体与宽度", 4, case_layout_inline_style },
     { "TC-LAY-004", "断行：中英混排的换行位置全部合法，兜底政策与四个例外", 4,
       case_layout_break_all },
-    { "TC-LAY-005", "块类型：标题、引用、列表、分隔线的外框与间距", 4, case_layout_blocks }
+    { "TC-LAY-005", "块类型：标题、引用、列表、分隔线的外框与间距", 4, case_layout_blocks },
+    { "TC-LAY-006", "代码块：等宽、行号右对齐、超宽不折行", 4, case_layout_code_block }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

@@ -384,6 +384,8 @@ static yamd_box *lay_inline_block(const yamd_md_node *node, const yamd_layout_op
 #define LAY_LOOSE_ITEM_SPACE 8.0    /* between the items of a loose list */
 #define LAY_HEADING_SPACE_ABOVE 0.6 /* times the heading's own size */
 #define LAY_HEADING_SPACE_BELOW 0.15
+#define LAY_CODE_INSET 8.0          /* between the block edge and the line numbers */
+#define LAY_CODE_GAP 12.0           /* between the last number and the first column */
 
 /* h1 twice the body, h2 1.5, h3 1.25, h4 to h6 the body size. */
 static const double lay_heading_scale[6] = { 2.0, 1.5, 1.25, 1.0, 1.0, 1.0 };
@@ -418,6 +420,33 @@ static yamd_box *lay_text_block(const yamd_md_node *node, double width, double f
     return lay_inline_block(node, &scaled);
 }
 
+/* A run with its own copy of `len` bytes, placed inside a line. The caller
+ * passes the line's own vertical geometry, so every run in a line shares one
+ * baseline. */
+static yamd_box *lay_run(const char *s, size_t len, unsigned style, double x, double width,
+                         double y, const yamd_layout_options *options) {
+    yamd_font_metrics vertical = yamd_font_vertical(options->font_size);
+    yamd_box *run = yamd_box_new(YAMD_BOX_RUN);
+    char *copy;
+
+    if (!run) return NULL;
+    copy = (char *)malloc(len + 1);
+    if (!copy) {
+        yamd_box_free(run);
+        return NULL;
+    }
+    if (len) memcpy(copy, s, len);
+    copy[len] = '\0';
+    run->text = copy;
+    run->style = style;
+    run->x = x;
+    run->y = y;
+    run->w = width;
+    run->h = vertical.ascent + vertical.descent;
+    run->baseline = vertical.ascent;
+    return run;
+}
+
 /* Stacks the block children of `parent` into a box of `type`, each child laid
  * out at `width`. The container's height is its content: the last child's
  * bottom edge, with no trailing margin, so a document ends where its text ends.
@@ -437,18 +466,122 @@ static void lay_item_marker(const yamd_md_node *list, int index, char *out, size
     }
 }
 
+/* Splits the next source line out of a code literal: [*cursor, *end) is the
+ * line, and *cursor moves past the terminator. Returns 0 when no line is left,
+ * so an empty literal is one empty line and a trailing newline closes the last
+ * line instead of opening another - which is what an editor shows.
+ *
+ * Both the counting pass and the layout pass below use this, on purpose: two
+ * copies of the splitting rule would disagree about a CR-LF pair or a trailing
+ * newline, and the gutter would then be sized for a line count nobody lays out.
+ */
+static int lay_code_span(const char *s, size_t len, size_t *cursor, size_t *end) {
+    size_t i = *cursor;
+    if (i > len) return 0;
+    *end = i;
+    while (*end < len && s[*end] != '\n' && s[*end] != '\r') (*end)++;
+    if (*end >= len) {
+        *cursor = len + 1; /* the last line has no terminator */
+        return 1;
+    }
+    *cursor = (s[*end] == '\r' && *end + 1 < len && s[*end + 1] == '\n') ? *end + 2 : *end + 1;
+    if (*cursor >= len) *cursor = len + 1; /* a trailing terminator opens no line */
+    return 1;
+}
+
+/* One source line: the number right-aligned in the gutter, the text in the
+ * column after it, both monospace. The line is as wide as its text, whatever
+ * the available width is - code does not wrap, the viewport scrolls. */
+static yamd_box *lay_code_line(const char *text, size_t len, int number, double gutter,
+                               double code_x, const yamd_layout_options *options) {
+    double size = options->font_size;
+    yamd_font_metrics vertical = yamd_font_vertical(size);
+    double leading = options->line_height * size - (vertical.ascent + vertical.descent);
+    char digits[16];
+    double label_w, text_w;
+    yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
+    yamd_box *label, *run;
+
+    if (!line) return NULL;
+    snprintf(digits, sizeof digits, "%d", number);
+    label_w = yamd_font_advance(digits, strlen(digits), YAMD_FONT_MONO, size);
+    text_w = yamd_font_advance(text, len, YAMD_FONT_MONO, size);
+    label = lay_run(digits, strlen(digits), YAMD_FONT_MONO,
+                    LAY_CODE_INSET + gutter - label_w, label_w, leading / 2.0, options);
+    run = lay_run(text, len, YAMD_FONT_MONO, code_x, text_w, leading / 2.0, options);
+    if (!label || !run) {
+        yamd_box_free(label);
+        yamd_box_free(run);
+        yamd_box_free(line);
+        return NULL;
+    }
+    line->h = options->line_height * size;
+    line->baseline = leading / 2.0 + vertical.ascent;
+    line->w = code_x + text_w;
+    yamd_box_append(line, label);
+    yamd_box_append(line, run);
+    return line;
+}
+
+/* A fenced code block: numbers, monospace text, one line box per source line.
+ *
+ * It ignores the available width by design. Wrapping code changes what the code
+ * says, so the block keeps its natural width and the viewport grows a
+ * horizontal scrollbar when that width is more than the column offers; a test
+ * cannot see a scrollbar, so it asserts the property that makes one appear.
+ */
+static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx) {
+    const char *s = node->literal ? node->literal : "";
+    size_t len = node->literal ? node->literal_len : 0;
+    double size = ctx->options->font_size;
+    double digit_w = yamd_font_char_advance('0', YAMD_FONT_MONO, size);
+    double line_h = ctx->options->line_height * size;
+    double gutter, code_x, widest = 0.0, y = 0.0;
+    size_t cursor = 0, end = 0, lines = 0, digits = 1, k = 0;
+    yamd_box *block, *line;
+    int number = 0;
+
+    while (lay_code_span(s, len, &cursor, &end)) lines++;
+    for (k = lines; k >= 10; k /= 10) digits++;
+    gutter = digit_w * (double)digits;
+    code_x = LAY_CODE_INSET + gutter + LAY_CODE_GAP;
+
+    block = yamd_box_new(YAMD_BOX_BLOCK);
+    if (!block) return NULL;
+    cursor = 0;
+    for (;;) {
+        size_t start = cursor; /* lay_code_span moves the cursor past the line */
+        if (!lay_code_span(s, len, &cursor, &end)) break;
+        line = lay_code_line(s + start, end - start, ++number, gutter, code_x, ctx->options);
+        if (!line) goto fail;
+        line->x = 0.0;
+        line->y = y;
+        y += line_h;
+        if (line->w > widest) widest = line->w;
+        yamd_box_append(block, line);
+    }
+    block->w = widest;
+    block->h = y;
+    block->baseline = block->first_child ? block->first_child->baseline : y;
+    lay_space(block, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+    return block;
+
+fail:
+    yamd_box_free(block);
+    return NULL;
+}
+
 /* One item: the marker hanging on the left, the content column next to it.
  * The content is laid out at the reduced width, so every line of it - not just
  * the first - starts at the same x. That is the hanging indent. */
 static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_node *list,
                           double width, const lay_context *ctx) {
     lay_context inner = *ctx;
-    yamd_font_metrics vertical = yamd_font_vertical(ctx->options->font_size);
-    double content_height = vertical.ascent + vertical.descent;
+    double size = ctx->options->font_size;
     double leading =
-        ctx->options->line_height * ctx->options->font_size - content_height;
+        ctx->options->line_height * size - (yamd_font_vertical(size).ascent +
+                                            yamd_font_vertical(size).descent);
     char marker[16];
-    char *text;
     size_t len;
     double marker_w, content_x;
     yamd_box *box = yamd_box_new(YAMD_BOX_BLOCK);
@@ -457,7 +590,7 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
     if (!box) return NULL;
     lay_item_marker(list, index, marker, sizeof marker);
     len = strlen(marker);
-    marker_w = yamd_font_advance(marker, len, YAMD_FONT_REGULAR, ctx->options->font_size);
+    marker_w = yamd_font_advance(marker, len, YAMD_FONT_REGULAR, size);
     /* The content column is the marker plus the gap, so a marker wider than the
      * indent pushes the text right instead of overlapping it: a bullet or a
      * one-digit number is 16 points wide and lands on 24, while "10." is 24 and
@@ -472,25 +605,14 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
         yamd_box_free(box);
         return NULL;
     }
-    text = (char *)malloc(len + 1);
-    label = yamd_box_new(YAMD_BOX_RUN);
-    if (!text || !label) {
-        free(text);
-        yamd_box_free(label);
+    /* Same vertical geometry as a run inside a line, so the marker's baseline
+     * sits on the first line's baseline. */
+    label = lay_run(marker, len, YAMD_FONT_REGULAR, 0.0, marker_w, leading / 2.0, ctx->options);
+    if (!label) {
         yamd_box_free(content);
         yamd_box_free(box);
         return NULL;
     }
-    memcpy(text, marker, len + 1);
-    label->text = text;
-    label->style = YAMD_FONT_REGULAR;
-    label->w = marker_w;
-    label->h = content_height;
-    /* Same vertical geometry as a run inside a line, so the marker's baseline
-     * sits on the first line's baseline. */
-    label->x = 0.0;
-    label->y = leading / 2.0;
-    label->baseline = vertical.ascent;
     content->x = content_x;
     content->y = 0.0;
     yamd_box_append(box, label);
@@ -574,6 +696,9 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
         }
         break;
     }
+    case YAMD_MD_CODE_BLOCK:
+        box = lay_code_block(node, ctx);
+        break;
     case YAMD_MD_LIST:
         box = lay_list(node, width, ctx);
         break;
