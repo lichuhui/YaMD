@@ -256,7 +256,7 @@ python tools/spec/typora_examples.py
    [m2-coverage.md](m2-coverage.md)。这些数字在第 1 项重跑后会被替换。
 4. 8 个未跟踪的 M7 文件（`diag.*`、`display.*`、`math.*`、`suite_vis.c`、
    `branch_gaps.py`）不属于本轮范围，去向待定，暂不提交。
-4. `md_inline.c` 的 12 条等价登记已核对：该文件这两轮的改动全部追加在
+5. `md_inline.c` 的 12 条等价登记已核对：该文件这两轮的改动全部追加在
    `md_test_inline_alloc_site` 之后，变异站点行号没有漂移；12 条在不给剔除清单的
    条件下重跑仍然全部存活，登记依旧成立。42 条等价的每一次实跑都记在
    `mutation-md-r7f` / `mutation-block-r7` / `mutation-final6` 里（站点键一个不缺）。
