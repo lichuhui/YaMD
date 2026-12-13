@@ -97,12 +97,15 @@ print(sum(1 for f in m.FILES for (ln, col, old, new) in m.candidates(m.ROOT / f)
 PY
 ```
 
-当前基线（第七轮）：`md.c` 用 `mutation-md-r7f.jsonl`、`md_block.c` 用
-`mutation-block-r7.jsonl`、`md_inline.c` 沿用 `mutation-final6.jsonl`。
-`md.c` 100.0%（127 计分 / 126 killed / 0 survived / 1 timeout，另 7 条等价）、
-`md_block.c` 100.0%（346 / 319 / 0 / 27，另 23 条等价）、`md_inline.c` 100.0%
-（179 / 162 / 0 / 17，另 12 条等价），三文件计分口径 100.0%、严格口径 93.9%，
-`yamd_tests` 111/5871 全通过。
+当前基线（第九轮）：只有一个结果文件 `.box-agent-scratch/mutation-r9-final.jsonl`。
+`md.c` 100.0%（99 计分 / 99 killed / 0 survived / 0 timeout，另 7 条等价）、
+`md_block.c` 100.0%（347 / 320 / 0 / 27，另 24 条等价）、`md_inline.c` 100.0%
+（179 / 162 / 0 / 17，另 12 条等价），三文件计分口径 100.0%（625 计分 / 581 killed
+/ 44 timeout）、严格口径 581 / 668 = 87.0%，`yamd_tests` 111 例 / 5948 断言全通过。
+
+第九轮是**零剔除重跑**：先把 `--equivalent` 指向空文件跑满 668 个候选，再据此回填
+43 条等价。这样每个键都有落盘状态，“登记过等价”和“真的跑过”不会再混在一起——
+上一轮边跑边补清单，被剔的站点恰恰没有实跑行，严格口径的分母因此说不清楚。
 
 **改行数就是改基线**：第七轮给 `md_block.c` 加了两行 `fence_close_end` 赋值，
 405 行之后的站点整体下移 2 行，`mutation-final6` 里 23 条等价登记有 19 条键失效
@@ -117,11 +120,10 @@ PY
 让整份结果文件作废，那才是真正要重跑一整轮的代价。
 
 把已登记等价的站点再跑一遍是有意义的例行检查：`--equivalent` 指向一个空清单
-（`.box-agent-scratch/eq-empty.txt`）再用 `--only` 限定行号，就能验证“这些站点在
-新用例下是否仍然存活”。本轮把 `md_inline.c` 的 12 条等价全部重跑（10 条从未进过
-结果集、2 条本就在集里），12 条仍然全部存活，登记成立；如果哪天其中一条被新用例
-杀掉，等价清单就该删掉那一行。这也是 `mutation-final6.jsonl` 能覆盖 685 个键的
-原因：剔除清单只影响计分，不该让站点缺失实跑记录。
+（`.box-agent-scratch/equiv-empty.txt`）再用 `--only` 限定行号，就能验证“这些站点在
+新用例下是否仍然存活”。第九轮干脆整轮都这么做（零剔除），43 条等价因此全部有
+`survived` 落盘；如果哪天其中一条被新用例杀掉，等价清单就该删掉那一行。
+剔除清单只影响计分，不该让站点缺失实跑记录。
 
 存活者的判定不再只靠“再跑一遍测试集”，而是差分：`mddiff.exe` 对 113 例语料
 （`.box-agent-scratch/diffcase.txt`）同时输出语法树 dump 与 HTML，基线保存后逐个

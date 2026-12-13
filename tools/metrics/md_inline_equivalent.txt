@@ -1,12 +1,17 @@
 # md_inline.c / md.c / md_block.c 的已知等价变异（不计入变异得分分母）。
 #
-# 判定顺序：先看变异绕过后“产出的树/HTML 是否会变”（113 例差分语料 + 18 组定向
-# 编辑 + 60 次定向构造），再看“守卫本身是否可观测”（路由观测量、白盒探针），
+# 判定顺序：先看变异绕过后“产出的树/HTML 是否会变”（差分语料 + 定向编辑 +
+# 定向构造），再看“守卫本身是否可观测”（路由观测量、区域跨度、白盒探针），
 # 两条都不成立才登记等价。每条后面的括号是判定依据。
 #
-# 本轮把 14 条原先登记的站点用观测量/探针杀掉了（md.c 7 条路由旁路守卫、
-# md_block.c 6 条空行守卫、md_inline.c 1 条切片用尽守卫），它们已从本清单移除；
-# 剩下 44 条都是“两臂对任何可达输入必然给出同一结果”的站点。
+# 口径：第九轮在**零剔除**下把 668 个候选全程重跑了一遍（每个站点都有落盘的
+# 实跑记录，`.box-agent-scratch/mutation-r9-final.jsonl`），本清单只收
+# “两臂对任何可达输入必然给出同一结果”的 43 个站点。上一轮登记的两条随代码
+# 一起消失：`md.c:448`（锚点守卫，锚点已移出解析树）、`md.c:742`
+# （front matter / 脚注定义的区域守卫，第九轮收窄后不存在）。
+# 本轮新增 7 条：`md_region_tail_open` 的两条旁路、表格单元格的两个分配守卫、
+# `md_walk_inlines` 跳过集合的三条（表格已改由 `md_walk_table_inlines` 处理，
+# 剩下的四种块都没有可解析的行内子节点）。
 
 # ---- md_inline.c：切片边界（12 条）----
 #   596  URI autolink 的 `i >= len`：切片用尽后循环也受 len 约束，守卫换成 `>`
@@ -50,92 +55,96 @@ md_inline.c:741:15:||->&&
 # ---- md.c：文档级状态与区域选择（7 条）----
 #   138  md_buf_put_uint 的 `n < 0`：`%u` 进 16 字节缓冲最多写 10 位，snprintf
 #        不返回负数，这一臂不可达。
-#   877  top_blocks 回填循环的 `&&`：new_count 与 n 来自同一次链遍历，n 不可能
+#   807  top_blocks 回填循环的 `&&`：new_count 与 n 来自同一次链遍历，n 不可能
 #        先变 NULL；`||` 只会让同一批写入多跑一次空指针解引用，不可达。
-#   882  `after && delta != 0`：delta 为 0 时 md_shift_node 是恒等，after 为空时
+#   812  `after && delta != 0`：delta 为 0 时 md_shift_node 是恒等，after 为空时
 #        循环体是空的，两臂在这两种情况下都没有副作用。
 #
-#   448  `!heading || heading->anchor || !toc` 的第一个 `||`：heading 永不为
-#        NULL，`!heading && heading->anchor` 恒为 false，等于原式；heading 只被
-#        md_walk_inlines 访问一次，anchor 在该时刻必为 NULL。
-#   716  `top_blocks[mid]->end <= edit_start` 的 `<=`：多选中的那一块整块
+#   664  `top_blocks[mid]->end <= edit_start` 的 `<=`：多选中的那一块整块
 #        重解析是幂等的；而且编辑起点正好落在块尾时，region_end < edit_end
 #        会让两种写法都回退全量。区域跨度观测器看不到这一处：两种写法选出的
 #        区域在字节范围上相同。
-#   742  `t == FRONT_MATTER || t == FOOTNOTE_DEF`：前者在 front_matter 选项打开
-#        时已被 676 强制全量，后者在 footnotes 选项打开时同样被 676 接走，
-#        因此这一臂永远到不了；`&&` 不可观测。
-#   764  `!first || !last`：两者都是 top_blocks 的元素，数组里只有非空节点，
+#   694  `!first || !last`：两者都是 top_blocks 的元素，数组里只有非空节点，
 #        改成 `&&` 与 `||` 都为 false，不可达。
 #
-#   第七轮原先登记的两条（`delta == 0` 与 `first_idx == last_idx`）已经被杀掉：
-#   新增的区域跨度观测器（`md_test_region` + `TC-MD-UPDATE-BYPASS` 的
-#   `md_expect_region`）能看出“多扩了一个邻居块”，不再是等价。
+#   587  尾部判定的两个 `||`（第九轮新增登记）：两臂的区别只在于“要不要多做
+#        一次全量重解析”，树与 HTML 一定相同。`!was_open ||` 那一条要能观察到
+#        差异，需要“没有块打开、最后一块终点正好落在区域边界上、且类型属于靠
+#        后文定界的那几类”同时成立——三 population 探针与 111 个用例里这种调用
+#        一次都没出现；`!node ||` 那一条需要 `was_open` 为真而最后一块的终点
+#        又早于区域终点，实测（111 用例 + Typora 800 次编辑的临时计数）0 次。
+#        两条都只通向保守一侧（多一次全量），不会产出错误的树。
 md.c:138:15:return 0;->return 1;
-md.c:877:34:&&->||
-md.c:882:14:&&->||
-md.c:448:17:||->&&
-md.c:716:46:<=-><
-md.c:742:46:||->&&
-md.c:764:15:||->&&
+md.c:807:34:&&->||
+md.c:812:14:&&->||
+md.c:664:46:<=-><
+md.c:694:15:||->&&
+md.c:587:18:||->&&
+md.c:587:27:||->&&
 
-# ---- md_block.c：段映射、扫描器与表格（23 条）----
-#   第七轮给围栏闭合加了两行 fence_close_end 赋值，本文件 405 行之后的
-#   站点整体下移 2 行，这里按新行号重新登记；判定理由不变。
+# ---- md_block.c：段映射、扫描器与表格（24 条）----
 #   208  `raw == end && i + 1 < seg_count` 的 `&&`：走到这一行时必有 raw >= end，
 #        因此 raw == end 成立时两臂都 continue（i+1 < seg_count 也为真），
 #        不成立时两臂都往下走；探针用 raw 落在段内会提前在上一分支返回。
-#   563  md_scan_open_tag 的内层 EOF 检查：外层 for(;;) 下一轮开头还会检查
-#   567  i >= end，且越过 end 的那一字节是缓冲区的 '\n' 或 NUL，后续判定都拒绝。
+#   565  md_scan_open_tag 的内层 EOF 检查：外层 for(;;) 下一轮开头还会检查
+#   569  i >= end，且越过 end 的那一字节是缓冲区的 '\n' 或 NUL，后续判定都拒绝。
 #   308  `raw && raw_len`：raw/raw_len 由 md_finalize 从同一缓冲区取得，
 #        raw == NULL 必伴随 raw_len == 0，改成 `||` 后循环体仍为空。
-#   1207 表头缓冲的 `||` 与 `return 0`：content.len < 2 的状态在公共路径上不出现
+#   1223 表头缓冲的 `||` 与 `return 0`：content.len < 2 的状态在公共路径上不出现
 #        （每行至少写入“字节 + \n”），探针能构造出来但后续分隔行判定仍返回 0
 #        （1 字节的表头与任何合法分隔行的列数都对不上）。
-#   1209 `header_len > 0 && data[header_len-1] == 10`：能走到这里时
+#   1225 `header_len > 0 && data[header_len-1] == 10`：能走到这里时
 #        content.len >= 2，header_len 恒大于 0，两臂等价。
-#   1345 有序列表标记的位数守卫：扫描从数字开始且循环封顶 9 位，
+#   1361 有序列表标记的位数守卫：扫描从数字开始且循环封顶 9 位，
 #        digits 必在 1..9 之间，`< 1` 与 `> 9` 两个条件都不可达。
 #   301  对齐数组清零的 `c < columns && c < MAX`：columns 不超过 MAX，
 #        第二个条件恒真，改成 `||` 只是把数组剩余槽位也清零，没人读。
 #   304  对齐回填的 `c < columns && cell`：表头行总是恰好 columns 个单元格
-#        （列数不一致在 1217 就被拒了），cell 变空时 c 必已到 columns；
+#        （列数不一致在 1223 之前就被拒了），cell 变空时 c 必已到 columns；
 #        手工造“单元格少于列数”的树会让 md_finalize 在别处先崩，探针无法只用
 #        返回值表达差异。
-#   884  `i >= end`：空行时切片外那一字节即使内容是围栏字符，围栏计数循环以
-#   927  end 为上界，count 仍为 0，随后 `count < 3` 拒绝；`return 0 -> 1` 变体
-#   1249 已在探针里杀掉。
-#   1027 分隔行里 `n == 0`：含竖线的行至少拆出一格，不为 0。
-#   1131 md_split_cells 恒返回 1，`if (!...) return 0` 的循环体是死代码。
-#   1278 `seg.raw_start + seg.len <= consumed`：差一个等号只影响零长度段的保留，
+#   886  `i >= end`：空行时切片外那一字节即使内容是围栏字符，围栏计数循环以
+#   929  end 为上界，count 仍为 0，随后 `count < 3` 拒绝；`return 0 -> 1` 变体
+#   1265 已在探针里杀掉。
+#   1029 分隔行里 `n == 0`：含竖线的行至少拆出一格，不为 0。
+#   1147 md_split_cells 恒返回 1，`if (!...) return 0` 的循环体是死代码。
+#   1294 `seg.raw_start + seg.len <= consumed`：差一个等号只影响零长度段的保留，
 #        setext 多行标题 + 代码段/链接段的用例逐字节一致。
-#   1435 任务标记后的空格检查：pos == line_end 时 md_advance_offset 自身以
+#   1451 任务标记后的空格检查：pos == line_end 时 md_advance_offset 自身以
 #        `pos < line_end` 为前提，绕过去也只是空调用。
-#   1556 `pos < line_end && !blank`：md_process_line 在入口把 blank 置 0，
+#   1572 `pos < line_end && !blank`：md_process_line 在入口把 blank 置 0，
 #        但空行会在 md_find_next_nonspace 里被重新标记，等号两边同时为假。
-#   1571 md_walk_inlines 的跳过集合：表格单元格在构行时已经做过行内解析，
-#   1572 front matter / toc / math / diagram 没有段落或标题子节点，递归进去
-#        也解析不出任何东西。
+#   1120 单元格延迟解析的 `copy && local_count`（第九轮新增）：`copy == NULL`
+#        只在分配失败时出现，那时 1125 的检查照样把 ok 置 0；`local_count == 0`
+#        （空单元格）时改成 `||` 只是多分配一个 0 长度段数组，
+#        `inline_seg_count` 仍是 0，行内解析读不到任何段。
+#   1125 `!copy || (local_count && !segs_copy)` 改成 `&&`（同上）：只有
+#        copy == NULL 且 local_count == 0 时两臂才不同，而这需要分配失败注入。
+#   1607 md_walk_inlines 的跳过集合（第九轮新增登记）：front matter / 目录 /
+#   1608 公式 / 图表四类都没有可解析的行内子节点，跳过与递归进去得到的结果
+#        一样（递归找不到 PARAGRAPH/HEADING/脚注定义就返回）。表格已改由
+#        md_walk_table_inlines 处理，在这一行之前就 continue 了。
 md_block.c:208:23:&&->||
 md_block.c:565:22:>=->>
 md_block.c:569:26:>=->>
 md_block.c:308:16:&&->||
-md_block.c:1209:25:||->&&
-md_block.c:1209:48:return 0;->return 1;
-md_block.c:1211:23:&&->||
-md_block.c:1347:23:||->&&
-md_block.c:1347:38:return 0;->return 1;
+md_block.c:1223:25:||->&&
+md_block.c:1223:48:return 0;->return 1;
+md_block.c:1225:23:&&->||
+md_block.c:1361:23:||->&&
+md_block.c:1361:38:return 0;->return 1;
 md_block.c:301:46:&&->||
 md_block.c:304:50:&&->||
 md_block.c:886:10:>=->>
 md_block.c:929:10:>=->>
-md_block.c:1251:10:>=->>
+md_block.c:1265:10:>=->>
 md_block.c:1029:16:return 0;->return 1;
-md_block.c:1133:77:return 0;->return 1;
-md_block.c:1280:40:<=-><
-md_block.c:1437:37:&&->||
-md_block.c:1558:40:&&->||
-md_block.c:1573:41:||->&&
-md_block.c:1573:80:||->&&
-md_block.c:1574:39:||->&&
-md_block.c:1574:76:||->&&
+md_block.c:1147:77:return 0;->return 1;
+md_block.c:1294:40:<=-><
+md_block.c:1451:37:&&->||
+md_block.c:1572:40:&&->||
+md_block.c:1120:17:&&->||
+md_block.c:1125:18:||->&&
+md_block.c:1607:48:||->&&
+md_block.c:1607:78:||->&&
+md_block.c:1608:46:||->&&
