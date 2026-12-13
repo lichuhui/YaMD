@@ -578,6 +578,25 @@ static void case_math_numbering(void) {
         }
     }
 
+    /* Two formulas carrying the same label: the first definition is the one the
+     * references resolve to. The table is sorted by name before the render pass,
+     * so the tie is broken by definition order rather than by whichever entry the
+     * search happens to land on. */
+    {
+        const char *doc = "$$\na\\label{eq:dup}\n$$\n\n"
+                          "$$\nb\\label{eq:dup}\n$$\n\n"
+                          "see \\ref{eq:dup}\n";
+        char *html = render_with_numbering(doc, YAMD_MD_MATH_NUMBER_LABELLED);
+        YAMD_CHECK(html != NULL);
+        if (html) {
+            YAMD_CHECK(strstr(html, "see (1)") != NULL);
+            /* Both blocks are still numbered: a duplicate name is a mistake in
+             * the document, not a reason to drop a formula from the count. */
+            YAMD_CHECK(strstr(html, "id=\"eq:2\"") != NULL);
+            free(html);
+        }
+    }
+
     /* Numbering is a rendering option, so it survives a document with no
      * formulas at all and one where the tree is unchanged between modes. */
     {
