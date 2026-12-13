@@ -17,6 +17,7 @@ add_executable(yamd_tests
     suite_tools.c
     suite_md.c
     suite_inc.c
+    suite_vis.c
     fixtures/memfs.c
     fixtures/fixture_clock.c
     fixtures/process.c

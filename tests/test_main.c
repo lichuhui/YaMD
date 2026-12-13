@@ -18,6 +18,7 @@ extern const yamd_test_suite yamd_suite_shell;
 extern const yamd_test_suite yamd_suite_tools;
 extern const yamd_test_suite yamd_suite_md;
 extern const yamd_test_suite yamd_suite_inc;
+extern const yamd_test_suite yamd_suite_vis;
 
 static const yamd_test_suite *const k_suites[] = {
     &yamd_suite_infra,
@@ -27,7 +28,8 @@ static const yamd_test_suite *const k_suites[] = {
     &yamd_suite_shell,
     &yamd_suite_tools,
     &yamd_suite_md,
-    &yamd_suite_inc
+    &yamd_suite_inc,
+    &yamd_suite_vis
 };
 
 int main(int argc, char **argv) {

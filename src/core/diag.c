@@ -1,0 +1,601 @@
+#include "core/diag.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct diag_node {
+    char *id;
+    char *label;
+    int layer;
+} diag_node;
+
+typedef struct diag_edge {
+    int from;
+    int to;
+    char *label;
+} diag_edge;
+
+typedef struct diag_actor {
+    char *id;
+    char *label;
+} diag_actor;
+
+typedef struct diag_message {
+    int from;
+    int to;
+    char *text;
+} diag_message;
+
+struct yamd_diag {
+    yamd_diag_kind kind;
+    int left_to_right;
+    diag_node *nodes;
+    int node_count;
+    int node_cap;
+    diag_edge *edges;
+    int edge_count;
+    int edge_cap;
+    diag_actor *actors;
+    int actor_count;
+    int actor_cap;
+    diag_message *messages;
+    int message_count;
+    int message_cap;
+};
+
+static void compute_layers(yamd_diag *diag);
+
+typedef struct diag_buf {
+    char *data;
+    size_t len;
+    size_t cap;
+} diag_buf;
+
+static char *diag_strndup(const char *s, size_t len) {
+    char *copy = (char *)malloc(len + 1);
+    if (!copy) return NULL;
+    if (len) memcpy(copy, s, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+static void trim_span(const char *s, size_t *start, size_t *end) {
+    while (*start < *end && (s[*start] == ' ' || s[*start] == '\t')) (*start)++;
+    while (*end > *start && (s[*end - 1] == ' ' || s[*end - 1] == '\t')) (*end)--;
+}
+
+static int ci_prefix(const char *s, size_t len, const char *word) {
+    size_t i;
+    for (i = 0; word[i]; i++) {
+        char a;
+        if (i >= len) return 0;
+        a = s[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+        if (a != word[i]) return 0;
+    }
+    return 1;
+}
+
+static int mem_contains(const char *s, size_t len, const char *needle) {
+    size_t n = strlen(needle);
+    size_t i;
+    if (n == 0 || len < n) return 0;
+    for (i = 0; i + n <= len; i++) {
+        if (memcmp(s + i, needle, n) == 0) return 1;
+    }
+    return 0;
+}
+
+static int find_node(const yamd_diag *diag, const char *id) {
+    int i;
+    for (i = 0; i < diag->node_count; i++) {
+        if (strcmp(diag->nodes[i].id, id) == 0) return i;
+    }
+    return -1;
+}
+
+static int add_node(yamd_diag *diag, const char *id, size_t id_len, const char *label,
+                    size_t label_len) {
+    int index = find_node(diag, id);
+    if (index >= 0) {
+        if (label_len > 0 && diag->nodes[index].label[0] == '\0') {
+            free(diag->nodes[index].label);
+            diag->nodes[index].label = diag_strndup(label, label_len);
+        }
+        return index;
+    }
+    if (diag->node_count == diag->node_cap) {
+        int next = diag->node_cap ? diag->node_cap * 2 : 8;
+        diag_node *grown = (diag_node *)realloc(diag->nodes, (size_t)next * sizeof *grown);
+        if (!grown) return -1;
+        diag->nodes = grown;
+        diag->node_cap = next;
+    }
+    diag->nodes[diag->node_count].id = diag_strndup(id, id_len);
+    diag->nodes[diag->node_count].label = diag_strndup(label, label_len);
+    diag->nodes[diag->node_count].layer = -1;
+    return diag->node_count++;
+}
+
+static int add_edge(yamd_diag *diag, int from, int to, const char *label, size_t label_len) {
+    if (diag->edge_count == diag->edge_cap) {
+        int next = diag->edge_cap ? diag->edge_cap * 2 : 8;
+        diag_edge *grown = (diag_edge *)realloc(diag->edges, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        diag->edges = grown;
+        diag->edge_cap = next;
+    }
+    diag->edges[diag->edge_count].from = from;
+    diag->edges[diag->edge_count].to = to;
+    diag->edges[diag->edge_count].label = diag_strndup(label, label_len);
+    diag->edge_count++;
+    return 1;
+}
+
+static int find_actor(const yamd_diag *diag, const char *id, size_t id_len) {
+    int i;
+    for (i = 0; i < diag->actor_count; i++) {
+        if (strlen(diag->actors[i].id) == id_len &&
+            memcmp(diag->actors[i].id, id, id_len) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int add_actor(yamd_diag *diag, const char *id, size_t id_len, const char *label,
+                     size_t label_len) {
+    int index = find_actor(diag, id, id_len);
+    if (index >= 0) return index;
+    if (diag->actor_count == diag->actor_cap) {
+        int next = diag->actor_cap ? diag->actor_cap * 2 : 8;
+        diag_actor *grown = (diag_actor *)realloc(diag->actors, (size_t)next * sizeof *grown);
+        if (!grown) return -1;
+        diag->actors = grown;
+        diag->actor_cap = next;
+    }
+    diag->actors[diag->actor_count].id = diag_strndup(id, id_len);
+    diag->actors[diag->actor_count].label = diag_strndup(label, label_len);
+    return diag->actor_count++;
+}
+
+static int add_message(yamd_diag *diag, int from, int to, const char *text, size_t text_len) {
+    if (diag->message_count == diag->message_cap) {
+        int next = diag->message_cap ? diag->message_cap * 2 : 8;
+        diag_message *grown =
+            (diag_message *)realloc(diag->messages, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        diag->messages = grown;
+        diag->message_cap = next;
+    }
+    diag->messages[diag->message_count].from = from;
+    diag->messages[diag->message_count].to = to;
+    diag->messages[diag->message_count].text = diag_strndup(text, text_len);
+    diag->message_count++;
+    return 1;
+}
+
+/* Reads `ID[Label]`, `ID(Label)`, `ID{Label}` or a bare ID. */
+static size_t parse_node_token(const char *s, size_t len, size_t start, char **id,
+                               char **label) {
+    size_t i = start;
+    size_t id_start, id_end;
+    size_t label_start = 0, label_end = 0;
+    char close = 0;
+    while (i < len && s[i] == ' ') i++;
+    id_start = i;
+    while (i < len && s[i] != '[' && s[i] != '(' && s[i] != '{' && s[i] != ' ' &&
+           s[i] != '\t' && s[i] != '-' && s[i] != ':') {
+        i++;
+    }
+    id_end = i;
+    if (id_end == id_start) return start;
+    if (i < len && (s[i] == '[' || s[i] == '(' || s[i] == '{')) {
+        close = s[i] == '[' ? ']' : (s[i] == '(' ? ')' : '}');
+        i++;
+        label_start = i;
+        while (i < len && s[i] != close) i++;
+        label_end = i;
+        if (i < len) i++;
+    }
+    *id = diag_strndup(s + id_start, id_end - id_start);
+    *label = diag_strndup(s + label_start, label_end > label_start ? label_end - label_start : 0);
+    return i;
+}
+
+static int find_arrow(const char *s, size_t len, size_t start, size_t *pos, size_t *width) {
+    size_t i;
+    for (i = start; i + 1 < len; i++) {
+        if (s[i] == '-' && s[i + 1] == '>') {
+            *pos = i;
+            *width = 2;
+            return 1;
+        }
+        if (s[i] == '-' && s[i + 1] == '-' && i + 2 < len && s[i + 2] == '>') {
+            *pos = i;
+            *width = 3;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void parse_flow_line(yamd_diag *diag, const char *s, size_t len) {
+    size_t pos = 0;
+    size_t arrow_pos, arrow_width;
+    char *left_id = NULL, *left_label = NULL;
+    size_t used;
+    trim_span(s, &pos, &len);
+    if (pos >= len) return;
+    if (s[pos] == '%' && pos + 1 < len && s[pos + 1] == '%') return;
+    while (pos < len && s[pos] == ' ') pos++;
+    if (ci_prefix(s + pos, len - pos, "graph ") || ci_prefix(s + pos, len - pos, "flowchart ")) {
+        if (mem_contains(s + pos, len - pos, "LR") || mem_contains(s + pos, len - pos, "RL")) {
+            diag->left_to_right = 1;
+        }
+        return;
+    }
+    if (ci_prefix(s + pos, len - pos, "style ") || ci_prefix(s + pos, len - pos, "classdef ") ||
+        ci_prefix(s + pos, len - pos, "class ") || ci_prefix(s + pos, len - pos, "linkstyle ") ||
+        ci_prefix(s + pos, len - pos, "subgraph") || ci_prefix(s + pos, len - pos, "end") ||
+        ci_prefix(s + pos, len - pos, "click ")) {
+        return;
+    }
+    used = parse_node_token(s, len, pos, &left_id, &left_label);
+    if (!left_id) return;
+    pos = used;
+    if (!find_arrow(s, len, pos, &arrow_pos, &arrow_width)) {
+        add_node(diag, left_id, strlen(left_id), left_label ? left_label : "",
+                 left_label ? strlen(left_label) : 0);
+        free(left_id);
+        free(left_label);
+        return;
+    }
+    for (;;) {
+        char *right_id = NULL, *right_label = NULL;
+        size_t edge_label_start = 0, edge_label_len = 0;
+        int left, right;
+        pos = arrow_pos + arrow_width;
+        if (pos < len && s[pos] == '|') {
+            size_t end = pos + 1;
+            while (end < len && s[end] != '|') end++;
+            edge_label_start = pos + 1;
+            edge_label_len = end > pos + 1 ? end - pos - 1 : 0;
+            pos = end < len ? end + 1 : end;
+        }
+        used = parse_node_token(s, len, pos, &right_id, &right_label);
+        if (!right_id) break;
+        pos = used;
+        left = add_node(diag, left_id, strlen(left_id), left_label ? left_label : "",
+                        left_label ? strlen(left_label) : 0);
+        right = add_node(diag, right_id, strlen(right_id), right_label ? right_label : "",
+                         right_label ? strlen(right_label) : 0);
+        add_edge(diag, left, right,
+                 edge_label_len ? s + edge_label_start : "", edge_label_len);
+        free(left_id);
+        free(left_label);
+        left_id = right_id;
+        left_label = right_label;
+        right_id = NULL;
+        right_label = NULL;
+        if (!find_arrow(s, len, pos, &arrow_pos, &arrow_width)) break;
+    }
+    free(left_id);
+    free(left_label);
+}
+
+static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
+    size_t pos = 0;
+    trim_span(s, &pos, &len);
+    if (pos >= len) return;
+    if (ci_prefix(s + pos, len - pos, "sequencediagram")) return;
+    if (ci_prefix(s + pos, len - pos, "participant ")) {
+        size_t a = pos + 12;
+        size_t b = a;
+        size_t label_start = 0, label_end = 0;
+        while (b < len && s[b] != ' ' && s[b] != '\t') b++;
+        if (b + 4 <= len && ci_prefix(s + b, len - b, " as ")) {
+            label_start = b + 4;
+            label_end = len;
+            trim_span(s, &label_start, &label_end);
+        }
+        add_actor(diag, s + a, b - a, label_start ? s + label_start : s + a,
+                  label_start ? label_end - label_start : b - a);
+        return;
+    }
+    {
+        size_t i;
+        size_t arrow = 0, arrow_len = 0;
+        for (i = pos; i + 1 < len; i++) {
+            if (s[i] == '-' && s[i + 1] == '>') {
+                arrow = i;
+                arrow_len = 2;
+                if (i + 2 < len && s[i + 2] == '>') arrow_len = 3;
+                break;
+            }
+        }
+        if (!arrow) return;
+        {
+            size_t left_end = arrow;
+            size_t right_start = arrow + arrow_len;
+            size_t right_end = right_start;
+            size_t text_start = 0;
+            int a, b;
+            while (left_end > pos && (s[left_end - 1] == ' ' || s[left_end - 1] == '\t')) {
+                left_end--;
+            }
+            while (right_end < len && s[right_end] != ':' && s[right_end] != ' ' &&
+                   s[right_end] != '\t') {
+                right_end++;
+            }
+            if (right_end < len && s[right_end] == ':') {
+                text_start = right_end + 1;
+                while (text_start < len && s[text_start] == ' ') text_start++;
+            }
+            a = add_actor(diag, s + pos, left_end - pos, s + pos, left_end - pos);
+            b = add_actor(diag, s + right_start, right_end - right_start, s + right_start,
+                          right_end - right_start);
+            add_message(diag, a, b, text_start ? s + text_start : "", text_start ? len - text_start : 0);
+        }
+    }
+}
+
+yamd_diag *yamd_diag_parse(const char *source, size_t len, int hint) {
+    yamd_diag *diag = (yamd_diag *)calloc(1, sizeof *diag);
+    size_t i = 0;
+    int first = 1;
+    if (!diag) return NULL;
+    diag->kind = hint == 2 ? YAMD_DIAG_SEQUENCE : YAMD_DIAG_FLOW;
+    while (i < len) {
+        size_t start = i;
+        size_t end;
+        while (i < len && source[i] != '\n' && source[i] != '\r') i++;
+        end = i;
+        if (i < len) {
+            if (source[i] == '\r' && i + 1 < len && source[i + 1] == '\n') i += 2;
+            else i++;
+        }
+        if (first && end > start) {
+            size_t p = start;
+            trim_span(source, &p, &end);
+            if (hint == 0) {
+                if (ci_prefix(source + p, end - p, "sequencediagram")) diag->kind = YAMD_DIAG_SEQUENCE;
+                else diag->kind = YAMD_DIAG_FLOW;
+            }
+            if (diag->kind == YAMD_DIAG_FLOW &&
+                (mem_contains(source + p, end - p, "LR") || mem_contains(source + p, end - p, "RL"))) {
+                diag->left_to_right = 1;
+            }
+            first = 0;
+        }
+        if (diag->kind == YAMD_DIAG_SEQUENCE) parse_sequence_line(diag, source + start, end - start);
+        else parse_flow_line(diag, source + start, end - start);
+    }
+    if (diag->kind == YAMD_DIAG_FLOW) compute_layers(diag);
+    return diag;
+}
+
+void yamd_diag_free(yamd_diag *diag) {
+    int i;
+    if (!diag) return;
+    for (i = 0; i < diag->node_count; i++) {
+        free(diag->nodes[i].id);
+        free(diag->nodes[i].label);
+    }
+    for (i = 0; i < diag->edge_count; i++) free(diag->edges[i].label);
+    for (i = 0; i < diag->actor_count; i++) {
+        free(diag->actors[i].id);
+        free(diag->actors[i].label);
+    }
+    for (i = 0; i < diag->message_count; i++) free(diag->messages[i].text);
+    free(diag->nodes);
+    free(diag->edges);
+    free(diag->actors);
+    free(diag->messages);
+    free(diag);
+}
+
+yamd_diag_kind yamd_diag_get_kind(const yamd_diag *diag) {
+    return diag ? diag->kind : YAMD_DIAG_FLOW;
+}
+
+static int buf_append(diag_buf *buf, const char *text) {
+    size_t n = strlen(text);
+    if (buf->len + n + 1 > buf->cap) {
+        size_t cap = buf->cap ? buf->cap : 256;
+        char *grown;
+        while (cap < buf->len + n + 1) cap *= 2;
+        grown = (char *)realloc(buf->data, cap);
+        if (!grown) return 0;
+        buf->data = grown;
+        buf->cap = cap;
+    }
+    memcpy(buf->data + buf->len, text, n);
+    buf->len += n;
+    buf->data[buf->len] = '\0';
+    return 1;
+}
+
+static int buf_printf(diag_buf *buf, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n < 0) return 0;
+    return buf_append(buf, line);
+}
+
+char *yamd_diag_dump(const yamd_diag *diag) {
+    diag_buf buf;
+    int i;
+    memset(&buf, 0, sizeof buf);
+    if (!diag) return NULL;
+    buf_printf(&buf, diag->kind == YAMD_DIAG_SEQUENCE ? "sequence\n" : "flow %s\n",
+               diag->left_to_right ? "LR" : "TD");
+    for (i = 0; i < diag->node_count; i++) {
+        buf_printf(&buf, "node %s \"%s\" layer=%d\n", diag->nodes[i].id,
+                   diag->nodes[i].label, diag->nodes[i].layer);
+    }
+    for (i = 0; i < diag->edge_count; i++) {
+        buf_printf(&buf, "edge %s->%s", diag->nodes[diag->edges[i].from].id,
+                   diag->nodes[diag->edges[i].to].id);
+        if (diag->edges[i].label[0]) buf_printf(&buf, " \"%s\"", diag->edges[i].label);
+        buf_append(&buf, "\n");
+    }
+    for (i = 0; i < diag->actor_count; i++) {
+        buf_printf(&buf, "actor %s \"%s\"\n", diag->actors[i].id, diag->actors[i].label);
+    }
+    for (i = 0; i < diag->message_count; i++) {
+        buf_printf(&buf, "message %s->%s \"%s\"\n",
+                   diag->actors[diag->messages[i].from].id,
+                   diag->actors[diag->messages[i].to].id, diag->messages[i].text);
+    }
+    return buf.data;
+}
+
+static yamd_box *diagram_box(yamd_box_type type, const char *text, double w, double h) {
+    yamd_box *box = yamd_box_new(type);
+    size_t len;
+    if (!box) return NULL;
+    len = text ? strlen(text) : 0;
+    box->text = (char *)malloc(len + 1);
+    if (!box->text) {
+        free(box);
+        return NULL;
+    }
+    if (len) memcpy(box->text, text, len);
+    box->text[len] = '\0';
+    box->w = w;
+    box->h = h;
+    box->baseline = h * 0.75;
+    return box;
+}
+
+static void compute_layers(yamd_diag *diag) {
+    int i, changed, pass;
+    int *incoming = (int *)calloc((size_t)diag->node_count, sizeof *incoming);
+    if (!incoming) return;
+    for (i = 0; i < diag->edge_count; i++) incoming[diag->edges[i].to]++;
+    for (i = 0; i < diag->node_count; i++) diag->nodes[i].layer = incoming[i] == 0 ? 0 : 0;
+    for (pass = 0; pass < diag->node_count; pass++) {
+        changed = 0;
+        for (i = 0; i < diag->edge_count; i++) {
+            int from = diag->edges[i].from;
+            int to = diag->edges[i].to;
+            if (diag->nodes[to].layer < diag->nodes[from].layer + 1) {
+                diag->nodes[to].layer = diag->nodes[from].layer + 1;
+                changed = 1;
+            }
+        }
+        if (!changed) break;
+    }
+    free(incoming);
+}
+
+static yamd_box *layout_flow(yamd_diag *diag) {
+    yamd_box *canvas = yamd_box_new(YAMD_BOX_CANVAS);
+    int *layer_count = NULL;
+    int *layer_index = NULL;
+    int max_layer = 0;
+    int i;
+    double width = 0.0, height = 0.0;
+    if (!canvas) return NULL;
+    compute_layers(diag);
+    for (i = 0; i < diag->node_count; i++) {
+        if (diag->nodes[i].layer > max_layer) max_layer = diag->nodes[i].layer;
+    }
+    layer_count = (int *)calloc((size_t)(max_layer + 1), sizeof *layer_count);
+    layer_index = (int *)calloc((size_t)diag->node_count, sizeof *layer_index);
+    if (!layer_count || !layer_index) {
+        free(layer_count);
+        free(layer_index);
+        yamd_box_free(canvas);
+        return NULL;
+    }
+    for (i = 0; i < diag->node_count; i++) {
+        int layer = diag->nodes[i].layer;
+        layer_index[i] = layer_count[layer]++;
+    }
+    for (i = 0; i < diag->node_count; i++) {
+        char label[256];
+        yamd_box *node;
+        double x, y;
+        snprintf(label, sizeof label, "%s: %s", diag->nodes[i].id, diag->nodes[i].label);
+        node = diagram_box(YAMD_BOX_DIAGRAM_NODE, label, 100.0, 36.0);
+        if (!node) continue;
+        if (diag->left_to_right) {
+            x = diag->nodes[i].layer * 180.0;
+            y = layer_index[i] * 80.0;
+        } else {
+            x = layer_index[i] * 140.0;
+            y = diag->nodes[i].layer * 90.0;
+        }
+        node->x = x;
+        node->y = y;
+        yamd_box_append(canvas, node);
+        if (x + node->w > width) width = x + node->w;
+        if (y + node->h > height) height = y + node->h;
+    }
+    for (i = 0; i < diag->edge_count; i++) {
+        char label[256];
+        yamd_box *edge;
+        int from = diag->edges[i].from;
+        int to = diag->edges[i].to;
+        snprintf(label, sizeof label, "%s->%s", diag->nodes[from].id, diag->nodes[to].id);
+        edge = diagram_box(YAMD_BOX_DIAGRAM_EDGE, label, 0.0, 0.0);
+        if (!edge) continue;
+        edge->x = (diag->nodes[from].layer * 180.0 + diag->nodes[to].layer * 180.0) / 2.0;
+        edge->y = (diag->nodes[from].layer * 90.0 + diag->nodes[to].layer * 90.0) / 2.0;
+        yamd_box_append(canvas, edge);
+    }
+    canvas->w = width + 20.0;
+    canvas->h = height + 20.0;
+    free(layer_count);
+    free(layer_index);
+    return canvas;
+}
+
+static yamd_box *layout_sequence(yamd_diag *diag) {
+    yamd_box *canvas = yamd_box_new(YAMD_BOX_CANVAS);
+    int i;
+    double width = 0.0, height = 0.0;
+    if (!canvas) return NULL;
+    for (i = 0; i < diag->actor_count; i++) {
+        yamd_box *actor = diagram_box(YAMD_BOX_DIAGRAM_ACTOR, diag->actors[i].label, 120.0, 28.0);
+        if (!actor) continue;
+        actor->x = i * 160.0;
+        actor->y = 0.0;
+        yamd_box_append(canvas, actor);
+        if (actor->x + actor->w > width) width = actor->x + actor->w;
+    }
+    for (i = 0; i < diag->message_count; i++) {
+        char label[512];
+        yamd_box *msg;
+        int from = diag->messages[i].from;
+        int to = diag->messages[i].to;
+        double x = (from < to ? from : to) * 160.0 + 40.0;
+        double w = (from > to ? from - to : to - from) * 160.0;
+        snprintf(label, sizeof label, "%s->%s: %s", diag->actors[from].id, diag->actors[to].id,
+                 diag->messages[i].text);
+        msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, label, w, 24.0);
+        if (!msg) continue;
+        msg->x = x;
+        msg->y = 50.0 + i * 40.0;
+        yamd_box_append(canvas, msg);
+        if (msg->y + msg->h > height) height = msg->y + msg->h;
+        if (msg->x + msg->w > width) width = msg->x + msg->w;
+    }
+    canvas->w = width + 20.0;
+    canvas->h = height + 20.0;
+    return canvas;
+}
+
+yamd_box *yamd_diag_layout(const yamd_diag *diag) {
+    if (!diag) return NULL;
+    if (diag->kind == YAMD_DIAG_SEQUENCE) return layout_sequence((yamd_diag *)diag);
+    return layout_flow((yamd_diag *)diag);
+}
