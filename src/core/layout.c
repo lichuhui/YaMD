@@ -386,6 +386,8 @@ static yamd_box *lay_inline_block(const yamd_md_node *node, const yamd_layout_op
 #define LAY_HEADING_SPACE_BELOW 0.15
 #define LAY_CODE_INSET 8.0          /* between the block edge and the line numbers */
 #define LAY_CODE_GAP 12.0           /* between the last number and the first column */
+#define LAY_TABLE_CELL_PAD_X 8.0    /* left and right inside a cell */
+#define LAY_TABLE_CELL_PAD_Y 4.0    /* above and below the text in a cell */
 
 /* h1 twice the body, h2 1.5, h3 1.25, h4 to h6 the body size. */
 static const double lay_heading_scale[6] = { 2.0, 1.5, 1.25, 1.0, 1.0, 1.0 };
@@ -571,6 +573,152 @@ fail:
     return NULL;
 }
 
+/* The alignment of the `index`-th cell of a row: 0 none, 1 left, 2 center,
+ * 3 right (core/md.h). Every row's cells carry the same alignments, so reading
+ * them per cell means the layout never has to remember which row was the
+ * header. */
+static int lay_cell_align(const yamd_md_node *row, int index) {
+    const yamd_md_node *cell = row ? row->first_child : NULL;
+    while (cell && index > 0) {
+        cell = cell->next;
+        index--;
+    }
+    return cell ? cell->align : 0;
+}
+
+/* A table: rows of cells, where a column's width comes from the delimiter row's
+ * dash count (FR-TBL-005) and the table spans the available width.
+ *
+ * Taking the widths from the source rather than from the content is not a
+ * shortcut: it is what keeps the table still. With content-measured columns,
+ * typing one character into a cell would widen a column and shift every other
+ * one, on every keystroke. The dash ratio is fixed by the file, so a cell edit
+ * reflows only that cell's lines. The price is that a cell whose content cannot
+ * fit its column overflows it instead of widening it - which is the same
+ * treatment a long word gets in a narrow paragraph, and the same escape the
+ * user has in Typora: drag the column, and the dashes change.
+ */
+static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_context *ctx) {
+    double size = ctx->options->font_size;
+    yamd_box *box = yamd_box_new(YAMD_BOX_BLOCK);
+    const yamd_md_node *row;
+    yamd_box **cells = NULL;
+    double *col_w = NULL;
+    double y = 0.0;
+    int columns = node->columns > 0 ? node->columns : 0;
+    int total = 0;
+    int i;
+
+    if (!box) return NULL;
+    if (columns <= 0) {
+        /* No delimiter row, no columns: an empty table still needs a box so the
+         * blocks after it are not laid out on top of it. */
+        box->w = 0.0;
+        box->h = 0.0;
+        box->baseline = 0.0;
+        lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        return box;
+    }
+    col_w = (double *)malloc((size_t)columns * sizeof *col_w);
+    cells = (yamd_box **)calloc((size_t)columns, sizeof *cells);
+    if (!col_w || !cells) goto fail;
+    /* A missing or zero dash count still means "this column exists", so it
+     * weighs 1: a table never collapses a column to nothing. */
+    for (i = 0; i < columns; i++) {
+        int d = node->col_dashes ? node->col_dashes[i] : 1;
+        total += d > 0 ? d : 1;
+    }
+    for (i = 0; i < columns; i++) {
+        int d = node->col_dashes ? node->col_dashes[i] : 1;
+        col_w[i] = width * (double)(d > 0 ? d : 1) / (double)total;
+    }
+
+    for (row = node->first_child; row; row = row->next) {
+        const yamd_md_node *cell;
+        yamd_box *row_box;
+        /* No "at least one line" floor here: a cell's content always lays at
+         * least one line - an empty cell included, which is why the row is one
+         * line tall on its own. A floor would be a branch nothing can reach,
+         * since every table row is created with one cell per column.
+         *
+         * Every child of a table is a row - md_make_table_row is the only thing
+         * that appends to one - so the loop below skips no child: a "skip this
+         * one" branch would guard a tree the parser cannot build. */
+        double row_h = 0.0;
+        double x = 0.0;
+        int laid = 0;
+
+        /* First pass: lay the cells to learn the tallest one, because every
+         * cell in the row is that tall. The `laid < columns` bound is an array
+         * bound, not a policy: the parser gives every row exactly `columns`
+         * cells, and a stray extra cell must not run off `cells[]`. */
+        for (cell = row->first_child; cell && laid < columns; cell = cell->next, laid++) {
+            double content_w = col_w[laid] - 2.0 * LAY_TABLE_CELL_PAD_X;
+            cells[laid] = lay_text_block(cell, content_w > 0.0 ? content_w : 0.0, size, ctx);
+            if (!cells[laid]) goto fail;
+            if (cells[laid]->h > row_h) row_h = cells[laid]->h;
+        }
+        row_box = yamd_box_new(YAMD_BOX_BLOCK);
+        if (!row_box) goto fail;
+        for (i = 0; i < laid; i++) {
+            double content_w = col_w[i] - 2.0 * LAY_TABLE_CELL_PAD_X;
+            int align = lay_cell_align(row, i);
+            yamd_box *cell_box = yamd_box_new(YAMD_BOX_BLOCK);
+            if (!cell_box) {
+                yamd_box_free(row_box);
+                goto fail;
+            }
+            /* Alignment moves the content inside the column, never the column:
+             * a right-aligned short cell ends where a long one ends, and they
+             * start at different x. It is applied per line, not to the content
+             * block as a whole: a wrapped cell right-aligned as a block would
+             * leave its short lines ragged on the left and its longest line
+             * touching the pad, which is neither "right" nor readable. */
+            if (align == 3 || align == 2) {
+                yamd_box *line;
+                for (line = cells[i]->first_child; line; line = line->next) {
+                    double slack = content_w - line->w;
+                    if (slack <= 0.0) continue;
+                    line->x = align == 3 ? slack : slack / 2.0;
+                }
+            }
+            cell_box->x = x;
+            cell_box->y = 0.0;
+            cell_box->w = col_w[i];
+            cell_box->h = row_h + 2.0 * LAY_TABLE_CELL_PAD_Y;
+            cells[i]->x = LAY_TABLE_CELL_PAD_X;
+            cells[i]->y = LAY_TABLE_CELL_PAD_Y;
+            yamd_box_append(cell_box, cells[i]);
+            cells[i] = NULL;
+            yamd_box_append(row_box, cell_box);
+            x += col_w[i];
+        }
+        row_box->w = width;
+        row_box->h = row_h + 2.0 * LAY_TABLE_CELL_PAD_Y;
+        row_box->baseline = row_box->h;
+        row_box->x = 0.0;
+        row_box->y = y;
+        y += row_box->h;
+        yamd_box_append(box, row_box);
+    }
+    free(col_w);
+    free(cells);
+    box->w = width;
+    box->h = y;
+    box->baseline = box->first_child ? box->first_child->baseline : y;
+    lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+    return box;
+
+fail:
+    if (cells) {
+        for (i = 0; i < columns; i++) yamd_box_free(cells[i]);
+    }
+    free(col_w);
+    free(cells);
+    yamd_box_free(box);
+    return NULL;
+}
+
 /* One item: the marker hanging on the left, the content column next to it.
  * The content is laid out at the reduced width, so every line of it - not just
  * the first - starts at the same x. That is the hanging indent. */
@@ -701,6 +849,9 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
         break;
     case YAMD_MD_LIST:
         box = lay_list(node, width, ctx);
+        break;
+    case YAMD_MD_TABLE:
+        box = lay_table(node, width, ctx);
         break;
     default:
         return 1; /* not laid out yet; see the note in core/layout.h */

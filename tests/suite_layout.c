@@ -615,7 +615,7 @@ static void case_layout_blocks(void) {
     /* A block type that has no layout yet contributes no box and no height.
      * Half a block would be worse than none: the height index and scroll
      * anchoring would believe it. */
-    column = layout_text("| a | b |\n| - | - |\n| 1 | 2 |\n\nafter\n", 400.0);
+    column = layout_text("$$\nx\n$$\n\nafter\n", 400.0);
     YAMD_CHECK(column != NULL);
     if (column) {
         YAMD_CHECK_INT((long long)count_type(column, YAMD_BOX_BLOCK), 1);
@@ -623,9 +623,10 @@ static void case_layout_blocks(void) {
         yamd_box_free(column);
     }
     /* This fixture has to keep naming a type that is still unlaid, which is why
-     * it is not the code block any more: TC-LAY-006 gave that one a box. A table
-     * is the honest stand-in until TC-LAY-007 does the same to it, and then this
-     * check has to move again rather than be deleted. */
+     * it has moved twice: TC-LAY-006 gave the code block a box, TC-LAY-007 gave
+     * the table one. A display math block is the honest stand-in until M7's
+     * layout is wired in, and then this check has to move again rather than be
+     * deleted. */
 
     /* The whole tree, as the snapshot every later change to the geometry has to
      * agree with. */
@@ -894,6 +895,275 @@ static void case_layout_code_block(void) {
     }
 }
 
+/* The n-th row, and the n-th cell of a row, as boxes. */
+static const yamd_box *table_row(const yamd_box *table, size_t index) {
+    return nth_child(table, index);
+}
+
+static const yamd_box *table_cell(const yamd_box *row, size_t index) {
+    return nth_child(row, index);
+}
+
+/* TC-LAY-007: a table's columns are as wide as the delimiter row says, and the
+ * alignment moves the text inside its column without moving the column.
+ *
+ * Reference metrics (core/layout.c): a cell pads 8 points left and right and 4
+ * points above and below, so a row of one text line is 25.6 + 8 = 33.6 tall. The
+ * column widths are `width * dashes / total dashes` (FR-TBL-005): with dashes
+ * 4:2:2 in 400 points that is 200 / 100 / 100, and with 1:3 it is 100 / 300 -
+ * both exact, which is why the fixtures use those ratios.
+ *
+ * The alignment check is a pair, not a number: the header's "b" and the body's
+ * "yyyy" sit in the same column, both end 8 points before the column's right
+ * edge (92 from the column's left edge), and start 24 points apart. A single
+ * cell could not tell right-alignment from a narrower column.
+ */
+static void case_layout_table(void) {
+    const char *markdown = "| a | b | c |\n|----|--:|--|\n| xx | yyyy | zz |\n";
+    yamd_box *column = layout_text(markdown, 400.0);
+    const yamd_box *table, *row0, *row1, *cell, *line;
+
+    YAMD_CHECK(column != NULL);
+    if (!column) return;
+    table = nth_child(column, 0);
+    YAMD_CHECK(table != NULL);
+    if (table) {
+        /* The table spans the column exactly, and the blocks after it start 12
+         * points below it. */
+        YAMD_CHECK_NEAR(table->w, 400.0, 0.001);
+        YAMD_CHECK_NEAR(table->h, 67.2, 0.001); /* 2 rows of 33.6 */
+        YAMD_CHECK_NEAR(table->margin_bottom, 12.0, 0.001);
+        YAMD_CHECK_INT((long long)count_type(table, YAMD_BOX_LINE), 6); /* 2 rows x 3 cells */
+
+        row0 = table_row(table, 0);
+        row1 = table_row(table, 1);
+        YAMD_CHECK(row0 != NULL);
+        YAMD_CHECK(row1 != NULL);
+        if (row0 && row1) {
+            /* 4:2:2 dashes out of 8, so the columns take a half, a quarter and a
+             * quarter of 400. */
+            static const double widths[3] = { 200.0, 100.0, 100.0 };
+            static const double xs[3] = { 0.0, 200.0, 300.0 };
+            size_t i;
+            YAMD_CHECK_NEAR(row0->y, 0.0, 0.001);
+            YAMD_CHECK_NEAR(row1->y, 33.6, 0.001);
+            YAMD_CHECK_NEAR(row0->h, 33.6, 0.001); /* 25.6 + 2 x 4 */
+            /* Three cells, read as children: count_type would also count the
+             * content block inside each cell, because it recurses. */
+            YAMD_CHECK(nth_child(row0, 3) == NULL);
+            for (i = 0; i < 3; i++) {
+                cell = table_cell(row0, i);
+                YAMD_CHECK(cell != NULL);
+                if (!cell) continue;
+                YAMD_CHECK_NEAR(cell->x, xs[i], 0.001);
+                YAMD_CHECK_NEAR(cell->w, widths[i], 0.001);
+                YAMD_CHECK_NEAR(cell->h, 33.6, 0.001);
+                /* Coordinates are relative to the parent, so the cell's content
+                 * is 8 points in whatever the cell's own x is. */
+                YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->x : -1.0, 8.0, 0.001);
+                YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->y : -1.0, 4.0, 0.001);
+            }
+
+            /* Column 2 is right-aligned: the two cells end at the same 92 points
+             * (8 of pad + 84 of content), and their left edges differ by the
+             * difference in their widths. */
+            cell = table_cell(row0, 1);
+            line = cell ? nth_child(nth_child(cell, 0), 0) : NULL;
+            YAMD_CHECK(line != NULL);
+            if (line) {
+                YAMD_CHECK_NEAR(8.0 + line->x + line->w, 92.0, 0.001);
+                YAMD_CHECK_NEAR(line->x, 76.0, 0.001); /* 84 - 8 for "b" */
+                YAMD_CHECK_NEAR(line->w, 8.0, 0.001);
+            }
+            cell = table_cell(row1, 1);
+            line = cell ? nth_child(nth_child(cell, 0), 0) : NULL;
+            YAMD_CHECK(line != NULL);
+            if (line) {
+                YAMD_CHECK_NEAR(8.0 + line->x + line->w, 92.0, 0.001);
+                YAMD_CHECK_NEAR(line->x, 52.0, 0.001); /* 84 - 32 for "yyyy" */
+                YAMD_CHECK_NEAR(line->w, 32.0, 0.001);
+            }
+
+            /* Column 1 is left-aligned (no colon in the delimiter): both cells
+             * start at the pad, so their left edges agree and their right edges
+             * do not. Reading the same two cells the other way round is what
+             * makes "right-aligned" a property of the column and not of a cell.
+             * The line's x is relative to the content block, which is already at
+             * the pad, so "left-aligned" reads as x = 0 here. */
+            line = nth_child(nth_child(table_cell(row0, 0), 0), 0);
+            YAMD_CHECK(line != NULL);
+            if (line) {
+                YAMD_CHECK_NEAR(line->x, 0.0, 0.001);
+                YAMD_CHECK_NEAR(line->w, 8.0, 0.001);
+            }
+            line = nth_child(nth_child(table_cell(row1, 0), 0), 0);
+            YAMD_CHECK(line != NULL);
+            if (line) {
+                YAMD_CHECK_NEAR(line->x, 0.0, 0.001);
+                YAMD_CHECK_NEAR(line->w, 16.0, 0.001);
+            }
+        }
+        yamd_box_free(column);
+    }
+
+    /* A different dash ratio gives a different split: 1:3 in 400 points is
+     * 100 / 300. This is the check that the widths come from the delimiter row
+     * and not from the text - the two columns have the same single character. */
+    column = layout_text("| a | b |\n|-|---|\n| x | y |\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        table = nth_child(column, 0);
+        row0 = table ? table_row(table, 0) : NULL;
+        YAMD_CHECK(row0 != NULL);
+        if (row0) {
+            YAMD_CHECK_NEAR(table_cell(row0, 0) ? table_cell(row0, 0)->w : -1.0, 100.0, 0.001);
+            YAMD_CHECK_NEAR(table_cell(row0, 1) ? table_cell(row0, 1)->w : -1.0, 300.0, 0.001);
+            YAMD_CHECK_NEAR(table_cell(row0, 1) ? table_cell(row0, 1)->x : -1.0, 100.0, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* A cell whose text does not fit its column wraps inside the column instead
+     * of widening it: 16 characters in the 84 points a 100-point column offers
+     * after the padding break after 10 of them (80 points), and the row grows to
+     * 51.2 + 8 = 59.2. */
+    column = layout_text("| aaaaaaaaaaaaaaaa | b |\n|-|-|\n| c | d |\n", 200.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        table = nth_child(column, 0);
+        row0 = table ? table_row(table, 0) : NULL;
+        cell = row0 ? table_cell(row0, 0) : NULL;
+        YAMD_CHECK(table != NULL);
+        YAMD_CHECK(cell != NULL);
+        if (table && cell) {
+            const yamd_box *content = nth_child(cell, 0);
+            YAMD_CHECK_NEAR(cell->w, 100.0, 0.001); /* the column did not grow */
+            YAMD_CHECK_NEAR(cell->h, 59.2, 0.001);
+            YAMD_CHECK_INT((long long)count_type(content, YAMD_BOX_LINE), 2);
+            if (content && content->first_child) {
+                YAMD_CHECK_NEAR(content->first_child->w, 80.0, 0.001);
+                YAMD_CHECK_NEAR(content->first_child->next ? content->first_child->next->w : -1.0,
+                                48.0, 0.001);
+            }
+            YAMD_CHECK_NEAR(table->h, 92.8, 0.001); /* 59.2 + 33.6 */
+        }
+        yamd_box_free(column);
+    }
+
+    /* Right alignment is applied to each line, not to the block: a wrapped cell
+     * in a right-aligned column has both of its lines ending at the pad. Block
+     * alignment would put both lines at the same x and leave the shorter one
+     * far from the edge - which is exactly what this pair would catch. */
+    column = layout_text("| h | h |\n|--:|--:|\n| alpha beta gamma | b |\n", 200.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        table = nth_child(column, 0);
+        row1 = table ? table_row(table, 1) : NULL;
+        cell = row1 ? table_cell(row1, 0) : NULL;
+        YAMD_CHECK(cell != NULL);
+        if (cell) {
+            const yamd_box *content = nth_child(cell, 0);
+            const yamd_box *first = content ? content->first_child : NULL;
+            const yamd_box *second = first ? first->next : NULL;
+            YAMD_CHECK(first != NULL);
+            YAMD_CHECK(second != NULL);
+            if (first) {
+                YAMD_CHECK_NEAR(first->w, 76.0, 0.001); /* "alpha beta" */
+                YAMD_CHECK_NEAR(8.0 + first->x + first->w, 92.0, 0.001);
+            }
+            if (second) {
+                YAMD_CHECK_NEAR(second->w, 40.0, 0.001); /* "gamma" */
+                YAMD_CHECK_NEAR(8.0 + second->x + second->w, 92.0, 0.001);
+                /* The shorter line starts further right: both end at the pad,
+                 * so their left edges must differ in the direction the width
+                 * difference implies. */
+                YAMD_CHECK(first != NULL && second->x > first->x);
+            }
+        }
+        yamd_box_free(column);
+    }
+
+    /* Centering is asked as "the two gaps are equal" rather than as a number,
+     * because the column widths here are a third of 400 and the x values come
+     * out as 62.666...: an assertion on the property survives a change to the
+     * padding, an assertion on the coordinate does not. */
+    column = layout_text("| a | b |\n|:-:|--:|\n| xx | yy |\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        table = nth_child(column, 0);
+        row0 = table ? table_row(table, 0) : NULL;
+        cell = row0 ? table_cell(row0, 0) : NULL;
+        YAMD_CHECK(cell != NULL);
+        if (cell) {
+            const yamd_box *content = nth_child(cell, 0);
+            line = content ? content->first_child : NULL;
+            YAMD_CHECK(line != NULL);
+            YAMD_CHECK(content != NULL);
+            if (line && content) {
+                double content_w = cell->w - 16.0; /* both pads */
+                /* Both measured inside the content block, which starts at the
+                 * left pad: the gap before the text and the gap after it. */
+                double before = line->x;
+                double after = content_w - (line->x + line->w);
+                YAMD_CHECK_NEAR(before, after, 0.001);
+                YAMD_CHECK(before > 0.0);
+                YAMD_CHECK_NEAR(content->w, 8.0, 0.001);
+            }
+        }
+        yamd_box_free(column);
+    }
+
+    /* An empty cell does not collapse the row: the cell's own content still
+     * lays one empty line, so the row stays one line tall and the other cell in
+     * it keeps its text at the same height. The reason is worth naming because
+     * there is no floor in the row code to lean on - a "at least one line"
+     * clamp there was deleted as unreachable once this became its job. */
+    column = layout_text("| a | b |\n|-|-|\n|  | c |\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        table = nth_child(column, 0);
+        row1 = table ? table_row(table, 1) : NULL;
+        cell = row1 ? table_cell(row1, 0) : NULL;
+        YAMD_CHECK(row1 != NULL);
+        YAMD_CHECK(cell != NULL);
+        if (row1 && cell) {
+            YAMD_CHECK_NEAR(row1->h, 33.6, 0.001);
+            YAMD_CHECK_NEAR(cell->h, 33.6, 0.001);
+            YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->w : -1.0, 0.0, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* A paragraph after a table starts 12 points below it, and inside a list item
+     * the item owns that space, so the block after the table starts right at the
+     * table's bottom edge. The second check exists because the first one cannot
+     * see the table's own margin: a block's margin_bottom shows on the block
+     * after it, never on itself. */
+    column = layout_text("| a |\n|-|\n| b |\n\nafter\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *after = nth_child(column, 1);
+        YAMD_CHECK(after != NULL);
+        if (after) YAMD_CHECK_NEAR(after->y, 79.2, 0.001); /* 67.2 + 12 */
+        yamd_box_free(column);
+    }
+    column = layout_text("- one\n\n  | a |\n  |-|\n  | b |\n\n  two\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *item = nth_child(nth_child(column, 0), 0);
+        const yamd_box *content = nth_child(item, 1);
+        const yamd_box *nested = nth_child(content, 1);
+        const yamd_box *third = nth_child(content, 2);
+        YAMD_CHECK(nested != NULL);
+        YAMD_CHECK(third != NULL);
+        if (nested && third) {
+            YAMD_CHECK_NEAR(nested->y, 25.6, 0.001);
+            YAMD_CHECK_NEAR(third->y, 25.6 + 67.2, 0.001); /* no 12-point band */
+        }
+        yamd_box_free(column);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -901,7 +1171,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-004", "断行：中英混排的换行位置全部合法，兜底政策与四个例外", 4,
       case_layout_break_all },
     { "TC-LAY-005", "块类型：标题、引用、列表、分隔线的外框与间距", 4, case_layout_blocks },
-    { "TC-LAY-006", "代码块：等宽、行号右对齐、超宽不折行", 4, case_layout_code_block }
+    { "TC-LAY-006", "代码块：等宽、行号右对齐、超宽不折行", 4, case_layout_code_block },
+    { "TC-LAY-007", "表格：列宽来自分隔行，列内对齐不移动列", 4, case_layout_table }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

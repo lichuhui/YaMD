@@ -1059,7 +1059,12 @@ static int md_split_cells(const char *s, size_t len, size_t *starts, size_t *end
     return 1;
 }
 
-static int md_parse_delimiter_row(const char *s, size_t len, int *aligns, size_t *count) {
+/* Reads the delimiter row: the alignment of each column and how many dashes it
+ * used. The dash count is kept because FR-TBL-005 makes it the column's width -
+ * a table is laid out from what the user wrote, not from what the content
+ * measures, so typing in a cell does not reflow the columns. */
+static int md_parse_delimiter_row(const char *s, size_t len, int *aligns, int *dashes,
+                                  size_t *count) {
     size_t starts[MD_TABLE_MAX_COLUMNS];
     size_t ends[MD_TABLE_MAX_COLUMNS];
     size_t n = 0, i;
@@ -1072,7 +1077,7 @@ static int md_parse_delimiter_row(const char *s, size_t len, int *aligns, size_t
     if (n == 0) return 0;
     for (i = 0; i < n; i++) {
         size_t a = starts[i], b = ends[i];
-        int left = 0, right = 0, dashes = 0;
+        int left = 0, right = 0, run = 0;
         if (a < b && s[a] == ':') {
             left = 1;
             a++;
@@ -1082,10 +1087,11 @@ static int md_parse_delimiter_row(const char *s, size_t len, int *aligns, size_t
             b--;
         }
         while (a < b && s[a] == '-') {
-            dashes++;
+            run++;
             a++;
         }
-        if (a != b || dashes == 0) return 0;
+        if (a != b || run == 0) return 0;
+        dashes[i] = run;
         if (left && right) aligns[i] = 2;
         else if (left) aligns[i] = 1;
         else if (right) aligns[i] = 3;
@@ -1258,6 +1264,7 @@ static int md_start_table(md_parser *p, yamd_md_node *container) {
     size_t hstarts[MD_TABLE_MAX_COLUMNS];
     size_t hends[MD_TABLE_MAX_COLUMNS];
     int aligns[MD_TABLE_MAX_COLUMNS];
+    int dashes[MD_TABLE_MAX_COLUMNS];
     yamd_md_node *node;
     size_t i;
 
@@ -1268,7 +1275,7 @@ static int md_start_table(md_parser *p, yamd_md_node *container) {
     if (header_len > 0 && p->content.data[header_len - 1] == 10) header_len--;
     if (memchr(p->content.data, 10, header_len) != NULL) return 0;
     if (!md_parse_delimiter_row(src + p->next_nonspace, p->line_end - p->next_nonspace,
-                                aligns, &delimiter_count)) {
+                                aligns, dashes, &delimiter_count)) {
         return 0;
     }
     header = p->content.data;
@@ -1280,9 +1287,9 @@ static int md_start_table(md_parser *p, yamd_md_node *container) {
     node->columns = (int)delimiter_count;
     node->end = p->next_line;
     node->content_end = p->next_line;
-    for (i = 0; i < delimiter_count; i++) {
-        /* alignments are copied into the cells by md_make_table_row */
-    }
+    node->col_dashes = (int *)md_arena_alloc(&p->doc->arena, delimiter_count * sizeof(int));
+    if (!node->col_dashes) return -1;
+    for (i = 0; i < delimiter_count; i++) node->col_dashes[i] = dashes[i];
     if (!md_make_table_row(p, node, header, header_len, 0, p->segs, p->seg_count, 1,
                            aligns)) {
         return -1;
@@ -1939,8 +1946,9 @@ int md_test_block_guard_site(int site) {
     case 40: {
         /* 没有竖线的行永远不是分隔行；提前返回时 count 也不该被使用。 */
         int probe_aligns[MD_TABLE_MAX_COLUMNS];
+        int probe_dashes[MD_TABLE_MAX_COLUMNS];
         size_t probe_count = 0;
-        return md_parse_delimiter_row(":-:", 3, probe_aligns, &probe_count);
+        return md_parse_delimiter_row(":-:", 3, probe_aligns, probe_dashes, &probe_count);
     }
     case 41: {
         /* 空白行必须结束表格（这一行没有可读字节）。 */

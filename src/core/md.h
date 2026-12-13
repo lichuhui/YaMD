@@ -88,6 +88,12 @@ typedef struct yamd_md_node {
     int columns;
     int align; /* table cell: 0 none, 1 left, 2 center, 3 right */
     int header; /* table row */
+    /* Table: the delimiter row's dash count per column, `columns` entries.
+     * FR-TBL-005 puts a column's width in those dashes, so the layout takes the
+     * width from the source instead of measuring the content - which also means
+     * typing inside a table never reflows its columns. Arena memory, freed with
+     * the document; NULL for a table with no delimiter row to read. */
+    int *col_dashes;
     int fenced;
     int html_type;
     char bullet;
