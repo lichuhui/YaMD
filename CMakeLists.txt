@@ -187,6 +187,12 @@ add_executable(yamd_md_update_equiv tools/bench/md_update_equiv.c)
 target_link_libraries(yamd_md_update_equiv PRIVATE yamd_core)
 yamd_set_warnings(yamd_md_update_equiv)
 
+# FR-MATH-004: what formula numbering costs at render time, measured per option
+# set (docs/verification/m7-progress.md "渲染耗时").
+add_executable(yamd_render_bench tools/bench/render.c)
+target_link_libraries(yamd_render_bench PRIVATE yamd_core)
+yamd_set_warnings(yamd_render_bench)
+
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.
 add_executable(yamd_verify tools/verify/verify.c)
