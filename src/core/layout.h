@@ -6,11 +6,10 @@
  * touches a window, a GPU or a font file, so the whole thing is testable in a
  * plain process and its snapshots are reproducible.
  *
- * Scope so far: paragraphs, headings, block quotes, lists and thematic breaks.
- * Code blocks, tables, images, math and diagrams are skipped (no box, no
- * height) until their own case lands - a half-laid-out table would be worse
- * than a missing one, because the height index and scroll anchoring would
- * believe it.
+ * Scope so far: paragraphs, headings, block quotes, lists, thematic breaks, code
+ * blocks and tables. Images, math and diagrams are skipped (no box, no height)
+ * until their own case lands - a half-laid-out table would be worse than a
+ * missing one, because the height index and scroll anchoring would believe it.
  *
  * The block metrics are reference numbers of this project, not a browser's
  * defaults; core/layout.c states them and TC-LAY-005 pins them. A block's space
@@ -32,6 +31,7 @@ extern "C" {
 #endif
 
 struct yamd_md_document;
+struct yamd_md_node;
 
 typedef struct yamd_layout_options {
     double width;       /* content width in points */
@@ -52,6 +52,18 @@ yamd_box *yamd_layout_document(const struct yamd_md_document *doc,
  * break dropped left out. Allocated with malloc; the caller frees it. Used by
  * the tests to check break positions on the text rather than on the boxes. */
 char *yamd_layout_line_text(const yamd_box *line);
+
+/* Lays out one block on its own, as if it were the only child of a column: the
+ * box comes back with x = 0 and y = 0, and its margins set the way a top-level
+ * block gets them. Returns 0 when *out holds a box, 1 when this block type is
+ * not laid out yet, -1 on allocation failure.
+ *
+ * The lazy layout (core/lazy.h) needs this: it lays out the blocks near the
+ * viewport and must not pay for the ones it skips. That is only sound because
+ * no block's layout depends on its neighbours - the column is a stacker, not a
+ * participant - which is worth keeping true as block types are added. */
+int yamd_layout_block(const struct yamd_md_node *node, const yamd_layout_options *options,
+                      yamd_box **out);
 
 #ifdef __cplusplus
 }

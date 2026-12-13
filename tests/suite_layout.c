@@ -11,9 +11,11 @@
 #include "core/font.h"
 #include "core/grapheme.h"
 #include "core/layout.h"
+#include "core/lazy.h"
 #include "core/md.h"
 #include "core/utf8.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1164,6 +1166,331 @@ static void case_layout_table(void) {
     }
 }
 
+/* ---------------------------------------------------------------------------
+ * Lazy layout (core/lazy.h): a document of `count` one-paragraph blocks, each
+ * one source line, so the estimate (25.6 points) and the measurement (25.6 plus
+ * the paragraph's 12-point space below, i.e. 37.6) are known numbers and the
+ * difference between them is what the anchoring assertions need.
+ * ------------------------------------------------------------------------- */
+
+static char *make_paragraphs(int count) {
+    size_t cap = (size_t)count * 24 + 1;
+    char *text = (char *)malloc(cap);
+    size_t used = 0;
+    int i;
+
+    if (!text) return NULL;
+    for (i = 0; i < count; i++) {
+        used += (size_t)snprintf(text + used, cap - used, "para %d\n\n", i);
+    }
+    return text;
+}
+
+/* How many blocks intersect [from, to): the most the lazy layout may have laid
+ * out, since that is exactly the range it keeps boxes for. */
+static int blocks_in_range(const yamd_lazy_doc *lazy, double from, double to) {
+    int count = yamd_lazy_block_count(lazy);
+    int i, n = 0;
+
+    for (i = 0; i < count; i++) {
+        double top = yamd_lazy_block_top(lazy, i);
+        if (top < to && top + yamd_lazy_block_height(lazy, i) > from) n++;
+    }
+    return n;
+}
+
+/* Blocks that intersect [from, to) but have no box: invariant I4 failing. */
+static int missing_in_view(const yamd_lazy_doc *lazy, double from, double to) {
+    int count = yamd_lazy_block_count(lazy);
+    int i, n = 0;
+
+    for (i = 0; i < count; i++) {
+        double top = yamd_lazy_block_top(lazy, i);
+        if (top >= to || top + yamd_lazy_block_height(lazy, i) <= from) continue;
+        if (!yamd_lazy_block_box(lazy, i)) n++;
+    }
+    return n;
+}
+
+/* The suite's own fixture factory: parse `markdown` and build an index for it.
+ * The document outlives the index, so the caller owns both. */
+static yamd_lazy_doc *lazy_text(yamd_md_document **out_doc, const char *markdown, double width,
+                               double viewport) {
+    yamd_md_options md_options;
+    yamd_layout_options options;
+
+    yamd_md_options_typora(&md_options);
+    yamd_layout_options_init(&options);
+    options.width = width;
+    *out_doc = yamd_md_parse(markdown, strlen(markdown), &md_options);
+    if (!*out_doc) return NULL;
+    return yamd_lazy_new(*out_doc, &options, viewport);
+}
+
+/* TC-LAY-009: opening a long document lays out the blocks within one screen
+ * above the viewport and one screen below it - not the document.
+ *
+ * The fixture is 400 one-line paragraphs, which is 400 blocks and about 15000
+ * points of document for a 400-point window. The assertions are the ones that
+ * would go red for "lay out everything, then pretend": the count of laid-out
+ * blocks equals the count of blocks in the kept range and is a small fraction
+ * of 400; a block at the far end has no box and still carries the estimate; and
+ * moving the viewport releases the boxes it no longer needs without forgetting
+ * the heights it paid for. */
+static void case_layout_lazy(void) {
+    char *markdown = make_paragraphs(400);
+    yamd_md_document *doc = NULL;
+    yamd_lazy_doc *lazy;
+    const double viewport = 400.0;
+    int count, far;
+    double scroll, estimate;
+
+    YAMD_CHECK(markdown != NULL);
+    if (!markdown) return;
+    lazy = lazy_text(&doc, markdown, 400.0, viewport);
+    YAMD_CHECK(doc != NULL);
+    YAMD_CHECK(lazy != NULL);
+    if (lazy) {
+        count = yamd_lazy_block_count(lazy);
+        YAMD_CHECK_INT(count, 400);
+
+        /* One screen above (nothing, at the top) and one below: the range is
+         * [-400, 1200], so about 32 blocks. Laying out all 400 is what the case
+         * is here to forbid. */
+        YAMD_CHECK_INT(yamd_lazy_laid_count(lazy),
+                       blocks_in_range(lazy, -viewport, viewport * 2.0));
+        YAMD_CHECK(yamd_lazy_laid_count(lazy) < 40);
+        YAMD_CHECK(yamd_lazy_laid_count(lazy) > 0);
+
+        /* The far end of the document: no box, no measurement, and the height
+         * is the estimate - one source line at the document's line box. */
+        far = count - 1;
+        YAMD_CHECK(yamd_lazy_block_box(lazy, far) == NULL);
+        YAMD_CHECK_INT(yamd_lazy_block_measured(lazy, far), 0);
+        YAMD_CHECK_NEAR(yamd_lazy_block_height(lazy, far), 25.6, 0.001);
+
+        /* The first block was measured, and its height is 12 points more than
+         * the estimate: the space below a paragraph, which the estimate cannot
+         * know and the measurement does. */
+        YAMD_CHECK_INT(yamd_lazy_block_measured(lazy, 0), 1);
+        YAMD_CHECK_NEAR(yamd_lazy_block_height(lazy, 0), 37.6, 0.001);
+
+        /* Nothing on the first screen is missing (invariant I4). */
+        YAMD_CHECK_INT(missing_in_view(lazy, 0.0, viewport), 0);
+
+        /* A jump into the middle keeps the same bound, and the visible blocks
+         * are laid out there too. */
+        YAMD_CHECK_INT(yamd_lazy_scroll(lazy, yamd_lazy_total_height(lazy) / 2.0), 0);
+        scroll = yamd_lazy_scroll_y(lazy);
+        YAMD_CHECK(scroll > 0.0);
+        YAMD_CHECK_INT(missing_in_view(lazy, scroll, scroll + viewport), 0);
+        YAMD_CHECK_INT(yamd_lazy_laid_count(lazy),
+                       blocks_in_range(lazy, scroll - viewport, scroll + viewport * 2.0));
+        YAMD_CHECK(yamd_lazy_laid_count(lazy) < 80);
+
+        /* The end of the document: clamped, and the last block has a box. */
+        YAMD_CHECK_INT(yamd_lazy_scroll(lazy, 1e9), 0);
+        YAMD_CHECK_NEAR(yamd_lazy_scroll_y(lazy), yamd_lazy_total_height(lazy) - viewport,
+                        0.001);
+        YAMD_CHECK(yamd_lazy_block_box(lazy, count - 1) != NULL);
+
+        /* The first block is off screen now: its box is gone, but the height it
+         * was measured at is still the index's answer. Forgetting it would make
+         * the document height depend on where the reader has been. */
+        YAMD_CHECK(yamd_lazy_block_box(lazy, 0) == NULL);
+        YAMD_CHECK_INT(yamd_lazy_block_measured(lazy, 0), 1);
+        YAMD_CHECK_NEAR(yamd_lazy_block_height(lazy, 0), 37.6, 0.001);
+
+        yamd_lazy_free(lazy);
+    }
+
+    /* The edges of the same contract. An empty document is a valid index with no
+     * blocks: opening one must not fail. */
+    {
+        yamd_lazy_doc *empty = lazy_text(&doc, "", 400.0, viewport);
+        YAMD_CHECK(doc != NULL);
+        YAMD_CHECK(empty != NULL);
+        if (empty) {
+            YAMD_CHECK_INT(yamd_lazy_block_count(empty), 0);
+            YAMD_CHECK_INT(yamd_lazy_laid_count(empty), 0);
+            YAMD_CHECK_NEAR(yamd_lazy_total_height(empty), 0.0, 0.001);
+            YAMD_CHECK_INT(yamd_lazy_scroll(empty, 100.0), 0);
+            YAMD_CHECK_NEAR(yamd_lazy_scroll_y(empty), 0.0, 0.001);
+            yamd_lazy_free(empty);
+        }
+        yamd_md_free(doc);
+    }
+
+    /* A document shorter than the window: the offset clamps to 0 in both
+     * directions, and everything in it is laid out because everything is in
+     * range. */
+    {
+        yamd_lazy_doc *short_doc = lazy_text(&doc, "one\n\ntwo\n\nthree\n", 400.0, viewport);
+        YAMD_CHECK(short_doc != NULL);
+        if (short_doc) {
+            YAMD_CHECK_INT(yamd_lazy_scroll(short_doc, 5000.0), 0);
+            YAMD_CHECK_NEAR(yamd_lazy_scroll_y(short_doc), 0.0, 0.001);
+            YAMD_CHECK_INT(yamd_lazy_scroll(short_doc, -50.0), 0);
+            YAMD_CHECK_NEAR(yamd_lazy_scroll_y(short_doc), 0.0, 0.001);
+            YAMD_CHECK_INT(yamd_lazy_laid_count(short_doc), yamd_lazy_block_count(short_doc));
+            yamd_lazy_free(short_doc);
+        }
+        yamd_md_free(doc);
+    }
+
+    /* A block type with no layout yet: a formula block gets no box and keeps its
+     * estimate, and the paragraphs around it are laid out regardless. TC-LAY-008
+     * and 012 give it a box; until then this is the documented gap, and the case
+     * pins what the gap looks like rather than leaving it to chance. */
+    {
+        yamd_lazy_doc *with_math =
+            lazy_text(&doc, "before\n\n$$\nx\n$$\n\nafter\n", 400.0, viewport);
+        YAMD_CHECK(with_math != NULL);
+        if (with_math) {
+            YAMD_CHECK_INT(yamd_lazy_block_count(with_math), 3);
+            YAMD_CHECK(yamd_lazy_block_box(with_math, 0) != NULL);
+            YAMD_CHECK(yamd_lazy_block_box(with_math, 1) == NULL);
+            YAMD_CHECK_INT(yamd_lazy_block_measured(with_math, 1), 0);
+            YAMD_CHECK(yamd_lazy_block_box(with_math, 2) != NULL);
+            /* The estimate is whatever the source lines say; the point is that it
+             * is not replaced when the next update retries the block. */
+            estimate = yamd_lazy_block_height(with_math, 1);
+            YAMD_CHECK(estimate > 0.0);
+            YAMD_CHECK_INT(yamd_lazy_scroll(with_math, 10.0), 0);
+            YAMD_CHECK_NEAR(yamd_lazy_block_height(with_math, 1), estimate, 0.001);
+            yamd_lazy_free(with_math);
+        }
+        yamd_md_free(doc);
+    }
+    free(markdown);
+}
+
+/* TC-LAY-010: scrolling does not move what is on screen, and the index ends up
+ * being the column.
+ *
+ * Three things are checked. First the two invariants: I7, the total is the sum
+ * of the heights with the measured ones replacing the estimates (asserted as a
+ * pair of bounds, so a total built from estimates alone or from a full layout
+ * fails); and I4, every block in view has a box and consecutive boxes are
+ * contiguous - each box's y is the index's top for it, and the next block's top
+ * is this box plus its two margins.
+ *
+ * Then the anchoring: jumping from the top of the document to 3000 points lands
+ * the viewport in a region where the blocks just above it have never been
+ * measured. Measuring them adds 12 points each to everything below, which would
+ * push the screen down by that much. The viewport moves with them, so the block
+ * at the top of the screen keeps its on-screen offset - that is the "内容不跳动"
+ * of the case, and it is the one assertion an implementation without anchoring
+ * cannot pass.
+ *
+ * Finally the sweep: scroll block by block to the end, and compare the index
+ * with a full yamd_layout_document of the same markdown. Every top and the total
+ * must agree, which is only true if the estimates were all replaced and the
+ * prefix sums are the stacker's own arithmetic. */
+static void case_layout_scroll_stable(void) {
+    char *markdown = make_paragraphs(200);
+    yamd_md_document *doc = NULL;
+    yamd_lazy_doc *lazy;
+    const double viewport = 300.0;
+    int count, i;
+    double total, sum, scroll;
+
+    YAMD_CHECK(markdown != NULL);
+    if (!markdown) return;
+    lazy = lazy_text(&doc, markdown, 400.0, viewport);
+    YAMD_CHECK(lazy != NULL);
+    if (lazy) {
+        count = yamd_lazy_block_count(lazy);
+        YAMD_CHECK_INT(count, 200);
+        total = yamd_lazy_total_height(lazy);
+
+        /* I7: the total is the sum of the per-block heights, and it mixes the
+         * two kinds - above 200 estimates, below 200 measurements. A total that
+         * used one of them for everything falls outside these bounds. */
+        sum = 0.0;
+        for (i = 0; i < count; i++) sum += yamd_lazy_block_height(lazy, i);
+        YAMD_CHECK_NEAR(sum, total, 0.001);
+        YAMD_CHECK(total > (double)count * 25.6);
+        YAMD_CHECK(total < (double)count * 37.6);
+
+        /* I4: boxes where the index says, and no gaps between them. */
+        YAMD_CHECK_INT(yamd_lazy_scroll(lazy, 1400.0), 0);
+        scroll = yamd_lazy_scroll_y(lazy);
+        YAMD_CHECK_INT(missing_in_view(lazy, scroll, scroll + viewport), 0);
+        for (i = 0; i + 1 < count; i++) {
+            const yamd_box *a = yamd_lazy_block_box(lazy, i);
+            const yamd_box *b = yamd_lazy_block_box(lazy, i + 1);
+            if (!a || !b) continue;
+            YAMD_CHECK_NEAR(a->y, yamd_lazy_block_top(lazy, i), 0.001);
+            YAMD_CHECK_NEAR(yamd_lazy_block_top(lazy, i + 1),
+                            a->y + a->h + a->margin_bottom + b->margin_top, 0.001);
+        }
+
+        /* Anchoring. Back to the top first, so the region around 3000 is still
+         * unmeasured and the jump really has something to correct. */
+        YAMD_CHECK_INT(yamd_lazy_scroll(lazy, 0.0), 0);
+        {
+            const double target = 3000.0;
+            int anchor = -1;
+            for (i = 0; i < count; i++) {
+                if (yamd_lazy_block_top(lazy, i) >= target) {
+                    anchor = i;
+                    break;
+                }
+            }
+            YAMD_CHECK(anchor > 0);
+            if (anchor > 0) {
+                double before = yamd_lazy_block_top(lazy, anchor) - target;
+                YAMD_CHECK_INT(yamd_lazy_block_measured(lazy, anchor), 0);
+                YAMD_CHECK_INT(yamd_lazy_scroll(lazy, target), 0);
+                /* The blocks between the measured region and the new viewport
+                 * were measured by this update and sit above it, so the offset
+                 * grew: an implementation without anchoring would leave the
+                 * viewport where it was and the content would move up. */
+                YAMD_CHECK(yamd_lazy_scroll_y(lazy) > target);
+                YAMD_CHECK_INT(yamd_lazy_block_measured(lazy, anchor), 1);
+                YAMD_CHECK_NEAR(yamd_lazy_block_top(lazy, anchor) - yamd_lazy_scroll_y(lazy),
+                                before, 0.001);
+            }
+        }
+
+        /* Continuous scrolling, block by block to the end: at every step the
+         * visible blocks are laid out. */
+        for (i = 0; i < count; i += 7) {
+            YAMD_CHECK_INT(yamd_lazy_scroll(lazy, yamd_lazy_block_top(lazy, i)), 0);
+            scroll = yamd_lazy_scroll_y(lazy);
+            YAMD_CHECK_INT(missing_in_view(lazy, scroll, scroll + viewport), 0);
+        }
+        YAMD_CHECK_INT(yamd_lazy_scroll(lazy, 1e9), 0);
+
+        /* The index is the column: same tops, same total. */
+        {
+            yamd_layout_options full_options;
+            yamd_box *column;
+            const yamd_box *block;
+            int boxes = 0;
+
+            yamd_layout_options_init(&full_options);
+            full_options.width = 400.0;
+            column = yamd_layout_document(doc, &full_options);
+            block = column ? column->first_child : NULL;
+            YAMD_CHECK(column != NULL);
+            if (column) {
+                for (i = 0; block; block = block->next, i++) {
+                    YAMD_CHECK_NEAR(yamd_lazy_block_top(lazy, i), block->y, 0.001);
+                    boxes++;
+                }
+                YAMD_CHECK_INT(boxes, count);
+                YAMD_CHECK_NEAR(yamd_lazy_total_height(lazy), column->h, 0.001);
+                yamd_box_free(column);
+            }
+        }
+        yamd_lazy_free(lazy);
+    }
+    yamd_md_free(doc);
+    free(markdown);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -1172,7 +1499,10 @@ static const yamd_test_case k_cases[] = {
       case_layout_break_all },
     { "TC-LAY-005", "块类型：标题、引用、列表、分隔线的外框与间距", 4, case_layout_blocks },
     { "TC-LAY-006", "代码块：等宽、行号右对齐、超宽不折行", 4, case_layout_code_block },
-    { "TC-LAY-007", "表格：列宽来自分隔行，列内对齐不移动列", 4, case_layout_table }
+    { "TC-LAY-007", "表格：列宽来自分隔行，列内对齐不移动列", 4, case_layout_table },
+    { "TC-LAY-009", "惰性排版：只排视口上下各一屏，远处只有估算高度", 3, case_layout_lazy },
+    { "TC-LAY-010", "滚动稳定：可见块都有精确高度，测量不移动屏幕内容", 3,
+      case_layout_scroll_stable }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

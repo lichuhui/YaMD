@@ -110,6 +110,7 @@ add_library(yamd_core STATIC
     src/core/display.c
     src/core/font.c
     src/core/layout.c
+    src/core/lazy.c
     src/core/math.c
     src/core/diag.c
     src/support/arena.c

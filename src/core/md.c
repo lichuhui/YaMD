@@ -431,6 +431,11 @@ const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc) {
     return doc ? doc->root : NULL;
 }
 
+const char *yamd_md_source(const yamd_md_document *doc, size_t *len) {
+    if (len) *len = doc ? doc->source_len : 0;
+    return doc ? doc->source : NULL;
+}
+
 const char *yamd_md_type_name(yamd_md_type type) {
     switch (type) {
     case YAMD_MD_DOCUMENT: return "document";

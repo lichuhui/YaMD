@@ -198,6 +198,12 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len,
 yamd_md_node *yamd_md_root(yamd_md_document *doc);
 const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc);
 
+/* The parsed bytes that node ranges index into, and their length. Valid until
+ * the document is updated or freed. The lazy layout reads it to estimate a
+ * block's height from the number of source lines before laying it out
+ * (core/lazy.h). */
+const char *yamd_md_source(const yamd_md_document *doc, size_t *len);
+
 /* The stable name used in diagnostics and tests, e.g. "paragraph". */
 const char *yamd_md_type_name(yamd_md_type type);
 

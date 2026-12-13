@@ -911,6 +911,22 @@ yamd_box *yamd_layout_document(const yamd_md_document *doc, const yamd_layout_op
     return lay_blocks(root, YAMD_BOX_COLUMN, options->width, &ctx);
 }
 
+int yamd_layout_block(const yamd_md_node *node, const yamd_layout_options *options,
+                      yamd_box **out) {
+    yamd_layout_options defaults;
+    lay_context ctx;
+
+    if (!node || !out) return -1;
+    *out = NULL;
+    if (!options) {
+        yamd_layout_options_init(&defaults);
+        options = &defaults;
+    }
+    ctx.options = options;
+    ctx.in_list = 0;
+    return lay_one_block(node, options->width, &ctx, out);
+}
+
 char *yamd_layout_line_text(const yamd_box *line) {
     const yamd_box *run;
     size_t total = 0;
