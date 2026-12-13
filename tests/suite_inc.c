@@ -31,7 +31,7 @@ static int node_equal(const yamd_md_node *a, const yamd_md_node *b) {
         return 0;
     }
     if (!same_string(a->url, b->url) || !same_string(a->title, b->title) ||
-        !same_string(a->label, b->label) || !same_string(a->anchor, b->anchor)) {
+        !same_string(a->label, b->label)) {
         return 0;
     }
     if (a->level != b->level || a->list_start != b->list_start || a->ordered != b->ordered ||

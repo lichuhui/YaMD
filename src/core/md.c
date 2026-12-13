@@ -421,103 +421,6 @@ int md_footnote_number(const yamd_md_document *doc, const char *label) {
     return 0;
 }
 
-static void md_collect_plain_text(const yamd_md_node *node, yamd_md_buf *out) {
-    const yamd_md_node *child;
-    if (node->type == YAMD_MD_TEXT || node->type == YAMD_MD_CODE) {
-        yamd_md_buf_append(out, node->literal ? node->literal : "", node->literal_len);
-        return;
-    }
-    if (node->type == YAMD_MD_SOFTBREAK || node->type == YAMD_MD_LINEBREAK) {
-        md_buf_putc(out, ' ');
-        return;
-    }
-    if (node->type == YAMD_MD_FOOTNOTE_REF) return;
-    for (child = node->first_child; child; child = child->next) {
-        md_collect_plain_text(child, out);
-    }
-}
-
-void md_assign_heading_anchor(md_parser *parser, yamd_md_node *heading) {
-    yamd_md_document *doc = parser->doc;
-    yamd_md_buf plain;
-    yamd_md_buf slug;
-    size_t i;
-    char *result;
-    struct md_slug *entry;
-
-    if (!heading || heading->anchor || !parser->doc->options.toc) return;
-    yamd_md_buf_init(&plain);
-    md_collect_plain_text(heading, &plain);
-    yamd_md_buf_init(&slug);
-    for (i = 0; i < plain.len; i++) {
-        unsigned char c = (unsigned char)plain.data[i];
-        if (c >= 0x80) {
-            md_buf_putc(&slug, (char)c);
-        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-            md_buf_putc(&slug, (char)c);
-        } else if (c >= 'A' && c <= 'Z') {
-            md_buf_putc(&slug, (char)(c + ('a' - 'A')));
-        } else if (c == ' ' || c == '\t' || c == '-') {
-            if (slug.len > 0 && slug.data[slug.len - 1] != '-') md_buf_putc(&slug, '-');
-        }
-    }
-    while (slug.len > 0 && slug.data[slug.len - 1] == '-') slug.len--;
-    if (slug.len == 0) yamd_md_buf_puts(&slug, "section");
-    if (!slug.data) {
-        yamd_md_buf_free(&plain);
-        return;
-    }
-    result = md_arena_strndup(&doc->arena, slug.data, slug.len);
-    if (!result) {
-        doc->failed = 1;
-        yamd_md_buf_free(&plain);
-        yamd_md_buf_free(&slug);
-        return;
-    }
-    {
-        char *base = result;
-        int suffix = 1;
-        for (;;) {
-            struct md_slug *used = doc->slugs;
-            int found = 0;
-            char number[24];
-            int n;
-            char *candidate;
-            while (used) {
-                if (strcmp(used->text, result) == 0) {
-                    found = 1;
-                    break;
-                }
-                used = used->next;
-            }
-            if (!found) break;
-            n = snprintf(number, sizeof number, "-%d", suffix++);
-            if (n < 0) break;
-            candidate = (char *)md_arena_alloc(&doc->arena,
-                                               strlen(base) + (size_t)n + 1);
-            if (!candidate) {
-                doc->failed = 1;
-                break;
-            }
-            memcpy(candidate, base, strlen(base));
-            memcpy(candidate + strlen(base), number, (size_t)n);
-            candidate[strlen(base) + (size_t)n] = '\0';
-            result = candidate;
-        }
-    }
-    heading->anchor = result;
-    entry = (struct md_slug *)md_arena_alloc(&doc->arena, sizeof *entry);
-    if (entry) {
-        entry->text = result;
-        entry->next = doc->slugs;
-        doc->slugs = entry;
-    } else {
-        doc->failed = 1;
-    }
-    yamd_md_buf_free(&plain);
-    yamd_md_buf_free(&slug);
-}
-
 /* ---- document ---- */
 
 yamd_md_node *yamd_md_root(yamd_md_document *doc) {
@@ -669,38 +572,31 @@ static int md_has_definition(const char *s, size_t from, size_t to) {
  * boundary. A closed fence always ends before the boundary, because the region
  * reaches past its closing line.
  *
- * Only four kinds can be open at the boundary *and* end somewhere else if they
- * stayed open: a fenced code block, a math block, a diagram block, and an HTML
- * block of type 1 to 5, whose terminator may have been broken by the edit and
- * which then runs on to the end of the document. Types 6 and 7 end on a blank
- * line, and a table ends on its last row: for those the boundary byte is the
- * true end either way.
+ * Only five kinds can be open at the boundary *and* end somewhere else if they
+ * stayed open: front matter, a fenced code block, a math block, a diagram
+ * block, and an HTML block of type 1 to 5, whose terminator may have been
+ * broken by the edit and which then runs on to the end of the document. Types
+ * 6 and 7 end on a blank line, and a table ends on its last row: for those the
+ * boundary byte is the true end either way.
  *
- * A block quote, list or item that ends on the boundary is descended into,
- * because the construct that stayed open may be nested: a quote's own range
- * stops before the closing fence line too. */
+ * A construct nested in a quote or a list is not descended into: the container
+ * itself ends on its own marker or on the region boundary, which bounds how far
+ * the nested block can reach. */
 static int md_region_tail_open(const yamd_md_node *container, size_t end, int was_open) {
     const yamd_md_node *node = container->last_child;
-    if (!was_open) return 0;
-    while (node && node->end == end) {
-        switch (node->type) {
-        case YAMD_MD_MATH_BLOCK:
-        case YAMD_MD_DIAGRAM_BLOCK:
-            return 1;
-        case YAMD_MD_HTML_BLOCK:
-            return node->html_type >= 1 && node->html_type <= 5;
-        case YAMD_MD_CODE_BLOCK:
-            return node->fenced;
-        case YAMD_MD_BLOCK_QUOTE:
-        case YAMD_MD_LIST:
-        case YAMD_MD_ITEM:
-            node = node->last_child;
-            continue;
-        default:
-            return 0;
-        }
+    if (!was_open || !node || node->end != end) return 0;
+    switch (node->type) {
+    case YAMD_MD_FRONT_MATTER:
+    case YAMD_MD_MATH_BLOCK:
+    case YAMD_MD_DIAGRAM_BLOCK:
+        return 1;
+    case YAMD_MD_HTML_BLOCK:
+        return node->html_type >= 1 && node->html_type <= 5;
+    case YAMD_MD_CODE_BLOCK:
+        return node->fenced;
+    default:
+        return 0;
     }
-    return 0;
 }
 
 static int md_full_reparse(yamd_md_document *doc, const char *text, size_t len) {
@@ -732,8 +628,15 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     if (edit_end > old_len) return 0;
     delta = (ptrdiff_t)len - (ptrdiff_t)old_len;
 
-    /* Features with document-wide numbering or metadata need a full pass. */
-    if (doc->options.toc || doc->options.footnotes || doc->options.front_matter) {
+    /* Front matter is the only block that can carry document-wide metadata,
+     * and it can only exist on the document's first line: an edit that touches
+     * the first three bytes can create or destroy it, and no region re-parse can
+     * see the document from the start of the file while it is there. Every other
+     * feature the parser keeps outside the tree is either position-local (a
+     * [TOC] block holds no children, a heading's anchor id is derived by the
+     * renderer) or guarded where it is used (a link reference or footnote
+     * definition marker inside the region takes the full parser). */
+    if (doc->options.front_matter && edit_start < 3) {
         return md_test_route(MD_ROUTE_GLOBAL, doc, text, len);
     }
     if (old_len < 1024 || !doc->root || !doc->root->first_child || doc->truncated) {
@@ -774,30 +677,16 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             if (last_idx < first_idx) last_idx = first_idx;
         }
         {
-            size_t k;
-            int structural = 0;
-            /* Every block type left over can be re-parsed in place: cells get
-             * their inlines in md_walk_inlines, an HTML block whose terminator
-             * the edit broke is caught by md_region_tail_open, and front
-             * matter, footnotes and [TOC] carry document-wide state and took
-             * the GLOBAL route above. */
-            for (k = first_idx; k <= last_idx; k++) {
-                yamd_md_type t = doc->top_blocks[k]->type;
-                if (t == YAMD_MD_CODE_BLOCK || t == YAMD_MD_MATH_BLOCK ||
-                    t == YAMD_MD_DIAGRAM_BLOCK) {
-                    structural = 1;
-                }
-            }
-            /* A fence can lose its opening and merge backwards into the block
-             * before it, so a structural block always pulls in both
-             * neighbours; that also puts the closing fence line inside the
-             * region. */
-            if (structural || !(delta == 0 && edit_start > doc->top_blocks[first_idx]->start &&
-                                edit_end < doc->top_blocks[first_idx]->end &&
-                                first_idx == last_idx)) {
-                if (first_idx > 0) first_idx--;
-                if (last_idx + 1 < doc->top_count) last_idx++;
-            }
+            /* Both neighbours always join the region. An edit inside a block
+             * can destroy it — `</div>` becoming `</biv>` stops being an HTML
+             * block, `---` losing a dash stops being a thematic break, a fence
+             * losing a backtick stops being code — and whatever is left can
+             * merge into the block before it (a paragraph swallows the line) or
+             * into the one after it. Re-parsing only the edited block would
+             * leave the neighbour on its old end. The region stays local either
+             * way: it is three top-level blocks, not the document. */
+            if (first_idx > 0) first_idx--;
+            if (last_idx + 1 < doc->top_count) last_idx++;
         }
         first = doc->top_blocks[first_idx];
         last = doc->top_blocks[last_idx];

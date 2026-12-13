@@ -695,7 +695,7 @@ static int md_start_front_matter(md_parser *p) {
     yamd_md_node *node;
 
     if (!p->doc->options.front_matter) return 0;
-    if (p->line_start != 0 || p->doc->root->first_child != NULL) return 0;
+    if (p->line_start != 0 || p->root->first_child != NULL) return 0;
     if (p->indent >= 4) return 0;
     if (i + 3 > p->line_end || memcmp(src + i, "---", 3) != 0) return 0;
     for (k = i + 3; k < p->line_end; k++) {
@@ -1626,7 +1626,6 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
                 p->doc->failed = 1;
                 return;
             }
-            if (child->type == YAMD_MD_HEADING) md_assign_heading_anchor(p, child);
         } else {
             md_walk_inlines(p, child);
         }

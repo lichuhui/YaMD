@@ -78,7 +78,6 @@ typedef struct yamd_md_node {
     const char *title;
     const char *label;
     size_t label_len;
-    const char *anchor;
 
     /* Headings 1 to 6; list start number; fence character and length. */
     int level;

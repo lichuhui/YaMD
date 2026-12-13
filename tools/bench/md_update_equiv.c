@@ -8,6 +8,7 @@
  * 1000-edit run over D-L does not produce an unreadable dump.
  */
 #include "core/md.h"
+#include "core/md_internal.h"
 #include "support/clock.h"
 
 #include <stdio.h>
@@ -33,8 +34,7 @@ static int node_equal(const yamd_md_node *a, const yamd_md_node *b) {
         return 0;
     }
     if (!same_string(a->url, b->url) || !same_string(a->title, b->title) ||
-        !same_string(a->label, b->label) || !same_string(a->anchor, b->anchor) ||
-        !same_string(a->info, b->info)) {
+        !same_string(a->label, b->label) || !same_string(a->info, b->info)) {
         return 0;
     }
     if (a->label_len != b->label_len || a->info_len != b->info_len ||
@@ -135,6 +135,7 @@ int main(int argc, char **argv) {
     yamd_md_document *doc;
     size_t iterations = 1000;
     size_t start = 0;
+    const char *dialect = "gfm";
     uint64_t seed = 20261211ull;
     uint64_t state;
     size_t i;
@@ -142,7 +143,9 @@ int main(int argc, char **argv) {
     double update_max = 0.0, full_max = 0.0;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: yamd_md_update_equiv <file.md> [--iterations N] [--seed S]\n");
+        fprintf(stderr,
+                "usage: yamd_md_update_equiv <file.md> [--iterations N] [--seed S]"
+                " [--start N] [--dialect cm|gfm|typora]\n");
         return 2;
     }
     for (i = 2; i < (size_t)argc; i++) {
@@ -152,6 +155,11 @@ int main(int argc, char **argv) {
             start = (size_t)strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < (size_t)argc) {
             seed = (uint64_t)strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--dialect") == 0 && i + 1 < (size_t)argc) {
+            /* Which option set to parse with: the incremental path depends on
+             * it (gfm leaves tables on, typora adds front matter, footnotes,
+             * [TOC] and math). */
+            dialect = argv[++i];
         } else {
             fprintf(stderr, "unknown argument %s\n", argv[i]);
             return 2;
@@ -177,7 +185,9 @@ int main(int argc, char **argv) {
     }
     fclose(file);
     text[size] = '\0';
-    yamd_md_options_gfm(&options);
+    if (strcmp(dialect, "typora") == 0) yamd_md_options_typora(&options);
+    else if (strcmp(dialect, "cm") == 0) yamd_md_options_init(&options);
+    else yamd_md_options_gfm(&options);
     state = seed ? seed : 0x9E3779B97F4A7C15ull;
     if (start > iterations) {
         fprintf(stderr, "--start exceeds --iterations\n");
@@ -234,9 +244,53 @@ int main(int argc, char **argv) {
             free(text);
             return 5;
         }
+        /* The tree comparison cannot see the parser's own bookkeeping: a stale
+         * top-level block table or footnote list makes a *later* update pick the
+         * wrong region even though today's trees agree, so compare those too. */
+        if (doc->top_count != full->top_count) {
+            fprintf(stderr, "state diff at iteration %lu: top_count %u vs %u\n",
+                    (unsigned long)i, (unsigned)doc->top_count, (unsigned)full->top_count);
+            yamd_md_free(full);
+            yamd_md_free(doc);
+            free(text);
+            return 6;
+        }
+        {
+            size_t k;
+            for (k = 0; k < doc->top_count; k++) {
+                if (doc->top_blocks[k]->start != full->top_blocks[k]->start ||
+                    doc->top_blocks[k]->end != full->top_blocks[k]->end ||
+                    doc->top_blocks[k]->type != full->top_blocks[k]->type) {
+                    fprintf(stderr,
+                            "state diff at iteration %lu: top block %u is %d[%u,%u) not "
+                            "%d[%u,%u)\n",
+                            (unsigned long)i, (unsigned)k, (int)doc->top_blocks[k]->type,
+                            (unsigned)doc->top_blocks[k]->start,
+                            (unsigned)doc->top_blocks[k]->end,
+                            (int)full->top_blocks[k]->type,
+                            (unsigned)full->top_blocks[k]->start,
+                            (unsigned)full->top_blocks[k]->end);
+                    yamd_md_free(full);
+                    yamd_md_free(doc);
+                    free(text);
+                    return 6;
+                }
+            }
+        }
         if (!node_equal(yamd_md_root_const(doc), yamd_md_root_const(full))) {
             fprintf(stderr, "mismatch at iteration %lu pos %lu replacement %d\n",
                     (unsigned long)i, (unsigned long)pos, (int)(unsigned char)replacement);
+            /* Leave the failing source behind so the case can be inspected and
+             * replayed: --start <i> --iterations <i+1> reproduces it. */
+            {
+                FILE *dump = fopen(".box-agent-scratch/equiv-fail.md", "wb");
+                if (dump) {
+                    fwrite(text, 1, (size_t)size, dump);
+                    fclose(dump);
+                }
+            }
+            {
+            }
             first_diff(doc, full);
             yamd_md_free(full);
             yamd_md_free(doc);

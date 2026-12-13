@@ -4,12 +4,16 @@
  */
 #include "core/md_internal.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static int g_tagfilter;
 static const yamd_md_node **g_headings;
 static size_t g_heading_count;
+static char **g_anchors;
+static size_t g_anchor_count;
+static size_t g_heading_cursor;
 
 static int md_tagfilter_at(const char *s, size_t len, size_t i) {
     static const char *const tags[] = { "title", "textarea", "style", "xmp", "iframe",
@@ -289,6 +293,173 @@ static void md_heading_text(const yamd_md_node *node, yamd_md_buf *out) {
     for (child = node->first_child; child; child = child->next) md_heading_text(child, out);
 }
 
+/* ---- heading anchors ----
+ *
+ * An anchor id is not stored in the tree: its value depends on every heading
+ * before it (duplicates get -1, -2 …), so keeping it on the node would make the
+ * tree carry document-wide state and force a full re-parse for every edit
+ * (docs/04 §4.4.9 keeps the id in the outline index instead). The renderer
+ * derives the ids from the tree here; the outline index computes the same
+ * strings with the same rule.
+ *
+ * The set only has to answer "has this id been handed out already", so it is a
+ * flat open-addressed table. Entries are stored as offsets into the id buffer
+ * (plus one, so zero means free) rather than as pointers: the buffer grows and
+ * moves while ids are appended, and a stored pointer would dangle on the next
+ * reallocation. */
+
+typedef struct md_anchor_set {
+    size_t *slot;
+    size_t cap;
+    size_t count;
+} md_anchor_set;
+
+static size_t md_anchor_hash(const char *text) {
+    size_t hash = 2166136261u;
+    while (*text) {
+        hash ^= (size_t)(unsigned char)*text++;
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+static void md_anchor_set_free(md_anchor_set *set) {
+    free(set->slot);
+    set->slot = NULL;
+    set->cap = 0;
+    set->count = 0;
+}
+
+/* Grows until the table has room for one more entry; a load factor of one half
+ * keeps probing short without a resize per insert. */
+static int md_anchor_set_grow(md_anchor_set *set, const yamd_md_buf *store, size_t needed) {
+    size_t cap = set->cap ? set->cap : 64;
+    size_t *slot;
+    size_t i;
+    while (cap < needed * 2) cap *= 2;
+    slot = (size_t *)calloc(cap, sizeof *slot);
+    if (!slot) return 0;
+    for (i = 0; i < set->cap; i++) {
+        size_t at;
+        if (!set->slot[i]) continue;
+        at = md_anchor_hash(store->data + (set->slot[i] - 1)) & (cap - 1);
+        while (slot[at]) at = (at + 1) & (cap - 1);
+        slot[at] = set->slot[i];
+    }
+    free(set->slot);
+    set->slot = slot;
+    set->cap = cap;
+    return 1;
+}
+
+/* 1 when the id at `offset` in `store` was new and is now owned by the set, 0
+ * when it was already handed out, -1 when the table could not grow. The caller
+ * must tell 0 from -1: retrying a suffix on an allocation failure would spin
+ * forever. `store` must hold the terminating NUL of that id. */
+static int md_anchor_set_add(md_anchor_set *set, const yamd_md_buf *store, size_t offset) {
+    size_t at;
+    const char *text = store->data + offset;
+    if (set->count + 1 > set->cap / 2 &&
+        !md_anchor_set_grow(set, store, set->count + 1)) return -1;
+    at = md_anchor_hash(text) & (set->cap - 1);
+    while (set->slot[at]) {
+        if (strcmp(store->data + (set->slot[at] - 1), text) == 0) return 0;
+        at = (at + 1) & (set->cap - 1);
+    }
+    set->slot[at] = offset + 1;
+    set->count++;
+    return 1;
+}
+
+/* The base id of a heading: ASCII letters lowercased, runs of space, tab and
+ * hyphen folded to one hyphen, everything else dropped. */
+static void md_anchor_base(const yamd_md_node *heading, yamd_md_buf *slug) {
+    yamd_md_buf plain;
+    size_t i;
+    yamd_md_buf_init(&plain);
+    md_heading_text(heading, &plain);
+    for (i = 0; i < plain.len; i++) {
+        unsigned char c = (unsigned char)plain.data[i];
+        if (c >= 0x80) {
+            md_buf_putc(slug, (char)c);
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            md_buf_putc(slug, (char)c);
+        } else if (c >= 'A' && c <= 'Z') {
+            md_buf_putc(slug, (char)(c + ('a' - 'A')));
+        } else if (c == ' ' || c == '\t' || c == '-') {
+            if (slug->len > 0 && slug->data[slug->len - 1] != '-') md_buf_putc(slug, '-');
+        }
+    }
+    while (slug->len > 0 && slug->data[slug->len - 1] == '-') slug->len--;
+    if (slug->len == 0) yamd_md_buf_puts(slug, "section");
+    yamd_md_buf_free(&plain);
+}
+
+/* Builds one id per heading, in document order. The ids are appended to
+ * `store`; the returned array points into it and stays valid until the buffer
+ * is freed, i.e. until the render that produced it ends. */
+static char **md_build_anchors(const yamd_md_node **headings, size_t count,
+                              md_anchor_set *seen, yamd_md_buf *store) {
+    char **anchors;
+    size_t *offsets;
+    size_t i;
+    if (count == 0) return (char **)calloc(1, sizeof(char *));
+    anchors = (char **)calloc(count, sizeof *anchors);
+    offsets = (size_t *)calloc(count, sizeof *offsets);
+    if (!anchors || !offsets) {
+        free(anchors);
+        free(offsets);
+        return NULL;
+    }
+    for (i = 0; i < count; i++) {
+        yamd_md_buf slug;
+        yamd_md_buf_init(&slug);
+        md_anchor_base(headings[i], &slug);
+        if (!slug.data) {
+            free(anchors);
+            free(offsets);
+            return NULL;
+        }
+        {
+            size_t base_len = slug.len;
+            int suffix = 0;
+            int added = 0;
+            for (;;) {
+                char number[24];
+                int n = 0;
+                size_t start = store->len;
+                if (suffix > 0) {
+                    n = snprintf(number, sizeof number, "-%d", suffix);
+                    if (n <= 0) n = 0;
+                }
+                yamd_md_buf_append(store, slug.data, base_len);
+                if (n > 0) yamd_md_buf_append(store, number, (size_t)n);
+                md_buf_putc(store, '\0');
+                if (!store->data) break;
+                added = md_anchor_set_add(seen, store, start);
+                if (added > 0) {
+                    offsets[i] = start;
+                    break;
+                }
+                if (added < 0) break;
+                store->len = start;
+                suffix++;
+            }
+            if (added <= 0) {
+                yamd_md_buf_free(&slug);
+                free(anchors);
+                free(offsets);
+                return NULL;
+            }
+        }
+        yamd_md_buf_free(&slug);
+    }
+    for (i = 0; i < count; i++) anchors[i] = store->data + offsets[i];
+    free(offsets);
+    return anchors;
+}
+
+
 static void md_render_toc_level(yamd_md_buf *out, size_t *index, int level) {
     yamd_md_buf_puts(out, "<ul>");
     md_buf_putc(out, 10);
@@ -300,8 +471,7 @@ static void md_render_toc_level(yamd_md_buf *out, size_t *index, int level) {
             continue;
         }
         yamd_md_buf_puts(out, "<li><a href=\"#");
-        md_buf_put_escaped_html(out, heading->anchor ? heading->anchor : "section",
-                                strlen(heading->anchor ? heading->anchor : "section"));
+        md_buf_put_escaped_html(out, g_anchors[*index], strlen(g_anchors[*index]));
         yamd_md_buf_puts(out, "\">");
         {
             yamd_md_buf text;
@@ -339,11 +509,12 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     case YAMD_MD_HEADING:
         yamd_md_buf_puts(out, "<h");
         md_buf_put_uint(out, (unsigned int)node->level);
-        if (node->anchor) {
+        if (g_heading_cursor < g_anchor_count && g_anchors[g_heading_cursor]) {
             yamd_md_buf_puts(out, " id=\"");
-            md_buf_put_escaped_html(out, node->anchor, strlen(node->anchor));
+            md_buf_put_escaped_html(out, g_anchors[g_heading_cursor], strlen(g_anchors[g_heading_cursor]));
             md_buf_putc(out, '"');
         }
+        g_heading_cursor++;
         md_buf_putc(out, '>');
         md_render_inlines(node, out);
         yamd_md_buf_puts(out, "</h");
@@ -532,16 +703,33 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     const yamd_md_node *child;
     const yamd_md_node **headings = NULL;
     size_t heading_count = 0, heading_cap = 0;
+    yamd_md_buf anchor_store;
+    md_anchor_set seen;
+    char **anchors = NULL;
     if (!doc || !doc->root) return;
     g_tagfilter = doc->options.tagfilter;
     md_collect_headings(doc->root, &headings, &heading_count, &heading_cap);
+    memset(&seen, 0, sizeof seen);
+    yamd_md_buf_init(&anchor_store);
+    if (doc->options.toc && heading_count > 0) {
+        anchors = md_build_anchors(headings, heading_count, &seen, &anchor_store);
+    }
     g_headings = headings;
     g_heading_count = heading_count;
+    g_anchors = anchors;
+    g_anchor_count = anchors ? heading_count : 0;
+    g_heading_cursor = 0;
     for (child = doc->root->first_child; child; child = child->next) {
         md_render_block(child, out);
     }
     md_render_footnotes(doc, out);
     free((void *)headings);
+    free(anchors);
+    md_anchor_set_free(&seen);
+    yamd_md_buf_free(&anchor_store);
     g_headings = NULL;
     g_heading_count = 0;
+    g_anchors = NULL;
+    g_anchor_count = 0;
+    g_heading_cursor = 0;
 }

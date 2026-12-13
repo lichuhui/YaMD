@@ -593,7 +593,7 @@ static void case_inline_mutation_guards(void) {
         yamd_md_free(doc);
     }
 
-    doc = yamd_md_parse("~x~ ~~y~~ a~\n", 14, &options);
+    doc = yamd_md_parse("~x~ ~~y~~ a~\n", 13, &options);
     YAMD_CHECK(doc != NULL);
     if (doc) {
         YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_SUB) != NULL);
@@ -1679,7 +1679,7 @@ static void case_buf_alloc_edges(void) {
         yamd_md_document *doc;
         md_test_fail_alloc_after(600);
         yamd_md_options_typora(&options);
-        doc = yamd_md_parse("# a\n\npara\n", 11, &options);
+        doc = yamd_md_parse("# a\n\npara\n", 10, &options);
         YAMD_CHECK(doc != NULL);
         yamd_md_free(doc);
         md_test_fail_alloc_after(-1);
@@ -1720,50 +1720,84 @@ static void case_buf_alloc_edges(void) {
     yamd_md_buf_free(&buf);
 }
 
-static void case_heading_anchor_edges(void) {
-    static const struct {
-        const char *markdown;
-        const char *anchor;
-    } cases[] = {
-        { "# Hello\n", "hello" },
-        { "# a `b`\n", "a-b" },            /* 代码段的文本进入锚点 */
-        { "foo\nbar\n===\n", "foo-bar" },  /* 软换行折成一个连字符 */
-        { "# --  \n", "section" },         /* 没有可用字符时退回 section */
-        { "# A\n# A\n", "a-1" },           /* 重复标题加后缀 */
-    };
-    yamd_md_options options;
-    size_t i;
-
-    yamd_md_options_typora(&options);
-    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        yamd_md_document *doc =
-            yamd_md_parse(cases[i].markdown, strlen(cases[i].markdown), &options);
-        const yamd_md_node *heading;
-        YAMD_CHECK(doc != NULL);
-        if (!doc) continue;
-        heading = md_find_type(yamd_md_root_const(doc), YAMD_MD_HEADING);
-        YAMD_CHECK(heading != NULL);
-        if (heading) {
-            if (heading->next && heading->next->type == YAMD_MD_HEADING) {
-                heading = heading->next;
-            }
-            YAMD_CHECK_STR(heading->anchor, cases[i].anchor);
-        }
-        yamd_md_free(doc);
+static size_t md_count_occurrences(const char *hay, const char *needle) {
+    size_t n = 0;
+    size_t len = strlen(needle);
+    const char *at = hay;
+    while (len > 0 && (at = strstr(at, needle)) != NULL) {
+        n++;
+        at += len;
     }
+    return n;
+}
 
-    /* toc 关闭时不生成锚点。 */
+/* 锚点标识符不存进语法树：它的值取决于它之前的全部标题（重名要加 -1、-2），
+ * 存进节点就等于让树携带文档级状态，任何一次编辑都得整篇重解析。所以这里
+ * 校验的是渲染出来的 id 属性。 */
+static void md_expect_heading_ids(const char *markdown, const yamd_md_options *options,
+                                  const char *const *ids, size_t count) {
+    yamd_md_document *doc = yamd_md_parse(markdown, strlen(markdown), options);
+    yamd_md_buf html;
+    size_t i;
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    yamd_md_buf_init(&html);
+    yamd_md_render_html(doc, &html);
+    for (i = 0; i < count; i++) {
+        char pattern[64];
+        snprintf(pattern, sizeof pattern, "id=\"%s\"", ids[i]);
+        YAMD_CHECK_INT((long long)md_count_occurrences(html.data ? html.data : "", pattern), 1);
+    }
+    YAMD_CHECK_INT((long long)md_count_occurrences(html.data ? html.data : "", "id=\""),
+                   (long long)count);
+    yamd_md_buf_free(&html);
+    yamd_md_free(doc);
+}
+
+static void case_heading_anchor_edges(void) {
+    yamd_md_options typora, gfm;
+    static const char *const hello_ids[] = { "hello" };
+    static const char *const code_ids[] = { "a-b" };
+    static const char *const softbreak_ids[] = { "foo-bar" };
+    static const char *const empty_ids[] = { "section" };
+    static const char *const duplicate_ids[] = { "a", "a-1" };
+
+    yamd_md_options_typora(&typora);
+    yamd_md_options_gfm(&gfm);
+    md_expect_heading_ids("# Hello\n", &typora, hello_ids, 1);       /* 基本形式 */
+    md_expect_heading_ids("# a `b`\n", &typora, code_ids, 1);        /* 代码段的文本进入锚点 */
+    md_expect_heading_ids("foo\nbar\n===\n", &typora, softbreak_ids, 1); /* 软换行折成连字符 */
+    md_expect_heading_ids("# --  \n", &typora, empty_ids, 1);        /* 没有可用字符时退回 section */
+    md_expect_heading_ids("# A\n# A\n", &typora, duplicate_ids, 2); /* 重名加后缀，按文档顺序 */
+
+    /* toc 关闭时不生成标识符。 */
     {
-        yamd_md_options gfm;
-        yamd_md_document *doc;
-        const yamd_md_node *heading;
-        yamd_md_options_gfm(&gfm);
-        doc = yamd_md_parse("# Hello\n", 9, &gfm);
+        yamd_md_document *doc = yamd_md_parse("# Hello\n", 8, &gfm);
+        yamd_md_buf html;
         YAMD_CHECK(doc != NULL);
         if (doc) {
-            heading = md_find_type(yamd_md_root_const(doc), YAMD_MD_HEADING);
-            YAMD_CHECK(heading != NULL);
-            if (heading) YAMD_CHECK(heading->anchor == NULL);
+            yamd_md_buf_init(&html);
+            yamd_md_render_html(doc, &html);
+            YAMD_CHECK_INT((long long)md_count_occurrences(html.data ? html.data : "", "id=\""), 0);
+            yamd_md_buf_free(&html);
+            yamd_md_free(doc);
+        }
+    }
+
+    /* 同一次解析渲染两次，标识符必须稳定（标识符由树推导，不累积状态）。 */
+    {
+        yamd_md_document *doc = yamd_md_parse("# A\n# A\n", 8, &typora);
+        yamd_md_buf first, second;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            yamd_md_buf_init(&first);
+            yamd_md_buf_init(&second);
+            yamd_md_render_html(doc, &first);
+            yamd_md_render_html(doc, &second);
+            YAMD_CHECK(first.len == second.len && first.data && second.data &&
+                       memcmp(first.data, second.data, first.len) == 0);
+            yamd_md_buf_free(&first);
+            yamd_md_buf_free(&second);
             yamd_md_free(doc);
         }
     }
@@ -2176,7 +2210,7 @@ static void case_marker_indent_edges(void) {
             }
         }
         {
-            yamd_md_document *doc = yamd_md_parse("[^a]: x\n", 9, &gfm);
+            yamd_md_document *doc = yamd_md_parse("[^a]: x\n", 8, &gfm);
             YAMD_CHECK(doc != NULL);
             if (doc) {
                 YAMD_CHECK(md_find_type(yamd_md_root_const(doc),
@@ -2688,9 +2722,16 @@ static void case_update_bypass_guards(void) {
         free(new_text);
     }
 
-    /* 只开 front matter（toc 与脚注关闭）：仍然必须整体重解析。 */
+    /* front matter 只可能在文档第一行：碰到前三字节的编辑可能造出或毁掉它，
+     * 区域重解析看不到“从文件开头看”的样子，必须整体重解析。 */
+    md_expect_route(front_head, 120, &global_only, 1, 'A', MD_ROUTE_GLOBAL,
+                    "触及文首的编辑");
+    /* 只改 front matter 的内容：它就在文首，区域覆盖它本身即可，走区域重解析。 */
     md_expect_route(front_head, 120, &global_only, strlen(front_head) + 1, 'A',
-                    MD_ROUTE_GLOBAL, "front matter");
+                    MD_ROUTE_NONE, "front matter 内容");
+    /* front matter 的闭合行被打断：块会一路吞到文档末尾，交给全量解析。 */
+    md_expect_route(front_head, 120, &global_only, 14, 'x', MD_ROUTE_TAIL,
+                    "front matter 闭合行被打断");
 
     /* 区域里有围栏代码块：无行内内容，走区域重解析。 */
     md_expect_route(code_head, 100, &plain, 7, 'C', MD_ROUTE_NONE, "围栏代码块");
@@ -2714,10 +2755,14 @@ static void case_update_bypass_guards(void) {
     md_expect_route(comment_head, 120, &plain, 8, 'x', MD_ROUTE_TAIL,
                     "注释终止符被打断");
 
-    /* 引用里的围栏代码块：引用块的范围也停在闭合围栏那一行之前，区域会在
-     * 围栏打开的状态下结束，必须退回全量（不能只看顶层节点类型）。 */
-    md_expect_route(quoted_code_head, 120, &plain, 11, 'X', MD_ROUTE_TAIL,
-                    "引用里的围栏停在区域边界");
+    /* 引用里的围栏代码块，闭合围栏完好：区域把邻居拉进来后围栏在里面闭合，
+     * 就地重解析即可。 */
+    md_expect_route(quoted_code_head, 120, &plain, 11, 'X', MD_ROUTE_NONE,
+                    "引用里的围栏");
+    /* 闭合围栏被打断：围栏会一路吞到引用结束，但引用本身由 `>` 标记结束，
+     * 不会跑出区域，所以仍然就地重解析。 */
+    md_expect_route(quoted_code_head, 120, &plain, 15, 'x', MD_ROUTE_NONE,
+                    "引用里的围栏闭合被打断");
 
     /* 闭合围栏被打断：块的真实终点跑到区域之外，只有全量解析知道它吞到哪。 */
     md_expect_route(code_head, 100, &plain, 14, 'x', MD_ROUTE_TAIL, "闭合围栏被打断");
@@ -2731,9 +2776,11 @@ static void case_update_bypass_guards(void) {
     /* 段落就地编辑：不扩张、不回退。 */
     md_expect_route("alpha\n\n", 120, &plain, 10, 'A', MD_ROUTE_NONE, "段落就地编辑");
 
-    /* 区域跨度：普通段落就地编辑只覆盖自己；内联块必须把左右邻居拉进来
-     * （闭合围栏那一行不属于任何块，扩张后才落进区域）。 */
-    md_expect_region("alpha\n\n", 120, &plain, 10, 'A', 1, 11, "段落就地编辑不扩张");
+    /* 区域跨度：任何编辑都把左右邻居一起拉进区域。编辑可以毁掉一个块
+     * （`</div>` 改成 `</biv>` 就不再是 HTML 块、`---` 少一个连字符就不再是
+     * 分隔线），剩下的文本会并进前一个块，只重解析编辑点所在的块就会把邻居
+     * 的终点留在旧位置。区域因此是三个顶层块，但仍然只覆盖这三块。 */
+    md_expect_region("alpha\n\n", 120, &plain, 10, 'A', 11, 41, "段落就地编辑扩张两个邻居");
     {
         size_t code_span_head = strlen(code_head);
         md_expect_region(code_head, 100, &plain, 7, 'C', code_span_head + 1, 200,

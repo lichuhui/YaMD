@@ -57,7 +57,7 @@ void *md_test_realloc(void *ptr, size_t size);
 #define MD_ROUTE_NONE 0      /* no classified fallback: incremental, or an unclassified one */
 #define MD_ROUTE_TRUNCATED 1 /* full: truncated / shorter than 1 KiB / no top blocks */
 #define MD_ROUTE_PAST_END 2  /* full: the edit starts past the last top-level block */
-#define MD_ROUTE_GLOBAL 3    /* full: toc / footnote / front-matter options are on */
+#define MD_ROUTE_GLOBAL 3    /* full: the edit can create or destroy front matter */
 #define MD_ROUTE_REGION 4    /* full: the region is larger than the 2 MiB cap */
 #define MD_ROUTE_TAIL 5      /* full: the re-parsed tail is a construct that never closed */
 void md_test_route_reset(void);
@@ -100,11 +100,6 @@ struct md_ref {
     struct md_ref *next;
 };
 
-struct md_slug {
-    char *text;
-    struct md_slug *next;
-};
-
 struct md_footnote {
     char *label;
     yamd_md_node *node;
@@ -122,7 +117,6 @@ struct yamd_md_document {
     struct md_ref *refs;
     struct md_footnote *footnotes;
     struct md_footnote *footnotes_tail;
-    struct md_slug *slugs;
     yamd_md_node **top_blocks;
     size_t top_count;
     size_t top_cap;
@@ -236,8 +230,5 @@ void md_register_footnote(md_parser *parser, yamd_md_node *node, const char *lab
                           size_t label_len);
 const struct md_footnote *md_lookup_footnote(const yamd_md_document *doc, const char *label);
 int md_footnote_number(const yamd_md_document *doc, const char *label);
-
-/* Assigns a unique anchor to a heading after its inlines are parsed. */
-void md_assign_heading_anchor(md_parser *parser, yamd_md_node *heading);
 
 #endif /* YAMD_CORE_MD_INTERNAL_H */
