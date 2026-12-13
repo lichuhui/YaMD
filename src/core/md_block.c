@@ -688,6 +688,48 @@ static int md_is_front_matter_close(const md_parser *p) {
     return k >= p->line_end;
 }
 
+/* Is there a closing fence anywhere below? Typora only reads the leading `---` as
+ * Front Matter when the block is actually closed; an unterminated one is a
+ * thematic break. Without this lookahead the block ran to the end of the document
+ * and the renderer drew nothing at all - a document starting with `---` simply
+ * disappeared. The scan is O(n) but only runs once, at the very start of a
+ * document whose first line is a fence, and editing near byte 0 already forces a
+ * full reparse (md.c's guard), so it cannot land on the typing path.
+ *
+ * Where an edit far from byte 0 can still create the fence, the update path has
+ * its own guard on the same helper - see the front matter note in md_update. */
+static int md_front_matter_has_close(const md_parser *p) {
+    return md_region_has_close_fence(p->doc->source, p->next_line, p->doc->source_len);
+}
+
+/* Line splitting and close matching are copies of md_parse_region() and
+ * md_is_front_matter_close() on purpose: if this scan accepted a line the block
+ * loop will not, the block would start and never close, which is the defect the
+ * lookahead exists to prevent. That is why the terminator is `\r` as well as
+ * `\n` - the block parser ends a line at either, so a lone-CR document has
+ * closes this must see. */
+int md_region_has_close_fence(const char *s, size_t from, size_t to) {
+    size_t line = from;
+    while (line < to) {
+        size_t end = line;
+        size_t k;
+        while (end < to && s[end] != '\n' && s[end] != '\r') end++;
+        k = line;
+        while (k < end && (s[k] == ' ' || s[k] == '\t')) k++;
+        if (k + 3 <= end) {
+            char c = s[k];
+            if ((c == '-' || c == '.') && s[k + 1] == c && s[k + 2] == c) {
+                size_t t = k + 3;
+                while (t < end && (s[t] == ' ' || s[t] == '\t')) t++;
+                if (t >= end) return 1;
+            }
+        }
+        if (end >= to) return 0;
+        line = (s[end] == '\r' && end + 1 < to && s[end + 1] == '\n') ? end + 2 : end + 1;
+    }
+    return 0;
+}
+
 static int md_start_front_matter(md_parser *p) {
     const char *src = p->doc->source;
     size_t i = p->next_nonspace;
@@ -701,6 +743,7 @@ static int md_start_front_matter(md_parser *p) {
     for (k = i + 3; k < p->line_end; k++) {
         if (src[k] != ' ' && src[k] != '\t') return 0;
     }
+    if (!md_front_matter_has_close(p)) return 0;
     md_close_unmatched(p);
     node = md_add_child(p, YAMD_MD_FRONT_MATTER, i);
     if (!node) return -1;

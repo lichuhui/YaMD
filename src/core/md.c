@@ -565,6 +565,20 @@ static int md_has_definition(const char *s, size_t from, size_t to) {
     return 0;
 }
 
+/* True when the document's first line is an opener md_start_front_matter()
+ * would accept: `---`, then nothing but spaces or tabs. Only spaces are allowed
+ * after the three dashes and the line must start at byte 0, because a Front
+ * Matter cannot be indented or nested. */
+static int md_opens_with_fence(const char *s, size_t len) {
+    size_t i = 3;
+    if (len < 3 || memcmp(s, "---", 3) != 0) return 0;
+    while (i < len && s[i] != '\n' && s[i] != '\r') {
+        if (s[i] != ' ' && s[i] != '\t') return 0;
+        i++;
+    }
+    return 1;
+}
+
 /* True when the last block of a re-parsed region is a construct whose extent
  * depends on lines the region does not contain. `was_open` comes from
  * md_parse_region: it says a block was still open when the region's last line
@@ -722,6 +736,26 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     if (md_has_definition(text, new_start, new_end) ||
         md_has_definition(doc->source, region_start, region_end)) {
         return md_test_route(MD_ROUTE_DEFINITION, doc, text, len);
+    }
+
+    /* A document opening with `---` is Front Matter only if a closing fence
+     * follows somewhere further down, so the meaning of byte 0 depends on a
+     * line that may be far below it. When the document opens with a fence but
+     * has no Front Matter, the old text holds no close fence at all - otherwise
+     * the block would exist - so any close the region now contains is a new one,
+     * and the full parser would turn byte 0 into a block that swallows
+     * everything above the edit. A region re-parse that starts below byte 0
+     * cannot see that; typing `---` on a line under an unterminated opener is
+     * exactly how it happens. Nothing outside the region changed, so a close
+     * outside it is impossible and one scan of the new region is enough. When
+     * the region does start at byte 0 the re-parse runs the same lookahead over
+     * the whole source, so nothing is hidden from it and this guard is not
+     * needed; the guard on edit_start < 3 above covers the other direction,
+     * where the edit reaches the first line itself. */
+    if (new_start > 0 && doc->options.front_matter && md_opens_with_fence(text, len) &&
+        doc->root->first_child->type != YAMD_MD_FRONT_MATTER &&
+        md_region_has_close_fence(text, new_start, new_end)) {
+        return md_test_route(MD_ROUTE_GLOBAL, doc, text, len);
     }
 
     {

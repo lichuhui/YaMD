@@ -207,6 +207,15 @@ typedef struct md_parser {
 int md_parse_blocks(yamd_md_document *doc);
 int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node *root);
 
+/* Non-zero when [from, to) holds a line that would close a Front Matter: three
+ * dashes or three dots, then nothing but spaces or tabs. `from` must be a line
+ * start. Shared by the parser's forward lookahead (which decides whether a
+ * leading `---` opens a block at all) and the update path (which needs to know
+ * whether an edit created such a line, since that changes what byte 0 means).
+ * Both sides must agree byte for byte: a scan that accepts a line the block
+ * loop will not leaves a block open to the end of the document. */
+int md_region_has_close_fence(const char *s, size_t from, size_t to);
+
 /* Maps a byte offset in the pending content to a source offset. */
 size_t md_raw_to_source(const md_seg *segs, size_t seg_count, size_t raw, size_t raw_len);
 

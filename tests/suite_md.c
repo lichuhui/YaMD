@@ -1269,6 +1269,14 @@ static void case_front_matter(void) {
     yamd_md_free(doc);
     md_check_typora("# Hi\n\n---\n", "<h1 id=\"hi\">Hi</h1>\n<hr />\n",
                     "非首行的 --- 仍是分隔线");
+    /* An unclosed block is a thematic break, not a block that eats the rest of
+     * the document. `---` alone on the first line is a rule in every dialect;
+     * treating it as an unterminated Front Matter hid the entire document from
+     * the renderer (found by yamd_md_fuzz). */
+    md_check_typora("---\ntext\n", "<hr />\n<p>text</p>\n", "未闭合的 --- 是分隔线");
+    md_check_typora("---\na\n\nb\n", "<hr />\n<p>a</p>\n<p>b</p>\n",
+                    "未闭合的 --- 不应吞掉后面的段落");
+    md_check_typora("---\n", "<hr />\n", "只有一行 --- 也是分隔线");
 }
 
 static void case_admonitions(void) {
@@ -2287,7 +2295,8 @@ static void case_marker_indent_edges(void) {
         }
     }
 
-    /* Front matter 只能在第一行开始；短横线行 '--' 不是结束标记。 */
+    /* Front matter 只能在第一行开始：前面有一个空行，`---` 就不再是元数据的
+     * 开始。 */
     {
         const char *text = "\n---\na: 1\n---\n";
         yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
@@ -2297,16 +2306,23 @@ static void case_marker_indent_edges(void) {
             yamd_md_free(doc);
         }
     }
+    /* Front matter 只能在第一行开始；短横线行 '--' 不是结束标记。闭合行不存在
+     * 时首行 `---` 退回分隔线，而 `--` 落到 setext 的规则上，把上一行变成二级
+     * 标题。三条断言一起把这条链钉住：没有 front_matter、首块是分隔线、`--`
+     * 被当成 setext 下划线。 */
     {
         const char *text = "---\ntitle: x\n--\nbody\n";
         yamd_md_document *doc = yamd_md_parse(text, strlen(text), &options);
-        const yamd_md_node *front;
+        const yamd_md_node *node;
         YAMD_CHECK(doc != NULL);
         if (doc) {
-            front = md_find_type(yamd_md_root_const(doc), YAMD_MD_FRONT_MATTER);
-            YAMD_CHECK(front != NULL);
-            if (front) YAMD_CHECK_INT((long long)front->end, (long long)strlen(text));
-            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_PARAGRAPH) == NULL);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_FRONT_MATTER) == NULL);
+            node = yamd_md_root_const(doc)->first_child;
+            YAMD_CHECK(node != NULL && node->type == YAMD_MD_THEMATIC_BREAK);
+            node = md_find_type(yamd_md_root_const(doc), YAMD_MD_HEADING);
+            YAMD_CHECK(node != NULL);
+            if (node) YAMD_CHECK_INT(node->level, 2);
+            YAMD_CHECK(md_find_type(yamd_md_root_const(doc), YAMD_MD_PARAGRAPH) != NULL);
             yamd_md_free(doc);
         }
     }
@@ -2671,6 +2687,52 @@ static void md_expect_region(const char *head, size_t units, const yamd_md_optio
     YAMD_CHECK(span >= min_span && span <= max_span);
 }
 
+/* 同一次单字节替换，断言增量树与全量树完全相同。路由只是“为什么会这样”，
+ * 被测性质是结果：守卫漏掉时区域重解析给出的树是错的，这条断言会直接红。 */
+static void md_expect_equiv(const char *head, size_t units, const yamd_md_options *options,
+                            size_t at, char ch, const char *what) {
+    size_t len = 0;
+    char *old_text = md_pad_text(head, units, &len);
+    char *new_text = NULL;
+    yamd_md_document *inc = NULL, *full = NULL;
+    yamd_md_buf inc_tree, full_tree;
+    int same;
+
+    yamd_md_buf_init(&inc_tree);
+    yamd_md_buf_init(&full_tree);
+    YAMD_CHECK(old_text != NULL);
+    if (old_text) {
+        new_text = (char *)malloc(len + 1);
+        YAMD_CHECK(new_text != NULL);
+    }
+    if (new_text) {
+        memcpy(new_text, old_text, len + 1);
+        new_text[at] = ch;
+        inc = yamd_md_parse(old_text, len, options);
+        full = yamd_md_parse(new_text, len, options);
+        YAMD_CHECK(inc != NULL && full != NULL);
+        if (inc && full) {
+            YAMD_CHECK(yamd_md_update(inc, new_text, len, at, at + 1) == 1);
+            yamd_md_dump(inc, &inc_tree);
+            yamd_md_dump(full, &full_tree);
+            same = strcmp(inc_tree.data ? inc_tree.data : "",
+                          full_tree.data ? full_tree.data : "") == 0;
+            YAMD_CHECK(same);
+            if (!same) {
+                yamd_test_note("%s：增量树与全量树不同\n--- incremental ---\n%s--- full ---\n%s",
+                               what, inc_tree.data ? inc_tree.data : "",
+                               full_tree.data ? full_tree.data : "");
+            }
+        }
+    }
+    yamd_md_buf_free(&inc_tree);
+    yamd_md_buf_free(&full_tree);
+    yamd_md_free(inc);
+    yamd_md_free(full);
+    free(new_text);
+    free(old_text);
+}
+
 /* 增量更新“该不该走全量”的各条守卫：绕过后树都还是对的，只有路由不同，
  * 所以逐条断言路由码。小文档、front matter 等全局特性、区域里有表格块、
  * 在文档末尾插入，各自有明确的路由；代码/HTML/公式/图表块没有行内内容，
@@ -2678,6 +2740,7 @@ static void md_expect_region(const char *head, size_t units, const yamd_md_optio
 static void case_update_bypass_guards(void) {
     yamd_md_options plain, global_only, tables, math, diagrams;
     const char *front_head = "---\ntitle: x\n---\n";
+    const char *unclosed_head = "---\nalpha\n\n--x\n\n";
     const char *code_head = "```\ncode line\n```\n";
     const char *table_head = "| a | b |\n| - | - |\n| 1 | 2 |\n";
     const char *math_head = "$$\nx = 1\n$$\n";
@@ -2733,9 +2796,25 @@ static void case_update_bypass_guards(void) {
     /* 只改 front matter 的内容：它就在文首，区域覆盖它本身即可，走区域重解析。 */
     md_expect_route(front_head, 120, &global_only, strlen(front_head) + 1, 'A',
                     MD_ROUTE_NONE, "front matter 内容");
-    /* front matter 的闭合行被打断：块会一路吞到文档末尾，交给全量解析。 */
-    md_expect_route(front_head, 120, &global_only, 14, 'x', MD_ROUTE_TAIL,
+    /* front matter 的闭合行被打断：闭合行一旦不成立，块就不存在了，首行退回
+     * 分隔线。改动落在块自己身上，区域从文首开始，重解析看得到整段，所以走
+     * 区域重解析而不是整体重解析。（修掉“未闭合吞到末尾”之前，这条期望是
+     * MD_ROUTE_TAIL：那时闭合行被打断意味着块一路吞到文档末尾。） */
+    md_expect_route(front_head, 120, &global_only, 14, 'x', MD_ROUTE_NONE,
                     "front matter 闭合行被打断");
+    /* 闭合的 front matter 之外远处的编辑动不了文首，仍然就地重解析：守卫只看
+     * “文首是不是围栏、有没有元数据块”，不能把这种情况也拖成整体重解析。 */
+    md_expect_route(front_head, 120, &global_only, 30, 'X', MD_ROUTE_NONE,
+                    "闭合的 front matter 之外的远处编辑");
+
+    /* 首行 `---` 只有在后面存在闭合行时才是元数据，所以字节 0 的含义依赖一行
+     * 可能很远的文本：把 `--x` 的末位改成 `-` 就凭空造出闭合行，全量解析会把
+     * 首行读成吞掉前文的元数据块。区域从第 4 字节开始、看不到文首，只有整体
+     * 重解析知道那段文本现在归谁。这里既钉机制（路由）也钉结果（树必须与全量
+     * 解析逐字节相同）——后者才是被测性质，守卫漏掉时它会直接红。 */
+    md_expect_route(unclosed_head, 120, &global_only, 13, '-', MD_ROUTE_GLOBAL,
+                    "远处造出闭合行");
+    md_expect_equiv(unclosed_head, 120, &global_only, 13, '-', "远处造出闭合行");
 
     /* 区域里有围栏代码块：无行内内容，走区域重解析。 */
     md_expect_route(code_head, 100, &plain, 7, 'C', MD_ROUTE_NONE, "围栏代码块");
