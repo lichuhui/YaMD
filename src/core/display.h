@@ -21,7 +21,13 @@ typedef enum yamd_box_type {
     YAMD_BOX_DIAGRAM_NODE,
     YAMD_BOX_DIAGRAM_EDGE,
     YAMD_BOX_DIAGRAM_ACTOR,
-    YAMD_BOX_DIAGRAM_MESSAGE
+    YAMD_BOX_DIAGRAM_MESSAGE,
+    /* Document layout (core/layout.h): a vertical stack of blocks, one block,
+     * one line box, and one styled text run inside a line. */
+    YAMD_BOX_COLUMN,
+    YAMD_BOX_BLOCK,
+    YAMD_BOX_LINE,
+    YAMD_BOX_RUN
 } yamd_box_type;
 
 typedef struct yamd_box yamd_box;
@@ -33,10 +39,15 @@ struct yamd_box {
     double w;
     double h;
     double baseline; /* distance from the top to the baseline */
-    char *text;      /* TEXT, DELIM, DIAGRAM_* */
+    char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN */
+    unsigned style;  /* RUN: YAMD_FONT_* bits from core/font.h */
     int rows;
     int cols;
     yamd_box *first_child;
+    /* Maintained by yamd_box_append. A paragraph with a thousand runs would
+     * otherwise cost a list walk per append, which is the whole cost of
+     * laying a long line out. */
+    yamd_box *last_child;
     yamd_box *next;
 };
 

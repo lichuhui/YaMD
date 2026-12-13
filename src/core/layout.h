@@ -1,0 +1,52 @@
+/* Block layout: Markdown nodes in, device-independent boxes out
+ * (docs/04 §4.4.5, docs/06 §6.5.4).
+ *
+ * This is the read-only path M3 delivers: a document is laid out into a column
+ * of blocks, each block into lines, each line into styled runs. Nothing here
+ * touches a window, a GPU or a font file, so the whole thing is testable in a
+ * plain process and its snapshots are reproducible.
+ *
+ * Scope so far: paragraphs and the inline content inside them. Every other
+ * block type is skipped (no box, no height) until its own case lands - a
+ * half-laid-out table would be worse than a missing one, because the height
+ * index and scroll anchoring would believe it.
+ */
+#ifndef YAMD_CORE_LAYOUT_H
+#define YAMD_CORE_LAYOUT_H
+
+#include <stddef.h>
+
+#include "core/display.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct yamd_md_document;
+
+typedef struct yamd_layout_options {
+    double width;       /* content width in points */
+    double font_size;   /* base font size in points */
+    double line_height; /* line box height as a multiple of font_size */
+    double block_gap;   /* vertical space between two blocks */
+} yamd_layout_options;
+
+/* Width 640, size 16, line height 1.6, gap 0. */
+void yamd_layout_options_init(yamd_layout_options *options);
+
+/* Lays out the document into a YAMD_BOX_COLUMN. Returns NULL when the document
+ * or the options are missing, or when an allocation fails; the caller frees the
+ * result with yamd_box_free. */
+yamd_box *yamd_layout_document(const struct yamd_md_document *doc,
+                               const yamd_layout_options *options);
+
+/* The text of one laid-out line, runs concatenated, with the trailing spaces a
+ * break dropped left out. Allocated with malloc; the caller frees it. Used by
+ * the tests to check break positions on the text rather than on the boxes. */
+char *yamd_layout_line_text(const yamd_box *line);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* YAMD_CORE_LAYOUT_H */

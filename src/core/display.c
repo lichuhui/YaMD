@@ -43,16 +43,15 @@ yamd_box *yamd_box_rule(double width, double thickness) {
 }
 
 void yamd_box_append(yamd_box *parent, yamd_box *child) {
-    yamd_box *last;
     if (!parent || !child) return;
     child->next = NULL;
     if (!parent->first_child) {
         parent->first_child = child;
+        parent->last_child = child;
         return;
     }
-    last = parent->first_child;
-    while (last->next) last = last->next;
-    last->next = child;
+    parent->last_child->next = child;
+    parent->last_child = child;
 }
 
 void yamd_box_free(yamd_box *box) {
@@ -98,6 +97,10 @@ const char *yamd_box_type_name(yamd_box_type type) {
     case YAMD_BOX_DIAGRAM_EDGE: return "diagram_edge";
     case YAMD_BOX_DIAGRAM_ACTOR: return "diagram_actor";
     case YAMD_BOX_DIAGRAM_MESSAGE: return "diagram_message";
+    case YAMD_BOX_COLUMN: return "column";
+    case YAMD_BOX_BLOCK: return "block";
+    case YAMD_BOX_LINE: return "line";
+    case YAMD_BOX_RUN: return "run";
     default: return "?";
     }
 }
