@@ -253,9 +253,9 @@ python tools/spec/typora_examples.py
    99 killed / 0 timeout）、`md_block.c` **100.0%**（371 候选，剔除 24 条等价后
    320 killed / 27 timeout）、`md_inline.c` **100.0%**（191 候选，剔除 12 条等价后
    162 killed / 17 timeout）。三文件计分口径合计 **100.0%**（625 计分 / 581 killed /
-   44 timeout，剔除 43 条等价），严格口径 **87.0%**。三条旧旁路守卫由路由观测量
-   与区域跨度收掉（本轮五个真缺口是 `md.c:565`、`594` 三个臂、`722`），做法记在
-   [m2-coverage.md](m2-coverage.md)。
+   44 timeout，剔除 43 条等价），严格口径 **87.0%**。本轮五个真缺口是
+   `md.c:565` 的落空分支、`594` 的 `>=`/`<=`/`&&` 三个臂、`722` 的 `||`，
+   都由新加的用例与路由观测码收掉，做法记在 [m2-coverage.md](m2-coverage.md)。
 4. 8 个未跟踪的 M7 文件（`diag.*`、`display.*`、`math.*`、`suite_vis.c`、
    `branch_gaps.py`）不属于本轮范围，去向待定，暂不提交。
 5. 变异存活判定靠“113 例差分语料 + 白盒探针站点 + 更新观测量（路由码、区域跨度）”，
