@@ -1539,3 +1539,55 @@ int md_test_inline_guard_site(int site) {
     yamd_md_free(doc);
     return rc;
 }
+
+/* ---- second batch of inline guard probes (see md_internal.h) ----
+ *
+ * The scanners below read c->text[i] only while i < c->len, so the guards at
+ * `i >= c->len` can only be told apart when the caller looks at the byte just
+ * past the slice. These sites hand the scanner a buffer whose first byte past
+ * c->len is exactly the character the next test would accept. */
+
+int md_test_inline_guard_site2(int site) {
+    yamd_md_options options;
+    yamd_md_document *doc;
+    md_parser p;
+    md_inline c;
+    size_t end = 0;
+    char *url = NULL;
+    int rc = -1;
+
+    md_test_fail_alloc_after(-1);
+    yamd_md_options_typora(&options);
+    doc = yamd_md_parse("", 0, &options);
+    if (!doc) return rc;
+    memset(&p, 0, sizeof p);
+    p.doc = doc;
+    memset(&c, 0, sizeof c);
+    c.p = &p;
+    c.block = doc->root;
+    yamd_md_buf_init(&c.buf);
+
+    switch (site) {
+    case 1:
+        /* URI autolink：pos 指向切片最后一个字节，切片外是字母。 */
+        c.text = "<@a>";
+        c.len = 1;
+        c.pos = 0;
+        rc = md_scan_uri_autolink(&c, &end, &url);
+        break;
+    case 2:
+        /* email autolink：首字符不是合法 local 字符，必须拒绝。 */
+        c.text = "<@a>";
+        c.len = 4;
+        c.pos = 0;
+        rc = md_scan_email_autolink(&c, &end, &url);
+        break;
+    default:
+        rc = -1;
+        break;
+    }
+
+    yamd_md_buf_free(&c.buf);
+    yamd_md_free(doc);
+    return rc;
+}

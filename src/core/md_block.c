@@ -1933,3 +1933,138 @@ int md_test_can_contain(int parent, int child) {
 }
 
 
+
+/* ---- second batch of white-box probes (see md_internal.h) ----
+ *
+ * Each site drives one scanner into the state its defensive guard exists for:
+ * an empty slice whose first byte past the end is the very character the
+ * scanner is looking for, a node with fewer cells than the table declares, and
+ * so on. The public parser can never reach those states, so the return value
+ * is the only thing that separates the guarded path from the unguarded one. */
+
+int md_test_block_guard_site2(int site) {
+    static const md_seg gap_segs[] = { { 0, 10, 2 }, { 3, 20, 2 } };
+    yamd_md_document *doc;
+    md_parser p;
+    const yamd_md_node *container;
+    md_list_data data;
+    int rc = -1;
+
+    md_test_fail_alloc_after(-1);
+    md_test_fail_realloc_after(-1);
+    memset(&data, 0, sizeof data);
+
+    switch (site) {
+    case 1: /* 围栏代码：空行，切片后第一个字节是反引号 */
+        doc = yamd_md_parse("```\n", 4, NULL);
+        if (!doc) return rc;
+        p = md_test_probe_parser(doc, 0, 0, 1);
+        rc = md_start_fenced_code(&p);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    case 2: /* 分隔线：空行，切片后第一个字节是 '*' */
+        doc = yamd_md_parse("***\n", 4, NULL);
+        if (!doc) return rc;
+        p = md_test_probe_parser(doc, 0, 0, 1);
+        rc = md_start_thematic_break(&p);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    case 3: /* setext：空行，容器是段落，切片后第一个字节是 '=' */
+        doc = yamd_md_parse("a\n\n", 3, NULL);
+        if (!doc) return rc;
+        container = doc->root->first_child;
+        if (!container) {
+            yamd_md_free(doc);
+            return rc;
+        }
+        p = md_test_probe_parser(doc, 2, 2, 3);
+        p.next_nonspace = 2;
+        rc = md_start_setext_heading(&p, (yamd_md_node *)container);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    case 4: /* 列表标记：空行，切片后第一个字节是 '-' */
+        doc = yamd_md_parse("-\n", 2, NULL);
+        if (!doc) return rc;
+        p = md_test_probe_parser(doc, 0, 0, 1);
+        rc = md_scan_list_marker(&p, &data);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    case 5: /* md_maybe_special：行内没有字节，peek 返回 -1 */
+        doc = yamd_md_parse("\n", 1, NULL);
+        if (!doc) return rc;
+        p = md_test_probe_parser(doc, 0, 0, 1);
+        rc = md_maybe_special(&p);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    case 6: {
+        /* 有序标记 "2." 落在已有段落里：起始值不是 1，必须撤销并返回 0。 */
+        yamd_md_options options;
+        yamd_md_options_init(&options);
+        doc = yamd_md_parse("p\n\n2. x\n", 9, &options);
+        if (!doc) return rc;
+        container = doc->root->first_child;
+        if (!container) {
+            yamd_md_free(doc);
+            return rc;
+        }
+        p = md_test_probe_parser(doc, 3, 7, 9);
+        p.next_nonspace = 3;
+        p.pos = 3;
+        rc = md_start_list_item(&p, (yamd_md_node *)container);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    }
+    case 7: {
+        /* 空行上跑完一整行处理：pos == line_end 且 blank == 0，不能凭空建段落。 */
+        yamd_md_node *tip;
+        doc = yamd_md_parse("", 0, NULL);
+        if (!doc) return rc;
+        p = md_test_probe_parser(doc, 0, 0, 1);
+        p.blank = 0;
+        p.pos = 0;
+        md_process_line(&p, 0, 0, 1);
+        tip = p.tip;
+        rc = (int)tip->type;
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    }
+    case 8:
+        /* 段映射：raw 落在第一段内部，而后面还有段。 */
+        return (int)md_raw_to_source(gap_segs, 2, 1, 0);
+    case 9:
+        /* 开标签：空白跑到切片末尾，切片外正好是 '>'。 */
+        return (int)md_scan_open_tag("<a >", 3, 0);
+    case 10: {
+        /* 表头内容只有 1 个字节（公共路径不可能短于 2），下一行是合法分隔行。 */
+        yamd_md_options options;
+        yamd_md_options_gfm(&options);
+        doc = yamd_md_parse("|-|\n\n", 5, &options);
+        if (!doc) return rc;
+        container = doc->root->first_child;
+        if (!container) {
+            yamd_md_free(doc);
+            return rc;
+        }
+        p = md_test_probe_parser(doc, 0, 3, 4);
+        p.next_nonspace = 0;
+        if (!yamd_md_buf_append(&p.content, "x", 1)) {
+            yamd_md_buf_free(&p.content);
+            yamd_md_free(doc);
+            return rc;
+        }
+        rc = md_start_table(&p, (yamd_md_node *)container);
+        yamd_md_buf_free(&p.content);
+        yamd_md_free(doc);
+        return rc;
+    }
+    default:
+        return -1;
+    }
+}

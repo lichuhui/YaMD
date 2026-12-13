@@ -674,7 +674,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
 
     /* Features with document-wide numbering or metadata need a full pass. */
     if (doc->options.toc || doc->options.footnotes || doc->options.front_matter) {
-        return md_full_reparse(doc, text, len);
+        return md_test_route(MD_ROUTE_GLOBAL, doc, text, len);
     }
     if (old_len < 1024 || !doc->root || !doc->root->first_child || doc->truncated) {
         return md_test_route(MD_ROUTE_TRUNCATED, doc, text, len);
@@ -730,7 +730,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             if (t == YAMD_MD_CODE_BLOCK || t == YAMD_MD_HTML_BLOCK || t == YAMD_MD_TABLE ||
                 t == YAMD_MD_MATH_BLOCK || t == YAMD_MD_DIAGRAM_BLOCK ||
                 t == YAMD_MD_FRONT_MATTER || t == YAMD_MD_FOOTNOTE_DEF) {
-                return md_full_reparse(doc, text, len);
+                return md_test_route(MD_ROUTE_BLOCK, doc, text, len);
             }
             if (scan == last) break;
         }
@@ -738,7 +738,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     region_start = first->start;
     while (region_start > 0 && doc->source[region_start - 1] != '\n') region_start--;
     region_end = last == doc->root->last_child ? old_len : last->end;
-    if (region_end - region_start > (2u << 20)) return md_full_reparse(doc, text, len);
+    if (region_end - region_start > (2u << 20)) return md_test_route(MD_ROUTE_REGION, doc, text, len);
 
     if (region_end < edit_end) return md_full_reparse(doc, text, len);
     new_start = region_start;

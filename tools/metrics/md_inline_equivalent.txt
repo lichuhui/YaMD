@@ -1,186 +1,139 @@
 # md_inline.c / md.c / md_block.c 的已知等价变异（不计入变异得分分母）。
 #
-# 这些变异只改变失败返回或依赖未初始化输出，正常输入没有可观测差异；
-# 详见 docs/verification/m2-coverage.md 的“链接/autolink 边界”与
-# “md.c / md_block.c 剩余存活变异”分析。
+# 判定顺序：先看变异绕过后“产出的树/HTML 是否会变”（113 例差分语料 + 18 组定向
+# 编辑 + 60 次定向构造），再看“守卫本身是否可观测”（路由观测量、白盒探针），
+# 两条都不成立才登记等价。每条后面的括号是判定依据。
+#
+# 本轮把 14 条原先登记的站点用观测量/探针杀掉了（md.c 7 条路由旁路守卫、
+# md_block.c 6 条空行守卫、md_inline.c 1 条切片用尽守卫），它们已从本清单移除；
+# 剩下 44 条都是“两臂对任何可达输入必然给出同一结果”的站点。
+
+# ---- md_inline.c：切片边界（12 条）----
+#   596  URI autolink 的 `i >= len`：切片用尽后循环也受 len 约束，守卫换成 `>`
+#        后仍停在同一个 return 0；只有 `return 1` 变体能被探针看到（已杀）。
+#        同一行的 `return 0 -> 1` 已从清单移除。
+#   638  email autolink 的第一道边界：首字符非法时后续循环必然再拒绝一次，
+#        所以 `>= -> >` 不可观测；`|| -> &&` 走的路径最后仍返回 0（滑到循环里的
+#        非法字符检查）。删掉 `md_is_email_local` 判定才可能造出差异。
 md_inline.c:596:10:>=->>
-md_inline.c:596:21:return 0;->return 1;
 md_inline.c:638:10:>=->>
 md_inline.c:638:20:||->&&
-md_inline.c:491:40:return 0;->return 1;
-md_inline.c:1131:12:<=-><
-md_inline.c:1131:20:return 0;->return 1;
 
-# HTML tag scanner: EOF after whitespace/attribute/quote still falls through to
-# the next loop's i >= len guard, so the >= -> > mutation remains unobservable.
+#   HTML 标签扫描器：空白/属性/引号跑到切片末尾时，下一轮循环开头的
+#   `i >= len` 仍然拦住（714/718 绕过后都落回 694 这一道），三个 `>= -> >`
+#   在两臂上都返回 0。
 md_inline.c:694:14:>=->>
 md_inline.c:714:22:>=->>
 md_inline.c:718:26:>=->>
 
-# Defensive bounds where both arms produce the same result, so the mutation is
-# unobservable through the public parse/render surface:
-#   1040 md_entity_name_valid's empty-name guard: when start >= end the '#'
-#         branch is unreachable (a '#' at start would have advanced the scan),
-#         so falling through still ends in md_entity_lookup(..., 0) == NULL.
-#   223  md_handle_emoji's 64-char name bound: no emoji name is 64 chars, and a
-#         64-char run followed by ':' yields name_len 64 (lookup fails) or 63
-#         (still fails) identically under < and <=.
-#   741  md_find_text's early-out: n is never 0, and when from + n > len the
-#         scan loop is empty and the function returns 0 at the end anyway.
+#   491  999 字符标签上界的 `return 0`：越界后 *_end/*_after 未写，调用方在
+#        该分支只关心“没找到标签”，两条返回路径都让标签退化成普通文本。
+md_inline.c:491:40:return 0;->return 1;
+
+#   1131 autolink 收尾的 `end <= pos`：`<` 让 end == pos 时后面 md_autolink_trim
+#        与各分支对空区间都返回 0；`return 1` 的调用方只在 rc 为真时取 url，
+#        而 url 为 NULL，同样退化成纯文本。
+md_inline.c:1131:12:<=-><
+md_inline.c:1131:20:return 0;->return 1;
+
+#   1040 实体名判定的空名守卫：start >= end 时 '#' 分支不可达（'#' 在 start
+#        处会先被扫描推进），落到 md_entity_lookup(..., 0) 一样是 NULL。
 md_inline.c:1040:14:>=->>
+
+#   223  Emoji 名的 64 字符上界：不存在 64 字符的条目，64/65 两个长度都查不到，
+#        `<` 与 `<=` 都退回原文。
 md_inline.c:223:35:<=-><
+
+#   741  md_find_text 的早退：n 永不为 0，from + n > len 时后面的扫描循环体为空。
 md_inline.c:741:15:||->&&
 
-# ---- md.c (removed early: failure returns and grow paths) ----
-#   138  snprintf("%u") of an unsigned int writes at most 10 digits into a
-#        16-byte buffer, so n < 0 never happens; the arm is unreachable.
-#   837  new_count is counted by walking the very list this loop walks, so `n`
-#        cannot become NULL before k reaches new_count; `&&` and `||` agree on
-#        every reachable iteration count.
-#   842  md_shift_node(child, 0) rewrites each range with the same value, and
-#        an empty `after` chain makes the loop body dead, so both arms are
-#        no-ops for the two cases where they differ.
+# ---- md.c：文档级状态与区域选择（9 条）----
+#   138  md_buf_put_uint 的 `n < 0`：`%u` 进 16 字节缓冲最多写 10 位，snprintf
+#        不返回负数，这一臂不可达。
+#   837  top_blocks 回填循环的 `&&`：new_count 与 n 来自同一次链遍历，n 不可能
+#        先变 NULL；`||` 只会让同一批写入多跑一次空指针解引用，不可达。
+#   842  `after && delta != 0`：delta 为 0 时 md_shift_node 是恒等，after 为空时
+#        循环体是空的，两臂在这两种情况下都没有副作用。
 md.c:138:15:return 0;->return 1;
 md.c:837:34:&&->||
 md.c:842:14:&&->||
 
-# ---- md.c (incremental update) ----
-# Region selection: every region starts on a line boundary and ends on a
-# top-level block boundary, so each block inside it is parsed from its own first
-# line. Document-wide state (toc anchors, footnote numbering, front matter) is
-# still forced to a full parse by 676 and by the block-type guard at 730-732.
-# Evidence: the 113-case differential corpus (.box-agent-scratch/diffcase.txt,
-# driven by mddiff.exe) plus ~60 targeted edits produced byte-identical trees
-# and HTML for every mutant below.
-#   448  the mutated first term `!heading && heading->anchor` is a constant
-#        false (heading is never NULL here, and dereferencing it would be UB
-#        anyway), so the condition collapses to `|| !toc`, exactly the original;
-#        the dropped `heading->anchor` test cannot fire because md_walk_inlines
-#        visits each heading once.
-#   676  (second ||) with only one of footnotes/front_matter enabled the
-#        incremental path is taken, but a region that touches a footnote def or
-#        the front matter is sent back to md_full_reparse by 732, and any other
-#        edit is block-local: footnote numbers are derived at render time and
-#        the front matter only matters at offset 0, which is inside the region
-#        for every edit that can change it.
-#   679  (first ||) for old_len < 1024 the only effect is taking the region
-#        path; (second ||) `!doc->root` is never true, so the mutated term is
-#        constant false and the dropped `!first_child` test is already covered
-#        by `top_blocks == NULL || top_count == 0` on the next line.
-#   686  the insertion branch points at the block *after* the edit and the
-#        replacement branch at the block containing it; because delta != 0 for
-#        a real insertion, both then expand by one neighbour, so both regions
-#        contain the edited block.
-#   701  `<` only adds a block that ends exactly at edit_start; re-parsing an
-#        unchanged whole block is idempotent.
-#   716  the mutated condition only widens the region: for an insertion
-#        first_idx is the following block, so `start > block.start` is false and
-#        the expansion still runs.
-#   717  `first_idx != last_idx` can only make the expansion fire, never skip
-#        it.
-#   724  first/last are entries of top_blocks, which only ever holds non-NULL
-#        nodes, so `!first && !last` is as false as `!first || !last`.
-#   730-732  the scan only picks full reparse vs the region path. Code, HTML,
-#        math and diagram blocks are block-local (re-parsing the whole block
-#        yields the same node); front matter and footnote defs are
-#        document-wide but only reachable with their option on, which 676
-#        already forces to a full parse.
+#   448  `!heading || heading->anchor || !toc` 的第一个 `||`：heading 永不为
+#        NULL，`!heading && heading->anchor` 恒为 false，等于原式；heading 只被
+#        md_walk_inlines 访问一次，anchor 在该时刻必为 NULL。
+#   701  `top_blocks[mid]->end <= edit_start` 的 `<=`：多选中的那一块整块
+#        重解析是幂等的；而且编辑起点正好落在块尾时，region_end < edit_end
+#        会让两种写法都回退全量（743 行）。
+#   716  区域扩张条件的 `delta == 0`：改成 `!=` 只影响“扩不扩邻居”，扩张只会
+#        把一个整块放进区域，重解析幂等，树与路由都不变。
+#   717  `first_idx == last_idx` 同上：`!=` 只会让扩张多触发一次。
+#   724  `!first || !last`：两者都是 top_blocks 的元素，数组里只有非空节点，
+#        改成 `&&` 与 `||` 都为 false，不可达。
+#   732  `t == FRONT_MATTER || t == FOOTNOTE_DEF`：前者在 front_matter 选项打开
+#        时已被 676 强制全量，后者在 footnotes 选项打开时同样被 676 接走，
+#        因此这一臂永远到不了；`&&` 不可观测。
 md.c:448:17:||->&&
-md.c:676:51:||->&&
-md.c:679:23:||->&&
-md.c:679:37:||->&&
-md.c:686:23:==->!=
 md.c:701:46:<=-><
 md.c:716:20:==->!=
 md.c:717:70:==->!=
 md.c:724:15:||->&&
-md.c:730:89:||->&&
-md.c:731:40:||->&&
-md.c:731:70:||->&&
 md.c:732:42:||->&&
 
-# ---- md_block.c (segment mapping and table/link scanners) ----
-#   208  `continue` and falling through to the next iteration differ only in
-#        which of two expressions is evaluated; at the segment where
-#        raw == end the next segment starts at the same raw offset, and on the
-#        final segment both paths return the same src_start + len.
-#   563  the enclosing for(;;) re-checks `i >= end` before reading src[i], so
-#   567  removing either inner check cannot let the scan read past the slice;
-#        every follow-up path returns 0 for the same inputs (the one read that
-#        moves past `end` lands on the buffer's own '\n' or NUL).
-#   308  raw and raw_len come from the same flushed line buffer: raw == NULL
-#        always means raw_len == 0, so the loop is empty under both arms.
-#   1207 (first ||) the content buffer's pointer and length are set together, so
-#        a NULL data pointer always comes with len == 0.
-#   1209 md_start_table runs right after a line completed, so p->content always
-#        ends with that line's '\n'; the first operand is true and the two arms
-#        select the same branch.
-#   1345 the digit run can only be 1..9 long here: the scan starts on a digit
-#        and stops after 9, so both comparisons are false and the function never
-#        returns through this line.
+# ---- md_block.c：段映射、扫描器与表格（23 条）----
+#   208  `raw == end && i + 1 < seg_count` 的 `&&`：走到这一行时必有 raw >= end，
+#        因此 raw == end 成立时两臂都 continue（i+1 < seg_count 也为真），
+#        不成立时两臂都往下走；探针用 raw 落在段内会提前在上一分支返回。
+#   563  md_scan_open_tag 的内层 EOF 检查：外层 for(;;) 下一轮开头还会检查
+#   567  i >= end，且越过 end 的那一字节是缓冲区的 '\n' 或 NUL，后续判定都拒绝。
+#   308  `raw && raw_len`：raw/raw_len 由 md_finalize 从同一缓冲区取得，
+#        raw == NULL 必伴随 raw_len == 0，改成 `||` 后循环体仍为空。
+#   1207 表头缓冲的 `||` 与 `return 0`：content.len < 2 的状态在公共路径上不出现
+#        （每行至少写入“字节 + \n”），探针能构造出来但后续分隔行判定仍返回 0
+#        （1 字节的表头与任何合法分隔行的列数都对不上）。
+#   1209 `header_len > 0 && data[header_len-1] == 10`：能走到这里时
+#        content.len >= 2，header_len 恒大于 0，两臂等价。
+#   1345 有序列表标记的位数守卫：扫描从数字开始且循环封顶 9 位，
+#        digits 必在 1..9 之间，`< 1` 与 `> 9` 两个条件都不可达。
+#   301  对齐数组清零的 `c < columns && c < MAX`：columns 不超过 MAX，
+#        第二个条件恒真，改成 `||` 只是把数组剩余槽位也清零，没人读。
+#   304  对齐回填的 `c < columns && cell`：表头行总是恰好 columns 个单元格
+#        （列数不一致在 1217 就被拒了），cell 变空时 c 必已到 columns；
+#        手工造“单元格少于列数”的树会让 md_finalize 在别处先崩，探针无法只用
+#        返回值表达差异。
+#   884  `i >= end`：空行时切片外那一字节即使内容是围栏字符，围栏计数循环以
+#   927  end 为上界，count 仍为 0，随后 `count < 3` 拒绝；`return 0 -> 1` 变体
+#   1249 已在探针里杀掉。
+#   1027 分隔行里 `n == 0`：含竖线的行至少拆出一格，不为 0。
+#   1131 md_split_cells 恒返回 1，`if (!...) return 0` 的循环体是死代码。
+#   1278 `seg.raw_start + seg.len <= consumed`：差一个等号只影响零长度段的保留，
+#        setext 多行标题 + 代码段/链接段的用例逐字节一致。
+#   1435 任务标记后的空格检查：pos == line_end 时 md_advance_offset 自身以
+#        `pos < line_end` 为前提，绕过去也只是空调用。
+#   1556 `pos < line_end && !blank`：md_process_line 在入口把 blank 置 0，
+#        但空行会在 md_find_next_nonspace 里被重新标记，等号两边同时为假。
+#   1571 md_walk_inlines 的跳过集合：表格单元格在构行时已经做过行内解析，
+#   1572 front matter / toc / math / diagram 没有段落或标题子节点，递归进去
+#        也解析不出任何东西。
 md_block.c:208:23:&&->||
 md_block.c:563:22:>=->>
 md_block.c:567:26:>=->>
 md_block.c:308:16:&&->||
 md_block.c:1207:25:||->&&
+md_block.c:1207:48:return 0;->return 1;
 md_block.c:1209:23:&&->||
 md_block.c:1345:23:||->&&
 md_block.c:1345:38:return 0;->return 1;
-
-# ---- md_block.c (scanners and table/list continuations) ----
-#   301  node->columns never exceeds MD_TABLE_MAX_COLUMNS (the delimiter row is
-#        split with that cap), so `||` only zeroes unused alignment slots.
-#   304  the header row is created with exactly `columns` cells (any other
-#        count is rejected at 1217), so `cell` becomes NULL exactly when c
-#        reaches columns under both arms.
-#   884  `i >= end` is only reachable on a line with no bytes left (a blank
-#   927  line); the byte at end is '\n' (or NUL at EOF), which no fence or
-#   1249 marker test accepts, so both arms return 0.  The `return 1` variants
-#        would need a blank line to reach a block start, and the line loop
-#        breaks out on `!md_maybe_special` before trying any start.
-#   1332 same: src[end] is '\n', neither a bullet nor a digit.
-#   1458 `c < 0` means the line has no bytes; returning 1 only makes
-#        md_try_starts run, and every start rejects a zero-byte line.
-#   1027 a row containing a pipe always yields at least one cell, so n == 0
-#        cannot happen.
-#   1131 md_split_cells returns 1 on every path: the `if (!...)` body is dead.
-#   1207 (second ||) a paragraph's content always holds at least one complete
-#        line plus its '\n' when a new line is processed, so the NULL/short
-#        buffer state that would make `return 1` differ never occurs.
-#   1278 keeping a zero-length segment changes neither md_raw_to_source (the
-#        empty raw range falls into the `raw == end && i + 1 < seg_count`
-#        branch) nor the source ranges (multi-line setext cases with code and
-#        link spans are byte-identical).
-#   1403 the guard restores pos/column/partial-tab, so returning 1 only tells
-#        the caller "no block started"; the caller's line handling depends on
-#        pos and next_nonspace, which are the same as for 0.
-#   1435 at pos >= line_end the byte that would be read is '\n', never a space
-#        or tab.
-#   1556 pos has already been advanced to next_nonspace on every path that
-#        reaches this line, so `blank` implies pos == line_end and both arms
-#        are false together.
-#   1571 table cells are inlined when the row is built and front matter, toc,
-#   1572 math and diagram blocks have no PARAGRAPH/HEADING/FOOTNOTE_DEF
-#        descendants, so recursing instead of skipping parses nothing twice.
 md_block.c:301:46:&&->||
 md_block.c:304:50:&&->||
 md_block.c:884:10:>=->>
-md_block.c:884:18:return 0;->return 1;
 md_block.c:927:10:>=->>
-md_block.c:927:26:return 0;->return 1;
 md_block.c:1249:10:>=->>
-md_block.c:1249:26:return 0;->return 1;
-md_block.c:1332:28:>=->>
-md_block.c:1458:15:return 0;->return 1;
 md_block.c:1027:16:return 0;->return 1;
 md_block.c:1131:77:return 0;->return 1;
-md_block.c:1207:48:return 0;->return 1;
 md_block.c:1278:40:<=-><
-md_block.c:1403:8:return 0;->return 1;
 md_block.c:1435:37:&&->||
 md_block.c:1556:40:&&->||
 md_block.c:1571:41:||->&&
 md_block.c:1571:80:||->&&
 md_block.c:1572:39:||->&&
 md_block.c:1572:76:||->&&
-

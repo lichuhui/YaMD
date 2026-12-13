@@ -97,11 +97,12 @@ print(sum(1 for f in m.FILES for (ln, col, old, new) in m.candidates(m.ROOT / f)
 PY
 ```
 
-当前基线（`mutation-final3.jsonl` 加上两个站点单点复验的
-`mutation-md-route.jsonl`，合并成 `mutation-final4.jsonl`）：`md.c` 100.0%
-（109 计分 / 108 killed / 0 survived / 1 timeout，另 16 条等价）、`md_block.c`
-100.0%（340 / 313 / 0 / 27，另 29 条等价）、`md_inline.c` 100.0%（178 / 161 / 0 / 17，
-另 13 条等价），三文件计分口径 100.0%、严格口径 91.5%，`yamd_tests` 108/5765 全通过。
+当前基线（`mutation-final3` + `mutation-md-route2` + `mutation-md-bypass2` +
+`mutation-block-guard2c` + `mutation-inline-guard2b` 合并成 `mutation-final5.jsonl`）：
+`md.c` 100.0%（116 计分 / 115 killed / 0 survived / 1 timeout，另 9 条等价）、
+`md_block.c` 100.0%（346 / 319 / 0 / 27，另 23 条等价）、`md_inline.c` 100.0%
+（179 / 162 / 0 / 17，另 12 条等价），三文件计分口径 100.0%、严格口径 93.6%，
+`yamd_tests` 111/5814 全通过。
 
 最后两条 `md.c` 守卫（`679:64`、`712:26`）是**单点复验**收掉的，没有重跑整批：
 改动没有动任何已有行，站点键（`文件:行:列:算子->算子`）全部保持不变，所以

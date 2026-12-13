@@ -25,6 +25,8 @@ int md_test_inline_guard_site(int site);
  * slice ends that land exactly on a guard, segment-to-source mapping at a gap,
  * and the grow failures inside md_add_line and the table segment array. */
 int md_test_block_guard_site(int site);
+int md_test_block_guard_site2(int site);
+int md_test_inline_guard_site2(int site);
 
 /* Test-only white-box view of the container/child predicate, so the type range
  * edges (BLOCK_QUOTE..TABLE_CELL) can be checked pair by pair. */
@@ -51,9 +53,12 @@ void *md_test_realloc(void *ptr, size_t size);
  *   md_test_route_reset()     forget the previous route
  *   md_test_route(code, ...)  record `code` and re-parse the document in full
  *   md_test_update_route()    the code recorded by the last update */
-#define MD_ROUTE_NONE 0      /* no classified fallback: incremental, or another guard */
+#define MD_ROUTE_NONE 0      /* no classified fallback: incremental, or an unclassified one */
 #define MD_ROUTE_TRUNCATED 1 /* full: truncated / shorter than 1 KiB / no top blocks */
 #define MD_ROUTE_PAST_END 2  /* full: the edit starts past the last top-level block */
+#define MD_ROUTE_GLOBAL 3    /* full: toc / footnote / front-matter options are on */
+#define MD_ROUTE_BLOCK 4     /* full: the region holds a code/html/table/math/etc block */
+#define MD_ROUTE_REGION 5    /* full: the region is larger than the 2 MiB cap */
 void md_test_route_reset(void);
 int md_test_route(int code, yamd_md_document *doc, const char *text, size_t len);
 int md_test_update_route(void);
