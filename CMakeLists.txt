@@ -108,6 +108,7 @@ add_library(yamd_core STATIC
     src/core/md_ref.c
     src/core/md_html.c
     src/core/display.c
+    src/core/model.c
     src/core/font.c
     src/core/font_file.c
     src/core/font_chain.c

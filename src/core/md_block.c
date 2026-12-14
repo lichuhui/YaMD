@@ -347,6 +347,13 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
         break;
     }
     p->seg_count = 0;
+    /* A fenced code block's closing fence belongs to the block. The block loop
+     * records where the fence ended when it closed the block, but the line
+     * accumulator had already stopped at the fence's first byte, so without
+     * this the last three bytes of every fenced block would have no owner: a
+     * caret could never reach them (docs/04 §4.4.3 - a node's range includes
+     * its markers). */
+    if (node->fence_close_end > node->end) node->end = node->fence_close_end;
     if (node->first_child && node->end < node->last_child->end) {
         node->end = node->last_child->end;
     }
