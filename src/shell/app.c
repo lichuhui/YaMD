@@ -118,6 +118,19 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             }
             return 1;
         }
+        /* Left and right in the rendered view move between the places a caret
+         * can be *seen*: one character inside a run, and the next run's edge
+         * across the bytes the rendered state hides (a bold word's stars, a
+         * heading's hashes, a table's pipes). Four presses for four invisible
+         * bytes is not editing, it is walking through the source. */
+        if (app->shell.render &&
+            (ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT)) {
+            size_t at = app->doc.caret;
+            if (yamd_doc_view_step(&app->shell.view, app->doc.caret,
+                                   ev->key == YAMD_UI_KEY_RIGHT ? 1 : -1, &at) == 0)
+                app->doc.caret = app->doc.anchor = at;
+            return 1;
+        }
         if (yamd_editor_key(&app->doc, (yamd_ui_key)ev->key, ev->ctrl, ev->shift, ev->alt)) {
             yamd_app_title(app);
             return 1;

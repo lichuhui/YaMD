@@ -1743,8 +1743,11 @@ int yamd_md_ensure_inlines(yamd_md_document *doc, yamd_md_node *node) {
     yamd_md_buf_init(&parser.content);
     /* `node` may be the leaf that is pending (a paragraph asked for on its own),
      * in which case the walk below would only look at children that do not
-     * exist yet. */
+     * exist yet. A table is the same shape of problem from the other side: its
+     * text lives in its *cells*, not in its children the way a paragraph's does,
+     * so walking from the table would walk rows and never reach a cell's text. */
     if (node->inlines_pending) (void)md_parse_leaf_inlines(&parser, node);
+    else if (node->type == YAMD_MD_TABLE) md_walk_table_inlines(&parser, node);
     else md_walk_inlines(&parser, node);
     yamd_md_buf_free(&parser.content);
     free(parser.segs);

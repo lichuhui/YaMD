@@ -171,6 +171,18 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset);
  * the document), -1 when there is no index or the caret has no box yet. */
 int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *out);
 
+/* One step of the caret through the rendered state: the next place a caret can
+ * sit to the right (`dir` > 0) or to the left.
+ *
+ * Inside a run that is one character; across the bytes between two runs - the
+ * markers the rendered state hides, `**`, `#`, a table's `|` - it is the next
+ * run's edge, so a reader moving right through a bold word or across a table
+ * cell does not have to press the key four times for four invisible bytes.
+ *
+ * Returns 0 with *out filled, 1 when there is nowhere to go (either end), -1
+ * when there is no index. */
+int yamd_doc_view_step(yamd_doc_view *view, size_t offset, int dir, size_t *out);
+
 /* The box of a top-level block, or NULL when it is outside the kept range. */
 const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);
 

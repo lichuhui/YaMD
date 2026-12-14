@@ -581,6 +581,69 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
     return 0;
 }
 
+/* The smallest run start greater than `offset`, or the largest run end smaller
+ * than it - across every block in the visible range, because a step from the
+ * last run of one block goes to the first run of the next. */
+static void step_walk(const yamd_box *box, size_t offset, int dir, size_t *best, int *found) {
+    const yamd_box *child;
+    size_t at;
+
+    if (!box) return;
+    if (box->type == YAMD_BOX_RUN && box->text && box->src_end > box->src_start) {
+        at = dir > 0 ? box->src_start : box->src_end;
+        if (dir > 0 ? at > offset : at < offset) {
+            if (!*found || (dir > 0 ? at < *best : at > *best)) {
+                *best = at;
+                *found = 1;
+            }
+        }
+    }
+    for (child = box->first_child; child; child = child->next)
+        step_walk(child, offset, dir, best, found);
+}
+
+int yamd_doc_view_step(yamd_doc_view *view, size_t offset, int dir, size_t *out) {
+    int first = 0, last = 0, i, found = 0;
+    size_t best = 0;
+    int index;
+    const yamd_box *box;
+
+    if (!view || !view->lazy || !out || dir == 0) return -1;
+    /* Inside a run the step is a character: the run's text is the decoding of
+     * its bytes, so one grapheme in is one grapheme's worth of source. */
+    index = yamd_doc_view_block_at(view, offset);
+    if (index >= 0) {
+        box = yamd_lazy_block_box(view->lazy, index);
+        if (box) {
+            double rx = 0.0, ry = 0.0, rh = 0.0;
+            const yamd_box *run = caret_find_run(box, 0.0, 0.0, offset, &rx, &ry, &rh);
+            if (run) {
+                size_t len = strlen(run->text);
+                size_t at = offset > run->src_start ? offset - run->src_start : 0;
+                if (at < len) {
+                    size_t next = dir > 0 ? yamd_grapheme_next(run->text, len, at)
+                                          : yamd_grapheme_prev(run->text, len, at);
+                    if (dir > 0 ? next > at : next < at) {
+                        *out = run->src_start + next;
+                        if (*out > run->src_end) *out = run->src_end;
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    /* Otherwise the step is the next run's edge: this is what skips the markers
+     * the reader cannot see. */
+    yamd_lazy_visible_range(view->lazy, &first, &last);
+    for (i = first; i < last; i++) {
+        const yamd_box *b = yamd_lazy_block_box(view->lazy, i);
+        if (b) step_walk(b, offset, dir, &best, &found);
+    }
+    if (!found) return 1;
+    *out = best;
+    return 0;
+}
+
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y) {
     if (!view) return -1;
     view->requested_scroll = y;

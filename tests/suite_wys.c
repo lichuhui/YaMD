@@ -1034,6 +1034,14 @@ static void case_move_line(void) {
     YAMD_CHECK_NEAR(y1 - y0, step, 0.51);
     YAMD_CHECK_NEAR(x1, x0, 0.01);
 
+    /* Up from the first line of the document: nothing above, and the caret does
+     * not wander to the end of the line or to another block. */
+    {
+        size_t same = 0;
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, 0, -1, &same), 1);
+        YAMD_CHECK_INT((int)same, 0);
+    }
+
     /* Back up: the goal column (0) takes it to the first character again. */
     YAMD_CHECK_INT(yamd_doc_view_move_line(&view, at, -1, &at), 0);
     YAMD_CHECK_INT((int)at, 0);

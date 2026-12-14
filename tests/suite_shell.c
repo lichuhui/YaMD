@@ -1180,6 +1180,92 @@ static void case_render_line_keys(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-SHELL-017: editing a table in the view the window opens on. Three things
+ * have to be true at once - the cells have text at all, the caret can stand in
+ * one, and the keys step between the places a caret can be seen instead of
+ * through the pipes. */
+static void case_table_edit(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+    size_t cell_c = 22;
+    double x = 0.0, y = 0.0, h = 0.0;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(app.shell.render, 1);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+
+    /* The cells have text: before the fix that made tables parse under
+     * `defer_inlines`, every cell was empty and this returned "nowhere to sit". */
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 2, &x, &y, &h), 0);
+    YAMD_CHECK(x > 24.0);
+    YAMD_CHECK(h > 0.0);
+
+    /* Right walks what the reader sees: "a", the space, then the next cell's
+     * "b" - two presses, not four. */
+    {
+        const size_t want[] = { 3, 6, 7, 22 };
+        for (i = 0; i < (int)(sizeof want / sizeof want[0]); i++) {
+            cui_input_key(yamd_ui_ctx(ui), CUI_KEY_RIGHT, true, 0);
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+            if (app.doc.caret != want[i])
+                yamd_test_note("right %d: caret %u, wanted %u", i, (unsigned)app.doc.caret,
+                               (unsigned)want[i]);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)want[i]);
+        }
+    }
+
+    /* Down keeps the cell, up comes back: the row is the line, the cell is the
+     * column, and the two are independent. */
+    app.doc.caret = app.doc.anchor = 2;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)cell_c);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_UP, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+
+    /* And typing goes into the cell: the caret is a source byte, so the text
+     * lands between the right two pipes. */
+    app.doc.caret = app.doc.anchor = cell_c;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK(yamd_editor_text(&app.doc, "X", 1));
+    for (i = 0; i < 2; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "| Xc | d |") != NULL);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)cell_c + 1);
+    /* The row grew by one byte and the layout followed: the caret is still in a
+     * cell, not in a pipe. */
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK(x > 24.0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -1196,7 +1282,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-013", "快捷键：Ctrl+/ 切视图、Ctrl+S 保存，而画布没有吃掉这些键", 5, case_shortcuts },
     { "TC-SHELL-014", "点击定位：点在文字上光标就到那个字节，点在左边到段落开头", 4, case_click_caret },
     { "TC-SHELL-015", "源码视图：上下键按文件的行走，列保留；点击落在量出来的位置", 5, case_source_line_keys },
-    { "TC-SHELL-016", "渲染视图：上下键走窗口自己的路由，光标跟着换行", 4, case_render_line_keys }
+    { "TC-SHELL-016", "渲染视图：上下键走窗口自己的路由，光标跟着换行", 4, case_render_line_keys },
+    { "TC-SHELL-017", "表格编辑：单元格有字、光标能停、左右跳过竖线、上下换行、输入落在格子里", 5, case_table_edit }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
