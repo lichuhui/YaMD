@@ -74,6 +74,14 @@ struct yamd_box {
     double margin_bottom;
     char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN */
     unsigned style;  /* RUN: YAMD_FONT_* bits from core/font.h */
+    /* The source bytes this box was made from, or 0/0 when it was not made from
+     * any (a synthesized list bullet, a rule, a reference metric). A RUN's range
+     * is the bytes of the atoms it concatenates - the display model guarantees
+     * the atoms tile their block (invariant I3), so a caret offset inside a
+     * block lands in exactly one run, and a run's range is what turns "which
+     * byte" into "which box". */
+    size_t src_start;
+    size_t src_end;
     /* Structural kind of a document box; YAMD_BOX_ROLE_NONE for the math and
      * diagram boxes, which are drawn by their own kernels. */
     yamd_box_role role;

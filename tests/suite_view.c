@@ -392,16 +392,10 @@ static void case_view_in_frame(void) {
     /* set_text returns 1 on success (core/doc.h). */
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, k_doc, sizeof k_doc - 1), 1);
 
-    /* Source mode first: the canvas draws the Markdown as text. */
-    YAMD_CHECK_INT(app.shell.reading, 0);
-    yamd_ui_begin(ui, 1.0f / 60.0f);
-    (void)yamd_app_frame(&app, ui);
-    yamd_ui_end(ui);
-    YAMD_CHECK(yamd_ui_drew_text(ui, "```") || yamd_ui_drew_text(ui, "para"));
-
-    /* Switching to reading mode paints the document instead. */
-    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
-    YAMD_CHECK_INT(app.shell.reading, 1);
+    /* The window opens on the rendered view (docs/03 §3.1): the document, not
+     * its source. This is the state a person sees, so it is the state the case
+     * starts from - not one the test picks. */
+    YAMD_CHECK_INT(app.shell.render, 1);
     for (i = 0; i < 2; i++) {
         yamd_ui_begin(ui, 1.0f / 60.0f);
         (void)yamd_app_frame(&app, ui);
@@ -440,13 +434,24 @@ static void case_view_in_frame(void) {
         free(rgba);
     }
 
-    /* Back to source mode: the text runs come back. */
+    /* Switching to source mode draws the Markdown as text instead: the same
+     * canvas, the same document, a different question asked of it. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
-    YAMD_CHECK_INT(app.shell.reading, 0);
+    YAMD_CHECK_INT(app.shell.render, 0);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
-    YAMD_CHECK(yamd_ui_drew_text(ui, "para"));
+    YAMD_CHECK(yamd_ui_drew_text(ui, "```") || yamd_ui_drew_text(ui, "para"));
+
+    /* And back: the text runs are gone, the pixels are not. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
+    YAMD_CHECK_INT(app.shell.render, 1);
+    for (i = 0; i < 2; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK(!yamd_ui_drew_text(ui, "para"));
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);

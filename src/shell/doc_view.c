@@ -1,7 +1,9 @@
 #include "shell/doc_view.h"
 
 #include "core/doc.h"
+#include "core/font.h"
 #include "core/glyph_cache.h"
+#include "core/grapheme.h"
 #include "core/lazy.h"
 #include "core/md.h"
 #include "core/render.h"
@@ -202,6 +204,138 @@ static void doc_view_stats(yamd_doc_view *view) {
     view->laid = yamd_lazy_laid_count(view->lazy);
 }
 
+const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index) {
+    if (!view || !view->lazy) return NULL;
+    return yamd_lazy_block_box(view->lazy, index);
+}
+
+int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *start, size_t *end) {
+    if (!view || !view->md) return -1;
+    if (!yamd_md_block_at(view->md, index, start, end)) return -1;
+    return 0;
+}
+
+int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset) {
+    int lo = 0, hi;
+
+    if (!view || !view->md || view->blocks <= 0) return -1;
+    hi = view->blocks;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        size_t start = 0, end = 0;
+        if (yamd_doc_view_block_range(view, mid, &start, &end) != 0) return -1;
+        if (offset < start) hi = mid;
+        else if (offset >= end && mid + 1 < view->blocks) lo = mid + 1;
+        else return mid;
+    }
+    return lo < view->blocks ? lo : view->blocks - 1;
+}
+
+/* The run holding `offset`, and where it sits relative to the block. The walk
+ * accumulates each box's own x/y, so a run nested in a line in a cell in a row
+ * lands where the renderer put it - one geometry, not two. */
+static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy, size_t offset,
+                                      double *out_x, double *out_y, double *out_h) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return NULL;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_RUN) {
+        if (box->src_end > box->src_start && offset >= box->src_start && offset <= box->src_end) {
+            *out_x = ax;
+            *out_y = ay;
+            *out_h = box->h;
+            return box;
+        }
+        return NULL;
+    }
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = caret_find_run(child, ax, ay, offset, out_x, out_y, out_h);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* The run whose range is closest to `offset`: what a caret gets when it steps
+ * into a marker, which has no run of its own. */
+static const yamd_box *caret_nearest_run(const yamd_box *box, double ox, double oy, size_t offset,
+                                         const yamd_box **best, size_t *distance, double *out_x,
+                                         double *out_y, double *out_h) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return NULL;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_RUN && box->src_end > box->src_start) {
+        size_t d = 0;
+        if (offset < box->src_start) d = box->src_start - offset;
+        else if (offset > box->src_end) d = offset - box->src_end;
+        if (!*best || d < *distance) {
+            *best = box;
+            *distance = d;
+            *out_x = ax;
+            *out_y = ay;
+            *out_h = box->h;
+        }
+        return NULL;
+    }
+    for (child = box->first_child; child; child = child->next)
+        caret_nearest_run(child, ax, ay, offset, best, distance, out_x, out_y, out_h);
+    return NULL;
+}
+
+int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h) {
+    int index;
+    const yamd_box *box, *run;
+    const yamd_box *best = NULL;
+    size_t distance = 0;
+    double rx = 0.0, ry = 0.0, rh = 0.0;
+    double advance, size;
+    size_t prefix, len, at;
+
+    if (!view || !view->lazy || !view->md) return -1;
+    index = yamd_doc_view_block_at(view, offset);
+    if (index < 0) return -1;
+    box = yamd_lazy_block_box(view->lazy, index);
+    /* No box: the block is a number, not a measurement, and where its text sits
+     * inside it is not known yet. The caller scrolls it into view first. */
+    if (!box) return 1;
+    run = caret_find_run(box, 0.0, 0.0, offset, &rx, &ry, &rh);
+    if (!run) {
+        caret_nearest_run(box, 0.0, 0.0, offset, &best, &distance, &rx, &ry, &rh);
+        run = best;
+    }
+    if (!run) return 1;
+
+    len = run->text ? strlen(run->text) : 0;
+    prefix = offset > run->src_start ? offset - run->src_start : 0;
+    if (prefix > len) prefix = len;
+    /* The cut has to land on a character boundary: half a UTF-8 sequence is not
+     * a width, it is a glyph the font cannot name. */
+    at = 0;
+    while (at < prefix) {
+        size_t next = yamd_grapheme_next(run->text, len, at);
+        if (next <= at || next > prefix) break;
+        at = next;
+    }
+    size = run->size > 0.0 ? run->size : run->h;
+    advance = yamd_font_advance(view->fonts, run->text, at, run->style, size);
+    /* Canvas points from the canvas' left edge: the renderer draws every block
+     * at DOC_VIEW_PADDING, so a caret that did not add it would sit in the
+     * margin. Y needs no such term - the block's own top is already absolute. */
+    if (x) *x = DOC_VIEW_PADDING + rx + advance;
+    /* Not `top + ry`: a lazy box already carries its document top in `y` (the
+     * index writes it there, and the renderer subtracts it back out), so adding
+     * the block's top here would move every caret down by the block's own
+     * offset - twice the document height at the end of a long one. */
+    if (y) *y = ry;
+    if (h) *h = rh;
+    return 0;
+}
+
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y) {
     if (!view) return -1;
     view->requested_scroll = y;
@@ -218,6 +352,31 @@ int yamd_doc_view_scroll_to(yamd_doc_view *view, double y) {
 int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy) {
     if (!view) return -1;
     return yamd_doc_view_scroll_to(view, view->requested_scroll + dy);
+}
+
+/* Brings the caret into the viewport, once per caret movement. Scrolling does
+ * not move the caret, so a wheel notch is never undone; moving it does, which is
+ * when the reader expects the view to follow. Returns 1 when the offset moved. */
+static int doc_view_follow_caret(yamd_doc_view *view) {
+    int index;
+    double top, height;
+
+    if (!view->follow || !view->lazy) return 0;
+    if (view->have_followed && view->followed_caret == view->caret) return 0;
+    view->have_followed = 1;
+    view->followed_caret = view->caret;
+    index = yamd_doc_view_block_at(view, view->caret);
+    if (index < 0) return 0;
+    top = yamd_lazy_block_top(view->lazy, index);
+    height = yamd_lazy_block_height(view->lazy, index);
+    if (top < view->scroll_y) {
+        if (yamd_lazy_scroll(view->lazy, top) != 0) return 0;
+    } else if (top + height > view->scroll_y + view->height) {
+        if (yamd_lazy_scroll(view->lazy, top + height - view->height) != 0) return 0;
+    } else {
+        return 0;
+    }
+    return 1;
 }
 
 int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, float w, float h) {
@@ -247,6 +406,13 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     if (yamd_lazy_scroll(view->lazy, view->requested_scroll) != 0) return -1;
     doc_view_stats(view);
     view->requested_scroll = view->scroll_y;
+    /* After the scroll the reader asked for, so a jump to the caret wins over a
+     * stale offset - and before the visible range is taken, so the blocks the
+     * caret needs are the ones that get laid out. */
+    if (doc_view_follow_caret(view)) {
+        doc_view_stats(view);
+        view->requested_scroll = view->scroll_y;
+    }
 
     pw = (int)floor((double)w * scale + 0.5);
     ph = (int)floor((double)h * scale + 0.5);
@@ -286,6 +452,11 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
             return -1;
         }
     }
+
+    /* The overlay draws into the same pixels the blocks did, before they are
+     * handed to the window: an editing view's caret belongs to this scroll
+     * offset, not to a second drawing pass that could disagree about it. */
+    if (view->overlay) view->overlay(view->overlay_user, &view->canvas, scale, view->scroll_y);
 
     if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui != ui) {
         /* The old context is gone (or a different one is painting): the handle

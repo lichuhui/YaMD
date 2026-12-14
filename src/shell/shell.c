@@ -19,11 +19,35 @@
  * and not the extension. The convention is worth keeping: a CUI upgrade that
  * adds an option to one of these calls should keep using the _ex form. */
 
+/* The caret, drawn into the pixels the blocks were painted into. Two points
+ * wide at the run's height, in the text colour: a shape the theme decides the
+ * colour of, not a literal.
+ *
+ * A block that carries no box (it is outside the index's kept range) draws no
+ * caret: the block is a number at that moment, and painting a caret at a
+ * guessed position is worse than painting none - the next frame, after the
+ * follow, has the real one. */
+static void paint_caret(void *user, yamd_canvas *canvas, double scale, double origin_y) {
+    yamd_shell *shell = (yamd_shell *)user;
+    double x = 0.0, y = 0.0, h = 0.0;
+    yamd_rgba ink;
+
+    if (!shell || !canvas) return;
+    if (yamd_doc_view_caret(&shell->view, shell->view.caret, &x, &y, &h) != 0) return;
+    ink = yamd_theme_color(&shell->view.theme, YAMD_THEME_TEXT);
+    yamd_canvas_fill(canvas, x * scale, (y - origin_y) * scale, 2.0 * scale, h * scale, ink);
+}
+
 void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
+    /* The rendered view is what the window opens on: a document, not its
+     * source (docs/03 §3.1). Source mode is one command away. */
+    shell->render = 1;
     shell->dark = 0;
+    shell->view.overlay = paint_caret;
+    shell->view.overlay_user = shell;
 }
 
 void yamd_shell_free(yamd_shell *shell) {
@@ -68,7 +92,8 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
         cui_menu_bar_menu_end(ctx);
     }
     if (cui_menu_bar_menu_begin(ctx, "View", NULL)) {
-        if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/")) chosen = YAMD_CMD_SOURCE_MODE;
+        if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/", .checked = shell->render == 0))
+            chosen = YAMD_CMD_SOURCE_MODE;
         if (cui_menu_item(ctx, "Dark mode", .checked = shell->dark != 0)) chosen = YAMD_CMD_TOGGLE_DARK;
         cui_menu_bar_menu_end(ctx);
     }
@@ -134,9 +159,9 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
      * layout has a final rectangle; CUI hit-tests it on the next frame, so a
      * popup over the canvas keeps the wheel (docs/03 §3.2). */
     cui_wheel_region(ctx, (cui_id)yamd_ui_wheel_id(ui), rect);
-    if (p->shell->reading) {
-        /* The reading view paints its own pixels and hands them over as one
-         * picture; the editor draws text runs through the widget layer. */
+    if (p->shell->render) {
+        /* The rendered view paints its own pixels and hands them over as one
+         * picture; the source view draws text runs through the widget layer. */
         (void)yamd_doc_view_paint(&p->shell->view, ui, rect.x, rect.y, rect.w, rect.h);
         return;
     }
@@ -157,12 +182,16 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     chosen = build_menu_bar(shell, ui, frame->doc);
     build_tabs(ui, frame);
 
-    /* The reading view follows the document and the theme. Syncing is a
+    /* The rendered view follows the document and the theme. Syncing is a
      * revision comparison, so a frame that did not edit anything does no work
      * here. */
-    if (shell->reading) {
+    if (shell->render) {
         (void)yamd_doc_view_sync(&shell->view, frame->doc);
         yamd_doc_view_set_theme(&shell->view, shell->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
+        /* The caret the paint will draw, and permission to bring it into the
+         * viewport - once per movement, so a wheel notch is not undone. */
+        shell->view.caret = frame->doc->caret;
+        shell->view.follow = 1;
     }
 
     paint_user.shell = shell;

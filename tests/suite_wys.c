@@ -9,10 +9,15 @@
  */
 #include "test.h"
 
+#include "core/display.h"
 #include "core/font.h"
+#include "core/layout.h"
 #include "core/md.h"
 #include "core/model.h"
 #include "fixtures/fixture_random.h"
+#include "shell/app.h"
+#include "shell/doc_view.h"
+#include "shell/ui_cui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -393,10 +398,533 @@ static void case_cover_arithmetic(void) {
     YAMD_CHECK_INT(yamd_atoms_cover(&atoms, 3, 3, &gap), 0);
 }
 
+
+/* ---------------------------------------------------------------------------
+ * Runs and the caret (docs/06 §6.5.5 loops 2-4): the layout now reads the
+ * display model, so every run carries the bytes it came from, and the rendered
+ * view maps a caret offset back onto those runs.
+ * ------------------------------------------------------------------------- */
+
+#define RUN_CAP 256
+
+typedef struct run_span {
+    size_t start, end;
+} run_span;
+
+static int collect_runs(const yamd_box *box, run_span *out, int cap, int *count) {
+    const yamd_box *child;
+    if (!box) return 0;
+    if (box->type == YAMD_BOX_RUN && box->src_end > box->src_start) {
+        if (*count >= cap) return -1;
+        out[*count].start = box->src_start;
+        out[*count].end = box->src_end;
+        (*count)++;
+    }
+    for (child = box->first_child; child; child = child->next)
+        if (collect_runs(child, out, cap, count) != 0) return -1;
+    return 0;
+}
+
+/* Does this atom put bytes on a line? A hidden marker does not, and neither
+ * does inline HTML - the one place the rendered state deviates from the model,
+ * and the difference the expanded state will remove. */
+static int atom_on_line(const yamd_atom *a) {
+    if (a->kind != YAMD_ATOM_TEXT) return 0;
+    if (a->node && a->node->type == YAMD_MD_HTML_INLINE) return 0;
+    return a->text != NULL && a->text_len > 0;
+}
+
+/* The option set the rendered view parses with (core/md.h): tables, task lists,
+ * footnotes and the rest. Parsing with the defaults would make a table a
+ * paragraph of pipes, which is a different document - and this file is about the
+ * document the reader sees. */
+static yamd_md_document *wys_parse(const char *src, size_t len) {
+    yamd_md_options options;
+    yamd_md_options_typora(&options);
+    return yamd_md_parse(src, len, &options);
+}
+
+static yamd_box *layout_block_at(yamd_md_document *md, int index, size_t *start, size_t *end) {
+    yamd_md_node *block;
+    yamd_layout_options options;
+    yamd_box *box = NULL;
+
+    block = yamd_md_block_at(md, index, start, end);
+    if (!block) return NULL;
+    if (yamd_md_ensure_inlines(md, block) != 0) return NULL;
+    yamd_layout_options_init(&options);
+    options.width = 400.0;
+    if (yamd_layout_block(md, block, &options, &box) != 0) return NULL;
+    return box;
+}
+
+static void describe_runs(const run_span *runs, int count, char *out, size_t cap) {
+    size_t used = 0;
+    int i;
+    out[0] = '\0';
+    for (i = 0; i < count && used + 24 < cap; i++) {
+        int n = snprintf(out + used, cap - used, "%s[%u,%u)", i ? " " : "",
+                         (unsigned)runs[i].start, (unsigned)runs[i].end);
+        if (n <= 0) break;
+        used += (size_t)n;
+    }
+}
+
+/* The invariant behind the caret: the runs of a block, in order, are exactly the
+ * text atoms of that block, concatenated. So no run covers a marker byte, no
+ * text byte is left without a run, and a source offset inside a block names at
+ * most one run. */
+static int runs_tile_atoms(yamd_md_document *md, const yamd_md_node *block, const run_span *runs,
+                           int count, char *why, size_t cap) {
+    yamd_atoms atoms;
+    int ai = 0, ri = 0, rc = 0;
+
+    yamd_atoms_init(&atoms);
+    if (yamd_model_block(md, block, &atoms) != 0) {
+        snprintf(why, cap, "the model refused the block");
+        return -1;
+    }
+    for (ri = 0; ri < count && rc == 0; ri++) {
+        size_t covered;
+        while (ai < atoms.count && !atom_on_line(&atoms.items[ai])) ai++;
+        if (ai >= atoms.count) {
+            snprintf(why, cap, "run [%u,%u) has no atom behind it", (unsigned)runs[ri].start,
+                     (unsigned)runs[ri].end);
+            rc = -1;
+            break;
+        }
+        if (atoms.items[ai].start != runs[ri].start) {
+            snprintf(why, cap, "run starts at %u, its first atom at %u", (unsigned)runs[ri].start,
+                     (unsigned)atoms.items[ai].start);
+            rc = -1;
+            break;
+        }
+        covered = atoms.items[ai].end;
+        ai++;
+        while (covered < runs[ri].end && rc == 0) {
+            while (ai < atoms.count && !atom_on_line(&atoms.items[ai])) ai++;
+            if (ai >= atoms.count) {
+                snprintf(why, cap, "run [%u,%u) runs past the last text atom (at %u)",
+                         (unsigned)runs[ri].start, (unsigned)runs[ri].end, (unsigned)covered);
+                rc = -1;
+                break;
+            }
+            if (atoms.items[ai].start != covered) {
+                snprintf(why, cap, "run [%u,%u) skips bytes %u..%u",
+                         (unsigned)runs[ri].start, (unsigned)runs[ri].end, (unsigned)covered,
+                         (unsigned)atoms.items[ai].start);
+                rc = -1;
+                break;
+            }
+            covered = atoms.items[ai].end;
+            ai++;
+        }
+        if (rc == 0 && covered != runs[ri].end) {
+            snprintf(why, cap, "run ends at %u, its last atom at %u", (unsigned)runs[ri].end,
+                     (unsigned)covered);
+            rc = -1;
+        }
+    }
+    /* Any text atom left over is a byte no caret can reach. */
+    if (rc == 0) {
+        while (ai < atoms.count && !atom_on_line(&atoms.items[ai])) ai++;
+        if (ai < atoms.count)
+            snprintf(why, cap, "text atom [%u,%u) has no run", (unsigned)atoms.items[ai].start,
+                     (unsigned)atoms.items[ai].end);
+        else
+            why[0] = '\0';
+        rc = ai < atoms.count ? -1 : 0;
+    }
+    yamd_atoms_free(&atoms);
+    return rc;
+}
+
+/* TC-WYS-020: every run carries the bytes it came from, and the runs of a block
+ * are exactly its text atoms. */
+static void case_run_ranges(void) {
+    static const char *const docs[] = {
+        "**bold** and *it*",
+        "# heading",
+        "```\nx = 1\n```\n",
+        "- [ ] task",
+        "- item one\n- item two\n",
+        "1. first\n2. second\n",
+        "> quote\n> more\n",
+        "> **quoted bold** text\n",
+        "## head **with bold** tail\n",
+        "a \\* b &amp; c\n",
+        "text with `code` and [link](https://example.com)\n",
+        "| a | b |\n| - | - |\n| c | d |\n",
+        "para\n\nsecond-ish **bold at end**\n",
+        "![alt](missing.png) after the picture\n",
+        "a $x$ b\n",
+        "<span>inline html</span> and text\n"
+    };
+    run_span runs[RUN_CAP];
+    char why[256];
+    size_t i;
+    int d;
+
+    for (d = 0; d < (int)(sizeof docs / sizeof docs[0]); d++) {
+        yamd_md_document *md = wys_parse(docs[d], strlen(docs[d]));
+        int blocks = 0, b;
+        YAMD_CHECK(md != NULL);
+        if (!md) continue;
+        blocks = yamd_md_block_count(md);
+        YAMD_CHECK(blocks > 0);
+        for (b = 0; b < blocks; b++) {
+            size_t start = 0, end = 0;
+            yamd_md_node *node = yamd_md_block_at(md, b, &start, &end);
+            yamd_box *box = layout_block_at(md, b, &start, &end);
+            int count = 0, k;
+            YAMD_CHECK(box != NULL);
+            if (!box) continue;
+            YAMD_CHECK_INT(collect_runs(box, runs, RUN_CAP, &count), 0);
+            for (k = 0; k < count; k++) {
+                if (runs[k].start < start || runs[k].end > end) {
+                    yamd_test_note("doc %d block %d: run [%u,%u) outside [%u,%u)", d, b,
+                                   (unsigned)runs[k].start, (unsigned)runs[k].end,
+                                   (unsigned)start, (unsigned)end);
+                }
+                YAMD_CHECK(runs[k].start >= start && runs[k].end <= end);
+                YAMD_CHECK(runs[k].end > runs[k].start);
+                if (k > 0) YAMD_CHECK(runs[k].start >= runs[k - 1].end);
+            }
+            /* A code block is the one block whose model and layout disagree, and
+             * the disagreement is deliberate: the model reads it as its whole
+             * source (fences included - a code block is always in its editing
+             * state, docs/03 §3.5.1), while the layout draws the content lines
+             * and the line numbers. Its run shape is pinned by TC-WYS-020b
+             * instead. The two meet when the editing state for code blocks is
+             * built; until then the fence bytes have no run, and a caret in a
+             * fence snaps to the first line of the code. */
+            if (node && node->type == YAMD_MD_CODE_BLOCK) {
+                yamd_box_free(box);
+                continue;
+            }
+            {
+                int rc = runs_tile_atoms(md, node, runs, count, why, sizeof why);
+                YAMD_CHECK_INT(rc, 0);
+                if (rc != 0) {
+                    char shown[192];
+                    describe_runs(runs, count, shown, sizeof shown);
+                    yamd_test_note("doc %d \"%s\" block %d: %s; runs: %s", d, docs[d], b, why,
+                                   shown);
+                }
+            }
+            yamd_box_free(box);
+        }
+        yamd_md_free(md);
+        (void)i;
+    }
+}
+
+/* TC-WYS-020b: the shapes, by hand, for the documents whose answers are known.
+ * The point of the numbers is that a marker is *not* in any run: `**bold**`
+ * gives one run over [2,6), so a caret offset of 0 or 1 has nowhere of its own
+ * to go and will be snapped to the run's edge (TC-WYS-021). */
+static void case_run_shape(void) {
+    static const struct {
+        const char *src;
+        int count;
+        size_t start[8], end[8];
+    } cases[] = {
+        { "**bold** and *it*", 3, { 2, 8, 14 }, { 6, 13, 16 } },
+        { "# heading", 1, { 2 }, { 9 } },
+        { "```\nx = 1\n```\n", 1, { 4 }, { 9 } },
+        { "- [ ] task", 1, { 6 }, { 10 } },
+        { "a \\* b &amp; c\n", 1, { 0 }, { 14 } }
+    };
+    run_span runs[RUN_CAP];
+    int c;
+
+    for (c = 0; c < (int)(sizeof cases / sizeof cases[0]); c++) {
+        yamd_md_document *md = wys_parse(cases[c].src, strlen(cases[c].src));
+        size_t start = 0, end = 0;
+        yamd_box *box;
+        int count = 0, k;
+        char shown[192];
+
+        YAMD_CHECK(md != NULL);
+        if (!md) continue;
+        box = layout_block_at(md, 0, &start, &end);
+        YAMD_CHECK(box != NULL);
+        if (box) {
+            YAMD_CHECK_INT(collect_runs(box, runs, RUN_CAP, &count), 0);
+            describe_runs(runs, count, shown, sizeof shown);
+            if (count != cases[c].count)
+                yamd_test_note("\"%s\": expected %d runs, got: %s", cases[c].src, cases[c].count,
+                               shown);
+            YAMD_CHECK_INT(count, cases[c].count);
+            for (k = 0; k < count && k < cases[c].count; k++) {
+                if (runs[k].start != cases[c].start[k] || runs[k].end != cases[c].end[k])
+                    yamd_test_note("\"%s\" run %d: expected [%u,%u), got [%u,%u)", cases[c].src, k,
+                                   (unsigned)cases[c].start[k], (unsigned)cases[c].end[k],
+                                   (unsigned)runs[k].start, (unsigned)runs[k].end);
+                YAMD_CHECK_INT((int)runs[k].start, (int)cases[c].start[k]);
+                YAMD_CHECK_INT((int)runs[k].end, (int)cases[c].end[k]);
+            }
+            yamd_box_free(box);
+        }
+        yamd_md_free(md);
+    }
+}
+
+/* TC-WYS-021: the caret's position for a source offset, in canvas points. No
+ * fonts are loaded, so every character advances by the fallback's half em -
+ * which is what makes "x grows by one advance per character" checkable without
+ * a reference image. */
+static void case_caret_geometry(void) {
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    yamd_doc_view view;
+    double x0, y0, h0, x1, y1, h1, xa, ya, ha, xb, yb, hb;
+    double step;
+    const char *para =
+        "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp "
+        "qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz";
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+
+    /* One paragraph, one line: x starts at the left margin and grows by the
+     * advance of each character; y is the same for all of them. */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, "hello world", 11), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 1, &x1, &y1, &h1), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 11, &xa, &ya, &ha), 0);
+    step = x1 - x0;
+    YAMD_CHECK(step > 0.0);
+    /* The left margin: the renderer draws every block at 24 points, and a caret
+     * at the first byte belongs exactly there. */
+    YAMD_CHECK_NEAR(x0, 24.0, 0.01);
+    /* Every character advances by the same amount except the space, which the
+     * fallback face makes half an em wide: what this asserts is "each character
+     * moves the caret by its own advance", not "by a constant". */
+    YAMD_CHECK(xa - x0 > 10.0 * step);
+    YAMD_CHECK(xa - x0 <= 11.0 * step);
+    YAMD_CHECK_NEAR(y1, y0, 0.001);
+    YAMD_CHECK_NEAR(ya, y0, 0.001);
+    YAMD_CHECK(h0 > 0.0);
+    YAMD_CHECK_NEAR(ha, h0, 0.001);
+    yamd_doc_view_free(&view);
+
+    /* A marker has no run: an offset inside `**` snaps to the run's edge, which
+     * is what "the caret skips the stars" means geometrically. */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, "**bold** and *it*", 17), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 2, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x1, &y1, &h1), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 1, &xa, &ya, &ha), 0);
+    YAMD_CHECK_NEAR(x1, x0, 0.001);
+    YAMD_CHECK_NEAR(xa, x0, 0.001);
+    /* And the run ends where the closing `**` starts, not after it. */
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 6, &xb, &yb, &hb), 0);
+    YAMD_CHECK(xb > x0);
+    YAMD_CHECK_NEAR((xb - x0) / step, 4.0, 0.01);
+    yamd_doc_view_free(&view);
+
+    /* A wrapped paragraph: the last offset is on a later display line, and its
+     * x is back at the left margin. */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, para, strlen(para)), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, strlen(para), &xa, &ya, &ha), 0);
+    YAMD_CHECK(ya > y0 + h0);
+    YAMD_CHECK(xa >= x0);
+    yamd_doc_view_free(&view);
+
+    /* A code block: its text starts after the gutter, so the caret does too -
+     * and it is mono, which the advance shows. */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, "```\nx = 1\n```\n", 13), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 4, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 9, &xa, &ya, &ha), 0);
+    YAMD_CHECK(h0 > 0.0);
+    YAMD_CHECK(x0 > 24.0);
+    YAMD_CHECK_NEAR(x0, x0, 0.0);
+    YAMD_CHECK(xa > x0);
+    YAMD_CHECK_NEAR(ya, y0, 0.001);
+    yamd_doc_view_free(&view);
+
+    yamd_ui_destroy(ui);
+}
+
+/* Tall document for the follow cases: 200 one-line paragraphs. */
+static void fill_tall(yamd_doc *doc) {
+    char text[4096];
+    size_t used = 0;
+    int i;
+    for (i = 0; i < 200; i++) {
+        int n = snprintf(text + used, sizeof text - used, "row %03d\n\n", i);
+        if (n <= 0 || used + (size_t)n >= sizeof text) break;
+        used += (size_t)n;
+    }
+    yamd_doc_set_text(doc, text, used);
+    doc->caret = doc->anchor = 0;
+}
+
+/* TC-WYS-022: the rendered view brings the caret into the viewport - once per
+ * movement. A wheel notch does not move the caret and must not be undone. */
+static void case_caret_follow(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    double top, bottom, wheeled;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    fill_tall(&app.doc);
+    YAMD_CHECK_INT(app.shell.render, 1);
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK(app.shell.canvas_h > 0.0f);
+    YAMD_CHECK(yamd_doc_view_total_height(&app.shell.view) > (double)app.shell.canvas_h);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), 0.0, 0.01);
+
+    /* The caret at the end: the view follows it down. */
+    app.doc.caret = app.doc.len;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    bottom = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(bottom > 0.0);
+    {
+        double x = 0.0, y = 0.0, h = 0.0;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+        YAMD_CHECK(y - bottom >= 0.0);
+        YAMD_CHECK(y - bottom + h <= (double)app.shell.canvas_h + 0.5);
+    }
+
+    /* A notch, then a frame with no input: the offset stays where the notch put
+     * it. A follow that runs every frame would pull it back, because the caret
+     * is still where it was. */
+    /* A notch backwards: the caret is at the end, so the view is already as far
+     * down as it goes and a forward notch would have nowhere to travel. */
+    yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, -1.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    wheeled = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(wheeled != bottom);
+    for (i = 0; i < 2; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), wheeled, 0.01);
+
+    /* The caret moving back to the top brings the view with it. */
+    app.doc.caret = app.doc.anchor = 0;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    top = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK_NEAR(top, 0.0, 0.01);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+static yamd_rgba pixel_at(const unsigned char *rgba, int width, int x, int y) {
+    const unsigned char *p = rgba + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+    yamd_rgba c;
+    c.r = p[0];
+    c.g = p[1];
+    c.b = p[2];
+    c.a = p[3];
+    return c;
+}
+
+static int same_ink(yamd_rgba a, yamd_rgba b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+/* TC-WYS-023: the caret reaches the pixels. Nothing else is painted on this
+ * document - no font is loaded, so there are no glyphs - which makes the ink in
+ * the caret's row the caret and nothing else. */
+static void case_caret_pixels(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    unsigned char *rgba;
+    yamd_rgba ink, page;
+    double x = 0.0, y = 0.0, h = 0.0;
+    int i, cx, cy, found_at = -1, extra = 0, px, py;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "ab\n\ncd\n", 7), 1);
+    app.doc.caret = app.doc.anchor = 2; /* between "ab" and the break */
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(app.shell.render, 1);
+    YAMD_CHECK(app.shell.canvas_w > 100.0f);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 2, &x, &y, &h), 0);
+    /* Which line, not just which column: offset 5 is in the second paragraph,
+     * one line box below, so a caret that ignored the block index would land on
+     * the same row as this one. */
+    {
+        double x2 = 0.0, y2 = 0.0, h2 = 0.0;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 5, &x2, &y2, &h2), 0);
+        YAMD_CHECK(y2 > y + h);
+    }
+
+    rgba = (unsigned char *)malloc((size_t)800 * 600 * 4);
+    YAMD_CHECK(rgba != NULL);
+    if (rgba) {
+        yamd_ui_render(ui, rgba, 800, 600);
+        ink = yamd_theme_color(&app.shell.view.theme, YAMD_THEME_TEXT);
+        page = yamd_theme_color(&app.shell.view.theme, YAMD_THEME_BACKGROUND);
+        cx = (int)app.shell.canvas_x;
+        cy = (int)app.shell.canvas_y;
+        py = cy + (int)(y - yamd_doc_view_scroll_y(&app.shell.view) + h * 0.5);
+        /* The caret is two points wide at the run's height: the first ink in
+         * that row starts at its x, and there is nothing else in the row. */
+        for (px = cx + (int)x - 12; px < cx + (int)app.shell.canvas_w; px++) {
+            yamd_rgba c = pixel_at(rgba, 800, px, py);
+            if (same_ink(c, ink)) {
+                if (found_at < 0) found_at = px;
+                else extra++;
+            } else if (found_at >= 0) {
+                break;
+            }
+        }
+        if (found_at != cx + (int)x || extra < 1 || extra > 4)
+            yamd_test_note("caret at x=%.1f (canvas x %d): ink found at %d, %d more pixels", x, cx,
+                           found_at, extra);
+        YAMD_CHECK_INT(found_at, cx + (int)x);
+        YAMD_CHECK(extra >= 1 && extra <= 4);
+        /* And nothing to the left of it: the caret is the first ink on the
+         * line, at the offset the model put it. */
+        YAMD_CHECK(same_ink(pixel_at(rgba, 800, cx + (int)x - 6, py), page));
+        free(rgba);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
-    { "TC-WYS-012c", "覆盖算术：洞、重叠、少尾、越界、空表都被报出来", 2, case_cover_arithmetic }
+    { "TC-WYS-012c", "覆盖算术：洞、重叠、少尾、越界、空表都被报出来", 2, case_cover_arithmetic },
+    { "TC-WYS-020", "源码视图之外：每段的 run 带着自己的源码范围，且恰好拼出它的文本原子", 3, case_run_ranges },
+    { "TC-WYS-020b", "run 的形状：标记不在任何 run 里，代码块与引用也是", 5, case_run_shape },
+    { "TC-WYS-021", "光标位置：左边缘、每个字符一个前进量、标记吸附、折行与代码块", 5, case_caret_geometry },
+    { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
+    { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

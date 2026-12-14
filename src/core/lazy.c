@@ -190,7 +190,7 @@ static int lazy_measure(yamd_lazy_doc *doc) {
          * blocks, not the document's - and the parse is paid where it is used
          * (TC-LAY-014). This is a no-op for an eager parse. */
         if (yamd_md_ensure_inlines(doc->md, doc->nodes[i]) != 0) return -1;
-        rc = yamd_layout_block(doc->nodes[i], &doc->options, &box);
+        rc = yamd_layout_block(doc->md, doc->nodes[i], &doc->options, &box);
         if (rc < 0) return -1;
         if (rc > 0) continue; /* type not laid out yet: the estimate stands */
         if (!doc->measured[i]) {

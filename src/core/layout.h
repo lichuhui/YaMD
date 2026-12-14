@@ -82,8 +82,12 @@ char *yamd_layout_line_text(const yamd_box *line);
  * viewport and must not pay for the ones it skips. That is only sound because
  * no block's layout depends on its neighbours - the column is a stacker, not a
  * participant - which is worth keeping true as block types are added. */
-int yamd_layout_block(const struct yamd_md_node *node, const yamd_layout_options *options,
-                      yamd_box **out);
+/* The document is needed because the layout reads the display model, and the
+ * model needs the source bytes behind every atom (core/model.h). Non-const: a
+ * block whose inlines are still deferred has to be asked for them, which writes
+ * into the tree - a cache fill, not an edit. */
+int yamd_layout_block(struct yamd_md_document *doc, const struct yamd_md_node *node,
+                      const yamd_layout_options *options, yamd_box **out);
 
 #ifdef __cplusplus
 }

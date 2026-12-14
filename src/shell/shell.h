@@ -30,10 +30,15 @@ typedef enum yamd_shell_command {
 
 typedef struct yamd_shell {
     yamd_editor_view editor;
-    /* The reading view: the Markdown document drawn, not its source. It paints
-     * into the same canvas the editor does; `reading` picks which one runs. */
+    /* The document laid out and painted, not its source. It paints into the
+     * same canvas the source view does; `render` picks which one runs.
+     *
+     * Both are editing views: the source view shows the bytes a caret moves
+     * through, the rendered one shows the atoms they belong to. Which is why
+     * the rendered view is where the caret has to be mapped back onto the
+     * source - and why the source view is kept rather than replaced. */
     yamd_doc_view view;
-    int reading;
+    int render;
     int dark;
     /* What the last frame laid out, for the tests and the report. */
     float canvas_x, canvas_y, canvas_w, canvas_h;

@@ -3,6 +3,7 @@
 #include "core/font.h"
 #include "core/grapheme.h"
 #include "core/md.h"
+#include "core/model.h"
 #include "core/utf8.h"
 
 #include <stdio.h>
@@ -30,6 +31,17 @@ void yamd_layout_options_init(yamd_layout_options *options) {
 typedef struct lay_atom {
     const char *src; /* bytes of the cluster, NULL for a synthesized space */
     size_t len;
+    /* The source bytes this cluster came from. Equal to `len` unless the source
+     * spelled it with an escape or an entity, in which case the model hands the
+     * pair over (core/model.h). Zero for a synthesized space - a soft break has
+     * a range but no text of its own. */
+    size_t start;
+    size_t end;
+    /* A seam that puts no character on the line but does take room: a soft
+     * break is a space, an inline HTML span is nothing at all. A barrier ends
+     * the run before it, so no run ever spans bytes it did not turn into text -
+     * which is what lets a caret count its position from the run's start. */
+    int barrier;
     uint32_t cp; /* first code point; drives the break classification */
     unsigned style;
     double advance;
@@ -65,105 +77,168 @@ static int lay_atoms_push(lay_atoms *list, const lay_atom *atom) {
     return 1;
 }
 
-/* The style a child inherits, plus what its own node adds. A link and an image
- * add nothing: a link is a colour, which the renderer takes from the theme, and
- * an image is not text. */
-/* The style a child inherits, plus what its own node adds. A link adds a
- * decoration bit rather than a face - it is the same text in the same font,
- * drawn in the link colour - and an image is not text at all. */
-static unsigned lay_inline_style(unsigned style, yamd_md_type type) {
-    switch (type) {
-    case YAMD_MD_STRONG: return style | YAMD_FONT_BOLD;
-    case YAMD_MD_EMPH: return style | YAMD_FONT_ITALIC;
-    case YAMD_MD_CODE: return style | YAMD_FONT_MONO;
-    case YAMD_MD_DEL: return style | YAMD_FONT_STRIKE;
-    case YAMD_MD_HIGHLIGHT: return style | YAMD_FONT_HIGHLIGHT;
-    case YAMD_MD_LINK: return style | YAMD_FONT_LINK;
-    default: return style;
-    }
+/* ---------------------------------------------------------------------------
+ * Flattening: the model's atoms become break-aware layout atoms.
+ *
+ * The model already decided what the reader sees and which bytes each piece
+ * came from (core/model.h). This pass only decides what each kind becomes:
+ * text turns into atoms one character at a time, a marker is dropped (the
+ * rendered state hides it) unless it reads as something, and an object becomes
+ * an atom carrying the node's own geometry.
+ *
+ * **Consuming the model is what gives every run a source range.** An atom's
+ * range is the range of the bytes behind it, so a caret offset lands in exactly
+ * one run and this file never has to know how Markdown spells a bold marker, a
+ * backtick fence or a `\*` escape. The walk over an atom's characters - text
+ * bytes on one side, source bytes on the other - is the model's too
+ * (yamd_atom_next), because it is the one that did the decoding.
+ * ------------------------------------------------------------------------- */
+
+static int lay_push_atom(lay_atoms *out, const char *src, size_t len, size_t start, size_t end,
+                         uint32_t cp, unsigned style, const yamd_layout_options *options) {
+    lay_atom atom;
+    memset(&atom, 0, sizeof atom);
+    atom.src = src;
+    atom.len = len;
+    atom.start = start;
+    atom.end = end;
+    atom.cp = cp;
+    atom.style = style;
+    atom.advance = yamd_font_char_advance(options->fonts, cp, style, options->font_size);
+    return lay_atoms_push(out, &atom);
 }
 
-static void lay_flatten(const yamd_md_node *node, unsigned style,
-                        const yamd_layout_options *options, lay_atoms *out) {
-    const yamd_md_node *child;
-    if (!node) return;
-    switch (node->type) {
-    case YAMD_MD_TEXT:
-    case YAMD_MD_CODE: {
-        const char *s = node->literal;
-        size_t len = node->literal_len;
-        size_t i = 0;
-        unsigned use = lay_inline_style(style, node->type);
-        if (!s) return;
-        while (i < len) {
-            size_t next = yamd_grapheme_next(s, len, i);
-            lay_atom atom;
-            memset(&atom, 0, sizeof atom);
-            if (next <= i) next = i + 1;
-            atom.src = s + i;
-            atom.len = next - i;
-            if (yamd_utf8_decode(s, len, i, &atom.cp) <= 0) atom.cp = 0xFFFD;
-            atom.style = use;
-            atom.advance = yamd_font_char_advance(options->fonts, atom.cp, use, options->font_size);
-            if (!lay_atoms_push(out, &atom)) return;
-            i = next;
-        }
-        return;
-    }
-    case YAMD_MD_SOFTBREAK:
-    case YAMD_MD_LINEBREAK: {
-        lay_atom atom;
-        memset(&atom, 0, sizeof atom);
-        atom.cp = ' ';
-        atom.style = style;
-        atom.hard = node->type == YAMD_MD_LINEBREAK;
-        /* A soft break is a space that the source happens to spell as a
-         * newline; it is a break opportunity exactly like a typed space. */
-        if (!atom.hard) atom.advance = yamd_font_char_advance(options->fonts, ' ', style, options->font_size);
-        if (!lay_atoms_push(out, &atom)) return;
-        return;
-    }
-    case YAMD_MD_IMAGE: {
-        lay_atom atom;
-        double w = 0.0, h = 0.0;
-        size_t len = node->url ? strlen(node->url) : 0;
+/* One text atom, one cluster at a time. `src` is the document's own bytes; the
+ * model reads the fold lengths out of them. */
+static int lay_push_text(const char *src, size_t src_len, const yamd_atom *a,
+                         const yamd_layout_options *options, lay_atoms *out) {
+    size_t text_at = 0;
+    size_t at = a->start;
+    yamd_atom_char ch;
+    int rc;
 
-        /* An image that cannot be sized is dropped, not drawn as a placeholder of
-         * guessed size: a wrong rectangle is worse than a missing one, because
-         * every block below it moves when the real size arrives. */
-        if (!options->image_size || !node->url || len == 0) return;
-        if (!options->image_size(options->image_ctx, node->url, len, &w, &h)) return;
-        if (w <= 0.0 || h <= 0.0) return;
-        /* Wider than the text column: scale it down, keeping its shape. This is
-         * the "fit the content width" policy, and it is a layout decision - the
-         * renderer gets a box it can draw, not a picture it must clip. */
-        if (w > options->width) {
-            h = h * options->width / w;
-            w = options->width;
+    while ((rc = yamd_atom_next(src, src_len, a, &text_at, &at, &ch)) > 0) {
+        uint32_t cp = 0;
+        if (yamd_utf8_decode(a->text, a->text_len, ch.text_at, &cp) <= 0) cp = 0xFFFD;
+        if (!lay_push_atom(out, a->text + ch.text_at, ch.text_len, ch.src_at,
+                           ch.src_at + ch.src_len, cp, a->style, options))
+            return 0;
+    }
+    return rc == 0;
+}
+
+/* A seam: no text of its own, and a width the line still pays for.
+ *
+ * A soft break reads as a space (CommonMark §6.7), so the room is a space's. It
+ * is *not* a space character in the run, because the run's text has to be the
+ * decoding of the run's own bytes: the source spells the break as a newline,
+ * and inside a quote as a newline plus the next line's `> `, so those bytes are
+ * not one space and a run that swallowed them would put the caret of every
+ * character after the break three bytes too far to the right. Splitting the run
+ * gives two runs at two positions on the same line - which is what the reader
+ * sees, and what a caret counts from.
+ *
+ * A hard break is the same seam with no width: it ends the line, and the next
+ * atom starts a new one.
+ */
+static int lay_push_barrier(lay_atoms *out, const yamd_atom *a, double advance) {
+    lay_atom atom;
+    memset(&atom, 0, sizeof atom);
+    atom.cp = ' ';
+    atom.style = a->style;
+    atom.barrier = 1;
+    atom.hard = a->node && a->node->type == YAMD_MD_LINEBREAK;
+    atom.start = a->start;
+    atom.end = a->end;
+    atom.advance = advance;
+    return lay_atoms_push(out, &atom);
+}
+
+static int lay_push_image(lay_atoms *out, const yamd_atom *a, const yamd_layout_options *options) {
+    lay_atom atom;
+    const yamd_md_node *node = a->node;
+    double w = 0.0, h = 0.0;
+    size_t len = node && node->url ? strlen(node->url) : 0;
+
+    /* An image that cannot be sized is dropped, not drawn as a placeholder of
+     * guessed size: a wrong rectangle is worse than a missing one, because
+     * every block below it moves when the real size arrives. */
+    if (!options->image_size || !node || len == 0) return 1;
+    if (!options->image_size(options->image_ctx, node->url, len, &w, &h)) return 1;
+    if (w <= 0.0 || h <= 0.0) return 1;
+    /* Wider than the text column: scale it down, keeping its shape. This is the
+     * "fit the content width" policy, and it is a layout decision - the
+     * renderer gets a box it can draw, not a picture it must clip. */
+    if (w > options->width) {
+        h = h * options->width / w;
+        w = options->width;
+    }
+    memset(&atom, 0, sizeof atom);
+    atom.cp = 0xFFFC; /* object replacement: a character that never breaks */
+    atom.style = a->style;
+    atom.image = 1;
+    atom.advance = w;
+    atom.height = h;
+    atom.url = node->url;
+    atom.url_len = len;
+    atom.start = a->start;
+    atom.end = a->end;
+    lay_atoms_push(out, &atom);
+    return 1;
+}
+
+static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
+                           const yamd_layout_options *options, lay_atoms *out) {
+    yamd_atoms atoms;
+    const char *src;
+    size_t src_len = 0;
+    int i;
+
+    yamd_atoms_init(&atoms);
+    if (!doc || yamd_model_block(doc, block, &atoms) != 0) {
+        out->failed = 1;
+        return;
+    }
+    src = yamd_md_source(doc, &src_len);
+    for (i = 0; i < atoms.count && !out->failed; i++) {
+        const yamd_atom *a = &atoms.items[i];
+        switch (a->kind) {
+        case YAMD_ATOM_MARK:
+            if (a->text && a->text_len) {
+                /* A soft break: a space's room, no space's character. */
+                if (!lay_push_barrier(out, a,
+                                      yamd_font_char_advance(options->fonts, ' ', a->style,
+                                                             options->font_size)))
+                    out->failed = 1;
+            } else if (a->node && a->node->type == YAMD_MD_LINEBREAK) {
+                if (!lay_push_barrier(out, a, 0.0)) out->failed = 1;
+            }
+            break;
+        case YAMD_ATOM_TEXT:
+            /* An inline HTML span is a marker the rendered state hides, and the
+             * model shows its source as text. A barrier keeps the pixels and
+             * keeps the run's bytes honest; the expanded state shows the source,
+             * and that is the change of behaviour this line will have to make. */
+            if (a->node && a->node->type == YAMD_MD_HTML_INLINE) {
+                if (!lay_push_barrier(out, a, 0.0)) out->failed = 1;
+                break;
+            }
+            if (!lay_push_text(src, src_len, a, options, out)) out->failed = 1;
+            break;
+        case YAMD_ATOM_WIDGET:
+            /* Only pictures are laid out today. A formula, a diagram or a rule
+             * inside a paragraph has no box yet, and inventing one would move
+             * every line under it once the real size arrived - so it is a seam
+             * with no width, not a gap inside a run. */
+            if (a->node && a->node->type == YAMD_MD_IMAGE) {
+                if (lay_push_image(out, a, options) < 0) out->failed = 1;
+            } else if (!lay_push_barrier(out, a, 0.0)) {
+                out->failed = 1;
+            }
+            break;
         }
-        memset(&atom, 0, sizeof atom);
-        atom.cp = 0xFFFC; /* object replacement: a character that never breaks */
-        atom.style = style;
-        atom.image = 1;
-        atom.advance = w;
-        atom.height = h;
-        atom.url = node->url;
-        atom.url_len = len;
-        lay_atoms_push(out, &atom);
-        return;
     }
-    case YAMD_MD_MATH_INLINE:
-    case YAMD_MD_HTML_INLINE:
-    case YAMD_MD_FOOTNOTE_REF:
-        /* Not laid out yet. Dropping them keeps the line measuring honest about
-         * what it does contain instead of inventing a width. */
-        return;
-    default:
-        break;
-    }
-    for (child = node->first_child; child; child = child->next) {
-        lay_flatten(child, lay_inline_style(style, child->type), options, out);
-    }
+    yamd_atoms_free(&atoms);
 }
 
 /* ---------------------------------------------------------------------------
@@ -289,6 +364,13 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         unsigned style = items[i].style;
         size_t j = i;
 
+        if (items[i].barrier) {
+            /* Nothing to draw, and nothing to concatenate: the run before it and
+             * the run after it are separate, at their own positions. Its width
+             * was counted when the line's advance was summed. */
+            i++;
+            continue;
+        }
         if (items[i].image) {
             yamd_box *pic = yamd_box_new(YAMD_BOX_IMAGE);
             char *url;
@@ -318,11 +400,13 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         size_t k;
         char *text;
         yamd_box *run;
+        size_t src_start = 0, src_end = 0;
+        int have_range = 0;
 
         /* A picture is never part of a text run, even when it carries the same
          * style: it has no bytes to concatenate, and giving it a `text` of its
          * own is what lets the renderer find the file. */
-        while (j < to && items[j].style == style && !items[j].image) {
+        while (j < to && items[j].style == style && !items[j].image && !items[j].barrier) {
             bytes += items[j].len;
             j++;
         }
@@ -333,7 +417,17 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         }
         bytes = 0;
         for (k = i; k < j; k++) {
-            if (items[k].len) memcpy(text + bytes, items[k].src, items[k].len);
+            if (items[k].len) {
+                memcpy(text + bytes, items[k].src, items[k].len);
+                /* Only atoms with text set the range: a soft break has bytes in
+                 * the source and none on the line, and letting it stretch the
+                 * run would hand a caret a position inside the newline. */
+                if (!have_range) {
+                    src_start = items[k].start;
+                    have_range = 1;
+                }
+                src_end = items[k].end;
+            }
             bytes += items[k].len;
         }
         text[bytes] = '\0';
@@ -346,6 +440,8 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         }
         run->text = text;
         run->style = style;
+        run->src_start = src_start;
+        run->src_end = src_end;
         run->w = lay_measure(items, i, j);
         run->h = content;
         run->baseline = vertical.ascent;
@@ -438,12 +534,13 @@ fail:
     return NULL;
 }
 
-static yamd_box *lay_inline_block(const yamd_md_node *node, const yamd_layout_options *options) {
+static yamd_box *lay_inline_block(yamd_md_document *doc, const yamd_md_node *node,
+                                  const yamd_layout_options *options) {
     lay_atoms list;
     yamd_box *block;
 
     memset(&list, 0, sizeof list);
-    lay_flatten(node, YAMD_FONT_REGULAR, options, &list);
+    lay_from_model(doc, node, options, &list);
     if (list.failed) {
         free(list.items);
         return NULL;
@@ -492,6 +589,9 @@ static void lay_space(yamd_box *box, double above, double below) {
 
 typedef struct lay_context {
     const yamd_layout_options *options;
+    /* The document the blocks belong to: the model needs it for the source bytes
+     * behind every atom, and for a block whose inlines are still deferred. */
+    yamd_md_document *doc;
     /* Inside a list item the item owns the spacing, so the blocks it contains
      * add none: a paragraph keeping its 12 points inside a tight list is
      * exactly what "tight" says not to do. */
@@ -505,19 +605,22 @@ static yamd_box *lay_text_block(const yamd_md_node *node, double width, double f
     yamd_layout_options scaled = *ctx->options;
     scaled.width = width;
     scaled.font_size = font_size;
-    return lay_inline_block(node, &scaled);
+    return lay_inline_block(ctx->doc, node, &scaled);
 }
 
 /* A run with its own copy of `len` bytes, placed inside a line. The caller
  * passes the line's own vertical geometry, so every run in a line shares one
  * baseline. */
 static yamd_box *lay_run(const char *s, size_t len, unsigned style, double x, double width,
-                         double y, const yamd_layout_options *options) {
+                         double y, size_t src_start, size_t src_end,
+                         const yamd_layout_options *options) {
     yamd_font_metrics vertical = yamd_font_vertical(options->fonts, options->font_size);
     yamd_box *run = yamd_box_new(YAMD_BOX_RUN);
     char *copy;
 
     if (!run) return NULL;
+    run->src_start = src_start;
+    run->src_end = src_end;
     copy = (char *)malloc(len + 1);
     if (!copy) {
         yamd_box_free(run);
@@ -582,7 +685,8 @@ static int lay_code_span(const char *s, size_t len, size_t *cursor, size_t *end)
  * column after it, both monospace. The line is as wide as its text, whatever
  * the available width is - code does not wrap, the viewport scrolls. */
 static yamd_box *lay_code_line(const char *text, size_t len, int number, double gutter,
-                               double code_x, const yamd_layout_options *options) {
+                               double code_x, size_t src_start,
+                               const yamd_layout_options *options) {
     double size = options->font_size;
     yamd_font_metrics vertical = yamd_font_vertical(options->fonts, size);
     double leading = options->line_height * size - (vertical.ascent + vertical.descent);
@@ -595,9 +699,12 @@ static yamd_box *lay_code_line(const char *text, size_t len, int number, double 
     snprintf(digits, sizeof digits, "%d", number);
     label_w = yamd_font_advance(options->fonts, digits, strlen(digits), YAMD_FONT_MONO, size);
     text_w = yamd_font_advance(options->fonts, text, len, YAMD_FONT_MONO, size);
+    /* The gutter's number is not in the source at all; the code column's run is
+     * exactly the line's bytes, which is what a caret in a code block needs. */
     label = lay_run(digits, strlen(digits), YAMD_FONT_MONO,
-                    LAY_CODE_INSET + gutter - label_w, label_w, leading / 2.0, options);
-    run = lay_run(text, len, YAMD_FONT_MONO, code_x, text_w, leading / 2.0, options);
+                    LAY_CODE_INSET + gutter - label_w, label_w, leading / 2.0, 0, 0, options);
+    run = lay_run(text, len, YAMD_FONT_MONO, code_x, text_w, leading / 2.0, src_start,
+                  src_start + len, options);
     if (!label || !run) {
         yamd_box_free(label);
         yamd_box_free(run);
@@ -627,6 +734,7 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     double line_h = ctx->options->line_height * size;
     double gutter, code_x, widest = 0.0, y = 0.0;
     size_t cursor = 0, end = 0, lines = 0, digits = 1, k = 0;
+    size_t content;
     yamd_box *block, *line;
     int number = 0;
 
@@ -638,11 +746,17 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     block = yamd_box_new(YAMD_BOX_BLOCK);
     if (!block) return NULL;
     block->role = YAMD_BOX_ROLE_CODE;
+    /* The literal starts after the opening fence; the block's own range starts
+     * at the fence. A caret in the fence lands on the block, a caret in the code
+     * lands on the line - which is why the two numbers are not the same one. */
+    content = node->content_start;
+    if (content < node->start || content > node->end) content = node->start;
     cursor = 0;
     for (;;) {
         size_t start = cursor; /* lay_code_span moves the cursor past the line */
         if (!lay_code_span(s, len, &cursor, &end)) break;
-        line = lay_code_line(s + start, end - start, ++number, gutter, code_x, ctx->options);
+        line = lay_code_line(s + start, end - start, ++number, gutter, code_x,
+                             content + start, ctx->options);
         if (!line) goto fail;
         line->x = 0.0;
         line->y = y;
@@ -851,7 +965,10 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
     }
     /* Same vertical geometry as a run inside a line, so the marker's baseline
      * sits on the first line's baseline. */
-    label = lay_run(marker, len, YAMD_FONT_REGULAR, 0.0, marker_w, leading / 2.0, ctx->options);
+    /* A canonical bullet replaces whatever character the source used, so the
+     * marker has no source range: it is the list's, not the text's. */
+    label = lay_run(marker, len, YAMD_FONT_REGULAR, 0.0, marker_w, leading / 2.0, 0, 0,
+                    ctx->options);
     if (!label) {
         yamd_box_free(content);
         yamd_box_free(box);
@@ -1012,22 +1129,27 @@ yamd_box *yamd_layout_document(const yamd_md_document *doc, const yamd_layout_op
     root = yamd_md_root_const(doc);
     if (!root) return NULL;
     ctx.options = options;
+    /* The model may have to parse a block's inlines (defer_inlines), which
+     * writes into the tree. That is a cache fill, not an edit - the document's
+     * text is untouched - so the cast is the honest place to say so. */
+    ctx.doc = (yamd_md_document *)(void *)doc;
     ctx.in_list = 0;
     return lay_blocks(root, YAMD_BOX_COLUMN, options->width, &ctx);
 }
 
-int yamd_layout_block(const yamd_md_node *node, const yamd_layout_options *options,
-                      yamd_box **out) {
+int yamd_layout_block(yamd_md_document *doc, const yamd_md_node *node,
+                      const yamd_layout_options *options, yamd_box **out) {
     yamd_layout_options defaults;
     lay_context ctx;
 
-    if (!node || !out) return -1;
+    if (!doc || !node || !out) return -1;
     *out = NULL;
     if (!options) {
         yamd_layout_options_init(&defaults);
         options = &defaults;
     }
     ctx.options = options;
+    ctx.doc = doc;
     ctx.in_list = 0;
     return lay_one_block(node, options->width, &ctx, out);
 }

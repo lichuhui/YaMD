@@ -3,6 +3,7 @@
 #include "core/model.h"
 
 #include "core/font.h"
+#include "core/grapheme.h"
 #include "core/md.h"
 
 #include <stdlib.h>
@@ -190,6 +191,53 @@ static int model_emit(const char *src, size_t src_len, const yamd_md_node *node,
         if (model_emit_seam(src, src_len, cursor, node->end, node, out)) return -1;
     }
     return 0;
+}
+
+/* How many source bytes the character at `src_at` was spelled with. Most atoms
+ * take the quick path: their range is exactly their text, so one text byte came
+ * from one source byte. The other two spellings are CommonMark's: a backslash
+ * escape is two bytes for one character, and an entity is everything up to and
+ * including its semicolon. Both are read from the source rather than stored,
+ * because the parser keeps only the decoded literal. */
+static size_t model_char_src_len(const char *src, size_t src_len, const yamd_atom *atom,
+                                 size_t src_at, size_t text_len) {
+    size_t i;
+    if (atom->end - atom->start == atom->text_len) return text_len;
+    if (!src || src_at >= src_len || src_at >= atom->end) return text_len;
+    /* The bound on the entity scan is a policy, not an array bound: no entity
+     * name is longer than this, and an unterminated "&" must not turn one
+     * character into the rest of the block. */
+    if (src[src_at] == '&') {
+        for (i = src_at + 1; i < atom->end && i < src_len && i - src_at <= 32; i++) {
+            if (src[i] == ';') return i - src_at + 1;
+        }
+    }
+    if (src[src_at] == '\\' && src_at + 1 < atom->end) return 2;
+    return text_len;
+}
+
+int yamd_atom_next(const char *src, size_t src_len, const yamd_atom *atom, size_t *text_at,
+                   size_t *src_at, yamd_atom_char *out) {
+    size_t t, s, next_t, next_s;
+
+    if (!atom || !atom->text || !text_at || !src_at) return 0;
+    t = *text_at;
+    s = *src_at;
+    if (t >= atom->text_len) return 0;
+    next_t = yamd_grapheme_next(atom->text, atom->text_len, t);
+    if (next_t <= t) next_t = t + 1;
+    if (s >= atom->end) return -1;
+    next_s = s + model_char_src_len(src, src_len, atom, s, next_t - t);
+    if (next_s > atom->end) next_s = atom->end;
+    if (out) {
+        out->text_at = t;
+        out->text_len = next_t - t;
+        out->src_at = s;
+        out->src_len = next_s - s;
+    }
+    *text_at = next_t;
+    *src_at = next_s;
+    return 1;
 }
 
 int yamd_model_block(const yamd_md_document *doc, const yamd_md_node *block, yamd_atoms *out) {

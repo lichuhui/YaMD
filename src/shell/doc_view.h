@@ -78,6 +78,21 @@ typedef struct yamd_doc_view {
      * only knows the total cannot say which of them to fix (TC-LAY-014). */
     double parse_ms;
     double index_ms;
+
+    /* The caret, for an editing view: its source offset, and whether it should
+     * be brought into the viewport. The follow happens only when the offset
+     * changed, because a wheel notch does not move the caret and must not be
+     * undone by a caret that "wants to be seen". */
+    size_t caret;
+    size_t followed_caret;
+    int follow;
+    int have_followed;
+
+    /* Called after the blocks are painted and before the picture is handed to
+     * the window, so an editing view draws its caret into the same pixels and
+     * one scroll offset serves both. */
+    void (*overlay)(void *user, yamd_canvas *canvas, double scale, double origin_y);
+    void *overlay_user;
 } yamd_doc_view;
 
 void yamd_doc_view_init(yamd_doc_view *view);
@@ -101,6 +116,39 @@ void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind);
 /* Paints the document into the rectangle (x, y, w, h) of points and returns 0,
  * or -1 when the view or the adapter is missing or the rectangle is empty. */
 int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, float w, float h);
+
+/* Where the caret for a source offset goes, in canvas points: x from the
+ * canvas' left edge, y from the top of the document (so the caller subtracts
+ * its scroll offset), h the height of the run it landed in.
+ *
+ * Returns 0 and fills all three when the offset is inside a block that has a
+ * box; 1 when the block is outside the index's kept range (the caller scrolls
+ * the caret into view first); -1 when there is no index at all.
+ *
+ * A source offset inside a hidden marker - the stars of a bold run, a fence -
+ * has no run of its own. In that case the nearest run is used, so a caret that
+ * steps into a marker moves to its edge instead of vanishing.
+ *
+ * The horizontal position reads the run's text, so an offset inside a backslash
+ * escape or an entity is counted by source bytes: on a line that spells `\*`
+ * the caret can sit one character early. Nothing here re-decodes - the model
+ * owns that correspondence and this layer only sees the run - so the error is
+ * bounded by the number of folded characters on the line, which is zero for
+ * every line that has none. */
+int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h);
+
+/* The box of a top-level block, or NULL when it is outside the kept range. */
+const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);
+
+/* A top-level block's source range. Returns 0, or -1 when the index is out of
+ * range. */
+int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *start, size_t *end);
+
+/* The index of the top-level block holding a source offset. Blocks tile the
+ * source, so this is a binary search on their ranges - not a walk, which on a
+ * 10 MB document is 118,000 steps for one caret. Returns -1 when there are no
+ * blocks. */
+int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset);
 
 /* Scrolls by `dy` points (positive is down), clamped to the document. */
 int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy);

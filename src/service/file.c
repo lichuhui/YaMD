@@ -144,11 +144,14 @@ static const char *result_text(yamd_fs_result r) {
 /* Shared tail of opening: the document is already UTF-8. */
 static int finish_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
     doc->eol = yamd_text_detect_eol(yamd_doc_text(doc), doc->len);
-    /* Opening puts the caret at the end: the M0 flow is "open a file, type,
-     * save" and docs/06 TC-INFRA-007 expects the typed character at the end.
-     * M4's editor puts the caret where the user clicks instead. */
-    doc->caret = doc->len;
-    doc->anchor = doc->len;
+    /* Opening reads from the top. M0 put the caret at the end so that "open a
+     * file, type, save" appended - a scaffold for a canvas with no way to place
+     * a caret, and now a visible defect: the rendered view scrolls to the caret,
+     * so a 10 MB file would open on its last screen and the reader would have
+     * to scroll back up to start reading. A caller that wants the end says so
+     * (yamd_doc_to_end, TC-INFRA-007). */
+    doc->caret = 0;
+    doc->anchor = 0;
     if (!yamd_doc_set_path(doc, path)) {
         if (err) snprintf(err, err_cap, "out of memory");
         return 0;

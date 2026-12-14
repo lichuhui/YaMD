@@ -74,6 +74,29 @@ typedef struct yamd_atoms {
 void yamd_atoms_init(yamd_atoms *atoms);
 void yamd_atoms_free(yamd_atoms *atoms);
 
+/* One character of an atom's text and the source bytes that produced it. */
+typedef struct yamd_atom_char {
+    size_t text_at;  /* byte offset of the character in atom->text */
+    size_t text_len;
+    size_t src_at;   /* byte offset, in the document, of the bytes it came from */
+    size_t src_len;
+} yamd_atom_char;
+
+/* Walks the characters of `atom`'s text in order, each with its source range.
+ *
+ * The model owns this correspondence because it owns the decoding: `\*` is two
+ * source bytes and one character, `&amp;` is five and one, and everything else
+ * is one text byte per source byte. Nothing above this layer has to know either
+ * rule - a layout uses this walk to put a source range on every run, and a caret
+ * uses it to turn an offset into a position.
+ *
+ * `*text_at` and `*src_at` are the walk's position: start them at 0 and at
+ * `atom->start`. `src` is the document's own bytes. Returns 1 while a character
+ * is produced, 0 at the end of the atom, -1 when the atom asks for bytes past
+ * the source (a bug in the model, which the cover check reports first). */
+int yamd_atom_next(const char *src, size_t src_len, const yamd_atom *atom, size_t *text_at,
+                   size_t *src_at, yamd_atom_char *out);
+
 /* Builds the flat atom sequence of `block` into `out`, which must be
  * initialized (and is not emptied first: the caller frees it). `block` may be
  * any block, container or leaf; its children's inlines must already be parsed

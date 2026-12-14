@@ -59,6 +59,10 @@ static void case_type_draws_text(void) {
     if (!ui) return;
     yamd_app_init(&app);
     yamd_doc_set_path(&app.doc, "/notes.md");
+    /* The source view is the one that draws text runs: the rendered view paints
+     * pixels into the canvas, so "was this string drawn" has nothing to look at
+     * there (TC-WYS-020 asks the rendered view its own question). */
+    app.shell.render = 0;
 
     yamd_ui_begin(ui, 1.0f / 60.0f);
     yamd_ui_push_text(ui, "你好");
@@ -76,8 +80,11 @@ static void case_type_draws_text(void) {
     }
     YAMD_CHECK(yamd_ui_drew_text(ui, "你好"));
 
-    yamd_ui_destroy(ui);
+    /* The view holds a picture in the ui's context, so it goes first: a view
+     * freed after the context it painted into destroys an id that no longer
+     * names anything. */
     yamd_app_free(&app);
+    yamd_ui_destroy(ui);
 }
 
 /* Backspace removes the last character (loop 5). */
@@ -88,6 +95,7 @@ static void case_backspace_removes(void) {
     YAMD_CHECK(ui != NULL);
     if (!ui) return;
     yamd_app_init(&app);
+    app.shell.render = 0; /* text runs, not pixels: see TC-SHELL-002 */
     yamd_ui_begin(ui, 1.0f / 60.0f);
     yamd_ui_push_text(ui, "ab");
     yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
@@ -98,8 +106,11 @@ static void case_backspace_removes(void) {
     YAMD_CHECK(yamd_ui_drew_text(ui, "a"));
     YAMD_CHECK_FALSE(yamd_ui_drew_text(ui, "ab"));
 
-    yamd_ui_destroy(ui);
+    /* The view holds a picture in the ui's context, so it goes first: a view
+     * freed after the context it painted into destroys an id that no longer
+     * names anything. */
     yamd_app_free(&app);
+    yamd_ui_destroy(ui);
 }
 
 /* The title is the file's base name (loop 6). */
@@ -145,6 +156,9 @@ static void case_type_and_save(void) {
 
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     YAMD_CHECK_INT(app.doc.len, 8);
+    /* Opening leaves the caret at the top (service/file.c). This case is about
+     * "type, then save writes the byte", so it says where it types. */
+    yamd_doc_to_end(&app.doc);
 
     yamd_ui_begin(ui, 1.0f / 60.0f);
     yamd_ui_push_text(ui, "x");
@@ -164,8 +178,11 @@ static void case_type_and_save(void) {
         if (len == 9) YAMD_CHECK_MEM(buf, "# hello\nx", 9);
     }
 
-    yamd_ui_destroy(ui);
+    /* The view holds a picture in the ui's context, so it goes first: a view
+     * freed after the context it painted into destroys an id that no longer
+     * names anything. */
     yamd_app_free(&app);
+    yamd_ui_destroy(ui);
     (void)text;
     yamd_test_temp_cleanup(dir);
 }
@@ -201,6 +218,8 @@ static void case_caret_at_trailing_break(void) {
     YAMD_CHECK(ui != NULL);
     if (!ui) return;
     yamd_shell_init(&shell);
+    /* About the source view's own line grid; the rendered view has no lines. */
+    shell.render = 0;
     YAMD_CHECK(yamd_fixture_doc_from(&doc, "a\n"));
     doc.caret = doc.len;
     doc.anchor = doc.len;
@@ -344,7 +363,8 @@ static void case_window_wheel(void) {
     }
     yamd_doc_free(&app.doc);
     YAMD_CHECK(yamd_doc_set_text(&app.doc, text, used));
-    app.shell.reading = 1;
+    /* The window opens on the rendered view; this case is about its wheel. */
+    YAMD_CHECK_INT(app.shell.render, 1);
 
     for (i = 0; i < 3; i++) {
         yamd_ui_begin(ui, 1.0f / 60.0f);
@@ -440,8 +460,8 @@ static void case_source_wheel(void) {
     }
     yamd_doc_free(&app.doc);
     YAMD_CHECK(yamd_doc_set_text(&app.doc, text, used));
-    /* The source is what a window opens in; the reading view is a menu away. */
-    YAMD_CHECK_INT(app.shell.reading, 0);
+    /* Source mode is a menu away, and this case is about its wheel. */
+    app.shell.render = 0;
 
     for (i = 0; i < 3; i++) {
         yamd_ui_begin(ui, 1.0f / 60.0f);
@@ -570,13 +590,20 @@ static int post_wheel(void *native, int delta) {
 /* TC-SHELL-012: the same notch through a real window - creation, the platform's
  * queue, the renderer and presentation instead of the headless context. This is
  * the case the notes kept calling "hand-checked", because everything up to here
- * ran on a context the test made itself. */
+ * ran on a context the test made itself.
+ *
+ * Both views are driven: the one the window opens on, and the source view a
+ * menu keystroke away. The branch that picks between them is headless territory
+ * (TC-SHELL-010/011), but "the notch arrives at all" is the window's, and a
+ * wheel that works in one mode and not the other is exactly the symptom this
+ * case exists for. */
 static void case_real_window_wheel(void) {
     cui_app *win;
     real_wheel_user u;
     char text[4096];
     size_t used = 0;
     float step, cx, cy, after;
+    double before, step_d;
     int i, ran = 0;
 
     if (!yamd_fixture_window_available()) {
@@ -590,8 +617,12 @@ static void case_real_window_wheel(void) {
     memset(&u, 0, sizeof u);
     yamd_app_init(&u.app);
     yamd_doc_set_path(&u.app.doc, "/long.md");
+    /* A blank line between rows, so each one is its own paragraph. Without it
+     * the 200 lines are one paragraph — correct Markdown, but it wraps into 14
+     * display lines and the document ends up shorter than the canvas, leaving
+     * the wheel nothing to do. */
     for (i = 0; i < 200; i++) {
-        int n = snprintf(text + used, sizeof text - used, "row %03d\n", i);
+        int n = snprintf(text + used, sizeof text - used, "row %03d\n\n", i);
         if (n <= 0 || used + (size_t)n >= sizeof text) break;
         used += (size_t)n;
     }
@@ -602,8 +633,10 @@ static void case_real_window_wheel(void) {
     YAMD_CHECK_INT(ran, 3);
     YAMD_CHECK(u.ui != NULL);
     YAMD_CHECK(u.app.shell.canvas_h > 0.0f);
-    YAMD_CHECK(u.app.shell.editor.total_height > u.app.shell.canvas_h);
-    YAMD_CHECK_NEAR(u.app.shell.editor.scroll_y, 0.0, 0.01);
+    /* The window opens on the rendered view (docs/03 §3.1). */
+    YAMD_CHECK_INT(u.app.shell.render, 1);
+    YAMD_CHECK(yamd_doc_view_total_height(&u.app.shell.view) > (double)u.app.shell.canvas_h);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&u.app.shell.view), 0.0, 0.01);
     if (!u.ui) {
         yamd_app_free(&u.app);
         cui_app_destroy(win);
@@ -613,7 +646,8 @@ static void case_real_window_wheel(void) {
     /* One notch forward, with the pointer over the canvas. The wheel message
      * carries no position (Windows reports only the delta), so the pointer has
      * to be moved first - which is also what a person does. */
-    step = u.app.shell.editor.font_size * u.app.shell.editor.line_height;
+    step_d = (double)u.app.shell.view.layout.font_size *
+             (double)u.app.shell.view.layout.line_height;
     cx = u.app.shell.canvas_x + u.app.shell.canvas_w * 0.5f;
     cy = u.app.shell.canvas_y + u.app.shell.canvas_h * 0.5f;
     cui_input_mouse_move(cui_app_ui(win), cx, cy);
@@ -626,24 +660,37 @@ static void case_real_window_wheel(void) {
     }
     ran = yamd_fixture_window_step(win, 1, build_real_wheel_frame, &u);
     YAMD_CHECK_INT(ran, 1);
-    after = u.app.shell.editor.scroll_y;
-    YAMD_CHECK_NEAR(after, 3.0 * step, 0.5);
-    if (after <= 0.0f) {
-        yamd_test_note("real window: canvas %.0fx%.0f, one notch moved %.2f points",
-                       u.app.shell.canvas_w, u.app.shell.canvas_h, after);
+    before = yamd_doc_view_scroll_y(&u.app.shell.view);
+    YAMD_CHECK_NEAR(before, 3.0 * step_d, 0.5);
+    if (before <= 0.0) {
+        yamd_test_note("real window (rendered): canvas %.0fx%.0f, one notch moved %.2f points",
+                       u.app.shell.canvas_w, u.app.shell.canvas_h, before);
     }
 
     /* One notch, not one per frame: the delta was consumed where it was taken,
-     * so a frame with no input leaves the offset alone. Those frames also paint
-     * the new offset - the window draws a frame on the frame after the one that
-     * moved it, and the caret is placed by the paint. */
+     * so a frame with no input leaves the offset alone. */
     ran = yamd_fixture_window_step(win, 2, build_real_wheel_frame, &u);
     YAMD_CHECK_INT(ran, 2);
-    YAMD_CHECK_NEAR(u.app.shell.editor.scroll_y, after, 0.01);
-    YAMD_CHECK(u.app.shell.editor.caret_y < 0.0f);
-    yamd_test_note("caret at %.2f, offset %.2f, caret_line %d, canvas %.0f",
-                   u.app.shell.editor.caret_y, u.app.shell.editor.scroll_y,
-                   u.app.shell.editor.caret_line, u.app.shell.canvas_h);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&u.app.shell.view), before, 0.01);
+
+    /* The other view, through the same pump: a mode switch is one flag, and the
+     * wheel has to reach whichever view that flag names. */
+    u.app.shell.render = 0;
+    ran = yamd_fixture_window_step(win, 2, build_real_wheel_frame, &u);
+    YAMD_CHECK_INT(ran, 2);
+    YAMD_CHECK(u.app.shell.editor.total_height > u.app.shell.canvas_h);
+    YAMD_CHECK_NEAR(u.app.shell.editor.scroll_y, 0.0, 0.01);
+
+    step = u.app.shell.editor.font_size * u.app.shell.editor.line_height;
+    YAMD_CHECK(post_wheel(cui_app_native_window(win), 120));
+    ran = yamd_fixture_window_step(win, 1, build_real_wheel_frame, &u);
+    YAMD_CHECK_INT(ran, 1);
+    after = u.app.shell.editor.scroll_y;
+    YAMD_CHECK_NEAR(after, 3.0 * step, 0.5);
+    if (after <= 0.0f) {
+        yamd_test_note("real window (source): canvas %.0fx%.0f, one notch moved %.2f points",
+                       u.app.shell.canvas_w, u.app.shell.canvas_h, after);
+    }
 
     /* The view can hold a picture in the window's context: free it first. */
     yamd_app_free(&u.app);
@@ -663,7 +710,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-009", "窗口按键：一次按下是一个入队事件，CUI 没有看到它", 3, case_window_key },
     { "TC-SHELL-010", "窗口滚轮：画布上的一档进队列并滚动文档，状态栏上的不动文档", 3, case_window_wheel },
     { "TC-SHELL-011", "窗口滚轮：默认视图（源码）滚得动，两端钳住，光标移动才跟随", 3, case_source_wheel },
-    { "TC-SHELL-012", "真窗口滚轮：窗口循环里的一档滚动文档，且只滚一档", 5, case_real_window_wheel }
+    { "TC-SHELL-012", "真窗口滚轮：两种视图各滚一档，且一档只滚一档", 5, case_real_window_wheel }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

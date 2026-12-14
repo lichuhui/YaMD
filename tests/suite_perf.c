@@ -230,8 +230,9 @@ static void check_frame_time(void) {
 
     yamd_app_init(&app);
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
-    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
-    YAMD_CHECK_INT(app.shell.reading, 1);
+    /* The window opens on the rendered view already; saying so outright keeps
+     * this case independent of which mode the next milestone makes the default. */
+    YAMD_CHECK_INT(app.shell.render, 1);
     ui = yamd_ui_create(1080, 720, 1.0f);
     YAMD_CHECK(ui != NULL);
     if (!ui) {
@@ -254,6 +255,7 @@ static void check_frame_time(void) {
     blocks = yamd_doc_view_block_count(&app.shell.view);
     YAMD_CHECK(blocks > 50000); /* the generator's D-L is about 118,000 blocks */
     before = yamd_doc_view_scroll_y(&app.shell.view);
+
 
     for (i = 0; i < PERF_FRAMES; i++) {
         double t0;
@@ -313,7 +315,7 @@ static void check_frame_time(void) {
      * by some other amount than three lines. */
     yamd_test_note("scroll %.1f -> %.1f points, one line is %.1f, reading=%d", before, after,
                    app.shell.view.layout.font_size * app.shell.view.layout.line_height,
-                   app.shell.reading);
+                   app.shell.render);
     yamd_test_note("D-L 1080x720: blocks=%d laid=%d visited=%d median=%.2f ms p99=%.2f ms "
                    "max=%.2f ms mean=%.2f ms dropped=%d fonts=%s",
                    blocks, laid, yamd_doc_view_visited(&app.shell.view), median, p99, samples[PERF_FRAMES - 1],
@@ -467,7 +469,8 @@ static int measure_open(const char *path, double *first_best, double *ready_best
             }
             open_ms = (yamd_clock_system() - t0) * 1000.0;
         }
-        (void)yamd_app_command(&app, YAMD_CMD_SOURCE_MODE);
+        /* The view the window opens on: no mode command, so what is measured is
+         * what a reader gets on open. */
         ui = yamd_ui_create(1080, 720, 1.0f);
         if (!ui) {
             yamd_app_free(&app);

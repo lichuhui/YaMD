@@ -129,19 +129,19 @@ static int route_input(void *user, const yamd_ui_event *ev) {
          * The sign is the one a wheel has: CUI calls `dy` positive when the
          * wheel turns away from the reader, and that moves the document
          * forward. Both offsets here count forward with a larger number - the
-         * reading view's is the viewport's top in points, the source view's is
+         * rendered view's is the viewport's top in points, the source view's is
          * the same - so the delta is added, not subtracted. Getting this
          * backwards is invisible in a headless case that drives the sign it
          * expects; it is only wrong under a real wheel. */
-        const double line = app->shell.reading
+        const double line = app->shell.render
                                 ? (double)app->shell.view.layout.font_size *
                                       (double)app->shell.view.layout.line_height
                                 : (double)app->shell.editor.font_size *
                                       (double)app->shell.editor.line_height;
         const double delta = (double)ev->dy * 3.0 * line;
-        if (app->shell.reading) {
-            /* The reading view keeps its own clamped offset and answers -1 only
-             * when there is no view at all. */
+        if (app->shell.render) {
+            /* The rendered view keeps its own clamped offset and answers -1
+             * only when there is no view at all. */
             return yamd_doc_view_scroll_by(&app->shell.view, delta) == 0;
         }
         return yamd_editor_scroll_by(&app->shell.editor, delta);
@@ -185,7 +185,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_SOURCE_MODE:
         /* The same canvas, two ways of drawing it: the Markdown source as
          * plain text, or the document laid out and painted. */
-        app->shell.reading = !app->shell.reading;
+        app->shell.render = !app->shell.render;
         return 1;
     case YAMD_CMD_EXIT:
         app->quit = 1;

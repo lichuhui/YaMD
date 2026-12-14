@@ -66,8 +66,8 @@ static int run_once(const char *path, int width, int height, sample *out) {
     }
     out->open_ms = (yamd_clock_system() - t0) * 1000.0;
 
-    /* The document only reaches the screen in reading mode (TC-VIEW-001). */
-    (void)yamd_app_command(&app, YAMD_CMD_SOURCE_MODE);
+    /* The view the window opens on (TC-VIEW-002 pins that it is the rendered
+     * one). No mode command: what is measured is what a reader gets on open. */
     ui = yamd_ui_create(width, height, 1.0f);
     if (!ui) {
         yamd_app_free(&app);
