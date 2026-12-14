@@ -244,6 +244,10 @@ static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy,
     ax = ox + box->x;
     ay = oy + box->y;
     if (box->type == YAMD_BOX_RUN) {
+        /* The end is inclusive, and the first run in tree order wins. A byte
+         * that ends one run and starts the next is drawn at one point either
+         * way - the runs are adjacent on one line - so which of the two answers
+         * does not change where the caret goes. */
         if (box->src_end > box->src_start && offset >= box->src_start && offset <= box->src_end) {
             *out_x = ax;
             *out_y = ay;
@@ -560,8 +564,10 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
     for (i = first; i < last; i++) {
         const yamd_box *b = yamd_lazy_block_box(view->lazy, i);
         if (!b) continue;
+        /* No early break: the nearest line above may be in the last block that
+         * has one, and stopping at the first would jump to the top of the
+         * screen - which is exactly the "up goes to the first line" symptom. */
         next_line_top(b, 0.0, 0.0, cur, dir, &target, &found);
-        if (found) break;
     }
     if (!found) return 1; /* an end of the document: there is no line that way */
     if (yamd_doc_view_hit(view, view->goal_x, target + 0.5, &at) != 0) return -1;

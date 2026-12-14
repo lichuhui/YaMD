@@ -1039,17 +1039,58 @@ static void case_move_line(void) {
     YAMD_CHECK_INT((int)at, 0);
 
     /* From the middle of a long line, down keeps the column: the offset lands on
-     * a boundary whose x is within one character of where it was. */
+     * a boundary whose x is within one character of where it was. The bound is a
+     * whole em, not a few of them - the failure this catches is "the caret went
+     * to the start or the end of the line", which is hundreds of points. */
     {
         size_t mid = 48;
+        double em = (double)view.layout.font_size;
         YAMD_CHECK_INT(yamd_doc_view_caret(&view, mid, &xa, &ya, &ha), 0);
         YAMD_CHECK_INT(yamd_doc_view_move_line(&view, mid, 1, &at), 0);
         YAMD_CHECK(at != mid);
         YAMD_CHECK_INT(yamd_doc_view_caret(&view, at, &xb, &yb, &hb), 0);
         YAMD_CHECK_NEAR(yb - ya, step, 0.51);
-        if (xb - xa < -1.0 || xb - xa > 40.0)
-            yamd_test_note("mid-line move: x %.1f -> %.1f (one character is ~8)", xa, xb);
-        YAMD_CHECK(xb - xa >= -1.0 && xb - xa <= 40.0);
+        if (xb - xa < -1.0 || xb - xa > em)
+            yamd_test_note("mid-line move: x %.1f -> %.1f (one em is %.1f)", xa, xb, em);
+        YAMD_CHECK(xb - xa >= -1.0 && xb - xa <= em);
+    }
+
+    /* The column is a *column*, not a count of points that happens to fit: with
+     * two lines of the same width per character, moving down from the fifth
+     * character must land on the fifth character, exactly. (No fonts are loaded
+     * here, so every ASCII character advances by the same amount and the answer
+     * does not depend on a face.) */
+    {
+        yamd_doc_view v2;
+        yamd_doc_view_init(&v2);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&v2, "abcdefghij\n\n1234567890\n", 23), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&v2, ui, 8.0f, 8.0f, 384.0f, 284.0f), 0);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&v2, 4, 1, &at), 0);
+        YAMD_CHECK_INT((int)at, 16); /* 12 is "123..." , plus four characters */
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&v2, at, -1, &at), 0);
+        YAMD_CHECK_INT((int)at, 4);
+        yamd_doc_view_free(&v2);
+    }
+
+    /* Up from a later block goes to the block just above, not to the top of the
+     * screen: the nearest line above may be in the last block that has one. */
+    {
+        yamd_doc_view v3;
+        size_t p2 = 0, p3 = 0, p4 = 0;
+        const char *doc3 = "first\n\nsecond here\n\nthird here\n\nfourth here\n";
+        yamd_doc_view_init(&v3);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&v3, doc3, strlen(doc3)), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&v3, ui, 8.0f, 8.0f, 384.0f, 284.0f), 0);
+        p2 = (size_t)(strstr(doc3, "second") - doc3);
+        p3 = (size_t)(strstr(doc3, "third") - doc3);
+        p4 = (size_t)(strstr(doc3, "fourth") - doc3);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&v3, p4, -1, &at), 0);
+        if (at != p3) yamd_test_note("up from the fourth block gave %u, wanted %u", (unsigned)at,
+                                     (unsigned)p3);
+        YAMD_CHECK_INT((int)at, (int)p3);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&v3, at, -1, &at), 0);
+        YAMD_CHECK_INT((int)at, (int)p2);
+        yamd_doc_view_free(&v3);
     }
 
     /* The end of the document: nowhere to go, and nothing moves. */
