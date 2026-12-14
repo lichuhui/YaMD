@@ -14,6 +14,7 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->width = 640.0;
     options->font_size = YAMD_BOX_FONT_SIZE;
     options->line_height = 1.6;
+    options->fonts = NULL;
 }
 
 /* ---------------------------------------------------------------------------
@@ -91,7 +92,7 @@ static void lay_flatten(const yamd_md_node *node, unsigned style,
             atom.len = next - i;
             if (yamd_utf8_decode(s, len, i, &atom.cp) <= 0) atom.cp = 0xFFFD;
             atom.style = use;
-            atom.advance = yamd_font_char_advance(atom.cp, use, options->font_size);
+            atom.advance = yamd_font_char_advance(options->fonts, atom.cp, use, options->font_size);
             if (!lay_atoms_push(out, &atom)) return;
             i = next;
         }
@@ -106,7 +107,7 @@ static void lay_flatten(const yamd_md_node *node, unsigned style,
         atom.hard = node->type == YAMD_MD_LINEBREAK;
         /* A soft break is a space that the source happens to spell as a
          * newline; it is a break opportunity exactly like a typed space. */
-        if (!atom.hard) atom.advance = yamd_font_char_advance(' ', style, options->font_size);
+        if (!atom.hard) atom.advance = yamd_font_char_advance(options->fonts, ' ', style, options->font_size);
         if (!lay_atoms_push(out, &atom)) return;
         return;
     }
@@ -222,7 +223,7 @@ static size_t lay_trim_end(const lay_atom *items, size_t from, size_t to) {
 static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
                                const yamd_layout_options *options, double *out_width) {
     yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
-    yamd_font_metrics vertical = yamd_font_vertical(options->font_size);
+    yamd_font_metrics vertical = yamd_font_vertical(options->fonts, options->font_size);
     double content = vertical.ascent + vertical.descent;
     double leading = options->line_height * options->font_size - content;
     size_t i = from;
@@ -427,7 +428,7 @@ static yamd_box *lay_text_block(const yamd_md_node *node, double width, double f
  * baseline. */
 static yamd_box *lay_run(const char *s, size_t len, unsigned style, double x, double width,
                          double y, const yamd_layout_options *options) {
-    yamd_font_metrics vertical = yamd_font_vertical(options->font_size);
+    yamd_font_metrics vertical = yamd_font_vertical(options->fonts, options->font_size);
     yamd_box *run = yamd_box_new(YAMD_BOX_RUN);
     char *copy;
 
@@ -497,7 +498,7 @@ static int lay_code_span(const char *s, size_t len, size_t *cursor, size_t *end)
 static yamd_box *lay_code_line(const char *text, size_t len, int number, double gutter,
                                double code_x, const yamd_layout_options *options) {
     double size = options->font_size;
-    yamd_font_metrics vertical = yamd_font_vertical(size);
+    yamd_font_metrics vertical = yamd_font_vertical(options->fonts, size);
     double leading = options->line_height * size - (vertical.ascent + vertical.descent);
     char digits[16];
     double label_w, text_w;
@@ -506,8 +507,8 @@ static yamd_box *lay_code_line(const char *text, size_t len, int number, double 
 
     if (!line) return NULL;
     snprintf(digits, sizeof digits, "%d", number);
-    label_w = yamd_font_advance(digits, strlen(digits), YAMD_FONT_MONO, size);
-    text_w = yamd_font_advance(text, len, YAMD_FONT_MONO, size);
+    label_w = yamd_font_advance(options->fonts, digits, strlen(digits), YAMD_FONT_MONO, size);
+    text_w = yamd_font_advance(options->fonts, text, len, YAMD_FONT_MONO, size);
     label = lay_run(digits, strlen(digits), YAMD_FONT_MONO,
                     LAY_CODE_INSET + gutter - label_w, label_w, leading / 2.0, options);
     run = lay_run(text, len, YAMD_FONT_MONO, code_x, text_w, leading / 2.0, options);
@@ -536,7 +537,7 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     const char *s = node->literal ? node->literal : "";
     size_t len = node->literal ? node->literal_len : 0;
     double size = ctx->options->font_size;
-    double digit_w = yamd_font_char_advance('0', YAMD_FONT_MONO, size);
+    double digit_w = yamd_font_char_advance(ctx->options->fonts, '0', YAMD_FONT_MONO, size);
     double line_h = ctx->options->line_height * size;
     double gutter, code_x, widest = 0.0, y = 0.0;
     size_t cursor = 0, end = 0, lines = 0, digits = 1, k = 0;
@@ -727,8 +728,9 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
     lay_context inner = *ctx;
     double size = ctx->options->font_size;
     double leading =
-        ctx->options->line_height * size - (yamd_font_vertical(size).ascent +
-                                            yamd_font_vertical(size).descent);
+        ctx->options->line_height * size -
+        (yamd_font_vertical(ctx->options->fonts, size).ascent +
+         yamd_font_vertical(ctx->options->fonts, size).descent);
     char marker[16];
     size_t len;
     double marker_w, content_x;
@@ -738,7 +740,7 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
     if (!box) return NULL;
     lay_item_marker(list, index, marker, sizeof marker);
     len = strlen(marker);
-    marker_w = yamd_font_advance(marker, len, YAMD_FONT_REGULAR, size);
+    marker_w = yamd_font_advance(ctx->options->fonts, marker, len, YAMD_FONT_REGULAR, size);
     /* The content column is the marker plus the gap, so a marker wider than the
      * indent pushes the text right instead of overlapping it: a bullet or a
      * one-digit number is 16 points wide and lands on 24, while "10." is 24 and

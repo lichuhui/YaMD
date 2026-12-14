@@ -9,11 +9,16 @@
 
 #include "core/display.h"
 #include "core/font.h"
+#include "core/font_chain.h"
+#include "core/font_file.h"
 #include "core/grapheme.h"
 #include "core/layout.h"
 #include "core/lazy.h"
 #include "core/md.h"
+#include "core/raster.h"
 #include "core/utf8.h"
+
+#include "font_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1491,10 +1496,460 @@ static void case_layout_scroll_stable(void) {
     free(markdown);
 }
 
+/* ---------- TC-LAY-003: faces and the font chain ---------- */
+
+/* Builds the synthetic face and parses it back. The bytes are freed here: a
+ * face owns a copy, which is the property the "load from memory" test covers
+ * by keeping its buffer alive across a second query. */
+static yamd_face *font_build_face(const char *family, const font_fixture_glyph *glyphs,
+                                  int count, int bmp_only) {
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    yamd_face *face = NULL;
+    yamd_face_status status = YAMD_FACE_OK;
+
+    if (font_fixture_build(family, glyphs, count, bmp_only, &bytes, &len) != 0) return NULL;
+    if (yamd_face_load_memory(bytes, len, &face, &status) != 0) {
+        yamd_test_note("load failed: %s", yamd_face_status_name(status));
+        free(bytes);
+        return NULL;
+    }
+    free(bytes);
+    return face;
+}
+
+/* Draws a UTF-8 run into a coverage canvas, the way a renderer will: each
+ * character goes to the first face that has it, its bitmap is placed at the pen
+ * minus the bitmap's own origin, and the pen advances by the face's `hmtx`
+ * width. `px_per_em` doubles as the font size, so one point is one pixel and the
+ * numbers in the test read as pixels. */
+static void font_draw_run(const yamd_font_chain *chain, const char *text, double px_per_em,
+                          int pad, yamd_bitmap *canvas) {
+    size_t len = strlen(text);
+    size_t i = 0;
+    double pen = 0.0;
+
+    while (i < len) {
+        size_t next = yamd_grapheme_next(text, len, i);
+        uint32_t cp = 0;
+        const yamd_face *face = NULL;
+        uint32_t gid = 0;
+        yamd_bitmap glyph;
+        double ox = 0.0, oy = 0.0;
+
+        if (next <= i) next = i + 1;
+        if (yamd_utf8_decode(text, len, i, &cp) <= 0) {
+            i = next;
+            continue;
+        }
+        if (yamd_font_chain_lookup(chain, cp, &face, &gid) == 0) {
+            if (yamd_raster_glyph(face, gid, px_per_em, pad, &glyph, &ox, &oy) == 0) {
+                int at = (int)(pen - ox + 0.5);
+                if (at < 0) at = 0;
+                if (yamd_bitmap_blit_max(canvas, &glyph, at, (int)oy - glyph.height) != 0) {
+                    yamd_test_note("glyph escapes the canvas at x=%d (pen %.1f, origin %.1f)", at,
+                                   pen, ox);
+                }
+                yamd_bitmap_free(&glyph);
+            }
+        }
+        pen += yamd_font_chain_advance(chain, cp, px_per_em);
+        i = next;
+    }
+}
+
+/* Renders the canvas as one string of '#' (full), '+' (partial) and '.' (empty),
+ * with rows separated by '\n'. A snapshot compares this against a literal, so a
+ * wrong pixel names its row and column instead of producing a diff of bytes. */
+static void font_snapshot(const yamd_bitmap *canvas, char *out, size_t cap) {
+    int row;
+    size_t o = 0;
+    for (row = 0; row < canvas->height && o + (size_t)canvas->width + 2 < cap; row++) {
+        int col;
+        for (col = 0; col < canvas->width && o + 2 < cap; col++) {
+            unsigned v = yamd_bitmap_at(canvas, col, row);
+            out[o++] = v == 0 ? '.' : (v == 255 ? '#' : '+');
+        }
+        out[o++] = '\n';
+    }
+    out[o] = 0;
+}
+
+/* A face built for the snapshot: every glyph is one em wide, so pens land on
+ * whole pixels and neighbouring glyphs never overlap. */
+static const font_fixture_glyph k_snapshot_glyphs[] = {
+    {0, 1024, FONT_FIXTURE_EMPTY},
+    {'S', 1024, FONT_FIXTURE_BOX},
+    {'H', 1024, FONT_FIXTURE_HOLE},
+    {'T', 1024, FONT_FIXTURE_TRIANGLE},
+    {'R', 1024, FONT_FIXTURE_BOX_CCW},
+};
+
+static const font_fixture_glyph k_cjk_glyphs[] = {
+    {0, 1024, FONT_FIXTURE_EMPTY},
+    {0x4e2d, 1024, FONT_FIXTURE_BOX},
+};
+
+static const font_fixture_glyph k_emoji_glyphs[] = {
+    {0, 1024, FONT_FIXTURE_EMPTY},
+    {0x1f600, 1024, FONT_FIXTURE_BOX},
+};
+
+/* The expected pixels for "SH" at 16 pixels per em with two pixels of padding,
+ * which is the snapshot TC-LAY-003 asks for.
+ *
+ * Read it as pixels, not as art: two 12-pixel squares, the second with a
+ * 4-pixel counter. Every edge lands on a pixel boundary (128 and 896 font units
+ * are 2 and 14 pixels), so every value is exactly 0 or 255 and there is no "+"
+ * anywhere - a single grey pixel here would mean the rasterizer sampled the fill
+ * at the wrong place. */
+static const char k_snapshot_sh[] =
+    "................................\n"
+    "................................\n"
+    "..############....############..\n"
+    "..############....############..\n"
+    "..############....############..\n"
+    "..############....############..\n"
+    "..############....####....####..\n"
+    "..############....####....####..\n"
+    "..############....####....####..\n"
+    "..############....####....####..\n"
+    "..############....############..\n"
+    "..############....############..\n"
+    "..############....############..\n"
+    "..############....############..\n"
+    "................................\n"
+    "................................\n";
+
+static void case_layout_font(void) {
+    yamd_face *latin;
+    yamd_path path;
+
+    latin = font_build_face("YaMD Test Latin", font_fixture_latin_glyphs,
+                            font_fixture_latin_count, 0);
+    YAMD_CHECK(latin != NULL);
+    if (latin) {
+        YAMD_CHECK_INT(yamd_face_units_per_em(latin), 1024);
+        YAMD_CHECK_INT(yamd_face_ascent(latin), 800);
+        YAMD_CHECK_INT(yamd_face_descent(latin), 200);
+        YAMD_CHECK_INT(yamd_face_line_gap(latin), 0);
+        YAMD_CHECK_STR(yamd_face_family(latin), "YaMD Test Latin");
+        YAMD_CHECK_INT(yamd_face_glyph_count(latin), font_fixture_latin_count);
+        YAMD_CHECK(yamd_face_has_outlines(latin) != 0);
+
+        /* Code point to glyph, through whichever cmap subtable the face offers:
+         * this one has both, and the parser must prefer format 12 while still
+         * agreeing with format 4 on the BMP. */
+        YAMD_CHECK_INT(yamd_face_glyph(latin, 'A'), 1);
+        YAMD_CHECK_INT(yamd_face_glyph(latin, 'D'), 4);
+        YAMD_CHECK_INT(yamd_face_glyph(latin, 'Z'), 0);
+        YAMD_CHECK_INT(yamd_face_glyph(latin, 0x1f600), 0);
+
+        /* Advances come from hmtx, so a run's width is not a glyph count times
+         * a constant: 'D' is half of 'A'. */
+        YAMD_CHECK_INT(yamd_face_advance(latin, 1), 512);
+        YAMD_CHECK_INT(yamd_face_advance(latin, 4), 256);
+        YAMD_CHECK_INT(yamd_face_lsb(latin, 1), 128);
+
+        YAMD_CHECK(yamd_face_family_is(latin, "yamd test latin"));
+        YAMD_CHECK(yamd_face_family_is(latin, "YaMDTestLatin"));
+        YAMD_CHECK_FALSE(yamd_face_family_is(latin, "YaMD Test CJK"));
+
+        {
+            double xmin = 0.0, ymin = 0.0, xmax = 0.0, ymax = 0.0;
+            YAMD_CHECK_INT(yamd_face_glyph_bounds(latin, 1, &xmin, &ymin, &xmax, &ymax), 0);
+            YAMD_CHECK_NEAR(xmin, 128.0, 0.001);
+            YAMD_CHECK_NEAR(ymin, 128.0, 0.001);
+            YAMD_CHECK_NEAR(xmax, 896.0, 0.001);
+            YAMD_CHECK_NEAR(ymax, 896.0, 0.001);
+        }
+
+        /* The square is one contour of four on-curve points: a move and three
+         * lines. The fourth edge is the closing segment, which the path does
+         * not carry - a contour is implicitly closed, so emitting it would draw
+         * that edge twice. */
+        memset(&path, 0, sizeof(path));
+        YAMD_CHECK_INT(yamd_face_outline(latin, 1, &path), 0);
+        YAMD_CHECK_INT(path.count, 4);
+        if (path.count == 4) {
+            YAMD_CHECK_INT(path.items[0].op, YAMD_PATH_MOVE);
+            YAMD_CHECK_NEAR(path.items[0].x1, 128.0, 0.001);
+            YAMD_CHECK_NEAR(path.items[0].y1, 128.0, 0.001);
+            YAMD_CHECK_INT(path.items[1].op, YAMD_PATH_LINE);
+            YAMD_CHECK_NEAR(path.items[1].x1, 896.0, 0.001);
+            YAMD_CHECK_NEAR(path.items[1].y1, 128.0, 0.001);
+            YAMD_CHECK_NEAR(path.items[3].x1, 128.0, 0.001);
+            YAMD_CHECK_NEAR(path.items[3].y1, 896.0, 0.001);
+        }
+        yamd_path_free(&path);
+
+        /* Two contours, and the inner one runs the other way - that is what
+         * makes the middle a hole and not a second layer of ink. */
+        memset(&path, 0, sizeof(path));
+        YAMD_CHECK_INT(yamd_face_outline(latin, 2, &path), 0);
+        YAMD_CHECK_INT(path.count, 8);
+        if (path.count == 8) {
+            YAMD_CHECK_INT(path.items[4].op, YAMD_PATH_MOVE);
+            YAMD_CHECK_NEAR(path.items[4].x1, 384.0, 0.001);
+            YAMD_CHECK_NEAR(path.items[5].y1, 640.0, 0.001);
+        }
+        yamd_path_free(&path);
+
+        /* A glyph with no outline is reported as "nothing to draw", not as an
+         * empty path that a renderer would have to special-case. */
+        memset(&path, 0, sizeof(path));
+        YAMD_CHECK_INT(yamd_face_outline(latin, 0, &path), 1);
+        YAMD_CHECK_INT(path.count, 0);
+        yamd_path_free(&path);
+    }
+
+    {
+        yamd_face *snapshot = font_build_face("YaMD Test Snapshot", k_snapshot_glyphs,
+                                              (int)(sizeof k_snapshot_glyphs /
+                                                    sizeof k_snapshot_glyphs[0]),
+                                              0);
+        yamd_face *cjk = font_build_face("YaMD Test CJK", k_cjk_glyphs,
+                                         (int)(sizeof k_cjk_glyphs / sizeof k_cjk_glyphs[0]), 0);
+        yamd_face *emoji = font_build_face("YaMD Test Emoji", k_emoji_glyphs,
+                                           (int)(sizeof k_emoji_glyphs /
+                                                 sizeof k_emoji_glyphs[0]),
+                                           0);
+        yamd_face *emoji_bmp = font_build_face("YaMD Test Emoji BMP", k_emoji_glyphs,
+                                               (int)(sizeof k_emoji_glyphs /
+                                                     sizeof k_emoji_glyphs[0]),
+                                               1);
+        yamd_font_chain *chain = yamd_font_chain_new();
+
+        YAMD_CHECK(snapshot != NULL);
+        YAMD_CHECK(cjk != NULL);
+        YAMD_CHECK(emoji != NULL);
+        YAMD_CHECK(emoji_bmp != NULL);
+        YAMD_CHECK(chain != NULL);
+
+        if (chain && latin && cjk && emoji) {
+            const yamd_face *found = NULL;
+            uint32_t gid = 0;
+
+            YAMD_CHECK_INT(yamd_font_chain_add(chain, latin), 0);
+            YAMD_CHECK_INT(yamd_font_chain_add(chain, cjk), 0);
+            YAMD_CHECK_INT(yamd_font_chain_add(chain, emoji), 0);
+            YAMD_CHECK_INT(yamd_font_chain_count(chain), 3);
+            YAMD_CHECK(yamd_font_chain_family(chain, "yamd test cjk") == cjk);
+
+            /* One line, three scripts, three faces: the Latin 'A' is 8 points
+             * wide, the CJK square 16, the emoji 16 - the widths come from three
+             * different `hmtx` tables, which is what "no reference metric" means
+             * in practice. */
+            YAMD_CHECK_INT(yamd_font_chain_lookup(chain, 'A', &found, &gid), 0);
+            YAMD_CHECK(found == latin);
+            YAMD_CHECK_INT(gid, 1);
+            YAMD_CHECK_INT(yamd_font_chain_lookup(chain, 0x4e2d, &found, &gid), 0);
+            YAMD_CHECK(found == cjk);
+            YAMD_CHECK_INT(yamd_font_chain_lookup(chain, 0x1f600, &found, &gid), 0);
+            YAMD_CHECK(found == emoji);
+
+            YAMD_CHECK_NEAR(yamd_font_chain_advance(chain, 'A', 16.0), 8.0, 0.001);
+            YAMD_CHECK_NEAR(yamd_font_chain_advance(chain, 'D', 16.0), 4.0, 0.001);
+            YAMD_CHECK_NEAR(yamd_font_chain_advance(chain, 0x4e2d, 16.0), 16.0, 0.001);
+            YAMD_CHECK_NEAR(yamd_font_chain_advance(chain, 0x1f600, 16.0), 16.0, 0.001);
+            YAMD_CHECK_NEAR(yamd_font_chain_advance_utf8(chain, "A\xe4\xb8\xad", 4, 16.0), 24.0,
+                            0.001);
+            YAMD_CHECK_INT(yamd_font_chain_misses(chain), 0);
+
+            /* Nothing covers it: the miss is counted, and the character still
+             * takes the primary face's .notdef width instead of collapsing. */
+            YAMD_CHECK_INT(yamd_font_chain_lookup(chain, 0x2603, &found, &gid), 1);
+            YAMD_CHECK(found == NULL);
+            YAMD_CHECK_INT(yamd_font_chain_misses(chain), 1);
+            YAMD_CHECK_NEAR(yamd_font_chain_advance(chain, 0x2603, 16.0), 8.0, 0.001);
+            YAMD_CHECK_INT(yamd_font_chain_misses(chain), 2);
+        }
+        if (chain && latin && cjk) {
+            yamd_font_chain *partial = yamd_font_chain_new();
+            YAMD_CHECK(partial != NULL);
+            if (partial) {
+                YAMD_CHECK_INT(yamd_font_chain_add(partial, latin), 0);
+                YAMD_CHECK_INT(yamd_font_chain_add(partial, cjk), 0);
+                /* Without the emoji face the same line has a hole, and the count
+                 * says so. A format 4 cmap cannot even name the code point, so a
+                 * face that only offers one behaves the same way - which is why
+                 * the parser prefers format 12 when a face has both. */
+                YAMD_CHECK_INT(yamd_font_chain_lookup(partial, 0x1f600, NULL, NULL), 1);
+                YAMD_CHECK_INT(yamd_font_chain_misses(partial), 1);
+                yamd_font_chain_free(partial);
+            }
+        }
+        if (emoji_bmp) {
+            YAMD_CHECK_INT(yamd_face_glyph(emoji_bmp, 0x1f600), 0);
+            YAMD_CHECK_INT(yamd_face_glyph(emoji, 0x1f600), 1);
+            YAMD_CHECK_INT(yamd_face_glyph(emoji_bmp, 0x2e), 0);
+        }
+
+        if (snapshot) {
+            yamd_bitmap box;
+
+            /* One square at 16 pixels per em, two pixels of padding: the box is
+             * 12 pixels wide because 896 - 128 font units is 12 pixels, and the
+             * padding puts the origin on the bitmap's left edge. */
+            memset(&box, 0, sizeof(box));
+            {
+                double ox = -1.0, oy = -1.0;
+                YAMD_CHECK_INT(yamd_raster_glyph(snapshot, 1, 16.0, 2, &box, &ox, &oy), 0);
+                YAMD_CHECK_INT(box.width, 16);
+                YAMD_CHECK_INT(box.height, 16);
+                YAMD_CHECK_NEAR(ox, 0.0, 0.001);
+                YAMD_CHECK_NEAR(oy, 16.0, 0.001);
+                YAMD_CHECK_INT(yamd_bitmap_at(&box, 0, 0), 0);
+                YAMD_CHECK_INT(yamd_bitmap_at(&box, 1, 1), 0);
+                YAMD_CHECK_INT(yamd_bitmap_at(&box, 2, 2), 255);
+                YAMD_CHECK_INT(yamd_bitmap_at(&box, 13, 13), 255);
+                YAMD_CHECK_INT(yamd_bitmap_at(&box, 14, 14), 0);
+                YAMD_CHECK_INT(yamd_bitmap_at(&box, 15, 15), 0);
+            }
+            yamd_bitmap_free(&box);
+
+            /* The counter is ink-free, and it is ink-free because of the winding
+             * direction, not because a second shape was subtracted: the fill
+             * rule is the whole mechanism. */
+            YAMD_CHECK_INT(yamd_raster_glyph(snapshot, 2, 16.0, 2, &box, NULL, NULL), 0);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 7, 7), 0);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 6, 6), 0);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 5, 5), 255);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 10, 10), 255);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 9, 9), 0);
+            yamd_bitmap_free(&box);
+
+            /* Wound the other way, filled the same: the rule is nonzero
+             * winding, not "clockwise". A renderer that assumed a direction
+             * would draw this glyph as nothing at all. */
+            YAMD_CHECK_INT(yamd_raster_glyph(snapshot, 4, 16.0, 2, &box, NULL, NULL), 0);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 7, 7), 255);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 2, 2), 255);
+            yamd_bitmap_free(&box);
+
+            /* A diagonal edge is where coverage stops being 0 or 255. No
+             * padding here, so the bitmap is exactly the 12x12 bounding box and
+             * the rows can be counted. */
+            YAMD_CHECK_INT(yamd_raster_glyph(snapshot, 3, 16.0, 0, &box, NULL, NULL), 0);
+            YAMD_CHECK_INT(box.width, 12);
+            YAMD_CHECK_INT(box.height, 12);
+            /* The bottom row's corners are where the two slanted edges meet the
+             * base, so they are partially covered; the pixels between are not. */
+            YAMD_CHECK(yamd_bitmap_at(&box, 0, 11) > 0);
+            YAMD_CHECK(yamd_bitmap_at(&box, 0, 11) < 255);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 1, 11), 255);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 10, 11), 255);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 0, 0), 0);
+            YAMD_CHECK_INT(yamd_bitmap_at(&box, 11, 0), 0);
+            YAMD_CHECK(yamd_bitmap_at(&box, 6, 0) > 0);
+            YAMD_CHECK(yamd_bitmap_at(&box, 6, 0) < 255);
+            {
+                unsigned top = 0;
+                unsigned bottom = 0;
+                int i;
+                for (i = 0; i < box.width; i++) {
+                    top += yamd_bitmap_at(&box, i, 0);
+                    bottom += yamd_bitmap_at(&box, i, 11);
+                }
+                /* A triangle is narrow at the top: this is the assertion that
+                 * the rasterizer varies along y at all. */
+                YAMD_CHECK(top > 0);
+                YAMD_CHECK(top * 4 < bottom);
+            }
+            yamd_bitmap_free(&box);
+        }
+
+        if (snapshot) {
+            yamd_font_chain *pixels = yamd_font_chain_new();
+            yamd_bitmap canvas;
+            char *text = (char *)malloc(32u * 17u);
+
+            YAMD_CHECK(pixels != NULL);
+            YAMD_CHECK(text != NULL);
+            YAMD_CHECK_INT(yamd_font_chain_add(pixels, snapshot), 0);
+            memset(&canvas, 0, sizeof(canvas));
+            canvas.width = 32;
+            canvas.height = 16;
+            canvas.pixels = (unsigned char *)calloc(32u * 16u, 1);
+            YAMD_CHECK(canvas.pixels != NULL);
+            if (canvas.pixels && text) {
+                font_draw_run(pixels, "SH", 16.0, 2, &canvas);
+                font_snapshot(&canvas, text, 32u * 17u);
+                YAMD_CHECK_STR(text, k_snapshot_sh);
+            }
+            yamd_bitmap_free(&canvas);
+            yamd_font_chain_free(pixels);
+            free(text);
+        }
+
+        /* The same three characters, measured twice: once with the fixture face
+         * and once with the reference metric. The face says one em each, the
+         * reference says half - so a layout that ignored its chain would report
+         * 24 points for text that is 48 wide on screen. */
+        if (latin && snapshot) {
+            yamd_font_chain *measured = yamd_font_chain_new();
+            yamd_md_options md_options;
+            yamd_layout_options options;
+            yamd_md_document *doc;
+            yamd_box *column;
+
+            yamd_md_options_typora(&md_options);
+            doc = yamd_md_parse("SSS", 3, &md_options);
+            yamd_layout_options_init(&options);
+            YAMD_CHECK(measured != NULL);
+            YAMD_CHECK(doc != NULL);
+            if (measured && doc) {
+                const yamd_box *para;
+                const yamd_box *line;
+
+                YAMD_CHECK_INT(yamd_font_chain_add(measured, snapshot), 0);
+
+                /* Reference metric first: 0.5 em per ASCII character. */
+                column = yamd_layout_document(doc, &options);
+                para = nth_child(column, 0);
+                line = nth_child(para, 0);
+                YAMD_CHECK(line != NULL);
+                if (line) {
+                    YAMD_CHECK_NEAR(line->w, 24.0, 0.001);
+                    YAMD_CHECK_NEAR(line->baseline, 17.6, 0.001);
+                }
+                yamd_box_free(column);
+
+                /* Now the face's own advances and its own ascent: 1024 and 800
+                 * units out of 1024 per em, at 16 points. The baseline moves from
+                 * 17.6 to (25.6 - 15.625) / 2 + 12.5, because the fixture's
+                 * descent is 200 units and not the reference 0.2 em. */
+                options.fonts = measured;
+                column = yamd_layout_document(doc, &options);
+                para = nth_child(column, 0);
+                line = nth_child(para, 0);
+                YAMD_CHECK(line != NULL);
+                if (line) {
+                    YAMD_CHECK_NEAR(line->w, 48.0, 0.001);
+                    YAMD_CHECK_NEAR(line->baseline, 17.4875, 0.001);
+                }
+                YAMD_CHECK_INT(yamd_font_chain_misses(measured), 0);
+                yamd_box_free(column);
+                options.fonts = NULL;
+                yamd_md_free(doc);
+            }
+            yamd_font_chain_free(measured);
+        }
+
+        yamd_font_chain_free(chain);
+        yamd_face_free(latin);
+        yamd_face_free(snapshot);
+        yamd_face_free(cjk);
+        yamd_face_free(emoji);
+        yamd_face_free(emoji_bmp);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
     { "TC-LAY-002", "行内样式：粗体与行内代码的片段字体与宽度", 4, case_layout_inline_style },
+    { "TC-LAY-003", "字体链：合成字形的度量、码点映射与像素快照", 4, case_layout_font },
     { "TC-LAY-004", "断行：中英混排的换行位置全部合法，兜底政策与四个例外", 4,
       case_layout_break_all },
     { "TC-LAY-005", "块类型：标题、引用、列表、分隔线的外框与间距", 4, case_layout_blocks },

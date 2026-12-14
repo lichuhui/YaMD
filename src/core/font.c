@@ -1,5 +1,6 @@
 #include "core/font.h"
 
+#include "core/font_chain.h"
 #include "core/grapheme.h"
 #include "core/utf8.h"
 
@@ -17,7 +18,8 @@
  * and the result exact - the cache is a memo, not a source of truth. */
 typedef struct font_cache_entry {
     uint32_t cp;
-    unsigned mono; /* 0 or 1 */
+    unsigned mono;  /* 0 or 1 */
+    unsigned stamp; /* the chain's stamp when this was computed, 0 for no chain */
     int used;
     double em;
 } font_cache_entry;
@@ -33,33 +35,49 @@ static double font_em_compute(uint32_t cp, unsigned mono) {
     return FONT_EM_WIDE;
 }
 
-static double font_em(uint32_t cp, unsigned style) {
+/* The advance in em fractions. With a chain the answer comes from a real face,
+ * so the cache key has to include which chain - the stamp does that: adding a
+ * face bumps it, and an entry computed against the older chain is no longer
+ * served. Without that, a document measured before a fallback font was added
+ * would keep the tofu widths it was first laid out with. */
+static double font_em(const yamd_font_chain *fonts, uint32_t cp, unsigned style) {
     unsigned mono = (style & YAMD_FONT_MONO) ? 1u : 0u;
+    unsigned stamp = fonts ? yamd_font_chain_stamp(fonts) : 0u;
     size_t slot = (size_t)(cp ^ (mono ? 0x9e3779b9u : 0u)) % FONT_CACHE_SLOTS;
     font_cache_entry *e = &g_font_cache[slot];
     g_font_lookups++;
-    if (e->used && e->cp == cp && e->mono == mono) return e->em;
+    if (e->used && e->cp == cp && e->mono == mono && e->stamp == stamp) return e->em;
     g_font_misses++;
     e->cp = cp;
     e->mono = mono;
+    e->stamp = stamp;
     e->used = 1;
-    e->em = font_em_compute(cp, mono);
+    /* One em, so the ratio does not depend on the size and one table serves
+     * every size. The chain measures at 1 point, which is exactly one em. */
+    e->em = fonts ? yamd_font_chain_advance(fonts, cp, 1.0) : font_em_compute(cp, mono);
     return e->em;
 }
 
-yamd_font_metrics yamd_font_vertical(double font_size) {
+yamd_font_metrics yamd_font_vertical(const yamd_font_chain *fonts, double font_size) {
     yamd_font_metrics m;
     m.advance = 0.0;
+    if (fonts && yamd_font_chain_count(fonts) > 0) {
+        m.ascent = yamd_font_chain_ascent(fonts, font_size);
+        m.descent = yamd_font_chain_descent(fonts, font_size);
+        return m;
+    }
     m.ascent = font_size * 0.8;
     m.descent = font_size * 0.2;
     return m;
 }
 
-double yamd_font_char_advance(uint32_t cp, unsigned style, double font_size) {
-    return font_em(cp, style) * font_size;
+double yamd_font_char_advance(const yamd_font_chain *fonts, uint32_t cp, unsigned style,
+                              double font_size) {
+    return font_em(fonts, cp, style) * font_size;
 }
 
-double yamd_font_advance(const char *s, size_t len, unsigned style, double font_size) {
+double yamd_font_advance(const yamd_font_chain *fonts, const char *s, size_t len, unsigned style,
+                         double font_size) {
     size_t i = 0;
     double width = 0.0;
     if (!s || !len) return 0.0;
@@ -77,7 +95,7 @@ double yamd_font_advance(const char *s, size_t len, unsigned style, double font_
             /* One cluster, one cell: only the base code point contributes, and
              * the loop steps to the next cluster boundary, so a ZWJ sequence or
              * a combining mark does not multiply the width of what it modifies. */
-            width += font_em(cp, style) * font_size;
+            width += font_em(fonts, cp, style) * font_size;
         }
         i = next;
     }

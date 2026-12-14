@@ -1,9 +1,14 @@
 /* Text measurement for the layout kernel (docs/04 §4.4.5, docs/06 §6.5.4).
  *
- * The real font chain (family matching, fallback, glyph outlines) arrives with
- * the renderer; until then advances come from a deterministic reference metric
- * so that layout results are reproducible in a plain process, exactly as the
- * math kernel does it. One em is the font size:
+ * Every entry point takes a font chain (core/font_chain.h) and falls back to
+ * the reference metric below when it is NULL. Two paths, one interface: a
+ * document in a test measures with the reference metric, the same document in
+ * the editor measures with the faces the user installed, and the layout code
+ * does not know which it got.
+ *
+ * The reference metric exists for reproducibility in a process with no fonts -
+ * and because a fallback that produces visible numbers is better than one that
+ * produces zeroes. One em is the font size:
  *
  *   ASCII           0.5 em per character
  *   space           0.25 em
@@ -46,17 +51,29 @@ typedef struct yamd_font_metrics {
     double descent; /* below the baseline */
 } yamd_font_metrics;
 
-/* Vertical extents of a face, in points. The reference metrics are 0.8 em up
+struct yamd_font_chain;
+
+/* Vertical extents of a line, in points. The reference metrics are 0.8 em up
  * and 0.2 em down for every face, so the content box of a line is exactly one
- * em tall and the leading is the whole line-height difference. */
-yamd_font_metrics yamd_font_vertical(double font_size);
+ * em tall and the leading is the whole line-height difference. With a chain the
+ * numbers come from its primary face.
+ *
+ * The style is not consulted: a bold CJK face has a slightly larger ascent than
+ * the regular one, and honouring that would make rows of mixed text different
+ * heights - a line must be as tall as the line, not as tall as its widest
+ * glyph's face. */
+yamd_font_metrics yamd_font_vertical(const struct yamd_font_chain *fonts, double font_size);
 
 /* Advance of one code point. Correct for any input; a repeated query is served
- * from the cache. */
-double yamd_font_char_advance(uint32_t cp, unsigned style, double font_size);
+ * from the cache. With a chain, the character goes to the first face that has a
+ * glyph for it - fallback happens here, once, so every caller measures the same
+ * way. */
+double yamd_font_char_advance(const struct yamd_font_chain *fonts, uint32_t cp, unsigned style,
+                              double font_size);
 
 /* Advance of a whole run. Walks grapheme clusters, so a cluster counts once. */
-double yamd_font_advance(const char *s, size_t len, unsigned style, double font_size);
+double yamd_font_advance(const struct yamd_font_chain *fonts, const char *s, size_t len,
+                         unsigned style, double font_size);
 
 /* Cache counters. The kernel measures every character of every visible block,
  * so the point of the cache is that the number of computed advances stops

@@ -33,13 +33,19 @@ extern "C" {
 struct yamd_md_document;
 struct yamd_md_node;
 
+struct yamd_font_chain;
+
 typedef struct yamd_layout_options {
     double width;       /* content width in points */
     double font_size;   /* base font size in points */
     double line_height; /* line box height as a multiple of font_size */
+    /* The faces to measure with, or NULL for the reference metric. Borrowed:
+     * the chain outlives the layout, and every measurement reads it, so a chain
+     * must not be freed while a box tree it produced is still alive. */
+    const struct yamd_font_chain *fonts;
 } yamd_layout_options;
 
-/* Width 640, size 16, line height 1.6. */
+/* Width 640, size 16, line height 1.6, no font chain. */
 void yamd_layout_options_init(yamd_layout_options *options);
 
 /* Lays out the document into a YAMD_BOX_COLUMN. Returns NULL when the document
