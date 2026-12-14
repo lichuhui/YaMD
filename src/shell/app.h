@@ -6,12 +6,18 @@
 #define YAMD_SHELL_APP_H
 
 #include "core/doc.h"
+#include "core/font_chain.h"
+#include "core/font_file.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
 
 typedef struct yamd_app {
     yamd_doc doc;
     yamd_shell shell;
+    /* The faces the reading view draws with. The app owns them: a chain borrows
+     * its faces, and a borrowed face with no owner is a leak with extra steps. */
+    yamd_face *view_face;
+    yamd_font_chain *view_fonts;
     char title[512];
     int quit;
     int trace;
@@ -20,6 +26,11 @@ typedef struct yamd_app {
 
 void yamd_app_init(yamd_app *app);
 void yamd_app_free(yamd_app *app);
+
+/* Loads the system font the reading view draws with, if this machine has one.
+ * Returns the path it took, or NULL: a machine with no font still opens
+ * documents, it just draws surfaces and no glyphs. */
+const char *yamd_app_load_fonts(yamd_app *app);
 
 /* Loads the file named on the command line, or starts an empty document. */
 int yamd_app_start(yamd_app *app, const char *path);

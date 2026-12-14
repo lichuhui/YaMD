@@ -87,8 +87,10 @@ int main(int argc, char **argv) {
     state.app = &app;
     (void)cui_app_run(&desc, window_frame, &state);
 
-    if (state.ui) yamd_ui_destroy(state.ui);
+    /* The app first: the reading view holds a picture in the window's context,
+     * and a CUI texture cannot be destroyed after the context that made it. */
     yamd_app_free(&app);
+    if (state.ui) yamd_ui_destroy(state.ui);
     yamd_log_close();
     return 0;
 }

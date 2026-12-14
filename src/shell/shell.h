@@ -6,6 +6,7 @@
 #define YAMD_SHELL_SHELL_H
 
 #include "core/doc.h"
+#include "shell/doc_view.h"
 #include "shell/editor_view.h"
 #include "shell/ui_cui.h"
 
@@ -29,6 +30,10 @@ typedef enum yamd_shell_command {
 
 typedef struct yamd_shell {
     yamd_editor_view editor;
+    /* The reading view: the Markdown document drawn, not its source. It paints
+     * into the same canvas the editor does; `reading` picks which one runs. */
+    yamd_doc_view view;
+    int reading;
     int dark;
     /* What the last frame laid out, for the tests and the report. */
     float canvas_x, canvas_y, canvas_w, canvas_h;
@@ -41,6 +46,10 @@ typedef struct yamd_shell_frame {
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);
+void yamd_shell_free(yamd_shell *shell);
+
+/* The faces the reading view draws with. Borrowed; NULL draws no glyphs. */
+void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts);
 
 /* Builds one frame. Returns the command the user asked for this frame, or
  * YAMD_CMD_NONE. */

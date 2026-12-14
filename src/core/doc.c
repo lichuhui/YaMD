@@ -579,6 +579,7 @@ static int apply_raw(yamd_doc *doc, size_t start, size_t end, const char *text, 
     if (!pieces_replace(doc, start, end, text, len)) return 0;
     doc->line_valid = 0;
     doc->modified = 1;
+    doc->revision++;
     return 1;
 }
 
@@ -604,6 +605,7 @@ static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *te
     if (have_pending) pending_append(t, &pending);
     doc->line_valid = 0;
     doc->modified = 1;
+    doc->revision++;
 
     if (move_caret) {
         doc->caret = doc->anchor = start + len;
@@ -667,6 +669,9 @@ int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len) {
     doc->materialized = 0;
     doc->line_valid = 0;
     clear_history(doc);
+    /* New content is a change like any other: a view that re-parses on the
+     * revision number must not miss a whole-file replacement. */
+    doc->revision++;
     return 1;
 }
 
@@ -758,6 +763,7 @@ int yamd_doc_undo(yamd_doc *doc) {
     doc->caret = t->caret_before;
     doc->anchor = t->anchor_before;
     doc->modified = 1;
+    doc->revision++;
     return 1;
 }
 

@@ -22,7 +22,20 @@
 void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
     yamd_editor_init(&shell->editor);
+    yamd_doc_view_init(&shell->view);
     shell->dark = 0;
+}
+
+void yamd_shell_free(yamd_shell *shell) {
+    if (!shell) return;
+    /* The view holds a picture in the context it last painted into, so it has
+     * to go before the window's context does. */
+    yamd_doc_view_free(&shell->view);
+}
+
+void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts) {
+    if (!shell) return;
+    yamd_doc_view_set_fonts(&shell->view, fonts);
 }
 
 /* The menu bar from docs/03 §3.7: the M0 slice is File, Edit, View and Help.
@@ -113,6 +126,12 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
     p->shell->canvas_y = rect.y;
     p->shell->canvas_w = rect.w;
     p->shell->canvas_h = rect.h;
+    if (p->shell->reading) {
+        /* The reading view paints its own pixels and hands them over as one
+         * picture; the editor draws text runs through the widget layer. */
+        (void)yamd_doc_view_paint(&p->shell->view, ui, rect.x, rect.y, rect.w, rect.h);
+        return;
+    }
     yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.w, rect.h);
 }
 
@@ -125,6 +144,14 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     shell->frames_built++;
     chosen = build_menu_bar(shell, ui, frame->doc);
     build_tabs(ui, frame);
+
+    /* The reading view follows the document and the theme. Syncing is a
+     * revision comparison, so a frame that did not edit anything does no work
+     * here. */
+    if (shell->reading) {
+        (void)yamd_doc_view_sync(&shell->view, frame->doc);
+        yamd_doc_view_set_theme(&shell->view, shell->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
+    }
 
     paint_user.shell = shell;
     paint_user.doc = frame->doc;

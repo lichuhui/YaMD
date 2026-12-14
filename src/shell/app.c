@@ -12,11 +12,62 @@ void yamd_app_init(yamd_app *app) {
 }
 
 void yamd_app_free(yamd_app *app) {
+    if (!app) return;
+    /* The shell's view holds a picture in the window's context: free it while
+     * the context is still alive. */
+    yamd_shell_free(&app->shell);
+    yamd_font_chain_free(app->view_fonts);
+    yamd_face_free(app->view_face);
+    app->view_fonts = NULL;
+    app->view_face = NULL;
     yamd_doc_free(&app->doc);
+}
+
+/* A plain TTF, not a collection: the sfnt reader parses single faces, so
+ * `.ttc` (msyh, PingFang, Noto CJK) would load as "this font failed", which is
+ * the truth but a useless one. SimHei covers Chinese and Latin and ships with
+ * Windows; the others are the same idea on the other platforms. */
+static const char *const k_view_font_candidates[] = {
+#if defined(_WIN32)
+    "C:////Windows////Fonts////simhei.ttf",
+    "C:////Windows////Fonts////simkai.ttf",
+    "C:////Windows////Fonts////arial.ttf",
+#elif defined(__APPLE__)
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+#else
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+#endif
+    NULL
+};
+
+const char *yamd_app_load_fonts(yamd_app *app) {
+    int i;
+    if (!app) return NULL;
+    if (app->view_fonts) return "loaded";
+    for (i = 0; k_view_font_candidates[i]; i++) {
+        yamd_face_status status = YAMD_FACE_OK;
+        yamd_face *face = NULL;
+        if (yamd_face_load_file(k_view_font_candidates[i], &face, &status) != 0 || !face)
+            continue;
+        app->view_fonts = yamd_font_chain_new();
+        if (!app->view_fonts || yamd_font_chain_add(app->view_fonts, face) != 0) {
+            yamd_font_chain_free(app->view_fonts);
+            app->view_fonts = NULL;
+            yamd_face_free(face);
+            continue;
+        }
+        app->view_face = face;
+        yamd_shell_set_fonts(&app->shell, app->view_fonts);
+        return k_view_font_candidates[i];
+    }
+    return NULL;
 }
 
 int yamd_app_start(yamd_app *app, const char *path) {
     char err[256];
+    (void)yamd_app_load_fonts(app);
     if (!path) {
         yamd_app_title(app);
         return 1;
@@ -104,6 +155,11 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return 1;
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
+        return 1;
+    case YAMD_CMD_SOURCE_MODE:
+        /* The same canvas, two ways of drawing it: the Markdown source as
+         * plain text, or the document laid out and painted. */
+        app->shell.reading = !app->shell.reading;
         return 1;
     case YAMD_CMD_EXIT:
         app->quit = 1;

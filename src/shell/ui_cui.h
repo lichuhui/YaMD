@@ -7,6 +7,7 @@
 #define YAMD_SHELL_UI_CUI_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <cui/cui.h>
 #include <cui/cui_app.h>
@@ -112,5 +113,29 @@ const char *yamd_ui_cjk_font_path(yamd_ui *ui);
 
 /* Theme: light or dark. */
 void yamd_ui_set_dark(yamd_ui *ui, int dark);
+
+/* ---- pictures -----------------------------------------------------------------
+ * A document view paints into its own pixel buffer and hands the result over as
+ * one picture: a frame is a single draw call, and the pixels never travel
+ * through the widget layer. 0 means "no picture".
+ *
+ * The picture belongs to the context it was made in, so a view must release it
+ * before its `yamd_ui` is destroyed - the same rule as any other CUI handle. */
+typedef uintptr_t yamd_ui_image;
+#define YAMD_UI_IMAGE_NONE ((yamd_ui_image)0)
+
+/* `rgba` is width * height * 4 bytes, straight alpha (not premultiplied). */
+yamd_ui_image yamd_ui_image_create(yamd_ui *ui, int width, int height, const void *rgba);
+/* Replaces the whole picture; the size must be the one it was created with. */
+void yamd_ui_image_update(yamd_ui *ui, yamd_ui_image image, int width, int height,
+                          const void *rgba);
+/* Draws the whole picture into a rectangle of points, stretched to fit. */
+void yamd_ui_image_paint(yamd_ui *ui, yamd_ui_image image, float x, float y, float width,
+                         float height);
+void yamd_ui_image_destroy(yamd_ui *ui, yamd_ui_image image);
+
+/* The device scale the context draws at: points to pixels. A view that paints
+ * its own pixels uses it to stay sharp on a high-density screen. */
+float yamd_ui_scale(yamd_ui *ui);
 
 #endif /* YAMD_SHELL_UI_CUI_H */

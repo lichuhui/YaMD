@@ -145,6 +145,7 @@ yamd_set_warnings(yamd_cli)
 add_library(yamd_shell STATIC
     src/shell/ui_cui.c
     src/shell/editor_view.c
+    src/shell/doc_view.c
     src/shell/shell.c
     src/shell/app.c
 )

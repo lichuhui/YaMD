@@ -169,13 +169,21 @@ void yamd_render_options_init(yamd_render_options *options) {
     options->draw_text = 1;
 }
 
-int yamd_render_draw(const yamd_theme *theme, const yamd_box *column,
-                     const struct yamd_font_chain *fonts, const yamd_render_options *options,
-                     yamd_canvas *canvas) {
+int yamd_render_fill_page(const yamd_theme *theme, yamd_canvas *canvas) {
+    if (!theme || !canvas || !canvas->pixels) return -1;
+    /* The page is a replacement, not a layer: whatever was on the canvas is not
+     * this document. */
+    yamd_canvas_clear(canvas, yamd_theme_color(theme, YAMD_THEME_BACKGROUND));
+    return 0;
+}
+
+int yamd_render_block(const yamd_theme *theme, const yamd_box *box, double x, double y,
+                      const struct yamd_font_chain *fonts, const yamd_render_options *options,
+                      yamd_canvas *canvas) {
     render_ctx ctx;
     yamd_render_options defaults;
 
-    if (!theme || !column || !canvas || !canvas->pixels) return -1;
+    if (!theme || !box || !canvas || !canvas->pixels) return -1;
     if (!options) {
         yamd_render_options_init(&defaults);
         options = &defaults;
@@ -187,11 +195,30 @@ int yamd_render_draw(const yamd_theme *theme, const yamd_box *column,
     ctx.canvas = canvas;
     ctx.scale = options->scale;
     ctx.origin_y = options->origin_y;
-
-    /* The page is a replacement, not a layer: whatever was on the canvas is not
-     * this document. */
-    yamd_canvas_clear(canvas, yamd_theme_color(theme, YAMD_THEME_BACKGROUND));
-    ren_walk(&ctx, column, 0.0, 0.0, YAMD_PLACE_BODY,
-             options->width > 0.0 ? options->width : column->w);
+    /* `x` and `y` are the block's top-left in document points, and they replace
+     * the box's own: a lazy index hands out blocks one at a time with their
+     * document top already written into `box->y` (TC-LAY-010 pins that), so
+     * adding the two would move the block twice. Subtracting first makes the
+     * parameters absolute, which is what a caller can reason about. */
+    /* `options->width` is the content width, so the right edge the surfaces may
+     * reach is `x` plus it, not the width itself: a block drawn at the page
+     * margin would otherwise paint its background back to the margin. */
+    ren_walk(&ctx, box, x - box->x, y - box->y, YAMD_PLACE_BODY,
+             x + (options->width > 0.0 ? options->width : box->w));
     return 0;
+}
+
+int yamd_render_draw(const yamd_theme *theme, const yamd_box *column,
+                     const struct yamd_font_chain *fonts, const yamd_render_options *options,
+                     yamd_canvas *canvas) {
+    yamd_render_options defaults;
+
+    if (!theme || !column || !canvas || !canvas->pixels) return -1;
+    if (!options) {
+        yamd_render_options_init(&defaults);
+        options = &defaults;
+    }
+    if (options->scale <= 0.0) return -1;
+    if (yamd_render_fill_page(theme, canvas) != 0) return -1;
+    return yamd_render_block(theme, column, 0.0, 0.0, fonts, options, canvas);
 }

@@ -386,3 +386,38 @@ int yamd_ui_write_png(yamd_ui *ui, const char *path) {
     free(px);
     return ok;
 }
+
+/* ---- pictures ---- */
+
+yamd_ui_image yamd_ui_image_create(yamd_ui *ui, int width, int height, const void *rgba) {
+    cui_texture tex;
+    if (!ui || width <= 0 || height <= 0 || !rgba) return YAMD_UI_IMAGE_NONE;
+    tex = cui_image_create(ui->ctx, width, height, rgba);
+    return (yamd_ui_image)tex;
+}
+
+void yamd_ui_image_update(yamd_ui *ui, yamd_ui_image image, int width, int height,
+                          const void *rgba) {
+    if (!ui || !image || width <= 0 || height <= 0 || !rgba) return;
+    cui_image_update(ui->ctx, (cui_texture)image, 0, 0, width, height, rgba, width * 4);
+}
+
+void yamd_ui_image_paint(yamd_ui *ui, yamd_ui_image image, float x, float y, float width,
+                         float height) {
+    cui_rect r, uv;
+    if (!ui || !image || !(width > 0.0f) || !(height > 0.0f)) return;
+    /* The uv is normalised, not in texels: the software renderer multiplies it
+     * by the texture's own size. An all-zero tint means "draw as it is" - the
+     * adapter's colour resolution turns it into white. */
+    r = (cui_rect){ x, y, width, height };
+    uv = (cui_rect){ 0.0f, 0.0f, 1.0f, 1.0f };
+    cui_draw_image(ui->ctx, (cui_texture)image, r, uv, CUI_CORNERS(0.0f),
+                   (cui_color){ 0, 0, 0, 0 });
+}
+
+void yamd_ui_image_destroy(yamd_ui *ui, yamd_ui_image image) {
+    if (!ui || !image) return;
+    cui_image_destroy(ui->ctx, (cui_texture)image);
+}
+
+float yamd_ui_scale(yamd_ui *ui) { return ui && ui->scale > 0.0f ? ui->scale : 1.0f; }

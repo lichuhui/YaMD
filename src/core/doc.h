@@ -34,6 +34,10 @@ typedef struct yamd_doc {
     size_t caret;        /* byte offset; always a character boundary */
     size_t anchor;       /* the other end of the selection; == caret when none */
     int modified;        /* changed since the last save */
+    /* Bumped by every edit, save and undo. A view that re-parses on change
+     * compares this number instead of memcmp'ing the buffer: a 10 MB document
+     * compared per frame is the whole frame budget spent on "did it change". */
+    unsigned revision;
     int bom;             /* the file had a UTF-8 byte order mark */
     yamd_encoding encoding; /* the file's encoding, preserved on save */
     yamd_eol eol;        /* the file's newline style, preserved on save */

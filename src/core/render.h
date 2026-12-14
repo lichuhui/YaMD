@@ -66,6 +66,20 @@ typedef struct yamd_render_options {
 /* scale 1, no clipping, text on, no images. */
 void yamd_render_options_init(yamd_render_options *options);
 
+/* Clears `canvas` to the theme's page colour. The page is a replacement, not a
+ * layer: a view that scrolls must start each frame with this, or the previous
+ * frame's text shows through. */
+int yamd_render_fill_page(const yamd_theme *theme, yamd_canvas *canvas);
+
+/* Paints one block with its top-left at (x, y) in document points, without
+ * clearing the canvas. This is what a lazy index needs: it hands out blocks one
+ * at a time with a document-space top, and there is no column box to wrap them
+ * in. `options->origin_y` still applies - it is the scroll offset, and it is the
+ * same number the visibility test uses. */
+int yamd_render_block(const yamd_theme *theme, const yamd_box *box, double x, double y,
+                      const struct yamd_font_chain *fonts, const yamd_render_options *options,
+                      yamd_canvas *canvas);
+
 /* Paints `column` (a YAMD_BOX_COLUMN from core/layout.h) onto `canvas`, clearing
  * it to the theme's page colour first. Returns 0 on success, -1 when the theme,
  * the column or the canvas is missing, or when the canvas has no pixels. */
