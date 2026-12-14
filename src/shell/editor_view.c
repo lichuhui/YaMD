@@ -3,6 +3,7 @@
 
 #include <cui/cui.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,72 +16,112 @@ void yamd_editor_init(yamd_editor_view *view) {
     view->caret_visible = 1;
 }
 
-/* One line of text: where it starts, where it ends, and how wide it is. The
- * line index says where each line starts; CRLF, LF and CR all end a line, and
- * the break bytes are not drawn. The canvas does not wrap — the break
- * opportunity rules and wrapping arrive with `layout` in M3 (docs/06 §6.5.4). */
-static void build_lines(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc) {
+/* Every line is one step tall: the source does not wrap. That is what lets the
+ * visible range be arithmetic on the offset instead of a layout pass over the
+ * document (docs/06 §6.5.4 puts wrapping in `layout`, which the reading view
+ * uses; the source view keeps `\n` as the only break). */
+static float line_step(const yamd_editor_view *view) {
+    return view->font_size * view->line_height;
+}
+
+/* How far the offset can go before the last line reaches the bottom edge. The
+ * trailing `padding` is not counted: scrolled to the end, the last line sits
+ * flush with the bottom, which is where a reader expects the document to stop. */
+static float max_scroll(const yamd_editor_view *view) {
+    float max = view->total_height - view->viewport_h;
+    return max > 0.0f ? max : 0.0f;
+}
+
+static float clamp_scroll(yamd_editor_view *view, float y) {
+    float max = max_scroll(view);
+    if (y < 0.0f) return 0.0f;
+    return y > max ? max : y;
+}
+
+int yamd_editor_scroll_by(yamd_editor_view *view, double dy) {
+    float before;
+    if (!view) return 0;
+    before = view->scroll_y;
+    view->scroll_y = clamp_scroll(view, view->scroll_y + (float)dy);
+    return view->scroll_y != before;
+}
+
+/* The lines the canvas can show, and only those. A 10 MB source is a million
+ * lines; measuring every one of them per frame is the frame budget spent on
+ * text nobody is looking at (docs/01 NFR-PERF-006). */
+static void place_lines(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc, float height) {
     const char *base = yamd_doc_text(doc);
     int count = yamd_doc_line_count(doc);
-    int i;
-    view->line_count = 0;
-    for (i = 0; i < count && view->line_count < YAMD_EDITOR_MAX_LINES; i++) {
-        yamd_editor_line *line;
+    float step = line_step(view);
+    int first, last, i, n = 0;
+
+    view->total_height = view->padding + (float)count * step;
+    view->scroll_y = clamp_scroll(view, view->scroll_y);
+    /* One line of slack on each side: a partly visible line is still drawn, and
+     * the canvas clips it. Rounding the band exactly is how a blank row appears
+     * at a hundredth of a point of offset. */
+    first = (int)floorf((view->scroll_y - view->padding) / step) - 1;
+    last = (int)ceilf((view->scroll_y + height - view->padding) / step) + 1;
+    if (first < 0) first = 0;
+    if (last > count) last = count;
+    if (last < first) last = first;
+    if (last - first > YAMD_EDITOR_MAX_LINES) last = first + YAMD_EDITOR_MAX_LINES;
+
+    for (i = first; i < last; i++) {
+        yamd_editor_line *line = &view->lines[n++];
         size_t start = yamd_doc_line_start(doc, i + 1);
         size_t end = (i + 1 < count) ? yamd_doc_line_start(doc, i + 2) : doc->len;
         /* The next line starts after the break; do not draw the break. */
         if (end > start && base[end - 1] == '\n') end--;
         if (end > start && base[end - 1] == '\r') end--;
-        line = &view->lines[view->line_count++];
         line->start = start;
         line->end = end;
+        line->x = view->padding;
+        line->y = view->padding + (float)i * step - view->scroll_y;
         line->w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + start,
                                    (int)(end - start)).width;
     }
-    view->total_height = view->padding + (float)view->line_count * view->font_size * view->line_height;
+    view->line_count = n;
+    view->first_line = first;
 }
 
-static void place_lines(yamd_editor_view *view) {
-    int i;
-    float y = view->padding;
-    for (i = 0; i < view->line_count; i++) {
-        view->lines[i].x = view->padding;
-        view->lines[i].y = y;
-        y += view->font_size * view->line_height;
-    }
-}
-
-/* The caret's position: the line it is on, and the width of the text before
- * it. Measuring that prefix is all M0 needs; hit testing in both directions
- * arrives with the display model (docs/04 §4.4.4). */
+/* The caret's position: the line it is on and the width of the text before it.
+ * Read from the line index, not from the lines on screen: the caret is often
+ * off screen - that is the case the offset has to answer for. */
 static void place_caret(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc) {
     const char *base = yamd_doc_text(doc);
-    int i;
-    for (i = 0; i < view->line_count; i++) {
-        const yamd_editor_line *line = &view->lines[i];
-        if (doc->caret >= line->start && doc->caret <= line->end) {
-            float w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
-                                       (int)(doc->caret - line->start)).width;
-            view->caret_x = line->x + w;
-            view->caret_y = line->y;
-            view->caret_h = view->font_size * 1.2f;
-            return;
-        }
-    }
-    /* The caret can sit after the last line's break, which is not drawn; put
-     * it at the end of that line rather than at the canvas origin. */
-    if (view->line_count > 0) {
-        const yamd_editor_line *last = &view->lines[view->line_count - 1];
-        float w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + last->start,
-                                   (int)(last->end - last->start)).width;
-        view->caret_x = last->x + w;
-        view->caret_y = last->y;
-        view->caret_h = view->font_size * 1.2f;
-        return;
-    }
-    view->caret_x = view->padding;
-    view->caret_y = view->padding;
+    int count = yamd_doc_line_count(doc);
+    int line = 1, col = 1;
+    size_t start;
+    float w = 0.0f;
+
+    yamd_doc_line_col(doc, doc->caret, &line, &col);
+    if (line < 1) line = 1;
+    /* A document with no lines at all still gets a caret, on the first one. */
+    if (count > 0 && line > count) line = count;
+    start = yamd_doc_line_start(doc, line);
+    if (doc->caret > start)
+        w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + start,
+                             (int)(doc->caret - start)).width;
+    view->caret_x = view->padding + w;
+    view->caret_y = view->padding + (float)(line - 1) * line_step(view) - view->scroll_y;
     view->caret_h = view->font_size * 1.2f;
+    view->caret_line = line - 1;
+}
+
+/* Follows the caret when it moved, and only then: a wheel notch leaves it where
+ * it was, so the reader is not dragged back by a caret that "wants to be seen".
+ * Returns 1 when the offset changed and the lines have to be placed again. */
+static int fit_caret(yamd_editor_view *view, const yamd_doc *doc) {
+    float before = view->scroll_y;
+    float step = line_step(view);
+    if (view->fitted && view->fitted_caret == doc->caret) return 0;
+    view->fitted = 1;
+    view->fitted_caret = doc->caret;
+    if (view->caret_y < 0.0f) view->scroll_y += view->caret_y;
+    else if (view->caret_y + step > view->viewport_h) view->scroll_y += view->caret_y + step - view->viewport_h;
+    view->scroll_y = clamp_scroll(view, view->scroll_y);
+    return view->scroll_y != before;
 }
 
 static cui_color text_color(void) { return CUI_COLOR_FOREGROUND; }
@@ -91,11 +132,14 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
     const char *base = yamd_doc_text(doc);
     int i;
 
-    build_lines(view, ctx, doc);
-    place_lines(view);
+    view->viewport_h = height;
+    place_lines(view, ctx, doc, height);
     place_caret(view, ctx, doc);
+    if (fit_caret(view, doc)) {
+        place_lines(view, ctx, doc, height);
+        place_caret(view, ctx, doc);
+    }
     (void)width;
-    (void)height;
 
     for (i = 0; i < view->line_count; i++) {
         const yamd_editor_line *line = &view->lines[i];

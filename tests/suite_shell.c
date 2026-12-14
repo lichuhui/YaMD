@@ -6,12 +6,17 @@
 
 #include "app/cli.h"
 #include "fixtures/fixture_doc.h"
+#include "fixtures/fixture_window.h"
 #include "shell/app.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
 
 #include <stdio.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 /* Three frames of a headless shell, as docs/06 §6.5.1 loop 3 asks. */
 static void case_three_frames(void) {
@@ -355,9 +360,11 @@ static void case_window_wheel(void) {
 
     cx = app.shell.canvas_x + app.shell.canvas_w * 0.5f;
     cy = app.shell.canvas_y + app.shell.canvas_h * 0.5f;
-    /* One notch down: CUI's unit is lines, positive scrolling the content up. */
+    /* One notch forward: the wheel turned away from the reader, which the
+     * platforms report as CUI's positive `dy` (WM_MOUSEWHEEL's positive delta,
+     * GLFW's positive yoffset), and the document moves forward. */
     cui_input_mouse_move(yamd_ui_ctx(ui), cx, cy);
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -371,13 +378,22 @@ static void case_window_wheel(void) {
                        app.shell.canvas_w, app.shell.canvas_h, line, before);
     }
 
+    /* One notch back returns to the top. This is the check that holds the sign
+     * to the wheel's: a route that always adds three lines passes the check
+     * above and fails here. */
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), 0.0, 0.5);
+
     /* The status bar is not the canvas: the wheel there is CUI's and the
      * document does not move. */
     outside = app.shell.canvas_y + app.shell.canvas_h + 8.0f;
     if (outside > 599.0f) outside = 599.0f;
-    after = before;
+    after = yamd_doc_view_scroll_y(&app.shell.view);
     cui_input_mouse_move(yamd_ui_ctx(ui), cx, outside);
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -385,6 +401,254 @@ static void case_window_wheel(void) {
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
+}
+
+/* The y a text run was drawn at this frame; 0 when it was not drawn at all. */
+static int run_at(const yamd_ui *ui, const char *needle, float *y) {
+    const yamd_ui_text_run *runs;
+    int n = 0, i;
+    runs = yamd_ui_text_runs(ui, &n);
+    for (i = 0; i < n; i++) {
+        if (strstr(runs[i].text, needle)) {
+            if (y) *y = runs[i].y;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* TC-SHELL-011: the view a window opens in - the source - scrolls with the
+ * wheel, and a frame lays out the windowful, not the file. The offset is the
+ * canvas's, so the check is on it and on where the lines landed; the caret
+ * follows only when it moved, or the first notch would undo itself. */
+static void case_source_wheel(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char text[4096];
+    size_t used = 0;
+    float step, y0 = 0.0f, y1 = 0.0f, last_y = 0.0f, cx, cy, before;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    yamd_doc_set_path(&app.doc, "/long.md");
+    for (i = 0; i < 200; i++) {
+        int n = snprintf(text + used, sizeof text - used, "row %03d\n", i);
+        if (n <= 0 || used + (size_t)n >= sizeof text) break;
+        used += (size_t)n;
+    }
+    yamd_doc_free(&app.doc);
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, text, used));
+    /* The source is what a window opens in; the reading view is a menu away. */
+    YAMD_CHECK_INT(app.shell.reading, 0);
+
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK(app.shell.canvas_w > 0.0f);
+    YAMD_CHECK(app.shell.canvas_h > 0.0f);
+    /* Taller than the canvas, or a notch would have nowhere to go. */
+    YAMD_CHECK(app.shell.editor.total_height > app.shell.canvas_h);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0, 0.01);
+    YAMD_CHECK_INT(app.shell.editor.first_line, 0);
+    /* 200 lines in the document, a windowful in `lines[]`: a frame's cost
+     * follows the screen, not the file (docs/01 NFR-PERF-006). */
+    YAMD_CHECK(app.shell.editor.line_count > 0);
+    YAMD_CHECK(app.shell.editor.line_count < 60);
+    YAMD_CHECK(yamd_ui_drew_text(ui, "row 000"));
+    YAMD_CHECK(!yamd_ui_drew_text(ui, "row 199"));
+    step = app.shell.editor.font_size * app.shell.editor.line_height;
+    YAMD_CHECK(run_at(ui, "row 000", &y0));
+    YAMD_CHECK_NEAR(y0, app.shell.editor.padding, 0.01);
+
+    cx = app.shell.canvas_x + app.shell.canvas_w * 0.5f;
+    cy = app.shell.canvas_y + app.shell.canvas_h * 0.5f;
+    cui_input_mouse_move(yamd_ui_ctx(ui), cx, cy);
+    /* One notch forward: three lines up and out of the top. */
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 3.0 * step, 0.5);
+    YAMD_CHECK(run_at(ui, "row 000", &y1));
+    YAMD_CHECK_NEAR(y0 - y1, 3.0 * step, 0.5);
+    YAMD_CHECK(app.shell.editor.line_count < 60);
+
+    /* A notch back returns to the top, and a second one there does not push the
+     * offset below zero: both ends are clamped where the wheel asked. */
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0, 0.5);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0, 0.01);
+
+    /* Far past the end in one frame: the offset stops with the last line on the
+     * bottom edge, and the caret - still on line 1 - is left off screen instead
+     * of dragging the view back. */
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 100.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y,
+                    app.shell.editor.total_height - app.shell.canvas_h, 0.5);
+    YAMD_CHECK(yamd_ui_drew_text(ui, "row 199"));
+    YAMD_CHECK(run_at(ui, "row 199", &last_y));
+    YAMD_CHECK(last_y + step <= app.shell.canvas_h + 0.5f);
+    YAMD_CHECK(app.shell.editor.caret_y < 0.0f);
+    before = app.shell.editor.scroll_y;
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, before, 0.01);
+
+    /* The caret moving is what moves the view, and it moves it back to the
+     * caret's line - the same offset, another reason to change it. The caret
+     * is above the canvas here, so the branch that answers for "above" is the
+     * one that runs; RIGHT is also the key that used to move the caret and be
+     * handed on to CUI as unhandled. */
+    YAMD_CHECK(app.shell.editor.caret_y < 0.0f);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_RIGHT, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK(app.shell.editor.caret_y >= 0.0f);
+    YAMD_CHECK(app.shell.editor.scroll_y < before);
+
+    /* And the other end: END puts the caret on the last line, below the canvas,
+     * and the offset follows it there. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_END, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK(app.shell.editor.caret_y >= 0.0f);
+    YAMD_CHECK(app.shell.editor.caret_y + step <= app.shell.canvas_h + 0.5f);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* A real window whose frame callback is the app's, as `window_frame` in
+ * main.c is: CUI runs the frame, the app only builds inside it. */
+typedef struct real_wheel_user {
+    yamd_app app;
+    yamd_ui *ui;
+    int frames;
+} real_wheel_user;
+
+static void build_real_wheel_frame(cui_ctx *ctx, void *user) {
+    real_wheel_user *u = (real_wheel_user *)user;
+    u->ui = u->ui ? u->ui : yamd_ui_create_for_ctx(ctx);
+    if (!u->ui) return;
+    (void)yamd_app_frame(&u->app, u->ui);
+    u->frames++;
+}
+
+/* A wheel the way the window system delivers one: the message a mouse sends,
+ * posted so the platform's own pump is what calls `cui_input_scroll`. Going
+ * through `cui_input_scroll` by hand would skip the half of the path this case
+ * exists for - the message and the pump. */
+static int post_wheel(void *native, int delta) {
+#if defined(_WIN32)
+    if (!native) return 0;
+    return PostMessageW((HWND)native, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)delta), 0) != 0;
+#else
+    (void)native;
+    (void)delta;
+    return 0;
+#endif
+}
+
+/* TC-SHELL-012: the same notch through a real window - creation, the platform's
+ * queue, the renderer and presentation instead of the headless context. This is
+ * the case the notes kept calling "hand-checked", because everything up to here
+ * ran on a context the test made itself. */
+static void case_real_window_wheel(void) {
+    cui_app *win;
+    real_wheel_user u;
+    char text[4096];
+    size_t used = 0;
+    float step, cx, cy, after;
+    int i, ran = 0;
+
+    if (!yamd_fixture_window_available()) {
+        yamd_test_note("no window could be created on this machine");
+        return;
+    }
+    win = yamd_fixture_window_open("YaMD wheel window", 900, 620);
+    YAMD_CHECK(win != NULL);
+    if (!win) return;
+
+    memset(&u, 0, sizeof u);
+    yamd_app_init(&u.app);
+    yamd_doc_set_path(&u.app.doc, "/long.md");
+    for (i = 0; i < 200; i++) {
+        int n = snprintf(text + used, sizeof text - used, "row %03d\n", i);
+        if (n <= 0 || used + (size_t)n >= sizeof text) break;
+        used += (size_t)n;
+    }
+    yamd_doc_free(&u.app.doc);
+    YAMD_CHECK(yamd_doc_set_text(&u.app.doc, text, used));
+
+    ran = yamd_fixture_window_step(win, 3, build_real_wheel_frame, &u);
+    YAMD_CHECK_INT(ran, 3);
+    YAMD_CHECK(u.ui != NULL);
+    YAMD_CHECK(u.app.shell.canvas_h > 0.0f);
+    YAMD_CHECK(u.app.shell.editor.total_height > u.app.shell.canvas_h);
+    YAMD_CHECK_NEAR(u.app.shell.editor.scroll_y, 0.0, 0.01);
+    if (!u.ui) {
+        yamd_app_free(&u.app);
+        cui_app_destroy(win);
+        return;
+    }
+
+    /* One notch forward, with the pointer over the canvas. The wheel message
+     * carries no position (Windows reports only the delta), so the pointer has
+     * to be moved first - which is also what a person does. */
+    step = u.app.shell.editor.font_size * u.app.shell.editor.line_height;
+    cx = u.app.shell.canvas_x + u.app.shell.canvas_w * 0.5f;
+    cy = u.app.shell.canvas_y + u.app.shell.canvas_h * 0.5f;
+    cui_input_mouse_move(cui_app_ui(win), cx, cy);
+    if (!post_wheel(cui_app_native_window(win), 120)) {
+        yamd_test_note("no native wheel message on this platform");
+        yamd_app_free(&u.app);
+        yamd_ui_destroy(u.ui);
+        cui_app_destroy(win);
+        return;
+    }
+    ran = yamd_fixture_window_step(win, 1, build_real_wheel_frame, &u);
+    YAMD_CHECK_INT(ran, 1);
+    after = u.app.shell.editor.scroll_y;
+    YAMD_CHECK_NEAR(after, 3.0 * step, 0.5);
+    if (after <= 0.0f) {
+        yamd_test_note("real window: canvas %.0fx%.0f, one notch moved %.2f points",
+                       u.app.shell.canvas_w, u.app.shell.canvas_h, after);
+    }
+
+    /* One notch, not one per frame: the delta was consumed where it was taken,
+     * so a frame with no input leaves the offset alone. Those frames also paint
+     * the new offset - the window draws a frame on the frame after the one that
+     * moved it, and the caret is placed by the paint. */
+    ran = yamd_fixture_window_step(win, 2, build_real_wheel_frame, &u);
+    YAMD_CHECK_INT(ran, 2);
+    YAMD_CHECK_NEAR(u.app.shell.editor.scroll_y, after, 0.01);
+    YAMD_CHECK(u.app.shell.editor.caret_y < 0.0f);
+    yamd_test_note("caret at %.2f, offset %.2f, caret_line %d, canvas %.0f",
+                   u.app.shell.editor.caret_y, u.app.shell.editor.scroll_y,
+                   u.app.shell.editor.caret_line, u.app.shell.canvas_h);
+
+    /* The view can hold a picture in the window's context: free it first. */
+    yamd_app_free(&u.app);
+    yamd_ui_destroy(u.ui);
+    cui_app_destroy(win);
 }
 
 static const yamd_test_case k_cases[] = {
@@ -397,7 +661,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-007", "换行符：CRLF 文件打开后保持 CRLF", 1, case_newline_preserved },
     { "TC-SHELL-008", "光标位置：文档以换行结尾时光标仍在最后一行的末尾", 3, case_caret_at_trailing_break },
     { "TC-SHELL-009", "窗口按键：一次按下是一个入队事件，CUI 没有看到它", 3, case_window_key },
-    { "TC-SHELL-010", "窗口滚轮：画布上的一档进队列并滚动文档，状态栏上的不动文档", 3, case_window_wheel }
+    { "TC-SHELL-010", "窗口滚轮：画布上的一档进队列并滚动文档，状态栏上的不动文档", 3, case_window_wheel },
+    { "TC-SHELL-011", "窗口滚轮：默认视图（源码）滚得动，两端钳住，光标移动才跟随", 3, case_source_wheel },
+    { "TC-SHELL-012", "真窗口滚轮：窗口循环里的一档滚动文档，且只滚一档", 5, case_real_window_wheel }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

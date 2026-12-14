@@ -106,9 +106,11 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             return 1;
         }
         /* Keys that only move the caret still count as handled when the
-         * editor knows them. */
+         * editor knows them; anything else goes back to CUI. RIGHT was missing
+         * here: the caret moved and the key also went on to CUI. */
         switch (ev->key) {
         case YAMD_UI_KEY_LEFT:
+        case YAMD_UI_KEY_RIGHT:
         case YAMD_UI_KEY_END:
             return 1;
         default:
@@ -120,16 +122,30 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             return 1;
         }
         return 0;
-    case YAMD_UI_EVENT_SCROLL:
-        /* The reading view owns its own scroll offset (docs/03 §3.2: the canvas
-         * saves it, not the widget layer). One notch is three lines of body
-         * text, and CUI's sign is the opposite of the document's: positive `dy`
-         * scrolls the content up, which lowers the offset. */
-        if (!app->shell.reading) return 0;
-        {
-            double line = app->shell.view.layout.font_size * app->shell.view.layout.line_height;
-            return yamd_doc_view_scroll_by(&app->shell.view, -(double)ev->dy * 3.0 * line) == 0;
+    case YAMD_UI_EVENT_SCROLL: {
+        /* One notch is three lines of body text, whichever view is running, and
+         * the offset is the canvas's in both (docs/03 §3.2).
+         *
+         * The sign is the one a wheel has: CUI calls `dy` positive when the
+         * wheel turns away from the reader, and that moves the document
+         * forward. Both offsets here count forward with a larger number - the
+         * reading view's is the viewport's top in points, the source view's is
+         * the same - so the delta is added, not subtracted. Getting this
+         * backwards is invisible in a headless case that drives the sign it
+         * expects; it is only wrong under a real wheel. */
+        const double line = app->shell.reading
+                                ? (double)app->shell.view.layout.font_size *
+                                      (double)app->shell.view.layout.line_height
+                                : (double)app->shell.editor.font_size *
+                                      (double)app->shell.editor.line_height;
+        const double delta = (double)ev->dy * 3.0 * line;
+        if (app->shell.reading) {
+            /* The reading view keeps its own clamped offset and answers -1 only
+             * when there is no view at all. */
+            return yamd_doc_view_scroll_by(&app->shell.view, delta) == 0;
         }
+        return yamd_editor_scroll_by(&app->shell.editor, delta);
+    }
     default:
         return 0;
     }
