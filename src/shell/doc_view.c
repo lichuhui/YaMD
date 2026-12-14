@@ -1,6 +1,7 @@
 #include "shell/doc_view.h"
 
 #include "core/doc.h"
+#include "core/glyph_cache.h"
 #include "core/lazy.h"
 #include "core/md.h"
 #include "core/render.h"
@@ -28,6 +29,7 @@ void yamd_doc_view_free(yamd_doc_view *view) {
     if (!view) return;
     if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui)
         yamd_ui_image_destroy(view->image_ui, view->image);
+    yamd_glyph_cache_free(view->glyphs);
     yamd_canvas_free(&view->canvas);
     yamd_lazy_free(view->lazy);
     yamd_md_free(view->md);
@@ -127,6 +129,15 @@ const yamd_canvas *yamd_doc_view_canvas(const yamd_doc_view *view) {
     return &view->canvas;
 }
 
+int yamd_doc_view_visited(const yamd_doc_view *view) {
+    return view ? view->visited : 0;
+}
+
+int yamd_doc_view_glyph_misses(const yamd_doc_view *view) {
+    if (!view) return 0;
+    return yamd_glyph_cache_misses(view->glyphs);
+}
+
 /* Builds the index for the current source at this content width. The width is
  * part of the key because a paragraph wraps differently at another width, and
  * every measured height would be a lie. */
@@ -178,7 +189,7 @@ int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy) {
 int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, float w, float h) {
     yamd_render_options ropts;
     double scale, content;
-    int pw, ph, i;
+    int pw, ph, i, first = 0, last = 0;
 
     if (!view || !ui) return -1;
     if (!(w > 0.0f) || !(h > 0.0f)) return -1;
@@ -221,7 +232,16 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     ropts.width = content;
     ropts.origin_y = view->scroll_y;
     ropts.viewport = (double)h;
-    for (i = 0; i < view->blocks; i++) {
+    /* Created on the first paint, not in init: a view that is never painted
+     * (a window that closed, a test that only reads boxes) pays nothing. */
+    if (!view->glyphs) view->glyphs = yamd_glyph_cache_new(0);
+    ropts.glyph_cache = view->glyphs;
+    /* Only the range that holds boxes: asking every block of a 10 MB document
+     * whether it has one is 118,000 calls to paint 39 blocks (TC-LAY-013). */
+    yamd_lazy_visible_range(view->lazy, &first, &last);
+    view->visited = 0;
+    for (i = first; i < last; i++) {
+        view->visited++;
         const yamd_box *box = yamd_lazy_block_box(view->lazy, i);
         if (!box) continue;
         /* The block's top is in document space and `origin_y` is the scroll

@@ -1270,6 +1270,22 @@ static void case_layout_lazy(void) {
         YAMD_CHECK(yamd_lazy_laid_count(lazy) < 40);
         YAMD_CHECK(yamd_lazy_laid_count(lazy) > 0);
 
+        /* The range the index reports as holding boxes is the range it really
+         * keeps them for, and it is a screenful rather than a document. A
+         * painter walks this range instead of asking all 400 blocks whether
+         * they have a box (core/lazy.h), so a range that says "everything"
+         * would make every frame cost the document. */
+        {
+            int lo = 0, hi = 0, at, outside = 0;
+            yamd_lazy_visible_range(lazy, &lo, &hi);
+            YAMD_CHECK(hi - lo > 0);
+            YAMD_CHECK(hi - lo < 40);
+            for (at = 0; at < count; at++) {
+                if (yamd_lazy_block_box(lazy, at) && (at < lo || at >= hi)) outside++;
+            }
+            YAMD_CHECK_INT(outside, 0);
+        }
+
         /* The far end of the document: no box, no measurement, and the height
          * is the estimate - one source line at the document's line box. */
         far = count - 1;

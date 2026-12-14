@@ -120,6 +120,16 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             return 1;
         }
         return 0;
+    case YAMD_UI_EVENT_SCROLL:
+        /* The reading view owns its own scroll offset (docs/03 §3.2: the canvas
+         * saves it, not the widget layer). One notch is three lines of body
+         * text, and CUI's sign is the opposite of the document's: positive `dy`
+         * scrolls the content up, which lowers the offset. */
+        if (!app->shell.reading) return 0;
+        {
+            double line = app->shell.view.layout.font_size * app->shell.view.layout.line_height;
+            return yamd_doc_view_scroll_by(&app->shell.view, -(double)ev->dy * 3.0 * line) == 0;
+        }
     default:
         return 0;
     }

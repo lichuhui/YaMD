@@ -37,6 +37,13 @@ typedef struct yamd_ui_event {
     int repeat;
     const char *text;    /* borrowed; valid during the callback */
     size_t text_len;
+    /* Where a pointer event happened, in points. */
+    float x, y;
+    /* A wheel event's motion, in *lines* - CUI's unit, kept so that "one notch"
+     * means the same thing to the canvas and to the widgets beside it. `dy`
+     * follows CUI's sign: positive scrolls up, which is the opposite of the
+     * document's scroll offset. Zero for every other kind of event. */
+    float dx, dy;
 } yamd_ui_event;
 
 enum {
@@ -90,6 +97,9 @@ void yamd_ui_push_event(yamd_ui *ui, const yamd_ui_event *ev);
 void yamd_ui_push_key(yamd_ui *ui, yamd_ui_key key, int ctrl, int shift, int alt);
 void yamd_ui_push_text(yamd_ui *ui, const char *utf8);
 void yamd_ui_push_mouse(yamd_ui *ui, int kind, float x, float y);
+/* The wheel at (x, y), `dx` across and `dy` down, in lines. Positive `dy`
+ * scrolls the content up, as CUI's own entry point does. */
+void yamd_ui_push_scroll(yamd_ui *ui, float x, float y, float dx, float dy);
 /* Dispatches the queued events through `route`; called between begin and end. */
 void yamd_ui_dispatch(yamd_ui *ui, yamd_ui_route_fn route, void *user);
 int yamd_ui_pending_events(const yamd_ui *ui);

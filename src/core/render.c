@@ -2,6 +2,7 @@
 
 #include "core/font.h"
 #include "core/font_chain.h"
+#include "core/glyph_cache.h"
 #include "core/grapheme.h"
 #include "core/raster.h"
 #include "core/utf8.h"
@@ -67,14 +68,27 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         next = yamd_grapheme_next(text, len, at);
         if (next <= at) next = at + (size_t)bytes;
         if (yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
-            yamd_bitmap coverage;
-            double origin_x = 0.0;
-            double origin_y = 0.0;
-            if (yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &origin_x,
-                                  &origin_y) == 0) {
-                yamd_canvas_glyph(ctx->canvas, &coverage, pen * ctx->scale - origin_x,
-                                  (baseline - ctx->origin_y) * ctx->scale - origin_y, ink);
-                yamd_bitmap_free(&coverage);
+            if (ctx->options->glyph_cache) {
+                /* Cached: the outline is read once per (face, glyph, size). A
+                 * miss hands out the cache's own bitmap, which the canvas reads
+                 * from and nobody frees; NULL means the glyph has no ink. */
+                yamd_glyph_slot slot;
+                if (yamd_glyph_cache_get(ctx->options->glyph_cache, face, gid, size * ctx->scale, 1,
+                                         &slot) == 0 &&
+                    slot.bitmap) {
+                    yamd_canvas_glyph(ctx->canvas, slot.bitmap, pen * ctx->scale - slot.origin_x,
+                                      (baseline - ctx->origin_y) * ctx->scale - slot.origin_y, ink);
+                }
+            } else {
+                yamd_bitmap coverage;
+                double origin_x = 0.0;
+                double origin_y = 0.0;
+                if (yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &origin_x,
+                                      &origin_y) == 0) {
+                    yamd_canvas_glyph(ctx->canvas, &coverage, pen * ctx->scale - origin_x,
+                                      (baseline - ctx->origin_y) * ctx->scale - origin_y, ink);
+                    yamd_bitmap_free(&coverage);
+                }
             }
         }
         pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);

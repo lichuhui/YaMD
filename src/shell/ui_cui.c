@@ -235,11 +235,29 @@ void yamd_ui_push_mouse(yamd_ui *ui, int kind, float x, float y) {
     if (!q) return;
     memset(&q->ev, 0, sizeof q->ev);
     q->ev.kind = kind;
+    q->ev.x = x;
+    q->ev.y = y;
     q->text = NULL;
     if (kind == YAMD_UI_EVENT_MOUSE_DOWN) cui_input_mouse_move(ui->ctx, x, y);
     if (kind == YAMD_UI_EVENT_MOUSE_DOWN) cui_input_mouse_button(ui->ctx, CUI_MOUSE_LEFT, true);
     if (kind == YAMD_UI_EVENT_MOUSE_UP) cui_input_mouse_button(ui->ctx, CUI_MOUSE_LEFT, false);
     if (kind == YAMD_UI_EVENT_MOUSE_MOVE) cui_input_mouse_move(ui->ctx, x, y);
+}
+
+/* The wheel goes into the queue and nowhere else at this point: CUI sees it in
+ * `forward_to_cui` only when the canvas declines it. Injecting here as well
+ * would deliver one notch twice whenever the event fell through - the canvas
+ * scrolls nothing and the widget beside it scrolls twice. */
+void yamd_ui_push_scroll(yamd_ui *ui, float x, float y, float dx, float dy) {
+    yamd_ui_queued *q = next_slot(ui);
+    if (!q) return;
+    memset(&q->ev, 0, sizeof q->ev);
+    q->ev.kind = YAMD_UI_EVENT_SCROLL;
+    q->ev.x = x;
+    q->ev.y = y;
+    q->ev.dx = dx;
+    q->ev.dy = dy;
+    q->text = NULL;
 }
 
 void yamd_ui_push_event(yamd_ui *ui, const yamd_ui_event *ev) {
@@ -298,6 +316,10 @@ static void forward_to_cui(yamd_ui *ui, const yamd_ui_event *ev) {
     }
     case YAMD_UI_EVENT_TEXT:
         if (ev->text) cui_input_text(ui->ctx, ev->text);
+        break;
+    case YAMD_UI_EVENT_SCROLL:
+        /* Same unit and the same sign as the event: lines, positive up. */
+        cui_input_scroll(ui->ctx, ev->dx, ev->dy);
         break;
     default:
         break;

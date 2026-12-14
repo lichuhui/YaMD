@@ -97,7 +97,11 @@ static void build_status_bar(yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
     int line = 1, col = 1;
-    yamd_text_line_col(yamd_doc_text(doc), doc->len, doc->caret, &line, &col);
+    /* The document's line index, not a scan from the start of the buffer: the
+     * scan is O(caret), which is the whole file when the caret sits at the end
+     * - 33 ms per frame on the 10 MB document, in the status bar alone
+     * (TC-LAY-013). */
+    yamd_doc_line_col(doc, doc->caret, &line, &col);
     snprintf(left, sizeof left, "Ln %d, Col %d", line, col);
 
     cui_status_bar_begin(ctx, "status", NULL);

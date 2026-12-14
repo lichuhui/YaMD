@@ -342,6 +342,18 @@ int yamd_lazy_block_count(const yamd_lazy_doc *doc) { return doc ? doc->count : 
 
 int yamd_lazy_laid_count(const yamd_lazy_doc *doc) { return doc ? doc->laid : 0; }
 
+void yamd_lazy_visible_range(const yamd_lazy_doc *doc, int *lo, int *hi) {
+    int from = 0, to = 0;
+    if (!doc) {
+        if (lo) *lo = 0;
+        if (hi) *hi = 0;
+        return;
+    }
+    lazy_range(doc, &from, &to);
+    if (lo) *lo = from;
+    if (hi) *hi = to;
+}
+
 double yamd_lazy_block_top(const yamd_lazy_doc *doc, int index) {
     if (!doc || !doc->tops || index < 0 || index >= doc->count) return 0.0;
     return doc->tops[index];

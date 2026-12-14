@@ -117,6 +117,7 @@ add_library(yamd_core STATIC
     src/core/png.c
     src/core/theme.c
     src/core/canvas.c
+    src/core/glyph_cache.c
     src/core/render.c
     src/core/math.c
     src/core/diag.c
@@ -203,6 +204,13 @@ yamd_set_warnings(yamd_md_update_equiv)
 add_executable(yamd_render_bench tools/bench/render.c)
 target_link_libraries(yamd_render_bench PRIVATE yamd_core)
 yamd_set_warnings(yamd_render_bench)
+
+# TC-LAY-013: what one scrolling frame costs, measured through the frame the
+# application produces rather than on one layer of it (docs/verification/
+# m3-progress.md "滚动帧时间").
+add_executable(yamd_scroll_bench tools/bench/scroll.c)
+target_link_libraries(yamd_scroll_bench PRIVATE yamd_shell)
+yamd_set_warnings(yamd_scroll_bench)
 
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.

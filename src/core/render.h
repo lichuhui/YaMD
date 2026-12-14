@@ -35,6 +35,7 @@ extern "C" {
 #endif
 
 struct yamd_font_chain;
+struct yamd_glyph_cache;
 
 typedef struct yamd_render_options {
     /* Points to pixels. 1.0 keeps a 16-point em at 16 pixels, which is the
@@ -61,6 +62,10 @@ typedef struct yamd_render_options {
     int (*image_pixels)(void *ctx, const char *src, size_t len, const unsigned char **rgba,
                         int *width, int *height);
     void *image_ctx;
+    /* Rasterized glyphs, shared across frames (core/glyph_cache.h). Borrowed;
+     * NULL reads the outline for every glyph of every frame, which is correct
+     * and slow - a still picture does not care, a scrolling view does. */
+    struct yamd_glyph_cache *glyph_cache;
 } yamd_render_options;
 
 /* scale 1, no clipping, text on, no images. */

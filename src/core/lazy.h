@@ -76,6 +76,16 @@ int yamd_lazy_block_count(const yamd_lazy_doc *doc);
 /* How many blocks currently hold a box - the number TC-LAY-009 bounds. */
 int yamd_lazy_laid_count(const yamd_lazy_doc *doc);
 
+/* The blocks that hold a box, as the half-open range [lo, hi).
+ *
+ * A painter walks this range, not the document: `yamd_lazy_block_box` answers
+ * NULL for every block outside it, so asking all of them costs one call per
+ * block to learn nothing. On the 10 MB document that is 118,000 calls to paint
+ * 39 blocks - 34 ms of a 16.7 ms frame (TC-LAY-013). The range is exactly the
+ * set the index keeps boxes for, so walking it paints everything that exists.
+ */
+void yamd_lazy_visible_range(const yamd_lazy_doc *doc, int *lo, int *hi);
+
 /* A block's top and its height, both in document coordinates. The height is
  * the block's contribution to the document: the distance from this block's top
  * to the next one's, which is its box plus the space between them. The first

@@ -46,6 +46,11 @@ typedef struct yamd_doc_view {
     yamd_theme theme;
     yamd_layout_options layout; /* width is overwritten on every rebuild */
 
+    /* Rasterized glyphs, kept across frames: a scrolled frame redraws the same
+     * outlines, and reading them again is most of the frame budget
+     * (core/glyph_cache.h, TC-LAY-013). */
+    struct yamd_glyph_cache *glyphs;
+
     /* The pixels, and the picture the adapter holds them in. */
     yamd_canvas canvas;
     yamd_ui_image image;
@@ -60,10 +65,13 @@ typedef struct yamd_doc_view {
     double width, height;    /* the canvas rect, in points */
     int have_index;
 
-    /* What the last paint did, for the tests and the report. */
+    /* What the last paint did, for the tests and the report. `visited` is how
+     * many blocks it asked about: a frame that asks the whole document whether
+     * it has a box costs the document, and this is the number that says so. */
     int frames;
     int blocks;
     int laid;
+    int visited;
 } yamd_doc_view;
 
 void yamd_doc_view_init(yamd_doc_view *view);
@@ -102,5 +110,13 @@ int yamd_doc_view_laid_count(const yamd_doc_view *view);
 double yamd_doc_view_block_top(const yamd_doc_view *view, int index);
 /* The pixels of the last paint, for the tests. NULL before the first one. */
 const yamd_canvas *yamd_doc_view_canvas(const yamd_doc_view *view);
+/* How many blocks the last paint asked for a box. The lazy range is a screenful,
+ * so this stays in the tens on a 10 MB document; walking it block by block is
+ * how a frame stops fitting in a frame (TC-LAY-013). */
+int yamd_doc_view_visited(const yamd_doc_view *view);
+/* How many times a frame had to read a glyph outline (core/glyph_cache.h).
+ * Two paints of the same offset must not grow it: that is the whole point of
+ * the cache, and it is a number a test can assert without a clock. */
+int yamd_doc_view_glyph_misses(const yamd_doc_view *view);
 
 #endif /* YAMD_SHELL_DOC_VIEW_H */
