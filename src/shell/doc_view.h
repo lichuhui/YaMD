@@ -72,6 +72,12 @@ typedef struct yamd_doc_view {
     int blocks;
     int laid;
     int visited;
+
+    /* How long the last parse and the last index build took, in milliseconds.
+     * The first frame's cost is these two plus the paint, and a report that
+     * only knows the total cannot say which of them to fix (TC-LAY-014). */
+    double parse_ms;
+    double index_ms;
 } yamd_doc_view;
 
 void yamd_doc_view_init(yamd_doc_view *view);
@@ -114,6 +120,10 @@ const yamd_canvas *yamd_doc_view_canvas(const yamd_doc_view *view);
  * so this stays in the tens on a 10 MB document; walking it block by block is
  * how a frame stops fitting in a frame (TC-LAY-013). */
 int yamd_doc_view_visited(const yamd_doc_view *view);
+/* The parse and the index build of the last sync, in milliseconds. */
+double yamd_doc_view_parse_ms(const yamd_doc_view *view);
+double yamd_doc_view_index_ms(const yamd_doc_view *view);
+
 /* How many times a frame had to read a glyph outline (core/glyph_cache.h).
  * Two paints of the same offset must not grow it: that is the whole point of
  * the cache, and it is a number a test can assert without a clock. */

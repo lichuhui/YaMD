@@ -43,10 +43,15 @@ typedef struct yamd_lazy_doc yamd_lazy_doc;
  * is the visible height in points. Returns NULL when `doc` is missing or an
  * allocation fails; the caller frees the result with yamd_lazy_free.
  *
+ * The document is not const because laying a block out may have to parse its
+ * inlines first: a document parsed with `defer_inlines` is a tree of blocks
+ * whose leaves hold text but no children, and the index is the thing that knows
+ * which blocks are about to be needed (yamd_md_ensure_inlines).
+ *
  * Changing the content width invalidates every measurement (a paragraph can
  * wrap differently), so a width change builds a new index instead of patching
  * this one. Only the height is adjustable on a live index. */
-yamd_lazy_doc *yamd_lazy_new(const struct yamd_md_document *doc,
+yamd_lazy_doc *yamd_lazy_new(struct yamd_md_document *doc,
                              const yamd_layout_options *options, double viewport_height);
 void yamd_lazy_free(yamd_lazy_doc *doc);
 

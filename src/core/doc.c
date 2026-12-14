@@ -263,6 +263,18 @@ static int materialize(yamd_doc *doc) {
 
 const char *yamd_doc_text(const yamd_doc *doc) {
     yamd_doc *mutable_doc = (yamd_doc *)doc;   /* the cache is not content */
+    const struct yamd_piece *root = mutable_doc->pieces;
+    /* One piece covering the original text and nothing appended: the text *is*
+     * that buffer. This is what a freshly opened document looks like, and
+     * skipping the copy here is a 10 MB memcpy the open does not make
+     * (TC-LAY-014). The terminator is checked, not assumed - the shortcut is
+     * only taken where the string really ends where the text does. */
+    if (!mutable_doc->materialized && root && !root->left && !root->right && !root->source &&
+        root->start == 0 && root->len == doc->len &&
+        mutable_doc->original && mutable_doc->original_cap > doc->len &&
+        mutable_doc->original[doc->len] == '\0') {
+        return mutable_doc->original;
+    }
     if (!mutable_doc->materialized && !materialize(mutable_doc))
         return mutable_doc->buf ? mutable_doc->buf : "";
     return mutable_doc->buf ? mutable_doc->buf : "";
@@ -639,15 +651,16 @@ void yamd_doc_free(yamd_doc *doc) {
     memset(doc, 0, sizeof *doc);
 }
 
-int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len) {
+static int doc_replace_text(yamd_doc *doc, const char *text, size_t len) {
     char *original;
     size_t cap;
 
-    if (!text && len) return 0;
-    if (!yamd_utf8_valid(text, len)) return 0;
-    if (len > doc->original_cap) {
+    /* One byte past the text for the terminator: `yamd_doc_text` hands the
+     * document's own buffer out when nothing has been edited, and that shortcut
+     * needs the string to end where the text does (TC-LAY-014). */
+    if (len + 1 > doc->original_cap) {
         cap = doc->original_cap ? doc->original_cap : 64;
-        while (cap < len) cap *= 2;
+        while (cap < len + 1) cap *= 2;
         original = (char *)realloc(doc->original, cap);
         if (!original) return 0;
         doc->original = original;
@@ -657,6 +670,7 @@ int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len) {
         struct yamd_piece *root = node_new(0, 0, len);
         if (!root) return 0;
         if (len) memcpy(doc->original, text, len);
+        doc->original[len] = '\0';
         doc->original_len = len;
         doc->added_len = 0;
         tree_free(doc->pieces);
@@ -673,6 +687,17 @@ int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len) {
      * revision number must not miss a whole-file replacement. */
     doc->revision++;
     return 1;
+}
+
+int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len) {
+    if (!doc || (!text && len)) return 0;
+    if (!yamd_utf8_valid(text, len)) return 0;
+    return doc_replace_text(doc, text, len);
+}
+
+int yamd_doc_set_text_validated(yamd_doc *doc, const char *text, size_t len) {
+    if (!doc || (!text && len)) return 0;
+    return doc_replace_text(doc, text, len);
 }
 
 int yamd_doc_insert(yamd_doc *doc, const char *text, size_t len) {

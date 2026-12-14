@@ -1,5 +1,7 @@
 #include "core/utf8.h"
 
+#include <string.h>
+
 int yamd_utf8_decode(const char *s, size_t len, size_t i, uint32_t *cp) {
     const unsigned char *p = (const unsigned char *)s;
     unsigned char c;
@@ -46,11 +48,32 @@ int yamd_utf8_prev(const char *s, size_t len, size_t i) {
 }
 
 int yamd_utf8_valid(const char *s, size_t len) {
+    const unsigned char *p = (const unsigned char *)s;
     size_t i = 0;
     while (i < len) {
-        int n = yamd_utf8_decode(s, len, i, NULL);
-        if (n == 0) return 0;
-        i += (size_t)n;
+        /* Eight bytes at a time while they are ASCII, which a Markdown file
+         * mostly is: the byte-at-a-time decode below is a function call, two
+         * range checks and a branch per character, and on the 10 MB document
+         * that is 30 ms of the open (TC-LAY-014). A word whose high bits are
+         * all clear holds eight bytes below 0x80 and nothing else. Bytes are
+         * bytes, so a non-ASCII character ends the fast path and the slow one
+         * takes over from that byte - the validation itself is unchanged. */
+        while (i + 8 <= len) {
+            uint64_t word;
+            memcpy(&word, p + i, sizeof word);
+            if (word & UINT64_C(0x8080808080808080)) break;
+            i += 8;
+        }
+        if (i >= len) break;
+        if (p[i] < 0x80) {
+            i++;
+            continue;
+        }
+        {
+            int n = yamd_utf8_decode(s, len, i, NULL);
+            if (n == 0) return 0;
+            i += (size_t)n;
+        }
     }
     return 1;
 }

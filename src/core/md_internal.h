@@ -119,6 +119,11 @@ struct yamd_md_document {
     struct md_footnote *footnotes;
     struct md_footnote *footnotes_tail;
     yamd_md_node **top_blocks;
+    /* The same blocks' source ranges, two numbers each, in the same order: a
+     * reader that walks every block (the lazy index does, at open) reads them
+     * sequentially instead of following 118,000 `next` pointers through the
+     * arena (TC-LAY-014). */
+    size_t *top_spans;
     size_t top_count;
     size_t top_cap;
     int failed;
@@ -202,6 +207,10 @@ typedef struct md_parser {
     md_seg *segs;             /* content byte -> source byte, built with content */
     size_t seg_count;
     size_t seg_cap;
+    /* Set by yamd_md_ensure_inlines: parse only the blocks whose inlines are
+     * still pending, and leave the rest alone. The block pass leaves it 0, so
+     * a plain parse walks every leaf exactly as before. */
+    int only_pending;
 } md_parser;
 
 int md_parse_blocks(yamd_md_document *doc);

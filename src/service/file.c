@@ -157,22 +157,35 @@ static int finish_open(yamd_doc *doc, const char *path, char *err, size_t err_ca
     return 1;
 }
 
-static int open_utf8_data(yamd_doc *doc, const char *path, const char *data, size_t len,
-                          char *err, size_t err_cap) {
+/* `validated` says the caller has already established that the bytes are UTF-8.
+ * A byte order mark is three bytes of the same encoding, so it stays true for
+ * the text after it. yamd_file_open checks the buffer once to decide whether the
+ * file is UTF-8 at all; without this flag the document would check the same
+ * 10 MB again, and the second scan is 30 ms of the open (TC-LAY-014). */
+static int open_utf8_body(yamd_doc *doc, const char *path, const char *data, size_t len,
+                          int validated, char *err, size_t err_cap) {
     size_t offset = 0;
     int bom = 0;
+    int ok;
     if (len >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB &&
         (unsigned char)data[2] == 0xBF) {
         bom = 1;
         offset = 3;
     }
-    if (!yamd_doc_set_text(doc, data + offset, len - offset)) {
+    ok = validated ? yamd_doc_set_text_validated(doc, data + offset, len - offset)
+                   : yamd_doc_set_text(doc, data + offset, len - offset);
+    if (!ok) {
         if (err) snprintf(err, err_cap, "%s is not valid UTF-8", path);
         return 0;
     }
     doc->encoding = YAMD_ENC_UTF8;
     doc->bom = bom;
     return finish_open(doc, path, err, err_cap);
+}
+
+static int open_utf8_data(yamd_doc *doc, const char *path, const char *data, size_t len,
+                          char *err, size_t err_cap) {
+    return open_utf8_body(doc, path, data, len, 0, err, err_cap);
 }
 
 static int open_encoded_data(yamd_doc *doc, const char *path, const char *data, size_t len,
@@ -247,7 +260,7 @@ int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
         return ok;
     }
     if (yamd_utf8_valid(data, len)) {
-        int ok = open_utf8_data(doc, path, data, len, err, err_cap);
+        int ok = open_utf8_body(doc, path, data, len, 1, err, err_cap);
         free(data);
         return ok;
     }

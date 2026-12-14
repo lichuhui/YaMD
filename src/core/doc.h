@@ -86,6 +86,13 @@ const char *yamd_doc_text(const yamd_doc *doc);
  * the undo history is cleared. */
 int yamd_doc_set_text(yamd_doc *doc, const char *text, size_t len);
 
+/* The same, for a caller that has already established that `text` is UTF-8 -
+ * file_open validates the bytes to decide the encoding before it gets here, and
+ * a second scan of the same 10 MB is 30 ms of the open (TC-LAY-014). Nothing
+ * else about the replacement changes, including the return convention: 1 on
+ * success. A caller that has not validated must call yamd_doc_set_text. */
+int yamd_doc_set_text_validated(yamd_doc *doc, const char *text, size_t len);
+
 /* Inserts UTF-8 text at the caret and puts the caret after it. Returns false,
  * leaving the document untouched, when the text is not valid UTF-8. */
 int yamd_doc_insert(yamd_doc *doc, const char *text, size_t len);

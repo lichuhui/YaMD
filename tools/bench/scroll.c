@@ -153,6 +153,8 @@ int main(int argc, char **argv) {
                open_ms, first_ms, percentile(samples, frames, 0.50), sum / (double)frames,
                percentile(samples, frames, 0.95), percentile(samples, frames, 0.99),
                samples[frames - 1], dropped);
+        printf("\"parse_ms\":%.3f,\"index_ms\":%.3f,",
+               yamd_doc_view_parse_ms(&app.shell.view), yamd_doc_view_index_ms(&app.shell.view));
         printf("\"blocks\":%d,\"laid\":%d,\"visited\":%d,\"scroll_end\":%.1f,",
                yamd_doc_view_block_count(&app.shell.view),
                yamd_doc_view_laid_count(&app.shell.view),

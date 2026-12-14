@@ -126,6 +126,12 @@ typedef struct yamd_md_node {
      * update needs this to include that line in the region it re-parses; zero
      * means the fence never closed. */
     size_t fence_close_end;
+
+    /* Non-zero while this block's inlines have not been parsed yet: the
+     * document was parsed with `defer_inlines` and nobody has asked for them
+     * (yamd_md_ensure_inlines). A leaf with this set has its literal but no
+     * children, so a reader that lays the block out must ask first. */
+    int inlines_pending;
 } yamd_md_node;
 
 /* Parser options. The CommonMark reader leaves every extension off; the GFM
@@ -170,6 +176,15 @@ typedef struct yamd_md_options {
     int diagrams;
     /* One of yamd_md_math_numbering. */
     int math_numbering;
+    /* Parse the block structure now, and each block's inlines the first time
+     * somebody asks (yamd_md_ensure_inlines). Off by default: an eager parse is
+     * what every other caller and every spec example expects.
+     *
+     * The reading view turns it on because inline parsing is most of a parse
+     * and a screen needs a few dozen blocks, not 118,000: on the 10 MB document
+     * the inlines are 350 ms of the 520 ms the parser spends, and all but a
+     * hundredth of them are for paragraphs nobody is looking at yet. */
+    int defer_inlines;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);
@@ -189,6 +204,20 @@ void yamd_md_free(yamd_md_document *doc);
  * rather than presenting it as complete. */
 int yamd_md_truncated(const yamd_md_document *doc);
 
+/* Parses the inlines of `node` and its descendants if `defer_inlines` left them
+ * unparsed, and does nothing at all where they are already there - calling it
+ * twice is not a second set of children. `node` may be any block, not just a
+ * top-level one; NULL means the whole document.
+ *
+ * This is the other half of `defer_inlines`: the tree is a valid prefix until
+ * somebody asks, and the reader that lays a block out is the one that asks.
+ * Returns 0, or -1 when out of memory (the document is marked failed). */
+int yamd_md_ensure_inlines(yamd_md_document *doc, yamd_md_node *node);
+
+/* Non-zero when some block under `node` (or `node` itself) still has deferred
+ * inlines. A document parsed without `defer_inlines` answers 0 for free. */
+int yamd_md_inlines_pending(const yamd_md_node *node);
+
 /* Applies one edit to `doc` in place. `edit_start` and `edit_end` are offsets
  * in the old source; `text` is the full new source. Returns false when the
  * edit or the new source cannot be applied. */
@@ -197,6 +226,16 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len,
 
 yamd_md_node *yamd_md_root(yamd_md_document *doc);
 const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc);
+
+/* The top-level blocks, in document order. `yamd_md_block_at` hands back the
+ * block's node and the source range it covers, both read from the dense arrays
+ * the parser builds after parsing - a caller that walks every block reads them
+ * in order instead of following 118,000 `next` pointers through the arena
+ * (TC-LAY-014). It returns NULL for an index out of range and writes 0 to the
+ * ranges. The document is not const because the node is the caller's to use
+ * for layout, which may materialize its inlines (yamd_md_ensure_inlines). */
+int yamd_md_block_count(const yamd_md_document *doc);
+yamd_md_node *yamd_md_block_at(yamd_md_document *doc, int index, size_t *start, size_t *end);
 
 /* The parsed bytes that node ranges index into, and their length. Valid until
  * the document is updated or freed. The lazy layout reads it to estimate a

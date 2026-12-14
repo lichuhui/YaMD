@@ -945,6 +945,50 @@ static void case_block_edges(void) {
 
     yamd_md_options_typora(&options);
 
+    /* A line break is a line break: LF, CRLF and CR documents hold the same
+     * text, so their blocks hold the same literals. A line ending left in a
+     * literal is a stray character at the end of every line - visible, and
+     * invisible to every test that only ever wrote LF (found by the `cr`
+     * mutation of the memchr line scan, docs/verification/m3-progress.md). */
+    {
+        static const char *const endings[] = { "\n", "\r\n", "\r" };
+        for (i = 0; i < sizeof endings / sizeof endings[0]; i++) {
+            char text[256];
+            yamd_md_document *doc;
+            const yamd_md_node *block;
+            int paragraphs = 0;
+            size_t used = 0;
+            const char *eol = endings[i];
+            size_t eol_len = strlen(eol);
+            static const char *const lines[] = { "para *b*", "", "- one", "- two" };
+            size_t k;
+
+            for (k = 0; k < sizeof lines / sizeof lines[0]; k++) {
+                size_t len = strlen(lines[k]);
+                memcpy(text + used, lines[k], len);
+                used += len;
+                memcpy(text + used, eol, eol_len);
+                used += eol_len;
+            }
+            doc = yamd_md_parse(text, used, &options);
+            YAMD_CHECK(doc != NULL);
+            if (!doc) continue;
+            for (block = yamd_md_root_const(doc)->first_child; block; block = block->next) {
+                if (block->type == YAMD_MD_PARAGRAPH) {
+                    paragraphs++;
+                    YAMD_CHECK(block->literal != NULL);
+                    if (block->literal) {
+                        YAMD_CHECK_INT((int)block->literal_len, 9);
+                        YAMD_CHECK(memcmp(block->literal, "para *b*\n", 9) == 0);
+                    }
+                }
+            }
+            YAMD_CHECK_INT(paragraphs, 1);
+            YAMD_CHECK(md_check_ranges(yamd_md_root_const(doc), used, why, sizeof why));
+            yamd_md_free(doc);
+        }
+    }
+
     /* HTML block tag attribute scanning: quoted and unquoted attribute
      * values, and the '<' / '"' / '\'' / '=' rejection inside an unquoted
      * value (md_block.c md_scan_open_tag). */

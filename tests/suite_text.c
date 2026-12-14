@@ -734,13 +734,25 @@ static void case_alloc_failures(void) {
     yamd_doc_test_fail_alloc_after(-1);
     YAMD_CHECK_STR(yamd_doc_text(&doc), "old");
 
-    /* Materializing the cache fails; the next call succeeds. */
+    /* An unedited document's text is its own buffer: there is no cache to
+     * materialize, so a failed allocation cannot lose it (the shortcut
+     * yamd_doc_text takes, TC-LAY-014). */
     oom_reset(&doc);
     YAMD_CHECK(yamd_doc_set_text(&doc, big, 200));
     yamd_doc_test_fail_alloc_after(0);
-    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), big);
     yamd_doc_test_fail_alloc_after(-1);
     YAMD_CHECK_STR(yamd_doc_text(&doc), big);
+
+    /* Once the piece table holds more than one piece the cache is real work
+     * again, and a failed materialization is the old answer: no text. */
+    oom_reset(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, big, 200));
+    YAMD_CHECK(yamd_doc_insert(&doc, "Z", 1));
+    yamd_doc_test_fail_alloc_after(0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    yamd_doc_test_fail_alloc_after(-1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "Zxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
 
     /* A transaction allocation fails; no edit is recorded. */
     oom_reset(&doc);

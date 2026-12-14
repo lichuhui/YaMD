@@ -33,6 +33,7 @@
 
 #include "core/canvas.h"
 #include "core/doc.h"
+#include "core/md.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
 #include "core/theme.h"
@@ -49,6 +50,19 @@
 
 #define PERF_FRAMES 120
 #define PERF_BUDGET_MS 16.7
+
+/* Opening is a one-shot event, so its measurement is not a distribution: the
+ * machine can add time to a run but not take it away, and the number that
+ * describes the code is the best of a few. docs/05 NFR-PERF-006/007 are the
+ * thresholds those minima are held to; the medians are printed beside them so
+ * the noise is visible rather than hidden. Five runs, because the minimum of
+ * three still moved by 12% between runs of the same binary on this machine and
+ * the minimum of five does not. */
+#define OPEN_RUNS 5
+#define OPEN_BUDGET_DM_FIRST_MS 100.0
+#define OPEN_BUDGET_DM_READY_MS 300.0
+#define OPEN_BUDGET_DL_FIRST_MS 300.0
+#define OPEN_BUDGET_DL_READY_MS 1500.0
 
 /* A sanitizer build is ten times slower by design, so the frame budget is not
  * something it can be judged against: under ASan the case still scrolls the
@@ -310,6 +324,261 @@ static void check_frame_time(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- TC-LAY-014: opening a document ------------------------------------- */
+
+/* The mechanism, without a clock: a deferred parse is the same tree as an eager
+ * one once the inlines have been asked for, and until then the blocks really do
+ * have no children - which is the whole reason the open got cheaper. Comparing
+ * dumps rather than pixels means the check covers every block type the text
+ * has, not just the ones this window happened to paint. */
+static void check_deferred_inlines(void) {
+    static const char k_text[] =
+        "# Title *one*\n\n"
+        "A paragraph with `code`, **strong**, a [link](https://example.com) and an "
+        "emoji :smile:.\n\n"
+        "- first item\n- second *item*\n\n"
+        "1. one\n2. two\n\n"
+        "| a | b |\n|---|--:|\n| 1 | 2 |\n\n"
+        "> quoted *text*\n\n"
+        "> [!note]\n> An admonition body.\n\n"
+        "Text with a footnote reference[^n].\n\n"
+        "[^n]: The note itself.\n\n"
+        "```c\nint main(void) { return 0; }\n```\n";
+    yamd_md_options eager_options, deferred_options;
+    yamd_md_document *eager, *deferred;
+    yamd_md_node *root;
+    yamd_md_buf dump_eager, dump_deferred;
+
+    yamd_md_options_typora(&eager_options);
+    deferred_options = eager_options;
+    deferred_options.defer_inlines = 1;
+    eager = yamd_md_parse(k_text, sizeof k_text - 1, &eager_options);
+    deferred = yamd_md_parse(k_text, sizeof k_text - 1, &deferred_options);
+    YAMD_CHECK(eager != NULL);
+    YAMD_CHECK(deferred != NULL);
+    if (!eager || !deferred) {
+        yamd_md_free(eager);
+        yamd_md_free(deferred);
+        return;
+    }
+
+    /* An eager parse has nothing left to do; a deferred one has. */
+    YAMD_CHECK_INT(yamd_md_inlines_pending(yamd_md_root_const(eager)), 0);
+    YAMD_CHECK_INT(yamd_md_inlines_pending(yamd_md_root_const(deferred)), 1);
+    /* And the deferred paragraph really is childless: this is the thing that
+     * makes the open cheaper, so it is asserted rather than assumed. */
+    {
+        const yamd_md_node *block = yamd_md_root_const(deferred)->first_child;
+        int with_children = 0;
+        for (; block; block = block->next) {
+            if (block->first_child && block->type != YAMD_MD_LIST &&
+                block->type != YAMD_MD_TABLE && block->type != YAMD_MD_BLOCK_QUOTE)
+                with_children++;
+        }
+        YAMD_CHECK_INT(with_children, 0);
+    }
+
+    root = yamd_md_root(deferred);
+    YAMD_CHECK_INT(yamd_md_ensure_inlines(deferred, root), 0);
+    YAMD_CHECK_INT(yamd_md_inlines_pending(yamd_md_root_const(deferred)), 0);
+
+    yamd_md_buf_init(&dump_eager);
+    yamd_md_buf_init(&dump_deferred);
+    yamd_md_dump(eager, &dump_eager);
+    yamd_md_dump(deferred, &dump_deferred);
+    YAMD_CHECK_INT((int)dump_deferred.len, (int)dump_eager.len);
+    YAMD_CHECK(dump_deferred.data && dump_eager.data &&
+               memcmp(dump_deferred.data, dump_eager.data, dump_eager.len) == 0);
+
+    /* Asking twice is not a second set of children. */
+    YAMD_CHECK_INT(yamd_md_ensure_inlines(deferred, root), 0);
+    yamd_md_buf_free(&dump_deferred);
+    yamd_md_buf_init(&dump_deferred);
+    yamd_md_dump(deferred, &dump_deferred);
+    YAMD_CHECK_INT((int)dump_deferred.len, (int)dump_eager.len);
+    YAMD_CHECK(dump_deferred.data && dump_eager.data &&
+               memcmp(dump_deferred.data, dump_eager.data, dump_eager.len) == 0);
+
+    /* Asking for one block parses that block and not the document - and then
+     * asking for the rest parses the rest without giving the first block a
+     * second set of children. The second half is the one that matters: an
+     * `ensure` that re-parsed what it was given would still pass the first. */
+    {
+        yamd_md_document *one = yamd_md_parse(k_text, sizeof k_text - 1, &deferred_options);
+        YAMD_CHECK(one != NULL);
+        if (one) {
+            yamd_md_node *first = yamd_md_root(one)->first_child;
+            YAMD_CHECK(first != NULL);
+            if (first) {
+                YAMD_CHECK_INT(yamd_md_ensure_inlines(one, first), 0);
+                YAMD_CHECK_INT((int)first->inlines_pending, 0);
+                YAMD_CHECK_INT(yamd_md_inlines_pending(yamd_md_root_const(one)), 1);
+                YAMD_CHECK_INT(yamd_md_ensure_inlines(one, yamd_md_root(one)), 0);
+                YAMD_CHECK_INT(yamd_md_inlines_pending(yamd_md_root_const(one)), 0);
+                yamd_md_buf_free(&dump_deferred);
+                yamd_md_buf_init(&dump_deferred);
+                yamd_md_dump(one, &dump_deferred);
+                YAMD_CHECK_INT((int)dump_deferred.len, (int)dump_eager.len);
+                YAMD_CHECK(dump_deferred.data && dump_eager.data &&
+                           memcmp(dump_deferred.data, dump_eager.data, dump_eager.len) == 0);
+            }
+            yamd_md_free(one);
+        }
+    }
+
+    yamd_md_buf_free(&dump_deferred);
+    yamd_md_buf_free(&dump_eager);
+    yamd_md_free(deferred);
+    yamd_md_free(eager);
+}
+
+/* The middle of a handful of samples: with three, the second smallest. */
+static double pick_median(const double *values, int n) {
+    double copy[OPEN_RUNS];
+    int i, j;
+    for (i = 0; i < n; i++) copy[i] = values[i];
+    for (i = 1; i < n; i++) {
+        double v = copy[i];
+        for (j = i; j > 0 && copy[j - 1] > v; j--) copy[j] = copy[j - 1];
+        copy[j] = v;
+    }
+    return copy[n / 2];
+}
+
+/* One document, opened OPEN_RUNS times from cold: the frame that opens it and
+ * the most expensive thing a reader can then ask for. */
+static int measure_open(const char *path, double *first_best, double *ready_best,
+                        double *first_median, double *ready_median, int *blocks_out,
+                        int *painted_out) {
+    double first[OPEN_RUNS], ready[OPEN_RUNS];
+    int run, i;
+
+    for (run = 0; run < OPEN_RUNS; run++) {
+        yamd_app app;
+        yamd_ui *ui;
+        double open_ms, first_ms, ready_ms;
+
+        yamd_app_init(&app);
+        {
+            double t0 = yamd_clock_system();
+            if (!yamd_app_start(&app, path)) {
+                yamd_app_free(&app);
+                return 0;
+            }
+            open_ms = (yamd_clock_system() - t0) * 1000.0;
+        }
+        (void)yamd_app_command(&app, YAMD_CMD_SOURCE_MODE);
+        ui = yamd_ui_create(1080, 720, 1.0f);
+        if (!ui) {
+            yamd_app_free(&app);
+            return 0;
+        }
+        {
+            double t0 = yamd_clock_system();
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+            first_ms = open_ms + (yamd_clock_system() - t0) * 1000.0;
+        }
+        /* The reader jumps to the end: with block-lazy layout there is no later
+         * moment when "the whole document is ready", and this is the worst
+         * thing that can be asked of what is left after the first screen. Two
+         * jumps, because the first one measures a new screen and makes the
+         * document taller (the same reason TC-VIEW-001 jumps twice). */
+        {
+            double t0 = yamd_clock_system();
+            (void)yamd_doc_view_scroll_to(&app.shell.view, 1e12);
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+            (void)yamd_doc_view_scroll_to(&app.shell.view, 1e12);
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+            ready_ms = first_ms + (yamd_clock_system() - t0) * 1000.0;
+        }
+        if (run == 0) {
+            *blocks_out = yamd_doc_view_block_count(&app.shell.view);
+            *painted_out = painted_pixels(&app.shell.view, YAMD_THEME_LIGHT);
+        }
+        first[run] = first_ms;
+        ready[run] = ready_ms;
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    }
+
+    *first_best = first[0];
+    *ready_best = ready[0];
+    for (i = 1; i < OPEN_RUNS; i++) {
+        if (first[i] < *first_best) *first_best = first[i];
+        if (ready[i] < *ready_best) *ready_best = ready[i];
+    }
+    *first_median = pick_median(first, OPEN_RUNS);
+    *ready_median = pick_median(ready, OPEN_RUNS);
+    {
+        int r;
+        yamd_test_note("runs (first):");
+        for (r = 0; r < OPEN_RUNS; r++) yamd_test_note("  %.1f ms (ready %.1f ms)", first[r], ready[r]);
+    }
+    return 1;
+}
+
+/* Generates a dataset document and measures opening it. */
+static void check_open(const char *kind, double first_budget, double ready_budget) {
+    char dir[512], path[600];
+    const char *argv[8];
+    double first_best = 0.0, ready_best = 0.0, first_median = 0.0, ready_median = 0.0;
+    int blocks = 0, painted = 0, rc;
+
+    if (yamd_test_temp_dir(dir, sizeof dir) != 0) {
+        yamd_test_fail(__FILE__, __LINE__, "yamd_test_temp_dir", "no temporary directory");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/%s.md", dir, kind);
+    argv[0] = YAMD_DATASET_PATH;
+    argv[1] = "--kind";
+    argv[2] = kind;
+    argv[3] = "--seed";
+    argv[4] = "1";
+    argv[5] = "--out";
+    argv[6] = path;
+    argv[7] = NULL;
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK_INT(rc, 0);
+    if (rc != 0) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+
+    YAMD_CHECK(measure_open(path, &first_best, &ready_best, &first_median, &ready_median, &blocks,
+                            &painted));
+    /* The document really was opened and painted: a frame that drew nothing
+     * would be fast, and a document that failed to parse would be faster. */
+    YAMD_CHECK(blocks > (kind[2] == 'L' ? 50000 : 5000));
+    YAMD_CHECK(painted > 1000);
+
+#if PERF_TIMED
+    YAMD_CHECK(first_best <= first_budget);
+    YAMD_CHECK(ready_best <= ready_budget);
+#else
+    yamd_test_note("sanitizer build: the open times above are measured, not judged");
+#endif
+    yamd_test_note("%s: first frame best=%.1f ms median=%.1f ms (budget %.0f); "
+                   "ready best=%.1f ms median=%.1f ms (budget %.0f); blocks=%d",
+                   kind, first_best, first_median, first_budget, ready_best, ready_median,
+                   ready_budget, blocks);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-LAY-014. The clock half opens both documents docs/05 names - D-M and D-L -
+ * and holds the best of OPEN_RUNS to NFR-PERF-006/007. The other half asks the
+ * question a clock cannot: is the deferred parse the same tree? */
+static void case_open_performance(void) {
+    check_deferred_inlines();
+    check_open("D-M", OPEN_BUDGET_DM_FIRST_MS, OPEN_BUDGET_DM_READY_MS);
+    check_open("D-L", OPEN_BUDGET_DL_FIRST_MS, OPEN_BUDGET_DL_READY_MS);
+}
+
 /* Both halves run under one id: they ask one question - "does a scrolling
  * frame fit in a frame?" - and the cache is half of the answer. A separate id
  * would have to be invented for a mechanism, and the plan has no id for it. */
@@ -320,7 +589,9 @@ static void case_scroll_frame_time(void) {
 
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-013", "滚动帧时间：同一偏移重画不再读字形轮廓，D-L 滚动 P99 不超过 16.7 毫秒", 6,
-      case_scroll_frame_time }
+      case_scroll_frame_time },
+    { "TC-LAY-014", "打开性能：D-M 首屏 100 毫秒、D-L 首屏 300 毫秒，全文就绪 1.5 秒", 6,
+      case_open_performance }
 };
 
 const yamd_test_suite yamd_suite_perf = { "perf", k_cases,

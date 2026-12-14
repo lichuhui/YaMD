@@ -205,6 +205,13 @@ add_executable(yamd_render_bench tools/bench/render.c)
 target_link_libraries(yamd_render_bench PRIVATE yamd_core)
 yamd_set_warnings(yamd_render_bench)
 
+# TC-LAY-014: what opening a document costs, phase by phase and repeated (an
+# open happens once, so the noise has to be visible for the number to mean
+# anything). docs/verification/m3-progress.md "打开性能".
+add_executable(yamd_open_bench tools/bench/open.c)
+target_link_libraries(yamd_open_bench PRIVATE yamd_shell)
+yamd_set_warnings(yamd_open_bench)
+
 # TC-LAY-013: what one scrolling frame costs, measured through the frame the
 # application produces rather than on one layer of it (docs/verification/
 # m3-progress.md "滚动帧时间").

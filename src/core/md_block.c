@@ -254,6 +254,16 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
     }
     node->literal = raw;
     node->literal_len = raw_len;
+    /* A deferred document parses this block's inlines when a box needs them.
+     * Marking here, while the node is being written and is in cache, is one
+     * assignment; a separate pass over the finished tree costs 42 ms on the
+     * 10 MB document because it chases 350,000 nodes scattered over the arena
+     * (TC-LAY-014). */
+    if (p->doc->options.defer_inlines &&
+        (node->type == YAMD_MD_PARAGRAPH || node->type == YAMD_MD_HEADING ||
+         node->type == YAMD_MD_FOOTNOTE_DEF)) {
+        node->inlines_pending = 1;
+    }
 
     switch (node->type) {
     case YAMD_MD_CODE_BLOCK:
@@ -1213,6 +1223,8 @@ static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, s
         }
         cell->align = (int)c < table->columns ? aligns[c] : 0;
         cell->open = 0;
+        /* Same deferral as a paragraph's: the cell holds text, not children. */
+        cell->inlines_pending = p->doc->options.defer_inlines ? 1 : 0;
         md_node_append(row, cell);
         if (!md_parse_table_cell(p, cell, s, a, b, base, segs, seg_count)) return 0;
         if (cell->end > row->end) row->end = cell->end;
@@ -1631,11 +1643,40 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
     }
 }
 
+/* Parses one leaf block's inlines. The literal holds the block's content
+ * followed by the newline that ended it; a heading's is trimmed of the spaces
+ * before that newline. `consumed` is how much of the literal the block markers
+ * used (a footnote definition's `[^x]: `), and `segs` maps content bytes back
+ * to source bytes. */
+static int md_parse_leaf_inlines(md_parser *p, yamd_md_node *node) {
+    size_t consumed = node->inline_offset;
+    size_t len = node->literal_len - consumed;
+    const char *text = node->literal ? node->literal + consumed : "";
+    if (len > 0 && node->literal[node->literal_len - 1] == 10) len--;
+    if (node->type == YAMD_MD_HEADING) {
+        while (len > consumed &&
+               (node->literal[consumed + len - 1] == ' ' || node->literal[consumed + len - 1] == '	'))
+            len--;
+    }
+    /* Cleared before parsing, not after: md_parse_inlines appends children to
+     * the same node it takes its text from, and a second call would append a
+     * second set. */
+    node->inlines_pending = 0;
+    if (!md_parse_inlines(p, node, text, len, consumed, (const md_seg *)node->inline_segs,
+                          node->inline_seg_count)) {
+        p->doc->failed = 1;
+        return 0;
+    }
+    return 1;
+}
+
 static void md_walk_table_inlines(md_parser *p, yamd_md_node *table) {
     yamd_md_node *row;
     for (row = table->first_child; row; row = row->next) {
         yamd_md_node *cell;
         for (cell = row->first_child; cell; cell = cell->next) {
+            if (p->only_pending && !cell->inlines_pending) continue;
+            cell->inlines_pending = 0;
             if (!md_parse_inlines(p, cell, cell->literal ? cell->literal : "", cell->literal_len,
                                   0, (const md_seg *)cell->inline_segs,
                                   cell->inline_seg_count)) {
@@ -1660,26 +1701,47 @@ static void md_walk_inlines(md_parser *p, yamd_md_node *node) {
         }
         if (child->type == YAMD_MD_PARAGRAPH || child->type == YAMD_MD_HEADING ||
             child->type == YAMD_MD_FOOTNOTE_DEF) {
-            size_t consumed = child->inline_offset;
-            size_t len = child->literal_len - consumed;
-            if (len > 0 && child->literal[child->literal_len - 1] == 10) len--;
-            if (child->type == YAMD_MD_HEADING) {
-                while (len > consumed &&
-                       (child->literal[consumed + len - 1] == ' ' ||
-                        child->literal[consumed + len - 1] == '	')) {
-                    len--;
-                }
-            }
-            if (!md_parse_inlines(p, child, child->literal + consumed, len, consumed,
-                                  (const md_seg *)child->inline_segs,
-                                  child->inline_seg_count)) {
-                p->doc->failed = 1;
-                return;
-            }
+            if (p->only_pending && !child->inlines_pending) continue;
+            if (!md_parse_leaf_inlines(p, child)) return;
         } else {
             md_walk_inlines(p, child);
         }
     }
+}
+
+int yamd_md_inlines_pending(const yamd_md_node *node) {
+    const yamd_md_node *child;
+    if (!node) return 0;
+    if (node->inlines_pending) return 1;
+    for (child = node->first_child; child; child = child->next) {
+        if (yamd_md_inlines_pending(child)) return 1;
+    }
+    return 0;
+}
+
+int yamd_md_ensure_inlines(yamd_md_document *doc, yamd_md_node *node) {
+    md_parser parser;
+    if (!doc) return -1;
+    if (!node) node = doc->root;
+    if (!node) return -1;
+    if (!yamd_md_inlines_pending(node)) return 0;
+    memset(&parser, 0, sizeof parser);
+    parser.doc = doc;
+    parser.root = doc->root;
+    parser.tip = doc->root;
+    parser.oldtip = doc->root;
+    parser.last_matched = doc->root;
+    parser.all_closed = 1;
+    parser.only_pending = 1;
+    yamd_md_buf_init(&parser.content);
+    /* `node` may be the leaf that is pending (a paragraph asked for on its own),
+     * in which case the walk below would only look at children that do not
+     * exist yet. */
+    if (node->inlines_pending) (void)md_parse_leaf_inlines(&parser, node);
+    else md_walk_inlines(&parser, node);
+    yamd_md_buf_free(&parser.content);
+    free(parser.segs);
+    return doc->failed ? -1 : 0;
 }
 
 int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node *root) {
@@ -1698,7 +1760,31 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
     while (i < to) {
         size_t start = i;
         size_t end;
-        while (i < to && doc->source[i] != '\n' && doc->source[i] != '\r') i++;
+        /* The line break is looked for by the library, not a byte loop: this
+         * runs over every byte of the document once, and on 10 MB the loop is
+         * 9 ms of the open while the vectorized scan is 1 (TC-LAY-014). A lone
+         * CR is still handled here - memchr only knows how to find one byte. */
+        {
+            const char *at = doc->source + i;
+            const char *stop = doc->source + to;
+            const char *lf = (const char *)memchr(at, '\n', (size_t)(stop - at));
+            /* Either one ends the line, so the line ends at whichever comes
+             * first. Looking only for the newline would make every CR-only
+             * document one line long (found by the `cr` mutation).
+             *
+             * The carriage return is looked for only up to the newline, and to
+             * the end of the region only when there is no newline at all. Both
+             * searches over the whole buffer would be a full-document scan per
+             * line - 10 MB times 180,000 lines - and a file with no carriage
+             * return anywhere, which is every ordinary file, pays it in full. */
+            {
+                const char *limit = lf ? lf : stop;
+                const char *cr = (const char *)memchr(at, '\r', (size_t)(limit - at));
+                if (cr) i = (size_t)(cr - doc->source);
+                else if (lf) i = (size_t)(lf - doc->source);
+                else i = to;
+            }
+        }
         end = i;
         if (i < to) {
             if (doc->source[i] == '\r' && i + 1 < to && doc->source[i + 1] == '\n') i += 2;
@@ -1723,7 +1809,14 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
         doc->region_open_at_end = parser.tip != root;
         while (parser.tip != root) md_finalize(&parser, parser.tip);
     }
-    if (!doc->failed) md_walk_inlines(&parser, root);
+    if (!doc->failed) {
+        /* A deferred document leaves each block's inlines for the box that
+         * needs them (md_finalize marked the leaves as it closed them, so this
+         * is the same work done later, not a second set of children). A region
+         * re-parse is always eager: it has the text in hand and the update path
+         * expects a finished subtree. */
+        if (!doc->options.defer_inlines || root != doc->root) md_walk_inlines(&parser, root);
+    }
     root->end = to;
     root->content_end = to;
     yamd_md_buf_free(&parser.content);

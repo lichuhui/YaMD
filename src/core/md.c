@@ -478,19 +478,46 @@ static void md_build_top_index(yamd_md_document *doc) {
     const yamd_md_node *child;
     size_t count = 0;
     free(doc->top_blocks);
+    free(doc->top_spans);
     doc->top_blocks = NULL;
+    doc->top_spans = NULL;
     doc->top_count = 0;
     doc->top_cap = 0;
     for (child = doc->root->first_child; child; child = child->next) count++;
     if (count == 0) return;
     doc->top_blocks = (yamd_md_node **)malloc(count * sizeof *doc->top_blocks);
-    if (!doc->top_blocks) return;
+    doc->top_spans = (size_t *)malloc(count * 2 * sizeof *doc->top_spans);
+    if (!doc->top_blocks || !doc->top_spans) {
+        free(doc->top_blocks);
+        free(doc->top_spans);
+        doc->top_blocks = NULL;
+        doc->top_spans = NULL;
+        return;
+    }
     count = 0;
     for (child = doc->root->first_child; child; child = child->next) {
-        doc->top_blocks[count++] = (yamd_md_node *)child;
+        doc->top_blocks[count] = (yamd_md_node *)child;
+        doc->top_spans[count * 2] = child->start;
+        doc->top_spans[count * 2 + 1] = child->end;
+        count++;
     }
     doc->top_count = count;
     doc->top_cap = count;
+}
+
+int yamd_md_block_count(const yamd_md_document *doc) {
+    return doc ? (int)doc->top_count : 0;
+}
+
+yamd_md_node *yamd_md_block_at(yamd_md_document *doc, int index, size_t *start, size_t *end) {
+    if (!doc || index < 0 || (size_t)index >= doc->top_count || !doc->top_blocks) {
+        if (start) *start = 0;
+        if (end) *end = 0;
+        return NULL;
+    }
+    if (start) *start = doc->top_spans[index * 2];
+    if (end) *end = doc->top_spans[index * 2 + 1];
+    return doc->top_blocks[index];
 }
 
 yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_options *options) {
@@ -624,6 +651,7 @@ static int md_full_reparse(yamd_md_document *doc, const char *text, size_t len) 
     if (!fresh) return 0;
     free(doc->source);
     free(doc->top_blocks);
+    free(doc->top_spans);
     md_arena_free(&doc->arena);
     *doc = *fresh;
     free(fresh);
@@ -864,6 +892,7 @@ void yamd_md_free(yamd_md_document *doc) {
     if (!doc) return;
     free(doc->source);
     free(doc->top_blocks);
+    free(doc->top_spans);
     md_arena_free(&doc->arena);
     free(doc);
 }

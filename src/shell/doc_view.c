@@ -5,6 +5,7 @@
 #include "core/lazy.h"
 #include "core/md.h"
 #include "core/render.h"
+#include "support/clock.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -38,32 +39,52 @@ void yamd_doc_view_free(yamd_doc_view *view) {
     view->image = YAMD_UI_IMAGE_NONE;
 }
 
-int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t len) {
+/* `keep_copy` is the difference between the two callers: a caller that hands
+ * over a string of its own may drop it the moment this returns, while the shell
+ * hands over the document's own buffer - stable between edits, and the parse
+ * copies out of it anyway. The second case does not keep a second copy: on the
+ * 10 MB document that is another 10 MB allocation held for as long as the view
+ * lives (TC-LAY-014).
+ *
+ * Without a copy, `source` is NULL and the "is it the same text?" check below
+ * is skipped: the shell's caller tracks the document's revision instead, and a
+ * NULL source is exactly "no copy to compare against". */
+static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len, int keep_copy) {
     yamd_md_options md_options;
     yamd_md_document *md;
-    char *copy;
+    char *copy = NULL;
 
-    if (!view) return -1;
     if (!markdown) {
         markdown = "";
         len = 0;
     }
     if (view->source && view->source_len == len && memcmp(view->source, markdown, len) == 0)
         return 0;
-    copy = (char *)malloc(len + 1);
-    if (!copy) return -1;
-    memcpy(copy, markdown, len);
-    copy[len] = '\0';
+    if (keep_copy) {
+        copy = (char *)malloc(len + 1);
+        if (!copy) return -1;
+        memcpy(copy, markdown, len);
+        copy[len] = '\0';
+    }
     yamd_md_options_typora(&md_options);
-    md = yamd_md_parse(copy, len, &md_options);
+    /* Blocks now, their inlines when a box needs them: on the 10 MB document
+     * the inlines are two thirds of a parse and all but a hundredth of them are
+     * for paragraphs nobody has looked at (TC-LAY-014). */
+    md_options.defer_inlines = 1;
+    {
+        double t0 = yamd_clock_system();
+        md = yamd_md_parse(copy ? copy : markdown, len, &md_options);
+        view->parse_ms = (yamd_clock_system() - t0) * 1000.0;
+    }
     if (!md) {
         free(copy);
         return -1;
     }
+    /* The old tree points into the old buffer: free it before the buffer. */
+    yamd_md_free(view->md);
     free(view->source);
     view->source = copy;
     view->source_len = len;
-    yamd_md_free(view->md);
     view->md = md;
     yamd_lazy_free(view->lazy);
     view->lazy = NULL;
@@ -76,6 +97,11 @@ int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t l
     return 0;
 }
 
+int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t len) {
+    if (!view) return -1;
+    return doc_view_parse(view, markdown, len, 1);
+}
+
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     double keep;
     int rc;
@@ -85,7 +111,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     /* An edit keeps the reader where they were: the scroll offset belongs to
      * the person, not to the text. */
     keep = view->requested_scroll;
-    rc = yamd_doc_view_set_source(view, yamd_doc_text(doc), doc->len);
+    rc = doc_view_parse(view, yamd_doc_text(doc), doc->len, 0);
     view->source_revision = doc->revision;
     view->have_revision = 1;
     view->requested_scroll = keep;
@@ -129,6 +155,10 @@ const yamd_canvas *yamd_doc_view_canvas(const yamd_doc_view *view) {
     return &view->canvas;
 }
 
+double yamd_doc_view_parse_ms(const yamd_doc_view *view) { return view ? view->parse_ms : 0.0; }
+
+double yamd_doc_view_index_ms(const yamd_doc_view *view) { return view ? view->index_ms : 0.0; }
+
 int yamd_doc_view_visited(const yamd_doc_view *view) {
     return view ? view->visited : 0;
 }
@@ -147,7 +177,11 @@ static int doc_view_build_index(yamd_doc_view *view, double content, double view
 
     if (!view->md) return -1;
     options.width = content;
-    lazy = yamd_lazy_new(view->md, &options, viewport);
+    {
+        double t0 = yamd_clock_system();
+        lazy = yamd_lazy_new(view->md, &options, viewport);
+        view->index_ms = (yamd_clock_system() - t0) * 1000.0;
+    }
     if (!lazy) return -1;
     yamd_lazy_free(view->lazy);
     view->lazy = lazy;

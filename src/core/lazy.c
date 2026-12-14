@@ -17,9 +17,12 @@
 
 struct yamd_lazy_doc {
     yamd_layout_options options;
+    /* The tree, so a block's inlines can be parsed when its box is needed.
+     * Non-const on purpose: a deferred parse materializes them in place. */
+    yamd_md_document *md;
     const char *src;            /* the parsed source, for the line estimate */
     size_t src_len;
-    const yamd_md_node **nodes; /* top-level blocks, in document order */
+    yamd_md_node **nodes;       /* top-level blocks, in document order */
     yamd_box **boxes;           /* NULL when released or never laid out */
     double *advance;            /* this block's top to the next block's top */
     double *tops;               /* prefix sums of `advance` */
@@ -41,20 +44,23 @@ struct yamd_lazy_doc {
  * has to be are close enough that the scrollbar does not look wrong, and cheap
  * enough to compute for fifty thousand blocks in one pass. A measurement
  * replaces it as soon as the block comes within a screen of the viewport. */
-static double lazy_estimate(const yamd_lazy_doc *doc, const yamd_md_node *node) {
+static double lazy_estimate_span(const yamd_lazy_doc *doc, size_t begin, size_t end) {
     double lines = 0.0;
     double line = doc->options.font_size * doc->options.line_height;
-    size_t begin = node->start;
-    size_t end = node->end;
-    size_t i;
+    const char *at;
+    const char *stop;
 
     /* A bounds check, not a policy: the parser keeps every node inside the
      * source. Reading past the buffer would be the one way an estimate could
      * crash the editor, which is not a way it should fail. */
     if (end > doc->src_len) end = doc->src_len;
-    for (i = begin; i < end; i++) {
-        if (doc->src[i] == '\n') lines += 1.0;
-    }
+    if (begin > end) begin = end;
+    /* memchr, not a byte loop: this runs once per block at open - 118,000 times
+     * over 10 MB of source - and the library's scan is vectorized while a C
+     * loop over the same bytes is not (36 ms of the open, TC-LAY-014). */
+    at = doc->src + begin;
+    stop = doc->src + end;
+    for (; (at = (const char *)memchr(at, '\n', (size_t)(stop - at))) != NULL; at++) lines += 1.0;
     /* A range that ends on the newline of its last line holds one line more
      * than it holds newlines; a range that ends mid-line needs no adjustment.
      * Counting "newlines + 1" instead - the obvious way - makes every paragraph
@@ -178,6 +184,12 @@ static int lazy_measure(yamd_lazy_doc *doc) {
         int rc;
 
         if (doc->boxes[i]) continue;
+        /* A document parsed with `defer_inlines` holds blocks with text and no
+         * children; laying one out then would give a box with no words in it
+         * and a height of one line. Ask for the inlines here - for the screen's
+         * blocks, not the document's - and the parse is paid where it is used
+         * (TC-LAY-014). This is a no-op for an eager parse. */
+        if (yamd_md_ensure_inlines(doc->md, doc->nodes[i]) != 0) return -1;
         rc = yamd_layout_block(doc->nodes[i], &doc->options, &box);
         if (rc < 0) return -1;
         if (rc > 0) continue; /* type not laid out yet: the estimate stands */
@@ -252,12 +264,11 @@ int yamd_lazy_update(yamd_lazy_doc *doc) {
     return 0;
 }
 
-yamd_lazy_doc *yamd_lazy_new(const yamd_md_document *md_doc, const yamd_layout_options *options,
+yamd_lazy_doc *yamd_lazy_new(yamd_md_document *md_doc, const yamd_layout_options *options,
                              double viewport_height) {
     yamd_layout_options defaults;
     yamd_lazy_doc *doc;
-    const yamd_md_node *root;
-    const yamd_md_node *node;
+    yamd_md_node *root;
     int count = 0, i;
 
     if (!md_doc) return NULL;
@@ -265,18 +276,22 @@ yamd_lazy_doc *yamd_lazy_new(const yamd_md_document *md_doc, const yamd_layout_o
         yamd_layout_options_init(&defaults);
         options = &defaults;
     }
-    root = yamd_md_root_const(md_doc);
+    root = yamd_md_root(md_doc);
     if (!root) return NULL;
-    for (node = root->first_child; node; node = node->next) count++;
+    /* The blocks come from the parser's dense arrays, not from the tree: the
+     * pointer chase through 118,000 `next` links is a cache miss each, and at
+     * open the index has to walk every block (TC-LAY-014). */
+    count = yamd_md_block_count(md_doc);
 
     doc = (yamd_lazy_doc *)calloc(1, sizeof *doc);
     if (!doc) return NULL;
     doc->options = *options;
+    doc->md = md_doc;
     doc->src = yamd_md_source(md_doc, &doc->src_len);
     doc->viewport = viewport_height > 0.0 ? viewport_height : 0.0;
     doc->count = count;
     if (count > 0) {
-        doc->nodes = (const yamd_md_node **)calloc((size_t)count, sizeof *doc->nodes);
+        doc->nodes = (yamd_md_node **)calloc((size_t)count, sizeof *doc->nodes);
         doc->boxes = (yamd_box **)calloc((size_t)count, sizeof *doc->boxes);
         doc->advance = (double *)calloc((size_t)count, sizeof *doc->advance);
         doc->tops = (double *)calloc((size_t)count, sizeof *doc->tops);
@@ -285,11 +300,10 @@ yamd_lazy_doc *yamd_lazy_new(const yamd_md_document *md_doc, const yamd_layout_o
             yamd_lazy_free(doc);
             return NULL;
         }
-        i = 0;
-        for (node = root->first_child; node; node = node->next) {
-            doc->nodes[i] = node;
-            doc->advance[i] = lazy_estimate(doc, node);
-            i++;
+        for (i = 0; i < count; i++) {
+            size_t start = 0, end = 0;
+            doc->nodes[i] = yamd_md_block_at(md_doc, i, &start, &end);
+            doc->advance[i] = lazy_estimate_span(doc, start, end);
         }
         lazy_reindex(doc);
     }
