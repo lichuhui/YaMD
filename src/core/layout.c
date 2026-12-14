@@ -15,6 +15,8 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->font_size = YAMD_BOX_FONT_SIZE;
     options->line_height = 1.6;
     options->fonts = NULL;
+    options->image_size = NULL;
+    options->image_ctx = NULL;
 }
 
 /* ---------------------------------------------------------------------------
@@ -31,6 +33,12 @@ typedef struct lay_atom {
     uint32_t cp; /* first code point; drives the break classification */
     unsigned style;
     double advance;
+    /* Set for an image: the picture's height, and the source string the document
+     * wrote. Text atoms leave both alone and take the line's own height. */
+    int image;
+    double height;
+    const char *url;
+    size_t url_len;
     int hard; /* a forced break: no glyphs, ends the line */
 } lay_atom;
 
@@ -111,7 +119,35 @@ static void lay_flatten(const yamd_md_node *node, unsigned style,
         if (!lay_atoms_push(out, &atom)) return;
         return;
     }
-    case YAMD_MD_IMAGE:
+    case YAMD_MD_IMAGE: {
+        lay_atom atom;
+        double w = 0.0, h = 0.0;
+        size_t len = node->url ? strlen(node->url) : 0;
+
+        /* An image that cannot be sized is dropped, not drawn as a placeholder of
+         * guessed size: a wrong rectangle is worse than a missing one, because
+         * every block below it moves when the real size arrives. */
+        if (!options->image_size || !node->url || len == 0) return;
+        if (!options->image_size(options->image_ctx, node->url, len, &w, &h)) return;
+        if (w <= 0.0 || h <= 0.0) return;
+        /* Wider than the text column: scale it down, keeping its shape. This is
+         * the "fit the content width" policy, and it is a layout decision - the
+         * renderer gets a box it can draw, not a picture it must clip. */
+        if (w > options->width) {
+            h = h * options->width / w;
+            w = options->width;
+        }
+        memset(&atom, 0, sizeof atom);
+        atom.cp = 0xFFFC; /* object replacement: a character that never breaks */
+        atom.style = style;
+        atom.image = 1;
+        atom.advance = w;
+        atom.height = h;
+        atom.url = node->url;
+        atom.url_len = len;
+        lay_atoms_push(out, &atom);
+        return;
+    }
     case YAMD_MD_MATH_INLINE:
     case YAMD_MD_HTML_INLINE:
     case YAMD_MD_FOOTNOTE_REF:
@@ -225,21 +261,64 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
     yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
     yamd_font_metrics vertical = yamd_font_vertical(options->fonts, options->font_size);
     double content = vertical.ascent + vertical.descent;
-    double leading = options->line_height * options->font_size - content;
+    double text_h = options->line_height * options->font_size;
+    double leading = text_h - content;
+    double baseline = leading / 2.0 + vertical.ascent;
+    double below = text_h - baseline;
     size_t i = from;
+    size_t scan;
 
     if (!line) return NULL;
-    line->h = options->line_height * options->font_size;
-    line->baseline = leading / 2.0 + vertical.ascent;
+    /* A picture's bottom edge sits on the baseline, so a tall picture raises the
+     * baseline and carries the whole line up with it - the row keeps its 8-point
+     * descent below the last character instead of clipping the text.
+     *
+     * Doing it the other way round (top-align the picture and let it hang below
+     * the row) makes a line box that disagrees with its own children, and every
+     * block underneath then overlaps the picture's bottom. */
+    for (scan = from; scan < to; scan++) {
+        if (items[scan].image && items[scan].height > baseline) baseline = items[scan].height;
+    }
+    line->h = baseline + below;
+    line->baseline = baseline;
     while (i < to) {
         unsigned style = items[i].style;
         size_t j = i;
+
+        if (items[i].image) {
+            yamd_box *pic = yamd_box_new(YAMD_BOX_IMAGE);
+            char *url;
+            if (!pic) {
+                yamd_box_free(line);
+                return NULL;
+            }
+            url = (char *)malloc(items[i].url_len + 1);
+            if (!url) {
+                yamd_box_free(pic);
+                yamd_box_free(line);
+                return NULL;
+            }
+            memcpy(url, items[i].url, items[i].url_len);
+            url[items[i].url_len] = '\0';
+            pic->text = url;
+            pic->w = items[i].advance;
+            pic->h = items[i].height;
+            pic->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
+            pic->y = baseline - pic->h;
+            pic->baseline = pic->h;
+            yamd_box_append(line, pic);
+            i++;
+            continue;
+        }
         size_t bytes = 0;
         size_t k;
         char *text;
         yamd_box *run;
 
-        while (j < to && items[j].style == style) {
+        /* A picture is never part of a text run, even when it carries the same
+         * style: it has no bytes to concatenate, and giving it a `text` of its
+         * own is what lets the renderer find the file. */
+        while (j < to && items[j].style == style && !items[j].image) {
             bytes += items[j].len;
             j++;
         }
@@ -267,7 +346,9 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         run->h = content;
         run->baseline = vertical.ascent;
         run->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
-        run->y = leading / 2.0;
+        /* Relative to the line, the run grows downward from the top of its own
+         * ascent - which is what keeps text on the baseline the pictures raised. */
+        run->y = baseline - vertical.ascent;
         yamd_box_append(line, run);
         i = j;
     }

@@ -43,9 +43,23 @@ typedef struct yamd_layout_options {
      * the chain outlives the layout, and every measurement reads it, so a chain
      * must not be freed while a box tree it produced is still alive. */
     const struct yamd_font_chain *fonts;
+    /* Display size of an image, in points, by the source string the document
+     * wrote. Returns 1 and fills both when the size is known, 0 when it is not
+     * (no file, an unreadable format, a missing callback) - in which case the
+     * image contributes nothing to the line rather than a guessed rectangle.
+     *
+     * The answer must not depend on whether the pixels have been decoded. That
+     * is the whole contract of this callback: the layout runs once when the
+     * document opens, before any image has been read, and it must produce the
+     * same box tree it will produce an hour later. yamd_png_probe exists so both
+     * answers can be the same one - the size comes from the header, which is
+     * available immediately.
+     */
+    int (*image_size)(void *ctx, const char *src, size_t len, double *width, double *height);
+    void *image_ctx;
 } yamd_layout_options;
 
-/* Width 640, size 16, line height 1.6, no font chain. */
+/* Width 640, size 16, line height 1.6, no font chain, no images. */
 void yamd_layout_options_init(yamd_layout_options *options);
 
 /* Lays out the document into a YAMD_BOX_COLUMN. Returns NULL when the document

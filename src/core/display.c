@@ -93,6 +93,7 @@ const char *yamd_box_type_name(yamd_box_type type) {
     case YAMD_BOX_DELIM: return "delim";
     case YAMD_BOX_MATRIX: return "matrix";
     case YAMD_BOX_CANVAS: return "canvas";
+    case YAMD_BOX_IMAGE: return "image";
     case YAMD_BOX_DIAGRAM_NODE: return "diagram_node";
     case YAMD_BOX_DIAGRAM_EDGE: return "diagram_edge";
     case YAMD_BOX_DIAGRAM_ACTOR: return "diagram_actor";

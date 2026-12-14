@@ -15,6 +15,8 @@
 #include "core/layout.h"
 #include "core/lazy.h"
 #include "core/md.h"
+#include "core/png.h"
+#include "png_fixture.h"
 #include "core/raster.h"
 #include "core/utf8.h"
 
@@ -1945,6 +1947,299 @@ static void case_layout_font(void) {
     }
 }
 
+/* ---- TC-LAY-008: an image is a box before its pixels exist ---- */
+
+/* Stands in for the editor's image cache. `decode_first` is the whole point: one
+ * mode answers from the file header alone, the other decodes the pixels and then
+ * answers. Both must give the same size, because the layout runs once when the
+ * document opens and again after images arrive, and a size that changed between
+ * the two would move every block below the picture. */
+typedef struct layout_image_source {
+    const unsigned char *bytes;
+    size_t len;
+    int decode_first;
+    int calls;
+    int decodes;
+} layout_image_source;
+
+static int layout_image_lookup(void *ctx, const char *src, size_t len, double *w, double *h) {
+    layout_image_source *source = (layout_image_source *)ctx;
+    yamd_png_info info;
+
+    (void)src;
+    (void)len;
+    source->calls++;
+    if (source->decode_first) {
+        yamd_image *pixels = yamd_png_decode(source->bytes, source->len, NULL);
+        if (!pixels) return 0;
+        source->decodes++;
+        yamd_image_free(pixels);
+    }
+    if (yamd_png_probe(source->bytes, source->len, &info) != YAMD_PNG_OK) return 0;
+    *w = (double)info.width;
+    *h = (double)info.height;
+    return 1;
+}
+
+static const yamd_box *find_first(const yamd_box *box, yamd_box_type type) {
+    const yamd_box *child;
+    const yamd_box *found;
+
+    if (!box) return NULL;
+    if (box->type == type) return box;
+    for (child = box->first_child; child; child = child->next) {
+        found = find_first(child, type);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static void case_layout_image(void) {
+    /* The byte counts come from `sizeof`, never from counting characters by
+     * hand: two of these were one and three bytes too long, which a normal run
+     * reads from the next literal and ASan calls what it is. */
+    static const char k_doc_plain[] = "![a](pic.png)\n\nAfter\n";
+    static const char k_doc_wide[] = "![w](wide.png)\n";
+    static const char k_doc_inline[] = "A![a](pic.png)B\n";
+
+    /* 30 x 20 RGBA: taller than a 25.6-point line, so the row has to grow. The
+     * pixels are all the same value because this case is about the box; what the
+     * pixels are is TC-IMG's business. */
+    unsigned char pixels[30 * 20 * 4];
+    size_t filtered_len = 0;
+    unsigned char *filtered;
+    size_t png_len = 0;
+    unsigned char *png;
+    size_t wide_len = 0;
+    unsigned char *wide;
+    yamd_md_options md_options;
+
+    memset(pixels, 0x80, sizeof pixels);
+    filtered = png_fixture_filter(pixels, 30 * 4, 20, 4, NULL, &filtered_len);
+    YAMD_CHECK(filtered != NULL);
+    if (!filtered) return;
+    png = png_fixture_build(30, 20, 8, 6, 0, filtered, filtered_len, 0, NULL, 0, NULL,
+                            PNG_FIXTURE_ZIP_STORED, &png_len);
+    free(filtered);
+    /* 800 x 400 with no pixels at all: the header alone is enough to lay it out,
+     * which is the state every image is in when the document is first opened. */
+    wide = png_fixture_header_only(800, 400, 8, 6, &wide_len);
+    YAMD_CHECK(png != NULL);
+    YAMD_CHECK(wide != NULL);
+    if (!png || !wide) {
+        free(png);
+        free(wide);
+        return;
+    }
+
+    yamd_md_options_typora(&md_options);
+
+    /* A picture on its own line: the row is as tall as the picture plus the
+     * descent the text would have had, and the paragraph under it starts below
+     * that row, not below a text line. */
+    {
+        yamd_md_document *doc = yamd_md_parse(k_doc_plain, sizeof k_doc_plain - 1, &md_options);
+        yamd_layout_options options;
+        layout_image_source source;
+        yamd_box *column;
+        const yamd_box *block;
+        const yamd_box *line;
+        const yamd_box *pic;
+        const yamd_box *para;
+
+        YAMD_CHECK(doc != NULL);
+        if (!doc) goto cleanup;
+        yamd_layout_options_init(&options);
+        source.bytes = png;
+        source.len = png_len;
+        source.decode_first = 0;
+        source.calls = 0;
+        source.decodes = 0;
+        options.image_size = layout_image_lookup;
+        options.image_ctx = &source;
+        column = yamd_layout_document(doc, &options);
+        YAMD_CHECK(column != NULL);
+        YAMD_CHECK(source.calls > 0);
+        if (column) {
+            block = nth_child(column, 0);
+            YAMD_CHECK(block != NULL);
+            line = block ? nth_child(block, 0) : NULL;
+            pic = find_first(block, YAMD_BOX_IMAGE);
+            para = nth_child(column, 1);
+            YAMD_CHECK(line != NULL);
+            YAMD_CHECK(pic != NULL);
+            YAMD_CHECK(para != NULL);
+            if (line && pic) {
+                /* 20 tall on a 12.8 ascent: the baseline rises to 20, and the
+                 * 8 points below it are kept, so the row is 28 and not 25.6. */
+                YAMD_CHECK_NEAR(line->h, 28.0, 0.001);
+                YAMD_CHECK_NEAR(line->baseline, 20.0, 0.001);
+                YAMD_CHECK_NEAR(pic->w, 30.0, 0.001);
+                YAMD_CHECK_NEAR(pic->h, 20.0, 0.001);
+                YAMD_CHECK_NEAR(pic->x, 0.0, 0.001);
+                YAMD_CHECK_NEAR(pic->y, 0.0, 0.001);
+                YAMD_CHECK_STR(pic->text, "pic.png");
+                YAMD_CHECK_INT(pic->type, YAMD_BOX_IMAGE);
+            }
+            if (para) {
+                /* 28 for the picture row plus the paragraph's 12 above it. A row
+                 * that stayed at 25.6 would put it at 37.6. */
+                YAMD_CHECK_NEAR(para->y, 40.0, 0.001);
+            }
+            yamd_box_free(column);
+        }
+        yamd_md_free(doc);
+    }
+
+    /* The same document laid out twice: once from the header only, once after
+     * decoding the pixels. Byte-identical trees, because a reader must not see
+     * the page move when a picture finishes loading. */
+    {
+        yamd_md_document *a = yamd_md_parse(k_doc_plain, sizeof k_doc_plain - 1, &md_options);
+        yamd_md_document *b = yamd_md_parse(k_doc_plain, sizeof k_doc_plain - 1, &md_options);
+        yamd_layout_options options;
+        layout_image_source cold, warm;
+        yamd_box *before = NULL, *after = NULL;
+        char *cold_text = NULL, *warm_text = NULL;
+
+        YAMD_CHECK(a != NULL);
+        YAMD_CHECK(b != NULL);
+        if (a && b) {
+            yamd_layout_options_init(&options);
+            options.image_size = layout_image_lookup;
+
+            cold.bytes = png;
+            cold.len = png_len;
+            cold.decode_first = 0;
+            cold.calls = 0;
+            cold.decodes = 0;
+            options.image_ctx = &cold;
+            before = yamd_layout_document(a, &options);
+
+            warm.bytes = png;
+            warm.len = png_len;
+            warm.decode_first = 1;
+            warm.calls = 0;
+            warm.decodes = 0;
+            options.image_ctx = &warm;
+            after = yamd_layout_document(b, &options);
+
+            YAMD_CHECK(cold.decodes == 0);
+            YAMD_CHECK(warm.decodes > 0);
+            YAMD_CHECK(before != NULL);
+            YAMD_CHECK(after != NULL);
+            if (before && after) {
+                cold_text = yamd_box_snapshot(before);
+                warm_text = yamd_box_snapshot(after);
+                /* The tree is compared whole, not field by field: a size that
+                 * survives only in `w` and not in the row height would pass the
+                 * narrow check and still move the page. */
+                YAMD_CHECK(cold_text != NULL);
+                YAMD_CHECK(warm_text != NULL);
+                if (cold_text && warm_text) YAMD_CHECK_STR(warm_text, cold_text);
+            }
+            yamd_box_free(before);
+            yamd_box_free(after);
+            free(cold_text);
+            free(warm_text);
+            yamd_md_free(a);
+            yamd_md_free(b);
+        }
+    }
+
+    /* An image wider than the column is scaled to fit, keeping its shape: 800 x
+     * 400 in 640 points becomes 640 x 320. A layout that clipped instead would
+     * report 800 wide and 400 tall, and every block under it would sit 80 points
+     * too low. */
+    {
+        yamd_md_document *doc = yamd_md_parse(k_doc_wide, sizeof k_doc_wide - 1, &md_options);
+        yamd_layout_options options;
+        layout_image_source source;
+        yamd_box *column;
+        const yamd_box *pic;
+
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            yamd_layout_options_init(&options);
+            source.bytes = wide;
+            source.len = wide_len;
+            source.decode_first = 0;
+            source.calls = 0;
+            source.decodes = 0;
+            options.image_size = layout_image_lookup;
+            options.image_ctx = &source;
+            column = yamd_layout_document(doc, &options);
+            YAMD_CHECK(column != NULL);
+            if (column) {
+                pic = find_first(column, YAMD_BOX_IMAGE);
+                YAMD_CHECK(pic != NULL);
+                if (pic) {
+                    YAMD_CHECK_NEAR(pic->w, 640.0, 0.001);
+                    YAMD_CHECK_NEAR(pic->h, 320.0, 0.001);
+                }
+                yamd_box_free(column);
+            }
+            yamd_md_free(doc);
+        }
+    }
+
+    /* A picture in the middle of a line keeps its neighbours' advances: text,
+     * picture, text, each where the one before it ended. */
+    {
+        yamd_md_document *doc = yamd_md_parse(k_doc_inline, sizeof k_doc_inline - 1, &md_options);
+        yamd_layout_options options;
+        layout_image_source source;
+        yamd_box *column;
+        const yamd_box *line;
+        const yamd_box *first;
+        const yamd_box *second;
+        const yamd_box *third;
+
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            yamd_layout_options_init(&options);
+            source.bytes = png;
+            source.len = png_len;
+            source.decode_first = 0;
+            source.calls = 0;
+            source.decodes = 0;
+            options.image_size = layout_image_lookup;
+            options.image_ctx = &source;
+            column = yamd_layout_document(doc, &options);
+            YAMD_CHECK(column != NULL);
+            if (column) {
+                line = nth_child(nth_child(column, 0), 0);
+                first = line ? nth_child(line, 0) : NULL;
+                second = line ? nth_child(line, 1) : NULL;
+                third = line ? nth_child(line, 2) : NULL;
+                YAMD_CHECK(first != NULL);
+                YAMD_CHECK(second != NULL);
+                YAMD_CHECK(third != NULL);
+                if (first && second && third) {
+                    /* The reference metric gives 'A' and 'B' half an em each. */
+                    YAMD_CHECK_NEAR(first->x, 0.0, 0.001);
+                    YAMD_CHECK_NEAR(first->w, 8.0, 0.001);
+                    YAMD_CHECK_NEAR(second->x, 8.0, 0.001);
+                    YAMD_CHECK_NEAR(second->w, 30.0, 0.001);
+                    YAMD_CHECK_NEAR(third->x, 38.0, 0.001);
+                    YAMD_CHECK_INT(second->type, YAMD_BOX_IMAGE);
+                    /* The picture's bottom sits on the raised baseline, and the
+                     * text sits on the same one. */
+                    YAMD_CHECK_NEAR(line->baseline, 20.0, 0.001);
+                    YAMD_CHECK_NEAR(second->y, 0.0, 0.001);
+                    YAMD_CHECK_NEAR(first->y, 7.2, 0.001);
+                }
+                yamd_box_free(column);
+            }
+            yamd_md_free(doc);
+        }
+    }
+
+cleanup:
+    free(png);
+    free(wide);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -1957,7 +2252,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-007", "表格：列宽来自分隔行，列内对齐不移动列", 4, case_layout_table },
     { "TC-LAY-009", "惰性排版：只排视口上下各一屏，远处只有估算高度", 3, case_layout_lazy },
     { "TC-LAY-010", "滚动稳定：可见块都有精确高度，测量不移动屏幕内容", 3,
-      case_layout_scroll_stable }
+      case_layout_scroll_stable },
+    { "TC-LAY-008", "图片：只用文件头排版，解码前后盒子逐字节一致", 4, case_layout_image }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

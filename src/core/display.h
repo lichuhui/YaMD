@@ -27,7 +27,10 @@ typedef enum yamd_box_type {
     YAMD_BOX_COLUMN,
     YAMD_BOX_BLOCK,
     YAMD_BOX_LINE,
-    YAMD_BOX_RUN
+    YAMD_BOX_RUN,
+    /* One picture inside a line, sized from its header before its pixels exist
+     * (core/layout.h, core/png.h). */
+    YAMD_BOX_IMAGE
 } yamd_box_type;
 
 typedef struct yamd_box yamd_box;
