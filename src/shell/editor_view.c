@@ -1,4 +1,5 @@
 #include "shell/editor_view.h"
+#include "core/grapheme.h"
 #include "core/utf8.h"
 
 #include <cui/cui.h>
@@ -179,6 +180,101 @@ int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt
     default:
         return 0;
     }
+}
+
+/* The last byte of a line, without its break: a click past the last character
+ * belongs to the line's end, not to the newline after it. */
+static size_t line_content_end(const yamd_doc *doc, int line, int count, size_t start) {
+    const char *base = yamd_doc_text(doc);
+    size_t end = (line < count) ? yamd_doc_line_start(doc, line + 1) : doc->len;
+    if (end > start && base[end - 1] == '\n') end--;
+    if (end > start && base[end - 1] == '\r') end--;
+    return end;
+}
+
+/* The byte offset of character column `col` (1-based, as yamd_doc_line_col
+ * counts) on `line`. Clamps to the line's end without splitting a character. */
+static size_t line_col_offset(const yamd_doc *doc, int line, int count, int col) {
+    const char *base = yamd_doc_text(doc);
+    size_t start = yamd_doc_line_start(doc, line);
+    size_t end = line_content_end(doc, line, count, start);
+    size_t at = start;
+    int n = 1;
+    while (n < col && at < end) {
+        size_t next = yamd_grapheme_next(base, end, at);
+        if (next <= at) break;
+        at = next;
+        n++;
+    }
+    return at;
+}
+
+int yamd_editor_move_line(yamd_editor_view *view, yamd_doc *doc, int dir) {
+    int count, line = 1, col = 1, target;
+    size_t at;
+
+    if (!view || !doc || dir == 0) return 0;
+    count = yamd_doc_line_count(doc);
+    if (count <= 0) return 0;
+    yamd_doc_line_col(doc, doc->caret, &line, &col);
+    if (!view->goal_valid || view->goal_caret != doc->caret) {
+        view->goal_col = col;
+        view->goal_caret = doc->caret;
+        view->goal_valid = 1;
+    }
+    target = line + dir;
+    /* At either end of the document the caret stays: there is no line to move
+     * to, and pretending there is would put it back at the top of the last one. */
+    if (target < 1 || target > count) return 0;
+    at = line_col_offset(doc, target, count, view->goal_col);
+    if (at == doc->caret) return 0;
+    doc->caret = doc->anchor = at;
+    /* The goal survives: the column the reader wanted, not the one this line
+     * could give. */
+    view->goal_caret = at;
+    return 1;
+}
+
+int yamd_editor_hit(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc, float x, float y,
+                    size_t *offset) {
+    const char *base;
+    float step, target;
+    int count, line;
+    size_t start, end, at;
+    float prev = 0.0f;
+
+    if (!view || !ctx || !doc || !offset) return -1;
+    count = yamd_doc_line_count(doc);
+    if (count <= 0) return -1;
+    step = line_step(view);
+    if (!(step > 0.0f)) return -1;
+
+    /* Which line: the same arithmetic that decides which lines are on screen. */
+    line = (int)floorf((y - view->padding + view->scroll_y) / step) + 1;
+    if (line < 1) line = 1;
+    if (line > count) line = count;
+    start = yamd_doc_line_start(doc, line);
+    end = line_content_end(doc, line, count, start);
+    base = yamd_doc_text(doc);
+
+    /* Which column: the boundary whose measured prefix is nearest the click.
+     * Measuring through CUI, not through yamd's own metrics, because CUI is what
+     * draws the line - the two must agree or the caret lands where the reader
+     * did not click. */
+    target = x - view->padding;
+    at = start;
+    while (at < end) {
+        size_t next = yamd_grapheme_next(base, end, at);
+        float here;
+        if (next <= at) break;
+        here = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + start,
+                                (int)(next - start)).width;
+        if (target < (prev + here) * 0.5f) break;
+        prev = here;
+        at = next;
+    }
+    *offset = at;
+    return 0;
 }
 
 int yamd_editor_text(yamd_doc *doc, const char *utf8, size_t len) {

@@ -823,6 +823,28 @@ static void case_caret_follow(void) {
     }
     YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), wheeled, 0.01);
 
+    /* Walking down inside one block: a paragraph of wrapped lines is one block,
+     * so a follow that only knew block tops would scroll to the block's bottom
+     * and leave the caret wherever it happened to be. The caret must be in the
+     * viewport at every step, and the offset must not run away past it. */
+    {
+        size_t k;
+        for (k = 1; k <= 6; k++) {
+            double cx = 0.0, cy = 0.0, ch = 0.0, sc;
+            app.doc.caret = app.doc.anchor = (app.doc.len / 7) * k;
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+            sc = yamd_doc_view_scroll_y(&app.shell.view);
+            if (yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch) != 0) continue;
+            if (cy - sc < -0.5 || cy - sc + ch > (double)app.shell.canvas_h + 0.5)
+                yamd_test_note("step %u: caret y %.1f, scroll %.1f, canvas %.0f", (unsigned)k, cy, sc,
+                               (double)app.shell.canvas_h);
+            YAMD_CHECK(cy - sc >= -0.5);
+            YAMD_CHECK(cy - sc + ch <= (double)app.shell.canvas_h + 0.5);
+        }
+    }
+
     /* The caret moving back to the top brings the view with it. */
     app.doc.caret = app.doc.anchor = 0;
     yamd_ui_begin(ui, 1.0f / 60.0f);
@@ -979,6 +1001,81 @@ static void case_click_round_trip(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-025: up and down move by what the reader sees. In the rendered view
+ * that is a line of the layout, so the second line of a wrapped paragraph is one
+ * step and the column is kept as far as the line allows - the same rule every
+ * text field uses, and the reason the goal lives in the view. */
+static void case_move_line(void) {
+    const char *para =
+        "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp "
+        "qqqq rrrr ssss tttt uuuu vvvv wwww xxxx yyyy zzzz";
+    char doc[512];
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    yamd_doc_view view;
+    size_t at = 0;
+    double x0 = 0.0, y0 = 0.0, h0 = 0.0, x1 = 0.0, y1 = 0.0, h1 = 0.0;
+    double step, xa, ya, ha, xb, yb, hb;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    snprintf(doc, sizeof doc, "%s\n\nsecond block\n", para);
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, doc, strlen(doc)), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 8.0f, 8.0f, 384.0f, 284.0f), 0);
+    step = (double)view.layout.font_size * (double)view.layout.line_height;
+    YAMD_CHECK(step > 0.0);
+
+    /* Down from the first character: the next *display* line of the same
+     * paragraph, at its start (the goal column is 0). */
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_move_line(&view, 0, 1, &at), 0);
+    YAMD_CHECK(at > 0 && at < strlen(para));
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, at, &x1, &y1, &h1), 0);
+    YAMD_CHECK_NEAR(y1 - y0, step, 0.51);
+    YAMD_CHECK_NEAR(x1, x0, 0.01);
+
+    /* Back up: the goal column (0) takes it to the first character again. */
+    YAMD_CHECK_INT(yamd_doc_view_move_line(&view, at, -1, &at), 0);
+    YAMD_CHECK_INT((int)at, 0);
+
+    /* From the middle of a long line, down keeps the column: the offset lands on
+     * a boundary whose x is within one character of where it was. */
+    {
+        size_t mid = 48;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, mid, &xa, &ya, &ha), 0);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, mid, 1, &at), 0);
+        YAMD_CHECK(at != mid);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, at, &xb, &yb, &hb), 0);
+        YAMD_CHECK_NEAR(yb - ya, step, 0.51);
+        if (xb - xa < -1.0 || xb - xa > 40.0)
+            yamd_test_note("mid-line move: x %.1f -> %.1f (one character is ~8)", xa, xb);
+        YAMD_CHECK(xb - xa >= -1.0 && xb - xa <= 40.0);
+    }
+
+    /* The end of the document: nowhere to go, and nothing moves. */
+    {
+        size_t end = strlen(doc), back = end;
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, end, 1, &back), 1);
+        YAMD_CHECK_INT((int)back, (int)end);
+    }
+
+    /* A click forgets the column: the next vertical move starts from where the
+     * reader pointed, not from the goal of the previous walk. */
+    {
+        double cx = 0.0, cy = 0.0, ch = 0.0;
+        size_t far = 0;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, 60, &cx, &cy, &ch), 0);
+        YAMD_CHECK_INT(yamd_doc_view_hit(&view, cx, cy + ch * 0.5, &far), 0);
+        YAMD_CHECK_INT((int)far, 60);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, far, 1, &at), 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, at, &xb, &yb, &hb), 0);
+        YAMD_CHECK(xb < cx + 1.0); /* it did not keep a stale goal further right */
+    }
+
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -988,7 +1085,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-021", "光标位置：左边缘、每个字符一个前进量、标记吸附、折行与代码块", 5, case_caret_geometry },
     { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
     { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
-    { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip }
+    { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip },
+    { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -50,6 +50,14 @@ typedef struct yamd_editor_view {
     yamd_editor_line lines[YAMD_EDITOR_MAX_LINES];
     int line_count;
     int first_line;
+    /* The column the reader is trying to stay in while moving up and down. A
+     * short line clamps the caret to its end, and the next step must not inherit
+     * that clamped column: it belongs to a caret the reader did not choose.
+     * Invalid as soon as the caret moves any other way, which is what
+     * `goal_caret` says - no flag to clear, nothing to forget. */
+    int goal_col;
+    size_t goal_caret;
+    int goal_valid;
 } yamd_editor_view;
 
 void yamd_editor_init(yamd_editor_view *view);
@@ -65,6 +73,24 @@ int yamd_editor_scroll_by(yamd_editor_view *view, double dy);
 
 /* Handles one key. Returns true when the key changed the document. */
 int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt);
+
+/* Moves the caret one line up (`dir` < 0) or down, keeping the column it was in
+ * as far as the line it lands on allows. Returns 1 when the caret moved.
+ *
+ * The source has no wrapping, so "one line" is a line of the file, and the
+ * column is the one `yamd_doc_line_col` reports - in characters, not bytes, so
+ * a line of Chinese clamps where the reader sees the end. */
+int yamd_editor_move_line(yamd_editor_view *view, yamd_doc *doc, int dir);
+
+/* The byte a click at (`x`, `y`) means, in canvas points from the canvas' top
+ * left. The source is a grid: which line is arithmetic (see `scroll_y`), and
+ * the column is the boundary whose measured prefix is nearest the click - the
+ * same `cui_measure_text` the caret is placed with, so what the reader clicks
+ * and where the caret lands agree.
+ *
+ * Returns 0 with *offset filled, or -1 when there is nothing to hit. */
+int yamd_editor_hit(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc, float x, float y,
+                    size_t *offset);
 /* Inserts committed text, as an input method or a paste delivers it. */
 int yamd_editor_text(yamd_doc *doc, const char *utf8, size_t len);
 

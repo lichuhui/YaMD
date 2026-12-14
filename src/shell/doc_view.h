@@ -93,6 +93,13 @@ typedef struct yamd_doc_view {
      * one scroll offset serves both. */
     void (*overlay)(void *user, yamd_canvas *canvas, double scale, double origin_y);
     void *overlay_user;
+
+    /* The column a vertical move is trying to keep, and the caret it was
+     * measured at: a click or a horizontal key moves the caret, and the goal
+     * belongs to the caret the reader left. */
+    double goal_x;
+    size_t goal_caret;
+    int goal_valid;
 } yamd_doc_view;
 
 void yamd_doc_view_init(yamd_doc_view *view);
@@ -150,6 +157,19 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
  *
  * Returns 0 with *offset filled, or -1 when there is no index. */
 int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset);
+
+/* Moves the caret one *display* line up (`dir` < 0) or down, keeping its column
+ * as far as the line it lands on allows - which is the column the reader sees,
+ * so a wrapped paragraph, a heading and a code block are all one step each.
+ *
+ * The column it keeps is remembered between steps, so walking down through a
+ * short line and back up returns to where it started instead of stopping at the
+ * short line's end. Any other caret movement (a click, a horizontal key, typing)
+ * resets it.
+ *
+ * Returns 0 with *out filled, 1 when there is no line to move to (either end of
+ * the document), -1 when there is no index or the caret has no box yet. */
+int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *out);
 
 /* The box of a top-level block, or NULL when it is outside the kept range. */
 const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);

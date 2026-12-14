@@ -473,6 +473,108 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     return 0;
 }
 
+/* The top of the line box holding `y`, or the nearest one. Lines carry the
+ * leading and the runs inside them do not, so "which line is this" is asked of
+ * the line boxes, never of the run the caret happens to sit in. */
+static void line_top_at(const yamd_box *box, double ox, double oy, double y, double *best,
+                        double *best_d, int *found) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_LINE) {
+        double d = 0.0;
+        if (y < ay) d = ay - y;
+        else if (y > ay + box->h) d = y - (ay + box->h);
+        if (!*found || d < *best_d) {
+            *best = ay;
+            *best_d = d;
+            *found = 1;
+        }
+        return;
+    }
+    for (child = box->first_child; child; child = child->next)
+        line_top_at(child, ax, ay, y, best, best_d, found);
+}
+
+/* The next line box in document order past `cur` (`dir` > 0) or before it.
+ *
+ * A line, not a number of points: blocks carry margins, so "one line height
+ * down" from the last line of a paragraph lands in that paragraph's own bottom
+ * margin and the move goes nowhere. Walking the line boxes is also what makes a
+ * heading one step and a wrapped line one step. */
+static void next_line_top(const yamd_box *box, double ox, double oy, double cur, int dir,
+                          double *best, int *found) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_LINE) {
+        if (dir > 0 ? ay > cur : ay < cur) {
+            if (!*found || (dir > 0 ? ay < *best : ay > *best)) {
+                *best = ay;
+                *found = 1;
+            }
+        }
+        return;
+    }
+    for (child = box->first_child; child; child = child->next)
+        next_line_top(child, ax, ay, cur, dir, best, found);
+}
+
+int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *out) {
+    int index, first = 0, last = 0, i, found = 0;
+    const yamd_box *box;
+    double x = 0.0, y = 0.0, h = 0.0;
+    double cur = 0.0, cur_d = 0.0, target = 0.0;
+    int have_cur = 0;
+    size_t at = caret;
+
+    if (!view || !view->lazy || !out || dir == 0) return -1;
+    index = yamd_doc_view_block_at(view, caret);
+    if (index < 0) return -1;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box) return -1;
+    if (yamd_doc_view_caret(view, caret, &x, &y, &h) != 0) {
+        /* The line has no run - a paragraph that is only a picture. Its block is
+         * still a line of the layout to step over, and the column it keeps is
+         * the left edge. Without this the caret would stick above every image. */
+        y = yamd_lazy_block_top(view->lazy, index);
+        x = DOC_VIEW_PADDING;
+    }
+    if (!view->goal_valid || view->goal_caret != caret) {
+        view->goal_x = x;
+        view->goal_caret = caret;
+        view->goal_valid = 1;
+    }
+
+    /* Which line the caret is on, then which line is one step from it - across
+     * blocks, because the step is a line of the document, not of this block. */
+    line_top_at(box, 0.0, 0.0, y, &cur, &cur_d, &have_cur);
+    if (!have_cur) cur = y;
+    yamd_lazy_visible_range(view->lazy, &first, &last);
+    for (i = first; i < last; i++) {
+        const yamd_box *b = yamd_lazy_block_box(view->lazy, i);
+        if (!b) continue;
+        next_line_top(b, 0.0, 0.0, cur, dir, &target, &found);
+        if (found) break;
+    }
+    if (!found) return 1; /* an end of the document: there is no line that way */
+    if (yamd_doc_view_hit(view, view->goal_x, target + 0.5, &at) != 0) return -1;
+    /* The next line box exists, so `hit` lands in it: the offsets it can answer
+     * with are that line's, and the one it came from is on another line. An
+     * offset that did not move means the line has nothing to stand on - a
+     * paragraph of nothing but a picture - and then the caret stays. */
+    if (at == caret) return 1;
+    *out = at;
+    view->goal_caret = at;
+    return 0;
+}
+
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y) {
     if (!view) return -1;
     view->requested_scroll = y;
@@ -494,26 +596,62 @@ int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy) {
 /* Brings the caret into the viewport, once per caret movement. Scrolling does
  * not move the caret, so a wheel notch is never undone; moving it does, which is
  * when the reader expects the view to follow. Returns 1 when the offset moved. */
-static int doc_view_follow_caret(yamd_doc_view *view) {
+/* How far the view has to move for the caret to be inside it. Returns 1 with
+ * *want filled when it is outside, 0 when the caret is where the reader can see
+ * it. The caret's own line is what counts: a paragraph of forty wrapped lines is
+ * one block, and a reader walking down it needs the view to follow line by line.
+ * The block is the fallback for a caret whose box does not exist yet - it is
+ * outside the range the index keeps, so the whole block has to come in first. */
+static int caret_out_of_view(const yamd_doc_view *view, double *want) {
+    double x = 0.0, y = 0.0, h = 0.0, top, height;
     int index;
-    double top, height;
 
-    if (!view->follow || !view->lazy) return 0;
-    if (view->have_followed && view->followed_caret == view->caret) return 0;
-    view->have_followed = 1;
-    view->followed_caret = view->caret;
+    if (yamd_doc_view_caret(view, view->caret, &x, &y, &h) == 0) {
+        if (y < view->scroll_y) {
+            *want = y;
+            return 1;
+        }
+        if (y + h > view->scroll_y + view->height) {
+            *want = y + h - view->height;
+            return 1;
+        }
+        return 0;
+    }
     index = yamd_doc_view_block_at(view, view->caret);
     if (index < 0) return 0;
     top = yamd_lazy_block_top(view->lazy, index);
     height = yamd_lazy_block_height(view->lazy, index);
     if (top < view->scroll_y) {
-        if (yamd_lazy_scroll(view->lazy, top) != 0) return 0;
-    } else if (top + height > view->scroll_y + view->height) {
-        if (yamd_lazy_scroll(view->lazy, top + height - view->height) != 0) return 0;
-    } else {
-        return 0;
+        *want = top;
+        return 1;
     }
-    return 1;
+    if (top + height > view->scroll_y + view->height) {
+        *want = top + height - view->height;
+        return 1;
+    }
+    return 0;
+}
+
+static int doc_view_follow_caret(yamd_doc_view *view) {
+    double want;
+    int pass, moved = 0;
+
+    if (!view->follow || !view->lazy) return 0;
+    if (view->have_followed && view->followed_caret == view->caret) return 0;
+    view->have_followed = 1;
+    view->followed_caret = view->caret;
+
+    /* Two passes, because the index's total height is an estimate until the
+     * blocks it scrolls over are measured, and the clamp uses that total: one
+     * pass can stop short of the line the caret is on. The second pass keeps
+     * whatever the first achieved and asks again. */
+    for (pass = 0; pass < 2; pass++) {
+        if (!caret_out_of_view(view, &want)) break;
+        if (yamd_lazy_scroll(view->lazy, want) != 0) break;
+        doc_view_stats(view);
+        moved = 1;
+    }
+    return moved;
 }
 
 int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, float w, float h) {

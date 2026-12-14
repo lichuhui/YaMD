@@ -101,6 +101,23 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     yamd_app *app = (yamd_app *)user;
     switch (ev->kind) {
     case YAMD_UI_EVENT_KEY:
+        /* Up and down move by what the reader sees. In the rendered view that is
+         * a line of the layout - a wrapped paragraph's second line is one step,
+         * and a heading is one step - so the view does the arithmetic; in the
+         * source view it is a line of the file. Either way the column the reader
+         * was in is kept, which is why the movement lives with the view each
+         * time rather than in the document. */
+        if (ev->key == YAMD_UI_KEY_UP || ev->key == YAMD_UI_KEY_DOWN) {
+            int dir = ev->key == YAMD_UI_KEY_UP ? -1 : 1;
+            if (app->shell.render) {
+                size_t at = app->doc.caret;
+                if (yamd_doc_view_move_line(&app->shell.view, app->doc.caret, dir, &at) == 0)
+                    app->doc.caret = app->doc.anchor = at;
+            } else {
+                (void)yamd_editor_move_line(&app->shell.editor, &app->doc, dir);
+            }
+            return 1;
+        }
         if (yamd_editor_key(&app->doc, (yamd_ui_key)ev->key, ev->ctrl, ev->shift, ev->alt)) {
             yamd_app_title(app);
             return 1;

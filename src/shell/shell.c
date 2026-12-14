@@ -264,16 +264,24 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * frame leaves focus alone, so a click elsewhere is not undone. */
     if (shell->frames_built == 1) cui_request_component_focus(ctx, (cui_id)canvas_id);
 
-    /* A click in the document places the caret. The canvas reports it with the
-     * position it was pressed at, so nothing here guesses where the pointer is;
-     * the rectangle is last frame's, which is the one the click hit. */
-    if (canvas.clicked && shell->render && shell->canvas_w > 0.0f && shell->canvas_h > 0.0f) {
+    /* A click in the document places the caret, in whichever view is running.
+     * The canvas reports it with the position it was pressed at, so nothing here
+     * guesses where the pointer is; the rectangle is last frame's, which is the
+     * one the click hit. */
+    if (canvas.clicked && shell->canvas_w > 0.0f && shell->canvas_h > 0.0f) {
         size_t offset = 0;
+        int hit;
         /* Canvas-local already: CUI measures the pointer from the rectangle it
          * hit-tested, which is the one this frame's paint will draw over. */
         double x = (double)canvas.mouse.x;
-        double y = (double)canvas.mouse.y + yamd_doc_view_scroll_y(&shell->view);
-        if (yamd_doc_view_hit(&shell->view, x, y, &offset) == 0) {
+        if (shell->render) {
+            double y = (double)canvas.mouse.y + yamd_doc_view_scroll_y(&shell->view);
+            hit = yamd_doc_view_hit(&shell->view, x, y, &offset);
+        } else {
+            hit = yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)x, (float)canvas.mouse.y,
+                                  &offset);
+        }
+        if (hit == 0) {
             shell->click_offset = offset;
             shell->click_pending = 1;
         }

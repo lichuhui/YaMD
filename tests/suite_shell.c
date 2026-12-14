@@ -930,6 +930,256 @@ static void case_click_caret(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-SHELL-015: the source view's caret - up and down along the file's lines,
+ * and the click that puts it there. The column the reader was in is kept while
+ * moving, which is the part a naive "same byte column" gets wrong. */
+static void case_source_line_keys(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char text[2048];
+    size_t used = 0;
+    int block;
+    size_t l1, l2, l3, l4, l5;
+    float step, pad, adv2;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    /* Forty blocks of "aaaa / bb / ccccc / dd": tall enough to scroll, and the
+     * short lines are what the goal column has to survive. */
+    for (block = 0; block < 40; block++) {
+        int n = snprintf(text + used, sizeof text - used, "aaaa\nbb\nccccc\ndd\n");
+        if (n <= 0) break;
+        used += (size_t)n;
+    }
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, used), 1);
+    l1 = yamd_doc_line_start(&app.doc, 1);
+    l2 = yamd_doc_line_start(&app.doc, 2);
+    l3 = yamd_doc_line_start(&app.doc, 3);
+    l4 = yamd_doc_line_start(&app.doc, 4);
+    l5 = yamd_doc_line_start(&app.doc, 5);
+    YAMD_CHECK(l2 == l1 + 5 && l3 == l2 + 3 && l4 == l3 + 6 && l5 == l4 + 3);
+    app.doc.caret = app.doc.anchor = l1 + 2; /* "aaaa", after the second a */
+    {
+        int i;
+        for (i = 0; i < 2; i++) {
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+        }
+    }
+    YAMD_CHECK_INT(app.shell.editor.caret_line, 0);
+
+    /* Down onto a shorter line: clamped to its end. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l2 + 2));
+    YAMD_CHECK_INT(app.shell.editor.caret_line, 1);
+
+    /* Down again: the *goal* column (3), not the clamped one (2). */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l3 + 2));
+
+    /* Down to the last short line and back up: the column comes back each time. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l4 + 2));
+    {
+        int i;
+        for (i = 0; i < 3; i++) {
+            cui_input_key(yamd_ui_ctx(ui), CUI_KEY_UP, true, 0);
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+        }
+    }
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l1 + 2));
+
+    /* Up on the first line: nothing to move to, and the caret does not wander. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_UP, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l1 + 2));
+
+    /* A horizontal key resets the goal: column 4 is what the next vertical move
+     * must keep, and a stale goal of 3 would stop one character early. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_RIGHT, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l1 + 3));
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l2 + 2)); /* "bb" has no column 4 */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l3 + 3));
+
+    /* And the click, in the source view: the position is the painted one -
+     * measured with the same call the paint uses, not guessed. */
+    step = app.shell.editor.font_size * app.shell.editor.line_height;
+    pad = app.shell.editor.padding;
+    adv2 = cui_measure_text(yamd_ui_ctx(ui), CUI_FONT_BODY, app.shell.editor.font_size, "cc", 2).width;
+    {
+        float wx = app.shell.canvas_x + pad + adv2 + 1.0f;
+        float wy = app.shell.canvas_y + pad + 2.0f * step + step * 0.5f;
+        cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        if (app.doc.caret != l3 + 2)
+            yamd_test_note("source click: canvas %.0f,%.0f pad %.0f step %.1f adv %.1f; got %u want %u",
+                           app.shell.canvas_x, app.shell.canvas_y, pad, step, adv2,
+                           (unsigned)app.doc.caret, (unsigned)(l3 + 2));
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(l3 + 2));
+    }
+
+    /* Past the end of a line: the line's end, not the newline after it. */
+    {
+        float wx = app.shell.canvas_x + pad + 400.0f;
+        float wy = app.shell.canvas_y + pad + 1.0f * step + step * 0.5f;
+        cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(l2 + 2));
+    }
+
+    /* Scrolled: the same row is a different line now, and the click has to add
+     * the offset back. One notch is three lines, so screen row 1 is document
+     * line 5. */
+    {
+        float wx = app.shell.canvas_x + pad + adv2 + 1.0f;
+        float wy = app.shell.canvas_y + pad + 1.0f * step + step * 0.5f;
+        yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, -1.0f);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK(app.shell.editor.scroll_y > 0.0f);
+        cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        if (app.doc.caret != l5 + 2)
+            yamd_test_note("scrolled click: got %u want %u (scroll %.1f)", (unsigned)app.doc.caret,
+                           (unsigned)(l5 + 2), (double)app.shell.editor.scroll_y);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(l5 + 2));
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-SHELL-016: up and down through the window's own route, in the view the
+ * window opens on. The view's arithmetic is TC-WYS-025; what this case adds is
+ * that the route sends the key to the right half - a caret that moves but a view
+ * that does not follow is still useless. */
+static void case_render_line_keys(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *text = "first paragraph\n\nsecond paragraph here\n\nthird\n";
+    size_t first = 0, second, third;
+    double x0 = 0.0, y0 = 0.0, h0 = 0.0, x1 = 0.0, y1 = 0.0, h1 = 0.0;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(app.shell.render, 1);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, strlen(text)), 1);
+    second = (size_t)(strstr(text, "second") - text);
+    third = (size_t)(strstr(text, "third") - text);
+    YAMD_CHECK(first == 0 && second < third && third < app.doc.len);
+    app.doc.caret = app.doc.anchor = first;
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x0, &y0, &h0), 0);
+
+    /* Down from the first paragraph's only line: the next block. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)second);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x1, &y1, &h1), 0);
+    YAMD_CHECK(y1 > y0 + h0 * 0.5);
+    YAMD_CHECK_NEAR(x1, x0, 0.01);
+
+    /* Down again, then up twice: back where it started. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)third);
+    for (i = 0; i < 2; i++) {
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_UP, true, 0);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT((int)app.doc.caret, (int)first);
+
+    /* A paragraph that is only a picture has no run to land on. The step must
+     * still arrive - at the block's own first byte - or a reader walking down
+     * gets stuck above every image. */
+    {
+        const char *t2 = "one\n\n![](x.png)\n\ntwo\n";
+        size_t pic, two;
+        yamd_doc_set_text(&app.doc, t2, strlen(t2));
+        pic = (size_t)(strstr(t2, "!") - t2);
+        two = (size_t)(strstr(t2, "two") - t2);
+        app.doc.caret = app.doc.anchor = 0;
+        for (i = 0; i < 2; i++) {
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+        }
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)pic);
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, 0);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)two);
+    }
+
+    /* And the code path that types still owns the caret: a printable key is the
+     * editor's, not the line walker's. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_A, true, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK(yamd_ui_pending_events(ui) == 0); /* it was captured and routed, not lost */
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -944,7 +1194,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-011", "窗口滚轮：默认视图（源码）滚得动，两端钳住，光标移动才跟随", 3, case_source_wheel },
     { "TC-SHELL-012", "真窗口滚轮：两种视图各滚一档，且一档只滚一档", 5, case_real_window_wheel },
     { "TC-SHELL-013", "快捷键：Ctrl+/ 切视图、Ctrl+S 保存，而画布没有吃掉这些键", 5, case_shortcuts },
-    { "TC-SHELL-014", "点击定位：点在文字上光标就到那个字节，点在左边到段落开头", 4, case_click_caret }
+    { "TC-SHELL-014", "点击定位：点在文字上光标就到那个字节，点在左边到段落开头", 4, case_click_caret },
+    { "TC-SHELL-015", "源码视图：上下键按文件的行走，列保留；点击落在量出来的位置", 5, case_source_line_keys },
+    { "TC-SHELL-016", "渲染视图：上下键走窗口自己的路由，光标跟着换行", 4, case_render_line_keys }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
