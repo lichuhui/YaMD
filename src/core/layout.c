@@ -532,6 +532,7 @@ static yamd_box *lay_run(const char *s, size_t len, unsigned style, double x, do
     run->w = width;
     run->h = vertical.ascent + vertical.descent;
     run->baseline = vertical.ascent;
+    run->size = options->font_size;
     return run;
 }
 

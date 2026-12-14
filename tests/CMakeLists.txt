@@ -20,6 +20,7 @@ add_executable(yamd_tests
     suite_vis.c
     suite_layout.c
     suite_image.c
+    suite_render.c
     png_fixture.c
     font_fixture.c
     fixtures/memfs.c

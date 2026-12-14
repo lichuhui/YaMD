@@ -1,0 +1,553 @@
+/* M3 drawing cases: the box tree, a theme and a font chain, turned into pixels
+ * (docs/06 §6.5.4, TC-REN-001).
+ *
+ * These are L4 checks on the canvas, one step after the box snapshots: every
+ * assertion names a pixel and the colour it must have. The fixture font draws a
+ * square whose edges land on whole pixels at 16 pixels per em, so "inside",
+ * "outside" and "edge" stay distinguishable without tolerances.
+ *
+ * The strongest check here is not any single colour but the pair: the same
+ * document under both themes must put non-page pixels in exactly the same
+ * places. That is "switching the theme changes the colours and nothing else"
+ * - the acceptance of TC-LAY-011, now read off the pixels instead of the tree.
+ */
+#include "test.h"
+
+#include "core/canvas.h"
+#include "core/font_chain.h"
+#include "core/font_file.h"
+#include "core/layout.h"
+#include "core/md.h"
+#include "core/png.h"
+#include "core/render.h"
+#include "core/theme.h"
+
+#include "font_fixture.h"
+#include "png_fixture.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int rgba_same(yamd_rgba a, yamd_rgba b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+static int pixel_is(const yamd_canvas *canvas, int x, int y, yamd_rgba color) {
+    return rgba_same(yamd_canvas_at(canvas, x, y), color);
+}
+
+static int count_color(const yamd_canvas *canvas, int x0, int y0, int x1, int y1, yamd_rgba color) {
+    int x, y, n = 0;
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            if (pixel_is(canvas, x, y, color)) n++;
+        }
+    }
+    return n;
+}
+
+/* The bounding box of everything that is not `background`, plus how many pixels
+ * it holds. A glyph's exact top row depends on the baseline rounding, so the
+ * assertion is on the ink's extent rather than on a single assumed row. */
+static int ink_bbox(const yamd_canvas *canvas, yamd_rgba background, int *x0, int *y0, int *x1,
+                    int *y1) {
+    int x, y, count = 0;
+    *x0 = canvas->width;
+    *y0 = canvas->height;
+    *x1 = -1;
+    *y1 = -1;
+    for (y = 0; y < canvas->height; y++) {
+        for (x = 0; x < canvas->width; x++) {
+            if (pixel_is(canvas, x, y, background)) continue;
+            count++;
+            if (x < *x0) *x0 = x;
+            if (y < *y0) *y0 = y;
+            if (x > *x1) *x1 = x;
+            if (y > *y1) *y1 = y;
+        }
+    }
+    return count;
+}
+
+static yamd_box *render_layout(const char *markdown, double width, const yamd_font_chain *fonts) {
+    yamd_md_options md_options;
+    yamd_layout_options options;
+    yamd_md_document *doc;
+    yamd_box *column;
+
+    yamd_md_options_typora(&md_options);
+    yamd_layout_options_init(&options);
+    options.width = width;
+    options.fonts = fonts;
+    doc = yamd_md_parse(markdown, strlen(markdown), &md_options);
+    if (!doc) return NULL;
+    column = yamd_layout_document(doc, &options);
+    yamd_md_free(doc);
+    return column;
+}
+
+/* Draws one document under one theme, for the single-block cases. Returns 0 when
+ * the canvas holds the drawing; the caller frees `*column` and `*canvas`. */
+static int render_one(const char *markdown, double width, yamd_theme_kind kind,
+                      const yamd_font_chain *fonts, int draw_text, yamd_box **column,
+                      yamd_canvas *canvas, yamd_theme *theme) {
+    yamd_render_options options;
+
+    yamd_theme_init(theme, kind);
+    if (yamd_canvas_init(canvas, (int)width, 200) != 0) return -1;
+    *column = render_layout(markdown, width, fonts);
+    if (!*column) {
+        yamd_canvas_free(canvas);
+        return -1;
+    }
+    yamd_render_options_init(&options);
+    options.draw_text = draw_text;
+    options.width = width;
+    if (yamd_render_draw(theme, *column, fonts, &options, canvas) != 0) return -1;
+    return 0;
+}
+
+/* A decoded picture and its bytes, for the two image callbacks. The size comes
+ * from the header (the layout's contract) and the pixels from a decode that
+ * happens once, on first use. */
+typedef struct image_fixture {
+    const unsigned char *png;
+    size_t len;
+    yamd_image *decoded;
+} image_fixture;
+
+static int fixture_image_size(void *ctx, const char *src, size_t len, double *width,
+                              double *height) {
+    image_fixture *fixture = (image_fixture *)ctx;
+    yamd_png_info info;
+    (void)src;
+    (void)len;
+    if (!fixture) return 0;
+    if (yamd_png_probe(fixture->png, fixture->len, &info) != YAMD_PNG_OK) return 0;
+    *width = (double)info.width;
+    *height = (double)info.height;
+    return 1;
+}
+
+static int fixture_image_pixels(void *ctx, const char *src, size_t len, const unsigned char **rgba,
+                                int *width, int *height) {
+    image_fixture *fixture = (image_fixture *)ctx;
+    (void)src;
+    (void)len;
+    if (!fixture) return -1;
+    if (!fixture->decoded) fixture->decoded = yamd_png_decode(fixture->png, fixture->len, NULL);
+    if (!fixture->decoded) return -1;
+    *rgba = fixture->decoded->pixels;
+    *width = (int)fixture->decoded->width;
+    *height = (int)fixture->decoded->height;
+    return 0;
+}
+
+/* A 30 x 20 RGB PNG split into four differently coloured quadrants, filtered
+ * with None: the fixture's simplest legal stream, because the decoder is already
+ * covered by TC-IMG-*. Four colours, not one, because a solid image cannot tell
+ * "reads the right pixel" from "reads pixel 0" - the same reason every fixture
+ * in this suite has to be able to fail. */
+static unsigned char *fixture_quad_png(size_t *out_len) {
+    unsigned char *rows;
+    unsigned char *filtered;
+    unsigned char *png;
+    int filters[20];
+    int x, y;
+
+    rows = (unsigned char *)malloc((size_t)30 * 20 * 3);
+    if (!rows) return NULL;
+    for (y = 0; y < 20; y++) {
+        for (x = 0; x < 30; x++) {
+            size_t at = ((size_t)y * 30 + (size_t)x) * 3;
+            rows[at + 0] = (unsigned char)(x < 15 ? 10 : 200);
+            rows[at + 1] = (unsigned char)(y < 10 ? 20 : 100);
+            rows[at + 2] = (unsigned char)(x < 15 ? 30 : 50);
+        }
+    }
+    for (y = 0; y < 20; y++) filters[y] = 0;
+    filtered = png_fixture_filter(rows, (size_t)30 * 3, 20, 3, filters, out_len);
+    free(rows);
+    if (!filtered) return NULL;
+    png = png_fixture_build(30, 20, 8, 2, 0, filtered, *out_len, 0, NULL, 0, NULL,
+                            PNG_FIXTURE_ZIP_STORED, out_len);
+    free(filtered);
+    return png;
+}
+
+static void case_render_canvas(void) {
+    yamd_theme light;
+    yamd_theme dark;
+    yamd_theme theme;
+    yamd_canvas canvas;
+    yamd_box *column = NULL;
+    yamd_render_options options;
+    yamd_rgba page, code_bg, head_bg, border, rule, bar, inline_bg, ink;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int dark_page_pixels = 0;
+
+    /* --- A code block paints its column, not just its longest line. --------- */
+    YAMD_CHECK_INT(render_one("```\nx = 1\n```\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column,
+                              &canvas, &theme),
+                   0);
+    if (column) {
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        code_bg = yamd_theme_color(&theme, YAMD_THEME_CODE_BACKGROUND);
+        YAMD_CHECK(pixel_is(&canvas, 5, 5, code_bg));
+        /* The block's own width is its longest line (77.6 points); the surface
+         * still spans the column, so a short block does not look like a patch. */
+        YAMD_CHECK(pixel_is(&canvas, 239, 5, code_bg));
+        /* One line of code is 25.6 tall, then 12 points of paragraph space. */
+        YAMD_CHECK(pixel_is(&canvas, 5, 30, page));
+        YAMD_CHECK(pixel_is(&canvas, 5, 0, code_bg));
+        yamd_box_free(column);
+        yamd_canvas_free(&canvas);
+        column = NULL;
+    }
+
+    /* --- A table: the header has a surface, the body does not; edges are 1pt. */
+    YAMD_CHECK_INT(render_one("| a | b |\n| - | - |\n| 1 | 2 |\n", 240.0, YAMD_THEME_LIGHT, NULL,
+                              0, &column, &canvas, &theme),
+                   0);
+    if (column) {
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        head_bg = yamd_theme_color(&theme, YAMD_THEME_TABLE_HEAD_BACKGROUND);
+        border = yamd_theme_color(&theme, YAMD_THEME_TABLE_BORDER);
+        YAMD_CHECK(pixel_is(&canvas, 60, 10, head_bg));
+        /* Two 120-point columns; the body row is the second 33.6-point band. */
+        YAMD_CHECK(pixel_is(&canvas, 60, 50, page));
+        /* The cell's right edge sits inside the column: x = 120 - 1. */
+        YAMD_CHECK(pixel_is(&canvas, 119, 10, border));
+        YAMD_CHECK(pixel_is(&canvas, 118, 10, head_bg));
+        /* And its bottom edge inside the row: y = 33.6 - 1, rounded to 33. */
+        YAMD_CHECK(pixel_is(&canvas, 60, 33, border));
+        YAMD_CHECK(pixel_is(&canvas, 60, 34, page));
+        yamd_box_free(column);
+        yamd_canvas_free(&canvas);
+        column = NULL;
+    }
+
+    /* --- A thematic break is the rule token, one point tall. ---------------- */
+    YAMD_CHECK_INT(render_one("p\n\n---\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas,
+                              &theme),
+                   0);
+    if (column) {
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        rule = yamd_theme_color(&theme, YAMD_THEME_RULE);
+        /* The paragraph is 25.6 tall, then 12 points of its space and 12 of the
+         * rule's: 49.6, rounded to row 50. */
+        YAMD_CHECK(pixel_is(&canvas, 10, 50, rule));
+        YAMD_CHECK(pixel_is(&canvas, 239, 50, rule));
+        YAMD_CHECK(pixel_is(&canvas, 10, 49, page));
+        YAMD_CHECK(pixel_is(&canvas, 10, 51, page));
+        yamd_box_free(column);
+        yamd_canvas_free(&canvas);
+        column = NULL;
+    }
+
+    /* --- A quote owns a 4-point bar on its left, narrower than its indent. -- */
+    YAMD_CHECK_INT(render_one("> q\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas, &theme),
+                   0);
+    if (column) {
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        bar = yamd_theme_color(&theme, YAMD_THEME_QUOTE_BAR);
+        YAMD_CHECK(pixel_is(&canvas, 1, 5, bar));
+        YAMD_CHECK(pixel_is(&canvas, 3, 5, bar));
+        YAMD_CHECK(pixel_is(&canvas, 4, 5, page));
+        /* The layout indents the text to 24; the bar never reaches it. */
+        YAMD_CHECK(pixel_is(&canvas, 5, 5, page));
+        yamd_box_free(column);
+        yamd_canvas_free(&canvas);
+        column = NULL;
+    }
+
+    /* --- Inline code tints the run's own box and nothing else. -------------- */
+    YAMD_CHECK_INT(render_one("a `b` c\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas,
+                              &theme),
+                   0);
+    if (column) {
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        inline_bg = yamd_theme_color(&theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
+        /* "a " is 12 points with the reference metric, "b" is 9.6 wide and
+         * starts at 12; the run's box is one em tall starting at y = 4.8. */
+        YAMD_CHECK(pixel_is(&canvas, 10, 8, page));
+        YAMD_CHECK(pixel_is(&canvas, 12, 8, inline_bg));
+        YAMD_CHECK(pixel_is(&canvas, 21, 8, inline_bg));
+        YAMD_CHECK(pixel_is(&canvas, 22, 8, page));
+        /* The run's box starts at 4.8 and is one em tall: rows 5..20. */
+        YAMD_CHECK(pixel_is(&canvas, 12, 5, inline_bg));
+        YAMD_CHECK(pixel_is(&canvas, 12, 4, page));
+        YAMD_CHECK(pixel_is(&canvas, 12, 21, page));
+        yamd_box_free(column);
+        yamd_canvas_free(&canvas);
+        column = NULL;
+    }
+
+    /* --- A glyph: coverage times the text token, on the run's baseline. ----- */
+    {
+        unsigned char *bytes = NULL;
+        size_t len = 0;
+        yamd_face *face = NULL;
+        yamd_face_status status = YAMD_FACE_OK;
+        yamd_font_chain *chain = NULL;
+        int ink_count;
+
+        if (font_fixture_build("Yamd Fixture", font_fixture_latin_glyphs, font_fixture_latin_count, 0,
+                               &bytes, &len) == 0) {
+            face = NULL;
+            if (yamd_face_load_memory(bytes, len, &face, &status) == 0 && face) {
+                chain = yamd_font_chain_new();
+                if (chain) YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+            }
+        }
+        YAMD_CHECK(chain != NULL);
+        if (chain) {
+            YAMD_CHECK_INT(render_one("A\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas,
+                                      &theme),
+                           0);
+            if (column) {
+                page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+                ink = yamd_theme_color(&theme, YAMD_THEME_TEXT);
+                /* One em is 16 pixels, so the fixture's square [128, 896] lands
+                 * on [2, 14] inside the glyph box: whole-pixel edges, exact
+                 * coverage, no grey to argue about. */
+                YAMD_CHECK(pixel_is(&canvas, 8, 9, ink));
+                ink_count = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+                YAMD_CHECK(ink_count >= 100);
+                YAMD_CHECK(x0 >= 1 && x0 <= 3);
+                YAMD_CHECK(x1 >= 13 && x1 <= 15);
+                YAMD_CHECK(y0 >= 2 && y0 <= 5);
+                YAMD_CHECK(y1 >= 13 && y1 <= 16);
+                /* Below the baseline the run's box is empty: the square does not
+                 * hang, and nothing painted a shadow. */
+                YAMD_CHECK(count_color(&canvas, 0, 18, 240, 200, ink) == 0);
+                yamd_box_free(column);
+                column = NULL;
+            }
+            yamd_canvas_free(&canvas);
+
+            /* The same square at heading size: a run is placed from its own
+             * `size`, not from the body size, so an h1's em is 32 points and its
+             * ink is a 24-point square - twice the 12-point one above. A
+             * renderer that measured the glyph at the body size would pass every
+             * body assertion and fail only here. */
+            YAMD_CHECK_INT(render_one("# A\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas,
+                                      &theme),
+                           0);
+            if (column) {
+                page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+                ink_count = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+                YAMD_CHECK(ink_count >= 300);
+                YAMD_CHECK(x1 - x0 + 1 >= 20);
+                YAMD_CHECK(y1 - y0 + 1 >= 20);
+                yamd_box_free(column);
+                column = NULL;
+            }
+            yamd_canvas_free(&canvas);
+        }
+        if (chain) yamd_font_chain_free(chain);
+        if (face) yamd_face_free(face);
+        free(bytes);
+    }
+
+    /* --- A picture: the decoder's RGBA, scaled to the box, no placeholder. -- */
+    {
+        size_t png_len = 0;
+        unsigned char *png = fixture_quad_png(&png_len);
+        image_fixture fixture;
+
+        YAMD_CHECK(png != NULL);
+        if (png) {
+            yamd_md_options md_options;
+            yamd_layout_options layout_options;
+            yamd_md_document *doc;
+            yamd_rgba top_left = {10, 20, 30, 255};
+            yamd_rgba top_right = {200, 20, 50, 255};
+            yamd_rgba bottom_left = {10, 100, 30, 255};
+            yamd_rgba bottom_right = {200, 100, 50, 255};
+
+            memset(&fixture, 0, sizeof fixture);
+            fixture.png = png;
+            fixture.len = png_len;
+            yamd_md_options_typora(&md_options);
+            yamd_layout_options_init(&layout_options);
+            layout_options.width = 240.0;
+            layout_options.image_size = fixture_image_size;
+            layout_options.image_ctx = &fixture;
+            doc = yamd_md_parse("![p](a.png)\n", sizeof "![p](a.png)\n" - 1, &md_options);
+            YAMD_CHECK(doc != NULL);
+            column = doc ? yamd_layout_document(doc, &layout_options) : NULL;
+            YAMD_CHECK(column != NULL);
+            if (column) {
+                yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+                YAMD_CHECK_INT(yamd_canvas_init(&canvas, 240, 200), 0);
+                yamd_render_options_init(&options);
+                options.width = 240.0;
+                options.image_pixels = fixture_image_pixels;
+                options.image_ctx = &fixture;
+                YAMD_CHECK_INT(yamd_render_draw(&theme, column, NULL, &options, &canvas), 0);
+                /* 30 x 20 at the top-left corner, bottom edge on the baseline.
+                 * Four quadrants, so a blit that always samples (0,0) fails. */
+                YAMD_CHECK(pixel_is(&canvas, 5, 5, top_left));
+                YAMD_CHECK(pixel_is(&canvas, 25, 5, top_right));
+                YAMD_CHECK(pixel_is(&canvas, 5, 15, bottom_left));
+                YAMD_CHECK(pixel_is(&canvas, 25, 15, bottom_right));
+                YAMD_CHECK(pixel_is(&canvas, 0, 0, top_left));
+                YAMD_CHECK(pixel_is(&canvas, 29, 19, bottom_right));
+                /* The row is 20 points of picture plus 8 of descent, so the page
+                 * resumes below 28. */
+                page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+                YAMD_CHECK(pixel_is(&canvas, 30, 10, page));
+                YAMD_CHECK(pixel_is(&canvas, 10, 20, page));
+                yamd_canvas_free(&canvas);
+                yamd_box_free(column);
+                column = NULL;
+            }
+            yamd_md_free(doc);
+            yamd_image_free(fixture.decoded);
+            free(png);
+        }
+    }
+
+    /* --- Both themes put their ink in the same pixels. ---------------------- */
+    {
+        static const char k_doc[] = "# Title\n"
+                                    "\n"
+                                    "text with `code` and ==mark==.\n"
+                                    "\n"
+                                    "> quoted\n"
+                                    "\n"
+                                    "```\n"
+                                    "c\n"
+                                    "```\n"
+                                    "\n"
+                                    "---\n"
+                                    "\n"
+                                    "| a | b |\n"
+                                    "| - | - |\n"
+                                    "| 1 | 2 |\n"
+                                    "\n"
+                                    "last\n";
+        yamd_box *one = render_layout(k_doc, 240.0, NULL);
+        yamd_box *two = render_layout(k_doc, 240.0, NULL);
+        yamd_canvas light_canvas, dark_canvas;
+        yamd_rgba light_page, dark_page;
+        int x, y, mismatch = 0, light_ink = 0, dark_ink = 0;
+
+        YAMD_CHECK(one != NULL);
+        YAMD_CHECK(two != NULL);
+        yamd_theme_init(&light, YAMD_THEME_LIGHT);
+        yamd_theme_init(&dark, YAMD_THEME_DARK);
+        YAMD_CHECK_INT(yamd_canvas_init(&light_canvas, 240, 300), 0);
+        YAMD_CHECK_INT(yamd_canvas_init(&dark_canvas, 240, 300), 0);
+        yamd_render_options_init(&options);
+        options.width = 240.0;
+        if (one && two) {
+            YAMD_CHECK_INT(yamd_render_draw(&light, one, NULL, &options, &light_canvas), 0);
+            YAMD_CHECK_INT(yamd_render_draw(&dark, two, NULL, &options, &dark_canvas), 0);
+        }
+        light_page = yamd_theme_color(&light, YAMD_THEME_BACKGROUND);
+        dark_page = yamd_theme_color(&dark, YAMD_THEME_BACKGROUND);
+        for (y = 0; y < 300; y++) {
+            for (x = 0; x < 240; x++) {
+                int is_page_light = pixel_is(&light_canvas, x, y, light_page);
+                int is_page_dark = pixel_is(&dark_canvas, x, y, dark_page);
+                if (!is_page_light) light_ink++;
+                if (!is_page_dark) dark_ink++;
+                if (is_page_light != is_page_dark) mismatch++;
+            }
+        }
+        /* A mismatch is either a surface that exists in one theme only, or a
+         * geometry that moved - both are failures of "the theme is colour". */
+        YAMD_CHECK_INT(mismatch, 0);
+        YAMD_CHECK(light_ink > 2000);
+        YAMD_CHECK_INT(dark_ink, light_ink);
+        /* And the two themes are actually different: checking the mask alone
+         * would pass if both tables were identical. */
+        YAMD_CHECK(!rgba_same(yamd_canvas_at(&light_canvas, 5, 5),
+                              yamd_canvas_at(&dark_canvas, 5, 5)));
+        dark_page_pixels = count_color(&dark_canvas, 0, 0, 240, 300, dark_page);
+        YAMD_CHECK(dark_page_pixels > 0);
+        yamd_canvas_free(&light_canvas);
+        yamd_canvas_free(&dark_canvas);
+        yamd_box_free(one);
+        yamd_box_free(two);
+    }
+
+    /* --- The clip is two numbers, and row 0 is the origin. ------------------ */
+    {
+        yamd_box *doc = render_layout("x\n\n```\nc\n```\n", 240.0, NULL);
+        yamd_canvas clipped;
+
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+            code_bg = yamd_theme_color(&theme, YAMD_THEME_CODE_BACKGROUND);
+            YAMD_CHECK_INT(yamd_canvas_init(&clipped, 240, 60), 0);
+            yamd_render_options_init(&options);
+            options.width = 240.0;
+            /* The paragraph is 25.6 tall, then 12 points of space: the code
+             * block starts at 37.6. Put the origin there: the first row of the
+             * canvas is the first row of the block. */
+            options.origin_y = 37.6;
+            options.viewport = 30.0;
+            YAMD_CHECK_INT(yamd_render_draw(&theme, doc, NULL, &options, &clipped), 0);
+            YAMD_CHECK(pixel_is(&clipped, 5, 0, code_bg));
+            YAMD_CHECK(count_color(&clipped, 0, 0, 240, 60, code_bg) > 0);
+            yamd_canvas_free(&clipped);
+
+            /* A viewport that ends above the block paints none of it. */
+            YAMD_CHECK_INT(yamd_canvas_init(&clipped, 240, 60), 0);
+            options.origin_y = 0.0;
+            options.viewport = 20.0;
+            YAMD_CHECK_INT(yamd_render_draw(&theme, doc, NULL, &options, &clipped), 0);
+            YAMD_CHECK_INT(count_color(&clipped, 0, 0, 240, 60, code_bg), 0);
+            yamd_canvas_free(&clipped);
+            yamd_box_free(doc);
+        }
+    }
+
+    /* --- A translucent fill blends, and the direction is observable. -------- */
+    {
+        yamd_canvas blend;
+        yamd_rgba black = {0, 0, 0, 64};
+        yamd_rgba white = {255, 255, 255, 255};
+
+        YAMD_CHECK_INT(yamd_canvas_init(&blend, 20, 20), 0);
+        yamd_canvas_clear(&blend, white);
+        yamd_canvas_fill(&blend, 0.0, 0.0, 20.0, 20.0, black);
+        /* 64/255 of black over white is (255 * 191 + 127) / 255 = 191. A blend
+         * that weighed the destination by the source alpha instead puts 64
+         * there, so the two answers are 127 apart - not a rounding difference a
+         * tolerance could hide. */
+        YAMD_CHECK_INT(yamd_canvas_at(&blend, 5, 5).r, 191);
+        YAMD_CHECK_INT(yamd_canvas_at(&blend, 5, 5).a, 255);
+        yamd_canvas_free(&blend);
+    }
+
+    /* --- Missing input is refused, not crashed into. ------------------------ */
+    YAMD_CHECK_INT(yamd_canvas_init(&canvas, 0, 10), -1);
+    YAMD_CHECK_INT(yamd_canvas_init(&canvas, 10, -1), -1);
+    yamd_canvas_free(&canvas);
+    YAMD_CHECK_INT(yamd_render_draw(&light, NULL, NULL, NULL, &canvas), -1);
+    {
+        /* A canvas that failed to initialise has no pixels; a renderer that
+         * trusted its caller would write through a NULL row here. */
+        yamd_box dummy;
+        memset(&dummy, 0, sizeof dummy);
+        YAMD_CHECK_INT(yamd_render_draw(&light, &dummy, NULL, NULL, &canvas), -1);
+    }
+    YAMD_CHECK_INT(yamd_canvas_at(&canvas, 0, 0).a, 0);
+    YAMD_CHECK_INT(yamd_canvas_at(NULL, 0, 0).a, 0);
+    YAMD_CHECK_INT(yamd_canvas_image(&canvas, NULL, 1, 1, 0, 0, 1, 1), -1);
+    YAMD_CHECK_INT(yamd_canvas_image(NULL, NULL, 1, 1, 0, 0, 1, 1), -1);
+}
+
+static const yamd_test_case k_cases[] = {
+    { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
+      case_render_canvas }
+};
+
+const yamd_test_suite yamd_suite_render = { "render", k_cases,
+                                            (int)(sizeof k_cases / sizeof k_cases[0]) };

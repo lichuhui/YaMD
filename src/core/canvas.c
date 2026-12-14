@@ -1,0 +1,168 @@
+#include "core/canvas.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int canvas_pixel_index(const yamd_canvas *canvas, int x, int y) {
+    return (y * canvas->width + x) * 4;
+}
+
+/* Nearest whole pixel: block surfaces are point coordinates, and a 25.6-point
+ * block that painted 25 rows would leave a hairline of the page showing between
+ * consecutive blocks. */
+static int canvas_round(double v) {
+    return (int)floor(v + 0.5);
+}
+
+/* Source-over with straight alpha, in integers. `cov` is the coverage of a
+ * glyph sample (0..255) and is folded into the source alpha, so a fill and a
+ * glyph edge take the same path - a second compositing rule for antialiasing is
+ * where the two would drift apart. */
+static void canvas_blend(yamd_canvas *canvas, int x, int y, yamd_rgba src, unsigned cov) {
+    unsigned char *p;
+    unsigned sa, da, dst_weight, out_a;
+
+    if (!canvas || !canvas->pixels) return;
+    if (x < 0 || y < 0 || x >= canvas->width || y >= canvas->height) return;
+    if (cov == 0 || src.a == 0) return;
+    p = canvas->pixels + canvas_pixel_index(canvas, x, y);
+    if (cov >= 255 && src.a == 255) {
+        p[0] = src.r;
+        p[1] = src.g;
+        p[2] = src.b;
+        p[3] = 255;
+        return;
+    }
+    sa = (unsigned)src.a * cov / 255u;
+    if (sa == 0) return;
+    da = p[3];
+    dst_weight = da * (255u - sa) / 255u;
+    out_a = sa + dst_weight;
+    if (out_a == 0) {
+        p[0] = 0;
+        p[1] = 0;
+        p[2] = 0;
+        p[3] = 0;
+        return;
+    }
+    p[0] = (unsigned char)(((unsigned)src.r * sa + (unsigned)p[0] * dst_weight + out_a / 2u) / out_a);
+    p[1] = (unsigned char)(((unsigned)src.g * sa + (unsigned)p[1] * dst_weight + out_a / 2u) / out_a);
+    p[2] = (unsigned char)(((unsigned)src.b * sa + (unsigned)p[2] * dst_weight + out_a / 2u) / out_a);
+    p[3] = (unsigned char)out_a;
+}
+
+int yamd_canvas_init(yamd_canvas *canvas, int width, int height) {
+    size_t bytes;
+
+    if (!canvas) return -1;
+    canvas->width = 0;
+    canvas->height = 0;
+    canvas->pixels = NULL;
+    if (width <= 0 || height <= 0) return -1;
+    bytes = (size_t)width * (size_t)height * 4u;
+    canvas->pixels = (unsigned char *)calloc(bytes, 1u);
+    if (!canvas->pixels) return -1;
+    canvas->width = width;
+    canvas->height = height;
+    return 0;
+}
+
+void yamd_canvas_free(yamd_canvas *canvas) {
+    if (!canvas) return;
+    free(canvas->pixels);
+    canvas->pixels = NULL;
+    canvas->width = 0;
+    canvas->height = 0;
+}
+
+void yamd_canvas_clear(yamd_canvas *canvas, yamd_rgba color) {
+    size_t i, count;
+
+    if (!canvas || !canvas->pixels) return;
+    count = (size_t)canvas->width * (size_t)canvas->height;
+    for (i = 0; i < count; i++) {
+        unsigned char *p = canvas->pixels + i * 4u;
+        p[0] = color.r;
+        p[1] = color.g;
+        p[2] = color.b;
+        p[3] = color.a;
+    }
+}
+
+void yamd_canvas_fill(yamd_canvas *canvas, double x, double y, double w, double h, yamd_rgba color) {
+    int x0, y0, x1, y1, px, py;
+
+    if (!canvas || !canvas->pixels) return;
+    if (!(w > 0.0) || !(h > 0.0)) return;
+    x0 = canvas_round(x);
+    y0 = canvas_round(y);
+    x1 = canvas_round(x + w);
+    y1 = canvas_round(y + h);
+    if (x1 <= x0) x1 = x0 + 1; /* a sub-pixel rule still paints one column */
+    if (y1 <= y0) y1 = y0 + 1;
+    for (py = y0; py < y1; py++) {
+        for (px = x0; px < x1; px++) canvas_blend(canvas, px, py, color, 255u);
+    }
+}
+
+void yamd_canvas_glyph(yamd_canvas *canvas, const yamd_bitmap *coverage, double x, double y,
+                       yamd_rgba color) {
+    int ox, oy, px, py;
+
+    if (!canvas || !coverage || !coverage->pixels) return;
+    ox = canvas_round(x);
+    oy = canvas_round(y);
+    for (py = 0; py < coverage->height; py++) {
+        for (px = 0; px < coverage->width; px++) {
+            unsigned cov = yamd_bitmap_at(coverage, px, py);
+            if (cov) canvas_blend(canvas, ox + px, oy + py, color, cov);
+        }
+    }
+}
+
+int yamd_canvas_image(yamd_canvas *canvas, const unsigned char *rgba, int iw, int ih, double x,
+                      double y, double w, double h) {
+    int x0, y0, x1, y1, dw, dh, px, py;
+
+    if (!canvas || !canvas->pixels || !rgba) return -1;
+    if (iw <= 0 || ih <= 0 || !(w > 0.0) || !(h > 0.0)) return -1;
+    x0 = canvas_round(x);
+    y0 = canvas_round(y);
+    x1 = canvas_round(x + w);
+    y1 = canvas_round(y + h);
+    dw = x1 - x0;
+    dh = y1 - y0;
+    if (dw <= 0 || dh <= 0) return -1;
+    /* Nearest neighbour, integer arithmetic: sx = dx * iw / dw. A smooth filter
+     * would make the snapshot depend on the sampling phase, and the first job of
+     * an image in a reading view is to look like itself at 1:1. */
+    for (py = 0; py < dh; py++) {
+        int sy = py * ih / dh;
+        for (px = 0; px < dw; px++) {
+            int sx = px * iw / dw;
+            const unsigned char *src = rgba + ((size_t)sy * (size_t)iw + (size_t)sx) * 4u;
+            yamd_rgba color;
+            color.r = src[0];
+            color.g = src[1];
+            color.b = src[2];
+            color.a = src[3];
+            canvas_blend(canvas, x0 + px, y0 + py, color, 255u);
+        }
+    }
+    return 0;
+}
+
+yamd_rgba yamd_canvas_at(const yamd_canvas *canvas, int x, int y) {
+    yamd_rgba none = {0, 0, 0, 0};
+    const unsigned char *p;
+
+    if (!canvas || !canvas->pixels) return none;
+    if (x < 0 || y < 0 || x >= canvas->width || y >= canvas->height) return none;
+    p = canvas->pixels + canvas_pixel_index(canvas, x, y);
+    none.r = p[0];
+    none.g = p[1];
+    none.b = p[2];
+    none.a = p[3];
+    return none;
+}

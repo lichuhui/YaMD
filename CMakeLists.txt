@@ -116,6 +116,8 @@ add_library(yamd_core STATIC
     src/core/raster.c
     src/core/png.c
     src/core/theme.c
+    src/core/canvas.c
+    src/core/render.c
     src/core/math.c
     src/core/diag.c
     src/support/arena.c

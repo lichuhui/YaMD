@@ -1,0 +1,197 @@
+#include "core/render.h"
+
+#include "core/font.h"
+#include "core/font_chain.h"
+#include "core/grapheme.h"
+#include "core/raster.h"
+#include "core/utf8.h"
+
+#include <string.h>
+
+/* The quote's left bar. Four points: wide enough to read as a rule at 100% and
+ * still narrower than the 24-point indent the layout reserves for it, so the
+ * bar never touches the text it marks. */
+#define REN_QUOTE_BAR 4.0
+/* Table and cell edges are one point, same as a thematic break. */
+#define REN_LINE 1.0
+
+typedef struct render_ctx {
+    const yamd_theme *theme;
+    const yamd_font_chain *fonts;
+    const yamd_render_options *options;
+    yamd_canvas *canvas;
+    double scale;
+    /* Canvas row 0 is document y = origin_y: the same number the clip uses, so
+     * "visible" and "where it lands" cannot disagree. */
+    double origin_y;
+} render_ctx;
+
+static int ren_visible(const render_ctx *ctx, double top, double height) {
+    double origin = ctx->options->origin_y;
+    if (ctx->options->viewport <= 0.0) return 1;
+    return top + height > origin && top < origin + ctx->options->viewport;
+}
+
+static void ren_fill(const render_ctx *ctx, double x, double y, double w, double h,
+                     yamd_rgba color) {
+    if (color.a == 0) return;
+    yamd_canvas_fill(ctx->canvas, x * ctx->scale, (y - ctx->origin_y) * ctx->scale,
+                     w * ctx->scale, h * ctx->scale, color);
+}
+
+/* One run of text: the pen walks the same per-character advance the layout
+ * summed, and each glyph is rasterized at `size * scale` and placed so its
+ * origin lands on the pen and the baseline. A cluster is drawn once, from its
+ * base character, because that is the advance the layout charged for it - drawing
+ * the combining marks separately would shift the rest of the line to the right
+ * of the boxes that were already measured. */
+static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double ay,
+                         yamd_theme_place place) {
+    const char *text = run->text;
+    size_t len, at = 0;
+    double pen = ax;
+    double size = run->size > 0.0 ? run->size : run->h;
+    double baseline = ay + run->baseline;
+    yamd_rgba ink = yamd_theme_foreground(ctx->theme, run, place);
+
+    if (!text || !ctx->fonts || size <= 0.0) return;
+    len = strlen(text);
+    while (at < len) {
+        uint32_t cp = 0;
+        int bytes = yamd_utf8_decode(text, len, at, &cp);
+        size_t next;
+        const yamd_face *face = NULL;
+        uint32_t gid = 0;
+
+        if (bytes <= 0) bytes = 1;
+        next = yamd_grapheme_next(text, len, at);
+        if (next <= at) next = at + (size_t)bytes;
+        if (yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
+            yamd_bitmap coverage;
+            double origin_x = 0.0;
+            double origin_y = 0.0;
+            if (yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &origin_x,
+                                  &origin_y) == 0) {
+                yamd_canvas_glyph(ctx->canvas, &coverage, pen * ctx->scale - origin_x,
+                                  (baseline - ctx->origin_y) * ctx->scale - origin_y, ink);
+                yamd_bitmap_free(&coverage);
+            }
+        }
+        pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);
+        at = next;
+    }
+}
+
+static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay) {
+    const unsigned char *rgba = NULL;
+    int width = 0;
+    int height = 0;
+
+    if (!ctx->options->image_pixels || !box->text) return;
+    if (ctx->options->image_pixels(ctx->options->image_ctx, box->text, strlen(box->text), &rgba,
+                                   &width, &height) != 0) {
+        return;
+    }
+    yamd_canvas_image(ctx->canvas, rgba, width, height, ax * ctx->scale,
+                      (ay - ctx->origin_y) * ctx->scale, box->w * ctx->scale,
+                      box->h * ctx->scale);
+}
+
+/* A surface the block owns. Only the three that mean something as a rectangle
+ * are painted here; everything else shows the page.
+ *
+ * `avail` is the right edge of the container, in the same coordinates as `ax`:
+ * a code block's own width is its longest line (it never wraps), so painting
+ * only that would leave a short block with a short background patch. The
+ * surface spans the block's column instead - the box still decides where the
+ * patch starts and how tall it is. */
+static void ren_block_surface(render_ctx *ctx, const yamd_box *box, double ax, double ay,
+                              double avail, yamd_theme_place place) {
+    switch (box->role) {
+    case YAMD_BOX_ROLE_CODE:
+    case YAMD_BOX_ROLE_TABLE_HEAD:
+        ren_fill(ctx, ax, ay, avail - ax, box->h,
+                 yamd_theme_background(ctx->theme, box, place));
+        break;
+    case YAMD_BOX_ROLE_QUOTE:
+        ren_fill(ctx, ax, ay, REN_QUOTE_BAR, box->h,
+                 yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BAR));
+        break;
+    case YAMD_BOX_ROLE_RULE:
+        ren_fill(ctx, ax, ay, box->w, box->h, yamd_theme_color(ctx->theme, YAMD_THEME_RULE));
+        break;
+    case YAMD_BOX_ROLE_TABLE_CELL: {
+        /* The right and bottom edges, drawn inside the cell: a grid line belongs
+         * to the cell that ends at it, so every interior line is painted once. */
+        yamd_rgba border = yamd_theme_color(ctx->theme, YAMD_THEME_TABLE_BORDER);
+        ren_fill(ctx, ax + box->w - REN_LINE, ay, REN_LINE, box->h, border);
+        ren_fill(ctx, ax, ay + box->h - REN_LINE, box->w, REN_LINE, border);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
+                     yamd_theme_place place, double avail) {
+    const yamd_box *child;
+    double ax, ay;
+    yamd_theme_place inner;
+
+    if (!box) return;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (!ren_visible(ctx, ay, box->h)) return;
+    inner = yamd_theme_place_child(place, box);
+
+    ren_block_surface(ctx, box, ax, ay, avail, place);
+
+    if (box->type == YAMD_BOX_RUN) {
+        yamd_rgba surface = yamd_theme_background(ctx->theme, box, inner);
+        if (surface.a != 0) ren_fill(ctx, ax, ay, box->w, box->h, surface);
+        if (ctx->options->draw_text) ren_run_text(ctx, box, ax, ay, inner);
+    } else if (box->type == YAMD_BOX_IMAGE) {
+        ren_image(ctx, box, ax, ay);
+    }
+
+    /* The container's right edge, in `box`'s own coordinates: a child's surface
+     * may reach it but not past it. */
+    for (child = box->first_child; child; child = child->next) {
+        ren_walk(ctx, child, ax, ay, inner, avail - box->x);
+    }
+}
+
+void yamd_render_options_init(yamd_render_options *options) {
+    if (!options) return;
+    memset(options, 0, sizeof *options);
+    options->scale = 1.0;
+    options->draw_text = 1;
+}
+
+int yamd_render_draw(const yamd_theme *theme, const yamd_box *column,
+                     const struct yamd_font_chain *fonts, const yamd_render_options *options,
+                     yamd_canvas *canvas) {
+    render_ctx ctx;
+    yamd_render_options defaults;
+
+    if (!theme || !column || !canvas || !canvas->pixels) return -1;
+    if (!options) {
+        yamd_render_options_init(&defaults);
+        options = &defaults;
+    }
+    if (options->scale <= 0.0) return -1;
+    ctx.theme = theme;
+    ctx.fonts = fonts;
+    ctx.options = options;
+    ctx.canvas = canvas;
+    ctx.scale = options->scale;
+    ctx.origin_y = options->origin_y;
+
+    /* The page is a replacement, not a layer: whatever was on the canvas is not
+     * this document. */
+    yamd_canvas_clear(canvas, yamd_theme_color(theme, YAMD_THEME_BACKGROUND));
+    ren_walk(&ctx, column, 0.0, 0.0, YAMD_PLACE_BODY,
+             options->width > 0.0 ? options->width : column->w);
+    return 0;
+}

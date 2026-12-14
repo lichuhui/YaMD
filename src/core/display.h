@@ -77,6 +77,11 @@ struct yamd_box {
     /* Structural kind of a document box; YAMD_BOX_ROLE_NONE for the math and
      * diagram boxes, which are drawn by their own kernels. */
     yamd_box_role role;
+    /* The font size a run was laid out with, in points (0 for boxes that hold
+     * no text). `h` is the content height of a run - ascent plus descent - which
+     * is 1 em only for a face whose ascent and descent add up to the em; the
+     * renderer needs the size itself to place glyphs, so it is kept. */
+    double size;
     int rows;
     int cols;
     yamd_box *first_child;
