@@ -380,11 +380,14 @@ static void case_window_wheel(void) {
 
     cx = app.shell.canvas_x + app.shell.canvas_w * 0.5f;
     cy = app.shell.canvas_y + app.shell.canvas_h * 0.5f;
-    /* One notch forward: the wheel turned away from the reader, which the
-     * platforms report as CUI's positive `dy` (WM_MOUSEWHEEL's positive delta,
-     * GLFW's positive yoffset), and the document moves forward. */
+    /* One notch forward: the wheel turned *toward* the reader, which every
+     * platform reports as a negative delta (WM_MOUSEWHEEL's negative zDelta,
+     * X11's Button5, GLFW's negative yoffset) and which every reader expects to
+     * move the document forward. The sign here is not this case's opinion: it
+     * is what the backends send, and CUI's own editor writes `sy -= dy * line`
+     * against the same number. */
     cui_input_mouse_move(yamd_ui_ctx(ui), cx, cy);
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -398,10 +401,10 @@ static void case_window_wheel(void) {
                        app.shell.canvas_w, app.shell.canvas_h, line, before);
     }
 
-    /* One notch back returns to the top. This is the check that holds the sign
-     * to the wheel's: a route that always adds three lines passes the check
-     * above and fails here. */
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    /* One notch back (away from the reader) returns to the top. This is the
+     * check that holds the sign to the wheel's: a route that always adds three
+     * lines passes the check above and fails here. */
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -413,7 +416,7 @@ static void case_window_wheel(void) {
     if (outside > 599.0f) outside = 599.0f;
     after = yamd_doc_view_scroll_y(&app.shell.view);
     cui_input_mouse_move(yamd_ui_ctx(ui), cx, outside);
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -487,8 +490,9 @@ static void case_source_wheel(void) {
     cx = app.shell.canvas_x + app.shell.canvas_w * 0.5f;
     cy = app.shell.canvas_y + app.shell.canvas_h * 0.5f;
     cui_input_mouse_move(yamd_ui_ctx(ui), cx, cy);
-    /* One notch forward: three lines up and out of the top. */
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
+    /* One notch forward (the wheel toward the reader, a negative delta): three
+     * lines up and out of the top. */
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -499,12 +503,12 @@ static void case_source_wheel(void) {
 
     /* A notch back returns to the top, and a second one there does not push the
      * offset below zero: both ends are clamped where the wheel asked. */
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
     YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0, 0.5);
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -513,7 +517,7 @@ static void case_source_wheel(void) {
     /* Far past the end in one frame: the offset stops with the last line on the
      * bottom edge, and the caret - still on line 1 - is left off screen instead
      * of dragging the view back. */
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 100.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -100.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -524,7 +528,7 @@ static void case_source_wheel(void) {
     YAMD_CHECK(last_y + step <= app.shell.canvas_h + 0.5f);
     YAMD_CHECK(app.shell.editor.caret_y < 0.0f);
     before = app.shell.editor.scroll_y;
-    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, 1.0f);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -651,7 +655,7 @@ static void case_real_window_wheel(void) {
     cx = u.app.shell.canvas_x + u.app.shell.canvas_w * 0.5f;
     cy = u.app.shell.canvas_y + u.app.shell.canvas_h * 0.5f;
     cui_input_mouse_move(cui_app_ui(win), cx, cy);
-    if (!post_wheel(cui_app_native_window(win), 120)) {
+    if (!post_wheel(cui_app_native_window(win), -120)) {
         yamd_test_note("no native wheel message on this platform");
         yamd_app_free(&u.app);
         yamd_ui_destroy(u.ui);
@@ -682,7 +686,9 @@ static void case_real_window_wheel(void) {
     YAMD_CHECK_NEAR(u.app.shell.editor.scroll_y, 0.0, 0.01);
 
     step = u.app.shell.editor.font_size * u.app.shell.editor.line_height;
-    YAMD_CHECK(post_wheel(cui_app_native_window(win), 120));
+    /* A negative zDelta is the wheel toward the reader, which reads forward -
+     * the same message a mouse sends when its owner wants the next screen. */
+    YAMD_CHECK(post_wheel(cui_app_native_window(win), -120));
     ran = yamd_fixture_window_step(win, 1, build_real_wheel_frame, &u);
     YAMD_CHECK_INT(ran, 1);
     after = u.app.shell.editor.scroll_y;
@@ -698,6 +704,232 @@ static void case_real_window_wheel(void) {
     cui_app_destroy(win);
 }
 
+/* TC-SHELL-013: the window's accelerators. The hard part is not the key test,
+ * it is that the canvas must *not* take the key: the capture runs in front of
+ * CUI's own input handling, so a key it takes is a key no shortcut can see. */
+static void case_shortcuts(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char dir[512], path[600];
+    FILE *f;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/keys.md", dir);
+    f = fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (f) {
+        fputs("# hello\n", f);
+        fclose(f);
+    }
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(app.shell.render, 1);
+
+    /* Ctrl+/: the view switches, and the canvas never saw the key. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_SLASH, true, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SOURCE_MODE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(app.shell.render, 0);
+
+    /* And back, with the same key, from the source view. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_SLASH, true, CUI_MOD_PRIMARY);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SOURCE_MODE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(app.shell.render, 1);
+
+    /* A plain key with no modifier is the editor's: the filter must not hand
+     * every key to CUI just because some keys are accelerators. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_SLASH, true, 0);
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 1);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NONE);
+
+    /* Ctrl+S writes the file. The command comes out of the frame the way main.c
+     * applies it: the frame returns it, the app runs it. */
+    YAMD_CHECK(yamd_editor_text(&app.doc, "x", 1));
+    YAMD_CHECK(app.doc.modified != 0);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_S, true, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SAVE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* Ctrl+B is not an accelerator: the canvas keeps it, queues it once, and the
+     * route hands it back to CUI (nothing binds it) - so the queue drains and the
+     * document did not change. */
+    {
+        size_t before = app.doc.len;
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_B, true, CUI_MOD_PRIMARY);
+        YAMD_CHECK_INT(yamd_ui_pending_events(ui), 1);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+        YAMD_CHECK_INT((int)app.doc.len, (int)before);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-SHELL-014: a click in the document places the caret. The click goes in
+ * through the platform entry points, so CUI is the one that decides it happened
+ * - the shell only reads the position CUI reports. */
+static void case_click_caret(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char text[1024];
+    size_t used;
+    size_t want, here;
+    double x = 0.0, y = 0.0, h = 0.0;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    /* Tall enough to scroll: the click's scroll arithmetic is half of what this
+     * case is about, and a document shorter than the canvas has none. */
+    used = (size_t)snprintf(text, sizeof text, "hello world\n\nsecond paragraph here\n\n");
+    while (used < sizeof text - 32) {
+        int n = snprintf(text + used, sizeof text - used, "filler line %u\n\n",
+                         (unsigned)(used % 1000));
+        if (n <= 0) break;
+        used += (size_t)n;
+    }
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, used), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(app.shell.render, 1);
+    YAMD_CHECK(app.shell.canvas_w > 100.0f);
+
+    /* Click on the caret position of offset 6 and get offset 6 back: the two
+     * directions are inverses, so this is a round trip, not a magic number. */
+    want = 6;
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, want, &x, &y, &h), 0);
+    {
+        float wx = app.shell.canvas_x + (float)x;
+        float wy = app.shell.canvas_y + (float)(y - yamd_doc_view_scroll_y(&app.shell.view) + h * 0.5);
+        cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    if (app.doc.caret != want)
+        yamd_test_note("click at %.1f,%.1f (canvas %.0f,%.0f) gave offset %u, wanted %u", x, y,
+                       app.shell.canvas_x, app.shell.canvas_y, (unsigned)app.doc.caret,
+                       (unsigned)want);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)want);
+
+    /* The second paragraph: a click there must not land in the first one. */
+    want = strlen("hello world\n\n") + 3;
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, want, &x, &y, &h), 0);
+    {
+        float wx = app.shell.canvas_x + (float)x;
+        float wy = app.shell.canvas_y + (float)(y - yamd_doc_view_scroll_y(&app.shell.view) + h * 0.5);
+        cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT((int)app.doc.caret, (int)want);
+
+    /* Left of the text: the first byte of that paragraph. */
+    {
+        float wx = app.shell.canvas_x + 2.0f;
+        float wy = app.shell.canvas_y + (float)(y - yamd_doc_view_scroll_y(&app.shell.view) + h * 0.5);
+        cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    here = (size_t)(strlen("hello world\n\n"));
+    YAMD_CHECK_INT((int)app.doc.caret, (int)here);
+
+    /* Scrolled: the click is reported in canvas points, the caret lives in
+     * document points, so the offset has to be added back exactly once. A click
+     * that forgot the scroll would land a screenful of text away. */
+    {
+        size_t want2 = 0, probe;
+        double x2 = 0.0, y2 = 0.0, h2 = 0.0;
+        double scroll;
+        yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, -1.0f);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) > 0.0);
+        scroll = yamd_doc_view_scroll_y(&app.shell.view);
+        /* Any offset comfortably inside the viewport will do, as long as it has
+         * a point of its own: at a wrap and around a blank line two bytes are
+         * drawn at one place, and a click there may name either of them
+         * (TC-WYS-024 says why). The case does not have to know which line is
+         * where - only that the answer is exact. */
+        for (probe = here; probe + 1 < app.doc.len; probe++) {
+            double px = 0.0, py = 0.0, ph = 0.0, qx = 0.0, qy = 0.0, qh = 0.0;
+            double rx = 0.0, ry = 0.0, rh = 0.0;
+            if (yamd_doc_view_caret(&app.shell.view, probe, &px, &py, &ph) != 0) continue;
+            if (py - scroll <= 20.0 || py - scroll + ph >= (double)app.shell.canvas_h - 20.0)
+                continue;
+            if (yamd_doc_view_caret(&app.shell.view, probe + 1, &qx, &qy, &qh) == 0 &&
+                qx == px && qy == py)
+                continue;
+            if (probe > 0 && yamd_doc_view_caret(&app.shell.view, probe - 1, &rx, &ry, &rh) == 0 &&
+                rx == px && ry == py)
+                continue;
+            want2 = probe;
+            break;
+        }
+        YAMD_CHECK(want2 != 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, want2, &x2, &y2, &h2), 0);
+        {
+            float wx = app.shell.canvas_x + (float)x2;
+            float wy = app.shell.canvas_y + (float)(y2 - yamd_doc_view_scroll_y(&app.shell.view) +
+                                                    h2 * 0.5);
+            cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+            cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+            cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+            yamd_ui_begin(ui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, ui);
+            yamd_ui_end(ui);
+        }
+        if (app.doc.caret != want2)
+            yamd_test_note("scrolled click: wanted %u of %u, got %u", (unsigned)want2,
+                           (unsigned)app.doc.len, (unsigned)app.doc.caret);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)want2);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -710,7 +942,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-009", "窗口按键：一次按下是一个入队事件，CUI 没有看到它", 3, case_window_key },
     { "TC-SHELL-010", "窗口滚轮：画布上的一档进队列并滚动文档，状态栏上的不动文档", 3, case_window_wheel },
     { "TC-SHELL-011", "窗口滚轮：默认视图（源码）滚得动，两端钳住，光标移动才跟随", 3, case_source_wheel },
-    { "TC-SHELL-012", "真窗口滚轮：两种视图各滚一档，且一档只滚一档", 5, case_real_window_wheel }
+    { "TC-SHELL-012", "真窗口滚轮：两种视图各滚一档，且一档只滚一档", 5, case_real_window_wheel },
+    { "TC-SHELL-013", "快捷键：Ctrl+/ 切视图、Ctrl+S 保存，而画布没有吃掉这些键", 5, case_shortcuts },
+    { "TC-SHELL-014", "点击定位：点在文字上光标就到那个字节，点在左边到段落开头", 4, case_click_caret }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -137,6 +137,20 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
  * every line that has none. */
 int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h);
 
+/* The source offset a click at (`x`, `y`) means: the inverse of
+ * yamd_doc_view_caret, in the same points - x from the canvas' left edge, y from
+ * the top of the document (the caller adds its scroll offset).
+ *
+ * Resolved in the order the reader sees it: the visible block whose measured
+ * span holds y, the line in it holding y, the run at x in that line, then the
+ * character boundary nearest x (half a character to the right belongs to the
+ * next one). A click past the end of a short line stays on that line. A click
+ * that lands on no run at all - the space between two blocks - gives the block's
+ * first byte, which is where the reader would start typing anyway.
+ *
+ * Returns 0 with *offset filled, or -1 when there is no index. */
+int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset);
+
 /* The box of a top-level block, or NULL when it is outside the kept range. */
 const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);
 

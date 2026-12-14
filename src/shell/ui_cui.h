@@ -39,6 +39,10 @@ typedef struct yamd_ui_event {
      * Opaque above the adapter; 0 when the event did not come from a window. */
     int raw;
     int ctrl, shift, alt;
+    /* Command on the Mac. Separate from `ctrl` because a window accelerator is
+     * CUI_MOD_PRIMARY (Ctrl here, Command there) and the capture has to leave
+     * that key alone on both platforms. */
+    int super;
     int repeat;
     const char *text;    /* borrowed; valid during the callback */
     size_t text_len;
@@ -130,6 +134,14 @@ int yamd_ui_pending_events(const yamd_ui *ui);
  * submitted canvas with `component_input` set, focused, and not covered by a
  * popup. Pass 0 to stop. Call it with the canvas id after submitting it. */
 void yamd_ui_capture_keys(yamd_ui *ui, uint32_t canvas_id);
+
+/* Asked before a key is captured: return 1 for "the canvas's" (queue it), 0 for
+ * "CUI's" (leave it alone). A key left to CUI is one `cui_key_pressed` reports,
+ * which is the only way a window-wide accelerator can see it - the capture runs
+ * in front of CUI's own input handling, so a key taken here is never a
+ * shortcut. NULL (the default) takes every key the canvas may take. */
+typedef int (*yamd_ui_key_filter_fn)(void *user, const yamd_ui_event *ev);
+void yamd_ui_set_key_filter(yamd_ui *ui, yamd_ui_key_filter_fn fn, void *user);
 
 /* The id to mark the canvas's rectangle with from its paint callback
  * (`cui_wheel_region`), and the id `yamd_ui_take_wheel` takes with. Stable for

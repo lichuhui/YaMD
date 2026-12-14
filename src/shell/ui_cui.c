@@ -21,6 +21,8 @@ struct yamd_ui {
     int width, height;
     float scale;
 
+    yamd_ui_key_filter_fn key_filter;
+    void *key_filter_user;
     yamd_ui_queued queue[YAMD_UI_MAX_EVENTS];
     int queue_count, queue_head;
 
@@ -347,19 +349,26 @@ static bool capture_window_input(cui_ctx *ctx, const cui_input_event *ev, void *
      * that opened over the canvas keeps its own keys. */
     if (!cui_component_has_input(ctx, (cui_id)ui->key_canvas)) return false;
     switch (ev->kind) {
-    case CUI_INPUT_KEY:
+    case CUI_INPUT_KEY: {
+        yamd_ui_event key;
+        memset(&key, 0, sizeof key);
+        key.kind = YAMD_UI_EVENT_KEY;
+        key.key = from_cui_key(ev->key);
+        key.raw = (int)ev->key;
+        set_mods(&key, (ev->mods & CUI_MOD_CTRL) != 0, (ev->mods & CUI_MOD_SHIFT) != 0,
+                 (ev->mods & CUI_MOD_ALT) != 0);
+        key.super = (ev->mods & CUI_MOD_SUPER) != 0;
+        /* A window accelerator is CUI's: `cui_shortcut` reads the key state this
+         * capture would otherwise keep CUI from ever setting. */
+        if (ui->key_filter && !ui->key_filter(ui->key_filter_user, &key)) return false;
         q = next_slot(ui);
         /* A full queue refuses the event rather than losing it: CUI handling it
          * once is better than a key that reaches neither the canvas nor CUI. */
         if (!q) return false;
-        memset(&q->ev, 0, sizeof q->ev);
-        q->ev.kind = YAMD_UI_EVENT_KEY;
-        q->ev.key = from_cui_key(ev->key);
-        q->ev.raw = (int)ev->key;
-        set_mods(&q->ev, (ev->mods & CUI_MOD_CTRL) != 0, (ev->mods & CUI_MOD_SHIFT) != 0,
-                 (ev->mods & CUI_MOD_ALT) != 0);
+        q->ev = key;
         q->text = NULL;
         return true;
+    }
     case CUI_INPUT_TEXT:
         if (!ev->text || !ev->text[0]) return false;
         yamd_ui_push_text(ui, ev->text);
@@ -367,6 +376,12 @@ static bool capture_window_input(cui_ctx *ctx, const cui_input_event *ev, void *
     default:
         return false;
     }
+}
+
+void yamd_ui_set_key_filter(yamd_ui *ui, yamd_ui_key_filter_fn fn, void *user) {
+    if (!ui) return;
+    ui->key_filter = fn;
+    ui->key_filter_user = fn ? user : NULL;
 }
 
 void yamd_ui_capture_keys(yamd_ui *ui, uint32_t canvas_id) {

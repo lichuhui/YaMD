@@ -43,6 +43,11 @@ typedef struct yamd_shell {
     /* What the last frame laid out, for the tests and the report. */
     float canvas_x, canvas_y, canvas_w, canvas_h;
     int frames_built;
+    /* Where the last click landed, in source bytes, for the app to apply: the
+     * frame's document is const, and the caret belongs to the document, so the
+     * shell says where and the app moves it. */
+    size_t click_offset;
+    int click_pending;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

@@ -4,6 +4,7 @@
 #include "core/font.h"
 #include "core/glyph_cache.h"
 #include "core/grapheme.h"
+#include "core/utf8.h"
 #include "core/lazy.h"
 #include "core/md.h"
 #include "core/render.h"
@@ -258,6 +259,27 @@ static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy,
     return NULL;
 }
 
+/* The advance of the first `at` bytes of a run's text, summed the way the
+ * layout summed it: one character advance per cluster, from the cluster's first
+ * code point. Both directions of the mapping go through this function, which is
+ * what makes "click here, get this caret" and "caret here, draw there" agree to
+ * the point rather than approximately. */
+static double run_advance(const yamd_doc_view *view, const yamd_box *run, size_t at) {
+    size_t len = run->text ? strlen(run->text) : 0;
+    size_t i = 0;
+    double size = run->size > 0.0 ? run->size : run->h;
+    double sum = 0.0;
+    while (i < at && i < len) {
+        size_t next = yamd_grapheme_next(run->text, len, i);
+        uint32_t cp = 0;
+        if (next <= i) next = i + 1;
+        if (yamd_utf8_decode(run->text, len, i, &cp) <= 0) cp = 0xFFFD;
+        sum += yamd_font_char_advance(view->fonts, cp, run->style, size);
+        i = next;
+    }
+    return sum;
+}
+
 /* The run whose range is closest to `offset`: what a caret gets when it steps
  * into a marker, which has no run of its own. */
 static const yamd_box *caret_nearest_run(const yamd_box *box, double ox, double oy, size_t offset,
@@ -322,7 +344,8 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
         at = next;
     }
     size = run->size > 0.0 ? run->size : run->h;
-    advance = yamd_font_advance(view->fonts, run->text, at, run->style, size);
+    (void)size;
+    advance = run_advance(view, run, at);
     /* Canvas points from the canvas' left edge: the renderer draws every block
      * at DOC_VIEW_PADDING, so a caret that did not add it would sit in the
      * margin. Y needs no such term - the block's own top is already absolute. */
@@ -333,6 +356,120 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
      * offset - twice the document height at the end of a long one. */
     if (y) *y = ry;
     if (h) *h = rh;
+    return 0;
+}
+
+/* The run nearest a point, and how far away it was. The vertical distance is
+ * measured to the *line* the run sits on, not to the run's own box: a click in
+ * the leading above a line still means that line, and a run on the next line is
+ * a clear loser. */
+typedef struct hit_best {
+    const yamd_box *run;
+    double ax;
+    double distance;
+    int found;
+} hit_best;
+
+static void hit_walk(const yamd_box *box, double ox, double oy, double x, double y, double line_top,
+                     double line_h, hit_best *best) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_LINE) {
+        line_top = ay;
+        line_h = box->h;
+    }
+    if (box->type == YAMD_BOX_RUN && box->text && box->src_end > box->src_start) {
+        double dx = 0.0, dy = 0.0, d;
+        if (x < ax) dx = ax - x;
+        else if (x > ax + box->w) dx = x - (ax + box->w);
+        if (y < line_top) dy = line_top - y;
+        else if (y > line_top + line_h) dy = y - (line_top + line_h);
+        /* A line away is worth more than any horizontal miss: without the
+         * weight, a click past the end of a short line would land on the long
+         * line below it. */
+        d = dy * 1000.0 + dx;
+        if (!best->found || d < best->distance) {
+            best->run = box;
+            best->ax = ax;
+            best->distance = d;
+            best->found = 1;
+        }
+        return;
+    }
+    for (child = box->first_child; child; child = child->next)
+        hit_walk(child, ax, ay, x, y, line_top, line_h, best);
+}
+
+int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
+    int lo = 0, hi = 0, index = -1, i;
+    size_t start = 0, end = 0;
+    const yamd_box *box;
+    hit_best best;
+    double local;
+
+    if (!view || !view->lazy || !offset) return -1;
+    memset(&best, 0, sizeof best);
+
+    /* The blocks the reader can see, which is what a click can reach. Their
+     * heights are measured (the visible range is laid out), so this is exact
+     * geometry - a binary search over estimates would not be. */
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    for (i = lo; i < hi; i++) {
+        double top = yamd_lazy_block_top(view->lazy, i);
+        double h = yamd_lazy_block_height(view->lazy, i);
+        double d = 0.0;
+        if (y < top) d = top - y;
+        else if (y > top + h) d = y - (top + h);
+        if (index < 0 || d < best.distance) {
+            index = i;
+            best.distance = d;
+            if (d == 0.0) break;
+        }
+    }
+    if (index < 0) return -1;
+    /* The block's own start is what a click that lands nowhere better means. */
+    if (yamd_doc_view_block_range(view, index, &start, &end) != 0) return -1;
+    *offset = start;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box) return 0;
+
+    best.distance = 0.0;
+    best.found = 0;
+    local = x - DOC_VIEW_PADDING;
+    hit_walk(box, 0.0, 0.0, local, y, 0.0, 0.0, &best);
+    if (!best.found || !best.run) return 0;
+
+    /* The character boundary nearest the click, in the run's own text: half a
+     * character to the right belongs to the next one, which is the rule every
+     * text field uses. */
+    {
+        const yamd_box *run = best.run;
+        size_t len = strlen(run->text);
+        size_t at = 0, boundary = 0;
+        double prev = 0.0, rel = local - best.ax;
+        while (at < len) {
+            size_t next = yamd_grapheme_next(run->text, len, at);
+            double here;
+            if (next <= at) next = at + 1;
+            here = run_advance(view, run, next);
+            if (rel < (prev + here) / 2.0) break;
+            prev = here;
+            at = next;
+            boundary = next;
+        }
+        *offset = run->src_start + boundary;
+        if (*offset > run->src_end) *offset = run->src_end;
+        if (*offset < start) *offset = start;
+        if (*offset > end) *offset = end;
+    }
     return 0;
 }
 

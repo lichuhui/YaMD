@@ -259,7 +259,9 @@ static void check_frame_time(void) {
 
     for (i = 0; i < PERF_FRAMES; i++) {
         double t0;
-        yamd_ui_push_scroll(ui, 540.0f, 360.0f, 0.0f, 1.0f);
+        /* The wheel toward the reader (a negative delta) reads forward, which
+         * is the direction a frame-timing case wants: new blocks to lay out. */
+        yamd_ui_push_scroll(ui, 540.0f, 360.0f, 0.0f, -1.0f);
         t0 = yamd_clock_system();
         yamd_ui_begin(ui, 1.0f / 60.0f);
         (void)yamd_app_frame(&app, ui);

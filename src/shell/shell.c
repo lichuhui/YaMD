@@ -62,6 +62,54 @@ void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts
     yamd_doc_view_set_fonts(&shell->view, fonts);
 }
 
+/* The window's accelerators, keyed by the key the window system named and the
+ * modifiers that make it. CUI's `.shortcut` on a menu item is a *label* -
+ * nothing reads it for a binding - so a window that wants Ctrl+S to save has to
+ * look for the key itself, and this table is that look-up. The menu prints the
+ * same label beside the same command, which is as much as one table can keep in
+ * step without generating the other.
+ *
+ * Only commands that exist are listed: a shortcut for a greyed-out item would
+ * either do nothing (a lie) or report "arrives in a later milestone" (worse).
+ * The modifier is always the primary one (Ctrl here, Command on the Mac), which
+ * is why there is no field for it - a table that spelled it on every row would
+ * have three chances to disagree with itself. */
+static const struct {
+    int shift;
+    cui_key key;
+    yamd_shell_command command;
+} k_shortcuts[] = {
+    { 0, CUI_KEY_S, YAMD_CMD_SAVE },
+    { 1, CUI_KEY_S, YAMD_CMD_SAVE_AS },
+    { 0, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE }
+};
+
+/* Is this key an accelerator? Asked by the capture before it takes a key: an
+ * accelerator left to CUI is one `cui_key_pressed` reports, which is the only
+ * way the frame below can see it. */
+static int shell_wants_key(void *user, const yamd_ui_event *ev) {
+    size_t i;
+    (void)user;
+    if (!ev || ev->kind != YAMD_UI_EVENT_KEY || !(ev->ctrl || ev->super) || ev->alt) return 1;
+    for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
+        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].shift == (ev->shift != 0))
+            return 0;
+    }
+    return 1;
+}
+
+/* The accelerator this frame, if any. The key is read from CUI's own state (the
+ * capture left it there), so this is the same `cui_shortcut` a popup uses. */
+static yamd_shell_command take_shortcut(yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    size_t i;
+    for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
+        int mods = CUI_MOD_PRIMARY | (k_shortcuts[i].shift ? CUI_MOD_SHIFT : 0);
+        if (cui_shortcut(ctx, mods, k_shortcuts[i].key)) return k_shortcuts[i].command;
+    }
+    return YAMD_CMD_NONE;
+}
+
 /* The menu bar from docs/03 §3.7: the M0 slice is File, Edit, View and Help.
  * The full command table arrives in M10 (docs/06 §6.5.11), which builds these
  * same menus from it. */
@@ -173,6 +221,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     yamd_shell_command chosen;
     yamd_canvas_paint_user paint_user;
     cui_canvas_opts canvas_opts;
+    cui_canvas_result canvas;
     uint32_t canvas_id;
 
     shell->frames_built++;
@@ -200,18 +249,39 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * docs/03 §3.3 says the editing canvas is built. */
     canvas_opts.focusable = true;
     canvas_opts.component_input = true;
-    (void)cui_canvas_ex(ctx, "editor", CUI_FILL, CUI_FILL, paint_document, &paint_user,
-                        sizeof paint_user, &canvas_opts);
+    canvas = cui_canvas_ex(ctx, "editor", CUI_FILL, CUI_FILL, paint_document, &paint_user,
+                           sizeof paint_user, &canvas_opts);
     /* The canvas takes the window's keys from here on: one queued event per
      * press, and the route decides whether it was the canvas's business
      * (docs/04 §4.3, TC-SHELL-009). */
     canvas_id = (uint32_t)cui_last_id(ctx);
+    /* The accelerators have to reach CUI's key state, so the capture is told
+     * which keys are not the canvas's before it takes any. */
+    yamd_ui_set_key_filter(ui, shell_wants_key, shell);
     yamd_ui_capture_keys(ui, canvas_id);
     /* On the first frame the canvas gets the keyboard without a click: a
      * document that is open should be typable, not "click here first". A later
      * frame leaves focus alone, so a click elsewhere is not undone. */
     if (shell->frames_built == 1) cui_request_component_focus(ctx, (cui_id)canvas_id);
 
+    /* A click in the document places the caret. The canvas reports it with the
+     * position it was pressed at, so nothing here guesses where the pointer is;
+     * the rectangle is last frame's, which is the one the click hit. */
+    if (canvas.clicked && shell->render && shell->canvas_w > 0.0f && shell->canvas_h > 0.0f) {
+        size_t offset = 0;
+        /* Canvas-local already: CUI measures the pointer from the rectangle it
+         * hit-tested, which is the one this frame's paint will draw over. */
+        double x = (double)canvas.mouse.x;
+        double y = (double)canvas.mouse.y + yamd_doc_view_scroll_y(&shell->view);
+        if (yamd_doc_view_hit(&shell->view, x, y, &offset) == 0) {
+            shell->click_offset = offset;
+            shell->click_pending = 1;
+        }
+        /* Clicking the document is also asking to type in it. */
+        cui_request_component_focus(ctx, (cui_id)canvas_id);
+    }
+
     build_status_bar(ui, frame->doc);
+    if (chosen == YAMD_CMD_NONE) chosen = take_shortcut(ui);
     return chosen;
 }

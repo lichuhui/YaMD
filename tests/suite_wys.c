@@ -807,9 +807,10 @@ static void case_caret_follow(void) {
     /* A notch, then a frame with no input: the offset stays where the notch put
      * it. A follow that runs every frame would pull it back, because the caret
      * is still where it was. */
-    /* A notch backwards: the caret is at the end, so the view is already as far
-     * down as it goes and a forward notch would have nowhere to travel. */
-    yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, -1.0f);
+    /* A notch backwards (the wheel away from the reader, a positive delta): the
+     * caret is at the end, so the view is already as far down as it goes and a
+     * forward notch would have nowhere to travel. */
+    yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, 1.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
@@ -916,6 +917,68 @@ static void case_caret_pixels(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-024: the two directions are inverses. For every byte of a plain
+ * document, asking where the caret is and then what a click there means must
+ * give that byte back - and a click half a character to the right of a boundary
+ * belongs to the next character, which is the rule every text field uses. */
+/* TC-WYS-024: the two directions are inverses. For every byte of a plain
+ * document, asking where the caret is and then what a click there means must
+ * give that byte back - except where several bytes share one point, which the
+ * renderer does make: a wrap drops the space it broke at, and a blank line has
+ * no glyph at all. There a click may name any of the bytes at that point, so the
+ * case asks two weaker but still falsifiable things: the bytes between the two
+ * answers are whitespace, and the caret of the byte that came back is exactly
+ * where the click was. */
+static void case_click_round_trip(void) {
+    static const char *const docs[] = {
+        "hello world\n",
+        "one line, no wrap\n\nsecond block here\n",
+        "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo pppp qqqq\n"
+    };
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    int d;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (d = 0; d < (int)(sizeof docs / sizeof docs[0]); d++) {
+        yamd_doc_view view;
+        size_t len = strlen(docs[d]), at;
+        int bad = 0;
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, docs[d], len), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 8.0f, 8.0f, 384.0f, 284.0f), 0);
+        for (at = 0; at <= len; at++) {
+            double x = 0.0, y = 0.0, h = 0.0;
+            size_t back = (size_t)-1;
+            int shared = 0;
+            if (yamd_doc_view_caret(&view, at, &x, &y, &h) != 0) continue;
+            if (yamd_doc_view_hit(&view, x, y + h * 0.5, &back) != 0) continue;
+            if (back != at) {
+                size_t lo = at < back ? at : back, hi = at < back ? back : at, k;
+                shared = 1;
+                for (k = lo; k < hi; k++) {
+                    unsigned char c = (unsigned char)docs[d][k];
+                    if (c != ' ' && c != '\n' && c != '\r' && c != '\t') shared = 0;
+                }
+                if (shared) {
+                    double bx = 0.0, by = 0.0, bh = 0.0;
+                    if (yamd_doc_view_caret(&view, back, &bx, &by, &bh) != 0 || bx != x || by != y)
+                        shared = 0;
+                }
+            }
+            if (!shared && back != at) {
+                if (!bad)
+                    yamd_test_note("doc %d: caret of %u is at %.2f,%.2f; clicking there says %u", d,
+                                   (unsigned)at, x, y, (unsigned)back);
+                bad++;
+            }
+        }
+        YAMD_CHECK_INT(bad, 0);
+        yamd_doc_view_free(&view);
+    }
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -924,7 +987,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-020b", "run 的形状：标记不在任何 run 里，代码块与引用也是", 5, case_run_shape },
     { "TC-WYS-021", "光标位置：左边缘、每个字符一个前进量、标记吸附、折行与代码块", 5, case_caret_geometry },
     { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
-    { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels }
+    { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
+    { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

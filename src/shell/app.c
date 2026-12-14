@@ -126,19 +126,20 @@ static int route_input(void *user, const yamd_ui_event *ev) {
         /* One notch is three lines of body text, whichever view is running, and
          * the offset is the canvas's in both (docs/03 §3.2).
          *
-         * The sign is the one a wheel has: CUI calls `dy` positive when the
-         * wheel turns away from the reader, and that moves the document
-         * forward. Both offsets here count forward with a larger number - the
-         * rendered view's is the viewport's top in points, the source view's is
-         * the same - so the delta is added, not subtracted. Getting this
-         * backwards is invisible in a headless case that drives the sign it
-         * expects; it is only wrong under a real wheel. */
+         * The sign is the platform's, and `dy` is the raw wheel delta: positive
+         * when the wheel turns away from the reader (WM_MOUSEWHEEL's positive
+         * zDelta, X11's Button4), and that is "towards the top" everywhere -
+         * CUI's own editor writes `sy -= dy * line`, and the X11 backend sends
+         * +1 for the wheel-up button. Both offsets here count forward with a
+         * larger number (the viewport's top in points), so a positive delta
+         * *subtracts*. A headless case that drives its own sign will happily
+         * agree with either reading; only a real wheel says which is right. */
         const double line = app->shell.render
                                 ? (double)app->shell.view.layout.font_size *
                                       (double)app->shell.view.layout.line_height
                                 : (double)app->shell.editor.font_size *
                                       (double)app->shell.editor.line_height;
-        const double delta = (double)ev->dy * 3.0 * line;
+        const double delta = -(double)ev->dy * 3.0 * line;
         if (app->shell.render) {
             /* The rendered view keeps its own clamped offset and answers -1
              * only when there is no view at all. */
@@ -157,6 +158,15 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     frame.doc = &app->doc;
     frame.title = yamd_app_title(app);
     cmd = yamd_shell_build(&app->shell, ui, &frame);
+    /* A click in the document: the shell says which byte, the document moves the
+     * caret there. The caret belongs to the text, so it is the app that applies
+     * it - `frame.doc` is const so that a view cannot move the caret behind the
+     * app's back, and moving a caret is not an edit, so nothing is marked
+     * modified. */
+    if (app->shell.click_pending) {
+        app->shell.click_pending = 0;
+        app->doc.caret = app->doc.anchor = app->shell.click_offset;
+    }
     yamd_ui_dispatch(ui, route_input, app);
     return cmd;
 }
