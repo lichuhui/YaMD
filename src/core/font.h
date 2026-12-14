@@ -41,6 +41,10 @@ typedef enum yamd_font_style {
 #define YAMD_FONT_STRIKE (1u << 3)
 #define YAMD_FONT_UNDERLINE (1u << 4)
 #define YAMD_FONT_HIGHLIGHT (1u << 5)
+/* A link is a decoration, not a face: the same word in the same font only
+ * changes colour, so putting it here keeps the metric cache from splitting on
+ * it. The theme resolves it to YAMD_THEME_LINK (core/theme.h). */
+#define YAMD_FONT_LINK (1u << 6)
 
 /* Bits that select a different face. */
 #define YAMD_FONT_FACE_MASK (YAMD_FONT_BOLD | YAMD_FONT_ITALIC | YAMD_FONT_MONO)

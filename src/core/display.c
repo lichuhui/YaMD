@@ -106,6 +106,24 @@ const char *yamd_box_type_name(yamd_box_type type) {
     }
 }
 
+const char *yamd_box_role_name(yamd_box_role role) {
+    switch (role) {
+    case YAMD_BOX_ROLE_NONE: return "none";
+    case YAMD_BOX_ROLE_PARAGRAPH: return "paragraph";
+    case YAMD_BOX_ROLE_HEADING: return "heading";
+    case YAMD_BOX_ROLE_QUOTE: return "quote";
+    case YAMD_BOX_ROLE_LIST: return "list";
+    case YAMD_BOX_ROLE_ITEM: return "item";
+    case YAMD_BOX_ROLE_CODE: return "code";
+    case YAMD_BOX_ROLE_TABLE: return "table";
+    case YAMD_BOX_ROLE_TABLE_HEAD: return "table-head";
+    case YAMD_BOX_ROLE_TABLE_ROW: return "table-row";
+    case YAMD_BOX_ROLE_TABLE_CELL: return "table-cell";
+    case YAMD_BOX_ROLE_RULE: return "rule";
+    default: return "?";
+    }
+}
+
 typedef struct snapshot_buf {
     char *data;
     size_t len;
@@ -148,6 +166,12 @@ static void snapshot_walk(const yamd_box *box, snapshot_buf *buf, int depth, dou
     for (i = 0; i < depth; i++) snapshot_append(buf, "  ");
     snapshot_printf(buf, "%s %.1f %.1f %.1f %.1f", yamd_box_type_name(box->type), x, y, box->w,
                     box->h);
+    /* The role is part of the tree, so it is part of the snapshot: two themes
+     * that produced the same geometry but different roles would be a layout
+     * change hiding from a geometry-only comparison. */
+    if (box->role != YAMD_BOX_ROLE_NONE) {
+        snapshot_printf(buf, " [%s]", yamd_box_role_name(box->role));
+    }
     if (box->text) {
         const char *p;
         snapshot_append(buf, " \"");

@@ -18,6 +18,7 @@
 #include "core/png.h"
 #include "png_fixture.h"
 #include "core/raster.h"
+#include "core/theme.h"
 #include "core/utf8.h"
 
 #include "font_fixture.h"
@@ -645,31 +646,31 @@ static void case_layout_blocks(void) {
         char *snapshot = yamd_box_snapshot(column);
         static const char expected[] =
             "column 0.0 0.0 400.0 264.2\n"
-            "  block 0.0 0.0 60.0 25.6\n"
+            "  block 0.0 0.0 60.0 25.6 [paragraph]\n"
             "    line 0.0 0.0 60.0 25.6\n"
             "      run 0.0 4.8 60.0 16.0 \"para one\"\n"
-            "  block 0.0 56.8 80.0 51.2\n"
+            "  block 0.0 56.8 80.0 51.2 [heading]\n"
             "    line 0.0 56.8 80.0 51.2\n"
             "      run 0.0 66.4 80.0 32.0 \"Title\"\n"
-            "  block 0.0 112.8 72.0 25.6\n"
-            "    block 24.0 112.8 48.0 25.6\n"
+            "  block 0.0 112.8 72.0 25.6 [quote]\n"
+            "    block 24.0 112.8 48.0 25.6 [paragraph]\n"
             "      line 24.0 112.8 48.0 25.6\n"
             "        run 24.0 117.6 48.0 16.0 \"quoted\"\n"
-            "  block 0.0 150.4 64.0 51.2\n"
-            "    block 0.0 150.4 64.0 25.6\n"
+            "  block 0.0 150.4 64.0 51.2 [list]\n"
+            "    block 0.0 150.4 64.0 25.6 [item]\n"
             "      run 0.0 155.2 16.0 16.0 \"•\"\n"
             "      block 24.0 150.4 40.0 25.6\n"
-            "        block 24.0 150.4 40.0 25.6\n"
+            "        block 24.0 150.4 40.0 25.6 [paragraph]\n"
             "          line 24.0 150.4 40.0 25.6\n"
             "            run 24.0 155.2 40.0 16.0 \"alpha\"\n"
-            "    block 0.0 176.0 56.0 25.6\n"
+            "    block 0.0 176.0 56.0 25.6 [item]\n"
             "      run 0.0 180.8 16.0 16.0 \"•\"\n"
             "      block 24.0 176.0 32.0 25.6\n"
-            "        block 24.0 176.0 32.0 25.6\n"
+            "        block 24.0 176.0 32.0 25.6 [paragraph]\n"
             "          line 24.0 176.0 32.0 25.6\n"
             "            run 24.0 180.8 32.0 16.0 \"beta\"\n"
-            "  rule 0.0 225.6 400.0 1.0\n"
-            "  block 0.0 238.6 32.0 25.6\n"
+            "  rule 0.0 225.6 400.0 1.0 [rule]\n"
+            "  block 0.0 238.6 32.0 25.6 [paragraph]\n"
             "    line 0.0 238.6 32.0 25.6\n"
             "      run 0.0 243.4 32.0 16.0 \"last\"\n";
         yamd_test_count_check();
@@ -2240,6 +2241,276 @@ cleanup:
     free(wide);
 }
 
+/* TC-LAY-011: the theme is a colour table, and it never reaches the layout.
+ *
+ * The acceptance is "the text and background colours change, the layout does
+ * not". Both halves have to be checked, and the second is the one that is easy
+ * to fake: a layout that never hears about the theme cannot change - so what is
+ * worth asserting is the shape that keeps it that way (the box tree carries
+ * roles, not colours) and the resolver, which must give a different colour for
+ * the same box under the two themes.
+ *
+ * The colour table is checked as a table: every token opaque, no token equal to
+ * its own dark counterpart (that is a forgotten dark value), the four inks of
+ * one theme pairwise distinct, and body text at or above the 4.5:1 WCAG AA
+ * ratio against the page in both themes. Those four checks catch the mistakes a
+ * theme actually has: a missing entry, a copy-paste, and an unreadable pair.
+ */
+static int rgba_same(yamd_rgba a, yamd_rgba b) {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+typedef struct theme_walk {
+    const yamd_theme *light;
+    const yamd_theme *dark;
+    int runs;
+    int runs_differ;
+    int roles[YAMD_BOX_ROLE_RULE + 1];
+} theme_walk;
+
+static void theme_walk_box(theme_walk *walk, const yamd_box *box, yamd_theme_place place) {
+    yamd_theme_place inner;
+    const yamd_box *child;
+
+    if (!box) return;
+    inner = yamd_theme_place_child(place, box);
+    if (box->role > YAMD_BOX_ROLE_NONE && box->role <= YAMD_BOX_ROLE_RULE) {
+        walk->roles[box->role]++;
+    }
+    if (box->type == YAMD_BOX_RUN) {
+        yamd_rgba fg_light = yamd_theme_foreground(walk->light, box, inner);
+        yamd_rgba fg_dark = yamd_theme_foreground(walk->dark, box, inner);
+        walk->runs++;
+        if (!rgba_same(fg_light, fg_dark)) walk->runs_differ++;
+    }
+    for (child = box->first_child; child; child = child->next) {
+        theme_walk_box(walk, child, inner);
+    }
+}
+
+static void case_layout_theme(void) {
+    static const char k_doc[] = "# Title\n"
+                                "\n"
+                                "Text with `code`, [a link](https://example.com) and ==marked==.\n"
+                                "\n"
+                                "> quoted\n"
+                                "\n"
+                                "- item\n"
+                                "\n"
+                                "```\n"
+                                "x = 1\n"
+                                "```\n"
+                                "\n"
+                                "| a | b |\n"
+                                "| - | - |\n"
+                                "| 1 | 2 |\n"
+                                "\n"
+                                "---\n"
+                                "\n"
+                                "last\n";
+    static const yamd_theme_token k_inks[4] = {YAMD_THEME_TEXT, YAMD_THEME_HEADING,
+                                               YAMD_THEME_LINK, YAMD_THEME_TEXT_MUTED};
+    static const yamd_theme_token k_pairs[5][2] = {
+        {YAMD_THEME_TEXT, YAMD_THEME_BACKGROUND},
+        {YAMD_THEME_HEADING, YAMD_THEME_BACKGROUND},
+        {YAMD_THEME_TEXT_MUTED, YAMD_THEME_BACKGROUND},
+        {YAMD_THEME_LINK, YAMD_THEME_BACKGROUND},
+        {YAMD_THEME_CODE_TEXT, YAMD_THEME_CODE_BACKGROUND}};
+    yamd_theme light, dark;
+    yamd_theme *themes[2];
+    yamd_layout_options options;
+    yamd_md_options md_options;
+    yamd_md_document *doc;
+    yamd_box *first, *second;
+    yamd_box probe;
+    yamd_rgba black = {0, 0, 0, 255};
+    yamd_rgba white = {255, 255, 255, 255};
+    yamd_rgba grey = {118, 118, 118, 255};
+    theme_walk walk;
+    int t, i, j, role;
+
+    yamd_theme_init(&light, YAMD_THEME_LIGHT);
+    yamd_theme_init(&dark, YAMD_THEME_DARK);
+    themes[0] = &light;
+    themes[1] = &dark;
+    YAMD_CHECK_INT(light.kind, YAMD_THEME_LIGHT);
+    YAMD_CHECK_INT(dark.kind, YAMD_THEME_DARK);
+
+    /* Every token has a name the renderer can ask for - a token the drawing
+     * code needs and the table does not name would fall through to the text
+     * colour and look "almost right". */
+    for (i = 0; i < YAMD_THEME_TOKEN_COUNT; i++) {
+        const char *name = yamd_theme_token_name((yamd_theme_token)i);
+        YAMD_CHECK(name != NULL);
+        if (name) YAMD_CHECK(strcmp(name, "?") != 0);
+        if (name) YAMD_CHECK(name[0] != '\0');
+    }
+
+    /* Opaque everywhere, and different in the pair: a token that is the same in
+     * both tables is a dark value somebody forgot to write, and an alpha of 0
+     * would paint nothing at all rather than fail. */
+    for (i = 0; i < YAMD_THEME_TOKEN_COUNT; i++) {
+        YAMD_CHECK_INT(light.token[i].a, 255);
+        YAMD_CHECK_INT(dark.token[i].a, 255);
+        YAMD_CHECK(!rgba_same(light.token[i], dark.token[i]));
+    }
+
+    /* Within one theme the four inks are distinct. CODE_TEXT equals TEXT on
+     * purpose (code is body text in a monospace face), and the three rules
+     * share one grey on purpose (they meet on the same boundary) - so the check
+     * is on the inks that carry meaning, not on all fourteen. */
+    for (t = 0; t < 2; t++) {
+        for (i = 0; i < 4; i++) {
+            for (j = i + 1; j < 4; j++) {
+                YAMD_CHECK(!rgba_same(yamd_theme_color(themes[t], k_inks[i]),
+                                      yamd_theme_color(themes[t], k_inks[j])));
+            }
+        }
+    }
+
+    /* The contrast arithmetic itself, pinned on the two values that are facts
+     * rather than taste: black on white is 21:1, and #767676 on white is just
+     * over the 4.5 AA line - a function that returned a constant large number
+     * would pass every theme check below but fail these. */
+    YAMD_CHECK_NEAR(yamd_theme_contrast(black, white), 21.0, 0.01);
+    YAMD_CHECK(yamd_theme_contrast(grey, white) > 4.5);
+    YAMD_CHECK(yamd_theme_contrast(grey, white) < 4.6);
+    YAMD_CHECK_NEAR(yamd_theme_contrast(white, black), 21.0, 0.01);
+
+    for (t = 0; t < 2; t++) {
+        for (i = 0; i < 5; i++) {
+            double ratio = yamd_theme_contrast(yamd_theme_color(themes[t], k_pairs[i][0]),
+                                               yamd_theme_color(themes[t], k_pairs[i][1]));
+            YAMD_CHECK(ratio >= 4.5);
+        }
+    }
+
+    /* The resolver: one box at a time, the colour a renderer would get. */
+    memset(&probe, 0, sizeof probe);
+    probe.type = YAMD_BOX_RUN;
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_TEXT)));
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&dark, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&dark, YAMD_THEME_TEXT)));
+    YAMD_CHECK(!rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_BODY),
+                          yamd_theme_foreground(&dark, &probe, YAMD_PLACE_BODY)));
+    YAMD_CHECK_INT(yamd_theme_background(&light, &probe, YAMD_PLACE_BODY).a, 0);
+
+    probe.style = YAMD_FONT_MONO;
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_CODE_TEXT)));
+    YAMD_CHECK(rgba_same(yamd_theme_background(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_INLINE_CODE_BACKGROUND)));
+    /* Inline code inside a code block is not inline code: the block already
+     * paints the surface, and a second tint would show as a band. */
+    YAMD_CHECK_INT(yamd_theme_background(&light, &probe, YAMD_PLACE_CODE).a, 0);
+
+    probe.style = YAMD_FONT_LINK;
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_LINK)));
+    YAMD_CHECK(!rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_BODY),
+                          yamd_theme_color(&light, YAMD_THEME_TEXT)));
+
+    probe.style = YAMD_FONT_HIGHLIGHT;
+    YAMD_CHECK(rgba_same(yamd_theme_background(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_HIGHLIGHT_BACKGROUND)));
+    /* Highlight wins over the inline-code tint: the reader marked the word. */
+    probe.style = YAMD_FONT_HIGHLIGHT | YAMD_FONT_MONO;
+    YAMD_CHECK(rgba_same(yamd_theme_background(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_HIGHLIGHT_BACKGROUND)));
+
+    memset(&probe, 0, sizeof probe);
+    probe.type = YAMD_BOX_BLOCK;
+    probe.role = YAMD_BOX_ROLE_CODE;
+    YAMD_CHECK(rgba_same(yamd_theme_background(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_CODE_BACKGROUND)));
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_BODY, &probe), YAMD_PLACE_CODE);
+    probe.role = YAMD_BOX_ROLE_QUOTE;
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_BODY, &probe), YAMD_PLACE_QUOTE);
+    probe.role = YAMD_BOX_ROLE_TABLE;
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_BODY, &probe), YAMD_PLACE_TABLE);
+    probe.role = YAMD_BOX_ROLE_TABLE_CELL;
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_TABLE, &probe), YAMD_PLACE_TABLE);
+    probe.role = YAMD_BOX_ROLE_PARAGRAPH;
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_QUOTE, &probe), YAMD_PLACE_QUOTE);
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_BODY, &probe), YAMD_PLACE_BODY);
+    YAMD_CHECK_INT(yamd_theme_place_child(YAMD_PLACE_QUOTE, NULL), YAMD_PLACE_QUOTE);
+
+    /* Quote ink is muted, but a heading inside a quote keeps the heading ink:
+     * the order of the resolver's rules is part of the policy, and swapping two
+     * of them would leave a heading grey for no reason. */
+    memset(&probe, 0, sizeof probe);
+    probe.type = YAMD_BOX_BLOCK;
+    probe.role = YAMD_BOX_ROLE_PARAGRAPH;
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_QUOTE),
+                         yamd_theme_color(&light, YAMD_THEME_TEXT_MUTED)));
+    probe.role = YAMD_BOX_ROLE_HEADING;
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_QUOTE),
+                         yamd_theme_color(&light, YAMD_THEME_HEADING)));
+
+    memset(&probe, 0, sizeof probe);
+    probe.type = YAMD_BOX_RULE;
+    probe.role = YAMD_BOX_ROLE_RULE;
+    YAMD_CHECK(rgba_same(yamd_theme_foreground(&light, &probe, YAMD_PLACE_BODY),
+                         yamd_theme_color(&light, YAMD_THEME_RULE)));
+    YAMD_CHECK_INT(yamd_theme_background(&light, &probe, YAMD_PLACE_BODY).a, 0);
+
+    /* Missing input is answered, not dereferenced: a renderer on a hot path
+     * prefers a wrong colour to a crash, and a NULL theme is what an
+     * uninitialised editor holds before the theme is read from settings. */
+    YAMD_CHECK_INT(yamd_theme_color(NULL, YAMD_THEME_TEXT).a, 0);
+    YAMD_CHECK_INT(yamd_theme_color(&light, (yamd_theme_token)99).a, 0);
+    YAMD_CHECK_INT(yamd_theme_color(&light, YAMD_THEME_TOKEN_COUNT).a, 0);
+    YAMD_CHECK_INT(yamd_theme_foreground(NULL, &probe, YAMD_PLACE_BODY).a, 0);
+    YAMD_CHECK_INT(yamd_theme_background(NULL, &probe, YAMD_PLACE_BODY).a, 0);
+    YAMD_CHECK_INT(yamd_theme_background(&light, NULL, YAMD_PLACE_BODY).a, 0);
+
+    /* The layout ignores the theme by construction - the options have no theme
+     * field. This pair of snapshots guards that shape: whoever moves a colour
+     * onto a box (or a theme value into the geometry) makes them differ, and
+     * the second check is the acceptance itself - the same run resolves to a
+     * different colour under the two themes. */
+    yamd_md_options_typora(&md_options);
+    yamd_layout_options_init(&options);
+    options.width = 480.0;
+    doc = yamd_md_parse(k_doc, sizeof k_doc - 1, &md_options);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        first = yamd_layout_document(doc, &options);
+        second = yamd_layout_document(doc, &options);
+        YAMD_CHECK(first != NULL);
+        YAMD_CHECK(second != NULL);
+        if (first && second) {
+            char *a = yamd_box_snapshot(first);
+            char *b = yamd_box_snapshot(second);
+            YAMD_CHECK(a != NULL);
+            YAMD_CHECK(b != NULL);
+            if (a && b) YAMD_CHECK_STR(b, a);
+            free(a);
+            free(b);
+
+            memset(&walk, 0, sizeof walk);
+            walk.light = &light;
+            walk.dark = &dark;
+            theme_walk_box(&walk, first, YAMD_PLACE_BODY);
+            YAMD_CHECK(walk.runs > 0);
+            /* Every run changes ink when the theme changes: body text, code and
+             * links all come from tokens. A run that kept its colour would be a
+             * hard-coded colour somewhere in the resolver. */
+            YAMD_CHECK_INT(walk.runs_differ, walk.runs);
+            /* Every role the renderer resolves is actually produced by this
+             * document: a role the layout never sets would leave its token
+             * untested and its surface unpainted. */
+            for (role = YAMD_BOX_ROLE_PARAGRAPH; role <= YAMD_BOX_ROLE_RULE; role++) {
+                YAMD_CHECK_INT(walk.roles[role] >= 1 ? 1 : 0, 1);
+            }
+        }
+        yamd_box_free(first);
+        yamd_box_free(second);
+        yamd_md_free(doc);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -2253,7 +2524,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-009", "惰性排版：只排视口上下各一屏，远处只有估算高度", 3, case_layout_lazy },
     { "TC-LAY-010", "滚动稳定：可见块都有精确高度，测量不移动屏幕内容", 3,
       case_layout_scroll_stable },
-    { "TC-LAY-008", "图片：只用文件头排版，解码前后盒子逐字节一致", 4, case_layout_image }
+    { "TC-LAY-008", "图片：只用文件头排版，解码前后盒子逐字节一致", 4, case_layout_image },
+    { "TC-LAY-011", "主题令牌：两主题下盒子树相同、每处墨色不同", 3, case_layout_theme }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

@@ -33,6 +33,30 @@ typedef enum yamd_box_type {
     YAMD_BOX_IMAGE
 } yamd_box_type;
 
+/* What a document box is, structurally - not how it looks. The renderer needs
+ * this to know which surface a block owns (a code block has a background, a
+ * heading does not) and which ink its text takes; the theme resolves roles to
+ * colours (core/theme.h), so a role must never carry a colour itself.
+ *
+ * A role is set by the layout from the Markdown node it came from, so it is the
+ * same tree under every theme. That is the point: "switching the theme does not
+ * change the layout" is checked by comparing snapshots, and a snapshot that
+ * carried roles compares the structure as well as the geometry. */
+typedef enum yamd_box_role {
+    YAMD_BOX_ROLE_NONE = 0,
+    YAMD_BOX_ROLE_PARAGRAPH,
+    YAMD_BOX_ROLE_HEADING,
+    YAMD_BOX_ROLE_QUOTE,
+    YAMD_BOX_ROLE_LIST,
+    YAMD_BOX_ROLE_ITEM,
+    YAMD_BOX_ROLE_CODE,
+    YAMD_BOX_ROLE_TABLE,
+    YAMD_BOX_ROLE_TABLE_HEAD,
+    YAMD_BOX_ROLE_TABLE_ROW,
+    YAMD_BOX_ROLE_TABLE_CELL,
+    YAMD_BOX_ROLE_RULE
+} yamd_box_role;
+
 typedef struct yamd_box yamd_box;
 
 struct yamd_box {
@@ -50,6 +74,9 @@ struct yamd_box {
     double margin_bottom;
     char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN */
     unsigned style;  /* RUN: YAMD_FONT_* bits from core/font.h */
+    /* Structural kind of a document box; YAMD_BOX_ROLE_NONE for the math and
+     * diagram boxes, which are drawn by their own kernels. */
+    yamd_box_role role;
     int rows;
     int cols;
     yamd_box *first_child;
@@ -73,6 +100,7 @@ void yamd_box_free(yamd_box *box);
 double yamd_box_text_width(const char *text);
 
 const char *yamd_box_type_name(yamd_box_type type);
+const char *yamd_box_role_name(yamd_box_role role);
 
 /* Flattens the tree into one line per box, with absolute coordinates. The
  * returned string is allocated with malloc and belongs to the caller. */

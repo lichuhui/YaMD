@@ -68,6 +68,9 @@ static int lay_atoms_push(lay_atoms *list, const lay_atom *atom) {
 /* The style a child inherits, plus what its own node adds. A link and an image
  * add nothing: a link is a colour, which the renderer takes from the theme, and
  * an image is not text. */
+/* The style a child inherits, plus what its own node adds. A link adds a
+ * decoration bit rather than a face - it is the same text in the same font,
+ * drawn in the link colour - and an image is not text at all. */
 static unsigned lay_inline_style(unsigned style, yamd_md_type type) {
     switch (type) {
     case YAMD_MD_STRONG: return style | YAMD_FONT_BOLD;
@@ -75,6 +78,7 @@ static unsigned lay_inline_style(unsigned style, yamd_md_type type) {
     case YAMD_MD_CODE: return style | YAMD_FONT_MONO;
     case YAMD_MD_DEL: return style | YAMD_FONT_STRIKE;
     case YAMD_MD_HIGHLIGHT: return style | YAMD_FONT_HIGHLIGHT;
+    case YAMD_MD_LINK: return style | YAMD_FONT_LINK;
     default: return style;
     }
 }
@@ -632,6 +636,7 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
 
     block = yamd_box_new(YAMD_BOX_BLOCK);
     if (!block) return NULL;
+    block->role = YAMD_BOX_ROLE_CODE;
     cursor = 0;
     for (;;) {
         size_t start = cursor; /* lay_code_span moves the cursor past the line */
@@ -692,6 +697,7 @@ static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_con
     int i;
 
     if (!box) return NULL;
+    box->role = YAMD_BOX_ROLE_TABLE;
     if (columns <= 0) {
         /* No delimiter row, no columns: an empty table still needs a box so the
          * blocks after it are not laid out on top of it. */
@@ -742,6 +748,10 @@ static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_con
         }
         row_box = yamd_box_new(YAMD_BOX_BLOCK);
         if (!row_box) goto fail;
+        /* GFM puts the header row first and the delimiter row right after it, so
+         * the first child is the header - not "the row before the one with
+         * dashes", which the tree no longer has a node for. */
+        row_box->role = row == node->first_child ? YAMD_BOX_ROLE_TABLE_HEAD : YAMD_BOX_ROLE_TABLE_ROW;
         for (i = 0; i < laid; i++) {
             double content_w = col_w[i] - 2.0 * LAY_TABLE_CELL_PAD_X;
             int align = lay_cell_align(row, i);
@@ -750,6 +760,7 @@ static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_con
                 yamd_box_free(row_box);
                 goto fail;
             }
+            cell_box->role = YAMD_BOX_ROLE_TABLE_CELL;
             /* Alignment moves the content inside the column, never the column:
              * a right-aligned short cell ends where a long one ends, and they
              * start at different x. It is applied per line, not to the content
@@ -819,6 +830,7 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
     yamd_box *label, *content;
 
     if (!box) return NULL;
+    box->role = YAMD_BOX_ROLE_ITEM;
     lay_item_marker(list, index, marker, sizeof marker);
     len = strlen(marker);
     marker_w = yamd_font_advance(ctx->options->fonts, marker, len, YAMD_FONT_REGULAR, size);
@@ -864,6 +876,7 @@ static yamd_box *lay_list(const yamd_md_node *node, double width, const lay_cont
     int index = 0;
 
     if (!box) return NULL;
+    box->role = YAMD_BOX_ROLE_LIST;
     for (item = node->first_child; item; item = item->next) {
         yamd_box *laid;
         if (item->type != YAMD_MD_ITEM) continue;
@@ -896,7 +909,10 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
     switch (node->type) {
     case YAMD_MD_PARAGRAPH:
         box = lay_text_block(node, width, base, ctx);
-        if (box) lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        if (box) {
+            box->role = YAMD_BOX_ROLE_PARAGRAPH;
+            lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        }
         break;
     case YAMD_MD_HEADING: {
         double size = lay_heading_size(node->level, base);
@@ -904,6 +920,7 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
         /* The space scales with the heading, not with the body: an h1 that
          * pushed the same 19.2 points as an h4 would look bolted on. */
         if (box) {
+            box->role = YAMD_BOX_ROLE_HEADING;
             lay_space(box, ctx->in_list ? 0.0 : size * LAY_HEADING_SPACE_ABOVE,
                       ctx->in_list ? 0.0 : size * LAY_HEADING_SPACE_BELOW);
         }
@@ -911,12 +928,16 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
     }
     case YAMD_MD_THEMATIC_BREAK:
         box = yamd_box_rule(width, LAY_RULE_THICKNESS);
-        if (box) lay_space(box, LAY_RULE_SPACE, LAY_RULE_SPACE);
+        if (box) {
+            box->role = YAMD_BOX_ROLE_RULE;
+            lay_space(box, LAY_RULE_SPACE, LAY_RULE_SPACE);
+        }
         break;
     case YAMD_MD_BLOCK_QUOTE: {
         yamd_box *child;
         box = lay_blocks(node, YAMD_BOX_BLOCK, width - LAY_QUOTE_INDENT, ctx);
         if (box) {
+            box->role = YAMD_BOX_ROLE_QUOTE;
             for (child = box->first_child; child; child = child->next) {
                 child->x = LAY_QUOTE_INDENT;
             }
