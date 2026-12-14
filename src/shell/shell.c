@@ -123,13 +123,17 @@ typedef struct yamd_canvas_paint_user {
 static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
     yamd_canvas_paint_user *p = (yamd_canvas_paint_user *)user;
     yamd_ui *ui;
-    (void)ctx;
     ui = yamd_ui_from_ctx(ctx);
     if (!ui) return;
     p->shell->canvas_x = rect.x;
     p->shell->canvas_y = rect.y;
     p->shell->canvas_w = rect.w;
     p->shell->canvas_h = rect.h;
+    /* The wheel over this rectangle is the document's, not the page's. The
+     * region is recorded from the paint callback because that is where the
+     * layout has a final rectangle; CUI hit-tests it on the next frame, so a
+     * popup over the canvas keeps the wheel (docs/03 §3.2). */
+    cui_wheel_region(ctx, (cui_id)yamd_ui_wheel_id(ui), rect);
     if (p->shell->reading) {
         /* The reading view paints its own pixels and hands them over as one
          * picture; the editor draws text runs through the widget layer. */
@@ -144,8 +148,12 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     yamd_shell_command chosen;
     yamd_canvas_paint_user paint_user;
     cui_canvas_opts canvas_opts;
+    uint32_t canvas_id;
 
     shell->frames_built++;
+    /* The wheel goes into the queue before the canvas is built, so the route
+     * sees the notch in the frame it landed in (TC-SHELL-010). */
+    yamd_ui_take_wheel(ui);
     chosen = build_menu_bar(shell, ui, frame->doc);
     build_tabs(ui, frame);
 
@@ -165,6 +173,15 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     canvas_opts.component_input = true;
     (void)cui_canvas_ex(ctx, "editor", CUI_FILL, CUI_FILL, paint_document, &paint_user,
                         sizeof paint_user, &canvas_opts);
+    /* The canvas takes the window's keys from here on: one queued event per
+     * press, and the route decides whether it was the canvas's business
+     * (docs/04 §4.3, TC-SHELL-009). */
+    canvas_id = (uint32_t)cui_last_id(ctx);
+    yamd_ui_capture_keys(ui, canvas_id);
+    /* On the first frame the canvas gets the keyboard without a click: a
+     * document that is open should be typable, not "click here first". A later
+     * frame leaves focus alone, so a click elsewhere is not undone. */
+    if (shell->frames_built == 1) cui_request_component_focus(ctx, (cui_id)canvas_id);
 
     build_status_bar(ui, frame->doc);
     return chosen;

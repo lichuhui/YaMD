@@ -33,6 +33,11 @@ typedef enum yamd_ui_key {
 typedef struct yamd_ui_event {
     int kind;            /* YAMD_UI_EVENT_* */
     int key;             /* yamd_ui_key for key events */
+    /* The key as the window named it, for a key this header has no name for.
+     * The adapter puts it back when the route declines the event, so a shortcut
+     * CUI handles itself is not lost by being routed through the canvas first.
+     * Opaque above the adapter; 0 when the event did not come from a window. */
+    int raw;
     int ctrl, shift, alt;
     int repeat;
     const char *text;    /* borrowed; valid during the callback */
@@ -103,6 +108,38 @@ void yamd_ui_push_scroll(yamd_ui *ui, float x, float y, float dx, float dy);
 /* Dispatches the queued events through `route`; called between begin and end. */
 void yamd_ui_dispatch(yamd_ui *ui, yamd_ui_route_fn route, void *user);
 int yamd_ui_pending_events(const yamd_ui *ui);
+
+/* ---- the window's own input ------------------------------------------------
+ * A window delivers input through CUI's entry points (cui_input_key and its
+ * siblings), which handle an event before any component sees it. The two calls
+ * below put the canvas in front instead, so the same queue a headless test
+ * pushes into is the one a person's keys and wheel arrive in (docs/04 §4.3).
+ *
+ * Keys and text: captured, queued, and given back to CUI when the route
+ * declines them - a key that is not the canvas's business still reaches the
+ * menu bar and the widgets beside it, in the same frame.
+ *
+ * The pointer is deliberately not captured. Hover, press, click and
+ * double-click all come from state only CUI keeps, so taking a mouse event here
+ * would leave every widget beside the canvas blind. The wheel goes through
+ * CUI's wheel region instead: it hit-tests against the layout, so a wheel over
+ * a canvas that a popup covers belongs to the popup, which a rectangle kept in
+ * this adapter could not know. */
+
+/* Queues keys and text while CUI says this component owns component input: the
+ * submitted canvas with `component_input` set, focused, and not covered by a
+ * popup. Pass 0 to stop. Call it with the canvas id after submitting it. */
+void yamd_ui_capture_keys(yamd_ui *ui, uint32_t canvas_id);
+
+/* The id to mark the canvas's rectangle with from its paint callback
+ * (`cui_wheel_region`), and the id `yamd_ui_take_wheel` takes with. Stable for
+ * the lifetime of the context. */
+uint32_t yamd_ui_wheel_id(yamd_ui *ui);
+
+/* Moves this frame's wheel over the canvas into the queue, when one landed
+ * there; a wheel elsewhere stays with CUI and never enters the queue. Called
+ * between begin and dispatch, after the frame has laid the canvas out. */
+void yamd_ui_take_wheel(yamd_ui *ui);
 
 /* The text runs of the last completed frame. */
 const yamd_ui_text_run *yamd_ui_text_runs(const yamd_ui *ui, int *count);

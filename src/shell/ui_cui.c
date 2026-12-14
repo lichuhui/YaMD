@@ -24,6 +24,11 @@ struct yamd_ui {
     yamd_ui_queued queue[YAMD_UI_MAX_EVENTS];
     int queue_count, queue_head;
 
+    /* Window input capture (see yamd_ui_capture_keys). */
+    uint32_t key_canvas;   /* the canvas keys go to; 0 = capture nothing */
+    uint32_t wheel_id;     /* the wheel region's id; 0 until first asked for */
+    int injecting;         /* a declined event is on its way back to CUI */
+
     yamd_ui_text_run runs[YAMD_UI_MAX_RUNS];
     int run_count;
     /* per-frame arena for the text the runs point at */
@@ -148,6 +153,9 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app) {
 void yamd_ui_destroy(yamd_ui *ui) {
     int i;
     if (!ui) return;
+    /* A context a window owns outlives this adapter, so the hook must not be
+     * left pointing at freed memory: an event after this would call into it. */
+    if (ui->key_canvas) cui_set_input_hook(ui->ctx, NULL, NULL);
     unregister_context(ui);
     for (i = 0; i < ui->queue_count; i++) free(ui->queue[i].text);
     free(ui->run_text);
@@ -298,8 +306,95 @@ static cui_key to_cui_key(yamd_ui_key key) {
     }
 }
 
+/* The other direction: what the window named, in this adapter's terms. Every
+ * other key is YAMD_UI_KEY_OTHER; the event keeps the window's own value in
+ * `raw`, which is what a declined key is put back with. */
+static yamd_ui_key from_cui_key(cui_key key) {
+    switch (key) {
+    case CUI_KEY_BACKSPACE: return YAMD_UI_KEY_BACKSPACE;
+    case CUI_KEY_ENTER: return YAMD_UI_KEY_ENTER;
+    case CUI_KEY_TAB: return YAMD_UI_KEY_TAB;
+    case CUI_KEY_LEFT: return YAMD_UI_KEY_LEFT;
+    case CUI_KEY_RIGHT: return YAMD_UI_KEY_RIGHT;
+    case CUI_KEY_UP: return YAMD_UI_KEY_UP;
+    case CUI_KEY_DOWN: return YAMD_UI_KEY_DOWN;
+    case CUI_KEY_HOME: return YAMD_UI_KEY_HOME;
+    case CUI_KEY_END: return YAMD_UI_KEY_END;
+    case CUI_KEY_ESCAPE: return YAMD_UI_KEY_ESCAPE;
+    case CUI_KEY_S: return YAMD_UI_KEY_S;
+    default: return YAMD_UI_KEY_OTHER;
+    }
+}
+
+/* ---- window input capture ---- */
+
+/* A key or a text event, on its way to CUI. Returns true when the canvas has
+ * taken it: it is now one queued event, and CUI will not act on it. */
+static bool capture_window_input(cui_ctx *ctx, const cui_input_event *ev, void *user) {
+    yamd_ui *ui = (yamd_ui *)user;
+    yamd_ui_queued *q;
+    if (!ui || ui->injecting || !ui->key_canvas) return false;
+    /* A release is CUI's. It is what clears the physical key state - state this
+     * capture keeps from seeing - and the queue has one event per press, not a
+     * pair, so a release that arrived twice would edit twice. */
+    if (ev->kind == CUI_INPUT_KEY && !ev->down) return false;
+    /* A modifier on its own (the backends report it as CUI_KEY_NONE) is CUI's
+     * too: it is what keeps cui_shortcut's modifier state current, and it is
+     * not a key the canvas could edit with. */
+    if (ev->kind == CUI_INPUT_KEY && ev->key == CUI_KEY_NONE) return false;
+    /* The canvas takes keys only while CUI says it owns component input: it is
+     * focused, it asked for component input, and no popup covers it. A menu
+     * that opened over the canvas keeps its own keys. */
+    if (!cui_component_has_input(ctx, (cui_id)ui->key_canvas)) return false;
+    switch (ev->kind) {
+    case CUI_INPUT_KEY:
+        q = next_slot(ui);
+        /* A full queue refuses the event rather than losing it: CUI handling it
+         * once is better than a key that reaches neither the canvas nor CUI. */
+        if (!q) return false;
+        memset(&q->ev, 0, sizeof q->ev);
+        q->ev.kind = YAMD_UI_EVENT_KEY;
+        q->ev.key = from_cui_key(ev->key);
+        q->ev.raw = (int)ev->key;
+        set_mods(&q->ev, (ev->mods & CUI_MOD_CTRL) != 0, (ev->mods & CUI_MOD_SHIFT) != 0,
+                 (ev->mods & CUI_MOD_ALT) != 0);
+        q->text = NULL;
+        return true;
+    case CUI_INPUT_TEXT:
+        if (!ev->text || !ev->text[0]) return false;
+        yamd_ui_push_text(ui, ev->text);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void yamd_ui_capture_keys(yamd_ui *ui, uint32_t canvas_id) {
+    if (!ui || ui->key_canvas == canvas_id) return;
+    ui->key_canvas = canvas_id;
+    cui_set_input_hook(ui->ctx, canvas_id ? capture_window_input : NULL, canvas_id ? ui : NULL);
+}
+
+uint32_t yamd_ui_wheel_id(yamd_ui *ui) {
+    if (!ui) return 0;
+    if (!ui->wheel_id) ui->wheel_id = (uint32_t)cui_make_id(ui->ctx, "editor-wheel");
+    return ui->wheel_id;
+}
+
+void yamd_ui_take_wheel(yamd_ui *ui) {
+    cui_vec2 delta;
+    cui_vec2 at;
+    if (!ui) return;
+    if (!cui_wheel_take(ui->ctx, (cui_id)yamd_ui_wheel_id(ui), &delta)) return;
+    at = cui_mouse_pos(ui->ctx);
+    yamd_ui_push_scroll(ui, at.x, at.y, delta.x, delta.y);
+}
+
 /* Forwards an unhandled event to CUI, so menus, scroll areas and text fields
- * the shell builds keep working beside the editor. */
+ * the shell builds keep working beside the editor.
+ *
+ * `injecting` is what keeps a captured key from coming straight back into the
+ * queue: the hook runs inside these calls, and it has to let them through. */
 static void forward_to_cui(yamd_ui *ui, const yamd_ui_event *ev) {
     int mods = 0;
     if (ev->ctrl) mods |= CUI_MOD_CTRL;
@@ -307,19 +402,31 @@ static void forward_to_cui(yamd_ui *ui, const yamd_ui_event *ev) {
     if (ev->alt) mods |= CUI_MOD_ALT;
     switch (ev->kind) {
     case YAMD_UI_EVENT_KEY: {
-        cui_key k = to_cui_key((yamd_ui_key)ev->key);
+        /* The window's own key when there is one: a key this header has no
+         * name for is still CUI's to interpret (its menus and text fields use
+         * cui_shortcut and cui_key_pressed, which need the real value). */
+        cui_key k = ev->raw ? (cui_key)ev->raw : to_cui_key((yamd_ui_key)ev->key);
         if (k != CUI_KEY_NONE) {
+            ui->injecting = 1;
             cui_input_key(ui->ctx, k, true, mods);
             cui_input_key(ui->ctx, k, false, mods);
+            ui->injecting = 0;
         }
         break;
     }
     case YAMD_UI_EVENT_TEXT:
-        if (ev->text) cui_input_text(ui->ctx, ev->text);
+        if (ev->text) {
+            ui->injecting = 1;
+            cui_input_text(ui->ctx, ev->text);
+            ui->injecting = 0;
+        }
         break;
     case YAMD_UI_EVENT_SCROLL:
-        /* Same unit and the same sign as the event: lines, positive up. */
-        cui_input_scroll(ui->ctx, ev->dx, ev->dy);
+        /* Nothing. A wheel enters this queue only through the canvas's own
+         * wheel region (yamd_ui_take_wheel), which means CUI has already
+         * decided the canvas owns it; putting it back would land on the same
+         * region next frame and come round again, one notch for ever. A wheel
+         * that was not the canvas's never entered the queue at all. */
         break;
     default:
         break;
