@@ -260,6 +260,11 @@ cui_ctx *cui_create(const cui_ctx_desc *desc) {
     ui->toast_next_handle = 1;
     cui__theme_init(ui, d.theme, d.accent);
     cui__fonts_init(ui, !d.no_default_fonts);
+    /* A draw list must already have a valid identity transform and clip before
+     * the first frame: direct canvas painting (and any measurement helper that
+     * draws) may run before, or outside, cui_begin_frame(). Without this,
+     * xform_depth starts at 0 and cui__xf() indexes xform_stack[-1]. */
+    cui__draw_reset(ui);
     return ui;
 }
 
@@ -317,6 +322,9 @@ void cui_set_viewport(cui_ctx *ui, float w, float h, float scale) {
     if (scale <= 0) scale = 1;
     if (w != ui->vw || h != ui->vh || scale != ui->scale) ui->settle_frames = CUI_MAX(ui->settle_frames, 2);
     ui->vw = w; ui->vh = h; ui->scale = scale;
+    /* Keep the initial/off-frame draw state's full clip in step with the new
+     * viewport; inside a frame the caller's own clip stack stays untouched. */
+    if (!ui->in_frame) cui__draw_reset(ui);
 }
 cui_vec2 cui_viewport_size(cui_ctx *ui) { cui_vec2 v = { ui->vw, ui->vh }; return v; }
 float cui_dpi_scale(cui_ctx *ui) { return ui->scale; }

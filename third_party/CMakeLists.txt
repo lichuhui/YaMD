@@ -367,7 +367,10 @@ add_dependencies(yamd_resvg yamd_resvg_build)
 add_library(yamd_svg INTERFACE)
 target_link_libraries(yamd_svg INTERFACE yamd_resvg)
 if(WIN32)
-    target_link_libraries(yamd_svg INTERFACE ntdll userenv ws2_32 dbghelp)
+    # Rust's std uses WaitOnAddress/WakeByAddressSingle on Windows 8+; the
+    # import lives in synchronization.lib (rustc's native-static-libs hint
+    # does not list it, and older SDK link sets do not pull it in implicitly).
+    target_link_libraries(yamd_svg INTERFACE ntdll userenv ws2_32 dbghelp synchronization)
 elseif(APPLE)
     target_link_libraries(yamd_svg INTERFACE Threads::Threads m ${CMAKE_DL_LIBS})
     # Rust's std staticlib on macOS resolves through these system frameworks
