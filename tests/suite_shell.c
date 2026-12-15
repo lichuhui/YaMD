@@ -45,6 +45,7 @@ static void case_three_frames(void) {
     YAMD_CHECK(shell.canvas_w <= 800);
     YAMD_CHECK(shell.canvas_h <= 600);
 
+    yamd_shell_free(&shell);
     yamd_ui_destroy(ui);
     yamd_fixture_doc_dispose(&doc);
 }
@@ -234,6 +235,7 @@ static void case_caret_at_trailing_break(void) {
     YAMD_CHECK_NEAR(shell.editor.caret_y, shell.editor.padding, 0.01);
     YAMD_CHECK(shell.editor.caret_x > shell.editor.padding);
 
+    yamd_shell_free(&shell);
     yamd_ui_destroy(ui);
     yamd_fixture_doc_dispose(&doc);
 }

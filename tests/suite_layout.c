@@ -1327,6 +1327,8 @@ static void case_layout_lazy(void) {
 
         yamd_lazy_free(lazy);
     }
+    yamd_md_free(doc);
+    doc = NULL;
 
     /* The edges of the same contract. An empty document is a valid index with no
      * blocks: opening one must not fail. */
