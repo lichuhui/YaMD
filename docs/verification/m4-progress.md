@@ -1,10 +1,10 @@
 # M4 所见即所得编辑：进度与验证
 
-> 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4、7、8、11、12、18 完成；循环 5、6、9、10 已落地**——
+> 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4、7、8、11、12、17、18 完成；循环 5、6、9、10 已落地**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令、渲染态回车/退格/Delete 规则表、列表缩进与段落/代码块 Tab、
-> 任务复选框渲染与点击切换、命令表生成菜单栏与右键菜单已落地；输入法、编辑延迟与模糊测试仍待做。
-> 最近更新：2026-12-15（第五十八轮：命令表、菜单栏与右键菜单遍历，TC-WYS-017）。
+> 任务复选框渲染与点击切换、输入法提交与候选窗定位、命令表生成菜单栏与右键菜单已落地；编辑延迟与模糊测试仍待做。
+> 最近更新：2026-12-15（第五十九轮：输入法提交路径与候选窗跟随光标，TC-WYS-016）。
 
 ## 路线
 
@@ -40,6 +40,7 @@
 | 54 | 循环 7/8 | 渲染态回车规则表（段落拆分/末尾、标题、列表项末尾/中间/空项/带子列表、任务项、引用、代码块缩进、数学/图表块、表格换行与新增行）与退格规则表（段落与标题行首合并、标题并入上段失样式、列表项行首去标记、引用行首去 `>`、空行内样式成对删除、表格单元格边界）；每条规则一次撤销事务 | 渲染态回车换行、拆分段落/列表/引用，退格合并段落、去掉列表/引用标记，表格里不会退穿单元格 |
 | 55 | 循环 11 + Delete | Delete 对称规则（段落/标题行尾并下一块、标题被并入失 `#`、列表项并下一项、引用行尾并下一行引用、空行内样式、表格单元格内只删本格）；Tab/Shift+Tab（列表项按自身 padding 增/减一级、最外层变段落、段落与标题插制表符、代码块两空格缩进与当前行去缩进） | 行尾 Delete 合并下一块，列表 Tab 增缩进、Shift+Tab 减缩进，代码块与段落 Tab 生效 |
 | 58 | 循环 18 | `core/cmd` 命令表成为菜单栏与右键菜单的唯一来源：每个命令带标签、快捷键标签、可用条件、选中条件、菜单分组与右键适用块类型；右键菜单随段落/表格/代码块变化；Undo/Redo/New/About 接入命令执行，后续里程碑项灰显 | 菜单栏和右键菜单每个命令都执行对应操作，经菜单触发与直接发命令结果一致 |
+| 59 | 循环 17 | 输入法提交文字经平台入口进入当前画布：`cui_input_text` 被画布捕获、插入光标处/替换选区、连续提交与退格；系统候选窗跟随光标（CUI 新增 `cui_set_text_input_rect`，shell 在画布持有输入时每帧在排版后用光标矩形报告平台） | 用中文输入法连续输入、删除、替换选区，候选窗贴在光标旁 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -69,6 +70,7 @@
 | `service/image` + `doc_view`（本地图片与远程缓存） | **本地图片**：`yamd_image_cache` 回答 `image_size`（PNG 头，尺寸在像素前确定）与 `image_pixels`（`yamd_png_decode`）；相对路径按文档目录解析（`doc_view_sync` 从 `doc->path` 取目录传给缓存），缺失/非 PNG 返回不可用并让布局回退 alt 标签。**远程图片**：`yamd_image_cache_set_remote` 默认关闭；应用层确认后开启。远程地址先经 `yamd_image_cache_png_url` 换成能返回 PNG 的地址（shields.io 追加/替换 `.png` 并保留查询，GitHub Actions `.../actions/workflows/<wf>/badge.svg` 映射到 `https://img.shields.io/github/actions/workflow/status/<owner>/<repo>/<wf>.png`），由 WinHTTP 下载一次（4 MB 上限、环境代理、超时 3/5 秒），验证为 PNG 后写入 `cache/images/<fnv64>.png`；同一地址后续先读这个本地文件，缓存命中不再联网；读取/解码与本地图片同一条路径。`doc_view` 把两个回调接进布局与渲染，应用 `yamd_app_init` 对打开窗口启用远程缓存 |
 | `service/settings` + 菜单 + 更多格式 | **设置文件**：`config.jsonc` 在每用户配置目录（Windows `%APPDATA%/YaMD/config.jsonc`，其他 `$XDG_CONFIG_HOME/yamd/config.jsonc` 或 `~/.config/yamd/config.jsonc`，可用 `YAMD_CONFIG` 覆盖）；`yamd_settings_load` 解析 JSONC 子集（`//` 与 `/* */` 注释、尾逗号、未知键跳过、字符串转义与 `\uXXXX`），`yamd_settings_save` 用临时文件替换写出；键 `remote_images`（默认 true，`false` 关闭远程下载）与 `image_cache_dir`（空=内置 `%LOCALAPPDATA%/YaMD/cache/images`；`~`、`%VAR%`/`$VAR` 展开；相对路径按配置文件目录解析）。**应用接入**：`yamd_app_init` 先取默认值，`yamd_app_start` 读配置并把开关/目录应用到 `doc_view`；`View` 菜单的 `Remote images` 复选框与 `Image cache folder...`（`cui_file_picker` 模态选目录）分别发 `YAMD_CMD_TOGGLE_REMOTE_IMAGES` / `YAMD_CMD_SET_CACHE_DIR`，改完立即生效并保存配置。**更多格式**：`service/image` 用 `stb_image` 的私有静态副本（只编 JPEG/GIF/BMP/TGA）探测头部与解码 RGBA，PNG 仍走自研 `core/png`；缓存文件统一为 `cache/images/<fnv64>.img` |
 | `service/image_wic` + `service/image_svg`（WebP/AVIF/SVG） | **WebP/AVIF**：`image_is_webp` 认 `RIFF....WEBP`，`image_is_avif` 扫描 `ftyp` 盒的 major/compatible brand（`avif`/`avis`）；`image_wic.c` 用 WIC（`CLSID_WICImagingFactory` + `IWICStream::InitializeFromMemory` + `IWICFormatConverter` 转 `32bppRGBA`）探测头部和取 RGBA；非 Windows 上返回不可用。**SVG**：`image_is_svg` 跳过 BOM/XML 声明/注释/DOCTYPE 后认 `<svg`；`image_svg.c` 用 `third_party/nanosvg`（`NANOSVG_IMPLEMENTATION` / `NANOSVGRAST_IMPLEMENTATION`）解析并 `nsvgRasterize` 成非预乘 RGBA；尺寸上限 4096×4096、总像素 ≤16M；只支持基本图形与路径（文本/滤镜/脚本不在子集内，FR-IMG-009 / docs/06 §6.5.7）。**缓存**：两者都走同一个 `image_probe_ok` / `image_decode_pixels` 分流与 `<hash>.img` 本地缓存，远程 SVG/WebP 经伪造 fetcher 测试验证缓存命中；远程徽章仍优先映射为 shields/GitHub 的 PNG 地址。 |
+| `ui_cui` + `shell` + `third_party/cui`（输入法提交与候选窗，循环 17） | **提交文字走平台入口**：真实窗口里系统输入法把提交结果作为 `CUI_INPUT_TEXT` 送进 `cui_input_text`；`yamd_ui` 的捕获钩子在画布持有输入时把它排进队列（与按键同一条路径，未经捕获的文本留给 CUI 的文本框），`app.c` 的 `YAMD_UI_EVENT_TEXT` 调 `yamd_editor_text` 插入光标处/替换选区，插入后光标在新文字之后，撤销栈按文档事务记录。**候选窗跟随光标**：CUI 原有 `set_text_input_rect` 平台钩子只被其自身文本框调用，自绘画布无法设置；本轮在 vendored CUI 增加 `cui_set_text_input_rect(ctx, rect)` 公开接口（转调平台钩子，无钩子时无操作），适配层封装为 `yamd_ui_set_text_input_rect`。`shell.c` 在每次画布绘制完成后（排版已新鲜）计算光标在窗口坐标中的矩形：渲染态取 `yamd_doc_view_caret` 的 x 与 y 减滚动偏移、高取 run 高，源码态取 `editor.caret_x/caret_y/caret_h`，夹在画布范围内；仅当 `cui_component_has_input(canvas)` 为真（画布有焦点且无弹窗/对话框覆盖）才调用，以免覆盖 CUI 文本框自己的候选窗位置。组合中的文字仍按 1.0 约定显示在系统候选窗里；平台真实候选窗的三平台人工验证仍是 AC-M4-3 的验收项。 |
 | `core/cmd` + `shell` + `app`（命令表、菜单栏与右键菜单，循环 18） | **菜单由表生成**：`src/core/cmd.c` 的 `yamd_cmd_table` 一行一个命令（编号、标签、快捷键标签、菜单、菜单内分组、可用条件、选中条件、右键块类型掩码）。`shell.c` 的菜单栏按 File/Edit/View/Format/Help 逐菜单遍历表项，分组变化插分隔线；右键菜单在 canvas 之后紧接着构建（CUI 以 `last_id` 为锚点），按右击处源码块解析出的上下文过滤（段落/标题给行内样式+标题+剪贴板，表格/列表/引用给行内样式+链接+剪贴板，代码块等只给剪贴板）。可用条件统一在 `cmd_disabled` 判定（无路径的 Save、无选区的 Cut/Copy、空剪贴板的 Paste、无历史的 Undo/Redo 置灰；Open/Save As/Find 标为后续里程碑，灰显不可选），选中条件由 `cmd_checked` 决定。右键落在选区外时把光标移到落点、落在选区内保留选区；上下文类型记在 `shell->context_offset/context_kind` 供跨帧弹出菜单使用。`app.c` 补齐 New（清空文档与路径）、Undo/Redo（Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y）、About（版本行）、`CHOOSE_CACHE_DIR`（打开缓存目录选择器），并把图片缓存菜单项从直接改 shell 状态改为发命令。`shell_wants_key` 把 F10 与 Alt 组合留给 CUI，否则菜单栏在构建之后才收到按键，而 CUI 的按键状态在帧末清空。**遍历测试** `TC-WYS-017`/`017b`/`017c` 用真实入口驱动：F10→右→下→回车/右键→下→回车，按表顺序算出菜单项序号，逐项选中并执行，与应用直接执行同一命令的快照（文本、光标、选区、修改位、开关、设置、剪贴板、标题、消息、选择器状态）逐字段对比；同时断言各命令自身的可见操作、Undo/Redo 快捷键、右键只移动选区外光标、右键菜单末项验证按块过滤。 |
 | `model` | 每个块一张扁平的原子序列，三种原子：`TEXT`（一段同样式的文字，光标能停）、`MARK`（源码标记，渲染态隐藏、展开态减淡）、`WIDGET`（图片、公式、脚注引用、数学块、图表、分隔线、任务复选框；光标不能停在内部，可整体选中）。**标记由"父子范围差"得到**：容器的 range 减子节点的 range，剩下的字节就是它自己的标记——所以模型不需要知道定界符长什么样，`**bold**` 的两颗星是 STRONG [0,8) 与 TEXT [2,6) 之间的两段。原子的 `text` 是渲染态要显示的字，`text_len` 单独给（`a\*b` 覆盖 4 字节、显示 3 个字符），`style` 是继承下来的 `YAMD_FONT_*` 位，`node` 指向来源节点（展开集合按节点 id 查）。`yamd_atoms_cover` 是覆盖判据本身，`yamd_model_check` 只负责把它套到每个顶层块上 |
 
@@ -95,6 +97,7 @@
 | TC-SHELL-015 | 17 | **源码视图的上下与点击**。40 段"aaaa/bb/ccccc/dd"（够长能滚）：下键到短行夹到行尾（列 3→2）、再下一行回到列 3（**记的是目标列，不是夹过的列**）、到最下一行再上键三次回到起始字节；第一行再上键不动；按一次右键（列 4）之后下键，落到第 3 行的**第 4 列**（旧目标列会停在 3）；点击按量出来的位置落在第 3 行第 3 列；点在一行右侧得到**行尾**（不是换行符之后）；滚动一档后同样的一行变成文档第 5 行，点击仍落在第 5 行第 3 列（忘了加滚动偏移就会差三行） |
 | TC-SHELL-016 | 14 | **渲染视图的上下走路由**。三段各一行的段落：下键从第一段到第二段首字节、再下键到第三段、上键两次回到原处，且 y 增加了、x 不变；**只有一张图的段落没有 run**，下键仍然跨得过去（落在块首字节），不会卡在图片上方 |
 | TC-WYS-023 | 11 | **光标上屏**。文档里没有字体（没有字形），所以那一行的墨点只可能是光标：读回窗口像素，那一行的第一个非背景像素正好在光标 x 上、宽 2 点，左边 6 点是背景；并且偏移 2（第一段）与偏移 5（第二段）不在同一行——只看列的实现会把两个光标画在同一行上 |
+| TC-WYS-016 | 74 | **输入法提交**。安装假平台钩子捕获候选窗矩形：渲染态画布聚焦后每帧都上报，矩形等于 `yamd_doc_view_caret` 在窗口坐标中的位置（减滚动、夹画布），无输入的多帧矩形不抖动；经真实入口 `cui_input_text(ctx, "中文")` 提交后先排入画布队列（文档未变），下一帧文档变 `abc中文`、光标 9、已标脏、待处理事件归零，下一帧候选矩形 x 前进、y/h 不变；连续提交“测试”得到 `abc中文测试` 光标 15 且矩形继续前进；提交后 Backspace 删一个字素并让矩形跟随新光标；全选 `abc` 后提交“中文”替换选区、光标 6；切到源码视图再走一遍（矩形取源码视图光标）；画布失焦后 `cui_input_text` 不进文档、候选钩子不再被调用。 |
 | TC-WYS-017 | 854 | **命令入口（3 例）**。`017` 遍历菜单栏 5 个菜单的全部 28 行：F10 聚焦、方向键选菜单、Down 开菜单、Down 选第 n 项、Enter 触发；除 3 个后续里程碑灰显项（选中无命令、文档不变）外，每个菜单项选中的命令 id 与表中一致，执行后与全新 app 直接 `yamd_app_command(id)` 的 18 项快照逐字段相同；同时断言 New/Undo/Redo/About/ChooseCacheDir/Dark/Source/Remote/Save 各自的实际效果及 Ctrl+Z、Ctrl+Shift+Z 快捷键。`017b` 对段落右键菜单的 15 个适用项重复同样的真实右键→Down→Enter 遍历与直接执行对比。`017c` 验证代码块右键菜单只有 Cut/Copy/Paste 且最后一项是 Paste（复制到选中的 `code`）、表格行内菜单最后一项是 Link（无标题/Paragraph），以及右键选区外移动光标、选区内保留选区 |
 
 ## 变异
@@ -773,10 +776,11 @@ build/bin/yamd_tests --filter TC-CFG-002    # 31 条断言（应用启动加载�
 build/bin/yamd_tests --filter TC-IMG-007    # 57 条断言（WebP/AVIF/SVG 解码与远程 SVG/WebP 缓存）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 201 例 / 12704 断言
+build/bin/yamd_tests                        # 202 例 / 12778 断言
 build/bin/yamd_tests --filter TC-WYS-007b   # 49 条断言（Delete 对称规则）
 build/bin/yamd_tests --filter TC-WYS-010    # 93 条断言（Tab 与缩进、有序嵌套与两位数往返）
 build/bin/yamd_tests --filter TC-WYS-011    # 25 条断言（任务复选框点击切换与撤销）
+build/bin/yamd_tests --filter TC-WYS-016    # 74 条断言（输入法提交与候选窗跟随光标）
 build/bin/yamd_tests --filter TC-WYS-017    # 854 条断言（3 例：菜单栏、右键段落、右键块类型）
 build/bin/yamd_tests --filter TC-WYS-006    # 102 条断言（回车规则表）
 build/bin/yamd_tests --filter TC-WYS-007    # 58 条断言（退格规则表）
@@ -803,9 +807,10 @@ python tools/mutate/mutate34.py       # 12 条，本地图片与远程图片缓�
 python tools/mutate/mutate35.py       # 12 条，图片设置与更多格式
 python tools/mutate/mutate36.py       # 8 条，WebP/AVIF/SVG 解码
 python tools/mutate/mutate42.py       # 14 条，命令表、菜单栏与右键菜单
+python tools/mutate/mutate43.py       # 7 条，输入法提交与候选窗矩形
 ```
 
-变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate42.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
+变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate43.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
 
 TC-WYS-034、TC-REN-003（第四十五轮，12 条变异全部命中）：`mutate29.py`
 
@@ -1128,3 +1133,23 @@ Tab/Shift+Tab（`yamd_edit_tab`，TC-WYS-010 57 条断言）：列表项 Tab 按
 | New 不清路径 | 红（017：New 后 path 非空） |
 | ChooseCacheDir 不打开选择器 | 红（017：cache_picker_open 为 0） |
 | About 不写版本行 | 红（017：消息里没有 YaMD） |
+
+第五十九轮落地 M4 循环 17（TC-WYS-016，74 条断言）：输入法提交路径与候选窗跟随光标。
+
+- **提交路径**：真实窗口的输入法把提交结果经 `cui_input_text` 送入；`yamd_ui` 的捕获钩子在画布持有组件输入时把 `CUI_INPUT_TEXT` 排入同一事件队列，`app.c` 的文本分支调 `yamd_editor_text` 插入光标处或替换选区，光标随后在文字末尾，一次文档插入事务可撤销。画布失焦时文本不被捕获，交给 CUI 的文本框处理，不会误入文档。
+- **候选窗位置**：CUI 的 `set_text_input_rect` 平台钩子原先只服务其自己的文本框，自绘画布没有入口。本轮给 vendored CUI 增加公开接口 `cui_set_text_input_rect(ctx, rect)`（Windows/macOS/X11/SDL 后端原本就实现了平台钩子；无钩子的后端是空操作），适配层封装 `yamd_ui_set_text_input_rect`。`shell.c` 在 `paint_document` 完成绘制后计算光标窗口矩形：渲染态用 `yamd_doc_view_caret` 的 x 和减过滚动偏移的 y、高取 run 高；源码态用 `editor.caret_x/caret_y/caret_h`；矩形夹在画布范围内。仅在 `cui_component_has_input(canvas)` 为真时上报（画布有焦点且无弹窗/模态覆盖），避免覆盖 CUI 文本框的候选窗位置。绘制后计算使排版刚变化的编辑也在当帧得到正确矩形。
+- **测试**：`TC-WYS-016` 安装假平台钩子，渲染态/源码态分别验证候选矩形与画布实际光标窗口矩形一致且无输入时不抖动；通过平台入口 `cui_input_text` 提交“中文/测试”、连续输入、退格、选区替换、画布失焦不进入文档等；假平台钩子让候选窗跟随可在无窗口测试中直接断言。CJK 输入法与候选窗在三平台的真实行为仍需按 AC-M4-3 人工验证。
+
+验证：MSVC 全量构建 0 警告；`yamd_tests` 202 例 / 12778 断言 0 失败；ASan 202 例 / 12772（少 6 条读时钟判定）0 失败、无泄漏；Clang 构建并通过 TC-WYS-016；`mutate43.py` 7 条全红。
+
+### 第五十九轮变异（TC-WYS-016）
+
+| 变异 | 结果 |
+|---|---|
+| 捕获到的提交文字不排入队列 | 红（016：待处理事件与文档都没变） |
+| 候选矩形横坐标报告多 1 点 | 红（016：候选矩形 x 不等于光标） |
+| 候选窗上报的焦点判断取反 | 红（016：画布聚焦时钩子收不到矩形） |
+| 渲染态候选 x 不用光标 x | 红（016：矩形不随光标前进） |
+| 源码态候选 x 不用光标 x | 红（016：源码视图矩形不匹配） |
+| 渲染态候选高度固定 20 点 | 红（016：矩形高度不等于 run 高） |
+| CUI 新接口不调用平台钩子 | 红（016：候选钩子一次都没收到） |

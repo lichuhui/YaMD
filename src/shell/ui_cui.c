@@ -218,6 +218,11 @@ const char *yamd_ui_clipboard(const yamd_ui *ui) {
     return ui->clipboard ? ui->clipboard : "";
 }
 
+void yamd_ui_set_text_input_rect(yamd_ui *ui, float x, float y, float w, float h) {
+    if (!ui || !ui->ctx) return;
+    cui_set_text_input_rect(ui->ctx, (cui_rect){x, y, w, h});
+}
+
 void yamd_ui_set_dark(yamd_ui *ui, int dark) {
     cui_set_theme(ui->ctx, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
 }

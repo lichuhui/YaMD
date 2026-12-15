@@ -317,6 +317,11 @@ CUI_API void cui_input_mouse_leave(cui_ctx *ui);
 CUI_API void cui_input_scroll(cui_ctx *ui, float dx, float dy);  /* in lines; +dy scrolls up */
 CUI_API void cui_input_key(cui_ctx *ui, cui_key key, bool down, int mods);
 CUI_API void cui_input_text(cui_ctx *ui, const char *utf8);
+/* Position the system IME candidate window at `caret` (window points, top-left
+ * origin) for a self-drawn surface such as an editor canvas. The surface calls
+ * it while it owns component input; CUI's own text fields call the platform
+ * hook themselves. A no-op when the platform has no IME hook (headless). */
+CUI_API void cui_set_text_input_rect(cui_ctx *ui, cui_rect caret);
 CUI_API void cui_input_focus(cui_ctx *ui, bool window_focused);
 
 /* Raw multi-touch, for apps and touch-first components. Fingers are numbered

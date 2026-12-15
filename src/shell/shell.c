@@ -326,6 +326,38 @@ typedef struct yamd_canvas_paint_user {
     const yamd_doc *doc;
 } yamd_canvas_paint_user;
 
+/* Where the input method should put its candidate window: the caret of the
+ * editing canvas, in window points. The caret is read after the paint has laid
+ * the block out, so an edit that changed the layout is still measured on the
+ * frame that paints it. Only the focused canvas asks: a dialog's text field
+ * (which CUI positions itself) must not be overridden by a stale canvas caret. */
+static void update_ime_rect(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc,
+                            cui_rect rect) {
+    float x, y, w = 2.0f, h;
+    if (!shell->canvas_id) return;
+    if (!cui_component_has_input(yamd_ui_ctx(ui), (cui_id)shell->canvas_id)) return;
+    if (shell->render) {
+        double gx = 0.0, gy = 0.0, gh = 0.0;
+        if (yamd_doc_view_caret(&shell->view, doc->caret, &gx, &gy, &gh) != 0) return;
+        x = rect.x + (float)gx;
+        y = rect.y + (float)(gy - yamd_doc_view_scroll_y(&shell->view));
+        h = (float)gh;
+    } else {
+        x = rect.x + shell->editor.caret_x;
+        y = rect.y + shell->editor.caret_y;
+        h = shell->editor.caret_h;
+    }
+    /* Keep the candidate window inside the canvas when the caret is scrolled
+     * to an edge; the text it belongs to is still on screen there. */
+    if (h > 0.0f && h <= rect.h) {
+        if (y < rect.y) y = rect.y;
+        if (y + h > rect.y + rect.h) y = rect.y + rect.h - h;
+    }
+    if (x < rect.x) x = rect.x;
+    if (x > rect.x + rect.w) x = rect.x + rect.w;
+    yamd_ui_set_text_input_rect(ui, x, y, w, h);
+}
+
 static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
     yamd_canvas_paint_user *p = (yamd_canvas_paint_user *)user;
     yamd_ui *ui;
@@ -344,9 +376,11 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
         /* The rendered view paints its own pixels and hands them over as one
          * picture; the source view draws text runs through the widget layer. */
         (void)yamd_doc_view_paint(&p->shell->view, ui, rect.x, rect.y, rect.w, rect.h);
+        update_ime_rect(p->shell, ui, p->doc, rect);
         return;
     }
     yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.x, rect.y, rect.w, rect.h);
+    update_ime_rect(p->shell, ui, p->doc, rect);
 }
 
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
@@ -390,6 +424,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * press, and the route decides whether it was the canvas's business
      * (docs/04 §4.3, TC-SHELL-009). */
     canvas_id = (uint32_t)cui_last_id(ctx);
+    shell->canvas_id = canvas_id;
     /* A right click on the document opens the context menu for the block
      * under the pointer, generated from the command table. The menu has to be
      * entered right after the canvas so CUI anchors its popup there, and the

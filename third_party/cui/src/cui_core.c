@@ -764,6 +764,11 @@ void cui_input_text(cui_ctx *ui, const char *utf8) {
     cui__poke(ui);
 }
 
+void cui_set_text_input_rect(cui_ctx *ui, cui_rect caret) {
+    if (!ui || !ui->platform.set_text_input_rect) return;
+    ui->platform.set_text_input_rect(ui->platform.user, caret);
+}
+
 void cui_input_focus(cui_ctx *ui, bool focused) {
     const cui_input_event event = { .kind = CUI_INPUT_FOCUS, .focused = focused };
     if (cui__input_handled(ui, &event)) return;

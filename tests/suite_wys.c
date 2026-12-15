@@ -3680,6 +3680,208 @@ static void case_context_menu_blocks(void) {
     yamd_test_temp_cleanup(tmp);
 }
 
+/* TC-WYS-016: the input-method path. Committed text is delivered the way the
+ * platform delivers it (`cui_input_text`, not the internal push helper), goes
+ * through the canvas capture into the document at the caret, and the candidate
+ * window is told where the caret is in window points every frame the canvas
+ * owns input. The candidate rectangle is checked against the caret the view
+ * actually paints, in both the rendered and the source view. */
+typedef struct wys_ime_probe {
+    int calls;
+    int changes;
+    int have;
+    cui_rect last;
+} wys_ime_probe;
+
+static void wys_ime_record(void *user, cui_rect caret) {
+    wys_ime_probe *p = (wys_ime_probe *)user;
+    p->calls++;
+    if (!p->have || caret.x != p->last.x || caret.y != p->last.y || caret.w != p->last.w ||
+        caret.h != p->last.h) {
+        p->changes++;
+        p->last = caret;
+        p->have = 1;
+    }
+}
+
+static void wys_ime_install(yamd_ui *ui, wys_ime_probe *probe, cui_platform_iface *iface) {
+    memset(iface, 0, sizeof *iface);
+    iface->user = probe;
+    iface->set_text_input_rect = wys_ime_record;
+    cui_set_platform(yamd_ui_ctx(ui), iface);
+}
+
+/* The rectangle the shell should have reported: the painted caret in window
+ * points, clamped to the canvas the same way paint_document does. */
+static void wys_ime_expect(const yamd_app *app, float *x, float *y, float *h) {
+    float cx, cy, ch;
+    if (app->shell.render) {
+        double gx = 0.0, gy = 0.0, gh = 0.0;
+        if (yamd_doc_view_caret(&app->shell.view, app->doc.caret, &gx, &gy, &gh) != 0) {
+            *x = *y = *h = -1.0f;
+            return;
+        }
+        cx = app->shell.canvas_x + (float)gx;
+        cy = app->shell.canvas_y +
+             (float)(gy - yamd_doc_view_scroll_y(&app->shell.view));
+        ch = (float)gh;
+    } else {
+        cx = app->shell.canvas_x + app->shell.editor.caret_x;
+        cy = app->shell.canvas_y + app->shell.editor.caret_y;
+        ch = app->shell.editor.caret_h;
+    }
+    if (ch > 0.0f && ch <= app->shell.canvas_h) {
+        if (cy < app->shell.canvas_y) cy = app->shell.canvas_y;
+        if (cy + ch > app->shell.canvas_y + app->shell.canvas_h)
+            cy = app->shell.canvas_y + app->shell.canvas_h - ch;
+    }
+    if (cx < app->shell.canvas_x) cx = app->shell.canvas_x;
+    if (cx > app->shell.canvas_x + app->shell.canvas_w)
+        cx = app->shell.canvas_x + app->shell.canvas_w;
+    *x = cx;
+    *y = cy;
+    *h = ch;
+}
+
+static void wys_ime_check_at(const yamd_app *app, const wys_ime_probe *probe) {
+    float x, y, h;
+    YAMD_CHECK(probe->have);
+    wys_ime_expect(app, &x, &y, &h);
+    YAMD_CHECK(x >= 0.0f);
+    if (!probe->have || x < 0.0f) return;
+    YAMD_CHECK_NEAR(probe->last.x, x, 0.01);
+    YAMD_CHECK_NEAR(probe->last.y, y, 0.01);
+    YAMD_CHECK_NEAR(probe->last.w, 2.0, 0.01);
+    YAMD_CHECK_NEAR(probe->last.h, h, 0.01);
+}
+
+static void case_ime_commit(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    wys_ime_probe probe;
+    cui_platform_iface iface;
+    float x0 = 0.0f, y0 = 0.0f, h0 = 0.0f;
+    float x1 = 0.0f;
+    int changes;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    memset(&probe, 0, sizeof probe);
+    wys_ime_install(ui, &probe, &iface);
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "abc", 3), 1);
+    app.doc.caret = app.doc.anchor = 3;
+
+    /* Two frames: the first gives the canvas focus, the second paints and
+     * reports the caret. With the caret parked at the end of "abc" the
+     * candidate window sits on that caret. */
+    wys_warm(&app, ui);
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK(probe.calls > 0);
+    wys_ime_check_at(&app, &probe);
+    x0 = probe.last.x;
+    y0 = probe.last.y;
+    h0 = probe.last.h;
+
+    /* Frames with no input must not jitter the candidate rectangle. */
+    changes = probe.changes;
+    wys_frame_cmd(&app, ui);
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(probe.changes, changes);
+
+    /* Committed IME text arrives through the platform entry point: it is
+     * captured on the way in, inserted at the caret, and the caret moves past
+     * the text by the next painted frame. */
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    cui_input_text(yamd_ui_ctx(ui), "中文");
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc");
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc中文");
+    YAMD_CHECK_INT((int)app.doc.caret, 9);
+    YAMD_CHECK_INT((int)app.doc.anchor, 9);
+    YAMD_CHECK(app.doc.modified != 0);
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    wys_frame_cmd(&app, ui);
+    wys_ime_check_at(&app, &probe);
+    YAMD_CHECK(probe.last.x > x0 + 1.0);
+    YAMD_CHECK_NEAR(probe.last.y, y0, 0.01);
+    YAMD_CHECK_NEAR(probe.last.h, h0, 0.01);
+
+    /* A second commit continues at the new caret (continuous input). */
+    x1 = probe.last.x;
+    cui_input_text(yamd_ui_ctx(ui), "测试");
+    wys_frame_cmd(&app, ui);
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc中文测试");
+    YAMD_CHECK_INT((int)app.doc.caret, 15);
+    wys_ime_check_at(&app, &probe);
+    YAMD_CHECK(probe.last.x > x1 + 1.0);
+    YAMD_CHECK_NEAR(probe.last.y, y0, 0.01);
+
+    /* Backspace after a commit deletes one grapheme and leaves the candidate
+     * window on the new caret. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_BACKSPACE, true, 0);
+    wys_frame_cmd(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_BACKSPACE, false, 0);
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc中文测");
+    YAMD_CHECK_INT((int)app.doc.caret, 12);
+    wys_ime_check_at(&app, &probe);
+
+    /* Replacing a selection with committed text: "abc" with all three bytes
+     * selected becomes "中文", caret after it. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "abc", 3), 1);
+    app.doc.anchor = 0;
+    app.doc.caret = 3;
+    wys_frame_cmd(&app, ui);
+    wys_frame_cmd(&app, ui);
+    cui_input_text(yamd_ui_ctx(ui), "中文");
+    wys_frame_cmd(&app, ui);
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "中文");
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
+    wys_ime_check_at(&app, &probe);
+
+    /* The source view reports its own caret: same text, same commit path,
+     * candidate rectangle in the window space of the source canvas. */
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "abc", 3), 1);
+    app.doc.caret = app.doc.anchor = 3;
+    wys_frame_cmd(&app, ui);
+    wys_frame_cmd(&app, ui);
+    wys_ime_check_at(&app, &probe);
+    x0 = probe.last.x;
+    cui_input_text(yamd_ui_ctx(ui), "中文");
+    wys_frame_cmd(&app, ui);
+    wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc中文");
+    YAMD_CHECK_INT((int)app.doc.caret, 9);
+    wys_ime_check_at(&app, &probe);
+    YAMD_CHECK(probe.last.x > x0 + 1.0);
+    app.shell.render = 1;
+
+    /* With no canvas focus, committed text is not the document's (CUI keeps
+     * it for a focused field); the candidate hook is not called either. */
+    cui_focus_id(yamd_ui_ctx(ui), 0);
+    wys_frame_cmd(&app, ui);
+    {
+        int calls = probe.calls;
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "z", 1), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        wys_frame_cmd(&app, ui);
+        calls = probe.calls;
+        cui_input_text(yamd_ui_ctx(ui), "中文");
+        wys_frame_cmd(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "z");
+        YAMD_CHECK_INT(probe.calls, calls);
+        YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -3706,6 +3908,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-007b", "Delete 对称规则：行尾合并、标题被并入失样式、列表/引用/表格方向相反", 5, case_delete_rules },
     { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules },
     { "TC-WYS-011", "任务复选框：点击切换 [ ]/[x]、光标不动、框体状态与像素变化、撤销恢复", 5, case_task_toggle },
+    { "TC-WYS-016", "输入法提交：经 cui_input_text 提交中文字符串，文档出现该文字、光标在其后、候选窗跟随光标", 3, case_ime_commit },
     { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks }

@@ -25,6 +25,7 @@ typedef struct yamd_shell {
     int dark;
     /* What the last frame laid out, for the tests and the report. */
     float canvas_x, canvas_y, canvas_w, canvas_h;
+    uint32_t canvas_id;   /* CUI id of the editing canvas, for focus/IME checks */
     int frames_built;
     /* Where the last click landed, in source bytes, for the app to apply: the
      * frame's document is const, and the caret belongs to the document, so the
