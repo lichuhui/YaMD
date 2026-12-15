@@ -48,7 +48,7 @@ YaMD 是一款用 C99 编写、基于 [CUI](https://github.com/yappologistic/CUI
 | Markdown 解析 | CommonMark 0.31.2 全部 652 个示例通过；语法树带源码范围；输出参考 HTML |
 | 排版内核 | 字体链（sfnt 解析、按码点回退、缺失计数）与字形光栅化（非零环绕、4×4 超采样、覆盖率），无字体文件时退回确定性参考度量。PNG 解码由 Wuffs 0.3.6 完成（块校验、zlib、五种过滤器、五种颜色类型、位深 1–16、Adam7），只读 33 字节文件头就能给出显示尺寸，所以图片在像素到达之前就有正确的盒子。设备无关盒子：字体度量、贪心折行（含东亚宽度与五个禁则例外）、段落，以及标题、引用、列表、分隔线、代码块、表格六类块。代码块等宽并带右对齐行号，表格列宽取自分隔行的破折号个数，图片底边贴基线、超出列宽按比例缩。惰性排版按数字视口只排上下各一屏的块，远处的块按源码行数估算高度（总高度等于各块高度之和，已测量的高度在盒子释放后保留） |
 | 图片与设置 | 阅读视图加载本地图片与缓存后的远程图片：PNG 用 Wuffs 0.3.6；JPEG 用 libjpeg-turbo 3.2.1（TurboJPEG）；WebP 用 libwebp 1.6.0；AVIF 用 libavif 1.4.2 + dav1d 1.5.5；SVG 用 resvg 0.51.0（静态图形、路径、渐变、蒙版与滤镜；不启用文本和嵌入位图）；GIF（首帧）、BMP、TGA 仍用 stb_image 2.30。三平台走同一套 C 解码库，不再依赖 Windows WIC。远程图片下载一次到 `cache/images/<hash>.img` 后按本地文件读取。第三方版本、许可证与构建目标见 `third_party/THIRD_PARTY.md`。`View` 菜单可勾选 `Remote images` 开关远程下载、`Image cache folder...` 选择缓存目录；也可编辑 `%APPDATA%\YaMD\config.jsonc`（Linux/macOS 为 `$XDG_CONFIG_HOME/yamd/config.jsonc` 或 `~/.config/yamd/config.jsonc`，可用 `YAMD_CONFIG` 覆盖）中的 `remote_images` 与 `image_cache_dir` |
-| 工程与质量 | `yamd_tests` 197 个用例、11814 个断言；1000 万次文本模糊测试；三平台 CI；25% 性能门禁 |
+| 工程与质量 | `yamd_tests` 197 个用例、11825 个断言；1000 万次文本模糊测试；三平台 CI；25% 性能门禁 |
 | 尚未完成 | 渲染管线、所见即所得、文件树与标签页、主题、公式与图表、导入导出 |
 
 ## 1.0 功能蓝图
@@ -161,7 +161,7 @@ Windows 使用 Ninja 时程序在 `build\bin\yamd.exe`；多配置生成器（�
 
 `ctest` 会运行单元/集成测试、版本检查、1000 万次文本模糊测试、数据集可复现性检查和 25% 性能门禁。共享虚拟机噪声较大时可用 `YAMD_TEST_TIMING=0` 保留帧时间输出但不判 P99/掉帧阈值（CI 仅在 macOS 构建矩阵这样设置，Linux/Windows 与本地默认仍按 NFR 判定）。当前工作区结果：
 
-- `yamd_tests`（Windows 本地）：197 个用例，11814 个断言；本次运行全部通过（性能用例 TC-LAY-014 与 `yamd_bench_gate` 随负载浮动；跨应用剪贴板 TC-SHELL-025 需要本机系统剪贴板可用）
+- `yamd_tests`（Windows 本地）：197 个用例，11825 个断言；本次运行全部通过（性能用例 TC-LAY-014 与 `yamd_bench_gate` 随负载浮动；跨应用剪贴板 TC-SHELL-025 需要本机系统剪贴板可用）
 - CommonMark 0.31.2：652/652
 - 文本模糊测试：10,000,000 次随机编辑，消毒器运行无报告
 - 覆盖率：`text` 行 98.51% / 分支 91.15%，`model` 行 97.87% / 分支 85.02%，

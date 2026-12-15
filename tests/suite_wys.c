@@ -2978,6 +2978,22 @@ static void case_indent_rules(void) {
     YAMD_CHECK_INT((int)app.doc.caret, 12);
     YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 0);
 
+    /* Previous item has a two-digit number: its padding is 4, so Tab indents
+     * four spaces (not the current item's padding), and Shift+Tab under a
+     * two-digit parent restores a two-digit number (10 + 1 = 11). */
+    EDIT_DOC("10. ten\n11. eleven\n", 12);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "10. ten\n    1. eleven\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 15);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 1, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "10. ten\n11. eleven\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 12);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 0);
+    EDIT_TAB("10. ten\n    1. sub\n", 15, 1, "10. ten\n11. sub\n", 12);
+
     /* The first item of a list has nothing to nest under: Tab is a no-op. */
     EDIT_TAB("- one\n", 2, 0, "- one\n", 2);
     EDIT_TAB("1. one\n", 4, 0, "1. one\n", 4);
