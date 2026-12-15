@@ -377,3 +377,16 @@
   `iconv` 并可链 `resolv`；只在 Windows 验证过时，这些条件分支都是“看起来对”，CI 必须真跑。
 - Cargo 版本要求要写进配置阶段（`cargo --version` + `VERSION_LESS`），否则在 CI 上是
   Rust 编译到一半才报 edition/rust-version 错，日志还不好定位。
+- **Windows 本机构建干净不代表三平台 CI 干净**：先推再按平台逐项修，别在本机猜。实际踩到：
+  dav1d GCC C99 的 `atomic_int`、macOS arm64 需要保留下来的 `arm/cpu.h`、MSVC Rust 静态库
+  缺 `synchronization.lib`、GCC 的 `format-truncation`/`alloc-size-larger-than`、macOS 的
+  快捷键平台差异、LSan 泄漏。
+- `cargo vendor` 的 `.cargo-checksum.json` 按字节算哈希：vendor 目录必须在 `.gitattributes`
+  里 `-text`，否则 Windows 本地 CRLF 通过、Linux 检出 LF 就报 “checksum has changed”。
+- 直接 `yamd_doc_view_paint` 的测试不走 `cui_begin_frame`；CUI 上下文创建/设视口时就要把
+  `xform_depth=1` 和满视口 clip 准备好，否则 `xform_stack[-1]` 是 UB（UBSan 抓得到）。
+- 共享虚拟机的时钟阈值要单独处理：不要放宽 NFR 数值；用 `YAMD_TEST_TIMING=0` 保留计时输出
+  但跳过判定（仅 macOS CI 矩阵），结构断言与 Linux/Windows 判定都保留。注意未被引用的静态
+  辅助函数在 sanitizer 配置里会触发 `-Wunused-function`，要用 `#if PERF_TIMED` 包起来。
+- 测试代码也会泄漏：LSan 在 Linux CI 才开，Windows ASan 看不到；`md_parse`/`doc_view`/
+  `font_fixture_build` 的返回值都要有配对的 free，不要只依赖测试结束进程回收。

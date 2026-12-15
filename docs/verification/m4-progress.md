@@ -996,4 +996,6 @@ ASan 这一轮抓到一处真的**释放顺序**问题：`yamd_doc_view` 在窗�
 
 > 第五十三轮起，上表之外的旧 `mutate36` 仍保留为第五十二轮 WIC/nanosvg 实现的历史记录；当前代码的变异入口是 `mutate37.py`。
 
-第五十三轮补充（跨平台构建准备）：`third_party/CMakeLists.txt` 在配置阶段执行 `cargo --version` 并拒绝低于 1.89 的工具链；`yamd_svg` 的 Rust 系统库按平台补齐（Linux 可选 `rt`/`util`/`gcc_s`，macOS 补 `resolv`，Windows 保持 `ntdll/userenv/ws2_32/dbghelp`）；CI 的 build/sanitizer/bench 在配置前打印 `rustc`/`cargo` 版本。MSVC 配置与构建仍 0 警告，图片用例 7 例 / 486 断言通过；真实 Linux/macOS 验证仍待 CI 执行。
+第五十三轮补充（跨平台构建准备）：`third_party/CMakeLists.txt` 在配置阶段执行 `cargo --version` 并拒绝低于 1.89 的工具链；`yamd_svg` 的 Rust 系统库按平台补齐（Linux 可选 `rt`/`util`/`gcc_s`，macOS 补 `resolv`，Windows 保持 `ntdll/userenv/ws2_32/dbghelp/synchronization`）；CI 的 build/sanitizer/bench 在配置前打印 `rustc`/`cargo` 版本。
+
+第五十三轮 CI 转绿：推送后按真实 CI 修完各平台问题——dav1d 非 MSVC 用 `compat/gcc` 原子头并保留 `src/arm/cpu.h`；resvg vendor 目录 `.gitattributes -text` 保字节；`suite_shell` Win32 夹具加平台守卫；`diag.c`/`app.c`/`suite_settings.c` 过 GCC 严格警告；CUI 创建与设视口时初始化绘制变换栈（修 UBSan 越界）；测试释放惰性排版文档、独立 shell 视图与字体夹具字节（LSan 归零）；删除线快捷键测试按平台取键；共享 macOS runner 用 `YAMD_TEST_TIMING=0` 保留计时输出但不判时钟阈值。**CI run #84 的 build 四平台矩阵、sanitizer、两个 bench 任务全部通过**；本地 `YAMD_TEST_TIMING=0` 全套 193 例 / 11517 断言 0 失败。

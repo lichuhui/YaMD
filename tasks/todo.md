@@ -1849,3 +1849,25 @@
 验证：MSVC 配置与构建通过（0 警告）；图片用例 7 例 / 486 断言 0 失败。本次全量复跑
 192 例通过，仅 TC-LAY-014 在当前主机负载下 `first_best=400.9 ms > 300 ms` 失败；该用例
 与图片解码无关，代码未改，前一次全套 193 / 11523 通过记录仍在。Linux/macOS 仍待真实 CI。
+
+## 第五十三轮 CI 转绿（2026-12-15）
+
+把提交推到 `origin/main` 后按真实 CI 逐项修，直到 **CI #84 全部任务通过**（build 四平台矩阵 +
+sanitizer + 两个 bench 任务）：
+
+- [x] dav1d 非 MSVC 平台改用 `include/compat/gcc` 的 `<stdatomic.h>`（Linux GCC C99 没有
+      `atomic_int`）；恢复 `src/arm/cpu.h`（macOS arm64 的 `cpu.h` 需要它）。
+- [x] `resvg-capi/vendor/**` 在 `.gitattributes` 标 `-text`：Cargo 校验和按原始字节，不能被
+      Git 行尾转换；重存被规范化的 5 个 roxmltree 测试文件。
+- [x] Windows Rust 静态库补链 `synchronization`（`WakeByAddressSingle`）。
+- [x] `suite_shell.c` 的 Win32 剪贴板窗口夹具整段放进 `#if defined(_WIN32)`；`diag.c` 的
+      `node_count` 转 `size_t` 前先判负，过 GCC `alloc-size-larger-than`。
+- [x] `app.c`、`suite_settings.c` 的路径 `snprintf` 加精度，过 GCC `format-truncation`。
+- [x] CUI `cui_create`/`cui_set_viewport` 初始化绘制状态（`cui__draw_reset`），修首帧前直接
+      绘制时 `xform_depth == 0` 的 UBSan 越界。
+- [x] 测试自身的资源泄漏：`case_layout_lazy` 首个 `doc`、`case_three_frames`/尾随换行用例的
+      `yamd_shell_free`、`fixture_chain` 的字体字节；LSan 归零。
+- [x] 删除线快捷键测试按平台取键（macOS `Ctrl+Shift+\``）；共享 macOS runner 设置
+      `YAMD_TEST_TIMING=0`，保留计时输出但不判时钟阈值（结构断言仍执行，Linux/Windows 仍判）。
+- 本地验证：`YAMD_TEST_TIMING=0 ./build/bin/yamd_tests.exe` → 193 例 / 11517 断言 0 失败；
+  Clang UBSan 构建 193 例 0 运行时错误（仅 Debug 性能预算未过）；工作树与 `origin/main` 同步。
