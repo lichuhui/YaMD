@@ -1548,3 +1548,10 @@
 
 - `tools/metrics/branch_gaps.py` 仍未跟踪。
 - 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机结果随负载浮动。
+
+## 第四十二轮：branch_gaps.py 也跟踪进 tools/mutate
+
+- [x] 1. `tools/metrics/branch_gaps.py` 迁到 `tools/mutate/branch_gaps.py` 并 `git add`
+      （之前一直未跟踪）；docstring 用法路径与 `docs/verification/m2-coverage.md` 的命令同步。
+- [x] 2. 用一份最小 LCOV 冒烟：`SF:` / `BRDA:` 解析、`taken` 为 `-` 或 `0` 计未覆盖、前缀过滤、
+      per-file 与 TOTAL 百分比输出正常。

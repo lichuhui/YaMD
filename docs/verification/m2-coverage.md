@@ -15,7 +15,7 @@ llvm-cov report build-cov/bin/yamd_tests.exe -instr-profile=coverage/all.profdat
 # 行级未覆盖分支（LCOV 的 BRDA 中 taken 为 '-' 或 '0' 都算未覆盖）：
 llvm-cov export --format=lcov build-cov/bin/yamd_tests.exe \
   -instr-profile=coverage/all.profdata > coverage/all.lcov
-python tools/metrics/branch_gaps.py coverage/all.lcov md.c md_block.c md_html.c md_inline.c md_ref.c
+python tools/mutate/branch_gaps.py coverage/all.lcov md.c md_block.c md_html.c md_inline.c md_ref.c
 ```
 
 Windows 下 `clang` 需要 MSVC 的头文件与库搜索路径。沙箱里 `vcvars64.bat` 依赖被拦截的

@@ -257,7 +257,7 @@ python tools/spec/typora_examples.py
    `md.c:565` 的落空分支、`594` 的 `>=`/`<=`/`&&` 三个臂、`722` 的 `||`，
    都由新加的用例与路由观测码收掉，做法记在 [m2-coverage.md](m2-coverage.md)。
 4. 8 个未跟踪的 M7 文件（`diag.*`、`display.*`、`math.*`、`suite_vis.c`、
-   `branch_gaps.py`）不属于本轮范围，去向待定，暂不提交。
+   `branch_gaps.py`）不属于本轮范围，去向待定，暂不提交（第四十二轮已迁入 `tools/mutate/` 并提交）。
 5. 变异存活判定靠“113 例差分语料 + 白盒探针站点 + 更新观测量（路由码、区域跨度）”，
    语料脚本在 `.box-agent-scratch/gen_corpus.py` / `diffsearch.py`，补用例时可以直接
    复用；新增的边界用例优先走“真实输入”，构造不出来才加探针站点，连输出都不变的
