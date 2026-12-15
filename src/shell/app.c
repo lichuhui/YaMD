@@ -113,8 +113,14 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                 size_t at = app->doc.caret;
                 if (yamd_doc_view_move_line(&app->shell.view, app->doc.caret, dir, &at) == 0)
                     app->doc.caret = app->doc.anchor = at;
-            } else {
-                (void)yamd_editor_move_line(&app->shell.editor, &app->doc, dir);
+                else
+                    yamd_doc_view_reveal(&app->shell.view);
+            } else if (!yamd_editor_move_line(&app->shell.editor, &app->doc, dir)) {
+                /* The first line has no line above it, but the key still means
+                 * "show me the caret": the wheel may have taken the view away,
+                 * and leaving the caret off screen - or sliced to a sliver at
+                 * the edge - is not an answer to a key press. */
+                yamd_editor_reveal(&app->shell.editor);
             }
             return 1;
         }
@@ -127,13 +133,18 @@ static int route_input(void *user, const yamd_ui_event *ev) {
         if (ev->key == YAMD_UI_KEY_HOME || ev->key == YAMD_UI_KEY_END) {
             int to_end = ev->key == YAMD_UI_KEY_END;
             if (ev->ctrl) {
-                app->doc.caret = app->doc.anchor = to_end ? app->doc.len : 0;
+                size_t want = to_end ? app->doc.len : 0;
+                if (app->doc.caret != want) app->doc.caret = app->doc.anchor = want;
+                else if (app->shell.render) yamd_doc_view_reveal(&app->shell.view);
+                else yamd_editor_reveal(&app->shell.editor);
             } else if (app->shell.render) {
                 size_t at = app->doc.caret;
                 if (yamd_doc_view_move_to(&app->shell.view, app->doc.caret, to_end, &at) == 0)
                     app->doc.caret = app->doc.anchor = at;
-            } else {
-                (void)yamd_editor_move_to(&app->shell.editor, &app->doc, to_end);
+                else
+                    yamd_doc_view_reveal(&app->shell.view);
+            } else if (!yamd_editor_move_to(&app->shell.editor, &app->doc, to_end)) {
+                yamd_editor_reveal(&app->shell.editor);
             }
             return 1;
         }
@@ -145,8 +156,10 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                 size_t at = app->doc.caret;
                 if (yamd_doc_view_page(&app->shell.view, app->doc.caret, dir, &at) == 0)
                     app->doc.caret = app->doc.anchor = at;
-            } else {
-                (void)yamd_editor_page(&app->shell.editor, &app->doc, dir);
+                else
+                    yamd_doc_view_reveal(&app->shell.view);
+            } else if (!yamd_editor_page(&app->shell.editor, &app->doc, dir)) {
+                yamd_editor_reveal(&app->shell.editor);
             }
             return 1;
         }
@@ -161,6 +174,8 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (yamd_doc_view_step(&app->shell.view, app->doc.caret,
                                    ev->key == YAMD_UI_KEY_RIGHT ? 1 : -1, &at) == 0)
                 app->doc.caret = app->doc.anchor = at;
+            else
+                yamd_doc_view_reveal(&app->shell.view);
             return 1;
         }
         if (yamd_editor_key(&app->doc, (yamd_ui_key)ev->key, ev->ctrl, ev->shift, ev->alt)) {

@@ -33,6 +33,11 @@ struct yamd_ui {
 
     yamd_ui_text_run runs[YAMD_UI_MAX_RUNS];
     int run_count;
+    /* Bars drawn with `yamd_ui_record_rect`: the caret today, the selection
+     * when there is one. Same purpose as the runs - what a frame put on the
+     * screen, without reading pixels. */
+    yamd_ui_rect_run rects[YAMD_UI_MAX_RUNS];
+    int rect_count;
     /* per-frame arena for the text the runs point at */
     char *run_text;
     size_t run_text_used, run_text_cap;
@@ -195,6 +200,7 @@ void yamd_ui_set_dark(yamd_ui *ui, int dark) {
 
 void yamd_ui_begin(yamd_ui *ui, float dt) {
     ui->run_count = 0;
+    ui->rect_count = 0;
     ui->run_text_used = 0;
     cui_begin_frame(ui->ctx, dt > 0 ? dt : 1.0f / 60.0f);
 }
@@ -501,6 +507,21 @@ void yamd_ui_record_text(yamd_ui *ui, const char *text, size_t len, float x, flo
 const yamd_ui_text_run *yamd_ui_text_runs(const yamd_ui *ui, int *count) {
     if (count) *count = ui->run_count;
     return ui->runs;
+}
+
+void yamd_ui_record_rect(yamd_ui *ui, float x, float y, float w, float h) {
+    yamd_ui_rect_run *r;
+    if (!ui || ui->rect_count >= YAMD_UI_MAX_RUNS) return;
+    r = &ui->rects[ui->rect_count++];
+    r->x = x;
+    r->y = y;
+    r->w = w;
+    r->h = h;
+}
+
+const yamd_ui_rect_run *yamd_ui_rect_runs(const yamd_ui *ui, int *count) {
+    if (count) *count = ui ? ui->rect_count : 0;
+    return ui ? ui->rects : NULL;
 }
 
 int yamd_ui_drew_text(const yamd_ui *ui, const char *needle) {

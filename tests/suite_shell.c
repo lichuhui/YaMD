@@ -1438,6 +1438,94 @@ static void case_top_of_document(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-SHELL-020: the wheel takes the view away from the caret. While the caret's
+ * line is out of view the caret is not painted at all - the canvas used to clip
+ * the bar to a two-point sliver at the top edge, the "dot" the reader saw - and
+ * the next navigation key brings it back even when it has nowhere to move:
+ * Up on the first line is still a request to see the caret, and Down on the
+ * last line the same. */
+static void case_caret_scrolled_away(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char text[8192];
+    size_t used = 0;
+    int block, n;
+    const yamd_ui_rect_run *bars;
+    float step, pad, cx, cy;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (block = 0; block < 200; block++)
+        used += (size_t)snprintf(text + used, sizeof text - used, "row %03d\n", block);
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, used), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    step = app.shell.editor.font_size * app.shell.editor.line_height;
+    pad = app.shell.editor.padding;
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0f, 0.01);
+    YAMD_CHECK_NEAR(app.shell.editor.caret_y, pad, 0.01);
+    /* At rest the frame draws one bar: the caret, at the margin. */
+    bars = yamd_ui_rect_runs(ui, &n);
+    YAMD_CHECK_INT(n, 1);
+    YAMD_CHECK_NEAR(bars[0].x, pad, 0.01);
+
+    /* 40 points into the document: the first line's top is 8 points above the
+     * canvas and the caret is cut by the edge. The frame draws no bar at all -
+     * a half-visible caret is not drawn. */
+    cx = app.shell.canvas_x + app.shell.canvas_w * 0.5f;
+    cy = app.shell.canvas_y + app.shell.canvas_h * 0.5f;
+    cui_input_mouse_move(yamd_ui_ctx(ui), cx, cy);
+    frame_once(&app, ui);
+    cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -(40.0f / (3.0f * step)));
+    frame_once(&app, ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 40.0f, 0.01);
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+    YAMD_CHECK_NEAR(app.shell.editor.caret_y, pad - 40.0f, 0.01);
+    YAMD_CHECK(app.shell.editor.caret_y < 0.0f);
+    frame_once(&app, ui);
+    bars = yamd_ui_rect_runs(ui, &n);
+    YAMD_CHECK_INT(n, 0);
+
+    /* Up on the first line has nowhere to go, and comes back to the caret all
+     * the same: the document is at the top and the caret is a full bar again. */
+    press_key(ui, CUI_KEY_UP, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0f, 0.01);
+    YAMD_CHECK_NEAR(app.shell.editor.caret_y, pad, 0.01);
+    frame_once(&app, ui);
+    bars = yamd_ui_rect_runs(ui, &n);
+    YAMD_CHECK_INT(n, 1);
+    YAMD_CHECK_NEAR(bars[0].y, pad, 0.01);
+    YAMD_CHECK_NEAR(bars[0].h, app.shell.editor.caret_h, 0.01);
+
+    /* The same promise at the other end: the caret below the canvas, then Down
+     * on the last line brings it back. */
+    app.doc.caret = app.doc.anchor = app.doc.len;
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK(app.shell.editor.caret_y + step <= app.shell.canvas_h + 0.5f);
+    yamd_editor_scroll_by(&app.shell.editor, -300.0);
+    frame_once(&app, ui);
+    YAMD_CHECK(app.shell.editor.caret_y > app.shell.canvas_h);
+    frame_once(&app, ui);
+    bars = yamd_ui_rect_runs(ui, &n);
+    YAMD_CHECK_INT(n, 0);
+    press_key(ui, CUI_KEY_DOWN, 0);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK(app.shell.editor.caret_y >= 0.0f);
+    YAMD_CHECK(app.shell.editor.caret_y + step <= app.shell.canvas_h + 0.5f);
+    bars = yamd_ui_rect_runs(ui, &n);
+    YAMD_CHECK_INT(n, 1);
+    YAMD_CHECK_NEAR(bars[0].y, app.shell.editor.caret_y, 0.01);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -1457,7 +1545,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-016", "渲染视图：上下键走窗口自己的路由，光标跟着换行", 4, case_render_line_keys },
     { "TC-SHELL-017", "表格编辑：单元格有字、光标能停、左右跳过竖线、上下换行、输入落在格子里", 5, case_table_edit },
     { "TC-SHELL-018", "HOME/END：这一行的两端，Ctrl 才是文档的两端；翻页是一屏少一行", 5, case_source_home_page },
-    { "TC-SHELL-019", "文档顶部：上键走回首行后停在页边距里，不是画布边缘的一个点", 4, case_top_of_document }
+    { "TC-SHELL-019", "文档顶部：上键走回首行后停在页边距里，不是画布边缘的一个点", 4, case_top_of_document },
+    { "TC-SHELL-020", "滚出视野的光标不画：不留下边缘的半截，上键在首行也把视图带回光标", 5, case_caret_scrolled_away }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

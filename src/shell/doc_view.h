@@ -211,6 +211,10 @@ int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *star
  * blocks. */
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset);
 
+/* Asks the next paint to bring the caret into the viewport even though it did
+ * not move (`yamd_editor_reveal` for the rendered view). */
+void yamd_doc_view_reveal(yamd_doc_view *view);
+
 /* Scrolls by `dy` points (positive is down), clamped to the document. */
 int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy);
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y);

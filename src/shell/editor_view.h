@@ -95,6 +95,11 @@ int yamd_editor_move_to(yamd_editor_view *view, yamd_doc *doc, int to_end);
  * last screenful is still reachable. Returns 1 when the caret moved. */
 int yamd_editor_page(yamd_editor_view *view, yamd_doc *doc, int dir);
 
+/* Asks the next paint to bring the caret back into view even though it did not
+ * move - what a navigation key that found nowhere to go still means. The wheel
+ * does not do this: scrolling is the reader's own move of the view. */
+void yamd_editor_reveal(yamd_editor_view *view);
+
 /* The byte a click at (`x`, `y`) means, in canvas points from the canvas' top
  * left. The source is a grid: which line is arithmetic (see `scroll_y`), and
  * the column is the boundary whose measured prefix is nearest the click - the

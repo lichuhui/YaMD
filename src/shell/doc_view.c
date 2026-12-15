@@ -704,6 +704,13 @@ int yamd_doc_view_page(yamd_doc_view *view, size_t caret, int dir, size_t *out) 
     return 0;
 }
 
+/* The rendered view's half of `yamd_editor_reveal`: the follow usually runs
+ * only when the caret changed, and this forgets that it already ran for the
+ * caret, so the next paint brings it back into the viewport. */
+void yamd_doc_view_reveal(yamd_doc_view *view) {
+    if (view) view->have_followed = 0;
+}
+
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y) {
     if (!view) return -1;
     view->requested_scroll = y;
@@ -761,8 +768,7 @@ static int caret_out_of_view(const yamd_doc_view *view, double *want) {
     return 0;
 }
 
-static int doc_view_follow_caret(yamd_doc_view *view) {
-    double want;
+static int doc_view_follow_caret(yamd_doc_view *view) {    double want;
     int pass, moved = 0;
 
     if (!view->follow || !view->lazy) return 0;

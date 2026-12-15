@@ -163,9 +163,15 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
         yamd_ui_record_text(ui, base + line->start, len, line->x, line->y, view->font_size);
     }
 
-    if (view->caret_visible) {
+    /* A caret whose line is scrolled above the canvas is not drawn at all. The
+     * canvas would clip it to whatever sliver reaches past the edge, and a
+     * two-point wide bar sliced down to two points is a dot the reader reads as
+     * "the cursor broke". Same rule as the rendered view's overlay: what is off
+     * screen is not half-drawn. */
+    if (view->caret_visible && view->caret_y >= 0.0f && view->caret_y < view->viewport_h) {
         cui_draw_rect(ctx, (cui_rect){ view->caret_x, view->caret_y, 2.0f, view->caret_h },
                       CUI_CORNERS(1.0f), CUI_COLOR_FOREGROUND);
+        yamd_ui_record_rect(ui, view->caret_x, view->caret_y, 2.0f, view->caret_h);
     }
 }
 
@@ -290,6 +296,15 @@ int yamd_editor_page(yamd_editor_view *view, yamd_doc *doc, int dir) {
         moved = 1;
     }
     return moved;
+}
+
+/* A navigation key that found nowhere to go is still a request to see the caret:
+ * pressing Up on the first line after the wheel took the view away must bring
+ * the document back to the top, not leave the caret off screen. The follow
+ * itself is in `fit_caret`; all this does is forget that it already fitted this
+ * caret, so the next frame fits it again. */
+void yamd_editor_reveal(yamd_editor_view *view) {
+    if (view) view->fitted = 0;
 }
 
 int yamd_editor_hit(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc, float x, float y,

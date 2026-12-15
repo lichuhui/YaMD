@@ -80,6 +80,12 @@ typedef struct yamd_ui_text_run {
     int is_bold;
 } yamd_ui_text_run;
 
+/* A filled bar a frame drew, recorded the way text runs are (the caret, and
+ * the selection's highlight once there is one). Canvas-local points. */
+typedef struct yamd_ui_rect_run {
+    float x, y, w, h;
+} yamd_ui_rect_run;
+
 typedef struct yamd_ui yamd_ui;
 
 /* Creates a context that draws with the software renderer into a buffer of
@@ -157,6 +163,9 @@ void yamd_ui_take_wheel(yamd_ui *ui);
 
 /* The text runs of the last completed frame. */
 const yamd_ui_text_run *yamd_ui_text_runs(const yamd_ui *ui, int *count);
+/* Records a bar the frame drew; the rects of the last frame. */
+void yamd_ui_record_rect(yamd_ui *ui, float x, float y, float w, float h);
+const yamd_ui_rect_run *yamd_ui_rect_runs(const yamd_ui *ui, int *count);
 /* True when some text run of the last frame contains `needle`. */
 int yamd_ui_drew_text(const yamd_ui *ui, const char *needle);
 

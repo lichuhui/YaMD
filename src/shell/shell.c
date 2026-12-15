@@ -34,6 +34,10 @@ static void paint_caret(void *user, yamd_canvas *canvas, double scale, double or
 
     if (!shell || !canvas) return;
     if (yamd_doc_view_caret(&shell->view, shell->view.caret, &x, &y, &h) != 0) return;
+    /* Off screen above: not drawn. The canvas would clip the bar to the sliver
+     * that reaches past the edge - the same dot the source view's caret became
+     * when the wheel had scrolled its line away. */
+    if (y < origin_y || y >= origin_y + shell->view.height) return;
     ink = yamd_theme_color(&shell->view.theme, YAMD_THEME_TEXT);
     yamd_canvas_fill(canvas, x * scale, (y - origin_y) * scale, 2.0 * scale, h * scale, ink);
 }
