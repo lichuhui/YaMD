@@ -1,0 +1,37 @@
+/* Formatting commands: the Markdown a command writes for the reader.
+ *
+ * A command edits the source bytes the way the rendered view shows them. The
+ * toggle finds the inline node that encloses the selection (or the caret) by
+ * parsing the source with the same Typora reader the view uses, so what counts
+ * as "already bold" is the tree's answer and not a guess from adjacent `*`s.
+ * Header commands rewrite the marker of the block holding the caret.
+ *
+ * Both functions are one undo transaction per invocation and return 1 only
+ * when the document changed.
+ */
+#ifndef YAMD_CORE_FORMAT_H
+#define YAMD_CORE_FORMAT_H
+
+#include "core/doc.h"
+
+typedef enum yamd_format_inline {
+    YAMD_FORMAT_BOLD = 1,
+    YAMD_FORMAT_ITALIC,
+    YAMD_FORMAT_CODE
+} yamd_format_inline;
+
+/* Toggles bold, italic or inline code on the selection, or at the caret:
+ *   - the selection or caret lies in a node of that style: the node's
+ *     delimiters are removed (the caret and selection are mapped back onto the
+ *     remaining content);
+ *   - otherwise a selection is wrapped in the delimiters, or an empty pair is
+ *     inserted at the caret with the caret between the two halves.
+ * A selection that spans blocks is left alone. */
+int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind);
+
+/* Sets the heading level of the block holding the caret: 0 removes the heading
+ * marker, 1..6 sets it. Returns 1 when the source changed. A block that is not
+ * a paragraph or a heading (a code block, a table, ...) is left alone. */
+int yamd_format_heading(yamd_doc *doc, int level);
+
+#endif /* YAMD_CORE_FORMAT_H */

@@ -775,12 +775,13 @@ static void case_shortcuts(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_INT(app.doc.modified, 0);
 
-    /* Ctrl+B is not an accelerator: the canvas keeps it, queues it once, and the
+    /* Ctrl+Q is not an accelerator: the canvas keeps it, queues it once, and the
      * route hands it back to CUI (nothing binds it) - so the queue drains and the
-     * document did not change. */
+     * document did not change. (Ctrl+B is a style command now, tested in
+     * TC-WYS-031.) */
     {
         size_t before = app.doc.len;
-        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_B, true, CUI_MOD_PRIMARY);
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_Q, true, CUI_MOD_PRIMARY);
         YAMD_CHECK_INT(yamd_ui_pending_events(ui), 1);
         yamd_ui_begin(ui, 1.0f / 60.0f);
         (void)yamd_app_frame(&app, ui);

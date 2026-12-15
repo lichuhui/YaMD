@@ -89,7 +89,17 @@ static const struct {
     { 0, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
     { 0, CUI_KEY_C, YAMD_CMD_COPY },
     { 0, CUI_KEY_X, YAMD_CMD_CUT },
-    { 0, CUI_KEY_V, YAMD_CMD_PASTE }
+    { 0, CUI_KEY_V, YAMD_CMD_PASTE },
+    { 0, CUI_KEY_B, YAMD_CMD_BOLD },
+    { 0, CUI_KEY_I, YAMD_CMD_ITALIC },
+    { 1, CUI_KEY_GRAVE, YAMD_CMD_CODE },
+    { 0, CUI_KEY_0, YAMD_CMD_PARAGRAPH },
+    { 0, CUI_KEY_1, YAMD_CMD_HEADING_1 },
+    { 0, CUI_KEY_2, YAMD_CMD_HEADING_2 },
+    { 0, CUI_KEY_3, YAMD_CMD_HEADING_3 },
+    { 0, CUI_KEY_4, YAMD_CMD_HEADING_4 },
+    { 0, CUI_KEY_5, YAMD_CMD_HEADING_5 },
+    { 0, CUI_KEY_6, YAMD_CMD_HEADING_6 }
 };
 
 /* Is this key an accelerator? Asked by the capture before it takes a key: an
@@ -163,6 +173,21 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
         if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/", .checked = shell->render == 0))
             chosen = YAMD_CMD_SOURCE_MODE;
         if (cui_menu_item(ctx, "Dark mode", .checked = shell->dark != 0)) chosen = YAMD_CMD_TOGGLE_DARK;
+        cui_menu_bar_menu_end(ctx);
+    }
+    if (cui_menu_bar_menu_begin(ctx, "Format", NULL)) {
+        if (cui_menu_item(ctx, "Bold", .shortcut = "Ctrl+B")) chosen = YAMD_CMD_BOLD;
+        if (cui_menu_item(ctx, "Italic", .shortcut = "Ctrl+I")) chosen = YAMD_CMD_ITALIC;
+        if (cui_menu_item(ctx, "Inline Code", .shortcut = "Ctrl+Shift+`")) chosen = YAMD_CMD_CODE;
+        cui_menu_separator(ctx);
+        if (cui_menu_item(ctx, "Heading 1", .shortcut = "Ctrl+1")) chosen = YAMD_CMD_HEADING_1;
+        if (cui_menu_item(ctx, "Heading 2", .shortcut = "Ctrl+2")) chosen = YAMD_CMD_HEADING_2;
+        if (cui_menu_item(ctx, "Heading 3", .shortcut = "Ctrl+3")) chosen = YAMD_CMD_HEADING_3;
+        if (cui_menu_item(ctx, "Heading 4", .shortcut = "Ctrl+4")) chosen = YAMD_CMD_HEADING_4;
+        if (cui_menu_item(ctx, "Heading 5", .shortcut = "Ctrl+5")) chosen = YAMD_CMD_HEADING_5;
+        if (cui_menu_item(ctx, "Heading 6", .shortcut = "Ctrl+6")) chosen = YAMD_CMD_HEADING_6;
+        cui_menu_separator(ctx);
+        if (cui_menu_item(ctx, "Paragraph", .shortcut = "Ctrl+0")) chosen = YAMD_CMD_PARAGRAPH;
         cui_menu_bar_menu_end(ctx);
     }
     if (cui_menu_bar_menu_begin(ctx, "Help", NULL)) {

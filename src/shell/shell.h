@@ -25,7 +25,20 @@ typedef enum yamd_shell_command {
     YAMD_CMD_FIND,
     YAMD_CMD_SOURCE_MODE,
     YAMD_CMD_TOGGLE_DARK,
-    YAMD_CMD_ABOUT
+    YAMD_CMD_ABOUT,
+    /* Style commands (docs/03 3.7 "格式" and "段落"): inline toggles and the
+     * block heading levels. HEADING_1..HEADING_6 are contiguous, in order, so
+     * the command table can map them to a level with one subtraction. */
+    YAMD_CMD_BOLD,
+    YAMD_CMD_ITALIC,
+    YAMD_CMD_CODE,
+    YAMD_CMD_PARAGRAPH,
+    YAMD_CMD_HEADING_1,
+    YAMD_CMD_HEADING_2,
+    YAMD_CMD_HEADING_3,
+    YAMD_CMD_HEADING_4,
+    YAMD_CMD_HEADING_5,
+    YAMD_CMD_HEADING_6
 } yamd_shell_command;
 
 typedef struct yamd_shell {

@@ -1,0 +1,403 @@
+#include "core/format.h"
+
+#include "core/md.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* Parses the document the way the rendered view does: Typora's dialect, and
+ * only the blocks now - a command costs one block parse on a source of any
+ * size, not a whole-document inline parse. Returns the tree, or NULL. */
+static yamd_md_document *fmt_parse(const yamd_doc *doc, const char **src_out, size_t *len_out) {
+    yamd_md_options options;
+    yamd_md_document *md;
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    md = yamd_md_parse(yamd_doc_text(doc), doc->len, &options);
+    if (!md) return NULL;
+    if (src_out || len_out) {
+        size_t len = 0;
+        const char *src = yamd_md_source(md, &len);
+        if (src_out) *src_out = src;
+        if (len_out) *len_out = len;
+    }
+    return md;
+}
+
+/* The top-level block whose range holds `offset` (the same binary search the
+ * views use: blocks are ordered and do not overlap). */
+static yamd_md_node *fmt_block_at(yamd_md_document *md, size_t offset, size_t *start,
+                                  size_t *end) {
+    int lo = 0, hi, count = yamd_md_block_count(md);
+
+    if (count <= 0) return NULL;
+    hi = count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        size_t s = 0, e = 0;
+        yamd_md_node *node = yamd_md_block_at(md, mid, &s, &e);
+        if (!node) return NULL;
+        if (offset < s) hi = mid;
+        else if (offset >= e && mid + 1 < count) lo = mid + 1;
+        else {
+            if (start) *start = s;
+            if (end) *end = e;
+            return node;
+        }
+    }
+    return NULL;
+}
+
+/* The leaf block that owns `offset`: the paragraph or heading a caret inside a
+ * list item or a quotation belongs to. Tables and code blocks are not leaves
+ * of this kind and get no inline command. */
+static yamd_md_node *fmt_leaf_block(yamd_md_node *node, size_t offset) {
+    yamd_md_node *child;
+
+    if (!node) return NULL;
+    if (offset < node->start || offset > node->end) return NULL;
+    for (child = node->first_child; child; child = child->next) {
+        if (child->start <= offset && offset <= child->end) {
+            yamd_md_node *hit = fmt_leaf_block(child, offset);
+            if (hit) return hit;
+        }
+    }
+    if (node->type == YAMD_MD_PARAGRAPH || node->type == YAMD_MD_HEADING) return node;
+    return NULL;
+}
+
+/* The innermost node of `type` that contains the selection [a, b), or the caret
+ * `a` when collapsed. Post-order: a nested strong inside a strong answers
+ * first. In the rendered view a caret anywhere in the node's range - including
+ * a boundary - is the expanded state, so the same containment is used here. */
+static const yamd_md_node *fmt_find_style(const yamd_md_node *node, yamd_md_type type, size_t a,
+                                          size_t b, int collapsed) {
+    const yamd_md_node *child;
+
+    if (!node) return NULL;
+    for (child = node->first_child; child; child = child->next) {
+        const yamd_md_node *hit = fmt_find_style(child, type, a, b, collapsed);
+        if (hit) return hit;
+    }
+    if (node->type != type) return NULL;
+    if (collapsed) return (a >= node->start && a <= node->end) ? node : NULL;
+    return (node->start <= a && b <= node->end) ? node : NULL;
+}
+
+/* The byte offsets of a styled node's content, between its opening and closing
+ * delimiters. For an emphasis-like node the children already say where the
+ * content is (they start after the marker and end before the closer), which
+ * also handles nested markers like `***x***`. A code span is a leaf: its ticks
+ * are counted from the source, and CommonMark's one-space padding rule is
+ * reversed so the content bounds are what the reader sees. */
+static int fmt_style_bounds(const yamd_md_node *node, yamd_md_type type, const char *src,
+                            size_t len, size_t *cs_out, size_t *ce_out) {
+    size_t cs, ce;
+
+    if (!node || !src || node->end > len) return 0;
+    if (type == YAMD_MD_CODE) {
+        size_t ticks = 0, inner;
+        while (node->start + ticks < node->end && src[node->start + ticks] == '`') ticks++;
+        if (ticks == 0 || node->end < node->start + 2 * ticks) return 0;
+        cs = node->start + ticks;
+        ce = node->end - ticks;
+        inner = ce - cs;
+        if (inner >= 2 && src[cs] == ' ' && src[ce - 1] == ' ') {
+            size_t k;
+            int all_space = 1;
+            for (k = cs + 1; k < ce - 1; k++) {
+                if (src[k] != ' ') {
+                    all_space = 0;
+                    break;
+                }
+            }
+            if (!all_space) {
+                cs++;
+                ce--;
+            }
+        }
+        *cs_out = cs;
+        *ce_out = ce;
+        return 1;
+    }
+    if (node->first_child && node->last_child) {
+        cs = node->first_child->start;
+        ce = node->last_child->end;
+        if (cs > node->start && ce < node->end && cs <= ce) {
+            *cs_out = cs;
+            *ce_out = ce;
+            return 1;
+        }
+    }
+    {
+        size_t want = (type == YAMD_MD_STRONG || type == YAMD_MD_DEL) ? 2 : 1;
+        if (node->end < node->start + 2 * want) return 0;
+        *cs_out = node->start + want;
+        *ce_out = node->end - want;
+        return 1;
+    }
+}
+
+/* Maps a byte offset through the removal of a node's two delimiters. */
+static size_t fmt_map_removed(size_t x, size_t start, size_t cs, size_t ce, size_t end) {
+    size_t open_len = cs - start;
+    size_t close_len = end - ce;
+    if (x <= start) return x;
+    if (x < cs) return start;
+    if (x <= ce) return x - open_len;
+    if (x < end) return ce - open_len;
+    return x - open_len - close_len;
+}
+
+/* Removes the delimiters of a styled node, keeping the reader's caret and
+ * selection on the same content. One undo step. */
+static int fmt_unwrap(yamd_doc *doc, const yamd_md_node *node, yamd_md_type type, const char *src,
+                      size_t len) {
+    size_t cs = 0, ce = 0, open_len, close_len;
+    size_t old_caret = doc->caret, old_anchor = doc->anchor;
+    int ok;
+
+    if (!fmt_style_bounds(node, type, src, len, &cs, &ce)) return 0;
+    open_len = cs - node->start;
+    close_len = node->end - ce;
+    if (open_len == 0 && close_len == 0) return 0;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, ce, node->end, NULL, 0);
+    if (ok && open_len > 0) ok = yamd_doc_replace(doc, node->start, cs, NULL, 0);
+    if (ok) {
+        doc->caret = fmt_map_removed(old_caret, node->start, cs, ce, node->end);
+        doc->anchor = fmt_map_removed(old_anchor, node->start, cs, ce, node->end);
+    }
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+/* Longest run of `ch` in [a, b): how many backticks a code fence needs. */
+static size_t fmt_longest_run(const char *src, size_t a, size_t b, char ch) {
+    size_t i, run = 0, best = 0;
+    for (i = a; i < b; i++) {
+        if (src[i] == ch) {
+            run++;
+            if (run > best) best = run;
+        } else {
+            run = 0;
+        }
+    }
+    return best;
+}
+
+/* Inserts a pair around the selection, or at the collapsed caret. For code the
+ * fence is one backtick longer than the longest run in the content, and one
+ * padding space is added on both sides when the content touches a backtick or
+ * a space - CommonMark's rule for spelling such a span. */
+static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int collapsed,
+                    yamd_format_inline kind) {
+    const char *open = "", *close = "";
+    size_t open_len = 0, close_len = 0;
+    char *heap_open = NULL, *heap_close = NULL;
+    int ok;
+
+    if (kind == YAMD_FORMAT_BOLD) {
+        open = "**";
+        close = "**";
+        open_len = close_len = 2;
+    } else if (kind == YAMD_FORMAT_ITALIC) {
+        open = "*";
+        close = "*";
+        open_len = close_len = 1;
+    } else if (kind == YAMD_FORMAT_CODE) {
+        size_t ticks = collapsed ? 1 : fmt_longest_run(src, a, b, '`') + 1;
+        size_t i, cap;
+        int pad = 0;
+        if (!collapsed && b > a) {
+            int all_space = 1;
+            int edge_space = (src[a] == ' ' || src[b - 1] == ' ');
+            for (i = a; i < b; i++) {
+                if (src[i] != ' ') {
+                    all_space = 0;
+                    break;
+                }
+            }
+            if (src[a] == '`' || src[b - 1] == '`' || (edge_space && !all_space)) pad = 1;
+        }
+        cap = ticks + (pad ? 1 : 0) + 1;
+        heap_open = (char *)malloc(cap);
+        heap_close = (char *)malloc(cap);
+        if (!heap_open || !heap_close) {
+            free(heap_open);
+            free(heap_close);
+            return 0;
+        }
+        memset(heap_open, '`', ticks);
+        memset(heap_close, '`', ticks);
+        open_len = ticks;
+        close_len = ticks;
+        if (pad) {
+            heap_open[open_len++] = ' ';
+            memmove(heap_close + 1, heap_close, ticks);
+            heap_close[0] = ' ';
+            close_len++;
+        }
+        heap_open[open_len] = '\0';
+        heap_close[close_len] = '\0';
+        open = heap_open;
+        close = heap_close;
+    } else {
+        return 0;
+    }
+
+    if (collapsed) {
+        char pair[80];
+        size_t pair_len = open_len + close_len;
+        if (pair_len >= sizeof pair) {
+            free(heap_open);
+            free(heap_close);
+            return 0;
+        }
+        memcpy(pair, open, open_len);
+        memcpy(pair + open_len, close, close_len);
+        ok = yamd_doc_replace(doc, a, a, pair, pair_len);
+        if (ok) doc->caret = doc->anchor = a + open_len;
+    } else {
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, b, b, close, close_len);
+        if (ok) ok = yamd_doc_replace(doc, a, a, open, open_len);
+        if (ok) {
+            /* The selection stays on the content, now inside the markers:
+             * pressing the same shortcut again finds the node and removes it. */
+            doc->anchor = a + open_len;
+            doc->caret = b + open_len;
+        }
+        yamd_doc_end_transaction(doc);
+    }
+    free(heap_open);
+    free(heap_close);
+    return ok;
+}
+
+/* A collapsed caret between the two halves of an empty pair we inserted is the
+ * one case the tree cannot answer: empty emphasis is not a node. Checked in the
+ * source, with exact runs so `**|**` is two stars for bold and not one for
+ * italic. */
+static int fmt_remove_empty(yamd_doc *doc, const char *src, size_t len, size_t at,
+                            yamd_format_inline kind) {
+    char ch = kind == YAMD_FORMAT_CODE ? '`' : '*';
+    size_t want = kind == YAMD_FORMAT_BOLD ? 2 : 1;
+    size_t before = 0, after = 0;
+    int ok;
+
+    if (at > len) return 0;
+    while (before < at && src[at - 1 - before] == ch) before++;
+    while (at + after < len && src[at + after] == ch) after++;
+    if (before != want || after != want) return 0;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, at, at + after, NULL, 0);
+    if (ok) ok = yamd_doc_replace(doc, at - before, at, NULL, 0);
+    if (ok) doc->caret = doc->anchor = at - before;
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
+    yamd_md_document *md;
+    const char *src = NULL;
+    size_t len = 0, a = 0, b = 0, bs = 0, be = 0;
+    yamd_md_node *top, *leaf;
+    const yamd_md_node *node;
+    yamd_md_type type;
+    int collapsed, changed = 0;
+
+    if (!doc) return 0;
+    switch (kind) {
+    case YAMD_FORMAT_BOLD: type = YAMD_MD_STRONG; break;
+    case YAMD_FORMAT_ITALIC: type = YAMD_MD_EMPH; break;
+    case YAMD_FORMAT_CODE: type = YAMD_MD_CODE; break;
+    default: return 0;
+    }
+    collapsed = !yamd_doc_selection(doc, &a, &b);
+    if (collapsed) a = b = doc->caret;
+    md = fmt_parse(doc, &src, &len);
+    if (!md) return 0;
+    top = fmt_block_at(md, a, &bs, &be);
+    if (!top) goto done;
+    if (!collapsed && b > be) goto done;
+    leaf = fmt_leaf_block(top, a);
+    if (!leaf) goto done;
+    if (yamd_md_ensure_inlines(md, leaf) != 0) goto done;
+
+    if (collapsed && fmt_remove_empty(doc, src, len, a, kind)) {
+        changed = 1;
+        goto done;
+    }
+    node = fmt_find_style(leaf, type, a, b, collapsed);
+    if (node) {
+        changed = fmt_unwrap(doc, node, type, src, len);
+    } else {
+        changed = fmt_wrap(doc, src, a, b, collapsed, kind);
+    }
+done:
+    yamd_md_free(md);
+    return changed;
+}
+
+/* Maps an offset across a block-prefix replacement: content bytes move by the
+ * difference in marker length; a caret that sat inside the old marker lands
+ * after the new one. */
+static size_t fmt_map_prefix(size_t x, size_t start, size_t old_len, size_t new_len,
+                             size_t new_total) {
+    long delta = (long)new_len - (long)old_len;
+    long res;
+    if (x < start) res = (long)x;
+    else if (old_len > 0 && x < start + old_len) res = (long)start + (long)new_len;
+    else res = (long)x + delta;
+    if (res < 0) res = 0;
+    if ((size_t)res > new_total) res = (long)new_total;
+    return (size_t)res;
+}
+
+int yamd_format_heading(yamd_doc *doc, int level) {
+    yamd_md_document *md;
+    yamd_md_node *block;
+    size_t bs = 0, be = 0, start, old_len, new_len = 0;
+    size_t old_caret, old_anchor;
+    char prefix[8] = "";
+    int current;
+
+    if (!doc || level < 0 || level > 6) return 0;
+    md = fmt_parse(doc, NULL, NULL);
+    if (!md) return 0;
+    block = fmt_block_at(md, doc->caret, &bs, &be);
+    if (!block || (block->type != YAMD_MD_PARAGRAPH && block->type != YAMD_MD_HEADING)) {
+        yamd_md_free(md);
+        return 0;
+    }
+    current = block->type == YAMD_MD_HEADING ? block->level : 0;
+    if (current == level) {
+        yamd_md_free(md);
+        return 0;
+    }
+    start = block->start;
+    old_len = block->type == YAMD_MD_HEADING && block->content_start >= block->start &&
+                      block->content_start <= block->end
+                  ? block->content_start - block->start
+                  : 0;
+    if (level > 0) {
+        int i;
+        for (i = 0; i < level; i++) prefix[new_len++] = '#';
+        prefix[new_len++] = ' ';
+    }
+    old_caret = doc->caret;
+    old_anchor = doc->anchor;
+    yamd_doc_begin_transaction(doc);
+    if (yamd_doc_replace(doc, start, start + old_len, prefix, new_len)) {
+        doc->caret = fmt_map_prefix(old_caret, start, old_len, new_len, doc->len);
+        doc->anchor = fmt_map_prefix(old_anchor, start, old_len, new_len, doc->len);
+        yamd_doc_end_transaction(doc);
+        yamd_md_free(md);
+        return 1;
+    }
+    yamd_doc_end_transaction(doc);
+    yamd_md_free(md);
+    return 0;
+}

@@ -1,4 +1,5 @@
 #include "shell/app.h"
+#include "core/format.h"
 #include "core/utf8.h"
 #include "service/file.h"
 #include "support/log.h"
@@ -432,6 +433,26 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return clipboard_take(app, 1);
     case YAMD_CMD_PASTE:
         return clipboard_paste(app);
+    case YAMD_CMD_BOLD:
+        if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_BOLD)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_ITALIC:
+        if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_ITALIC)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_CODE:
+        if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_CODE)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_PARAGRAPH:
+    case YAMD_CMD_HEADING_1:
+    case YAMD_CMD_HEADING_2:
+    case YAMD_CMD_HEADING_3:
+    case YAMD_CMD_HEADING_4:
+    case YAMD_CMD_HEADING_5:
+    case YAMD_CMD_HEADING_6: {
+        int level = cmd == YAMD_CMD_PARAGRAPH ? 0 : (int)(cmd - YAMD_CMD_HEADING_1) + 1;
+        if (yamd_format_heading(&app->doc, level)) yamd_app_title(app);
+        return 1;
+    }
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
         return 1;

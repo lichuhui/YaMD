@@ -1481,6 +1481,12 @@ static void case_render_selection(void) {
     yamd_ui_destroy(ui);
 }
 
+static void frame_only(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
 static void wys_frame(yamd_app *app, yamd_ui *ui) {
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(app, ui);
@@ -1638,6 +1644,462 @@ static void case_marker_expand(void) {
     yamd_ui_destroy(ui);
 }
 
+
+/* The run of a layout box whose text is exactly `text`, for asserting the style
+ * the reader sees. */
+static const yamd_box *wys_find_run(const yamd_box *box, const char *text) {
+    const yamd_box *child;
+    if (!box) return NULL;
+    if (box->type == YAMD_BOX_RUN && box->text && strcmp(box->text, text) == 0) return box;
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = wys_find_run(child, text);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* A window accelerator through the path main.c uses: the key goes to CUI, the
+ * frame returns the command, the caller applies it. */
+static yamd_shell_command wys_accel(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    yamd_shell_command cmd;
+    cui_input_key(yamd_ui_ctx(ui), key, true, mods);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    return cmd;
+}
+
+/* TC-WYS-030: typing inside a styled node (docs/06 TC-WYS-004). The source
+ * markers keep their places and the new character is part of the node: the run
+ * the layout draws still carries the bold bit and its range grew by the byte
+ * typed. At the end of the content the same holds; after the closing marker
+ * the new character is plain. Inline code keeps its mono bit the same way. */
+static void case_style_input(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const yamd_box *block, *run;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "**bold**", 8), 1);
+    app.doc.caret = app.doc.anchor = 4; /* between "bo" and "ld" */
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+
+    /* Type inside: the stars stay at 0 and at the end, the text run is bold and
+     * covers the new byte. */
+    yamd_ui_push_text(ui, "x");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.len, 9);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**boxld**");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    YAMD_CHECK(block != NULL);
+    run = wys_find_run(block, "boxld");
+    if (!run) yamd_test_note("no bold run 'boxld' after typing inside");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_BOLD);
+        YAMD_CHECK_INT((int)run->src_start, 2);
+        YAMD_CHECK_INT((int)run->src_end, 7);
+    }
+
+    /* At the end of the content (before the closing marker): still inside. */
+    app.doc.caret = app.doc.anchor = 7;
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "y");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**boxldy**");
+    YAMD_CHECK_INT((int)app.doc.caret, 8);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "boxldy");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_BOLD);
+        YAMD_CHECK_INT((int)run->src_start, 2);
+        YAMD_CHECK_INT((int)run->src_end, 8);
+    }
+
+    /* After the closing marker: the new character is plain, in its own run. */
+    app.doc.caret = app.doc.anchor = 10;
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "z");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**boxldy**z");
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "z");
+    if (!run) yamd_test_note("no plain run 'z' after the closing marker");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK((run->style & YAMD_FONT_BOLD) == 0);
+        YAMD_CHECK_INT((int)run->src_start, 10);
+    }
+
+    /* Inline code: typing inside keeps the mono face and the backticks. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "`code`", 6), 1);
+    app.doc.caret = app.doc.anchor = 3;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "X");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "`coXde`");
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "coXde");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_MONO);
+        YAMD_CHECK_INT((int)run->src_start, 1);
+        YAMD_CHECK_INT((int)run->src_end, 6);
+    }
+
+    /* Italic too: "*it*" with the caret before the "t". */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "*it*", 4), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "a");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "*iat*");
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "iat");
+    YAMD_CHECK(run != NULL);
+    if (run) YAMD_CHECK(run->style & YAMD_FONT_ITALIC);
+
+    /* At the start of the content (after the opening stars): also inside. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "**bold**", 8), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "a");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**abold**");
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "abold");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_BOLD);
+        YAMD_CHECK_INT((int)run->src_start, 2);
+        YAMD_CHECK_INT((int)run->src_end, 7);
+    }
+
+    /* Typing over a selection inside the node replaces the text and keeps the
+     * style: the selected word is replaced, the markers stay. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "**bold**", 8), 1);
+    app.doc.anchor = 2;
+    app.doc.caret = 6;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "X");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**X**");
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "X");
+    YAMD_CHECK(run != NULL);
+    if (run) YAMD_CHECK(run->style & YAMD_FONT_BOLD);
+
+    /* The empty pair a command inserts is a style waiting for its first
+     * character: typing one turns it into a real bold run, markers in place. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
+    app.doc.caret = app.doc.anchor = 1;
+    frame_only(&app, ui);
+    {
+        yamd_shell_command cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    }
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x****y\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "b");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x**b**y\n");
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "b");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_BOLD);
+        YAMD_CHECK_INT((int)run->src_start, 3);
+        YAMD_CHECK_INT((int)run->src_end, 4);
+    }
+    (void)i;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-WYS-031: the inline commands (docs/06 TC-WYS-008, loop 9). Ctrl+B wraps
+ * the selection in `**`, leaves the selection on the text, and pressing it again
+ * removes the markers - the source goes back to what it was and the selection
+ * with it. Ctrl+I and Ctrl+Shift+` do the same with their delimiters; an inline
+ * code span whose content holds a backtick uses a double fence and the padding
+ * space CommonMark strips, and unwrapping gives the exact content back. With no
+ * selection the command inserts an empty pair and puts the caret between the
+ * halves; pressing it again removes the empty pair; a caret inside an existing
+ * style removes that style's markers. */
+static void case_inline_commands(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    yamd_shell_command cmd;
+    size_t a = 0, b = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "a bold b\n", 9), 1);
+    app.doc.anchor = 2;
+    app.doc.caret = 6; /* "bold" */
+    frame_only(&app, ui);
+
+    /* Bold on: stars go in around the word, the selection covers the word. */
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a **bold** b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 4);
+    YAMD_CHECK_INT((int)b, 8);
+    YAMD_CHECK(app.doc.modified != 0);
+
+    /* Bold off: the same command removes the markers and the selection is back
+     * on the word where it started. */
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a bold b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 2);
+    YAMD_CHECK_INT((int)b, 6);
+
+    /* Italic, same two presses with a single star. */
+    cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_ITALIC);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a *bold* b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 3);
+    YAMD_CHECK_INT((int)b, 7);
+    cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a bold b\n");
+
+    /* Inline code on and off with Ctrl+Shift+`. */
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_CODE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a `bold` b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 3);
+    YAMD_CHECK_INT((int)b, 7);
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a bold b\n");
+
+    /* Content with a backtick: the fence is two ticks and padded with one space
+     * on each side; unwrapping returns exactly the original text. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "a`b\n", 4), 1);
+    app.doc.anchor = 0;
+    app.doc.caret = 3;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "``a`b``\n");
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a`b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 3);
+
+    /* Content that starts with a backtick takes a longer fence and the padding
+     * space on both sides; unwrapping gives the original back. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "`x y\n", 5), 1);
+    app.doc.anchor = 0;
+    app.doc.caret = 2;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "`` `x `` y\n");
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "`x y\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 2);
+
+    /* No selection: an empty pair goes in with the caret between its halves;
+     * the same command again takes the empty pair out. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
+    app.doc.caret = app.doc.anchor = 1;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x****y\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+
+    /* Ctrl+I with no selection: one star on each side; again removes them. */
+    cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x**y\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
+
+    /* A caret inside existing bold removes the markers and stays on the same
+     * character of the text. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "**bold** x\n", 11), 1);
+    app.doc.caret = app.doc.anchor = 4; /* between "o" and "l" */
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "bold x\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+
+    /* And a selection that is the bold word removes the markers too. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "**bold** x\n", 11), 1);
+    app.doc.anchor = 2;
+    app.doc.caret = 6;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "bold x\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 4);
+
+    /* The whole toggle is one undo step: undo puts the source back. */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**bold** x\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-WYS-032: heading commands (docs/06 TC-WYS-009, loop 10). Ctrl+1..6 set
+ * the heading level of the block holding the caret; Ctrl+0 removes it (and the
+ * same level twice is a no-op); only that block changes; the caret keeps its
+ * place in the text, shifted by the marker's change; a code block is left
+ * alone. */
+static void case_heading_commands(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "Title\n\nBody\n", 12), 1);
+    app.doc.caret = app.doc.anchor = 2; /* inside "Title" */
+    frame_only(&app, ui);
+
+    cmd = wys_accel(&app, ui, CUI_KEY_1, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_1);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 4);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+
+    /* Level 2 replaces the marker, moving the caret by one more byte. */
+    cmd = wys_accel(&app, ui, CUI_KEY_2, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_2);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "## Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+
+    /* The same level again changes nothing (the command still succeeds). */
+    cmd = wys_accel(&app, ui, CUI_KEY_2, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_2);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "## Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+
+    /* Levels 3 through 6, each replacing the marker and shifting the caret. */
+    cmd = wys_accel(&app, ui, CUI_KEY_3, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_3);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "### Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
+    cmd = wys_accel(&app, ui, CUI_KEY_4, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_4);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "#### Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 7);
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_5);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "##### Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 8);
+    cmd = wys_accel(&app, ui, CUI_KEY_6, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_6);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "###### Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 9);
+
+    /* Ctrl+0 makes it a paragraph again. */
+    cmd = wys_accel(&app, ui, CUI_KEY_0, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PARAGRAPH);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    /* Already a paragraph: no change, and still not an error. */
+    cmd = wys_accel(&app, ui, CUI_KEY_0, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Title\n\nBody\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+
+    /* Only the block holding the caret changes: the second paragraph here. */
+    app.doc.caret = app.doc.anchor = 8; /* inside "Body" (between B and o) */
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_1, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Title\n\n# Body\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 10);
+
+    /* A caret at the very start of the block: the marker goes before it and
+     * the caret moves with the text. */
+    app.doc.caret = app.doc.anchor = 0;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_2, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "## Title\n\n# Body\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+
+    /* A code block has no heading marker to rewrite: untouched. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "```\ncode\n```\n", 13), 1);
+    app.doc.caret = app.doc.anchor = 5;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_1, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_1);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```\ncode\n```\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+
+    /* Heading with Ctrl+0 on the code block is a no-op too. */
+    cmd = wys_accel(&app, ui, CUI_KEY_0, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```\ncode\n```\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -1652,7 +2114,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },
     { "TC-WYS-027", "渲染态的光标滚出视野也不画：画布顶上不留半截横条", 4, case_render_caret_offscreen },
     { "TC-WYS-028", "渲染态选区：Shift 沿可见位置扩展，高亮在墨迹之下且只落在选中字上", 5, case_render_selection },
-    { "TC-WYS-029", "标记展开：光标所在节点显示标记（灰色、可停、可逐字走过），离开即隐藏", 5, case_marker_expand }
+    { "TC-WYS-029", "标记展开：光标所在节点显示标记（灰色、可停、可逐字走过），离开即隐藏", 5, case_marker_expand },
+    { "TC-WYS-030", "样式内输入：在粗体/斜体/行内代码内部打字保持样式，标记位置不变，样式外是普通字", 5, case_style_input },
+    { "TC-WYS-031", "行内命令：Ctrl+B/I/Shift+` 包裹选区、再按取消；空样式与光标在样式内也能取消", 5, case_inline_commands },
+    { "TC-WYS-032", "标题命令：Ctrl+1..6 与 Ctrl+0 只改光标所在块，光标随标记长度移动，代码块不动", 5, case_heading_commands }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
