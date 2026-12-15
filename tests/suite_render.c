@@ -819,6 +819,90 @@ static void case_render_selection_under_ink(void) {
     free(bytes);
 }
 
+/* Finds the first image box and its top-left in the column coordinates. */
+static int find_image_box_at(const yamd_box *box, double ox, double oy, const yamd_box **out,
+                             double *ix, double *iy) {
+    const yamd_box *child;
+    double ax, ay;
+    if (!box) return 0;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_IMAGE) {
+        *out = box;
+        *ix = ax;
+        *iy = ay;
+        return 1;
+    }
+    for (child = box->first_child; child; child = child->next)
+        if (find_image_box_at(child, ax, ay, out, ix, iy)) return 1;
+    return 0;
+}
+
+/* TC-REN-005: a centred wrapper puts its block's ink in the middle, and an
+ * image without pixels draws the alt-text label as a tinted pill at the box
+ * the layout gave it. The document has only the image inside the wrapper, so
+ * the pill's centre must sit at half the canvas width and its fill is the
+ * inline-code token rather than the page. */
+static void case_render_center_label(void) {
+    static const char k_md[] =
+        "<div align=\"center\">\n"
+        "\n"
+        "![badge](https://example.invalid/badge.svg)\n"
+        "\n"
+        "</div>\n";
+    yamd_md_options md_options;
+    yamd_layout_options layout_options;
+    yamd_render_options options;
+    yamd_md_document *doc;
+    yamd_box *column;
+    yamd_canvas canvas;
+    yamd_theme theme;
+    const yamd_box *image = NULL;
+    yamd_rgba page, pill;
+    double ix = 0.0, iy = 0.0;
+    int px, py;
+
+    yamd_md_options_typora(&md_options);
+    doc = yamd_md_parse(k_md, sizeof k_md - 1, &md_options);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    yamd_layout_options_init(&layout_options);
+    layout_options.width = 240.0;
+    layout_options.image_label_fallback = 1;
+    column = yamd_layout_document(doc, &layout_options);
+    YAMD_CHECK(column != NULL);
+    if (!column) {
+        yamd_md_free(doc);
+        return;
+    }
+    YAMD_CHECK(find_image_box_at(column, 0.0, 0.0, &image, &ix, &iy));
+    YAMD_CHECK(image != NULL);
+    if (!image) {
+        yamd_box_free(column);
+        yamd_md_free(doc);
+        return;
+    }
+    YAMD_CHECK_NEAR(ix + image->w / 2.0, 120.0, 0.001);
+    YAMD_CHECK(image->alt != NULL && strcmp(image->alt, "badge") == 0);
+
+    yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+    YAMD_CHECK_INT(yamd_canvas_init(&canvas, 240, 200), 0);
+    yamd_render_options_init(&options);
+    options.width = 240.0;
+    YAMD_CHECK_INT(yamd_render_draw(&theme, column, NULL, &options, &canvas), 0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    pill = yamd_theme_color(&theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
+    px = (int)(ix + 2.0);
+    py = (int)(iy + 2.0);
+    YAMD_CHECK(pixel_is(&canvas, px, py, pill));
+    YAMD_CHECK(pixel_is(&canvas, (int)(ix - 2.0), py, page));
+    YAMD_CHECK(pixel_is(&canvas, (int)(ix + image->w + 1.0), py, page));
+
+    yamd_canvas_free(&canvas);
+    yamd_box_free(column);
+    yamd_md_free(doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
       case_render_canvas },
@@ -827,7 +911,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-REN-003", "装饰线：删除线穿过字身上方、链接下划线在基线下方，普通文字不被画线", 4,
       case_render_rules },
     { "TC-REN-004", "选区在墨迹之下：选中字的字形仍画出墨色，高亮条只垫在字后面", 4,
-      case_render_selection_under_ink }
+      case_render_selection_under_ink },
+    { "TC-REN-005", "居中容器与图片占位：居中块的盒子落在中间，无像素的图片画出 alt 标签底色", 4,
+      case_render_center_label }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,

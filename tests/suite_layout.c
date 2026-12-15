@@ -2527,6 +2527,165 @@ static void case_layout_theme(void) {
     }
 }
 
+/* Finds the first image box and its top-left in the column's coordinates. */
+static int find_image_at(const yamd_box *box, double ox, double oy, const yamd_box **out,
+                         double *ix, double *iy) {
+    const yamd_box *child;
+    double ax, ay;
+    if (!box) return 0;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_IMAGE) {
+        *out = box;
+        *ix = ax;
+        *iy = ay;
+        return 1;
+    }
+    for (child = box->first_child; child; child = child->next)
+        if (find_image_at(child, ax, ay, out, ix, iy)) return 1;
+    return 0;
+}
+
+/* TC-LAY-015: the raw-HTML centre wrapper and the offline image label. A
+ * `<div align="center">` block opens a centred span until the matching
+ * `</div>`; the tags themselves produce no box, text lines are centred each
+ * on its own width (a wrapped paragraph stays centred line by line), blocks
+ * outside the span keep the left edge, and the lazy index (which lays out one
+ * block at a time) sees the same span with the tag blocks taking no height.
+ * An image whose size is unknown gets an alt-text label box when the option is
+ * on, and still contributes nothing when it is off. */
+static void case_layout_center_and_label(void) {
+    static const char k_md[] =
+        "<div align=\"center\">\n"
+        "\n"
+        "# T\n"
+        "\n"
+        "short\n"
+        "\n"
+        "This is a long enough centered paragraph that has to wrap across several lines inside the column.\n"
+        "\n"
+        "![badge](https://example.invalid/badge.svg)\n"
+        "\n"
+        "</div>\n"
+        "\n"
+        "Tail\n";
+    yamd_md_options md_options;
+    yamd_layout_options options;
+    yamd_md_document *doc;
+    yamd_box *column;
+    const yamd_box *block;
+    const yamd_box *line;
+    const yamd_box *image = NULL;
+    yamd_lazy_doc *lazy;
+    double ix = 0.0, iy = 0.0;
+    int n = 0, count = 0, long_lines = 0;
+
+    yamd_md_options_typora(&md_options);
+    doc = yamd_md_parse(k_md, sizeof k_md - 1, &md_options);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+
+    /* Fallback off: the image paragraph contributes no image box (the old
+     * contract the layout tests pin). */
+    yamd_layout_options_init(&options);
+    options.width = 400.0;
+    column = yamd_layout_document(doc, &options);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        YAMD_CHECK(find_first(column, YAMD_BOX_IMAGE) == NULL);
+        yamd_box_free(column);
+    }
+
+    /* Fallback on + centre wrapper: five laid-out blocks (the two HTML tags
+     * produce no boxes), the first line of the heading centred. */
+    yamd_layout_options_init(&options);
+    options.width = 400.0;
+    options.image_label_fallback = 1;
+    column = yamd_layout_document(doc, &options);
+    YAMD_CHECK(column != NULL);
+    if (!column) {
+        yamd_md_free(doc);
+        return;
+    }
+    for (block = column->first_child; block; block = block->next) {
+        count++;
+        if (block->role == YAMD_BOX_ROLE_HEADING) {
+            line = block->first_child;
+            YAMD_CHECK(line != NULL);
+            if (line) {
+                YAMD_CHECK_NEAR(line->x, (400.0 - line->w) / 2.0, 0.001);
+                YAMD_CHECK(line->x > 0.0);
+            }
+            YAMD_CHECK_NEAR(block->w, 400.0, 0.001);
+        } else if (count == 3) {
+            /* The wrapped paragraph: every line centred on its own width. */
+            for (line = block->first_child; line; line = line->next) {
+                long_lines++;
+                YAMD_CHECK_NEAR(line->x, (400.0 - line->w) / 2.0, 0.001);
+            }
+        } else if (count == 4) {
+            const yamd_box *pic = find_first(block, YAMD_BOX_IMAGE);
+            YAMD_CHECK(pic != NULL);
+            if (pic) {
+                YAMD_CHECK(pic->alt != NULL && strcmp(pic->alt, "badge") == 0);
+                YAMD_CHECK(pic->w > 0.0);
+                YAMD_CHECK_NEAR(pic->h, 16.0, 0.001);
+            }
+            line = block->first_child;
+            YAMD_CHECK(line != NULL);
+            if (line) YAMD_CHECK_NEAR(line->x, (400.0 - line->w) / 2.0, 0.001);
+        } else if (count == 5) {
+            line = block->first_child;
+            YAMD_CHECK(line != NULL);
+            if (line) YAMD_CHECK_NEAR(line->x, 0.0, 0.001);
+            YAMD_CHECK(block->w < 400.0);
+        }
+    }
+    YAMD_CHECK_INT(count, 5);
+    YAMD_CHECK(long_lines >= 2);
+    YAMD_CHECK(find_image_at(column, 0.0, 0.0, &image, &ix, &iy));
+    YAMD_CHECK(image != NULL);
+    if (image) YAMD_CHECK_NEAR(ix + image->w / 2.0, 200.0, 0.001);
+    yamd_box_free(column);
+
+    /* The lazy index sees the same wrapper: the tag blocks take no height and
+     * their boxes stay NULL, the heading starts at 0 and is centred, and the
+     * label image exists. */
+    lazy = yamd_lazy_new(doc, &options, 2000.0);
+    YAMD_CHECK(lazy != NULL);
+    if (lazy) {
+        YAMD_CHECK_INT(yamd_lazy_block_count(lazy), 7);
+        YAMD_CHECK(yamd_lazy_block_box(lazy, 0) == NULL);
+        YAMD_CHECK(yamd_lazy_block_box(lazy, 5) == NULL);
+        YAMD_CHECK_NEAR(yamd_lazy_block_top(lazy, 1), 0.0, 0.001);
+        block = yamd_lazy_block_box(lazy, 1);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            line = block->first_child;
+            YAMD_CHECK(line != NULL);
+            if (line) YAMD_CHECK_NEAR(line->x, (400.0 - line->w) / 2.0, 0.001);
+        }
+        block = yamd_lazy_block_box(lazy, 4);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            image = NULL;
+            YAMD_CHECK(find_image_at(block, 0.0, 0.0, &image, &ix, &iy));
+            YAMD_CHECK(image != NULL);
+            if (image) YAMD_CHECK(image->alt != NULL && strcmp(image->alt, "badge") == 0);
+        }
+        block = yamd_lazy_block_box(lazy, 6);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            line = block->first_child;
+            YAMD_CHECK(line != NULL);
+            if (line) YAMD_CHECK_NEAR(line->x, 0.0, 0.001);
+        }
+        (void)n;
+        yamd_lazy_free(lazy);
+    }
+    yamd_md_free(doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -2541,7 +2700,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-010", "滚动稳定：可见块都有精确高度，测量不移动屏幕内容", 3,
       case_layout_scroll_stable },
     { "TC-LAY-008", "图片：只用文件头排版，解码前后盒子逐字节一致", 4, case_layout_image },
-    { "TC-LAY-011", "主题令牌：两主题下盒子树相同、每处墨色不同", 3, case_layout_theme }
+    { "TC-LAY-011", "主题令牌：两主题下盒子树相同、每处墨色不同", 3, case_layout_theme },
+    { "TC-LAY-015", "居中容器与图片占位：div 标签不排版、居中块逐行居中、未知尺寸图片显示 alt 标签", 4, case_layout_center_and_label }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

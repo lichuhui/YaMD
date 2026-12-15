@@ -14,8 +14,8 @@ TARGET = 'src/core/layout.c'
 
 muts = {
     # An image that is dropped is a line with a hole in it.
-    'noimg': ('    if (!options->image_size || !node || len == 0) return 1;',
-              '    if (len < (size_t)-1) return 1;'),
+    'noimg': ('    if (options->image_size && options->image_size(options->image_ctx, node->url, len, &w, &h)) {',
+              '    if (options->image_size && options->width < 0.0 && options->image_size(options->image_ctx, node->url, len, &w, &h)) {'),
     # A tall picture must raise the baseline; leaving the text baseline alone
     # clips the text and understates the row.
     'flatline': ('        if (items[scan].image && items[scan].height > baseline) baseline = items[scan].height;',
@@ -42,8 +42,8 @@ muts = {
     'imgh': ('    atom.height = h;',
              '    atom.height = 0.0;'),
     # An image is a character, not a line break.
-    'imghard': ('    atom.image = 1;',
-                '    atom.hard = 1;\n    atom.image = 1;'),
+    'imghard': ('        atom.image = 1;\n        atom.advance = w;',
+                '        atom.hard = 1;\n        atom.image = 1;\n        atom.advance = w;'),
 }
 
 MUTATIONS = {k: (TARGET, v[0], v[1]) for k, v in muts.items()}

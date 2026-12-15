@@ -331,3 +331,11 @@
   测试按局部断言，等于自证；改收窗口坐标并断言 `canvas + local` 才抓得住偏移。
 - **修复后要重编全部目标**：只编 `yamd_tests` 不会更新 `build/bin/yamd.exe`，用户启动的还是旧程序；
   每轮结束跑 `cmake --build build`（全量）。
+- **惰性索引不会经过整文档 lay_blocks**（第四十九轮）：居中容器/HTML 包装的语义必须在
+  `lazy.c` 建索引时也扫一遍并记录到块上，且提供幂等的居中函数（`lazy_place` 每次都把块 x
+  重置为 0）；HTML 标签块要设 advance=0 并标为已测量，否则以估算高度占空白。
+- **"图片消失"先分清是没接回调还是不能联网**：`doc_view` 未设置 `image_size/image_pixels`
+  （M6 本地图片），远程 SVG 又受 NFR-SEC-001 禁止默认联网；用默认关闭的
+  `image_label_fallback` 让视图显示 alt 标签占位，既有布局契约不变。
+- **变异模式重复要立即处理**：新增分支复制同一行代码会让旧脚本模式命中 2 处（mutate8 的
+  `atom.image = 1`、mutate10 的 `size` 表达式），必须收窄上下文并全量扫描。

@@ -204,14 +204,34 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
     }
 }
 
-static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay) {
+static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay,
+                      yamd_theme_place place) {
     const unsigned char *rgba = NULL;
     int width = 0;
     int height = 0;
+    int have = 0;
 
-    if (!ctx->options->image_pixels || !box->text) return;
-    if (ctx->options->image_pixels(ctx->options->image_ctx, box->text, strlen(box->text), &rgba,
-                                   &width, &height) != 0) {
+    if (ctx->options->image_pixels && box->text &&
+        ctx->options->image_pixels(ctx->options->image_ctx, box->text, strlen(box->text), &rgba,
+                                   &width, &height) == 0 &&
+        rgba)
+        have = 1;
+    if (!have) {
+        /* No pixels (a remote badge, a missing file, an offline run): show the
+         * alt-text label the layout kept for it, as a small tinted pill. */
+        if (box->alt && box->alt[0]) {
+            yamd_box run;
+            double size = box->size > 0.0 ? box->size : 16.0;
+            yamd_rgba bg = yamd_theme_color(ctx->theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
+            ren_fill(ctx, ax, ay, box->w, box->h, bg);
+            memset(&run, 0, sizeof run);
+            run.type = YAMD_BOX_RUN;
+            run.text = box->alt;
+            run.h = size;
+            run.size = size;
+            run.baseline = size * 0.8;
+            ren_run_text(ctx, &run, ax + 6.0, ay + (box->h - size) / 2.0, place);
+        }
         return;
     }
     yamd_canvas_image(ctx->canvas, rgba, width, height, ax * ctx->scale,
@@ -274,7 +294,7 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
         if (surface.a != 0) ren_fill(ctx, ax, ay, box->w, box->h, surface);
         if (ctx->options->draw_text) ren_run_text(ctx, box, ax, ay, inner);
     } else if (box->type == YAMD_BOX_IMAGE) {
-        ren_image(ctx, box, ax, ay);
+        ren_image(ctx, box, ax, ay, inner);
     }
 
     /* The container's right edge, in `box`'s own coordinates: a child's surface

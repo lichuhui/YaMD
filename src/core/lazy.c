@@ -27,6 +27,7 @@ struct yamd_lazy_doc {
     double *advance;            /* this block's top to the next block's top */
     double *tops;               /* prefix sums of `advance` */
     unsigned char *measured;    /* `advance` is a measurement, not an estimate */
+    unsigned char *center;      /* inside a `<div align="center">` wrapper */
     int count;
     int laid;
     double viewport;
@@ -193,6 +194,7 @@ static int lazy_measure(yamd_lazy_doc *doc) {
         rc = yamd_layout_block(doc->md, doc->nodes[i], &doc->options, &box);
         if (rc < 0) return -1;
         if (rc > 0) continue; /* type not laid out yet: the estimate stands */
+        if (doc->center[i]) yamd_layout_center_box(box, doc->options.width);
         if (!doc->measured[i]) {
             before = doc->advance[i];
             doc->advance[i] = lazy_span(doc, i, box);
@@ -232,6 +234,7 @@ static void lazy_place(yamd_lazy_doc *doc) {
             if (doc->boxes[i]) {
                 doc->boxes[i]->x = 0.0;
                 doc->boxes[i]->y = doc->tops[i];
+                if (doc->center[i]) yamd_layout_center_box(doc->boxes[i], doc->options.width);
             }
             continue;
         }
@@ -296,14 +299,34 @@ yamd_lazy_doc *yamd_lazy_new(yamd_md_document *md_doc, const yamd_layout_options
         doc->advance = (double *)calloc((size_t)count, sizeof *doc->advance);
         doc->tops = (double *)calloc((size_t)count, sizeof *doc->tops);
         doc->measured = (unsigned char *)calloc((size_t)count, sizeof *doc->measured);
-        if (!doc->nodes || !doc->boxes || !doc->advance || !doc->tops || !doc->measured) {
+        doc->center = (unsigned char *)calloc((size_t)count, sizeof *doc->center);
+        if (!doc->nodes || !doc->boxes || !doc->advance || !doc->tops || !doc->measured ||
+            !doc->center) {
             yamd_lazy_free(doc);
             return NULL;
         }
-        for (i = 0; i < count; i++) {
-            size_t start = 0, end = 0;
-            doc->nodes[i] = yamd_md_block_at(md_doc, i, &start, &end);
-            doc->advance[i] = lazy_estimate_span(doc, start, end);
+        {
+            int center_depth = 0;
+            for (i = 0; i < count; i++) {
+                size_t start = 0, end = 0;
+                int tag;
+                doc->nodes[i] = yamd_md_block_at(md_doc, i, &start, &end);
+                tag = yamd_layout_html_center_tag(doc->nodes[i]);
+                if (tag > 0) {
+                    center_depth++;
+                    doc->advance[i] = 0.0;
+                    doc->measured[i] = 1;
+                    continue;
+                }
+                if (tag < 0 && center_depth > 0) {
+                    center_depth--;
+                    doc->advance[i] = 0.0;
+                    doc->measured[i] = 1;
+                    continue;
+                }
+                doc->center[i] = center_depth > 0;
+                doc->advance[i] = lazy_estimate_span(doc, start, end);
+            }
         }
         lazy_reindex(doc);
     }
@@ -326,6 +349,7 @@ void yamd_lazy_free(yamd_lazy_doc *doc) {
     free(doc->advance);
     free(doc->tops);
     free(doc->measured);
+    free(doc->center);
     free(doc);
 }
 

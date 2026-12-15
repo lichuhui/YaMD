@@ -72,7 +72,8 @@ struct yamd_box {
      * reading view needs is "how far apart are two blocks". */
     double margin_top;
     double margin_bottom;
-    char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN */
+    char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN; IMAGE: the source URL */
+    char *alt;       /* IMAGE placeholder: alt text when pixels are unavailable */
     unsigned style;  /* RUN: YAMD_FONT_* bits from core/font.h */
     /* The source bytes this box was made from, or 0/0 when it was not made from
      * any (a synthesized list bullet, a rule, a reference metric). A RUN's range

@@ -57,6 +57,12 @@ typedef struct yamd_layout_options {
      */
     int (*image_size)(void *ctx, const char *src, size_t len, double *width, double *height);
     void *image_ctx;
+    /* When an image has no known size (remote URL, missing file, no callback),
+     * show a small label box carrying the alt text instead of dropping it. Off
+     * by default so the layout tests keep the "a picture with no size adds
+     * nothing" contract; the editor turns it on so an offline document does
+     * not lose the line where a remote badge used to be. */
+    int image_label_fallback;
     /* The expanded state (docs/03 §3.5): when `expand_show` is set, a MARK atom
      * whose owner's range contains `expand_caret` is laid out as its source
      * bytes with the YAMD_FONT_MARK bit - visible, muted, and a place a caret
@@ -67,6 +73,17 @@ typedef struct yamd_layout_options {
 
 /* Width 640, size 16, line height 1.6, no font chain, no images. */
 void yamd_layout_options_init(yamd_layout_options *options);
+
+/* Raw HTML `<div align="center">` opens a centred span for the blocks that
+ * follow and `</div>` closes it (the tag blocks themselves are not laid out).
+ * Returns +1, -1 or 0. The lazy index asks the same question per block so a
+ * viewport-sized layout centres the same blocks the whole-document layout
+ * would. */
+int yamd_layout_html_center_tag(const struct yamd_md_node *node);
+/* Centres one laid-out block inside `width`: text lines are centred each on
+ * its own width, other blocks move whole. Idempotent; used by both the column
+ * layout and the lazy index after it places a block at its top. */
+void yamd_layout_center_box(yamd_box *box, double width);
 
 /* Lays out the document into a YAMD_BOX_COLUMN. Returns NULL when the document
  * or the options are missing, or when an allocation fails; the caller frees the

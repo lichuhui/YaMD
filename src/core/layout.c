@@ -18,6 +18,7 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->fonts = NULL;
     options->image_size = NULL;
     options->image_ctx = NULL;
+    options->image_label_fallback = 0;
     options->expand_caret = 0;
     options->expand_show = 0;
 }
@@ -53,6 +54,8 @@ typedef struct lay_atom {
     double height;
     const char *url;
     size_t url_len;
+    const char *label; /* image placeholder alt text in the source */
+    size_t label_len;
     int hard; /* a forced break: no glyphs, ends the line */
 } lay_atom;
 
@@ -156,7 +159,8 @@ static int lay_push_barrier(lay_atoms *out, const yamd_atom *a, double advance) 
     return lay_atoms_push(out, &atom);
 }
 
-static int lay_push_image(lay_atoms *out, const yamd_atom *a, const yamd_layout_options *options) {
+static int lay_push_image(lay_atoms *out, const yamd_atom *a, const char *src, size_t src_len,
+                          const yamd_layout_options *options) {
     lay_atom atom;
     const yamd_md_node *node = a->node;
     double w = 0.0, h = 0.0;
@@ -164,29 +168,60 @@ static int lay_push_image(lay_atoms *out, const yamd_atom *a, const yamd_layout_
 
     /* An image that cannot be sized is dropped, not drawn as a placeholder of
      * guessed size: a wrong rectangle is worse than a missing one, because
-     * every block below it moves when the real size arrives. */
-    if (!options->image_size || !node || len == 0) return 1;
-    if (!options->image_size(options->image_ctx, node->url, len, &w, &h)) return 1;
-    if (w <= 0.0 || h <= 0.0) return 1;
-    /* Wider than the text column: scale it down, keeping its shape. This is the
-     * "fit the content width" policy, and it is a layout decision - the
-     * renderer gets a box it can draw, not a picture it must clip. */
-    if (w > options->width) {
-        h = h * options->width / w;
-        w = options->width;
+     * every block below it moves when the real size arrives. The one exception
+     * is the editor's offline fallback: a small label with the alt text, which
+     * makes a line of remote badges still say what it links to. */
+    if (!node || len == 0) return 1;
+    if (options->image_size && options->image_size(options->image_ctx, node->url, len, &w, &h)) {
+        if (w <= 0.0 || h <= 0.0) return 1;
+        {
+        /* Wider than the text column: scale it down, keeping its shape. This is the
+         * "fit the content width" policy, and it is a layout decision - the
+         * renderer gets a box it can draw, not a picture it must clip. */
+        if (w > options->width) {
+            h = h * options->width / w;
+            w = options->width;
+        }
+        memset(&atom, 0, sizeof atom);
+        atom.cp = 0xFFFC; /* object replacement: a character that never breaks */
+        atom.style = a->style;
+        atom.image = 1;
+        atom.advance = w;
+        atom.height = h;
+        atom.url = node->url;
+        atom.url_len = len;
+        atom.start = a->start;
+        atom.end = a->end;
+        return lay_atoms_push(out, &atom);
+        }
     }
-    memset(&atom, 0, sizeof atom);
-    atom.cp = 0xFFFC; /* object replacement: a character that never breaks */
-    atom.style = a->style;
-    atom.image = 1;
-    atom.advance = w;
-    atom.height = h;
-    atom.url = node->url;
-    atom.url_len = len;
-    atom.start = a->start;
-    atom.end = a->end;
-    lay_atoms_push(out, &atom);
-    return 1;
+    if (!options->image_label_fallback || !src) return 1;
+    {
+        size_t alt_start = 0, alt_len = 0;
+        double tw;
+        if (node->first_child && node->last_child && node->first_child->start < src_len &&
+            node->last_child->end > node->first_child->start) {
+            alt_start = node->first_child->start;
+            alt_len = (node->last_child->end < src_len ? node->last_child->end : src_len) -
+                      alt_start;
+        }
+        if (alt_len == 0) return 1;
+        tw = yamd_font_advance(options->fonts, src + alt_start, alt_len, a->style,
+                               options->font_size);
+        memset(&atom, 0, sizeof atom);
+        atom.cp = 0xFFFC;
+        atom.style = a->style;
+        atom.image = 1;
+        atom.advance = tw + 12.0;
+        atom.height = options->font_size;
+        atom.url = node->url;
+        atom.url_len = len;
+        atom.label = src + alt_start;
+        atom.label_len = alt_len;
+        atom.start = a->start;
+        atom.end = a->end;
+        return lay_atoms_push(out, &atom);
+    }
 }
 
 /* A seam that is nothing but a line break is the structure between blocks - a
@@ -270,7 +305,7 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
              * every line under it once the real size arrived - so it is a seam
              * with no width, not a gap inside a run. */
             if (a->node && a->node->type == YAMD_MD_IMAGE) {
-                if (lay_push_image(out, a, options) < 0) out->failed = 1;
+                if (lay_push_image(out, a, src, src_len, options) < 0) out->failed = 1;
             } else if (!lay_push_barrier(out, a, 0.0)) {
                 out->failed = 1;
             }
@@ -426,6 +461,17 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
             memcpy(url, items[i].url, items[i].url_len);
             url[items[i].url_len] = '\0';
             pic->text = url;
+            pic->size = options->font_size;
+            if (items[i].label && items[i].label_len) {
+                pic->alt = (char *)malloc(items[i].label_len + 1);
+                if (!pic->alt) {
+                    yamd_box_free(pic);
+                    yamd_box_free(line);
+                    return NULL;
+                }
+                memcpy(pic->alt, items[i].label, items[i].label_len);
+                pic->alt[items[i].label_len] = '\0';
+            }
             pic->w = items[i].advance;
             pic->h = items[i].height;
             pic->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
@@ -1122,23 +1168,109 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
     return 0;
 }
 
+/* Raw HTML used as a layout wrapper: `<div align="center">` opens a centered
+ * span and `</div>` closes it. The tags themselves are markup, not text, so
+ * they are not laid out (same as every other HTML block today); the blocks
+ * between them get centered. Returns +1 for an opening center div, -1 for a
+ * closing div, 0 for any other block. */
+int yamd_layout_html_center_tag(const yamd_md_node *node) {
+    const char *s;
+    size_t len, i, j;
+    int close = 0, center = 0;
+
+    if (!node || node->type != YAMD_MD_HTML_BLOCK || !node->literal) return 0;
+    s = node->literal;
+    len = node->literal_len;
+    i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+    if (i + 1 >= len || s[i] != '<') return 0;
+    i++;
+    if (i < len && s[i] == '/') {
+        close = 1;
+        i++;
+    }
+    if (len - i < 3) return 0;
+    if ((s[i] | 0x20) != 'd' || (s[i + 1] | 0x20) != 'i' || (s[i + 2] | 0x20) != 'v') return 0;
+    i += 3;
+    if (i < len && s[i] != '>' && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n')
+        return 0;
+    while (i < len && s[i] != '>') {
+        if ((s[i] | 0x20) == 'a' && i + 5 < len && (s[i + 1] | 0x20) == 'l' &&
+            (s[i + 2] | 0x20) == 'i' && (s[i + 3] | 0x20) == 'g' && (s[i + 4] | 0x20) == 'n') {
+            j = i + 5;
+            while (j < len && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n'))
+                j++;
+            if (j < len && s[j] == '=') {
+                j++;
+                while (j < len &&
+                       (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n'))
+                    j++;
+                if (j < len && (s[j] == '"' || s[j] == '\'')) {
+                    char q = s[j++];
+                    size_t end = j;
+                    while (end < len && s[end] != q) end++;
+                    if (end - j == 6) {
+                        size_t k;
+                        center = 1;
+                        for (k = 0; k < 6; k++)
+                            if ((s[j + k] | 0x20) != "center"[k]) center = 0;
+                    }
+                    j = end < len ? end + 1 : end;
+                }
+            }
+            i = j;
+            continue;
+        }
+        i++;
+    }
+    if (close) return -1;
+    return center ? 1 : 0;
+}
+
+/* Centres a block inside `width`: a text block's lines are each centred on
+ * their own width (a wrapped paragraph reads as centred lines); any other
+ * block moves whole. */
+void yamd_layout_center_box(yamd_box *block, double width) {
+    if (!block) return;
+    if (block->first_child && block->first_child->type == YAMD_BOX_LINE) {
+        yamd_box *line;
+        for (line = block->first_child; line; line = line->next)
+            line->x = line->w < width ? (width - line->w) / 2.0 : 0.0;
+        block->w = width;
+    } else if (block->w < width) {
+        block->x = (width - block->w) / 2.0;
+    }
+}
+
 static yamd_box *lay_blocks(const yamd_md_node *parent, yamd_box_type type, double width,
                             const lay_context *ctx) {
     yamd_box *box = yamd_box_new(type);
     const yamd_md_node *child;
     double cursor = 0.0;
     double widest = 0.0;
+    int center = 0;
 
     if (!box) return NULL;
     for (child = parent->first_child; child; child = child->next) {
         yamd_box *block = NULL;
-        int rc = lay_one_block(child, width, ctx, &block);
+        int rc, tag;
+        tag = yamd_layout_html_center_tag(child);
+        if (tag > 0) {
+            center++;
+            continue;
+        }
+        if (tag < 0 && center > 0) {
+            center--;
+            continue;
+        }
+        rc = lay_one_block(child, width, ctx, &block);
         if (rc < 0) {
             yamd_box_free(box);
             return NULL;
         }
         if (rc > 0) continue;
         block->x = 0.0;
+        if (center > 0) yamd_layout_center_box(block, width);
         /* The first block ignores its margin_top: the container owns the space
          * above it, so a quote's first paragraph does not start 12 points down
          * and a document does not open with a blank band. */

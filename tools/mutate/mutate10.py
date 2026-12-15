@@ -75,8 +75,8 @@ muts = {
     # A renderer that measured every glyph at the body size: the heading test is
     # the only one that can see it.
     'bodysize': ('render',
-                 '    double size = run->size > 0.0 ? run->size : run->h;',
-                 '    double size = 16.0;'),
+                 '    double pen;\n    double size = run->size > 0.0 ? run->size : run->h;',
+                 '    double pen;\n    double size = 16.0;'),
     # The penalty for forgetting the run's baseline: the glyph sits half a box
     # low, which is what a renderer that centred the ink would look like.
     'baseline': ('render',

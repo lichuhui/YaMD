@@ -1696,3 +1696,26 @@
 - 记录坐标原来记局部值、测试也只断言局部，等于自说自话；改成实际绘制坐标后才抓得住。
 - 上一轮把 `</div>` 归成"原生 HTML 未渲染"只对渲染态成立；源码模式下它只是第一行被裁掉了。
 - 交付后务必重编全部目标（含 `yamd.exe`），不能只编 `yamd_tests`。
+
+## 第四十九轮：居中容器与图片 alt 占位
+
+- [x] 1. `layout.c`：`yamd_layout_html_center_tag` 识别 `<div align="center">` / `</div>`；
+      `lay_blocks` 维护嵌套并按块居中；`yamd_layout_center_box` 对文本块逐行居中、其余块
+      整块平移（公开给 lazy 复用）；标签不产生盒子。
+- [x] 2. `lazy.c`：建索引时记录 `center[]`，标签块 `advance=0` 且标为已测量（不占顶部空白）；
+      `lazy_measure` 与 `lazy_place` 都调用居中函数，整文档与阅读视图一致。
+- [x] 3. 图片占位：`layout_options.image_label_fallback`（默认 0）；打开后无尺寸图片建
+      `alt` 标签盒（宽=文本宽+12、高=字号），`ren_image` 画 `INLINE_CODE_BACKGROUND` 底 +
+      alt 文字；`doc_view` 开启该选项，远程徽章不再消失（不联网、不解码 SVG）。
+- [x] 4. 用例：TC-LAY-015（39）、TC-REN-005（11）、TC-VIEW-003（21）。验证：187 例 / 11203
+      断言 0 失败；ASan 187 例 / 11197 断言 0 失败；clang `-Werror` 干净；CTest 7/7；
+      重编 `build/bin/yamd.exe`。截图核对 README 顶部居中、徽章行显示 alt 标签。
+- [x] 5. 变异：`tools/mutate/mutate33.py` 9 条全红；修复 mutate8/mutate10 的 2 条重复模式，
+      全量脚本模式静态扫描唯一命中。
+
+### 回顾（第四十九轮）
+
+- 阅读视图走惰性逐块布局，居中容器必须在 lazy 建索引时也识别，否则只在整文档布局生效。
+- 居中块在 `lazy_place` 会被重置 x=0：居中函数要幂等，并在每次放置后重调；标签块高度 0。
+- 图片显示缺口是两层：doc_view 没接图片回调（本地图片属 M6） + 远程 SVG 受 NFR-SEC-001
+  禁止默认联网；先用 alt 标签占位补上"内容消失"，而不是偷偷联网或猜尺寸。

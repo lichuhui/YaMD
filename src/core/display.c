@@ -59,6 +59,7 @@ void yamd_box_free(yamd_box *box) {
         yamd_box *next = box->next;
         yamd_box_free(box->first_child);
         free(box->text);
+        free(box->alt);
         free(box);
         box = next;
     }

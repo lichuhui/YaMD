@@ -26,6 +26,9 @@
 void yamd_doc_view_init(yamd_doc_view *view) {
     memset(view, 0, sizeof *view);
     yamd_layout_options_init(&view->layout);
+    /* Remote pictures are never fetched (NFR-SEC-001) and local image loading
+     * is M6; until then keep the alt-text label visible instead of a blank. */
+    view->layout.image_label_fallback = 1;
     yamd_theme_init(&view->theme, YAMD_THEME_LIGHT);
     view->image = YAMD_UI_IMAGE_NONE;
 }

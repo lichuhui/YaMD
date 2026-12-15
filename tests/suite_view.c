@@ -457,9 +457,105 @@ static void case_view_in_frame(void) {
     yamd_ui_destroy(ui);
 }
 
+/* Finds the first image box under a block. */
+static const yamd_box *find_image_in(const yamd_box *box) {
+    const yamd_box *child;
+    if (!box) return NULL;
+    if (box->type == YAMD_BOX_IMAGE) return box;
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = find_image_in(child);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* TC-VIEW-003: the reading view applies the HTML centre wrapper and the
+ * offline image label through the lazy index. The wrapper's two tag blocks
+ * have no boxes, the heading and image paragraph lines are centred inside the
+ * content column, the image keeps its alt text for the label, and the block
+ * after the closing tag is left aligned again. */
+static void case_view_center_label(void) {
+    static const char k_md[] =
+        "<div align=\"center\">\n"
+        "\n"
+        "# Hi\n"
+        "\n"
+        "![badge](https://example.invalid/badge.svg)\n"
+        "\n"
+        "</div>\n"
+        "\n"
+        "Tail\n";
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    yamd_doc_view view;
+    yamd_theme theme;
+    const yamd_box *box, *line, *image;
+    const yamd_canvas *canvas;
+    yamd_rgba pill;
+    int px, py, found = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, k_md, sizeof k_md - 1), 0);
+    yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+    yamd_doc_view_set_theme(&view, YAMD_THEME_LIGHT);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    YAMD_CHECK_INT(yamd_doc_view_block_count(&view), 5);
+    YAMD_CHECK(yamd_doc_view_block_box(&view, 0) == NULL);
+    YAMD_CHECK(yamd_doc_view_block_box(&view, 3) == NULL);
+
+    box = yamd_doc_view_block_box(&view, 1);
+    YAMD_CHECK(box != NULL);
+    if (box) {
+        line = box->first_child;
+        YAMD_CHECK(line != NULL);
+        if (line) {
+            YAMD_CHECK_NEAR(line->x, (view.content_width - line->w) / 2.0, 0.001);
+            YAMD_CHECK(line->x > 0.0);
+        }
+    }
+    box = yamd_doc_view_block_box(&view, 2);
+    YAMD_CHECK(box != NULL);
+    if (box) {
+        line = box->first_child;
+        YAMD_CHECK(line != NULL);
+        if (line) YAMD_CHECK_NEAR(line->x, (view.content_width - line->w) / 2.0, 0.001);
+        image = find_image_in(box);
+        YAMD_CHECK(image != NULL);
+        if (image) {
+            YAMD_CHECK(image->alt != NULL && strcmp(image->alt, "badge") == 0);
+            YAMD_CHECK(image->w > 0.0);
+        }
+    }
+    box = yamd_doc_view_block_box(&view, 4);
+    YAMD_CHECK(box != NULL);
+    if (box) {
+        line = box->first_child;
+        YAMD_CHECK(line != NULL);
+        if (line) YAMD_CHECK_NEAR(line->x, 0.0, 0.001);
+    }
+
+    canvas = yamd_doc_view_canvas(&view);
+    YAMD_CHECK(canvas != NULL);
+    pill = yamd_theme_color(&theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
+    if (canvas) {
+        for (py = 0; py < canvas->height && !found; py++)
+            for (px = 0; px < canvas->width; px++)
+                if (pixel_is(canvas, px, py, pill)) {
+                    found = 1;
+                    break;
+                }
+    }
+    YAMD_CHECK(found);
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
-    { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame }
+    { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
+    { "TC-VIEW-003", "阅读视图：居中容器的块落在中间，未知尺寸图片保留 alt 占位", 4,
+      case_view_center_label }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,
