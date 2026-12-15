@@ -445,6 +445,10 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->doc.caret = app->shell.click_offset;
         if (app->shell.click_set_anchor) app->doc.anchor = app->shell.click_anchor;
     }
+    if (app->shell.task_toggle_pending) {
+        app->shell.task_toggle_pending = 0;
+        if (yamd_edit_toggle_task(&app->doc, app->shell.task_toggle_at)) yamd_app_title(app);
+    }
     yamd_ui_dispatch(ui, route_input, app);
     return cmd;
 }

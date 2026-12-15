@@ -1300,3 +1300,24 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
     yamd_md_free(md);
     return -1;
 }
+
+/* ---- task checkbox toggle ---- */
+
+int yamd_edit_toggle_task(yamd_doc *doc, size_t marker_start) {
+    const char *src;
+    char now;
+    int ok;
+
+    if (!doc) return 0;
+    src = yamd_doc_text(doc);
+    if (!src || marker_start + 2 >= doc->len) return 0;
+    if (src[marker_start] != '[' || src[marker_start + 2] != ']') return 0;
+    if (src[marker_start + 1] == ' ') now = 'x';
+    else if (src[marker_start + 1] == 'x' || src[marker_start + 1] == 'X') now = ' ';
+    else return 0;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, marker_start + 1, marker_start + 2, &now, 1);
+    yamd_doc_end_transaction(doc);
+    if (ok) doc->anchor = doc->caret;
+    return ok;
+}

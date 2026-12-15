@@ -3026,6 +3026,127 @@ static void case_indent_rules(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-011: clicking a task checkbox toggles `[ ]` / `[x]` in the source
+ * as one undo step. The click path is the real one: the box is found in the
+ * painted layout tree, its centre is converted to window coordinates, and the
+ * pointer is pressed and released there. The caret stays where it was (a
+ * checkbox is not a caret target), the box's own state flips, and undo puts
+ * the source back. */
+static const yamd_box *wys_find_checkbox(const yamd_box *box, double ox, double oy, double *out_x,
+                                         double *out_y) {
+    const yamd_box *child;
+    double ax, ay;
+    if (!box) return NULL;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_CHECKBOX) {
+        if (out_x) *out_x = ax + box->w * 0.5;
+        if (out_y) *out_y = ay + box->h * 0.5;
+        return box;
+    }
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = wys_find_checkbox(child, ax, ay, out_x, out_y);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+static void wys_click_window(yamd_app *app, yamd_ui *ui, double x_doc, double y_doc) {
+    float wx = app->shell.canvas_x + (float)x_doc;
+    float wy = app->shell.canvas_y +
+               (float)(y_doc - yamd_doc_view_scroll_y(&app->shell.view));
+    cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+    wys_frame(app, ui);
+    wys_frame(app, ui);
+}
+
+static void case_task_toggle(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const yamd_box *block, *box;
+    double cx = 0.0, cy = 0.0;
+    yamd_rgba before, after;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "- [ ] task\n", 11), 1);
+    app.doc.caret = app.doc.anchor = 6; /* inside the task text */
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    box = wys_find_checkbox(block, 0.0, 0.0, &cx, &cy);
+    YAMD_CHECK(box != NULL);
+    if (!box) {
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        return;
+    }
+    YAMD_CHECK_INT(box->checked, 0);
+    YAMD_CHECK_INT((int)box->src_start, 2); /* the `[` byte */
+    YAMD_CHECK_INT((int)box->src_end, 5);
+    YAMD_CHECK(yamd_doc_view_canvas(&app.shell.view) != NULL);
+    before = yamd_canvas_at(yamd_doc_view_canvas(&app.shell.view), (int)(24.0 + cx),
+                            (int)(cy - yamd_doc_view_scroll_y(&app.shell.view)));
+
+    /* Click the box: the source flips to [x], the caret stays at 6, and the
+     * checked box paints differently at its centre. */
+    wys_click_window(&app, ui, 24.0 + cx, cy);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- [x] task\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
+    YAMD_CHECK(app.doc.modified != 0);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    box = wys_find_checkbox(block, 0.0, 0.0, &cx, &cy);
+    YAMD_CHECK(box != NULL);
+    if (box) YAMD_CHECK_INT(box->checked, 1);
+    after = yamd_canvas_at(yamd_doc_view_canvas(&app.shell.view), (int)(24.0 + cx),
+                           (int)(cy - yamd_doc_view_scroll_y(&app.shell.view)));
+    YAMD_CHECK(before.r != after.r || before.g != after.g || before.b != after.b ||
+               before.a != after.a);
+
+    /* Undo restores the source, and the box goes back to unchecked. */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- [ ] task\n");
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    box = wys_find_checkbox(block, 0.0, 0.0, &cx, &cy);
+    YAMD_CHECK(box != NULL);
+    if (box) YAMD_CHECK_INT(box->checked, 0);
+
+    /* A checked item toggles back to unchecked. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "- [x] done\n", 11), 1);
+    app.doc.caret = app.doc.anchor = 6;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    box = wys_find_checkbox(block, 0.0, 0.0, &cx, &cy);
+    YAMD_CHECK(box != NULL);
+    if (box) {
+        YAMD_CHECK_INT(box->checked, 1);
+        wys_click_window(&app, ui, 24.0 + cx, cy);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- [ ] done\n");
+    }
+
+    /* Clicking the text still places the caret and does not toggle. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "- [ ] task\n", 11), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    {
+        double tx = 0.0, ty = 0.0, th = 0.0;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 8, &tx, &ty, &th), 0);
+        wys_click_window(&app, ui, tx, ty + th * 0.5);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- [ ] task\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 8);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -3050,7 +3171,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-006", "回车规则表：段落/标题/列表/任务/子列表/引用/代码/数学/表格与 Shift+Enter 硬换行", 5, case_enter_rules },
     { "TC-WYS-007", "退格规则表：段落与标题行首合并、列表与引用去标记、空样式成对删除、单元格边界", 5, case_backspace_rules },
     { "TC-WYS-007b", "Delete 对称规则：行尾合并、标题被并入失样式、列表/引用/表格方向相反", 5, case_delete_rules },
-    { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules }
+    { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules },
+    { "TC-WYS-011", "任务复选框：点击切换 [ ]/[x]、光标不动、框体状态与像素变化、撤销恢复", 5, case_task_toggle }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -1,10 +1,10 @@
 # M4 所见即所得编辑：进度与验证
 
-> 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4、7、8、11 完成；循环 5、6、9、10 已落地**——
+> 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4、7、8、11、12 完成；循环 5、6、9、10 已落地**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
-> 样式内输入与行内/标题命令、渲染态回车/退格/Delete 规则表、列表缩进与段落/代码块 Tab 已落地；
-> 任务开关、输入法、菜单命令表、编辑延迟与模糊测试仍待做。
-> 最近更新：2026-12-15（第五十六轮：有序列表嵌套 Tab/Shift+Tab 可往返，TC-WYS-010）。
+> 样式内输入与行内/标题命令、渲染态回车/退格/Delete 规则表、列表缩进与段落/代码块 Tab、
+> 任务复选框渲染与点击切换已落地；输入法、菜单命令表、编辑延迟与模糊测试仍待做。
+> 最近更新：2026-12-15（第五十七轮：任务复选框渲染与点击切换，TC-WYS-011）。
 
 ## 路线
 
@@ -770,9 +770,10 @@ build/bin/yamd_tests --filter TC-CFG-002    # 31 条断言（应用启动加载�
 build/bin/yamd_tests --filter TC-IMG-007    # 57 条断言（WebP/AVIF/SVG 解码与远程 SVG/WebP 缓存）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 197 例 / 11825 断言
+build/bin/yamd_tests                        # 198 例 / 11850 断言
 build/bin/yamd_tests --filter TC-WYS-007b   # 49 条断言（Delete 对称规则）
 build/bin/yamd_tests --filter TC-WYS-010    # 93 条断言（Tab 与缩进、有序嵌套与两位数往返）
+build/bin/yamd_tests --filter TC-WYS-011    # 25 条断言（任务复选框点击切换与撤销）
 build/bin/yamd_tests --filter TC-WYS-006    # 102 条断言（回车规则表）
 build/bin/yamd_tests --filter TC-WYS-007    # 58 条断言（退格规则表）
 cd build && ctest -E yamd_bench_gate        # 6/6
@@ -1073,3 +1074,23 @@ Tab/Shift+Tab（`yamd_edit_tab`，TC-WYS-010 57 条断言）：列表项 Tab 按
 | 有序 Tab 保留旧序号（不重写为 1） | 红（010：文本与嵌套计数） |
 | Shift+Tab 去缩进但不还原父项+1 序号 | 红（010：文本） |
 | Tab 缩进步长取自身 padding 而非前一项 padding | 红（010：两位数往返文本/光标） |
+
+第五十七轮落地 M4 循环 12（TC-WYS-011，25 条断言）：任务复选框从零宽 seam 变成可见、可点的控件。
+
+- **布局**：`lay_item` 对 `item->task` 不再画 `•`/序号，改为产出 `YAMD_BOX_CHECKBOX`（一 em 正方形，源码范围是 `[ ]`/`[x]` 三字节，`checked = task == 2`），占据挂起标记位，正文仍从同一内容列起排；`display.h` 新增 `YAMD_BOX_CHECKBOX` 与 `box->checked`。标记展开只展开两侧 `- ` 与空格文本，复选框保持为框，避免光标在任务项内时控件消失。
+- **渲染**：`ren_checkbox` 画 1pt 边框（`TEXT_MUTED`），勾选时在框内画实心块（`TEXT`）；TC-WYS-011 断言未勾选与已勾选时复选框中心像素不同。
+- **命中与切换**：`yamd_doc_view_checkbox_at` 在可见块盒树里按坐标找 `YAMD_BOX_CHECKBOX`（2pt 耐磨），返回 `[` 的源码偏移；`shell` 的点击处理命中复选框时只记 `task_toggle_pending/task_toggle_at`，不移动光标、不启动拖选、不写 `click_pending`；`app_frame` 调 `yamd_edit_toggle_task(doc, marker_start)` 把 `[ ]`↔`[x]` 改一个字节，一次事务、可撤销，光标保持原处。
+- **测试**：点击复选框在未勾选与已勾选任务项上各往返一次、撤销恢复且框体 `checked` 变回 0、点击正文仍定位光标不切换。
+
+验证：MSVC 全量构建 0 警告；`yamd_tests` 198 例 / 11850 断言 0 失败；ASan 198 例 / 11844（少 6 条读时钟判定）0 失败、无泄漏；Clang 构建并通过 TC-WYS-011；`mutate41.py` 6 条全红。
+
+### 第五十七轮变异（TC-WYS-011）
+
+| 变异 | 结果 |
+|---|---|
+| 点击已勾选任务仍写成 `x` | 红（011：文本不翻转） |
+| 命中测试只认 IMAGE 不认 CHECKBOX | 红（011：点击无效果） |
+| 点击后不置待切换标志 | 红（011：文本不变） |
+| 切换固定改字节 0 而非命中标记 | 红（011：未找到 `[` 字节） |
+| 布局里勾选状态恒为 0 | 红（011：框体状态） |
+| 勾选时内块判断恒假 | 红（011：中心像素未变化） |

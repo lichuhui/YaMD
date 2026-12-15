@@ -504,6 +504,44 @@ static void hit_walk(const yamd_box *box, double ox, double oy, double x, double
         hit_walk(child, ax, ay, x, y, line_top, line_h, best);
 }
 
+static int checkbox_walk(const yamd_box *box, double ox, double oy, double x, double y,
+                         size_t *start) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return 0;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_CHECKBOX && x >= ax - 2.0 && x <= ax + box->w + 2.0 &&
+        y >= ay - 2.0 && y <= ay + box->h + 2.0) {
+        *start = box->src_start;
+        return 1;
+    }
+    for (child = box->first_child; child; child = child->next) {
+        if (checkbox_walk(child, ax, ay, x, y, start)) return 1;
+    }
+    return 0;
+}
+
+int yamd_doc_view_checkbox_at(const yamd_doc_view *view, double x, double y,
+                              size_t *marker_start) {
+    int lo = 0, hi = 0, i;
+    double local;
+
+    if (!view || !view->lazy || !marker_start) return 0;
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    local = x - DOC_VIEW_PADDING;
+    for (i = lo; i < hi; i++) {
+        const yamd_box *box = yamd_lazy_block_box(view->lazy, i);
+        if (box && checkbox_walk(box, 0.0, 0.0, local, y, marker_start)) return 1;
+    }
+    return 0;
+}
+
 int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     int lo = 0, hi = 0, index = -1, i;
     size_t start = 0, end = 0;

@@ -36,4 +36,9 @@ int yamd_edit_delete(yamd_doc *doc);
  * caller may let the key move focus between widgets). */
 int yamd_edit_tab(yamd_doc *doc, int outdent);
 
+/* Toggles the task marker `[ ]`/`[x]` whose `[` byte is at `marker_start` in
+ * one undo transaction; the caret is left where it was. Returns 1 when the
+ * document changed. */
+int yamd_edit_toggle_task(yamd_doc *doc, size_t marker_start);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */

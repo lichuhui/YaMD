@@ -79,6 +79,10 @@ typedef struct yamd_shell {
     double last_click_time;
     float last_click_x, last_click_y;
     int have_click;
+    /* A click on a task checkbox: the marker byte to toggle and a pending flag
+     * the app drains after the frame (a click is not a caret placement). */
+    size_t task_toggle_at;
+    int task_toggle_pending;
     /* Image settings in the View menu: the modal folder picker is owned by the
      * shell; the chosen path is handed to the app as YAMD_CMD_SET_CACHE_DIR. */
     bool cache_picker_open;

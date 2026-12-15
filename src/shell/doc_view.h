@@ -236,6 +236,11 @@ int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *star
  * blocks. */
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset);
 
+/* Tests whether the point (canvas-local x, document y) falls on a task
+ * checkbox of a visible block; when it does, *marker_start receives the
+ * offset of the `[` byte in the source and the function returns 1. */
+int yamd_doc_view_checkbox_at(const yamd_doc_view *view, double x, double y, size_t *marker_start);
+
 /* Tab's step between the cells of the table the caret is in: `dir` > 0 to the
  * start of the next cell's text, < 0 to the end of the previous one. Returns 0
  * with *out filled, 2 when there is no cell that way (the caller may add a row

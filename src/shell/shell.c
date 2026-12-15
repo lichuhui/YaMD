@@ -357,17 +357,36 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         shell->canvas_h > 0.0f) {
         size_t offset = 0;
         int hit;
+        int checkbox_hit = 0;
         /* Canvas-local already: CUI measures the pointer from the rectangle it
          * hit-tested, which is the one this frame's paint will draw over. */
         double x = (double)canvas.mouse.x;
         double y = (double)canvas.mouse.y;
-        if (shell->render) {
+        if (shell->render && (canvas.clicked || canvas.pressed)) {
+            size_t marker = 0;
+            if (yamd_doc_view_checkbox_at(&shell->view, x,
+                                          y + yamd_doc_view_scroll_y(&shell->view), &marker)) {
+                checkbox_hit = 1;
+                if (canvas.clicked && !(shell->press_active && shell->press_moved)) {
+                    shell->task_toggle_at = marker;
+                    shell->task_toggle_pending = 1;
+                } else if (!canvas.clicked) {
+                    shell->press_active = 0;
+                    shell->press_moved = 0;
+                }
+            }
+        }
+        if (checkbox_hit) {
+            shell->have_click = 0;
+            hit = -1;
+            offset = 0;
+        } else if (shell->render) {
             hit = yamd_doc_view_hit(&shell->view, x, y + yamd_doc_view_scroll_y(&shell->view),
                                     &offset);
         } else {
             hit = yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)x, (float)y, &offset);
         }
-        if (hit == 0 && canvas.clicked) {
+        if (!checkbox_hit && hit == 0 && canvas.clicked) {
             /* A completed click arrives on the release. CUI may report the press
              * in the same frame (down and up between frames) or a frame earlier;
              * `press_active` says which, and a click whose press was seen has
@@ -403,7 +422,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 shell->last_click_x = (float)x;
                 shell->last_click_y = (float)y;
             }
-        } else if (hit == 0 && canvas.pressed) {
+        } else if (!checkbox_hit && hit == 0 && canvas.pressed) {
             if (!shell->press_active) {
                 shell->click_anchor = offset;
                 shell->click_offset = offset;
@@ -420,7 +439,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 shell->click_pending = 1;
                 shell->click_set_anchor = 0;
             }
-        } else if (shell->press_active) {
+        } else if (!checkbox_hit && shell->press_active) {
             /* Released where no offset could be taken (outside the canvas). */
             shell->press_active = 0;
         }

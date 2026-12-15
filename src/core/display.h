@@ -30,7 +30,10 @@ typedef enum yamd_box_type {
     YAMD_BOX_RUN,
     /* One picture inside a line, sized from its header before its pixels exist
      * (core/layout.h, core/png.h). */
-    YAMD_BOX_IMAGE
+    YAMD_BOX_IMAGE,
+    /* A task item's checkbox: one square the reader can click, with its checked
+     * state. Its src_start/src_end are the `[ ]`/`[x]` bytes it stands for. */
+    YAMD_BOX_CHECKBOX
 } yamd_box_type;
 
 /* What a document box is, structurally - not how it looks. The renderer needs
@@ -93,6 +96,7 @@ struct yamd_box {
     double size;
     int rows;
     int cols;
+    int checked;     /* CHECKBOX: 1 when the task item is done */
     yamd_box *first_child;
     /* Maintained by yamd_box_append. A paragraph with a thousand runs would
      * otherwise cost a list walk per append, which is the whole cost of

@@ -1912,3 +1912,17 @@ sanitizer + 两个 bench 任务）：
 
 - 有序项 Tab 现在重写序号为 1 并取前一项 padding 作为缩进步长；Shift+Tab 取父项 padding 并把序号写回“父项序号+1”，`Tab → Shift+Tab` 文本、序号、光标逐字节还原。
 - TC-WYS-010 增加真实解析树断言（嵌套项数）与三项列表、两位数序号（`9.`/`10.`）往返用例，共 82 断言；全套 197 例 / 11814 断言 0 失败；Clang 通过；`mutate40.py` 3 条全红。
+
+## 第五十七轮：任务复选框渲染与点击切换（M4 循环 12，TC-WYS-011）
+
+- [x] 1. `layout`/`display`：任务项的复选框 WIDGET 产出 `YAMD_BOX_CHECKBOX`（尺寸随字号、带勾选状态与 `[ ]` 源码范围）；标记展开时按源码字节显示 `[ ]`/`[x]` 文本而非图形框。
+- [x] 2. `render`：绘制复选框边框，勾选时画实心填充；基础测试断言有框与勾选状态。
+- [x] 3. `doc_view` + `shell`：新增 `yamd_doc_view_checkbox_at` 命中测试；点击复选框不移动光标、不开始拖选，记录待切换标记；`app_frame` 调 `yamd_edit_toggle_task` 切换 `[ ]`↔`[x]`，一次事务，撤销恢复。
+- [x] 4. TC-WYS-011：点击复选框切换、勾选/未勾选互转、光标保持、撤销恢复；更新 README/进展文档计数与变异集。
+- [x] 5. 全量构建、测试、Clang/ASan 与 `mutate41.py` 验证。
+
+### 回顾（第五十七轮）
+
+- 任务复选框作为列表项的挂起标记（替代 `•`/序号）产出 `YAMD_BOX_CHECKBOX`，带 `[ ]`/`[x]` 源码范围与勾选位；渲染器画边框与勾选内块。
+- 点击走 `yamd_doc_view_checkbox_at` 命中，`shell` 记待切换标记且不移动光标/不开始拖选，`app_frame` 调 `yamd_edit_toggle_task` 切换，一次事务可撤销。
+- 新增 TC-WYS-011（25 断言，含点击后像素变化与光标保持）；全套 198 例 / 11850 断言 0 失败；Clang 通过；`mutate41.py` 6 条全红。

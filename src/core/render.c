@@ -239,6 +239,31 @@ static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay
                       box->h * ctx->scale);
 }
 
+/* A task item's checkbox: a bordered square with an inner mark when done.
+ * The box is one em square; the square is inset so the click target and the
+ * ink are not the same edge. */
+static void ren_checkbox(render_ctx *ctx, const yamd_box *box, double ax, double ay) {
+    double size = box->w < box->h ? box->w : box->h;
+    double pad, x, y, s, t = 1.0, inner;
+    yamd_rgba border, mark;
+
+    if (!(size > 4.0)) return;
+    pad = size * 0.12;
+    x = ax + pad;
+    y = ay + pad;
+    s = size - 2.0 * pad;
+    border = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
+    ren_fill(ctx, x, y, s, t, border);
+    ren_fill(ctx, x, y + s - t, s, t, border);
+    ren_fill(ctx, x, y, t, s, border);
+    ren_fill(ctx, x + s - t, y, t, s, border);
+    if (box->checked) {
+        mark = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT);
+        inner = s * 0.5;
+        ren_fill(ctx, x + (s - inner) / 2.0, y + (s - inner) / 2.0, inner, inner, mark);
+    }
+}
+
 /* A surface the block owns. Only the three that mean something as a rectangle
  * are painted here; everything else shows the page.
  *
@@ -295,6 +320,8 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
         if (ctx->options->draw_text) ren_run_text(ctx, box, ax, ay, inner);
     } else if (box->type == YAMD_BOX_IMAGE) {
         ren_image(ctx, box, ax, ay, inner);
+    } else if (box->type == YAMD_BOX_CHECKBOX) {
+        ren_checkbox(ctx, box, ax, ay);
     }
 
     /* The container's right edge, in `box`'s own coordinates: a child's surface

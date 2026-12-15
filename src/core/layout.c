@@ -300,7 +300,10 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
             if (!lay_push_text(src, src_len, a, options, out)) out->failed = 1;
             break;
         case YAMD_ATOM_WIDGET:
-            /* Only pictures are laid out today. A formula, a diagram or a rule
+            /* Only pictures are laid out from the inline model. A task item's
+             * checkbox belongs to the item's hanging marker, which lay_item
+             * draws itself; the item's seam atoms are not part of the inline
+             * layout of its child paragraph. A formula, a diagram or a rule
              * inside a paragraph has no box yet, and inventing one would move
              * every line under it once the real size arrived - so it is a seam
              * with no width, not a gap inside a run. */
@@ -1031,9 +1034,45 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
 
     if (!box) return NULL;
     box->role = YAMD_BOX_ROLE_ITEM;
-    lay_item_marker(list, index, marker, sizeof marker);
-    len = strlen(marker);
-    marker_w = yamd_font_advance(ctx->options->fonts, marker, len, YAMD_FONT_REGULAR, size);
+    if (item->task) {
+        /* A task item's checkbox replaces the bullet/number in the hanging
+         * marker. Its source range is the `[ ]`/`[x]` bytes found between the
+         * item marker and its content; a click on the box toggles exactly
+         * those bytes. */
+        const char *src = NULL;
+        size_t src_len = 0, i, box_start = item->start, box_end = item->start;
+        src = yamd_md_source(ctx->doc, &src_len);
+        if (src) {
+            for (i = item->start; i + 2 < src_len; i++) {
+                if (src[i] == '[' &&
+                    (src[i + 1] == ' ' || src[i + 1] == 'x' || src[i + 1] == 'X') &&
+                    src[i + 2] == ']') {
+                    box_start = i;
+                    box_end = i + 3;
+                    break;
+                }
+                if (src[i] == '\n' || src[i] == '\r') break;
+            }
+        }
+        marker_w = size;
+        len = 0;
+        label = yamd_box_new(YAMD_BOX_CHECKBOX);
+        if (!label) {
+            yamd_box_free(box);
+            return NULL;
+        }
+        label->checked = item->task == 2;
+        label->size = size;
+        label->src_start = box_start;
+        label->src_end = box_end;
+        label->w = size;
+        label->h = size;
+    } else {
+        lay_item_marker(list, index, marker, sizeof marker);
+        len = strlen(marker);
+        marker_w = yamd_font_advance(ctx->options->fonts, marker, len, YAMD_FONT_REGULAR, size);
+        label = NULL;
+    }
     /* The content column is the marker plus the gap, so a marker wider than the
      * indent pushes the text right instead of overlapping it: a bullet or a
      * one-digit number is 16 points wide and lands on 24, while "10." is 24 and
@@ -1049,15 +1088,21 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
         return NULL;
     }
     /* Same vertical geometry as a run inside a line, so the marker's baseline
-     * sits on the first line's baseline. */
-    /* A canonical bullet replaces whatever character the source used, so the
-     * marker has no source range: it is the list's, not the text's. */
-    label = lay_run(marker, len, YAMD_FONT_REGULAR, 0.0, marker_w, leading / 2.0, 0, 0,
-                    ctx->options);
+     * sits on the first line's baseline. A canonical bullet replaces whatever
+     * character the source used, so it has no source range: it is the list's,
+     * not the text's. */
     if (!label) {
-        yamd_box_free(content);
-        yamd_box_free(box);
-        return NULL;
+        label = lay_run(marker, len, YAMD_FONT_REGULAR, 0.0, marker_w, leading / 2.0, 0, 0,
+                        ctx->options);
+        if (!label) {
+            yamd_box_free(content);
+            yamd_box_free(box);
+            return NULL;
+        }
+    } else if (content->first_child) {
+        const yamd_box *line = content->first_child;
+        label->y = line->y + (line->h - label->h) / 2.0;
+        if (label->y < 0.0) label->y = 0.0;
     }
     content->x = content_x;
     content->y = 0.0;
