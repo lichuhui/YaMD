@@ -986,6 +986,15 @@ static void case_selection_api(void) {
     YAMD_CHECK_INT(yamd_doc_word_at(&doc, 13, &a, &b), 1);
     YAMD_CHECK_INT((int)a, 13);
     YAMD_CHECK_INT((int)b, 15);
+    /* A Chinese character next to an ASCII letter is the same word: both are
+     * word characters. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "\xe4\xbd\xa0\xe5\xa5\xbdok", 8), 1);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 0, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 8);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 4, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 8);
     /* Punctuation is a run of its own, like the spaces. */
     YAMD_CHECK_INT(yamd_doc_set_text(&doc, "a--b", 4), 1);
     YAMD_CHECK_INT(yamd_doc_word_at(&doc, 1, &a, &b), 1);

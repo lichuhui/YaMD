@@ -57,6 +57,12 @@ typedef struct yamd_layout_options {
      */
     int (*image_size)(void *ctx, const char *src, size_t len, double *width, double *height);
     void *image_ctx;
+    /* The expanded state (docs/03 §3.5): when `expand_show` is set, a MARK atom
+     * whose owner's range contains `expand_caret` is laid out as its source
+     * bytes with the YAMD_FONT_MARK bit - visible, muted, and a place a caret
+     * can stand. Everything else stays hidden, which is the rendered state. */
+    size_t expand_caret;
+    int expand_show;
 } yamd_layout_options;
 
 /* Width 640, size 16, line height 1.6, no font chain, no images. */

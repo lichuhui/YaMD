@@ -1759,6 +1759,128 @@ static void case_selection_mouse(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-SHELL-023: the table's keys, beyond typing inside a cell.
+ *
+ * Tab walks the cells in source order - header, body, the delimiter row has no
+ * cells - and Shift+Tab walks back; from the last cell Tab appends an empty row
+ * of the same width and puts the caret in its first cell. Outside a table Tab
+ * does nothing in the rendered view (it must not move focus to another widget)
+ * and inserts a tab in the source. And a cell taller than one display line
+ * keeps the caret inside it while Down walks its own lines. */
+static void case_table_tab(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+    size_t len = strlen(table);
+    char wide[1024];
+    size_t wlen = 0, long_start, long_end, z_start;
+    double x = 0.0, y = 0.0, h = 0.0, prev_y;
+    int i, k;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, len), 1);
+    app.doc.caret = app.doc.anchor = 2; /* "a" */
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+
+    /* Tab: a -> b -> c -> d. */
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 22); /* past the delimiter row */
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+    /* Shift+Tab walks back, to the end of the previous cell's text, and stops
+     * at the first cell. */
+    press_key(ui, CUI_KEY_TAB, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 23); /* after "c" */
+    press_key(ui, CUI_KEY_TAB, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 7); /* after "b" */
+    press_key(ui, CUI_KEY_TAB, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 3); /* after "a" */
+    press_key(ui, CUI_KEY_TAB, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+
+    /* Tab in the last cell: a new row of the table's width, caret in cell one. */
+    app.doc.caret = app.doc.anchor = 26;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| c | d |\n|  |  |\n");
+    YAMD_CHECK_INT((int)app.doc.len, 38);
+    YAMD_CHECK_INT((int)app.doc.caret, 32);
+    /* And Tab moves on through the new row, whose cells are empty. */
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 35);
+    press_key(ui, CUI_KEY_TAB, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 33); /* the empty cell's spaces end at the pipe */
+
+    /* Outside a table: nothing happens, and nothing is inserted. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "just a line", 11), 1);
+    app.doc.caret = app.doc.anchor = 4;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "just a line");
+    YAMD_CHECK_INT((int)app.doc.caret, 4);
+    /* In the source view a Tab is a tab. */
+    app.shell.render = 0;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "just\t a line");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+    app.shell.render = 1;
+
+    /* A cell that wraps: Down walks the lines of the cell it is in. */
+    wlen += (size_t)snprintf(wide + wlen, sizeof wide - wlen, "| a | b |\n| - | - |\n| ");
+    long_start = wlen;
+    for (k = 0; k < 160; k++) wide[wlen++] = 'w';
+    long_end = wlen;
+    wlen += (size_t)snprintf(wide + wlen, sizeof wide - wlen, " | d |\n");
+    z_start = wlen + 2;
+    wlen += (size_t)snprintf(wide + wlen, sizeof wide - wlen, "| z | y |\n");
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, wide, wlen), 1);
+    app.doc.caret = app.doc.anchor = long_start;
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    prev_y = y;
+    for (i = 0; i < 8; i++) {
+        press_key(ui, CUI_KEY_DOWN, 0);
+        frame_once(&app, ui);
+        if (app.doc.caret < long_start || app.doc.caret > long_end) break;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+        if (!(y > prev_y + 1.0))
+            yamd_test_note("down %d: y %.1f -> %.1f, caret %u", i, prev_y, y,
+                           (unsigned)app.doc.caret);
+        YAMD_CHECK(y > prev_y + 1.0);
+        prev_y = y;
+    }
+    /* It walked the cell's own lines (not one step) and only then left it,
+     * into the first cell of the row below. */
+    YAMD_CHECK(i >= 2);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)z_start);
+    /* Up comes back the same way. */
+    press_key(ui, CUI_KEY_UP, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK(app.doc.caret >= long_start && app.doc.caret <= long_end);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -1781,7 +1903,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-019", "文档顶部：上键走回首行后停在页边距里，不是画布边缘的一个点", 4, case_top_of_document },
     { "TC-SHELL-020", "滚出视野的光标不画：不留下边缘的半截，上键在首行也把视图带回光标", 5, case_caret_scrolled_away },
     { "TC-SHELL-021", "选区（键盘）：Shift 扩展保留锚点、全选、输入/退格/Delete 替换、空行有宽度、HOME 两级", 5, case_selection_keys },
-    { "TC-SHELL-022", "选区（鼠标）：拖动、双击选词、普通点击取消", 4, case_selection_mouse }
+    { "TC-SHELL-022", "选区（鼠标）：拖动、双击选词、普通点击取消", 4, case_selection_mouse },
+    { "TC-SHELL-023", "表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内", 5, case_table_tab }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

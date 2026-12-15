@@ -1478,6 +1478,163 @@ static void case_render_selection(void) {
     yamd_ui_destroy(ui);
 }
 
+static void wys_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+/* The shown markers of a block: the runs carrying YAMD_FONT_MARK, their text
+ * copied out (up to eight) and how many there are. */
+static int mark_runs(const yamd_box *box, char texts[8][16], int *count) {
+    const yamd_box *child;
+    if (!box) return 0;
+    if (box->type == YAMD_BOX_RUN && (box->style & YAMD_FONT_MARK) && box->text) {
+        if (*count < 8) {
+            size_t n = strlen(box->text);
+            if (n > 15) n = 15;
+            memcpy(texts[*count], box->text, n);
+            texts[*count][n] = '\0';
+        }
+        (*count)++;
+    }
+    for (child = box->first_child; child; child = child->next) mark_runs(child, texts, count);
+    return *count;
+}
+
+static const yamd_box *find_mark_run(const yamd_box *box) {
+    const yamd_box *child;
+    if (!box) return NULL;
+    if (box->type == YAMD_BOX_RUN && (box->style & YAMD_FONT_MARK)) return box;
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = find_mark_run(child);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* TC-WYS-029: the marker expansion (docs/03 §3.5, loop 4). A marker is shown
+ * while the caret is inside the node it belongs to - before the bold text,
+ * inside it, or right after it - as a run of its own source bytes in the muted
+ * ink, and the caret can stand inside it and step through it one character at a
+ * time. Away from the node the markers are hidden again and the text starts at
+ * the margin. The theme gives the marker run the muted token, not the text
+ * ink. */
+static void case_marker_expand(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *doc = "**bold** plain\n\n# Title\n";
+    size_t len = strlen(doc), plain, title;
+    char texts[8][16];
+    int count;
+    double x = 0.0, y = 0.0, h = 0.0;
+    const yamd_box *block;
+    yamd_rgba muted, body;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    plain = (size_t)(strstr(doc, "plain") - doc);
+    title = (size_t)(strstr(doc, "Title") - doc);
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, len), 1);
+
+    /* The caret at the start of the paragraph: the stars are shown. */
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    count = 0;
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    YAMD_CHECK(block != NULL);
+    mark_runs(block, texts, &count);
+    /* Both stars: the opening pair and the closing pair belong to the same
+     * node, so a caret inside the node shows all of its markers. */
+    if (count != 2 || strcmp(texts[0], "**") != 0 || strcmp(texts[1], "**") != 0)
+        yamd_test_note("marks around bold: count %d, first '%s'", count, count ? texts[0] : "");
+    YAMD_CHECK_INT(count, 2);
+    YAMD_CHECK_STR(texts[0], "**");
+    YAMD_CHECK_STR(texts[1], "**");
+    /* Which ink: the theme's muted token, resolved through the run's own box. */
+    muted = yamd_theme_color(&app.shell.view.theme, YAMD_THEME_TEXT_MUTED);
+    body = yamd_theme_color(&app.shell.view.theme, YAMD_THEME_TEXT);
+    YAMD_CHECK(muted.r != body.r || muted.g != body.g || muted.b != body.b);
+    {
+        const yamd_box *run = find_mark_run(block);
+        YAMD_CHECK(run != NULL);
+        if (run) {
+            yamd_rgba ink = yamd_theme_foreground(&app.shell.view.theme, run, YAMD_PLACE_BODY);
+            YAMD_CHECK_INT(ink.r, muted.r);
+            YAMD_CHECK_INT(ink.g, muted.g);
+            YAMD_CHECK_INT(ink.b, muted.b);
+        }
+    }
+    /* The bold text has moved right by the two stars' width: before the
+     * expansion its caret was at the margin. */
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 2, &x, &y, &h), 0);
+    YAMD_CHECK(x > 24.0 + 1.0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 0, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 24.0, 0.01);
+
+    /* Right steps through the shown star: 0 -> 1 -> 2, and left comes back in. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_RIGHT, true, 0);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_RIGHT, true, 0);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_LEFT, true, 0);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+
+    /* Right after the word: the closing stars are shown too, and left steps
+     * back into the text (not over the marker). */
+    app.doc.caret = app.doc.anchor = 6;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    count = 0;
+    mark_runs(yamd_doc_view_block_box(&app.shell.view, 0), texts, &count);
+    YAMD_CHECK_INT(count, 2);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_LEFT, true, 0);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+
+    /* Away from the node: hidden, and the bold text is back at the margin. */
+    app.doc.caret = app.doc.anchor = plain + 2;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    count = 0;
+    mark_runs(yamd_doc_view_block_box(&app.shell.view, 0), texts, &count);
+    YAMD_CHECK_INT(count, 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 2, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 24.0, 0.01);
+
+    /* A heading's "# " is a marker of the heading: shown while the caret is in
+     * the heading, hidden from the paragraph below. */
+    app.doc.caret = app.doc.anchor = title + 1;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    count = 0;
+    mark_runs(yamd_doc_view_block_box(&app.shell.view, 1), texts, &count);
+    YAMD_CHECK_INT(count, 1);
+    YAMD_CHECK_STR(texts[0], "# ");
+    app.doc.caret = app.doc.anchor = plain + 1;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    count = 0;
+    mark_runs(yamd_doc_view_block_box(&app.shell.view, 1), texts, &count);
+    YAMD_CHECK_INT(count, 0);
+
+    /* Typing inside the shown marker edits the source there: the caret can sit
+     * between the stars and insert. */
+    app.doc.caret = app.doc.anchor = 1;
+    wys_frame(&app, ui);
+    YAMD_CHECK(yamd_editor_text(&app.doc, "!", 1));
+    wys_frame(&app, ui);
+    YAMD_CHECK(strcmp(yamd_doc_text(&app.doc), "*!*" "bold** plain\n\n# Title\n") == 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -1491,7 +1648,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line },
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },
     { "TC-WYS-027", "渲染态的光标滚出视野也不画：画布顶上不留半截横条", 4, case_render_caret_offscreen },
-    { "TC-WYS-028", "渲染态选区：Shift 沿可见位置扩展，高亮在墨迹之下且只落在选中字上", 5, case_render_selection }
+    { "TC-WYS-028", "渲染态选区：Shift 沿可见位置扩展，高亮在墨迹之下且只落在选中字上", 5, case_render_selection },
+    { "TC-WYS-029", "标记展开：光标所在节点显示标记（灰色、可停、可逐字走过），离开即隐藏", 5, case_marker_expand }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

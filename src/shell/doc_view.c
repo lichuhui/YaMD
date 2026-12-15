@@ -7,6 +7,7 @@
 #include "core/utf8.h"
 #include "core/lazy.h"
 #include "core/md.h"
+#include "core/model.h"
 #include "core/render.h"
 #include "support/clock.h"
 
@@ -97,6 +98,7 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
     view->total_height = 0.0;
     view->blocks = 0;
     view->laid = 0;
+    view->expand_sig = 0;
     return 0;
 }
 
@@ -110,6 +112,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     int rc;
 
     if (!view || !doc) return -1;
+    view->doc = doc;
     if (view->have_revision && view->source_revision == doc->revision) return 0;
     /* An edit keeps the reader where they were: the scroll offset belongs to
      * the person, not to the text. */
@@ -217,26 +220,32 @@ int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *star
 }
 
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset) {
-    int lo = 0, hi;
+    int lo = 0, hi, blocks;
 
-    if (!view || !view->md || view->blocks <= 0) return -1;
-    hi = view->blocks;
+    if (!view || !view->md) return -1;
+    /* `view->blocks` is the lazy index's count, filled on the first paint; the
+     * parse already knows how many blocks there are, and a key that runs
+     * between an edit and the next paint still needs the answer. */
+    blocks = view->blocks > 0 ? view->blocks : yamd_md_block_count(view->md);
+    if (blocks <= 0) return -1;
+    hi = blocks;
     while (lo < hi) {
         int mid = lo + (hi - lo) / 2;
         size_t start = 0, end = 0;
         if (yamd_doc_view_block_range(view, mid, &start, &end) != 0) return -1;
         if (offset < start) hi = mid;
-        else if (offset >= end && mid + 1 < view->blocks) lo = mid + 1;
+        else if (offset >= end && mid + 1 < blocks) lo = mid + 1;
         else return mid;
     }
-    return lo < view->blocks ? lo : view->blocks - 1;
+    return lo < blocks ? lo : blocks - 1;
 }
 
 /* The run holding `offset`, and where it sits relative to the block. The walk
  * accumulates each box's own x/y, so a run nested in a line in a cell in a row
  * lands where the renderer put it - one geometry, not two. */
-static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy, size_t offset,
-                                      double *out_x, double *out_y, double *out_h) {
+static const yamd_box *caret_find_run_walk(const yamd_box *box, double ox, double oy,
+                                            size_t offset, int half_open, double *out_x,
+                                            double *out_y, double *out_h) {
     const yamd_box *child;
     double ax, ay;
 
@@ -244,11 +253,8 @@ static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy,
     ax = ox + box->x;
     ay = oy + box->y;
     if (box->type == YAMD_BOX_RUN) {
-        /* The end is inclusive, and the first run in tree order wins. A byte
-         * that ends one run and starts the next is drawn at one point either
-         * way - the runs are adjacent on one line - so which of the two answers
-         * does not change where the caret goes. */
-        if (box->src_end > box->src_start && offset >= box->src_start && offset <= box->src_end) {
+        if (box->src_end > box->src_start && offset >= box->src_start &&
+            (half_open ? offset < box->src_end : offset <= box->src_end)) {
             *out_x = ax;
             *out_y = ay;
             *out_h = box->h;
@@ -257,10 +263,24 @@ static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy,
         return NULL;
     }
     for (child = box->first_child; child; child = child->next) {
-        const yamd_box *hit = caret_find_run(child, ax, ay, offset, out_x, out_y, out_h);
+        const yamd_box *hit =
+            caret_find_run_walk(child, ax, ay, offset, half_open, out_x, out_y, out_h);
         if (hit) return hit;
     }
     return NULL;
+}
+
+/* The run holding `offset`. A byte at a run boundary belongs to the run that
+ * *starts* there: at a wrap, that is the next display line - the caret at the
+ * end of a line and the caret at the start of the next are the same byte but
+ * not the same place, and Down from the end of a line must move, not stand
+ * still. The inclusive end is only the fallback for a byte past every run's
+ * start (the end of the block). */
+static const yamd_box *caret_find_run(const yamd_box *box, double ox, double oy, size_t offset,
+                                      double *out_x, double *out_y, double *out_h) {
+    const yamd_box *hit = caret_find_run_walk(box, ox, oy, offset, 1, out_x, out_y, out_h);
+    if (hit) return hit;
+    return caret_find_run_walk(box, ox, oy, offset, 0, out_x, out_y, out_h);
 }
 
 /* The advance of the first `at` bytes of a run's text, summed the way the
@@ -602,6 +622,25 @@ static void step_walk(const yamd_box *box, size_t offset, int dir, size_t *best,
         step_walk(child, offset, dir, best, found);
 }
 
+/* The run whose source range ends exactly at `offset` (the nearest to it in
+ * tree order), for stepping left into a run the caret is sitting in front of. */
+static const yamd_box *prev_run_ending_at(const yamd_box *box, double ox, double oy, size_t offset) {
+    const yamd_box *child;
+    double ax, ay;
+
+    if (!box) return NULL;
+    ax = ox + box->x;
+    ay = oy + box->y;
+    if (box->type == YAMD_BOX_RUN && box->text && box->src_end == offset &&
+        box->src_end > box->src_start)
+        return box;
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = prev_run_ending_at(child, ax, ay, offset);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
 int yamd_doc_view_step(yamd_doc_view *view, size_t offset, int dir, size_t *out) {
     int first = 0, last = 0, i, found = 0;
     size_t best = 0;
@@ -628,6 +667,28 @@ int yamd_doc_view_step(yamd_doc_view *view, size_t offset, int dir, size_t *out)
                         if (*out > run->src_end) *out = run->src_end;
                         return 0;
                     }
+                }
+            }
+        }
+    }
+    /* Left from the start of a run: if the run before it ends exactly here (a
+     * shown marker, `**` before the word), the previous position is the last
+     * character of that run - not the run before it. Without this, a caret in
+     * front of a shown marker's text would skip the marker instead of stepping
+     * into it, and the marker could be seen but never reached. */
+    if (dir < 0) {
+        yamd_lazy_visible_range(view->lazy, &first, &last);
+        for (i = first; i < last; i++) {
+            const yamd_box *b = yamd_lazy_block_box(view->lazy, i);
+            const yamd_box *run;
+            if (!b) continue;
+            run = prev_run_ending_at(b, 0.0, 0.0, offset);
+            if (run) {
+                size_t len = run->text ? strlen(run->text) : 0;
+                if (len > 0) {
+                    size_t prev = yamd_grapheme_prev(run->text, len, len);
+                    *out = run->src_start + prev;
+                    return 0;
                 }
             }
         }
@@ -707,6 +768,107 @@ int yamd_doc_view_page(yamd_doc_view *view, size_t caret, int dir, size_t *out) 
 /* The rendered view's half of `yamd_editor_reveal`: the follow usually runs
  * only when the caret changed, and this forgets that it already ran for the
  * caret, so the next paint brings it back into the viewport. */
+/* The cells of a table read from its source, in document order. A cell's box
+ * carries no source range and an empty cell has no run to borrow one from, so
+ * the cells come from the bytes: the segments between pipes of every line
+ * except the delimiter row (line two), which GFM gives no cells. Each cell
+ * keeps the raw segment (where the caret can sit) and the trimmed content (the
+ * first visible character, where Tab lands). */
+#define TABLE_MAX_CELLS 256
+typedef struct table_cells {
+    size_t seg_start[TABLE_MAX_CELLS];
+    size_t seg_end[TABLE_MAX_CELLS];
+    size_t content_start[TABLE_MAX_CELLS];
+    size_t content_end[TABLE_MAX_CELLS];
+    int count;
+} table_cells;
+
+static void table_add_cell(table_cells *cells, const char *text, size_t a, size_t b) {
+    size_t cs = a, ce = b;
+    if (cells->count >= TABLE_MAX_CELLS) return;
+    while (cs < ce && (text[cs] == ' ' || text[cs] == '\t')) cs++;
+    while (ce > cs && (text[ce - 1] == ' ' || text[ce - 1] == '\t')) ce--;
+    cells->seg_start[cells->count] = a;
+    cells->seg_end[cells->count] = b;
+    cells->content_start[cells->count] = cs;
+    cells->content_end[cells->count] = ce;
+    cells->count++;
+}
+
+static void table_source_cells(const char *text, size_t len, size_t start, size_t end,
+                               table_cells *cells) {
+    size_t pos = start;
+    int line = 0;
+
+    while (pos < end && pos < len) {
+        size_t line_end = pos, p;
+        while (line_end < end && line_end < len && text[line_end] != '\n' &&
+               text[line_end] != '\r')
+            line_end++;
+        if (line != 1) {
+            p = pos;
+            if (p < line_end && text[p] == '|') p++;
+            {
+                size_t seg = p;
+                for (; p <= line_end; p++) {
+                    if (p < line_end && text[p] == '\\' && p + 1 < line_end) {
+                        p++;
+                        continue;
+                    }
+                    if (p == line_end || text[p] == '|') {
+                        if (!(p == line_end && seg == p)) table_add_cell(cells, text, seg, p);
+                        seg = p + 1;
+                    }
+                }
+            }
+        }
+        line++;
+        pos = line_end;
+        while (pos < end && pos < len && (text[pos] == '\n' || text[pos] == '\r')) pos++;
+    }
+}
+
+/* One step between the cells of the table the caret is in: the start of the
+ * next cell's text (`dir` > 0), or the end of the previous one. Returns 0 with
+ * *out filled; 2 when there is no such cell (Tab's "add a row" is the caller's
+ * to do, because it edits the document); 1 when the caret is not in a table. */
+int yamd_doc_view_table_next_cell(yamd_doc_view *view, const struct yamd_doc *doc, size_t caret,
+                                  int dir, size_t *out) {
+    int index, i, here = -1;
+    size_t bs = 0, be = 0;
+    const char *text;
+    table_cells cells;
+
+    if (!view || !doc || !view->md || !out || dir == 0) return -1;
+    index = yamd_doc_view_block_at(view, caret);
+    if (index < 0) return 1;
+    /* The block's node, not its box: the box belongs to the lazy index, which
+     * is rebuilt on the next paint after an edit - and the Tab that just added
+     * a row runs before that paint. */
+    {
+        const yamd_md_node *node = yamd_md_block_at(view->md, index, &bs, &be);
+        if (!node || node->type != YAMD_MD_TABLE) return 1;
+    }
+    /* The view's own `source` is NULL on the shell's path (it does not keep a
+     * second copy of a 10 MB document): the bytes come from the document. */
+    text = yamd_doc_text(doc);
+    if (!text) return 1;
+    memset(&cells, 0, sizeof cells);
+    table_source_cells(text, doc->len, bs, be, &cells);
+    for (i = 0; i < cells.count; i++)
+        if (caret >= cells.seg_start[i] && caret <= cells.seg_end[i]) here = i;
+    if (here < 0) return 1;
+    i = here + dir;
+    if (i < 0 || i >= cells.count) return 2;
+    if (dir > 0)
+        *out = cells.content_start[i] < cells.seg_end[i] ? cells.content_start[i] : cells.seg_start[i] + 1;
+    else
+        *out = cells.content_end[i] > cells.seg_start[i] ? cells.content_end[i] : cells.seg_start[i] + 1;
+    if (*out > doc->len) *out = doc->len;
+    view->goal_valid = 0;
+    return 0;
+}
+
 void yamd_doc_view_reveal(yamd_doc_view *view) {
     if (view) view->have_followed = 0;
 }
@@ -768,6 +930,55 @@ static int caret_out_of_view(const yamd_doc_view *view, double *want) {
     return 0;
 }
 
+/* Which markers are shown: every MARK atom whose owner's range contains the
+ * caret (the layout applies that rule per atom). The view only has to know when
+ * the answer changed, because the index caches the boxes of each block. The
+ * signature is a hash over the owners that contain the caret in the caret's own
+ * block: moving inside one node keeps it, entering or leaving a node changes
+ * it. */
+/* The same rule as the layout's `lay_mark_is_break`: a seam that is only line
+ * breaks is structure, not a marker. */
+static int mark_is_break(const char *text, size_t len, const yamd_atom *a) {
+    size_t k;
+    if (!text) return 0;
+    for (k = a->start; k < a->end && k < len; k++)
+        if (text[k] != '\n' && text[k] != '\r') return 0;
+    return 1;
+}
+
+static unsigned long long expand_signature(yamd_doc_view *view, size_t caret) {
+    unsigned long long h = 1469598103934665603ull;
+    yamd_atoms atoms;
+    const char *text = view->doc ? yamd_doc_text(view->doc) : view->source;
+    size_t doc_len = view->doc ? view->doc->len : view->source_len;
+    yamd_md_node *block;
+    int index, i;
+    size_t s = 0, e = 0;
+
+    if (!view->md) return 0;
+    index = yamd_doc_view_block_at(view, caret);
+    if (index < 0) return 0;
+    block = yamd_md_block_at(view->md, index, &s, &e);
+    if (!block) return 0;
+    (void)yamd_md_ensure_inlines(view->md, block);
+    yamd_atoms_init(&atoms);
+    if (yamd_model_block(view->md, block, &atoms) == 0) {
+        for (i = 0; i < atoms.count; i++) {
+            const yamd_atom *a = &atoms.items[i];
+            if (a->kind != YAMD_ATOM_MARK || a->text != NULL || !a->node) continue;
+            if (a->node->type == YAMD_MD_LINEBREAK) continue;
+            if (mark_is_break(text, doc_len, a)) continue;
+            if (caret >= a->node->start && caret <= a->node->end) {
+                h ^= (unsigned long long)(uintptr_t)a->node;
+                h *= 1099511628211ull;
+            }
+        }
+    }
+    yamd_atoms_free(&atoms);
+    h ^= (unsigned long long)index * 1099511628211ull;
+    return h ? h : 1;
+}
+
 static int doc_view_follow_caret(yamd_doc_view *view) {    double want;
     int pass, moved = 0;
 
@@ -801,6 +1012,23 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     view->height = h;
     scale = (double)yamd_ui_scale(ui);
     if (!(scale > 0.0)) scale = 1.0;
+
+    /* The expanded state follows the caret when the view is an editing one
+     * (an overlay follows the caret): the marker around the caret is shown so
+     * it can be edited. A reading view has no caret and shows none. */
+    view->layout.expand_show = view->follow ? 1 : 0;
+    view->layout.expand_caret = view->caret;
+    if (view->follow) {
+        unsigned long long sig = expand_signature(view, view->caret);
+        if (sig != view->expand_sig) {
+            view->expand_sig = sig;
+            if (view->have_index) {
+                yamd_lazy_free(view->lazy);
+                view->lazy = NULL;
+                view->have_index = 0;
+            }
+        }
+    }
 
     content = (double)w - 2.0 * DOC_VIEW_PADDING;
     if (content < DOC_VIEW_MIN_CONTENT) content = DOC_VIEW_MIN_CONTENT;

@@ -45,6 +45,10 @@ typedef enum yamd_font_style {
  * changes colour, so putting it here keeps the metric cache from splitting on
  * it. The theme resolves it to YAMD_THEME_LINK (core/theme.h). */
 #define YAMD_FONT_LINK (1u << 6)
+/* A marker shown in the expanded state (docs/03 §3.5): the source bytes of a
+ * `**`, a `#`, a fence, laid out as text so the caret can sit in them, drawn in
+ * the muted ink. Decoration only - the marker is the face's ordinary glyphs. */
+#define YAMD_FONT_MARK (1u << 7)
 
 /* Bits that select a different face. */
 #define YAMD_FONT_FACE_MASK (YAMD_FONT_BOLD | YAMD_FONT_ITALIC | YAMD_FONT_MONO)

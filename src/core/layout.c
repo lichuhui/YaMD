@@ -18,6 +18,8 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->fonts = NULL;
     options->image_size = NULL;
     options->image_ctx = NULL;
+    options->expand_caret = 0;
+    options->expand_show = 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -187,6 +189,18 @@ static int lay_push_image(lay_atoms *out, const yamd_atom *a, const yamd_layout_
     return 1;
 }
 
+/* A seam that is nothing but a line break is the structure between blocks - a
+ * paragraph's own trailing "\n" - not a marker the reader typed. Showing it
+ * would put a dimmed newline at the end of every careted paragraph and give
+ * END a byte to stand on that the reader cannot see. */
+static int lay_mark_is_break(const char *src, size_t src_len, const yamd_atom *a) {
+    size_t k;
+    if (!src) return 0;
+    for (k = a->start; k < a->end && k < src_len; k++)
+        if (src[k] != '\n' && src[k] != '\r') return 0;
+    return 1;
+}
+
 static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
                            const yamd_layout_options *options, lay_atoms *out) {
     yamd_atoms atoms;
@@ -212,6 +226,31 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
                     out->failed = 1;
             } else if (a->node && a->node->type == YAMD_MD_LINEBREAK) {
                 if (!lay_push_barrier(out, a, 0.0)) out->failed = 1;
+            } else if (options->expand_show && a->node && a->end > a->start &&
+                       !lay_mark_is_break(src, src_len, a) &&
+                       options->expand_caret >= a->node->start &&
+                       options->expand_caret <= a->node->end) {
+                /* The expanded state: the marker shown as its own bytes, one atom
+                 * per grapheme so it breaks and is measured like any other text,
+                 * with YAMD_FONT_MARK for the muted ink and its own run (the style
+                 * bit keeps it out of the run next to it). */
+                size_t k = a->start;
+                while (k < a->end && !out->failed) {
+                    uint32_t cp = 0;
+                    int nb = yamd_utf8_decode(src, src_len, k, &cp);
+                    size_t next;
+                    if (nb <= 0) {
+                        nb = 1;
+                        cp = 0xFFFD;
+                    }
+                    next = yamd_grapheme_next(src, src_len, k);
+                    if (next <= k) next = k + (size_t)nb;
+                    if (next > a->end) next = a->end;
+                    if (!lay_push_atom(out, src + k, next - k, k, next, cp,
+                                       a->style | YAMD_FONT_MARK, options))
+                        out->failed = 1;
+                    k = next;
+                }
             }
             break;
         case YAMD_ATOM_TEXT:

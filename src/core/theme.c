@@ -100,6 +100,9 @@ yamd_theme_place yamd_theme_place_child(yamd_theme_place place, const yamd_box *
 yamd_rgba yamd_theme_foreground(const yamd_theme *theme, const yamd_box *box,
                                 yamd_theme_place place) {
     if (!theme) return k_transparent;
+    /* A shown marker is always muted, even inside a link or a code span: it is
+     * source the reader is editing, not the document's own text. */
+    if (box && (box->style & YAMD_FONT_MARK)) return theme->token[YAMD_THEME_TEXT_MUTED];
     if (box && (box->style & YAMD_FONT_LINK)) return theme->token[YAMD_THEME_LINK];
     if (box && (box->style & YAMD_FONT_MONO)) return theme->token[YAMD_THEME_CODE_TEXT];
     if (place == YAMD_PLACE_CODE) return theme->token[YAMD_THEME_CODE_TEXT];

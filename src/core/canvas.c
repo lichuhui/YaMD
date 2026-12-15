@@ -106,6 +106,27 @@ void yamd_canvas_fill(yamd_canvas *canvas, double x, double y, double w, double 
     }
 }
 
+void yamd_canvas_glyph_sheared(yamd_canvas *canvas, const yamd_bitmap *coverage, double x, double y,
+                               yamd_rgba color, double shear, double baseline_row) {
+    int ox, oy, px, py;
+
+    if (!canvas || !coverage || !coverage->pixels) return;
+    if (shear == 0.0) {
+        yamd_canvas_glyph(canvas, coverage, x, y, color);
+        return;
+    }
+    ox = canvas_round(x);
+    oy = canvas_round(y);
+    for (py = 0; py < coverage->height; py++) {
+        double d = shear * (baseline_row - (double)py);
+        int shift = (int)(d >= 0.0 ? d + 0.5 : d - 0.5);
+        for (px = 0; px < coverage->width; px++) {
+            unsigned cov = yamd_bitmap_at(coverage, px, py);
+            if (cov) canvas_blend(canvas, ox + px + shift, oy + py, color, cov);
+        }
+    }
+}
+
 void yamd_canvas_glyph(yamd_canvas *canvas, const yamd_bitmap *coverage, double x, double y,
                        yamd_rgba color) {
     int ox, oy, px, py;

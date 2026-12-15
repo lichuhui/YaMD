@@ -52,6 +52,15 @@ void yamd_canvas_fill(yamd_canvas *canvas, double x, double y, double w, double 
 void yamd_canvas_glyph(yamd_canvas *canvas, const yamd_bitmap *coverage, double x, double y,
                        yamd_rgba color);
 
+/* The same composite, with the bitmap sheared: each row is shifted right by
+ * `shear * (baseline_row - row)` pixels, a row at the baseline staying put.
+ * This is the synthetic oblique of a face that has no italic: the outline and
+ * the advance stay the face's own, only the pixels lean. `baseline_row` is the
+ * baseline's distance from the bitmap's top, which is the rasterizer's
+ * `origin_y`. */
+void yamd_canvas_glyph_sheared(yamd_canvas *canvas, const yamd_bitmap *coverage, double x, double y,
+                               yamd_rgba color, double shear, double baseline_row);
+
 /* Draws an RGBA8 image into a rectangle, nearest-neighbour. Returns -1 when the
  * arguments do not describe an image, 0 otherwise. A source pixel with alpha 0
  * leaves the canvas alone. */

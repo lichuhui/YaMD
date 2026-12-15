@@ -544,9 +544,111 @@ static void case_render_canvas(void) {
     YAMD_CHECK_INT(yamd_canvas_image(NULL, NULL, 1, 1, 0, 0, 1, 1), -1);
 }
 
+static int first_ink_x(const yamd_canvas *canvas, int row, yamd_rgba page) {
+    int x, y;
+    for (y = 0; y < canvas->height; y++)
+        for (x = 0; x < canvas->width; x++)
+            if (y == row && !pixel_is(canvas, x, y, page)) return x;
+    return -1;
+}
+
+/* TC-REN-002: bold and italic are made at the composite, since the chain has no
+ * bold or oblique face (lookup is by coverage). With the fixture's square glyph
+ * the three shapes are exact:
+ *   regular  a square, its left edge the same on the top row and the bottom one;
+ *   bold     the same square drawn once more a sixteenth of an em to the right,
+ *            so there is ink further right than the regular one - a plain copy
+ *            of the regular glyph would fail this;
+ *   italic   the same square sheared about the baseline: the top row starts
+ *            further right than the bottom row. */
+static void case_render_bold_italic(void) {
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    yamd_face *face = NULL;
+    yamd_face_status status = YAMD_FACE_OK;
+    yamd_font_chain *chain = NULL;
+    yamd_theme theme;
+    yamd_box *column = NULL;
+    yamd_canvas canvas;
+    yamd_rgba page, ink;
+    int x0, y0, x1, y1, rx0, rx1, ry0, ry1, count_regular, count_bold;
+    int bottom_row, top_row;
+    int rx_left;
+
+    if (font_fixture_build("Yamd Fixture", font_fixture_latin_glyphs, font_fixture_latin_count, 0,
+                           &bytes, &len) != 0) {
+        yamd_test_note("could not build the fixture face");
+        return;
+    }
+    if (yamd_face_load_memory(bytes, len, &face, &status) != 0 || !face) {
+        free(bytes);
+        return;
+    }
+    chain = yamd_font_chain_new();
+    YAMD_CHECK(chain != NULL);
+    if (!chain) {
+        yamd_face_free(face);
+        free(bytes);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+
+    /* Regular "A": the reference for both. */
+    YAMD_CHECK_INT(render_one("A\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas, &theme), 0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    ink = yamd_theme_color(&theme, YAMD_THEME_TEXT);
+    count_regular = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+    rx0 = x0; rx1 = x1; ry0 = y0; ry1 = y1;
+    top_row = y0 + 1;
+    bottom_row = y1 - 1;
+    rx_left = first_ink_x(&canvas, top_row, page);
+    YAMD_CHECK(rx_left >= 0);
+    YAMD_CHECK_INT(first_ink_x(&canvas, bottom_row, page), rx_left); /* upright: same edge */
+    yamd_box_free(column);
+    column = NULL;
+    yamd_canvas_free(&canvas);
+
+    /* Bold: more ink, and further right. */
+    YAMD_CHECK_INT(render_one("**A**\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas, &theme),
+                   0);
+    count_bold = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+    if (!(count_bold > count_regular && x1 >= rx1 + 1))
+        yamd_test_note("bold ink %d vs regular %d; x1 %d vs %d", count_bold, count_regular, x1, rx1);
+    YAMD_CHECK(count_bold > count_regular);
+    YAMD_CHECK(x1 >= rx1 + 1);
+    YAMD_CHECK(x0 <= rx0 + 1); /* it grew to the right, not to the left */
+    yamd_box_free(column);
+    column = NULL;
+    yamd_canvas_free(&canvas);
+
+    /* Italic: the top row leans right of the bottom row by a few pixels. */
+    YAMD_CHECK_INT(render_one("*A*\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas, &theme),
+                   0);
+    (void)ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+    top_row = y0 + 1;
+    bottom_row = y1 - 1;
+    {
+        int top_left = first_ink_x(&canvas, top_row, page);
+        int bottom_left = first_ink_x(&canvas, bottom_row, page);
+        if (!(top_left >= bottom_left + 2))
+            yamd_test_note("italic top row starts at %d, bottom row at %d", top_left, bottom_left);
+        YAMD_CHECK(top_left >= bottom_left + 2);
+        /* And it still ends within the advance the layout charged: the shear
+         * moves pixels a few columns, it does not break the line. */
+        YAMD_CHECK(x1 <= rx1 + 4);
+    }
+    yamd_box_free(column);
+    yamd_canvas_free(&canvas);
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+    free(bytes);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
-      case_render_canvas }
+      case_render_canvas },
+    { "TC-REN-002", "粗斜体字形：粗体更宽更实、斜体上端右倾，都由合成而来", 4,
+      case_render_bold_italic }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,

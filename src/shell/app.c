@@ -94,6 +94,41 @@ const char *yamd_app_title(yamd_app *app) {
     return app->title;
 }
 
+/* A new empty row for the table block [start, end): as many cells as its first
+ * line has, each two spaces wide, appended after the last row. The caret goes
+ * into the first cell of the new row. Returns 1 when the row went in. */
+static int append_table_row(yamd_app *app, size_t start, size_t end) {
+    const char *text = yamd_doc_text(&app->doc);
+    char row[1024];
+    size_t n = 0, i, line_end = start, pipes = 0, nl = 0;
+    int cols, lead, trail;
+
+    while (line_end < end && line_end < app->doc.len && text[line_end] != '\n' &&
+           text[line_end] != '\r')
+        line_end++;
+    for (i = start; i < line_end; i++)
+        if (text[i] == '|') pipes++;
+    if (pipes == 0) return 0;
+    lead = text[start] == '|';
+    trail = line_end > start && text[line_end - 1] == '|';
+    cols = (int)pipes + (lead && trail ? -1 : 1);
+    if (cols < 1 || cols > 64) return 0;
+    if (end > start && text[end - 1] != '\n') {
+        row[n++] = '\n';
+        nl = 1;
+    }
+    row[n++] = '|';
+    for (i = 0; i < (size_t)cols; i++) {
+        row[n++] = ' ';
+        row[n++] = ' ';
+        row[n++] = '|';
+    }
+    row[n++] = '\n';
+    if (!yamd_doc_replace(&app->doc, end, end, row, n)) return 0;
+    app->doc.caret = app->doc.anchor = end + nl + 2; /* after "| " */
+    return 1;
+}
+
 /* The editor's route: every event the canvas can use is handled here, and
  * anything it declines falls through to CUI so menus and fields keep working
  * (docs/04 §4.3 step 2). */
@@ -167,6 +202,29 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                     yamd_doc_view_reveal(&app->shell.view);
             } else if (!yamd_editor_page(&app->shell.editor, &app->doc, dir)) {
                 yamd_editor_reveal(&app->shell.editor);
+            }
+        } else if (ev->key == YAMD_UI_KEY_TAB) {
+            /* Tab walks the cells of a table (Shift+Tab back); from the last
+             * cell it adds a row, which is what a reader typing a table wants
+             * and what a Tab that falls through to CUI (focus moves to the next
+             * widget) never gives them. Outside a table it does nothing in the
+             * rendered view - there is nothing to indent - and inserts a tab in
+             * the source, which is a plain text editor's answer. */
+            if (app->shell.render) {
+                size_t at = app->doc.caret;
+                int rc = yamd_doc_view_table_next_cell(&app->shell.view, &app->doc,
+                                                       app->doc.caret, ev->shift ? -1 : 1, &at);
+                if (rc == 0) {
+                    app->doc.caret = at;
+                } else if (rc == 2 && !ev->shift) {
+                    int bi = yamd_doc_view_block_at(&app->shell.view, app->doc.caret);
+                    size_t bs = 0, be = 0;
+                    if (bi >= 0 && yamd_doc_view_block_range(&app->shell.view, bi, &bs, &be) == 0 &&
+                        append_table_row(app, bs, be))
+                        yamd_app_title(app);
+                }
+            } else if (yamd_doc_insert(&app->doc, "\t", 1)) {
+                yamd_app_title(app);
             }
         } else if (app->shell.render &&
                    (ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT)) {

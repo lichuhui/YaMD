@@ -15,6 +15,13 @@
 #define REN_QUOTE_BAR 4.0
 /* Table and cell edges are one point, same as a thematic break. */
 #define REN_LINE 1.0
+/* Synthetic bold and italic. A face has no bold or oblique variant in this
+ * chain (lookup is by coverage, not by style), so the look is made at the
+ * composite: bold is the same glyph drawn once more a sixteenth of an em to
+ * the right, italic is the same pixels sheared by 0.21 (about 12 degrees).
+ * Neither changes the advance, so the boxes the layout measured stay exact. */
+#define REN_BOLD_STROKE 0.0625
+#define REN_ITALIC_SHEAR 0.21
 
 typedef struct render_ctx {
     const yamd_theme *theme;
@@ -112,6 +119,10 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
             in_span = 0;
         }
         if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
+            const yamd_bitmap *bmp = NULL;
+            yamd_bitmap coverage;
+            double ox = 0.0, oy = 0.0;
+            int owned = 0;
             if (ctx->options->glyph_cache) {
                 /* Cached: the outline is read once per (face, glyph, size). A
                  * miss hands out the cache's own bitmap, which the canvas reads
@@ -120,19 +131,23 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
                 if (yamd_glyph_cache_get(ctx->options->glyph_cache, face, gid, size * ctx->scale, 1,
                                          &slot) == 0 &&
                     slot.bitmap) {
-                    yamd_canvas_glyph(ctx->canvas, slot.bitmap, pen * ctx->scale - slot.origin_x,
-                                      (baseline - ctx->origin_y) * ctx->scale - slot.origin_y, ink);
+                    bmp = slot.bitmap;
+                    ox = slot.origin_x;
+                    oy = slot.origin_y;
                 }
-            } else {
-                yamd_bitmap coverage;
-                double origin_x = 0.0;
-                double origin_y = 0.0;
-                if (yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &origin_x,
-                                      &origin_y) == 0) {
-                    yamd_canvas_glyph(ctx->canvas, &coverage, pen * ctx->scale - origin_x,
-                                      (baseline - ctx->origin_y) * ctx->scale - origin_y, ink);
-                    yamd_bitmap_free(&coverage);
-                }
+            } else if (yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &ox, &oy) == 0) {
+                bmp = &coverage;
+                owned = 1;
+            }
+            if (bmp) {
+                double gx = pen * ctx->scale - ox;
+                double gy = (baseline - ctx->origin_y) * ctx->scale - oy;
+                double shear = (run->style & YAMD_FONT_ITALIC) ? REN_ITALIC_SHEAR : 0.0;
+                double bold = (run->style & YAMD_FONT_BOLD) ? REN_BOLD_STROKE * size * ctx->scale : 0.0;
+                yamd_canvas_glyph_sheared(ctx->canvas, bmp, gx, gy, ink, shear, oy);
+                if (bold > 0.0)
+                    yamd_canvas_glyph_sheared(ctx->canvas, bmp, gx + bold, gy, ink, shear, oy);
+                if (owned) yamd_bitmap_free(&coverage);
             }
         }
         pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);

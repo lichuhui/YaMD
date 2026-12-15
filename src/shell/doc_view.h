@@ -36,6 +36,11 @@ typedef struct yamd_doc_view {
     /* The source the boxes were made from, and its parse. */
     char *source;
     size_t source_len;
+    /* The document the last sync read from (borrowed; NULL for a view fed by
+     * set_source). The shell's path keeps no copy of the bytes, so anything
+     * that needs them after the parse - the marker expansion, the table cells -
+     * asks the document. */
+    const struct yamd_doc *doc;
     unsigned source_revision;
     int have_revision;
     struct yamd_md_document *md;
@@ -85,6 +90,11 @@ typedef struct yamd_doc_view {
      * undone by a caret that "wants to be seen". */
     size_t caret;
     size_t sel_start, sel_end;  /* the selection in source bytes; equal = none */
+    /* Which markers the layout is showing (the expanded state, docs/03 §3.5):
+     * a hash of the nodes whose markers contain the caret. The index caches a
+     * block's boxes, so a different set means the index has to be laid out
+     * again - a screenful, not the document. */
+    unsigned long long expand_sig;
     size_t followed_caret;
     int follow;
     int have_followed;
@@ -211,6 +221,13 @@ int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *star
  * 10 MB document is 118,000 steps for one caret. Returns -1 when there are no
  * blocks. */
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset);
+
+/* Tab's step between the cells of the table the caret is in: `dir` > 0 to the
+ * start of the next cell's text, < 0 to the end of the previous one. Returns 0
+ * with *out filled, 2 when there is no cell that way (the caller may add a row
+ * on Tab forward), 1 when the caret is not in a table, -1 for bad arguments. */
+int yamd_doc_view_table_next_cell(yamd_doc_view *view, const struct yamd_doc *doc, size_t caret,
+                                  int dir, size_t *out);
 
 /* Asks the next paint to bring the caret into the viewport even though it did
  * not move (`yamd_editor_reveal` for the rendered view). */
