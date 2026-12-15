@@ -112,15 +112,27 @@ static void place_caret(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *do
 
 /* Follows the caret when it moved, and only then: a wheel notch leaves it where
  * it was, so the reader is not dragged back by a caret that "wants to be seen".
- * Returns 1 when the offset changed and the lines have to be placed again. */
+ * Returns 1 when the offset changed and the lines have to be placed again.
+ *
+ * The caret is parked where a document at rest parks it: a line brought into
+ * view keeps the top margin. Scrolling just enough for the caret to be "inside
+ * the canvas" parks it on the edge instead - a two-point wide caret against the
+ * clip is a dot, and the margin the first line has when the document opens is
+ * gone. The margin is only asked for when the viewport can give it: a canvas
+ * shorter than margin plus one line has nothing to spare, and then the old rule
+ * (do not let the caret above the top) is the best it can do. */
 static int fit_caret(yamd_editor_view *view, const yamd_doc *doc) {
     float before = view->scroll_y;
     float step = line_step(view);
     if (view->fitted && view->fitted_caret == doc->caret) return 0;
     view->fitted = 1;
     view->fitted_caret = doc->caret;
-    if (view->caret_y < 0.0f) view->scroll_y += view->caret_y;
-    else if (view->caret_y + step > view->viewport_h) view->scroll_y += view->caret_y + step - view->viewport_h;
+    if (view->caret_y < view->padding && view->padding + step <= view->viewport_h)
+        view->scroll_y += view->caret_y - view->padding;
+    else if (view->caret_y < 0.0f)
+        view->scroll_y += view->caret_y;
+    else if (view->caret_y + step > view->viewport_h)
+        view->scroll_y += view->caret_y + step - view->viewport_h;
     view->scroll_y = clamp_scroll(view, view->scroll_y);
     return view->scroll_y != before;
 }
@@ -170,9 +182,8 @@ int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt
     case YAMD_UI_KEY_RIGHT:
         yamd_doc_right(doc);
         return 0;
-    case YAMD_UI_KEY_END:
-        yamd_doc_to_end(doc);
-        return 0;
+    /* END and HOME are the view's: they mean "the end of this line", and the
+     * document alone cannot say which line that is. `yamd_editor_move_to`. */
     case YAMD_UI_KEY_ENTER: {
         static const char nl[] = "\n";
         return yamd_doc_insert(doc, nl, 1);
@@ -233,6 +244,52 @@ int yamd_editor_move_line(yamd_editor_view *view, yamd_doc *doc, int dir) {
      * could give. */
     view->goal_caret = at;
     return 1;
+}
+
+/* HOME and END are the ends of the line the caret is on. They belong to the view
+ * and not to `yamd_editor_key`: the document knows its lines, but "this line"
+ * is a question only the caret's line number answers, and that is the index the
+ * view has already read. */
+int yamd_editor_move_to(yamd_editor_view *view, yamd_doc *doc, int to_end) {
+    int count, line = 1, col = 1;
+    size_t start, at;
+
+    if (!view || !doc) return 0;
+    count = yamd_doc_line_count(doc);
+    if (count <= 0) return 0;
+    yamd_doc_line_col(doc, doc->caret, &line, &col);
+    if (line < 1) line = 1;
+    if (line > count) line = count;
+    start = yamd_doc_line_start(doc, line);
+    at = to_end ? line_content_end(doc, line, count, start) : start;
+    if (at == doc->caret) return 0;
+    doc->caret = doc->anchor = at;
+    /* The column is what HOME or END chose, not what the last vertical move
+     * was trying to keep. */
+    view->goal_valid = 0;
+    return 1;
+}
+
+/* A page is one screenful less one line: the line at the top of the old view is
+ * still at the top of the new one, which is the overlap that lets a reader keep
+ * their place. The step is the same `yamd_editor_move_line` the arrows use, so a
+ * page keeps the column the arrows keep. */
+int yamd_editor_page(yamd_editor_view *view, yamd_doc *doc, int dir) {
+    int lines, i, moved = 0;
+    float step;
+
+    if (!view || !doc || dir == 0) return 0;
+    step = line_step(view);
+    if (!(step > 0.0f)) step = 1.0f;
+    lines = (int)floorf(view->viewport_h / step) - 1;
+    if (lines < 1) lines = 1;
+    for (i = 0; i < lines; i++) {
+        size_t before = doc->caret;
+        (void)yamd_editor_move_line(view, doc, dir);
+        if (doc->caret == before) break;
+        moved = 1;
+    }
+    return moved;
 }
 
 int yamd_editor_hit(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc, float x, float y,

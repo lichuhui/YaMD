@@ -644,6 +644,66 @@ int yamd_doc_view_step(yamd_doc_view *view, size_t offset, int dir, size_t *out)
     return 0;
 }
 
+/* HOME and END: the ends of the display line the caret is on. The line is the
+ * one its box is in - the same line box the vertical moves enumerate - and its
+ * ends are found by the click's own arithmetic: the left edge is the leftmost
+ * place a caret can sit on that line, and a point far past the right edge is the
+ * rightmost. That is what keeps both ends past the markers the rendered state
+ * hides, instead of one press per `**`. */
+int yamd_doc_view_move_to(yamd_doc_view *view, size_t caret, int to_end, size_t *out) {
+    int index, found = 0;
+    const yamd_box *box;
+    double x = 0.0, y = 0.0, h = 0.0, cur = 0.0, d = 0.0;
+    size_t at = caret;
+
+    if (!view || !view->lazy || !out) return -1;
+    index = yamd_doc_view_block_at(view, caret);
+    if (index < 0) return -1;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box) return -1;
+    if (yamd_doc_view_caret(view, caret, &x, &y, &h) != 0) {
+        /* A line with no run of its own - a paragraph that is only a picture.
+         * Its block top is where that line is, the same fallback the vertical
+         * move uses. */
+        y = yamd_lazy_block_top(view->lazy, index);
+    }
+    line_top_at(box, 0.0, 0.0, y, &cur, &d, &found);
+    if (!found) cur = y;
+    if (yamd_doc_view_hit(view, to_end ? 1.0e9 : DOC_VIEW_PADDING, cur + 0.5, &at) != 0) return -1;
+    /* The column belongs to the key that was pressed, not to the vertical move
+     * before it. */
+    view->goal_valid = 0;
+    if (at == caret) return 1;
+    *out = at;
+    return 0;
+}
+
+/* A page down (`dir` > 0) or up is one screenful of display lines less one, so
+ * the top line of the old view is still on screen. It is the vertical move
+ * repeated, not a second way of counting lines: a heading, a wrapped line and a
+ * table row are each one step, and the column is kept between them. */
+int yamd_doc_view_page(yamd_doc_view *view, size_t caret, int dir, size_t *out) {
+    int lines, i, moved = 0;
+    double step, height;
+    size_t at = caret;
+
+    if (!view || !view->lazy || !out || dir == 0) return -1;
+    step = (double)view->layout.font_size * (double)view->layout.line_height;
+    if (!(step > 0.0)) step = 1.0;
+    height = view->height > 0.0 ? view->height : 0.0;
+    lines = (int)floor(height / step) - 1;
+    if (lines < 1) lines = 1;
+    for (i = 0; i < lines; i++) {
+        size_t before = at;
+        if (yamd_doc_view_move_line(view, at, dir, &at) != 0) break;
+        if (at == before) break;
+        moved = 1;
+    }
+    if (!moved) return 1;
+    *out = at;
+    return 0;
+}
+
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y) {
     if (!view) return -1;
     view->requested_scroll = y;

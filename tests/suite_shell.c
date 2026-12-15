@@ -547,12 +547,15 @@ static void case_source_wheel(void) {
     YAMD_CHECK(app.shell.editor.caret_y >= 0.0f);
     YAMD_CHECK(app.shell.editor.scroll_y < before);
 
-    /* And the other end: END puts the caret on the last line, below the canvas,
-     * and the offset follows it there. */
-    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_END, true, 0);
+    /* And the other end: Ctrl+END puts the caret on the last line, below the
+     * canvas, and the offset follows it there. Plain END is the end of the
+     * caret's own line (TC-SHELL-018), which is why the document's end needs the
+     * modifier. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_END, true, CUI_MOD_CTRL);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)app.doc.len);
     YAMD_CHECK(app.shell.editor.caret_y >= 0.0f);
     YAMD_CHECK(app.shell.editor.caret_y + step <= app.shell.canvas_h + 0.5f);
 
@@ -1266,6 +1269,175 @@ static void case_table_edit(void) {
     yamd_ui_destroy(ui);
 }
 
+/* One frame of the app, the three lines every interaction case repeats. */
+static void frame_once(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static void press_key(yamd_ui *ui, cui_key key, int mods) {
+    cui_input_key(yamd_ui_ctx(ui), key, true, mods);
+}
+
+/* TC-SHELL-018: HOME and END are the ends of the caret's own line, Ctrl+Home and
+ * Ctrl+End the ends of the document, and a page is one screenful less one line -
+ * in the source view, whose lines are the file's. The line's break is not part
+ * of "the end of the line": END on "ccccc\n" stops before the newline, or the
+ * caret would sit on the next line after a key that promised it would not. */
+static void case_source_home_page(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char text[4096];
+    size_t used = 0;
+    size_t l[45];
+    int block, i, page_lines;
+    float step, pad;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (block = 0; block < 40; block++)
+        used += (size_t)snprintf(text + used, sizeof text - used, "aaaa\nbb\nccccc\ndd\n");
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, used), 1);
+    for (i = 1; i <= 40; i++) l[i] = yamd_doc_line_start(&app.doc, i);
+    app.doc.caret = app.doc.anchor = l[3] + 2; /* "ccccc", column 3 */
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    step = app.shell.editor.font_size * app.shell.editor.line_height;
+    pad = app.shell.editor.padding;
+
+    /* END: the end of this line, which is the start of the next one less its
+     * break - not the end of the document. */
+    press_key(ui, CUI_KEY_END, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l[3] + 5));
+    /* Again: it is already there, and nothing moves. */
+    press_key(ui, CUI_KEY_END, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l[3] + 5));
+    /* HOME: the first byte of this line, and the same key twice is the same
+     * place - a "first press to the text, second to the margin" rule is not what
+     * this editor promises. */
+    press_key(ui, CUI_KEY_HOME, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)l[3]);
+    press_key(ui, CUI_KEY_HOME, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)l[3]);
+
+    /* The short line: END stops after its two characters, not at the break. */
+    press_key(ui, CUI_KEY_DOWN, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)l[4]);
+    press_key(ui, CUI_KEY_END, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l[4] + 2));
+
+    /* The document's ends need the modifier, and they mean the same thing in
+     * both views. */
+    press_key(ui, CUI_KEY_END, CUI_MOD_CTRL);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)app.doc.len);
+    press_key(ui, CUI_KEY_HOME, CUI_MOD_CTRL);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0f, 0.01);
+
+    /* A page down is one screenful of lines less one, and the column survives
+     * it: from line 6, column 3 to line 6 + n, column 3. */
+    page_lines = (int)(app.shell.canvas_h / step) - 1;
+    YAMD_CHECK_INT(page_lines, 19);
+    app.doc.caret = app.doc.anchor = l[6] + 2;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_PAGE_DOWN, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l[6 + page_lines] + 2));
+    YAMD_CHECK_INT(app.shell.editor.caret_line, 6 + page_lines - 1);
+    press_key(ui, CUI_KEY_PAGE_UP, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l[6] + 2));
+
+    /* Page up at the top: no line to give, and the view goes back to the top of
+     * the document rather than one margin into it (TC-SHELL-019 is the same
+     * sentence for the arrow keys). */
+    app.doc.caret = app.doc.anchor = l[1] + 2;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_PAGE_UP, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l[1] + 2));
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0f, 0.01);
+    YAMD_CHECK_NEAR(app.shell.editor.caret_y, pad, 0.01);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-SHELL-019: walking up to the first line leaves the document at the top.
+ *
+ * The follow used to scroll just far enough for the caret to be "inside the
+ * canvas", which parks the caret on the canvas' top edge: two points wide
+ * against the clip is a dot, and the margin the first line has when the document
+ * opens is gone. Reaching the first line must give the same picture as opening
+ * the file - offset 0, caret one margin down - and pressing up again must not
+ * take it away. */
+static void case_top_of_document(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char text[8192];
+    size_t used = 0;
+    int block, i;
+    float step, pad;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (block = 0; block < 200; block++)
+        used += (size_t)snprintf(text + used, sizeof text - used, "row %03d\n", block);
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, used), 1);
+    app.doc.caret = app.doc.anchor = yamd_doc_line_start(&app.doc, 120);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    step = app.shell.editor.font_size * app.shell.editor.line_height;
+    pad = app.shell.editor.padding;
+    /* The view followed the caret down to line 120 on the first frames. */
+    YAMD_CHECK(app.shell.editor.scroll_y > 2000.0f);
+
+    /* The wheel takes the view further away from the caret, which is what puts
+     * it in the state the follow then has to answer for. */
+    {
+        float before = app.shell.editor.scroll_y;
+        /* The wheel goes to the region the pointer is over: over the canvas. */
+        cui_input_mouse_move(yamd_ui_ctx(ui), app.shell.canvas_x + app.shell.canvas_w * 0.5f,
+                             app.shell.canvas_y + app.shell.canvas_h * 0.5f);
+        frame_once(&app, ui);
+        cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -100.0f);
+        frame_once(&app, ui);
+        YAMD_CHECK(app.shell.editor.scroll_y > before);
+    }
+
+    /* Up to the first line, and then twice more. */
+    for (i = 0; i < 130; i++) {
+        press_key(ui, CUI_KEY_UP, 0);
+        frame_once(&app, ui);
+    }
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0f, 0.01);
+    YAMD_CHECK_NEAR(app.shell.editor.caret_y, pad, 0.01);
+    YAMD_CHECK(app.shell.editor.caret_y + step <= app.shell.canvas_h + 0.5f);
+
+    press_key(ui, CUI_KEY_UP, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+    YAMD_CHECK_NEAR(app.shell.editor.scroll_y, 0.0f, 0.01);
+    YAMD_CHECK_NEAR(app.shell.editor.caret_y, pad, 0.01);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -1283,7 +1455,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-014", "点击定位：点在文字上光标就到那个字节，点在左边到段落开头", 4, case_click_caret },
     { "TC-SHELL-015", "源码视图：上下键按文件的行走，列保留；点击落在量出来的位置", 5, case_source_line_keys },
     { "TC-SHELL-016", "渲染视图：上下键走窗口自己的路由，光标跟着换行", 4, case_render_line_keys },
-    { "TC-SHELL-017", "表格编辑：单元格有字、光标能停、左右跳过竖线、上下换行、输入落在格子里", 5, case_table_edit }
+    { "TC-SHELL-017", "表格编辑：单元格有字、光标能停、左右跳过竖线、上下换行、输入落在格子里", 5, case_table_edit },
+    { "TC-SHELL-018", "HOME/END：这一行的两端，Ctrl 才是文档的两端；翻页是一屏少一行", 5, case_source_home_page },
+    { "TC-SHELL-019", "文档顶部：上键走回首行后停在页边距里，不是画布边缘的一个点", 4, case_top_of_document }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

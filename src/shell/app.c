@@ -118,6 +118,38 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             }
             return 1;
         }
+        /* HOME and END mean "this line's ends" in both views, and the line is
+         * the view's to name: in the source it is the file's line, in the
+         * rendered view the line box the caret sits in - a wrapped paragraph
+         * has several, and a heading has one. Ctrl turns them into the
+         * document's ends, which are the same in either view and so are
+         * answered here once. */
+        if (ev->key == YAMD_UI_KEY_HOME || ev->key == YAMD_UI_KEY_END) {
+            int to_end = ev->key == YAMD_UI_KEY_END;
+            if (ev->ctrl) {
+                app->doc.caret = app->doc.anchor = to_end ? app->doc.len : 0;
+            } else if (app->shell.render) {
+                size_t at = app->doc.caret;
+                if (yamd_doc_view_move_to(&app->shell.view, app->doc.caret, to_end, &at) == 0)
+                    app->doc.caret = app->doc.anchor = at;
+            } else {
+                (void)yamd_editor_move_to(&app->shell.editor, &app->doc, to_end);
+            }
+            return 1;
+        }
+        /* A page is a screenful of what the view shows: the source counts its
+         * lines, the rendered view its line boxes. */
+        if (ev->key == YAMD_UI_KEY_PAGE_UP || ev->key == YAMD_UI_KEY_PAGE_DOWN) {
+            int dir = ev->key == YAMD_UI_KEY_PAGE_UP ? -1 : 1;
+            if (app->shell.render) {
+                size_t at = app->doc.caret;
+                if (yamd_doc_view_page(&app->shell.view, app->doc.caret, dir, &at) == 0)
+                    app->doc.caret = app->doc.anchor = at;
+            } else {
+                (void)yamd_editor_page(&app->shell.editor, &app->doc, dir);
+            }
+            return 1;
+        }
         /* Left and right in the rendered view move between the places a caret
          * can be *seen*: one character inside a run, and the next run's edge
          * across the bytes the rendered state hides (a bold word's stars, a
@@ -135,13 +167,12 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             yamd_app_title(app);
             return 1;
         }
-        /* Keys that only move the caret still count as handled when the
-         * editor knows them; anything else goes back to CUI. RIGHT was missing
-         * here: the caret moved and the key also went on to CUI. */
+        /* Keys that only move the caret still count as handled when the editor
+         * knows them; anything else goes back to CUI. RIGHT was missing here:
+         * the caret moved and the key also went on to CUI. */
         switch (ev->key) {
         case YAMD_UI_KEY_LEFT:
         case YAMD_UI_KEY_RIGHT:
-        case YAMD_UI_KEY_END:
             return 1;
         default:
             return 0;

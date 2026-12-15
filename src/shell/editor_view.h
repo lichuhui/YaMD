@@ -82,6 +82,19 @@ int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt
  * a line of Chinese clamps where the reader sees the end. */
 int yamd_editor_move_line(yamd_editor_view *view, yamd_doc *doc, int dir);
 
+/* HOME and END: the caret to the start (`to_end` 0) or the end of the line it is
+ * on, without the line's break. Returns 1 when it moved.
+ *
+ * The ends of the *line*, not of the document: Ctrl+Home and Ctrl+End are the
+ * document's, and they are the app's to answer (app.c), because they mean the
+ * same thing in either view. */
+int yamd_editor_move_to(yamd_editor_view *view, yamd_doc *doc, int to_end);
+
+/* A page up (`dir` < 0) or down: one screenful of lines less one, through the
+ * same `yamd_editor_move_line` the arrows use, so the column survives and the
+ * last screenful is still reachable. Returns 1 when the caret moved. */
+int yamd_editor_page(yamd_editor_view *view, yamd_doc *doc, int dir);
+
 /* The byte a click at (`x`, `y`) means, in canvas points from the canvas' top
  * left. The source is a grid: which line is arithmetic (see `scroll_y`), and
  * the column is the boundary whose measured prefix is nearest the click - the

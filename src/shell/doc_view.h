@@ -183,6 +183,21 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
  * when there is no index. */
 int yamd_doc_view_step(yamd_doc_view *view, size_t offset, int dir, size_t *out);
 
+/* HOME and END: the ends of the display line the caret is on (`to_end` 0 for
+ * its start). Both ends are the click's own arithmetic on that line box, so they
+ * are the leftmost and rightmost places a caret can sit - past the markers the
+ * rendered state hides.
+ *
+ * Returns 0 with *out filled, 1 when the caret is already there, -1 when there
+ * is no index. */
+int yamd_doc_view_move_to(yamd_doc_view *view, size_t caret, int to_end, size_t *out);
+
+/* A page up (`dir` < 0) or down: one screenful of display lines less one, as the
+ * same vertical move the arrows use - a heading, a wrapped line and a table row
+ * are one step each, and the column is kept. Returns 0 with *out filled, 1 at
+ * the end of the document, -1 without an index. */
+int yamd_doc_view_page(yamd_doc_view *view, size_t caret, int dir, size_t *out);
+
 /* The box of a top-level block, or NULL when it is outside the kept range. */
 const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);
 

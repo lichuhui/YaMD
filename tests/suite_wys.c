@@ -1125,6 +1125,135 @@ static void case_move_line(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-026: HOME, END and the page keys in the rendered view.
+ *
+ * A "line" is the line the reader sees: the display line the caret's box is in.
+ * On a wrapped paragraph that is not the paragraph, so END must stop at the
+ * line's right edge and not at the end of the block, and HOME at the column's
+ * left edge - which is the margin, whatever the line's first marker is.
+ *
+ * A page is a screenful of those lines: on a document of one-line paragraphs,
+ * where every line box is one step tall, the page is exactly `height / step - 1`
+ * paragraphs down, and back up again by the same number. The app routes the
+ * keys by view, so END there is the line's end and Ctrl+END the document's. */
+static void case_render_home_page(void) {
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    yamd_doc_view view;
+    char text[4096];
+    size_t used = 0, p[60];
+    size_t at = 0;
+    int i, n;
+    double step;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (i = 0; i < 60; i++) {
+        p[i] = used;
+        used += (size_t)snprintf(text + used, sizeof text - used, "para %03d\n\n", i);
+    }
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, text, used), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 8.0f, 8.0f, 384.0f, 284.0f), 0);
+
+    step = (double)view.layout.font_size * (double)view.layout.line_height;
+    n = (int)(view.height / step) - 1;
+    YAMD_CHECK_INT(n, 10);
+    YAMD_CHECK_INT(yamd_doc_view_page(&view, p[0], 1, &at), 0);
+    YAMD_CHECK_INT((int)at, (int)p[n]);
+    YAMD_CHECK_INT(yamd_doc_view_page(&view, at, -1, &at), 0);
+    YAMD_CHECK_INT((int)at, (int)p[0]);
+    /* Both ends of the document: nowhere to go, and it says so. */
+    at = p[0];
+    YAMD_CHECK_INT(yamd_doc_view_page(&view, p[0], -1, &at), 1);
+    YAMD_CHECK_INT(yamd_doc_view_page(&view, p[59], 1, &at), 1);
+    yamd_doc_view_free(&view);
+
+    /* A wrapped paragraph: HOME and END are its display lines' ends. */
+    {
+        char para[1024];
+        size_t len = 0, mid = 0, line2 = 0;
+        double x0 = 0.0, y0 = 0.0, h0 = 0.0;
+        double xm = 0.0, ym = 0.0, hm = 0.0;
+        double x1 = 0.0, y1 = 0.0, h1 = 0.0;
+        size_t next = 0;
+        int k;
+
+        for (k = 0; k < 30; k++)
+            len += (size_t)snprintf(para + len, sizeof para - len, "word%02d ", k);
+        len += (size_t)snprintf(para + len, sizeof para - len, "\n");
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, para, len), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 8.0f, 8.0f, 384.0f, 284.0f), 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x0, &y0, &h0), 0);
+        /* The first character of the second display line. */
+        for (mid = 1; mid < len; mid++) {
+            if (para[mid] == ' ') continue;
+            if (yamd_doc_view_caret(&view, mid, &xm, &ym, &hm) == 0 && ym > y0 + 1.0) break;
+        }
+        YAMD_CHECK(mid < len && ym > y0 + 1.0);
+        if (!(mid < len && ym > y0 + 1.0)) {
+            yamd_doc_view_free(&view);
+            yamd_ui_destroy(ui);
+            return;
+        }
+        /* END: the same display line, to the right of the margin, and nothing
+         * on that line is further right. */
+        YAMD_CHECK_INT(yamd_doc_view_move_to(&view, mid, 1, &line2), 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, line2, &x1, &y1, &h1), 0);
+        YAMD_CHECK_NEAR(y1, ym, 0.01);
+        YAMD_CHECK(x1 > 24.0 + 1.0);
+        if (yamd_doc_view_step(&view, line2, 1, &next) == 0) {
+            double nx = 0.0, ny = 0.0, nh = 0.0;
+            YAMD_CHECK_INT(yamd_doc_view_caret(&view, next, &nx, &ny, &nh), 0);
+            YAMD_CHECK(ny > y1 + 0.5);
+        }
+        /* HOME: back to the margin, still on that line. */
+        YAMD_CHECK_INT(yamd_doc_view_move_to(&view, line2, 0, &line2), 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, line2, &x1, &y1, &h1), 0);
+        YAMD_CHECK_NEAR(y1, ym, 0.01);
+        YAMD_CHECK_NEAR(x1, 24.0, 0.01);
+        /* At the first byte the document's start already is the line's start. */
+        YAMD_CHECK_INT(yamd_doc_view_move_to(&view, 0, 0, &line2), 1);
+        yamd_doc_view_free(&view);
+    }
+
+    /* The app's routing by view: END is the line, Ctrl+END the document. */
+    {
+        yamd_ui *aui = yamd_ui_create(800, 600, 1.0f);
+        yamd_app app;
+        const char *doc = "first\n\nsecond here\n";
+        YAMD_CHECK(aui != NULL);
+        if (aui) {
+            yamd_app_init(&app);
+            YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, strlen(doc)), 1);
+            app.doc.caret = app.doc.anchor = 7;
+            for (i = 0; i < 2; i++) {
+                yamd_ui_begin(aui, 1.0f / 60.0f);
+                (void)yamd_app_frame(&app, aui);
+                yamd_ui_end(aui);
+            }
+            cui_input_key(yamd_ui_ctx(aui), CUI_KEY_END, true, 0);
+            yamd_ui_begin(aui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, aui);
+            yamd_ui_end(aui);
+            YAMD_CHECK_INT((int)app.doc.caret, 18);
+            cui_input_key(yamd_ui_ctx(aui), CUI_KEY_HOME, true, 0);
+            yamd_ui_begin(aui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, aui);
+            yamd_ui_end(aui);
+            YAMD_CHECK_INT((int)app.doc.caret, 7);
+            cui_input_key(yamd_ui_ctx(aui), CUI_KEY_END, true, CUI_MOD_CTRL);
+            yamd_ui_begin(aui, 1.0f / 60.0f);
+            (void)yamd_app_frame(&app, aui);
+            yamd_ui_end(aui);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)app.doc.len);
+            yamd_app_free(&app);
+            yamd_ui_destroy(aui);
+        }
+    }
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -1135,7 +1264,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
     { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
     { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip },
-    { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line }
+    { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line },
+    { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

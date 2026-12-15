@@ -23,6 +23,8 @@ typedef enum yamd_ui_key {
     YAMD_UI_KEY_DOWN,
     YAMD_UI_KEY_HOME,
     YAMD_UI_KEY_END,
+    YAMD_UI_KEY_PAGE_UP,
+    YAMD_UI_KEY_PAGE_DOWN,
     YAMD_UI_KEY_ESCAPE,
     YAMD_UI_KEY_S,
     YAMD_UI_KEY_OTHER

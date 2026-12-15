@@ -302,6 +302,8 @@ static cui_key to_cui_key(yamd_ui_key key) {
     case YAMD_UI_KEY_DOWN: return CUI_KEY_DOWN;
     case YAMD_UI_KEY_HOME: return CUI_KEY_HOME;
     case YAMD_UI_KEY_END: return CUI_KEY_END;
+    case YAMD_UI_KEY_PAGE_UP: return CUI_KEY_PAGE_UP;
+    case YAMD_UI_KEY_PAGE_DOWN: return CUI_KEY_PAGE_DOWN;
     case YAMD_UI_KEY_ESCAPE: return CUI_KEY_ESCAPE;
     case YAMD_UI_KEY_S: return CUI_KEY_S;
     default: return CUI_KEY_NONE;
@@ -322,6 +324,8 @@ static yamd_ui_key from_cui_key(cui_key key) {
     case CUI_KEY_DOWN: return YAMD_UI_KEY_DOWN;
     case CUI_KEY_HOME: return YAMD_UI_KEY_HOME;
     case CUI_KEY_END: return YAMD_UI_KEY_END;
+    case CUI_KEY_PAGE_UP: return YAMD_UI_KEY_PAGE_UP;
+    case CUI_KEY_PAGE_DOWN: return YAMD_UI_KEY_PAGE_DOWN;
     case CUI_KEY_ESCAPE: return YAMD_UI_KEY_ESCAPE;
     case CUI_KEY_S: return YAMD_UI_KEY_S;
     default: return YAMD_UI_KEY_OTHER;
