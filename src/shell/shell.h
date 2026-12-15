@@ -25,6 +25,8 @@ typedef enum yamd_shell_command {
     YAMD_CMD_FIND,
     YAMD_CMD_SOURCE_MODE,
     YAMD_CMD_TOGGLE_DARK,
+    YAMD_CMD_TOGGLE_REMOTE_IMAGES,
+    YAMD_CMD_SET_CACHE_DIR,
     YAMD_CMD_ABOUT,
     /* Style commands (docs/03 3.7 "格式" and "段落"): inline toggles and the
      * block heading levels. HEADING_1..HEADING_6 are contiguous, in order, so
@@ -77,6 +79,12 @@ typedef struct yamd_shell {
     double last_click_time;
     float last_click_x, last_click_y;
     int have_click;
+    /* Image settings in the View menu: the modal folder picker is owned by the
+     * shell; the chosen path is handed to the app as YAMD_CMD_SET_CACHE_DIR. */
+    bool cache_picker_open;
+    char cache_picker_start[1024];
+    char pending_cache_dir[1024];
+    int cache_dir_pending;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

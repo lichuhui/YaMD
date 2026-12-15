@@ -55,8 +55,12 @@ MUTATIONS = [
     (
         "noshortcut",
         SHELL,
-        "    if (chosen == YAMD_CMD_NONE) chosen = take_shortcut(ui);",
-        "    if (chosen == YAMD_CMD_NONE) chosen = YAMD_CMD_NONE;",
+        "    } else if (chosen == YAMD_CMD_NONE) {\n"
+        "        chosen = take_shortcut(ui);\n"
+        "    }",
+        "    } else if (chosen == YAMD_CMD_NONE) {\n"
+        "        chosen = YAMD_CMD_NONE;\n"
+        "    }",
         "TC-SHELL-013",
         "nothing looks for the key: the table is written but never read",
     ),

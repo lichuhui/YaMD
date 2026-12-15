@@ -4,9 +4,38 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* JPEG, GIF (first frame), BMP and TGA come from stb_image, the same
+ * public-domain decoder CUI already ships. It is compiled as a private static
+ * copy here so the service layer does not depend on CUI; PNG stays on the
+ * project's own decoder in core/png.c. */
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_GIF
+#define STBI_ONLY_BMP
+#define STBI_ONLY_TGA
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#endif
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4100 4996 4244 4456 4457)
+#endif
+#include "../../third_party/cui/third_party/stb_image.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #if defined(_WIN32)
 #  include <direct.h>
@@ -508,14 +537,48 @@ static unsigned long long image_hash(const char *s, size_t len) {
     return h;
 }
 
+static int image_is_png(const unsigned char *bytes, size_t len) {
+    static const unsigned char k_sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    return bytes && len >= sizeof k_sig && memcmp(bytes, k_sig, sizeof k_sig) == 0;
+}
+
 static int image_probe_ok(const unsigned char *bytes, size_t len, double *w, double *h) {
     yamd_png_info info;
+    int iw = 0, ih = 0, comp = 0;
     if (!bytes || len == 0) return 0;
-    if (yamd_png_probe(bytes, len, &info) != YAMD_PNG_OK) return 0;
-    if (info.width == 0 || info.height == 0) return 0;
-    *w = (double)info.width;
-    *h = (double)info.height;
+    if (image_is_png(bytes, len)) {
+        if (yamd_png_probe(bytes, len, &info) != YAMD_PNG_OK) return 0;
+        if (info.width == 0 || info.height == 0) return 0;
+        *w = (double)info.width;
+        *h = (double)info.height;
+        return 1;
+    }
+    if (len > (size_t)INT_MAX) return 0;
+    if (!stbi_info_from_memory(bytes, (int)len, &iw, &ih, &comp)) return 0;
+    if (iw <= 0 || ih <= 0) return 0;
+    *w = (double)iw;
+    *h = (double)ih;
     return 1;
+}
+
+static yamd_image *image_decode_pixels(const unsigned char *bytes, size_t len) {
+    yamd_image *image;
+    unsigned char *pixels;
+    int iw = 0, ih = 0, comp = 0;
+
+    if (image_is_png(bytes, len)) return yamd_png_decode(bytes, len, NULL);
+    if (!bytes || len == 0 || len > (size_t)INT_MAX) return NULL;
+    pixels = stbi_load_from_memory(bytes, (int)len, &iw, &ih, &comp, 4);
+    if (!pixels) return NULL;
+    image = (yamd_image *)calloc(1, sizeof *image);
+    if (!image) {
+        free(pixels);
+        return NULL;
+    }
+    image->width = (uint32_t)iw;
+    image->height = (uint32_t)ih;
+    image->pixels = pixels;
+    return image;
 }
 
 static int image_resolve(yamd_image_cache *cache, image_entry *e) {
@@ -529,7 +592,7 @@ static int image_resolve(yamd_image_cache *cache, image_entry *e) {
         if (!cache->allow_remote) goto fail;
         if (!image_cache_dir(cache, dir, sizeof dir)) goto fail;
         key = image_hash(e->src, e->src_len);
-        if (snprintf(path, sizeof path, "%s/%016llx.png", dir, key) >= (int)sizeof path) goto fail;
+        if (snprintf(path, sizeof path, "%s/%016llx.img", dir, key) >= (int)sizeof path) goto fail;
         e->bytes = image_read_file(path, &e->bytes_len, IMAGE_MAX_FETCH);
         if (e->bytes) {
             cache->cache_hits++;
@@ -679,7 +742,7 @@ int yamd_image_cache_pixels(void *ctx, const char *src, size_t len, const unsign
     if (!e) e = image_entry_new(cache, src, len);
     if (!e) return -1;
     if (!image_resolve(cache, e)) return -1;
-    if (!e->pixels) e->pixels = yamd_png_decode(e->bytes, e->bytes_len, NULL);
+    if (!e->pixels) e->pixels = image_decode_pixels(e->bytes, e->bytes_len);
     if (!e->pixels) return -1;
     if (rgba) *rgba = e->pixels->pixels;
     if (width) *width = (int)e->pixels->width;
@@ -697,6 +760,17 @@ int yamd_image_cache_failures(const yamd_image_cache *cache) {
 int yamd_image_cache_remote_allowed(const yamd_image_cache *cache) {
     return cache ? cache->allow_remote : 0;
 }
+int yamd_image_cache_effective_dir(const yamd_image_cache *cache, char *out, size_t cap) {
+    if (!cache || !out || cap == 0) return 0;
+    if (cache->cache_dir && cache->cache_dir[0]) {
+        if (strlen(cache->cache_dir) >= cap) return 0;
+        snprintf(out, cap, "%s", cache->cache_dir);
+        return 1;
+    }
+    image_default_dir(out, cap);
+    return out[0] != '\0';
+}
+
 const char *yamd_image_cache_last_url(const yamd_image_cache *cache) {
     return cache && cache->last_url ? cache->last_url : "";
 }

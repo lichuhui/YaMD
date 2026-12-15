@@ -129,6 +129,7 @@ add_library(yamd_core STATIC
     src/support/trace.c
     src/service/file.c
     src/service/image.c
+    src/service/settings.c
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)

@@ -1,0 +1,610 @@
+#include "service/settings.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#  include <direct.h>
+#else
+#  include <sys/stat.h>
+#  include <sys/types.h>
+#endif
+
+static int settings_dup_into(char *out, size_t cap, const char *s, size_t len) {
+    if (!out || cap == 0 || len + 1 > cap) return 0;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return 1;
+}
+
+void yamd_settings_defaults(yamd_settings *settings) {
+    if (!settings) return;
+    memset(settings, 0, sizeof *settings);
+    settings->remote_images = 1;
+    settings->cache_dir[0] = '\0';
+}
+
+int yamd_settings_default_path(char *out, size_t cap) {
+    const char *explicit_path;
+    if (!out || cap == 0) return 0;
+    explicit_path = getenv("YAMD_CONFIG");
+    if (explicit_path && explicit_path[0]) {
+        if (strlen(explicit_path) >= cap) return 0;
+        snprintf(out, cap, "%s", explicit_path);
+        return 1;
+    }
+#if defined(_WIN32)
+    {
+        const char *base = getenv("APPDATA");
+        if (!base || !base[0]) {
+            base = getenv("USERPROFILE");
+            if (base && base[0]) {
+                snprintf(out, cap, "%s/.config/yamd/config.jsonc", base);
+                return 1;
+            }
+            return 0;
+        }
+        snprintf(out, cap, "%s/YaMD/config.jsonc", base);
+        return 1;
+    }
+#else
+    {
+        const char *base = getenv("XDG_CONFIG_HOME");
+        if (base && base[0]) {
+            snprintf(out, cap, "%s/yamd/config.jsonc", base);
+            return 1;
+        }
+        base = getenv("HOME");
+        if (!base || !base[0]) return 0;
+        snprintf(out, cap, "%s/.config/yamd/config.jsonc", base);
+        return 1;
+    }
+#endif
+}
+
+/* ---- path expansion ---- */
+
+static const char *settings_home(void) {
+#if defined(_WIN32)
+    const char *home = getenv("USERPROFILE");
+    if (!home || !home[0]) home = getenv("HOME");
+#else
+    const char *home = getenv("HOME");
+#endif
+    return home && home[0] ? home : NULL;
+}
+
+static int settings_is_absolute(const char *p) {
+    if (!p || !p[0]) return 0;
+    if (p[0] == '/' || p[0] == '\\') return 1;
+    if (isalpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'))
+        return 1;
+    return 0;
+}
+
+static int settings_dirname(const char *path, char *out, size_t cap) {
+    size_t len, i;
+    const char *slash = NULL;
+    if (!path) return 0;
+    len = strlen(path);
+    for (i = 0; i < len; i++)
+        if (path[i] == '/' || path[i] == '\\') slash = path + i;
+    if (!slash) {
+        if (cap < 2) return 0;
+        out[0] = '.';
+        out[1] = '\0';
+        return 1;
+    }
+    if (slash == path) return settings_dup_into(out, cap, "/", 1);
+    return settings_dup_into(out, cap, path, (size_t)(slash - path));
+}
+
+/* Expands `~` at the front, %NAME% and $NAME / ${NAME} environment references,
+ * and resolves a relative result against `base_dir`. */
+static int settings_expand_path(const char *in, const char *base_dir, char *out, size_t cap) {
+    size_t at = 0, i = 0;
+
+    if (!in || !out || cap == 0) return 0;
+    if (in[0] == '~' && (in[1] == '\0' || in[1] == '/' || in[1] == '\\')) {
+        const char *home = settings_home();
+        size_t hlen;
+        if (!home) return 0;
+        hlen = strlen(home);
+        if (hlen + 1 > cap) return 0;
+        memcpy(out, home, hlen);
+        at = hlen;
+        out[at] = '\0';
+        i = 1;
+    }
+    while (in[i]) {
+        if (in[i] == '%' || in[i] == '$') {
+            const char *ref = in + i;
+            char name[128];
+            const char *value = NULL;
+            size_t n = 0, consumed = 0;
+            if (*ref == '%') {
+                const char *end = strchr(ref + 1, '%');
+                if (end && (size_t)(end - ref - 1) > 0 && (size_t)(end - ref - 1) < sizeof name) {
+                    n = (size_t)(end - ref - 1);
+                    memcpy(name, ref + 1, n);
+                    name[n] = '\0';
+                    value = getenv(name);
+                    consumed = n + 2;
+                }
+            } else if (ref[1] == '{') {
+                const char *end = strchr(ref + 2, '}');
+                if (end && (size_t)(end - ref - 2) > 0 &&
+                    (size_t)(end - ref - 2) < sizeof name) {
+                    n = (size_t)(end - ref - 2);
+                    memcpy(name, ref + 2, n);
+                    name[n] = '\0';
+                    value = getenv(name);
+                    consumed = n + 3;
+                }
+            } else {
+                size_t k = 0;
+                while (isalnum((unsigned char)ref[1 + k]) || ref[1 + k] == '_') k++;
+                if (k > 0 && k < sizeof name) {
+                    memcpy(name, ref + 1, k);
+                    name[k] = '\0';
+                    value = getenv(name);
+                    consumed = k + 1;
+                }
+            }
+            if (value && consumed) {
+                size_t vlen = strlen(value);
+                if (at + vlen + 1 > cap) return 0;
+                memcpy(out + at, value, vlen);
+                at += vlen;
+                out[at] = '\0';
+                i += consumed;
+                continue;
+            }
+            if (!value && consumed) {
+                /* Unknown variable: keep the literal text. */
+                if (at + consumed + 1 > cap) return 0;
+                memcpy(out + at, ref, consumed);
+                at += consumed;
+                out[at] = '\0';
+                i += consumed;
+                continue;
+            }
+        }
+        if (at + 2 > cap) return 0;
+        out[at++] = in[i++];
+        out[at] = '\0';
+    }
+    if (settings_is_absolute(out)) return 1;
+    if (base_dir && base_dir[0]) {
+        char joined[2048];
+        if (strlen(base_dir) + 1 + strlen(out) + 1 > sizeof joined) return 0;
+        snprintf(joined, sizeof joined, "%s/%s", base_dir, out);
+        return settings_dup_into(out, cap, joined, strlen(joined));
+    }
+    return 1;
+}
+
+/* ---- the tiny JSON-with-comments reader ---- */
+
+typedef struct settings_json {
+    const char *s;
+    size_t len, at;
+} settings_json;
+
+static void sj_skip(settings_json *j) {
+    for (;;) {
+        while (j->at < j->len &&
+               (j->s[j->at] == ' ' || j->s[j->at] == '\t' || j->s[j->at] == '\r' ||
+                j->s[j->at] == '\n'))
+            j->at++;
+        if (j->at + 1 < j->len && j->s[j->at] == '/' && j->s[j->at + 1] == '/') {
+            j->at += 2;
+            while (j->at < j->len && j->s[j->at] != '\n') j->at++;
+            continue;
+        }
+        if (j->at + 1 < j->len && j->s[j->at] == '/' && j->s[j->at + 1] == '*') {
+            j->at += 2;
+            while (j->at + 1 < j->len && !(j->s[j->at] == '*' && j->s[j->at + 1] == '/'))
+                j->at++;
+            if (j->at + 1 < j->len) j->at += 2;
+            else j->at = j->len;
+            continue;
+        }
+        break;
+    }
+}
+
+static int sj_hex4(settings_json *j, unsigned *out) {
+    unsigned v = 0;
+    int i;
+    if (j->at + 4 > j->len) return 0;
+    for (i = 0; i < 4; i++) {
+        char c = j->s[j->at + (size_t)i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10);
+        else return 0;
+    }
+    j->at += 4;
+    *out = v;
+    return 1;
+}
+
+static int sj_put_utf8(char *out, size_t cap, size_t *at, unsigned cp) {
+    if (cp < 0x80) {
+        if (*at + 1 >= cap) return 0;
+        out[(*at)++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (*at + 2 >= cap) return 0;
+        out[(*at)++] = (char)(0xC0 | (cp >> 6));
+        out[(*at)++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        if (*at + 3 >= cap) return 0;
+        out[(*at)++] = (char)(0xE0 | (cp >> 12));
+        out[(*at)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[(*at)++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        if (*at + 4 >= cap) return 0;
+        out[(*at)++] = (char)(0xF0 | (cp >> 18));
+        out[(*at)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        out[(*at)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[(*at)++] = (char)(0x80 | (cp & 0x3F));
+    }
+    return 1;
+}
+
+/* Parses a JSON string. When `out` is NULL it only validates and skips. */
+static int sj_string(settings_json *j, char *out, size_t cap, size_t *out_len) {
+    size_t at = 0;
+    if (j->at >= j->len || j->s[j->at] != '"') return 0;
+    j->at++;
+    while (j->at < j->len) {
+        unsigned char c = (unsigned char)j->s[j->at++];
+        if (c == '"') {
+            if (out) {
+                if (at >= cap) return 0;
+                out[at] = '\0';
+            }
+            if (out_len) *out_len = at;
+            return 1;
+        }
+        if (c < 0x20) return 0;
+        if (c == '\\') {
+            unsigned cp = 0;
+            if (j->at >= j->len) return 0;
+            c = (unsigned char)j->s[j->at++];
+            switch (c) {
+            case '"': cp = '"'; break;
+            case '\\': cp = '\\'; break;
+            case '/': cp = '/'; break;
+            case 'b': cp = '\b'; break;
+            case 'f': cp = '\f'; break;
+            case 'n': cp = '\n'; break;
+            case 'r': cp = '\r'; break;
+            case 't': cp = '\t'; break;
+            case 'u': {
+                unsigned hi = 0;
+                if (!sj_hex4(j, &hi)) return 0;
+                if (hi >= 0xD800 && hi <= 0xDBFF && j->at + 2 <= j->len && j->s[j->at] == '\\' &&
+                    j->s[j->at + 1] == 'u') {
+                    unsigned lo = 0;
+                    j->at += 2;
+                    if (!sj_hex4(j, &lo) || lo < 0xDC00 || lo > 0xDFFF) return 0;
+                    cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                } else {
+                    cp = hi;
+                }
+                break;
+            }
+            default: return 0;
+            }
+            if (c == 'u') {
+                if (out && !sj_put_utf8(out, cap, &at, cp)) return 0;
+            } else {
+                if (out) {
+                    if (at + 1 >= cap) return 0;
+                    out[at++] = (char)cp;
+                }
+            }
+            continue;
+        }
+        if (out) {
+            if (at + 1 >= cap) return 0;
+            out[at++] = (char)c;
+        }
+    }
+    return 0;
+}
+
+static int sj_skip_value(settings_json *j);
+
+static int sj_skip_container(settings_json *j, char open, char close) {
+    j->at++;
+    sj_skip(j);
+    if (j->at < j->len && j->s[j->at] == close) {
+        j->at++;
+        return 1;
+    }
+    for (;;) {
+        sj_skip(j);
+        if (open == '{') {
+            if (!sj_string(j, NULL, 0, NULL)) return 0;
+            sj_skip(j);
+            if (j->at >= j->len || j->s[j->at] != ':') return 0;
+            j->at++;
+            sj_skip(j);
+        }
+        if (!sj_skip_value(j)) return 0;
+        sj_skip(j);
+        if (j->at < j->len && j->s[j->at] == ',') {
+            j->at++;
+            sj_skip(j);
+            if (j->at < j->len && j->s[j->at] == close) {
+                j->at++;
+                return 1;
+            }
+            continue;
+        }
+        if (j->at < j->len && j->s[j->at] == close) {
+            j->at++;
+            return 1;
+        }
+        return 0;
+    }
+}
+
+static int sj_skip_value(settings_json *j) {
+    sj_skip(j);
+    if (j->at >= j->len) return 0;
+    if (j->s[j->at] == '"') return sj_string(j, NULL, 0, NULL);
+    if (j->s[j->at] == '{') return sj_skip_container(j, '{', '}');
+    if (j->s[j->at] == '[') return sj_skip_container(j, '[', ']');
+    if (j->at + 4 <= j->len && strncmp(j->s + j->at, "true", 4) == 0) {
+        j->at += 4;
+        return 1;
+    }
+    if (j->at + 5 <= j->len && strncmp(j->s + j->at, "false", 5) == 0) {
+        j->at += 5;
+        return 1;
+    }
+    if (j->at + 4 <= j->len && strncmp(j->s + j->at, "null", 4) == 0) {
+        j->at += 4;
+        return 1;
+    }
+    {
+        size_t start = j->at;
+        if (j->s[j->at] == '-') j->at++;
+        while (j->at < j->len && (isdigit((unsigned char)j->s[j->at]) || j->s[j->at] == '.' ||
+                                   j->s[j->at] == 'e' || j->s[j->at] == 'E' ||
+                                   j->s[j->at] == '+' || j->s[j->at] == '-'))
+            j->at++;
+        return j->at > start;
+    }
+}
+
+static int sj_bool(settings_json *j, int *value) {
+    sj_skip(j);
+    if (j->at + 4 <= j->len && strncmp(j->s + j->at, "true", 4) == 0) {
+        j->at += 4;
+        *value = 1;
+        return 1;
+    }
+    if (j->at + 5 <= j->len && strncmp(j->s + j->at, "false", 5) == 0) {
+        j->at += 5;
+        *value = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- load and save ---- */
+
+static unsigned char *settings_read_file(const char *path, size_t *len_out) {
+    FILE *f = fopen(path, "rb");
+    long size;
+    unsigned char *data;
+    size_t got;
+    *len_out = 0;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    size = ftell(f);
+    if (size < 0 || size > 1024 * 1024) {
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    data = (unsigned char *)malloc((size_t)size + 1);
+    if (!data) {
+        fclose(f);
+        return NULL;
+    }
+    got = fread(data, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size) {
+        free(data);
+        return NULL;
+    }
+    data[size] = 0;
+    *len_out = (size_t)size;
+    return data;
+}
+
+int yamd_settings_load(yamd_settings *settings, const char *path) {
+    yamd_settings parsed;
+    unsigned char *data;
+    size_t len = 0;
+    char base_dir[1024];
+    settings_json j;
+
+    if (!settings) return 0;
+    yamd_settings_defaults(settings);
+    if (!path || !path[0]) return 0;
+    data = settings_read_file(path, &len);
+    if (!data) return 1; /* missing or unreadable: defaults */
+    yamd_settings_defaults(&parsed);
+    j.s = (const char *)data;
+    j.len = len;
+    j.at = 0;
+    if (!settings_dirname(path, base_dir, sizeof base_dir)) base_dir[0] = '\0';
+    sj_skip(&j);
+    if (j.at >= j.len || j.s[j.at] != '{') goto fail;
+    j.at++;
+    for (;;) {
+        char key[128];
+        size_t key_len = 0;
+        sj_skip(&j);
+        if (j.at < j.len && j.s[j.at] == '}') {
+            j.at++;
+            break;
+        }
+        if (!sj_string(&j, key, sizeof key, &key_len)) goto fail;
+        sj_skip(&j);
+        if (j.at >= j.len || j.s[j.at] != ':') goto fail;
+        j.at++;
+        sj_skip(&j);
+        if (strcmp(key, "remote_images") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.remote_images = value;
+        } else if (strcmp(key, "image_cache_dir") == 0) {
+            char raw[2048];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (raw_len > 0 && !settings_expand_path(raw, base_dir, parsed.cache_dir,
+                                                      sizeof parsed.cache_dir))
+                goto fail;
+        } else {
+            if (!sj_skip_value(&j)) goto fail;
+        }
+        sj_skip(&j);
+        if (j.at < j.len && j.s[j.at] == ',') {
+            j.at++;
+            continue;
+        }
+        if (j.at < j.len && j.s[j.at] == '}') {
+            j.at++;
+            break;
+        }
+        goto fail;
+    }
+    sj_skip(&j);
+    if (j.at != j.len) goto fail;
+    *settings = parsed;
+    free(data);
+    return 1;
+fail:
+    free(data);
+    return 0;
+}
+
+int yamd_settings_load_default(yamd_settings *settings) {
+    char path[1024];
+    if (!settings) return 0;
+    if (!yamd_settings_default_path(path, sizeof path)) {
+        yamd_settings_defaults(settings);
+        return 0;
+    }
+    return yamd_settings_load(settings, path);
+}
+
+static int settings_mkdir_one(const char *path) {
+#if defined(_WIN32)
+    if (_mkdir(path) == 0) return 1;
+#else
+    if (mkdir(path, 0700) == 0) return 1;
+#endif
+    return errno == EEXIST;
+}
+
+static int settings_mkdir_p(const char *path) {
+    char buf[1024];
+    size_t len, i;
+    char sep;
+    if (!path || !path[0]) return 0;
+    len = strlen(path);
+    if (len >= sizeof buf) return 0;
+    memcpy(buf, path, len + 1);
+    while (len > 1 && (buf[len - 1] == '/' || buf[len - 1] == '\\')) buf[--len] = '\0';
+    i = 1;
+    if (len >= 3 && isalpha((unsigned char)buf[0]) && buf[1] == ':' &&
+        (buf[2] == '/' || buf[2] == '\\'))
+        i = 3;
+    for (; i < len; i++) {
+        if (buf[i] != '/' && buf[i] != '\\') continue;
+        sep = buf[i];
+        buf[i] = '\0';
+        if (buf[0] && !settings_mkdir_one(buf)) {
+            buf[i] = sep;
+            return 0;
+        }
+        buf[i] = sep;
+    }
+    return settings_mkdir_one(buf);
+}
+
+static int settings_put_escaped(FILE *f, const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    if (fputc('"', f) == EOF) return 0;
+    while (*p) {
+        switch (*p) {
+        case '"': if (fputs("\\\"", f) == EOF) return 0; break;
+        case '\\': if (fputs("\\\\", f) == EOF) return 0; break;
+        case '\n': if (fputs("\\n", f) == EOF) return 0; break;
+        case '\r': if (fputs("\\r", f) == EOF) return 0; break;
+        case '\t': if (fputs("\\t", f) == EOF) return 0; break;
+        default:
+            if (*p < 0x20) {
+                if (fprintf(f, "\\u%04x", (unsigned)*p) < 0) return 0;
+            } else if (fputc((int)*p, f) == EOF) {
+                return 0;
+            }
+            break;
+        }
+        p++;
+    }
+    return fputc('"', f) != EOF;
+}
+
+int yamd_settings_save(const yamd_settings *settings, const char *path) {
+    char dir[1024], temp[1200];
+    FILE *f;
+    int ok;
+
+    if (!settings || !path || !path[0]) return 0;
+    if (!settings_dirname(path, dir, sizeof dir) || !dir[0]) return 0;
+    if (!settings_mkdir_p(dir)) return 0;
+    if (snprintf(temp, sizeof temp, "%s.tmp", path) >= (int)sizeof temp) return 0;
+    f = fopen(temp, "wb");
+    if (!f) return 0;
+    ok = fputs("{\n", f) >= 0;
+    if (ok) ok = fputs("  \"remote_images\": ", f) >= 0;
+    if (ok) ok = fputs(settings->remote_images ? "true,\n" : "false,\n", f) >= 0;
+    if (ok) ok = fputs("  \"image_cache_dir\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->cache_dir);
+    if (ok) ok = fputs("\n}\n", f) >= 0;
+    if (ok) {
+        if (fclose(f) != 0) ok = 0;
+    } else {
+        fclose(f);
+    }
+    if (!ok) {
+        remove(temp);
+        return 0;
+    }
+    remove(path);
+    if (rename(temp, path) != 0) {
+        remove(temp);
+        return 0;
+    }
+    return 1;
+}

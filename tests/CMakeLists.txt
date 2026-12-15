@@ -20,6 +20,7 @@ add_executable(yamd_tests
     suite_vis.c
     suite_layout.c
     suite_image.c
+    suite_settings.c
     suite_render.c
     suite_view.c
     suite_perf.c

@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4 完成；循环 5-11 开始**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令已落地；回车/退格规则表、缩进、任务开关等仍待做。
-> 最近更新：2026-12-15（第五十轮：本地图片加载与远程图片缓存——下载一次到本地后按本地 PNG 读取）。
+> 最近更新：2026-12-15（第五十一轮：图片设置的配置文件/菜单、可配置缓存目录、更多图片格式解码）。
 
 ## 路线
 
@@ -33,6 +33,7 @@
 | 48 | 5-11 的开头 | 源码视图绘制加上画布原点（rect.x/rect.y）：首行不再被菜单/标签栏裁掉，上下留白恢复；记录坐标改为窗口坐标，点击与画面对齐；`mutate32` 钉住原点 | 源码模式第一行看得见了（README 的 `<div align="center">` 不再消失） |
 | 49 | 5-11 的开头 | 渲染态识别 `<div align="center">...</div>` 居中容器（标签不排版、块内文字逐行居中，惰性索引同样处理）；无法取得像素的图片显示 alt 标签占位（远程徽章不再整行消失；不联网、不猜尺寸） | README 顶部居中，徽章行显示 CI/Version/Language/Platform 占位标签 |
 | 50 | 5-11 的开头 | 本地 PNG 图片加载接入阅读视图（相对路径按文档目录解析、头部定尺寸、解码出像素）；远程图片按 PNG 变体下载一次写入本地 `cache/images`，之后按本地文件读取、不再联网 | README 的四个徽章真正显示为彩色图片，第二次打开离线可用 |
+| 51 | 5-11 的开头 | 图片设置：`View` 菜单勾选 Remote images 开关远程下载、`Image cache folder...` 选缓存目录，配置文件 `config.jsonc` 支持注释/尾逗号/路径变量；解码增加 JPEG/GIF(首帧)/BMP/TGA | 可关闭远程图片、可把缓存放到自己的目录；常见图片格式都能显示 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -60,6 +61,7 @@
 | `wys_view`（渲染态编辑视图） | 编辑画布就是阅读视图那条路：`md` 树 → `lazy` 惰性索引 → `layout` 盒子 → `render` 像素，光标作为 **overlay** 画进同一张图（`yamd_doc_view_set_overlay`），因为光标属于**这个**滚动偏移，不属于另一遍绘制。`shell.render` 选视图，窗口默认开渲染态（docs/03 §3.1），源码模式一个菜单项的距离。光标跟随只在**光标动过**时发生：滚轮不动光标，一档不会被"光标想被看见"撤销 |
 | `layout`（消费模型） | 行内展平改读 `model` 的原子，而不是自己再走一遍语法树：`RUN` 的 `src_start/src_end` 天然等于原子的范围，**排版不再需要知道 Markdown 怎么写标记**。`yamd_atom_next` 负责"一个字符占几个源码字节"（`\*` 两个、`&amp;` 五个），所以折行、转义、实体都不会让光标算错列。上一轮遗留的两份样式表（`lay_inline_style` / `model_inline_style`）合成一份 |
 | `service/image` + `doc_view`（本地图片与远程缓存） | **本地图片**：`yamd_image_cache` 回答 `image_size`（PNG 头，尺寸在像素前确定）与 `image_pixels`（`yamd_png_decode`）；相对路径按文档目录解析（`doc_view_sync` 从 `doc->path` 取目录传给缓存），缺失/非 PNG 返回不可用并让布局回退 alt 标签。**远程图片**：`yamd_image_cache_set_remote` 默认关闭；应用层确认后开启。远程地址先经 `yamd_image_cache_png_url` 换成能返回 PNG 的地址（shields.io 追加/替换 `.png` 并保留查询，GitHub Actions `.../actions/workflows/<wf>/badge.svg` 映射到 `https://img.shields.io/github/actions/workflow/status/<owner>/<repo>/<wf>.png`），由 WinHTTP 下载一次（4 MB 上限、环境代理、超时 3/5 秒），验证为 PNG 后写入 `cache/images/<fnv64>.png`；同一地址后续先读这个本地文件，缓存命中不再联网；读取/解码与本地图片同一条路径。`doc_view` 把两个回调接进布局与渲染，应用 `yamd_app_init` 对打开窗口启用远程缓存 |
+| `service/settings` + 菜单 + 更多格式 | **设置文件**：`config.jsonc` 在每用户配置目录（Windows `%APPDATA%/YaMD/config.jsonc`，其他 `$XDG_CONFIG_HOME/yamd/config.jsonc` 或 `~/.config/yamd/config.jsonc`，可用 `YAMD_CONFIG` 覆盖）；`yamd_settings_load` 解析 JSONC 子集（`//` 与 `/* */` 注释、尾逗号、未知键跳过、字符串转义与 `\uXXXX`），`yamd_settings_save` 用临时文件替换写出；键 `remote_images`（默认 true，`false` 关闭远程下载）与 `image_cache_dir`（空=内置 `%LOCALAPPDATA%/YaMD/cache/images`；`~`、`%VAR%`/`$VAR` 展开；相对路径按配置文件目录解析）。**应用接入**：`yamd_app_init` 先取默认值，`yamd_app_start` 读配置并把开关/目录应用到 `doc_view`；`View` 菜单的 `Remote images` 复选框与 `Image cache folder...`（`cui_file_picker` 模态选目录）分别发 `YAMD_CMD_TOGGLE_REMOTE_IMAGES` / `YAMD_CMD_SET_CACHE_DIR`，改完立即生效并保存配置。**更多格式**：`service/image` 用 `stb_image` 的私有静态副本（只编 JPEG/GIF/BMP/TGA）探测头部与解码 RGBA，PNG 仍走自研 `core/png`；缓存文件统一为 `cache/images/<fnv64>.img` |
 | `model` | 每个块一张扁平的原子序列，三种原子：`TEXT`（一段同样式的文字，光标能停）、`MARK`（源码标记，渲染态隐藏、展开态减淡）、`WIDGET`（图片、公式、脚注引用、数学块、图表、分隔线、任务复选框；光标不能停在内部，可整体选中）。**标记由"父子范围差"得到**：容器的 range 减子节点的 range，剩下的字节就是它自己的标记——所以模型不需要知道定界符长什么样，`**bold**` 的两颗星是 STRONG [0,8) 与 TEXT [2,6) 之间的两段。原子的 `text` 是渲染态要显示的字，`text_len` 单独给（`a\*b` 覆盖 4 字节、显示 3 个字符），`style` 是继承下来的 `YAMD_FONT_*` 位，`node` 指向来源节点（展开集合按节点 id 查）。`yamd_atoms_cover` 是覆盖判据本身，`yamd_model_check` 只负责把它套到每个顶层块上 |
 
 需要写清的三处特例（都在 `model.c` 的注释里）：
@@ -121,6 +123,9 @@
 | TC-VIEW-003 | 21 | **阅读视图接上两个选项**。`yamd_doc_view` 渲染 `div` 包裹的 `# Hi` 与 `![badge]`：块数 5、两个 HTML 标签块的盒为 NULL；标题与图片段落行在内容宽度 `view.content_width` 内居中；IMAGE 盒 alt 为 "badge"、宽 > 0；关闭标签后的 Tail 行 x=0；视图画布上能找到标签底色像素（证明 `doc_view` 打开了 `image_label_fallback` 与懒索引继承了居中标志） |
 | TC-IMG-005 | 65 | **图片缓存服务**。临时目录写一张 30×20 RGBA PNG：`pic.png` 的 `image_size` 得 30×20，`pixels` 得首尾像素（`(0,0)=(0,0,50,255)`、`(29,19)=(232,190,50,255)`）；缺失文件与非 PNG 返回 0 / -1；默认远程关闭时 URL 不交给伪造 fetcher；开启后下载一次，实际请求的是 `https://img.shields.io/badge/x-y-blue.png`，像素正确且 fetch=1；同一缓存目录新建缓存（无 fetcher）命中本地缓存：cache_hits=1、fetch=0、尺寸与像素仍正确；非 PNG 响应失败且请求原地址；`png_url` 覆盖 shields 无扩展/带 `.svg`/带 `.png`/带查询、GitHub Actions 徽章映射并保留 `?branch=main`、普通地址原样、缓冲区过小返回 0 |
 | TC-VIEW-004 | 32 | **阅读视图真图片**。文档路径为临时目录的 `note.md`，`![pic](pic.png)` 经 `sync` 得到基准目录：IMAGE 盒 30×20，画布出现图片色 `(200,30,40)`；开启远程 + 伪造 fetcher：`https://img.shields.io/badge/x-y-green` 请求改写为 `.png`、盒 40×10、画布出现 `(10,200,80)`，第二次 paint fetch 仍为 1；同一缓存目录的新视图 fetch=0、cache_hits=1、仍画出绿色；裸 `doc_view` 远程默认关闭，`yamd_app_init` 后为开启 |
+| TC-IMG-006 | 85 | **更多图片格式**。临时目录写 4×3 纯色 `(200,30,40)` 的 JPEG/BMP/TGA 与 1×1 GIF：每个格式 `image_size` 得头部尺寸、`pixels` 宽高正确且首尾像素在 JPEG 容差 24 内/其余精确为 `(200,30,40,255)`；远程 JPEG（伪造 fetcher）探测 4×3、解码像素、写入缓存，第二份缓存 fetch=0/cache_hits=1；扩展名为 `.png` 的 `<svg/>` 文本仍返回不可用 |
+| TC-CFG-001 | 42 | **设置读写**。默认 remote=1/cache_dir 空；`YAMD_CONFIG` 覆盖默认路径；带 `//`、`/* */`、尾逗号、嵌套未知键的 `config.jsonc` 读出 `remote_images=false` 与指定目录；保存再读回保持路径（含 Windows 反斜杠转义）；相对目录按配置目录解析；`%YAMD_TEST_CACHE%`、`$VAR`、`${VAR}` 展开；缺失文件保留默认，坏文案/尾随垃圾返回 0 并回退默认 |
+| TC-CFG-002 | 31 | **应用图片设置**。启动前写 `remote_images=false` 与 `cache_dir=cache-one`：`app_start` 后视图远程关闭、缓存实际目录为 cache-one；`TOGGLE_REMOTE_IMAGES` 后开关变 true、视图同步并写回配置且目录保留；设 `pending_cache_dir=cache-two` 后 `SET_CACHE_DIR` 使实际目录变 cache-two 并写回；再切换 false 持久化且目录不变；无待定目录时命令返回 0 |
 | TC-REN-004 | 10 | **选区在墨迹之下**。字体夹具（方块字形、整像素覆盖）渲染 `A A\n`：无选区时墨色像素 > 50 且没有任何选区色；选区覆盖第一个 `A` 后选区色像素 > 0、墨色像素总数与无选区时**完全相等**（242，旧代码只有 182）、选区色 bbox 内仍有墨色像素（旧代码 0）、高亮条之外仍是页面或字迹 |
 | TC-WYS-025 | 38 | **上下键按显示行**。折行段落里下键走到**同一段的下一显示行**（y 差正好一个行高、x 回到左边缘）；上键回到第 0 个字节；从长行中间下键，落点的 x 与原来相差不到**一个 em**（一字符 vs 一屏的差别）；两段等宽字符的文档里，从第 5 个字符下键落在第 5 个字符（**精确**，不靠字体）；**从第四段上键到第三段**（不是跳到首行），再上键到第二段；文档末尾下键不动（`return 1`）；点击（`hit`）之后的下一列就是点出来的那一列，不是上一次走动的目标列 |
 | TC-WYS-024 | 5 | **点击与光标互逆**。三篇文档、每个字节：光标位置点回去还是那个字节。一个点会被两个字节共享（折行丢掉的那个空格、空行），那时放宽为"差的字节全是空白、且回来的那个字节的光标正在点击处"——**放宽的部分也照样能被变异打红**（方向反、边界判据反、忘了页边距都会红） |
@@ -218,6 +223,31 @@ TC-WYS-020..023 与打开时的光标（第三十轮，11 条变异全部命中�
 `a `code` b` 的代码段有 6 字节、`ticks` 是 1，`6 >= 3` 仍成立，切分照旧。改成
 `>= ticks * 2 + 100` 才让分支真的不成立。**变异要算清楚它是否让被测分支改变走向**，
 "看起来更严"不算。
+
+## 第五十一轮的三处发现
+
+**配置用 JSONC 子集，未知键要能安全跳过。** `docs/04 §4.11.2` 约定配置是带注释与尾随逗号的
+JSON；这轮只实现两个图片键，但解析器必须能跨过未来版本写入的对象/数组/数字/字符串而不
+破坏读取，坏文件则回退默认而不是让编辑器起不来。路径还做了一层用户友好处理：`~`、`%VAR%`
+与 `$VAR` 展开，相对缓存目录按配置文件所在目录解析，保存时再正确转义 Windows 反斜杠；
+`YAMD_CONFIG` 可覆盖配置文件位置，测试也借此不碰真实用户配置。
+
+**设置既要有文件也要有菜单入口，且改完立即生效。** 只有 `config.jsonc` 不够直观，只有菜单
+又难脚本化；这轮两边都做：`View → Remote images` 是带勾选态的菜单项，`View → Image cache
+folder...` 用 CUI 的模态目录选择器；两者分别发新命令 `YAMD_CMD_TOGGLE_REMOTE_IMAGES` /
+`YAMD_CMD_SET_CACHE_DIR`，应用在命令里更新 `doc_view` 的活动缓存/开关并写回 `config.jsonc`。
+启动时 `yamd_app_start` 读配置并应用；`yamd_app_init` 仍先放默认值（远程默认开启，保持上一轮
+用户确认后的行为），裸 `doc_view` 默认关闭远程不变。设置保存暂时重写整个小文件，不保留手写
+注释/未知键（写进已知限制）。
+
+**更多格式不重写解码器：PNG 留自研，其余用 stb_image 的私有静态副本。** `core/png` 继续负责
+PNG（自研 inflate/过滤器/Adam7 与既有 TC-IMG-001..004 契约不变）；`service/image` 只把 JPEG、
+GIF、BMP、TGA 交给 `third_party/cui/third_party/stb_image.h`，定义
+`STB_IMAGE_STATIC`/`STBI_ONLY_*` 并在本编译单元实现，服务层不依赖 CUI。`image_probe_ok` 按
+PNG 签名分流：PNG 用 `yamd_png_probe`，其他用 `stbi_info_from_memory`；`image_decode_pixels`
+同理。JPEG 有损所以测试用容差 24，GIF 取首帧；缓存文件改为统一 `<hash>.img`，旧的 `.png`
+缓存不会被复用（首次打开重新下载一次）。`mutate35` 的 `noprogdecode`/`noprogprobe`/`nopngdecode`
+分别钉住非 PNG 解码、非 PNG 头部探测和 PNG 路由。
 
 ## 第五十轮的三处发现
 
@@ -631,10 +661,13 @@ y"仍然是这一段——于点不动。改成**按行盒枚举**：在可见�
   整批一个撤销步），但**不跨顶层块**（跨列表项、跨引用内段落仍拒绝），链接命令仍要求选区在
   单个格子里。标题命令仍只作用于顶层段落/标题，引用或列表里的段落不改写。相邻嵌套定界符
   （如斜体里插粗体）没有专门处理，可能按 CommonMark 定界符规则被重新解释。
-- **图片解码只覆盖 PNG**：JPEG/GIF/WebP/SVG 仍走 alt 标签占位；远程徽章只对 shields.io 与
-  GitHub Actions 地址做 PNG 变体改写，其他远程 SVG 不转换。首次打开含远程图片的文档会在排版
-  线程同步下载（有超时与 4 MB 上限），之后命中本地 `cache/images` 不再联网；自动远程缓存目前
-  只在应用层开启（`yamd_app_init`），裸 `doc_view` 默认关闭；缓存不设过期/淘汰。
+- **图片格式**：PNG 用自研解码器，JPEG/GIF（仅首帧）/BMP/TGA 用 stb_image；WebP、AVIF、SVG
+  仍走 alt 标签占位。远程徽章只对 shields.io 与 GitHub Actions 地址做 PNG 变体改写，其他远程
+  SVG 不转换。首次打开含远程图片的文档会在排版线程同步下载（有超时与 4 MB 上限），之后命中
+  本地缓存不再联网；缓存文件为 `cache/images/<hash>.img`，不设过期/淘汰。裸 `doc_view` 的远程
+  开关默认关闭；应用层默认开启，可在 `View → Remote images` 或 `config.jsonc` 关闭，缓存目录可
+  在 `View → Image cache folder...` 或 `config.jsonc` 的 `image_cache_dir` 设置。设置保存会重写
+  整个 `config.jsonc`，不保留手写注释与未知键。
 - **剪贴板只有纯文本**：复制出去的是源码字节（含 Markdown 标记），粘贴不做 HTML/富文本转换。
   Win32 后端已接系统剪贴板（真窗口用例 TC-SHELL-025 直接读写 OS 剪贴板验证）；Cocoa/GLFW/
   SDL/X11/Wayland 的钩子本来就是真实剪贴板；**Android/iOS 后端没有平台钩子**，仍退回进程内
@@ -700,9 +733,12 @@ build/bin/yamd_tests --filter TC-REN-005    # 11 条断言（居中与占位的�
 build/bin/yamd_tests --filter TC-VIEW-003   # 21 条断言（阅读视图接上居中与图片占位）
 build/bin/yamd_tests --filter TC-IMG-005    # 65 条断言（本地 PNG 解析探测解码、远程下载一次落地缓存）
 build/bin/yamd_tests --filter TC-VIEW-004   # 32 条断言（阅读视图画真图片、远程缓存复用、应用启用）
+build/bin/yamd_tests --filter TC-IMG-006    # 85 条断言（JPEG/GIF/BMP/TGA 解码与远程 JPEG）
+build/bin/yamd_tests --filter TC-CFG-001    # 42 条断言（config.jsonc 读写、路径展开、坏文件回退）
+build/bin/yamd_tests --filter TC-CFG-002    # 31 条断言（应用启动加载设置、菜单命令保存）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 189 例 / 11300 断言
+build/bin/yamd_tests                        # 192 例 / 11458 断言
 cd build && ctest -E yamd_bench_gate        # 6/6
 python tools/mutate/mutate16.py       # 11 条，最后一条全红（显示模型）
 python tools/mutate/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
@@ -723,9 +759,10 @@ python tools/mutate/mutate31.py       # 3 条，选区高亮在墨迹之下
 python tools/mutate/mutate32.py       # 2 条，源码视图的画布原点
 python tools/mutate/mutate33.py       # 9 条，居中容器与图片 alt 占位
 python tools/mutate/mutate34.py       # 12 条，本地图片与远程图片缓存
+python tools/mutate/mutate35.py       # 12 条，图片设置与更多格式
 ```
 
-变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate34.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
+变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate35.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
 
 TC-WYS-034、TC-REN-003（第四十五轮，12 条变异全部命中）：`mutate29.py`
 
@@ -751,6 +788,23 @@ TC-WYS-033（第四十四轮，3 条变异全部命中）：`mutate28.py`
 | 表格单元格不再当叶子块（去掉 `TABLE_CELL` 分支） | 红（033：单元格里命令不生效） |
 | 单元格只在光标位于首字节时被认出 | 红（033：粗体内取消与空对路径失效） |
 | `all_styled` 初始为 0（已带样式的格子永不取消） | 红（033：单元格内再按一次不去标记） |
+
+TC-CFG-001、TC-CFG-002、TC-IMG-006（第五十一轮，12 条变异全部命中）：`mutate35.py`
+
+| 变异 | 结果 |
+|---|---|
+| `//` 注释不跳过（改成认 `#`） | 红（CFG-001：带注释的配置解析失败） |
+| 保存时丢弃缓存目录（写空串） | 红（CFG-001：保存再读回目录为空） |
+| `%VAR%` 不展开（只认 `$`） | 红（CFG-001：`%YAMD_TEST_CACHE%` 路径不对） |
+| 相对目录不与配置目录拼接 | 红（CFG-001：`relcache` 没变成 `<config dir>/relcache`） |
+| 远程图片默认值改成 0 | 红（CFG-001：默认应为 1） |
+| 启动不读 config.jsonc（改读不存在路径） | 红（CFG-002：配置里的 false 没生效） |
+| 应用启动不把配置里的缓存目录交给视图 | 红（CFG-002：实际目录不是 cache-one） |
+| 远程图片命令不翻转开关 | 红（CFG-002：设置仍为 false） |
+| 选目录命令不更新活动缓存目录 | 红（CFG-002：实际目录仍是 cache-one） |
+| 非 PNG 解码返回 NULL（传给 stb 的长度改 0） | 红（IMG-006：JPEG/GIF/BMP/TGA 都解不出） |
+| 非 PNG 头部探测直接失败 | 红（IMG-006：尺寸探测返回 0） |
+| PNG 不走自研解码（条件加 `len == 0`） | 红（IMG-005：PNG 落到未编 PNG 的 stb 后失败） |
 
 TC-IMG-005、TC-VIEW-004（第五十轮，12 条变异全部命中）：`mutate34.py`
 
@@ -849,17 +903,18 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 | 展示标记不用灰字 | 红（029：颜色） |
 | 左移不进入前一个 run 的末尾 | 红（029：2 → 2 而不是 1） |
 
-四道门（2026-12-15，第五十轮结束）：
+四道门（2026-12-15，第五十一轮结束）：
 
 | 门 | 结果 |
 |---|---|
-| `yamd_tests` | 189 例 / 11300 断言，0 失败 |
+| `yamd_tests` | 192 例 / 11458 断言，0 失败 |
 | CTest | 7/7（本次 `yamd_bench_gate` 通过） |
-| ASan | 189 例 / 11294（少 6 条读时钟判定），0 失败，无泄漏 |
+| ASan | 192 例 / 11452（少 6 条读时钟判定），0 失败，无泄漏 |
 | clang `-Werror` | 编译干净 |
 
 第四十九轮新增居中容器与图片 alt 占位（`yamd_layout_html_center_tag` / `yamd_layout_center_box` / `image_label_fallback`），新增 TC-LAY-015、TC-REN-005、TC-VIEW-003；`mutate33.py` 9 条全红；旧脚本 mutate8/mutate10 因新代码重复的 2 条模式已更新并全量扫描唯一命中；`yamd.exe` 已随全量构建重编。
 第五十轮新增 `src/service/image.c/.h`（本地 PNG 缓存、远程 PNG 变体改写与 WinHTTP 下载）、`doc_view` 接入两个图片回调与文档目录、应用层开启远程缓存；新增 TC-IMG-005（65 条）、TC-VIEW-004（32 条）；`mutate34.py` 12 条全红；README 的四个徽章在真实运行中显示为彩色图片，缓存命中后第二次打开 fetch=0/hits=1；`yamd.exe` 已随全量构建重编。
+第五十一轮新增 `src/service/settings.c/.h`（JSONC 配置读写、路径展开）、`View` 菜单的 Remote images 开关与 Image cache folder 选择器、应用启动加载/命令保存设置；`service/image` 增加 JPEG/GIF/BMP/TGA 解码（PNG 仍自研），缓存文件改为 `<hash>.img`；新增 TC-CFG-001（42 条）、TC-CFG-002（31 条）、TC-IMG-006（85 条）；`mutate35.py` 12 条全红；旧 `mutate18.noshortcut`/`mutate34.nopixels`/`mutate34.noappremote` 因本轮改动更新模式并复跑命中。
 第四十轮只动了工具与 TC-WYS-022 的一条断言（检查数不变）：全套 176 例 / 10720 断言 0 失败；clang `-Werror` 干净；ASan 跑 TC-WYS-022 通过；13 套变异 113 条全部命中。
 第四十一轮只动了工具：13 个迁移脚本各抽一条编译并跑出红、apply/restore 冒烟通过，迁移期间源码已全部还原并重建。
 第四十三轮新增 `src/core/format.c/.h` 与 TC-WYS-030/031/032：15 条变异全红（`mutate27.py`）。

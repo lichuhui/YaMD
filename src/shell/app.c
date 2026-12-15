@@ -12,10 +12,10 @@ void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
     yamd_doc_init(&app->doc);
     yamd_shell_init(&app->shell);
-    /* The user confirmed loading remote badges as local cached images: the
-     * open document may fetch them once into the per-user image cache, and
-     * reads every later frame from that local file. */
-    yamd_doc_view_set_remote_images(&app->shell.view, 1);
+    yamd_settings_defaults(&app->settings);
+    (void)yamd_settings_default_path(app->settings_path, sizeof app->settings_path);
+    /* Defaults until yamd_app_start loads config.jsonc (see there). */
+    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
 }
 
 void yamd_app_free(yamd_app *app) {
@@ -72,9 +72,17 @@ const char *yamd_app_load_fonts(yamd_app *app) {
     return NULL;
 }
 
+static void app_apply_image_settings(yamd_app *app) {
+    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    yamd_doc_view_set_image_cache_dir(&app->shell.view,
+                                      app->settings.cache_dir[0] ? app->settings.cache_dir : NULL);
+}
+
 int yamd_app_start(yamd_app *app, const char *path) {
     char err[256];
     (void)yamd_app_load_fonts(app);
+    if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
+    app_apply_image_settings(app);
     if (!path) {
         yamd_app_title(app);
         return 1;
@@ -465,6 +473,24 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     }
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
+        return 1;
+    case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
+        app->settings.remote_images = !app->settings.remote_images;
+        yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+        if (!yamd_settings_save(&app->settings, app->settings_path)) {
+            snprintf(app->message, sizeof app->message, "cannot write %s", app->settings_path);
+            return 0;
+        }
+        return 1;
+    case YAMD_CMD_SET_CACHE_DIR:
+        if (!app->shell.pending_cache_dir[0]) return 0;
+        snprintf(app->settings.cache_dir, sizeof app->settings.cache_dir, "%s",
+                 app->shell.pending_cache_dir);
+        yamd_doc_view_set_image_cache_dir(&app->shell.view, app->settings.cache_dir);
+        if (!yamd_settings_save(&app->settings, app->settings_path)) {
+            snprintf(app->message, sizeof app->message, "cannot write %s", app->settings_path);
+            return 0;
+        }
         return 1;
     case YAMD_CMD_SOURCE_MODE:
         /* The same canvas, two ways of drawing it: the Markdown source as

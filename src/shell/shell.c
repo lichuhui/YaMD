@@ -1,4 +1,5 @@
 #include "shell/shell.h"
+#include "service/image.h"
 #include "core/text_util.h"
 
 #include <cui/cui.h>
@@ -181,6 +182,18 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
         if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/", .checked = shell->render == 0))
             chosen = YAMD_CMD_SOURCE_MODE;
         if (cui_menu_item(ctx, "Dark mode", .checked = shell->dark != 0)) chosen = YAMD_CMD_TOGGLE_DARK;
+        cui_menu_separator(ctx);
+        if (cui_menu_item(ctx, "Remote images",
+                          .checked = yamd_image_cache_remote_allowed(
+                              yamd_doc_view_image_cache(&shell->view))))
+            chosen = YAMD_CMD_TOGGLE_REMOTE_IMAGES;
+        if (cui_menu_item_ex(ctx, "Image cache folder...", NULL)) {
+            shell->cache_picker_open = 1;
+            if (!yamd_image_cache_effective_dir(yamd_doc_view_image_cache(&shell->view),
+                                                shell->cache_picker_start,
+                                                sizeof shell->cache_picker_start))
+                shell->cache_picker_start[0] = '\0';
+        }
         cui_menu_bar_menu_end(ctx);
     }
     if (cui_menu_bar_menu_begin(ctx, "Format", NULL)) {
@@ -415,7 +428,22 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         cui_request_component_focus(ctx, (cui_id)canvas_id);
     }
 
+    if (shell->cache_picker_open) {
+        char picked[1024];
+        picked[0] = '\0';
+        if (cui_file_picker(ctx, "image-cache-picker", &shell->cache_picker_open, picked,
+                            sizeof picked, .title = "Choose image cache folder", .folders = true,
+                            .start = shell->cache_picker_start)) {
+            snprintf(shell->pending_cache_dir, sizeof shell->pending_cache_dir, "%s", picked);
+            shell->cache_dir_pending = 1;
+        }
+    }
     build_status_bar(ui, frame->doc);
-    if (chosen == YAMD_CMD_NONE) chosen = take_shortcut(ui);
+    if (shell->cache_dir_pending) {
+        shell->cache_dir_pending = 0;
+        chosen = YAMD_CMD_SET_CACHE_DIR;
+    } else if (chosen == YAMD_CMD_NONE) {
+        chosen = take_shortcut(ui);
+    }
     return chosen;
 }

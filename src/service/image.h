@@ -59,6 +59,10 @@ int yamd_image_cache_cache_hits(const yamd_image_cache *cache);
 int yamd_image_cache_failures(const yamd_image_cache *cache);
 int yamd_image_cache_remote_allowed(const yamd_image_cache *cache);
 
+/* The directory remote images are cached in: the explicit override or the
+ * per-user default. Fills `out` without creating anything. */
+int yamd_image_cache_effective_dir(const yamd_image_cache *cache, char *out, size_t cap);
+
 /* The URL the last fetch actually requested after the PNG-variant rewrite
  * (e.g. shields.io gets `.png`, a GitHub Actions badge maps to shields). The
  * string is owned by the cache. */

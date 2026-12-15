@@ -1745,3 +1745,28 @@
 - WinHTTP 的 `WinHttpCrackUrl` 组件不是 NUL 结尾，要按长度复制 host，并把 path 与 extra info
   拼起来保留查询串；环境代理要显式用 `WINHTTP_ACCESS_TYPE_NAMED_PROXY` 传入。
 - 非 PNG 格式（JPEG/GIF/WebP/SVG）仍走 alt 占位；下载在首次排版时同步进行，缓存无过期策略。
+
+## 第五十一轮：图片设置、缓存目录与更多图片格式
+
+- [x] 1. 新增 `src/service/settings.c/.h`：JSONC 配置（`//`、`/* */` 注释、尾逗号、未知键跳过、
+      字符串转义与 `\uXXXX`）；键 `remote_images`（默认 true）与 `image_cache_dir`（空=内置缓存
+      目录；`~`、`%VAR%`、`$VAR` 展开；相对路径按配置目录解析）；默认路径 `%APPDATA%/YaMD/config.jsonc`
+      或 `~/.config/yamd/config.jsonc`，`YAMD_CONFIG` 可覆盖；临时文件替换保存。
+- [x] 2. 应用接入：`yamd_app_start` 加载配置并应用到 `doc_view`；`View` 菜单加 `Remote images`
+      勾选项与 `Image cache folder...`（`cui_file_picker` 选目录），新命令
+      `YAMD_CMD_TOGGLE_REMOTE_IMAGES` / `YAMD_CMD_SET_CACHE_DIR` 立即生效并写回配置。
+- [x] 3. 更多格式：`service/image` 用 `stb_image` 私有静态副本解码 JPEG/GIF（首帧）/BMP/TGA；
+      PNG 仍走自研 `core/png`；缓存文件统一为 `<hash>.img`。
+- [x] 4. 用例：TC-CFG-001（42）、TC-CFG-002（31）、TC-IMG-006（85）。验证：192 例 / 11458
+      断言 0 失败；ASan 192 例 / 11452 断言 0 失败；clang `-Werror` 干净；CTest 7/7。
+- [x] 5. 变异：`mutate35.py` 12 条全红；更新失效的 `mutate18.noshortcut`、`mutate34.nopixels`、
+      `mutate34.noappremote` 并复跑全过；全量模式扫描唯一命中。
+
+### 回顾（第五十一轮）
+
+- 配置文件必须能跨过未知键/嵌套结构，坏文件回退默认；路径设置要展开 `~` 与环境变量，相对路径
+  按配置目录解析，Windows 保存时要转义反斜杠。
+- 设置入口做成菜单（开关 + 目录选择器）+ 配置文件两份，命令里更新 live view 后保存；启动时
+  `app_start` 读取配置，`app_init` 保留默认值。
+- 格式扩展用 stb_image 的静态副本只编 JPEG/GIF/BMP/TGA，PNG 仍走自研解码；按签名分流而非
+  扩展名；缓存文件改为 `.img`。

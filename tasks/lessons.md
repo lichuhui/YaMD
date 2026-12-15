@@ -344,3 +344,8 @@
   `image_size`/`image_pixels` 都读本地文件再走 PNG 探针/解码；测试用第二份无 fetcher 的缓存
   验证真的落地。`WinHttpCrackUrl` 的 host 片段不带 NUL 结尾，要按长度拷贝；路径与查询串要
   拼 `lpszUrlPath + lpszExtraInfo`；环境代理显式设置 `WINHTTP_ACCESS_TYPE_NAMED_PROXY`。
+- **图片设置与配置**（第五十一轮）：`service/settings` 读 JSONC（注释/尾逗号/未知键跳过），
+  `remote_images` 默认 true、`image_cache_dir` 支持 `~`/`%VAR%`/`$VAR` 与相对配置目录；
+  `app_start` 加载并应用，`View` 菜单的开关/目录选择器发命令并写回配置；保存会重写小文件。
+- **更多图片格式**（第五十一轮）：PNG 仍用自研 `core/png`，JPEG/GIF/BMP/TGA 用 stb_image
+  私有静态副本，按文件签名分流（不是扩展名）；缓存统一写 `cache/images/<hash>.img`。

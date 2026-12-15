@@ -8,6 +8,7 @@
 #include "core/doc.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
+#include "service/settings.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
 
@@ -22,6 +23,9 @@ typedef struct yamd_app {
     int quit;
     int trace;
     char message[256];   /* the status message of the last failed action */
+    /* The user's image settings and the config.jsonc they are saved to. */
+    yamd_settings settings;
+    char settings_path[1024];
     /* The adapter of the last frame, borrowed: commands that need the context
      * (the clipboard) run after the frame returned, while the window is still
      * in it. NULL before the first frame. */

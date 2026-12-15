@@ -74,7 +74,7 @@ MUTATIONS = [
     (
         "nopixels",
         IMAGE,
-        "    if (!e->pixels) e->pixels = yamd_png_decode(e->bytes, e->bytes_len, NULL);",
+        "    if (!e->pixels) e->pixels = image_decode_pixels(e->bytes, e->bytes_len);",
         "    if (!e->pixels) e->pixels = NULL;",
         "TC-IMG-005",
         "the image cache never decodes pixels",
@@ -110,7 +110,9 @@ MUTATIONS = [
     (
         "noappremote",
         APP,
-        "    yamd_doc_view_set_remote_images(&app->shell.view, 1);",
+        "    /* Defaults until yamd_app_start loads config.jsonc (see there). */\n"
+        "    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);",
+        "    /* Defaults until yamd_app_start loads config.jsonc (see there). */\n"
         "    yamd_doc_view_set_remote_images(&app->shell.view, 0);",
         "TC-VIEW-004",
         "the application leaves remote image caching disabled",
