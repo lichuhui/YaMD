@@ -124,6 +124,10 @@ struct yamd_md_document {
      * sequentially instead of following 118,000 `next` pointers through the
      * arena (TC-LAY-014). */
     size_t *top_spans;
+    /* Deferred byte shift per top-level block (insert/delete changes every
+     * following block's ranges by the same delta; adding it here is one
+     * contiguous loop instead of walking every node in the suffix). */
+    ptrdiff_t *top_shift;
     size_t top_count;
     size_t top_cap;
     int failed;
@@ -134,6 +138,11 @@ struct yamd_md_document {
      * exactly on the region boundary because it never closed may really end
      * further on. */
     int region_open_at_end;
+    /* Reported by the last yamd_md_update for incremental index consumers. */
+    int last_update_full;
+    int change_old_first;
+    int change_old_count;
+    int change_new_count;
 };
 
 /* ---- buffers ---- */

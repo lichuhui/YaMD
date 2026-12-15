@@ -195,6 +195,7 @@ static void case_incremental_equivalence(void) {
             yamd_test_note("full parse failed at step %d", step);
             break;
         }
+        yamd_md_settle(inc);
         if (!tree_equal(yamd_md_root_const(inc), yamd_md_root_const(full))) {
             YAMD_CHECK(0);
             yamd_test_note("step %d start=%lu", step, (unsigned long)start);
@@ -230,6 +231,7 @@ static void case_incremental_equivalence(void) {
             YAMD_CHECK(0);
             break;
         }
+        yamd_md_settle(inc);
         if (!tree_equal(yamd_md_root_const(inc), yamd_md_root_const(full))) {
             YAMD_CHECK(0);
             note_tree("mixed edit differs", inc, full);

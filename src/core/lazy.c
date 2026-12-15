@@ -29,7 +29,10 @@ struct yamd_lazy_doc {
     unsigned char *measured;    /* `advance` is a measurement, not an estimate */
     unsigned char *center;      /* inside a `<div align="center">` wrapper */
     int count;
+    int cap;                    /* allocated slots in the parallel arrays */
     int laid;
+    int kept_lo, kept_hi;       /* block range that may hold boxes */
+    int has_center;             /* any `<div align="center">` tag in the tree */
     double viewport;
     double scroll;
     double total;
@@ -216,6 +219,13 @@ static int lazy_measure(yamd_lazy_doc *doc) {
         }
         doc->boxes[i] = box;
         doc->laid++;
+        if (doc->kept_hi <= doc->kept_lo) {
+            doc->kept_lo = i;
+            doc->kept_hi = i + 1;
+        } else {
+            if (i < doc->kept_lo) doc->kept_lo = i;
+            if (i + 1 > doc->kept_hi) doc->kept_hi = i + 1;
+        }
     }
     if (changed) lazy_reindex(doc);
     return changed;
@@ -229,21 +239,25 @@ static void lazy_place(yamd_lazy_doc *doc) {
     int i;
 
     lazy_range(doc, &lo, &hi);
-    for (i = 0; i < doc->count; i++) {
-        if (i >= lo && i < hi) {
-            if (doc->boxes[i]) {
-                doc->boxes[i]->x = 0.0;
-                doc->boxes[i]->y = doc->tops[i];
-                if (doc->center[i]) yamd_layout_center_box(doc->boxes[i], doc->options.width);
-            }
-            continue;
-        }
+    /* Only the previous range could hold boxes: walking 118,000 slots to
+     * release the forty that exist was a millisecond per frame on D-L. */
+    for (i = doc->kept_lo; i < doc->kept_hi; i++) {
+        if (i >= lo && i < hi) continue;
         if (doc->boxes[i]) {
             yamd_box_free(doc->boxes[i]);
             doc->boxes[i] = NULL;
-            doc->laid--;
+            if (doc->laid > 0) doc->laid--;
         }
     }
+    for (i = lo; i < hi; i++) {
+        if (doc->boxes[i]) {
+            doc->boxes[i]->x = 0.0;
+            doc->boxes[i]->y = doc->tops[i];
+            if (doc->center[i]) yamd_layout_center_box(doc->boxes[i], doc->options.width);
+        }
+    }
+    doc->kept_lo = lo;
+    doc->kept_hi = hi;
 }
 
 int yamd_lazy_update(yamd_lazy_doc *doc) {
@@ -293,13 +307,14 @@ yamd_lazy_doc *yamd_lazy_new(yamd_md_document *md_doc, const yamd_layout_options
     doc->src = yamd_md_source(md_doc, &doc->src_len);
     doc->viewport = viewport_height > 0.0 ? viewport_height : 0.0;
     doc->count = count;
+    doc->cap = count > 0 ? count + 8 : 8;
     if (count > 0) {
-        doc->nodes = (yamd_md_node **)calloc((size_t)count, sizeof *doc->nodes);
-        doc->boxes = (yamd_box **)calloc((size_t)count, sizeof *doc->boxes);
-        doc->advance = (double *)calloc((size_t)count, sizeof *doc->advance);
-        doc->tops = (double *)calloc((size_t)count, sizeof *doc->tops);
-        doc->measured = (unsigned char *)calloc((size_t)count, sizeof *doc->measured);
-        doc->center = (unsigned char *)calloc((size_t)count, sizeof *doc->center);
+        doc->nodes = (yamd_md_node **)calloc((size_t)doc->cap, sizeof *doc->nodes);
+        doc->boxes = (yamd_box **)calloc((size_t)doc->cap, sizeof *doc->boxes);
+        doc->advance = (double *)calloc((size_t)doc->cap, sizeof *doc->advance);
+        doc->tops = (double *)calloc((size_t)doc->cap, sizeof *doc->tops);
+        doc->measured = (unsigned char *)calloc((size_t)doc->cap, sizeof *doc->measured);
+        doc->center = (unsigned char *)calloc((size_t)doc->cap, sizeof *doc->center);
         if (!doc->nodes || !doc->boxes || !doc->advance || !doc->tops || !doc->measured ||
             !doc->center) {
             yamd_lazy_free(doc);
@@ -310,8 +325,9 @@ yamd_lazy_doc *yamd_lazy_new(yamd_md_document *md_doc, const yamd_layout_options
             for (i = 0; i < count; i++) {
                 size_t start = 0, end = 0;
                 int tag;
-                doc->nodes[i] = yamd_md_block_at(md_doc, i, &start, &end);
+                doc->nodes[i] = yamd_md_block_peek(md_doc, i, &start, &end);
                 tag = yamd_layout_html_center_tag(doc->nodes[i]);
+                if (tag != 0) doc->has_center = 1;
                 if (tag > 0) {
                     center_depth++;
                     doc->advance[i] = 0.0;
@@ -335,6 +351,193 @@ yamd_lazy_doc *yamd_lazy_new(yamd_md_document *md_doc, const yamd_layout_options
         return NULL;
     }
     return doc;
+}
+
+static int lazy_reserve(yamd_lazy_doc *doc, int need) {
+    int cap;
+    void *p;
+
+    if (need <= doc->cap) return 1;
+    cap = doc->cap ? doc->cap : 8;
+    while (cap < need) cap *= 2;
+    p = realloc(doc->nodes, (size_t)cap * sizeof *doc->nodes);
+    if (!p) return 0;
+    doc->nodes = (yamd_md_node **)p;
+    p = realloc(doc->boxes, (size_t)cap * sizeof *doc->boxes);
+    if (!p) return 0;
+    doc->boxes = (yamd_box **)p;
+    p = realloc(doc->advance, (size_t)cap * sizeof *doc->advance);
+    if (!p) return 0;
+    doc->advance = (double *)p;
+    p = realloc(doc->tops, (size_t)cap * sizeof *doc->tops);
+    if (!p) return 0;
+    doc->tops = (double *)p;
+    p = realloc(doc->measured, (size_t)cap * sizeof *doc->measured);
+    if (!p) return 0;
+    doc->measured = (unsigned char *)p;
+    p = realloc(doc->center, (size_t)cap * sizeof *doc->center);
+    if (!p) return 0;
+    doc->center = (unsigned char *)p;
+    doc->cap = cap;
+    return 1;
+}
+
+static void box_shift_src(yamd_box *box, ptrdiff_t delta) {
+    yamd_box *child;
+    if (!box || delta == 0) return;
+    if (box->src_start != 0 || box->src_end != 0) {
+        box->src_start = (size_t)((ptrdiff_t)box->src_start + delta);
+        box->src_end = (size_t)((ptrdiff_t)box->src_end + delta);
+    }
+    for (child = box->first_child; child; child = child->next) box_shift_src(child, delta);
+}
+
+int yamd_lazy_sync_edit(yamd_lazy_doc *doc, size_t edit_start, size_t edit_end_old,
+                        size_t new_end) {
+    int old_count, new_count, prefix, i;
+    int old_first = 0, old_changed_count = 0, new_changed_count = 0;
+    int old_changed_end, changed_new_end, suffix_start;
+    ptrdiff_t delta;
+    double old_top = 0.0, old_changed = 0.0, new_changed = 0.0;
+    size_t s = 0, e = 0;
+    int need_center;
+
+    if (!doc || !doc->md || !doc->nodes) return -1;
+    if (yamd_md_last_update_full(doc->md)) return -1;
+    old_count = doc->count;
+    new_count = yamd_md_block_count(doc->md);
+    delta = (ptrdiff_t)new_end - (ptrdiff_t)edit_end_old;
+    yamd_md_last_change(doc->md, &old_first, &old_changed_count, &new_changed_count);
+    /* Fast path: the edit replaced the same number of blocks at the same
+     * indices, so the suffix needs no array moves and no node-index updates.
+     * A block-count change (a blank line split, a list item merge) falls back
+     * to a fresh index on the next paint. */
+    if (new_count != old_count || old_changed_count != new_changed_count ||
+        old_first < 0 || old_changed_count <= 0 || old_first + old_changed_count > old_count)
+        return -1;
+    prefix = old_first;
+    old_changed_end = old_first + old_changed_count;
+    changed_new_end = old_changed_end;
+    suffix_start = old_changed_end;
+    if (!lazy_reserve(doc, new_count)) return -1;
+    doc->src = yamd_md_source(doc->md, &doc->src_len);
+
+    if (prefix < old_count) {
+        old_top = doc->tops[prefix];
+        for (i = prefix; i < old_changed_end; i++) old_changed += doc->advance[i];
+    }
+    for (i = prefix; i < old_changed_end; i++) {
+        if (doc->boxes[i]) {
+            yamd_box_free(doc->boxes[i]);
+            doc->boxes[i] = NULL;
+            if (doc->laid > 0) doc->laid--;
+        }
+    }
+    need_center = doc->has_center;
+    for (i = prefix; i < changed_new_end; i++) {
+        yamd_md_node *n = yamd_md_block_peek(doc->md, i, &s, &e);
+        doc->nodes[i] = n;
+        doc->boxes[i] = NULL;
+        doc->measured[i] = 0;
+        doc->center[i] = 0;
+        doc->advance[i] = lazy_estimate_span(doc, s, e);
+        if (yamd_layout_html_center_tag(n) != 0) need_center = 1;
+    }
+    /* The cached boxes of untouched suffix blocks carry source offsets from
+     * before the edit; shift the ones the index kept (a screenful, not every
+     * block) by the edit's byte delta. */
+    if (delta != 0) {
+        int from = doc->kept_lo > suffix_start ? doc->kept_lo : suffix_start;
+        int to = doc->kept_hi < old_count ? doc->kept_hi : old_count;
+        for (i = from; i < to; i++)
+            if (doc->boxes[i]) box_shift_src(doc->boxes[i], delta);
+    }
+    {
+    int suffix_changed = 0;
+    if (need_center) {
+        int depth = 0;
+        doc->has_center = 1;
+        for (i = 0; i < prefix; i++) {
+            int tag = yamd_layout_html_center_tag(doc->nodes[i]);
+            if (tag > 0) depth++;
+            else if (tag < 0 && depth > 0) depth--;
+        }
+        for (i = prefix; i < new_count; i++) {
+            int tag = yamd_layout_html_center_tag(doc->nodes[i]);
+            if (tag > 0) {
+                depth++;
+                doc->center[i] = 0;
+                doc->advance[i] = 0.0;
+                doc->measured[i] = 1;
+            } else if (tag < 0) {
+                if (depth > 0) depth--;
+                doc->center[i] = 0;
+                doc->advance[i] = 0.0;
+                doc->measured[i] = 1;
+            } else if (i < changed_new_end) {
+                doc->center[i] = depth > 0 ? 1 : 0;
+            } else {
+                unsigned char want = depth > 0 ? 1 : 0;
+                if (doc->center[i] != want) {
+                    if (doc->boxes[i]) {
+                        yamd_box_free(doc->boxes[i]);
+                        doc->boxes[i] = NULL;
+                        if (doc->laid > 0) doc->laid--;
+                    }
+                    doc->measured[i] = 0;
+                    yamd_md_block_peek(doc->md, i, &s, &e);
+                    doc->advance[i] = lazy_estimate_span(doc, s, e);
+                    doc->center[i] = want;
+                    suffix_changed = 1;
+                }
+            }
+        }
+    }
+    for (i = prefix; i < changed_new_end; i++) new_changed += doc->advance[i];
+    if (prefix < old_count && old_top < doc->scroll)
+        doc->scroll += new_changed - old_changed;
+    if (doc->scroll < 0.0) doc->scroll = 0.0;
+
+    /* Keep the top table in step with the changed blocks: everything before
+     * the edit is unchanged, the re-parsed blocks are summed from the old top,
+     * and the untouched suffix moves by one constant height difference. The
+     * full recount over 118,000 blocks was a measurable part of every key. */
+    if (!suffix_changed) {
+        double cursor = old_top;
+        double shift = new_changed - old_changed;
+        for (i = prefix; i < changed_new_end; i++) {
+            doc->tops[i] = cursor;
+            cursor += doc->advance[i];
+        }
+        for (i = changed_new_end; i < new_count; i++) doc->tops[i] += shift;
+        doc->total += shift;
+    } else {
+        double cursor = 0.0;
+        for (i = 0; i < new_count; i++) {
+            doc->tops[i] = cursor;
+            cursor += doc->advance[i];
+        }
+        doc->total = cursor;
+    }
+    }
+    (void)edit_start;
+    return 0;
+}
+
+void yamd_lazy_set_expand(yamd_lazy_doc *doc, size_t caret, int show) {
+    if (!doc) return;
+    doc->options.expand_caret = caret;
+    doc->options.expand_show = show ? 1 : 0;
+}
+
+void yamd_lazy_invalidate_block(yamd_lazy_doc *doc, int index) {
+    if (!doc || index < 0 || index >= doc->count) return;
+    if (doc->boxes && doc->boxes[index]) {
+        yamd_box_free(doc->boxes[index]);
+        doc->boxes[index] = NULL;
+        if (doc->laid > 0) doc->laid--;
+    }
+    if (doc->measured) doc->measured[index] = 0;
 }
 
 void yamd_lazy_free(yamd_lazy_doc *doc) {

@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "md_emoji.inc"
@@ -479,26 +480,34 @@ static void md_build_top_index(yamd_md_document *doc) {
     size_t count = 0;
     free(doc->top_blocks);
     free(doc->top_spans);
+    free(doc->top_shift);
     doc->top_blocks = NULL;
     doc->top_spans = NULL;
+    doc->top_shift = NULL;
     doc->top_count = 0;
     doc->top_cap = 0;
     for (child = doc->root->first_child; child; child = child->next) count++;
     if (count == 0) return;
     doc->top_blocks = (yamd_md_node **)malloc(count * sizeof *doc->top_blocks);
     doc->top_spans = (size_t *)malloc(count * 2 * sizeof *doc->top_spans);
-    if (!doc->top_blocks || !doc->top_spans) {
+    doc->top_shift = (ptrdiff_t *)calloc(count, sizeof *doc->top_shift);
+    if (!doc->top_blocks || !doc->top_spans || !doc->top_shift) {
         free(doc->top_blocks);
         free(doc->top_spans);
+        free(doc->top_shift);
         doc->top_blocks = NULL;
         doc->top_spans = NULL;
+        doc->top_shift = NULL;
         return;
     }
     count = 0;
     for (child = doc->root->first_child; child; child = child->next) {
-        doc->top_blocks[count] = (yamd_md_node *)child;
-        doc->top_spans[count * 2] = child->start;
-        doc->top_spans[count * 2 + 1] = child->end;
+        yamd_md_node *node = (yamd_md_node *)child;
+        doc->top_blocks[count] = node;
+        doc->top_spans[count * 2] = node->start;
+        doc->top_spans[count * 2 + 1] = node->end;
+        node->top_index = (int)count;
+        node->applied_shift = 0;
         count++;
     }
     doc->top_count = count;
@@ -509,15 +518,34 @@ int yamd_md_block_count(const yamd_md_document *doc) {
     return doc ? (int)doc->top_count : 0;
 }
 
-yamd_md_node *yamd_md_block_at(yamd_md_document *doc, int index, size_t *start, size_t *end) {
+yamd_md_node *yamd_md_block_peek(yamd_md_document *doc, int index, size_t *start, size_t *end) {
+    ptrdiff_t shift;
     if (!doc || index < 0 || (size_t)index >= doc->top_count || !doc->top_blocks) {
         if (start) *start = 0;
         if (end) *end = 0;
         return NULL;
     }
-    if (start) *start = doc->top_spans[index * 2];
-    if (end) *end = doc->top_spans[index * 2 + 1];
+    shift = doc->top_shift ? doc->top_shift[index] : 0;
+    if (start) *start = (size_t)((ptrdiff_t)doc->top_spans[index * 2] + shift);
+    if (end) *end = (size_t)((ptrdiff_t)doc->top_spans[index * 2 + 1] + shift);
     return doc->top_blocks[index];
+}
+
+yamd_md_node *yamd_md_block_at(yamd_md_document *doc, int index, size_t *start, size_t *end) {
+    yamd_md_node *node = yamd_md_block_peek(doc, index, start, end);
+    if (node) yamd_md_settle_node(doc, node);
+    return node;
+}
+
+void yamd_md_last_change(const yamd_md_document *doc, int *old_first, int *old_count,
+                         int *new_count) {
+    if (old_first) *old_first = doc ? doc->change_old_first : 0;
+    if (old_count) *old_count = doc ? doc->change_old_count : 0;
+    if (new_count) *new_count = doc ? doc->change_new_count : 0;
+}
+
+int yamd_md_last_update_full(const yamd_md_document *doc) {
+    return doc ? doc->last_update_full : 0;
 }
 
 yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_options *options) {
@@ -579,6 +607,30 @@ static void md_shift_node(yamd_md_node *node, ptrdiff_t delta) {
         node->fence_close_end = (size_t)((ptrdiff_t)node->fence_close_end + delta);
     }
     for (child = node->first_child; child; child = child->next) md_shift_node(child, delta);
+}
+
+void yamd_md_settle_node(yamd_md_document *doc, yamd_md_node *node) {
+    ptrdiff_t target, delta;
+    int index;
+    if (!doc || !node) return;
+    while (node->parent && node->parent->parent) node = node->parent;
+    if (!node->parent) return;
+    index = node->top_index;
+    if (!doc->top_shift || index < 0 || (size_t)index >= doc->top_count ||
+        doc->top_blocks[index] != node)
+        return;
+    target = doc->top_shift[index];
+    delta = target - node->applied_shift;
+    if (!delta) return;
+    node->applied_shift = target;
+    md_shift_node(node, delta);
+}
+
+void yamd_md_settle(yamd_md_document *doc) {
+    size_t i;
+    if (!doc || !doc->root || !doc->top_blocks) return;
+    for (i = 0; i < doc->top_count; i++)
+        yamd_md_settle_node(doc, doc->top_blocks[i]);
 }
 
 /* Non-zero when [from, to) holds a link reference definition marker. A
@@ -652,9 +704,14 @@ static int md_full_reparse(yamd_md_document *doc, const char *text, size_t len) 
     free(doc->source);
     free(doc->top_blocks);
     free(doc->top_spans);
+    free(doc->top_shift);
     md_arena_free(&doc->arena);
     *doc = *fresh;
     free(fresh);
+    doc->last_update_full = 1;
+    doc->change_old_first = 0;
+    doc->change_old_count = 0;
+    doc->change_new_count = (int)doc->top_count;
     return 1;
 }
 
@@ -672,6 +729,7 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
 
     if (!doc || (!text && len) || edit_start > edit_end) return 0;
     md_test_route_reset(); old_len = doc->source_len;
+    doc->last_update_full = 0;
     if (edit_end > old_len) return 0;
     delta = (ptrdiff_t)len - (ptrdiff_t)old_len;
 
@@ -698,7 +756,8 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             hi = doc->top_count;
             while (lo < hi) {
                 size_t mid = lo + (hi - lo) / 2;
-                if (doc->top_blocks[mid]->start < edit_start) lo = mid + 1;
+                if ((ptrdiff_t)doc->top_spans[mid * 2] + doc->top_shift[mid] <
+                    (ptrdiff_t)edit_start) lo = mid + 1;
                 else hi = mid;
             }
             first_idx = lo < doc->top_count ? lo : doc->top_count - 1;
@@ -708,7 +767,8 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             hi = doc->top_count;
             while (lo < hi) {
                 size_t mid = lo + (hi - lo) / 2;
-                if (doc->top_blocks[mid]->end <= edit_start) lo = mid + 1;
+                if ((ptrdiff_t)doc->top_spans[mid * 2 + 1] + doc->top_shift[mid] <=
+                    (ptrdiff_t)edit_start) lo = mid + 1;
                 else hi = mid;
             }
             first_idx = lo;
@@ -716,7 +776,8 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
             hi = doc->top_count;
             while (lo < hi) {
                 size_t mid = lo + (hi - lo) / 2;
-                if (doc->top_blocks[mid]->start < edit_end) lo = mid + 1;
+                if ((ptrdiff_t)doc->top_spans[mid * 2] + doc->top_shift[mid] <
+                    (ptrdiff_t)edit_end) lo = mid + 1;
                 else hi = mid;
             }
             if (first_idx >= doc->top_count) return md_test_route(MD_ROUTE_PAST_END, doc, text, len);
@@ -740,13 +801,21 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     }
     if (!first || !last) return md_full_reparse(doc, text, len);
 
-    region_start = first->start;
+    region_start = (size_t)((ptrdiff_t)doc->top_spans[first_idx * 2] +
+                            doc->top_shift[first_idx]);
     while (region_start > 0 && doc->source[region_start - 1] != '\n') region_start--;
     /* A closing fence belongs to no block, so the region has to reach past it:
-     * otherwise the re-parse sees a fence that never closed. */
-    region_end = last == doc->root->last_child
-                     ? old_len
-                     : (last->fence_close_end > last->end ? last->fence_close_end : last->end);
+     * otherwise the re-parse sees a fence that never closed. The last block
+     * may carry a deferred shift from an earlier edit; settle just it so its
+     * closing fence offset is current. */
+    yamd_md_settle_node(doc, last);
+    {
+        size_t last_end = (size_t)((ptrdiff_t)doc->top_spans[last_idx * 2 + 1] +
+                                   doc->top_shift[last_idx]);
+        region_end = last == doc->root->last_child
+                         ? old_len
+                         : (last->fence_close_end > last_end ? last->fence_close_end : last_end);
+    }
     if (region_end - region_start > (2u << 20)) return md_test_route(MD_ROUTE_REGION, doc, text, len);
     md_test_region_note(region_start, region_end);
 
@@ -831,11 +900,21 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
         tail_count = doc->top_count - (last_idx + 1);
         needed = first_idx + new_count + tail_count;
         if (needed > doc->top_cap) {
-            yamd_md_node **grown =
-                (yamd_md_node **)realloc(doc->top_blocks, needed * sizeof *grown);
+            size_t cap = doc->top_cap ? doc->top_cap : 16;
+            yamd_md_node **grown;
+            size_t *spans;
+            ptrdiff_t *shifts;
+            while (cap < needed) cap *= 2;
+            grown = (yamd_md_node **)realloc(doc->top_blocks, cap * sizeof *grown);
             if (!grown) return md_full_reparse(doc, text, len);
             doc->top_blocks = grown;
-            doc->top_cap = needed;
+            spans = (size_t *)realloc(doc->top_spans, cap * 2 * sizeof *spans);
+            if (!spans) return md_full_reparse(doc, text, len);
+            doc->top_spans = spans;
+            shifts = (ptrdiff_t *)realloc(doc->top_shift, cap * sizeof *shifts);
+            if (!shifts) return md_full_reparse(doc, text, len);
+            doc->top_shift = shifts;
+            doc->top_cap = cap;
         }
     }
 
@@ -869,16 +948,35 @@ int yamd_md_update(yamd_md_document *doc, const char *text, size_t len, size_t e
     {
         yamd_md_node *n = temp.first_child;
         size_t k;
-        memmove(doc->top_blocks + first_idx + new_count,
-                doc->top_blocks + last_idx + 1, tail_count * sizeof *doc->top_blocks);
+        int index_shift = (int)new_count - (int)(last_idx - first_idx + 1);
+        if (index_shift != 0) {
+            memmove(doc->top_blocks + first_idx + new_count,
+                    doc->top_blocks + last_idx + 1, tail_count * sizeof *doc->top_blocks);
+            memmove(doc->top_spans + (first_idx + new_count) * 2,
+                    doc->top_spans + (last_idx + 1) * 2, tail_count * 2 * sizeof *doc->top_spans);
+            memmove(doc->top_shift + first_idx + new_count,
+                    doc->top_shift + last_idx + 1, tail_count * sizeof *doc->top_shift);
+            for (k = first_idx + new_count; k < needed; k++)
+                doc->top_blocks[k]->top_index = (int)k;
+        }
         for (k = 0; k < new_count && n; k++, n = n->next) {
             doc->top_blocks[first_idx + k] = n;
+            doc->top_spans[(first_idx + k) * 2] = n->start;
+            doc->top_spans[(first_idx + k) * 2 + 1] = n->end;
+            doc->top_shift[first_idx + k] = 0;
+            n->top_index = (int)(first_idx + k);
+            n->applied_shift = 0;
         }
         doc->top_count = needed;
     }
     if (after && delta != 0) {
-        for (child = after; child; child = child->next) md_shift_node(child, delta);
+        size_t k;
+        size_t tail_lo = first_idx + new_count;
+        for (k = tail_lo; k < needed; k++) doc->top_shift[k] += delta;
     }
+    doc->change_old_first = (int)first_idx;
+    doc->change_old_count = (int)(last_idx - first_idx + 1);
+    doc->change_new_count = (int)new_count;
     doc->root->end = len;
     doc->root->content_end = len;
     return 1;
@@ -893,6 +991,7 @@ void yamd_md_free(yamd_md_document *doc) {
     free(doc->source);
     free(doc->top_blocks);
     free(doc->top_spans);
+    free(doc->top_shift);
     md_arena_free(&doc->arena);
     free(doc);
 }
@@ -930,6 +1029,7 @@ static void md_dump_node(const yamd_md_node *node, yamd_md_buf *out, int depth) 
 
 void yamd_md_dump(const yamd_md_document *doc, yamd_md_buf *out) {
     if (!doc || !doc->root) return;
+    yamd_md_settle((yamd_md_document *)doc);
     md_dump_node(doc->root, out, 0);
 }
 

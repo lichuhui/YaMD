@@ -62,11 +62,18 @@ typedef struct yamd_md_node {
 
     /* The node's full range, including its markers, and the range of its
      * content without markers (docs/04 §4.4.3). Byte offsets into the source
-     * passed to yamd_md_parse. */
+     * passed to yamd_md_parse. A top-level block can carry a deferred range
+     * shift after an incremental insert/delete (see yamd_md_settle); the
+     * block's spans are always current through yamd_md_block_at. */
     size_t start;
     size_t end;
     size_t content_start;
     size_t content_end;
+    /* Top-level blocks only: their index in the dense block array, and how
+     * much of the document's deferred suffix shift is already in these ranges
+     * (see yamd_md_settle). */
+    ptrdiff_t applied_shift;
+    int top_index;
 
     /* Leaf content: paragraph text, code block text, HTML block text, or the
      * decoded text of a text/code inline. NULL for container nodes. */
@@ -223,6 +230,31 @@ int yamd_md_inlines_pending(const yamd_md_node *node);
  * edit or the new source cannot be applied. */
 int yamd_md_update(yamd_md_document *doc, const char *text, size_t len,
                    size_t edit_start, size_t edit_end);
+
+/* Applies any deferred range shift to the subtree that `node` belongs to
+ * (after an incremental edit that changed the document's length). Ranges of
+ * the edited region are current immediately; untouched blocks that follow it
+ * carry the length delta lazily so an insert/delete does not walk every node in
+ * the document. Most readers get this automatically: yamd_md_block_at settles
+ * the block it returns and yamd_md_ensure_inlines settles the block before
+ * parsing its inlines. A caller that walks the tree from the root itself
+ * (dumps, HTML reference output) calls yamd_md_settle first. */
+void yamd_md_settle(yamd_md_document *doc);
+void yamd_md_settle_node(yamd_md_document *doc, yamd_md_node *node);
+
+/* The dense block array without settling the block: the lazy index's pointer
+ * comparison and its span estimates do not need the child ranges, and settling
+ * every block during an edit would undo the point of the deferred shift. */
+yamd_md_node *yamd_md_block_peek(yamd_md_document *doc, int index, size_t *start, size_t *end);
+
+/* Which blocks the last successful yamd_md_update re-parsed: old indices
+ * [old_first, old_first + old_count) became new indices
+ * [old_first, old_first + new_count). Spans outside them stay valid. */
+void yamd_md_last_change(const yamd_md_document *doc, int *old_first, int *old_count,
+                         int *new_count);
+/* Non-zero when the last update fell back to a full re-parse (node pointers
+ * changed everywhere; an index built on the old tree must be rebuilt). */
+int yamd_md_last_update_full(const yamd_md_document *doc);
 
 yamd_md_node *yamd_md_root(yamd_md_document *doc);
 const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc);

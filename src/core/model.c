@@ -244,6 +244,7 @@ int yamd_model_block(const yamd_md_document *doc, const yamd_md_node *block, yam
     size_t src_len = 0;
     const char *src;
     if (!doc || !block || !out) return -1;
+    yamd_md_settle_node((yamd_md_document *)doc, (yamd_md_node *)block);
     src = yamd_md_source(doc, &src_len);
     return model_emit(src, src_len, block, YAMD_FONT_REGULAR, out);
 }

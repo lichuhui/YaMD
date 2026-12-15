@@ -111,6 +111,7 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
 
 int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t len) {
     if (!view) return -1;
+    view->synced_edit_valid = 0;
     return doc_view_parse(view, markdown, len, 1);
 }
 
@@ -152,6 +153,8 @@ static void doc_view_set_doc_dir(yamd_doc_view *view, const char *path) {
     }
 }
 
+static void doc_view_stats(yamd_doc_view *view);
+
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     double keep;
     int rc;
@@ -163,9 +166,45 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     /* An edit keeps the reader where they were: the scroll offset belongs to
      * the person, not to the text. */
     keep = view->requested_scroll;
+    /* One incremental edit since the parse we hold: patch the tree and the
+     * height index in place. The check is deliberately strict - only the very
+     * next serial, only a single-range replacement whose old length matches
+     * the source we parsed - so an undo with several edits, a paste that
+     * spans several transactions or a whole-file replacement re-parses. */
+    if (view->have_revision && view->md && view->synced_edit_valid && doc->edit_incremental &&
+        doc->edit_serial == view->synced_edit_serial + 1 &&
+        doc->edit_end_old <= view->source_len &&
+        doc->edit_start <= doc->edit_end_old &&
+        view->source_len - (doc->edit_end_old - doc->edit_start) +
+                (doc->edit_new_end - doc->edit_start) ==
+            doc->len) {
+        const char *text = yamd_doc_text(doc);
+        if (text &&
+            yamd_md_update(view->md, text, doc->len, doc->edit_start, doc->edit_end_old)) {
+            view->source_len = doc->len;
+            view->source_revision = doc->revision;
+            view->synced_edit_serial = doc->edit_serial;
+            view->requested_scroll = keep;
+            if (view->lazy && view->have_index) {
+                if (yamd_md_last_update_full(view->md) ||
+                    yamd_lazy_sync_edit(view->lazy, doc->edit_start, doc->edit_end_old,
+                                        doc->edit_new_end) != 0) {
+                    yamd_lazy_free(view->lazy);
+                    view->lazy = NULL;
+                    view->have_index = 0;
+                } else {
+                    doc_view_stats(view);
+                    view->requested_scroll = view->scroll_y;
+                }
+            }
+            return 0;
+        }
+    }
     rc = doc_view_parse(view, yamd_doc_text(doc), doc->len, 0);
     view->source_revision = doc->revision;
     view->have_revision = 1;
+    view->synced_edit_serial = doc->edit_serial;
+    view->synced_edit_valid = 1;
     view->requested_scroll = keep;
     return rc;
 }
@@ -1089,7 +1128,6 @@ static unsigned long long expand_signature(yamd_doc_view *view, size_t caret) {
         }
     }
     yamd_atoms_free(&atoms);
-    h ^= (unsigned long long)index * 1099511628211ull;
     return h ? h : 1;
 }
 
@@ -1132,15 +1170,30 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
      * it can be edited. A reading view has no caret and shows none. */
     view->layout.expand_show = view->follow ? 1 : 0;
     view->layout.expand_caret = view->caret;
+    if (view->have_index && view->lazy)
+        yamd_lazy_set_expand(view->lazy, view->caret, view->follow ? 1 : 0);
     if (view->follow) {
         unsigned long long sig = expand_signature(view, view->caret);
         if (sig != view->expand_sig) {
-            view->expand_sig = sig;
-            if (view->have_index) {
-                yamd_lazy_free(view->lazy);
-                view->lazy = NULL;
-                view->have_index = 0;
+            if (view->have_index && view->lazy) {
+                if (view->expand_have_caret) {
+                    int oi = yamd_doc_view_block_at(view, view->expand_last_caret);
+                    if (oi >= 0) yamd_lazy_invalidate_block(view->lazy, oi);
+                }
+                {
+                    int ni = yamd_doc_view_block_at(view, view->caret);
+                    if (ni >= 0) yamd_lazy_invalidate_block(view->lazy, ni);
+                }
+                view->expand_last_caret = view->caret;
+                view->expand_have_caret = 1;
+            } else {
+                view->expand_last_caret = view->caret;
+                view->expand_have_caret = 1;
             }
+            view->expand_sig = sig;
+        } else if (!view->expand_have_caret) {
+            view->expand_last_caret = view->caret;
+            view->expand_have_caret = 1;
         }
     }
 

@@ -1342,6 +1342,7 @@ yamd_box *yamd_layout_document(const yamd_md_document *doc, const yamd_layout_op
         yamd_layout_options_init(&defaults);
         options = &defaults;
     }
+    yamd_md_settle((yamd_md_document *)doc);
     root = yamd_md_root_const(doc);
     if (!root) return NULL;
     ctx.options = options;

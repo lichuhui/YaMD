@@ -1731,6 +1731,8 @@ int yamd_md_ensure_inlines(yamd_md_document *doc, yamd_md_node *node) {
     if (!doc) return -1;
     if (!node) node = doc->root;
     if (!node) return -1;
+    if (node == doc->root) yamd_md_settle(doc);
+    else yamd_md_settle_node(doc, node);
     if (!yamd_md_inlines_pending(node)) return 0;
     memset(&parser, 0, sizeof parser);
     parser.doc = doc;

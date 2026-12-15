@@ -744,13 +744,14 @@ static void case_alloc_failures(void) {
     yamd_doc_test_fail_alloc_after(-1);
     YAMD_CHECK_STR(yamd_doc_text(&doc), big);
 
-    /* Once the piece table holds more than one piece the cache is real work
-     * again, and a failed materialization is the old answer: no text. */
+    /* The first edit seeds the cached buffer and later edits patch it in
+     * place, so reading the text after an edit allocates nothing: a forced
+     * allocation failure does not lose the edited document. */
     oom_reset(&doc);
     YAMD_CHECK(yamd_doc_set_text(&doc, big, 200));
     YAMD_CHECK(yamd_doc_insert(&doc, "Z", 1));
     yamd_doc_test_fail_alloc_after(0);
-    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "Zxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
     yamd_doc_test_fail_alloc_after(-1);
     YAMD_CHECK_STR(yamd_doc_text(&doc), "Zxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
 

@@ -104,6 +104,27 @@ static yamd_md_node *find_two(yamd_md_node *root, size_t pos, yamd_md_type a,
     return find_deep(root, pos, types, 2);
 }
 
+/* The top-level block holding `pos`, found through the parser's dense block
+ * array. Every rule below only needs the subtree of that block (a paragraph, a
+ * list with its items, a table with its cells), so the search starts there
+ * instead of walking all 118,000 blocks of a 10 MB document. */
+static yamd_md_node *edit_block_at(yamd_md_document *md, size_t pos) {
+    int lo = 0, hi, count;
+    if (!md) return NULL;
+    count = yamd_md_block_count(md);
+    hi = count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        size_t s = 0, e = 0;
+        yamd_md_node *node = yamd_md_block_at(md, mid, &s, &e);
+        if (!node) return NULL;
+        if (pos < s) hi = mid;
+        else if (pos >= e && mid + 1 < count) lo = mid + 1;
+        else return node;
+    }
+    return NULL;
+}
+
 /* ---- list item helpers ---- */
 
 static yamd_md_node *item_paragraph(yamd_md_node *item) {
@@ -599,18 +620,19 @@ static int enter_paragraph(yamd_doc *doc, yamd_md_node *para, const char *src, s
     return insert_at(doc, caret, buf, 2 * bl, caret + 2 * bl);
 }
 
-int yamd_edit_enter(yamd_doc *doc, int shift) {
+static int edit_enter_impl(yamd_doc *doc, int shift, yamd_md_document *given) {
     yamd_md_options options;
-    yamd_md_document *md;
+    yamd_md_document *md = NULL;
     yamd_md_node *root, *cell, *fenced, *item, *quote, *para, *heading;
     const char *src = NULL;
-    size_t len = 0;
-    int changed = 0;
+    size_t len = 0, mlen = 0;
+    int changed = 0, owned = 0;
 
     if (!doc) return 0;
     if (doc->caret != doc->anchor) {
         /* A selection is replaced by the key: removing it first makes the rule
-         * below see a collapsed caret at the old selection start. */
+         * below see a collapsed caret at the old selection start. The borrowed
+         * tree no longer matches after the deletion, so re-parse below. */
         yamd_doc_begin_transaction(doc);
         if (!yamd_doc_backspace(doc)) {
             yamd_doc_end_transaction(doc);
@@ -618,22 +640,28 @@ int yamd_edit_enter(yamd_doc *doc, int shift) {
         }
         yamd_doc_end_transaction(doc);
         changed = 1;
+        given = NULL;
     }
     yamd_md_options_typora(&options);
     options.defer_inlines = 1;
-    md = yamd_md_parse(yamd_doc_text(doc), doc->len, &options);
+    if (given && yamd_md_source(given, &mlen) && mlen == doc->len) {
+        md = given;
+    } else {
+        md = yamd_md_parse(yamd_doc_text(doc), doc->len, &options);
+        owned = 1;
+    }
     if (!md) return changed;
     src = yamd_md_source(md, &len);
-    root = yamd_md_root(md);
+    root = edit_block_at(md, doc->caret);
 
     cell = cell_for_pos(root, src, len, doc->caret);
     if (cell) {
         changed = enter_table(doc, cell, src, len, shift) || changed;
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     if (find_type(root, doc->caret, YAMD_MD_TABLE)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     {
@@ -648,35 +676,35 @@ int yamd_edit_enter(yamd_doc *doc, int shift) {
         if (block_span(fenced, src, len, &start, &end) && doc->caret >= start &&
             doc->caret < end) {
             changed = enter_fenced(doc, fenced, src, len) || changed;
-            yamd_md_free(md);
+            if (owned) yamd_md_free(md);
             return changed;
         }
     }
     item = item_at(root, src, len, doc->caret);
     if (item) {
         changed = enter_list_item(doc, item, src, len) || changed;
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     quote = find_type(root, doc->caret, YAMD_MD_BLOCK_QUOTE);
     if (quote || line_is_quote(src, len, doc->caret)) {
         changed = enter_quote(doc, src, len) || changed;
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     heading = find_type(root, doc->caret, YAMD_MD_HEADING);
     if (heading) {
         changed = enter_heading(doc, heading, src, len, shift) || changed;
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     para = find_type(root, doc->caret, YAMD_MD_PARAGRAPH);
     if (para) {
         changed = enter_paragraph(doc, para, src, len, shift) || changed;
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
-    yamd_md_free(md);
+    if (owned) yamd_md_free(md);
     /* Shift+Enter outside any block still inserts a hard break where it can. */
     if (shift) return insert_at(doc, doc->caret, "  \n", 3, doc->caret + 3) || changed;
     {
@@ -815,13 +843,13 @@ static int backspace_para_or_heading(yamd_doc *doc, yamd_md_node *node, const ch
     return -1;
 }
 
-int yamd_edit_backspace(yamd_doc *doc) {
+static int edit_backspace_impl(yamd_doc *doc, yamd_md_document *given) {
     yamd_md_options options;
-    yamd_md_document *md;
+    yamd_md_document *md = NULL;
     yamd_md_node *root, *cell, *fenced, *item, *para;
     const char *src;
-    size_t len = 0, caret;
-    int changed;
+    size_t len = 0, caret, mlen = 0;
+    int changed, owned = 0;
 
     if (!doc) return 0;
     if (doc->caret != doc->anchor) return yamd_doc_backspace(doc);
@@ -832,19 +860,24 @@ int yamd_edit_backspace(yamd_doc *doc) {
 
     yamd_md_options_typora(&options);
     options.defer_inlines = 1;
-    md = yamd_md_parse(src, doc->len, &options);
+    if (given && yamd_md_source(given, &mlen) && mlen == doc->len) {
+        md = given;
+    } else {
+        md = yamd_md_parse(src, doc->len, &options);
+        owned = 1;
+    }
     if (!md) return yamd_doc_backspace(doc);
     src = yamd_md_source(md, &len);
-    root = yamd_md_root(md);
+    root = edit_block_at(md, caret);
 
     cell = cell_for_pos(root, src, len, caret);
     if (cell) {
         changed = backspace_table(doc, cell, src);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     if (find_type(root, caret, YAMD_MD_TABLE)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return 0;
     }
     {
@@ -857,34 +890,34 @@ int yamd_edit_backspace(yamd_doc *doc) {
     if (fenced) {
         size_t start = 0, end = 0;
         int ok = block_span(fenced, src, len, &start, &end);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (ok && (caret <= start || caret > end)) return 0;
         return yamd_doc_backspace(doc);
     }
     if (remove_empty_pair(doc, src, len, caret)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return 1;
     }
     item = item_at(root, src, len, caret);
     if (item) {
         changed = backspace_item(doc, item, src, len);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (changed >= 0) return changed;
         return yamd_doc_backspace(doc);
     }
     if ((find_type(root, caret, YAMD_MD_BLOCK_QUOTE) || line_is_quote(src, len, caret)) &&
         backspace_quote(doc, src, len)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return 1;
     }
     para = find_two(root, caret, YAMD_MD_PARAGRAPH, YAMD_MD_HEADING);
     if (para) {
         changed = backspace_para_or_heading(doc, para, src, len);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (changed >= 0) return changed;
         return yamd_doc_backspace(doc);
     }
-    yamd_md_free(md);
+    if (owned) yamd_md_free(md);
     return yamd_doc_backspace(doc);
 }
 
@@ -986,13 +1019,13 @@ static int delete_para_or_heading(yamd_doc *doc, yamd_md_node *node, const char 
     return -1;
 }
 
-int yamd_edit_delete(yamd_doc *doc) {
+static int edit_delete_impl(yamd_doc *doc, yamd_md_document *given) {
     yamd_md_options options;
-    yamd_md_document *md;
+    yamd_md_document *md = NULL;
     yamd_md_node *root, *cell, *fenced, *item, *para;
     const char *src;
-    size_t len = 0, caret;
-    int changed;
+    size_t len = 0, caret, mlen = 0;
+    int changed, owned = 0;
 
     if (!doc) return 0;
     if (doc->caret != doc->anchor) return yamd_doc_delete(doc);
@@ -1003,19 +1036,24 @@ int yamd_edit_delete(yamd_doc *doc) {
 
     yamd_md_options_typora(&options);
     options.defer_inlines = 1;
-    md = yamd_md_parse(src, doc->len, &options);
+    if (given && yamd_md_source(given, &mlen) && mlen == doc->len) {
+        md = given;
+    } else {
+        md = yamd_md_parse(src, doc->len, &options);
+        owned = 1;
+    }
     if (!md) return yamd_doc_delete(doc);
     src = yamd_md_source(md, &len);
-    root = yamd_md_root(md);
+    root = edit_block_at(md, caret);
 
     cell = cell_for_pos(root, src, len, caret);
     if (cell) {
         changed = delete_table(doc, cell, src);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return changed;
     }
     if (find_type(root, caret, YAMD_MD_TABLE)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return 0;
     }
     {
@@ -1028,40 +1066,40 @@ int yamd_edit_delete(yamd_doc *doc) {
     if (fenced) {
         size_t start = 0, end = 0;
         int ok = block_span(fenced, src, len, &start, &end);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (ok && (caret < start || caret >= end)) return 0;
         return yamd_doc_delete(doc);
     }
     if (remove_empty_pair(doc, src, len, caret)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return 1;
     }
     item = item_at(root, src, len, caret);
     if (item) {
         changed = delete_item(doc, item, src, len);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (changed >= 0) return changed;
         return yamd_doc_delete(doc);
     }
     if (find_type(root, caret, YAMD_MD_BLOCK_QUOTE) || line_is_quote(src, len, caret)) {
         changed = delete_quote(doc, src, len);
         if (changed > 0) {
-            yamd_md_free(md);
+            if (owned) yamd_md_free(md);
             return 1;
         }
         if (changed == 0) {
-            yamd_md_free(md);
+            if (owned) yamd_md_free(md);
             return 0;
         }
     }
     para = find_two(root, caret, YAMD_MD_PARAGRAPH, YAMD_MD_HEADING);
     if (para) {
         changed = delete_para_or_heading(doc, para, src, len);
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (changed >= 0) return changed;
         return yamd_doc_delete(doc);
     }
-    yamd_md_free(md);
+    if (owned) yamd_md_free(md);
     return yamd_doc_delete(doc);
 }
 
@@ -1175,12 +1213,13 @@ static int outdent_code_line(yamd_doc *doc, size_t caret) {
     return replace_with(doc, ls, ls + rm, NULL, 0, caret > ls + rm ? caret - rm : ls);
 }
 
-int yamd_edit_tab(yamd_doc *doc, int outdent) {
+static int edit_tab_impl(yamd_doc *doc, int outdent, yamd_md_document *given) {
     yamd_md_options options;
-    yamd_md_document *md;
+    yamd_md_document *md = NULL;
     yamd_md_node *root, *cell, *fenced, *item, *para;
     const char *src;
-    size_t len = 0, caret;
+    size_t len = 0, caret, mlen = 0;
+    int owned = 0;
 
     if (!doc) return -1;
     caret = doc->caret;
@@ -1189,14 +1228,19 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
 
     yamd_md_options_typora(&options);
     options.defer_inlines = 1;
-    md = yamd_md_parse(src, doc->len, &options);
+    if (given && yamd_md_source(given, &mlen) && mlen == doc->len) {
+        md = given;
+    } else {
+        md = yamd_md_parse(src, doc->len, &options);
+        owned = 1;
+    }
     if (!md) return -1;
     src = yamd_md_source(md, &len);
-    root = yamd_md_root(md);
+    root = edit_block_at(md, caret);
 
     cell = cell_for_pos(root, src, len, caret);
     if (cell || find_type(root, caret, YAMD_MD_TABLE)) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         return 0;
     }
     {
@@ -1210,7 +1254,7 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
         size_t start = 0, end = 0;
         if (block_span(fenced, src, len, &start, &end) && caret >= start && caret < end) {
             int changed;
-            yamd_md_free(md);
+            if (owned) yamd_md_free(md);
             if (outdent) return outdent_code_line(doc, caret);
             changed = yamd_doc_insert(doc, "  ", 2);
             return changed ? 1 : 0;
@@ -1226,12 +1270,12 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
              * parser sees a list interrupting the paragraph. The first item of a
              * list has nothing to nest under, so Tab is a no-op there. */
             if (!item->prev || item->prev->type != YAMD_MD_ITEM) {
-                yamd_md_free(md);
+                if (owned) yamd_md_free(md);
                 return 0;
             }
             if (item->prev->padding > 0) step = (size_t)item->prev->padding;
             changed = shift_item_lines(doc, item, 1, step, item->ordered ? 1 : 0);
-            yamd_md_free(md);
+            if (owned) yamd_md_free(md);
             return changed;
         }
         {
@@ -1258,7 +1302,7 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
                     }
                 }
                 changed = shift_item_lines(doc, item, 0, step, new_number);
-                yamd_md_free(md);
+                if (owned) yamd_md_free(md);
                 return changed;
             }
         }
@@ -1273,11 +1317,11 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
                           ? p->start
                           : item_line_content(item, src, le);
             if (content <= ls) {
-                yamd_md_free(md);
+                if (owned) yamd_md_free(md);
                 return 0;
             }
             prev_item = item->prev && item->prev->type == YAMD_MD_ITEM;
-            yamd_md_free(md);
+            if (owned) yamd_md_free(md);
             yamd_doc_begin_transaction(doc);
             if (prev_item) {
                 size_t bl = 0;
@@ -1293,12 +1337,44 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
     }
     para = find_two(root, caret, YAMD_MD_PARAGRAPH, YAMD_MD_HEADING);
     if (para) {
-        yamd_md_free(md);
+        if (owned) yamd_md_free(md);
         if (outdent) return 0;
         return yamd_doc_insert(doc, "\t", 1) ? 1 : 0;
     }
-    yamd_md_free(md);
+    if (owned) yamd_md_free(md);
     return -1;
+}
+
+int yamd_edit_enter(yamd_doc *doc, int shift) {
+    return edit_enter_impl(doc, shift, NULL);
+}
+
+int yamd_edit_enter_md(yamd_doc *doc, int shift, struct yamd_md_document *md) {
+    return edit_enter_impl(doc, shift, md);
+}
+
+int yamd_edit_backspace(yamd_doc *doc) {
+    return edit_backspace_impl(doc, NULL);
+}
+
+int yamd_edit_backspace_md(yamd_doc *doc, struct yamd_md_document *md) {
+    return edit_backspace_impl(doc, md);
+}
+
+int yamd_edit_delete(yamd_doc *doc) {
+    return edit_delete_impl(doc, NULL);
+}
+
+int yamd_edit_delete_md(yamd_doc *doc, struct yamd_md_document *md) {
+    return edit_delete_impl(doc, md);
+}
+
+int yamd_edit_tab(yamd_doc *doc, int outdent) {
+    return edit_tab_impl(doc, outdent, NULL);
+}
+
+int yamd_edit_tab_md(yamd_doc *doc, int outdent, struct yamd_md_document *md) {
+    return edit_tab_impl(doc, outdent, md);
 }
 
 /* ---- task checkbox toggle ---- */

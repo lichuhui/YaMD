@@ -38,6 +38,16 @@ typedef struct yamd_doc {
      * compares this number instead of memcmp'ing the buffer: a 10 MB document
      * compared per frame is the whole frame budget spent on "did it change". */
     unsigned revision;
+    /* The last single buffer replacement, for a view that updates its parse
+     * incrementally: edit_serial bumps once per buffer replacement, and when
+     * `edit_incremental` is set every byte in [edit_start, edit_end_old) of
+     * the previous text became [edit_start, edit_new_end) of the current one.
+     * A view only uses it when it saw the immediately preceding serial;
+     * anything else (a whole-file replace, several edits in one frame) leaves
+     * edit_incremental clear or the serial gap tells the view to re-parse. */
+    unsigned edit_serial;
+    int edit_incremental;
+    size_t edit_start, edit_end_old, edit_new_end;
     int bom;             /* the file had a UTF-8 byte order mark */
     yamd_encoding encoding; /* the file's encoding, preserved on save */
     yamd_eol eol;        /* the file's newline style, preserved on save */

@@ -588,11 +588,199 @@ static size_t map_offset(size_t p, size_t start, size_t end, size_t new_len) {
     return start + new_len;
 }
 
+/* Patches the materialized copy and the line index for one replacement that
+ * just went through pieces_replace. Keeping both incremental is what makes a
+ * single key on the 10 MB document cost microseconds instead of a full
+ * memcpy/scan: the materialized buffer is the document's cached view that the
+ * rendered view's incremental parse and the line index both read. A cache that
+ * cannot be patched (never materialized, allocation failed, or the inserted
+ * bytes point into the buffer being moved) is simply left invalid for the next
+ * reader to rebuild. */
+static void patch_line_index(yamd_doc *doc, size_t start, size_t end, size_t old_len,
+                             size_t new_len);
+
+static int doc_after_replace(yamd_doc *doc, size_t start, size_t end, const char *text,
+                             size_t len, int was_materialized, size_t old_len) {
+    size_t new_len = old_len - (end - start) + len;
+    const char *insert = text;
+    char *owned = NULL;
+    int line_was_valid = doc->line_valid;
+
+    if (was_materialized && doc->buf) {
+        if (!cache_reserve(doc, new_len + 1)) {
+            doc->materialized = 0;
+        } else {
+            if (len && text && text >= doc->buf && text < doc->buf + old_len + 1) {
+                owned = (char *)malloc(len);
+                if (!owned) {
+                    doc->materialized = 0;
+                    return 0;
+                }
+                memcpy(owned, text, len);
+                insert = owned;
+            }
+            memmove(doc->buf + start + len, doc->buf + end, old_len - end + 1);
+            if (len) memcpy(doc->buf + start, insert, len);
+            free(owned);
+            doc->materialized = 1;
+        }
+    } else {
+        doc->materialized = 0;
+    }
+    if (line_was_valid && doc->materialized && doc->line_starts) {
+        patch_line_index(doc, start, end, old_len, new_len);
+    } else {
+        doc->line_valid = 0;
+    }
+    return 1;
+}
+
+/* Incremental line index update for `doc->buf`: keeps the rows before the
+ * edited line, re-scans from that line to the first untouched row after the
+ * edit (the edited bytes are usually a few characters), shifts the untouched
+ * tail by the edit's byte delta and moves it once. */
+static void patch_line_index(yamd_doc *doc, size_t start, size_t end, size_t old_len,
+                             size_t new_len) {
+    size_t *starts = doc->line_starts;
+    size_t old_count = doc->line_count;
+    size_t i0, suffix_idx, prefix_count, mid_cap = 64, mid_count = 0;
+    size_t *mid;
+    ptrdiff_t delta = (ptrdiff_t)new_len - (ptrdiff_t)old_len;
+    size_t region_start, limit, pos;
+    const char *base = doc->buf;
+    size_t total;
+
+    if (!starts || old_count == 0) {
+        doc->line_valid = 0;
+        return;
+    }
+    /* Last line starting at or before the edit: it is the first row whose text
+     * may change. */
+    {
+        size_t lo = 0, hi = old_count - 1;
+        while (lo < hi) {
+            size_t m = lo + (hi - lo + 1) / 2;
+            if (starts[m] <= start) lo = m;
+            else hi = m - 1;
+        }
+        i0 = lo;
+    }
+    prefix_count = i0 + 1;
+    /* First old row strictly past the edit end: its shift is the only thing
+     * that changes about the untouched suffix. A row starting exactly at
+     * `end` may have lost the break before it, so it is re-scanned. */
+    {
+        size_t lo = 0, hi = old_count;
+        while (lo < hi) {
+            size_t m = lo + (hi - lo) / 2;
+            if (starts[m] <= end) lo = m + 1;
+            else hi = m;
+        }
+        suffix_idx = lo;
+    }
+    region_start = starts[i0];
+    if (suffix_idx < old_count) {
+        ptrdiff_t lim = (ptrdiff_t)starts[suffix_idx] + delta;
+        if (lim < 0) {
+            doc->line_valid = 0;
+            return;
+        }
+        limit = (size_t)lim;
+    } else {
+        limit = new_len;
+    }
+    if (limit < region_start || limit > new_len) {
+        doc->line_valid = 0;
+        return;
+    }
+    mid = (size_t *)malloc(mid_cap * sizeof *mid);
+    if (!mid) {
+        doc->line_valid = 0;
+        return;
+    }
+    for (pos = region_start; pos < limit && pos < new_len;) {
+        size_t next = pos + 1;
+        int is_break = 0;
+        if (base[pos] == '\r') {
+            is_break = 1;
+            next = pos + ((pos + 1 < new_len && base[pos + 1] == '\n') ? 2 : 1);
+        } else if (base[pos] == '\n') {
+            is_break = 1;
+            next = pos + 1;
+        }
+        if (is_break && next < limit) {
+            if (mid_count == mid_cap) {
+                size_t cap = mid_cap * 2;
+                size_t *grown = (size_t *)realloc(mid, cap * sizeof *mid);
+                if (!grown) {
+                    free(mid);
+                    doc->line_valid = 0;
+                    return;
+                }
+                mid = grown;
+                mid_cap = cap;
+            }
+            mid[mid_count++] = next;
+        }
+        pos = next;
+    }
+    total = prefix_count + mid_count + (old_count - suffix_idx);
+    if (total > doc->line_cap) {
+        size_t cap = doc->line_cap ? doc->line_cap : 32;
+        size_t *grown;
+        while (cap < total) cap *= 2;
+        grown = (size_t *)realloc(doc->line_starts, cap * sizeof *grown);
+        if (!grown) {
+            free(mid);
+            doc->line_valid = 0;
+            return;
+        }
+        starts = doc->line_starts = grown;
+        doc->line_cap = cap;
+    }
+    /* Move the untouched suffix, adjusting every offset by the edit delta. */
+    {
+        size_t src_end = old_count;
+        size_t dst_end = prefix_count + mid_count + (old_count - suffix_idx);
+        while (src_end > suffix_idx) {
+            src_end--;
+            dst_end--;
+            starts[dst_end] = (size_t)((ptrdiff_t)starts[src_end] + delta);
+        }
+    }
+    if (mid_count) memcpy(starts + prefix_count, mid, mid_count * sizeof *mid);
+    doc->line_count = total;
+    doc->line_valid = 1;
+    free(mid);
+}
+
+/* Before the first edit of a freshly opened document there is no cached buffer:
+ * yamd_doc_text's single-piece shortcut hands back `original` directly. Seed
+ * the cache from it once (one 10 MB memcpy on the first keystroke) so this and
+ * every later edit can patch the buffer in place instead of rebuilding it from
+ * the piece tree each frame. */
+static void seed_materialized(yamd_doc *doc) {
+    if (doc->materialized || doc->buf || !doc->original || doc->original_len != doc->len)
+        return;
+    if (!cache_reserve(doc, doc->len + 1)) return;
+    memcpy(doc->buf, doc->original, doc->len + 1);
+    doc->materialized = 1;
+}
+
 static int apply_raw(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len) {
+    int was_materialized;
+    size_t old_len = doc->len;
     if (start > end || end > doc->len) return 0;
     if (len && !text) return 0;
+    seed_materialized(doc);
+    was_materialized = doc->materialized;
     if (!pieces_replace(doc, start, end, text, len)) return 0;
-    doc->line_valid = 0;
+    (void)doc_after_replace(doc, start, end, text, len, was_materialized, old_len);
+    doc->edit_serial++;
+    doc->edit_incremental = 1;
+    doc->edit_start = start;
+    doc->edit_end_old = end;
+    doc->edit_new_end = start + len;
     doc->modified = 1;
     doc->revision++;
     return 1;
@@ -603,11 +791,15 @@ static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *te
     yamd_txn *t = doc->open_txn;
     yamd_pending_edit pending;
     int have_pending = 0;
+    int was_materialized;
+    size_t old_len = doc->len;
 
     if (start > end || end > doc->len) return 0;
     if (!is_boundary(doc, start) || !is_boundary(doc, end)) return 0;
     if (len && !text) return 0;
     if (len && !yamd_utf8_valid(text, len)) return 0;
+    seed_materialized(doc);
+    was_materialized = doc->materialized;
     if (t) {
         if (!txn_reserve(t, t->count + 1)) return 0;
         if (!pending_prepare(&pending, doc, start, end, text, len)) return 0;
@@ -618,7 +810,12 @@ static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *te
         return 0;
     }
     if (have_pending) pending_append(t, &pending);
-    doc->line_valid = 0;
+    (void)doc_after_replace(doc, start, end, text, len, was_materialized, old_len);
+    doc->edit_serial++;
+    doc->edit_incremental = 1;
+    doc->edit_start = start;
+    doc->edit_end_old = end;
+    doc->edit_new_end = start + len;
     doc->modified = 1;
     doc->revision++;
 
@@ -657,6 +854,7 @@ void yamd_doc_free(yamd_doc *doc) {
 static int doc_replace_text(yamd_doc *doc, const char *text, size_t len) {
     char *original;
     size_t cap;
+    size_t old_len = doc->len;
 
     /* One byte past the text for the terminator: `yamd_doc_text` hands the
      * document's own buffer out when nothing has been edited, and that shortcut
@@ -687,7 +885,13 @@ static int doc_replace_text(yamd_doc *doc, const char *text, size_t len) {
     doc->line_valid = 0;
     clear_history(doc);
     /* New content is a change like any other: a view that re-parses on the
-     * revision number must not miss a whole-file replacement. */
+     * revision number must not miss a whole-file replacement. It is not a
+     * single-range edit a view can patch in place. */
+    doc->edit_serial++;
+    doc->edit_incremental = 0;
+    doc->edit_start = 0;
+    doc->edit_end_old = old_len;
+    doc->edit_new_end = len;
     doc->revision++;
     return 1;
 }

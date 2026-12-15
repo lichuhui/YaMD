@@ -37,6 +37,16 @@ static void canvas_blend(yamd_canvas *canvas, int x, int y, yamd_rgba src, unsig
     sa = (unsigned)src.a * cov / 255u;
     if (sa == 0) return;
     da = p[3];
+    if (da == 255u) {
+        /* The common case on a filled page: the destination is opaque, so the
+         * result is a plain weighted mix and the alpha stays 255. Dividing by
+         * the output alpha per channel was the inner loop of every glyph. */
+        unsigned keep = 255u - sa;
+        p[0] = (unsigned char)(((unsigned)src.r * sa + (unsigned)p[0] * keep + 127u) / 255u);
+        p[1] = (unsigned char)(((unsigned)src.g * sa + (unsigned)p[1] * keep + 127u) / 255u);
+        p[2] = (unsigned char)(((unsigned)src.b * sa + (unsigned)p[2] * keep + 127u) / 255u);
+        return;
+    }
     dst_weight = da * (255u - sa) / 255u;
     out_a = sa + dst_weight;
     if (out_a == 0) {
@@ -78,22 +88,34 @@ void yamd_canvas_free(yamd_canvas *canvas) {
 
 void yamd_canvas_clear(yamd_canvas *canvas, yamd_rgba color) {
     size_t i, count;
+    uint32_t pair;
+    unsigned char *pixels;
 
     if (!canvas || !canvas->pixels) return;
     count = (size_t)canvas->width * (size_t)canvas->height;
-    for (i = 0; i < count; i++) {
-        unsigned char *p = canvas->pixels + i * 4u;
-        p[0] = color.r;
-        p[1] = color.g;
-        p[2] = color.b;
-        p[3] = color.a;
+    pixels = canvas->pixels;
+    /* One 32-bit store per pixel in an aligned buffer; a byte loop over 3 MB
+     * was most of a millisecond on every painted frame. */
+    pair = (uint32_t)color.r | ((uint32_t)color.g << 8) | ((uint32_t)color.b << 16) |
+           ((uint32_t)color.a << 24);
+    if (((uintptr_t)pixels & 3u) == 0) {
+        uint32_t *dst = (uint32_t *)(void *)pixels;
+        for (i = 0; i < count; i++) dst[i] = pair;
+    } else {
+        for (i = 0; i < count; i++) {
+            unsigned char *p = pixels + i * 4u;
+            p[0] = color.r;
+            p[1] = color.g;
+            p[2] = color.b;
+            p[3] = color.a;
+        }
     }
 }
 
 void yamd_canvas_fill(yamd_canvas *canvas, double x, double y, double w, double h, yamd_rgba color) {
     int x0, y0, x1, y1, px, py;
 
-    if (!canvas || !canvas->pixels) return;
+    if (!canvas || !canvas->pixels || color.a == 0) return;
     if (!(w > 0.0) || !(h > 0.0)) return;
     x0 = canvas_round(x);
     y0 = canvas_round(y);
@@ -101,6 +123,34 @@ void yamd_canvas_fill(yamd_canvas *canvas, double x, double y, double w, double 
     y1 = canvas_round(y + h);
     if (x1 <= x0) x1 = x0 + 1; /* a sub-pixel rule still paints one column */
     if (y1 <= y0) y1 = y0 + 1;
+    /* Clip the rectangle once: a block surface is routinely taller than the
+     * viewport (a code block fills its whole height), and walking the part
+     * above or below the page for every pixel was milliseconds on D-L. */
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > canvas->width) x1 = canvas->width;
+    if (y1 > canvas->height) y1 = canvas->height;
+    if (x0 >= x1 || y0 >= y1) return;
+    if (color.a == 255u) {
+        uint32_t word = (uint32_t)color.r | ((uint32_t)color.g << 8) |
+                        ((uint32_t)color.b << 16) | ((uint32_t)color.a << 24);
+        for (py = y0; py < y1; py++) {
+            unsigned char *row = canvas->pixels + ((size_t)py * (size_t)canvas->width + (size_t)x0) * 4u;
+            int count = x1 - x0;
+            if (((uintptr_t)row & 3u) == 0) {
+                uint32_t *dst = (uint32_t *)(void *)row;
+                for (px = 0; px < count; px++) dst[px] = word;
+            } else {
+                for (px = 0; px < count; px++) {
+                    row[px * 4 + 0] = color.r;
+                    row[px * 4 + 1] = color.g;
+                    row[px * 4 + 2] = color.b;
+                    row[px * 4 + 3] = 255;
+                }
+            }
+        }
+        return;
+    }
     for (py = y0; py < y1; py++) {
         for (px = x0; px < x1; px++) canvas_blend(canvas, px, py, color, 255u);
     }

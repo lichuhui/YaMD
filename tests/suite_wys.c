@@ -19,6 +19,7 @@
 #include "shell/app.h"
 #include "shell/doc_view.h"
 #include "shell/ui_cui.h"
+#include "support/clock.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -3882,6 +3883,219 @@ static void case_ime_commit(void) {
     yamd_ui_destroy(ui);
 }
 
+static int compare_double(const void *a, const void *b) {
+    double x = *(const double *)a;
+    double y = *(const double *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static double percentile(const double *sorted, int n, double fraction) {
+    int index = (int)(fraction * (double)n);
+    if (index >= n) index = n - 1;
+    if (index < 0) index = 0;
+    return sorted[index];
+}
+
+/* TC-WYS-018: one key on the 10 MB document, through the same frame a window
+ * runs, ten thousand times (docs/05 NFR-PERF-011/014, docs/06 §6.5.5).
+ *
+ * The mix alternates typing, Backspace and left/right movement around a fixed
+ * point in the middle of D-L: every eight keys insert and delete two characters
+ * one position apart and return the caret, so the document and the caret end
+ * where they started while the edit path is exercised inside a paragraph, not
+ * on a block boundary. The clock
+ * half holds P50/P99/P99.9 to NFR-PERF-011; the structural half says the edit
+ * really happened and that no full parse or index rebuild occurred while it
+ * did - a timing number on a path that fell back to re-parsing 10 MB every key
+ * would be a different measurement, not a slower one. */
+#define WYS_EDIT_KEYS 10000
+#define WYS_EDIT_BUDGET_P50_MS 6.0
+#define WYS_EDIT_BUDGET_P99_MS 8.0
+#define WYS_EDIT_BUDGET_P999_MS 16.7
+#if defined(__SANITIZE_ADDRESS__)
+#define WYS_EDIT_TIMED 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define WYS_EDIT_TIMED 0
+#endif
+#endif
+#ifndef WYS_EDIT_TIMED
+#define WYS_EDIT_TIMED 1
+#endif
+
+#if WYS_EDIT_TIMED
+static int wys_edit_timing_enabled(void) {
+    const char *v = getenv("YAMD_TEST_TIMING");
+    return !(v && strcmp(v, "0") == 0);
+}
+#endif
+
+static unsigned long long wys_text_hash(const char *text, size_t len) {
+    unsigned long long h = 1469598103934665603ull;
+    size_t i;
+    for (i = 0; i < len; i++) {
+        h ^= (unsigned char)text[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void case_edit_latency(void) {
+    char dir[512], path[600];
+    const char *argv[8];
+    yamd_app app;
+    yamd_ui *ui;
+    double *samples;
+    double parse_before, index_before, total_before, sum = 0.0, p50, p99, p999;
+    size_t start_len, mid = 0;
+    unsigned rev_before;
+    unsigned long long hash_before;
+    char saved_mid_byte;
+    int i, keys = WYS_EDIT_KEYS, rc, blocks_before, laid;
+
+    if (yamd_test_temp_dir(dir, sizeof dir) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    snprintf(path, sizeof path, "%s/D-L.md", dir);
+    argv[0] = YAMD_DATASET_PATH;
+    argv[1] = "--kind";
+    argv[2] = "D-L";
+    argv[3] = "--seed";
+    argv[4] = "1";
+    argv[5] = "--out";
+    argv[6] = path;
+    argv[7] = NULL;
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK_INT(rc, 0);
+    if (rc != 0) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    YAMD_CHECK_INT(app.shell.render, 1);
+    ui = yamd_ui_create(1080, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    /* One frame to parse and index, then put the caret inside a paragraph near
+     * the middle and scroll it on screen. */
+    wys_frame_cmd(&app, ui);
+    {
+        const char *base = yamd_doc_text(&app.doc);
+        mid = app.doc.len / 2;
+        while (mid < app.doc.len && base[mid] != ' ') mid++;
+        if (mid >= app.doc.len) mid = app.doc.len / 2;
+    }
+    app.doc.caret = app.doc.anchor = mid;
+    {
+        double total = yamd_doc_view_total_height(&app.shell.view);
+        yamd_doc_view_scroll_to(&app.shell.view,
+                                total * (double)mid / (double)(app.doc.len ? app.doc.len : 1));
+        wys_frame_cmd(&app, ui);
+        {
+            double x = 0.0, y = 0.0, h = 0.0;
+            if (yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h) == 0)
+                yamd_doc_view_scroll_to(&app.shell.view, y - 200.0 > 0 ? y - 200.0 : 0.0);
+            wys_frame_cmd(&app, ui);
+        }
+    }
+    start_len = app.doc.len;
+    saved_mid_byte = yamd_doc_text(&app.doc)[mid];
+    rev_before = app.doc.revision;
+    total_before = yamd_doc_view_total_height(&app.shell.view);
+    hash_before = wys_text_hash(yamd_doc_text(&app.doc), start_len);
+    parse_before = yamd_doc_view_parse_ms(&app.shell.view);
+    index_before = yamd_doc_view_index_ms(&app.shell.view);
+    blocks_before = yamd_doc_view_block_count(&app.shell.view);
+    YAMD_CHECK(blocks_before > 50000);
+    YAMD_CHECK(parse_before > 0.0);
+
+    samples = (double *)malloc(sizeof *samples * (size_t)keys);
+    YAMD_CHECK(samples != NULL);
+    if (!samples) {
+        yamd_ui_destroy(ui);
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+#if !WYS_EDIT_TIMED
+    keys = 1000; /* sanitizer build: still walks the incremental path, no clock verdict */
+#else
+    if (!wys_edit_timing_enabled()) keys = 1000;
+#endif
+
+    for (i = 0; i < keys; i++) {
+        double t0;
+        switch (i % 8) {
+        case 0: yamd_ui_push_text(ui, "a"); break;
+        case 1: yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0); break;
+        case 2: yamd_ui_push_key(ui, YAMD_UI_KEY_RIGHT, 0, 0, 0); break;
+        case 3: yamd_ui_push_text(ui, "b"); break;
+        case 4: yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0); break;
+        case 5: yamd_ui_push_key(ui, YAMD_UI_KEY_LEFT, 0, 0, 0); break;
+        case 6: yamd_ui_push_key(ui, YAMD_UI_KEY_RIGHT, 0, 0, 0); break;
+        default: yamd_ui_push_key(ui, YAMD_UI_KEY_LEFT, 0, 0, 0); break;
+        }
+        t0 = yamd_clock_system();
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        samples[i] = (yamd_clock_system() - t0) * 1000.0;
+        sum += samples[i];
+    }
+
+    /* The keys landed: each eight-key cycle inserts and deletes two
+     * characters, so the document text and the laid-out height end exactly
+     * where they started, while the revision counter proves every edit ran.
+     * (The caret can drift a few bytes where left/right step over hidden
+     * markup, which is why the restored text is checked, not the offset.) */
+    YAMD_CHECK_INT((int)(app.doc.len - start_len), 0);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(app.doc.revision >= rev_before + (unsigned)keys / 2);
+    YAMD_CHECK(app.doc.caret > 0 && app.doc.caret < app.doc.len);
+    YAMD_CHECK_INT(yamd_doc_text(&app.doc)[mid], saved_mid_byte);
+    YAMD_CHECK(wys_text_hash(yamd_doc_text(&app.doc), app.doc.len) == hash_before);
+    YAMD_CHECK_NEAR(yamd_doc_view_total_height(&app.shell.view), total_before, 0.01);
+    /* No edit fell back to a full parse or a fresh index: the two one-shot
+     * timings are still the ones taken around the open frame. */
+    YAMD_CHECK(yamd_doc_view_parse_ms(&app.shell.view) == parse_before);
+    YAMD_CHECK(yamd_doc_view_index_ms(&app.shell.view) == index_before);
+    YAMD_CHECK_INT(yamd_doc_view_block_count(&app.shell.view), blocks_before);
+    laid = yamd_doc_view_laid_count(&app.shell.view);
+    YAMD_CHECK(laid > 0);
+    YAMD_CHECK(laid < 200);
+
+    qsort(samples, (size_t)keys, sizeof samples[0], compare_double);
+    p50 = percentile(samples, keys, 0.50);
+    p99 = percentile(samples, keys, 0.99);
+    p999 = percentile(samples, keys, 0.999);
+#if WYS_EDIT_TIMED
+    if (wys_edit_timing_enabled()) {
+        YAMD_CHECK(p50 <= WYS_EDIT_BUDGET_P50_MS);
+        YAMD_CHECK(p99 <= WYS_EDIT_BUDGET_P99_MS);
+        YAMD_CHECK(p999 <= WYS_EDIT_BUDGET_P999_MS);
+    } else {
+        yamd_test_note("shared-runner timing: the edit times above are measured, not judged");
+    }
+#else
+    yamd_test_note("sanitizer build: the edit times above are measured, not judged");
+#endif
+    yamd_test_note("D-L 1080x720: keys=%d blocks=%d laid=%d median=%.2f p99=%.2f p99.9=%.2f "
+                   "max=%.2f mean=%.2f ms",
+                   keys, blocks_before, laid, p50, p99, p999, samples[keys - 1],
+                   sum / (double)keys);
+
+    free(samples);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -3911,7 +4125,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-016", "输入法提交：经 cui_input_text 提交中文字符串，文档出现该文字、光标在其后、候选窗跟随光标", 3, case_ime_commit },
     { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
-    { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks }
+    { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },
+    { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

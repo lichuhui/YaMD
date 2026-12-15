@@ -947,6 +947,7 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     char **anchors = NULL;
     size_t i;
     if (!doc || !doc->root) return;
+    yamd_md_settle((yamd_md_document *)doc);
     g_tagfilter = doc->options.tagfilter;
     md_collect_headings(doc->root, &headings, &heading_count, &heading_cap);
     memset(&seen, 0, sizeof seen);

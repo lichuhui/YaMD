@@ -239,11 +239,25 @@ static int clipboard_paste(yamd_app *app) {
     return 1;
 }
 
+/* The rendered view's parse, but only when it describes the document as it is
+ * right now. Several events can arrive in one frame; the first edit makes the
+ * tree the frame started with stale, and a rule run on a stale tree would read
+ * wrong block ranges. A NULL answer asks the rule to parse for itself. */
+static struct yamd_md_document *rendered_md(yamd_app *app) {
+    const yamd_doc_view *view = &app->shell.view;
+    if (!app->shell.render || !view->md || !view->have_revision ||
+        view->source_revision != app->doc.revision)
+        return NULL;
+    return view->md;
+}
+
 /* The editor's route: every event the canvas can use is handled here, and
  * anything it declines falls through to CUI so menus and fields keep working
  * (docs/04 §4.3 step 2). */
 static int route_input(void *user, const yamd_ui_event *ev) {
     yamd_app *app = (yamd_app *)user;
+    /* Keep the parse current between queued events, not only between frames. */
+    if (app->shell.render) (void)yamd_doc_view_sync(&app->shell.view, &app->doc);
     switch (ev->kind) {
     case YAMD_UI_EVENT_KEY: {
         /* Shift turns every movement into an extension of the selection: the
@@ -339,7 +353,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                         append_table_row(app, bs, be))
                         yamd_app_title(app);
                 } else if (rc == 1) {
-                    int tr = yamd_edit_tab(&app->doc, ev->shift);
+                    int tr = yamd_edit_tab_md(&app->doc, ev->shift, rendered_md(app));
                     if (tr > 0) yamd_app_title(app);
                     else if (tr < 0) handled = 0;
                 }
@@ -373,11 +387,11 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             int changed;
             is_move = 0;
             if (ev->key == YAMD_UI_KEY_ENTER)
-                changed = yamd_edit_enter(&app->doc, ev->shift);
+                changed = yamd_edit_enter_md(&app->doc, ev->shift, rendered_md(app));
             else if (ev->key == YAMD_UI_KEY_BACKSPACE)
-                changed = yamd_edit_backspace(&app->doc);
+                changed = yamd_edit_backspace_md(&app->doc, rendered_md(app));
             else
-                changed = yamd_edit_delete(&app->doc);
+                changed = yamd_edit_delete_md(&app->doc, rendered_md(app));
             if (changed) yamd_app_title(app);
         } else {
             /* Anything else is the editor's (typing, Delete, Backspace,

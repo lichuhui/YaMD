@@ -44,6 +44,15 @@ typedef struct yamd_doc_view {
     const struct yamd_doc *doc;
     unsigned source_revision;
     int have_revision;
+    /* The edit serial of the document the parse and index match. A sync that
+     * sees exactly the next serial with an incremental edit patches the parse
+     * and the index instead of re-parsing ten megabytes. */
+    unsigned synced_edit_serial;
+    int synced_edit_valid;
+    /* The caret whose marker expansion is currently laid out: moving it off a
+     * block invalidates only the blocks involved, not the whole index. */
+    size_t expand_last_caret;
+    int expand_have_caret;
     struct yamd_md_document *md;
     struct yamd_lazy_doc *lazy;
     /* Borrowed; the view does not own the chain or the faces in it. */

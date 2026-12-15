@@ -68,6 +68,25 @@ int yamd_lazy_set_viewport(yamd_lazy_doc *doc, double viewport_height);
  * removes blocks, build a new one (the count and the order are fixed here). */
 int yamd_lazy_update(yamd_lazy_doc *doc);
 
+/* Applies one single-range edit to an existing index: `doc->md` has already
+ * been updated in place (`yamd_md_update`) for replacing [edit_start,
+ * edit_end_old) with the bytes now ending at `new_end`. Unchanged blocks keep
+ * their measured heights and boxes; only the re-parsed region is laid out
+ * again, and the suffix boxes have their source offsets shifted. Returns 0 on
+ * success, -1 when the index cannot be patched (the caller rebuilds). */
+int yamd_lazy_sync_edit(yamd_lazy_doc *doc, size_t edit_start, size_t edit_end_old,
+                        size_t new_end);
+
+/* Drops the cached box of one block (its height stays until it is measured
+ * again). Used when the marker-expansion state changes for the caret's block
+ * without rebuilding every other block's layout. */
+void yamd_lazy_invalidate_block(yamd_lazy_doc *doc, int index);
+
+/* Updates the marker-expansion state the next re-laid block is laid out with.
+ * The index owns a copy of the layout options; invalidated blocks must see the
+ * new caret, not the one from when the index was built. */
+void yamd_lazy_set_expand(yamd_lazy_doc *doc, size_t caret, int show);
+
 /* The scroll offset actually in effect, which is not always the one passed to
  * yamd_lazy_scroll: clamping moves it at the document's ends, and scroll
  * anchoring moves it when a block above the viewport is measured. */

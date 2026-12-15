@@ -12,20 +12,31 @@
 
 #include "core/doc.h"
 
+struct yamd_md_document;
+
 /* Enter (shift == 0) or Shift+Enter (shift != 0) in the rendered view.
  * Returns 1 when the document changed, 0 when it did not (including when the
  * caret moved to the next table cell). */
 int yamd_edit_enter(yamd_doc *doc, int shift);
+/* The same rules with a parse the caller already holds for this document (the
+ * rendered view's tree, kept up to date incrementally). On a 10 MB document
+ * re-parsing it for every Backspace or Enter is hundreds of milliseconds; the
+ * rule only needs the tree, so the view lends it. The tree is read-only here
+ * and must match `doc` before the key is applied. `md` may be NULL, which is
+ * the same as calling the parsing form. */
+int yamd_edit_enter_md(yamd_doc *doc, int shift, struct yamd_md_document *md);
 
 /* Backspace in the rendered view. Returns 1 when the document changed, 0 when
  * the key was consumed without changing it (an empty table cell). */
 int yamd_edit_backspace(yamd_doc *doc);
+int yamd_edit_backspace_md(yamd_doc *doc, struct yamd_md_document *md);
 
 /* Delete in the rendered view: the mirror image of Backspace (docs/03 §3.6.3).
  * At a block end it merges with the block after it; inside a list item it
  * merges the next item; inside a quote it joins the next quote line; inside a
  * table cell it never crosses the cell edge. Returns 1 when changed. */
 int yamd_edit_delete(yamd_doc *doc);
+int yamd_edit_delete_md(yamd_doc *doc, struct yamd_md_document *md);
 
 /* Tab (outdent == 0) or Shift+Tab (outdent != 0) in the rendered view
  * (docs/03 §3.6.2): list items indent/outdent a level (outermost Shift+Tab
@@ -35,6 +46,7 @@ int yamd_edit_delete(yamd_doc *doc);
  * is consumed with no edit, -1 when the caret is not in an editable block (the
  * caller may let the key move focus between widgets). */
 int yamd_edit_tab(yamd_doc *doc, int outdent);
+int yamd_edit_tab_md(yamd_doc *doc, int outdent, struct yamd_md_document *md);
 
 /* Toggles the task marker `[ ]`/`[x]` whose `[` byte is at `marker_start` in
  * one undo transaction; the caret is left where it was. Returns 1 when the

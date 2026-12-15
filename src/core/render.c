@@ -141,24 +141,28 @@ static double ren_draw_glyphs(render_ctx *ctx, const yamd_box *run, double ax,
         if (bytes <= 0) bytes = 1;
         next = yamd_grapheme_next(text, len, at);
         if (next <= at) next = at + (size_t)bytes;
-        if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
+        {
             const yamd_bitmap *bmp = NULL;
             yamd_bitmap coverage;
             double ox = 0.0, oy = 0.0;
             int owned = 0;
             if (ctx->options->glyph_cache) {
-                /* Cached: the outline is read once per (face, glyph, size). A
-                 * miss hands out the cache's own bitmap, which the canvas reads
-                 * from and nobody frees; NULL means the glyph has no ink. */
+                /* Cached: the outline is read once per (face, glyph, size), and
+                 * the code point to face/glyph walk is memoized in the cache
+                 * too. A miss hands out the cache's own bitmap, which the
+                 * canvas reads from and nobody frees; NULL means the glyph has
+                 * no ink (or no face covers it). */
                 yamd_glyph_slot slot;
-                if (yamd_glyph_cache_get(ctx->options->glyph_cache, face, gid, size * ctx->scale, 1,
-                                         &slot) == 0 &&
+                if (yamd_glyph_cache_get_char(ctx->options->glyph_cache, ctx->fonts, cp,
+                                              size * ctx->scale, 1, &slot) == 0 &&
                     slot.bitmap) {
                     bmp = slot.bitmap;
                     ox = slot.origin_x;
                     oy = slot.origin_y;
                 }
-            } else if (yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &ox, &oy) == 0) {
+            } else if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 &&
+                       face &&
+                       yamd_raster_glyph(face, gid, size * ctx->scale, 1, &coverage, &ox, &oy) == 0) {
                 bmp = &coverage;
                 owned = 1;
             }

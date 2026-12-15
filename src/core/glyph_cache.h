@@ -38,6 +38,7 @@ extern "C" {
 #endif
 
 struct yamd_face;
+struct yamd_font_chain;
 
 typedef struct yamd_glyph_cache yamd_glyph_cache;
 
@@ -63,6 +64,14 @@ typedef struct yamd_glyph_slot {
  * must not go back to the outline. Returns -1 on allocation failure. */
 int yamd_glyph_cache_get(yamd_glyph_cache *cache, const struct yamd_face *face, uint32_t gid,
                          double px_per_em, int pad, yamd_glyph_slot *slot);
+
+/* The same lookup starting from a code point: the chain's face/glyph lookup
+ * and the glyph table are both memoized for the duration of the cache, because
+ * a frame asks for the same hand of characters hundreds of times. Returns the
+ * same values as yamd_glyph_cache_get; a code point no face covers is a hit
+ * with a NULL bitmap. */
+int yamd_glyph_cache_get_char(yamd_glyph_cache *cache, const struct yamd_font_chain *fonts,
+                              uint32_t cp, double px_per_em, int pad, yamd_glyph_slot *slot);
 
 /* Counters, for the tests and the report: how many times the outline was read,
  * and how many bytes are held. */
