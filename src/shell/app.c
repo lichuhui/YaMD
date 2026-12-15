@@ -2,7 +2,9 @@
 #include "core/edit_rules.h"
 #include "core/format.h"
 #include "core/utf8.h"
+#include "core/version.h"
 #include "service/file.h"
+#include "service/image.h"
 #include "support/log.h"
 
 #include <stdio.h>
@@ -459,6 +461,20 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     switch (cmd) {
     case YAMD_CMD_NONE:
         return 1;
+    case YAMD_CMD_NEW:
+        /* A fresh untitled document: the old bytes and their undo history go.
+         * Asking about unsaved changes belongs to the document-closing flow in
+         * M5. */
+        if (!yamd_doc_set_text(&app->doc, "", 0)) return 0;
+        if (!yamd_doc_set_path(&app->doc, NULL)) return 0;
+        yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_UNDO:
+        if (yamd_doc_undo(&app->doc)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_REDO:
+        if (yamd_doc_redo(&app->doc)) yamd_app_title(app);
+        return 1;
     case YAMD_CMD_SAVE:
         if (!app->doc.path) {
             snprintf(app->message, sizeof app->message, "the document has no path yet");
@@ -514,6 +530,15 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 0;
         }
         return 1;
+    case YAMD_CMD_CHOOSE_CACHE_DIR:
+        /* The menu item asks for the folder picker; the shell builds the
+         * modal and reports the chosen directory as YAMD_CMD_SET_CACHE_DIR. */
+        app->shell.cache_picker_open = 1;
+        if (!yamd_image_cache_effective_dir(yamd_doc_view_image_cache(&app->shell.view),
+                                            app->shell.cache_picker_start,
+                                            sizeof app->shell.cache_picker_start))
+            app->shell.cache_picker_start[0] = '\0';
+        return 1;
     case YAMD_CMD_SET_CACHE_DIR:
         if (!app->shell.pending_cache_dir[0]) return 0;
         snprintf(app->settings.cache_dir, sizeof app->settings.cache_dir, "%s",
@@ -528,6 +553,9 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         /* The same canvas, two ways of drawing it: the Markdown source as
          * plain text, or the document laid out and painted. */
         app->shell.render = !app->shell.render;
+        return 1;
+    case YAMD_CMD_ABOUT:
+        snprintf(app->message, sizeof app->message, "%s", yamd_version_line());
         return 1;
     case YAMD_CMD_EXIT:
         app->quit = 1;

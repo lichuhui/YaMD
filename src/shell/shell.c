@@ -1,5 +1,7 @@
 #include "shell/shell.h"
 #include "service/image.h"
+#include "core/cmd.h"
+#include "core/md.h"
 #include "core/text_util.h"
 
 #include <cui/cui.h>
@@ -86,7 +88,9 @@ static const struct {
     yamd_shell_command command;
 } k_shortcuts[] = {
     { CUI_MOD_PRIMARY, CUI_KEY_S, YAMD_CMD_SAVE },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_S, YAMD_CMD_SAVE_AS },
+    { CUI_MOD_PRIMARY, CUI_KEY_Z, YAMD_CMD_UNDO },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_Z, YAMD_CMD_REDO },
+    { CUI_MOD_PRIMARY, CUI_KEY_Y, YAMD_CMD_REDO },
     { CUI_MOD_PRIMARY, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
     { CUI_MOD_PRIMARY, CUI_KEY_C, YAMD_CMD_COPY },
     { CUI_MOD_PRIMARY, CUI_KEY_X, YAMD_CMD_CUT },
@@ -117,6 +121,12 @@ static int shell_wants_key(void *user, const yamd_ui_event *ev) {
     int mods;
     (void)user;
     if (!ev || ev->kind != YAMD_UI_EVENT_KEY) return 1;
+    /* The menu bar's own keys are CUI's: F10 focuses it, and Alt is how a
+     * mnemonic opens a menu. Leaving them with the canvas would put them in
+     * the queue after the menu bar was already built for the frame, where
+     * CUI's per-frame key state is cleared before the next build. */
+    if (ev->raw == (int)CUI_KEY_F10) return 0;
+    if (ev->alt) return 0;
     mods = (ev->ctrl ? CUI_MOD_CTRL : 0) | (ev->shift ? CUI_MOD_SHIFT : 0) |
            (ev->alt ? CUI_MOD_ALT : 0) | (ev->super ? CUI_MOD_SUPER : 0);
     for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
@@ -137,9 +147,6 @@ static yamd_shell_command take_shortcut(yamd_ui *ui) {
     return YAMD_CMD_NONE;
 }
 
-/* The menu bar from docs/03 §3.7: the M0 slice is File, Edit, View and Help.
- * The full command table arrives in M10 (docs/06 §6.5.11), which builds these
- * same menus from it. */
 /* Paste is greyed when there is nothing to paste: asking the clipboard is a
  * platform call, cheap on the window's cache and free on a headless adapter. */
 static int has_clipboard(const yamd_ui *ui) {
@@ -147,85 +154,136 @@ static int has_clipboard(const yamd_ui *ui) {
     return text && text[0] != '\0';
 }
 
+static int cmd_disabled(const yamd_ui *ui, const yamd_doc *doc, const yamd_cmd_entry *entry) {
+    switch (entry->avail) {
+    case YAMD_CMD_AVAIL_ALWAYS: return 0;
+    case YAMD_CMD_AVAIL_PATH: return doc->path == NULL;
+    case YAMD_CMD_AVAIL_SELECTION: return !yamd_doc_has_selection(doc);
+    case YAMD_CMD_AVAIL_CLIPBOARD: return !has_clipboard(ui);
+    case YAMD_CMD_AVAIL_UNDO: return !yamd_doc_can_undo(doc);
+    case YAMD_CMD_AVAIL_REDO: return !yamd_doc_can_redo(doc);
+    case YAMD_CMD_AVAIL_LATER: return 1;
+    default: return 1;
+    }
+}
+
+static int cmd_checked(yamd_shell *shell, const yamd_cmd_entry *entry) {
+    switch (entry->checked) {
+    case YAMD_CMD_CHECK_SOURCE_MODE: return shell->render == 0;
+    case YAMD_CMD_CHECK_DARK_MODE: return shell->dark != 0;
+    case YAMD_CMD_CHECK_REMOTE_IMAGES:
+        return yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&shell->view));
+    case YAMD_CMD_CHECK_NONE:
+    default: return 0;
+    }
+}
+
+/* One menu item from a command-table row. The item's label, shortcut text,
+ * enabled state and check mark all come from the row; the caller chooses what
+ * to do with the returned true. */
+static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
+                          const yamd_doc *doc, const yamd_cmd_entry *entry) {
+    cui_menu_item_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.shortcut = entry->shortcut;
+    opts.disabled = cmd_disabled(ui, doc, entry) != 0;
+    opts.checked = cmd_checked(shell, entry) != 0;
+    return cui_menu_item_ex(ctx, entry->label, &opts) ? 1 : 0;
+}
+
+/* The menu bar from docs/03 §3.7, generated from the command table (docs/04
+ * §4.6): adding a row to the table adds its item here and its context-menu
+ * entry below without a second place to keep in step. */
 static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+    static const struct {
+        yamd_cmd_menu menu;
+        const char *label;
+    } k_menus[] = {
+        { YAMD_CMD_MENU_FILE, "File" },
+        { YAMD_CMD_MENU_EDIT, "Edit" },
+        { YAMD_CMD_MENU_VIEW, "View" },
+        { YAMD_CMD_MENU_FORMAT, "Format" },
+        { YAMD_CMD_MENU_HELP, "Help" }
+    };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_shell_command chosen = YAMD_CMD_NONE;
+    size_t m, i;
 
     cui_menu_bar_begin(ctx, "menubar", NULL);
-    if (cui_menu_bar_menu_begin(ctx, "File", NULL)) {
-        if (cui_menu_item_ex(ctx, "New", NULL)) chosen = YAMD_CMD_NEW;
-        if (cui_menu_item_ex(ctx, "Open...", NULL)) chosen = YAMD_CMD_OPEN;
-        if (cui_menu_item(ctx, "Save", .shortcut = "Ctrl+S", .disabled = doc->path == NULL))
-            chosen = YAMD_CMD_SAVE;
-        if (cui_menu_item(ctx, "Save As...", .shortcut = "Ctrl+Shift+S")) chosen = YAMD_CMD_SAVE_AS;
-        cui_menu_separator(ctx);
-        if (cui_menu_item_ex(ctx, "Exit", NULL)) chosen = YAMD_CMD_EXIT;
-        cui_menu_bar_menu_end(ctx);
-    }
-    if (cui_menu_bar_menu_begin(ctx, "Edit", NULL)) {
-        if (cui_menu_item(ctx, "Undo", .shortcut = "Ctrl+Z", .disabled = true)) chosen = YAMD_CMD_UNDO;
-        if (cui_menu_item(ctx, "Redo", .shortcut = "Ctrl+Y", .disabled = true)) chosen = YAMD_CMD_REDO;
-        cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Cut", .shortcut = "Ctrl+X",
-                          .disabled = !yamd_doc_has_selection(doc)))
-            chosen = YAMD_CMD_CUT;
-        if (cui_menu_item(ctx, "Copy", .shortcut = "Ctrl+C",
-                          .disabled = !yamd_doc_has_selection(doc)))
-            chosen = YAMD_CMD_COPY;
-        if (cui_menu_item(ctx, "Paste", .shortcut = "Ctrl+V", .disabled = !has_clipboard(ui)))
-            chosen = YAMD_CMD_PASTE;
-        cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Find...", .shortcut = "Ctrl+F")) chosen = YAMD_CMD_FIND;
-        cui_menu_bar_menu_end(ctx);
-    }
-    if (cui_menu_bar_menu_begin(ctx, "View", NULL)) {
-        if (cui_menu_item(ctx, "Source mode", .shortcut = "Ctrl+/", .checked = shell->render == 0))
-            chosen = YAMD_CMD_SOURCE_MODE;
-        if (cui_menu_item(ctx, "Dark mode", .checked = shell->dark != 0)) chosen = YAMD_CMD_TOGGLE_DARK;
-        cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Remote images",
-                          .checked = yamd_image_cache_remote_allowed(
-                              yamd_doc_view_image_cache(&shell->view))))
-            chosen = YAMD_CMD_TOGGLE_REMOTE_IMAGES;
-        if (cui_menu_item_ex(ctx, "Image cache folder...", NULL)) {
-            shell->cache_picker_open = 1;
-            if (!yamd_image_cache_effective_dir(yamd_doc_view_image_cache(&shell->view),
-                                                shell->cache_picker_start,
-                                                sizeof shell->cache_picker_start))
-                shell->cache_picker_start[0] = '\0';
+    for (m = 0; m < sizeof k_menus / sizeof k_menus[0]; m++) {
+        int last_group = 0;
+        if (!cui_menu_bar_menu_begin(ctx, k_menus[m].label, NULL)) continue;
+        for (i = 0; i < yamd_cmd_table_count; i++) {
+            const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+            if (!(entry->place & YAMD_CMD_IN_MENU) || entry->menu != k_menus[m].menu) continue;
+            if (last_group != 0 && entry->group != last_group) cui_menu_separator(ctx);
+            last_group = entry->group;
+            if (build_cmd_item(ctx, shell, ui, doc, entry)) chosen = entry->id;
         }
-        cui_menu_bar_menu_end(ctx);
-    }
-    if (cui_menu_bar_menu_begin(ctx, "Format", NULL)) {
-        if (cui_menu_item(ctx, "Bold", .shortcut = "Ctrl+B")) chosen = YAMD_CMD_BOLD;
-        if (cui_menu_item(ctx, "Italic", .shortcut = "Ctrl+I")) chosen = YAMD_CMD_ITALIC;
-        if (cui_menu_item(ctx, "Inline Code", .shortcut = "Ctrl+Shift+`")) chosen = YAMD_CMD_CODE;
-#if defined(__APPLE__)
-        if (cui_menu_item(ctx, "Strikethrough", .shortcut = "Ctrl+Shift+`"))
-            chosen = YAMD_CMD_STRIKE;
-#else
-        if (cui_menu_item(ctx, "Strikethrough", .shortcut = "Alt+Shift+5"))
-            chosen = YAMD_CMD_STRIKE;
-#endif
-        cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Link", .shortcut = "Ctrl+K")) chosen = YAMD_CMD_LINK;
-        cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Heading 1", .shortcut = "Ctrl+1")) chosen = YAMD_CMD_HEADING_1;
-        if (cui_menu_item(ctx, "Heading 2", .shortcut = "Ctrl+2")) chosen = YAMD_CMD_HEADING_2;
-        if (cui_menu_item(ctx, "Heading 3", .shortcut = "Ctrl+3")) chosen = YAMD_CMD_HEADING_3;
-        if (cui_menu_item(ctx, "Heading 4", .shortcut = "Ctrl+4")) chosen = YAMD_CMD_HEADING_4;
-        if (cui_menu_item(ctx, "Heading 5", .shortcut = "Ctrl+5")) chosen = YAMD_CMD_HEADING_5;
-        if (cui_menu_item(ctx, "Heading 6", .shortcut = "Ctrl+6")) chosen = YAMD_CMD_HEADING_6;
-        cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Paragraph", .shortcut = "Ctrl+0")) chosen = YAMD_CMD_PARAGRAPH;
-        cui_menu_bar_menu_end(ctx);
-    }
-    if (cui_menu_bar_menu_begin(ctx, "Help", NULL)) {
-        if (cui_menu_item_ex(ctx, "About YaMD", NULL)) chosen = YAMD_CMD_ABOUT;
         cui_menu_bar_menu_end(ctx);
     }
     cui_menu_bar_end(ctx);
     return chosen;
+}
+
+/* The right-click menu for the block kind remembered at the last right click:
+ * the same command rows, filtered to the ones that can act on that block. */
+static yamd_shell_command build_context_menu(yamd_shell *shell, yamd_ui *ui,
+                                             const yamd_doc *doc) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_shell_command chosen = YAMD_CMD_NONE;
+    int any = 0, last_group = 0;
+    size_t i;
+    if (!cui_context_menu_begin(ctx, "editor-context")) return YAMD_CMD_NONE;
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+        if (!yamd_cmd_in_context(entry, shell->context_kind)) continue;
+        if (any && entry->group != last_group) cui_menu_separator(ctx);
+        any = 1;
+        last_group = entry->group;
+        if (build_cmd_item(ctx, shell, ui, doc, entry)) chosen = entry->id;
+    }
+    cui_context_menu_end(ctx);
+    return chosen;
+}
+
+/* Which context-menu capabilities the block holding `offset` offers. The
+ * parse is one-off on a right click, not a per-frame cost. */
+static yamd_cmd_context shell_context_kind(const yamd_doc *doc, size_t offset) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    yamd_cmd_context kind = YAMD_CMD_CTX_TEXT;
+    int lo = 0, hi, count;
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    md = yamd_md_parse(yamd_doc_text(doc), doc->len, &options);
+    if (!md) return kind;
+    count = yamd_md_block_count(md);
+    hi = count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        size_t s = 0, e = 0;
+        const yamd_md_node *node = yamd_md_block_at(md, mid, &s, &e);
+        if (!node) break;
+        if (offset < s) {
+            hi = mid;
+        } else if (offset >= e && mid + 1 < count) {
+            lo = mid + 1;
+        } else {
+            switch (node->type) {
+            case YAMD_MD_PARAGRAPH:
+            case YAMD_MD_HEADING: kind = YAMD_CMD_CTX_TEXT; break;
+            case YAMD_MD_LIST:
+            case YAMD_MD_BLOCK_QUOTE:
+            case YAMD_MD_TABLE: kind = YAMD_CMD_CTX_INLINE; break;
+            default: kind = YAMD_CMD_CTX_CLIP; break;
+            }
+            break;
+        }
+    }
+    yamd_md_free(md);
+    return kind;
 }
 
 /* One tab, for the document that is open. Several documents and their closing
@@ -332,6 +390,41 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * press, and the route decides whether it was the canvas's business
      * (docs/04 §4.3, TC-SHELL-009). */
     canvas_id = (uint32_t)cui_last_id(ctx);
+    /* A right click on the document opens the context menu for the block
+     * under the pointer, generated from the command table. The menu has to be
+     * entered right after the canvas so CUI anchors its popup there, and the
+     * block kind is remembered while the popup stays open across frames. */
+    {
+        double rx = (double)canvas.mouse.x;
+        double ry = (double)canvas.mouse.y;
+        if (cui_mouse_clicked(ctx, CUI_MOUSE_RIGHT) && shell->canvas_w > 0.0f &&
+            shell->canvas_h > 0.0f && rx >= 0.0 && ry >= 0.0 &&
+            rx < (double)shell->canvas_w && ry < (double)shell->canvas_h) {
+            size_t offset = 0;
+            int hit = shell->render
+                          ? yamd_doc_view_hit(&shell->view, rx,
+                                              ry + yamd_doc_view_scroll_y(&shell->view), &offset)
+                          : yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)rx, (float)ry,
+                                            &offset);
+            if (hit == 0) {
+                size_t s = 0, e = 0;
+                shell->context_offset = offset;
+                shell->context_kind = shell_context_kind(frame->doc, offset);
+                /* Right clicking outside the selection moves the caret there;
+                 * inside it the selection stays, so Copy/Cut act on it. */
+                if (!yamd_doc_selection(frame->doc, &s, &e) || offset < s || offset > e) {
+                    shell->click_offset = offset;
+                    shell->click_anchor = offset;
+                    shell->click_pending = 1;
+                    shell->click_set_anchor = 1;
+                }
+            }
+        }
+        if (shell->context_kind != 0) {
+            yamd_shell_command context_cmd = build_context_menu(shell, ui, frame->doc);
+            if (context_cmd != YAMD_CMD_NONE) chosen = context_cmd;
+        }
+    }
     /* The accelerators have to reach CUI's key state, so the capture is told
      * which keys are not the canvas's before it takes any. */
     yamd_ui_set_key_filter(ui, shell_wants_key, shell);

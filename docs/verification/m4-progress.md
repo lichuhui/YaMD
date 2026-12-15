@@ -1,10 +1,10 @@
 # M4 所见即所得编辑：进度与验证
 
-> 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4、7、8、11、12 完成；循环 5、6、9、10 已落地**——
+> 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4、7、8、11、12、18 完成；循环 5、6、9、10 已落地**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令、渲染态回车/退格/Delete 规则表、列表缩进与段落/代码块 Tab、
-> 任务复选框渲染与点击切换已落地；输入法、菜单命令表、编辑延迟与模糊测试仍待做。
-> 最近更新：2026-12-15（第五十七轮：任务复选框渲染与点击切换，TC-WYS-011）。
+> 任务复选框渲染与点击切换、命令表生成菜单栏与右键菜单已落地；输入法、编辑延迟与模糊测试仍待做。
+> 最近更新：2026-12-15（第五十八轮：命令表、菜单栏与右键菜单遍历，TC-WYS-017）。
 
 ## 路线
 
@@ -39,6 +39,7 @@
 | 53 | 5-11 的开头 | 图片解码栈全部内置并三平台一致：libwebp 1.6.0（WebP）、libavif 1.4.2 + dav1d 1.5.5（AVIF）、libjpeg-turbo 3.2.1（JPEG）、Wuffs 0.3.6（PNG）、resvg 0.51.0（SVG）；第三方源码、版本、许可证与构建目标集中在 `third_party/`，各库单独静态编译并隔离警告 | 不再依赖 Windows WIC；Linux/macOS 也能读 WebP/AVIF/JPEG/PNG/SVG |
 | 54 | 循环 7/8 | 渲染态回车规则表（段落拆分/末尾、标题、列表项末尾/中间/空项/带子列表、任务项、引用、代码块缩进、数学/图表块、表格换行与新增行）与退格规则表（段落与标题行首合并、标题并入上段失样式、列表项行首去标记、引用行首去 `>`、空行内样式成对删除、表格单元格边界）；每条规则一次撤销事务 | 渲染态回车换行、拆分段落/列表/引用，退格合并段落、去掉列表/引用标记，表格里不会退穿单元格 |
 | 55 | 循环 11 + Delete | Delete 对称规则（段落/标题行尾并下一块、标题被并入失 `#`、列表项并下一项、引用行尾并下一行引用、空行内样式、表格单元格内只删本格）；Tab/Shift+Tab（列表项按自身 padding 增/减一级、最外层变段落、段落与标题插制表符、代码块两空格缩进与当前行去缩进） | 行尾 Delete 合并下一块，列表 Tab 增缩进、Shift+Tab 减缩进，代码块与段落 Tab 生效 |
+| 58 | 循环 18 | `core/cmd` 命令表成为菜单栏与右键菜单的唯一来源：每个命令带标签、快捷键标签、可用条件、选中条件、菜单分组与右键适用块类型；右键菜单随段落/表格/代码块变化；Undo/Redo/New/About 接入命令执行，后续里程碑项灰显 | 菜单栏和右键菜单每个命令都执行对应操作，经菜单触发与直接发命令结果一致 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -68,6 +69,7 @@
 | `service/image` + `doc_view`（本地图片与远程缓存） | **本地图片**：`yamd_image_cache` 回答 `image_size`（PNG 头，尺寸在像素前确定）与 `image_pixels`（`yamd_png_decode`）；相对路径按文档目录解析（`doc_view_sync` 从 `doc->path` 取目录传给缓存），缺失/非 PNG 返回不可用并让布局回退 alt 标签。**远程图片**：`yamd_image_cache_set_remote` 默认关闭；应用层确认后开启。远程地址先经 `yamd_image_cache_png_url` 换成能返回 PNG 的地址（shields.io 追加/替换 `.png` 并保留查询，GitHub Actions `.../actions/workflows/<wf>/badge.svg` 映射到 `https://img.shields.io/github/actions/workflow/status/<owner>/<repo>/<wf>.png`），由 WinHTTP 下载一次（4 MB 上限、环境代理、超时 3/5 秒），验证为 PNG 后写入 `cache/images/<fnv64>.png`；同一地址后续先读这个本地文件，缓存命中不再联网；读取/解码与本地图片同一条路径。`doc_view` 把两个回调接进布局与渲染，应用 `yamd_app_init` 对打开窗口启用远程缓存 |
 | `service/settings` + 菜单 + 更多格式 | **设置文件**：`config.jsonc` 在每用户配置目录（Windows `%APPDATA%/YaMD/config.jsonc`，其他 `$XDG_CONFIG_HOME/yamd/config.jsonc` 或 `~/.config/yamd/config.jsonc`，可用 `YAMD_CONFIG` 覆盖）；`yamd_settings_load` 解析 JSONC 子集（`//` 与 `/* */` 注释、尾逗号、未知键跳过、字符串转义与 `\uXXXX`），`yamd_settings_save` 用临时文件替换写出；键 `remote_images`（默认 true，`false` 关闭远程下载）与 `image_cache_dir`（空=内置 `%LOCALAPPDATA%/YaMD/cache/images`；`~`、`%VAR%`/`$VAR` 展开；相对路径按配置文件目录解析）。**应用接入**：`yamd_app_init` 先取默认值，`yamd_app_start` 读配置并把开关/目录应用到 `doc_view`；`View` 菜单的 `Remote images` 复选框与 `Image cache folder...`（`cui_file_picker` 模态选目录）分别发 `YAMD_CMD_TOGGLE_REMOTE_IMAGES` / `YAMD_CMD_SET_CACHE_DIR`，改完立即生效并保存配置。**更多格式**：`service/image` 用 `stb_image` 的私有静态副本（只编 JPEG/GIF/BMP/TGA）探测头部与解码 RGBA，PNG 仍走自研 `core/png`；缓存文件统一为 `cache/images/<fnv64>.img` |
 | `service/image_wic` + `service/image_svg`（WebP/AVIF/SVG） | **WebP/AVIF**：`image_is_webp` 认 `RIFF....WEBP`，`image_is_avif` 扫描 `ftyp` 盒的 major/compatible brand（`avif`/`avis`）；`image_wic.c` 用 WIC（`CLSID_WICImagingFactory` + `IWICStream::InitializeFromMemory` + `IWICFormatConverter` 转 `32bppRGBA`）探测头部和取 RGBA；非 Windows 上返回不可用。**SVG**：`image_is_svg` 跳过 BOM/XML 声明/注释/DOCTYPE 后认 `<svg`；`image_svg.c` 用 `third_party/nanosvg`（`NANOSVG_IMPLEMENTATION` / `NANOSVGRAST_IMPLEMENTATION`）解析并 `nsvgRasterize` 成非预乘 RGBA；尺寸上限 4096×4096、总像素 ≤16M；只支持基本图形与路径（文本/滤镜/脚本不在子集内，FR-IMG-009 / docs/06 §6.5.7）。**缓存**：两者都走同一个 `image_probe_ok` / `image_decode_pixels` 分流与 `<hash>.img` 本地缓存，远程 SVG/WebP 经伪造 fetcher 测试验证缓存命中；远程徽章仍优先映射为 shields/GitHub 的 PNG 地址。 |
+| `core/cmd` + `shell` + `app`（命令表、菜单栏与右键菜单，循环 18） | **菜单由表生成**：`src/core/cmd.c` 的 `yamd_cmd_table` 一行一个命令（编号、标签、快捷键标签、菜单、菜单内分组、可用条件、选中条件、右键块类型掩码）。`shell.c` 的菜单栏按 File/Edit/View/Format/Help 逐菜单遍历表项，分组变化插分隔线；右键菜单在 canvas 之后紧接着构建（CUI 以 `last_id` 为锚点），按右击处源码块解析出的上下文过滤（段落/标题给行内样式+标题+剪贴板，表格/列表/引用给行内样式+链接+剪贴板，代码块等只给剪贴板）。可用条件统一在 `cmd_disabled` 判定（无路径的 Save、无选区的 Cut/Copy、空剪贴板的 Paste、无历史的 Undo/Redo 置灰；Open/Save As/Find 标为后续里程碑，灰显不可选），选中条件由 `cmd_checked` 决定。右键落在选区外时把光标移到落点、落在选区内保留选区；上下文类型记在 `shell->context_offset/context_kind` 供跨帧弹出菜单使用。`app.c` 补齐 New（清空文档与路径）、Undo/Redo（Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y）、About（版本行）、`CHOOSE_CACHE_DIR`（打开缓存目录选择器），并把图片缓存菜单项从直接改 shell 状态改为发命令。`shell_wants_key` 把 F10 与 Alt 组合留给 CUI，否则菜单栏在构建之后才收到按键，而 CUI 的按键状态在帧末清空。**遍历测试** `TC-WYS-017`/`017b`/`017c` 用真实入口驱动：F10→右→下→回车/右键→下→回车，按表顺序算出菜单项序号，逐项选中并执行，与应用直接执行同一命令的快照（文本、光标、选区、修改位、开关、设置、剪贴板、标题、消息、选择器状态）逐字段对比；同时断言各命令自身的可见操作、Undo/Redo 快捷键、右键只移动选区外光标、右键菜单末项验证按块过滤。 |
 | `model` | 每个块一张扁平的原子序列，三种原子：`TEXT`（一段同样式的文字，光标能停）、`MARK`（源码标记，渲染态隐藏、展开态减淡）、`WIDGET`（图片、公式、脚注引用、数学块、图表、分隔线、任务复选框；光标不能停在内部，可整体选中）。**标记由"父子范围差"得到**：容器的 range 减子节点的 range，剩下的字节就是它自己的标记——所以模型不需要知道定界符长什么样，`**bold**` 的两颗星是 STRONG [0,8) 与 TEXT [2,6) 之间的两段。原子的 `text` 是渲染态要显示的字，`text_len` 单独给（`a\*b` 覆盖 4 字节、显示 3 个字符），`style` 是继承下来的 `YAMD_FONT_*` 位，`node` 指向来源节点（展开集合按节点 id 查）。`yamd_atoms_cover` 是覆盖判据本身，`yamd_model_check` 只负责把它套到每个顶层块上 |
 
 需要写清的三处特例（都在 `model.c` 的注释里）：
@@ -93,6 +95,7 @@
 | TC-SHELL-015 | 17 | **源码视图的上下与点击**。40 段"aaaa/bb/ccccc/dd"（够长能滚）：下键到短行夹到行尾（列 3→2）、再下一行回到列 3（**记的是目标列，不是夹过的列**）、到最下一行再上键三次回到起始字节；第一行再上键不动；按一次右键（列 4）之后下键，落到第 3 行的**第 4 列**（旧目标列会停在 3）；点击按量出来的位置落在第 3 行第 3 列；点在一行右侧得到**行尾**（不是换行符之后）；滚动一档后同样的一行变成文档第 5 行，点击仍落在第 5 行第 3 列（忘了加滚动偏移就会差三行） |
 | TC-SHELL-016 | 14 | **渲染视图的上下走路由**。三段各一行的段落：下键从第一段到第二段首字节、再下键到第三段、上键两次回到原处，且 y 增加了、x 不变；**只有一张图的段落没有 run**，下键仍然跨得过去（落在块首字节），不会卡在图片上方 |
 | TC-WYS-023 | 11 | **光标上屏**。文档里没有字体（没有字形），所以那一行的墨点只可能是光标：读回窗口像素，那一行的第一个非背景像素正好在光标 x 上、宽 2 点，左边 6 点是背景；并且偏移 2（第一段）与偏移 5（第二段）不在同一行——只看列的实现会把两个光标画在同一行上 |
+| TC-WYS-017 | 854 | **命令入口（3 例）**。`017` 遍历菜单栏 5 个菜单的全部 28 行：F10 聚焦、方向键选菜单、Down 开菜单、Down 选第 n 项、Enter 触发；除 3 个后续里程碑灰显项（选中无命令、文档不变）外，每个菜单项选中的命令 id 与表中一致，执行后与全新 app 直接 `yamd_app_command(id)` 的 18 项快照逐字段相同；同时断言 New/Undo/Redo/About/ChooseCacheDir/Dark/Source/Remote/Save 各自的实际效果及 Ctrl+Z、Ctrl+Shift+Z 快捷键。`017b` 对段落右键菜单的 15 个适用项重复同样的真实右键→Down→Enter 遍历与直接执行对比。`017c` 验证代码块右键菜单只有 Cut/Copy/Paste 且最后一项是 Paste（复制到选中的 `code`）、表格行内菜单最后一项是 Link（无标题/Paragraph），以及右键选区外移动光标、选区内保留选区 |
 
 ## 变异
 
@@ -770,10 +773,11 @@ build/bin/yamd_tests --filter TC-CFG-002    # 31 条断言（应用启动加载�
 build/bin/yamd_tests --filter TC-IMG-007    # 57 条断言（WebP/AVIF/SVG 解码与远程 SVG/WebP 缓存）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 198 例 / 11850 断言
+build/bin/yamd_tests                        # 201 例 / 12704 断言
 build/bin/yamd_tests --filter TC-WYS-007b   # 49 条断言（Delete 对称规则）
 build/bin/yamd_tests --filter TC-WYS-010    # 93 条断言（Tab 与缩进、有序嵌套与两位数往返）
 build/bin/yamd_tests --filter TC-WYS-011    # 25 条断言（任务复选框点击切换与撤销）
+build/bin/yamd_tests --filter TC-WYS-017    # 854 条断言（3 例：菜单栏、右键段落、右键块类型）
 build/bin/yamd_tests --filter TC-WYS-006    # 102 条断言（回车规则表）
 build/bin/yamd_tests --filter TC-WYS-007    # 58 条断言（退格规则表）
 cd build && ctest -E yamd_bench_gate        # 6/6
@@ -798,9 +802,10 @@ python tools/mutate/mutate33.py       # 9 条，居中容器与图片 alt 占位
 python tools/mutate/mutate34.py       # 12 条，本地图片与远程图片缓存
 python tools/mutate/mutate35.py       # 12 条，图片设置与更多格式
 python tools/mutate/mutate36.py       # 8 条，WebP/AVIF/SVG 解码
+python tools/mutate/mutate42.py       # 14 条，命令表、菜单栏与右键菜单
 ```
 
-变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate36.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
+变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate42.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
 
 TC-WYS-034、TC-REN-003（第四十五轮，12 条变异全部命中）：`mutate29.py`
 
@@ -1094,3 +1099,32 @@ Tab/Shift+Tab（`yamd_edit_tab`，TC-WYS-010 57 条断言）：列表项 Tab 按
 | 切换固定改字节 0 而非命中标记 | 红（011：未找到 `[` 字节） |
 | 布局里勾选状态恒为 0 | 红（011：框体状态） |
 | 勾选时内块判断恒假 | 红（011：中心像素未变化） |
+
+第五十八轮落地 M4 循环 18（TC-WYS-017，3 个用例共 854 条断言）：菜单栏与右键菜单改为从命令表生成，并逐项遍历验证。
+
+- **命令表**：新增 `src/core/cmd.c/.h`。每行是 `yamd_cmd_entry`：命令编号、菜单标签、快捷键标签（Mac 删除线单独处理）、所属菜单、菜单内分组（变组插分隔线）、可用条件（总是/有路径/有选区/有剪贴板/可撤销/可重做/后续里程碑）、选中条件（源码模式/深色模式/远程图片）与右键块类型掩码。`yamd_cmd_in_context` 是右键过滤的纯函数。
+- **菜单栏与右键菜单**：`shell.c` 的两个 builder 都只遍历 `yamd_cmd_table`，不另存一份菜单清单；`cmd_disabled`/`cmd_checked` 统一算置灰与勾选。右键菜单紧跟在 canvas 之后构建（CUI 用上一个 id 作弹出锚点），右击处按 Markdown 顶层块类型分类为 TEXT/INLINE/CLIP，并记住 `context_offset/context_kind` 跨帧生成同一份菜单；右击在选区外时移动光标，在选区内保留选区。
+- **命令补齐**：`app.c` 实现 `NEW`（清空文本、清路径、复位标题）、`UNDO`/`REDO`（接 `yamd_doc_undo/redo` 并更新标题）、`ABOUT`（版本行）、`CHOOSE_CACHE_DIR`（打开目录选择器，确认后仍由 `SET_CACHE_DIR` 落设置）；`k_shortcuts` 新增 Ctrl+Z、Ctrl+Shift+Z、Ctrl+Y，移除尚未实现的 Save As 快捷键；Open/Save As/Find 在表中标为后续里程碑，菜单里灰显不可选。`shell_wants_key` 把 F10 与 Alt 组合放回 CUI：菜单栏要在本帧构建时读到按键，若被画布捕获后经队列回到 CUI，会在帧末清空而永远读不到。
+- **测试**：TC-WYS-017 遍历菜单栏 5 个菜单的全部 28 项（3 项后续里程碑验证选中无命令）；每个可执行项用 F10→Right→Down→Down×n→Enter 的真实路径触发，执行后与全新 app 直接调用 `yamd_app_command(id)` 的完整快照对比；另断言 New/Undo/Redo/About/ChooseCacheDir/Dark/Source/Remote/Save 的实际效果与 Ctrl+Z/Ctrl+Shift+Z 快捷键。TC-WYS-017b 对段落右键菜单 15 项做真实右键→Down→Enter 遍历并对比直接执行。TC-WYS-017c 验证代码块右键菜单只有 Cut/Copy/Paste（末项为 Paste 且复制选中 `code`）、表格行内菜单末项为 Link（无标题/Paragraph），以及右击移动/保留光标与选区。
+- **菜单遍历的坑**：CUI 菜单高亮在键盘打开时为 0，而右键菜单从 -1 开始——前者按项序号按 Down，后者要按序号+1 次；用 `Up` 从 -1 落到 menu 的末项，可以直接断言菜单实际建出了哪些项（过滤掉标题项后末项会变）。菜单项序号要把置灰项也算进去，因为 CUI 的 item_count 包含它们。
+
+验证：MSVC 全量构建 0 警告；`yamd_tests` 201 例 / 12704 断言 0 失败；ASan 201 例 / 12698（少 6 条读时钟判定）0 失败、无泄漏；Clang 构建并通过 TC-WYS-017；`mutate42.py` 14 条全红。
+
+### 第五十八轮变异（TC-WYS-017）
+
+| 变异 | 结果 |
+|---|---|
+| 右键上下文过滤反转（留下不适用命令） | 红（017b/017c：菜单项数不对） |
+| Heading 1 掩码从 TEXT 改成 INLINE | 红（017b：右键段落菜单序号错位） |
+| 菜单栏选中后不返回命令 id | 红（017：cmd 为 NONE） |
+| 右键菜单保留条件取反（空菜单） | 红（017b：取不到命令） |
+| 右键菜单忽略块类型、显示全部样式项 | 红（017c：代码块菜单末项不是 Paste/表格末项不是 Link） |
+| 后续里程碑项改成可用 | 红（017：灰显项被选中返回命令） |
+| 代码块默认上下文从 CLIP 改 TEXT | 红（017c：代码块末项不是 Paste） |
+| F10 被画布捕获（`shell_wants_key` 返回 1） | 红（017：菜单栏打不开） |
+| Ctrl+Z 快捷键映射成 NONE | 红（017：快捷键不返回 UNDO） |
+| Undo 命令调 redo | 红（017：撤销后文本没还原） |
+| Redo 命令调 undo | 红（017：重做后文本不对） |
+| New 不清路径 | 红（017：New 后 path 非空） |
+| ChooseCacheDir 不打开选择器 | 红（017：cache_picker_open 为 0） |
+| About 不写版本行 | 红（017：消息里没有 YaMD） |

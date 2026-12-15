@@ -15,6 +15,7 @@
 #include "core/md.h"
 #include "core/model.h"
 #include "fixtures/fixture_random.h"
+#include "service/image.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
 #include "shell/ui_cui.h"
@@ -3147,6 +3148,538 @@ static void case_task_toggle(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-017: every command in the menu bar and in the right-click menu is
+ * chosen through the real menu and must do what the same command does when
+ * the app is handed the id directly. The menus are generated from the command
+ * table, so walking the table walks every item in its documented order; the
+ * keyboard drives the menu bar (F10, Right, Down, Enter) and the context menu
+ * is opened with a right click on the document and driven with Down/Enter. */
+
+/* Snapshot of everything a command can change in the app: the document, the
+ * view/toggle flags, clipboard, settings, picker state and the message/title.
+ * Comparing two snapshots is the "same result" TC-WYS-017 asks for. */
+typedef struct wys_snapshot {
+    char text[256];
+    size_t caret, anchor;
+    int modified, quit, render, dark, can_undo, can_redo;
+    int settings_remote;
+    char settings_cache_dir[512];
+    int view_remote;
+    char message[256];
+    char title[256];
+    int picker_open;
+    char picker_start[512];
+    char clipboard[256];
+    int rc;
+} wys_snapshot;
+
+static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *s) {
+    const char *clip;
+    memset(s, 0, sizeof *s);
+    snprintf(s->text, sizeof s->text, "%s", yamd_doc_text(&app->doc));
+    s->caret = app->doc.caret;
+    s->anchor = app->doc.anchor;
+    s->modified = app->doc.modified;
+    s->quit = app->quit;
+    s->render = app->shell.render;
+    s->dark = app->shell.dark;
+    s->can_undo = yamd_doc_can_undo(&app->doc);
+    s->can_redo = yamd_doc_can_redo(&app->doc);
+    s->settings_remote = app->settings.remote_images;
+    snprintf(s->settings_cache_dir, sizeof s->settings_cache_dir, "%s", app->settings.cache_dir);
+    s->view_remote = yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app->shell.view));
+    snprintf(s->message, sizeof s->message, "%s", app->message);
+    snprintf(s->title, sizeof s->title, "%s", app->title);
+    s->picker_open = app->shell.cache_picker_open ? 1 : 0;
+    snprintf(s->picker_start, sizeof s->picker_start, "%s", app->shell.cache_picker_start);
+    clip = yamd_ui_clipboard(ui);
+    snprintf(s->clipboard, sizeof s->clipboard, "%s", clip ? clip : "");
+    s->rc = rc;
+}
+
+static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) {
+    YAMD_CHECK_STR(a->text, b->text);
+    YAMD_CHECK_INT(a->caret, b->caret);
+    YAMD_CHECK_INT(a->anchor, b->anchor);
+    YAMD_CHECK_INT(a->modified, b->modified);
+    YAMD_CHECK_INT(a->quit, b->quit);
+    YAMD_CHECK_INT(a->render, b->render);
+    YAMD_CHECK_INT(a->dark, b->dark);
+    YAMD_CHECK_INT(a->can_undo, b->can_undo);
+    YAMD_CHECK_INT(a->can_redo, b->can_redo);
+    YAMD_CHECK_INT(a->settings_remote, b->settings_remote);
+    YAMD_CHECK_STR(a->settings_cache_dir, b->settings_cache_dir);
+    YAMD_CHECK_INT(a->view_remote, b->view_remote);
+    YAMD_CHECK_STR(a->message, b->message);
+    YAMD_CHECK_STR(a->title, b->title);
+    YAMD_CHECK_INT(a->picker_open, b->picker_open);
+    YAMD_CHECK_STR(a->picker_start, b->picker_start);
+    YAMD_CHECK_STR(a->clipboard, b->clipboard);
+    YAMD_CHECK_INT(a->rc, b->rc);
+}
+
+static void wys_tap_key(yamd_ui *ui, cui_key key) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, 0);
+    cui_input_key(ctx, key, false, 0);
+}
+
+static yamd_shell_command wys_frame_cmd(yamd_app *app, yamd_ui *ui) {
+    yamd_shell_command cmd;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    return cmd;
+}
+
+/* A command's initial state, matching the availability rule its table row
+ * declares: path for Save/New, a selection for Cut/Copy, text on the
+ * clipboard for Paste, an undo/redo entry, and a paragraph for the style
+ * commands. `context_mode` prepares the caret where a right click will land
+ * (inside the selection for Cut/Copy so the right click keeps it). */
+static void wys_cmd_prepare(yamd_app *app, yamd_ui *ui, const char *tmp,
+                            const yamd_cmd_entry *entry, int context_mode) {
+    char cfg[1024], path[1024];
+    const char *doc_text = "hello world\n";
+
+    yamd_app_init(app);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
+    snprintf(app->settings_path, sizeof app->settings_path, "%s", cfg);
+    snprintf(path, sizeof path, "%s/doc.md", tmp);
+    if (!context_mode && (entry->avail == YAMD_CMD_AVAIL_PATH || entry->id == YAMD_CMD_NEW))
+        (void)yamd_doc_set_path(&app->doc, path);
+    (void)yamd_doc_set_text(&app->doc, doc_text, strlen(doc_text));
+    if (context_mode) {
+        app->doc.caret = app->doc.anchor = 2;
+    } else {
+        app->doc.caret = app->doc.anchor = 5;
+    }
+    if (entry->avail == YAMD_CMD_AVAIL_SELECTION) {
+        app->doc.anchor = 0;
+        app->doc.caret = 5;
+    } else if (entry->avail == YAMD_CMD_AVAIL_CLIPBOARD) {
+        yamd_ui_clipboard_set(ui, "PASTE");
+    } else if (entry->avail == YAMD_CMD_AVAIL_UNDO) {
+        app->doc.caret = app->doc.anchor = 5;
+        (void)yamd_doc_insert(&app->doc, "!", 1);
+    } else if (entry->avail == YAMD_CMD_AVAIL_REDO) {
+        app->doc.caret = app->doc.anchor = 5;
+        (void)yamd_doc_insert(&app->doc, "!", 1);
+        (void)yamd_doc_undo(&app->doc);
+    }
+}
+
+static int wys_menu_ordinal(const yamd_cmd_entry *entry) {
+    int n = 0;
+    size_t i;
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *e = &yamd_cmd_table[i];
+        if (e == entry) break;
+        if ((e->place & YAMD_CMD_IN_MENU) && e->menu == entry->menu) n++;
+    }
+    return n;
+}
+
+static int wys_context_ordinal(const yamd_cmd_entry *entry, yamd_cmd_context kind) {
+    int n = 0;
+    size_t i;
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *e = &yamd_cmd_table[i];
+        if (e == entry) break;
+        if (yamd_cmd_in_context(e, kind)) n++;
+    }
+    return n;
+}
+
+/* Drives the menu bar to the `menu`th menu's `item_index`th item. Automatic
+ * menu items are numbered in table order (separators are not items). */
+static yamd_shell_command wys_menu_pick(yamd_app *app, yamd_ui *ui, yamd_cmd_menu menu,
+                                        int item_index) {
+    int m = (int)menu - 1, i;
+    wys_tap_key(ui, CUI_KEY_F10);
+    (void)wys_frame_cmd(app, ui);
+    for (i = 0; i < m; i++) {
+        wys_tap_key(ui, CUI_KEY_RIGHT);
+        (void)wys_frame_cmd(app, ui);
+    }
+    wys_tap_key(ui, CUI_KEY_DOWN); /* opens the menu on its first item */
+    (void)wys_frame_cmd(app, ui);
+    for (i = 0; i < item_index; i++) {
+        wys_tap_key(ui, CUI_KEY_DOWN);
+        (void)wys_frame_cmd(app, ui);
+    }
+    wys_tap_key(ui, CUI_KEY_ENTER);
+    return wys_frame_cmd(app, ui);
+}
+
+/* Opens the right-click menu at a document offset (window coordinates). */
+static int wys_context_open(yamd_app *app, yamd_ui *ui, size_t doc_offset) {
+    double x = 0.0, y = 0.0, h = 0.0;
+    float wx, wy;
+    if (yamd_doc_view_caret(&app->shell.view, doc_offset, &x, &y, &h) != 0) return 0;
+    wx = app->shell.canvas_x + (float)x;
+    wy = app->shell.canvas_y +
+         (float)(y - yamd_doc_view_scroll_y(&app->shell.view) + h * 0.5);
+    cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+    (void)wys_frame_cmd(app, ui); /* hover: the canvas is the hit target next frame */
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_RIGHT, true);
+    (void)wys_frame_cmd(app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_RIGHT, false);
+    return 1;
+}
+
+static yamd_shell_command wys_context_pick(yamd_app *app, yamd_ui *ui, size_t doc_offset,
+                                           int item_index) {
+    int i;
+    if (!wys_context_open(app, ui, doc_offset)) return YAMD_CMD_NONE;
+    /* The context menu opens with no highlighted item (-1), so reaching item
+     * i takes i+1 Down presses. */
+    for (i = 0; i < item_index + 1; i++) {
+        wys_tap_key(ui, CUI_KEY_DOWN);
+        (void)wys_frame_cmd(app, ui);
+    }
+    wys_tap_key(ui, CUI_KEY_ENTER);
+    return wys_frame_cmd(app, ui);
+}
+
+/* The last item of the open context menu: one Up from the initial -1 lands
+ * on it, which names the set of items the menu actually built. */
+static yamd_shell_command wys_context_pick_last(yamd_app *app, yamd_ui *ui, size_t doc_offset) {
+    if (!wys_context_open(app, ui, doc_offset)) return YAMD_CMD_NONE;
+    wys_tap_key(ui, CUI_KEY_UP);
+    (void)wys_frame_cmd(app, ui);
+    wys_tap_key(ui, CUI_KEY_ENTER);
+    return wys_frame_cmd(app, ui);
+}
+
+static void wys_warm(yamd_app *app, yamd_ui *ui) {
+    int i;
+    for (i = 0; i < 2; i++) (void)wys_frame_cmd(app, ui);
+}
+
+/* TC-WYS-017 (menu bar): walk every row that belongs to the menu bar. A row
+ * marked LATER must stay disabled (choosing it returns no command); every
+ * other row is selected through the menu and then carried out, and the app
+ * state must equal a fresh app given the same command directly. */
+static void case_menu_commands(void) {
+    char tmp[512];
+    size_t i;
+    int tested = 0, later = 0;
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+        yamd_app dapp, mapp;
+        yamd_ui *dui, *mui;
+        wys_snapshot ds, ms;
+        yamd_shell_command cmd;
+        int rc, ordinal, rc_direct;
+
+        if (!(entry->place & YAMD_CMD_IN_MENU)) continue;
+        dui = yamd_ui_create(800, 600, 1.0f);
+        mui = yamd_ui_create(800, 600, 1.0f);
+        YAMD_CHECK(dui != NULL && mui != NULL);
+        if (!dui || !mui) {
+            if (dui) yamd_ui_destroy(dui);
+            if (mui) yamd_ui_destroy(mui);
+            continue;
+        }
+        if (entry->avail == YAMD_CMD_AVAIL_LATER) {
+            /* A documented command from a later milestone is disabled in the
+             * menu: choosing it yields no command and changes nothing. */
+            wys_cmd_prepare(&mapp, mui, tmp, entry, 0);
+            wys_warm(&mapp, mui);
+            ordinal = wys_menu_ordinal(entry);
+            cmd = wys_menu_pick(&mapp, mui, entry->menu, ordinal);
+            YAMD_CHECK_INT(cmd, YAMD_CMD_NONE);
+            YAMD_CHECK_STR(yamd_doc_text(&mapp.doc), "hello world\n");
+            yamd_app_free(&mapp);
+            yamd_ui_destroy(dui);
+            yamd_ui_destroy(mui);
+            later++;
+            continue;
+        }
+
+        /* Direct command. */
+        wys_cmd_prepare(&dapp, dui, tmp, entry, 0);
+        wys_warm(&dapp, dui);
+        rc_direct = yamd_app_command(&dapp, entry->id);
+        /* The direct command must itself do its documented operation; the
+         * menu comparison below only proves the two entry points agree. */
+        switch (entry->id) {
+        case YAMD_CMD_NEW:
+            YAMD_CHECK_STR(yamd_doc_text(&dapp.doc), "");
+            YAMD_CHECK(dapp.doc.path == NULL);
+            break;
+        case YAMD_CMD_UNDO:
+            YAMD_CHECK_STR(yamd_doc_text(&dapp.doc), "hello world\n");
+            break;
+        case YAMD_CMD_REDO:
+            YAMD_CHECK_STR(yamd_doc_text(&dapp.doc), "hello! world\n");
+            break;
+        case YAMD_CMD_ABOUT:
+            YAMD_CHECK(strstr(dapp.message, "YaMD") != NULL);
+            break;
+        case YAMD_CMD_CHOOSE_CACHE_DIR:
+            YAMD_CHECK(dapp.shell.cache_picker_open);
+            break;
+        case YAMD_CMD_TOGGLE_DARK:
+            YAMD_CHECK_INT(dapp.shell.dark, 1);
+            break;
+        case YAMD_CMD_SOURCE_MODE:
+            YAMD_CHECK_INT(dapp.shell.render, 0);
+            break;
+        case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
+            YAMD_CHECK_INT(dapp.settings.remote_images, 0);
+            break;
+        case YAMD_CMD_SAVE: {
+            char buf[64];
+            size_t n = 0;
+            FILE *f = fopen(dapp.doc.path, "rb");
+            YAMD_CHECK(f != NULL);
+            if (f) {
+                n = fread(buf, 1, sizeof buf - 1, f);
+                buf[n] = '\0';
+                fclose(f);
+            }
+            YAMD_CHECK_STR(buf, "hello world\n");
+            break;
+        }
+        default: break;
+        }
+        wys_take_snapshot(&dapp, dui, rc_direct, &ds);
+
+        /* The same row chosen through the menu bar. */
+        wys_cmd_prepare(&mapp, mui, tmp, entry, 0);
+        wys_warm(&mapp, mui);
+        ordinal = wys_menu_ordinal(entry);
+        cmd = wys_menu_pick(&mapp, mui, entry->menu, ordinal);
+        YAMD_CHECK_INT(cmd, entry->id);
+        rc = cmd != YAMD_CMD_NONE ? yamd_app_command(&mapp, cmd) : -1;
+        wys_take_snapshot(&mapp, mui, rc, &ms);
+        wys_compare_snapshots(&ds, &ms);
+        if (entry->id == YAMD_CMD_SAVE) {
+            FILE *f = fopen(mapp.doc.path, "rb");
+            YAMD_CHECK(f != NULL);
+            if (f) fclose(f);
+        }
+        tested++;
+
+        yamd_app_free(&dapp);
+        yamd_app_free(&mapp);
+        yamd_ui_destroy(dui);
+        yamd_ui_destroy(mui);
+    }
+    YAMD_CHECK_INT(tested, 25);
+    YAMD_CHECK_INT(later, 3);
+
+    /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and
+     * Ctrl+Y reach the same commands and change the document accordingly. */
+    {
+        yamd_app a;
+        yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+        yamd_shell_command cmd;
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            yamd_app_init(&a);
+            snprintf(a.settings_path, sizeof a.settings_path, "%s/config.jsonc", tmp);
+            YAMD_CHECK_INT(yamd_doc_set_text(&a.doc, "hello world\n", 12), 1);
+            a.doc.caret = a.doc.anchor = 5;
+            YAMD_CHECK_INT(yamd_doc_insert(&a.doc, "!", 1), 1);
+            wys_warm(&a, ui);
+            cui_input_key(yamd_ui_ctx(ui), CUI_KEY_Z, true, CUI_MOD_PRIMARY);
+            cmd = wys_frame_cmd(&a, ui);
+            cui_input_key(yamd_ui_ctx(ui), CUI_KEY_Z, false, CUI_MOD_PRIMARY);
+            YAMD_CHECK_INT(cmd, YAMD_CMD_UNDO);
+            YAMD_CHECK_INT(yamd_app_command(&a, cmd), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&a.doc), "hello world\n");
+            cui_input_key(yamd_ui_ctx(ui), CUI_KEY_Z, true,
+                          CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+            cmd = wys_frame_cmd(&a, ui);
+            cui_input_key(yamd_ui_ctx(ui), CUI_KEY_Z, false,
+                          CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+            YAMD_CHECK_INT(cmd, YAMD_CMD_REDO);
+            YAMD_CHECK_INT(yamd_app_command(&a, cmd), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&a.doc), "hello! world\n");
+            yamd_app_free(&a);
+            yamd_ui_destroy(ui);
+        }
+    }
+    yamd_test_temp_cleanup(tmp);
+}
+
+/* TC-WYS-017 (context menu): every item the right-click menu shows for a
+ * paragraph is chosen through that menu and must match the command executed
+ * directly. Cut/Copy keep their selection because the click lands inside it. */
+static void case_context_menu_commands(void) {
+    char tmp[512];
+    size_t i;
+    int tested = 0;
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+        yamd_app dapp, mapp;
+        yamd_ui *dui, *mui;
+        wys_snapshot ds, ms;
+        yamd_shell_command cmd;
+        int ordinal, rc_direct, rc;
+
+        if (!yamd_cmd_in_context(entry, YAMD_CMD_CTX_TEXT)) continue;
+        dui = yamd_ui_create(800, 600, 1.0f);
+        mui = yamd_ui_create(800, 600, 1.0f);
+        YAMD_CHECK(dui != NULL && mui != NULL);
+        if (!dui || !mui) {
+            if (dui) yamd_ui_destroy(dui);
+            if (mui) yamd_ui_destroy(mui);
+            continue;
+        }
+
+        wys_cmd_prepare(&dapp, dui, tmp, entry, 1);
+        wys_warm(&dapp, dui);
+        rc_direct = yamd_app_command(&dapp, entry->id);
+        wys_take_snapshot(&dapp, dui, rc_direct, &ds);
+
+        wys_cmd_prepare(&mapp, mui, tmp, entry, 1);
+        wys_warm(&mapp, mui);
+        ordinal = wys_context_ordinal(entry, YAMD_CMD_CTX_TEXT);
+        cmd = wys_context_pick(&mapp, mui, 2, ordinal);
+        YAMD_CHECK_INT(cmd, entry->id);
+        rc = cmd != YAMD_CMD_NONE ? yamd_app_command(&mapp, cmd) : -1;
+        wys_take_snapshot(&mapp, mui, rc, &ms);
+        wys_compare_snapshots(&ds, &ms);
+        tested++;
+
+        yamd_app_free(&dapp);
+        yamd_app_free(&mapp);
+        yamd_ui_destroy(dui);
+        yamd_ui_destroy(mui);
+    }
+    YAMD_CHECK_INT(tested, 15);
+    yamd_test_temp_cleanup(tmp);
+}
+
+/* TC-WYS-017 (context by block type): a code block's right-click menu holds
+ * only the clipboard items, and Copy from it still copies the selected code.
+ * Right clicking outside the selection moves the caret there; inside it keeps
+ * the selection. */
+static void case_context_menu_blocks(void) {
+    char tmp[512];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    int copy_ordinal = 0, count = 0, leaked = 0;
+    size_t i;
+    double cx = 0.0, cy = 0.0, ch = 0.0;
+    const char *code_doc = "```\ncode\n```\n";
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *e = &yamd_cmd_table[i];
+        if (!yamd_cmd_in_context(e, YAMD_CMD_CTX_CLIP)) continue;
+        if (e->id == YAMD_CMD_COPY) copy_ordinal = count;
+        if (e->id == YAMD_CMD_CUT || e->id == YAMD_CMD_COPY || e->id == YAMD_CMD_PASTE)
+            count++;
+        else
+            leaked++;
+    }
+    YAMD_CHECK_INT(count, 3);
+    YAMD_CHECK_INT(leaked, 0);
+
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, code_doc, strlen(code_doc)), 1);
+    app.doc.anchor = 4; /* "code" */
+    app.doc.caret = 8;
+    wys_warm(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 5, &cx, &cy, &ch), 0);
+    cmd = wys_context_pick(&app, ui, 5, copy_ordinal);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_COPY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "code");
+    YAMD_CHECK_INT((int)app.doc.anchor, 4);
+    YAMD_CHECK_INT((int)app.doc.caret, 8);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+    /* The code block menu has exactly Cut/Copy/Paste: its last item is
+     * Paste. A menu that ignored the block kind would end with Paragraph. */
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, code_doc, strlen(code_doc)), 1);
+    app.doc.anchor = app.doc.caret = 5;
+    yamd_ui_clipboard_set(ui, "X");
+    wys_warm(&app, ui);
+    cmd = wys_context_pick_last(&app, ui, 5);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PASTE);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+    /* A table's inline menu has no heading or Paragraph item: its last item
+     * is Link. */
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    {
+        const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    }
+    app.doc.anchor = app.doc.caret = 2;
+    wys_warm(&app, ui);
+    cmd = wys_context_pick_last(&app, ui, 2);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_LINK);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+    /* Right click moves the caret only when the click is outside the
+     * selection. */
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "hello world\n", 12), 1);
+    app.doc.caret = app.doc.anchor = 9;
+    wys_warm(&app, ui);
+    YAMD_CHECK(wys_context_open(&app, ui, 2));
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT((int)app.doc.anchor, 2);
+    wys_tap_key(ui, CUI_KEY_ESCAPE);
+    (void)wys_frame_cmd(&app, ui);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(tmp);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -3172,7 +3705,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-007", "退格规则表：段落与标题行首合并、列表与引用去标记、空样式成对删除、单元格边界", 5, case_backspace_rules },
     { "TC-WYS-007b", "Delete 对称规则：行尾合并、标题被并入失样式、列表/引用/表格方向相反", 5, case_delete_rules },
     { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules },
-    { "TC-WYS-011", "任务复选框：点击切换 [ ]/[x]、光标不动、框体状态与像素变化、撤销恢复", 5, case_task_toggle }
+    { "TC-WYS-011", "任务复选框：点击切换 [ ]/[x]、光标不动、框体状态与像素变化、撤销恢复", 5, case_task_toggle },
+    { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },
+    { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
+    { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
