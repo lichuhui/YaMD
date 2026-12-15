@@ -101,6 +101,14 @@ yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx);
 void yamd_ui_destroy(yamd_ui *ui);
 
 cui_ctx *yamd_ui_ctx(yamd_ui *ui);
+
+/* The clipboard. A window's context forwards to the platform's hooks
+ * (cui_set_clipboard_text / cui_get_clipboard_text); a headless context has no
+ * platform, so the adapter keeps the text itself - which is what the
+ * interaction tests read and write. Getting returns "" when nothing was set,
+ * and the returned pointer is the adapter's until the next set. */
+void yamd_ui_clipboard_set(yamd_ui *ui, const char *text);
+const char *yamd_ui_clipboard(const yamd_ui *ui);
 /* The adapter that owns this CUI context, for paint callbacks that receive
  * only the context. */
 yamd_ui *yamd_ui_from_ctx(cui_ctx *ctx);

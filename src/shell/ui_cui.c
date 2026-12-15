@@ -44,6 +44,8 @@ struct yamd_ui {
 
     cui_font document_font;
     char cjk_path[512];
+    /* The clipboard of a headless context, which has no platform hooks. */
+    char *clipboard;
 };
 
 /* Adapter contexts, so a paint callback that receives only cui_ctx can find
@@ -160,6 +162,7 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app) {
 void yamd_ui_destroy(yamd_ui *ui) {
     int i;
     if (!ui) return;
+    free(ui->clipboard);
     /* A context a window owns outlives this adapter, so the hook must not be
      * left pointing at freed memory: an event after this would call into it. */
     if (ui->key_canvas) cui_set_input_hook(ui->ctx, NULL, NULL);
@@ -191,6 +194,29 @@ yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx) {
 }
 
 cui_ctx *yamd_ui_ctx(yamd_ui *ui) { return ui->ctx; }
+
+void yamd_ui_clipboard_set(yamd_ui *ui, const char *text) {
+    if (!ui) return;
+    if (ui->app) {
+        /* A window: the platform's clipboard (the app's cache on Windows). */
+        cui_set_clipboard_text(ui->ctx, text ? text : "");
+        return;
+    }
+    free(ui->clipboard);
+    ui->clipboard = NULL;
+    if (!text) return;
+    {
+        size_t n = strlen(text);
+        ui->clipboard = (char *)malloc(n + 1);
+        if (ui->clipboard) memcpy(ui->clipboard, text, n + 1);
+    }
+}
+
+const char *yamd_ui_clipboard(const yamd_ui *ui) {
+    if (!ui) return "";
+    if (ui->app) return cui_get_clipboard_text(ui->ctx);
+    return ui->clipboard ? ui->clipboard : "";
+}
 
 void yamd_ui_set_dark(yamd_ui *ui, int dark) {
     cui_set_theme(ui->ctx, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);

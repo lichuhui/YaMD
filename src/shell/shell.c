@@ -86,7 +86,10 @@ static const struct {
 } k_shortcuts[] = {
     { 0, CUI_KEY_S, YAMD_CMD_SAVE },
     { 1, CUI_KEY_S, YAMD_CMD_SAVE_AS },
-    { 0, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE }
+    { 0, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
+    { 0, CUI_KEY_C, YAMD_CMD_COPY },
+    { 0, CUI_KEY_X, YAMD_CMD_CUT },
+    { 0, CUI_KEY_V, YAMD_CMD_PASTE }
 };
 
 /* Is this key an accelerator? Asked by the capture before it takes a key: an
@@ -118,6 +121,13 @@ static yamd_shell_command take_shortcut(yamd_ui *ui) {
 /* The menu bar from docs/03 §3.7: the M0 slice is File, Edit, View and Help.
  * The full command table arrives in M10 (docs/06 §6.5.11), which builds these
  * same menus from it. */
+/* Paste is greyed when there is nothing to paste: asking the clipboard is a
+ * platform call, cheap on the window's cache and free on a headless adapter. */
+static int has_clipboard(const yamd_ui *ui) {
+    const char *text = yamd_ui_clipboard(ui);
+    return text && text[0] != '\0';
+}
+
 static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_shell_command chosen = YAMD_CMD_NONE;
@@ -137,9 +147,14 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
         if (cui_menu_item(ctx, "Undo", .shortcut = "Ctrl+Z", .disabled = true)) chosen = YAMD_CMD_UNDO;
         if (cui_menu_item(ctx, "Redo", .shortcut = "Ctrl+Y", .disabled = true)) chosen = YAMD_CMD_REDO;
         cui_menu_separator(ctx);
-        if (cui_menu_item(ctx, "Cut", .shortcut = "Ctrl+X", .disabled = true)) chosen = YAMD_CMD_CUT;
-        if (cui_menu_item(ctx, "Copy", .shortcut = "Ctrl+C", .disabled = true)) chosen = YAMD_CMD_COPY;
-        if (cui_menu_item(ctx, "Paste", .shortcut = "Ctrl+V")) chosen = YAMD_CMD_PASTE;
+        if (cui_menu_item(ctx, "Cut", .shortcut = "Ctrl+X",
+                          .disabled = !yamd_doc_has_selection(doc)))
+            chosen = YAMD_CMD_CUT;
+        if (cui_menu_item(ctx, "Copy", .shortcut = "Ctrl+C",
+                          .disabled = !yamd_doc_has_selection(doc)))
+            chosen = YAMD_CMD_COPY;
+        if (cui_menu_item(ctx, "Paste", .shortcut = "Ctrl+V", .disabled = !has_clipboard(ui)))
+            chosen = YAMD_CMD_PASTE;
         cui_menu_separator(ctx);
         if (cui_menu_item(ctx, "Find...", .shortcut = "Ctrl+F")) chosen = YAMD_CMD_FIND;
         cui_menu_bar_menu_end(ctx);

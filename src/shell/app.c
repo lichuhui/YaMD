@@ -1,8 +1,10 @@
 #include "shell/app.h"
+#include "core/utf8.h"
 #include "service/file.h"
 #include "support/log.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void yamd_app_init(yamd_app *app) {
@@ -126,6 +128,98 @@ static int append_table_row(yamd_app *app, size_t start, size_t end) {
     row[n++] = '\n';
     if (!yamd_doc_replace(&app->doc, end, end, row, n)) return 0;
     app->doc.caret = app->doc.anchor = end + nl + 2; /* after "| " */
+    return 1;
+}
+
+/* The selected bytes, copied into a fresh NUL-terminated buffer: what Cut and
+ * Copy put on the clipboard. Returns NULL when there is no selection or no
+ * memory for the copy. */
+static char *selected_bytes(const yamd_doc *doc, size_t *len) {
+    size_t a = 0, b = 0;
+    char *buf;
+    if (!yamd_doc_selection(doc, &a, &b)) return NULL;
+    buf = (char *)malloc(b - a + 1);
+    if (!buf) return NULL;
+    memcpy(buf, yamd_doc_text(doc) + a, b - a);
+    buf[b - a] = '\0';
+    *len = b - a;
+    return buf;
+}
+
+/* The clipboard's text with its line breaks in the document's style: CRLF and
+ * a lone CR both count as one break, and the break written is the document's
+ * own EOL. Pasting from another app must not leave mixed endings behind. */
+static char *paste_newlines(const char *text, size_t len, yamd_eol eol, size_t *out_len) {
+    const char *brk = eol == YAMD_EOL_CRLF ? "\r\n" : eol == YAMD_EOL_CR ? "\r" : "\n";
+    size_t bl = eol == YAMD_EOL_CRLF ? 2 : 1;
+    size_t i, n = 0;
+    char *out = (char *)malloc(len * bl + 1);
+    if (!out) return NULL;
+    for (i = 0; i < len; i++) {
+        if (text[i] == '\r') {
+            if (i + 1 < len && text[i + 1] == '\n') i++;
+            memcpy(out + n, brk, bl);
+            n += bl;
+        } else if (text[i] == '\n') {
+            memcpy(out + n, brk, bl);
+            n += bl;
+        } else {
+            out[n++] = text[i];
+        }
+    }
+    out[n] = '\0';
+    *out_len = n;
+    return out;
+}
+
+/* Copy or Cut: the selection goes to the clipboard, and Cut then removes it. */
+static int clipboard_take(yamd_app *app, int cut) {
+    size_t len = 0;
+    char *buf = selected_bytes(&app->doc, &len);
+    if (!buf) return 1; /* nothing selected: nothing to do */
+    if (!app->ui) {
+        free(buf);
+        snprintf(app->message, sizeof app->message, "no window to reach the clipboard through");
+        return 0;
+    }
+    yamd_ui_clipboard_set(app->ui, buf);
+    free(buf);
+    if (cut) {
+        if (!yamd_doc_backspace(&app->doc)) return 0;
+        yamd_app_title(app);
+    }
+    return 1;
+}
+
+/* Paste: the clipboard replaces the selection, or goes in at the caret. */
+static int clipboard_paste(yamd_app *app) {
+    const char *clip;
+    size_t len = 0, n = 0;
+    char *buf;
+
+    if (!app->ui) {
+        snprintf(app->message, sizeof app->message, "no window to reach the clipboard through");
+        return 0;
+    }
+    clip = yamd_ui_clipboard(app->ui);
+    len = clip ? strlen(clip) : 0;
+    if (len == 0) return 1; /* an empty clipboard pastes nothing */
+    if (!yamd_utf8_valid(clip, len)) {
+        snprintf(app->message, sizeof app->message, "the clipboard is not valid UTF-8");
+        return 0;
+    }
+    buf = paste_newlines(clip, len, app->doc.eol, &n);
+    if (!buf) {
+        snprintf(app->message, sizeof app->message, "out of memory");
+        return 0;
+    }
+    if (!yamd_doc_insert(&app->doc, buf, n)) {
+        free(buf);
+        snprintf(app->message, sizeof app->message, "the paste could not be applied");
+        return 0;
+    }
+    free(buf);
+    yamd_app_title(app);
     return 1;
 }
 
@@ -296,6 +390,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_frame frame;
     yamd_shell_command cmd;
+    app->ui = ui;
     frame.doc = &app->doc;
     frame.title = yamd_app_title(app);
     cmd = yamd_shell_build(&app->shell, ui, &frame);
@@ -331,6 +426,12 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         }
         yamd_app_title(app);
         return 1;
+    case YAMD_CMD_COPY:
+        return clipboard_take(app, 0);
+    case YAMD_CMD_CUT:
+        return clipboard_take(app, 1);
+    case YAMD_CMD_PASTE:
+        return clipboard_paste(app);
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
         return 1;

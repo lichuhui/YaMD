@@ -1881,6 +1881,172 @@ static void case_table_tab(void) {
     yamd_ui_destroy(ui);
 }
 
+/* Ctrl+<key> through the accelerator path: the key goes to CUI (the canvas
+ * never sees it), the frame returns the command, and the caller runs it. */
+static yamd_shell_command accel_cmd(yamd_app *app, yamd_ui *ui, cui_key key) {
+    yamd_shell_command cmd;
+    cui_input_key(yamd_ui_ctx(ui), key, true, CUI_MOD_PRIMARY);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    return cmd;
+}
+
+/* TC-SHELL-024: the clipboard. Copy puts the selected bytes on it and leaves
+ * the selection and the document alone; Cut does the same and removes the
+ * selection; Paste replaces the selection (or goes in at the caret). The three
+ * keys are window accelerators, so they never reach the canvas. Newlines in the
+ * clipboard take the document's own EOL (CRLF and a lone CR count as one
+ * break); text that is not UTF-8 is refused with a message; an empty clipboard
+ * pastes nothing. The menu greys Cut and Copy out when nothing is selected,
+ * which the command's own no-op keeps consistent. */
+static void case_clipboard(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *text = "alpha beta gamma\n";
+    size_t a = 0, b = 0;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, strlen(text)), 1);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "");
+
+    /* Copy: the selection goes to the clipboard, nothing else moves. */
+    app.doc.anchor = 6;
+    app.doc.caret = 10; /* "beta" */
+    frame_once(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_C, true, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_ui_pending_events(ui), 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_COPY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "beta");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha beta gamma\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 6);
+    YAMD_CHECK_INT((int)b, 10);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_INT((int)app.doc.caret, 10);
+
+    /* Copy with no selection: nothing selected, nothing copied - and the old
+     * clipboard is not wiped. */
+    app.doc.caret = app.doc.anchor = 0;
+    frame_once(&app, ui);
+    cmd = accel_cmd(&app, ui, CUI_KEY_C);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_COPY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "beta");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha beta gamma\n");
+
+    /* Cut: the clipboard takes the selection and the selection goes away; the
+     * caret lands where it started, and the document is modified. */
+    app.doc.anchor = 0;
+    app.doc.caret = 5; /* "alpha" */
+    frame_once(&app, ui);
+    cmd = accel_cmd(&app, ui, CUI_KEY_X);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_CUT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "alpha");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), " beta gamma\n");
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+    YAMD_CHECK(app.doc.modified != 0);
+
+    /* Paste at the caret: the text comes back where the cut left it. */
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PASTE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha beta gamma\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+
+    /* Paste over a selection replaces it. */
+    app.doc.anchor = 6;
+    app.doc.caret = 10; /* "beta" */
+    frame_once(&app, ui);
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha alpha gamma\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 11);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+
+    /* Line breaks take the document's EOL. This one is LF, so a CRLF
+     * clipboard becomes LF. */
+    yamd_ui_clipboard_set(ui, "one\r\ntwo\r\n");
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "x", 1), 1);
+    app.doc.caret = app.doc.anchor = 1;
+    frame_once(&app, ui);
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PASTE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xone\ntwo\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 9);
+
+    /* A CRLF document gets CRLF back, from an LF clipboard. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "a\r\nb\r\n", 6), 1);
+    app.doc.eol = YAMD_EOL_CRLF;
+    app.doc.caret = app.doc.anchor = 6;
+    frame_once(&app, ui);
+    yamd_ui_clipboard_set(ui, "p\nq\n");
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a\r\nb\r\np\r\nq\r\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 12);
+
+    /* Not UTF-8: refused, with a message, and the document untouched. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "ok", 2), 1);
+    app.doc.eol = YAMD_EOL_LF;
+    app.doc.caret = app.doc.anchor = 2;
+    frame_once(&app, ui);
+    yamd_ui_clipboard_set(ui, "\xff\xfe");
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PASTE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "ok");
+    YAMD_CHECK(strstr(app.message, "UTF-8") != NULL);
+
+    /* An empty clipboard pastes nothing, and says nothing. */
+    yamd_ui_clipboard_set(ui, "");
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PASTE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "ok");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* The source view is the same document and the same clipboard. */
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "hello world", 11), 1);
+    app.doc.anchor = 0;
+    app.doc.caret = 5;
+    frame_once(&app, ui);
+    cmd = accel_cmd(&app, ui, CUI_KEY_C);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_COPY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "hello");
+    app.doc.anchor = 6;
+    app.doc.caret = 11;
+    frame_once(&app, ui);
+    cmd = accel_cmd(&app, ui, CUI_KEY_X);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_CUT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "hello ");
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "world");
+    cmd = accel_cmd(&app, ui, CUI_KEY_V);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_PASTE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "hello world");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -1904,7 +2070,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-020", "滚出视野的光标不画：不留下边缘的半截，上键在首行也把视图带回光标", 5, case_caret_scrolled_away },
     { "TC-SHELL-021", "选区（键盘）：Shift 扩展保留锚点、全选、输入/退格/Delete 替换、空行有宽度、HOME 两级", 5, case_selection_keys },
     { "TC-SHELL-022", "选区（鼠标）：拖动、双击选词、普通点击取消", 4, case_selection_mouse },
-    { "TC-SHELL-023", "表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内", 5, case_table_tab }
+    { "TC-SHELL-023", "表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内", 5, case_table_tab },
+    { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
