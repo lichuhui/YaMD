@@ -1871,3 +1871,19 @@ sanitizer + 两个 bench 任务）：
       `YAMD_TEST_TIMING=0`，保留计时输出但不判时钟阈值（结构断言仍执行，Linux/Windows 仍判）。
 - 本地验证：`YAMD_TEST_TIMING=0 ./build/bin/yamd_tests.exe` → 193 例 / 11517 断言 0 失败；
   Clang UBSan 构建 193 例 0 运行时错误（仅 Debug 性能预算未过）；工作树与 `origin/main` 同步。
+
+## 第五十四轮：M4 循环 7/8——回车与退格规则表（TC-WYS-006、TC-WYS-007）
+
+- [x] 1. README 里程碑表按当前状态更新（补上 M4，修正 M1/M2/M3/M6/M7 状态）。
+- [x] 2. 新增 `src/core/edit_rules.c/.h`：渲染态回车/Shift+Enter 规则表（段落拆分/末尾、标题、列表项末尾/中间/空项/带子列表、任务项、引用、代码块缩进、表格单元格换行/新增行、数学与图表块），每条都是一次事务。
+- [x] 3. 同一模块实现退格规则表（段落与标题行首合并、标题并入上段失样式、列表项行首去标记、引用行首去 `>`、空行内样式成对删除、表格单元格内删除且空单元格不动），无匹配时回落普通退格。
+- [x] 4. `src/shell/app.c` 渲染态接上规则，源码态保持纯文本编辑；CMake 加入新源文件。
+- [x] 5. `tests/suite_wys.c` 新增 TC-WYS-006（回车规则表）与 TC-WYS-007（退格规则表）用例；更新 README/进展文档计数。
+- [x] 6. 全量构建、测试、Clang/ASan、`mutate38.py` 变异验证。
+
+### 回顾（第五十四轮）
+
+- README 里程碑表已补上 M4，并按实际状态修正 M1/M2/M3/M6/M7；测试计数更新为 195 例 / 11683 断言。
+- 新增 `core/edit_rules`：渲染态 Enter/Shift+Enter/Backspace 块感知规则表，一次按键一个事务；源码视图保持纯文本。
+- `app.c` 渲染态路由对 Enter/Backspace 始终消费（表格 Enter 只移动光标也不落到 CUI）。
+- 新用例 TC-WYS-006（102 断言）、TC-WYS-007（58 断言）；`mutate38.py` 13 条全红；Clang 构建通过；ASan 195 例 / 11677 断言 0 失败、无泄漏。

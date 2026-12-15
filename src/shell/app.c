@@ -1,4 +1,5 @@
 #include "shell/app.h"
+#include "core/edit_rules.h"
 #include "core/format.h"
 #include "core/utf8.h"
 #include "service/file.h"
@@ -349,6 +350,20 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             /* Source view with Shift: the plain left/right would collapse the
              * selection to its edge before moving; an extension keeps it. */
             yamd_doc_extend(&app->doc, ev->key == YAMD_UI_KEY_RIGHT ? 1 : -1);
+        } else if (app->shell.render && !ev->ctrl && !ev->alt &&
+                   (ev->key == YAMD_UI_KEY_ENTER || ev->key == YAMD_UI_KEY_BACKSPACE)) {
+            /* The rendered view applies the block-aware rule tables of
+             * docs/03 §3.6.1 and §3.6.3: Enter splits/continues the block the
+             * caret is in, Backspace merges or unwraps it. The source view
+             * keeps plain text editing below. Both keys are consumed even when
+             * the rule only moves the caret (Enter in a table cell). */
+            int changed;
+            is_move = 0;
+            if (ev->key == YAMD_UI_KEY_ENTER)
+                changed = yamd_edit_enter(&app->doc, ev->shift);
+            else
+                changed = yamd_edit_backspace(&app->doc);
+            if (changed) yamd_app_title(app);
         } else {
             /* Anything else is the editor's (typing, Delete, Backspace,
              * Enter): those collapse the selection, they are not movements. */

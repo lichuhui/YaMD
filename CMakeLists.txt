@@ -108,6 +108,7 @@ add_library(yamd_core STATIC
     src/core/encoding.c
     src/core/text_util.c
     src/core/doc.c
+    src/core/edit_rules.c
     src/core/format.c
     src/core/md.c
     src/core/md_block.c

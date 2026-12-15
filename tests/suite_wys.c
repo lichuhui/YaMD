@@ -2600,6 +2600,197 @@ static void case_table_cross_cell_styles(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-006 / TC-WYS-007: the rendered view's Enter and Backspace rules
+ * (docs/03 §3.6.1, §3.6.3). Each row of both tables is driven through the
+ * real key path: the document is set, the caret placed, the key queued for the
+ * frame, and the resulting source bytes plus the caret after the key are
+ * asserted. A rule that leaves the wrong source shape (blank line missing,
+ * heading marker kept, cell merged) fails even when a looser parse would still
+ * produce a paragraph. */
+
+#define EDIT_DOC(src, where)                                                      \
+    do {                                                                          \
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);         \
+        app.doc.caret = app.doc.anchor = (where);                                 \
+        frame_only(&app, ui);                                                     \
+    } while (0)
+
+#define EDIT_ENTER(src, where, want, want_caret)                                  \
+    do {                                                                          \
+        EDIT_DOC(src, where);                                                     \
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);                         \
+        frame_only(&app, ui);                                                     \
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);                            \
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(want_caret));                    \
+        YAMD_CHECK_INT((int)app.doc.anchor, (int)(want_caret));                   \
+    } while (0)
+
+#define EDIT_SHIFT_ENTER(src, where, want, want_caret)                            \
+    do {                                                                          \
+        EDIT_DOC(src, where);                                                     \
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 1, 0);                         \
+        frame_only(&app, ui);                                                     \
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);                            \
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(want_caret));                    \
+        YAMD_CHECK_INT((int)app.doc.anchor, (int)(want_caret));                   \
+    } while (0)
+
+#define EDIT_BACKSPACE(src, where, want, want_caret)                              \
+    do {                                                                          \
+        EDIT_DOC(src, where);                                                     \
+        yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);                     \
+        frame_only(&app, ui);                                                     \
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);                            \
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(want_caret));                    \
+        YAMD_CHECK_INT((int)app.doc.anchor, (int)(want_caret));                   \
+    } while (0)
+
+static void case_enter_rules(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Paragraph, middle of a line: a blank line splits it into two. */
+    EDIT_ENTER("abcdef\n", 3, "abc\n\ndef\n", 5);
+    /* Paragraph end at the end of the document: one trailing break, not three. */
+    EDIT_ENTER("abc\n", 3, "abc\n\n", 5);
+    /* Paragraph end before another block: the new slot goes between them. */
+    EDIT_ENTER("abc\n\ndef\n", 3, "abc\n\n\n\ndef\n", 5);
+    /* Paragraph start: the caret stays before the break so typing fills the
+     * new paragraph above. */
+    EDIT_ENTER("abc\n", 0, "\n\nabc\n", 0);
+    /* Inside a paragraph, at the embedded line break: that break becomes one
+     * of the two, and the caret lands at the start of the second paragraph. */
+    EDIT_ENTER("abc\ndef\n", 3, "abc\n\ndef\n", 5);
+    EDIT_ENTER("abc\ndef\n", 4, "abc\n\ndef\n", 5);
+    /* Heading: a new paragraph follows the heading, the heading stays. */
+    EDIT_ENTER("# Title\n", 3, "# Title\n\n", 9);
+    EDIT_ENTER("# Title\n\nbody\n", 3, "# Title\n\n\n\nbody\n", 9);
+
+    /* Lists: content end starts a sibling item; middle splits into two. */
+    EDIT_ENTER("- one\n", 5, "- one\n- \n", 8);
+    EDIT_ENTER("- abcd\n", 4, "- ab\n- cd\n", 7);
+    /* Ordered list: the next number is incremented, not copied. */
+    EDIT_ENTER("1. one\n", 6, "1. one\n2. \n", 10);
+    /* A task item starts a new unchecked task, whether it is checked or not. */
+    EDIT_ENTER("- [ ] todo\n", 10, "- [ ] todo\n- [ ] \n", 17);
+    EDIT_ENTER("- [x] done\n", 10, "- [x] done\n- [ ] \n", 17);
+    /* Empty item ends the list and leaves a paragraph slot. */
+    EDIT_ENTER("- one\n- ", 8, "- one\n\n", 7);
+    EDIT_ENTER("- ", 2, "", 0);
+    /* Item with a sub-list: the new sibling goes after the whole item so the
+     * sub-list keeps its indentation. */
+    EDIT_ENTER("- parent\n  - child\n", 8, "- parent\n  - child\n- ", 21);
+
+    /* Quotes: content end starts a new quoted paragraph; an empty quote line
+     * ends the quote. */
+    EDIT_ENTER("> quoted\n", 8, "> quoted\n>\n> \n", 13);
+    EDIT_ENTER("> quoted\n> ", 11, "> quoted\n\n", 10);
+
+    /* Code block: a new line inherits the previous line's indent. */
+    EDIT_ENTER("```c\nint a;\n  int b;\n```\n", 20,
+               "```c\nint a;\n  int b;\n  \n```\n", 23);
+    /* Math block source area: a new source line. */
+    EDIT_ENTER("$$\nx = 1\n$$\n", 8, "$$\nx = 1\n\n$$\n", 9);
+
+    /* Shift+Enter is a hard break in text blocks and `<br>` inside a cell. */
+    EDIT_SHIFT_ENTER("abcdef\n", 3, "abc  \ndef\n", 6);
+    EDIT_SHIFT_ENTER("# Title\n", 3, "# T  \nitle\n", 6);
+    EDIT_SHIFT_ENTER("| a | b |\n| - | - |\n| c | d |\n", 23,
+                     "| a | b |\n| - | - |\n| c<br> | d |\n", 27);
+
+    /* Table cells: Enter moves to the next row's cell without editing; from
+     * the last row it appends an empty row and lands in the same column. */
+    {
+        const char *table = "| a | b |\n| - | - |\n| c | d |\n| e | f |\n";
+        EDIT_DOC(table, 27);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+        YAMD_CHECK_INT((int)app.doc.caret, 36);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "| a | b |\n| - | - |\n| c | d |\n| e | f |\n|  |  |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 45);
+    }
+
+    /* One undo step restores the source and the caret before the key. */
+    EDIT_DOC("- one\n", 5);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+static void case_backspace_rules(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Heading line start with nothing above: the marker goes and it becomes a
+     * paragraph. */
+    EDIT_BACKSPACE("# Title\n", 2, "Title\n", 0);
+    /* Heading line start with a paragraph above: it joins that paragraph and
+     * loses the heading marker. */
+    EDIT_BACKSPACE("prev\n\n# Title\n", 8, "prevTitle\n", 4);
+    /* Paragraph line start: join with the previous paragraph, and inside a
+     * paragraph join with the previous line. */
+    EDIT_BACKSPACE("abc\n\ndef\n", 5, "abcdef\n", 3);
+    EDIT_BACKSPACE("abc\ndef\n", 4, "abcdef\n", 3);
+    /* List item line start: drop the marker (bullet, number, task box). The
+     * second item of a list also gets its own paragraph break. */
+    EDIT_BACKSPACE("- one\n", 2, "one\n", 0);
+    EDIT_BACKSPACE("1. one\n", 3, "one\n", 0);
+    EDIT_BACKSPACE("- [ ] todo\n", 6, "todo\n", 0);
+    EDIT_BACKSPACE("- one\n- two\n", 8, "- one\n\ntwo\n", 7);
+    /* Blockquote line start: drop the quote marker. */
+    EDIT_BACKSPACE("> quoted\n", 2, "quoted\n", 0);
+    /* A pair of delimiters with nothing between them goes together, whatever
+     * style it is. */
+    EDIT_BACKSPACE("a **** b\n", 4, "a  b\n", 2);
+    EDIT_BACKSPACE("a `` b\n", 3, "a  b\n", 2);
+
+    /* Table cell: Backspace deletes the previous character but never crosses
+     * the cell edge; an empty cell is a no-op. */
+    {
+        const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+        EDIT_DOC(table, 23);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n|  | d |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 22);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n|  | d |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 22);
+    }
+
+    /* Not at a structural boundary: an ordinary character deletion. */
+    EDIT_BACKSPACE("abc\n", 2, "ac\n", 1);
+
+    /* One undo step restores the source and the caret before the key. */
+    EDIT_DOC("prev\n\n# Title\n", 8);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "prev\n\n# Title\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 8);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -2620,7 +2811,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-032", "标题命令：Ctrl+1..6 与 Ctrl+0 只改光标所在块，光标随标记长度移动，代码块不动", 5, case_heading_commands },
     { "TC-WYS-033", "表格单元格内的样式命令：加粗/斜体/行内代码就地包裹与取消，标题命令不动表", 5, case_table_cell_styles },
     { "TC-WYS-034", "删除线与链接命令：~~ 包裹取消，Ctrl+K 建 [text]() 光标在地址处，已有链接选地址，单元格内也成立", 5, case_strike_link },
-    { "TC-WYS-035", "跨格选区批量格式化：选中多格时逐格包裹/取消、混合态统一加样式、选区与撤销保持", 5, case_table_cross_cell_styles }
+    { "TC-WYS-035", "跨格选区批量格式化：选中多格时逐格包裹/取消、混合态统一加样式、选区与撤销保持", 5, case_table_cross_cell_styles },
+    { "TC-WYS-006", "回车规则表：段落/标题/列表/任务/子列表/引用/代码/数学/表格与 Shift+Enter 硬换行", 5, case_enter_rules },
+    { "TC-WYS-007", "退格规则表：段落与标题行首合并、列表与引用去标记、空样式成对删除、单元格边界", 5, case_backspace_rules }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

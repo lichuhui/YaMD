@@ -1,0 +1,876 @@
+#include "core/edit_rules.h"
+
+#include "core/grapheme.h"
+#include "core/md.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* ---- small source helpers ---- */
+
+/* The line that holds `pos`: ls..le is its content (no line break), next is
+ * the first byte after its break (or len). A position on the break belongs to
+ * the line before it, which is what a caret at the line's end means. */
+static void line_at(const char *s, size_t len, size_t pos, size_t *ls, size_t *le,
+                    size_t *next) {
+    size_t i;
+    if (pos > len) pos = len;
+    i = pos;
+    while (i > 0 && s[i - 1] != '\n' && s[i - 1] != '\r') i--;
+    *ls = i;
+    i = pos;
+    while (i < len && s[i] != '\n' && s[i] != '\r') i++;
+    *le = i;
+    *next = i;
+    if (i < len) {
+        if (s[i] == '\r' && i + 1 < len && s[i + 1] == '\n') *next = i + 2;
+        else *next = i + 1;
+    }
+}
+
+/* The document's own line break, written into new source text. */
+static const char *doc_break(const yamd_doc *doc, size_t *len) {
+    const char *brk = "\n";
+    if (doc->eol == YAMD_EOL_CRLF) brk = "\r\n";
+    else if (doc->eol == YAMD_EOL_CR) brk = "\r";
+    if (len) *len = strlen(brk);
+    return brk;
+}
+
+/* End of the last non-break byte in [start, end): node ranges include the
+ * line break that ends the block, so the caret sits before it. */
+static size_t content_tail(const char *s, size_t start, size_t end) {
+    size_t pe = end;
+    while (pe > start && (s[pe - 1] == '\n' || s[pe - 1] == '\r')) pe--;
+    return pe;
+}
+
+/* Removes one line break ending at `ls`; returns its start. */
+static size_t break_before(const char *s, size_t ls) {
+    if (ls >= 2 && s[ls - 2] == '\r' && s[ls - 1] == '\n') return ls - 2;
+    if (ls >= 1 && (s[ls - 1] == '\n' || s[ls - 1] == '\r')) return ls - 1;
+    return ls;
+}
+
+static int only_blanks(const char *s, size_t from, size_t to) {
+    size_t i;
+    for (i = from; i < to; i++) {
+        if (s[i] != ' ' && s[i] != '\t') return 0;
+    }
+    return 1;
+}
+
+static int rest_is_blank(const char *s, size_t from, size_t len) {
+    size_t i;
+    for (i = from; i < len; i++) {
+        if (s[i] != '\n' && s[i] != '\r' && s[i] != ' ' && s[i] != '\t') return 0;
+    }
+    return 1;
+}
+
+/* ---- tree queries ---- */
+
+static int node_holds(const yamd_md_node *n, size_t pos) {
+    return n->start <= pos && pos <= n->end;
+}
+
+/* The deepest node of one of the wanted types that holds `pos`. */
+static yamd_md_node *find_deep(yamd_md_node *n, size_t pos, const yamd_md_type *types,
+                               int count) {
+    yamd_md_node *child;
+    yamd_md_node *hit = NULL;
+    int i;
+    if (!n) return NULL;
+    for (child = n->first_child; child; child = child->next) {
+        yamd_md_node *sub = find_deep(child, pos, types, count);
+        if (sub) hit = sub;
+    }
+    if (hit) return hit;
+    for (i = 0; i < count; i++) {
+        if (n->type == types[i] && node_holds(n, pos)) return n;
+    }
+    return NULL;
+}
+
+static yamd_md_node *find_type(yamd_md_node *root, size_t pos, yamd_md_type type) {
+    return find_deep(root, pos, &type, 1);
+}
+
+static yamd_md_node *find_two(yamd_md_node *root, size_t pos, yamd_md_type a,
+                              yamd_md_type b) {
+    yamd_md_type types[2];
+    types[0] = a;
+    types[1] = b;
+    return find_deep(root, pos, types, 2);
+}
+
+/* ---- list item helpers ---- */
+
+static yamd_md_node *item_paragraph(yamd_md_node *item) {
+    yamd_md_node *child;
+    if (!item) return NULL;
+    for (child = item->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_PARAGRAPH) return child;
+    }
+    return NULL;
+}
+
+static int item_has_sublist(const yamd_md_node *item) {
+    const yamd_md_node *child;
+    if (!item) return 0;
+    for (child = item->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_LIST) return 1;
+    }
+    return 0;
+}
+
+/* The deepest item whose marker starts on line `ls` at or before `pos`: the
+ * fallback that finds an empty item, whose range is empty and so does not hold
+ * the caret after its marker. */
+static yamd_md_node *find_item_on_line(yamd_md_node *n, const char *src, size_t len,
+                                       size_t ls, size_t pos) {
+    yamd_md_node *child, *best = NULL;
+    if (!n) return NULL;
+    for (child = n->first_child; child; child = child->next) {
+        yamd_md_node *sub = find_item_on_line(child, src, len, ls, pos);
+        if (sub) best = sub;
+    }
+    if (n->type == YAMD_MD_ITEM && n->start <= pos) {
+        size_t ils = 0, ile = 0, inext = 0;
+        line_at(src, len, n->start, &ils, &ile, &inext);
+        (void)ile;
+        (void)inext;
+        if (ils == ls && (!best || n->start > best->start)) best = n;
+    }
+    return best;
+}
+
+/* Finds the list item that owns `pos`; `pos` may sit after an empty item's
+ * marker, on the same line. */
+static yamd_md_node *item_at(yamd_md_node *root, const char *src, size_t len, size_t pos) {
+    yamd_md_type item_type = YAMD_MD_ITEM;
+    yamd_md_node *hit = find_deep(root, pos, &item_type, 1);
+    size_t ls = 0, le = 0, next = 0;
+    if (hit) return hit;
+    line_at(src, len, pos, &ls, &le, &next);
+    (void)le;
+    (void)next;
+    return find_item_on_line(root, src, len, ls, pos);
+}
+
+/* The marker a new sibling item starts with: the indentation of the item's
+ * line, the next bullet or number, and an unchecked task box for a task. */
+static size_t build_marker(const yamd_md_node *item, const char *src, size_t line_start,
+                           char *out, size_t cap) {
+    size_t n = 0, i;
+    char mid[24];
+    int mid_len;
+
+    for (i = line_start; i < item->start && n + 1 < cap; i++) out[n++] = src[i];
+    if (item->ordered) {
+        int num = 0;
+        i = item->start;
+        while (i < item->start + 9 && i < item->end && src[i] >= '0' && src[i] <= '9') {
+            num = num * 10 + (int)(src[i] - '0');
+            i++;
+        }
+        num++;
+        mid_len = snprintf(mid, sizeof mid, "%d%c ", num,
+                           item->list_delim ? item->list_delim : '.');
+    } else {
+        mid_len = snprintf(mid, sizeof mid, "%c ", item->bullet ? item->bullet : '-');
+    }
+    if (mid_len > 0) {
+        for (i = 0; i < (size_t)mid_len && n + 1 < cap; i++) out[n++] = mid[i];
+    }
+    if (item->task) {
+        static const char box[] = "[ ] ";
+        for (i = 0; i + 1 < sizeof box && n + 1 < cap; i++) out[n++] = box[i];
+    }
+    return n;
+}
+
+/* First text byte of an item's own line: after the marker, padding and an
+ * optional task box. Used for an empty item that has no paragraph node. */
+static size_t item_line_content(const yamd_md_node *item, const char *src, size_t line_end) {
+    size_t i = item->start + 1;
+    if (item->ordered) {
+        while (i < line_end && src[i] >= '0' && src[i] <= '9') i++;
+        if (i < line_end) i++;
+    }
+    while (i < line_end && (src[i] == ' ' || src[i] == '\t')) i++;
+    if (item->task && i + 3 <= line_end && src[i] == '[' && src[i + 2] == ']') {
+        i += 3;
+        while (i < line_end && (src[i] == ' ' || src[i] == '\t')) i++;
+    }
+    return i;
+}
+
+/* ---- quote helpers ---- */
+
+/* End of the blockquote marker prefix of the line starting at ls ("  > > "). */
+static size_t quote_prefix_end(const char *s, size_t ls, size_t le) {
+    size_t i = ls;
+    while (i < le) {
+        size_t j = i;
+        while (j < le && (s[j] == ' ' || s[j] == '\t')) j++;
+        if (j < le && s[j] == '>') {
+            j++;
+            if (j < le && s[j] == ' ') j++;
+            i = j;
+        } else {
+            break;
+        }
+    }
+    return i;
+}
+
+/* True when the line holding `pos` begins with a blockquote marker; a blank
+ * quote line at the end of a quote may sit just past the quote node's range,
+ * so the line text is the fallback. */
+static int line_is_quote(const char *s, size_t len, size_t pos) {
+    size_t ls = 0, le = 0, next = 0;
+    line_at(s, len, pos, &ls, &le, &next);
+    (void)next;
+    return quote_prefix_end(s, ls, le) > ls;
+}
+
+/* ---- table helpers ---- */
+
+static yamd_md_node *table_cell_at(yamd_md_node *root, size_t pos) {
+    return find_type(root, pos, YAMD_MD_TABLE_CELL);
+}
+
+static int cell_column(const yamd_md_node *cell) {
+    const yamd_md_node *p;
+    int col = 0;
+    if (!cell) return 0;
+    for (p = cell->prev; p; p = p->prev) col++;
+    return col;
+}
+
+static yamd_md_node *row_cell(const yamd_md_node *row, int col) {
+    const yamd_md_node *c = row ? row->first_child : NULL;
+    int i = 0;
+    while (c && i < col) {
+        c = c->next;
+        i++;
+    }
+    return (yamd_md_node *)c;
+}
+
+/* The cell that owns `pos`, including an empty cell: the parser places an
+ * empty cell's empty range at the next pipe, so a caret just after deleting
+ * the last character can sit one byte before that range. Fall back to the
+ * pipes on the row's line to find the column. */
+static yamd_md_node *cell_for_pos(yamd_md_node *root, const char *src, size_t len,
+                                  size_t pos) {
+    yamd_md_node *cell = table_cell_at(root, pos);
+    yamd_md_node *row;
+    size_t ls = 0, le = 0, next = 0, i;
+    int pipes = 0, leading_pipe;
+
+    if (cell) return cell;
+    row = find_type(root, pos, YAMD_MD_TABLE_ROW);
+    if (!row) return NULL;
+    line_at(src, len, pos, &ls, &le, &next);
+    (void)le;
+    (void)next;
+    if (ls < row->start) return NULL;
+    leading_pipe = src[ls] == '|';
+    for (i = ls; i < pos; i++) {
+        if (src[i] == '|') pipes++;
+    }
+    if (leading_pipe) pipes--;
+    if (pipes < 0) pipes = 0;
+    return row_cell(row, pipes);
+}
+
+/* ---- editable fenced block spans ---- */
+
+/* The source range a keystroke may edit inside a code, math or diagram block:
+ * the content between the opening and closing fence lines. For a block whose
+ * content starts past its own start (there is an opening fence) the literal
+ * length names the closing fence byte; an indented code block keeps its whole
+ * range. */
+static int block_span(const yamd_md_node *block, const char *src, size_t len, size_t *start,
+                      size_t *end) {
+    (void)src;
+    if (block->content_start > block->start) {
+        size_t s = block->content_start;
+        size_t e = s + block->literal_len;
+        if (e > len) e = len;
+        if (e < s) return 0;
+        *start = s;
+        *end = e;
+    } else {
+        *start = block->start;
+        *end = block->end > len ? len : block->end;
+    }
+    return 1;
+}
+
+static size_t line_indent(const char *s, size_t ls, size_t le) {
+    size_t i = ls;
+    while (i < le && (s[i] == ' ' || s[i] == '\t')) i++;
+    return i - ls;
+}
+
+/* ---- source edit wrappers ---- */
+
+static int insert_at(yamd_doc *doc, size_t at, const char *text, size_t len, size_t caret) {
+    int ok;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, at, at, text, len);
+    if (ok) doc->caret = doc->anchor = caret;
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+static int replace_with(yamd_doc *doc, size_t start, size_t end, const char *text,
+                        size_t len, size_t caret) {
+    int ok;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, start, end, text, len);
+    if (ok) doc->caret = doc->anchor = caret;
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+/* Inserts a break and a list marker at `at` in one transaction, with the caret
+ * after both (or before the break when `break_after` is false). */
+static int insert_marked_line(yamd_doc *doc, size_t at, const char *marker, size_t marker_len,
+                              int break_before) {
+    char buf[512];
+    const char *brk = doc_break(doc, NULL);
+    size_t bl = strlen(brk), n = 0;
+    int ok;
+
+    if (marker_len + bl + 1 > sizeof buf) return 0;
+    if (break_before) {
+        memcpy(buf + n, brk, bl);
+        n += bl;
+    }
+    memcpy(buf + n, marker, marker_len);
+    n += marker_len;
+    if (!break_before) {
+        memcpy(buf + n, brk, bl);
+        n += bl;
+    }
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, at, at, buf, n);
+    if (ok) doc->caret = doc->anchor = at + n;
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+/* ---- Enter rules ---- */
+
+static int enter_table(yamd_doc *doc, yamd_md_node *cell, const char *src, size_t len,
+                       int shift) {
+    yamd_md_node *row = cell->parent;
+    int col = cell_column(cell);
+
+    if (shift) {
+        int ok;
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, doc->caret, doc->caret, "<br>", 4);
+        if (ok) doc->caret = doc->anchor = doc->caret + 4;
+        yamd_doc_end_transaction(doc);
+        return ok;
+    }
+    if (row && row->next) {
+        yamd_md_node *next = row_cell(row->next, col);
+        if (next) {
+            doc->caret = doc->anchor = next->start;
+            return 0;
+        }
+    }
+    /* Last row: add an empty row with the table's column count and put the
+     * caret in the same column of the new row. */
+    {
+        yamd_md_node *table = row ? row->parent : NULL;
+        int cols = table ? table->columns : 0;
+        char buf[512];
+        const char *brk = doc_break(doc, NULL);
+        size_t bl = strlen(brk), n = 0, at, row_start, caret;
+        int i, ok, needs_break;
+
+        if (!table || cols < 1 || cols > 64) return 0;
+        at = table->end > len ? len : table->end;
+        needs_break = (at == 0 || (src[at - 1] != '\n' && src[at - 1] != '\r'));
+        if (needs_break) {
+            if (n + bl >= sizeof buf) return 0;
+            memcpy(buf + n, brk, bl);
+            n += bl;
+        }
+        row_start = at + n;
+        if (n + 3 * (size_t)cols + 2 + bl >= sizeof buf) return 0;
+        buf[n++] = '|';
+        for (i = 0; i < cols; i++) {
+            buf[n++] = ' ';
+            buf[n++] = ' ';
+            buf[n++] = '|';
+        }
+        memcpy(buf + n, brk, bl);
+        n += bl;
+        caret = row_start + 2u + (size_t)col * 3u;
+        if (caret > row_start + n) caret = row_start + n;
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, at, at, buf, n);
+        if (ok) doc->caret = doc->anchor = caret;
+        yamd_doc_end_transaction(doc);
+        return ok;
+    }
+}
+
+static int enter_fenced(yamd_doc *doc, yamd_md_node *block, const char *src, size_t len) {
+    size_t start = 0, end = 0, ls = 0, le = 0, next = 0, ind, bl, at;
+    const char *brk = doc_break(doc, &bl);
+    char buf[128];
+    int ok;
+
+    if (!block_span(block, src, len, &start, &end)) return 0;
+    at = doc->caret;
+    if (at < start || at >= end) return 0;
+    line_at(src, len, at, &ls, &le, &next);
+    (void)next;
+    ind = line_indent(src, ls, le);
+    if (ind + bl >= sizeof buf) ind = sizeof buf - bl - 1;
+    memcpy(buf, brk, bl);
+    memcpy(buf + bl, src + ls, ind);
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, at, at, buf, bl + ind);
+    if (ok) doc->caret = doc->anchor = at + bl + ind;
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+static int enter_list_item(yamd_doc *doc, yamd_md_node *item, const char *src, size_t len) {
+    yamd_md_node *para = item_paragraph(item);
+    size_t ls = 0, le = 0, next = 0, bl = 0, pe;
+    const char *brk = doc_break(doc, &bl);
+    char mark[256];
+    size_t ml;
+
+    line_at(src, len, item->start, &ls, &le, &next);
+    (void)le;
+    (void)next;
+    ml = build_marker(item, src, ls, mark, sizeof mark);
+
+    if (!para) {
+        /* An empty item: Enter ends the list and leaves a paragraph slot. The
+         * marker line becomes a blank line so the next paragraph is not a
+         * lazy continuation of the list. */
+        size_t caret = doc->caret;
+        size_t cls = 0, cle = 0, cnext = 0;
+        line_at(src, len, caret, &cls, &cle, &cnext);
+        if (cls == 0 && cnext >= len) return replace_with(doc, 0, len, "", 0, 0);
+        if (cnext < len) {
+            char two[16];
+            if (2 * bl > sizeof two) return 0;
+            memcpy(two, brk, bl);
+            memcpy(two + bl, brk, bl);
+            return replace_with(doc, cls, cnext, two, 2 * bl, cls + bl);
+        }
+        return replace_with(doc, cls, cle, brk, bl, cls + bl);
+    }
+
+    /* End of a paragraph that has a nested list: a new sibling item goes after
+     * the whole item so the sub-list keeps its indentation under this one. */
+    pe = content_tail(src, para->start, para->end);
+    if (item_has_sublist(item) && doc->caret >= pe) {
+        if (item->end < len) return insert_marked_line(doc, item->end, mark, ml, 0);
+        if (len > 0 && (src[len - 1] == '\n' || src[len - 1] == '\r'))
+            return insert_at(doc, len, mark, ml, len + ml);
+        return insert_marked_line(doc, len, mark, ml, 1);
+    }
+
+    /* Middle or end of the item's text: split / start a sibling item with the
+     * same marker; a task box on the new item starts unchecked. */
+    return insert_marked_line(doc, doc->caret, mark, ml, 1);
+}
+
+static int enter_quote(yamd_doc *doc, const char *src, size_t len) {
+    size_t caret = doc->caret;
+    size_t ls = 0, le = 0, next = 0, pfx_end, bl = 0, n = 0;
+    const char *brk = doc_break(doc, &bl);
+    char buf[256];
+
+    line_at(src, len, caret, &ls, &le, &next);
+    pfx_end = quote_prefix_end(src, ls, le);
+    if (pfx_end <= ls) return 0; /* not a quote line: no rule */
+    /* A quote line with no content (a blank ">" line): Enter ends the quote. */
+    if (only_blanks(src, pfx_end, le)) {
+        if (ls == 0 && next >= len) return replace_with(doc, 0, len, "", 0, 0);
+        if (next < len) {
+            if (2 * bl > sizeof buf) return 0;
+            memcpy(buf, brk, bl);
+            memcpy(buf + bl, brk, bl);
+            return replace_with(doc, ls, next, buf, 2 * bl, ls + bl);
+        }
+        return replace_with(doc, ls, le, brk, bl, ls + bl);
+    }
+    {
+        size_t seplen = pfx_end - ls;
+        if (seplen > 0 && src[ls + seplen - 1] == ' ') seplen--;
+        if (bl + seplen + bl + (pfx_end - ls) >= sizeof buf) return 0;
+        memcpy(buf + n, brk, bl);
+        n += bl;
+        memcpy(buf + n, src + ls, seplen);
+        n += seplen;
+        memcpy(buf + n, brk, bl);
+        n += bl;
+        memcpy(buf + n, src + ls, pfx_end - ls);
+        n += pfx_end - ls;
+        yamd_doc_begin_transaction(doc);
+        if (!yamd_doc_replace(doc, caret, caret, buf, n)) {
+            yamd_doc_end_transaction(doc);
+            return 0;
+        }
+        doc->caret = doc->anchor = caret + n;
+        yamd_doc_end_transaction(doc);
+        return 1;
+    }
+}
+
+static int enter_heading(yamd_doc *doc, yamd_md_node *heading, const char *src, size_t len,
+                         int shift) {
+    size_t pe = content_tail(src, heading->start, heading->end);
+    if (shift) return insert_at(doc, doc->caret, "  \n", 3, doc->caret + 3);
+    {
+        size_t bl = 0;
+        const char *brk = doc_break(doc, &bl);
+        char buf[16];
+        if (2 * bl > sizeof buf) return 0;
+        memcpy(buf, brk, bl);
+        memcpy(buf + bl, brk, bl);
+        if (pe > len) pe = len;
+        if (rest_is_blank(src, pe, len))
+            return replace_with(doc, pe, len, buf, 2 * bl, pe + 2 * bl);
+        return insert_at(doc, pe, buf, 2 * bl, pe + 2 * bl);
+    }
+}
+
+static int enter_paragraph(yamd_doc *doc, yamd_md_node *para, const char *src, size_t len,
+                           int shift) {
+    size_t caret = doc->caret;
+    size_t pe = content_tail(src, para->start, para->end);
+    size_t bl = 0;
+    const char *brk = doc_break(doc, &bl);
+    char buf[16];
+
+    if (shift) return insert_at(doc, caret, "  \n", 3, caret + 3);
+    if (2 * bl > sizeof buf) return 0;
+    memcpy(buf, brk, bl);
+    memcpy(buf + bl, brk, bl);
+
+    /* Start of the paragraph: a new paragraph goes above, the caret stays
+     * before the break it inserted so typing fills the new one. */
+    if (caret <= para->start) return insert_at(doc, para->start, buf, 2 * bl, para->start);
+    /* End of the paragraph's last line. */
+    if (caret >= pe) {
+        if (pe <= len && rest_is_blank(src, pe, len))
+            return replace_with(doc, pe, len, buf, 2 * bl, pe + 2 * bl);
+        if (caret > len) caret = len;
+        return insert_at(doc, caret, buf, 2 * bl, caret + 2 * bl);
+    }
+    /* Inside the paragraph, at an embedded source line break: the existing
+     * break becomes one of the two, so only one more is inserted. */
+    if (caret < len && (src[caret] == '\n' || src[caret] == '\r')) {
+        size_t eol = (src[caret] == '\r' && caret + 1 < len && src[caret + 1] == '\n') ? 2u : 1u;
+        return insert_at(doc, caret, brk, bl, caret + bl + eol);
+    }
+    if (caret > 0 && (src[caret - 1] == '\n' || src[caret - 1] == '\r'))
+        return insert_at(doc, caret, brk, bl, caret + bl);
+    return insert_at(doc, caret, buf, 2 * bl, caret + 2 * bl);
+}
+
+int yamd_edit_enter(yamd_doc *doc, int shift) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    yamd_md_node *root, *cell, *fenced, *item, *quote, *para, *heading;
+    const char *src = NULL;
+    size_t len = 0;
+    int changed = 0;
+
+    if (!doc) return 0;
+    if (doc->caret != doc->anchor) {
+        /* A selection is replaced by the key: removing it first makes the rule
+         * below see a collapsed caret at the old selection start. */
+        yamd_doc_begin_transaction(doc);
+        if (!yamd_doc_backspace(doc)) {
+            yamd_doc_end_transaction(doc);
+            return 0;
+        }
+        yamd_doc_end_transaction(doc);
+        changed = 1;
+    }
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    md = yamd_md_parse(yamd_doc_text(doc), doc->len, &options);
+    if (!md) return changed;
+    src = yamd_md_source(md, &len);
+    root = yamd_md_root(md);
+
+    cell = cell_for_pos(root, src, len, doc->caret);
+    if (cell) {
+        changed = enter_table(doc, cell, src, len, shift) || changed;
+        yamd_md_free(md);
+        return changed;
+    }
+    if (find_type(root, doc->caret, YAMD_MD_TABLE)) {
+        yamd_md_free(md);
+        return changed;
+    }
+    {
+        yamd_md_type types[3];
+        types[0] = YAMD_MD_CODE_BLOCK;
+        types[1] = YAMD_MD_MATH_BLOCK;
+        types[2] = YAMD_MD_DIAGRAM_BLOCK;
+        fenced = find_deep(root, doc->caret, types, 3);
+    }
+    if (fenced) {
+        size_t start = 0, end = 0;
+        if (block_span(fenced, src, len, &start, &end) && doc->caret >= start &&
+            doc->caret < end) {
+            changed = enter_fenced(doc, fenced, src, len) || changed;
+            yamd_md_free(md);
+            return changed;
+        }
+    }
+    item = item_at(root, src, len, doc->caret);
+    if (item) {
+        changed = enter_list_item(doc, item, src, len) || changed;
+        yamd_md_free(md);
+        return changed;
+    }
+    quote = find_type(root, doc->caret, YAMD_MD_BLOCK_QUOTE);
+    if (quote || line_is_quote(src, len, doc->caret)) {
+        changed = enter_quote(doc, src, len) || changed;
+        yamd_md_free(md);
+        return changed;
+    }
+    heading = find_type(root, doc->caret, YAMD_MD_HEADING);
+    if (heading) {
+        changed = enter_heading(doc, heading, src, len, shift) || changed;
+        yamd_md_free(md);
+        return changed;
+    }
+    para = find_type(root, doc->caret, YAMD_MD_PARAGRAPH);
+    if (para) {
+        changed = enter_paragraph(doc, para, src, len, shift) || changed;
+        yamd_md_free(md);
+        return changed;
+    }
+    yamd_md_free(md);
+    /* Shift+Enter outside any block still inserts a hard break where it can. */
+    if (shift) return insert_at(doc, doc->caret, "  \n", 3, doc->caret + 3) || changed;
+    {
+        size_t bl = 0;
+        const char *brk = doc_break(doc, &bl);
+        return insert_at(doc, doc->caret, brk, bl, doc->caret + bl) || changed;
+    }
+}
+
+/* ---- Backspace rules ---- */
+
+/* Deletes both halves of an empty inline pair at the caret (`**|**`, `*|*`,
+ * `` `|` ``, `~~|~~`). The exact run length matters so a bold pair is not
+ * mistaken for two italic ones. */
+static int remove_empty_pair(yamd_doc *doc, const char *src, size_t len, size_t at) {
+    char ch;
+    size_t before = 0, after = 0;
+
+    if (at == 0 || at > len) return 0;
+    ch = src[at - 1];
+    if (ch != '*' && ch != '`' && ch != '~') return 0;
+    while (before < at && src[at - 1 - before] == ch) before++;
+    while (at + after < len && src[at + after] == ch) after++;
+    if (before != after) return 0;
+    if (ch == '*' && before != 1 && before != 2) return 0;
+    if (ch == '`' && before != 1) return 0;
+    if (ch == '~' && before != 2) return 0;
+    {
+        int ok;
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, at, at + after, NULL, 0);
+        if (ok) ok = yamd_doc_replace(doc, at - before, at, NULL, 0);
+        if (ok) doc->caret = doc->anchor = at - before;
+        yamd_doc_end_transaction(doc);
+        return ok;
+    }
+}
+
+static int backspace_table(yamd_doc *doc, yamd_md_node *cell, const char *src) {
+    size_t caret = doc->caret;
+    size_t from;
+    /* An empty cell has no text to delete and the caret must not walk over
+     * the pipe and padding into the previous cell. */
+    if (!cell->first_child && (!cell->literal || cell->literal_len == 0)) return 0;
+    if (caret <= cell->start) return 0;
+    from = yamd_grapheme_prev(src, doc->len, caret);
+    if (from < cell->start) from = cell->start;
+    if (from >= caret) return 0;
+    return replace_with(doc, from, caret, "", 0, from);
+}
+
+/* Returns 1 when it edited, 0 when the key is handled without an edit, and -1
+ * when Backspace is a plain character deletion here. */
+static int backspace_item(yamd_doc *doc, yamd_md_node *item, const char *src, size_t len) {
+    yamd_md_node *para = item_paragraph(item);
+    size_t caret = doc->caret;
+    size_t ls = 0, le = 0, next = 0;
+    size_t content, bl = 0;
+    const char *brk = doc_break(doc, &bl);
+
+    line_at(src, len, caret, &ls, &le, &next);
+    (void)next;
+    content = (para && para->start >= ls && para->start <= le) ? para->start
+                                                              : item_line_content(item, src, le);
+    if (caret == content) {
+        /* Start of the item's own line: remove the marker and make the text a
+         * paragraph. A second item also needs its own paragraph break so it
+         * does not become a lazy continuation of the previous item. */
+        if (item->prev && item->prev->type == YAMD_MD_ITEM)
+            return replace_with(doc, ls, caret, brk, bl, ls + bl);
+        return replace_with(doc, ls, caret, "", 0, ls);
+    }
+    if (caret == ls && ls > content) {
+        /* A continuation line of the item's paragraph: join it with the line
+         * above. */
+        size_t pe = break_before(src, ls);
+        if (pe < ls) return replace_with(doc, pe, ls, "", 0, pe);
+    }
+    return -1;
+}
+
+static int backspace_quote(yamd_doc *doc, const char *src, size_t len) {
+    size_t caret = doc->caret;
+    size_t ls = 0, le = 0, next = 0, pfx, j;
+    line_at(src, len, caret, &ls, &le, &next);
+    (void)next;
+    pfx = quote_prefix_end(src, ls, le);
+    if (pfx <= ls || caret != pfx) return 0;
+    /* Remove the innermost "> " marker: the last '>' before the caret and the
+     * single space that follows it. */
+    j = caret;
+    while (j > ls && (src[j - 1] == ' ' || src[j - 1] == '\t')) j--;
+    if (j <= ls || src[j - 1] != '>') return 0;
+    return replace_with(doc, j - 1, caret, "", 0, j - 1);
+}
+
+/* Returns 1 when it edited, 0 when the key is handled without an edit, and -1
+ * when Backspace is a plain character deletion here. */
+static int backspace_para_or_heading(yamd_doc *doc, yamd_md_node *node, const char *src,
+                                     size_t len) {
+    size_t caret = doc->caret;
+    size_t ls = 0, le = 0, next = 0;
+
+    line_at(src, len, caret, &ls, &le, &next);
+    (void)le;
+    (void)next;
+    if (node->type == YAMD_MD_HEADING) {
+        if (caret != node->content_start) return -1;
+        {
+            yamd_md_node *prev = node->prev;
+            if (prev && (prev->type == YAMD_MD_PARAGRAPH || prev->type == YAMD_MD_HEADING)) {
+                size_t pe = content_tail(src, prev->start, prev->end);
+                if (pe <= caret) return replace_with(doc, pe, caret, "", 0, pe);
+                return -1;
+            }
+            if (node->start < node->content_start)
+                return replace_with(doc, node->start, node->content_start, "", 0, node->start);
+        }
+        return -1;
+    }
+    /* Paragraph: at a source line start Backspace joins with the line/block
+     * before it. */
+    if (caret != ls) return -1;
+    if (ls > node->start) {
+        size_t pe = break_before(src, ls);
+        if (pe < ls) return replace_with(doc, pe, ls, "", 0, pe);
+        return -1;
+    }
+    {
+        yamd_md_node *prev = node->prev;
+        if (prev && (prev->type == YAMD_MD_PARAGRAPH || prev->type == YAMD_MD_HEADING)) {
+            size_t pe = content_tail(src, prev->start, prev->end);
+            if (pe <= caret) return replace_with(doc, pe, caret, "", 0, pe);
+        }
+    }
+    return -1;
+}
+
+int yamd_edit_backspace(yamd_doc *doc) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    yamd_md_node *root, *cell, *fenced, *item, *para;
+    const char *src;
+    size_t len = 0, caret;
+    int changed;
+
+    if (!doc) return 0;
+    if (doc->caret != doc->anchor) return yamd_doc_backspace(doc);
+    caret = doc->caret;
+    if (caret == 0) return 0;
+    src = yamd_doc_text(doc);
+    if (!src) return 0;
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    md = yamd_md_parse(src, doc->len, &options);
+    if (!md) return yamd_doc_backspace(doc);
+    src = yamd_md_source(md, &len);
+    root = yamd_md_root(md);
+
+    cell = cell_for_pos(root, src, len, caret);
+    if (cell) {
+        changed = backspace_table(doc, cell, src);
+        yamd_md_free(md);
+        return changed;
+    }
+    if (find_type(root, caret, YAMD_MD_TABLE)) {
+        yamd_md_free(md);
+        return 0;
+    }
+    {
+        yamd_md_type types[3];
+        types[0] = YAMD_MD_CODE_BLOCK;
+        types[1] = YAMD_MD_MATH_BLOCK;
+        types[2] = YAMD_MD_DIAGRAM_BLOCK;
+        fenced = find_deep(root, caret, types, 3);
+    }
+    if (fenced) {
+        size_t start = 0, end = 0;
+        int ok = block_span(fenced, src, len, &start, &end);
+        yamd_md_free(md);
+        if (ok && (caret <= start || caret > end)) return 0;
+        return yamd_doc_backspace(doc);
+    }
+    if (remove_empty_pair(doc, src, len, caret)) {
+        yamd_md_free(md);
+        return 1;
+    }
+    item = item_at(root, src, len, caret);
+    if (item) {
+        changed = backspace_item(doc, item, src, len);
+        yamd_md_free(md);
+        if (changed >= 0) return changed;
+        return yamd_doc_backspace(doc);
+    }
+    if ((find_type(root, caret, YAMD_MD_BLOCK_QUOTE) || line_is_quote(src, len, caret)) &&
+        backspace_quote(doc, src, len)) {
+        yamd_md_free(md);
+        return 1;
+    }
+    para = find_two(root, caret, YAMD_MD_PARAGRAPH, YAMD_MD_HEADING);
+    if (para) {
+        changed = backspace_para_or_heading(doc, para, src, len);
+        yamd_md_free(md);
+        if (changed >= 0) return changed;
+        return yamd_doc_backspace(doc);
+    }
+    yamd_md_free(md);
+    return yamd_doc_backspace(doc);
+}
