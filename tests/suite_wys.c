@@ -2877,6 +2877,32 @@ static void case_delete_rules(void) {
     yamd_ui_destroy(ui);
 }
 
+/* Counts list items nested inside another item: proves an ordered Tab really
+ * produced a nested LIST in the parse tree, not a lazy continuation line. */
+static int wys_nested_items(const char *src) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    const yamd_md_node *stack[128];
+    int top = 0, nested = 0;
+
+    yamd_md_options_typora(&options);
+    md = yamd_md_parse(src, strlen(src), &options);
+    if (!md) return 0;
+    stack[top++] = yamd_md_root_const(md);
+    while (top > 0) {
+        const yamd_md_node *n = stack[--top];
+        const yamd_md_node *c;
+        for (c = n->first_child; c; c = c->next) {
+            if (c->type == YAMD_MD_ITEM && c->parent && c->parent->type == YAMD_MD_LIST &&
+                c->parent->parent && c->parent->parent->type == YAMD_MD_ITEM)
+                nested++;
+            if (top < 128) stack[top++] = c;
+        }
+    }
+    yamd_md_free(md);
+    return nested;
+}
+
 /* TC-WYS-010: Tab and Shift+Tab (docs/03 §3.6.2). A list item indents one
  * level on Tab and outdents on Shift+Tab (outermost becomes a paragraph, with
  * a paragraph break before it when it follows another item); ordered items
@@ -2908,9 +2934,54 @@ static void case_indent_rules(void) {
     EDIT_TAB("- one\n", 4, 1, "one\n", 2);
     EDIT_TAB("- [ ] todo\n", 8, 1, "todo\n", 2);
 
-    /* Ordered items step by their own padding (3 spaces for "2. "); an
-     * outermost ordered item outdents into a paragraph. */
-    EDIT_TAB("1. one\n2. two\n", 10, 0, "1. one\n   2. two\n", 13);
+    /* Ordered items: Tab nests the item under the one before it and renumbers
+     * it to 1 so the parser reads a nested ordered list (start 1 can interrupt
+     * the previous item's paragraph); Shift+Tab removes the parent's padding
+     * and numbers it after the parent item (1 + 1 = 2), restoring the source
+     * and caret byte for byte. */
+    EDIT_DOC("1. one\n2. two\n", 10);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. one\n   1. two\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 13);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 1, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. one\n2. two\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 10);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 0);
+
+    /* Third item nests under the second and returns as number 3. */
+    EDIT_DOC("1. one\n2. two\n3. three\n", 17);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. one\n2. two\n   1. three\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 20);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 1, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. one\n2. two\n3. three\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 17);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 0);
+
+    /* Two-digit source number: nesting shrinks "10." to "1." and the return
+     * trip grows it back to "10." with the caret mapped through both edits. */
+    EDIT_DOC("9. nine\n10. ten\n", 12);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "9. nine\n   1. ten\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 14);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 1, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "9. nine\n10. ten\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 12);
+    YAMD_CHECK_INT(wys_nested_items(yamd_doc_text(&app.doc)), 0);
+
+    /* The first item of a list has nothing to nest under: Tab is a no-op. */
+    EDIT_TAB("- one\n", 2, 0, "- one\n", 2);
+    EDIT_TAB("1. one\n", 4, 0, "1. one\n", 4);
+    /* An outermost ordered item outdents into a paragraph. */
     EDIT_TAB("1. one\n", 4, 1, "one\n", 1);
 
     /* A nested item outdents one level to become a sibling. */

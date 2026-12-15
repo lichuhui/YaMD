@@ -158,6 +158,19 @@ static yamd_md_node *item_at(yamd_md_node *root, const char *src, size_t len, si
     return find_item_on_line(root, src, len, ls, pos);
 }
 
+/* The number a list item's marker starts with (0 when it is not ordered). */
+static int marker_number(const yamd_md_node *item, const char *src, size_t len) {
+    size_t i = 0;
+    int num = 0;
+    if (!item || !item->ordered || item->start >= len) return 0;
+    while (item->start + i < len && src[item->start + i] >= '0' &&
+           src[item->start + i] <= '9' && i < 9) {
+        num = num * 10 + (int)(src[item->start + i] - '0');
+        i++;
+    }
+    return num;
+}
+
 /* The marker a new sibling item starts with: the indentation of the item's
  * line, the next bullet or number, and an unchecked task box for a task. */
 static size_t build_marker(const yamd_md_node *item, const char *src, size_t line_start,
@@ -1058,7 +1071,8 @@ int yamd_edit_delete(yamd_doc *doc) {
  * line of its range, sub-lists included) right by `step` spaces or left by up
  * to `step` spaces / one tab. Edits run bottom-up in one transaction, and
  * yamd_doc_replace maps the caret through each one. */
-static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, size_t step) {
+static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, size_t step,
+                            int new_number) {
     const char *src = yamd_doc_text(doc);
     size_t len = doc->len;
     size_t first_ls = 0, first_le = 0, first_next = 0, last_pos, last_ls, ls;
@@ -1085,6 +1099,27 @@ static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, si
         len = doc->len;
         line_at(src, len, ls, &lstart, &lend, &lnext);
         (void)lnext;
+        /* The item's own marker line may need its ordered number rewritten:
+         * nesting starts a new list at 1 (so it can interrupt the previous
+         * item's paragraph without a blank line), and un-nesting renumbers it
+         * after the item that owns its parent list. */
+        if (new_number > 0 && lstart == first_ls && item->ordered) {
+            char numbuf[16];
+            size_t dstart = item->start, dlen = 0;
+            int nl;
+            src = yamd_doc_text(doc);
+            len = doc->len;
+            while (dstart + dlen < len && src[dstart + dlen] >= '0' &&
+                   src[dstart + dlen] <= '9')
+                dlen++;
+            nl = snprintf(numbuf, sizeof numbuf, "%d", new_number);
+            if (dlen > 0 && nl > 0 &&
+                ((size_t)nl != dlen || memcmp(src + dstart, numbuf, dlen) != 0)) {
+                if (!yamd_doc_replace(doc, dstart, dstart + dlen, numbuf, (size_t)nl))
+                    break;
+                changed = 1;
+            }
+        }
         if (!only_blanks(src, lstart, lend)) {
             if (add) {
                 char pad[32];
@@ -1186,7 +1221,16 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
         size_t step = item->padding > 0 ? (size_t)item->padding : 2;
         int changed;
         if (!outdent) {
-            changed = shift_item_lines(doc, item, 1, step);
+            /* An item nests under the item before it: the step is that parent's
+             * padding, and an ordered item starts a new nested list at 1 so the
+             * parser sees a list interrupting the paragraph. The first item of a
+             * list has nothing to nest under, so Tab is a no-op there. */
+            if (!item->prev || item->prev->type != YAMD_MD_ITEM) {
+                yamd_md_free(md);
+                return 0;
+            }
+            if (item->prev->padding > 0) step = (size_t)item->prev->padding;
+            changed = shift_item_lines(doc, item, 1, step, item->ordered ? 1 : 0);
             yamd_md_free(md);
             return changed;
         }
@@ -1201,7 +1245,19 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
             (void)next;
             nested = ls < item->start;
             if (nested) {
-                changed = shift_item_lines(doc, item, 0, step);
+                yamd_md_node *owner = (item->parent && item->parent->type == YAMD_MD_LIST)
+                                          ? item->parent->parent
+                                          : NULL;
+                int new_number = 0;
+                if (owner && owner->type == YAMD_MD_ITEM) {
+                    if (owner->padding > 0) step = (size_t)owner->padding;
+                    if (item->ordered && owner->ordered &&
+                        owner->list_delim == item->list_delim) {
+                        int on = marker_number(owner, src, len);
+                        if (on > 0 && on < 100000000) new_number = on + 1;
+                    }
+                }
+                changed = shift_item_lines(doc, item, 0, step, new_number);
                 yamd_md_free(md);
                 return changed;
             }

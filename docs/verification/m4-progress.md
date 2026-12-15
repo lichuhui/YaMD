@@ -4,7 +4,7 @@
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令、渲染态回车/退格/Delete 规则表、列表缩进与段落/代码块 Tab 已落地；
 > 任务开关、输入法、菜单命令表、编辑延迟与模糊测试仍待做。
-> 最近更新：2026-12-15（第五十五轮：Delete 对称规则与列表缩进，TC-WYS-007b/010）。
+> 最近更新：2026-12-15（第五十六轮：有序列表嵌套 Tab/Shift+Tab 可往返，TC-WYS-010）。
 
 ## 路线
 
@@ -770,9 +770,9 @@ build/bin/yamd_tests --filter TC-CFG-002    # 31 条断言（应用启动加载�
 build/bin/yamd_tests --filter TC-IMG-007    # 57 条断言（WebP/AVIF/SVG 解码与远程 SVG/WebP 缓存）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 197 例 / 11789 断言
+build/bin/yamd_tests                        # 197 例 / 11814 断言
 build/bin/yamd_tests --filter TC-WYS-007b   # 49 条断言（Delete 对称规则）
-build/bin/yamd_tests --filter TC-WYS-010    # 57 条断言（Tab 与缩进）
+build/bin/yamd_tests --filter TC-WYS-010    # 82 条断言（Tab 与缩进、有序嵌套往返）
 build/bin/yamd_tests --filter TC-WYS-006    # 102 条断言（回车规则表）
 build/bin/yamd_tests --filter TC-WYS-007    # 58 条断言（退格规则表）
 cd build && ctest -E yamd_bench_gate        # 6/6
@@ -1057,3 +1057,19 @@ Tab/Shift+Tab（`yamd_edit_tab`，TC-WYS-010 57 条断言）：列表项 Tab 按
 | 代码 Shift+Tab 去缩进但不移光标 | 红（010：光标） |
 | 第二项变段落不补空行 | 红（010：文本） |
 | 列表 Shift+Tab 只删 1 个空格 | 红（010：文本） |
+
+第五十六轮修正有序列表缩进的嵌套语义（TC-WYS-010，82 条断言）：此前 Tab 给有序项加自身 padding 后保留原序号，`1. one\n   2. two` 被 CommonMark 解析成第一项段落的惰性续行（有序列表只有以 1 开始才能打断段落），嵌套并未成立。现在：
+
+- Tab 缩进要求该项在列表中有前一个同级项（首项无前项时 Tab 为 no-op 返回 0），步长取前一项的 `padding`；有序项把序号重写为 1，使新嵌套列表 `start=1` 能打断上一项段落、真正解析成嵌套 LIST。
+- Shift+Tab 对嵌套项取所属父项（当前项的父列表所属的 ITEM）的 `padding` 为步长，并把序号重写为“父项序号 + 1”，`1. one / 2. two → Tab → Shift+Tab` 文本、序号、光标逐字节还原；两位数序号 `9. nine / 10. ten` 的 `10. ↔ 1.` 数字宽度变化同样由偏移映射保住光标。
+- 测试用递归统计“父项是 ITEM 的 ITEM”的解析树断言证明嵌套真的发生，并补三项列表、两位数序号往返用例。
+
+验证：MSVC 全量构建 0 警告；`yamd_tests` 197 例 / 11814 断言 0 失败；ASan 197 例 / 11808（少 6 条读时钟判定）0 失败、无泄漏；Clang 构建并通过 TC-WYS-010；`mutate40.py` 3 条全红。
+
+### 第五十六轮变异（TC-WYS-010）
+
+| 变异 | 结果 |
+|---|---|
+| 有序 Tab 保留旧序号（不重写为 1） | 红（010：文本与嵌套计数） |
+| Shift+Tab 去缩进但不还原父项+1 序号 | 红（010：文本） |
+| Tab 缩进步长取自身 padding 而非前一项 padding | 红（010：两位数往返文本/光标） |
