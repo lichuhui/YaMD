@@ -2100,6 +2100,144 @@ static void case_heading_commands(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-033: the style commands inside a table cell. The cell is a leaf
+ * block like a paragraph (its inlines are deferred like one), so the same
+ * toggle finds the strong/emph/code node inside the cell, wraps the selected
+ * text in place, and keeps the selection on the text; the table's pipes are
+ * untouched and the cell still lays out as a bold run. A selection that spans
+ * two cells (over a pipe) is refused, a caret inside existing bold in a cell
+ * unwraps it, and a heading command inside a table leaves the table alone. */
+static void case_table_cell_styles(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+    size_t tlen = strlen(table), a = 0, b = 0;
+    yamd_shell_command cmd;
+    const yamd_box *block, *run;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Bold on the "c" cell: only the cell's text gets the stars. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, tlen), 1);
+    app.doc.anchor = 22;
+    app.doc.caret = 23;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| **c** | d |\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 24);
+    YAMD_CHECK_INT((int)b, 25);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "c");
+    if (!run) yamd_test_note("no 'c' run in the table after bold");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_BOLD);
+        YAMD_CHECK_INT((int)run->src_start, 24);
+        YAMD_CHECK_INT((int)run->src_end, 25);
+    }
+
+    /* Bold off: the source and the selection return to the cell text. */
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 22);
+    YAMD_CHECK_INT((int)b, 23);
+
+    /* Italic in the same cell. */
+    cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_ITALIC);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| *c* | d |\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 23);
+    YAMD_CHECK_INT((int)b, 24);
+    cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    /* Inline code in the same cell. */
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_CODE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| `c` | d |\n");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "c");
+    YAMD_CHECK(run != NULL);
+    if (run) YAMD_CHECK(run->style & YAMD_FONT_MONO);
+    cmd = wys_accel(&app, ui, CUI_KEY_GRAVE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    /* The second cell is its own leaf: bold there does not touch the first. */
+    app.doc.anchor = 26;
+    app.doc.caret = 27;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| c | **d** |\n");
+
+    /* A selection spanning two cells is refused: wrapping over the pipe would
+     * put markers outside the cell's text. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, tlen), 1);
+    app.doc.anchor = 22;
+    app.doc.caret = 27; /* "c | d" across the cell boundary */
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 22);
+    YAMD_CHECK_INT((int)b, 27);
+
+    /* A caret inside existing bold in a cell removes the markers. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "| **c** | d |\n", 15), 1);
+    app.doc.caret = app.doc.anchor = 4; /* the "c" between the stars */
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| c | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+
+    /* No selection: an empty pair goes in at the caret inside the cell, and the
+     * same command again removes it - the cell's offset arithmetic holds for
+     * the empty-pair path too. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, tlen), 1);
+    app.doc.caret = app.doc.anchor = 22;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| ****c | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 24);
+    cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 22);
+
+    /* A heading command inside a cell has no heading block to rewrite. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, tlen), 1);
+    app.doc.caret = app.doc.anchor = 22;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_1, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_1);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 22);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -2117,7 +2255,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-029", "标记展开：光标所在节点显示标记（灰色、可停、可逐字走过），离开即隐藏", 5, case_marker_expand },
     { "TC-WYS-030", "样式内输入：在粗体/斜体/行内代码内部打字保持样式，标记位置不变，样式外是普通字", 5, case_style_input },
     { "TC-WYS-031", "行内命令：Ctrl+B/I/Shift+` 包裹选区、再按取消；空样式与光标在样式内也能取消", 5, case_inline_commands },
-    { "TC-WYS-032", "标题命令：Ctrl+1..6 与 Ctrl+0 只改光标所在块，光标随标记长度移动，代码块不动", 5, case_heading_commands }
+    { "TC-WYS-032", "标题命令：Ctrl+1..6 与 Ctrl+0 只改光标所在块，光标随标记长度移动，代码块不动", 5, case_heading_commands },
+    { "TC-WYS-033", "表格单元格内的样式命令：加粗/斜体/行内代码就地包裹与取消，跨格选区拒绝，标题命令不动表", 5, case_table_cell_styles }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

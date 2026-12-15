@@ -50,8 +50,11 @@ static yamd_md_node *fmt_block_at(yamd_md_document *md, size_t offset, size_t *s
 }
 
 /* The leaf block that owns `offset`: the paragraph or heading a caret inside a
- * list item or a quotation belongs to. Tables and code blocks are not leaves
- * of this kind and get no inline command. */
+ * list item or a quotation belongs to, or the table cell a caret inside a
+ * table belongs to. A cell is a leaf whose inlines are deferred like a
+ * paragraph's; ensure_inlines parses it on its own (md_parse_leaf_inlines).
+ * Code blocks and HTML blocks are not leaves of this kind and get no inline
+ * command. */
 static yamd_md_node *fmt_leaf_block(yamd_md_node *node, size_t offset) {
     yamd_md_node *child;
 
@@ -63,7 +66,9 @@ static yamd_md_node *fmt_leaf_block(yamd_md_node *node, size_t offset) {
             if (hit) return hit;
         }
     }
-    if (node->type == YAMD_MD_PARAGRAPH || node->type == YAMD_MD_HEADING) return node;
+    if (node->type == YAMD_MD_PARAGRAPH || node->type == YAMD_MD_HEADING ||
+        node->type == YAMD_MD_TABLE_CELL)
+        return node;
     return NULL;
 }
 
@@ -324,6 +329,10 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
     if (!collapsed && b > be) goto done;
     leaf = fmt_leaf_block(top, a);
     if (!leaf) goto done;
+    /* The whole selection must lie in one leaf block: wrapping across blocks (or
+     * across a table's cell boundary, over its pipe) would write markers around
+     * structure instead of text. */
+    if (a < leaf->start || b > leaf->end) goto done;
     if (yamd_md_ensure_inlines(md, leaf) != 0) goto done;
 
     if (collapsed && fmt_remove_empty(doc, src, len, a, kind)) {
