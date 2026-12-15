@@ -143,7 +143,8 @@ static cui_color text_color(void) { return CUI_COLOR_FOREGROUND; }
  * selection covers. A line whose break is inside the selection is covered to
  * the end of its text; an empty line like that still gets a space's width, or
  * a reader would not see the newline they are about to delete. */
-static void paint_selection(yamd_editor_view *view, yamd_ui *ui, cui_ctx *ctx, const yamd_doc *doc) {
+static void paint_selection(yamd_editor_view *view, yamd_ui *ui, cui_ctx *ctx, const yamd_doc *doc,
+                            float origin_x, float origin_y) {
     const char *base = yamd_doc_text(doc);
     size_t a, b;
     int i;
@@ -159,20 +160,22 @@ static void paint_selection(yamd_editor_view *view, yamd_ui *ui, cui_ctx *ctx, c
         if (line->y + step <= 0.0f || line->y >= view->viewport_h) continue;
         if (lo > hi) continue;
         if (lo == hi && !break_in) continue;
-        x0 = line->x + cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
-                                        (int)(lo - line->start)).width;
-        x1 = line->x + cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
-                                        (int)(hi - line->start)).width;
+        x0 = origin_x + line->x +
+             cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
+                              (int)(lo - line->start)).width;
+        x1 = origin_x + line->x +
+             cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
+                              (int)(hi - line->start)).width;
         if (x1 <= x0)
             x1 = x0 + cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, " ", 1).width;
-        cui_draw_rect(ctx, (cui_rect){ x0, line->y, x1 - x0, step }, CUI_CORNERS(0.0f),
-                      CUI_COLOR_ACCENT_SUBTLE);
-        yamd_ui_record_rect(ui, x0, line->y, x1 - x0, step);
+        cui_draw_rect(ctx, (cui_rect){ x0, origin_y + line->y, x1 - x0, step },
+                      CUI_CORNERS(0.0f), CUI_COLOR_ACCENT_SUBTLE);
+        yamd_ui_record_rect(ui, x0, origin_y + line->y, x1 - x0, step);
     }
 }
 
 void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
-                       float width, float height) {
+                       float origin_x, float origin_y, float width, float height) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const char *base = yamd_doc_text(doc);
     int i;
@@ -186,15 +189,21 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
     }
     (void)width;
 
-    paint_selection(view, ui, ctx, doc);
+    paint_selection(view, ui, ctx, doc, origin_x, origin_y);
 
+    /* CUI hands the canvas its clip rectangle in window coordinates and does
+     * not translate the draw calls: without the origin the first padding's
+     * worth of lines sits under the menu and tab bars (the first line was
+     * clipped away, and clicks hit three lines above what was drawn). */
     for (i = 0; i < view->line_count; i++) {
         const yamd_editor_line *line = &view->lines[i];
         size_t len = line->end - line->start;
         if (len == 0) continue;
-        cui_draw_text(ctx, CUI_FONT_BODY, view->font_size, (cui_vec2){ line->x, line->y },
-                      text_color(), base + line->start, (int)len);
-        yamd_ui_record_text(ui, base + line->start, len, line->x, line->y, view->font_size);
+        cui_draw_text(ctx, CUI_FONT_BODY, view->font_size,
+                      (cui_vec2){ origin_x + line->x, origin_y + line->y }, text_color(),
+                      base + line->start, (int)len);
+        yamd_ui_record_text(ui, base + line->start, len, origin_x + line->x,
+                            origin_y + line->y, view->font_size);
     }
 
     /* A caret whose line is scrolled above the canvas is not drawn at all. The
@@ -203,9 +212,12 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
      * "the cursor broke". Same rule as the rendered view's overlay: what is off
      * screen is not half-drawn. */
     if (view->caret_visible && view->caret_y >= 0.0f && view->caret_y < view->viewport_h) {
-        cui_draw_rect(ctx, (cui_rect){ view->caret_x, view->caret_y, 2.0f, view->caret_h },
+        cui_draw_rect(ctx,
+                      (cui_rect){ origin_x + view->caret_x, origin_y + view->caret_y, 2.0f,
+                                  view->caret_h },
                       CUI_CORNERS(1.0f), CUI_COLOR_FOREGROUND);
-        yamd_ui_record_rect(ui, view->caret_x, view->caret_y, 2.0f, view->caret_h);
+        yamd_ui_record_rect(ui, origin_x + view->caret_x, origin_y + view->caret_y, 2.0f,
+                            view->caret_h);
     }
 }
 

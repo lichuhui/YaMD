@@ -65,7 +65,7 @@ void yamd_editor_init(yamd_editor_view *view);
 /* Lays out what the canvas shows and paints it. Records each drawn line so the
  * interaction tests can assert on the text, not the pixels. */
 void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
-                       float width, float height);
+                       float origin_x, float origin_y, float width, float height);
 
 /* Moves the offset by `dy` points (positive is forward, into the document),
  * clamped to the content. Returns 1 when it moved, 0 at either end. */

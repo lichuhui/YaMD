@@ -275,7 +275,7 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
         (void)yamd_doc_view_paint(&p->shell->view, ui, rect.x, rect.y, rect.w, rect.h);
         return;
     }
-    yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.w, rect.h);
+    yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.x, rect.y, rect.w, rect.h);
 }
 
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {

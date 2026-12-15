@@ -1676,3 +1676,23 @@
 - 用例的"墨迹仍在"必须用真实字体验证；无头 app 不加载字体时只有光标像素，旧断言被骗过。
 - 系统剪贴板是单例，`OpenClipboard` 被占用时读写都失败；下次先看 GetLastError/属主窗口，
   再判断是否回归；恢复后重跑确认。
+
+## 第四十八轮：源码视图画布原点
+
+- [x] 1. `yamd_editor_paint` 增加 `origin_x/origin_y`（由 shell 传入 `rect.x/rect.y`）；文字、
+      选区矩形、光标在 `cui_draw_*` 与 `yamd_ui_record_text/rect` 上都加原点；视图内部行/
+      光标/命中几何仍用局部坐标（CUI 鼠标坐标已是 `window - rect`）。
+- [x] 2. 修复首行被菜单/标签栏裁掉：README 第 1 行 `<div align="center">` 回到源码视图
+      顶部留白内（截图核对 y = canvas_y + padding = 104）。
+- [x] 3. 记录坐标断言改为窗口坐标（`canvas_x/canvas_y + ...`），旧代码上 TC-SHELL-011/020
+      会差 72px 直接变红；新增 `mutate32.py` 2 条（textorigin、caretorigin）全红。
+- [x] 4. 验证：184 例 / 11132 断言 0 失败；ASan 184 例 / 11126 断言 0 失败；clang `-Werror`
+      干净；CTest 7/7（本次 bench_gate 也过）；全量构建已重编 `build/bin/yamd.exe`。
+
+### 回顾（第四十八轮）
+
+- CUI 画布回调不做坐标平移：绘制用窗口坐标，鼠标用画布局部坐标；源码视图漏加原点导致首行
+  藏进菜单/标签栏，点击命中与画面错开 72px。
+- 记录坐标原来记局部值、测试也只断言局部，等于自说自话；改成实际绘制坐标后才抓得住。
+- 上一轮把 `</div>` 归成"原生 HTML 未渲染"只对渲染态成立；源码模式下它只是第一行被裁掉了。
+- 交付后务必重编全部目标（含 `yamd.exe`），不能只编 `yamd_tests`。

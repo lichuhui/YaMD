@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4 完成；循环 5-11 开始**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令已落地；回车/退格规则表、缩进、任务开关等仍待做。
-> 最近更新：2026-12-15（第四十七轮：选区高亮盖住文字——先垫底色再画字形；TC-SHELL-025 复盘）。
+> 最近更新：2026-12-15（第四十八轮：源码视图忽略画布原点——首行藏在菜单/标签栏下，绘制加上 rect.x/rect.y）。
 
 ## 路线
 
@@ -30,6 +30,7 @@
 | 45 | 5-11 的开头 | 删除线（Alt+Shift+5 / Mac Ctrl+Shift+`）与链接（Ctrl+K）命令，Format 菜单加 Strikethrough/Link；渲染态删除线穿过字身上方、链接下划线在基线下方（都用 run 自身的墨色） | 能加删除线、一键把选中文字变成链接 |
 | 46 | 5-11 的开头 | 跨格选区批量格式化：选区跨多个表格单元格时逐格包裹/取消（管线和分隔行不动），混合态一次统一成带样式，选区与方向按编辑映射回来，整批一个撤销步 | 表格里选中几格文字能一次加粗/斜体/删除线/行内代码 |
 | 47 | 5-11 的开头 | 渲染态选区高亮改到字形之下：先按同一套字素步进填高亮条，再画字形；选中文字不再被蓝条盖住；新增带真实字体的渲染回归 TC-REN-004 | 选中文字后字还看得见 |
+| 48 | 5-11 的开头 | 源码视图绘制加上画布原点（rect.x/rect.y）：首行不再被菜单/标签栏裁掉，上下留白恢复；记录坐标改为窗口坐标，点击与画面对齐；`mutate32` 钉住原点 | 源码模式第一行看得见了（README 的 `<div align="center">` 不再消失） |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -41,6 +42,7 @@
 | `core/format` + `shell`（样式内输入与行内/标题命令） | **命令改的是源码，树的回答才算数**：`yamd_format_toggle_inline` 用与视图相同的 Typora 选项解析（`defer_inlines`，只解析光标所在块），在叶子块（段落/标题，可嵌套在列表、引用里）中按后序找最内层同类型节点；在内就删标记（内容范围取自子节点首尾，行内代码取反引号串并按 CommonMark 规则还原两侧各一个空格；嵌套 `***` 与 `__` 都对），不在就包标记（选区留在被包住的文字上，一次事务记好 undo 的锚点与光标），无选区则插入空对并把光标放在两半之间。空对 `****` 不是节点（CommonMark 不解析空强调），所以再按一次时由源码按**精确的连续长度**认出（粗体 2、斜体 1）再删。行内代码围栏取内容中最长反引号串 +1，内容首尾是反引号或空格时两侧各补一个空格。`yamd_format_heading` 只对当前段落/标题块改写 `[start, content_start)` 的前缀（`#`×n + 空格；0 为删），光标/选区按标记长度差映射，同级别再按是幂等，代码块等非段落块不动。`k_shortcuts` 加 Ctrl+B / Ctrl+I / Ctrl+Shift+` / Ctrl+0..6，菜单栏加 Format（Bold/Italic/Inline Code/Heading 1-6/Paragraph）。**样式内输入**由节点范围天然保证（新字节落在节点内部，重新解析后仍被同一节点包住，run 的样式位不变），这轮用 TC-WYS-030 把它钉住：中间、内容起点、内容末尾、选区替换、空对首字符、样式外都断言，标记字节不变。**表格单元格**也是叶子块（`TABLE_CELL`）：它的内联同样延迟，`ensure_inlines(leaf)` 走 `md_parse_leaf_inlines` 就能解析；单元格的 `start/end` 是去掉两侧空白的源码范围。**跨格选区批量格式化**（第四十六轮）：非折叠选区落在表格顶层块里时走 `fmt_toggle_cells`——递归收集选区碰到的 `TABLE_CELL`，每格取选区与单元格文本范围的交（夹到单元格边界，竖线与格间空格从不进入），各格独立包裹/取消；如果所有格子都已在该样式里就全部去标记，否则只给未带样式的格子包标记（混合态按一次统一成带样式）；从右到左改源码以保住前面格子的原始偏移，整批一个事务（一次撤销）；选区两端与方向按每格的偏移映射回来（包裹时端点停在标记内侧，取消时用删除映射）。选区在表格外时仍须落在一个叶子块内（`a >= leaf->start && b <= leaf->end`） |
 | `md`（表格的延迟解析） | 表格的文字在**单元格**里，而延迟内联解析是按"块"请求的：`yamd_md_ensure_inlines(doc, table)` 走的是 `md_walk_inlines`，它从表格开始走**行**，走不到单元格的文字（单元格自己是 pending，没有子节点）。于是从第 26 轮（`defer_inlines`）起，**渲染态里的表格一直是空的**——布局的表格用例自己先 ensure 了，所以没有一条用例发现。现在 `ensure_inlines` 认出表格这个形状 |
 | `doc_view`（光标的一步） | `yamd_doc_view_step`：run 内部一步是一个字素，**跨过两个 run 之间的字节时直接到下一个 run 的边缘**——那些字节是渲染态隐藏的标记（`**`、`#`、表格的 `|`）。原来左右键走的是源码字节，表格里过一个竖线要按四次。源码视图不变：那里的每个字节都可见，本来就该一字节一步 |
+| `shell/editor_view`（画布原点） | CUI 的 `cui_canvas_ex` 只把矩形设为裁剪区，不翻译绘制坐标——绘制命令要用**窗口坐标**；渲染态 `yamd_doc_view_paint` 已经收 `rect.x, rect.y`，源码态 `yamd_editor_paint` 却只收宽高、按画布局部坐标画（`line->y` 从 `padding=32` 起）。canvas 在窗口 y=72，于是第一行画到窗口 y=32，落在菜单/标签栏下被裁掉，顶边距也一起消失（点击命中是局部坐标所以测试都过，画面却比命中的位置高 72px）。现在 `yamd_editor_paint` 增加 `origin_x/origin_y`，文字、选区矩形、光标都加在绘制与 `yamd_ui_record_text/rect` 上；视图内部几何（行/光标/命中）仍保持局部坐标，CUI 的鼠标坐标本来就是 `window - rect`。tests 的记录坐标断言随之改为窗口坐标（`canvas_x/canvas_y + ...`） |
 | `render`（选区在墨迹之下） | 一次 run 的绘制拆成两遍：`ren_fill_selection` 只按与字形相同的字素前进量算出选中区间并先用选区色填出高亮条，`ren_draw_glyphs` 再在它上面画字形（删除线/链接下划线最后画）。旧实现在**同一个循环里**遇到选中段开始时记下 `span_x`，离开选中段（或循环结束）时才 `ren_fill`——那时段内字形已经画完，不透明的高亮条把选中文字整个盖掉了（无字体时看不出，所以之前的用例没抓住）。无选区时跳过第一遍，只有一遍遍历 |
 | `shell` + `render`（选区） | 选区就是文档的 `caret`/`anchor`：`yamd_doc_selection` 给出有序范围，`yamd_doc_extend` 只动活跃端（Shift+方向键），其余移动把锚点塌到光标（`app.c` 在 `is_move` 出口统一处理；编辑键不在其中，否则 Shift+Enter 会留下旧锚点）。输入/退格/Delete 替换选区用的是文档层已有的范围语义（`yamd_doc_delete` 是退格的镜像，带 Delete 合并）。**高亮在墨迹之下**：源视图先画矩形再画字（`cui_measure_text` 量，空行给一个空格的宽度，换行在选区内也算）；渲染态在 `ren_run_text` 里按选中字素合并成一条矩形再画字形，用的颜色是 `YAMD_THEME_SELECTION_BACKGROUND`。鼠标：CUI 的 `clicked` 在**松手**时来、`pressed` 在按住时为真，所以按下两端落同一字节、按住移动只动光标端、松手没拖动才算点击（双击选词 = `yamd_doc_word_at`，词 = ASCII 字母数字下划线与所有非 ASCII 码点，空白与标点各成一段）。无字体时渲染也要能高亮：`ren_run_text` 不再在 `!fonts` 时整段返回 |
 | `shell` + `app`（剪贴板） | Copy/Cut 把选中的字节交给 `yamd_ui_clipboard_set`，Cut 随后用 `yamd_doc_backspace` 删掉选区（光标落到选区起点）；Paste 从 `yamd_ui_clipboard` 取文本，按**文档自己的 EOL** 规范化换行（CRLF 与孤立的 CR 都算一个换行，写成 LF/CRLF/CR），再 `yamd_doc_insert`（有选区就替换、没有就插在光标处）。坏 UTF-8 被拒并给出 `message`，空剪贴板什么也不做也不标脏。`yamd_app` 记住最近一帧的 `yamd_ui *`（借用的），因为命令在帧结束、窗口还在时由 `main` 执行。适配器：窗口上下文转发 `cui_set_clipboard_text` / `cui_get_clipboard_text`，**无头上下文没有平台钩子**，所以内置一份自己的剪贴板文本给交互用例。Ctrl+C/X/V 加进 `k_shortcuts`（走 `yamd_ui_key_filter` 放行给 CUI，画布看不见它们）；Edit 菜单的 Cut/Copy 按有无选区置灰，Paste 按剪贴板是否为空置灰 |
@@ -207,6 +209,14 @@ TC-WYS-020..023 与打开时的光标（第三十轮，11 条变异全部命中�
 `a `code` b` 的代码段有 6 字节、`ticks` 是 1，`6 >= 3` 仍成立，切分照旧。改成
 `>= ticks * 2 + 100` 才让分支真的不成立。**变异要算清楚它是否让被测分支改变走向**，
 "看起来更严"不算。
+
+## 第四十八轮的三处发现
+
+**CUI 画布回调不会自动平移坐标。** `cui__paint_canvas` 只做 `cui_push_clip(ui, n->rect)` 然后调用回调，绘制命令的坐标就是窗口坐标；`cui_canvas_ex` 给应用的 `res.mouse` 已经减去了 `rect.x/rect.y`（画布局部坐标），所以命中函数用局部坐标是对的，但**画**必须自己加上原点。渲染态的 `yamd_doc_view_paint(view, ui, rect.x, rect.y, ...)` 加了，源码态的 `yamd_editor_paint` 漏了——README 的 `<div align="center">` 其实一直在源码里，只是它在第一行（画布局部 y=32 → 窗口 y=32），被窗口 y=72 以上的菜单/标签栏裁掉了；截屏里只看到第 14 行的 `</div>` 和从 `# YaMD` 开始的正文。修成 `yamd_editor_paint(view, ui, doc, rect.x, rect.y, rect.w, rect.h)`，文字/选区/光标连同记录坐标一起加原点，`yamd.exe` 重建后源码视图 PNG 的首行回到底部留白里。
+
+**测试为什么没抓住：记录的是局部坐标，而且点击是照"应该在的地方"点的。** `run_at` 断言 `y0 == padding`、选区矩形断言 `bars[0].x == pad`、光标断言 `bars[0].y == pad`——记录函数原样收下编辑器传的局部值，从不验证它落在窗口哪一行；点击测试用 `canvas_y + pad + ...` 打的窗口坐标，CUI 减掉 `canvas_y` 后命中恰好是局部坐标，所以命中一直对，画面却整体高了 72px。修复后 `yamd_ui_record_text/rect` 收实际绘制用的窗口坐标，断言改为 `canvas_x/canvas_y + ...`；它直接成了一个能红的回归（旧代码上 TC-SHELL-011/020 的 y 断言会差 72）。`mutate32.py` 的 `textorigin`/`caretorigin`（把原点去掉）分别打红 TC-SHELL-011 与 TC-SHELL-020。另加一次真实 PNG 验证：源码视图第一行墨迹出现在 `canvas_y + padding` 处。
+
+**上一轮关于 `</div>` 的答复需要更正一半。** README 里 `<div align="center">` 和 `</div>` 确实是原始 HTML 块（第 1、14 行），但用户看到 `</div>` 的截图是源码模式：源码视图本来就会原样显示两行 HTML，只是因为上述原点 bug 把第一行藏起来了；不是"源码模式漏了开始标签"。渲染态目前对 `YAMD_MD_HTML_BLOCK` 不排版（`lay_one_block` 返回 1 跳过），所以两行都不会露出。原生 HTML 的渲染/清洗仍未实现，这是已知限制，但与本轮修好的源码视图首行问题无关。
 
 ## TC-SHELL-025 失败复盘（第四十七轮）
 
@@ -642,7 +652,7 @@ build/bin/yamd_tests --filter TC-REN-003    # 15 条断言（装饰线：删除�
 build/bin/yamd_tests --filter TC-REN-004    # 10 条断言（选区在墨迹之下：选中文字不被高亮盖住）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 184 例 / 11131 断言
+build/bin/yamd_tests                        # 184 例 / 11132 断言
 cd build && ctest -E yamd_bench_gate        # 6/6
 python tools/mutate/mutate16.py       # 11 条，最后一条全红（显示模型）
 python tools/mutate/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
@@ -660,9 +670,10 @@ python tools/mutate/mutate28.py       # 3 条，表格单元格内的样式命�
 python tools/mutate/mutate29.py       # 12 条，删除线与链接命令、装饰线
 python tools/mutate/mutate30.py       # 8 条，跨格选区批量格式化
 python tools/mutate/mutate31.py       # 3 条，选区高亮在墨迹之下
+python tools/mutate/mutate32.py       # 2 条，源码视图的画布原点
 ```
 
-变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate31.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
+变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate32.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
 
 TC-WYS-034、TC-REN-003（第四十五轮，12 条变异全部命中）：`mutate29.py`
 
@@ -769,15 +780,16 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 | 展示标记不用灰字 | 红（029：颜色） |
 | 左移不进入前一个 run 的末尾 | 红（029：2 → 2 而不是 1） |
 
-四道门（2026-12-15，第四十七轮结束）：
+四道门（2026-12-15，第四十八轮结束）：
 
 | 门 | 结果 |
 |---|---|
-| `yamd_tests` | 184 例 / 11131 断言，0 失败（TC-LAY-014 / TC-LAY-013 的本机结果随负载浮动；TC-SHELL-025 已恢复 19/19） |
-| CTest | 6/7（只有 `yamd_bench_gate` 本地一直红，未改基线） |
-| ASan | 184 例 / 11125（少 6 条读时钟判定），0 失败，无泄漏 |
-| clang `-Werror` | 编译干净（clang -O0 测试构建的 TC-LAY-014 首帧约 382 ms 超预算，属未优化构建的计时差异） |
+| `yamd_tests` | 184 例 / 11132 断言，0 失败（含 TC-SHELL-011/020 的窗口坐标断言；TC-LAY-014 本次也过） |
+| CTest | 7/7（本次 `yamd_bench_gate` 也通过；改动的基线未动） |
+| ASan | 184 例 / 11126（少 6 条读时钟判定），0 失败，无泄漏 |
+| clang `-Werror` | 编译干净 |
 
+第四十八轮修复源码视图原点（`yamd_editor_paint` 增加 `rect.x/rect.y`，记录坐标改为窗口坐标，tests 的坐标期望同步），新增 `mutate32.py` 2 条全红；`yamd.exe` 已随全量构建重编。之前一轮的变异脚本静态扫描仍全绿（`mutate14`–`mutate32` 模式唯一命中）。
 第四十轮只动了工具与 TC-WYS-022 的一条断言（检查数不变）：全套 176 例 / 10720 断言 0 失败；clang `-Werror` 干净；ASan 跑 TC-WYS-022 通过；13 套变异 113 条全部命中。
 第四十一轮只动了工具：13 个迁移脚本各抽一条编译并跑出红、apply/restore 冒烟通过，迁移期间源码已全部还原并重建。
 第四十三轮新增 `src/core/format.c/.h` 与 TC-WYS-030/031/032：15 条变异全红（`mutate27.py`）。

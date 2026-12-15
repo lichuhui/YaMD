@@ -485,7 +485,7 @@ static void case_source_wheel(void) {
     YAMD_CHECK(!yamd_ui_drew_text(ui, "row 199"));
     step = app.shell.editor.font_size * app.shell.editor.line_height;
     YAMD_CHECK(run_at(ui, "row 000", &y0));
-    YAMD_CHECK_NEAR(y0, app.shell.editor.padding, 0.01);
+    YAMD_CHECK_NEAR(y0, app.shell.canvas_y + app.shell.editor.padding, 0.01);
 
     cx = app.shell.canvas_x + app.shell.canvas_w * 0.5f;
     cy = app.shell.canvas_y + app.shell.canvas_h * 0.5f;
@@ -525,7 +525,8 @@ static void case_source_wheel(void) {
                     app.shell.editor.total_height - app.shell.canvas_h, 0.5);
     YAMD_CHECK(yamd_ui_drew_text(ui, "row 199"));
     YAMD_CHECK(run_at(ui, "row 199", &last_y));
-    YAMD_CHECK(last_y + step <= app.shell.canvas_h + 0.5f);
+    YAMD_CHECK(last_y >= app.shell.canvas_y);
+    YAMD_CHECK(last_y + step <= app.shell.canvas_y + app.shell.canvas_h + 0.5f);
     YAMD_CHECK(app.shell.editor.caret_y < 0.0f);
     before = app.shell.editor.scroll_y;
     cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -1.0f);
@@ -1471,7 +1472,7 @@ static void case_caret_scrolled_away(void) {
     /* At rest the frame draws one bar: the caret, at the margin. */
     bars = yamd_ui_rect_runs(ui, &n);
     YAMD_CHECK_INT(n, 1);
-    YAMD_CHECK_NEAR(bars[0].x, pad, 0.01);
+    YAMD_CHECK_NEAR(bars[0].x, app.shell.canvas_x + pad, 0.01);
 
     /* 40 points into the document: the first line's top is 8 points above the
      * canvas and the caret is cut by the edge. The frame draws no bar at all -
@@ -1499,7 +1500,7 @@ static void case_caret_scrolled_away(void) {
     frame_once(&app, ui);
     bars = yamd_ui_rect_runs(ui, &n);
     YAMD_CHECK_INT(n, 1);
-    YAMD_CHECK_NEAR(bars[0].y, pad, 0.01);
+    YAMD_CHECK_NEAR(bars[0].y, app.shell.canvas_y + pad, 0.01);
     YAMD_CHECK_NEAR(bars[0].h, app.shell.editor.caret_h, 0.01);
 
     /* The same promise at the other end: the caret below the canvas, then Down
@@ -1521,7 +1522,7 @@ static void case_caret_scrolled_away(void) {
     YAMD_CHECK(app.shell.editor.caret_y + step <= app.shell.canvas_h + 0.5f);
     bars = yamd_ui_rect_runs(ui, &n);
     YAMD_CHECK_INT(n, 1);
-    YAMD_CHECK_NEAR(bars[0].y, app.shell.editor.caret_y, 0.01);
+    YAMD_CHECK_NEAR(bars[0].y, app.shell.canvas_y + app.shell.editor.caret_y, 0.01);
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
@@ -1590,11 +1591,11 @@ static void case_selection_keys(void) {
     frame_once(&app, ui);
     bars = yamd_ui_rect_runs(ui, &count);
     YAMD_CHECK_INT(count, 2); /* the selection bar and the caret */
-    YAMD_CHECK_NEAR(bars[0].x, pad + indent_w, 0.5);
+    YAMD_CHECK_NEAR(bars[0].x, app.shell.canvas_x + pad + indent_w, 0.5);
     YAMD_CHECK_NEAR(bars[0].w, word_w, 0.5);
     YAMD_CHECK_NEAR(bars[0].h, step, 0.01);
     YAMD_CHECK_NEAR(bars[1].w, 2.0, 0.01);
-    YAMD_CHECK_NEAR(bars[1].x, pad + indent_w + word_w, 0.5);
+    YAMD_CHECK_NEAR(bars[1].x, app.shell.canvas_x + pad + indent_w + word_w, 0.5);
 
     /* HOME on the indented line: first the text, then the margin - and Shift
      * turns the same two steps into an extension. */
