@@ -271,3 +271,10 @@
 - **真窗口夹具的两步之间注入按键会被清掉**：`cui_end_frame` 在下一帧开头才清 `kpressed`，
   所以 `cui_input_key` 要放在回调里 `yamd_app_frame` 之前才等价于消息泵送入的时机。
   测跨应用剪贴板直接读写 OS API，不要用被测的 CUI set/get 自证。
+- **搬历史变异脚本必须整套重跑**（第四十轮）：13 套迁入 tools/mutate 后 11 条模式因重构失效
+  （SKIP），3 条模式还命中却绿了（fit_caret 多了一段恢复路径、follow 只在出视口时滚、
+  onepass 的估算不再差一截）。绿了先分辨"变异等价 / 代码多余 / 用例没盖住"。
+- **断言的 `!=` 抓不住方向**：TC-WYS-022 的 `wheeled != bottom` 对"跟随把视图拉回光标底部
+  （比 bottom 还大）"也成立；改成 `wheeled < bottom` 才抓得住 follow 每帧跑。
+- **基线取当前工作树的内存快照，不用 `git show HEAD:`**：变异常跑在未提交改动上，用 HEAD
+  恢复会盖掉未提交的工作；内存快照在每条后与 finally 写回，既不依赖 scratch 也不碰 git。

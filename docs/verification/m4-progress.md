@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1 与 2-4 的前半完成**——显示
 > 模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标落在渲染态、点击定位。
 > 标记展开是下一轮（循环 4）。
-> 最近更新：2026-12-15（第三十九轮：跨应用剪贴板——Win32 平台钩子的 CRLF 与重试）。
+> 最近更新：2026-12-15（第四十轮：变异脚本迁入 `tools/mutate/`，113 条全部重验并修好失效的模式与三条假绿）。
 
 ## 路线
 
@@ -22,6 +22,7 @@
 | 37 | 2 的后半 + 循环 4 的核心 | 选区（Shift/拖动/双击/Ctrl+A/Delete、两视图高亮）；表格 Tab/Shift+Tab 与末格加行；粗体斜体合成字形；标记展开（光标所在节点显示灰色标记、可停可逐字走）；HOME 两级 | 能选、能复制式地编辑、表格里能 Tab 走格、粗斜体看得见、标记能看见并编辑 |
 | 38 | 2 的后半 | 剪贴板：Ctrl+C/X/V 与 Edit 菜单的 Cut/Copy/Paste；粘贴按文档 EOL 规范换行、替换选区；坏 UTF-8 拒绝；菜单按有无选区/剪贴板置灰 | 能把内容复制出去、剪切、粘贴回来 |
 | 39 | 2 的后半 | 跨应用剪贴板：Win32 钩子写 CF_UNICODETEXT 时把 LF/CR/CRLF 统一成 CRLF、读时只把 CRLF 归一成 LF（保留孤立 CR）、OpenClipboard 被占用时重试；真窗口用例直接读写 OS 剪贴板验证 | 复制到记事本、从别的应用粘贴回来都能用 |
+| 40 | 工具债 | 变异脚本从 `.box-agent-scratch/` 迁入 `tools/mutate/`（统一 `runner.py`，基线为运行开始时的内存快照，不再依赖 scratch 的 `base_*.c` 与 `build.bat`）；修 11 条失效模式、3 条假绿；13 套 113 条全部重验命中 | 变异验证一条命令可复现 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -188,6 +189,26 @@ TC-WYS-020..023 与打开时的光标（第三十轮，11 条变异全部命中�
 `a `code` b` 的代码段有 6 字节、`ticks` 是 1，`6 >= 3` 仍成立，切分照旧。改成
 `>= ticks * 2 + 100` 才让分支真的不成立。**变异要算清楚它是否让被测分支改变走向**，
 "看起来更严"不算。
+
+## 第四十轮的两处发现
+
+**搬走不等于搬好：模式命中不等于用例还有区分力。** 13 套脚本（`mutate14`–`mutate26`，113 条）
+迁入 `tools/mutate/` 后整套重跑，结果不是全红而是 3 绿 + 11 条模式失效：后续几轮的重构改了
+代码形状（`yamd_doc_view_block_at` 有两处、`app.c` 的按键路由与点击路径改写、HOME/END 两级、
+`fit_caret` 多了一段边距分支），旧模式不再唯一命中或变成 SKIP；而三条"模式还在却绿了"的：
+`mutate15 nofit` 只关掉 `<0` 分支，边距分支仍能把光标带回视口；`mutate17 follow` 里现在的
+跟随只在光标出视口时才滚，3 行滚轮后光标还在屏内，而且 TC-WYS-022 的断言 `wheeled != bottom`
+对"跟随把视图拉到底部对齐（比 bottom 还大）"也为真——断言改了方向（`wheeled < bottom`）并滚到
+光标出屏；`mutate19 onepass` 的估算不再让一次跟随差一截，换成"跟随从不滚动"。修完 13 套
+113 条全部命中。历史的测试资产搬动时必须整套重跑，绿的要逐个分辨"变异等价 / 代码多余 /
+用例没盖住"。
+
+**基线用当前工作树的内存快照，不是 `git show HEAD`。** 债的原话是"从 `git show HEAD:` 取
+基线"；但开发中的变异常常跑在未提交改动上，用 HEAD 恢复会把工作树里还没提交的改动盖掉
+（第三十七轮的 `git checkout` 事故就是这个形状）。`runner.py` 改为运行开始时读入每个涉及
+文件的字节保存在内存，每条变异后与 `finally` 里写回；这样既不依赖 `.box-agent-scratch/`
+的 `base_*.c`，也不会覆盖未提交的工作。旧 M3 单点脚本 `mutate2.py`–`mutate13.py` 依赖
+`.box-agent-scratch/` 的本地基线目录（`render10/`、`perf13/` 等），是历史工具，未随迁。
 
 ## 第三十九轮的两处发现
 
@@ -477,18 +498,20 @@ build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
 build/bin/yamd_tests                        # 176 例 / 10720 断言
 cd build && ctest -E yamd_bench_gate        # 6/6
-python .box-agent-scratch/mutate16.py       # 11 条，最后一条全红（显示模型）
-python .box-agent-scratch/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
-python .box-agent-scratch/mutate18.py       # 10 条，最后一条全红（快捷键、点击、滚轮方向）
-python .box-agent-scratch/mutate19.py       # 9 条，最后一条全红（上下键与源码视图的点击）
-python .box-agent-scratch/mutate20.py       # 4 条，最后一条全红（上键的"最近"）
-python .box-agent-scratch/mutate21.py       # 4 条，最后一条全红（表格与左右键跳标记）
-python .box-agent-scratch/mutate22.py       # 10 条，最后一条全红（HOME/END/翻页与页边距停放）
-python .box-agent-scratch/mutate23.py       # 5 条，最后一条全红（滚出视野的光标与边界 reveal）
-python .box-agent-scratch/mutate24.py       # 20 条，最后一条全红（选区、表格按键、粗斜体、标记展开、HOME 两级）
-python .box-agent-scratch/mutate25.py       # 11 条，最后一条全红（剪贴板）
-python .box-agent-scratch/mutate26.py       # 4 条，最后一条全红（Win32 剪贴板钩子）
+python tools/mutate/mutate16.py       # 11 条，最后一条全红（显示模型）
+python tools/mutate/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
+python tools/mutate/mutate18.py       # 10 条，最后一条全红（快捷键、点击、滚轮方向）
+python tools/mutate/mutate19.py       # 9 条，最后一条全红（上下键与源码视图的点击）
+python tools/mutate/mutate20.py       # 4 条，最后一条全红（上键的"最近"）
+python tools/mutate/mutate21.py       # 4 条，最后一条全红（表格与左右键跳标记）
+python tools/mutate/mutate22.py       # 10 条，最后一条全红（HOME/END/翻页与页边距停放）
+python tools/mutate/mutate23.py       # 5 条，最后一条全红（滚出视野的光标与边界 reveal）
+python tools/mutate/mutate24.py       # 20 条，最后一条全红（选区、表格按键、粗斜体、标记展开、HOME 两级）
+python tools/mutate/mutate25.py       # 11 条，最后一条全红（剪贴板）
+python tools/mutate/mutate26.py       # 4 条，最后一条全红（Win32 剪贴板钩子）
 ```
+
+变异脚本全部在 `tools/mutate/`（`runner.py` 是统一执行器，`mutate14.py`–`mutate26.py` 是各轮的变异表）：每个脚本先快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，然后逐条施加变异、重编 `yamd_tests`、期望指定用例变红，每条之后与 `finally` 里把原字节写回——不再依赖 `.box-agent-scratch/` 的 `base_*.c` 或 `build.bat`（用 `cmake --build`，`YAMD_BUILD` 可指构建目录）。旧 M3 单点脚本 `mutate2.py`–`mutate13.py` 依赖 `.box-agent-scratch/` 里的基线目录，是历史工具，未随迁。
 
 TC-SHELL-025（第三十九轮，4 条变异全部命中）：`mutate26.py`
 
@@ -545,6 +568,8 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 | CTest | 6/7（`yamd_tests` 本轮在 CTest 里也过了；只有 `yamd_bench_gate` 本地一直红，未改基线；TC-LAY-014 的本机结果随负载浮动） |
 | ASan | 176 例 / 10714（少 6 条读时钟判定），0 失败，无泄漏 |
 | clang `-Werror` | 干净 |
+
+第四十轮只动了工具与 TC-WYS-022 的一条断言（检查数不变）：全套 176 例 / 10720 断言 0 失败；clang `-Werror` 干净；ASan 跑 TC-WYS-022 通过；13 套变异 113 条全部命中。
 
 ASan 这一轮抓到一处真的**释放顺序**问题：`yamd_doc_view` 在窗口上下文里持有一张图片，
 用例先 `yamd_ui_destroy` 再 `yamd_app_free`，于是 `view->image` 是一个已经释放的上下文

@@ -1497,3 +1497,30 @@
 - 剪贴板只有纯文本；Android/iOS 后端没有平台剪贴板钩子（仍用进程内回退），未在本机验证。
 - 右键菜单、三击选段、拖出画布自动滚动未做。
 - 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机超预算（基线同）。
+
+## 第四十轮：清理变异脚本债（迁入 tools/mutate）
+
+- [x] 1. 新增 `tools/mutate/runner.py`：统一执行器。基线取运行开始时每个涉及文件的**当前
+      工作树字节**（内存快照），每条变异后与 `finally` 写回；用 `cmake --build`（`YAMD_BUILD`
+      可指构建目录），不再依赖 `.box-agent-scratch/` 的 `base_*.c` 与 `build.bat`。
+- [x] 2. `mutate14.py`–`mutate26.py`（13 套，113 条）从 `.box-agent-scratch/` 迁入，去掉
+      硬编码 ROOT/BAT、统一走 runner；文档中的命令路径同步更新（m4 / m3）。
+- [x] 3. 整套重跑发现并修好 11 条因后续重构失效的模式（mutate15/17/18/19/21/22/23），
+      以及 3 条"模式还在却绿了"（mutate15 nofit 只关了一段分支、mutate17 follow 的跟随现在
+      只在出视口时滚 + 断言 `!=` 抓不住方向、mutate19 onepass 的估算不再差一截）。
+      TC-WYS-022 的滚轮断言改成 `wheeled < bottom` 并滚到光标出屏。
+- [x] 4. 全部重跑：13 套 113 条全部命中（0 绿、0 skip）。全套 176 例 / 10720 断言 0 失败；
+      clang `-Werror` 干净；ASan TC-WYS-022 通过。
+
+### 回顾（第四十轮）
+
+- **搬历史测试资产必须整套重跑**：模式命中不等于用例还有区分力；绿的要分清"变异等价/代码
+  多余/用例没盖住"。这次 3 绿里两条是后者（nofit 有第二条恢复路径、follow 断言方向抓不住）。
+- **基线用当前工作树快照**而不是 `git show HEAD:`：变异常跑在未提交改动上，HEAD 恢复会盖掉
+  未提交的工作（第三十七轮事故的形状）。
+- 旧 M3 单点脚本 `mutate2.py`–`mutate13.py` 依赖 `.box-agent-scratch/` 的基线目录，未随迁。
+
+### 遗留（第四十轮）
+
+- 旧 M3 单点脚本 `2`–`13` 仍在 `.box-agent-scratch/`（历史工具，需本地基线目录）；`tools/metrics/branch_gaps.py` 仍未跟踪。
+- 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机结果随负载浮动。

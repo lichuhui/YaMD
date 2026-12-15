@@ -951,8 +951,8 @@ sh .box-agent-scratch/run_mutation_10.sh
 sh .box-agent-scratch/run_mutation_11.sh
 sh .box-agent-scratch/run_mutation_12.sh
 sh .box-agent-scratch/run_mutation_13.sh
-python .box-agent-scratch/mutate14.py     # 输入链路：6 条，最后一条全红
-python .box-agent-scratch/mutate15.py     # 滚轮与偏移：8 条，最后一条全红
+python tools/mutate/mutate14.py     # 输入链路：6 条，最后一条全红
+python tools/mutate/mutate15.py     # 滚轮与偏移：8 条，最后一条全红
 ```
 
 `run_mutation_*.sh` 复原源码之后还要重建一次：脚本最后一条变异留下的可执行文件是

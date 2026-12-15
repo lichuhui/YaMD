@@ -177,7 +177,7 @@ src/
   support/    内存池、时钟、日志、追踪
 tests/        单元、集成、规范、交互测试与夹具
   data/       CommonMark 0.31.2、UAX #29、性能基线
-tools/        基准、数据集、模糊测试、启动/内存测量、技术验证
+tools/        基准、数据集、模糊测试、启动/内存测量、技术验证、变异套件（mutate/）
 third_party/cui/  CUI 1.5.0（固定提交 5f1f2f0，MIT）
 docs/         产品、功能、交互、架构、NFR、TDD、风险与验收报告
 ```

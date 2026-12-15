@@ -807,15 +807,18 @@ static void case_caret_follow(void) {
     /* A notch, then a frame with no input: the offset stays where the notch put
      * it. A follow that runs every frame would pull it back, because the caret
      * is still where it was. */
-    /* A notch backwards (the wheel away from the reader, a positive delta): the
-     * caret is at the end, so the view is already as far down as it goes and a
-     * forward notch would have nowhere to travel. */
-    yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, 1.0f);
+    /* Many notches backwards (the wheel away from the reader, a positive
+     * delta): the offset moves towards the start - the direction is asserted,
+     * not just "it changed", because a follow that runs every frame would pull
+     * the view back to the caret, which is further down than `bottom`. Enough
+     * notches that the caret is outside the viewport, so such a follow would
+     * have to answer. */
+    yamd_ui_push_scroll(ui, 400.0f, 300.0f, 0.0f, 20.0f);
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
     wheeled = yamd_doc_view_scroll_y(&app.shell.view);
-    YAMD_CHECK(wheeled != bottom);
+    YAMD_CHECK(wheeled < bottom);
     for (i = 0; i < 2; i++) {
         yamd_ui_begin(ui, 1.0f / 60.0f);
         (void)yamd_app_frame(&app, ui);
