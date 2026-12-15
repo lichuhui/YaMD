@@ -3,3 +3,7 @@ tests/data/encoding/** -text
 
 # Unicode test data is line-oriented and must stay LF on every platform.
 tests/data/GraphemeBreakTest.txt text eol=lf
+
+# Cargo verifies vendored files byte-for-byte against .cargo-checksum.json.
+# Git must store and check them out without line-ending conversion.
+third_party/resvg-capi/vendor/** -text

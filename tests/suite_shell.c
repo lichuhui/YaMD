@@ -2102,6 +2102,7 @@ static int os_clip_get(wchar_t *out, size_t cap) {
 }
 #endif
 
+#if defined(_WIN32)
 /* The frame callback of a real window, as main.c runs it: build the frame and
  * carry out the command it returned in the same frame. */
 typedef struct clip_win_user {
@@ -2133,6 +2134,7 @@ static void build_clip_frame(cui_ctx *ctx, void *user) {
     if (cmd != YAMD_CMD_NONE) (void)yamd_app_command(&u->app, cmd);
     u->frames++;
 }
+#endif
 
 /* TC-SHELL-025: the clipboard across applications. A hidden real window drives
  * the actual Win32 hooks (the only backend this machine builds): Ctrl+C puts
