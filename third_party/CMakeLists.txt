@@ -162,6 +162,17 @@ set(DAV1D_TMPL_SOURCES
 list(TRANSFORM DAV1D_SOURCES PREPEND "${DAV1D_DIR}/src/")
 list(TRANSFORM DAV1D_TMPL_SOURCES PREPEND "${DAV1D_DIR}/src/")
 
+# dav1d is compiled as C99. GCC/Clang in C99 mode still have <stdatomic.h> as
+# a header, but it does not provide atomic_int until C11; upstream Meson
+# handles that by putting include/compat/gcc on the include path. MSVC and
+# clang-cl (MSVC ABI) use include/compat/msvc instead. Without this, Linux
+# builds fail with "unknown type name atomic_int" in src/internal.h.
+if(MSVC OR CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
+    set(DAV1D_COMPAT_INCLUDE "${DAV1D_DIR}/include/compat/msvc")
+else()
+    set(DAV1D_COMPAT_INCLUDE "${DAV1D_DIR}/include/compat/gcc")
+endif()
+
 add_library(yamd_dav1d_8 OBJECT ${DAV1D_TMPL_SOURCES})
 target_compile_definitions(yamd_dav1d_8 PRIVATE BITDEPTH=8)
 add_library(yamd_dav1d_16 OBJECT ${DAV1D_TMPL_SOURCES})
@@ -169,7 +180,7 @@ target_compile_definitions(yamd_dav1d_16 PRIVATE BITDEPTH=16)
 foreach(t yamd_dav1d_8 yamd_dav1d_16)
     target_include_directories(${t} PRIVATE
         "${DAV1D_GEN}" "${DAV1D_DIR}/src" "${DAV1D_DIR}/include" "${DAV1D_DIR}"
-        "${DAV1D_DIR}/include/compat/msvc")
+        "${DAV1D_COMPAT_INCLUDE}")
     yamd_third_party_quiet(${t})
 endforeach()
 
@@ -177,7 +188,7 @@ add_library(yamd_dav1d STATIC ${DAV1D_SOURCES}
     $<TARGET_OBJECTS:yamd_dav1d_8> $<TARGET_OBJECTS:yamd_dav1d_16>)
 target_include_directories(yamd_dav1d PUBLIC "${DAV1D_DIR}/include" "${DAV1D_GEN}")
 target_include_directories(yamd_dav1d PRIVATE "${DAV1D_DIR}/src" "${DAV1D_DIR}"
-    "${DAV1D_DIR}/include/compat/msvc")
+    "${DAV1D_COMPAT_INCLUDE}")
 yamd_third_party_quiet(yamd_dav1d)
 if(WIN32)
     target_sources(yamd_dav1d PRIVATE "${DAV1D_DIR}/src/win32/thread.c")
