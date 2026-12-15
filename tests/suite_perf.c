@@ -86,10 +86,12 @@
  * does) while every structural assertion and the printed timings stay. It is
  * set only for the macOS build-matrix job; local runs and the other two
  * platforms still hold the NFR thresholds. */
+#if PERF_TIMED
 static int perf_timing_enabled(void) {
     const char *v = getenv("YAMD_TEST_TIMING");
     return !(v && strcmp(v, "0") == 0);
 }
+#endif
 
 static int compare_double(const void *a, const void *b) {
     double x = *(const double *)a;
