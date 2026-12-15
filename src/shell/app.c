@@ -478,7 +478,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->settings.remote_images = !app->settings.remote_images;
         yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
         if (!yamd_settings_save(&app->settings, app->settings_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %s", app->settings_path);
+            snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
             return 0;
         }
         return 1;
@@ -488,7 +488,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                  app->shell.pending_cache_dir);
         yamd_doc_view_set_image_cache_dir(&app->shell.view, app->settings.cache_dir);
         if (!yamd_settings_save(&app->settings, app->settings_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %s", app->settings_path);
+            snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
             return 0;
         }
         return 1;
