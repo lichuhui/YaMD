@@ -2645,6 +2645,26 @@ static void case_table_cross_cell_styles(void) {
         YAMD_CHECK_INT((int)app.doc.anchor, (int)(want_caret));                   \
     } while (0)
 
+#define EDIT_DELETE(src, where, want, want_caret)                                  \
+    do {                                                                          \
+        EDIT_DOC(src, where);                                                     \
+        yamd_ui_push_key(ui, YAMD_UI_KEY_DELETE, 0, 0, 0);                        \
+        frame_only(&app, ui);                                                     \
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);                            \
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(want_caret));                    \
+        YAMD_CHECK_INT((int)app.doc.anchor, (int)(want_caret));                   \
+    } while (0)
+
+#define EDIT_TAB(src, where, shift, want, want_caret)                             \
+    do {                                                                          \
+        EDIT_DOC(src, where);                                                     \
+        yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, (shift), 0);                     \
+        frame_only(&app, ui);                                                     \
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);                            \
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(want_caret));                    \
+        YAMD_CHECK_INT((int)app.doc.anchor, (int)(want_caret));                   \
+    } while (0)
+
 static void case_enter_rules(void) {
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
@@ -2791,6 +2811,134 @@ static void case_backspace_rules(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-007b: Delete is the mirror image of Backspace (docs/03 §3.6.3).
+ * At the end of a block it merges with the block after it (a heading absorbed
+ * into a paragraph loses its marker); inside a list item it merges the next
+ * item; inside a quote it joins the next quoted line; a table cell never
+ * crosses its edge in either direction; mid-line it is a plain character
+ * deletion. */
+static void case_delete_rules(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Paragraph: join the next source line, and merge the next block. */
+    EDIT_DELETE("abc\ndef\n", 3, "abcdef\n", 3);
+    EDIT_DELETE("abc\n\ndef\n", 3, "abcdef\n", 3);
+    /* A heading absorbed into the previous paragraph loses its marker. */
+    EDIT_DELETE("abc\n\n# Title\n", 3, "abcTitle\n", 3);
+    /* A heading at its end absorbs the next paragraph but keeps its style;
+     * a following heading loses its own marker. */
+    EDIT_DELETE("# Title\n\nbody\n", 7, "# Titlebody\n", 7);
+    EDIT_DELETE("# A\n\n# B\n", 3, "# AB\n", 3);
+
+    /* List item end merges the next item into this one. */
+    EDIT_DELETE("- one\n- two\n", 5, "- onetwo\n", 5);
+    /* Quote line end joins the next quoted line by dropping its marker. */
+    EDIT_DELETE("> a\n> b\n", 3, "> ab\n", 3);
+    /* Empty inline pair goes as a pair on Delete too. */
+    EDIT_DELETE("a **** b\n", 4, "a  b\n", 2);
+
+    /* Table cell: delete the character after the caret, never across a pipe;
+     * an empty cell or the cell's end is a no-op. */
+    {
+        const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+        EDIT_DOC(table, 22);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_DELETE, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n|  | d |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 22);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_DELETE, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n|  | d |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 22);
+        EDIT_DOC(table, 27);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_DELETE, 0, 0, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+        YAMD_CHECK_INT((int)app.doc.caret, 27);
+    }
+
+    /* Mid-line: ordinary character deletion. */
+    EDIT_DELETE("abc\n", 1, "ac\n", 1);
+
+    /* One undo step restores the source and caret. */
+    EDIT_DOC("abc\n\n# Title\n", 3);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_DELETE, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc\n\n# Title\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-WYS-010: Tab and Shift+Tab (docs/03 §3.6.2). A list item indents one
+ * level on Tab and outdents on Shift+Tab (outermost becomes a paragraph, with
+ * a paragraph break before it when it follows another item); ordered items
+ * step by their own padding; paragraph and heading Tab inserts a tab and
+ * Shift+Tab is a no-op; code blocks insert two spaces and outdent the current
+ * line. */
+static void case_indent_rules(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Bullet item indents under the previous item and outdents back. */
+    EDIT_DOC("- one\n- two\n", 8);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n  - two\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 10);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 1, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n- two\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 8);
+
+    /* Outermost item outdents into a paragraph; the second item needs a blank
+     * line so it is not a lazy continuation of the first. */
+    EDIT_TAB("- one\n- two\n", 8, 1, "- one\n\ntwo\n", 7);
+    EDIT_TAB("- one\n", 4, 1, "one\n", 2);
+    EDIT_TAB("- [ ] todo\n", 8, 1, "todo\n", 2);
+
+    /* Ordered items step by their own padding (3 spaces for "2. "); an
+     * outermost ordered item outdents into a paragraph. */
+    EDIT_TAB("1. one\n2. two\n", 10, 0, "1. one\n   2. two\n", 13);
+    EDIT_TAB("1. one\n", 4, 1, "one\n", 1);
+
+    /* A nested item outdents one level to become a sibling. */
+    EDIT_TAB("- parent\n  - child\n  - child2\n", 23, 1,
+             "- parent\n  - child\n- child2\n", 21);
+
+    /* Paragraph and heading: Tab inserts a tab, Shift+Tab does nothing. */
+    EDIT_TAB("abc\n", 1, 0, "a\tbc\n", 2);
+    EDIT_TAB("# Title\n", 7, 0, "# Title\t\n", 8);
+    EDIT_TAB("abc\n", 1, 1, "abc\n", 1);
+
+    /* Code block: Tab inserts two spaces; Shift+Tab removes a line's indent
+     * (spaces or a tab). */
+    EDIT_TAB("```c\nint a;\n```\n", 11, 0, "```c\nint a;  \n```\n", 13);
+    EDIT_TAB("```c\n  int a;\n```\n", 10, 1, "```c\nint a;\n```\n", 8);
+    EDIT_TAB("```c\n\tint a;\n```\n", 9, 1, "```c\nint a;\n```\n", 8);
+
+    /* One undo step restores the document. */
+    EDIT_DOC("- one\n- two\n", 8);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    frame_only(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n- two\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -2813,7 +2961,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-034", "删除线与链接命令：~~ 包裹取消，Ctrl+K 建 [text]() 光标在地址处，已有链接选地址，单元格内也成立", 5, case_strike_link },
     { "TC-WYS-035", "跨格选区批量格式化：选中多格时逐格包裹/取消、混合态统一加样式、选区与撤销保持", 5, case_table_cross_cell_styles },
     { "TC-WYS-006", "回车规则表：段落/标题/列表/任务/子列表/引用/代码/数学/表格与 Shift+Enter 硬换行", 5, case_enter_rules },
-    { "TC-WYS-007", "退格规则表：段落与标题行首合并、列表与引用去标记、空样式成对删除、单元格边界", 5, case_backspace_rules }
+    { "TC-WYS-007", "退格规则表：段落与标题行首合并、列表与引用去标记、空样式成对删除、单元格边界", 5, case_backspace_rules },
+    { "TC-WYS-007b", "Delete 对称规则：行尾合并、标题被并入失样式、列表/引用/表格方向相反", 5, case_delete_rules },
+    { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

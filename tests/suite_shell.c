@@ -1768,8 +1768,8 @@ static void case_selection_mouse(void) {
  * Tab walks the cells in source order - header, body, the delimiter row has no
  * cells - and Shift+Tab walks back; from the last cell Tab appends an empty row
  * of the same width and puts the caret in its first cell. Outside a table Tab
- * does nothing in the rendered view (it must not move focus to another widget)
- * and inserts a tab in the source. And a cell taller than one display line
+ * in a paragraph inserts a tab in both views (docs/03 §3.6.2; the rendered
+ * view's own rule table does it for paragraphs). And a cell taller than one display line
  * keeps the caret inside it while Down walks its own lines. */
 static void case_table_tab(void) {
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
@@ -1830,21 +1830,21 @@ static void case_table_tab(void) {
     frame_once(&app, ui);
     YAMD_CHECK_INT((int)app.doc.caret, 33); /* the empty cell's spaces end at the pipe */
 
-    /* Outside a table: nothing happens, and nothing is inserted. */
+    /* Outside a table, in a paragraph: a Tab is a tab in both views
+     * (docs/03 §3.6.2). */
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "just a line", 11), 1);
     app.doc.caret = app.doc.anchor = 4;
     frame_once(&app, ui);
     press_key(ui, CUI_KEY_TAB, 0);
     frame_once(&app, ui);
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "just a line");
-    YAMD_CHECK_INT((int)app.doc.caret, 4);
-    /* In the source view a Tab is a tab. */
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "just\t a line");
+    YAMD_CHECK_INT((int)app.doc.caret, 5);
     app.shell.render = 0;
     frame_once(&app, ui);
     press_key(ui, CUI_KEY_TAB, 0);
     frame_once(&app, ui);
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "just\t a line");
-    YAMD_CHECK_INT((int)app.doc.caret, 5);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "just\t\t a line");
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
     app.shell.render = 1;
 
     /* A cell that wraps: Down walks the lines of the cell it is in. */

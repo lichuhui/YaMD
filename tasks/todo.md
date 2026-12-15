@@ -1887,3 +1887,17 @@ sanitizer + 两个 bench 任务）：
 - 新增 `core/edit_rules`：渲染态 Enter/Shift+Enter/Backspace 块感知规则表，一次按键一个事务；源码视图保持纯文本。
 - `app.c` 渲染态路由对 Enter/Backspace 始终消费（表格 Enter 只移动光标也不落到 CUI）。
 - 新用例 TC-WYS-006（102 断言）、TC-WYS-007（58 断言）；`mutate38.py` 13 条全红；Clang 构建通过；ASan 195 例 / 11677 断言 0 失败、无泄漏。
+
+## 第五十五轮：Delete 对称规则与列表缩进（docs/03 §3.6.2、§3.6.3）
+
+- [x] 1. `core/edit_rules` 增加 `yamd_edit_delete`：段落/标题行尾与下一块合并（标题被并入时丢 `#`）、段落内换行连接、列表项与下一项合并、引用行尾并下一行引用、空行内样式、表格单元格内只删本格、无匹配回落普通 Delete。
+- [x] 2. `core/edit_rules` 增加 `yamd_edit_tab`：列表项 Tab 增一级缩进、Shift+Tab 减一级（最外层变段落，子列表随项移动）；段落/标题 Tab 插制表符、Shift+Tab 无操作；代码块 Tab 插两空格、Shift+Tab 去当前行缩进；无编辑上下文返回 -1 让 CUI 的焦点移动处理。
+- [x] 3. `src/shell/app.c` 渲染态 Delete 接入规则；Tab 在非表格时调用缩进规则并按结果决定是否消费；源码态保持原行为。
+- [x] 4. 测试：`TC-WYS-007b`（Delete 对称规则）、`TC-WYS-010`（列表缩进与段落/代码块 Tab）；更新 README/进展文档计数。
+- [x] 5. 全量构建、测试、Clang/ASan 与 `mutate39.py` 变异验证。
+
+### 回顾（第五十五轮）
+
+- Delete 对称规则落地（TC-WYS-007b，49 断言）：行尾合并/标题失样式/列表并项/引用并行/空样式成对/单元格边界。
+- Tab 与缩进落地（TC-WYS-010，57 断言）：列表项按自身 padding 增/减一级、最外层变段落、段落与标题插 `\t`、代码块插两空格与当前行去缩进；TC-SHELL-023 按 §3.6.2 改为段落 Tab 插制表符。
+- 全套 197 例 / 11789 断言 0 失败；ASan 197 例 / 11783 断言 0 失败、无泄漏；Clang 通过；`mutate39.py` 10 条全红。

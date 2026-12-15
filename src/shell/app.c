@@ -312,12 +312,18 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                 yamd_editor_reveal(&app->shell.editor);
             }
         } else if (ev->key == YAMD_UI_KEY_TAB) {
+            /* Tab is never a selection extension: the table/indent rules set
+             * the caret (and collapse the anchor) themselves, so the shared
+             * Shift handling below must not put the old anchor back. */
+            is_move = 0;
             /* Tab walks the cells of a table (Shift+Tab back); from the last
              * cell it adds a row, which is what a reader typing a table wants
              * and what a Tab that falls through to CUI (focus moves to the next
-             * widget) never gives them. Outside a table it does nothing in the
-             * rendered view - there is nothing to indent - and inserts a tab in
-             * the source, which is a plain text editor's answer. */
+             * widget) never gives them. Outside a table the rendered view
+             * applies the block rules of docs/03 §3.6.2 (list indent, paragraph
+             * tab, code block indent); a context with no rule (-1) lets CUI
+             * move focus. The source view inserts a tab, as a plain text editor
+             * does. */
             if (app->shell.render) {
                 size_t at = app->doc.caret;
                 int rc = yamd_doc_view_table_next_cell(&app->shell.view, &app->doc,
@@ -330,6 +336,10 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                     if (bi >= 0 && yamd_doc_view_block_range(&app->shell.view, bi, &bs, &be) == 0 &&
                         append_table_row(app, bs, be))
                         yamd_app_title(app);
+                } else if (rc == 1) {
+                    int tr = yamd_edit_tab(&app->doc, ev->shift);
+                    if (tr > 0) yamd_app_title(app);
+                    else if (tr < 0) handled = 0;
                 }
             } else if (yamd_doc_insert(&app->doc, "\t", 1)) {
                 yamd_app_title(app);
@@ -351,18 +361,21 @@ static int route_input(void *user, const yamd_ui_event *ev) {
              * selection to its edge before moving; an extension keeps it. */
             yamd_doc_extend(&app->doc, ev->key == YAMD_UI_KEY_RIGHT ? 1 : -1);
         } else if (app->shell.render && !ev->ctrl && !ev->alt &&
-                   (ev->key == YAMD_UI_KEY_ENTER || ev->key == YAMD_UI_KEY_BACKSPACE)) {
+                   (ev->key == YAMD_UI_KEY_ENTER || ev->key == YAMD_UI_KEY_BACKSPACE ||
+                    ev->key == YAMD_UI_KEY_DELETE)) {
             /* The rendered view applies the block-aware rule tables of
              * docs/03 §3.6.1 and §3.6.3: Enter splits/continues the block the
-             * caret is in, Backspace merges or unwraps it. The source view
-             * keeps plain text editing below. Both keys are consumed even when
-             * the rule only moves the caret (Enter in a table cell). */
+             * caret is in, Backspace/Delete merge or unwrap it. The source view
+             * keeps plain text editing below. All three keys are consumed even
+             * when the rule only moves the caret (Enter in a table cell). */
             int changed;
             is_move = 0;
             if (ev->key == YAMD_UI_KEY_ENTER)
                 changed = yamd_edit_enter(&app->doc, ev->shift);
-            else
+            else if (ev->key == YAMD_UI_KEY_BACKSPACE)
                 changed = yamd_edit_backspace(&app->doc);
+            else
+                changed = yamd_edit_delete(&app->doc);
             if (changed) yamd_app_title(app);
         } else {
             /* Anything else is the editor's (typing, Delete, Backspace,

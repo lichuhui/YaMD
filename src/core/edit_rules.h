@@ -21,4 +21,19 @@ int yamd_edit_enter(yamd_doc *doc, int shift);
  * the key was consumed without changing it (an empty table cell). */
 int yamd_edit_backspace(yamd_doc *doc);
 
+/* Delete in the rendered view: the mirror image of Backspace (docs/03 §3.6.3).
+ * At a block end it merges with the block after it; inside a list item it
+ * merges the next item; inside a quote it joins the next quote line; inside a
+ * table cell it never crosses the cell edge. Returns 1 when changed. */
+int yamd_edit_delete(yamd_doc *doc);
+
+/* Tab (outdent == 0) or Shift+Tab (outdent != 0) in the rendered view
+ * (docs/03 §3.6.2): list items indent/outdent a level (outermost Shift+Tab
+ * turns the item into a paragraph); paragraphs and headings insert a tab on
+ * Tab and do nothing on Shift+Tab; code/math/diagram blocks insert two spaces
+ * or remove the current line's indent. Returns 1 when changed, 0 when the key
+ * is consumed with no edit, -1 when the caret is not in an editable block (the
+ * caller may let the key move focus between widgets). */
+int yamd_edit_tab(yamd_doc *doc, int outdent);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */
