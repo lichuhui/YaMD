@@ -509,8 +509,15 @@ static yamd_box *layout_flow(yamd_diag *diag) {
     for (i = 0; i < diag->node_count; i++) {
         if (diag->nodes[i].layer > max_layer) max_layer = diag->nodes[i].layer;
     }
-    layer_count = (int *)calloc((size_t)max_layer + 1u, sizeof *layer_count);
-    layer_index = (int *)calloc((size_t)diag->node_count, sizeof *layer_index);
+    if (diag->node_count < 0) {
+        yamd_box_free(canvas);
+        return NULL;
+    }
+    {
+        size_t node_count = (size_t)diag->node_count;
+        layer_count = (int *)calloc((size_t)max_layer + 1u, sizeof *layer_count);
+        layer_index = (int *)calloc(node_count, sizeof *layer_index);
+    }
     if (!layer_count || !layer_index) {
         free(layer_count);
         free(layer_index);
