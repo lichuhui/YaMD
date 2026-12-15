@@ -1660,6 +1660,17 @@ static const yamd_box *wys_find_run(const yamd_box *box, const char *text) {
 
 /* A window accelerator through the path main.c uses: the key goes to CUI, the
  * frame returns the command, the caller applies it. */
+/* The strike shortcut is platform-specific in shell.c (Ctrl+Shift+` on the
+ * Mac, Alt+Shift+5 elsewhere); tests must drive the binding the product
+ * actually has, not one platform's key on all three. */
+#if defined(__APPLE__)
+#define WYS_STRIKE_KEY CUI_KEY_GRAVE
+#define WYS_STRIKE_MODS (CUI_MOD_CTRL | CUI_MOD_SHIFT)
+#else
+#define WYS_STRIKE_KEY CUI_KEY_5
+#define WYS_STRIKE_MODS (CUI_MOD_ALT | CUI_MOD_SHIFT)
+#endif
+
 static yamd_shell_command wys_accel(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
     yamd_shell_command cmd;
     cui_input_key(yamd_ui_ctx(ui), key, true, mods);
@@ -2249,7 +2260,7 @@ static void case_strike_link(void) {
     app.doc.anchor = 2;
     app.doc.caret = 6;
     frame_only(&app, ui);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(cmd, YAMD_CMD_STRIKE);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a ~~word~~ b\n");
@@ -2266,7 +2277,7 @@ static void case_strike_link(void) {
         YAMD_CHECK_INT((int)run->src_start, 4);
         YAMD_CHECK_INT((int)run->src_end, 8);
     }
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a word b\n");
     YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
@@ -2277,11 +2288,11 @@ static void case_strike_link(void) {
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
     app.doc.caret = app.doc.anchor = 1;
     frame_only(&app, ui);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x~~~~y\n");
     YAMD_CHECK_INT((int)app.doc.caret, 3);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
     YAMD_CHECK_INT((int)app.doc.caret, 1);
@@ -2290,7 +2301,7 @@ static void case_strike_link(void) {
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "~~word~~\n", 9), 1);
     app.doc.caret = app.doc.anchor = 4;
     frame_only(&app, ui);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "word\n");
     YAMD_CHECK_INT((int)app.doc.caret, 2);
@@ -2368,11 +2379,11 @@ static void case_strike_link(void) {
     app.doc.anchor = 22;
     app.doc.caret = 23; /* "c" */
     frame_only(&app, ui);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(cmd, YAMD_CMD_STRIKE);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| ~~c~~ | d |\n");
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
     YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
@@ -2558,11 +2569,11 @@ static void case_table_cross_cell_styles(void) {
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
 
     frame_only(&app, ui);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| ~~c~~ | ~~d~~ |\n");
     frame_only(&app, ui);
-    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    cmd = wys_accel(&app, ui, WYS_STRIKE_KEY, WYS_STRIKE_MODS);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
 
