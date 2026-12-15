@@ -317,6 +317,18 @@ yamd_third_party_quiet(yamd_stb_image)
 # ---------------------------------------------------------------------------
 
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
+execute_process(
+    COMMAND "${CARGO_EXECUTABLE}" --version
+    OUTPUT_VARIABLE YAMD_CARGO_VERSION_OUTPUT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(YAMD_CARGO_VERSION_OUTPUT MATCHES "cargo ([0-9]+\\.[0-9]+(\\.[0-9]+)?)")
+    set(YAMD_CARGO_VERSION "${CMAKE_MATCH_1}")
+    if(YAMD_CARGO_VERSION VERSION_LESS "1.89.0")
+        message(FATAL_ERROR
+            "resvg 0.51.0 requires Rust/Cargo 1.89 or newer (found ${YAMD_CARGO_VERSION})")
+    endif()
+endif()
 set(RESVG_CAPI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resvg-capi")
 set(RESVG_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/resvg-target")
 if(WIN32)
@@ -347,19 +359,23 @@ if(WIN32)
     target_link_libraries(yamd_svg INTERFACE ntdll userenv ws2_32 dbghelp)
 elseif(APPLE)
     target_link_libraries(yamd_svg INTERFACE Threads::Threads m ${CMAKE_DL_LIBS})
-    # Rust's std staticlib on macOS resolves through these system frameworks.
+    # Rust's std staticlib on macOS resolves through these system frameworks
+    # and libs (see rustc --print native-static-libs on a mac host).
     target_link_libraries(yamd_svg INTERFACE "-framework Security")
     target_link_libraries(yamd_svg INTERFACE "-framework CoreFoundation")
     target_link_libraries(yamd_svg INTERFACE iconv)
+    find_library(YAMD_RESOLV_LIBRARY resolv)
+    if(YAMD_RESOLV_LIBRARY)
+        target_link_libraries(yamd_svg INTERFACE ${YAMD_RESOLV_LIBRARY})
+    endif()
 else()
     target_link_libraries(yamd_svg INTERFACE Threads::Threads m ${CMAKE_DL_LIBS})
-    # rustc's native-static-libs list on Linux includes rt/util on older glibc.
-    find_library(YAMD_RT_LIBRARY rt)
-    find_library(YAMD_UTIL_LIBRARY util)
-    if(YAMD_RT_LIBRARY)
-        target_link_libraries(yamd_svg INTERFACE ${YAMD_RT_LIBRARY})
-    endif()
-    if(YAMD_UTIL_LIBRARY)
-        target_link_libraries(yamd_svg INTERFACE ${YAMD_UTIL_LIBRARY})
-    endif()
+    # rustc's native-static-libs list on Linux includes rt/util on older glibc
+    # and gcc_s for unwinding. Link them when the platform provides them.
+    foreach(_yamd_lib rt util gcc_s)
+        find_library(YAMD_RUST_${_yamd_lib}_LIBRARY ${_yamd_lib})
+        if(YAMD_RUST_${_yamd_lib}_LIBRARY)
+            target_link_libraries(yamd_svg INTERFACE ${YAMD_RUST_${_yamd_lib}_LIBRARY})
+        endif()
+    endforeach()
 endif()

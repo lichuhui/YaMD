@@ -53,6 +53,12 @@ jobs:
       CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@v4
+      # resvg is built as a Rust staticlib with the runner's preinstalled
+      # toolchain; 1.89+ is required (checked again by CMake at configure).
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
       # TC-INFRA-010 measures Chinese text, and CUI falls back to the system's
       # Chinese font. Windows and macOS runners carry one; the Ubuntu image
       # does not, so the fallback is .notdef and every CJK width is wrong.
@@ -121,6 +127,10 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
       # The metrics case needs the same CJK fallback as the build jobs.
       - name: Install a CJK font
         run: |
@@ -184,6 +194,10 @@ jobs:
             baseline: tests/data/bench-baseline-windows.tsv
     steps:
       - uses: actions/checkout@v4
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       # Windows has no default single-config generator here: the Visual Studio

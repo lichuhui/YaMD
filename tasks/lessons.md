@@ -372,3 +372,8 @@
 - 换解码器会改变舍入（AVIF 首像素 254,0,0 对 WIC 的 255,25,0）；期望值跟随新实现，旧后端
   不是基准。
 - 变异改成编译不过只能算“构建失败”，不能证明用例有区分力；要改成能编译的条件反转。
+- 链接 Rust 静态库的系统依赖以 `rustc --print native-static-libs` 为准：Linux 除
+  `Threads/m/dl` 外按存在性链 `rt`/`util`/`gcc_s`，macOS 链 `Security`/`CoreFoundation`/
+  `iconv` 并可链 `resolv`；只在 Windows 验证过时，这些条件分支都是“看起来对”，CI 必须真跑。
+- Cargo 版本要求要写进配置阶段（`cargo --version` + `VERSION_LESS`），否则在 CI 上是
+  Rust 编译到一半才报 edition/rust-version 错，日志还不好定位。

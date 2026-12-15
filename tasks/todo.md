@@ -1835,3 +1835,17 @@
   嵌入位图；dav1d/libjpeg-turbo 关闭汇编，若后续追求解码速度再单独评估 SIMD。
 - 复现命令：`cmake --build build --parallel && ctest --test-dir build --output-on-failure`；
   变异 `python tools/mutate/mutate37.py`。第三方版本/许可证见 `third_party/THIRD_PARTY.md`。
+
+## 第五十三轮补充：三平台构建准备
+
+- [x] 1. `third_party/CMakeLists.txt` 配置时检查 `cargo --version`，低于 1.89 直接给出
+      “resvg 0.51.0 requires Rust/Cargo 1.89 or newer”而不是编译到一半失败。
+- [x] 2. `yamd_svg` 的 Rust 系统链接按平台补齐：Linux 在存在时链接 `rt`/`util`/`gcc_s`
+      （加 `Threads`/`m`/`dl`）；macOS 在 `Security`/`CoreFoundation`/`iconv` 基础上再
+      可选链接 `resolv`；Windows 维持 `ntdll/userenv/ws2_32/dbghelp`。
+- [x] 3. CI 的 build（三平台矩阵）、sanitizer、bench 在配置前打印 `rustc --version` /
+      `cargo --version`，让 Rust 版本问题在日志第一屏可见。
+
+验证：MSVC 配置与构建通过（0 警告）；图片用例 7 例 / 486 断言 0 失败。本次全量复跑
+192 例通过，仅 TC-LAY-014 在当前主机负载下 `first_best=400.9 ms > 300 ms` 失败；该用例
+与图片解码无关，代码未改，前一次全套 193 / 11523 通过记录仍在。Linux/macOS 仍待真实 CI。
