@@ -570,8 +570,8 @@ static void case_render_bold_italic(void) {
     yamd_theme theme;
     yamd_box *column = NULL;
     yamd_canvas canvas;
-    yamd_rgba page, ink;
-    int x0, y0, x1, y1, rx0, rx1, ry0, ry1, count_regular, count_bold;
+    yamd_rgba page;
+    int x0, y0, x1, y1, rx0, rx1, count_regular, count_bold;
     int bottom_row, top_row;
     int rx_left;
 
@@ -596,9 +596,8 @@ static void case_render_bold_italic(void) {
     /* Regular "A": the reference for both. */
     YAMD_CHECK_INT(render_one("A\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas, &theme), 0);
     page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
-    ink = yamd_theme_color(&theme, YAMD_THEME_TEXT);
     count_regular = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
-    rx0 = x0; rx1 = x1; ry0 = y0; ry1 = y1;
+    rx0 = x0; rx1 = x1;
     top_row = y0 + 1;
     bottom_row = y1 - 1;
     rx_left = first_ink_x(&canvas, top_row, page);
