@@ -1602,3 +1602,31 @@
 
 - 单元格是延迟内联的叶子块，复用整条行内命令路径；选区边界要按叶子块卡住，因为表格整张表
   只是一个顶层块。
+
+## 第四十五轮：删除线与链接命令、装饰线绘制
+
+- [x] 1. `YAMD_FORMAT_STRIKE` 接入 `yamd_format_toggle_inline`：`YAMD_MD_DEL`、标记 `~~`
+      （空对 `want=2`、字符 `~`）；加粗/取消/空对/单元格内全部复用既有行内命令路径。
+- [x] 2. `yamd_format_link`：无选区插 `[]()` 光标在方括号间；有选区包 `[text]()` 光标在圆
+      括号间（下一笔写地址）；已在链接内时 `fmt_link_url` 取地址部分（`last_child->end` 定位
+      label 末尾，空 label 为开括号后一字节，核 `](` 与结尾 `)`），选中地址且**不改文档、不
+      标脏**；选区仍须在单个叶子块内，表格单元格里同样生效。
+- [x] 3. `k_shortcuts` 改为完整 `mods` 掩码（PRIMARY/SHIFT/ALT/SUPER），`shell_wants_key` 与
+      `take_shortcut` 用同一掩码精确匹配；新增 Ctrl+K 链接、Alt+Shift+5（Mac Ctrl+Shift+`）
+      删除线；Format 菜单加 Strikethrough/Link。
+- [x] 4. `render.c` 装饰线：删除线 `baseline - size*0.30`、链接下划线 `baseline + 1.0`，
+      均用 run 自己的 ink、`ren_fill` 1pt、宽度 `pen - ax`，在字形与选区填充之后绘制；无字体
+      时也画（TC-REN-003 只量线）。
+- [x] 5. 用例：TC-WYS-034（74）、TC-REN-003（15）。变异 12 条全红（`tools/mutate/mutate29.py`，
+      去掉了会构建失败/无区分力的一条后余 12）。验证：182 例 / 11040 断言 0 失败；ASan 182 例 /
+      11034 断言 0 失败；clang `-Werror` 编译干净（-O0 测试构建 TC-LAY-014 首帧 381.7 ms 属
+      未优化构建的计时差异）；CTest 6/7（仅本地一直红的 `yamd_bench_gate`）。
+
+### 回顾（第四十五轮）
+
+- 链接命令的"已在链接内"要走到选地址而不是套第二层；地址范围靠语法树的 `last_child->end`，
+  不能在源码里找 `](`（label 里可能有强调或代码）。只改选区不改源码时 `modified` 不能变。
+- 快捷键表只记 `shift` 时 Alt+Shift+5 两头都匹配不上：过滤器和识别必须用同一份完整掩码。
+- 装饰线在无字体渲染时也要画，正好能用"零字形"把线的高度/宽度/颜色单独钉住。
+- 尚未覆盖：跨格选区批量加样式、复制/剪切的富文本、三击选段、拖出画布自动滚动、按词移动、
+  升降标题快捷键、引用/列表块上的标题命令、Android/iOS 剪贴板。

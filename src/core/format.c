@@ -211,6 +211,10 @@ static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int coll
         open = "*";
         close = "*";
         open_len = close_len = 1;
+    } else if (kind == YAMD_FORMAT_STRIKE) {
+        open = "~~";
+        close = "~~";
+        open_len = close_len = 2;
     } else if (kind == YAMD_FORMAT_CODE) {
         size_t ticks = collapsed ? 1 : fmt_longest_run(src, a, b, '`') + 1;
         size_t i, cap;
@@ -287,8 +291,8 @@ static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int coll
  * italic. */
 static int fmt_remove_empty(yamd_doc *doc, const char *src, size_t len, size_t at,
                             yamd_format_inline kind) {
-    char ch = kind == YAMD_FORMAT_CODE ? '`' : '*';
-    size_t want = kind == YAMD_FORMAT_BOLD ? 2 : 1;
+    char ch = kind == YAMD_FORMAT_CODE ? '`' : (kind == YAMD_FORMAT_STRIKE ? '~' : '*');
+    size_t want = (kind == YAMD_FORMAT_BOLD || kind == YAMD_FORMAT_STRIKE) ? 2 : 1;
     size_t before = 0, after = 0;
     int ok;
 
@@ -317,6 +321,7 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
     switch (kind) {
     case YAMD_FORMAT_BOLD: type = YAMD_MD_STRONG; break;
     case YAMD_FORMAT_ITALIC: type = YAMD_MD_EMPH; break;
+    case YAMD_FORMAT_STRIKE: type = YAMD_MD_DEL; break;
     case YAMD_FORMAT_CODE: type = YAMD_MD_CODE; break;
     default: return 0;
     }
@@ -344,6 +349,88 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
         changed = fmt_unwrap(doc, node, type, src, len);
     } else {
         changed = fmt_wrap(doc, src, a, b, collapsed, kind);
+    }
+done:
+    yamd_md_free(md);
+    return changed;
+}
+
+/* The address part of an inline link `[text](url)`: the bytes between the
+ * parentheses, which is where the caret goes after the label or where an edit
+ * starts. A reference link or an autolink has no parenthesised address; returns
+ * 0 for those. `label_end` comes from the last child (the label's last inline
+ * piece) so nested emphasis/code inside the label is fine; an empty label has
+ * no children and is one byte after the opening bracket. */
+static int fmt_link_url(const yamd_md_node *node, const char *src, size_t len, size_t *us_out,
+                        size_t *ue_out) {
+    size_t label_end, us, ue;
+
+    if (!node || !src || node->end > len || node->start >= node->end) return 0;
+    if (src[node->start] != '[') return 0;
+    if (node->last_child && node->last_child->end > node->start)
+        label_end = node->last_child->end;
+    else
+        label_end = node->start + 1;
+    if (label_end + 2 >= node->end) return 0;
+    if (src[label_end] != ']' || src[label_end + 1] != '(') return 0;
+    if (src[node->end - 1] != ')') return 0;
+    us = label_end + 2;
+    ue = node->end - 1;
+    if (us > ue) return 0;
+    *us_out = us;
+    *ue_out = ue;
+    return 1;
+}
+
+int yamd_format_link(yamd_doc *doc) {
+    yamd_md_document *md;
+    const char *src = NULL;
+    size_t len = 0, a = 0, b = 0, bs = 0, be = 0;
+    yamd_md_node *top, *leaf;
+    const yamd_md_node *link;
+    int collapsed, changed = 0;
+
+    if (!doc) return 0;
+    collapsed = !yamd_doc_selection(doc, &a, &b);
+    if (collapsed) a = b = doc->caret;
+    md = fmt_parse(doc, &src, &len);
+    if (!md) return 0;
+    top = fmt_block_at(md, a, &bs, &be);
+    if (!top) goto done;
+    if (!collapsed && b > be) goto done;
+    leaf = fmt_leaf_block(top, a);
+    if (!leaf) goto done;
+    if (a < leaf->start || b > leaf->end) goto done;
+    if (yamd_md_ensure_inlines(md, leaf) != 0) goto done;
+
+    link = fmt_find_style(leaf, YAMD_MD_LINK, a, b, collapsed);
+    if (link) {
+        size_t us = 0, ue = 0;
+        if (!fmt_link_url(link, src, len, &us, &ue)) goto done;
+        /* Editing the link: put the selection on the address part (a caret
+         * between the parentheses when the address is empty). */
+        doc->anchor = us;
+        doc->caret = ue;
+        changed = 1;
+        goto done;
+    }
+    if (collapsed) {
+        yamd_doc_begin_transaction(doc);
+        if (yamd_doc_replace(doc, a, a, "[]()", 4)) {
+            doc->caret = doc->anchor = a + 1; /* between the brackets */
+            changed = 1;
+        }
+        yamd_doc_end_transaction(doc);
+    } else {
+        yamd_doc_begin_transaction(doc);
+        if (yamd_doc_replace(doc, b, b, "]()", 3) &&
+            yamd_doc_replace(doc, a, a, "[", 1)) {
+            /* `]` lands at b+1, `(` at b+2, `)` at b+3: the caret goes between
+             * the parentheses, at b+3. */
+            doc->caret = doc->anchor = b + 3;
+            changed = 1;
+        }
+        yamd_doc_end_transaction(doc);
     }
 done:
     yamd_md_free(md);

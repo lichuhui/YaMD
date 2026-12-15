@@ -439,8 +439,14 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_ITALIC:
         if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_ITALIC)) yamd_app_title(app);
         return 1;
+    case YAMD_CMD_STRIKE:
+        if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_STRIKE)) yamd_app_title(app);
+        return 1;
     case YAMD_CMD_CODE:
         if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_CODE)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_LINK:
+        if (yamd_format_link(&app->doc)) yamd_app_title(app);
         return 1;
     case YAMD_CMD_PARAGRAPH:
     case YAMD_CMD_HEADING_1:

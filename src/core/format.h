@@ -17,10 +17,12 @@
 typedef enum yamd_format_inline {
     YAMD_FORMAT_BOLD = 1,
     YAMD_FORMAT_ITALIC,
+    YAMD_FORMAT_STRIKE,
     YAMD_FORMAT_CODE
 } yamd_format_inline;
 
-/* Toggles bold, italic or inline code on the selection, or at the caret:
+/* Toggles bold, italic, strikethrough or inline code on the selection, or at
+ * the caret:
  *   - the selection or caret lies in a node of that style: the node's
  *     delimiters are removed (the caret and selection are mapped back onto the
  *     remaining content);
@@ -33,5 +35,14 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind);
  * marker, 1..6 sets it. Returns 1 when the source changed. A block that is not
  * a paragraph or a heading (a code block, a table, ...) is left alone. */
 int yamd_format_heading(yamd_doc *doc, int level);
+
+/* Link (Ctrl+K): with a selection, wraps it as `[text]()` and puts the caret
+ * in the address part (between the parentheses) so the next keystrokes are the
+ * URL; with no selection, inserts `[]()` and puts the caret between the
+ * brackets so the next keystrokes are the label. When the caret or selection
+ * is already inside a link `[text](url)`, selects the address part instead.
+ * Returns 1 when the source or the selection changed; only a source edit marks
+ * the document modified. */
+int yamd_format_link(yamd_doc *doc);
 
 #endif /* YAMD_CORE_FORMAT_H */

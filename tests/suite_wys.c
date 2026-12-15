@@ -2238,6 +2238,172 @@ static void case_table_cell_styles(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-034: strikethrough and link commands. Alt+Shift+5 toggles `~~` the
+ * same way Ctrl+B toggles `**`: wrap the selection, keep it on the text, press
+ * again to remove; an empty pair and a caret inside existing strike unwrap too.
+ * Ctrl+K turns the selected text into `[text]()` and puts the caret in the
+ * address part, so typing goes inside the parentheses; with no selection it
+ * inserts `[]()` with the caret between the brackets; inside an existing link
+ * it selects the address part without editing; all of it works inside a table
+ * cell as well. */
+static void case_strike_link(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| - | - |\n| c | d |\n";
+    size_t tlen = strlen(table), a = 0, b = 0;
+    yamd_shell_command cmd;
+    const yamd_box *block, *run;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* --- Strikethrough ---------------------------------------------------- */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "a word b\n", 9), 1);
+    app.doc.anchor = 2;
+    app.doc.caret = 6;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_STRIKE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a ~~word~~ b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 4);
+    YAMD_CHECK_INT((int)b, 8);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "word");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_STRIKE);
+        YAMD_CHECK_INT((int)run->src_start, 4);
+        YAMD_CHECK_INT((int)run->src_end, 8);
+    }
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a word b\n");
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 2);
+    YAMD_CHECK_INT((int)b, 6);
+
+    /* Empty pair at the caret, and the second press takes it out. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
+    app.doc.caret = app.doc.anchor = 1;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x~~~~y\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+
+    /* A caret inside existing strike removes the markers. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "~~word~~\n", 9), 1);
+    app.doc.caret = app.doc.anchor = 4;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "word\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+
+    /* --- Link: selection creates [text]() and puts the caret in the URL ----- */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "a word b\n", 9), 1);
+    app.doc.anchor = 2;
+    app.doc.caret = 6;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_K, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_LINK);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a [word]() b\n");
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    YAMD_CHECK_INT((int)app.doc.caret, 9); /* between "(" and ")" */
+    YAMD_CHECK(app.doc.modified != 0);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "word");
+    YAMD_CHECK(run != NULL);
+    if (run) {
+        YAMD_CHECK(run->style & YAMD_FONT_LINK);
+        YAMD_CHECK_INT((int)run->src_start, 3);
+        YAMD_CHECK_INT((int)run->src_end, 7);
+    }
+
+    /* Typing at that caret goes into the address part. */
+    yamd_ui_push_text(ui, "https://x");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a [word](https://x) b\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 18);
+
+    /* --- Link: no selection inserts []() with the caret in the brackets ----- */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "ab\n", 3), 1);
+    app.doc.caret = app.doc.anchor = 1;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_K, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a[]()b\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    yamd_ui_push_text(ui, "T");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a[T]()b\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    block = yamd_doc_view_block_box(&app.shell.view, 0);
+    run = wys_find_run(block, "T");
+    YAMD_CHECK(run != NULL);
+    if (run) YAMD_CHECK(run->style & YAMD_FONT_LINK);
+
+    /* --- Link: inside an existing link, selects its address part ------------ */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "[word](url)\n", 12), 1);
+    app.doc.caret = app.doc.anchor = 3; /* inside the label */
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_K, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "[word](url)\n");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 7);
+    YAMD_CHECK_INT((int)b, 10);
+    /* An empty address leaves a collapsed caret between the parentheses. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "[word]()\n", 10), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_K, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    YAMD_CHECK_INT((int)app.doc.caret, 7); /* between "(" and ")" */
+
+    /* --- Inside a table cell: strikethrough and link stay in the cell ------- */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, tlen), 1);
+    app.doc.anchor = 22;
+    app.doc.caret = 23; /* "c" */
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_STRIKE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| ~~c~~ | d |\n");
+    cmd = wys_accel(&app, ui, CUI_KEY_5, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 22);
+    YAMD_CHECK_INT((int)b, 23);
+
+    cmd = wys_accel(&app, ui, CUI_KEY_K, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_LINK);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| [c]() | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 26); /* inside the cell's parentheses */
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -2256,7 +2422,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-030", "样式内输入：在粗体/斜体/行内代码内部打字保持样式，标记位置不变，样式外是普通字", 5, case_style_input },
     { "TC-WYS-031", "行内命令：Ctrl+B/I/Shift+` 包裹选区、再按取消；空样式与光标在样式内也能取消", 5, case_inline_commands },
     { "TC-WYS-032", "标题命令：Ctrl+1..6 与 Ctrl+0 只改光标所在块，光标随标记长度移动，代码块不动", 5, case_heading_commands },
-    { "TC-WYS-033", "表格单元格内的样式命令：加粗/斜体/行内代码就地包裹与取消，跨格选区拒绝，标题命令不动表", 5, case_table_cell_styles }
+    { "TC-WYS-033", "表格单元格内的样式命令：加粗/斜体/行内代码就地包裹与取消，跨格选区拒绝，标题命令不动表", 5, case_table_cell_styles },
+    { "TC-WYS-034", "删除线与链接命令：~~ 包裹取消，Ctrl+K 建 [text]() 光标在地址处，已有链接选地址，单元格内也成立", 5, case_strike_link }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -31,7 +31,9 @@ typedef enum yamd_shell_command {
      * the command table can map them to a level with one subtraction. */
     YAMD_CMD_BOLD,
     YAMD_CMD_ITALIC,
+    YAMD_CMD_STRIKE,
     YAMD_CMD_CODE,
+    YAMD_CMD_LINK,
     YAMD_CMD_PARAGRAPH,
     YAMD_CMD_HEADING_1,
     YAMD_CMD_HEADING_2,

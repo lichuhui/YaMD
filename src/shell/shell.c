@@ -80,26 +80,32 @@ void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts
  * is why there is no field for it - a table that spelled it on every row would
  * have three chances to disagree with itself. */
 static const struct {
-    int shift;
+    int mods;
     cui_key key;
     yamd_shell_command command;
 } k_shortcuts[] = {
-    { 0, CUI_KEY_S, YAMD_CMD_SAVE },
-    { 1, CUI_KEY_S, YAMD_CMD_SAVE_AS },
-    { 0, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
-    { 0, CUI_KEY_C, YAMD_CMD_COPY },
-    { 0, CUI_KEY_X, YAMD_CMD_CUT },
-    { 0, CUI_KEY_V, YAMD_CMD_PASTE },
-    { 0, CUI_KEY_B, YAMD_CMD_BOLD },
-    { 0, CUI_KEY_I, YAMD_CMD_ITALIC },
-    { 1, CUI_KEY_GRAVE, YAMD_CMD_CODE },
-    { 0, CUI_KEY_0, YAMD_CMD_PARAGRAPH },
-    { 0, CUI_KEY_1, YAMD_CMD_HEADING_1 },
-    { 0, CUI_KEY_2, YAMD_CMD_HEADING_2 },
-    { 0, CUI_KEY_3, YAMD_CMD_HEADING_3 },
-    { 0, CUI_KEY_4, YAMD_CMD_HEADING_4 },
-    { 0, CUI_KEY_5, YAMD_CMD_HEADING_5 },
-    { 0, CUI_KEY_6, YAMD_CMD_HEADING_6 }
+    { CUI_MOD_PRIMARY, CUI_KEY_S, YAMD_CMD_SAVE },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_S, YAMD_CMD_SAVE_AS },
+    { CUI_MOD_PRIMARY, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
+    { CUI_MOD_PRIMARY, CUI_KEY_C, YAMD_CMD_COPY },
+    { CUI_MOD_PRIMARY, CUI_KEY_X, YAMD_CMD_CUT },
+    { CUI_MOD_PRIMARY, CUI_KEY_V, YAMD_CMD_PASTE },
+    { CUI_MOD_PRIMARY, CUI_KEY_B, YAMD_CMD_BOLD },
+    { CUI_MOD_PRIMARY, CUI_KEY_I, YAMD_CMD_ITALIC },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_CODE },
+    { CUI_MOD_PRIMARY, CUI_KEY_K, YAMD_CMD_LINK },
+#if defined(__APPLE__)
+    { CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_STRIKE },
+#else
+    { CUI_MOD_ALT | CUI_MOD_SHIFT, CUI_KEY_5, YAMD_CMD_STRIKE },
+#endif
+    { CUI_MOD_PRIMARY, CUI_KEY_0, YAMD_CMD_PARAGRAPH },
+    { CUI_MOD_PRIMARY, CUI_KEY_1, YAMD_CMD_HEADING_1 },
+    { CUI_MOD_PRIMARY, CUI_KEY_2, YAMD_CMD_HEADING_2 },
+    { CUI_MOD_PRIMARY, CUI_KEY_3, YAMD_CMD_HEADING_3 },
+    { CUI_MOD_PRIMARY, CUI_KEY_4, YAMD_CMD_HEADING_4 },
+    { CUI_MOD_PRIMARY, CUI_KEY_5, YAMD_CMD_HEADING_5 },
+    { CUI_MOD_PRIMARY, CUI_KEY_6, YAMD_CMD_HEADING_6 }
 };
 
 /* Is this key an accelerator? Asked by the capture before it takes a key: an
@@ -107,11 +113,13 @@ static const struct {
  * way the frame below can see it. */
 static int shell_wants_key(void *user, const yamd_ui_event *ev) {
     size_t i;
+    int mods;
     (void)user;
-    if (!ev || ev->kind != YAMD_UI_EVENT_KEY || !(ev->ctrl || ev->super) || ev->alt) return 1;
+    if (!ev || ev->kind != YAMD_UI_EVENT_KEY) return 1;
+    mods = (ev->ctrl ? CUI_MOD_CTRL : 0) | (ev->shift ? CUI_MOD_SHIFT : 0) |
+           (ev->alt ? CUI_MOD_ALT : 0) | (ev->super ? CUI_MOD_SUPER : 0);
     for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
-        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].shift == (ev->shift != 0))
-            return 0;
+        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 0;
     }
     return 1;
 }
@@ -122,8 +130,8 @@ static yamd_shell_command take_shortcut(yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     size_t i;
     for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
-        int mods = CUI_MOD_PRIMARY | (k_shortcuts[i].shift ? CUI_MOD_SHIFT : 0);
-        if (cui_shortcut(ctx, mods, k_shortcuts[i].key)) return k_shortcuts[i].command;
+        if (cui_shortcut(ctx, k_shortcuts[i].mods, k_shortcuts[i].key))
+            return k_shortcuts[i].command;
     }
     return YAMD_CMD_NONE;
 }
@@ -179,6 +187,15 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
         if (cui_menu_item(ctx, "Bold", .shortcut = "Ctrl+B")) chosen = YAMD_CMD_BOLD;
         if (cui_menu_item(ctx, "Italic", .shortcut = "Ctrl+I")) chosen = YAMD_CMD_ITALIC;
         if (cui_menu_item(ctx, "Inline Code", .shortcut = "Ctrl+Shift+`")) chosen = YAMD_CMD_CODE;
+#if defined(__APPLE__)
+        if (cui_menu_item(ctx, "Strikethrough", .shortcut = "Ctrl+Shift+`"))
+            chosen = YAMD_CMD_STRIKE;
+#else
+        if (cui_menu_item(ctx, "Strikethrough", .shortcut = "Alt+Shift+5"))
+            chosen = YAMD_CMD_STRIKE;
+#endif
+        cui_menu_separator(ctx);
+        if (cui_menu_item(ctx, "Link", .shortcut = "Ctrl+K")) chosen = YAMD_CMD_LINK;
         cui_menu_separator(ctx);
         if (cui_menu_item(ctx, "Heading 1", .shortcut = "Ctrl+1")) chosen = YAMD_CMD_HEADING_1;
         if (cui_menu_item(ctx, "Heading 2", .shortcut = "Ctrl+2")) chosen = YAMD_CMD_HEADING_2;

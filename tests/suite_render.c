@@ -643,11 +643,76 @@ static void case_render_bold_italic(void) {
     free(bytes);
 }
 
+/* TC-REN-003: the decoration rules. Drawn without fonts the glyph layer paints
+ * nothing, so the only ink a run can leave is the rule itself - each style is
+ * a pixel count and a position:
+ *   plain text    no ink at all - the rules must not leak onto ordinary words;
+ *   ~~A~~         one horizontal rule across the run, above the baseline;
+ *   [A](url)      one horizontal rule below the baseline, spanning the label
+ *                 (the theme's link colour is the run's ink; the rule is too).
+ * The link rule sits lower than the strike rule on the same paragraph. */
+static void case_render_rules(void) {
+    yamd_theme theme;
+    yamd_box *column = NULL;
+    yamd_canvas canvas;
+    yamd_rgba page;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0, n, strike_y = -1, link_y = -1;
+
+    YAMD_CHECK_INT(render_one("A\n", 240.0, YAMD_THEME_LIGHT, NULL, 1, &column, &canvas, &theme),
+                   0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    n = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+    YAMD_CHECK_INT(n, 0);
+    yamd_box_free(column);
+    column = NULL;
+    yamd_canvas_free(&canvas);
+
+    YAMD_CHECK_INT(render_one("~~A~~\n", 240.0, YAMD_THEME_LIGHT, NULL, 1, &column, &canvas,
+                              &theme),
+                   0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    n = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+    if (n == 0) yamd_test_note("strikethrough left no ink");
+    YAMD_CHECK(n > 0);
+    /* One point tall, as wide as the label's advance (8 points at this size),
+     * and above where the link rule goes. */
+    YAMD_CHECK(y1 - y0 <= 1);
+    YAMD_CHECK(x1 - x0 >= 6);
+    strike_y = y0;
+    YAMD_CHECK(strike_y >= 8 && strike_y <= 16);
+    /* The rule takes the run's own ink: the text token for a struck word. */
+    YAMD_CHECK(pixel_is(&canvas, (x0 + x1) / 2, (y0 + y1) / 2,
+                        yamd_theme_color(&theme, YAMD_THEME_TEXT)));
+    yamd_box_free(column);
+    column = NULL;
+    yamd_canvas_free(&canvas);
+
+    YAMD_CHECK_INT(render_one("[A](url)\n", 240.0, YAMD_THEME_LIGHT, NULL, 1, &column, &canvas,
+                              &theme),
+                   0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    n = ink_bbox(&canvas, page, &x0, &y0, &x1, &y1);
+    if (n == 0) yamd_test_note("link underline left no ink");
+    YAMD_CHECK(n > 0);
+    YAMD_CHECK(y1 - y0 <= 1);
+    YAMD_CHECK(x1 - x0 >= 6);
+    link_y = y0;
+    YAMD_CHECK(link_y >= 15 && link_y <= 22);
+    YAMD_CHECK(link_y > strike_y);
+    /* A link's rule is in the link token, not the body ink. */
+    YAMD_CHECK(pixel_is(&canvas, (x0 + x1) / 2, (y0 + y1) / 2,
+                        yamd_theme_color(&theme, YAMD_THEME_LINK)));
+    yamd_box_free(column);
+    yamd_canvas_free(&canvas);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
       case_render_canvas },
     { "TC-REN-002", "粗斜体字形：粗体更宽更实、斜体上端右倾，都由合成而来", 4,
-      case_render_bold_italic }
+      case_render_bold_italic },
+    { "TC-REN-003", "装饰线：删除线穿过字身上方、链接下划线在基线下方，普通文字不被画线", 4,
+      case_render_rules }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,

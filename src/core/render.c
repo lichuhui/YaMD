@@ -22,6 +22,12 @@
  * Neither changes the advance, so the boxes the layout measured stay exact. */
 #define REN_BOLD_STROKE 0.0625
 #define REN_ITALIC_SHEAR 0.21
+/* Decoration rules: a strikethrough crosses the run a third of an em above the
+ * baseline (through the body of the letters, below their tops); a link gets
+ * its underline just below the baseline. Both are one point, in the run's own
+ * ink, so a link's rule takes the link colour and a struck word keeps its ink. */
+#define REN_STRIKE_OFFSET 0.30
+#define REN_UNDERLINE_OFFSET 1.0
 
 typedef struct render_ctx {
     const yamd_theme *theme;
@@ -154,6 +160,13 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         at = next;
     }
     if (in_span) ren_fill(ctx, span_x, ay, pen - span_x, run->h, sel);
+    if (pen > ax) {
+        double w = pen - ax;
+        if (run->style & YAMD_FONT_STRIKE)
+            ren_fill(ctx, ax, baseline - size * REN_STRIKE_OFFSET, w, REN_LINE, ink);
+        if (run->style & YAMD_FONT_LINK)
+            ren_fill(ctx, ax, baseline + REN_UNDERLINE_OFFSET, w, REN_LINE, ink);
+    }
 }
 
 static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay) {
