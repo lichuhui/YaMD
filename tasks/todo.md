@@ -1770,3 +1770,23 @@
   `app_start` 读取配置，`app_init` 保留默认值。
 - 格式扩展用 stb_image 的静态副本只编 JPEG/GIF/BMP/TGA，PNG 仍走自研解码；按签名分流而非
   扩展名；缓存文件改为 `.img`。
+
+## 第五十二轮：WebP、AVIF、SVG 与远程 SVG 徽章
+
+- [x] 1. `src/service/image_wic.c/.h`：Windows WIC 解码 WebP/AVIF（内存流 + 首帧 +
+      32bppRGBA 转换），COM 初始化成对；非 Windows 返回不可用。
+- [x] 2. `third_party/nanosvg` + `src/service/image_svg.c/.h`：SVG 基本图形与路径栅格化，
+      限制 4096×4096 / 16M 像素；不含文本、滤镜、脚本。
+- [x] 3. `service/image` 按签名分流 PNG / WebP / AVIF / SVG / stb；远程 SVG 与 WebP 也走本地
+      缓存；远程徽章仍优先 shields/GitHub 的 PNG 变体地址。
+- [x] 4. 用例：TC-IMG-007（57）。验证：193 例 / 11515 断言 0 失败；ASan 193 例 / 11509 断言
+      0 失败；clang `-Werror` 干净；CTest 单独重跑 7/7。
+- [x] 5. 变异：`mutate36.py` 8 条全红。
+
+### 回顾（第五十二轮）
+
+- WebP/AVIF 交给 Windows WIC（系统有 Microsoft Webp/HEIF 解码器），避免往仓库塞
+  libwebp/libavif/dav1d 大源码；非 Windows 这两格式返回不可用并回退 alt 标签。
+- SVG 按文档约定只做基本图形与路径：nanosvg 两个头文件，解析前复制输入字符串（会改写）；
+  SVG 徽章文本不渲染，但 shields/GitHub 徽章仍转 PNG，普通图形 SVG 远程也可显示。
+- 分流顺序按文件签名，PNG 仍走自研解码器；WIC 调用注意 COM 初始化/反初始化配对。

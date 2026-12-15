@@ -129,14 +129,16 @@ add_library(yamd_core STATIC
     src/support/trace.c
     src/service/file.c
     src/service/image.c
+    src/service/image_svg.c
+    src/service/image_wic.c
     src/service/settings.c
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)
 if(WIN32)
-    # The remote image cache downloads once through WinHTTP; a cache hit makes
-    # no network call at all.
-    target_link_libraries(yamd_core PUBLIC winhttp)
+    # WinHTTP for the once-per-image remote cache; WIC (windowscodecs + COM)
+    # decodes WebP and AVIF on Windows.
+    target_link_libraries(yamd_core PUBLIC winhttp windowscodecs ole32)
 endif()
 # Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.
 if(NOT WIN32)

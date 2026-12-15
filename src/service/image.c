@@ -1,6 +1,8 @@
 #include "service/image.h"
 
 #include "core/png.h"
+#include "service/image_svg.h"
+#include "service/image_wic.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -542,6 +544,73 @@ static int image_is_png(const unsigned char *bytes, size_t len) {
     return bytes && len >= sizeof k_sig && memcmp(bytes, k_sig, sizeof k_sig) == 0;
 }
 
+static int image_is_webp(const unsigned char *bytes, size_t len) {
+    return bytes && len >= 12 && memcmp(bytes, "RIFF", 4) == 0 && memcmp(bytes + 8, "WEBP", 4) == 0;
+}
+
+static int image_ci_eq(const unsigned char *p, const char *text, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (tolower(p[i]) != tolower((unsigned char)text[i])) return 0;
+    return 1;
+}
+
+/* ISO BMFF `ftyp` box whose major or compatible brand is `avif` / `avis`. */
+static int image_is_avif(const unsigned char *bytes, size_t len) {
+    size_t box, at;
+    if (!bytes || len < 16 || memcmp(bytes + 4, "ftyp", 4) != 0) return 0;
+    box = ((size_t)bytes[0] << 24) | ((size_t)bytes[1] << 16) | ((size_t)bytes[2] << 8) | bytes[3];
+    if (box < 16 || box > len) box = len;
+    if (box > 4096) box = 4096;
+    for (at = 8; at + 4 <= box; at += 4) {
+        const unsigned char *brand = bytes + at;
+        if (memcmp(brand, "avif", 4) == 0 || memcmp(brand, "avis", 4) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Basic SVG detection: optional UTF-8 BOM, XML declaration, comments/doctype
+ * and whitespace before an `<svg` root element. */
+static int image_is_svg(const unsigned char *bytes, size_t len) {
+    size_t i = 0, scan, limit;
+    if (!bytes || len < 4) return 0;
+    if (len >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) i = 3;
+    limit = len < 1024 ? len : 1024;
+    for (;;) {
+        while (i < limit && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' ||
+                             bytes[i] == '\n'))
+            i++;
+        if (i + 2 < limit && bytes[i] == '<' && bytes[i + 1] == '?') {
+            i += 2;
+            while (i + 1 < limit && !(bytes[i] == '?' && bytes[i + 1] == '>')) i++;
+            if (i + 1 < limit) i += 2;
+            continue;
+        }
+        if (i + 3 < limit && bytes[i] == '<' && bytes[i + 1] == '!' && bytes[i + 2] == '-' &&
+            bytes[i + 3] == '-') {
+            i += 4;
+            while (i + 2 < limit && !(bytes[i] == '-' && bytes[i + 1] == '-' && bytes[i + 2] == '>'))
+                i++;
+            if (i + 2 < limit) i += 3;
+            continue;
+        }
+        if (i + 1 < limit && bytes[i] == '<' && bytes[i + 1] == '!') {
+            /* DOCTYPE and the other declarations: skip to the closing '>'. */
+            i += 2;
+            while (i < limit && bytes[i] != '>') i++;
+            if (i < limit) i++;
+            continue;
+        }
+        break;
+    }
+    if (i + 4 > limit || bytes[i] != '<') return 0;
+    if (!image_ci_eq(bytes + i + 1, "svg", 3)) return 0;
+    scan = i + 4;
+    if (scan >= limit) return 1;
+    return bytes[scan] == '>' || bytes[scan] == '/' || bytes[scan] == ' ' || bytes[scan] == '\t' ||
+           bytes[scan] == '\r' || bytes[scan] == '\n';
+}
+
 static int image_probe_ok(const unsigned char *bytes, size_t len, double *w, double *h) {
     yamd_png_info info;
     int iw = 0, ih = 0, comp = 0;
@@ -553,6 +622,9 @@ static int image_probe_ok(const unsigned char *bytes, size_t len, double *w, dou
         *h = (double)info.height;
         return 1;
     }
+    if (image_is_webp(bytes, len) || image_is_avif(bytes, len))
+        return yamd_wic_probe(bytes, len, w, h);
+    if (image_is_svg(bytes, len)) return yamd_svg_probe(bytes, len, w, h);
     if (len > (size_t)INT_MAX) return 0;
     if (!stbi_info_from_memory(bytes, (int)len, &iw, &ih, &comp)) return 0;
     if (iw <= 0 || ih <= 0) return 0;
@@ -567,6 +639,8 @@ static yamd_image *image_decode_pixels(const unsigned char *bytes, size_t len) {
     int iw = 0, ih = 0, comp = 0;
 
     if (image_is_png(bytes, len)) return yamd_png_decode(bytes, len, NULL);
+    if (image_is_webp(bytes, len) || image_is_avif(bytes, len)) return yamd_wic_decode(bytes, len);
+    if (image_is_svg(bytes, len)) return yamd_svg_decode(bytes, len);
     if (!bytes || len == 0 || len > (size_t)INT_MAX) return NULL;
     pixels = stbi_load_from_memory(bytes, (int)len, &iw, &ih, &comp, 4);
     if (!pixels) return NULL;

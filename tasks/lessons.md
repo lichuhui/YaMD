@@ -349,3 +349,8 @@
   `app_start` 加载并应用，`View` 菜单的开关/目录选择器发命令并写回配置；保存会重写小文件。
 - **更多图片格式**（第五十一轮）：PNG 仍用自研 `core/png`，JPEG/GIF/BMP/TGA 用 stb_image
   私有静态副本，按文件签名分流（不是扩展名）；缓存统一写 `cache/images/<hash>.img`。
+- **WebP/AVIF 用系统 WIC**（第五十二轮）：`IWICStream::InitializeFromMemory` + 解码器首帧 +
+  `IWICFormatConverter` 转 32bppRGBA；每次调用配对 `CoInitializeEx/CoUninitialize`，遇到
+  `RPC_E_CHANGED_MODE` 不反初始化继续用。非 Windows 返回失败回退 alt。
+- **SVG 基本图形/路径用 nanosvg**（第五十二轮）：`nsvgParse` 会改写入参，必须传私有副本；
+  `nsvgRasterize` 输出非预乘 RGBA；空白/超限尺寸返回失败；文本/滤镜不在子集。

@@ -1076,6 +1076,213 @@ static void case_image_formats(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* Reads a committed fixture under tests/data/images (WebP/AVIF samples; the
+ * project has no encoder for those two formats). */
+static unsigned char *image_test_read(const char *rel, size_t *len_out) {
+    char path[1024];
+    FILE *f;
+    long size;
+    unsigned char *data;
+    size_t got;
+    *len_out = 0;
+    snprintf(path, sizeof path, "%s/%s", YAMD_TEST_DATA_DIR, rel);
+    f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    size = ftell(f);
+    if (size <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    data = (unsigned char *)malloc((size_t)size);
+    if (!data) {
+        fclose(f);
+        return NULL;
+    }
+    got = fread(data, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size) {
+        free(data);
+        return NULL;
+    }
+    *len_out = (size_t)size;
+    return data;
+}
+
+static int rgb_near(const unsigned char *rgba, int r, int g, int b, int tol) {
+    return abs((int)rgba[0] - r) <= tol && abs((int)rgba[1] - g) <= tol &&
+           abs((int)rgba[2] - b) <= tol;
+}
+
+/* TC-IMG-007: WebP and AVIF come from Windows WIC; SVG basic shapes/paths
+ * come from nanosvg. Local files are probed and decoded, a remote SVG/WebP
+ * returned by the fake fetcher goes through the same cache and lands on disk,
+ * and an SVG without dimensions is unavailable. */
+static void case_image_webp_avif_svg(void) {
+    static const char k_svg[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+        "<rect width=\"40\" height=\"20\" fill=\"#c81e28\"/>"
+        "<path d=\"M0 0 H10 V10 H0 Z\" fill=\"#00ff00\"/>"
+        "</svg>\n";
+    static const char k_svg_remote[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"10\">"
+        "<rect width=\"30\" height=\"10\" fill=\"#c81e28\"/></svg>\n";
+    static const char k_empty_svg[] = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n";
+    static const char k_remote_svg_url[] = "https://example.com/badge.svg";
+    static const char k_remote_webp_url[] = "https://example.com/pic.webp";
+    char dir[1024], cache_dir[1100], path[1100];
+    unsigned char *webp, *avif;
+    size_t webp_len = 0, avif_len = 0;
+    const unsigned char *rgba = NULL;
+    yamd_image_cache *cache, *cache2;
+    image_cache_fake_net net;
+    double w = 0.0, h = 0.0;
+    int pw = 0, ph = 0;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cache_dir, sizeof cache_dir, "%s/images", dir);
+    webp = image_test_read("images/test.webp", &webp_len);
+    avif = image_test_read("images/draw_points_idat.avif", &avif_len);
+    YAMD_CHECK(webp != NULL);
+    YAMD_CHECK(avif != NULL);
+    cache = yamd_image_cache_new();
+    YAMD_CHECK(cache != NULL);
+    if (!cache || !webp || !avif) {
+        yamd_image_cache_free(cache);
+        free(webp);
+        free(avif);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_image_cache_set_cache_dir(cache, cache_dir);
+    yamd_image_cache_set_base_dir(cache, dir);
+
+    /* WebP local file: 128x128 libwebp sample, first pixel near (202,225,251). */
+    snprintf(path, sizeof path, "%s/test.webp", dir);
+    YAMD_CHECK_INT(image_cache_write(path, webp, webp_len), 1);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "test.webp", 9, &w, &h), 1);
+    YAMD_CHECK_NEAR(w, 128.0, 0.001);
+    YAMD_CHECK_NEAR(h, 128.0, 0.001);
+    rgba = NULL;
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "test.webp", 9, &rgba, &pw, &ph), 0);
+    YAMD_CHECK(rgba != NULL);
+    YAMD_CHECK_INT(pw, 128);
+    YAMD_CHECK_INT(ph, 128);
+    if (rgba) {
+        YAMD_CHECK(rgb_near(rgba, 202, 225, 251, 20));
+        YAMD_CHECK_INT(rgba[3], 255);
+    }
+
+    /* AVIF local file: 33x11 libavif sample, first pixel near (255,25,0). */
+    snprintf(path, sizeof path, "%s/pic.avif", dir);
+    YAMD_CHECK_INT(image_cache_write(path, avif, avif_len), 1);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "pic.avif", 8, &w, &h), 1);
+    YAMD_CHECK_NEAR(w, 33.0, 0.001);
+    YAMD_CHECK_NEAR(h, 11.0, 0.001);
+    rgba = NULL;
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "pic.avif", 8, &rgba, &pw, &ph), 0);
+    YAMD_CHECK(rgba != NULL);
+    YAMD_CHECK_INT(pw, 33);
+    YAMD_CHECK_INT(ph, 11);
+    if (rgba) {
+        YAMD_CHECK(rgb_near(rgba, 255, 25, 0, 16));
+        YAMD_CHECK_INT(rgba[3], 255);
+    }
+
+    /* SVG basic shapes and a path: 40x20, red background, green 10x10 path. */
+    snprintf(path, sizeof path, "%s/badge.svg", dir);
+    YAMD_CHECK_INT(image_cache_write(path, (const unsigned char *)k_svg,
+                                     sizeof k_svg - 1),
+                   1);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "badge.svg", 9, &w, &h), 1);
+    YAMD_CHECK_NEAR(w, 40.0, 0.001);
+    YAMD_CHECK_NEAR(h, 20.0, 0.001);
+    rgba = NULL;
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "badge.svg", 9, &rgba, &pw, &ph), 0);
+    YAMD_CHECK(rgba != NULL);
+    YAMD_CHECK_INT(pw, 40);
+    YAMD_CHECK_INT(ph, 20);
+    if (rgba) {
+        YAMD_CHECK(rgb_near(rgba + ((size_t)15 * 40 + 35) * 4, 200, 30, 40, 4));
+        YAMD_CHECK(rgb_near(rgba + ((size_t)5 * 40 + 5) * 4, 0, 255, 0, 4));
+    }
+
+    /* Remote SVG: fetched once, parsed by nanosvg, cached on disk as a local
+     * image; the URL is not rewritten (only shields/GitHub badges are). */
+    memset(&net, 0, sizeof net);
+    net.bytes = (const unsigned char *)k_svg_remote;
+    net.len = sizeof k_svg_remote - 1;
+    yamd_image_cache_set_remote(cache, 1);
+    yamd_image_cache_set_fetch(cache, image_cache_fake_fetch, &net);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, k_remote_svg_url, strlen(k_remote_svg_url), &w,
+                                         &h),
+                   1);
+    YAMD_CHECK_NEAR(w, 30.0, 0.001);
+    YAMD_CHECK_NEAR(h, 10.0, 0.001);
+    YAMD_CHECK_INT(net.calls, 1);
+    YAMD_CHECK_STR(net.url, k_remote_svg_url);
+    rgba = NULL;
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, k_remote_svg_url, strlen(k_remote_svg_url),
+                                           &rgba, &pw, &ph),
+                   0);
+    YAMD_CHECK_INT(pw, 30);
+    YAMD_CHECK_INT(ph, 10);
+    if (rgba) YAMD_CHECK(rgb_near(rgba + ((size_t)5 * 30 + 15) * 4, 200, 30, 40, 4));
+    cache2 = yamd_image_cache_new();
+    YAMD_CHECK(cache2 != NULL);
+    if (cache2) {
+        image_cache_fake_net none;
+        memset(&none, 0, sizeof none);
+        yamd_image_cache_set_cache_dir(cache2, cache_dir);
+        yamd_image_cache_set_remote(cache2, 1);
+        yamd_image_cache_set_fetch(cache2, image_cache_fake_fetch, &none);
+        YAMD_CHECK_INT(yamd_image_cache_size(cache2, k_remote_svg_url,
+                                             strlen(k_remote_svg_url), &w, &h),
+                       1);
+        YAMD_CHECK_INT(none.calls, 0);
+        YAMD_CHECK_INT(yamd_image_cache_cache_hits(cache2), 1);
+        yamd_image_cache_free(cache2);
+    }
+
+    /* Remote WebP: unknown URL is fetched as is and decoded through WIC. */
+    memset(&net, 0, sizeof net);
+    net.bytes = webp;
+    net.len = webp_len;
+    yamd_image_cache_set_fetch(cache, image_cache_fake_fetch, &net);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, k_remote_webp_url, strlen(k_remote_webp_url),
+                                         &w, &h),
+                   1);
+    YAMD_CHECK_INT(net.calls, 1);
+    YAMD_CHECK_STR(net.url, k_remote_webp_url);
+    YAMD_CHECK_NEAR(w, 128.0, 0.001);
+    rgba = NULL;
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, k_remote_webp_url, strlen(k_remote_webp_url),
+                                           &rgba, &pw, &ph),
+                   0);
+    YAMD_CHECK_INT(pw, 128);
+    YAMD_CHECK_INT(ph, 128);
+
+    /* An SVG with no size is unavailable, not guessed. */
+    snprintf(path, sizeof path, "%s/empty.svg", dir);
+    YAMD_CHECK_INT(image_cache_write(path, (const unsigned char *)k_empty_svg,
+                                     sizeof k_empty_svg - 1),
+                   1);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "empty.svg", 9, &w, &h), 0);
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "empty.svg", 9, &rgba, &pw, &ph), -1);
+
+    yamd_image_cache_free(cache);
+    free(webp);
+    free(avif);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-001", "PNG 头部：探测只读 33 字节，三种压缩块给出同一幅像素", 4, case_image_probe },
     { "TC-IMG-002", "采样：五种行过滤器、位深 1/2/4/8/16、五种颜色类型与调色板透明度", 4,
@@ -1086,6 +1293,8 @@ static const yamd_test_case k_cases[] = {
       case_image_cache },
     { "TC-IMG-006", "更多图片格式：JPEG/GIF/BMP/TGA 头部尺寸与 RGBA 解码，远程 JPEG 同样落地缓存", 4,
       case_image_formats },
+    { "TC-IMG-007", "WebP/AVIF/SVG：WIC 解码 WebP 与 AVIF、nanosvg 渲染基本图形与路径、远程 SVG 缓存", 4,
+      case_image_webp_avif_svg },
 };
 
 const yamd_test_suite yamd_suite_image = { "image", k_cases,
