@@ -19,6 +19,8 @@
 #include "core/md.h"
 #include "core/render.h"
 #include "core/theme.h"
+#include "png_fixture.h"
+#include "service/image.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
 #include "shell/shell.h"
@@ -551,11 +553,194 @@ static void case_view_center_label(void) {
     yamd_ui_destroy(ui);
 }
 
+/* A solid-colour RGBA PNG so the view test can look for one exact pixel
+ * colour on the canvas after the real decoder and image cache have run. */
+static unsigned char *view_solid_png(uint32_t w, uint32_t h, unsigned char r, unsigned char g,
+                                     unsigned char b, size_t *out_len) {
+    unsigned char *rows = (unsigned char *)malloc((size_t)w * h * 4);
+    unsigned char *filtered, *file;
+    size_t flen = 0, len = 0;
+    size_t i;
+
+    if (!rows) return NULL;
+    for (i = 0; i < (size_t)w * h; i++) {
+        rows[i * 4 + 0] = r;
+        rows[i * 4 + 1] = g;
+        rows[i * 4 + 2] = b;
+        rows[i * 4 + 3] = 255;
+    }
+    filtered = png_fixture_filter(rows, (size_t)w * 4, h, 4, NULL, &flen);
+    free(rows);
+    if (!filtered) return NULL;
+    file = png_fixture_build(w, h, 8, 6, 0, filtered, flen, 0, NULL, 0, NULL,
+                             PNG_FIXTURE_ZIP_STORED, &len);
+    free(filtered);
+    if (file) *out_len = len;
+    return file;
+}
+
+static int view_write_file(const char *path, const unsigned char *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    size_t wrote;
+    if (!f) return 0;
+    wrote = fwrite(data, 1, len, f);
+    if (fclose(f) != 0) return 0;
+    return wrote == len;
+}
+
+static int view_canvas_has(const yamd_canvas *canvas, yamd_rgba color) {
+    int x, y;
+    if (!canvas) return 0;
+    for (y = 0; y < canvas->height; y++)
+        for (x = 0; x < canvas->width; x++)
+            if (pixel_is(canvas, x, y, color)) return 1;
+    return 0;
+}
+
+typedef struct view_fake_net {
+    const unsigned char *bytes;
+    size_t len;
+    int calls;
+    char url[512];
+} view_fake_net;
+
+static int view_fake_fetch(void *user, const char *url, unsigned char **data, size_t *len) {
+    view_fake_net *net = (view_fake_net *)user;
+    unsigned char *copy;
+    net->calls++;
+    snprintf(net->url, sizeof net->url, "%s", url);
+    if (!net->bytes || net->len == 0) return -1;
+    copy = (unsigned char *)malloc(net->len);
+    if (!copy) return -1;
+    memcpy(copy, net->bytes, net->len);
+    *data = copy;
+    *len = net->len;
+    return 0;
+}
+
+/* TC-VIEW-004: the reading view actually draws local and cached-remote
+ * pictures. A relative path resolves against the directory of the document
+ * synced from its path; the layout box takes the PNG's real 30x20 size and the
+ * canvas holds the picture's own colour, not the alt-text pill. Remote access
+ * is off on a bare view, enabled for this test, fetched once through a fake
+ * fetcher (shields URL rewritten to `.png`), and a second view on the same
+ * cache directory paints the same colour without calling the fetcher. The
+ * application turns remote caching on when it starts. */
+static void case_view_images(void) {
+    static const char k_local_md[] = "![pic](pic.png)\n";
+    static const char k_remote_md[] = "![r](https://img.shields.io/badge/x-y-green)\n";
+    char dir[1024], cache_dir[1100], md_path[1100], pic_path[1100];
+    unsigned char *local_png, *remote_png;
+    size_t local_len = 0, remote_len = 0;
+    yamd_ui *ui;
+    yamd_doc doc;
+    yamd_doc_view view, view2;
+    yamd_app app;
+    view_fake_net net, net2;
+    yamd_rgba local_color = { 200, 30, 40, 255 };
+    yamd_rgba remote_color = { 10, 200, 80, 255 };
+    const yamd_canvas *canvas;
+    const yamd_box *block, *image;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cache_dir, sizeof cache_dir, "%s/images", dir);
+    snprintf(md_path, sizeof md_path, "%s/note.md", dir);
+    snprintf(pic_path, sizeof pic_path, "%s/pic.png", dir);
+    local_png = view_solid_png(30, 20, 200, 30, 40, &local_len);
+    remote_png = view_solid_png(40, 10, 10, 200, 80, &remote_len);
+    YAMD_CHECK(local_png != NULL);
+    YAMD_CHECK(remote_png != NULL);
+    ui = yamd_ui_create(400, 300, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui || !local_png || !remote_png) {
+        free(local_png);
+        free(remote_png);
+        if (ui) yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    YAMD_CHECK_INT(view_write_file(pic_path, local_png, local_len), 1);
+
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, k_local_md, sizeof k_local_md - 1), 1);
+    yamd_doc_set_path(&doc, md_path);
+    yamd_doc_view_init(&view);
+    YAMD_CHECK(yamd_doc_view_image_cache(&view) != NULL);
+    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&view)), 0);
+    yamd_doc_view_set_image_cache_dir(&view, cache_dir);
+    YAMD_CHECK_INT(yamd_doc_view_sync(&view, &doc), 0);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    block = yamd_doc_view_block_box(&view, 0);
+    YAMD_CHECK(block != NULL);
+    image = block ? find_image_in(block) : NULL;
+    YAMD_CHECK(image != NULL);
+    if (image) {
+        YAMD_CHECK_NEAR(image->w, 30.0, 0.001);
+        YAMD_CHECK_NEAR(image->h, 20.0, 0.001);
+    }
+    canvas = yamd_doc_view_canvas(&view);
+    YAMD_CHECK(view_canvas_has(canvas, local_color));
+
+    /* Remote on + fake fetcher: one download, the real image is on the canvas. */
+    yamd_doc_view_set_remote_images(&view, 1);
+    memset(&net, 0, sizeof net);
+    net.bytes = remote_png;
+    net.len = remote_len;
+    yamd_image_cache_set_fetch(yamd_doc_view_image_cache(&view), view_fake_fetch, &net);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, k_remote_md, sizeof k_remote_md - 1), 0);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    block = yamd_doc_view_block_box(&view, 0);
+    image = block ? find_image_in(block) : NULL;
+    YAMD_CHECK(image != NULL);
+    if (image) {
+        YAMD_CHECK_NEAR(image->w, 40.0, 0.001);
+        YAMD_CHECK_NEAR(image->h, 10.0, 0.001);
+    }
+    YAMD_CHECK_INT(net.calls, 1);
+    YAMD_CHECK_STR(net.url, "https://img.shields.io/badge/x-y-green.png");
+    canvas = yamd_doc_view_canvas(&view);
+    YAMD_CHECK(view_canvas_has(canvas, remote_color));
+    paint_view(&view, ui, 400.0f, 300.0f);
+    YAMD_CHECK_INT(net.calls, 1);
+
+    /* A fresh view on the same cache directory reads the downloaded local file
+     * with no fetch, and paints the picture. */
+    yamd_doc_view_init(&view2);
+    memset(&net2, 0, sizeof net2);
+    net2.bytes = remote_png;
+    net2.len = remote_len;
+    yamd_doc_view_set_image_cache_dir(&view2, cache_dir);
+    yamd_doc_view_set_remote_images(&view2, 1);
+    yamd_image_cache_set_fetch(yamd_doc_view_image_cache(&view2), view_fake_fetch, &net2);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view2, k_remote_md, sizeof k_remote_md - 1), 0);
+    paint_view(&view2, ui, 400.0f, 300.0f);
+    YAMD_CHECK_INT(net2.calls, 0);
+    YAMD_CHECK_INT(yamd_image_cache_cache_hits(yamd_doc_view_image_cache(&view2)), 1);
+    canvas = yamd_doc_view_canvas(&view2);
+    YAMD_CHECK(view_canvas_has(canvas, remote_color));
+    yamd_doc_view_free(&view2);
+
+    /* The application enables remote caching for the window it opens. */
+    yamd_app_init(&app);
+    YAMD_CHECK(yamd_doc_view_image_cache(&app.shell.view) != NULL);
+    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 1);
+    yamd_app_free(&app);
+
+    yamd_doc_view_free(&view);
+    yamd_doc_free(&doc);
+    yamd_ui_destroy(ui);
+    free(local_png);
+    free(remote_png);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
     { "TC-VIEW-003", "阅读视图：居中容器的块落在中间，未知尺寸图片保留 alt 占位", 4,
-      case_view_center_label }
+      case_view_center_label },
+    { "TC-VIEW-004", "阅读视图图片：本地相对路径真像素、远程只下一次后按本地缓存复用、应用默认启用", 4,
+      case_view_images }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,

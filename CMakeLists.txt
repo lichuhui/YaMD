@@ -128,9 +128,15 @@ add_library(yamd_core STATIC
     src/support/log.c
     src/support/trace.c
     src/service/file.c
+    src/service/image.c
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)
+if(WIN32)
+    # The remote image cache downloads once through WinHTTP; a cache hit makes
+    # no network call at all.
+    target_link_libraries(yamd_core PUBLIC winhttp)
+endif()
 # Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.
 if(NOT WIN32)
     find_package(Iconv REQUIRED)

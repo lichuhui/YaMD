@@ -1719,3 +1719,29 @@
 - 居中块在 `lazy_place` 会被重置 x=0：居中函数要幂等，并在每次放置后重调；标签块高度 0。
 - 图片显示缺口是两层：doc_view 没接图片回调（本地图片属 M6） + 远程 SVG 受 NFR-SEC-001
   禁止默认联网；先用 alt 标签占位补上"内容消失"，而不是偷偷联网或猜尺寸。
+
+## 第五十轮：本地图片加载与远程图片缓存
+
+- [x] 1. 新增 `src/service/image.c/.h`：`yamd_image_cache` 回答布局的 `image_size`（PNG 头）与
+      渲染的 `image_pixels`（RGBA）；相对路径按文档目录解析；缺失/非 PNG 返回不可用，保留 alt
+      标签回退；按源串缓存条目并在文档目录变化时清空。
+- [x] 2. 远程地址先映射到 PNG 变体：shields.io 追加/替换 `.png` 保留查询串；GitHub Actions
+      `.../actions/workflows/<wf>/badge.svg` 映射到 shields 状态徽章；WinHTTP 下载一次（环境
+      代理、3/5 秒超时、4 MB 上限），验证 PNG 后写入 `cache/images/<fnv64>.png`，之后按本地文件
+      读取（缓存命中不再联网）。裸 `doc_view` 默认关闭远程（NFR-SEC-001），应用 `yamd_app_init`
+      按用户确认开启。
+- [x] 3. `doc_view` 在 `sync` 时从 `doc->path` 取目录交给缓存，在 `doc_view_build_index` 接
+      `yamd_image_cache_size`、在 `yamd_doc_view_paint` 接 `yamd_image_cache_pixels`；新增
+      `set_image_cache_dir` / `set_image_base_dir` / `set_remote_images` / `image_cache()` 接口。
+- [x] 4. 用例：TC-IMG-005（65）、TC-VIEW-004（32）。验证：189 例 / 11300 断言 0 失败；ASan
+      189 例 / 11294 断言 0 失败；clang `-Werror` 干净；CTest 7/7；真实 README 渲染截图四个
+      徽章显示为彩色图片，第二次打开 fetch=0 / cache_hits=1；已重编 `build/bin/yamd.exe`。
+- [x] 5. 变异：`tools/mutate/mutate34.py` 12 条全红。
+
+### 回顾（第五十轮）
+
+- 远程图片做成本地加载：下载一次原样写入 `cache/images`，之后探测/解码走与本地 PNG 相同路径；
+  测试里第二份缓存不注 fetcher 也能命中，证明不再联网。
+- WinHTTP 的 `WinHttpCrackUrl` 组件不是 NUL 结尾，要按长度复制 host，并把 path 与 extra info
+  拼起来保留查询串；环境代理要显式用 `WINHTTP_ACCESS_TYPE_NAMED_PROXY` 传入。
+- 非 PNG 格式（JPEG/GIF/WebP/SVG）仍走 alt 占位；下载在首次排版时同步进行，缓存无过期策略。

@@ -13,6 +13,7 @@
 
 #include "core/png.h"
 #include "png_fixture.h"
+#include "service/image.h"
 
 /* Adam7, duplicated from the decoder on purpose: a test that borrowed the
  * decoder's own table would agree with it about a wrong table. */
@@ -641,12 +642,248 @@ static void case_image_errors(void) {
     free(file);
 }
 
+/* A small RGBA PNG whose pixel colour is a function of (x, y), so a test can
+ * tell the first pixel from the last one without a reference file. */
+static unsigned char *image_cache_fixture_png(uint32_t w, uint32_t h, size_t *out_len) {
+    unsigned char *rows = (unsigned char *)malloc((size_t)w * h * 4);
+    unsigned char *filtered, *file;
+    size_t filtered_len = 0, len = 0;
+    uint32_t x, y;
+
+    if (!rows) return NULL;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            size_t at = ((size_t)y * w + x) * 4;
+            rows[at + 0] = (unsigned char)(x * 8u);
+            rows[at + 1] = (unsigned char)(y * 10u);
+            rows[at + 2] = 50;
+            rows[at + 3] = 255;
+        }
+    filtered = png_fixture_filter(rows, (size_t)w * 4, h, 4, NULL, &filtered_len);
+    free(rows);
+    if (!filtered) return NULL;
+    file = png_fixture_build(w, h, 8, 6, 0, filtered, filtered_len, 0, NULL, 0, NULL,
+                             PNG_FIXTURE_ZIP_STORED, &len);
+    free(filtered);
+    if (file) *out_len = len;
+    return file;
+}
+
+static int image_cache_write(const char *path, const unsigned char *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    size_t wrote;
+    if (!f) return 0;
+    wrote = fwrite(data, 1, len, f);
+    if (fclose(f) != 0) return 0;
+    return wrote == len;
+}
+
+typedef struct image_cache_fake_net {
+    const unsigned char *bytes;
+    size_t len;
+    int calls;
+    int fail;
+    char url[512];
+} image_cache_fake_net;
+
+static int image_cache_fake_fetch(void *user, const char *url, unsigned char **data, size_t *len) {
+    image_cache_fake_net *net = (image_cache_fake_net *)user;
+    unsigned char *copy;
+    net->calls++;
+    snprintf(net->url, sizeof net->url, "%s", url);
+    if (net->fail || !net->bytes || net->len == 0) return -1;
+    copy = (unsigned char *)malloc(net->len);
+    if (!copy) return -1;
+    memcpy(copy, net->bytes, net->len);
+    *data = copy;
+    *len = net->len;
+    return 0;
+}
+
+/* TC-IMG-005: the image cache behind the reading view. A relative local path
+ * resolves against the document directory, a PNG's header gives the layout
+ * size before pixels are decoded, and the pixels come out as RGBA. Remote
+ * addresses are refused while remote access is off, then downloaded once
+ * through the injectable fetcher with the PNG-serving URL (shields gets
+ * `.png`, a GitHub Actions badge maps to shields), written into the local
+ * cache directory, and a fresh cache with no fetcher reads the same bytes back
+ * from disk. Missing, corrupt and non-PNG responses are reported unavailable
+ * without writing a cache file. */
+static void case_image_cache(void) {
+    char dir[1024], cache_dir[1100], pic_path[1100], bad_path[1100];
+    unsigned char *png, *bad_png;
+    size_t png_len = 0, bad_len = 0;
+    yamd_image_cache *cache, *cache2;
+    image_cache_fake_net net, net2;
+    const unsigned char *rgba = NULL;
+    double w = 0.0, h = 0.0;
+    int pw = 0, ph = 0;
+    char out[512];
+    static const char k_badge_url[] = "https://img.shields.io/badge/x-y-blue";
+    static const char k_bad_url[] = "https://example.com/not-a-png";
+    size_t badge_len = sizeof k_badge_url - 1, bad_url_len = sizeof k_bad_url - 1;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cache_dir, sizeof cache_dir, "%s/images", dir);
+    png = image_cache_fixture_png(30, 20, &png_len);
+    bad_png = image_cache_fixture_png(12, 7, &bad_len);
+    YAMD_CHECK(png != NULL);
+    YAMD_CHECK(bad_png != NULL);
+    if (!png || !bad_png) {
+        free(png);
+        free(bad_png);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(pic_path, sizeof pic_path, "%s/pic.png", dir);
+    snprintf(bad_path, sizeof bad_path, "%s/bad.png", dir);
+    YAMD_CHECK_INT(image_cache_write(pic_path, png, png_len), 1);
+    YAMD_CHECK_INT(image_cache_write(bad_path, (const unsigned char *)"not png", 7), 1);
+
+    cache = yamd_image_cache_new();
+    YAMD_CHECK(cache != NULL);
+    if (!cache) {
+        free(png);
+        free(bad_png);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(cache), 0);
+    yamd_image_cache_set_cache_dir(cache, cache_dir);
+    YAMD_CHECK_INT(yamd_image_cache_set_base_dir(cache, dir), 1);
+    YAMD_CHECK_INT(yamd_image_cache_set_base_dir(cache, dir), 0);
+
+    /* Local PNG: header size first, then pixels through the local reader. */
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "pic.png", 7, &w, &h), 1);
+    YAMD_CHECK_NEAR(w, 30.0, 0.001);
+    YAMD_CHECK_NEAR(h, 20.0, 0.001);
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "pic.png", 7, &rgba, &pw, &ph), 0);
+    YAMD_CHECK(rgba != NULL);
+    YAMD_CHECK_INT(pw, 30);
+    YAMD_CHECK_INT(ph, 20);
+    if (rgba) {
+        YAMD_CHECK_INT(rgba[0], 0);
+        YAMD_CHECK_INT(rgba[1], 0);
+        YAMD_CHECK_INT(rgba[2], 50);
+        YAMD_CHECK_INT(rgba[3], 255);
+        YAMD_CHECK_INT(rgba[((size_t)19 * 30 + 29) * 4 + 0], 232);
+        YAMD_CHECK_INT(rgba[((size_t)19 * 30 + 29) * 4 + 1], 190);
+    }
+    /* A missing file and a non-PNG file are unavailable, not guessed. */
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "missing.png", 11, &w, &h), 0);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, "bad.png", 7, &w, &h), 0);
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "bad.png", 7, &rgba, &pw, &ph), -1);
+    YAMD_CHECK_INT(yamd_image_cache_failures(cache), 2);
+
+    /* Remote access is off by default: the URL is never handed to the fetcher. */
+    memset(&net, 0, sizeof net);
+    net.bytes = png;
+    net.len = png_len;
+    yamd_image_cache_set_fetch(cache, image_cache_fake_fetch, &net);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, k_badge_url, badge_len, &w, &h),
+                   0);
+    YAMD_CHECK_INT(net.calls, 0);
+    yamd_image_cache_set_remote(cache, 1);
+    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(cache), 1);
+    YAMD_CHECK_INT(yamd_image_cache_size(cache, k_badge_url, badge_len, &w, &h),
+                   1);
+    YAMD_CHECK_NEAR(w, 30.0, 0.001);
+    YAMD_CHECK_NEAR(h, 20.0, 0.001);
+    YAMD_CHECK_INT(net.calls, 1);
+    YAMD_CHECK_STR(net.url, "https://img.shields.io/badge/x-y-blue.png");
+    YAMD_CHECK_STR(yamd_image_cache_last_url(cache), "https://img.shields.io/badge/x-y-blue.png");
+    YAMD_CHECK_INT(yamd_image_cache_pixels(cache, k_badge_url, badge_len, &rgba, &pw, &ph),
+                   0);
+    YAMD_CHECK(rgba != NULL);
+    YAMD_CHECK_INT(yamd_image_cache_fetches(cache), 1);
+
+    /* A second cache on the same directory reads the downloaded file with no
+     * fetcher at all: the remote image became a local image. */
+    cache2 = yamd_image_cache_new();
+    YAMD_CHECK(cache2 != NULL);
+    if (cache2) {
+        memset(&net2, 0, sizeof net2);
+        yamd_image_cache_set_cache_dir(cache2, cache_dir);
+        yamd_image_cache_set_remote(cache2, 1);
+        yamd_image_cache_set_fetch(cache2, image_cache_fake_fetch, &net2);
+        YAMD_CHECK_INT(
+            yamd_image_cache_size(cache2, k_badge_url, badge_len, &w, &h), 1);
+        YAMD_CHECK_NEAR(w, 30.0, 0.001);
+        YAMD_CHECK_INT(net2.calls, 0);
+        YAMD_CHECK_INT(yamd_image_cache_cache_hits(cache2), 1);
+        YAMD_CHECK_INT(yamd_image_cache_fetches(cache2), 0);
+        rgba = NULL;
+        YAMD_CHECK_INT(yamd_image_cache_pixels(cache2, k_badge_url, badge_len, &rgba, &pw, &ph),
+                       0);
+        YAMD_CHECK_INT(pw, 30);
+        YAMD_CHECK_INT(ph, 20);
+        yamd_image_cache_free(cache2);
+    }
+
+    /* A response that is not a PNG fails and does not poison the URL's cache. */
+    {
+        image_cache_fake_net broken;
+        memset(&broken, 0, sizeof broken);
+        broken.bytes = (const unsigned char *)"<svg/>";
+        broken.len = 6;
+        yamd_image_cache_set_fetch(cache, image_cache_fake_fetch, &broken);
+        YAMD_CHECK_INT(yamd_image_cache_size(cache, k_bad_url, bad_url_len, &w, &h), 0);
+        YAMD_CHECK_INT(broken.calls, 1);
+        YAMD_CHECK_STR(broken.url, "https://example.com/not-a-png");
+    }
+
+    /* URL rewriting: shields gets the .png variant (keeping a query), an
+     * existing .png stays, a GitHub Actions badge maps to shields' status
+     * badge, and any other address is copied as is. */
+    YAMD_CHECK_INT(yamd_image_cache_png_url("https://img.shields.io/badge/version-0.1.0-blue", out,
+                                           sizeof out),
+                   1);
+    YAMD_CHECK_STR(out, "https://img.shields.io/badge/version-0.1.0-blue.png");
+    YAMD_CHECK_INT(yamd_image_cache_png_url("https://img.shields.io/badge/x-y-blue.svg", out,
+                                           sizeof out),
+                   1);
+    YAMD_CHECK_STR(out, "https://img.shields.io/badge/x-y-blue.png");
+    YAMD_CHECK_INT(yamd_image_cache_png_url("https://img.shields.io/badge/x-y-blue.png", out,
+                                           sizeof out),
+                   1);
+    YAMD_CHECK_STR(out, "https://img.shields.io/badge/x-y-blue.png");
+    YAMD_CHECK_INT(yamd_image_cache_png_url("https://img.shields.io/badge/x-y-blue?style=flat", out,
+                                           sizeof out),
+                   1);
+    YAMD_CHECK_STR(out, "https://img.shields.io/badge/x-y-blue.png?style=flat");
+    YAMD_CHECK_INT(yamd_image_cache_png_url(
+                       "https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg", out,
+                       sizeof out),
+                   1);
+    YAMD_CHECK_STR(out, "https://img.shields.io/github/actions/workflow/status/lichuhui/YaMD/ci.yml.png");
+    YAMD_CHECK_INT(yamd_image_cache_png_url(
+                       "https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg?branch=main",
+                       out, sizeof out),
+                   1);
+    YAMD_CHECK_STR(
+        out, "https://img.shields.io/github/actions/workflow/status/lichuhui/YaMD/ci.yml.png?branch=main");
+    YAMD_CHECK_INT(yamd_image_cache_png_url("https://example.com/pic.png", out, sizeof out), 1);
+    YAMD_CHECK_STR(out, "https://example.com/pic.png");
+    YAMD_CHECK_INT(yamd_image_cache_png_url("https://img.shields.io/badge/version-0.1.0-blue", out,
+                                           8),
+                   0);
+
+    (void)bad_png;
+    (void)bad_len;
+    yamd_image_cache_free(cache);
+    free(png);
+    free(bad_png);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-001", "PNG 头部：探测只读 33 字节，三种压缩块给出同一幅像素", 4, case_image_probe },
     { "TC-IMG-002", "采样：五种行过滤器、位深 1/2/4/8/16、五种颜色类型与调色板透明度", 4,
       case_image_samples },
     { "TC-IMG-003", "隔行：Adam7 七个通道的像素与非隔行逐字节相同", 4, case_image_interlace },
     { "TC-IMG-004", "拒绝：坏过滤器、坏位深、缺调色板、坏校验和、截断", 4, case_image_errors },
+    { "TC-IMG-005", "图片缓存：相对路径解析、本地 PNG 探测解码、远程只下一次并落地为本地缓存", 4,
+      case_image_cache },
 };
 
 const yamd_test_suite yamd_suite_image = { "image", k_cases,

@@ -29,6 +29,7 @@
 
 struct yamd_doc;
 struct yamd_font_chain;
+struct yamd_image_cache;
 struct yamd_lazy_doc;
 struct yamd_md_document;
 
@@ -50,6 +51,9 @@ typedef struct yamd_doc_view {
 
     yamd_theme theme;
     yamd_layout_options layout; /* width is overwritten on every rebuild */
+    /* Local and cached-remote pictures: layout asks it for sizes and render
+     * asks it for pixels. The view owns it and frees it before the canvas. */
+    struct yamd_image_cache *images;
 
     /* Rasterized glyphs, kept across frames: a scrolled frame redraws the same
      * outlines, and reading them again is most of the frame budget
@@ -130,6 +134,16 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc);
  * file gets instead of a crash. */
 void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *fonts);
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind);
+
+/* Image loading (service/image.h). The document's directory is picked up from
+ * `sync()`; these let a view fed by `set_source` point at a directory, give
+ * tests a temporary cache, and enable downloading remote pictures (off by
+ * default, NFR-SEC-001). `image_cache()` exposes the cache so tests can inject
+ * a deterministic fetcher. */
+void yamd_doc_view_set_image_base_dir(yamd_doc_view *view, const char *dir);
+void yamd_doc_view_set_image_cache_dir(yamd_doc_view *view, const char *dir);
+void yamd_doc_view_set_remote_images(yamd_doc_view *view, int allowed);
+struct yamd_image_cache *yamd_doc_view_image_cache(yamd_doc_view *view);
 
 /* Paints the document into the rectangle (x, y, w, h) of points and returns 0,
  * or -1 when the view or the adapter is missing or the rectangle is empty. */

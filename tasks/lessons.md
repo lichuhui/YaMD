@@ -339,3 +339,8 @@
   `image_label_fallback` 让视图显示 alt 标签占位，既有布局契约不变。
 - **变异模式重复要立即处理**：新增分支复制同一行代码会让旧脚本模式命中 2 处（mutate8 的
   `atom.image = 1`、mutate10 的 `size` 表达式），必须收窄上下文并全量扫描。
+- **远程图片做成本地加载**（第五十轮）：先映射到 PNG 变体（shields 加 `.png`，GitHub
+  Actions 徽章映射到 shields 状态地址），WinHTTP 下载一次后原样写入 `cache/images`，之后
+  `image_size`/`image_pixels` 都读本地文件再走 PNG 探针/解码；测试用第二份无 fetcher 的缓存
+  验证真的落地。`WinHttpCrackUrl` 的 host 片段不带 NUL 结尾，要按长度拷贝；路径与查询串要
+  拼 `lpszUrlPath + lpszExtraInfo`；环境代理显式设置 `WINHTTP_ACCESS_TYPE_NAMED_PROXY`。

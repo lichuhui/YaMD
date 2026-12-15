@@ -12,6 +12,10 @@ void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
     yamd_doc_init(&app->doc);
     yamd_shell_init(&app->shell);
+    /* The user confirmed loading remote badges as local cached images: the
+     * open document may fetch them once into the per-user image cache, and
+     * reads every later frame from that local file. */
+    yamd_doc_view_set_remote_images(&app->shell.view, 1);
 }
 
 void yamd_app_free(yamd_app *app) {

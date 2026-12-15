@@ -9,6 +9,7 @@
 #include "core/md.h"
 #include "core/model.h"
 #include "core/render.h"
+#include "service/image.h"
 #include "support/clock.h"
 
 #include <math.h>
@@ -26,9 +27,10 @@
 void yamd_doc_view_init(yamd_doc_view *view) {
     memset(view, 0, sizeof *view);
     yamd_layout_options_init(&view->layout);
-    /* Remote pictures are never fetched (NFR-SEC-001) and local image loading
-     * is M6; until then keep the alt-text label visible instead of a blank. */
+    /* A picture with no readable bytes still gets the alt-text label instead
+     * of a blank; readable PNG bytes (local or cached remote) replace it. */
     view->layout.image_label_fallback = 1;
+    view->images = yamd_image_cache_new();
     yamd_theme_init(&view->theme, YAMD_THEME_LIGHT);
     view->image = YAMD_UI_IMAGE_NONE;
 }
@@ -39,6 +41,8 @@ void yamd_doc_view_free(yamd_doc_view *view) {
         yamd_ui_image_destroy(view->image_ui, view->image);
     yamd_glyph_cache_free(view->glyphs);
     yamd_canvas_free(&view->canvas);
+    yamd_image_cache_free(view->images);
+    view->images = NULL;
     yamd_lazy_free(view->lazy);
     yamd_md_free(view->md);
     free(view->source);
@@ -110,6 +114,44 @@ int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t l
     return doc_view_parse(view, markdown, len, 1);
 }
 
+/* The directory relative image paths resolve against: the document's own
+ * directory when it has a path, otherwise the process working directory. */
+static void doc_view_set_doc_dir(yamd_doc_view *view, const char *path) {
+    char dir[1024];
+    size_t len;
+    const char *slash;
+
+    if (!view->images) return;
+    if (!path || !path[0]) {
+        if (yamd_image_cache_set_base_dir(view->images, NULL) && view->lazy) {
+            yamd_lazy_free(view->lazy);
+            view->lazy = NULL;
+            view->have_index = 0;
+        }
+        return;
+    }
+    len = strlen(path);
+    if (len >= sizeof dir) len = sizeof dir - 1;
+    memcpy(dir, path, len);
+    dir[len] = '\0';
+    slash = NULL;
+    for (len = 0; dir[len]; len++) {
+        if (dir[len] == '/' || dir[len] == '\\') slash = dir + len;
+    }
+    if (!slash) {
+        dir[0] = '\0';
+    } else if (slash == dir) {
+        dir[1] = '\0';
+    } else {
+        dir[slash - dir] = '\0';
+    }
+    if (yamd_image_cache_set_base_dir(view->images, dir) && view->lazy) {
+        yamd_lazy_free(view->lazy);
+        view->lazy = NULL;
+        view->have_index = 0;
+    }
+}
+
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     double keep;
     int rc;
@@ -117,6 +159,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     if (!view || !doc) return -1;
     view->doc = doc;
     if (view->have_revision && view->source_revision == doc->revision) return 0;
+    doc_view_set_doc_dir(view, doc->path);
     /* An edit keeps the reader where they were: the scroll offset belongs to
      * the person, not to the text. */
     keep = view->requested_scroll;
@@ -125,6 +168,34 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     view->have_revision = 1;
     view->requested_scroll = keep;
     return rc;
+}
+
+void yamd_doc_view_set_image_base_dir(yamd_doc_view *view, const char *dir) {
+    if (!view || !view->images) return;
+    if (yamd_image_cache_set_base_dir(view->images, dir) && view->lazy) {
+        yamd_lazy_free(view->lazy);
+        view->lazy = NULL;
+        view->have_index = 0;
+    }
+}
+
+void yamd_doc_view_set_image_cache_dir(yamd_doc_view *view, const char *dir) {
+    if (!view || !view->images) return;
+    yamd_image_cache_set_cache_dir(view->images, dir);
+    if (view->lazy) {
+        yamd_lazy_free(view->lazy);
+        view->lazy = NULL;
+        view->have_index = 0;
+    }
+}
+
+void yamd_doc_view_set_remote_images(yamd_doc_view *view, int allowed) {
+    if (!view || !view->images) return;
+    yamd_image_cache_set_remote(view->images, allowed);
+}
+
+struct yamd_image_cache *yamd_doc_view_image_cache(yamd_doc_view *view) {
+    return view ? view->images : NULL;
 }
 
 void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *fonts) {
@@ -186,6 +257,8 @@ static int doc_view_build_index(yamd_doc_view *view, double content, double view
 
     if (!view->md) return -1;
     options.width = content;
+    options.image_size = yamd_image_cache_size;
+    options.image_ctx = view->images;
     {
         double t0 = yamd_clock_system();
         lazy = yamd_lazy_new(view->md, &options, viewport);
@@ -1075,6 +1148,8 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     ropts.viewport = (double)h;
     ropts.sel_start = view->sel_start;
     ropts.sel_end = view->sel_end;
+    ropts.image_pixels = yamd_image_cache_pixels;
+    ropts.image_ctx = view->images;
     /* Created on the first paint, not in init: a view that is never painted
      * (a window that closed, a test that only reads boxes) pays nothing. */
     if (!view->glyphs) view->glyphs = yamd_glyph_cache_new(0);
