@@ -1526,6 +1526,239 @@ static void case_caret_scrolled_away(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-SHELL-021: the selection from the keyboard, in the source view. Shift
+ * with any movement extends it (the anchor stays, the caret moves); a plain
+ * movement or a click drops it; typing, Backspace and Delete replace it. The
+ * highlight is drawn per line under the ink, and an empty line inside the
+ * selection still shows a space's width. HOME's two steps on an indented line
+ * are here too: first the text, then the margin. */
+static void case_selection_keys(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *text = "    indented line\nsecond line\nthird\nab\n\ncd\n";
+    size_t len = strlen(text), l1, l2, l3, a, b;
+    const yamd_ui_rect_run *bars;
+    int count = 0;
+    float pad, step, space_w, indent_w, word_w;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, len), 1);
+    l1 = yamd_doc_line_start(&app.doc, 1);
+    l2 = yamd_doc_line_start(&app.doc, 2);
+    l3 = yamd_doc_line_start(&app.doc, 3);
+    pad = app.shell.editor.padding;
+    step = app.shell.editor.font_size * app.shell.editor.line_height;
+
+    /* Shift+Right twice: anchor stays, the caret walks. */
+    app.doc.caret = app.doc.anchor = l2 + 3;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_RIGHT, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_RIGHT, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l2 + 5));
+    YAMD_CHECK_INT((int)app.doc.anchor, (int)(l2 + 3));
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, (int)(l2 + 3));
+    YAMD_CHECK_INT((int)b, (int)(l2 + 5));
+
+    /* Shift+Down carries the selection onto the next line, same column. */
+    press_key(ui, CUI_KEY_DOWN, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.anchor, (int)(l2 + 3));
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l3 + 5)); /* "third" ends at 5 */
+
+    /* A plain move drops it: the caret goes to the selection's edge. */
+    press_key(ui, CUI_KEY_RIGHT, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l3 + 5));
+
+    /* The selection rectangles, drawn before the ink: one per covered line,
+     * measured with the same call the caret is placed with. */
+    frame_once(&app, ui);
+    space_w = cui_measure_text(yamd_ui_ctx(ui), CUI_FONT_BODY, app.shell.editor.font_size, " ", 1).width;
+    indent_w = cui_measure_text(yamd_ui_ctx(ui), CUI_FONT_BODY, app.shell.editor.font_size, "    ", 4).width;
+    word_w = cui_measure_text(yamd_ui_ctx(ui), CUI_FONT_BODY, app.shell.editor.font_size,
+                              "indented line", 13).width;
+    app.doc.anchor = l1 + 4;
+    app.doc.caret = l1 + 17;
+    frame_once(&app, ui);
+    bars = yamd_ui_rect_runs(ui, &count);
+    YAMD_CHECK_INT(count, 2); /* the selection bar and the caret */
+    YAMD_CHECK_NEAR(bars[0].x, pad + indent_w, 0.5);
+    YAMD_CHECK_NEAR(bars[0].w, word_w, 0.5);
+    YAMD_CHECK_NEAR(bars[0].h, step, 0.01);
+    YAMD_CHECK_NEAR(bars[1].w, 2.0, 0.01);
+    YAMD_CHECK_NEAR(bars[1].x, pad + indent_w + word_w, 0.5);
+
+    /* HOME on the indented line: first the text, then the margin - and Shift
+     * turns the same two steps into an extension. */
+    app.doc.caret = app.doc.anchor = l1 + 17;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_HOME, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l1 + 4));
+    press_key(ui, CUI_KEY_HOME, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)l1);
+    /* And from the margin it goes back to the text: the two places toggle. */
+    press_key(ui, CUI_KEY_HOME, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l1 + 4));
+    app.doc.caret = app.doc.anchor = l1 + 17;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_HOME, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(l1 + 4));
+    YAMD_CHECK_INT((int)app.doc.anchor, (int)(l1 + 17));
+    press_key(ui, CUI_KEY_HOME, CUI_MOD_SHIFT);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)l1);
+    YAMD_CHECK_INT((int)app.doc.anchor, (int)(l1 + 17));
+
+    /* A selection that crosses the empty line: that line still gets a space's
+     * width, so the reader sees the break they are about to delete. */
+    app.doc.anchor = 0;
+    app.doc.caret = app.doc.len;
+    frame_once(&app, ui);
+    bars = yamd_ui_rect_runs(ui, &count);
+    YAMD_CHECK(count >= 5);
+    {
+        int i, space_bars = 0;
+        for (i = 0; i < count; i++)
+            if (bars[i].w > space_w - 0.5f && bars[i].w < space_w + 0.5f) space_bars++;
+        YAMD_CHECK(space_bars >= 1);
+    }
+
+    /* Ctrl+A selects everything; typing replaces it. */
+    app.doc.caret = app.doc.anchor = l2;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_A, CUI_MOD_CTRL);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, (int)len);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    yamd_ui_push_text(ui, "X");
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "X");
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+
+    /* Backspace and Delete remove the selection, not a character beside it. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "hello world", 11), 1);
+    app.doc.anchor = 6;
+    app.doc.caret = 11;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_BACKSPACE, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "hello ");
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "hello world", 11), 1);
+    app.doc.anchor = 0;
+    app.doc.caret = 6;
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_DELETE, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "world");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* Where a byte is on the screen of the source view, for the mouse cases: the
+ * same `cui_measure_text` the paint uses, plus the canvas's own origin. */
+static void source_byte_point(yamd_app *app, yamd_ui *ui, size_t offset, float *x, float *y) {
+    int line = 1, col = 1;
+    size_t start;
+    const char *text = yamd_doc_text(&app->doc);
+    float step = app->shell.editor.font_size * app->shell.editor.line_height;
+    yamd_doc_line_col(&app->doc, offset, &line, &col);
+    start = yamd_doc_line_start(&app->doc, line);
+    *x = app->shell.canvas_x + app->shell.editor.padding +
+         cui_measure_text(yamd_ui_ctx(ui), CUI_FONT_BODY, app->shell.editor.font_size,
+                          text + start, (int)(offset - start)).width;
+    *y = app->shell.canvas_y + app->shell.editor.padding + (float)(line - 1) * step + step * 0.5f;
+}
+
+/* TC-SHELL-022: the mouse. A press places both ends; dragging moves the caret
+ * with the anchor left where the press put it; a second press on the same spot
+ * within half a second selects the word; and a plain click drops the selection
+ * again. */
+static void case_selection_mouse(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *text = "alpha beta gamma\nsecond line\n";
+    size_t len = strlen(text), a, b;
+    float x0, y0, x1, y1;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, len), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+
+    /* Press inside "beta" (byte 8), drag into "gamma" (byte 14). */
+    source_byte_point(&app, ui, 8, &x0, &y0);
+    source_byte_point(&app, ui, 14, &x1, &y1);
+    cui_input_mouse_move(yamd_ui_ctx(ui), x0, y0);
+    frame_once(&app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 8);
+    YAMD_CHECK_INT((int)app.doc.anchor, 8);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    cui_input_mouse_move(yamd_ui_ctx(ui), x1, y1);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 8);
+    YAMD_CHECK_INT((int)b, 14);
+    YAMD_CHECK_INT((int)app.doc.anchor, 8);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.anchor, 8);
+    YAMD_CHECK_INT((int)app.doc.caret, 14);
+
+    /* A plain click elsewhere drops the selection. */
+    source_byte_point(&app, ui, 0, &x0, &y0);
+    cui_input_mouse_move(yamd_ui_ctx(ui), x0, y0);
+    frame_once(&app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+
+    /* Two presses on the same point inside "beta": the word is selected, and
+     * the carret ends at its right edge. */
+    source_byte_point(&app, ui, 9, &x0, &y0);
+    cui_input_mouse_move(yamd_ui_ctx(ui), x0, y0);
+    frame_once(&app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+    frame_once(&app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    if (a != 6 || b != 10)
+        yamd_test_note("double click at 9 selected %u..%u, wanted 6..10", (unsigned)a, (unsigned)b);
+    YAMD_CHECK_INT((int)a, 6);
+    YAMD_CHECK_INT((int)b, 10);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -1546,7 +1779,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-017", "表格编辑：单元格有字、光标能停、左右跳过竖线、上下换行、输入落在格子里", 5, case_table_edit },
     { "TC-SHELL-018", "HOME/END：这一行的两端，Ctrl 才是文档的两端；翻页是一屏少一行", 5, case_source_home_page },
     { "TC-SHELL-019", "文档顶部：上键走回首行后停在页边距里，不是画布边缘的一个点", 4, case_top_of_document },
-    { "TC-SHELL-020", "滚出视野的光标不画：不留下边缘的半截，上键在首行也把视图带回光标", 5, case_caret_scrolled_away }
+    { "TC-SHELL-020", "滚出视野的光标不画：不留下边缘的半截，上键在首行也把视图带回光标", 5, case_caret_scrolled_away },
+    { "TC-SHELL-021", "选区（键盘）：Shift 扩展保留锚点、全选、输入/退格/Delete 替换、空行有宽度、HOME 两级", 5, case_selection_keys },
+    { "TC-SHELL-022", "选区（鼠标）：拖动、双击选词、普通点击取消", 4, case_selection_mouse }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

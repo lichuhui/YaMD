@@ -84,6 +84,7 @@ typedef struct yamd_doc_view {
      * changed, because a wheel notch does not move the caret and must not be
      * undone by a caret that "wants to be seen". */
     size_t caret;
+    size_t sel_start, sel_end;  /* the selection in source bytes; equal = none */
     size_t followed_caret;
     int follow;
     int have_followed;

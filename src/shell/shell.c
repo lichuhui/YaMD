@@ -3,6 +3,7 @@
 
 #include <cui/cui.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -244,6 +245,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         /* The caret the paint will draw, and permission to bring it into the
          * viewport - once per movement, so a wheel notch is not undone. */
         shell->view.caret = frame->doc->caret;
+        if (!yamd_doc_selection(frame->doc, &shell->view.sel_start, &shell->view.sel_end))
+            shell->view.sel_start = shell->view.sel_end = 0;
         shell->view.follow = 1;
     }
 
@@ -271,23 +274,85 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     /* A click in the document places the caret, in whichever view is running.
      * The canvas reports it with the position it was pressed at, so nothing here
      * guesses where the pointer is; the rectangle is last frame's, which is the
-     * one the click hit. */
-    if (canvas.clicked && shell->canvas_w > 0.0f && shell->canvas_h > 0.0f) {
+     * one the click hit.
+     *
+     * Three gestures, one hit test. CUI reports `pressed` while the button is
+     * held and `clicked` on the release, so: the press puts both ends of the
+     * selection on the byte; holding the button and moving the pointer moves the
+     * caret only (the anchor stays where the press put it); and a click that
+     * did not drag, landing on the same spot within half a second of the last,
+     * selects the word under it. A drag never counts as half of a double
+     * click. */
+    if ((canvas.clicked || canvas.pressed || shell->press_active) && shell->canvas_w > 0.0f &&
+        shell->canvas_h > 0.0f) {
         size_t offset = 0;
         int hit;
         /* Canvas-local already: CUI measures the pointer from the rectangle it
          * hit-tested, which is the one this frame's paint will draw over. */
         double x = (double)canvas.mouse.x;
+        double y = (double)canvas.mouse.y;
         if (shell->render) {
-            double y = (double)canvas.mouse.y + yamd_doc_view_scroll_y(&shell->view);
-            hit = yamd_doc_view_hit(&shell->view, x, y, &offset);
+            hit = yamd_doc_view_hit(&shell->view, x, y + yamd_doc_view_scroll_y(&shell->view),
+                                    &offset);
         } else {
-            hit = yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)x, (float)canvas.mouse.y,
-                                  &offset);
+            hit = yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)x, (float)y, &offset);
         }
-        if (hit == 0) {
-            shell->click_offset = offset;
-            shell->click_pending = 1;
+        if (hit == 0 && canvas.clicked) {
+            /* A completed click arrives on the release. CUI may report the press
+             * in the same frame (down and up between frames) or a frame earlier;
+             * `press_active` says which, and a click whose press was seen has
+             * already placed the caret. A release after a drag is not a click for
+             * our purposes: it must not collapse the selection the drag made. */
+            int dragged = shell->press_active && shell->press_moved;
+            int was_held = shell->press_active;
+            shell->press_active = 0;
+            if (dragged) {
+                shell->have_click = 0;
+            } else {
+                double now = cui_time(ctx);
+                int dbl;
+                if (!was_held) {
+                    shell->click_anchor = offset;
+                    shell->click_offset = offset;
+                    shell->click_pending = 1;
+                    shell->click_set_anchor = 1;
+                }
+                dbl = shell->have_click && now - shell->last_click_time <= 0.5 &&
+                      fabs(x - (double)shell->last_click_x) <= 4.0 &&
+                      fabs(y - (double)shell->last_click_y) <= 4.0;
+                if (dbl) {
+                    size_t ws = offset, we = offset;
+                    (void)yamd_doc_word_at(frame->doc, offset, &ws, &we);
+                    shell->click_anchor = ws;
+                    shell->click_offset = we;
+                    shell->click_pending = 1;
+                    shell->click_set_anchor = 1;
+                }
+                shell->have_click = !dbl;
+                shell->last_click_time = now;
+                shell->last_click_x = (float)x;
+                shell->last_click_y = (float)y;
+            }
+        } else if (hit == 0 && canvas.pressed) {
+            if (!shell->press_active) {
+                shell->click_anchor = offset;
+                shell->click_offset = offset;
+                shell->click_pending = 1;
+                shell->click_set_anchor = 1;
+                shell->press_offset = offset;
+                shell->press_moved = 0;
+                shell->press_active = 1;
+            } else if (offset != shell->press_offset) {
+                shell->press_moved = 1;
+            }
+            if (shell->press_moved) {
+                shell->click_offset = offset;
+                shell->click_pending = 1;
+                shell->click_set_anchor = 0;
+            }
+        } else if (shell->press_active) {
+            /* Released where no offset could be taken (outside the canvas). */
+            shell->press_active = 0;
         }
         /* Clicking the document is also asking to type in it. */
         cui_request_component_focus(ctx, (cui_id)canvas_id);

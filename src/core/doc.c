@@ -13,6 +13,7 @@
 #define YAMD_MERGE_NONE 0
 #define YAMD_MERGE_INSERT 1
 #define YAMD_MERGE_BACKSPACE 2
+#define YAMD_MERGE_DELETE 3
 
 #define YAMD_PIECE_BLOCK 128
 
@@ -511,6 +512,8 @@ static int txn_can_merge(const yamd_txn *last, const yamd_txn *t) {
     if (t->merge_key == YAMD_MERGE_BACKSPACE)
         return txn_pure_delete(last) && ne->inserted_len == 0 &&
                ne->start + ne->removed_len == le->start;
+    if (t->merge_key == YAMD_MERGE_DELETE)
+        return txn_pure_delete(last) && ne->inserted_len == 0 && ne->start == le->start;
     return 0;
 }
 
@@ -850,6 +853,135 @@ void yamd_doc_to_end(yamd_doc *doc) {
 }
 
 int yamd_doc_has_selection(const yamd_doc *doc) { return doc->caret != doc->anchor; }
+
+int yamd_doc_selection(const yamd_doc *doc, size_t *start, size_t *end) {
+    size_t lo, hi;
+    if (!doc || doc->caret == doc->anchor) return 0;
+    lo = doc->caret < doc->anchor ? doc->caret : doc->anchor;
+    hi = doc->caret < doc->anchor ? doc->anchor : doc->caret;
+    if (start) *start = lo;
+    if (end) *end = hi;
+    return 1;
+}
+
+void yamd_doc_select_all(yamd_doc *doc) {
+    if (!doc) return;
+    doc->anchor = 0;
+    doc->caret = doc->len;
+}
+
+/* Shift+arrow: the active end moves and the anchor stays. This is the one
+ * movement that must not collapse the selection first - that is what
+ * yamd_doc_left/right do, and it is why a plain left after a selection goes to
+ * the selection's edge instead of one character before the caret. */
+void yamd_doc_extend(yamd_doc *doc, int dir) {
+    const char *text;
+    if (!doc || dir == 0) return;
+    text = yamd_doc_text(doc);
+    if (dir < 0) {
+        if (doc->caret == 0) return;
+        doc->caret = yamd_grapheme_prev(text, doc->len, doc->caret);
+    } else {
+        if (doc->caret >= doc->len) return;
+        doc->caret = yamd_grapheme_next(text, doc->len, doc->caret);
+    }
+}
+
+/* What a double click selects. Word characters are ASCII letters, digits,
+ * underscore and every non-ASCII code point: CJK text has no spaces between
+ * words, so a Chinese phrase is one word, which is the useful behaviour for a
+ * Chinese editor. A run of spaces and tabs is a unit of its own; everything
+ * else (punctuation, a line break) selects one grapheme. */
+static int word_class(uint32_t cp) {
+    if (cp == ' ' || cp == '\t') return 2;
+    if (cp == '\n' || cp == '\r') return 0;
+    if (cp < 0x80) {
+        if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9') ||
+            cp == '_')
+            return 1;
+        return 3;
+    }
+    return 1;
+}
+
+int yamd_doc_word_at(const yamd_doc *doc, size_t at, size_t *start, size_t *end) {
+    const char *text;
+    size_t lo, hi, g0 = 0;
+    uint32_t cp = 0;
+    int cls;
+
+    if (!doc || !start || !end) return 0;
+    text = yamd_doc_text(doc);
+    if (at > doc->len) at = doc->len;
+    if (at == doc->len) {
+        if (at == 0) {
+            *start = *end = 0;
+            return 0;
+        }
+        g0 = yamd_grapheme_prev(text, doc->len, at);
+    } else if (yamd_grapheme_is_boundary(text, doc->len, at)) {
+        g0 = at;
+    } else {
+        /* Inside a cluster (a byte in the middle of a multi-byte character):
+         * the cluster it falls in. */
+        g0 = yamd_grapheme_prev(text, doc->len, at);
+    }
+    if (yamd_utf8_decode(text, doc->len, g0, &cp) <= 0) cp = '?';
+    cls = word_class(cp);
+
+    lo = g0;
+    while (lo > 0) {
+        size_t prev = yamd_grapheme_prev(text, doc->len, lo);
+        uint32_t c = 0;
+        if (prev >= lo) break;
+        if (yamd_utf8_decode(text, doc->len, prev, &c) <= 0) break;
+        if (word_class(c) != cls) break;
+        lo = prev;
+    }
+    hi = yamd_grapheme_next(text, doc->len, g0);
+    if (hi <= g0) hi = g0 + 1;
+    while (hi < doc->len && cls != 0) {
+        size_t next;
+        uint32_t c = 0;
+        if (yamd_utf8_decode(text, doc->len, hi, &c) <= 0) break;
+        if (word_class(c) != cls) break;
+        next = yamd_grapheme_next(text, doc->len, hi);
+        if (next <= hi) break;
+        hi = next;
+    }
+    *start = lo;
+    *end = hi;
+    return 1;
+}
+
+/* The Delete key: the mirror of backspace. With a selection both delete the
+ * selection; without one, backspace takes the character before the caret and
+ * this takes the character after it. */
+int yamd_doc_delete(yamd_doc *doc) {
+    size_t start = doc->caret, end = doc->anchor;
+    int implicit = !doc->txn_open;
+    int ok;
+
+    if (start > end) {
+        size_t t = start;
+        start = end;
+        end = t;
+    }
+    if (start == end) {
+        if (doc->caret >= doc->len) return 0;
+        start = doc->caret;
+        end = yamd_grapheme_next(yamd_doc_text(doc), doc->len, doc->caret);
+        if (end <= start) end = start + 1;
+    }
+    if (implicit) {
+        doc->open_txn = txn_new(doc, YAMD_MERGE_DELETE);
+        if (!doc->open_txn) return 0;
+        doc->txn_open = 1;
+    }
+    ok = replace_range(doc, start, end, NULL, 0, 1);
+    if (implicit) yamd_doc_end_transaction(doc);
+    return ok;
+}
 
 /* ---- line index ---- */
 

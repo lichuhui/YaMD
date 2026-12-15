@@ -46,28 +46,72 @@ static void ren_fill(const render_ctx *ctx, double x, double y, double w, double
  * base character, because that is the advance the layout charged for it - drawing
  * the combining marks separately would shift the rest of the line to the right
  * of the boxes that were already measured. */
+/* The part of [sel_start, sel_end) that falls inside this run, as byte offsets
+ * into the run's own text. A run whose source range is as long as its text (no
+ * folded escape or entity) maps byte for byte; a run that folded something maps
+ * proportionally, which is the same bound the caret's own placement documents. */
+static void ren_run_selection(const render_ctx *ctx, const yamd_box *run, size_t len, size_t *ts,
+                              size_t *te) {
+    size_t src_len;
+    *ts = 0;
+    *te = 0;
+    if (ctx->options->sel_end <= ctx->options->sel_start) return;
+    if (run->src_end <= run->src_start) return;
+    if (ctx->options->sel_start >= run->src_end || ctx->options->sel_end <= run->src_start) return;
+    src_len = run->src_end - run->src_start;
+    if (src_len == len) {
+        size_t a = ctx->options->sel_start > run->src_start ? ctx->options->sel_start - run->src_start : 0;
+        size_t b = ctx->options->sel_end < run->src_end ? ctx->options->sel_end - run->src_start : len;
+        *ts = a;
+        *te = b;
+        return;
+    }
+    {
+        size_t a = ctx->options->sel_start > run->src_start ? ctx->options->sel_start - run->src_start : 0;
+        size_t b = ctx->options->sel_end < run->src_end ? ctx->options->sel_end - run->src_start : src_len;
+        *ts = a * len / src_len;
+        *te = b * len / src_len;
+        if (*te > len) *te = len;
+    }
+}
+
 static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double ay,
                          yamd_theme_place place) {
     const char *text = run->text;
-    size_t len, at = 0;
+    size_t len, at = 0, ts = 0, te = 0;
     double pen = ax;
     double size = run->size > 0.0 ? run->size : run->h;
     double baseline = ay + run->baseline;
     yamd_rgba ink = yamd_theme_foreground(ctx->theme, run, place);
+    yamd_rgba sel = yamd_theme_color(ctx->theme, YAMD_THEME_SELECTION_BACKGROUND);
+    int in_span = 0;
+    double span_x = 0.0;
 
-    if (!text || !ctx->fonts || size <= 0.0) return;
+    if (!text || size <= 0.0) return;
     len = strlen(text);
+    ren_run_selection(ctx, run, len, &ts, &te);
     while (at < len) {
         uint32_t cp = 0;
         int bytes = yamd_utf8_decode(text, len, at, &cp);
         size_t next;
         const yamd_face *face = NULL;
         uint32_t gid = 0;
+        int picked;
 
         if (bytes <= 0) bytes = 1;
         next = yamd_grapheme_next(text, len, at);
         if (next <= at) next = at + (size_t)bytes;
-        if (yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
+        /* The selection first, so the ink goes on top of it. Adjacent selected
+         * glyphs become one bar, not one per character. */
+        picked = te > ts && at < te && next > ts;
+        if (picked && !in_span) {
+            in_span = 1;
+            span_x = pen;
+        } else if (!picked && in_span) {
+            ren_fill(ctx, span_x, ay, pen - span_x, run->h, sel);
+            in_span = 0;
+        }
+        if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
             if (ctx->options->glyph_cache) {
                 /* Cached: the outline is read once per (face, glyph, size). A
                  * miss hands out the cache's own bitmap, which the canvas reads
@@ -94,6 +138,7 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);
         at = next;
     }
+    if (in_span) ren_fill(ctx, span_x, ay, pen - span_x, run->h, sel);
 }
 
 static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay) {

@@ -45,9 +45,23 @@ typedef struct yamd_shell {
     int frames_built;
     /* Where the last click landed, in source bytes, for the app to apply: the
      * frame's document is const, and the caret belongs to the document, so the
-     * shell says where and the app moves it. */
+     * shell says where and the app moves it.
+     *
+     * A press sets both ends (a double press sets them to the word's ends); a
+     * drag moves only the caret, so `click_set_anchor` says which. */
     size_t click_offset;
+    size_t click_anchor;
     int click_pending;
+    int click_set_anchor;
+    /* The button held down, for a drag: where it came down and whether the
+     * pointer has moved since (CUI reports a click on release, a press while
+     * held). And the previous click, for telling a double click from two. */
+    int press_active;
+    int press_moved;
+    size_t press_offset;
+    double last_click_time;
+    float last_click_x, last_click_y;
+    int have_click;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

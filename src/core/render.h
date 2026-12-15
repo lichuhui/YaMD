@@ -66,6 +66,11 @@ typedef struct yamd_render_options {
      * NULL reads the outline for every glyph of every frame, which is correct
      * and slow - a still picture does not care, a scrolling view does. */
     struct yamd_glyph_cache *glyph_cache;
+    /* The selection in source bytes, [sel_start, sel_end); equal offsets mean
+     * none. A run fills the covered glyph spans with the selection colour
+     * before its ink - behind the text, because the token is opaque. */
+    size_t sel_start;
+    size_t sel_end;
 } yamd_render_options;
 
 /* scale 1, no clipping, text on, no images. */

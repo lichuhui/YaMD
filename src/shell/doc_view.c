@@ -842,6 +842,8 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     ropts.width = content;
     ropts.origin_y = view->scroll_y;
     ropts.viewport = (double)h;
+    ropts.sel_start = view->sel_start;
+    ropts.sel_end = view->sel_end;
     /* Created on the first paint, not in init: a view that is never painted
      * (a window that closed, a test that only reads boxes) pays nothing. */
     if (!view->glyphs) view->glyphs = yamd_glyph_cache_new(0);

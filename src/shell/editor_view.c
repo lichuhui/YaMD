@@ -139,6 +139,38 @@ static int fit_caret(yamd_editor_view *view, const yamd_doc *doc) {
 
 static cui_color text_color(void) { return CUI_COLOR_FOREGROUND; }
 
+/* The selection, under the ink: one rectangle per line for the part of it the
+ * selection covers. A line whose break is inside the selection is covered to
+ * the end of its text; an empty line like that still gets a space's width, or
+ * a reader would not see the newline they are about to delete. */
+static void paint_selection(yamd_editor_view *view, yamd_ui *ui, cui_ctx *ctx, const yamd_doc *doc) {
+    const char *base = yamd_doc_text(doc);
+    size_t a, b;
+    int i;
+    float step = line_step(view);
+
+    if (!yamd_doc_selection(doc, &a, &b)) return;
+    for (i = 0; i < view->line_count; i++) {
+        const yamd_editor_line *line = &view->lines[i];
+        size_t lo = a > line->start ? a : line->start;
+        size_t hi = b < line->end ? b : line->end;
+        int break_in = a <= line->start && b > line->end;
+        float x0, x1;
+        if (line->y + step <= 0.0f || line->y >= view->viewport_h) continue;
+        if (lo > hi) continue;
+        if (lo == hi && !break_in) continue;
+        x0 = line->x + cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
+                                        (int)(lo - line->start)).width;
+        x1 = line->x + cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + line->start,
+                                        (int)(hi - line->start)).width;
+        if (x1 <= x0)
+            x1 = x0 + cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, " ", 1).width;
+        cui_draw_rect(ctx, (cui_rect){ x0, line->y, x1 - x0, step }, CUI_CORNERS(0.0f),
+                      CUI_COLOR_ACCENT_SUBTLE);
+        yamd_ui_record_rect(ui, x0, line->y, x1 - x0, step);
+    }
+}
+
 void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
                        float width, float height) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -153,6 +185,8 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
         place_caret(view, ctx, doc);
     }
     (void)width;
+
+    paint_selection(view, ui, ctx, doc);
 
     for (i = 0; i < view->line_count; i++) {
         const yamd_editor_line *line = &view->lines[i];
@@ -182,6 +216,8 @@ int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt
     switch (key) {
     case YAMD_UI_KEY_BACKSPACE:
         return yamd_doc_backspace(doc);
+    case YAMD_UI_KEY_DELETE:
+        return yamd_doc_delete(doc);
     case YAMD_UI_KEY_LEFT:
         yamd_doc_left(doc);
         return 0;
@@ -267,7 +303,19 @@ int yamd_editor_move_to(yamd_editor_view *view, yamd_doc *doc, int to_end) {
     if (line < 1) line = 1;
     if (line > count) line = count;
     start = yamd_doc_line_start(doc, line);
-    at = to_end ? line_content_end(doc, line, count, start) : start;
+    if (!to_end) {
+        /* HOME: the first text of the line, and on a second press the margin
+         * itself - the two-step the reader expects from a file with indented
+         * lines. A line of nothing but blanks has no first text, so the margin
+         * is both steps. */
+        const char *base = yamd_doc_text(doc);
+        size_t nb = start, end = line_content_end(doc, line, count, start);
+        while (nb < end && (base[nb] == ' ' || base[nb] == '\t')) nb++;
+        if (nb == end) nb = start;
+        at = (doc->caret == nb && nb != start) ? start : nb;
+    } else {
+        at = line_content_end(doc, line, count, start);
+    }
     if (at == doc->caret) return 0;
     doc->caret = doc->anchor = at;
     /* The column is what HOME or END chose, not what the last vertical move

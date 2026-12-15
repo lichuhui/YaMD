@@ -101,6 +101,9 @@ int yamd_doc_insert(yamd_doc *doc, const char *text, size_t len);
  * selection. Returns false when there is nothing to delete. */
 int yamd_doc_backspace(yamd_doc *doc);
 
+/* The Delete key: the selection, or the character after the caret. */
+int yamd_doc_delete(yamd_doc *doc);
+
 /* Replaces [start, end) with text without moving the caret past the edit:
  * a position before the range keeps its distance, a position inside it is
  * clamped to the end of the inserted text (TC-TXT-008). Both boundaries must
@@ -131,6 +134,23 @@ void yamd_doc_to_end(yamd_doc *doc);
 
 /* True when the selection is non-empty. */
 int yamd_doc_has_selection(const yamd_doc *doc);
+
+/* The selection in document order: returns 1 with *start < *end, or 0 (and
+ * leaves both alone) when there is none. */
+int yamd_doc_selection(const yamd_doc *doc, size_t *start, size_t *end);
+
+/* Selects the whole document. */
+void yamd_doc_select_all(yamd_doc *doc);
+
+/* Moves the caret one grapheme left (`dir` < 0) or right keeping the anchor -
+ * what Shift+arrow does. The plain moves above drop a selection instead. */
+void yamd_doc_extend(yamd_doc *doc, int dir);
+
+/* The word a double click at `at` selects: word characters (ASCII letters,
+ * digits, underscore, and every non-ASCII code point - CJK has no spaces
+ * between words), a run of spaces and tabs, or one grapheme for anything else.
+ * Returns 0 only when the arguments are missing. */
+int yamd_doc_word_at(const yamd_doc *doc, size_t at, size_t *start, size_t *end);
 
 /* Line index: lines are 1-based; an invalid line returns the buffer length
  * from yamd_doc_line_start. The column counts characters, not bytes. */

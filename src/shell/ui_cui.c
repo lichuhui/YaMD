@@ -300,6 +300,7 @@ int yamd_ui_pending_events(const yamd_ui *ui) {
 static cui_key to_cui_key(yamd_ui_key key) {
     switch (key) {
     case YAMD_UI_KEY_BACKSPACE: return CUI_KEY_BACKSPACE;
+    case YAMD_UI_KEY_DELETE: return CUI_KEY_DELETE;
     case YAMD_UI_KEY_ENTER: return CUI_KEY_ENTER;
     case YAMD_UI_KEY_TAB: return CUI_KEY_TAB;
     case YAMD_UI_KEY_LEFT: return CUI_KEY_LEFT;
@@ -312,6 +313,7 @@ static cui_key to_cui_key(yamd_ui_key key) {
     case YAMD_UI_KEY_PAGE_DOWN: return CUI_KEY_PAGE_DOWN;
     case YAMD_UI_KEY_ESCAPE: return CUI_KEY_ESCAPE;
     case YAMD_UI_KEY_S: return CUI_KEY_S;
+    case YAMD_UI_KEY_A: return CUI_KEY_A;
     default: return CUI_KEY_NONE;
     }
 }
@@ -322,6 +324,7 @@ static cui_key to_cui_key(yamd_ui_key key) {
 static yamd_ui_key from_cui_key(cui_key key) {
     switch (key) {
     case CUI_KEY_BACKSPACE: return YAMD_UI_KEY_BACKSPACE;
+    case CUI_KEY_DELETE: return YAMD_UI_KEY_DELETE;
     case CUI_KEY_ENTER: return YAMD_UI_KEY_ENTER;
     case CUI_KEY_TAB: return YAMD_UI_KEY_TAB;
     case CUI_KEY_LEFT: return YAMD_UI_KEY_LEFT;
@@ -334,6 +337,7 @@ static yamd_ui_key from_cui_key(cui_key key) {
     case CUI_KEY_PAGE_DOWN: return YAMD_UI_KEY_PAGE_DOWN;
     case CUI_KEY_ESCAPE: return YAMD_UI_KEY_ESCAPE;
     case CUI_KEY_S: return YAMD_UI_KEY_S;
+    case CUI_KEY_A: return YAMD_UI_KEY_A;
     default: return YAMD_UI_KEY_OTHER;
     }
 }

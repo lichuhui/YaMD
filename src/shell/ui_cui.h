@@ -15,6 +15,7 @@
 typedef enum yamd_ui_key {
     YAMD_UI_KEY_NONE = 0,
     YAMD_UI_KEY_BACKSPACE,
+    YAMD_UI_KEY_DELETE,
     YAMD_UI_KEY_ENTER,
     YAMD_UI_KEY_TAB,
     YAMD_UI_KEY_LEFT,
@@ -27,6 +28,7 @@ typedef enum yamd_ui_key {
     YAMD_UI_KEY_PAGE_DOWN,
     YAMD_UI_KEY_ESCAPE,
     YAMD_UI_KEY_S,
+    YAMD_UI_KEY_A,
     YAMD_UI_KEY_OTHER
 } yamd_ui_key;
 

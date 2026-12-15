@@ -1364,6 +1364,120 @@ static void case_render_caret_offscreen(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-028: the selection in the rendered view. Shift+Right walks the
+ * visible caret positions (five presses over "hello", skipping nothing and
+ * landing after the 'o'), leaving the anchor at the start; and the highlight is
+ * painted behind the ink in the selection colour, only between the first and
+ * the last selected glyph. Without a selection there is no highlight at all. */
+static void case_render_selection(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *doc = "hello world\n\nsecond line\n";
+    size_t a, b;
+    double x0 = 0.0, y0 = 0.0, h0 = 0.0, x1 = 0.0, y1 = 0.0, h1 = 0.0;
+    yamd_rgba sel, ink;
+    const yamd_canvas *canvas;
+    int i, px, py, inside, outside, anywhere;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, strlen(doc)), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    for (i = 0; i < 2; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(app.shell.render, 1);
+    sel = yamd_theme_color(&app.shell.view.theme, YAMD_THEME_SELECTION_BACKGROUND);
+
+    /* No selection: no pixel of the selection colour anywhere. */
+    canvas = yamd_doc_view_canvas(&app.shell.view);
+    YAMD_CHECK(canvas != NULL);
+    anywhere = 0;
+    if (canvas) {
+        for (py = 0; py < canvas->height; py++)
+            for (px = 0; px < canvas->width; px++) {
+                const unsigned char *p =
+                    canvas->pixels + ((size_t)py * (size_t)canvas->width + (size_t)px) * 4u;
+                if (p[0] == sel.r && p[1] == sel.g && p[2] == sel.b) anywhere++;
+            }
+        YAMD_CHECK_INT(anywhere, 0);
+    }
+
+    /* Shift+Right five times: "hello" is selected, anchor at 0. */
+    for (i = 0; i < 5; i++) {
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_RIGHT, true, CUI_MOD_SHIFT);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 5);
+    YAMD_CHECK_INT((int)app.doc.anchor, 0);
+
+    /* Shift+Down extends onto the next paragraph: the anchor stays, the caret
+     * is in the second block. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_DOWN, true, CUI_MOD_SHIFT);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT((int)app.doc.anchor, 0);
+    YAMD_CHECK(app.doc.caret > 12);
+
+    /* Back to the first line only, and look at the pixels. */
+    app.doc.caret = 5;
+    app.doc.anchor = 0;
+    for (i = 0; i < 2; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 0, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 5, &x1, &y1, &h1), 0);
+    YAMD_CHECK_NEAR(y0, y1, 0.01);
+    YAMD_CHECK(x1 > x0 + 10.0);
+    canvas = yamd_doc_view_canvas(&app.shell.view);
+    inside = 0;
+    outside = 0;
+    if (canvas) {
+        int top = (int)(y0 - yamd_doc_view_scroll_y(&app.shell.view));
+        ink = yamd_theme_color(&app.shell.view.theme, YAMD_THEME_TEXT);
+        for (py = top; py < top + (int)h0; py++) {
+            if (py < 0 || py >= canvas->height) continue;
+            for (px = 0; px < canvas->width; px++) {
+                const unsigned char *p =
+                    canvas->pixels + ((size_t)py * (size_t)canvas->width + (size_t)px) * 4u;
+                if (!(p[0] == sel.r && p[1] == sel.g && p[2] == sel.b)) continue;
+                if (px >= (int)x0 && px <= (int)x1) inside++;
+                else outside++;
+            }
+        }
+        if (inside == 0) yamd_test_note("no selection pixel between x %.1f and %.1f", x0, x1);
+        YAMD_CHECK(inside > 20);
+        YAMD_CHECK_INT(outside, 0);
+        /* The ink is still on top: some pixel inside the span is text, not the
+         * highlight. */
+        {
+            int text_px = 0;
+            for (py = top; py < top + (int)h0 && py < canvas->height; py++) {
+                if (py < 0) continue;
+                for (px = (int)x0; px <= (int)x1 && px < canvas->width; px++) {
+                    const unsigned char *p =
+                        canvas->pixels + ((size_t)py * (size_t)canvas->width + (size_t)px) * 4u;
+                    if (p[0] == ink.r && p[1] == ink.g && p[2] == ink.b) text_px++;
+                }
+            }
+            YAMD_CHECK(text_px > 0);
+        }
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -1376,7 +1490,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip },
     { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line },
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },
-    { "TC-WYS-027", "渲染态的光标滚出视野也不画：画布顶上不留半截横条", 4, case_render_caret_offscreen }
+    { "TC-WYS-027", "渲染态的光标滚出视野也不画：画布顶上不留半截横条", 4, case_render_caret_offscreen },
+    { "TC-WYS-028", "渲染态选区：Shift 沿可见位置扩展，高亮在墨迹之下且只落在选中字上", 5, case_render_selection }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

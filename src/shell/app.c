@@ -100,7 +100,20 @@ const char *yamd_app_title(yamd_app *app) {
 static int route_input(void *user, const yamd_ui_event *ev) {
     yamd_app *app = (yamd_app *)user;
     switch (ev->kind) {
-    case YAMD_UI_EVENT_KEY:
+    case YAMD_UI_EVENT_KEY: {
+        /* Shift turns every movement into an extension of the selection: the
+         * caret moves, the anchor stays. The movement functions below move the
+         * caret (and by default drop the selection), so the anchor is saved
+         * here and put back when the key was a shifted one. */
+        int extend = ev->shift != 0;
+        size_t anchor = app->doc.anchor;
+        int handled = 1, is_move = 1;
+
+        /* Ctrl+A: the whole document is the selection, both views. */
+        if (ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_A) {
+            yamd_doc_select_all(&app->doc);
+            return 1;
+        }
         /* Up and down move by what the reader sees. In the rendered view that is
          * a line of the layout - a wrapped paragraph's second line is one step,
          * and a heading is one step - so the view does the arithmetic; in the
@@ -112,7 +125,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (app->shell.render) {
                 size_t at = app->doc.caret;
                 if (yamd_doc_view_move_line(&app->shell.view, app->doc.caret, dir, &at) == 0)
-                    app->doc.caret = app->doc.anchor = at;
+                    app->doc.caret = at;
                 else
                     yamd_doc_view_reveal(&app->shell.view);
             } else if (!yamd_editor_move_line(&app->shell.editor, &app->doc, dir)) {
@@ -122,76 +135,70 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                  * the edge - is not an answer to a key press. */
                 yamd_editor_reveal(&app->shell.editor);
             }
-            return 1;
-        }
-        /* HOME and END mean "this line's ends" in both views, and the line is
-         * the view's to name: in the source it is the file's line, in the
-         * rendered view the line box the caret sits in - a wrapped paragraph
-         * has several, and a heading has one. Ctrl turns them into the
-         * document's ends, which are the same in either view and so are
-         * answered here once. */
-        if (ev->key == YAMD_UI_KEY_HOME || ev->key == YAMD_UI_KEY_END) {
+        } else if (ev->key == YAMD_UI_KEY_HOME || ev->key == YAMD_UI_KEY_END) {
+            /* HOME and END mean "this line's ends" in both views, and the line
+             * is the view's to name: in the source it is the file's line, in the
+             * rendered view the line box the caret sits in. Ctrl turns them into
+             * the document's ends, which are the same in either view. */
             int to_end = ev->key == YAMD_UI_KEY_END;
             if (ev->ctrl) {
                 size_t want = to_end ? app->doc.len : 0;
-                if (app->doc.caret != want) app->doc.caret = app->doc.anchor = want;
+                if (app->doc.caret != want) app->doc.caret = want;
                 else if (app->shell.render) yamd_doc_view_reveal(&app->shell.view);
                 else yamd_editor_reveal(&app->shell.editor);
             } else if (app->shell.render) {
                 size_t at = app->doc.caret;
                 if (yamd_doc_view_move_to(&app->shell.view, app->doc.caret, to_end, &at) == 0)
-                    app->doc.caret = app->doc.anchor = at;
+                    app->doc.caret = at;
                 else
                     yamd_doc_view_reveal(&app->shell.view);
             } else if (!yamd_editor_move_to(&app->shell.editor, &app->doc, to_end)) {
                 yamd_editor_reveal(&app->shell.editor);
             }
-            return 1;
-        }
-        /* A page is a screenful of what the view shows: the source counts its
-         * lines, the rendered view its line boxes. */
-        if (ev->key == YAMD_UI_KEY_PAGE_UP || ev->key == YAMD_UI_KEY_PAGE_DOWN) {
+        } else if (ev->key == YAMD_UI_KEY_PAGE_UP || ev->key == YAMD_UI_KEY_PAGE_DOWN) {
+            /* A page is a screenful of what the view shows: the source counts
+             * its lines, the rendered view its line boxes. */
             int dir = ev->key == YAMD_UI_KEY_PAGE_UP ? -1 : 1;
             if (app->shell.render) {
                 size_t at = app->doc.caret;
                 if (yamd_doc_view_page(&app->shell.view, app->doc.caret, dir, &at) == 0)
-                    app->doc.caret = app->doc.anchor = at;
+                    app->doc.caret = at;
                 else
                     yamd_doc_view_reveal(&app->shell.view);
             } else if (!yamd_editor_page(&app->shell.editor, &app->doc, dir)) {
                 yamd_editor_reveal(&app->shell.editor);
             }
-            return 1;
-        }
-        /* Left and right in the rendered view move between the places a caret
-         * can be *seen*: one character inside a run, and the next run's edge
-         * across the bytes the rendered state hides (a bold word's stars, a
-         * heading's hashes, a table's pipes). Four presses for four invisible
-         * bytes is not editing, it is walking through the source. */
-        if (app->shell.render &&
-            (ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT)) {
+        } else if (app->shell.render &&
+                   (ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT)) {
+            /* Left and right in the rendered view move between the places a
+             * caret can be *seen*: one character inside a run, and the next
+             * run's edge across the bytes the rendered state hides (a bold
+             * word's stars, a heading's hashes, a table's pipes). */
             size_t at = app->doc.caret;
             if (yamd_doc_view_step(&app->shell.view, app->doc.caret,
                                    ev->key == YAMD_UI_KEY_RIGHT ? 1 : -1, &at) == 0)
-                app->doc.caret = app->doc.anchor = at;
+                app->doc.caret = at;
             else
                 yamd_doc_view_reveal(&app->shell.view);
-            return 1;
+        } else if (extend && (ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT)) {
+            /* Source view with Shift: the plain left/right would collapse the
+             * selection to its edge before moving; an extension keeps it. */
+            yamd_doc_extend(&app->doc, ev->key == YAMD_UI_KEY_RIGHT ? 1 : -1);
+        } else {
+            /* Anything else is the editor's (typing, Delete, Backspace,
+             * Enter): those collapse the selection, they are not movements. */
+            is_move = 0;
+            if (yamd_editor_key(&app->doc, (yamd_ui_key)ev->key, ev->ctrl, ev->shift, ev->alt))
+                yamd_app_title(app);
+            else if (ev->key != YAMD_UI_KEY_LEFT && ev->key != YAMD_UI_KEY_RIGHT)
+                handled = 0;
         }
-        if (yamd_editor_key(&app->doc, (yamd_ui_key)ev->key, ev->ctrl, ev->shift, ev->alt)) {
-            yamd_app_title(app);
-            return 1;
+        if (handled && is_move) {
+            if (extend) app->doc.anchor = anchor;
+            else app->doc.anchor = app->doc.caret;
         }
-        /* Keys that only move the caret still count as handled when the editor
-         * knows them; anything else goes back to CUI. RIGHT was missing here:
-         * the caret moved and the key also went on to CUI. */
-        switch (ev->key) {
-        case YAMD_UI_KEY_LEFT:
-        case YAMD_UI_KEY_RIGHT:
-            return 1;
-        default:
-            return 0;
-        }
+        return handled;
+    }
     case YAMD_UI_EVENT_TEXT:
         if (yamd_editor_text(&app->doc, ev->text, ev->text_len)) {
             yamd_app_title(app);
@@ -241,7 +248,8 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
      * modified. */
     if (app->shell.click_pending) {
         app->shell.click_pending = 0;
-        app->doc.caret = app->doc.anchor = app->shell.click_offset;
+        app->doc.caret = app->shell.click_offset;
+        if (app->shell.click_set_anchor) app->doc.anchor = app->shell.click_anchor;
     }
     yamd_ui_dispatch(ui, route_input, app);
     return cmd;

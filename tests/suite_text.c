@@ -899,6 +899,102 @@ static void case_alloc_failures(void) {
     yamd_doc_free(&doc);
 }
 
+/* TC-TXT-M1-SELECT: the selection API - the ordered range, select all, Shift's
+ * extend, the word a double click picks, and Delete as the mirror of backspace.
+ * Word rules: letters/digits/underscore and every non-ASCII code point are
+ * word characters (a Chinese phrase is one word), spaces and tabs form their
+ * own run, and anything else is one grapheme. */
+static void case_selection_api(void) {
+    yamd_doc doc;
+    size_t a = 0, b = 0;
+    yamd_doc_init(&doc);
+
+    /* No selection: the call says so and leaves the outputs alone. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "hello world", 11), 1);
+    a = 77; b = 88;
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &a, &b), 0);
+    YAMD_CHECK_INT((int)a, 77);
+    YAMD_CHECK_INT((int)b, 88);
+
+    /* The range is ordered whichever end is the anchor. */
+    doc.anchor = 2; doc.caret = 7;
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 2);
+    YAMD_CHECK_INT((int)b, 7);
+    doc.anchor = 7; doc.caret = 2;
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 2);
+    YAMD_CHECK_INT((int)b, 7);
+
+    /* Extend moves the caret and leaves the anchor. */
+    doc.anchor = 5; doc.caret = 5;
+    yamd_doc_extend(&doc, 1);
+    yamd_doc_extend(&doc, 1);
+    yamd_doc_extend(&doc, 1);
+    YAMD_CHECK_INT((int)doc.caret, 8);
+    YAMD_CHECK_INT((int)doc.anchor, 5);
+    yamd_doc_extend(&doc, -1);
+    YAMD_CHECK_INT((int)doc.caret, 7);
+    YAMD_CHECK_INT((int)doc.anchor, 5);
+
+    /* Select all, both ways are the same range. */
+    yamd_doc_select_all(&doc);
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 11);
+
+    /* Typing over a selection replaces it; so does backspace and Delete. */
+    doc.anchor = 6; doc.caret = 11;
+    YAMD_CHECK_INT(yamd_doc_insert(&doc, "there", 5), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello there");
+    YAMD_CHECK_INT((int)doc.caret, 11);
+    YAMD_CHECK_INT(yamd_doc_has_selection(&doc), 0);
+    doc.anchor = 0; doc.caret = 6;
+    YAMD_CHECK_INT(yamd_doc_backspace(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "there");
+    YAMD_CHECK_INT((int)doc.caret, 0);
+    doc.anchor = 0; doc.caret = 2;
+    YAMD_CHECK_INT(yamd_doc_delete(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ere");
+    /* Delete with no selection: the character after the caret. */
+    doc.caret = doc.anchor = 3; /* the end */
+    YAMD_CHECK_INT(yamd_doc_delete(&doc), 0);
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_doc_delete(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "ee");
+    YAMD_CHECK_INT((int)doc.caret, 1);
+
+    /* The word at a byte, for a double click. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "  foo_bar baz\nqux", 17), 1);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 3, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 2);
+    YAMD_CHECK_INT((int)b, 9); /* "foo_bar" */
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 2, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 2);
+    YAMD_CHECK_INT((int)b, 9);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 0, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 2); /* the spaces are a run of their own */
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 10, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 10);
+    YAMD_CHECK_INT((int)b, 13); /* "baz" */
+    /* A Chinese phrase has no spaces: the whole run is one word. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "\xe4\xbd\xa0\xe5\xa5\xbd\xe4\xb8\x96\xe7\x95\x8c ok", 15), 1);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 3, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 0);
+    YAMD_CHECK_INT((int)b, 12);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 13, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 13);
+    YAMD_CHECK_INT((int)b, 15);
+    /* Punctuation is a run of its own, like the spaces. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "a--b", 4), 1);
+    YAMD_CHECK_INT(yamd_doc_word_at(&doc, 1, &a, &b), 1);
+    YAMD_CHECK_INT((int)a, 1);
+    YAMD_CHECK_INT((int)b, 3);
+
+    yamd_doc_free(&doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TXT-M0-001", "插入：向空缓冲区插入 abc 后读到 abc", 1, case_insert },
     { "TC-TXT-M0-002", "多处编辑：插入、删除、移动后的内容正确", 1, case_multi_edit },
@@ -924,7 +1020,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-TXT-010-SMOKE", "随机编辑对照：2 万次编辑后与朴素实现逐字节一致", 2, case_random_edits },
     { "TC-TXT-M1-UTF8", "UTF-8 辅助：编码、行起点与非法字节回退", 1, case_utf8_helpers },
     { "TC-TXT-M1-EDGE", "文档边界：空文档、选区反向、映射、撤销上限与行索引增长", 1, case_doc_edges },
-    { "TC-TXT-M1-OOM", "内存分配失败：编辑、撤销、重做与索引保持文档一致", 1, case_alloc_failures }
+    { "TC-TXT-M1-OOM", "内存分配失败：编辑、撤销、重做与索引保持文档一致", 1, case_alloc_failures },
+    { "TC-TXT-M1-SELECT", "选区：范围有序、扩展保留锚点、全选、选词规则、替换与 Delete", 1, case_selection_api }
 };
 
 const yamd_test_suite yamd_suite_text = { "text", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
