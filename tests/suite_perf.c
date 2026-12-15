@@ -115,6 +115,8 @@ static yamd_font_chain *fixture_chain(yamd_face **face_out) {
             chain = NULL;
         }
     }
+    /* yamd_face_load_memory copies the bytes; the built font buffer is ours. */
+    free(bytes);
     if (!chain && face) {
         yamd_face_free(face);
         face = NULL;
