@@ -37,12 +37,12 @@ MUTATIONS = [
         "only a caret at the cell's first byte finds the cell; caret inside bold does not",
     ),
     (
-        "allowcross",
+        "neverunwrap",
         FORMAT,
-        "    if (a < leaf->start || b > leaf->end) goto done;",
-        "    if (a < leaf->start) goto done;",
+        "    int all_styled = 1, started = 0, any_edit = 0, ok = 1;",
+        "    int all_styled = 0, started = 0, any_edit = 0, ok = 1;",
         "TC-WYS-033",
-        "a selection spanning two cells wraps across the pipe",
+        "a selected cell already inside the style is never unwrapped",
     ),
 ]
 

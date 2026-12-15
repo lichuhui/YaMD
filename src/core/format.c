@@ -158,7 +158,7 @@ static size_t fmt_map_removed(size_t x, size_t start, size_t cs, size_t ce, size
 /* Removes the delimiters of a styled node, keeping the reader's caret and
  * selection on the same content. One undo step. */
 static int fmt_unwrap(yamd_doc *doc, const yamd_md_node *node, yamd_md_type type, const char *src,
-                      size_t len) {
+                      size_t len, int own_txn) {
     size_t cs = 0, ce = 0, open_len, close_len;
     size_t old_caret = doc->caret, old_anchor = doc->anchor;
     int ok;
@@ -167,14 +167,14 @@ static int fmt_unwrap(yamd_doc *doc, const yamd_md_node *node, yamd_md_type type
     open_len = cs - node->start;
     close_len = node->end - ce;
     if (open_len == 0 && close_len == 0) return 0;
-    yamd_doc_begin_transaction(doc);
+    if (own_txn) yamd_doc_begin_transaction(doc);
     ok = yamd_doc_replace(doc, ce, node->end, NULL, 0);
     if (ok && open_len > 0) ok = yamd_doc_replace(doc, node->start, cs, NULL, 0);
-    if (ok) {
+    if (ok && own_txn) {
         doc->caret = fmt_map_removed(old_caret, node->start, cs, ce, node->end);
         doc->anchor = fmt_map_removed(old_anchor, node->start, cs, ce, node->end);
     }
-    yamd_doc_end_transaction(doc);
+    if (own_txn) yamd_doc_end_transaction(doc);
     return ok;
 }
 
@@ -197,7 +197,8 @@ static size_t fmt_longest_run(const char *src, size_t a, size_t b, char ch) {
  * padding space is added on both sides when the content touches a backtick or
  * a space - CommonMark's rule for spelling such a span. */
 static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int collapsed,
-                    yamd_format_inline kind) {
+                    yamd_format_inline kind, int own_txn, size_t *open_len_out,
+                    size_t *close_len_out) {
     const char *open = "", *close = "";
     size_t open_len = 0, close_len = 0;
     char *heap_open = NULL, *heap_close = NULL;
@@ -256,6 +257,8 @@ static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int coll
         return 0;
     }
 
+    if (open_len_out) *open_len_out = open_len;
+    if (close_len_out) *close_len_out = close_len;
     if (collapsed) {
         char pair[80];
         size_t pair_len = open_len + close_len;
@@ -269,16 +272,16 @@ static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int coll
         ok = yamd_doc_replace(doc, a, a, pair, pair_len);
         if (ok) doc->caret = doc->anchor = a + open_len;
     } else {
-        yamd_doc_begin_transaction(doc);
+        if (own_txn) yamd_doc_begin_transaction(doc);
         ok = yamd_doc_replace(doc, b, b, close, close_len);
         if (ok) ok = yamd_doc_replace(doc, a, a, open, open_len);
-        if (ok) {
+        if (ok && own_txn) {
             /* The selection stays on the content, now inside the markers:
              * pressing the same shortcut again finds the node and removes it. */
             doc->anchor = a + open_len;
             doc->caret = b + open_len;
         }
-        yamd_doc_end_transaction(doc);
+        if (own_txn) yamd_doc_end_transaction(doc);
     }
     free(heap_open);
     free(heap_close);
@@ -308,6 +311,154 @@ static int fmt_remove_empty(yamd_doc *doc, const char *src, size_t len, size_t a
     return ok;
 }
 
+/* One table cell touched by a selection, with the byte range of the cell's
+ * text that the selection covers (clamped to the cell's trimmed source range,
+ * so pipes and spaces between cells are never part of a piece). */
+typedef struct fmt_piece {
+    yamd_md_node *leaf;
+    size_t a, b;
+} fmt_piece;
+
+static int fmt_piece_push(fmt_piece **list, size_t *count, size_t *cap, yamd_md_node *leaf,
+                          size_t a, size_t b) {
+    if (*count == *cap) {
+        size_t next = *cap ? *cap * 2 : 8;
+        fmt_piece *grown = (fmt_piece *)realloc(*list, next * sizeof *grown);
+        if (!grown) return 0;
+        *list = grown;
+        *cap = next;
+    }
+    (*list)[*count].leaf = leaf;
+    (*list)[*count].a = a;
+    (*list)[*count].b = b;
+    (*count)++;
+    return 1;
+}
+
+/* Collects the cells under `node` (a table) that the selection [a, b) touches,
+ * in document order. A cell is a leaf; the recursion stops there. Cells whose
+ * text range does not overlap the selection (an empty cell, or a selection
+ * sitting on the pipes) contribute no piece. */
+static int fmt_collect_cells(yamd_md_node *node, size_t a, size_t b, fmt_piece **list,
+                             size_t *count, size_t *cap) {
+    yamd_md_node *child;
+    if (!node || node->end <= a || node->start >= b) return 1;
+    if (node->type == YAMD_MD_TABLE_CELL) {
+        size_t pa = a > node->start ? a : node->start;
+        size_t pb = b < node->end ? b : node->end;
+        return pa < pb ? fmt_piece_push(list, count, cap, node, pa, pb) : 1;
+    }
+    for (child = node->first_child; child; child = child->next) {
+        if (!fmt_collect_cells(child, a, b, list, count, cap)) return 0;
+    }
+    return 1;
+}
+
+/* Maps a byte offset through wrapping the piece [a, b] with `open_len` bytes
+ * before it and `close_len` bytes after it. Positions inside the selection
+ * (including its two ends) stay on the content inside the markers; positions
+ * after it shift past both markers. */
+static size_t fmt_map_wrap(size_t x, size_t a, size_t b, size_t open_len, size_t close_len) {
+    if (x < a) return x;
+    if (x <= b) return x + open_len;
+    return x + open_len + close_len;
+}
+
+/* A selection spanning several cells of one table toggles each cell's selected
+ * text in place. The cells are independent leaves, so a single wrap around the
+ * whole source range would put markers on the pipes; instead each piece gets
+ * its own pair inside its cell. When every piece is already inside a style of
+ * that kind all of them are unwrapped; otherwise only the unstyled pieces are
+ * wrapped, so a mixed selection ends up uniformly styled. All edits are made
+ * right-to-left so the earlier pieces keep their original offsets, in one
+ * transaction, and the selection is mapped onto the new source. Returns 1 when
+ * the document changed. */
+static int fmt_toggle_cells(yamd_doc *doc, yamd_md_document *md, yamd_md_node *table,
+                            const char *src, size_t len, size_t a, size_t b,
+                            yamd_format_inline kind, yamd_md_type type) {
+    fmt_piece *pieces = NULL;
+    const yamd_md_node **nodes = NULL;
+    size_t count = 0, cap = 0, i, na = a, nb = b;
+    int all_styled = 1, started = 0, any_edit = 0, ok = 1;
+    int forward = doc->caret >= doc->anchor;
+
+    if (!fmt_collect_cells(table, a, b, &pieces, &count, &cap)) {
+        free(pieces);
+        return 0;
+    }
+    if (count == 0) {
+        free(pieces);
+        return 0;
+    }
+    nodes = (const yamd_md_node **)calloc(count, sizeof *nodes);
+    if (!nodes) {
+        free(pieces);
+        return 0;
+    }
+    for (i = 0; i < count; i++) {
+        if (yamd_md_ensure_inlines(md, pieces[i].leaf) != 0) {
+            free(nodes);
+            free(pieces);
+            return 0;
+        }
+        nodes[i] = fmt_find_style(pieces[i].leaf, type, pieces[i].a, pieces[i].b, 0);
+        if (!nodes[i]) all_styled = 0;
+    }
+
+    if (all_styled) {
+        for (i = count; i-- > 0;) {
+            size_t cs = 0, ce = 0;
+            if (!fmt_style_bounds(nodes[i], type, src, len, &cs, &ce)) {
+                ok = 0;
+                break;
+            }
+            if (!started) {
+                yamd_doc_begin_transaction(doc);
+                started = 1;
+            }
+            if (!fmt_unwrap(doc, nodes[i], type, src, len, 0)) {
+                ok = 0;
+                break;
+            }
+            any_edit = 1;
+            na = fmt_map_removed(na, nodes[i]->start, cs, ce, nodes[i]->end);
+            nb = fmt_map_removed(nb, nodes[i]->start, cs, ce, nodes[i]->end);
+        }
+    } else {
+        for (i = count; i-- > 0;) {
+            size_t open_len = 0, close_len = 0;
+            if (nodes[i]) continue;
+            if (!started) {
+                yamd_doc_begin_transaction(doc);
+                started = 1;
+            }
+            if (!fmt_wrap(doc, src, pieces[i].a, pieces[i].b, 0, kind, 0, &open_len,
+                          &close_len)) {
+                ok = 0;
+                break;
+            }
+            any_edit = 1;
+            na = fmt_map_wrap(na, pieces[i].a, pieces[i].b, open_len, close_len);
+            nb = fmt_map_wrap(nb, pieces[i].a, pieces[i].b, open_len, close_len);
+        }
+    }
+    if (started) {
+        if (any_edit) {
+            if (forward) {
+                doc->anchor = na;
+                doc->caret = nb;
+            } else {
+                doc->anchor = nb;
+                doc->caret = na;
+            }
+        }
+        yamd_doc_end_transaction(doc);
+    }
+    free(nodes);
+    free(pieces);
+    return any_edit && ok;
+}
+
 int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
     yamd_md_document *md;
     const char *src = NULL;
@@ -332,11 +483,18 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
     top = fmt_block_at(md, a, &bs, &be);
     if (!top) goto done;
     if (!collapsed && b > be) goto done;
+    /* A selection inside a table may span several cells: each cell is a leaf
+     * of its own, so the batch path toggles every cell's selected text instead
+     * of wrapping across the pipes. */
+    if (!collapsed && top->type == YAMD_MD_TABLE) {
+        changed = fmt_toggle_cells(doc, md, top, src, len, a, b, kind, type);
+        goto done;
+    }
     leaf = fmt_leaf_block(top, a);
     if (!leaf) goto done;
-    /* The whole selection must lie in one leaf block: wrapping across blocks (or
-     * across a table's cell boundary, over its pipe) would write markers around
-     * structure instead of text. */
+    /* A selection outside a table must lie in one leaf block: wrapping across
+     * blocks (or across a list item or quote paragraph boundary) would put
+     * markers around structure instead of text. */
     if (a < leaf->start || b > leaf->end) goto done;
     if (yamd_md_ensure_inlines(md, leaf) != 0) goto done;
 
@@ -346,9 +504,9 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
     }
     node = fmt_find_style(leaf, type, a, b, collapsed);
     if (node) {
-        changed = fmt_unwrap(doc, node, type, src, len);
+        changed = fmt_unwrap(doc, node, type, src, len, 1);
     } else {
-        changed = fmt_wrap(doc, src, a, b, collapsed, kind);
+        changed = fmt_wrap(doc, src, a, b, collapsed, kind, 1, NULL, NULL);
     }
 done:
     yamd_md_free(md);

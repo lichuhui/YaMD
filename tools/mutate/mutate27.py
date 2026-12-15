@@ -60,7 +60,7 @@ MUTATIONS = [
     (
         "emptywant1",
         FORMAT,
-        "    size_t want = kind == YAMD_FORMAT_BOLD ? 2 : 1;",
+        "    size_t want = (kind == YAMD_FORMAT_BOLD || kind == YAMD_FORMAT_STRIKE) ? 2 : 1;",
         "    size_t want = 1;",
         "TC-WYS-031",
         "the empty bold pair is read as one star and cannot be removed",
@@ -124,7 +124,7 @@ MUTATIONS = [
     (
         "noboldkey",
         SHELL,
-        "    { 0, CUI_KEY_B, YAMD_CMD_BOLD },\n",
+        "    { CUI_MOD_PRIMARY, CUI_KEY_B, YAMD_CMD_BOLD },\n",
         "",
         "TC-WYS-031",
         "Ctrl+B is not an accelerator",
@@ -132,8 +132,8 @@ MUTATIONS = [
     (
         "nocodeshift",
         SHELL,
-        "    { 1, CUI_KEY_GRAVE, YAMD_CMD_CODE },",
-        "    { 0, CUI_KEY_GRAVE, YAMD_CMD_CODE },",
+        "    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_CODE },",
+        "    { CUI_MOD_PRIMARY, CUI_KEY_GRAVE, YAMD_CMD_CODE },",
         "TC-WYS-031",
         "Ctrl+Shift+` is listed without Shift, so the modifier does not match",
     ),
