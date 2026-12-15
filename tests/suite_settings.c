@@ -152,7 +152,7 @@ static void case_settings_file(void) {
  * same settings file. */
 static void case_app_settings(void) {
     char dir[1024], cfg[1100], cache1[1100], cache2[1100], esc1[2200], esc2[2200];
-    char text[2048], eff[1200], rel[1100], expected[1200];
+    char text[4096], eff[1200], rel[1100], expected[1200];
     yamd_settings saved;
     yamd_app app;
 
@@ -170,7 +170,7 @@ static void case_app_settings(void) {
     YAMD_CHECK_INT(app.settings.remote_images, 1);
     YAMD_CHECK(yamd_doc_view_image_cache(&app.shell.view) != NULL);
     YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 1);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    snprintf(app.settings_path, sizeof app.settings_path, "%.1023s", cfg);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(app.settings.remote_images, 0);
     YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 0);
@@ -189,7 +189,7 @@ static void case_app_settings(void) {
 
     /* Folder picker command: the pending choice becomes the cache directory
      * and is persisted; remote stays on. */
-    snprintf(app.shell.pending_cache_dir, sizeof app.shell.pending_cache_dir, "%s", cache2);
+    snprintf(app.shell.pending_cache_dir, sizeof app.shell.pending_cache_dir, "%.1023s", cache2);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SET_CACHE_DIR), 1);
     YAMD_CHECK_INT(yamd_image_cache_effective_dir(yamd_doc_view_image_cache(&app.shell.view), eff,
                                                   sizeof eff),
