@@ -1,0 +1,19 @@
+# YaMD's thin C ABI over resvg. It is a separate workspace on purpose: the
+# upstream resvg workspace enables text/system-fonts/raster-images by default,
+# and those features would drag fontdb, image and font crates into the vendor
+# tree even though YaMD only asks for static SVG shapes and paths.
+[package]
+name = "yamd_resvg"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "resvg"
+crate-type = ["staticlib"]
+
+[dependencies]
+resvg = { path = "../resvg/crates/resvg", default-features = false, features = ["svgz"] }
+roxmltree = "0.21.3"
+
+[workspace]

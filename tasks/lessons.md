@@ -354,3 +354,21 @@
   `RPC_E_CHANGED_MODE` 不反初始化继续用。非 Windows 返回失败回退 alt。
 - **SVG 基本图形/路径用 nanosvg**（第五十二轮）：`nsvgParse` 会改写入参，必须传私有副本；
   `nsvgRasterize` 输出非预乘 RGBA；空白/超限尺寸返回失败；文本/滤镜不在子集。
+
+## 第五十三轮：图片解码栈替换
+
+- 第三方构建方式先读上游的拒绝条件：libjpeg-turbo 明确不支持 add_subdirectory，ExternalProject
+  是它文档给出的路径；不要把“能编”当成“该这么编”。
+- ExternalProject 继承父生成器/平台，VS 下重复 `-G/-A` 会失败；默认 BUILD/INSTALL 命令已处理
+  `<CONFIG>`，手写反而会把字面 `<CONFIG>` 送进 MSBuild。
+- 静态库与主程序的 CRT 必须同一种：libjpeg-turbo 默认 `/MT`，YaMD `/MD` 会 LNK4098；开
+  `WITH_CRT_DLL=ON`。clang-on-Windows 是 MSVC ABI，归档名看 `CMAKE_C_SIMULATE_ID`，不是 `MSVC`。
+- Wuffs 单文件既是头也是实现：实现单独编静态库，严格 TU 只 include 声明并在周围关第三方警告。
+  它的 `decode_image_config` 不接受“IHDR/IEND 无 IDAT”，也不要求 IEND，33 字节探测和结构
+  完整性检查必须留在本地。
+- usvg 对无尺寸根节点补 100×100；resvg 包装层必须显式要求 `viewBox` 或 `width`+`height`，
+  否则空 SVG 会被当成 100×100。
+- tiny-skia 输出预乘 RGBA，必须反预乘；用半透明 fixture 才能区分 128,0,0,128 与 255,0,0,128。
+- 换解码器会改变舍入（AVIF 首像素 254,0,0 对 WIC 的 255,25,0）；期望值跟随新实现，旧后端
+  不是基准。
+- 变异改成编译不过只能算“构建失败”，不能证明用例有区分力；要改成能编译的条件反转。

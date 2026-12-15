@@ -879,9 +879,10 @@ static void case_image_cache(void) {
 /* TC-IMG-006: the image cache decodes more than PNG. A 4x3 solid
  * (200,30,40) JPEG, BMP and TGA and a 1x1 GIF are written into a temporary
  * directory; every one gets its header size and the right RGBA pixel (JPEG
- * within its lossy rounding). A JPEG returned for a remote URL goes through
- * the fetch/cache path and then decodes; text that is not an image still
- * fails. */
+ * within its lossy rounding). JPEG goes through libjpeg-turbo's TurboJPEG
+ * API; GIF/BMP/TGA still use stb_image. A JPEG returned for a remote URL goes
+ * through the fetch/cache path and then decodes; text that is not an image
+ * still fails. */
 static void case_image_formats(void) {
     static const unsigned char k_jpg[] = {
         0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
@@ -1121,10 +1122,11 @@ static int rgb_near(const unsigned char *rgba, int r, int g, int b, int tol) {
            abs((int)rgba[2] - b) <= tol;
 }
 
-/* TC-IMG-007: WebP and AVIF come from Windows WIC; SVG basic shapes/paths
- * come from nanosvg. Local files are probed and decoded, a remote SVG/WebP
- * returned by the fake fetcher goes through the same cache and lands on disk,
- * and an SVG without dimensions is unavailable. */
+/* TC-IMG-007: WebP comes from libwebp, AVIF from libavif with dav1d, and SVG
+ * from resvg (static shapes and paths; no text or raster-image subset in this
+ * build). Local files are probed and decoded, a remote SVG/WebP returned by the
+ * fake fetcher goes through the same cache and lands on disk, and an SVG
+ * without a declared size is unavailable rather than guessed. */
 static void case_image_webp_avif_svg(void) {
     static const char k_svg[] =
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
@@ -1180,7 +1182,9 @@ static void case_image_webp_avif_svg(void) {
         YAMD_CHECK_INT(rgba[3], 255);
     }
 
-    /* AVIF local file: 33x11 libavif sample, first pixel near (255,25,0). */
+    /* AVIF local file: 33x11 libavif sample. libavif 1.4.2 converts the
+     * full-range BT.601 samples to (254,0,0); the old WIC path rounded the
+     * chroma differently, so this expectation follows the new decoder. */
     snprintf(path, sizeof path, "%s/pic.avif", dir);
     YAMD_CHECK_INT(image_cache_write(path, avif, avif_len), 1);
     YAMD_CHECK_INT(yamd_image_cache_size(cache, "pic.avif", 8, &w, &h), 1);
@@ -1192,7 +1196,7 @@ static void case_image_webp_avif_svg(void) {
     YAMD_CHECK_INT(pw, 33);
     YAMD_CHECK_INT(ph, 11);
     if (rgba) {
-        YAMD_CHECK(rgb_near(rgba, 255, 25, 0, 16));
+        YAMD_CHECK(rgb_near(rgba, 254, 0, 0, 8));
         YAMD_CHECK_INT(rgba[3], 255);
     }
 
@@ -1214,7 +1218,32 @@ static void case_image_webp_avif_svg(void) {
         YAMD_CHECK(rgb_near(rgba + ((size_t)5 * 40 + 5) * 4, 0, 255, 0, 4));
     }
 
-    /* Remote SVG: fetched once, parsed by nanosvg, cached on disk as a local
+    /* resvg renders into premultiplied RGBA; the wrapper must undo that before
+     * returning pixels. A half-transparent red distinguishes straight alpha
+     * (255,0,0,128) from premultiplied (128,0,0,128), which an opaque fixture
+     * cannot. */
+    {
+        static const char k_alpha_svg[] =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+            "<rect width=\"4\" height=\"4\" fill=\"#ff0000\" fill-opacity=\"0.5\"/>"
+            "</svg>\n";
+        snprintf(path, sizeof path, "%s/alpha.svg", dir);
+        YAMD_CHECK_INT(image_cache_write(path, (const unsigned char *)k_alpha_svg,
+                                          sizeof k_alpha_svg - 1),
+                       1);
+        YAMD_CHECK_INT(yamd_image_cache_size(cache, "alpha.svg", 9, &w, &h), 1);
+        rgba = NULL;
+        YAMD_CHECK_INT(yamd_image_cache_pixels(cache, "alpha.svg", 9, &rgba, &pw, &ph), 0);
+        YAMD_CHECK(rgba != NULL);
+        if (rgba) {
+            YAMD_CHECK(abs((int)rgba[0] - 255) <= 2);
+            YAMD_CHECK(abs((int)rgba[1] - 0) <= 2);
+            YAMD_CHECK(abs((int)rgba[2] - 0) <= 2);
+            YAMD_CHECK(abs((int)rgba[3] - 128) <= 2);
+        }
+    }
+
+    /* Remote SVG: fetched once, parsed by resvg, cached on disk as a local
      * image; the URL is not rewritten (only shields/GitHub badges are). */
     memset(&net, 0, sizeof net);
     net.bytes = (const unsigned char *)k_svg_remote;
@@ -1251,7 +1280,7 @@ static void case_image_webp_avif_svg(void) {
         yamd_image_cache_free(cache2);
     }
 
-    /* Remote WebP: unknown URL is fetched as is and decoded through WIC. */
+    /* Remote WebP: unknown URL is fetched as is and decoded through libwebp. */
     memset(&net, 0, sizeof net);
     net.bytes = webp;
     net.len = webp_len;
@@ -1293,7 +1322,7 @@ static const yamd_test_case k_cases[] = {
       case_image_cache },
     { "TC-IMG-006", "更多图片格式：JPEG/GIF/BMP/TGA 头部尺寸与 RGBA 解码，远程 JPEG 同样落地缓存", 4,
       case_image_formats },
-    { "TC-IMG-007", "WebP/AVIF/SVG：WIC 解码 WebP 与 AVIF、nanosvg 渲染基本图形与路径、远程 SVG 缓存", 4,
+    { "TC-IMG-007", "WebP/AVIF/SVG：libwebp 解码 WebP、libavif+dav1d 解码 AVIF、resvg 渲染基本图形与路径、远程 SVG 缓存", 4,
       case_image_webp_avif_svg },
 };
 

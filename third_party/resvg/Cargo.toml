@@ -1,0 +1,9 @@
+# YaMD vendored workspace: resvg 0.51.0 with only the crates needed by the
+# C ABI wrapper in capi/. The upstream workspace also contains a CLI and
+# codegen/test crates, which are not needed for static embedding.
+[workspace]
+members = ["crates/resvg", "crates/usvg", "crates/svgtypes"]
+resolver = "2"
+
+[workspace.package]
+license = "Apache-2.0 OR MIT"

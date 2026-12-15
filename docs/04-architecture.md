@@ -396,7 +396,7 @@ flowchart LR
 | 系统菜单栏 | 不提供向系统菜单栏添加菜单项的接口 | 在窗口内绘制菜单栏 |
 | 多窗口 | 一个应用对象对应一个窗口 | 每个窗口是一个进程 |
 | 剪贴板 | 只有纯文本的读写 | 富文本与图片格式由平台层实现 |
-| 图片 | `cui_image_load` 默认支持 PNG 与 JPEG，构建选项可以增加 BMP、GIF、TGA；没有从内存解码的接口；不支持 WebP、SVG 和动图 | 自行解码为像素后用 `cui_image_create` 上传；WebP 解码与 SVG 子集渲染自研 |
+| 图片 | `cui_image_load` 默认支持 PNG 与 JPEG，构建选项可以增加 BMP、GIF、TGA；没有从内存解码的接口；不支持 WebP、AVIF、SVG 和动图 | 自行解码为像素后用 `cui_image_create` 上传；解码器全部内置并静态链接：Wuffs（PNG）、libjpeg-turbo（JPEG）、libwebp（WebP）、libavif + dav1d（AVIF）、resvg（SVG）、stb_image（GIF/BMP/TGA） |
 | 启动外部进程 | 没有接口 | 由平台层实现 |
 | 文件的读取、写入与变更监视 | 只有列出目录内容的 `cui_fs_list` | 自行实现 |
 | 设置的保存 | 没有 | 自行实现 |

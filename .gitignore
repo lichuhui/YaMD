@@ -36,6 +36,7 @@ compile_commands.json
 # programs and hand-off notes are produced per machine and must not be tracked
 # (the numbers they back are recorded in docs/verification).
 coverage/
+third_party/resvg-capi/target/
 .box-agent-scratch/
 .box-agent/
 .workbuddy/

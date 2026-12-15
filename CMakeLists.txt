@@ -91,6 +91,12 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Third-party image libraries (static, warnings isolated)
+# ---------------------------------------------------------------------------
+
+add_subdirectory(third_party)
+
+# ---------------------------------------------------------------------------
 # Sources, by layer (docs/04 §4.12)
 # ---------------------------------------------------------------------------
 
@@ -129,17 +135,22 @@ add_library(yamd_core STATIC
     src/support/trace.c
     src/service/file.c
     src/service/image.c
+    src/service/image_avif.c
+    src/service/image_jpeg.c
+    src/service/image_stb.c
     src/service/image_svg.c
-    src/service/image_wic.c
+    src/service/image_webp.c
     src/service/settings.c
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)
+target_link_libraries(yamd_core PUBLIC
+    yamd_webp yamd_avif yamd_jpeg yamd_wuffs yamd_stb_image yamd_svg)
 if(WIN32)
-    # WinHTTP for the once-per-image remote cache; WIC (windowscodecs + COM)
-    # decodes WebP and AVIF on Windows.
-    target_link_libraries(yamd_core PUBLIC winhttp windowscodecs ole32)
+    # WinHTTP for the once-per-image remote cache.
+    target_link_libraries(yamd_core PUBLIC winhttp)
 endif()
+add_dependencies(yamd_core yamd_libjpeg_build yamd_resvg_build)
 # Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.
 if(NOT WIN32)
     find_package(Iconv REQUIRED)

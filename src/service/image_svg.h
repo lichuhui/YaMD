@@ -1,6 +1,7 @@
-/* SVG subset rendering for the image cache (docs/02 FR-IMG-009, docs/06
- * §6.5.7: basic shapes and paths; text and filters are outside the subset).
- * Backed by the single-file nanosvg library in third_party/nanosvg. */
+/* SVG rendering for the image cache (docs/02 FR-IMG-009, docs/06 §6.5.7).
+ * Backed by resvg 0.51.0 through third_party/resvg-capi: static shapes, paths,
+ * gradients, masks and filters. Text and embedded raster images are disabled
+ * in this build, so the historic "shapes and paths" contract still holds. */
 #ifndef YAMD_SERVICE_IMAGE_SVG_H
 #define YAMD_SERVICE_IMAGE_SVG_H
 

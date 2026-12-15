@@ -1790,3 +1790,48 @@
 - SVG 按文档约定只做基本图形与路径：nanosvg 两个头文件，解析前复制输入字符串（会改写）；
   SVG 徽章文本不渲染，但 shields/GitHub 徽章仍转 PNG，普通图形 SVG 远程也可显示。
 - 分流顺序按文件签名，PNG 仍走自研解码器；WIC 调用注意 COM 初始化/反初始化配对。
+
+## 第五十三轮：图片解码栈替换（libwebp / libavif+dav1d / libjpeg-turbo / Wuffs / resvg）
+
+- [x] 1. 把第三方源码放入 `third_party/` 并固定版本、保留许可证：libwebp 1.6.0、libavif 1.4.2、dav1d 1.5.5、libjpeg-turbo 3.2.1、Wuffs 0.3.6、resvg 0.51.0（Rust 依赖 vendor）、stb_image 2.30（仅 GIF/BMP/TGA）；删除 nanosvg。
+- [x] 2. `third_party/CMakeLists.txt` 把每个库建成独立静态库目标，隔离警告（`/w` 或 `-w`）；dav1d 关闭汇编、用 CMake 编译 8/16 bpc 两套模板；resvg 用 vendored Cargo 离线构建为静态库并封装最小 C ABI。
+- [x] 3. `core/png.c` 解码切到 Wuffs（保留 33 字节头部探测契约，映射错误码与 IEND 完整性检查），移除自研 inflate/滤波/Adam7 实现。
+- [x] 4. `service/image`：WebP → libwebp、AVIF → libavif+dav1d、JPEG → libjpeg-turbo、SVG → resvg，GIF/BMP/TGA 留 stb_image；删除 WIC 源文件与系统链接。
+- [x] 5. 更新测试/README/第三方清单，构建三平台配置可复现；跑全量测试、clang/ASan 与变异验证，确认二进制不再链接 WIC/stb JPEG 路径。
+
+### 回顾（第五十三轮）
+
+- 第三方库的集成方式由上游决定，不由“少写一层”决定：libjpeg-turbo 的 CMakeLists 明确拒绝
+  `add_subdirectory()`，改用 `ExternalProject_Add`；dav1d 的 Meson 依赖 NASM/Meson，仓库内
+  用 CMake 直接编 C 源（关闭 ASM）并生成 `config.h`，三平台不需要额外工具链。
+- ExternalProject 会继承父工程的生成器与平台，VS 下再传 `-G/-A` 会报 “Multiple -A options”；
+  默认构建/安装命令已经带 `<CONFIG>`，不要手写一份。
+- 静态库的 CRT 必须与主程序一致：libjpeg-turbo 默认 `/MT`，与 YaMD 的 `/MD` 链接时出现
+  LNK4098；`WITH_CRT_DLL=ON` 后才干净。clang-on-Windows 属于 MSVC ABI，归档名用
+  `CMAKE_C_SIMULATE_ID` 判断，不能只看 `MSVC`。
+- Wuffs 的单文件发布同时是声明头与实现：实现单独编进 `yamd_wuffs`，`png.c` 只取声明；
+  严格警告下仍需在 include 周围关掉第三方警告。`decode_image_config` 不接受“只有 IHDR/IEND、
+  没有 IDAT”的文件，也不强制 IEND，所以 33 字节探测与结构完整性检查必须留在 YaMD 侧。
+- usvg 在根节点没有尺寸时补 100×100，不能把 `Tree::size()` 当“文件声明了尺寸”；resvg-capi
+  先检查 `viewBox` 或 `width`+`height`，否则空 `<svg/>` 会变成一张 100×100 的图。
+- tiny-skia 输出预乘 RGBA；不反预乘时半透明红是 128,0,0,128，不是 255,0,0,128。透明 fixture
+  才能让这条断言有区分力。
+- libavif 与 WIC 的 YUV→RGB 舍入不同（样本首像素 254,0,0 对 255,25,0）；换解码器后期望值
+  要跟随新实现，而不是把旧后端当基准。
+- 变异如果直接把代码改成编译不过，“caught(build)”不算证明了用例的区分力；把 WebP 探测
+  与解码变异改成可编译的条件反转后，才是真的红。
+
+### 交接（第五十三轮，2026-12-15）
+
+- 当前状态：图片解码栈替换已实现并验证，工作树准备作为一个检查点提交；`build/bin/yamd.exe`
+  已用 MSVC Ninja 全量重编。
+- 已验证：`yamd_tests` 193 例 / 11523 断言 0 失败；CTest 7/7；ASan 193 / 11517 0 失败；
+  VS2022 多配置 193 / 11523 0 失败；Clang 图片用例 7 / 486 0 失败；`mutate37.py` 8/8。
+  `dumpbin /dependents build/bin/yamd.exe` 无 `windowscodecs.dll`。
+- 下次优先：在真实 Linux/macOS CI 上跑三平台构建，重点看 resvg Rust 静态库的系统链接
+  （Linux `rt/util/dl/m`，macOS Security/CoreFoundation/iconv）与 libjpeg-turbo 的
+  `libturbojpeg.a` 名称；本机只验证了 Windows。
+- 未变范围：远程图片下载仍走 WinHTTP，Linux/macOS 的远程抓取未实现；resvg 未启用文本与
+  嵌入位图；dav1d/libjpeg-turbo 关闭汇编，若后续追求解码速度再单独评估 SIMD。
+- 复现命令：`cmake --build build --parallel && ctest --test-dir build --output-on-failure`；
+  变异 `python tools/mutate/mutate37.py`。第三方版本/许可证见 `third_party/THIRD_PARTY.md`。

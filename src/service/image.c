@@ -1,8 +1,11 @@
 #include "service/image.h"
 
 #include "core/png.h"
+#include "service/image_avif.h"
+#include "service/image_jpeg.h"
+#include "service/image_stb.h"
 #include "service/image_svg.h"
-#include "service/image_wic.h"
+#include "service/image_webp.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -10,34 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* JPEG, GIF (first frame), BMP and TGA come from stb_image, the same
- * public-domain decoder CUI already ships. It is compiled as a private static
- * copy here so the service layer does not depend on CUI; PNG stays on the
- * project's own decoder in core/png.c. */
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_GIF
-#define STBI_ONLY_BMP
-#define STBI_ONLY_TGA
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wsign-compare"
-#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
-#endif
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable: 4100 4996 4244 4456 4457)
-#endif
-#include "../../third_party/cui/third_party/stb_image.h"
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#endif
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
 
 #if defined(_WIN32)
 #  include <direct.h>
@@ -571,6 +546,10 @@ static int image_is_avif(const unsigned char *bytes, size_t len) {
 
 /* Basic SVG detection: optional UTF-8 BOM, XML declaration, comments/doctype
  * and whitespace before an `<svg` root element. */
+static int image_is_jpeg(const unsigned char *bytes, size_t len) {
+    return bytes && len >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff;
+}
+
 static int image_is_svg(const unsigned char *bytes, size_t len) {
     size_t i = 0, scan, limit;
     if (!bytes || len < 4) return 0;
@@ -613,7 +592,6 @@ static int image_is_svg(const unsigned char *bytes, size_t len) {
 
 static int image_probe_ok(const unsigned char *bytes, size_t len, double *w, double *h) {
     yamd_png_info info;
-    int iw = 0, ih = 0, comp = 0;
     if (!bytes || len == 0) return 0;
     if (image_is_png(bytes, len)) {
         if (yamd_png_probe(bytes, len, &info) != YAMD_PNG_OK) return 0;
@@ -622,37 +600,21 @@ static int image_probe_ok(const unsigned char *bytes, size_t len, double *w, dou
         *h = (double)info.height;
         return 1;
     }
-    if (image_is_webp(bytes, len) || image_is_avif(bytes, len))
-        return yamd_wic_probe(bytes, len, w, h);
+    if (image_is_webp(bytes, len)) return yamd_webp_probe(bytes, len, w, h);
+    if (image_is_avif(bytes, len)) return yamd_avif_probe(bytes, len, w, h);
     if (image_is_svg(bytes, len)) return yamd_svg_probe(bytes, len, w, h);
-    if (len > (size_t)INT_MAX) return 0;
-    if (!stbi_info_from_memory(bytes, (int)len, &iw, &ih, &comp)) return 0;
-    if (iw <= 0 || ih <= 0) return 0;
-    *w = (double)iw;
-    *h = (double)ih;
-    return 1;
+    if (image_is_jpeg(bytes, len)) return yamd_jpeg_probe(bytes, len, w, h);
+    return yamd_stb_probe(bytes, len, w, h);
 }
 
 static yamd_image *image_decode_pixels(const unsigned char *bytes, size_t len) {
-    yamd_image *image;
-    unsigned char *pixels;
-    int iw = 0, ih = 0, comp = 0;
-
+    if (!bytes || len == 0) return NULL;
     if (image_is_png(bytes, len)) return yamd_png_decode(bytes, len, NULL);
-    if (image_is_webp(bytes, len) || image_is_avif(bytes, len)) return yamd_wic_decode(bytes, len);
+    if (image_is_webp(bytes, len)) return yamd_webp_decode(bytes, len);
+    if (image_is_avif(bytes, len)) return yamd_avif_decode(bytes, len);
     if (image_is_svg(bytes, len)) return yamd_svg_decode(bytes, len);
-    if (!bytes || len == 0 || len > (size_t)INT_MAX) return NULL;
-    pixels = stbi_load_from_memory(bytes, (int)len, &iw, &ih, &comp, 4);
-    if (!pixels) return NULL;
-    image = (yamd_image *)calloc(1, sizeof *image);
-    if (!image) {
-        free(pixels);
-        return NULL;
-    }
-    image->width = (uint32_t)iw;
-    image->height = (uint32_t)ih;
-    image->pixels = pixels;
-    return image;
+    if (image_is_jpeg(bytes, len)) return yamd_jpeg_decode(bytes, len);
+    return yamd_stb_decode(bytes, len);
 }
 
 static int image_resolve(yamd_image_cache *cache, image_entry *e) {

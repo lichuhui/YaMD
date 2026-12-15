@@ -1,72 +1,25 @@
 #include "service/image_svg.h"
 
-#include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 
-/* nanosvg is a single-header C library (zlib licence, third_party/nanosvg).
- * Its parser mutates the input string, so callers hand it a private copy. */
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#pragma clang diagnostic ignored "-Wshadow"
-#pragma clang diagnostic ignored "-Wsign-compare"
-#pragma clang diagnostic ignored "-Wconversion"
-#pragma clang diagnostic ignored "-Wmissing-prototypes"
-#pragma clang diagnostic ignored "-Wc11-extensions"
-#pragma clang diagnostic ignored "-Wimplicit-fallthrough"
-#elif defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#pragma GCC diagnostic ignored "-Wshadow"
-#pragma GCC diagnostic ignored "-Wsign-compare"
-#pragma GCC diagnostic ignored "-Wconversion"
-#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
-#endif
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable: 4100 4201 4244 4702 4305 4456 4457 4459 4996)
-#endif
-#define NANOSVG_IMPLEMENTATION
-#include "../../third_party/nanosvg/nanosvg.h"
-#define NANOSVGRAST_IMPLEMENTATION
-#include "../../third_party/nanosvg/nanosvgrast.h"
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#endif
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#elif defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
+/* resvg 0.51.0, wrapped by third_party/resvg-capi (Apache-2.0 OR MIT).
+ * The wrapper parses the SVG with usvg and rasterizes with tiny-skia, returning
+ * straight RGBA (tiny-skia's premultiplied output is undone there). */
+extern int32_t yamd_resvg_size(const uint8_t *data, size_t len, float *width, float *height);
+extern int32_t yamd_resvg_render(const uint8_t *data, size_t len, uint32_t width, uint32_t height,
+                                 uint8_t *rgba);
 
 #define SVG_MAX_DIMENSION 4096
 #define SVG_MAX_PIXELS (16u * 1024u * 1024u)
 
-static NSVGimage *svg_parse_copy(const unsigned char *bytes, size_t len) {
-    char *copy;
-    NSVGimage *image;
-
-    if (!bytes || len == 0 || len > 4u * 1024u * 1024u) return NULL;
-    copy = (char *)malloc(len + 1);
-    if (!copy) return NULL;
-    memcpy(copy, bytes, len);
-    copy[len] = '\0';
-    image = nsvgParse(copy, "px", 96.0f);
-    free(copy);
-    return image;
-}
-
 int yamd_svg_probe(const unsigned char *bytes, size_t len, double *width, double *height) {
-    NSVGimage *image = svg_parse_copy(bytes, len);
-    float w, h;
+    float w = 0.0f, h = 0.0f;
 
-    if (!image) return 0;
-    w = image->width;
-    h = image->height;
-    nsvgDelete(image);
+    if (!bytes || len == 0 || len > 4u * 1024u * 1024u) return 0;
+    if (yamd_resvg_size(bytes, len, &w, &h) != 0) return 0;
     if (!(w > 0.0f) || !(h > 0.0f)) return 0;
-    if (w > SVG_MAX_DIMENSION || h > SVG_MAX_DIMENSION) return 0;
+    if (w > (float)SVG_MAX_DIMENSION || h > (float)SVG_MAX_DIMENSION) return 0;
     if ((double)w * (double)h > (double)SVG_MAX_PIXELS) return 0;
     if (width) *width = (double)w;
     if (height) *height = (double)h;
@@ -74,42 +27,31 @@ int yamd_svg_probe(const unsigned char *bytes, size_t len, double *width, double
 }
 
 yamd_image *yamd_svg_decode(const unsigned char *bytes, size_t len) {
-    NSVGimage *image;
-    NSVGrasterizer *rasterizer;
     yamd_image *out;
-    int w, h;
+    float fw = 0.0f, fh = 0.0f;
+    uint32_t w, h;
 
-    image = svg_parse_copy(bytes, len);
-    if (!image) return NULL;
-    w = (int)(image->width + 0.5f);
-    h = (int)(image->height + 0.5f);
-    if (w <= 0 || h <= 0 || w > SVG_MAX_DIMENSION || h > SVG_MAX_DIMENSION ||
-        (unsigned)w * (unsigned)h > SVG_MAX_PIXELS) {
-        nsvgDelete(image);
-        return NULL;
-    }
-    rasterizer = nsvgCreateRasterizer();
-    if (!rasterizer) {
-        nsvgDelete(image);
+    if (!bytes || len == 0 || len > 4u * 1024u * 1024u) return NULL;
+    if (yamd_resvg_size(bytes, len, &fw, &fh) != 0) return NULL;
+    if (!(fw > 0.0f) || !(fh > 0.0f)) return NULL;
+    w = (uint32_t)(fw + 0.5f);
+    h = (uint32_t)(fh + 0.5f);
+    if (w == 0 || h == 0 || w > SVG_MAX_DIMENSION || h > SVG_MAX_DIMENSION ||
+        (uint64_t)w * (uint64_t)h > SVG_MAX_PIXELS) {
         return NULL;
     }
     out = (yamd_image *)calloc(1, sizeof *out);
-    if (!out) {
-        nsvgDeleteRasterizer(rasterizer);
-        nsvgDelete(image);
-        return NULL;
-    }
-    out->pixels = (unsigned char *)calloc((size_t)w * (size_t)h * 4u, 1u);
+    if (!out) return NULL;
+    out->pixels = (unsigned char *)calloc((size_t)w * (size_t)h, 4u);
     if (!out->pixels) {
         free(out);
-        nsvgDeleteRasterizer(rasterizer);
-        nsvgDelete(image);
         return NULL;
     }
-    out->width = (uint32_t)w;
-    out->height = (uint32_t)h;
-    nsvgRasterize(rasterizer, image, 0.0f, 0.0f, 1.0f, out->pixels, w, h, w * 4);
-    nsvgDeleteRasterizer(rasterizer);
-    nsvgDelete(image);
+    out->width = w;
+    out->height = h;
+    if (yamd_resvg_render(bytes, len, w, h, out->pixels) != 0) {
+        yamd_image_free(out);
+        return NULL;
+    }
     return out;
 }

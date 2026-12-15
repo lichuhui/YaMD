@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4 完成；循环 5-11 开始**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令已落地；回车/退格规则表、缩进、任务开关等仍待做。
-> 最近更新：2026-12-15（第五十二轮：WebP、AVIF、SVG 解码与远程 SVG 徽章缓存）。
+> 最近更新：2026-12-15（第五十三轮：图片解码栈切换为 libwebp/libavif+dav1d/libjpeg-turbo/Wuffs/resvg）。
 
 ## 路线
 
@@ -35,6 +35,7 @@
 | 50 | 5-11 的开头 | 本地 PNG 图片加载接入阅读视图（相对路径按文档目录解析、头部定尺寸、解码出像素）；远程图片按 PNG 变体下载一次写入本地 `cache/images`，之后按本地文件读取、不再联网 | README 的四个徽章真正显示为彩色图片，第二次打开离线可用 |
 | 51 | 5-11 的开头 | 图片设置：`View` 菜单勾选 Remote images 开关远程下载、`Image cache folder...` 选缓存目录，配置文件 `config.jsonc` 支持注释/尾逗号/路径变量；解码增加 JPEG/GIF(首帧)/BMP/TGA | 可关闭远程图片、可把缓存放到自己的目录；常见图片格式都能显示 |
 | 52 | 5-11 的开头 | WebP 与 AVIF 走 Windows WIC（Microsoft Webp Decoder / HEIF Decoder）；SVG 基本图形与路径用 nanosvg 栅格化；远程 SVG/WebP 同样下载一次落地缓存 | 现代图片格式与 SVG 图形徽章能显示；远程徽章仍优先取 PNG 变体 |
+| 53 | 5-11 的开头 | 图片解码栈全部内置并三平台一致：libwebp 1.6.0（WebP）、libavif 1.4.2 + dav1d 1.5.5（AVIF）、libjpeg-turbo 3.2.1（JPEG）、Wuffs 0.3.6（PNG）、resvg 0.51.0（SVG）；第三方源码、版本、许可证与构建目标集中在 `third_party/`，各库单独静态编译并隔离警告 | 不再依赖 Windows WIC；Linux/macOS 也能读 WebP/AVIF/JPEG/PNG/SVG |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -128,7 +129,7 @@
 | TC-IMG-006 | 85 | **更多图片格式**。临时目录写 4×3 纯色 `(200,30,40)` 的 JPEG/BMP/TGA 与 1×1 GIF：每个格式 `image_size` 得头部尺寸、`pixels` 宽高正确且首尾像素在 JPEG 容差 24 内/其余精确为 `(200,30,40,255)`；远程 JPEG（伪造 fetcher）探测 4×3、解码像素、写入缓存，第二份缓存 fetch=0/cache_hits=1；扩展名为 `.png` 的 `<svg/>` 文本仍返回不可用 |
 | TC-CFG-001 | 42 | **设置读写**。默认 remote=1/cache_dir 空；`YAMD_CONFIG` 覆盖默认路径；带 `//`、`/* */`、尾逗号、嵌套未知键的 `config.jsonc` 读出 `remote_images=false` 与指定目录；保存再读回保持路径（含 Windows 反斜杠转义）；相对目录按配置目录解析；`%YAMD_TEST_CACHE%`、`$VAR`、`${VAR}` 展开；缺失文件保留默认，坏文案/尾随垃圾返回 0 并回退默认 |
 | TC-CFG-002 | 31 | **应用图片设置**。启动前写 `remote_images=false` 与 `cache_dir=cache-one`：`app_start` 后视图远程关闭、缓存实际目录为 cache-one；`TOGGLE_REMOTE_IMAGES` 后开关变 true、视图同步并写回配置且目录保留；设 `pending_cache_dir=cache-two` 后 `SET_CACHE_DIR` 使实际目录变 cache-two 并写回；再切换 false 持久化且目录不变；无待定目录时命令返回 0 |
-| TC-IMG-007 | 57 | **WebP/AVIF/SVG**。临时目录写入 libwebp 的 128×128 WebP（探测 128×128，首像素在 `(202,225,251)` 容差 20 内且 alpha 255）与 libavif 的 33×11 AVIF（首像素 `(255,25,0)` 容差 16）；内联 40×20 SVG 含红色 `<rect>` 与绿色 `<path>`（像素分别 `(200,30,40)` / `(0,255,0)`）；远程 SVG 经伪 fetcher 原地址请求、尺寸 30×10、背景像素正确，第二份缓存无 fetcher 命中 cache_hits=1；远程 WebP 原地址请求并解出 128×128；无尺寸空 `<svg>` 返回不可用 |
+| TC-IMG-007 | 65 | **WebP/AVIF/SVG**。临时目录写入 libwebp 的 128×128 WebP（探测 128×128，首像素在 `(202,225,251)` 容差 20 内且 alpha 255）与 libavif 的 33×11 AVIF（libavif 1.4.2 首像素 `(254,0,0)` 容差 8）；内联 40×20 SVG 含红色 `<rect>` 与绿色 `<path>`（像素分别 `(200,30,40)` / `(0,255,0)`），另有半透明红方块验证 resvg 输出已反预乘 `(255,0,0,128)`；远程 SVG 经伪 fetcher 原地址请求、尺寸 30×10、背景像素正确，第二份缓存无 fetcher 命中 cache_hits=1；远程 WebP 原地址请求并解出 128×128；无尺寸空 `<svg>` 返回不可用 |
 | TC-REN-004 | 10 | **选区在墨迹之下**。字体夹具（方块字形、整像素覆盖）渲染 `A A\n`：无选区时墨色像素 > 50 且没有任何选区色；选区覆盖第一个 `A` 后选区色像素 > 0、墨色像素总数与无选区时**完全相等**（242，旧代码只有 182）、选区色 bbox 内仍有墨色像素（旧代码 0）、高亮条之外仍是页面或字迹 |
 | TC-WYS-025 | 38 | **上下键按显示行**。折行段落里下键走到**同一段的下一显示行**（y 差正好一个行高、x 回到左边缘）；上键回到第 0 个字节；从长行中间下键，落点的 x 与原来相差不到**一个 em**（一字符 vs 一屏的差别）；两段等宽字符的文档里，从第 5 个字符下键落在第 5 个字符（**精确**，不靠字体）；**从第四段上键到第三段**（不是跳到首行），再上键到第二段；文档末尾下键不动（`return 1`）；点击（`hit`）之后的下一列就是点出来的那一列，不是上一次走动的目标列 |
 | TC-WYS-024 | 5 | **点击与光标互逆**。三篇文档、每个字节：光标位置点回去还是那个字节。一个点会被两个字节共享（折行丢掉的那个空格、空行），那时放宽为"差的字节全是空白、且回来的那个字节的光标正在点击处"——**放宽的部分也照样能被变异打红**（方向反、边界判据反、忘了页边距都会红） |
@@ -686,11 +687,11 @@ y"仍然是这一段——于点不动。改成**按行盒枚举**：在可见�
   整批一个撤销步），但**不跨顶层块**（跨列表项、跨引用内段落仍拒绝），链接命令仍要求选区在
   单个格子里。标题命令仍只作用于顶层段落/标题，引用或列表里的段落不改写。相邻嵌套定界符
   （如斜体里插粗体）没有专门处理，可能按 CommonMark 定界符规则被重新解释。
-- **图片格式**：PNG 用自研解码器；JPEG/GIF（仅首帧）/BMP/TGA 用 stb_image；WebP 与 AVIF 在
-  Windows 上经 WIC 的 Microsoft Webp / HEIF 解码器（依赖系统解码器，非 Windows 暂不可用）；SVG
-  用 nanosvg 只渲染基本图形与路径（不含文本、滤镜、脚本、外部引用），文本型 SVG 徽章只有背景
-  图形。远程徽章优先把 shields.io 与 GitHub Actions 地址改写为 PNG 变体；其他远程 SVG/WebP
-  也下载一次后按本地文件解码。首次打开含远程图片的文档会在排版线程同步下载（有超时与 4 MB
+- **图片格式**：PNG 用 Wuffs，JPEG 用 libjpeg-turbo（TurboJPEG），WebP 用 libwebp，
+  AVIF 用 libavif + dav1d，SVG 用 resvg（静态图形、路径、渐变、蒙版与滤镜；文本与嵌入位图
+  未启用），GIF（仅首帧）/BMP/TGA 用 stb_image。全部库静态链接，三平台同一套路径，不再依赖
+   Windows WIC。远程徽章优先把 shields.io 与 GitHub Actions 地址改写为 PNG 变体；其他远程
+  SVG/WebP 也下载一次后按本地文件解码。首次打开含远程图片的文档会在排版线程同步下载（有超时与 4 MB
   上限），之后命中本地缓存不再联网；缓存文件为 `cache/images/<hash>.img`，不设过期/淘汰。
   裸 `doc_view` 的远程开关默认关闭；应用层默认开启，可在 `View → Remote images` 或
   `config.jsonc` 关闭，缓存目录可在 `View → Image cache folder...` 或 `config.jsonc` 的
@@ -766,7 +767,7 @@ build/bin/yamd_tests --filter TC-CFG-002    # 31 条断言（应用启动加载�
 build/bin/yamd_tests --filter TC-IMG-007    # 57 条断言（WebP/AVIF/SVG 解码与远程 SVG/WebP 缓存）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 193 例 / 11515 断言
+build/bin/yamd_tests                        # 193 例 / 11523 断言
 cd build && ctest -E yamd_bench_gate        # 6/6
 python tools/mutate/mutate16.py       # 11 条，最后一条全红（显示模型）
 python tools/mutate/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
@@ -949,9 +950,9 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 
 | 门 | 结果 |
 |---|---|
-| `yamd_tests` | 193 例 / 11515 断言，0 失败 |
+| `yamd_tests` | 193 例 / 11523 断言，0 失败 |
 | CTest | 7/7（单独重跑通过；与 ASan 并行时 `yamd_bench_gate` 曾因负载波动失败一次） |
-| ASan | 193 例 / 11509（少 6 条读时钟判定），0 失败，无泄漏 |
+| ASan | 193 例 / 11517（少 6 条读时钟判定），0 失败，无泄漏 |
 | clang `-Werror` | 编译干净 |
 
 第四十九轮新增居中容器与图片 alt 占位（`yamd_layout_html_center_tag` / `yamd_layout_center_box` / `image_label_fallback`），新增 TC-LAY-015、TC-REN-005、TC-VIEW-003；`mutate33.py` 9 条全红；旧脚本 mutate8/mutate10 因新代码重复的 2 条模式已更新并全量扫描唯一命中；`yamd.exe` 已随全量构建重编。
@@ -973,3 +974,24 @@ ASan 这一轮抓到一处真的**释放顺序**问题：`yamd_doc_view` 在窗�
 里的 id。普通构建里它是堆损坏（`0xC0000374`，只在从 `build/` 目录跑时崩），ASan 直接
 指到 `yamd_ui_image_destroy`。三条用例的释放顺序已改（app 先、ui 后），并写进
 `tasks/lessons.md`——**视图在窗口上下文里持有资源，视图就要比上下文先死**。
+
+第五十三轮把图片解码栈从“自研 PNG + stb_image + Windows WIC + nanosvg”换成全部内置的静态库：`src/core/png.c` 的解码交给 Wuffs 0.3.6（33 字节的 `yamd_png_probe` 仍独立保留，用来满足“像素到达前就有尺寸”的契约）；`src/service/image_webp.c` 用 libwebp 1.6.0；`src/service/image_avif.c` 用 libavif 1.4.2 + dav1d 1.5.5；`src/service/image_jpeg.c` 用 libjpeg-turbo 3.2.1 的 TurboJPEG API；`src/service/image_svg.c` 改为 `third_party/resvg-capi` 的 resvg 0.51.0 静态库；GIF/BMP/TGA 仍在 stb_image 2.30 的独立静态库里。`image_wic.c/.h` 与 `third_party/nanosvg` 删除，Windows 不再链接 `windowscodecs`/`ole32` 作为图片解码路径。
+
+依赖组织：`third_party/THIRD_PARTY.md` 记录版本、许可证、裁剪范围与构建目标；`third_party/CMakeLists.txt` 为每个库建独立静态目标并用 `/w` 或 `-w` 隔离警告。dav1d 去掉平台汇编、关闭 ASM 后用 CMake 编译 8/16 bpc 两套模板；libjpeg-turbo 按上游要求用 `ExternalProject_Add`（`WITH_CRT_DLL=ON`，避免 `/MT` 与 `/MD` 混用）；resvg 用独立 Cargo workspace + vendored crates 离线构建，`resvg-capi` 只暴露 `yamd_resvg_size` / `yamd_resvg_render`，并把 tiny-skia 的预乘 RGBA 还原成直通 alpha。
+
+验证：MSVC Ninja 全量构建 0 警告；`yamd_tests` 193 例 / 11523 断言 0 失败；CTest 7/7；ASan 193 例 / 11517（少 6 条读时钟断言）0 失败、无泄漏；Clang `-Werror` 编译干净；Visual Studio 17 2022 多配置构建与测试通过（无 LNK4098）；`mutate37.py` 8 条全红。
+
+### 第五十三轮变异（TC-IMG-004/006/007）
+
+| 变异 | 结果 |
+|---|---|
+| PNG 坏过滤器映射成 zlib 错误 | 红（IMG-004：期望 FILTER） |
+| 跳过 PNG 结构检查 | 红（IMG-004：header-only 变成 CHUNK） |
+| 跳过 IHDR 探测 | 红（IMG-004：坏位深变成 TRUNCATED） |
+| WebP 探测条件反转 | 红（IMG-007：探测失败） |
+| WebP 成功解码被判失败 | 红（IMG-007：像素失败） |
+| AVIF RGB 目标深度改 16 | 红（IMG-007：转换失败） |
+| JPEG 改走 stb（JPEG 分支未编译） | 红（IMG-006：JPEG 不可用） |
+| resvg 输出不反预乘 | 红（IMG-007：半透明红 128,0,0,128） |
+
+> 第五十三轮起，上表之外的旧 `mutate36` 仍保留为第五十二轮 WIC/nanosvg 实现的历史记录；当前代码的变异入口是 `mutate37.py`。
