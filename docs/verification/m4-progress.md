@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1、2、4 完成；循环 5-11 开始**——
 > 显示模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标/选区/剪贴板、标记展开、
 > 样式内输入与行内/标题命令已落地；回车/退格规则表、缩进、任务开关等仍待做。
-> 最近更新：2026-12-15（第四十六轮：跨格选区批量格式化）。
+> 最近更新：2026-12-15（第四十七轮：选区高亮盖住文字——先垫底色再画字形；TC-SHELL-025 复盘）。
 
 ## 路线
 
@@ -29,6 +29,7 @@
 | 44 | 5-11 的开头 | 表格单元格内的行内样式命令：加粗/斜体/行内代码在单元格文本上包裹与取消，选区仍留在文字上、可再按取消；跨单元格的选区拒绝改写；单元格内光标在已有样式内也能取消；标题命令不改表格 | 表格里也能选中文字加粗、斜体、行内代码 |
 | 45 | 5-11 的开头 | 删除线（Alt+Shift+5 / Mac Ctrl+Shift+`）与链接（Ctrl+K）命令，Format 菜单加 Strikethrough/Link；渲染态删除线穿过字身上方、链接下划线在基线下方（都用 run 自身的墨色） | 能加删除线、一键把选中文字变成链接 |
 | 46 | 5-11 的开头 | 跨格选区批量格式化：选区跨多个表格单元格时逐格包裹/取消（管线和分隔行不动），混合态一次统一成带样式，选区与方向按编辑映射回来，整批一个撤销步 | 表格里选中几格文字能一次加粗/斜体/删除线/行内代码 |
+| 47 | 5-11 的开头 | 渲染态选区高亮改到字形之下：先按同一套字素步进填高亮条，再画字形；选中文字不再被蓝条盖住；新增带真实字体的渲染回归 TC-REN-004 | 选中文字后字还看得见 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -40,6 +41,7 @@
 | `core/format` + `shell`（样式内输入与行内/标题命令） | **命令改的是源码，树的回答才算数**：`yamd_format_toggle_inline` 用与视图相同的 Typora 选项解析（`defer_inlines`，只解析光标所在块），在叶子块（段落/标题，可嵌套在列表、引用里）中按后序找最内层同类型节点；在内就删标记（内容范围取自子节点首尾，行内代码取反引号串并按 CommonMark 规则还原两侧各一个空格；嵌套 `***` 与 `__` 都对），不在就包标记（选区留在被包住的文字上，一次事务记好 undo 的锚点与光标），无选区则插入空对并把光标放在两半之间。空对 `****` 不是节点（CommonMark 不解析空强调），所以再按一次时由源码按**精确的连续长度**认出（粗体 2、斜体 1）再删。行内代码围栏取内容中最长反引号串 +1，内容首尾是反引号或空格时两侧各补一个空格。`yamd_format_heading` 只对当前段落/标题块改写 `[start, content_start)` 的前缀（`#`×n + 空格；0 为删），光标/选区按标记长度差映射，同级别再按是幂等，代码块等非段落块不动。`k_shortcuts` 加 Ctrl+B / Ctrl+I / Ctrl+Shift+` / Ctrl+0..6，菜单栏加 Format（Bold/Italic/Inline Code/Heading 1-6/Paragraph）。**样式内输入**由节点范围天然保证（新字节落在节点内部，重新解析后仍被同一节点包住，run 的样式位不变），这轮用 TC-WYS-030 把它钉住：中间、内容起点、内容末尾、选区替换、空对首字符、样式外都断言，标记字节不变。**表格单元格**也是叶子块（`TABLE_CELL`）：它的内联同样延迟，`ensure_inlines(leaf)` 走 `md_parse_leaf_inlines` 就能解析；单元格的 `start/end` 是去掉两侧空白的源码范围。**跨格选区批量格式化**（第四十六轮）：非折叠选区落在表格顶层块里时走 `fmt_toggle_cells`——递归收集选区碰到的 `TABLE_CELL`，每格取选区与单元格文本范围的交（夹到单元格边界，竖线与格间空格从不进入），各格独立包裹/取消；如果所有格子都已在该样式里就全部去标记，否则只给未带样式的格子包标记（混合态按一次统一成带样式）；从右到左改源码以保住前面格子的原始偏移，整批一个事务（一次撤销）；选区两端与方向按每格的偏移映射回来（包裹时端点停在标记内侧，取消时用删除映射）。选区在表格外时仍须落在一个叶子块内（`a >= leaf->start && b <= leaf->end`） |
 | `md`（表格的延迟解析） | 表格的文字在**单元格**里，而延迟内联解析是按"块"请求的：`yamd_md_ensure_inlines(doc, table)` 走的是 `md_walk_inlines`，它从表格开始走**行**，走不到单元格的文字（单元格自己是 pending，没有子节点）。于是从第 26 轮（`defer_inlines`）起，**渲染态里的表格一直是空的**——布局的表格用例自己先 ensure 了，所以没有一条用例发现。现在 `ensure_inlines` 认出表格这个形状 |
 | `doc_view`（光标的一步） | `yamd_doc_view_step`：run 内部一步是一个字素，**跨过两个 run 之间的字节时直接到下一个 run 的边缘**——那些字节是渲染态隐藏的标记（`**`、`#`、表格的 `|`）。原来左右键走的是源码字节，表格里过一个竖线要按四次。源码视图不变：那里的每个字节都可见，本来就该一字节一步 |
+| `render`（选区在墨迹之下） | 一次 run 的绘制拆成两遍：`ren_fill_selection` 只按与字形相同的字素前进量算出选中区间并先用选区色填出高亮条，`ren_draw_glyphs` 再在它上面画字形（删除线/链接下划线最后画）。旧实现在**同一个循环里**遇到选中段开始时记下 `span_x`，离开选中段（或循环结束）时才 `ren_fill`——那时段内字形已经画完，不透明的高亮条把选中文字整个盖掉了（无字体时看不出，所以之前的用例没抓住）。无选区时跳过第一遍，只有一遍遍历 |
 | `shell` + `render`（选区） | 选区就是文档的 `caret`/`anchor`：`yamd_doc_selection` 给出有序范围，`yamd_doc_extend` 只动活跃端（Shift+方向键），其余移动把锚点塌到光标（`app.c` 在 `is_move` 出口统一处理；编辑键不在其中，否则 Shift+Enter 会留下旧锚点）。输入/退格/Delete 替换选区用的是文档层已有的范围语义（`yamd_doc_delete` 是退格的镜像，带 Delete 合并）。**高亮在墨迹之下**：源视图先画矩形再画字（`cui_measure_text` 量，空行给一个空格的宽度，换行在选区内也算）；渲染态在 `ren_run_text` 里按选中字素合并成一条矩形再画字形，用的颜色是 `YAMD_THEME_SELECTION_BACKGROUND`。鼠标：CUI 的 `clicked` 在**松手**时来、`pressed` 在按住时为真，所以按下两端落同一字节、按住移动只动光标端、松手没拖动才算点击（双击选词 = `yamd_doc_word_at`，词 = ASCII 字母数字下划线与所有非 ASCII 码点，空白与标点各成一段）。无字体时渲染也要能高亮：`ren_run_text` 不再在 `!fonts` 时整段返回 |
 | `shell` + `app`（剪贴板） | Copy/Cut 把选中的字节交给 `yamd_ui_clipboard_set`，Cut 随后用 `yamd_doc_backspace` 删掉选区（光标落到选区起点）；Paste 从 `yamd_ui_clipboard` 取文本，按**文档自己的 EOL** 规范化换行（CRLF 与孤立的 CR 都算一个换行，写成 LF/CRLF/CR），再 `yamd_doc_insert`（有选区就替换、没有就插在光标处）。坏 UTF-8 被拒并给出 `message`，空剪贴板什么也不做也不标脏。`yamd_app` 记住最近一帧的 `yamd_ui *`（借用的），因为命令在帧结束、窗口还在时由 `main` 执行。适配器：窗口上下文转发 `cui_set_clipboard_text` / `cui_get_clipboard_text`，**无头上下文没有平台钩子**，所以内置一份自己的剪贴板文本给交互用例。Ctrl+C/X/V 加进 `k_shortcuts`（走 `yamd_ui_key_filter` 放行给 CUI，画布看不见它们）；Edit 菜单的 Cut/Copy 按有无选区置灰，Paste 按剪贴板是否为空置灰 |
 | `third_party/cui`（Win32 剪贴板钩子） | CUI 的公开剪贴板 API 本来就接平台：Win32/Cocoa/GLFW/SDL/X11/Wayland 各自提供真实钩子，`cui_app.c` 只在没有钩子时（无头上下文、Android/iOS）退回进程内缓存。Win32 钩子这轮补了三处：**写 CF_UNICODETEXT 时把所有换行（LF、CR、CRLF）写成 CRLF**（其他应用只认 CRLF 为换行）；**读的时候只把 CRLF 归一成 LF**（原来无条件删掉所有 `\r`，把孤立的 CR 当垃圾扔了）；`OpenClipboard` 被其他进程短暂占用时重试 10 次（每次等 10 ms），不再立刻放弃。Cocoa/GLFW/SDL/X11/Wayland 本来就是真剪贴板，未改 |
@@ -108,6 +110,7 @@
 | TC-WYS-034 | 74 | **删除线与链接命令**。选区 "word" + Alt+Shift+5：`a ~~word~~ b`、选区留在 4..8、排版 run 带 STRIKE 且 `src_start/src_end` 4..8；再按回到原文、选区 2..6。光标处无选区按两次得到 `x~~~~y`（光标 3）再删回 `xy`；光标在 `~~word~~` 中间按一次去标记得 `word`、光标 2。选区 "word" + Ctrl+K：`a [word]() b`、无选区、光标 9（圆括号之间）、标脏、run 带 LINK 且 3..7；接着输入 `https://x` 落到地址里（`a [word](https://x) b`、光标 18）。无选区在 `a|b` 按 Ctrl+K 得 `a[]()b` 光标 2，输入 `T` 得 `a[T]()b` 光标 3 且 T 带 LINK；已有链接 `[word](url)` 光标在 label 里按 Ctrl+K 文档不变、`modified == 0`、选区 7..10（地址），空地址 `[word]()` 则坍缩成光标 7。表格里 `c` 格按删除线/链接各自包裹与取消，链接光标落在格内圆括号间（26） |
 | TC-REN-003 | 15 | **装饰线**。无字体、开字形绘制：普通文字 `A` 零墨（装饰线不漏到普通字）；`~~A~~` 有墨、高不超过 1、宽至少 6、y 在 8..16（基线上方）、颜色是 `TEXT`；`[A](url)` 有墨、高不超过 1、宽至少 6、y 在 15..22（基线下方）且严格低于删除线、颜色是 `LINK` |
 | TC-WYS-032 | 51 | **标题命令**。两段 `Title\n\nBody\n`，光标在 Title 内按 Ctrl+1：`# Title`、光标 +2；Ctrl+2：`## Title`、光标 +1；同级别再按 Ctrl+2 文本与光标都不变（命令仍返回成功）；Ctrl+3/4/5/6 依次改成对应级别并把光标按标记长度差移动（6/7/8/9）；Ctrl+0 回到段落（光标 2），再按 Ctrl+0 不变；光标在第二段 Body 里按 Ctrl+1 只改第二段（`Title\n\n# Body`），第一段不动；光标在块首（0）按 Ctrl+2 标记插在前面、光标在正文首字节（3）；代码块里按 Ctrl+1 / Ctrl+0 文档不动，光标仍 5 |
+| TC-REN-004 | 10 | **选区在墨迹之下**。字体夹具（方块字形、整像素覆盖）渲染 `A A\n`：无选区时墨色像素 > 50 且没有任何选区色；选区覆盖第一个 `A` 后选区色像素 > 0、墨色像素总数与无选区时**完全相等**（242，旧代码只有 182）、选区色 bbox 内仍有墨色像素（旧代码 0）、高亮条之外仍是页面或字迹 |
 | TC-WYS-025 | 38 | **上下键按显示行**。折行段落里下键走到**同一段的下一显示行**（y 差正好一个行高、x 回到左边缘）；上键回到第 0 个字节；从长行中间下键，落点的 x 与原来相差不到**一个 em**（一字符 vs 一屏的差别）；两段等宽字符的文档里，从第 5 个字符下键落在第 5 个字符（**精确**，不靠字体）；**从第四段上键到第三段**（不是跳到首行），再上键到第二段；文档末尾下键不动（`return 1`）；点击（`hit`）之后的下一列就是点出来的那一列，不是上一次走动的目标列 |
 | TC-WYS-024 | 5 | **点击与光标互逆**。三篇文档、每个字节：光标位置点回去还是那个字节。一个点会被两个字节共享（折行丢掉的那个空格、空行），那时放宽为"差的字节全是空白、且回来的那个字节的光标正在点击处"——**放宽的部分也照样能被变异打红**（方向反、边界判据反、忘了页边距都会红） |
 
@@ -204,6 +207,20 @@ TC-WYS-020..023 与打开时的光标（第三十轮，11 条变异全部命中�
 `a `code` b` 的代码段有 6 字节、`ticks` 是 1，`6 >= 3` 仍成立，切分照旧。改成
 `>= ticks * 2 + 100` 才让分支真的不成立。**变异要算清楚它是否让被测分支改变走向**，
 "看起来更严"不算。
+
+## TC-SHELL-025 失败复盘（第四十七轮）
+
+**现象**：第四十六轮跑全量时 `yamd_tests` 只有 TC-SHELL-025 失败（11/19 检查），ASan 与 CTest 因此连带红。失败点从 `os_clip_get` 返回 0 开始，后续 `os_clip_set` 也返回 0，最后粘贴得到空串。
+
+**机制**：TC-SHELL-025 用隐藏真窗口驱动 Win32 剪贴板钩子，测试自己也直接调 `OpenClipboard(NULL)` / `SetClipboardData(CF_UNICODETEXT)` / `GetClipboardData` 读写**系统剪贴板**（绕开被测 CUI 钩子，避免自证）。Win32 剪贴板是整机单例：任何窗口用 `OpenClipboard` 打开后、在 `CloseClipboard` 之前，其他进程的 `OpenClipboard` 都会失败（`ERROR_ACCESS_DENIED`）。测试辅助与 CUI 的 `cui__win32_open_clip` 都只重试 10 次 × 10 ms = 100 ms；超过这个窗口的占用就让读写全失败。用例断言的是 OS 里真实内容（复制写 CRLF、读取归一 CRLF、外部覆盖后粘贴看到新内容），所以剪贴板一不可用，整条链路都红。
+
+**排查**：失败期间在 PowerShell 里 `Set-Clipboard` 也报 “Requested Clipboard operation did not succeed”，说明不是 YaMD 的钩子或测试逻辑的问题；系统一处占用（剪贴板历史/同步或某个持有剪贴板的程序）持续了几十分钟。之后用 Python `ctypes` 调 `OpenClipboard(NULL)` 返回 1、`GetOpenClipboardWindow()` 为 NULL，再单独跑 TC-SHELL-025 得到 19/19 通过；全量回到 184 例 / 11131 断言 0 失败，CTest 6/7（只剩本地一直红的 `yamd_bench_gate`）。**结论：环境性的系统剪贴板占用/不可用，不是第四十五/四十六轮改动引入的回归。** 下次遇到先看 `OpenClipboard` 的 `GetLastError` 与 `GetOpenClipboardWindow` 的属主进程；测试辅助的 100 ms 重试窗口是已知边界（占用更久时可以选择加长重试或跳过并记 note，当前没有改断言把它刷绿）。
+
+## 第四十七轮的两处发现
+
+**选区"先填后画"必须是两遍，不能在同一次遍历里补画。** `ren_fill` 是不透明覆盖（`sel` alpha 255）：旧代码在第一遍画字形循环中遇到选中段起点只记 `span_x`，等走到未选中字素（或循环结束）才 `ren_fill(span_x, pen - span_x)`——此时段内字形早已画在画布上，色块正好把它们盖住，于是选中一段文字后只剩一条蓝条（截图里就是第二行整段看不见）。改成 `ren_fill_selection` 先只走位置、填完所有选中条，再由 `ren_draw_glyphs` 画字形，删除线/链接下划线仍在字形之后；无选区时第一遍直接跳过。字形绘制与高亮条共用同一份字素推进量，所以条的左右边缘仍精确落在被选中的字素上。
+
+**原来的"墨迹仍在"断言被光标骗过了。** TC-WYS-028 在无头 app 里跑，而 `yamd_app_init` 不调用 `yamd_app_load_fonts`——没有字体链时 `ren_run_text` 根本不画字形，选中区域内 `p == ink` 的像素其实只有选区端点上的 2pt 光标。于是高亮盖字时它依然绿。新的 TC-REN-004 在 `suite_render` 里用字体夹具 + `render_one_selected` 直接设 `options.sel_start/sel_end`：同一行 `A A` 有无选区时墨色像素数必须相等（242 vs 旧代码 182），且选区色像素的 bbox 内必须有墨色像素（旧代码 0）。`mutate31` 的 `fillsafterink`（把两次调用换序）在 TC-REN-004 上打红，`nofill`（不填选区）也打红，`baroverrun`（高亮条多伸 8px）在 TC-WYS-028 上打红。
 
 ## 第四十六轮的三处发现
 
@@ -622,9 +639,10 @@ build/bin/yamd_tests --filter TC-WYS-033    # 50 条断言（表格单元格内�
 build/bin/yamd_tests --filter TC-WYS-034    # 74 条断言（删除线与链接命令）
 build/bin/yamd_tests --filter TC-WYS-035    # 88 条断言（跨格选区批量格式化）
 build/bin/yamd_tests --filter TC-REN-003    # 15 条断言（装饰线：删除线/链接下划线）
+build/bin/yamd_tests --filter TC-REN-004    # 10 条断言（选区在墨迹之下：选中文字不被高亮盖住）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
 build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
-build/bin/yamd_tests                        # 183 例 / 11121 断言
+build/bin/yamd_tests                        # 184 例 / 11131 断言
 cd build && ctest -E yamd_bench_gate        # 6/6
 python tools/mutate/mutate16.py       # 11 条，最后一条全红（显示模型）
 python tools/mutate/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
@@ -641,9 +659,10 @@ python tools/mutate/mutate27.py       # 15 条，最后一条全红（行内与�
 python tools/mutate/mutate28.py       # 3 条，表格单元格内的样式命令
 python tools/mutate/mutate29.py       # 12 条，删除线与链接命令、装饰线
 python tools/mutate/mutate30.py       # 8 条，跨格选区批量格式化
+python tools/mutate/mutate31.py       # 3 条，选区高亮在墨迹之下
 ```
 
-变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate30.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
+变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate31.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
 
 TC-WYS-034、TC-REN-003（第四十五轮，12 条变异全部命中）：`mutate29.py`
 
@@ -750,14 +769,14 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 | 展示标记不用灰字 | 红（029：颜色） |
 | 左移不进入前一个 run 的末尾 | 红（029：2 → 2 而不是 1） |
 
-四道门（2026-12-15，第四十六轮结束）：
+四道门（2026-12-15，第四十七轮结束）：
 
 | 门 | 结果 |
 |---|---|
-| `yamd_tests` | 183 例 / 11121 断言，仅 TC-SHELL-025 失败（本机系统剪贴板此刻不可用：`OpenClipboard` 失败，系统自带的剪贴板命令也报错，与本轮无关；其余 182 例全绿，TC-WYS-035 88 条全过） |
-| CTest | 5/7（`yamd_tests` 因上述剪贴板环境失败；`yamd_bench_gate` 本地一直红，未改基线） |
-| ASan | 183 例 / 11115（少 6 条读时钟判定），仅 TC-SHELL-025 因同一系统剪贴板环境失败，无内存错误/泄漏；TC-WYS-035 全过 |
-| clang `-Werror` | 编译干净（clang -O0 测试构建的 TC-LAY-014 首帧 382 ms 超预算，属未优化构建的计时差异） |
+| `yamd_tests` | 184 例 / 11131 断言，0 失败（TC-LAY-014 / TC-LAY-013 的本机结果随负载浮动；TC-SHELL-025 已恢复 19/19） |
+| CTest | 6/7（只有 `yamd_bench_gate` 本地一直红，未改基线） |
+| ASan | 184 例 / 11125（少 6 条读时钟判定），0 失败，无泄漏 |
+| clang `-Werror` | 编译干净（clang -O0 测试构建的 TC-LAY-014 首帧约 382 ms 超预算，属未优化构建的计时差异） |
 
 第四十轮只动了工具与 TC-WYS-022 的一条断言（检查数不变）：全套 176 例 / 10720 断言 0 失败；clang `-Werror` 干净；ASan 跑 TC-WYS-022 通过；13 套变异 113 条全部命中。
 第四十一轮只动了工具：13 个迁移脚本各抽一条编译并跑出红、apply/restore 冒烟通过，迁移期间源码已全部还原并重建。
@@ -765,6 +784,9 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 第四十四轮补上表格单元格叶子与单叶子块选区检查，新增 TC-WYS-033：3 条变异全红（`mutate28.py`）。
 第四十五轮新增删除线/链接命令与装饰线绘制，新增 TC-WYS-034、TC-REN-003：12 条变异全红（`mutate29.py`）。
 第四十六轮新增跨格选区批量格式化（`fmt_toggle_cells` / 可选事务的 `fmt_wrap`/`fmt_unwrap`），新增 TC-WYS-035（88 条）并更新 TC-WYS-033（50 条）；8 条变异全红（`mutate30.py`），mutate28 第三条改为 `neverunwrap` 也全红；顺手修复 mutate27 因第四十五/四十六轮改动失效的 3 条模式（`emptywant1`、`noboldkey`、`nocodeshift`），15 条重跑全红。
+第四十七轮修复渲染态选区高亮盖住字形（拆两遍绘制），新增 TC-REN-004（10 条）；`mutate31.py` 3 条全红（换序复现旧 bug、去掉填充、高亮条越界）；同时修复 `mutate18/24/25` 因快捷键表与选区绘制重构失效的 5 条模式并全量重跑（10/20/11 条全红），全量扫描所有 `mutate14`–`mutate31` 模式均唯一命中。TC-SHELL-025 经复查为系统剪贴板临时被占用，恢复后 19/19 通过。
+
+> 第四十七轮复查：TC-SHELL-025 在系统剪贴板恢复后 19/19 通过；全量 184 例 / 11131 断言 0 失败，CTest 6/7（只剩 `yamd_bench_gate`），确认上轮失败是系统剪贴板被占用/暂不可用。
 
 ASan 这一轮抓到一处真的**释放顺序**问题：`yamd_doc_view` 在窗口上下文里持有一张图片，
 用例先 `yamd_ui_destroy` 再 `yamd_app_free`，于是 `view->image` 是一个已经释放的上下文

@@ -88,35 +88,29 @@ static void ren_run_selection(const render_ctx *ctx, const yamd_box *run, size_t
     }
 }
 
-static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double ay,
-                         yamd_theme_place place) {
+/* The selection background, painted before any ink of the run reaches the
+ * canvas. It walks the same grapheme advances as the glyph loop below so a bar
+ * starts and ends exactly at the selected glyphs; adjacent selected glyphs
+ * become one bar, not one per character. It has to be a separate pass: filling
+ * a span when the walk leaves it would paint over the glyphs drawn while the
+ * walk was inside it. */
+static void ren_fill_selection(render_ctx *ctx, const yamd_box *run, double ax, double ay,
+                               size_t len, size_t ts, size_t te, yamd_rgba sel) {
     const char *text = run->text;
-    size_t len, at = 0, ts = 0, te = 0;
-    double pen = ax;
     double size = run->size > 0.0 ? run->size : run->h;
-    double baseline = ay + run->baseline;
-    yamd_rgba ink = yamd_theme_foreground(ctx->theme, run, place);
-    yamd_rgba sel = yamd_theme_color(ctx->theme, YAMD_THEME_SELECTION_BACKGROUND);
+    double pen = ax, span_x = 0.0;
+    size_t at = 0;
     int in_span = 0;
-    double span_x = 0.0;
 
-    if (!text || size <= 0.0) return;
-    len = strlen(text);
-    ren_run_selection(ctx, run, len, &ts, &te);
     while (at < len) {
         uint32_t cp = 0;
         int bytes = yamd_utf8_decode(text, len, at, &cp);
         size_t next;
-        const yamd_face *face = NULL;
-        uint32_t gid = 0;
         int picked;
-
         if (bytes <= 0) bytes = 1;
         next = yamd_grapheme_next(text, len, at);
         if (next <= at) next = at + (size_t)bytes;
-        /* The selection first, so the ink goes on top of it. Adjacent selected
-         * glyphs become one bar, not one per character. */
-        picked = te > ts && at < te && next > ts;
+        picked = at < te && next > ts;
         if (picked && !in_span) {
             in_span = 1;
             span_x = pen;
@@ -124,6 +118,29 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
             ren_fill(ctx, span_x, ay, pen - span_x, run->h, sel);
             in_span = 0;
         }
+        pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);
+        at = next;
+    }
+    if (in_span) ren_fill(ctx, span_x, ay, pen - span_x, run->h, sel);
+}
+
+/* Draws the run's glyphs and returns where the pen ended. */
+static double ren_draw_glyphs(render_ctx *ctx, const yamd_box *run, double ax,
+                              double baseline, double size, yamd_rgba ink) {
+    const char *text = run->text;
+    size_t len = strlen(text), at = 0;
+    double pen = ax;
+
+    while (at < len) {
+        uint32_t cp = 0;
+        int bytes = yamd_utf8_decode(text, len, at, &cp);
+        size_t next;
+        const yamd_face *face = NULL;
+        uint32_t gid = 0;
+
+        if (bytes <= 0) bytes = 1;
+        next = yamd_grapheme_next(text, len, at);
+        if (next <= at) next = at + (size_t)bytes;
         if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face) {
             const yamd_bitmap *bmp = NULL;
             yamd_bitmap coverage;
@@ -159,7 +176,25 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);
         at = next;
     }
-    if (in_span) ren_fill(ctx, span_x, ay, pen - span_x, run->h, sel);
+    return pen;
+}
+
+static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double ay,
+                         yamd_theme_place place) {
+    const char *text = run->text;
+    size_t len, ts = 0, te = 0;
+    double pen;
+    double size = run->size > 0.0 ? run->size : run->h;
+    double baseline = ay + run->baseline;
+    yamd_rgba ink = yamd_theme_foreground(ctx->theme, run, place);
+    yamd_rgba sel = yamd_theme_color(ctx->theme, YAMD_THEME_SELECTION_BACKGROUND);
+
+    if (!text || size <= 0.0) return;
+    len = strlen(text);
+    ren_run_selection(ctx, run, len, &ts, &te);
+    /* The highlight goes down first, then the glyphs on top of it. */
+    if (te > ts) ren_fill_selection(ctx, run, ax, ay, len, ts, te, sel);
+    pen = ren_draw_glyphs(ctx, run, ax, baseline, size, ink);
     if (pen > ax) {
         double w = pen - ax;
         if (run->style & YAMD_FONT_STRIKE)

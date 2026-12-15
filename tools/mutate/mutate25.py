@@ -81,7 +81,7 @@ MUTATIONS = [
     (
         "nocopykey",
         SHELL,
-        "    { 0, CUI_KEY_C, YAMD_CMD_COPY },\n",
+        "    { CUI_MOD_PRIMARY, CUI_KEY_C, YAMD_CMD_COPY },\n",
         "",
         "TC-SHELL-024",
         "Ctrl+C is not an accelerator: the canvas keeps it",
@@ -89,10 +89,8 @@ MUTATIONS = [
     (
         "capturekeys",
         SHELL,
-        "        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].shift == (ev->shift != 0))\n"
-        "            return 0;",
-        "        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].shift == (ev->shift != 0))\n"
-        "            return 1;",
+        "        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 0;",
+        "        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 1;",
         "TC-SHELL-024",
         "the accelerator filter lets the capture eat Ctrl+C anyway",
     ),

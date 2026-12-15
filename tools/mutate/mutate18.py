@@ -35,16 +35,20 @@ MUTATIONS = [
     (
         "filterall",
         SHELL,
-        "    if (!ev || ev->kind != YAMD_UI_EVENT_KEY || !(ev->ctrl || ev->super) || ev->alt) return 1;",
-        "    if (!ev || ev->kind != YAMD_UI_EVENT_KEY || !(ev->ctrl || ev->super) || ev->alt) return 0;",
+        "        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 0;\n"
+        "    }\n"
+        "    return 1;",
+        "        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 0;\n"
+        "    }\n"
+        "    return 0;",
         "TC-SHELL-013",
         "every key is handed back to CUI, so the editor never gets one",
     ),
     (
         "noslash",
         SHELL,
-        "    { 0, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE }",
-        "    { 0, CUI_KEY_PERIOD, YAMD_CMD_SOURCE_MODE }",
+        "    { CUI_MOD_PRIMARY, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE }",
+        "    { CUI_MOD_PRIMARY, CUI_KEY_PERIOD, YAMD_CMD_SOURCE_MODE }",
         "TC-SHELL-013",
         "Ctrl+/ is not an accelerator: the menu label is the only place it exists",
     ),

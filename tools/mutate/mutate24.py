@@ -46,7 +46,7 @@ MUTATIONS = [
     (
         "nopick",
         RENDER,
-        "        picked = te > ts && at < te && next > ts;",
+        "        picked = at < te && next > ts;",
         "        picked = 0;",
         "TC-WYS-028",
         "no glyph is picked for the highlight",

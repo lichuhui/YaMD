@@ -108,6 +108,29 @@ static int render_one(const char *markdown, double width, yamd_theme_kind kind,
     return 0;
 }
 
+/* The same, with the selection [sel_start, sel_end) set: the renderer paints
+ * the highlight behind the selected run's glyphs. */
+static int render_one_selected(const char *markdown, double width, yamd_theme_kind kind,
+                               const yamd_font_chain *fonts, size_t sel_start, size_t sel_end,
+                               yamd_box **column, yamd_canvas *canvas, yamd_theme *theme) {
+    yamd_render_options options;
+
+    yamd_theme_init(theme, kind);
+    if (yamd_canvas_init(canvas, (int)width, 200) != 0) return -1;
+    *column = render_layout(markdown, width, fonts);
+    if (!*column) {
+        yamd_canvas_free(canvas);
+        return -1;
+    }
+    yamd_render_options_init(&options);
+    options.draw_text = 1;
+    options.width = width;
+    options.sel_start = sel_start;
+    options.sel_end = sel_end;
+    if (yamd_render_draw(theme, *column, fonts, &options, canvas) != 0) return -1;
+    return 0;
+}
+
 /* A decoded picture and its bytes, for the two image callbacks. The size comes
  * from the header (the layout's contract) and the pixels from a decode that
  * happens once, on first use. */
@@ -706,13 +729,105 @@ static void case_render_rules(void) {
     yamd_canvas_free(&canvas);
 }
 
+/* TC-REN-004: the selection is painted underneath the ink. With a real glyph
+ * face, the selected run's glyph pixels must survive the highlight: the plain
+ * document and the one with the first "A" selected have the same number of
+ * text-coloured pixels, and some of them lie inside the highlight rectangle.
+ * The old order filled the bar after drawing its glyphs, so the bar replaced
+ * the selected text with a blank blue rectangle. */
+static void case_render_selection_under_ink(void) {
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    yamd_face *face = NULL;
+    yamd_face_status status = YAMD_FACE_OK;
+    yamd_font_chain *chain = NULL;
+    yamd_theme theme;
+    yamd_box *column = NULL;
+    yamd_canvas canvas;
+    yamd_rgba page, ink, sel;
+    int ink_plain, ink_selected, sel_pixels, ink_in_bar = 0;
+    int x, y, sx0, sy0, sx1, sy1;
+
+    if (font_fixture_build("Yamd Fixture", font_fixture_latin_glyphs, font_fixture_latin_count, 0,
+                           &bytes, &len) != 0) {
+        yamd_test_note("could not build the fixture face");
+        return;
+    }
+    if (yamd_face_load_memory(bytes, len, &face, &status) != 0 || !face) {
+        free(bytes);
+        return;
+    }
+    chain = yamd_font_chain_new();
+    YAMD_CHECK(chain != NULL);
+    if (!chain) {
+        yamd_face_free(face);
+        free(bytes);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+
+    YAMD_CHECK_INT(render_one("A A\n", 240.0, YAMD_THEME_LIGHT, chain, 1, &column, &canvas, &theme),
+                   0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    ink = yamd_theme_color(&theme, YAMD_THEME_TEXT);
+    if (column) {
+        ink_plain = count_color(&canvas, 0, 0, canvas.width, canvas.height, ink);
+        YAMD_CHECK(ink_plain > 50);
+        YAMD_CHECK(count_color(&canvas, 0, 0, canvas.width, canvas.height,
+                               yamd_theme_color(&theme, YAMD_THEME_SELECTION_BACKGROUND)) == 0);
+        yamd_box_free(column);
+        column = NULL;
+    } else {
+        ink_plain = 0;
+    }
+    yamd_canvas_free(&canvas);
+
+    YAMD_CHECK_INT(render_one_selected("A A\n", 240.0, YAMD_THEME_LIGHT, chain, 0, 1, &column,
+                                       &canvas, &theme),
+                   0);
+    sel = yamd_theme_color(&theme, YAMD_THEME_SELECTION_BACKGROUND);
+    sel_pixels = count_color(&canvas, 0, 0, canvas.width, canvas.height, sel);
+    ink_selected = count_color(&canvas, 0, 0, canvas.width, canvas.height, ink);
+    YAMD_CHECK(sel_pixels > 0);
+    /* Every glyph pixel of the plain drawing is still there: the highlight did
+     * not erase the selected "A". */
+    YAMD_CHECK_INT(ink_selected, ink_plain);
+    sx0 = canvas.width;
+    sy0 = canvas.height;
+    sx1 = -1;
+    sy1 = -1;
+    for (y = 0; y < canvas.height; y++) {
+        for (x = 0; x < canvas.width; x++) {
+            if (!pixel_is(&canvas, x, y, sel)) continue;
+            if (x < sx0) sx0 = x;
+            if (x > sx1) sx1 = x;
+            if (y < sy0) sy0 = y;
+            if (y > sy1) sy1 = y;
+        }
+    }
+    if (sx1 >= sx0 && sy1 >= sy0)
+        ink_in_bar = count_color(&canvas, sx0, sy0, sx1 + 1, sy1 + 1, ink);
+    if (ink_in_bar == 0) yamd_test_note("the highlight bar has no glyph ink inside it");
+    YAMD_CHECK(ink_in_bar > 0);
+    /* And the page outside the bar is still the page (one glyph wide bar). */
+    if (sx1 >= sx0 && sx1 + 4 < canvas.width)
+        YAMD_CHECK(pixel_is(&canvas, sx1 + 4, sy0, page) || pixel_is(&canvas, sx1 + 4, sy0, ink));
+    if (column) yamd_box_free(column);
+    yamd_canvas_free(&canvas);
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+    free(bytes);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
       case_render_canvas },
     { "TC-REN-002", "粗斜体字形：粗体更宽更实、斜体上端右倾，都由合成而来", 4,
       case_render_bold_italic },
     { "TC-REN-003", "装饰线：删除线穿过字身上方、链接下划线在基线下方，普通文字不被画线", 4,
-      case_render_rules }
+      case_render_rules },
+    { "TC-REN-004", "选区在墨迹之下：选中字的字形仍画出墨色，高亮条只垫在字后面", 4,
+      case_render_selection_under_ink }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,
