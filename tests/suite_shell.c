@@ -2047,6 +2047,195 @@ static void case_clipboard(void) {
     yamd_ui_destroy(ui);
 }
 
+#if defined(_WIN32)
+/* The OS clipboard, straight from Win32: what another application would read
+ * and write. The test deliberately does not go through CUI's hooks here - that
+ * is the code under test, and the point is that the two sides agree. */
+static int os_clip_set(const wchar_t *text) {
+    size_t n;
+    HGLOBAL mem;
+    int tries;
+    for (tries = 0; tries < 10; tries++) {
+        if (OpenClipboard(NULL)) break;
+        Sleep(10);
+    }
+    if (tries == 10) return 0;
+    EmptyClipboard();
+    n = wcslen(text) + 1;
+    mem = GlobalAlloc(GMEM_MOVEABLE, n * sizeof(WCHAR));
+    if (mem) {
+        WCHAR *dst = GlobalLock(mem);
+        if (dst) {
+            memcpy(dst, text, n * sizeof(WCHAR));
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+    return 1;
+}
+
+static int os_clip_get(wchar_t *out, size_t cap) {
+    int ok = 0, tries;
+    HANDLE h;
+    for (tries = 0; tries < 10; tries++) {
+        if (OpenClipboard(NULL)) break;
+        Sleep(10);
+    }
+    if (tries == 10) return 0;
+    h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const WCHAR *src = GlobalLock(h);
+        if (src) {
+            wcsncpy(out, src, cap - 1);
+            out[cap - 1] = 0;
+            GlobalUnlock(h);
+            ok = 1;
+        }
+    }
+    CloseClipboard();
+    return ok;
+}
+#endif
+
+/* The frame callback of a real window, as main.c runs it: build the frame and
+ * carry out the command it returned in the same frame. */
+typedef struct clip_win_user {
+    yamd_app app;
+    yamd_ui *ui;
+    int frames;
+    /* A key to hand to CUI just before this frame builds. The window loop ends
+     * the previous frame (which clears its per-frame key state) before the
+     * next frame begins, so a key injected between two steps would be wiped;
+     * this is the same "key state set when the frame builds" the headless
+     * cases get from `cui_input_key` before `yamd_ui_begin`. */
+    cui_key key;
+} clip_win_user;
+
+static void clip_key(clip_win_user *u, cui_key key) {
+    cui_input_key(yamd_ui_ctx(u->ui), key, true, CUI_MOD_PRIMARY);
+}
+
+static void build_clip_frame(cui_ctx *ctx, void *user) {
+    clip_win_user *u = (clip_win_user *)user;
+    yamd_shell_command cmd;
+    u->ui = u->ui ? u->ui : yamd_ui_create_for_ctx(ctx);
+    if (!u->ui) return;
+    if (u->key) {
+        clip_key(u, u->key);
+        u->key = CUI_KEY_NONE;
+    }
+    cmd = yamd_app_frame(&u->app, u->ui);
+    if (cmd != YAMD_CMD_NONE) (void)yamd_app_command(&u->app, cmd);
+    u->frames++;
+}
+
+/* TC-SHELL-025: the clipboard across applications. A hidden real window drives
+ * the actual Win32 hooks (the only backend this machine builds): Ctrl+C puts
+ * the selection on the OS clipboard, where `os_clip_get` reads it; another
+ * application's CRLF text on the OS clipboard lands in the document through
+ * Ctrl+V with the document's own EOL; and a later overwrite by "another app"
+ * is seen, so Paste reads the OS clipboard and not a cache of our own. */
+static void case_clipboard_cross_app(void) {
+#if defined(_WIN32)
+    cui_app *win;
+    clip_win_user u;
+    wchar_t before[1024];
+    wchar_t got[1024];
+    int had_before;
+    int ran;
+    const char *doc = "alpha beta\ngamma delta\n";
+
+    if (!yamd_fixture_window_available()) {
+        yamd_test_note("no window could be created on this machine");
+        return;
+    }
+    had_before = os_clip_get(before, sizeof before / sizeof before[0]);
+    win = yamd_fixture_window_open("YaMD clipboard window", 900, 620);
+    YAMD_CHECK(win != NULL);
+    if (!win) return;
+
+    memset(&u, 0, sizeof u);
+    yamd_app_init(&u.app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&u.app.doc, doc, strlen(doc)), 1);
+    ran = yamd_fixture_window_step(win, 3, build_clip_frame, &u);
+    YAMD_CHECK_INT(ran, 3);
+    YAMD_CHECK(u.ui != NULL);
+    if (!u.ui) {
+        yamd_app_free(&u.app);
+        cui_app_destroy(win);
+        return;
+    }
+
+    /* Ctrl+C in the real window: the selection goes to the OS clipboard. */
+    u.app.doc.anchor = 6;
+    u.app.doc.caret = 10; /* "beta" */
+    u.key = CUI_KEY_C;
+    (void)yamd_fixture_window_step(win, 1, build_clip_frame, &u);
+    got[0] = 0;
+    YAMD_CHECK_INT(os_clip_get(got, sizeof got / sizeof got[0]), 1);
+    YAMD_CHECK(wcscmp(got, L"beta") == 0);
+    YAMD_CHECK_STR(yamd_doc_text(&u.app.doc), doc);
+
+    /* A selection that crosses a line break: CF_UNICODETEXT uses CRLF, so
+     * another application reads a line break it understands, not a bare LF. */
+    u.app.doc.anchor = 0;
+    u.app.doc.caret = 11; /* "alpha beta\n" */
+    u.key = CUI_KEY_C;
+    (void)yamd_fixture_window_step(win, 1, build_clip_frame, &u);
+    got[0] = 0;
+    YAMD_CHECK_INT(os_clip_get(got, sizeof got / sizeof got[0]), 1);
+    if (wcscmp(got, L"alpha beta\r\n") != 0)
+        yamd_test_note("OS clipboard after copying a line: %ls", got);
+    YAMD_CHECK(wcscmp(got, L"alpha beta\r\n") == 0);
+
+    /* Another application's clipboard, with CRLF line breaks: Ctrl+V brings it
+     * in with the document's EOL (LF here). */
+    YAMD_CHECK_INT(os_clip_set(L"one\r\ntwo\r\n"), 1);
+    /* The CUI API itself gives LF: CF_UNICODETEXT's CRLF is converted at the
+     * Win32 hook, so every caller of cui_get_clipboard_text sees one
+     * convention, not whatever the OS clipboard happens to store. */
+    YAMD_CHECK_STR(cui_get_clipboard_text(cui_app_ui(win)), "one\ntwo\n");
+    YAMD_CHECK_INT(yamd_doc_set_text(&u.app.doc, "x", 1), 1);
+    u.app.doc.caret = u.app.doc.anchor = 1;
+    u.key = CUI_KEY_V;
+    (void)yamd_fixture_window_step(win, 1, build_clip_frame, &u);
+    YAMD_CHECK_STR(yamd_doc_text(&u.app.doc), "xone\ntwo\n");
+
+    /* A CRLF document gets CRLF back from an LF clipboard (the Win32 hook hands
+     * LF to the app; the app writes the document's EOL). */
+    YAMD_CHECK_INT(yamd_doc_set_text(&u.app.doc, "a\r\nb\r\n", 6), 1);
+    u.app.doc.eol = YAMD_EOL_CRLF;
+    u.app.doc.caret = u.app.doc.anchor = 6;
+    YAMD_CHECK_INT(os_clip_set(L"p\nq\n"), 1);
+    u.key = CUI_KEY_V;
+    (void)yamd_fixture_window_step(win, 1, build_clip_frame, &u);
+    YAMD_CHECK_STR(yamd_doc_text(&u.app.doc), "a\r\nb\r\np\r\nq\r\n");
+
+    /* Another application overwrites the OS clipboard after YaMD copied: Paste
+     * must see the new text, so it is reading the OS clipboard and not an
+     * in-process copy of what YaMD last put there. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&u.app.doc, "z", 1), 1);
+    u.app.doc.eol = YAMD_EOL_LF;
+    u.app.doc.caret = u.app.doc.anchor = 1;
+    YAMD_CHECK_INT(os_clip_set(L"other"), 1);
+    u.key = CUI_KEY_V;
+    (void)yamd_fixture_window_step(win, 1, build_clip_frame, &u);
+    YAMD_CHECK_STR(yamd_doc_text(&u.app.doc), "zother");
+
+    /* Put the machine's clipboard back the way it was. */
+    if (had_before) (void)os_clip_set(before);
+
+    yamd_app_free(&u.app);
+    yamd_ui_destroy(u.ui);
+    cui_app_destroy(win);
+#else
+    yamd_test_note("the cross-application clipboard case runs on Windows");
+#endif
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -2071,7 +2260,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-021", "选区（键盘）：Shift 扩展保留锚点、全选、输入/退格/Delete 替换、空行有宽度、HOME 两级", 5, case_selection_keys },
     { "TC-SHELL-022", "选区（鼠标）：拖动、双击选词、普通点击取消", 4, case_selection_mouse },
     { "TC-SHELL-023", "表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内", 5, case_table_tab },
-    { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard }
+    { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard },
+    { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

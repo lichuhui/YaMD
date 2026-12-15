@@ -264,3 +264,10 @@
 - **变异绿先问分支有没有真的翻向（第二回）**：`if (cut && app->quit != 1)` 在测试里 quit==0
   仍为真，分支没变，绿的是同一段代码；改成 `== 1` 才红。另外 MSVC `/W4 /WX` 让 `if (0 && x)`
   编译失败（C4127 常量条件），这类开关挂在运行期字段上。
+- **先把平台层读完再下"未接"的结论**（第三十九轮）：上一轮说 CUI 窗口剪贴板是进程内缓存，
+  实际 Win32/Cocoa/GLFW/SDL/X11/Wayland 都装了真实钩子，`cui__app_set_clipboard_cache` 只是
+  无钩子时的回退。修 Win32 钩子三处：写 CF_UNICODETEXT 用 CRLF、读只归一 CRLF（保留孤立 CR）、
+  OpenClipboard 重试。
+- **真窗口夹具的两步之间注入按键会被清掉**：`cui_end_frame` 在下一帧开头才清 `kpressed`，
+  所以 `cui_input_key` 要放在回调里 `yamd_app_frame` 之前才等价于消息泵送入的时机。
+  测跨应用剪贴板直接读写 OS API，不要用被测的 CUI set/get 自证。

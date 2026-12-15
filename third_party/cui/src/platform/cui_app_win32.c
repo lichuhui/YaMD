@@ -347,28 +347,75 @@ static void cui__win32_set_cursor(void *user, cui_cursor c) {
     if (p.x >= 0 && p.y >= 0 && p.x < w->width && p.y < w->height) SetCursor(w->cursors[c]);
 }
 
+/* Another process (or our own clipboard history) can hold the clipboard open
+ * for a few milliseconds around WM_CLIPBOARDUPDATE; Windows refuses
+ * OpenClipboard until it lets go. Retrying briefly is what every native editor
+ * does; failing at once loses the copy or the paste. */
+static BOOL cui__win32_open_clip(HWND owner) {
+    for (int tries = 0; tries < 10; tries++) {
+        if (OpenClipboard(owner)) return TRUE;
+        Sleep(10);
+    }
+    return FALSE;
+}
+
+/* CF_UNICODETEXT puts CRLF between lines. A LF-only or CR-only document is
+ * not what another application reads as a line break, so every break sequence
+ * (CRLF, CR, LF) is written as CRLF here; `get` turns it back into LF. */
 static void cui__win32_set_clip(void *user, const char *utf8) {
     cui_app *app = user;
     cui__win32 *w = cui__w(app);
-    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-    if (n <= 0 || !OpenClipboard(w->hwnd)) return;
+    WCHAR *in = NULL, *out = NULL;
+    int n, i, o = 0;
+    HGLOBAL mem;
+
+    if (!utf8) return;
+    n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (n <= 0) return;
+    in = (WCHAR *)malloc((size_t)n * sizeof(WCHAR));
+    out = (WCHAR *)malloc((size_t)n * 2 * sizeof(WCHAR));
+    if (!in || !out) { free(in); free(out); return; }
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, in, n);
+    for (i = 0; i < n - 1; i++) {
+        if (in[i] == L'\r') {
+            out[o++] = L'\r';
+            out[o++] = L'\n';
+            if (in[i + 1] == L'\n') i++;   /* CRLF stays one break */
+        } else if (in[i] == L'\n') {
+            out[o++] = L'\r';
+            out[o++] = L'\n';
+        } else {
+            out[o++] = in[i];
+        }
+    }
+    out[o] = 0;
+    free(in);
+
+    if (!cui__win32_open_clip(w->hwnd)) { free(out); return; }
     EmptyClipboard();
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)n * sizeof(WCHAR));
+    mem = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(o + 1) * sizeof(WCHAR));
     if (mem) {
         WCHAR *dst = GlobalLock(mem);
-        MultiByteToWideChar(CP_UTF8, 0, utf8, -1, dst, n);
-        GlobalUnlock(mem);
-        if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        if (dst) {
+            memcpy(dst, out, (size_t)(o + 1) * sizeof(WCHAR));
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        } else {
+            GlobalFree(mem);
+        }
     }
     CloseClipboard();
+    free(out);
 }
 
 static const char *cui__win32_get_clip(void *user) {
     cui_app *app = user;
     cui__win32 *w = cui__w(app);
-    if (!OpenClipboard(w->hwnd)) return NULL;
-    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    HANDLE h;
     const char *result = NULL;
+
+    if (!cui__win32_open_clip(w->hwnd)) return NULL;
+    h = GetClipboardData(CF_UNICODETEXT);
     if (h) {
         const WCHAR *src = GlobalLock(h);
         if (src) {
@@ -377,9 +424,13 @@ static const char *cui__win32_get_clip(void *user) {
                 char *buf = malloc((size_t)n);
                 if (buf) {
                     WideCharToMultiByte(CP_UTF8, 0, src, -1, buf, n, NULL, NULL);
-                    /* drop carriage returns */
+                    /* The clipboard's CRLF is a line break; the API's text is
+                     * LF. A lone CR is left alone - it is data, not a pair. */
                     char *o = buf;
-                    for (char *p = buf; *p; p++) if (*p != '\r') *o++ = *p;
+                    for (char *p = buf; *p; p++) {
+                        if (p[0] == '\r' && p[1] == '\n') continue;
+                        *o++ = *p;
+                    }
                     *o = 0;
                     cui__app_set_clipboard_cache(app, buf);
                     free(buf);

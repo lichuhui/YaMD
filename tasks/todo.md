@@ -1468,3 +1468,32 @@
 - 剪贴板只有纯文本；CUI 窗口后端是进程内缓存，不读写系统剪贴板（跨应用复制粘贴未接平台钩子）。
 - 右键菜单、三击选段、拖出画布自动滚动未做。
 - 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机超预算（基线同）。
+
+## 第三十九轮：跨应用剪贴板（Win32 平台钩子）
+
+- [x] 1. 先查清事实：CUI 的公开剪贴板 API 本来就接平台——Win32/Cocoa/GLFW/SDL/X11/Wayland
+      都有真实钩子；`cui_app.c` 的进程内缓存只是无钩子时的回退。上一轮文档说"窗口后端是进程内
+      缓存"不准确，已改。
+- [x] 2. Win32 钩子三处修：set 把 LF/CR/CRLF 统一成 CRLF 写 CF_UNICODETEXT；get 只把 CRLF
+      归一成 LF（保留孤立 CR，原来无条件删所有 `\r`）；OpenClipboard 被占用时重试 10×10ms。
+- [x] 3. 新增 TC-SHELL-025（19 条，真窗口）：直接读写 Win32 剪贴板验证 Ctrl+C 写入（单行与
+      跨行 CRLF）、CUI get 的 LF 约定、OS→文档 Ctrl+V（LF/CRLF 文档）、其他应用覆盖后 Paste
+      读到新内容；结束时恢复原剪贴板。
+- [x] 4. 变异 4 条全红（`mutate26.py`）：set 写 LF、get 不归一 CRLF、后端不装钩子、get 不存
+      转换结果。验证：176 例 / 10720 断言；ASan 176 例 / 10714 0 失败；clang `-Werror` 干净；
+      CTest 5/7（同前）。
+
+### 回顾（第三十九轮）
+
+- **"进程内缓存"是上一轮没翻完平台层就下的结论**：`cui__app_set_clipboard_cache` 只是无钩子时的
+  回退，真后端都装了平台剪贴板。动手前先读平台层，别把回退当现状。
+- **真窗口的按键要在"帧开始前、上一帧结束后"注入**：`yamd_fixture_window_step` 会在下一帧开头
+  结束上一帧并清空 `kpressed`，两步之间 `cui_input_key` 会被清掉；回调里 `yamd_app_frame` 之前
+  注入才等价于消息泵送到的位置。
+- **测跨应用要直接读写 OS 剪贴板**（`OpenClipboard(NULL)`），别用被测的 CUI get 去验证 CUI set。
+
+### 遗留（第三十九轮）
+
+- 剪贴板只有纯文本；Android/iOS 后端没有平台剪贴板钩子（仍用进程内回退），未在本机验证。
+- 右键菜单、三击选段、拖出画布自动滚动未做。
+- 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机超预算（基线同）。

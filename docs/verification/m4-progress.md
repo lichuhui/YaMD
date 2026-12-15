@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1 与 2-4 的前半完成**——显示
 > 模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标落在渲染态、点击定位。
 > 标记展开是下一轮（循环 4）。
-> 最近更新：2026-12-15（第三十八轮：剪贴板——复制、剪切、粘贴与换行规范化）。
+> 最近更新：2026-12-15（第三十九轮：跨应用剪贴板——Win32 平台钩子的 CRLF 与重试）。
 
 ## 路线
 
@@ -21,6 +21,7 @@
 | 36 | 2 的后半 | 滚出视野的光标两个视图都不画（画布顶上不再有被裁出来的半截）；导航键在边界上不动也把视图带回光标 | 滚走后按上键回到首行，不再是一个点 |
 | 37 | 2 的后半 + 循环 4 的核心 | 选区（Shift/拖动/双击/Ctrl+A/Delete、两视图高亮）；表格 Tab/Shift+Tab 与末格加行；粗体斜体合成字形；标记展开（光标所在节点显示灰色标记、可停可逐字走）；HOME 两级 | 能选、能复制式地编辑、表格里能 Tab 走格、粗斜体看得见、标记能看见并编辑 |
 | 38 | 2 的后半 | 剪贴板：Ctrl+C/X/V 与 Edit 菜单的 Cut/Copy/Paste；粘贴按文档 EOL 规范换行、替换选区；坏 UTF-8 拒绝；菜单按有无选区/剪贴板置灰 | 能把内容复制出去、剪切、粘贴回来 |
+| 39 | 2 的后半 | 跨应用剪贴板：Win32 钩子写 CF_UNICODETEXT 时把 LF/CR/CRLF 统一成 CRLF、读时只把 CRLF 归一成 LF（保留孤立 CR）、OpenClipboard 被占用时重试；真窗口用例直接读写 OS 剪贴板验证 | 复制到记事本、从别的应用粘贴回来都能用 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -33,6 +34,7 @@
 | `doc_view`（光标的一步） | `yamd_doc_view_step`：run 内部一步是一个字素，**跨过两个 run 之间的字节时直接到下一个 run 的边缘**——那些字节是渲染态隐藏的标记（`**`、`#`、表格的 `|`）。原来左右键走的是源码字节，表格里过一个竖线要按四次。源码视图不变：那里的每个字节都可见，本来就该一字节一步 |
 | `shell` + `render`（选区） | 选区就是文档的 `caret`/`anchor`：`yamd_doc_selection` 给出有序范围，`yamd_doc_extend` 只动活跃端（Shift+方向键），其余移动把锚点塌到光标（`app.c` 在 `is_move` 出口统一处理；编辑键不在其中，否则 Shift+Enter 会留下旧锚点）。输入/退格/Delete 替换选区用的是文档层已有的范围语义（`yamd_doc_delete` 是退格的镜像，带 Delete 合并）。**高亮在墨迹之下**：源视图先画矩形再画字（`cui_measure_text` 量，空行给一个空格的宽度，换行在选区内也算）；渲染态在 `ren_run_text` 里按选中字素合并成一条矩形再画字形，用的颜色是 `YAMD_THEME_SELECTION_BACKGROUND`。鼠标：CUI 的 `clicked` 在**松手**时来、`pressed` 在按住时为真，所以按下两端落同一字节、按住移动只动光标端、松手没拖动才算点击（双击选词 = `yamd_doc_word_at`，词 = ASCII 字母数字下划线与所有非 ASCII 码点，空白与标点各成一段）。无字体时渲染也要能高亮：`ren_run_text` 不再在 `!fonts` 时整段返回 |
 | `shell` + `app`（剪贴板） | Copy/Cut 把选中的字节交给 `yamd_ui_clipboard_set`，Cut 随后用 `yamd_doc_backspace` 删掉选区（光标落到选区起点）；Paste 从 `yamd_ui_clipboard` 取文本，按**文档自己的 EOL** 规范化换行（CRLF 与孤立的 CR 都算一个换行，写成 LF/CRLF/CR），再 `yamd_doc_insert`（有选区就替换、没有就插在光标处）。坏 UTF-8 被拒并给出 `message`，空剪贴板什么也不做也不标脏。`yamd_app` 记住最近一帧的 `yamd_ui *`（借用的），因为命令在帧结束、窗口还在时由 `main` 执行。适配器：窗口上下文转发 `cui_set_clipboard_text` / `cui_get_clipboard_text`，**无头上下文没有平台钩子**，所以内置一份自己的剪贴板文本给交互用例。Ctrl+C/X/V 加进 `k_shortcuts`（走 `yamd_ui_key_filter` 放行给 CUI，画布看不见它们）；Edit 菜单的 Cut/Copy 按有无选区置灰，Paste 按剪贴板是否为空置灰 |
+| `third_party/cui`（Win32 剪贴板钩子） | CUI 的公开剪贴板 API 本来就接平台：Win32/Cocoa/GLFW/SDL/X11/Wayland 各自提供真实钩子，`cui_app.c` 只在没有钩子时（无头上下文、Android/iOS）退回进程内缓存。Win32 钩子这轮补了三处：**写 CF_UNICODETEXT 时把所有换行（LF、CR、CRLF）写成 CRLF**（其他应用只认 CRLF 为换行）；**读的时候只把 CRLF 归一成 LF**（原来无条件删掉所有 `\r`，把孤立的 CR 当垃圾扔了）；`OpenClipboard` 被其他进程短暂占用时重试 10 次（每次等 10 ms），不再立刻放弃。Cocoa/GLFW/SDL/X11/Wayland 本来就是真剪贴板，未改 |
 | `layout` + `doc_view`（标记展开，循环 4） | `yamd_layout_options.expand_caret/expand_show`：MARK 原子的所有者范围包含光标时，把它的源码字节按字素铺成 `YAMD_FONT_MARK` 样式的 run（主题给 `TEXT_MUTED`，排版与邻字不同 run），于是光标能停、能逐字走（左移进前一个 run 的末端由 `prev_run_ending_at` 补上）、能输入。只有换行的接缝（段落自己的结尾 `\n`）不算标记，否则每个被光标的段落尾巴都多一个看不见的字节。索引按块的盒缓存，所以视图用"包含光标的标记所有者"的哈希当签名，变化才重排一屏 |
 | `render` + `canvas`（粗斜体字形） | 字体链没有粗体/斜体面（lookup 按覆盖不按样式），所以合成在合成阶段：粗体 = 同一个字形再画一次（右偏 1/16 em）；斜体 = 位图逐行错切（`yamd_canvas_glyph_sheared`，每行右移 `shear*(baseline_row-row)`，基线不动，`shear = 0.21`）。步进宽度不变，排版量出来的盒子仍然精确 |
 | `shell`（表格按键） | Tab/Shift+Tab 按源码切格（第二行是分隔行、没有单元格）：原始段判光标在哪个格、去空白后的首尾作为落点；末格 Tab 追加一行同列数的空行（`|  |  |\n`，计数来自首行的竖线）并把光标放到第一格；表格外渲染态 Tab 不动（不能掉给 CUI 抢焦点），源码态插入制表符。折行边界上的字节归**下一行**的 run（`caret_find_run` 半开优先），多行单元格里向下才走得出第一行 |
@@ -89,6 +91,7 @@
 | TC-SHELL-022 | 16 | **选区（鼠标）**。按下落在字节 8、按住拖到 14：按下后两端都在 8，拖动中锚点留 8、光标跟 14，松手不塌选区；普通点击取消选区；同一位置两次点击选中 "beta"（6..10），光标在右端 |
 | TC-SHELL-023 | 30 | **表格按键**。Tab：a→b→c→d（跳过没有单元格的分隔行）；Shift+Tab 回到上一格**文字末尾**（"c" 之后 23、"b" 之后 7），首格停住；末格 Tab 追加 `\|  \|  \|` 行（列数来自首行竖线），光标在新行第一格，空格的 Tab 继续走、Shift+Tab 回到上一空格的末尾；表格外 Tab 什么也不插、光标不动（不掉给 CUI），源码态 Tab 插入 `\t`；160 个 w 的折行单元格：向下每一步 y 增加、光标一直在格内，走出格子时落到下一行第一格，向上（回到了格内） |
 | TC-SHELL-024 | 63 | **剪贴板**。初始剪贴板为空；选区 6..10（"beta"）+ Ctrl+C：画布没收到键（pending 0）、帧返回 `COPY`、执行后剪贴板是 "beta"、文档未变、选区还在、未标脏；无选区 Copy 不抹掉旧剪贴板；选区 0..5 + Ctrl+X：剪贴板 "alpha"、文档变 " beta gamma\n"、光标 0、选区消失、已标脏；Ctrl+V 回到 "alpha beta gamma\n"、光标 5、无选区；选区 6..10 再粘贴替换成 "alpha alpha gamma\n"、光标 11；CRLF 剪贴板粘贴进 LF 文档变 LF（"xone\ntwo\n"）；LF 剪贴板粘贴进 CRLF 文档变 CRLF（"a\r\nb\r\np\r\nq\r\n"）；坏 UTF-8 返回 0 且 message 提到 UTF-8、文档仍 "ok"；空剪贴板粘贴返回 1、文档不动、未标脏；源码视图同样走一遍 Copy/Cut/Paste |
+| TC-SHELL-025 | 19 | **跨应用剪贴板（真窗口 + OS 剪贴板）**。隐藏真窗口 + `Win32` 直接读写系统剪贴板（不经过 CUI 钩子）：选区 "beta" + Ctrl+C 后 OS 剪贴板里就是 `beta`，文档不变；跨行选区（"alpha beta\n"）复制后 OS 剪贴板里是 `alpha beta\r\n`（CF_UNICODETEXT 的 CRLF 约定）；从 OS 写入 `one\r\ntwo\r\n`：`cui_get_clipboard_text` 读到 `one\ntwo\n`，Ctrl+V 进 LF 文档后是 `xone\ntwo\n`；OS 写 LF `p\nq\n` 进 CRLF 文档粘贴后是 `a\r\nb\r\np\r\nq\r\n`；别的应用随后覆盖 OS 剪贴板为 `other`，Ctrl+V 粘贴出 `zother`（证明读的是 OS 而不是 YaMD 自己的缓存）；结束时恢复原剪贴板 |
 | TC-WYS-025 | 38 | **上下键按显示行**。折行段落里下键走到**同一段的下一显示行**（y 差正好一个行高、x 回到左边缘）；上键回到第 0 个字节；从长行中间下键，落点的 x 与原来相差不到**一个 em**（一字符 vs 一屏的差别）；两段等宽字符的文档里，从第 5 个字符下键落在第 5 个字符（**精确**，不靠字体）；**从第四段上键到第三段**（不是跳到首行），再上键到第二段；文档末尾下键不动（`return 1`）；点击（`hit`）之后的下一列就是点出来的那一列，不是上一次走动的目标列 |
 | TC-WYS-024 | 5 | **点击与光标互逆**。三篇文档、每个字节：光标位置点回去还是那个字节。一个点会被两个字节共享（折行丢掉的那个空格、空行），那时放宽为"差的字节全是空白、且回来的那个字节的光标正在点击处"——**放宽的部分也照样能被变异打红**（方向反、边界判据反、忘了页边距都会红） |
 
@@ -185,6 +188,25 @@ TC-WYS-020..023 与打开时的光标（第三十轮，11 条变异全部命中�
 `a `code` b` 的代码段有 6 字节、`ticks` 是 1，`6 >= 3` 仍成立，切分照旧。改成
 `>= ticks * 2 + 100` 才让分支真的不成立。**变异要算清楚它是否让被测分支改变走向**，
 "看起来更严"不算。
+
+## 第三十九轮的两处发现
+
+**上一轮文档里"窗口后端是进程内缓存"是错的。** 翻 CUI 平台层才看清：Win32、Cocoa、GLFW、
+SDL2/3、X11、Wayland 的后端都在 `cui__plat_init` 里通过 `cui_platform_iface` 装了真实的
+剪贴板钩子，`cui_app.c` 里的 `cui__app_set_clipboard_cache` 只是**没有钩子时**的回退（无头
+上下文、Android/iOS）。所以"接跨应用剪贴板"在 Win32 上不是从零接，而是修三处：set 写的是
+LF（CF_UNICODETEXT 约定 CRLF，别的应用读到的是没有换行的文本）、get 把**所有** `\r` 都删掉
+（孤立的 CR 是数据，只有 CRLF 才是换行对）、`OpenClipboard` 被别的进程短暂占用时直接失败
+（现在重试 10 次 × 10 ms）。Cocoa/GLFW/SDL/X11/Wayland 本来就是真的，没动。
+
+**真窗口里"在两步之间注入按键"会被清掉。** 第一版 TC-SHELL-025 照无头用例的写法：
+`cui_input_key(...)` 然后 `yamd_fixture_window_step(..., 1, ...)`，结果每一帧 `cmd` 都是
+`NONE`。原因是窗口循环里上一帧直到 `cui_app_frame` 开头才 `cui_end_frame`（那里
+`memset(kpressed, 0)`），两步之间注入的键还没等到下一帧的 build 就被清了；真机上输入由窗口
+消息泵在"结束上一帧之后、开始下一帧之前"送进来。用例改成在回调里、`yamd_app_frame` 之前
+注入（帧里键状态已置位、还没被清），等价于消息泵送到的位置；并且直接读写 Win32 剪贴板
+（`OpenClipboard(NULL)` / `GetClipboardData`），不经过被测的 CUI 钩子，这样"两边是否一致"
+才是真的被断言的东西。
 
 ## 第三十八轮的三处发现
 
@@ -399,9 +421,10 @@ y"仍然是这一段——于点不动。改成**按行盒枚举**：在可见�
   一个量错。
 - **HOME 在源码视图有两级（首个非空白 ↔ 列 0），渲染态只有一级**（显示行左沿）；没有
   Ctrl+←/→ 按词移动。
-- **剪贴板只有纯文本，且窗口后端是进程内缓存**：复制出去的是源码字节（含 Markdown 标记），
-  粘贴不做 HTML/富文本转换；CUI 窗口的默认剪贴板是 `cui__app_set_clipboard_cache`（同一进程
-  内共享），不读写操作系统剪贴板——跨应用复制粘贴要等平台钩子接上。
+- **剪贴板只有纯文本**：复制出去的是源码字节（含 Markdown 标记），粘贴不做 HTML/富文本转换。
+  Win32 后端已接系统剪贴板（真窗口用例 TC-SHELL-025 直接读写 OS 剪贴板验证）；Cocoa/GLFW/
+  SDL/X11/Wayland 的钩子本来就是真实剪贴板；**Android/iOS 后端没有平台钩子**，仍退回进程内
+  缓存；无头上下文仍用适配器自己的内存剪贴板（交互用例的确定性来源）。
 - **标记展开只覆盖内联与块标记**：表格的管道不是排版消费的原子（表格按节点排版），所以
   展开表格不显示 `|`；换行（`\`／两空格）保持隐藏；HTML 行内仍按"原样文本 + 屏障"处理。
 - **粗斜体是合成的**：位图错切在 16 pt 下有台阶；步进宽度不变（粗体比真有粗体面略窄）。
@@ -451,7 +474,8 @@ build/bin/yamd_tests --filter TC-WYS-028    # 18 条断言（渲染态选区高�
 build/bin/yamd_tests --filter TC-WYS-029    # 28 条断言（标记展开）
 build/bin/yamd_tests --filter TC-REN-002    # 12 条断言（粗斜体合成）
 build/bin/yamd_tests --filter TC-SHELL-024  # 63 条断言（剪贴板：复制/剪切/粘贴、EOL、坏 UTF-8）
-build/bin/yamd_tests                        # 175 例 / 10701 断言
+build/bin/yamd_tests --filter TC-SHELL-025  # 19 条断言（跨应用剪贴板：真窗口 + OS 剪贴板）
+build/bin/yamd_tests                        # 176 例 / 10720 断言
 cd build && ctest -E yamd_bench_gate        # 6/6
 python .box-agent-scratch/mutate16.py       # 11 条，最后一条全红（显示模型）
 python .box-agent-scratch/mutate17.py       # 11 条，最后一条全红（渲染态与光标）
@@ -463,7 +487,17 @@ python .box-agent-scratch/mutate22.py       # 10 条，最后一条全红（HOME
 python .box-agent-scratch/mutate23.py       # 5 条，最后一条全红（滚出视野的光标与边界 reveal）
 python .box-agent-scratch/mutate24.py       # 20 条，最后一条全红（选区、表格按键、粗斜体、标记展开、HOME 两级）
 python .box-agent-scratch/mutate25.py       # 11 条，最后一条全红（剪贴板）
+python .box-agent-scratch/mutate26.py       # 4 条，最后一条全红（Win32 剪贴板钩子）
 ```
+
+TC-SHELL-025（第三十九轮，4 条变异全部命中）：`mutate26.py`
+
+| 变异 | 结果 |
+|---|---|
+| Win32 set 钩子往 CF_UNICODETEXT 写 LF | 红（025：OS 里是 `alpha beta\n`） |
+| Win32 get 钩子不把 CRLF 归一成 LF | 红（025：`cui_get_clipboard_text` 读到 CRLF） |
+| Win32 后端不装剪贴板钩子（退回进程内缓存） | 红（025：OS 剪贴板为空/粘贴不到） |
+| Win32 get 钩子不保存转换后的文本（返回 NULL） | 红（025：粘贴不到） |
 
 TC-SHELL-024（第三十八轮，11 条变异全部命中）：`mutate25.py`
 
@@ -503,13 +537,13 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 | 展示标记不用灰字 | 红（029：颜色） |
 | 左移不进入前一个 run 的末尾 | 红（029：2 → 2 而不是 1） |
 
-四道门（2026-12-15，第三十八轮结束）：
+四道门（2026-12-15，第三十九轮结束）：
 
 | 门 | 结果 |
 |---|---|
-| `yamd_tests` | 175 例 / 10701 断言；唯一红的是 TC-LAY-014（D-L 首帧约 380~400 ms 对 300 ms 预算，改前基线同机同为超预算，非功能回归；TC-LAY-013 的本机结果随机器负载浮动） |
-| CTest | 5/7（TC-LAY-014 的本机结果、`yamd_bench_gate` 本地一直红，未改基线） |
-| ASan | 175 例 / 10695（少 6 条读时钟判定），0 失败，无泄漏 |
+| `yamd_tests` | 176 例 / 10720 断言；唯一红的是 TC-LAY-014（D-L 首帧约 380~400 ms 对 300 ms 预算，改前基线同机同为超预算，非功能回归；TC-LAY-013 的本机结果随机器负载浮动） |
+| CTest | 6/7（`yamd_tests` 本轮在 CTest 里也过了；只有 `yamd_bench_gate` 本地一直红，未改基线；TC-LAY-014 的本机结果随负载浮动） |
+| ASan | 176 例 / 10714（少 6 条读时钟判定），0 失败，无泄漏 |
 | clang `-Werror` | 干净 |
 
 ASan 这一轮抓到一处真的**释放顺序**问题：`yamd_doc_view` 在窗口上下文里持有一张图片，
