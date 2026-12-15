@@ -939,27 +939,26 @@ build/bin/yamd_dataset --kind D-M --seed 1 --out d-m.md
 build/bin/yamd_open_bench d-m.md 5     # first 24–32 ms, ready 41–50 ms
 ```
 
-主题的 13 条变异在 `.box-agent-scratch/run_mutation_9.sh`，绘制的 14 条在
-`run_mutation_10.sh`，阅读视图的 10 条在 `run_mutation_11.sh`，滚动的 8 条在 `run_mutation_12.sh`，
-打开的 12 条在 `run_mutation_13.sh`、输入链路的 6 条在 `mutate14.py`（它自己跑、
-自己复原，不依赖 shell 脚本）；其余脚本用
-`mutate*.py <名字>` 从各自的基线目录改，跑完全量后 `restore`）：
+主题的 13 条变异、绘制的 14 条、阅读视图的 10 条、滚动的 8 条、打开的 12 条，以及编号 1–8
+的断行 / 块类型 / 代码块 / 表格 / 惰性排版 / 字体 / PNG / 图片排版共 130 条，原来在
+`.box-agent-scratch/` 的 `mutate.py`–`mutate13.py` 与 `run_mutation_*.sh` 里（第四十轮把
+`mutate14`–`mutate26` 迁进 `tools/mutate/`；第四十一轮把 `mutate.py` 改名为 `mutate1.py` 并
+把 1–13 一并迁入）。现在它们都是**按名字单点**的脚本：
 
 ```
-sh .box-agent-scratch/run_mutation_9.sh
-sh .box-agent-scratch/run_mutation_10.sh
-sh .box-agent-scratch/run_mutation_11.sh
-sh .box-agent-scratch/run_mutation_12.sh
-sh .box-agent-scratch/run_mutation_13.sh
-python tools/mutate/mutate14.py     # 输入链路：6 条，最后一条全红
-python tools/mutate/mutate15.py     # 滚轮与偏移：8 条，最后一条全红
+python tools/mutate/mutate13.py eager      # 施加一条变异
+# 重建 yamd_tests 并跑用例（历史上按全量或某个 --filter 跑）
+python tools/mutate/mutate13.py restore    # 复原
 ```
 
-`run_mutation_*.sh` 复原源码之后还要重建一次：脚本最后一条变异留下的可执行文件是
-变异的，不重建就会拿"上一条变异的二进制"去跑别的用例（这一轮的全量跑红过一次，
-就是这个原因）。
+`mutate1.py`–`mutate13.py` 的基线是 `git show HEAD:<file>`：施加前要求涉及文件都与 HEAD
+一致（工作树有别的改动会拒绝并说明），`restore` 只写回“内容正好等于 HEAD 施加了本脚本某条
+变异”的文件，所以未提交的改动不会被覆盖；共享入口是 `tools/mutate/runner.py` 的
+`named_main`。原来的 shell 循环脚本已退役（每条循环就是上面三步）。历史注意点保留：复原
+源码之后要重建一次 `yamd_tests`——最后一条变异留下的可执行文件是变异的，不重建就会拿
+“上一条变异的二进制”去跑别的用例（这一轮的全量跑红过一次，就是这个原因）。
 
-变异用 `.box-agent-scratch/mutate.py <fallback|word|closing|opening|space>`（断行）、
+变异名：`mutate1.py <fallback|word|closing|opening|space>`（断行）、
 `mutate2.py <h1scale|hspace|quote|gap|loose|rule|para|liney>`（块类型）、
 `mutate3.py <mono|inset|gap|digits|leftnum|wrap|trail|empty|liney|inlist>`（代码块）、
 `mutate4.py <equal|padx|pady|noright|block|center|rowh|celltop|inlist|dashstore>`（表格）、
@@ -967,8 +966,8 @@ python tools/mutate/mutate15.py     # 滚轮与偏移：8 条，最后一条全�
 （惰性排版）、`mutate6.py <noclose|cmap12flat|loca16|advslot0|flipy|nonzero|nomiss|firstface|ignorechain|swapv>`
 （字体链与光栅化）、`mutate7.py <noadler|lenswap|subone|paethc|flipv|low16|depthraw|palclear|pass3|huffidx>`
 （PNG 解码）、`mutate8.py <noimg|flatline|noscale|picbase|picx|belowwrong|runy|imgw|imgh|imghard>`
-（图片排版）打，`restore` 复原；每次都要重建 `yamd_tests` 再跑，改的是 `src/core/layout.c`
+（图片排版）`，`restore` 复原；改的是 `src/core/layout.c`
 （`mono` 改 `src/core/font.c`，`dashstore` 改 `src/core/md_block.c`，`mutate5` 全改
 `src/core/lazy.c`，`mutate7` 全改 `src/core/png.c`，`mutate8` 全改 `src/core/layout.c`）
-本身而不是编译期开关。每个脚本都在每次变异前把涉及的文件写回基线——
+本身而不是编译期开关。每个脚本每次变异前都把涉及文件写回基线——
 第一版没有这一步，`font.c` 的改动漏进了后面每一条，十条变异看起来都红在同一个地方。

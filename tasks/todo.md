@@ -1524,3 +1524,27 @@
 
 - 旧 M3 单点脚本 `2`–`13` 仍在 `.box-agent-scratch/`（历史工具，需本地基线目录）；`tools/metrics/branch_gaps.py` 仍未跟踪。
 - 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机结果随负载浮动。
+
+## 第四十一轮：mutate2–13 也迁入 tools/mutate
+
+- [x] 1. `runner.py` 加 `named_main`：单点脚本共享入口。基线取 `git show HEAD:<file>`；
+      施加前要求涉及文件与 HEAD 一致（脏树拒绝），`restore` 只写回"正好是 HEAD 施加了本
+      脚本某条变异"的内容，不覆盖其它未提交改动。
+- [x] 2. `.box-agent-scratch/mutate.py`（改名 `mutate1.py`）与 `mutate2.py`–`mutate13.py`
+      共 13 个、130 条迁入 `tools/mutate/`，去掉 `.bak`/`BASE_DIR` 与硬编码路径；
+      `run_mutation_*.sh` 循环退役，文档（m3）改为 `python tools/mutate/mutateN.py <name|restore>`。
+- [x] 3. 12 条因后续重构失效的模式更新到当前代码（mutate3 的 lay_code_line 参数、mutate8
+      的 lay_push_image/lay_atom、mutate11 的 shell->render、mutate12 的绘制循环与 delta 变量）；
+      恒假/恒真条件改成运行期表达式避免 /WX 的 C4127。
+- [x] 4. 验证：130 条模式静态全部唯一命中；13 个脚本冒烟 apply→restore 全部干净，脏树施加/
+      复原均拒绝且文件未改；每个脚本抽第一条编译通过并跑出红；全套 176 例 / 10720 断言 0 失败。
+
+### 回顾（第四十一轮）
+
+- 命名单点脚本跨两次进程调用，基线只能用 `git show HEAD` + 脏树保护；内存快照只适合自跑套件。
+- 搬旧脚本时模式照例因重构失效：先静态查全部模式计数，再冒烟 apply/restore，最后抽条编译验证。
+
+### 遗留（第四十一轮）
+
+- `tools/metrics/branch_gaps.py` 仍未跟踪。
+- 其余照旧：`yamd_bench_gate` 本地红（未改基线）；TC-LAY-014 本机结果随负载浮动。

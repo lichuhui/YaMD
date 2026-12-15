@@ -3,7 +3,7 @@
 > 对应 docs/06 §6.5.5（20 个红-绿循环）。状态：**循环 1 与 2-4 的前半完成**——显示
 > 模型与不变量 I3、排版改为消费原子、编辑画布按块排版、光标落在渲染态、点击定位。
 > 标记展开是下一轮（循环 4）。
-> 最近更新：2026-12-15（第四十轮：变异脚本迁入 `tools/mutate/`，113 条全部重验并修好失效的模式与三条假绿）。
+> 最近更新：2026-12-15（第四十一轮：`mutate1`–`mutate13` 也迁入 `tools/mutate/`，命名基线与当前代码对齐，130 条模式全部命中当前源码）。
 
 ## 路线
 
@@ -23,6 +23,7 @@
 | 38 | 2 的后半 | 剪贴板：Ctrl+C/X/V 与 Edit 菜单的 Cut/Copy/Paste；粘贴按文档 EOL 规范换行、替换选区；坏 UTF-8 拒绝；菜单按有无选区/剪贴板置灰 | 能把内容复制出去、剪切、粘贴回来 |
 | 39 | 2 的后半 | 跨应用剪贴板：Win32 钩子写 CF_UNICODETEXT 时把 LF/CR/CRLF 统一成 CRLF、读时只把 CRLF 归一成 LF（保留孤立 CR）、OpenClipboard 被占用时重试；真窗口用例直接读写 OS 剪贴板验证 | 复制到记事本、从别的应用粘贴回来都能用 |
 | 40 | 工具债 | 变异脚本从 `.box-agent-scratch/` 迁入 `tools/mutate/`（统一 `runner.py`，基线为运行开始时的内存快照，不再依赖 scratch 的 `base_*.c` 与 `build.bat`）；修 11 条失效模式、3 条假绿；13 套 113 条全部重验命中 | 变异验证一条命令可复现 |
+| 41 | 工具债 | 旧 M3 的 `mutate.py`–`mutate13.py` 也迁入 `tools/mutate/`（`mutate.py` 改名 `mutate1.py`），共用 `runner.named_main`：基线取 `git show HEAD:`、脏树拒绝、12 条失效模式更新到当前代码；130 条模式全部唯一命中，13 个脚本各抽一条编译+测试红、apply/restore 冒烟通过 | 历史 130 条变异也能从仓库直接复现 |
 | 31 | 5-11 | 样式内输入、空样式退格、回车/退格规则表、行内命令、块命令、缩进、任务开关 | 能在渲染态上编辑 |
 | 32 | 12-17 | 选区与鼠标、撤销集成、源码模式、输入法 | 完整编辑 |
 | 33 | 18-20 | 菜单命令表、D-L 编辑延迟、模糊测试 | 达标 |
@@ -189,6 +190,24 @@ TC-WYS-020..023 与打开时的光标（第三十轮，11 条变异全部命中�
 `a `code` b` 的代码段有 6 字节、`ticks` 是 1，`6 >= 3` 仍成立，切分照旧。改成
 `>= ticks * 2 + 100` 才让分支真的不成立。**变异要算清楚它是否让被测分支改变走向**，
 "看起来更严"不算。
+
+## 第四十一轮的两处发现
+
+**命名单点脚本的基线不能用内存快照：它是两次进程调用。** `mutate1`–`mutate13` 的用法是
+`python mutate9.py nocodebg` → 构建 / 跑 → `python mutate9.py restore`，内存快照跨不了进程；
+基线按债里写的取 `git show HEAD:<file>`，并加两道保护：施加前要求涉及文件都与 HEAD 一致
+（脏树就拒绝并说明，和上一轮的 `git checkout` 事故同一个教训），`restore` 只写回“正好是
+HEAD 施加了本脚本某条变异”的内容（其它未提交改动不碰）。共享入口是 `runner.named_main`；
+原来 `.box-agent-scratch/` 里的 `.bak`、`BASE_DIR` 与 `run_mutation_*.sh` 循环全部退役。
+`mutate.py`（无编号，断行规则）改名 `mutate1.py` 一起迁入，编号与其余脚本对齐。
+
+**搬旧脚本，模式照例又失效了 12 条。** `mutate3` 的 `lay_code_line` 调用后来多了 `0, 0`
+两个参数；图片排版从行内 `items[scan]` 改到 `lay_push_image` + `lay_atom`（缩进、锚点全变）；
+`shell->reading` 改名 `render`；`doc_view` 的绘制循环现在有四处在 `for (i = first; i < last; ...)`，
+旧模式不唯一；滚动路由从内联表达式变成 `delta` 局部变量。全部更新到当前代码并让 `if (0)` /
+`if (1)` 类恒假/恒真改成运行期条件避免 `/WX` 的 C4127。静态检查 130 条模式在当前工作树全部
+唯一命中；每个脚本抽第一条施加后编译通过并跑出红；13 个脚本的 apply→restore 冒烟全部恢复
+干净，脏树下施加/复原都被拒绝且文件一字节未动。
 
 ## 第四十轮的两处发现
 
@@ -511,7 +530,7 @@ python tools/mutate/mutate25.py       # 11 条，最后一条全红（剪贴板�
 python tools/mutate/mutate26.py       # 4 条，最后一条全红（Win32 剪贴板钩子）
 ```
 
-变异脚本全部在 `tools/mutate/`（`runner.py` 是统一执行器，`mutate14.py`–`mutate26.py` 是各轮的变异表）：每个脚本先快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，然后逐条施加变异、重编 `yamd_tests`、期望指定用例变红，每条之后与 `finally` 里把原字节写回——不再依赖 `.box-agent-scratch/` 的 `base_*.c` 或 `build.bat`（用 `cmake --build`，`YAMD_BUILD` 可指构建目录）。旧 M3 单点脚本 `mutate2.py`–`mutate13.py` 依赖 `.box-agent-scratch/` 里的基线目录，是历史工具，未随迁。
+变异脚本全部在 `tools/mutate/`：`runner.py` 是统一执行器。`mutate14.py`–`mutate26.py` 是自跑套件（快照涉及文件的**当前工作树内容到内存**，基线用例须全绿，逐条施加变异、重编 `yamd_tests`、期望指定用例变红，之后与 `finally` 写回——不依赖 `.box-agent-scratch/`，用 `cmake --build`，`YAMD_BUILD` 可指构建目录）；旧 M3 的 `mutate1.py`–`mutate13.py` 是**按名字单点**脚本（`<name|restore>`），基线为 `git show HEAD:<file>`，要求工作树干净并在脏树时拒绝，`restore` 只写回正好等于 HEAD 施加了本脚本某条变异的文件。
 
 TC-SHELL-025（第三十九轮，4 条变异全部命中）：`mutate26.py`
 
@@ -570,6 +589,7 @@ TC-TXT-M1-SELECT、TC-SHELL-021/022/023、TC-WYS-026/028/029、TC-REN-002（第�
 | clang `-Werror` | 干净 |
 
 第四十轮只动了工具与 TC-WYS-022 的一条断言（检查数不变）：全套 176 例 / 10720 断言 0 失败；clang `-Werror` 干净；ASan 跑 TC-WYS-022 通过；13 套变异 113 条全部命中。
+第四十一轮只动了工具：13 个迁移脚本各抽一条编译并跑出红、apply/restore 冒烟通过，迁移期间源码已全部还原并重建。
 
 ASan 这一轮抓到一处真的**释放顺序**问题：`yamd_doc_view` 在窗口上下文里持有一张图片，
 用例先 `yamd_ui_destroy` 再 `yamd_app_free`，于是 `view->image` 是一个已经释放的上下文
