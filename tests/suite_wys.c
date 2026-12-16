@@ -3206,6 +3206,7 @@ typedef struct wys_snapshot {
     int save_as_picker;
     int closed_count;
     int spawn_count;
+    int tabs;
     int rc;
 } wys_snapshot;
 
@@ -3248,6 +3249,7 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->save_as_picker = app->shell.save_as_picker_open ? 1 : 0;
     s->closed_count = app->closed_count;
     s->spawn_count = wys_spawn_calls;
+    s->tabs = yamd_app_tab_count(app);
     s->rc = rc;
 }
 
@@ -3275,6 +3277,7 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->save_as_picker, b->save_as_picker);
     YAMD_CHECK_INT(a->closed_count, b->closed_count);
     YAMD_CHECK_INT(a->spawn_count, b->spawn_count);
+    YAMD_CHECK_INT(a->tabs, b->tabs);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3473,8 +3476,10 @@ static void case_menu_commands(void) {
          * menu comparison below only proves the two entry points agree. */
         switch (entry->id) {
         case YAMD_CMD_NEW:
+        case YAMD_CMD_NEW_TAB:
             YAMD_CHECK_STR(yamd_doc_text(&dapp.doc), "");
             YAMD_CHECK(dapp.doc.path == NULL);
+            YAMD_CHECK_INT(yamd_app_tab_count(&dapp), 2);
             break;
         case YAMD_CMD_UNDO:
             YAMD_CHECK_STR(yamd_doc_text(&dapp.doc), "hello world\n");
@@ -3570,7 +3575,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 35);
+    YAMD_CHECK_INT(tested, 36);
     YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

@@ -829,7 +829,27 @@ cui_file_browser_result cui_file_browser_ex(cui_ctx *ui, const char *id_str, cha
 /* Open and save dialog                                                     */
 /* ------------------------------------------------------------------------ */
 
-typedef struct { char path[CUI__FB_PATH]; char name[256]; uint32_t sel_hash; bool init; } cui__fp_state;
+typedef struct {
+    char path[CUI__FB_PATH];
+    char name[256];
+    char confirm_target[CUI__FB_PATH + 256];
+    uint32_t sel_hash;
+    bool init;
+    bool all;                   /* "All files" checked: the filter is dropped */
+    bool confirm;               /* save: the overwrite confirmation was armed for confirm_target */
+} cui__fp_state;
+
+static bool cui__fp_exists(const char *path) {
+#if defined(_WIN32)
+    wchar_t w[2048];
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 2048);
+    if (n <= 0) return false;
+    return GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+#else
+    struct stat st;
+    return stat(path, &st) == 0;
+#endif
+}
 
 bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, size_t out_cap, const cui_file_picker_opts *o) {
     cui_file_picker_opts d;
@@ -843,6 +863,9 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
     if (opening) {
         snprintf(s->path, sizeof s->path, "%s", o->start && *o->start ? o->start : ".");
         snprintf(s->name, sizeof s->name, "%s", o->name ? o->name : "");
+        s->all = false;
+        s->confirm = false;
+        s->confirm_target[0] = '\0';
         s->init = true;
     }
     bool done = false;
@@ -855,7 +878,8 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
         cui_file_browser_opts bo;
         memset(&bo, 0, sizeof bo);
         bo.height = CUI_PX(CUI_MIN(400.0f, ui->vh - 260));
-        bo.filter = o->filter; bo.folders_only = o->folders; bo.list = o->list; bo.list_user = o->list_user;
+        bo.filter = (o->all_files_toggle && s->all) ? NULL : o->filter;
+        bo.folders_only = o->folders; bo.list = o->list; bo.list_user = o->list_user;
         if (opening) {
             cui__fb_state *bs = cui_state(ui, cui_make_id(ui, "browser"), sizeof *bs);
             bs->reload = true;
@@ -877,12 +901,31 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
         ui->nodes[foot].flags |= CUI_NF_ROW_WRAP;
         cui__open(ui, foot);
         bool submit = false;
+        char save_target[CUI__FB_PATH + 256];
+        bool target_exists = false, armed = false;
+        save_target[0] = '\0';
         if (o->save) {
             cui_input_opts io;
             memset(&io, 0, sizeof io);
             io.placeholder = "File name"; io.width = CUI_GROW(1);
             if (cui_input_ex(ui, "name", s->name, sizeof s->name, &io) & CUI_SUBMITTED) submit = s->name[0] != 0;
             ui->nodes[ui->last_node].min_w = 160;
+            if (s->name[0]) {
+                cui__path_join(save_target, sizeof save_target, s->path, s->name);
+                if (o->confirm_overwrite) {
+                    target_exists = cui__fp_exists(save_target);
+                    armed = target_exists && s->confirm &&
+                            strcmp(s->confirm_target, save_target) == 0;
+                }
+            }
+            if (target_exists) {
+                int wt = cui__text_node(ui, "File exists", -1, CUI_FONT_BODY,
+                                        cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
+                ui->nodes[wt].min_w = 0;
+            }
+        } else if (!o->folders && o->all_files_toggle) {
+            bool all = s->all;
+            if (cui_checkbox_ex(ui, "All files", &all, NULL)) s->all = all;
         } else {
             const char *fl = o->folders ? NULL : o->filter_label ? o->filter_label : o->filter;
             int t = cui__text_node(ui, fl ? fl : "", -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
@@ -893,7 +936,8 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
         if (cui_button_ex(ui, "Cancel", &cb)) *open = false;
         bool can = o->save ? s->name[0] != 0 : o->folders ? true : r.selected != NULL;   /* Open on a folder goes into it */
         cb.variant = CUI_BUTTON_PRIMARY; cb.disabled = !can;
-        bool confirm = cui_button_ex(ui, o->save ? "Save" : o->folders ? "Choose" : "Open", &cb) || submit;
+        const char *ok_label = o->save ? (armed ? "Replace" : "Save") : o->folders ? "Choose" : "Open";
+        bool confirm = cui_button_ex(ui, ok_label, &cb) || submit;
         cui__close(ui);
         if (r.picked && !o->save && !o->folders) { snprintf(out, out_cap, "%s", r.picked); done = true; }
         else if (r.picked && o->save) {
@@ -901,7 +945,16 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
             while (nm > r.picked && !cui__is_sep(nm[-1])) nm--;
             snprintf(s->name, sizeof s->name, "%s", nm);
         } else if (confirm) {
-            if (o->save) { cui__path_join(out, out_cap, s->path, s->name); done = true; }
+            if (o->save) {
+                if (target_exists && !armed) {
+                    /* first press: ask again with Replace */
+                    s->confirm = true;
+                    snprintf(s->confirm_target, sizeof s->confirm_target, "%s", save_target);
+                } else {
+                    snprintf(out, out_cap, "%s", save_target);
+                    done = true;
+                }
+            }
             else if (o->folders) { snprintf(out, out_cap, "%s", r.selected ? r.selected : s->path); done = true; }
             else if (r.selected) {
                 /* Open on a folder enters it; on a file picks it */

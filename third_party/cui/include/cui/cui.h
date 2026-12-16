@@ -1814,6 +1814,8 @@ typedef struct cui_file_picker_opts {
     const char *name;          /* save: the name to start with */
     const char *filter;        /* e.g. "*.png;*.jpg" */
     const char *filter_label;  /* e.g. "Images" */
+    bool all_files_toggle;     /* open: an "All files" checkbox in the footer that drops `filter` */
+    bool confirm_overwrite;    /* save: an existing target needs a second press (button reads Replace) */
     cui_file_list_fn list;     /* function that lists a folder (the local disk unless set); default `cui_fs_list` */
     void *list_user;           /* passed to `list` as its first argument */
 } cui_file_picker_opts;

@@ -2072,18 +2072,11 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_NEW_WINDOW:
         return yamd_app_open_in_new_window(app, NULL);
     case YAMD_CMD_NEW:
-        /* A fresh untitled document: the old bytes and their undo history go.
-         * Asking about unsaved changes belongs to the document-closing flow in
-         * M5. */
-        if (!yamd_doc_set_text(&app->doc, "", 0)) return 0;
-        if (!yamd_doc_set_path(&app->doc, NULL)) return 0;
-        app->doc.file_readonly = 0;
-        app->doc.readonly_user = 0;
-        app_recovery_clear(app, 1);
-        app->recovered = 0;
-        app->autosave_armed = 0;
-        yamd_app_title(app);
-        return 1;
+    case YAMD_CMD_NEW_TAB:
+        /* A fresh untitled tab beside the open ones (docs/03 §3.3: New and
+         * New tab; closing tabs asks about unsaved changes, creating one never
+         * discards another). */
+        return yamd_app_open(app, NULL);
     case YAMD_CMD_UNDO:
         if (yamd_doc_undo(&app->doc)) yamd_app_title(app);
         return 1;

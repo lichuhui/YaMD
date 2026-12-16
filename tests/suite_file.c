@@ -4292,6 +4292,243 @@ static void case_file_tree_operations(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* A control inside a CUI file picker: its id sits under the picker id scope
+ * and the modal layer's id (CUI's dialog id from the title). */
+static cui_rect picker_rect(yamd_ui *ui, const char *picker, const char *title,
+                            const char *id_str, unsigned xor_mask) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id(ctx, picker);
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, title) ^ 0xD1A106u));
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str) ^ (cui_id)xor_mask);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* TC-FILE-022: file picker extras. Open shows an "All files" toggle beside
+ * the Markdown filter: checking it lists non-Markdown files so note.txt can
+ * be opened. Save As refuses to overwrite an existing file on the first press
+ * (the button turns into Replace and the target is untouched); pressing
+ * Replace writes it and moves the document there; Esc cancels an armed
+ * overwrite without writing. */
+static void case_file_dialog_extras(void) {
+    char dir[512], a[700], b[700], note[700];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_rect r;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(note, sizeof note, "%s/note.txt", dir);
+    file_write_text(a, "# A\n");
+    file_write_text(b, "OLD\n");
+    file_write_text(note, "plain\n");
+
+    /* ---- All files toggle in Open ---- */
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 3);
+    file_key_mods(ui, CUI_KEY_O, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK(app.shell.open_picker_open);
+    r = picker_rect(ui, "open-file-picker", "Open", "All files", 0xC0EC0001u);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK(app.shell.open_picker_open);
+    /* All files listed: a.md, b.md, note.txt; the third row opens note.txt. */
+    file_click_at(&app, ui, 600.0f, 290.0f);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.open_picker_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_STR(yamd_app_title(&app), "note.txt - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "plain\n");
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+    /* ---- Save As overwrite confirmation ---- */
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 3);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "NEW", 3));
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md * - YaMD");
+
+    file_key_mods(ui, CUI_KEY_S, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SAVE_AS);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    /* Replace the suggested name with the existing b.md and submit. */
+    r = picker_rect(ui, "save-as-picker", "Save As", "name", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 1);
+    file_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    file_frame(&app, ui);
+    file_release_mods(ui);
+    cui_input_text(ctx, "b.md");
+    file_frame_n(&app, ui, 2);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 3);
+    /* First press only arms the overwrite: nothing written, dialog stays. */
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    YAMD_CHECK(file_has_text(b, "OLD\n"));
+    YAMD_CHECK(file_has_text(a, "# A\n"));
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "a.md");
+    r = picker_rect(ui, "save-as-picker", "Save As", "Replace", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.save_as_picker_open);
+    YAMD_CHECK(file_has_text(b, "# A\nNEW"));
+    YAMD_CHECK(file_has_text(a, "# A\n"));
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "b.md");
+    YAMD_CHECK_STR(yamd_app_title(&app), "b.md - YaMD");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* Reopen Save As (defaults to the existing b.md), submit: armed; Esc
+     * cancels and leaves b.md alone. */
+    file_key_mods(ui, CUI_KEY_S, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SAVE_AS);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    r = picker_rect(ui, "save-as-picker", "Save As", "name", 0);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 1);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    YAMD_CHECK(picker_rect(ui, "save-as-picker", "Save As", "Replace", 0).w > 0.0f);
+    /* The first Esc leaves the focused name field, the second closes the
+     * dialog without writing. */
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.save_as_picker_open);
+    YAMD_CHECK(file_has_text(b, "# A\nNEW"));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-023: New (Ctrl+N) and New tab (Ctrl+Alt+T) open a fresh untitled
+ * tab beside the open documents instead of discarding the active one, so
+ * unsaved edits in the first tab survive and can be switched back to. */
+static void case_new_tab_command(void) {
+    char dir[512], a[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    const yamd_cmd_entry *entry;
+
+    entry = yamd_cmd_find(YAMD_CMD_NEW_TAB);
+    YAMD_CHECK(entry != NULL);
+    if (entry) {
+        YAMD_CHECK_STR(entry->label, "New tab");
+        YAMD_CHECK_STR(entry->shortcut, "Ctrl+Alt+T");
+        YAMD_CHECK_INT(entry->menu, YAMD_CMD_MENU_FILE);
+    }
+    {
+        const yamd_cmd_entry *ne = yamd_cmd_find(YAMD_CMD_NEW);
+        YAMD_CHECK(ne != NULL);
+        if (ne) YAMD_CHECK_STR(ne->shortcut, "Ctrl+N");
+    }
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    file_write_text(a, "# A\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT", 4));
+    file_frame_n(&app, ui, 1);
+
+    /* Ctrl+N adds an untitled tab; the edited a.md stays in the first tab. */
+    file_key_mods(ui, CUI_KEY_N, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NEW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "Untitled - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    YAMD_CHECK_INT(app.doc.path == NULL, 1);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# A\nEDIT");
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md * - YaMD");
+
+    /* Ctrl+Alt+T (Cmd+T on macOS) opens another untitled tab. */
+#if defined(__APPLE__)
+    file_key_mods(ui, CUI_KEY_T, CUI_MOD_PRIMARY);
+#else
+    file_key_mods(ui, CUI_KEY_T, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+#endif
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NEW_TAB);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    YAMD_CHECK_STR(yamd_app_title(&app), "Untitled - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    /* The document file itself was never overwritten while switching. */
+    YAMD_CHECK(file_has_text(a, "# A\n"));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -4329,6 +4566,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-019", "重新打开已关闭的标签：Ctrl+Shift+T 后进先出重开、丢弃修改后加载磁盘版本、关闭最后标签后仍可重开", 3, case_reopen_closed_tab },
     { "TC-FILE-020", "新建窗口：Ctrl+Shift+N 启动独立进程、失败报告且不改当前窗口、新窗口不读写会话文件", 3, case_new_window },
     { "TC-FILE-021", "文件树操作：新建文件/文件夹、重命名、复制、移到废纸篓、复制路径、文件管理器显示、在新窗口打开与撤销最后一次操作", 3, case_file_tree_operations },
+    { "TC-FILE-022", "文件选择器：Open 的 All files 切换可打开非 Markdown 文件；Save As 覆盖需二次确认（Replace），Esc 取消不写", 3, case_file_dialog_extras },
+    { "TC-FILE-023", "新建与新建标签页：Ctrl+N / Ctrl+Alt+T 新建未命名标签并保留原标签内容", 3, case_new_tab_command },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

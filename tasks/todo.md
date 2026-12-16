@@ -2186,3 +2186,18 @@ sanitizer + 两个 bench 任务）：
 - **重命名要跟踪已打开文档**：活动与非活动标签都按路径比较更新 `doc->path` 与 `recovery_key`，否则保存会写回旧路径；测试让活动文档改名后 Ctrl+S 写到新文件并撤销回来。
 - **回收站选“配置目录 trash + 可撤销移回”**：系统回收站跨平台 API 不一致且无法程序化恢复；用 `trash/` 目录、重名 `name.2` 并在 `fs_undo` 记录原路径，撤销就是移回。限制（不是系统回收站、跨卷移动未做、递归深度/条目上限）写进进展文档。
 - **菜单遍历/注入式启动器**：`--new-window` 从“无参数”扩为“可选一个文件”后，`TC-CLI-011` 与注入启动器签名都要同步；`wys_cmd_prepare` 已注入窗口启动替身，本轮无需再动但保持签名一致。
+
+
+## 第七十四轮：文件选择器 All files/覆盖确认与新建/新建标签页（TC-FILE-022/023）
+
+- [x] 1. CUI 第四处本地补丁：`cui_file_picker_opts` 增加 `all_files_toggle` 与 `confirm_overwrite`（默认关闭）；Open 页脚 `All files` 复选丢弃 filter；Save As 目标存在时首次确认只切换为 `Replace` 并显示 `File exists`，再次确认才写出，换名解除确认；同步 `third_party/THIRD_PARTY.md`。
+- [x] 2. `shell` Open/Save As 选择器启用两个选项；`cmd` 为 `New` 补 `Ctrl+N`，新增 `New tab`（`Ctrl+Alt+T`，macOS `Cmd+T`），两者在 `app` 中改走 `yamd_app_open(app, NULL)` 新开未命名标签而不清空当前文档。
+- [x] 3. 测试：`TC-FILE-022`（真实 Ctrl+O+All files 复选打开 note.txt；Save As 覆盖 b.md 首次回车只确认、点击 Replace 写出并切换路径、再次确认后 Esc 两次取消不写）；`TC-FILE-023`（命令表/快捷键、Ctrl+N 与 Ctrl+Alt+T 新建标签保留原标签内容与修改）；`TC-WYS-017` 遍历更新到 36 条并把标签数纳入快照。
+- [x] 4. 变异 `mutate58.py` 11 条全部由断言失败捕获；MSVC 0 警告；全套 234 例 / 15026 断言 0 失败；ASan/Clang 通过 `TC-FILE`（33 / 1614）；更新进展文档/README/经验/记忆。
+
+### 回顾（第七十四轮）
+
+- **CUI 弹窗内控件 id 的作用域是“调用方 push 的 id + 模态层 id”**：`cui__float_begin` 会 `cui_push_id_int` 压入对话框 id（`cui_make_id(title) ^ 0xD1A106`），测试要在对话框里用 `cui_get_rect` 取控件矩形，必须先 `cui_push_id(picker)` 再 `cui_push_id_int(对话框 id)` 才能算出与 CUI 一致的 id；否则 rect 为 0 且点击会落到遮罩把对话框关掉。
+- **“第一次 Esc 离开输入框，第二次关闭对话框”**：CUI 文本输入聚焦时 `edit_prev` 为真，模态 Esc 让焦点先离开输入框；测试确认取消覆盖时按两次 Esc（中间断言对话框仍在），并验证磁盘未被写入。
+- **新建不能再清空活动文档**：多标签下 `New` 直接 `yamd_doc_set_text("")` 会丢掉当前文档未保存内容；改为 `yamd_app_open(app, NULL)` 后旧文档留在原标签、由关闭流程负责询问，`New tab` 共用同一行为。
+- **选择器两个开关默认关闭**：`all_files_toggle`/`confirm_overwrite` 都是可选字段，既有缓存目录选择器等调用不受影响；`Replace` 标签和 `File exists` 提示只在目标存在时出现，已存在目标下的按钮 id 随之变化，测试用 `cui_get_rect` 取 `Replace` 按钮而非硬算坐标。

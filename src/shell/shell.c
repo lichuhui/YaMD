@@ -112,6 +112,12 @@ static const struct {
     yamd_shell_command command;
 } k_shortcuts[] = {
     { CUI_MOD_PRIMARY, CUI_KEY_S, YAMD_CMD_SAVE },
+    { CUI_MOD_PRIMARY, CUI_KEY_N, YAMD_CMD_NEW },
+#if defined(__APPLE__)
+    { CUI_MOD_PRIMARY, CUI_KEY_T, YAMD_CMD_NEW_TAB },
+#else
+    { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T, YAMD_CMD_NEW_TAB },
+#endif
     { CUI_MOD_PRIMARY, CUI_KEY_O, YAMD_CMD_OPEN },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_S, YAMD_CMD_SAVE_AS },
     { CUI_MOD_PRIMARY, CUI_KEY_P, YAMD_CMD_QUICK_OPEN },
@@ -1773,7 +1779,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                             sizeof picked, .title = "Open",
                             .start = shell->open_picker_start,
                             .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd",
-                            .filter_label = "Markdown") &&
+                            .filter_label = "Markdown", .all_files_toggle = true) &&
             picked[0]) {
             snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", picked);
             shell->file_open_offset = 0;
@@ -1789,7 +1795,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                             .start = shell->save_as_picker_start,
                             .name = shell->save_as_picker_name,
                             .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd",
-                            .filter_label = "Markdown") &&
+                            .filter_label = "Markdown", .confirm_overwrite = true) &&
             picked[0]) {
             snprintf(shell->save_as_path, sizeof shell->save_as_path, "%s", picked);
             shell->save_as_pending = 1;

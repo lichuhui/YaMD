@@ -593,3 +593,12 @@
 - **移交打开文档的路径**：重命名/移动后比较所有标签的 `doc->path` 更新路径、恢复键与标题，测试通过活动文档改名→保存→撤销确认不会写回旧文件。
 - **回收站语义要诚实**：用配置目录下 `trash/` + `name.2` 编号换取跨平台与可撤销（移回），不是系统回收站；跨卷移动、递归深度（16）与条目（4000）上限写在进展文档，不在 UI 里假装都支持。
 - **真实按钮/菜单测试取矩形**：按钮 id 是 `cui_make_id(ctx,label)`（`cui_button_ex` 直用 label 哈希），下拉菜单初始高亮 -1，Down 次数 = 目标项索引 + 1 再 Enter；侧边栏面板内控件仍可用该 id 直接取矩形，不必硬算坐标。
+
+
+## 第七十四轮：文件选择器 All files/覆盖确认与新建标签
+
+- **对话框内控件矩形要复现 CUI 的两层 id 作用域**：`cui_file_picker` 先按 id 字符串 push，`cui_dialog_begin` 的模态层再由 `cui__float_begin` 压入对话框 id（`cui_make_id(title) ^ 0xD1A106`）；测试里 `cui_push_id("save-as-picker"); cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Save As") ^ 0xD1A106u));` 后 `cui_get_rect(cui_make_id(ctx,"name"))` 才能命中，直接 push 一层得到 0 矩形，点击 (0,0) 会点遮罩关闭对话框。
+- **CUI 模态 Esc 的输入框焦点规则**：名称框聚焦时第一次 Esc 只离开文本框，第二次才关闭对话框；取消已进入 `Replace` 确认的覆盖要用两次 Esc，并断言两次之间对话框仍开、磁盘未被改。
+- **覆盖确认要跟目标走**：确认状态记 `confirm_target` 并与当前拼接出的目标比较，换名/换目录自动解除；目标存在检测放在拼出保存路径之后、按钮渲染之前，按钮标签随 `armed` 变 `Replace`。
+- **多标签应用的“新建”是开标签不是清当前页**：`New` 和 `New tab` 都走 `yamd_app_open(app, NULL)`，旧文档留在原标签并保留修改标记；测试要断言标签数、原标签内容/修改状态和磁盘文件都不变。
+- **插件/宏风格差异要用 Clang 兜底**：可变参宏（`cui_menu` 等）空参数在 Clang 报 `-Wvariadic-macro-arguments-omitted`，MSVC 不报；新控件优先用显式 `*_ex(..., NULL)` 调用，并保持三平台构建都跑一遍。
