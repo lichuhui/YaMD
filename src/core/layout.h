@@ -32,6 +32,7 @@ extern "C" {
 
 struct yamd_md_document;
 struct yamd_md_node;
+struct yamd_syntax_session;
 
 struct yamd_font_chain;
 
@@ -73,6 +74,15 @@ typedef struct yamd_layout_options {
      * On by default. A caller that shows the text first and completes colour
      * afterwards lays out with this off, then again with it on. */
     int highlight_code;
+    /* Optional cached highlighter lookup for a fenced code block. Returns 1
+     * when it made the decision for `node`: *session non-NULL is the cached
+     * tokens to draw, *session NULL means highlighting is pending and the block
+     * must be laid out as plain text right now. Returns 0 to fall back to the
+     * synchronous scan in this file (nested blocks, direct layout callers).
+     * The default NULL keeps every direct layout test deterministic. */
+    int (*code_session)(void *ctx, const struct yamd_md_node *node,
+                        const struct yamd_syntax_session **session);
+    void *code_session_ctx;
 } yamd_layout_options;
 
 /* Width 640, size 16, line height 1.6, no font chain, no images. */

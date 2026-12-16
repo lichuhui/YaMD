@@ -9,9 +9,12 @@
 
 #include "core/display.h"
 #include "core/layout.h"
+#include "core/lazy.h"
 #include "core/md.h"
 #include "core/syntax.h"
 #include "core/theme.h"
+#include "shell/app.h"
+#include "shell/ui_cui.h"
 #include "support/clock.h"
 
 #include <stdio.h>
@@ -58,6 +61,39 @@ static yamd_box *code_layout(const char *markdown, int highlight) {
     box = yamd_layout_document(md, &options);
     yamd_md_free(md);
     return box;
+}
+
+static void code_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static const yamd_box *code_view_block(yamd_doc_view *view) {
+    int i, count = yamd_doc_view_block_count(view);
+    for (i = 0; i < count; i++) {
+        const yamd_box *box = yamd_doc_view_block_box(view, i);
+        if (box && box->role == YAMD_BOX_ROLE_CODE) return box;
+    }
+    return NULL;
+}
+
+static int code_box_has_syntax(const yamd_box *box) {
+    const yamd_box *child;
+    if (!box) return 0;
+    if (box->type == YAMD_BOX_RUN && box->syntax != YAMD_SYNTAX_TEXT) return 1;
+    for (child = box->first_child; child; child = child->next)
+        if (code_box_has_syntax(child)) return 1;
+    return 0;
+}
+
+static int code_line_has_kind(const yamd_box *line, const char *text, yamd_syntax_kind kind) {
+    const yamd_box *run;
+    for (run = line ? line->first_child : NULL; run; run = run->next) {
+        if (run->type != YAMD_BOX_RUN) continue;
+        if (run->text && strcmp(run->text, text) == 0 && run->syntax == kind) return 1;
+    }
+    return 0;
 }
 
 static int code_is_span_kind(yamd_syntax_kind k) {
@@ -993,6 +1029,56 @@ static void case_code_incremental(void) {
     free(edited2);
     yamd_syntax_session_free(inc);
     yamd_syntax_session_free(fresh);
+
+    /* The reading view uses the same session incrementally: an edit on line 100
+     * of the rendered block updates the cached session from that line only and
+     * re-lays the block with the new tokens, without spawning a fresh job. */
+    {
+        yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+        yamd_app app;
+        char *markdown;
+        size_t markdown_len, code_len = strlen(base), pos;
+        const char *needle = "int v99 = 99;";
+        const yamd_box *block, *line;
+
+        YAMD_CHECK(ui != NULL);
+        if (!ui) return;
+        markdown = (char *)malloc(code_len + 16);
+        YAMD_CHECK(markdown != NULL);
+        if (!markdown) {
+            yamd_ui_destroy(ui);
+            return;
+        }
+        markdown_len = (size_t)snprintf(markdown, code_len + 16, "```c\n%s```\n", base);
+        yamd_app_init(&app);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, markdown, markdown_len), 1);
+        code_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 1);
+        yamd_doc_view_syntax_wait(&app.shell.view);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+        code_frame(&app, ui);
+        block = code_view_block(&app.shell.view);
+        YAMD_CHECK(block != NULL);
+        line = code_nth(block, 99);
+        YAMD_CHECK(line != NULL && code_line_has_kind(line, "int", YAMD_SYNTAX_KEYWORD));
+        YAMD_CHECK_INT(yamd_doc_view_syntax_updates(&app.shell.view), 0);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_rescanned(&app.shell.view), -1);
+        /* Replace `int v99 = 99;` on line 99 with `return 99;`. */
+        pos = (size_t)(strstr(markdown, needle) - markdown);
+        YAMD_CHECK(pos < markdown_len);
+        YAMD_CHECK_INT(yamd_doc_replace(&app.doc, pos, pos + strlen(needle), "return 99;", 9), 1);
+        code_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_updates(&app.shell.view), 1);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_rescanned(&app.shell.view), 1);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+        block = code_view_block(&app.shell.view);
+        line = code_nth(block, 99);
+        YAMD_CHECK(line != NULL && code_line_has_kind(line, "return", YAMD_SYNTAX_KEYWORD));
+        YAMD_CHECK(line != NULL && code_line_has_kind(line, "99", YAMD_SYNTAX_NUMBER));
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        free(markdown);
+    }
 }
 
 /* Builds the 5000-line C code block (`int vN = N;`, comment lines every 100). */
@@ -1146,6 +1232,80 @@ static void case_code_highlight_performance(void) {
     }
     yamd_box_free(plain);
     yamd_box_free(colored);
+
+    /* In the real view a 5000-line block first appears as plain text while a
+     * background job computes the session, then re-lays coloured once adopted;
+     * the block's geometry is identical before and after, and the job stays
+     * inside the 50 ms budget. */
+    {
+        yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+        yamd_app app;
+        const yamd_box *pblock_view, *line0, *line1;
+        double plain_w = 0.0, plain_h = 0.0, line0_w = 0.0, line_last_w = 0.0;
+        double job_ms;
+
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            yamd_app_init(&app);
+            YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, markdown, markdown_len), 1);
+            code_frame(&app, ui);
+            YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 1);
+            pblock_view = code_view_block(&app.shell.view);
+            YAMD_CHECK(pblock_view != NULL);
+            YAMD_CHECK(pblock_view != NULL && !code_box_has_syntax(pblock_view));
+            /* Even a forced re-layout while the job is still pending must keep
+             * drawing plain (no synchronous scan slipped into the pending path). */
+            if (app.shell.view.lazy) {
+                yamd_lazy_invalidate_block(app.shell.view.lazy, 0);
+                YAMD_CHECK_INT(yamd_lazy_update(app.shell.view.lazy), 0);
+                pblock_view = code_view_block(&app.shell.view);
+                YAMD_CHECK(pblock_view != NULL && !code_box_has_syntax(pblock_view));
+                YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 1);
+            }
+            if (pblock_view) {
+                const yamd_box *last = pblock_view->first_child;
+                while (last && last->next) last = last->next;
+                plain_w = pblock_view->w;
+                plain_h = pblock_view->h;
+                line0 = pblock_view->first_child;
+                if (line0) line0_w = line0->w;
+                if (last) line_last_w = last->w;
+                YAMD_CHECK_INT((long long)code_count_type(pblock_view, YAMD_BOX_LINE), 5000);
+            }
+            yamd_doc_view_syntax_wait(&app.shell.view);
+            YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+            job_ms = yamd_doc_view_syntax_last_ms(&app.shell.view);
+            YAMD_CHECK(job_ms > 0.0);
+#if defined(__SANITIZE_ADDRESS__)
+            (void)job_ms;
+#else
+            {
+                const char *timing = getenv("YAMD_TEST_TIMING");
+                int judge = !(timing && strcmp(timing, "0") == 0);
+                if (judge) YAMD_CHECK(job_ms <= 50.0);
+            }
+#endif
+            code_frame(&app, ui);
+            pblock_view = code_view_block(&app.shell.view);
+            YAMD_CHECK(pblock_view != NULL && code_box_has_syntax(pblock_view));
+            if (pblock_view) {
+                const yamd_box *last = pblock_view->first_child;
+                while (last && last->next) last = last->next;
+                line0 = pblock_view->first_child;
+                line1 = line0 ? line0->next : NULL;
+                YAMD_CHECK_NEAR(pblock_view->w, plain_w, 0.001);
+                YAMD_CHECK_NEAR(pblock_view->h, plain_h, 0.001);
+                if (line0) {
+                    YAMD_CHECK_NEAR(line0->w, line0_w, 0.001);
+                    YAMD_CHECK(code_line_has_kind(line0, "// line 0", YAMD_SYNTAX_COMMENT));
+                }
+                if (last) YAMD_CHECK_NEAR(last->w, line_last_w, 0.001);
+                YAMD_CHECK(line1 && code_line_has_kind(line1, "int", YAMD_SYNTAX_KEYWORD));
+            }
+            yamd_app_free(&app);
+            yamd_ui_destroy(ui);
+        }
+    }
     free(markdown);
     free(code);
 }

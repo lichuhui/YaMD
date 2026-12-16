@@ -265,8 +265,8 @@ MUTATIONS = [
     (
         "layout_highlight_flag_inverted",
         LAYOUT,
-        "    if (ctx->options->highlight_code && node->info && node->info_len)\n",
-        "    if (!ctx->options->highlight_code && node->info && node->info_len)\n",
+        "    if (ctx->options->highlight_code && node->info && node->info_len) {\n",
+        "    if (!ctx->options->highlight_code && node->info && node->info_len) {\n",
         "TC-CODE-001",
         "turning highlighting on lays the block out plain and vice versa",
     ),

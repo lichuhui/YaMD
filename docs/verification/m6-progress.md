@@ -8,7 +8,7 @@
 > 语言清单、增量会话、5000 行高亮性能）。循环 11–15
 > （图片粘贴/缩放/引用更新/上传/损坏占位）、行/列头悬浮增删按钮、
 > 超过 6 列 10 行改输入数量、代码块语言输入框/复制按钮、增量与后台
-> 高亮接入视图待做。
+> 高亮接入视图已在第八十七轮落地。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -254,7 +254,47 @@
 
 ### 已知限制
 
-- **增量高亮与后台高亮尚未接入视图**：`yamd_syntax_session` 与 `highlight_code` 选项已就绪并有用例，但 `doc_view`/`lazy` 仍是每次块重排同步全量扫描当前代码块（5000 行约 6–7 ms），没有把每块会话缓存起来跨帧复用，也没有把大代码块的高亮任务交给后台线程后回填（NFR-PERF-021 的“先纯文本后着色”当前依靠 `highlight_code=0` 再重排的布局能力，编辑增量 ≤2 ms 仅在引擎会话层达标）。这是下一步接入编辑管线的重点。
+- **增量高亮与后台高亮接入视图**：见第八十七轮；会话缓存目前只覆盖顶层 fenced 代码块，嵌套在引用/列表里的代码块仍同步内联扫描，后台任务一次算完整块（没有分片进度），编辑发生在待处理块上会丢弃旧任务并在下次布局重新提交。
 - **词法深度**：数据驱动通用扫描器不做嵌套块注释（OCaml/Haskell 的嵌套注释只按最近结束标记）、不解析 C++ 原始字符串/JS 模板 `${}` 插值/Rust 生命周期/Perl 正则与 heredoc、C#/PHP 等字符串插值；HTML 注释不跨行、`<script>`/`<style>` 内不切到 JS/CSS；Markdown 只高亮标题/围栏/列表标记/行内代码；SQL 关键字与类型按词表匹配而非语法；用户语法格式是 YaMD 自己的行式 key/value 文本（`grammars/*.lang`），不是 TextMate/CodeMirror 语法文件，也尚未在应用启动时自动扫描配置目录（`load_dir` 能力已测但未接到 app 初始化）。
 - **代码块交互未做**：左上角语言输入框与补全、复制按钮、行号/自动换行偏好的运行时开关、默认语言偏好（FR-CODE-001/003/004/005/007）不在本轮；布局目前始终显示行号、不自动换行（沿用 TC-LAY-006）。语言名称列表覆盖 Typora 清单及大量常用别名（注册表 ≥125 项），但未逐一做 CodeMirror 级别的分词等价对照：TC-CODE-001 的 30 份样例是本项目定义的词法参考结果。
 - **主题/颜色**：新增 6 个代码颜色 token 已通过浅/深不透明与差异检查，并在 TC-CODE-001 核对了背景对比度（4.74–12.03，均 ≥ AA 4.5）；尚未支持 FR-CODE-008 的主题文件自定义代码颜色加载（属 M10 主题系统）。
+
+
+## 第八十七轮：增量与后台高亮接入阅读视图（TC-CODE-004/005 视图级）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/syntax.h/.c` | 新增 `yamd_syntax_session_matches(session, def, text, len)`：校验缓存会话属于当前语言定义且文本逐字节等于当前源码字面量；布局与视图用它拒绝过期缓存。 |
+| `core/layout.h/.c` | `yamd_layout_options` 新增 `code_session(ctx, node, &session)` 回调与上下文（默认 NULL，直接布局调用保持同步扫描）：返回 1 时，`*session` 非空且通过 `session_matches` 就用缓存的逐行 span 生成语法 run，`*session` 为空按“待高亮”处理只画纯文本单 run；返回 0 退回原有同步扫描（嵌套代码块/未知语言）。`lay_code_line` 新增预计算 span 路径：不再扫描，直接按 `yamd_syntax_session_spans(session, line_index)` 切 run，空行仍保留零宽 run，行宽/块高与旧路径一致。 |
+| `shell/doc_view.h/.c` | 视图持有每块高亮缓存 `syntax_entries`（顶层下标、语言定义、会话/待处理文本、job id）与后台队列 `syntax_tasks`（首个需要高亮的块才创建 `yamd_task_queue`）。布局回调 `doc_view_code_session` 只处理顶层 fenced 且已知非 plaintext 的代码块：缓存命中返回会话；后台任务进行中返回空会话让本帧画纯文本；首次出现则在堆上复制字面量与语言定义、提交 `doc_view_hl_run` 后台任务；无队列时退回同步高亮。`yamd_doc_view_paint` 帧首 `doc_view_syntax_poll` 收割完成任务：校验 generation/job id 仍匹配、接管会话、记录耗时并 `yamd_lazy_invalidate_block` 使该块下一帧按缓存 span 重排正好着色；过期/失败任务只释放结果。`yamd_doc_view_sync` 增量路径在 `yamd_md_update` 后调 `doc_view_syntax_on_edit`：同一块数变化下对改动区间内的缓存块，若字面量未变则保留；变了且编辑点落在内容范围内，用 `doc_view_syntax_line_of` 算出改动行号调 `yamd_syntax_session_update`（只重扫受影响行），失败/换语言/块数变化则清缓存等下次后台重算；待处理块文本变了丢弃旧条目（旧任务完成时因 job id 不匹配丢弃）。`doc_view_parse`/`invalidate` 清缓存并递增 generation；`doc_view_free` 等待后台队列空闲、释放所有任务与缓存。新增查询 API：`yamd_doc_view_syntax_wait`（等空闲并收割，测试不 sleep）、`syntax_pending`、`syntax_rescanned`、`syntax_updates`、`syntax_last_ms`。 |
+| `tests/suite_code.c` | TC-CODE-004 增加真实 `yamd_app`/视图片段：渲染 200 行 C 代码块并等后台完成，把第 100 行 `int v99 = 99;` 改成 `return 99;`，一帧后断言 `syntax_updates==1`、`syntax_rescanned==1`、`syntax_pending==0`，第 100 行 run 变为 `return` 关键字与 `99` 数字（不是重新排队的后台任务）。TC-CODE-005 增加真实视图 5000 行代码块：首帧 `syntax_pending==1` 且块内没有任何非 TEXT 语法 run；强制 `yamd_lazy_invalidate_block` + `yamd_lazy_update` 重排仍保持纯文本（钉住待处理路径不能偷跑同步扫描）；`syntax_wait` 后 pending 0、记录的后台任务耗时 >0 且按 50 ms 预算判定；下一帧块内出现 COMMENT/KEYWORD run，块宽高与首末行宽较纯文本阶段保持不变。 |
+
+### 变异（`tools/mutate/mutate70.py`，9 条全部断言捕获）
+
+| 变异 | 结果 |
+|---|---|
+| `syntax_wait` 不等完/不收割 | 红（005：pending 仍为 1 / 无着色） |
+| 待处理块回调返回 0 退回同步扫描 | 红（005：强制重排后首帧已有语法 run） |
+| 帧首 poll 的 generation 判断取反 | 红（005：完成的任务被当过期丢弃，pending 不降） |
+| 收割后不 invalidate 块 | 红（005：纯文本框继续缓存，下一帧仍无色） |
+| 视图增量编辑清空缓存代替更新会话 | 红（004：updates 不增、pending 变 1） |
+| 增量更新条件永不成立 | 红（004：updates/rescanned 不符、行仍旧色） |
+| 改动行号恒为 0 | 红（004：第 100 行 token 不更新） |
+| 布局 `session_matches` 判断取反 | 红（005：就绪会话被拒，块保持纯文本） |
+| 布局忽略预计算 span | 红（005：缓存 span 不生成着色 run） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **254 例 / 18326 断言**（`YAMD_TEST_TIMING=0` 全过；相对上一轮新增 34 断言：TC-CODE-004 49→65，TC-CODE-005 27→45）。
+- ASan 全量 254 例 / 18326 断言 0 失败、无消毒器/线程报告；Clang `-Werror` 全量 254 例 / 18326 断言 0 失败。
+- `tools/mutate/mutate70.py` 9 条变异全部由断言捕获；`mutate69.py` 27 条仍全部捕获（布局高亮开关模式随新代码更新）；既有表格/视图/布局/WYS 全套通过。
+- `TC-CODE-005` 默认计时构建下后台任务耗时按 ≤50 ms 判定通过；`yamd_highlight_bench 30` 仍给出引擎层全文高亮中位约 6.1 ms / 单行增量约 0.085 ms。
+
+### 已知限制
+
+- 后台任务对每个首次出现的**顶层**代码块整块全文扫描一次（后台线程，不阻塞 UI 帧），没有按行分片或取消正在运行的扫描（靠 generation/job id 丢弃过期结果）；待处理块收到编辑会丢弃旧任务、下次布局重新提交并重新全量扫描，因此“编辑发生在首次高亮尚未完成时”不是增量路径。
+- 会话缓存按顶层块下标索引，并以块数变化作为清空条件：一次跨块编辑（块数改变/整篇重解析）会丢弃所有缓存并在下次布局重新后台高亮；滚动浏览过的所有顶层代码块会话会保留到下次解析/文档切换，没有按可见范围淘汰。
+- 嵌套在引用/列表里的代码块不进入缓存与后台路径，仍由布局同步内联扫描（行为与第八十六轮一致）；后台任务的耗时只记录最近一次完成的任务，视图测试以 `syntax_wait` 等空闲后推进一帧，没有 UI 进度指示。
+- 词法深度、代码块交互（语言输入框、复制按钮、行号/换行偏好、默认语言）、主题文件自定义代码颜色等第八十六轮列出的其余限制仍未做。

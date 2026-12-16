@@ -23,6 +23,8 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->expand_caret = 0;
     options->expand_show = 0;
     options->highlight_code = 1;
+    options->code_session = NULL;
+    options->code_session_ctx = NULL;
 }
 
 /* ---------------------------------------------------------------------------
@@ -782,6 +784,7 @@ static int lay_code_span(const char *s, size_t len, size_t *cursor, size_t *end)
 static yamd_box *lay_code_line(const char *text, size_t len, int number, double gutter,
                                double code_x, size_t src_start,
                                const yamd_syntax_definition *lang, yamd_syntax_state *syn_state,
+                               int use_pre, const yamd_syntax_span *pre_spans, int pre_count,
                                const yamd_layout_options *options) {
     double size = options->font_size;
     yamd_font_metrics vertical = yamd_font_vertical(options->fonts, size);
@@ -807,45 +810,49 @@ static yamd_box *lay_code_line(const char *text, size_t len, int number, double 
     line->baseline = leading / 2.0 + vertical.ascent;
     line->w = code_x + text_w;
 
-    if (lang && !yamd_syntax_is_plain(lang) && syn_state) {
+    if (use_pre || (lang && !yamd_syntax_is_plain(lang) && syn_state)) {
         yamd_syntax_tokens tokens;
-        int k, rc;
-        yamd_syntax_tokens_init(&tokens);
-        rc = yamd_syntax_scan_line(lang, text, len, syn_state, &tokens);
-        if (rc != 0) {
-            yamd_syntax_tokens_free(&tokens);
-            yamd_box_free(label);
-            yamd_box_free(line);
-            return NULL;
+        const yamd_syntax_span *spans = pre_spans;
+        int count = pre_count, owned = 0, k;
+        if (!use_pre) {
+            yamd_syntax_tokens_init(&tokens);
+            if (yamd_syntax_scan_line(lang, text, len, syn_state, &tokens) != 0) {
+                yamd_syntax_tokens_free(&tokens);
+                yamd_box_free(label);
+                yamd_box_free(line);
+                return NULL;
+            }
+            spans = tokens.items;
+            count = tokens.count;
+            owned = 1;
         }
-        if (tokens.count == 0) {
+        if (count == 0) {
             /* An empty line is still one zero-width run at the code column, so
              * a caret on it has a box to land on. */
             run = lay_run(text, len, YAMD_FONT_MONO, code_x, 0.0, leading / 2.0, src_start,
                           src_start, options);
             if (!run) {
-                yamd_syntax_tokens_free(&tokens);
+                if (owned) yamd_syntax_tokens_free(&tokens);
                 yamd_box_free(label);
                 yamd_box_free(line);
                 return NULL;
             }
             yamd_box_append(line, label);
             yamd_box_append(line, run);
-            yamd_syntax_tokens_free(&tokens);
+            if (owned) yamd_syntax_tokens_free(&tokens);
             return line;
         }
         yamd_box_append(line, label);
-        label = NULL;
         {
             double x = code_x;
-            for (k = 0; k < tokens.count; k++) {
-                const yamd_syntax_span *sp = &tokens.items[k];
+            for (k = 0; k < count; k++) {
+                const yamd_syntax_span *sp = &spans[k];
                 double w = yamd_font_advance(options->fonts, text + sp->start, sp->len,
                                              YAMD_FONT_MONO, size);
                 run = lay_run(text + sp->start, sp->len, YAMD_FONT_MONO, x, w, leading / 2.0,
                               src_start + sp->start, src_start + sp->start + sp->len, options);
                 if (!run) {
-                    yamd_syntax_tokens_free(&tokens);
+                    if (owned) yamd_syntax_tokens_free(&tokens);
                     yamd_box_free(line);
                     return NULL;
                 }
@@ -854,7 +861,7 @@ static yamd_box *lay_code_line(const char *text, size_t len, int number, double 
                 x += w;
             }
         }
-        yamd_syntax_tokens_free(&tokens);
+        if (owned) yamd_syntax_tokens_free(&tokens);
         return line;
     }
 
@@ -887,14 +894,31 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     size_t cursor = 0, end = 0, lines = 0, digits = 1, k = 0;
     size_t content;
     yamd_box *block, *line;
-    int number = 0;
+    int number = 0, line_index = 0;
     const yamd_syntax_definition *lang = NULL;
+    const yamd_syntax_session *session = NULL;
+    int use_session = 0;
     yamd_syntax_state syn_state;
 
     yamd_syntax_state_init(&syn_state);
-    if (ctx->options->highlight_code && node->info && node->info_len)
+    if (ctx->options->highlight_code && node->info && node->info_len) {
         lang = yamd_syntax_lookup(node->info, node->info_len);
-    if (lang && yamd_syntax_is_plain(lang)) lang = NULL;
+        if (lang && yamd_syntax_is_plain(lang)) lang = NULL;
+    }
+    if (lang && ctx->options->code_session) {
+        const yamd_syntax_session *cached = NULL;
+        if (ctx->options->code_session(ctx->options->code_session_ctx, node, &cached)) {
+            if (cached && yamd_syntax_session_matches(cached, lang, s, len)) {
+                session = cached;
+                use_session = 1;
+            } else {
+                /* Pending (or a stale cache the view is about to drop): draw
+                 * the plain text now; the coloured pass follows once the
+                 * background session is ready. */
+                lang = NULL;
+            }
+        }
+    }
 
     while (lay_code_span(s, len, &cursor, &end)) lines++;
     for (k = lines; k >= 10; k /= 10) digits++;
@@ -913,8 +937,16 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     for (;;) {
         size_t start = cursor; /* lay_code_span moves the cursor past the line */
         if (!lay_code_span(s, len, &cursor, &end)) break;
-        line = lay_code_line(s + start, end - start, ++number, gutter, code_x,
-                             content + start, lang, &syn_state, ctx->options);
+        {
+            const yamd_syntax_span *spans = NULL;
+            int span_count = 0;
+            if (use_session)
+                spans = yamd_syntax_session_spans(session, line_index, &span_count);
+            line = lay_code_line(s + start, end - start, ++number, gutter, code_x,
+                                 content + start, lang, &syn_state, use_session, spans,
+                                 span_count, ctx->options);
+            line_index++;
+        }
         if (!line) goto fail;
         line->x = 0.0;
         line->y = y;

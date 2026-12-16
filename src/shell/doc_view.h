@@ -32,6 +32,10 @@ struct yamd_font_chain;
 struct yamd_image_cache;
 struct yamd_lazy_doc;
 struct yamd_md_document;
+struct yamd_task_queue;
+struct yamd_syntax_session;
+struct doc_view_syntax_entry;
+struct doc_view_hl_job;
 
 typedef struct yamd_doc_view {
     /* The source the boxes were made from, and its parse. */
@@ -124,6 +128,24 @@ typedef struct yamd_doc_view {
     double goal_x;
     size_t goal_caret;
     int goal_valid;
+
+    /* Code highlighting cache and background jobs (FR-CODE-009, NFR-PERF-021).
+     * One entry per top-level fenced code block: either a pending background
+     * job (layout draws the plain text meanwhile) or a ready syntax session
+     * whose per-line spans the layout callback hands to lay_code_line. A
+     * single-block incremental edit updates the session from the edited line
+     * instead of re-scanning the block. `syntax_gen` invalidates in-flight
+     * results when the parse is replaced; `syntax_tasks` is created on first
+     * use and waited on in yamd_doc_view_free. */
+    struct doc_view_syntax_entry *syntax_entries;
+    int syntax_count;
+    int syntax_cap;
+    unsigned long long syntax_gen;
+    unsigned syntax_next_job;
+    int syntax_rescanned;
+    int syntax_updates;
+    double syntax_last_ms;
+    struct yamd_task_queue *syntax_tasks;
 } yamd_doc_view;
 
 void yamd_doc_view_init(yamd_doc_view *view);
@@ -287,6 +309,22 @@ int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, i
 /* Asks the next paint to bring the caret into the viewport even though it did
  * not move (`yamd_editor_reveal` for the rendered view). */
 void yamd_doc_view_reveal(yamd_doc_view *view);
+
+/* Background code highlighting (FR-CODE-009, NFR-PERF-021): a rendered code
+ * block first lays out as plain text while a worker computes its syntax
+ * session; the next paint adopts the result and re-lays the block coloured.
+ * `syntax_wait` waits for every submitted job and adopts the finished ones
+ * (invalidating their blocks) - tests call it instead of sleeping; painting
+ * calls the same poll at the start of every frame. `syntax_pending` counts
+ * blocks still waiting for a session, `syntax_rescanned` is the number of
+ * lines the last incremental edit re-scanned on its code block (-1 when no
+ * incremental update has happened), `syntax_updates` counts those updates and
+ * `syntax_last_ms` is the wall time of the most recently adopted job. */
+void yamd_doc_view_syntax_wait(yamd_doc_view *view);
+int yamd_doc_view_syntax_pending(const yamd_doc_view *view);
+int yamd_doc_view_syntax_rescanned(const yamd_doc_view *view);
+int yamd_doc_view_syntax_updates(const yamd_doc_view *view);
+double yamd_doc_view_syntax_last_ms(const yamd_doc_view *view);
 
 /* Scrolls by `dy` points (positive is down), clamped to the document. */
 int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy);

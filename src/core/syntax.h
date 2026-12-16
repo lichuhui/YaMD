@@ -165,6 +165,10 @@ int yamd_syntax_session_last_scanned(const yamd_syntax_session *session);
 const yamd_syntax_span *yamd_syntax_session_spans(const yamd_syntax_session *session, int line,
                                                   int *count);
 const char *yamd_syntax_session_text(const yamd_syntax_session *session, size_t *len);
+/* True when the session was built for `def` and its text is byte-for-byte
+ * `text[0, len)`. The layout asks this before trusting a cached session. */
+int yamd_syntax_session_matches(const yamd_syntax_session *session,
+                                const yamd_syntax_definition *def, const char *text, size_t len);
 
 #ifdef __cplusplus
 }

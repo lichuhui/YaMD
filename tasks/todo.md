@@ -2520,3 +2520,44 @@ sanitizer + 两个 bench 任务）：
 - **引擎能力与视图接入分开记录**：增量会话/布局选项已测，但 `doc_view` 仍
   同步全量扫描，必须在进展文档的已知限制中明确，避免把引擎层 ≤2 ms 写成
   UI 编辑延迟达标。
+
+
+## 第八十七轮：增量与后台高亮接入阅读视图
+
+- [x] 1. `core/syntax` 增加 `yamd_syntax_session_matches` 校验缓存会话的语言定义与
+      字面量；`layout_options` 增加 `code_session` 回调（`*session` 非空用缓存 span，
+      空表示待高亮画纯文本，回调返回 0 退回内联扫描），`lay_code_line` 支持预计算
+      span 直接切 run，几何与旧路径一致。
+- [x] 2. `doc_view` 增加顶层代码块会话缓存与后台任务队列：首次布局提交
+      `yamd_task_queue` 后台任务并本帧画纯文本；帧首 poll 校验 generation/job id，
+      接管会话、记录耗时并失效块盒使下一帧着色；`doc_view_free` 等空闲并释放任务；
+      `parse`/`invalidate` 清缓存升 generation。
+- [x] 3. 增量接入：`doc_view_sync` 增量路径在 `md_update` 后按改动区间更新缓存；
+      内容变化时算改动行号调用 `yamd_syntax_session_update`，块数变化/换语言/
+      越界清缓存并后台重算；待处理块文本变化丢弃旧任务结果。新增 `syntax_wait`、
+      `syntax_pending`、`syntax_rescanned`、`syntax_updates`、`syntax_last_ms`。
+- [x] 4. 测试：TC-CODE-004 加真实视图 200 行代码块编辑第 100 行断言
+      updates=1/rescanned=1/pending=0 且行 run 更新；TC-CODE-005 加真实视图 5000 行
+      首帧纯文本（含强制重排仍纯文本）、后台完成耗时判定、下一帧着色且几何不变。
+- [x] 5. 变异 `mutate70.py` 9 条（等待收割、待处理回调、generation 判断、收割
+      失效、编辑清缓存/不更新/行号 0、布局会话匹配取反、忽略预计算 span）全部
+      断言捕获；`mutate69.py` 布局开关模式随代码更新。
+- [x] 6. 验证：MSVC 254 例 / 18326 断言（TIMING=0）全绿、默认计时 TC-CODE-005
+      通过；Clang `-Werror` 同结果；ASan 全量同结果无报告。同步 README /
+      m6-progress / lessons / 项目记忆。
+
+### 回顾（第八十七轮）
+
+- **两阶段高亮的关键在“待处理也返回决策”**：回调必须显式返回 1 且 `*session=NULL`
+  表示“待高亮，本帧保持纯文本”；若返回 0，布局会退回同步内联扫描，首帧就有颜色
+  但用户要多等扫描。测试专门在 pending 时强制失效块并 `lazy_update` 重排，钉住
+  这一分支。
+- **后台会话说到底是副本 + 代际**：worker 只读自己拷贝的字面量与定义指针，结果
+  回 UI 线程后必须校验 generation、顶层下标、job id 与语言定义一致才接管；
+  parse/invalidate/块数变化递增 generation 或丢弃条目，旧结果自然丢弃。
+- **推进靠 poll 与显式 wait**：每帧 `yamd_doc_view_paint` 开头 poll 收割；测试用
+  `yamd_doc_view_syntax_wait` 等 worker 空闲再 poll，避免 sleep 与竞态。
+- **视图增量更新要重用会话而不是清缓存**：编辑落在代码块内容里时算出行号调用
+  会话增量更新，只重扫受影响行；块数改变使顶层下标整体移位才整表清空重算。
+- **几何必须与纯文本一致**：缓存 span 走 `lay_code_line` 预计算路径仍按原字体
+  测量切 run，测试比较纯文本/着色两个阶段块宽高与首末行宽。

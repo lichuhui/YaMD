@@ -1802,3 +1802,11 @@ const char *yamd_syntax_session_text(const yamd_syntax_session *s, size_t *len) 
     if (len) *len = s ? s->len : 0;
     return s ? s->text : NULL;
 }
+
+int yamd_syntax_session_matches(const yamd_syntax_session *s, const yamd_syntax_definition *def,
+                                const char *text, size_t len) {
+    if (!s || s->def != def || s->len != len) return 0;
+    if (len == 0) return 1;
+    if (!text) return 0;
+    return memcmp(s->text, text, len) == 0;
+}

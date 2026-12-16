@@ -9,7 +9,9 @@
 #include "core/md.h"
 #include "core/model.h"
 #include "core/render.h"
+#include "core/syntax.h"
 #include "service/image.h"
+#include "service/task.h"
 #include "support/clock.h"
 
 #include <math.h>
@@ -24,9 +26,358 @@
  * keeps this width and overflows the rect rather than collapsing. */
 #define DOC_VIEW_MIN_CONTENT 48.0
 
+/* ---- code highlighting cache and background jobs ----------------------- */
+
+typedef struct doc_view_syntax_entry {
+    int top_index;
+    const yamd_syntax_definition *lang;
+    yamd_syntax_session *session; /* NULL while pending */
+    char *text;                   /* expected literal while pending */
+    size_t text_len;
+    unsigned job_id;              /* matches the in-flight job while pending */
+    int pending;
+} doc_view_syntax_entry;
+
+typedef struct doc_view_hl_job {
+    unsigned long long generation;
+    unsigned job_id;
+    int top_index;
+    const yamd_syntax_definition *def;
+    char *text;
+    size_t len;
+    yamd_syntax_session *session; /* result, adopted on the UI thread */
+    double ms;
+} doc_view_hl_job;
+
+static int doc_view_find_syntax(const yamd_doc_view *view, int top_index) {
+    int i;
+    if (!view || !view->syntax_entries) return -1;
+    for (i = 0; i < view->syntax_count; i++)
+        if (view->syntax_entries[i].top_index == top_index) return i;
+    return -1;
+}
+
+static void doc_view_syntax_drop_index(yamd_doc_view *view, int index) {
+    doc_view_syntax_entry *entry;
+    if (!view || index < 0 || index >= view->syntax_count) return;
+    entry = &view->syntax_entries[index];
+    yamd_syntax_session_free(entry->session);
+    free(entry->text);
+    if (index != view->syntax_count - 1)
+        view->syntax_entries[index] = view->syntax_entries[view->syntax_count - 1];
+    view->syntax_count--;
+}
+
+static void doc_view_syntax_clear(yamd_doc_view *view) {
+    int i;
+    if (!view) return;
+    for (i = 0; i < view->syntax_count; i++) {
+        yamd_syntax_session_free(view->syntax_entries[i].session);
+        free(view->syntax_entries[i].text);
+    }
+    view->syntax_count = 0;
+    view->syntax_gen++;
+    view->syntax_rescanned = -1;
+    view->syntax_updates = 0;
+    view->syntax_last_ms = 0.0;
+}
+
+static void doc_view_hl_run(void *user) {
+    doc_view_hl_job *job = (doc_view_hl_job *)user;
+    yamd_syntax_session *session;
+    double t0 = yamd_clock_system();
+    session = yamd_syntax_session_new(job->def);
+    if (session && yamd_syntax_session_set_text(session, job->text, job->len) != 0) {
+        yamd_syntax_session_free(session);
+        session = NULL;
+    }
+    job->session = session;
+    job->ms = (yamd_clock_system() - t0) * 1000.0;
+}
+
+/* The layout's cached-session callback. A top-level fenced code block with a
+ * known language either has a ready session (use it), a pending job (null
+ * session: lay out plain text now), or gets a job submitted here. Nested code
+ * blocks and plain/unknown languages return 0 so the layout scans inline. */
+static int doc_view_code_session(void *ctx, const yamd_md_node *node,
+                                 const yamd_syntax_session **session) {
+    yamd_doc_view *view = (yamd_doc_view *)ctx;
+    const yamd_md_node *root;
+    const yamd_syntax_definition *lang;
+    const char *text;
+    size_t len;
+    int idx, ei;
+    doc_view_syntax_entry *entry;
+    doc_view_hl_job *job;
+
+    if (session) *session = NULL;
+    if (!view || !node || !session || !view->md) return 0;
+    root = yamd_md_root(view->md);
+    if (!root || node->parent != root) return 0;
+    if (node->type != YAMD_MD_CODE_BLOCK || !node->fenced) return 0;
+    if (!node->info || !node->info_len) return 0;
+    lang = yamd_syntax_lookup(node->info, node->info_len);
+    if (!lang || yamd_syntax_is_plain(lang)) return 0;
+    idx = node->top_index;
+    if (idx < 0) return 0;
+    {
+        size_t s = 0, e = 0;
+        if (yamd_md_block_peek(view->md, idx, &s, &e) != node) return 0;
+    }
+    text = node->literal ? node->literal : "";
+    len = node->literal_len;
+
+    ei = doc_view_find_syntax(view, idx);
+    if (ei >= 0) {
+        entry = &view->syntax_entries[ei];
+        if (entry->lang != lang) {
+            doc_view_syntax_drop_index(view, ei);
+        } else if (entry->session) {
+            if (yamd_syntax_session_matches(entry->session, lang, text, len)) {
+                *session = entry->session;
+                return 1;
+            }
+            doc_view_syntax_drop_index(view, ei);
+        } else if (entry->pending) {
+            if (entry->text_len == len &&
+                (len == 0 || (entry->text && memcmp(entry->text, text, len) == 0)))
+                return 1; /* still waiting: plain for this layout pass */
+            doc_view_syntax_drop_index(view, ei);
+        } else {
+            doc_view_syntax_drop_index(view, ei);
+        }
+    }
+
+    if (view->syntax_count == view->syntax_cap) {
+        int nc = view->syntax_cap ? view->syntax_cap * 2 : 8;
+        doc_view_syntax_entry *grown =
+            (doc_view_syntax_entry *)realloc(view->syntax_entries,
+                                             (size_t)nc * sizeof *grown);
+        if (!grown) return 1; /* cannot cache: show plain for now */
+        view->syntax_entries = grown;
+        view->syntax_cap = nc;
+    }
+    entry = &view->syntax_entries[view->syntax_count++];
+    memset(entry, 0, sizeof *entry);
+    entry->top_index = idx;
+    entry->lang = lang;
+
+    job = (doc_view_hl_job *)calloc(1, sizeof *job);
+    if (job) {
+        job->text = (char *)malloc(len + 1);
+        entry->text = (char *)malloc(len + 1);
+        if (job->text && entry->text) {
+            if (len) {
+                memcpy(job->text, text, len);
+                memcpy(entry->text, text, len);
+            }
+            job->text[len] = '\0';
+            entry->text[len] = '\0';
+            job->len = len;
+            job->def = lang;
+            job->top_index = idx;
+            job->generation = view->syntax_gen;
+            entry->job_id = ++view->syntax_next_job;
+            entry->text_len = len;
+            job->job_id = entry->job_id;
+            if (!view->syntax_tasks) view->syntax_tasks = yamd_task_queue_new();
+            if (view->syntax_tasks &&
+                yamd_task_queue_submit(view->syntax_tasks, doc_view_hl_run, job)) {
+                entry->pending = 1;
+                return 1; /* plain until the worker's session is adopted */
+            }
+            free(job->text);
+            free(job);
+        } else {
+            free(job->text);
+            free(job);
+        }
+    }
+    /* No worker available: highlight now so the block still gets colour. */
+    {
+        yamd_syntax_session *sync = yamd_syntax_session_new(lang);
+        if (sync && yamd_syntax_session_set_text(sync, text, len) == 0) {
+            free(entry->text);
+            entry->text = NULL;
+            entry->text_len = 0;
+            entry->session = sync;
+            entry->pending = 0;
+            *session = sync;
+            return 1;
+        }
+        yamd_syntax_session_free(sync);
+        doc_view_syntax_drop_index(view, view->syntax_count - 1);
+        return 1;
+    }
+}
+
+/* Drains finished background jobs, adopting their sessions and invalidating
+ * the laid-out block so the next update re-lays it with colour. Stale jobs
+ * (generation or job id no longer current) are dropped with their result. */
+static void doc_view_syntax_poll(yamd_doc_view *view) {
+    void *user;
+    if (!view || !view->syntax_tasks) return;
+    while (yamd_task_queue_poll(view->syntax_tasks, &user)) {
+        doc_view_hl_job *job = (doc_view_hl_job *)user;
+        int adopted = 0;
+        if (job->generation == view->syntax_gen) {
+            int ei = doc_view_find_syntax(view, job->top_index);
+            if (ei >= 0) {
+                doc_view_syntax_entry *entry = &view->syntax_entries[ei];
+                if (entry->pending && entry->job_id == job->job_id &&
+                    entry->lang == job->def) {
+                    entry->pending = 0;
+                    entry->job_id = 0;
+                    if (job->session) {
+                        entry->session = job->session;
+                        job->session = NULL;
+                        free(entry->text);
+                        entry->text = NULL;
+                        entry->text_len = 0;
+                        view->syntax_last_ms = job->ms;
+                        if (view->lazy)
+                            yamd_lazy_invalidate_block(view->lazy, entry->top_index);
+                        adopted = 1;
+                    } else {
+                        doc_view_syntax_drop_index(view, ei);
+                    }
+                }
+            }
+        }
+        if (!adopted && job->session) yamd_syntax_session_free(job->session);
+        free(job->text);
+        free(job);
+    }
+}
+
+static const yamd_syntax_definition *doc_view_node_lang(const yamd_md_node *node) {
+    const yamd_syntax_definition *lang;
+    if (!node || node->type != YAMD_MD_CODE_BLOCK || !node->fenced) return NULL;
+    if (!node->info || !node->info_len) return NULL;
+    lang = yamd_syntax_lookup(node->info, node->info_len);
+    if (lang && yamd_syntax_is_plain(lang)) return NULL;
+    return lang;
+}
+
+static int doc_view_syntax_line_of(const char *s, size_t len, size_t off) {
+    size_t i = 0;
+    int line = 0;
+    if (off > len) off = len;
+    while (i < off) {
+        if (s[i] == '\r') {
+            line++;
+            i++;
+            if (i < off && s[i] == '\n') i++;
+        } else if (s[i] == '\n') {
+            line++;
+            i++;
+        } else {
+            i++;
+        }
+    }
+    return line;
+}
+
+/* Applies the single incremental edit that yamd_md_update just applied to the
+ * parse: within the changed block range, a code block whose cached session
+ * exists is updated from the changed line (FR-CODE-009) instead of being
+ * re-scanned in full; a pending block whose literal changed drops its entry so
+ * the next layout submits a fresh job; any block-count change clears the cache
+ * because top-level indices shifted. */
+static void doc_view_syntax_on_edit(yamd_doc_view *view, size_t edit_start) {
+    int old_first = 0, old_count = 0, new_count = 0, i = 0;
+
+    if (!view || !view->md) return;
+    yamd_md_last_change(view->md, &old_first, &old_count, &new_count);
+    if (yamd_md_last_update_full(view->md) || old_count != new_count) {
+        doc_view_syntax_clear(view);
+        return;
+    }
+    while (i < view->syntax_count) {
+        doc_view_syntax_entry *entry = &view->syntax_entries[i];
+        int in_changed = entry->top_index >= old_first &&
+                         entry->top_index < old_first + old_count;
+        size_t s = 0, e = 0;
+        const yamd_md_node *node;
+        const yamd_syntax_definition *lang;
+        const char *lit;
+        size_t len;
+
+        if (!in_changed) {
+            i++;
+            continue;
+        }
+        node = yamd_md_block_peek(view->md, entry->top_index, &s, &e);
+        lang = doc_view_node_lang(node);
+        if (!node || !lang || lang != entry->lang) {
+            doc_view_syntax_drop_index(view, i);
+            continue;
+        }
+        lit = node->literal ? node->literal : "";
+        len = node->literal_len;
+        if (entry->session) {
+            if (yamd_syntax_session_matches(entry->session, lang, lit, len)) {
+                i++;
+                continue;
+            }
+            if (edit_start >= node->content_start &&
+                edit_start <= node->content_start + len) {
+                size_t off = edit_start - node->content_start;
+                int changed_line = doc_view_syntax_line_of(lit, len, off);
+                int rescanned = 0;
+                if (yamd_syntax_session_update(entry->session, lit, len, changed_line,
+                                               &rescanned) == 0) {
+                    view->syntax_rescanned = rescanned;
+                    view->syntax_updates++;
+                    i++;
+                    continue;
+                }
+            }
+            doc_view_syntax_drop_index(view, i);
+        } else if (entry->pending) {
+            if (entry->text_len == len &&
+                (len == 0 || (entry->text && memcmp(entry->text, lit, len) == 0))) {
+                i++;
+            } else {
+                doc_view_syntax_drop_index(view, i);
+            }
+        } else {
+            doc_view_syntax_drop_index(view, i);
+        }
+    }
+}
+
+static void doc_view_syntax_free(yamd_doc_view *view) {
+    int i;
+    void *user;
+    if (!view) return;
+    if (view->syntax_tasks) {
+        (void)yamd_task_queue_wait_idle(view->syntax_tasks);
+        while (yamd_task_queue_poll(view->syntax_tasks, &user)) {
+            doc_view_hl_job *job = (doc_view_hl_job *)user;
+            yamd_syntax_session_free(job->session);
+            free(job->text);
+            free(job);
+        }
+        yamd_task_queue_free(view->syntax_tasks);
+        view->syntax_tasks = NULL;
+    }
+    for (i = 0; i < view->syntax_count; i++) {
+        yamd_syntax_session_free(view->syntax_entries[i].session);
+        free(view->syntax_entries[i].text);
+    }
+    free(view->syntax_entries);
+    view->syntax_entries = NULL;
+    view->syntax_count = 0;
+    view->syntax_cap = 0;
+}
+
 void yamd_doc_view_init(yamd_doc_view *view) {
     memset(view, 0, sizeof *view);
     yamd_layout_options_init(&view->layout);
+    view->layout.code_session = doc_view_code_session;
+    view->layout.code_session_ctx = view;
+    view->syntax_rescanned = -1;
     /* A picture with no readable bytes still gets the alt-text label instead
      * of a blank; readable PNG bytes (local or cached remote) replace it. */
     view->layout.image_label_fallback = 1;
@@ -37,6 +388,7 @@ void yamd_doc_view_init(yamd_doc_view *view) {
 
 void yamd_doc_view_free(yamd_doc_view *view) {
     if (!view) return;
+    doc_view_syntax_free(view);
     if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui)
         yamd_ui_image_destroy(view->image_ui, view->image);
     yamd_glyph_cache_free(view->glyphs);
@@ -106,6 +458,7 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
     view->blocks = 0;
     view->laid = 0;
     view->expand_sig = 0;
+    doc_view_syntax_clear(view);
     return 0;
 }
 
@@ -200,6 +553,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
             view->source_revision = doc->revision;
             view->synced_edit_serial = doc->edit_serial;
             view->requested_scroll = keep;
+            doc_view_syntax_on_edit(view, doc->edit_start);
             if (view->lazy && view->have_index) {
                 if (yamd_md_last_update_full(view->md) ||
                     yamd_lazy_sync_edit(view->lazy, doc->edit_start, doc->edit_end_old,
@@ -233,6 +587,7 @@ void yamd_doc_view_invalidate(yamd_doc_view *view) {
     view->expand_sig = 0;
     view->have_followed = 0;
     view->goal_valid = 0;
+    doc_view_syntax_clear(view);
 }
 
 void yamd_doc_view_set_image_base_dir(yamd_doc_view *view, const char *dir) {
@@ -311,6 +666,32 @@ int yamd_doc_view_visited(const yamd_doc_view *view) {
 int yamd_doc_view_glyph_misses(const yamd_doc_view *view) {
     if (!view) return 0;
     return yamd_glyph_cache_misses(view->glyphs);
+}
+
+void yamd_doc_view_syntax_wait(yamd_doc_view *view) {
+    if (!view) return;
+    if (view->syntax_tasks) (void)yamd_task_queue_wait_idle(view->syntax_tasks);
+    doc_view_syntax_poll(view);
+}
+
+int yamd_doc_view_syntax_pending(const yamd_doc_view *view) {
+    int i, n = 0;
+    if (!view) return 0;
+    for (i = 0; i < view->syntax_count; i++)
+        if (view->syntax_entries[i].pending) n++;
+    return n;
+}
+
+int yamd_doc_view_syntax_rescanned(const yamd_doc_view *view) {
+    return view ? view->syntax_rescanned : -1;
+}
+
+int yamd_doc_view_syntax_updates(const yamd_doc_view *view) {
+    return view ? view->syntax_updates : 0;
+}
+
+double yamd_doc_view_syntax_last_ms(const yamd_doc_view *view) {
+    return view ? view->syntax_last_ms : 0.0;
 }
 
 /* Builds the index for the current source at this content width. The width is
@@ -1293,6 +1674,7 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
 
     if (!view || !ui) return -1;
     if (!(w > 0.0f) || !(h > 0.0f)) return -1;
+    doc_view_syntax_poll(view);
     view->frames++;
     view->width = w;
     view->height = h;
