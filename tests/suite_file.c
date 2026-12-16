@@ -1828,6 +1828,25 @@ static char *file_dup_str(const char *s) {
     return out;
 }
 
+static void file_put_u32(unsigned char *p, unsigned int v) {
+    p[0] = (unsigned char)(v & 0xffu);
+    p[1] = (unsigned char)((v >> 8) & 0xffu);
+    p[2] = (unsigned char)((v >> 16) & 0xffu);
+    p[3] = (unsigned char)((v >> 24) & 0xffu);
+}
+
+static void file_put_u64(unsigned char *p, unsigned long long v) {
+    int i;
+    for (i = 0; i < 8; i++) p[i] = (unsigned char)((v >> (8 * i)) & 0xffull);
+}
+
+static int file_exists_path(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
 /* TC-FILE-011: the session container round-trips paths and scroll offsets;
  * after three documents are opened, scrolled to different places, one is left
  * active and the app exits, a fresh start with no path restores the three
@@ -1873,6 +1892,16 @@ static void case_session_restore(void) {
             s.tabs[1].editor_scroll = 0.0f;
             s.tab_count = 2;
             s.active = 1;
+            s.window.valid = 1;
+            s.window.x = 140;
+            s.window.y = -24;
+            s.window.width = 1280;
+            s.window.height = 800;
+            s.window.maximized = 1;
+            s.window.has_position = 1;
+            s.sidebar.visible = 0;
+            s.sidebar.ratio = 0.375f;
+            s.sidebar.panel = 2;
             YAMD_CHECK_INT(yamd_session_write(scratch, &s, err, sizeof err), 1);
             YAMD_CHECK_INT(yamd_session_read(scratch, &r), 1);
             YAMD_CHECK_INT(r.tab_count, 2);
@@ -1882,6 +1911,16 @@ static void case_session_restore(void) {
                             "C:/dir with space/\xe6\x96\x87\xe6\xa1\xa3.md");
             YAMD_CHECK_NEAR(r.tabs[0].view_scroll, 123.5, 1e-9);
             YAMD_CHECK_NEAR((double)r.tabs[0].editor_scroll, 45.25, 1e-5);
+            YAMD_CHECK_INT(r.window.valid, 1);
+            YAMD_CHECK_INT(r.window.x, 140);
+            YAMD_CHECK_INT(r.window.y, -24);
+            YAMD_CHECK_INT(r.window.width, 1280);
+            YAMD_CHECK_INT(r.window.height, 800);
+            YAMD_CHECK_INT(r.window.maximized, 1);
+            YAMD_CHECK_INT(r.window.has_position, 1);
+            YAMD_CHECK_INT(r.sidebar.visible, 0);
+            YAMD_CHECK_NEAR((double)r.sidebar.ratio, 0.375, 1e-6);
+            YAMD_CHECK_INT(r.sidebar.panel, 2);
             yamd_session_free(&r);
             yamd_session_free(&s);
 
@@ -1923,6 +1962,51 @@ static void case_session_restore(void) {
                     YAMD_CHECK_INT(r.tab_count, 0);
                     free(bytes);
                 }
+            }
+            /* A version-1 session (24-byte header, no window/sidebar fields)
+             * is still read, with defaults for the missing layout state. */
+            {
+                static const char v1path[] = "/tmp/v1.md";
+                unsigned char v1[24 + 32 + sizeof v1path];
+                unsigned long long vbits = 0;
+                unsigned int ebits = 0;
+                double view = 42.5;
+                float ed = 1.25f;
+                FILE *f;
+                size_t n = sizeof v1;
+                memcpy(&vbits, &view, sizeof vbits);
+                memcpy(&ebits, &ed, sizeof ebits);
+                memset(v1, 0, sizeof v1);
+                memcpy(v1, "YAMDSES1", 8);
+                file_put_u32(v1 + 8, 1u);
+                file_put_u32(v1 + 12, 1u);
+                file_put_u32(v1 + 16, 0u);
+                file_put_u32(v1 + 24, (unsigned)(sizeof v1path - 1));
+                file_put_u32(v1 + 28, 0u);
+                file_put_u64(v1 + 32, vbits);
+                file_put_u32(v1 + 40, ebits);
+                file_put_u32(v1 + 44, 0u);
+                file_put_u64(v1 + 48, 0ull);
+                memcpy(v1 + 56, v1path, sizeof v1path - 1);
+                f = fopen(scratch, "wb");
+                YAMD_CHECK(f != NULL);
+                if (f) {
+                    YAMD_CHECK_INT((int)fwrite(v1, 1, n, f), (int)n);
+                    fclose(f);
+                }
+                YAMD_CHECK_INT(yamd_session_read(scratch, &r), 1);
+                YAMD_CHECK_INT(r.tab_count, 1);
+                YAMD_CHECK_INT(r.active, 0);
+                if (r.tab_count == 1) {
+                    YAMD_CHECK_STR(r.tabs[0].path, v1path);
+                    YAMD_CHECK_NEAR(r.tabs[0].view_scroll, 42.5, 1e-9);
+                    YAMD_CHECK_NEAR((double)r.tabs[0].editor_scroll, 1.25, 1e-5);
+                }
+                YAMD_CHECK_INT(r.window.valid, 0);
+                YAMD_CHECK_INT(r.sidebar.visible, 1);
+                YAMD_CHECK_NEAR((double)r.sidebar.ratio, 0.25, 1e-6);
+                YAMD_CHECK_INT(r.sidebar.panel, 0);
+                yamd_session_free(&r);
             }
         }
         yamd_session_free(&s);
@@ -2073,6 +2157,181 @@ static void case_session_restore(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-011b: session changes are written after a two-second quiet period
+ * through the background writer, not at exit only. The fixture clock makes the
+ * debounce deterministic: no file before the due time, a second change resets
+ * the delay, the background flush completes the write, a later change is
+ * debounced again, and exit still writes the final state synchronously.
+ * Window placement and sidebar state round-trip through the session and are
+ * restored on the next start. The writer API's remove job is exercised too. */
+static void case_session_delayed_write(void) {
+    char dir[512], cfg[600], sesspath[700], a[600], b[600], scratch[700];
+    char err[256], werr[256];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_window_geometry wg, got;
+    const yamd_sidebar_state *side;
+    yamd_session saved;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    YAMD_CHECK_INT(yamd_session_path_from_config(cfg, sesspath, sizeof sesspath), 1);
+    snprintf(a, sizeof a, "%s/delay-a.md", dir);
+    snprintf(b, sizeof b, "%s/delay-b.md", dir);
+    file_write_text(a, "alpha\n");
+    file_write_text(b, "beta\n");
+
+    /* The background writer can be driven directly (including removal). */
+    {
+        yamd_session_writer *w = yamd_session_writer_new();
+        yamd_session one;
+        memset(&one, 0, sizeof one);
+        snprintf(scratch, sizeof scratch, "%s/writer-unit.bin", dir);
+        YAMD_CHECK(w != NULL);
+        if (w) {
+            YAMD_CHECK_INT(yamd_session_writer_submit(w, scratch, &one, err, sizeof err), 1);
+            YAMD_CHECK_INT(yamd_session_writer_flush(w), 1);
+            YAMD_CHECK(file_exists_path(scratch));
+            YAMD_CHECK_INT(yamd_session_writer_submit(w, scratch, NULL, err, sizeof err), 1);
+            YAMD_CHECK_INT(yamd_session_writer_flush(w), 1);
+            YAMD_CHECK_FALSE(file_exists_path(scratch));
+            YAMD_CHECK_FALSE(yamd_session_writer_take_error(w, werr, sizeof werr));
+            yamd_session_writer_free(w);
+        }
+    }
+
+    yamd_fixture_clock_install();
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_fixture_clock_uninstall();
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_FALSE(file_exists_path(sesspath));
+
+    /* A tab change at t=0 schedules the write for t=2; at t=1 it is not due. */
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.session_dirty, 1);
+    YAMD_CHECK_NEAR(app.session_due_at, 2.0, 1e-9);
+    YAMD_CHECK_FALSE(file_exists_path(sesspath));
+    yamd_fixture_clock_advance(1.0);
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.session_dirty, 1);
+    YAMD_CHECK_FALSE(file_exists_path(sesspath));
+
+    /* A window/sidebar change at t=1 restarts the two seconds (due t=3). */
+    memset(&wg, 0, sizeof wg);
+    wg.valid = 1;
+    wg.x = 120;
+    wg.y = 80;
+    wg.width = 1200;
+    wg.height = 760;
+    wg.maximized = 1;
+    wg.has_position = 1;
+    yamd_app_set_window_geometry(&app, &wg);
+    yamd_app_set_sidebar(&app, 0, 0.3125f, YAMD_SIDEBAR_TREE);
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.session_dirty, 1);
+    YAMD_CHECK_NEAR(app.session_due_at, 3.0, 1e-9);
+    yamd_fixture_clock_advance(1.9);
+    file_frame_n(&app, ui, 1); /* t=2.9: still before t=3.0 */
+    YAMD_CHECK_INT(app.session_dirty, 1);
+    YAMD_CHECK_FALSE(file_exists_path(sesspath));
+    yamd_fixture_clock_advance(0.2); /* t=3.1: due */
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.session_dirty, 0);
+    YAMD_CHECK_INT(yamd_app_flush_session_writes(&app), 1);
+    YAMD_CHECK(file_exists_path(sesspath));
+    memset(&saved, 0, sizeof saved);
+    YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
+    YAMD_CHECK_INT(saved.tab_count, 2);
+    YAMD_CHECK_INT(saved.active, 1);
+    if (saved.tab_count == 2) {
+        YAMD_CHECK_STR(saved.tabs[0].path, a);
+        YAMD_CHECK_STR(saved.tabs[1].path, b);
+    }
+    YAMD_CHECK_INT(saved.window.valid, 1);
+    YAMD_CHECK_INT(saved.window.x, 120);
+    YAMD_CHECK_INT(saved.window.y, 80);
+    YAMD_CHECK_INT(saved.window.width, 1200);
+    YAMD_CHECK_INT(saved.window.height, 760);
+    YAMD_CHECK_INT(saved.window.maximized, 1);
+    YAMD_CHECK_INT(saved.window.has_position, 1);
+    YAMD_CHECK_INT(saved.sidebar.visible, 0);
+    YAMD_CHECK_NEAR((double)saved.sidebar.ratio, 0.3125, 1e-6);
+    YAMD_CHECK_INT(saved.sidebar.panel, YAMD_SIDEBAR_TREE);
+    yamd_session_free(&saved);
+
+    /* Another change at t=3.1 (active tab + sidebar) restarts the delay to
+     * t=5.1; at t=5.0 the file still holds the previous state. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    yamd_app_set_sidebar(&app, 1, 0.4f, YAMD_SIDEBAR_FILES);
+    file_frame_n(&app, ui, 1);
+    yamd_fixture_clock_advance(1.9);
+    file_frame_n(&app, ui, 1); /* t=5.0 */
+    memset(&saved, 0, sizeof saved);
+    YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
+    YAMD_CHECK_INT(saved.active, 1);
+    YAMD_CHECK_INT(saved.sidebar.panel, YAMD_SIDEBAR_TREE);
+    yamd_session_free(&saved);
+    yamd_fixture_clock_advance(0.2); /* t=5.2: due */
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(yamd_app_flush_session_writes(&app), 1);
+    memset(&saved, 0, sizeof saved);
+    YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
+    YAMD_CHECK_INT(saved.active, 0);
+    YAMD_CHECK_INT(saved.sidebar.visible, 1);
+    YAMD_CHECK_NEAR((double)saved.sidebar.ratio, 0.4, 1e-6);
+    YAMD_CHECK_INT(saved.sidebar.panel, YAMD_SIDEBAR_FILES);
+    yamd_session_free(&saved);
+
+    /* A final change still inside the delay is written by exit. */
+    yamd_app_set_sidebar(&app, 1, 0.4f, YAMD_SIDEBAR_SEARCH);
+    file_frame_n(&app, ui, 1);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_fixture_clock_uninstall();
+
+    memset(&saved, 0, sizeof saved);
+    YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
+    YAMD_CHECK_INT(saved.sidebar.panel, YAMD_SIDEBAR_SEARCH);
+    yamd_session_free(&saved);
+
+    /* A fresh start restores the tabs, active tab, window placement and
+     * sidebar state together. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(app.doc.path, a);
+    memset(&got, 0, sizeof got);
+    YAMD_CHECK_INT(yamd_app_window_geometry(&app, &got), 1);
+    YAMD_CHECK_INT(got.x, 120);
+    YAMD_CHECK_INT(got.y, 80);
+    YAMD_CHECK_INT(got.width, 1200);
+    YAMD_CHECK_INT(got.height, 760);
+    YAMD_CHECK_INT(got.maximized, 1);
+    YAMD_CHECK_INT(got.has_position, 1);
+    side = yamd_app_sidebar(&app);
+    YAMD_CHECK(side != NULL);
+    if (side) {
+        YAMD_CHECK_INT(side->visible, 1);
+        YAMD_CHECK_NEAR((double)side->ratio, 0.4, 1e-6);
+        YAMD_CHECK_INT(side->panel, YAMD_SIDEBAR_SEARCH);
+    }
+    yamd_app_free(&app);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -2097,6 +2356,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-010", "标签页：打开两文件出现两标签、切换保留文档、关闭有修改的标签先询问（Esc/不保存/保存）", 3, case_tabs },
     { "TC-FILE-010b", "标签拖动排序：真实指针拖拽左右移动、槽位文档与滚动随行、活动标签跟随、API 与原位/非法参数", 3, case_tab_drag_reorder },
     { "TC-FILE-011", "会话恢复：三文档、活动标签与滚动位置退出重开恢复，损坏会话忽略，命令行路径不恢复旧会话", 5, case_session_restore },
+    { "TC-FILE-011b", "会话延迟后台写盘：2 秒静默后写、连续变化重置延迟、窗口几何与侧边栏随会话恢复、退出写最终态", 5, case_session_delayed_write },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

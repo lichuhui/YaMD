@@ -34,6 +34,13 @@ static void window_frame(cui_ctx *ctx, void *user) {
             return;
         }
     }
+    {
+        /* The window's placement is session state: capture it each frame so a
+         * move or resize restarts the delayed session write. */
+        yamd_window_geometry wg;
+        if (yamd_ui_window_geometry(st->ui, &wg))
+            yamd_app_set_window_geometry(st->app, &wg);
+    }
     yamd_trace_begin_frame();
     yamd_trace_mark(YAMD_TRACE_INPUT);
     cmd = yamd_app_frame(st->app, st->ui);
@@ -51,6 +58,8 @@ int main(int argc, char **argv) {
     yamd_cli cli = yamd_cli_parse(argc, argv);
     yamd_app app;
     cui_app_desc desc;
+    cui_window_placement placement;
+    yamd_window_geometry wg;
     yamd_run_state state;
 
     switch (cli.action) {
@@ -82,6 +91,20 @@ int main(int argc, char **argv) {
     desc.height = 720;
     desc.min_width = 800;
     desc.min_height = 600;
+    /* Open where the last session left the window (docs/04 §4.4.8), if a
+     * placement was saved; otherwise the system picks the place. */
+    memset(&placement, 0, sizeof placement);
+    if (yamd_app_window_geometry(&app, &wg) && wg.valid) {
+        desc.width = wg.width >= 800 ? wg.width : 800;
+        desc.height = wg.height >= 600 ? wg.height : 600;
+        placement.x = wg.x;
+        placement.y = wg.y;
+        placement.width = desc.width;
+        placement.height = desc.height;
+        placement.state = wg.maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+        placement.has_position = wg.has_position != 0;
+        desc.placement = &placement;
+    }
 
     memset(&state, 0, sizeof state);
     state.app = &app;

@@ -8,11 +8,28 @@
 #include "core/doc.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
+#include "service/session.h"
 #include "service/settings.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
 
 #define YAMD_APP_MAX_TABS 32
+
+/* Sidebar state saved in the session (docs/03 §3.4.1). The panels are the
+ * documented views; the sidebar widgets arrive in the workspace loops, which
+ * will drive these fields. */
+typedef enum yamd_sidebar_panel {
+    YAMD_SIDEBAR_OUTLINE = 0,
+    YAMD_SIDEBAR_FILES = 1,
+    YAMD_SIDEBAR_TREE = 2,
+    YAMD_SIDEBAR_SEARCH = 3
+} yamd_sidebar_panel;
+
+typedef struct yamd_sidebar_state {
+    int visible;
+    float ratio;   /* width as a fraction of the window width, 0..1 */
+    int panel;     /* yamd_sidebar_panel */
+} yamd_sidebar_state;
 
 /* One open document's state. The active tab's document lives in yamd_app.doc
  * (so every existing command and view keeps its single-document path); an
@@ -78,6 +95,19 @@ typedef struct yamd_app {
     int close_pending_tab;   /* tab the close prompt is about, or -1 */
     int started;             /* yamd_app_start ran; app_free may save the session */
     char session_path[1024]; /* <config dir>/session, "" when disabled */
+    /* Session fields beyond tabs (docs/04 §4.4.8): the window's place/size
+     * and the sidebar state. They are restored before the window is created
+     * and captured from the backend while it runs. */
+    yamd_window_geometry window;
+    yamd_sidebar_state sidebar;
+    /* Delayed background session writes: a frame-based debounce on the shared
+     * clock submits a snapshot to the writer thread after changes stop for a
+     * couple of seconds; exit flushes synchronously. */
+    yamd_session_writer *session_writer;
+    unsigned long long session_sig;
+    double session_due_at;
+    int session_seen;
+    int session_dirty;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -121,9 +151,24 @@ int yamd_app_request_close_tab(yamd_app *app, int index);
 int yamd_app_tab_count(const yamd_app *app);
 int yamd_app_active_tab(const yamd_app *app);
 
-/* Writes the session file (paths of tabs that have one, active tab and each
- * view's scroll offset). Called on exit; exposed for tests. Returns 1 when
- * written or disabled, 0 on a write failure. */
+/* Writes the session file immediately (paths of tabs that have one, active
+ * tab, each view's scroll offset, window placement and sidebar state). Waits
+ * for any background write first; called on exit; exposed for tests. Returns
+ * 1 when written or disabled, 0 on a write failure. */
 int yamd_app_save_session(yamd_app *app);
+
+/* The window placement, restored from the session or captured from the
+ * backend. `yamd_app_set_window_geometry` updates the saved state; returns 1
+ * when a placement is available. */
+int yamd_app_window_geometry(const yamd_app *app, yamd_window_geometry *out);
+void yamd_app_set_window_geometry(yamd_app *app, const yamd_window_geometry *geom);
+
+/* Sidebar state (visible, width ratio, panel) saved with the session. */
+void yamd_app_set_sidebar(yamd_app *app, int visible, float ratio, int panel);
+const yamd_sidebar_state *yamd_app_sidebar(const yamd_app *app);
+
+/* Waits for queued background session writes to finish. Returns 1 when the
+ * last write succeeded (or there was nothing to write), 0 on failure. */
+int yamd_app_flush_session_writes(yamd_app *app);
 
 #endif /* YAMD_SHELL_APP_H */

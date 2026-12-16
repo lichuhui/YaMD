@@ -10,6 +10,7 @@
 #include "support/clock.h"
 #include "support/log.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +89,17 @@ void yamd_app_init(yamd_app *app) {
     app->tabs[0].id = 1;
     yamd_doc_init(&app->tabs[0].doc);
     app->close_pending_tab = -1;
+    /* Window and sidebar defaults until a session supplies saved state. */
+    app->window.valid = 1;
+    app->window.x = 0;
+    app->window.y = 0;
+    app->window.width = 1080;
+    app->window.height = 720;
+    app->window.maximized = 0;
+    app->window.has_position = 0;
+    app->sidebar.visible = 1;
+    app->sidebar.ratio = 0.25f;
+    app->sidebar.panel = YAMD_SIDEBAR_OUTLINE;
     app_refresh_dirs(app);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
@@ -97,6 +109,10 @@ void yamd_app_free(yamd_app *app) {
     int i;
     if (!app) return;
     if (app->started && app->session_path[0]) (void)yamd_app_save_session(app);
+    if (app->session_writer) {
+        yamd_session_writer_free(app->session_writer);
+        app->session_writer = NULL;
+    }
     if (app->tab_count > 0 && app->active_tab >= 0 && app->active_tab < app->tab_count)
         app_active_to_slot(app);
     /* A clean document needs no recovery snapshot; an unsaved one keeps it so
@@ -484,21 +500,17 @@ static void app_apply_close_choice(yamd_app *app, yamd_close_choice choice) {
     app_close_tab_now(app, index);
 }
 
-/* Writes the tabs that have a path, the active one and each view's scroll
- * offset to `<config dir>/session`. An untitled-only session removes any old
- * file so the next empty start still falls through to draft recovery. */
-int yamd_app_save_session(yamd_app *app) {
-    yamd_session sess;
-    char err[256];
-    int i, out = 0, active_out = 0, ok;
+/* Builds the session snapshot: the tabs that have a path (in tab order),
+ * which of them is active, each tab's view offsets, and the window/sidebar
+ * state. The caller frees it with yamd_session_free. */
+static int app_session_build(yamd_app *app, yamd_session *sess) {
+    int i, out = 0, active_out = 0;
 
-    if (!app) return 0;
-    if (!app->session_path[0]) return 1;
+    memset(sess, 0, sizeof *sess);
     app_active_to_slot(app);
-    memset(&sess, 0, sizeof sess);
-    sess.tabs = (yamd_session_tab *)calloc(
-        (size_t)(app->tab_count > 0 ? app->tab_count : 1), sizeof *sess.tabs);
-    if (!sess.tabs) return 0;
+    sess->tabs = (yamd_session_tab *)calloc(
+        (size_t)(app->tab_count > 0 ? app->tab_count : 1), sizeof *sess->tabs);
+    if (!sess->tabs) return 0;
     for (i = 0; i < app->tab_count; i++) {
         yamd_doc *doc = app_tab_doc(app, i);
         yamd_app_tab *t = &app->tabs[i];
@@ -508,27 +520,188 @@ int yamd_app_save_session(yamd_app *app) {
         len = strlen(doc->path);
         copy = (char *)malloc(len + 1);
         if (!copy) {
-            yamd_session_free(&sess);
+            yamd_session_free(sess);
             return 0;
         }
         memcpy(copy, doc->path, len + 1);
-        sess.tabs[out].path = copy;
-        sess.tabs[out].view_scroll = t->view_scroll;
-        sess.tabs[out].editor_scroll = t->editor_scroll;
+        sess->tabs[out].path = copy;
+        sess->tabs[out].view_scroll = t->view_scroll;
+        sess->tabs[out].editor_scroll = t->editor_scroll;
         if (i == app->active_tab) active_out = out;
         out++;
     }
-    sess.tab_count = out;
-    sess.active = active_out;
-    if (out == 0) {
-        free(sess.tabs);
-        (void)remove(app->session_path);
-        return 1;
+    sess->tab_count = out;
+    sess->active = active_out;
+    sess->window.valid = app->window.valid;
+    sess->window.x = app->window.x;
+    sess->window.y = app->window.y;
+    sess->window.width = app->window.width;
+    sess->window.height = app->window.height;
+    sess->window.maximized = app->window.maximized;
+    sess->window.has_position = app->window.has_position;
+    sess->sidebar.visible = app->sidebar.visible;
+    sess->sidebar.ratio = app->sidebar.ratio;
+    sess->sidebar.panel = app->sidebar.panel;
+    return 1;
+}
+
+/* A signature of everything the session file records. Comparing it each frame
+ * catches tab opens/closes/moves/selection, view scrolling, window placement
+ * changes and sidebar edits without serializing the file. */
+static void app_sig_bytes(uint64_t *h, const void *data, size_t len) {
+    const unsigned char *b = (const unsigned char *)data;
+    size_t i;
+    for (i = 0; i < len; i++) {
+        *h ^= (uint64_t)b[i];
+        *h *= 1099511628211ull;
     }
+}
+
+static uint64_t app_session_signature(yamd_app *app) {
+    uint64_t h = 1469598103934665603ull;
+    int i, out = 0, active_out = 0;
+
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_doc *doc = app_tab_doc(app, i);
+        double view_scroll;
+        float editor_scroll;
+        uint32_t bits32;
+        uint64_t bits64;
+        if (!doc || !doc->path || !doc->path[0]) continue;
+        app_sig_bytes(&h, doc->path, strlen(doc->path) + 1);
+        view_scroll = i == app->active_tab ? app->shell.view.requested_scroll
+                                           : app->tabs[i].view_scroll;
+        editor_scroll = i == app->active_tab ? app->shell.editor.scroll_y
+                                             : app->tabs[i].editor_scroll;
+        memcpy(&bits64, &view_scroll, sizeof bits64);
+        memcpy(&bits32, &editor_scroll, sizeof bits32);
+        app_sig_bytes(&h, &bits64, sizeof bits64);
+        app_sig_bytes(&h, &bits32, sizeof bits32);
+        if (i == app->active_tab) active_out = out;
+        out++;
+    }
+    app_sig_bytes(&h, &out, sizeof out);
+    app_sig_bytes(&h, &active_out, sizeof active_out);
+    app_sig_bytes(&h, &app->window.valid, sizeof app->window.valid);
+    app_sig_bytes(&h, &app->window.x, sizeof app->window.x);
+    app_sig_bytes(&h, &app->window.y, sizeof app->window.y);
+    app_sig_bytes(&h, &app->window.width, sizeof app->window.width);
+    app_sig_bytes(&h, &app->window.height, sizeof app->window.height);
+    app_sig_bytes(&h, &app->window.maximized, sizeof app->window.maximized);
+    app_sig_bytes(&h, &app->window.has_position, sizeof app->window.has_position);
+    app_sig_bytes(&h, &app->sidebar.visible, sizeof app->sidebar.visible);
+    {
+        uint32_t rbits;
+        memcpy(&rbits, &app->sidebar.ratio, sizeof rbits);
+        app_sig_bytes(&h, &rbits, sizeof rbits);
+    }
+    app_sig_bytes(&h, &app->sidebar.panel, sizeof app->sidebar.panel);
+    return h;
+}
+
+static int app_session_mark_clean(yamd_app *app) {
+    app->session_seen = 1;
+    app->session_sig = app_session_signature(app);
+    app->session_dirty = 0;
+    return 1;
+}
+
+/* Queues the current snapshot to the background writer. Falls back to a
+ * synchronous write only when the writer thread could not be created. */
+static void app_session_dispatch_async(yamd_app *app) {
+    yamd_session sess;
+    char err[256];
+
+    if (!app_session_build(app, &sess)) {
+        yamd_log_write(YAMD_LOG_WARN, "session: out of memory");
+        return;
+    }
+    if (!app->session_writer) app->session_writer = yamd_session_writer_new();
+    if (app->session_writer) {
+        if (!yamd_session_writer_submit(app->session_writer, app->session_path, &sess, err,
+                                        sizeof err))
+            yamd_log_write(YAMD_LOG_WARN, "session: %s", err);
+    } else if (!yamd_session_write(app->session_path, &sess, err, sizeof err)) {
+        yamd_log_write(YAMD_LOG_WARN, "session: %s", err);
+    }
+    yamd_session_free(&sess);
+}
+
+/* The frame's session tick: detect a change (restarting the delay), and once
+ * changes have been quiet for two seconds hand the latest snapshot to the
+ * writer thread. Nothing blocks the frame on disk I/O. */
+static void app_session_tick(yamd_app *app) {
+    double now;
+    uint64_t sig;
+    char err[256];
+
+    if (!app || !app->started || !app->session_path[0]) return;
+    if (app->session_writer &&
+        yamd_session_writer_take_error(app->session_writer, err, sizeof err))
+        yamd_log_write(YAMD_LOG_WARN, "session write: %s", err);
+    now = yamd_clock_now();
+    sig = app_session_signature(app);
+    if (!app->session_seen) {
+        app->session_seen = 1;
+        app->session_sig = sig;
+        return;
+    }
+    if (sig != app->session_sig) {
+        app->session_sig = sig;
+        app->session_dirty = 1;
+        app->session_due_at = now + 2.0;
+    }
+    if (app->session_dirty && now >= app->session_due_at) {
+        app->session_dirty = 0;
+        app_session_dispatch_async(app);
+    }
+}
+
+int yamd_app_flush_session_writes(yamd_app *app) {
+    char err[256];
+    int ok;
+    if (!app || !app->session_writer) return 1;
+    ok = yamd_session_writer_flush(app->session_writer);
+    if (yamd_session_writer_take_error(app->session_writer, err, sizeof err))
+        yamd_log_write(YAMD_LOG_WARN, "session write: %s", err);
+    return ok;
+}
+
+/* Writes the session immediately (exit, or an explicit save). Any write still
+ * queued on the writer thread is finished first so it cannot overwrite this
+ * newer snapshot afterwards. An untitled-only session still records the
+ * window and sidebar state in a zero-tab container; startup ignores the zero
+ * tab list and still offers an untitled recovery draft. */
+int yamd_app_save_session(yamd_app *app) {
+    yamd_session sess;
+    char err[256];
+    int ok;
+
+    if (!app) return 0;
+    if (!app->session_path[0]) return 1;
+    if (app->session_writer) (void)yamd_session_writer_flush(app->session_writer);
+    if (!app_session_build(app, &sess)) return 0;
     ok = yamd_session_write(app->session_path, &sess, err, sizeof err);
     if (!ok) yamd_log_write(YAMD_LOG_WARN, "session: %s", err);
     yamd_session_free(&sess);
+    if (ok) app_session_mark_clean(app);
     return ok;
+}
+
+/* Window placement and sidebar state from a session. */
+static void app_apply_session_layout(yamd_app *app, const yamd_session *sess) {
+    if (sess->window.valid) {
+        app->window.valid = 1;
+        app->window.x = sess->window.x;
+        app->window.y = sess->window.y;
+        app->window.width = sess->window.width < 800 ? 800 : sess->window.width;
+        app->window.height = sess->window.height < 600 ? 600 : sess->window.height;
+        app->window.maximized = sess->window.maximized ? 1 : 0;
+        app->window.has_position = sess->window.has_position ? 1 : 0;
+    }
+    app->sidebar.visible = sess->sidebar.visible ? 1 : 0;
+    app->sidebar.ratio = sess->sidebar.ratio;
+    app->sidebar.panel = sess->sidebar.panel;
 }
 
 /* Opens the saved session's tabs, checking each path for a recovery snapshot
@@ -627,15 +800,16 @@ int yamd_app_start(yamd_app *app, const char *path) {
     if (!path) {
         if (app->session_path[0] && yamd_session_read(app->session_path, &sess)) {
             int restored = 0;
+            app_apply_session_layout(app, &sess);
             if (sess.tab_count > 0) restored = app_restore_session(app, &sess);
             yamd_session_free(&sess);
-            if (restored) return 1;
+            if (restored) return app_session_mark_clean(app);
         }
-        if (app_try_recover(app, NULL)) return 1;
+        if (app_try_recover(app, NULL)) return app_session_mark_clean(app);
         yamd_app_title(app);
-        return 1;
+        return app_session_mark_clean(app);
     }
-    if (app_try_recover(app, path)) return 1;
+    if (app_try_recover(app, path)) return app_session_mark_clean(app);
     if (!yamd_file_open(&app->doc, path, err, sizeof err)) {
         /* A path that does not exist starts a new document there: docs/06
          * TC-FILE-015. The path is kept so that Save writes it. */
@@ -643,13 +817,50 @@ int yamd_app_start(yamd_app *app, const char *path) {
             snprintf(app->message, sizeof app->message, "%s", err);
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
             yamd_app_title(app);
-            return 1;
+            return app_session_mark_clean(app);
         }
         snprintf(app->message, sizeof app->message, "%s", err);
         return 0;
     }
     yamd_app_title(app);
-    return 1;
+    return app_session_mark_clean(app);
+}
+
+/* Window placement and sidebar state (docs/04 §4.4.8). A real window updates
+ * the placement every frame from the backend; headless tests call the setter
+ * directly. Both are part of the session signature, so a change schedules a
+ * delayed write. */
+int yamd_app_window_geometry(const yamd_app *app, yamd_window_geometry *out) {
+    if (!app || !out) return 0;
+    *out = app->window;
+    return out->valid ? 1 : 0;
+}
+
+void yamd_app_set_window_geometry(yamd_app *app, const yamd_window_geometry *geom) {
+    if (!app || !geom || !geom->valid) return;
+    if (geom->width <= 0 || geom->height <= 0) return;
+    app->window.valid = 1;
+    app->window.x = geom->x;
+    app->window.y = geom->y;
+    app->window.width = geom->width < 800 ? 800 : geom->width;
+    app->window.height = geom->height < 600 ? 600 : geom->height;
+    app->window.maximized = geom->maximized ? 1 : 0;
+    app->window.has_position = geom->has_position ? 1 : 0;
+}
+
+void yamd_app_set_sidebar(yamd_app *app, int visible, float ratio, int panel) {
+    if (!app) return;
+    if (!(ratio > 0.0f) || !isfinite(ratio)) ratio = 0.25f;
+    if (ratio < 0.05f) ratio = 0.05f;
+    if (ratio > 0.8f) ratio = 0.8f;
+    if (panel < 0 || panel > YAMD_SIDEBAR_SEARCH) panel = YAMD_SIDEBAR_OUTLINE;
+    app->sidebar.visible = visible ? 1 : 0;
+    app->sidebar.ratio = ratio;
+    app->sidebar.panel = panel;
+}
+
+const yamd_sidebar_state *yamd_app_sidebar(const yamd_app *app) {
+    return app ? &app->sidebar : NULL;
 }
 
 const char *yamd_app_title(yamd_app *app) {
@@ -1248,6 +1459,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     /* After input: an edit made this frame gets its first recovery snapshot in
      * the same frame, so a kill before the next frame still recovers it. */
     app_file_timers(app);
+    app_session_tick(app);
     return cmd;
 }
 

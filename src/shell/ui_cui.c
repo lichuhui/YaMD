@@ -223,6 +223,21 @@ void yamd_ui_set_text_input_rect(yamd_ui *ui, float x, float y, float w, float h
     cui_set_text_input_rect(ui->ctx, (cui_rect){x, y, w, h});
 }
 
+int yamd_ui_window_geometry(const yamd_ui *ui, yamd_window_geometry *out) {
+    cui_window_placement pl;
+    if (!ui || !out || !ui->app) return 0;
+    memset(out, 0, sizeof *out);
+    if (!cui_app_placement(NULL, &pl)) return 0;
+    out->valid = 1;
+    out->x = pl.x;
+    out->y = pl.y;
+    out->width = pl.width;
+    out->height = pl.height;
+    out->maximized = pl.state == CUI_WINDOW_MAXIMIZED ? 1 : 0;
+    out->has_position = pl.has_position ? 1 : 0;
+    return 1;
+}
+
 void yamd_ui_set_dark(yamd_ui *ui, int dark) {
     cui_set_theme(ui->ctx, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
 }

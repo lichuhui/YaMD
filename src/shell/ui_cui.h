@@ -90,6 +90,17 @@ typedef struct yamd_ui_rect_run {
 
 typedef struct yamd_ui yamd_ui;
 
+/* The window's saved place and size, in the adapter's neutral terms. `valid`
+ * means a window backend reported or a session supplied it; `has_position`
+ * false means the system chooses where the window opens. */
+typedef struct yamd_window_geometry {
+    int valid;
+    int x, y;
+    int width, height;
+    int maximized;
+    int has_position;
+} yamd_window_geometry;
+
 /* Creates a context that draws with the software renderer into a buffer of
  * `width` x `height` points at `scale`. Headless: no window is involved, which
  * is what the interaction tests use (docs/06 §6.3.2). */
@@ -116,6 +127,10 @@ void yamd_ui_set_text_input_rect(yamd_ui *ui, float x, float y, float w, float h
 /* The adapter that owns this CUI context, for paint callbacks that receive
  * only the context. */
 yamd_ui *yamd_ui_from_ctx(cui_ctx *ctx);
+
+/* Reads the running window's normal placement from the backend. Returns 0 for
+ * a headless context or when the backend has no window. */
+int yamd_ui_window_geometry(const yamd_ui *ui, yamd_window_geometry *out);
 
 /* A frame: begin, the caller's build callback, end. The inside of one frame. */
 void yamd_ui_begin(yamd_ui *ui, float dt);

@@ -101,6 +101,8 @@ add_subdirectory(third_party)
 # ---------------------------------------------------------------------------
 
 # The core layer: no CUI, no window, testable in a plain process.
+find_package(Threads REQUIRED)
+
 add_library(yamd_core STATIC
     src/core/version.c
     src/core/utf8.c
@@ -148,7 +150,7 @@ add_library(yamd_core STATIC
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)
-target_link_libraries(yamd_core PUBLIC
+target_link_libraries(yamd_core PUBLIC Threads::Threads
     yamd_webp yamd_avif yamd_jpeg yamd_wuffs yamd_stb_image yamd_svg)
 if(WIN32)
     # WinHTTP for the once-per-image remote cache.
