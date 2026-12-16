@@ -2435,3 +2435,25 @@ sanitizer + 两个 bench 任务）：
   后，上下移两个分支都要有用例。
 - overlay 内 CUI 按钮 id 需固定 push_id 作用域（`table-toolbar`），测试按同一作用域
   取矩形点击，避免按窗口坐标猜按钮位置。
+
+## 验收项：AC-M4-5 24 小时 ASan 浸泡通过（2026-12-16）
+
+- [x] 1. 按 8 分片并行跑满 24 小时：每片
+      `build-asan/bin/yamd_wys_fuzz.exe --seconds 10800 --iterations 50000 --state build/soak_wys_state.txt --target 86400 --shard I/8`，
+      8 片各自满 10800 秒目标（10800.2–10823.7 秒单分片），合并累计 **86,503.7 秒 /
+      3263 块 / 163,150,000 次操作**，种子 20261216。
+- [x] 2. 每批结束汇总兄弟分片状态，最后一片满目标后写合并摘要 `build/soak_wys_state.txt`
+      （`shard_total 8`、`combined 1`）；8 份日志 `build/soak_wys_asan_24h_shard0..7.log`
+      全部以 `no failure (shard target reached)` 结束，检索无 AddressSanitizer/运行时错误。
+- [x] 3. 文档同步：`docs/verification/m4-progress.md` 将 AC-M4-5 标记通过并写入分片计时
+      结果与日志路径，`README.md` 更新 M4 段落、测试说明与分片命令说明。
+- [x] 4. 历史记录保留：修复前失败日志 `build/soak_wys_asan_24h_failed_20261216.log`
+      与清洁运行 `run1`/`run2` 归档继续保留。
+
+### 回顾（AC-M4-5）
+
+- 单进程 24 小时浸泡会被关机/宿主结束打断；`--shard I/N` 把同一份全局种子链按块号
+  切到并行分片，每片独立状态 `<state>.shardI`、各自目标 `target/N`，合并摘要只在
+  全片满目标后写入，既缩短墙钟时间也方便断点续跑。
+- 合并摘要只能由分片汇总写入，非分片模式直接续跑会被拒绝；避免把单片状态误当
+  24 小时完成。
