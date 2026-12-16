@@ -2229,3 +2229,18 @@ sanitizer + 两个 bench 任务）：
 - **故障矩阵的“锁定”要用真实 OS 锁**：Windows `CreateFileA` 共享模式 0 持有目标文件时，保存的临时文件能写成功但 `MoveFileExA` 替换失败；被锁期间连读取也被拒绝，所以“原文件完整”的断言要在解锁之后读取验证，锁期间断言临时文件已清、`modified` 与标题星号保留。
 - **网络断线用替换阶段 I/O 失败表达**：用包装真实磁盘的 `yamd_fs` 在 `replace` 返回 `YAMD_FS_IO`（写入/清理/stat 全部委托真实磁盘），等价于“临时文件写完但无法替换”的断线语义；同时核对 `discard` 被调用且 `.yamd-tmp` 消失；文档如实写明是注入模拟而非真实 SMB。
 - **无损往返要覆盖 BOM 与编码**：单处编辑后逐字节对比整份文件，BOM 偏移写错、末尾丢字节、换行被改写都会被 TC-FILE-026 抓到；GB18030 用编码后的前缀长度计算插入偏移，不把 UTF-8 偏移直接套用到非 UTF-8 字节流。
+
+## 第七十七轮：大文档后台保存与 NFR-PERF-033 测量（TC-FILE-027）
+
+- [x] 1. `service/file`：`yamd_file_prepare_payload`、`yamd_file_apply_save_result`、`yamd_save_writer` 单工作线程队列（submit/poll/flush/free，worker 调 `write_atomic` 并算摘要与 mtime）；阈值 `YAMD_BG_SAVE_MIN_BYTES = 64 KiB`。
+- [x] 2. `app`：SAVE 对 ≥64 KiB 文档走编码+提交并记录 `save_pending`，每帧 `app_save_poll` 应用结果（revision 未变清 modified/删快照/刷新标题；有新编辑只更新身份保持 modified；失败报错保留未保存）；`yamd_app_flush_save_writes` 与 `app_free` 冲刷；线程失败回退同步；`main` 每帧同步标题。小文档保持同步保存。
+- [x] 3. 新增基准 `tools/bench/save.c`：10 MB D-L 大小文档 5 次保存，UI 中位 7.64 ms（max 8.26）、总耗时中位 38.82 ms（max 42.80），满足 NFR-PERF-033 的 ≤16.7 / ≤300 ms。复现 `cd build && ./bin/yamd_save_bench.exe 10 5`。
+- [x] 4. 新增 `TC-FILE-027`（63 断言：异步命令返回/缓冲状态、flush 落盘与清脏/删快照/消息标题、保存期间编辑保留、异步 I/O 失败报告、退出前冲刷）。
+- [x] 5. 变异 `mutate61.py` 8 条全部断言捕获；MSVC 0 警告；全套 238 例 / 15221 断言 0 失败；ASan/Clang 通过 `TC-FILE`（37 / 1809）；更新进展文档/README/经验/记忆。
+
+### 回顾（第七十七轮）
+
+- **大文档后台保存用大小阈值隔离旧语义**：现有几十处测试依赖小文档 `SAVE` 同步落盘和同步失败返回值；把 ≥64 KiB 的文档切到后台写线程（UI 只做外部检查/编码/提交，磁盘写+fsync+替换在 worker），小文档保持原同步路径，既满足 D-L 的 UI ≤16.7 ms / 总耗时 ≤300 ms，也不改变小文件即时语义。
+- **完成结果必须带修订号判定**：保存期间用户可能继续输入；`app_save_poll` 只在标签路径与 `doc->revision` 未变时清 `modified` 并删快照，否则只把文件身份更新为“磁盘上实际写出的负载”并保持 modified，避免把新编辑误标为已保存（TC-FILE-027 专门覆盖）。
+- **UI 标题更新不在命令返回时才做**：异步保存完成发生在没有命令的帧里，`main` 原来只在 `cmd != NONE` 时设标题；改为每帧 `cui_app_set_title`，后台保存完成/外部重载也能实时去掉 `*`。
+- **后台写线程失败要能回退**：线程创建失败回退同步保存，worker 结果队列取走后再应用；测试替换 `yamd_fs_set` 注入替换失败需在 flush 后再恢复全局接口，文档已注明。

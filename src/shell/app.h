@@ -117,6 +117,17 @@ typedef struct yamd_app {
     void *reveal_user;
     char trash_dir[1024];
     struct yamd_recovery_writer *recovery_writer; /* background snapshots (NFR-PERF-034) */
+    /* Background save for large documents (NFR-PERF-033): the frame encodes
+     * and submits; the worker writes, flushes and replaces; the next frame
+     * poll clears the modified flag when no newer edit arrived meanwhile. */
+    struct yamd_save_writer *save_writer;
+    struct {
+        int active;
+        unsigned tab_id;
+        unsigned revision;
+        char path[1024];
+    } save_pending;
+    int save_last_ok;
     struct {
         int valid;
         int kind;      /* yamd_fsop_kind of the last reversible operation */
@@ -207,6 +218,12 @@ int yamd_app_flush_session_writes(yamd_app *app);
  * app_free calls it, tests and the crash fixture call it before checking or
  * dying. Returns 1 when the last write succeeded (or there was none). */
 int yamd_app_flush_recovery_writes(yamd_app *app);
+
+/* Waits for a background save (large documents, NFR-PERF-033) to finish and
+ * applies its result (modified flag, identity, message). app_free calls it;
+ * tests call it after Save. Returns 1 when the last save succeeded (or there
+ * was none), 0 on failure or while a save is still pending. */
+int yamd_app_flush_save_writes(yamd_app *app);
 
 /* Replaces the launcher used by New Window (FR-FILE-016 / FR-FILE-012 "Open in
  * new window"): `fn` starts the new window process (opening `path` when it is

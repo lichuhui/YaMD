@@ -4886,6 +4886,175 @@ static void case_one_edit_round_trip(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-027: background save for large documents (NFR-PERF-033). A
+ * 200 KB document over the background threshold: Save returns after encoding
+ * and submitting, flush writes the file and clears the modified flag and the
+ * recovery snapshot; an edit made while the save is in flight stays modified
+ * and the next Save writes it; a failed write reports its error asynchronously
+ * and keeps everything unsaved; freeing the app flushes a pending save. */
+static void case_background_save(void) {
+    char dir[512], cfg[600], path[700], recdir[800], temp[800], err[256];
+    size_t size = 200u * 1024u, i;
+    char *big, *text_after;
+    yamd_app app;
+    yamd_ui *ui;
+    fault_fs ff;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    YAMD_CHECK_INT(yamd_recovery_dir_from_config(cfg, recdir, sizeof recdir), 1);
+    snprintf(path, sizeof path, "%s/big.md", dir);
+    snprintf(temp, sizeof temp, "%s.yamd-tmp", path);
+    big = (char *)malloc(size + 1);
+    YAMD_CHECK(big != NULL);
+    if (!big) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    for (i = 0; i < size; i++) big[i] = (i % 71 == 70) ? '\n' : (char)('a' + (int)(i % 26));
+    big[size] = '\0';
+    {
+        FILE *f = fopen(path, "wb");
+        YAMD_CHECK(f != NULL);
+        if (f) {
+            YAMD_CHECK_INT(fwrite(big, 1, size, f), size);
+            fclose(f);
+        }
+    }
+
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    ui = yamd_ui_create(900, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        free(big);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.len, (int)size);
+
+    /* Save of a large document is asynchronous: command schedules it, flush
+     * waits for the worker and applies the result. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT", 4));
+    file_frame(&app, ui); /* dirty frame queues a recovery snapshot */
+    YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
+    YAMD_CHECK(app.recovery_writer != NULL);
+    {
+        char want[900], snap[64];
+        snprintf(want, sizeof want, "%s/big.md", dir);
+        YAMD_CHECK(file_snapshot_text(recdir, want, snap, sizeof snap));
+    }
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(app.save_pending.active, 1);
+    YAMD_CHECK(strstr(app.message, "Saving") != NULL);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_INT(yamd_app_flush_save_writes(&app), 1);
+    YAMD_CHECK_INT(app.save_pending.active, 0);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_STR(app.message, "Saved big.md");
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") == NULL);
+    {
+        size_t len = 0;
+        char *bytes = read_all_bytes(path, &len);
+        YAMD_CHECK(bytes != NULL && len == size + 4);
+        if (bytes && len == size + 4) {
+            YAMD_CHECK_MEM(bytes, big, size);
+            YAMD_CHECK_MEM(bytes + size, "EDIT", 4);
+        }
+        free(bytes);
+    }
+    YAMD_CHECK_FALSE(file_exists_path(temp));
+    YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
+    {
+        char want[900], snap[64];
+        snprintf(want, sizeof want, "%s/big.md", dir);
+        YAMD_CHECK_FALSE(file_snapshot_text(recdir, want, snap, sizeof snap));
+    }
+
+    /* An edit while the save is in flight is not lost: the disk receives the
+     * submitted revision, the document stays modified and the next save writes
+     * the newer text. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "A", 1));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "B", 1));
+    YAMD_CHECK_INT(yamd_app_flush_save_writes(&app), 1);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
+    {
+        size_t len = 0;
+        char *bytes = read_all_bytes(path, &len);
+        YAMD_CHECK(bytes != NULL && len == size + 5);
+        if (bytes && len == size + 5) {
+            YAMD_CHECK_MEM(bytes + size, "EDITA", 5);
+        }
+        free(bytes);
+    }
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(yamd_app_flush_save_writes(&app), 1);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK(file_has_text(path, "") == 0); /* non-empty sanity */
+    {
+        size_t len = 0;
+        char *bytes = read_all_bytes(path, &len);
+        YAMD_CHECK(bytes != NULL && len == size + 6);
+        if (bytes && len == size + 6) YAMD_CHECK_MEM(bytes + size, "EDITAB", 6);
+        free(bytes);
+    }
+
+    /* Failure on the worker thread: error message, original intact, no temp
+     * file, document stays modified; saving works once the fault is gone. */
+    memset(&ff, 0, sizeof ff);
+    ff.disk = yamd_fs_disk();
+    ff.fs.user = &ff;
+    ff.fs.read_file = fault_read;
+    ff.fs.write_temp = fault_write_temp;
+    ff.fs.replace = fault_replace;
+    ff.fs.discard = fault_discard;
+    ff.fs.stat_file = fault_stat;
+    ff.fail_replace = 1;
+    YAMD_CHECK(yamd_fs_set(&ff.fs) == yamd_fs_disk());
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "F", 1));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(yamd_app_flush_save_writes(&app), 0);
+    YAMD_CHECK(strstr(app.message, "cannot replace") != NULL);
+    YAMD_CHECK_INT(ff.replace_calls, 1);
+    YAMD_CHECK_INT(ff.discard_calls, 1);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
+    YAMD_CHECK_FALSE(file_exists_path(temp));
+    YAMD_CHECK(yamd_fs_set(NULL) == &ff.fs);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(yamd_app_flush_save_writes(&app), 1);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK(file_has_text(path, "") == 0);
+
+    /* app_free flushes a pending background save instead of dropping it. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "Z", 1));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(app.save_pending.active, 1);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    {
+        size_t len = 0;
+        char *bytes = read_all_bytes(path, &len);
+        YAMD_CHECK(bytes != NULL && len == size + 8);
+        if (bytes && len == size + 8) YAMD_CHECK_INT(bytes[len - 1], 'Z');
+        free(bytes);
+    }
+    free(big);
+    (void)text_after;
+    (void)err;
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -4928,6 +5097,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-024", "恢复快照后台写线程：多标签快照排队落盘与移除、1 MB 序列化 UI 耗时中位 ≤2 ms", 5, case_recovery_writer },
     { "TC-FILE-025", "故障矩阵：替换阶段网络断开 I/O 失败与目标文件被独占锁定，原文件完整、无临时残留、修改状态保留", 5, case_save_fault_lock_and_disconnect },
     { "TC-FILE-026", "无损往返：UTF-8/CRLF 与 GB18030 文档编辑一处保存后除插入字节外逐字节一致", 5, case_one_edit_round_trip },
+    { "TC-FILE-027", "大文档后台保存：命令提交后异步落盘、完成后清修改标记与快照、保存期间新编辑保留、异步失败报告、退出前冲刷", 5, case_background_save },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

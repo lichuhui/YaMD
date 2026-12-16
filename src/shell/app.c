@@ -131,6 +131,9 @@ void yamd_app_init(yamd_app *app) {
 void yamd_app_free(yamd_app *app) {
     int i;
     if (!app) return;
+    /* Finish a background save first: it may clear the modified flag and the
+     * recovery snapshot the cleanup below inspects. */
+    (void)yamd_app_flush_save_writes(app);
     /* Let queued snapshots land before the cleanup below inspects them. */
     (void)yamd_app_flush_recovery_writes(app);
     if (app->started && app->session_path[0]) (void)yamd_app_save_session(app);
@@ -153,6 +156,10 @@ void yamd_app_free(yamd_app *app) {
     if (app->recovery_writer) {
         yamd_recovery_writer_free(app->recovery_writer);
         app->recovery_writer = NULL;
+    }
+    if (app->save_writer) {
+        yamd_save_writer_free(app->save_writer);
+        app->save_writer = NULL;
     }
     /* The shell's view holds a picture in the window's context: free it while
      * the context is still alive. */
@@ -1881,6 +1888,72 @@ static void app_apply_jump(yamd_app *app, size_t offset) {
     }
 }
 
+/* Applies a completed background save (NFR-PERF-033) once, on the frame that
+ * polls it. The disk now holds the payload submitted from the document's
+ * revision at submit time: when no newer edit arrived the document is clean
+ * and its recovery snapshot goes; newer edits stay modified, with the file
+ * identity following what was actually written. */
+static void app_save_poll(yamd_app *app) {
+    yamd_save_result res;
+    unsigned tab_id, rev;
+    char want[1024];
+    int idx = -1, i;
+
+    if (!app || !app->save_writer || !app->save_pending.active) return;
+    if (!yamd_save_writer_poll(app->save_writer, &res)) return;
+    tab_id = app->save_pending.tab_id;
+    rev = app->save_pending.revision;
+    snprintf(want, sizeof want, "%s", app->save_pending.path);
+    app->save_pending.active = 0;
+    app->save_pending.path[0] = '\0';
+    app->save_last_ok = res.ok;
+    for (i = 0; i < app->tab_count; i++) {
+        if (app->tabs[i].id == tab_id) {
+            idx = i;
+            break;
+        }
+    }
+    if (!res.ok) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 res.err[0] ? res.err : "cannot save the file");
+        yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+        if (idx == app->active_tab) yamd_app_title(app);
+        return;
+    }
+    if (idx >= 0) {
+        int is_active = idx == app->active_tab;
+        yamd_doc *doc = is_active ? &app->doc : &app->tabs[idx].doc;
+        int same_path = doc->path && app_same_path(doc->path, want);
+        int clear = same_path && doc->revision == rev;
+        if (same_path) yamd_file_apply_save_result(doc, &res, clear);
+        if (clear) {
+            if (is_active) {
+                app_recovery_clear(app, 1);
+                app->recovered = 0;
+                app->autosave_armed = 0;
+                yamd_app_title(app);
+            } else {
+                yamd_app_tab *t = &app->tabs[idx];
+                if (t->snapshot_active && app->recovery_dir[0])
+                    app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
+                t->snapshot_active = 0;
+                t->snapshot_armed = 0;
+                t->autosave_armed = 0;
+                t->recovered = 0;
+            }
+        }
+    }
+    snprintf(app->message, sizeof app->message, "Saved %s", yamd_file_base_name(res.path));
+}
+
+int yamd_app_flush_save_writes(yamd_app *app) {
+    if (!app) return 1;
+    if (app->save_writer) (void)yamd_save_writer_flush(app->save_writer);
+    app_save_poll(app);
+    if (app->save_pending.active) return 0;
+    return app->save_last_ok;
+}
+
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_frame frame;
     yamd_shell_command cmd;
@@ -2024,6 +2097,9 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             yamd_app_title(app);
     }
     yamd_ui_dispatch(ui, route_input, app);
+    /* A background save that finished since the last frame is applied before
+     * the recovery timer runs (its snapshot may be removed by the completion). */
+    app_save_poll(app);
     /* After input: an edit made this frame gets its first recovery snapshot in
      * the same frame, so a kill before the next frame still recovers it. */
     app_file_timers(app);
@@ -2180,6 +2256,40 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             snprintf(app->message, sizeof app->message,
                      "The file changed on disk. Choose how to save your edits.");
             return 0;
+        }
+        if (app->doc.len >= YAMD_BG_SAVE_MIN_BYTES) {
+            /* Large documents (NFR-PERF-033): encode on the UI thread, write
+             * and fsync on the background writer; the result is applied when
+             * the next frame polls it (or yamd_app_flush_save_writes). */
+            char *payload = NULL;
+            size_t payload_len = 0;
+            if (app->save_pending.active) (void)yamd_app_flush_save_writes(app);
+            if (!yamd_file_prepare_payload(&app->doc, &payload, &payload_len, err, sizeof err)) {
+                snprintf(app->message, sizeof app->message, "%s", err);
+                yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+                return 0;
+            }
+            if (!app->save_writer) app->save_writer = yamd_save_writer_new();
+            if (app->save_writer) {
+                if (!yamd_save_writer_submit(app->save_writer, app->doc.path, payload,
+                                             payload_len, err, sizeof err)) {
+                    free(payload);
+                    snprintf(app->message, sizeof app->message, "%s",
+                             err[0] ? err : "cannot start the save");
+                    yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+                    return 0;
+                }
+                app->save_pending.active = 1;
+                app->save_pending.tab_id = app->tabs[app->active_tab].id;
+                app->save_pending.revision = app->doc.revision;
+                snprintf(app->save_pending.path, sizeof app->save_pending.path, "%s",
+                         app->doc.path);
+                snprintf(app->message, sizeof app->message, "Saving %s",
+                         yamd_file_base_name(app->doc.path));
+                return 1;
+            }
+            /* No worker thread: fall through to the synchronous save. */
+            free(payload);
         }
         if (!yamd_file_save(&app->doc, err, sizeof err)) {
             snprintf(app->message, sizeof app->message, "%s", err);

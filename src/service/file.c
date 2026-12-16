@@ -8,11 +8,15 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
 #  include <direct.h>
 #  include <io.h>
 #  include <windows.h>
 #else
 #  include <errno.h>
+#  include <pthread.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -666,4 +670,277 @@ const char *yamd_file_base_name(const char *path) {
         if (*p == '/' || *p == '\\') base = p + 1;
     }
     return base;
+}
+
+/* ---- background save writer (NFR-PERF-033) ------------------------------- */
+
+int yamd_file_prepare_payload(yamd_doc *doc, char **out, size_t *out_len, char *err,
+                              size_t err_cap) {
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!doc) {
+        if (err) snprintf(err, err_cap, "no document");
+        return 0;
+    }
+    return build_payload(doc, out, out_len, err, err_cap);
+}
+
+void yamd_file_apply_save_result(yamd_doc *doc, const yamd_save_result *res,
+                                 int clear_modified) {
+    if (!doc || !res || !res->ok) return;
+    doc->identity.valid = 1;
+    doc->identity.size = res->size;
+    doc->identity.mtime = res->have_mtime ? res->mtime : 0;
+    doc->identity.digest = res->digest;
+    if (clear_modified) doc->modified = 0;
+}
+
+typedef struct save_job {
+    char *path;
+    char *payload;
+    size_t len;
+    struct save_job *next;
+} save_job;
+
+typedef struct save_done {
+    yamd_save_result result;
+    struct save_done *next;
+} save_done;
+
+struct yamd_save_writer {
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE cv;
+    HANDLE thread;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t cv;
+    pthread_t thread;
+#endif
+    save_job *head;
+    save_job *tail;
+    save_done *done_head;
+    save_done *done_tail;
+    int stop;
+    int busy;
+    int last_ok;
+};
+
+static void sw_lock(yamd_save_writer *w) {
+#if defined(_WIN32)
+    EnterCriticalSection(&w->lock);
+#else
+    pthread_mutex_lock(&w->lock);
+#endif
+}
+
+static void sw_unlock(yamd_save_writer *w) {
+#if defined(_WIN32)
+    LeaveCriticalSection(&w->lock);
+#else
+    pthread_mutex_unlock(&w->lock);
+#endif
+}
+
+static void sw_wait(yamd_save_writer *w) {
+#if defined(_WIN32)
+    (void)SleepConditionVariableCS(&w->cv, &w->lock, INFINITE);
+#else
+    (void)pthread_cond_wait(&w->cv, &w->lock);
+#endif
+}
+
+static void sw_wake_all(yamd_save_writer *w) {
+#if defined(_WIN32)
+    WakeAllConditionVariable(&w->cv);
+#else
+    pthread_cond_broadcast(&w->cv);
+#endif
+}
+
+static void save_job_free(save_job *j) {
+    if (!j) return;
+    free(j->path);
+    free(j->payload);
+    free(j);
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI save_writer_thread(void *user)
+#else
+static void *save_writer_thread(void *user)
+#endif
+{
+    yamd_save_writer *w = (yamd_save_writer *)user;
+    for (;;) {
+        save_job *j;
+        save_done *d;
+        yamd_save_result res;
+        int ok;
+
+        sw_lock(w);
+        while (!w->head && !w->stop) sw_wait(w);
+        if (!w->head && w->stop) {
+            sw_unlock(w);
+            break;
+        }
+        j = w->head;
+        w->head = j->next;
+        if (!w->head) w->tail = NULL;
+        w->busy = 1;
+        sw_unlock(w);
+
+        memset(&res, 0, sizeof res);
+        snprintf(res.path, sizeof res.path, "%s", j->path);
+        ok = write_atomic(j->path, j->payload, j->len, res.err, sizeof res.err);
+        res.ok = ok;
+        if (ok) {
+            res.size = (uint64_t)j->len;
+            res.digest = yamd_file_digest(j->payload, j->len);
+            res.have_mtime = query_stat(j->path, &res.mtime);
+        }
+        save_job_free(j);
+
+        d = (save_done *)calloc(1, sizeof *d);
+        sw_lock(w);
+        if (d) {
+            d->result = res;
+            if (w->done_tail) w->done_tail->next = d;
+            else w->done_head = d;
+            w->done_tail = d;
+        } else {
+            ok = 0;
+        }
+        w->busy = 0;
+        w->last_ok = ok;
+        sw_wake_all(w);
+        sw_unlock(w);
+    }
+#if defined(_WIN32)
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+yamd_save_writer *yamd_save_writer_new(void) {
+    yamd_save_writer *w = (yamd_save_writer *)calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->last_ok = 1;
+#if defined(_WIN32)
+    InitializeCriticalSection(&w->lock);
+    InitializeConditionVariable(&w->cv);
+    w->thread = CreateThread(NULL, 0, save_writer_thread, w, 0, NULL);
+    if (!w->thread) {
+        DeleteCriticalSection(&w->lock);
+        free(w);
+        return NULL;
+    }
+#else
+    if (pthread_mutex_init(&w->lock, NULL) != 0) {
+        free(w);
+        return NULL;
+    }
+    if (pthread_cond_init(&w->cv, NULL) != 0) {
+        pthread_mutex_destroy(&w->lock);
+        free(w);
+        return NULL;
+    }
+    if (pthread_create(&w->thread, NULL, save_writer_thread, w) != 0) {
+        pthread_cond_destroy(&w->cv);
+        pthread_mutex_destroy(&w->lock);
+        free(w);
+        return NULL;
+    }
+#endif
+    return w;
+}
+
+void yamd_save_writer_free(yamd_save_writer *w) {
+    save_job *j;
+    save_done *d;
+    if (!w) return;
+    sw_lock(w);
+    j = w->head;
+    while (j) {
+        save_job *next = j->next;
+        save_job_free(j);
+        j = next;
+    }
+    w->head = w->tail = NULL;
+    w->stop = 1;
+    sw_wake_all(w);
+    sw_unlock(w);
+#if defined(_WIN32)
+    WaitForSingleObject(w->thread, INFINITE);
+    CloseHandle(w->thread);
+    DeleteCriticalSection(&w->lock);
+#else
+    (void)pthread_join(w->thread, NULL);
+    pthread_cond_destroy(&w->cv);
+    pthread_mutex_destroy(&w->lock);
+#endif
+    d = w->done_head;
+    while (d) {
+        save_done *next = d->next;
+        free(d);
+        d = next;
+    }
+    free(w);
+}
+
+int yamd_save_writer_submit(yamd_save_writer *w, const char *path, char *payload,
+                            size_t len, char *err, size_t err_cap) {
+    save_job *j;
+    char *copy;
+    if (!w || !path || !path[0]) {
+        if (err) snprintf(err, err_cap, "invalid save writer arguments");
+        return 0;
+    }
+    j = (save_job *)calloc(1, sizeof *j);
+    copy = (char *)malloc(strlen(path) + 1);
+    if (!j || !copy) {
+        free(j);
+        free(copy);
+        if (err) snprintf(err, err_cap, "out of memory");
+        return 0;
+    }
+    memcpy(copy, path, strlen(path) + 1);
+    j->path = copy;
+    j->payload = payload;
+    j->len = len;
+    sw_lock(w);
+    if (w->tail) w->tail->next = j;
+    else w->head = j;
+    w->tail = j;
+    sw_wake_all(w);
+    sw_unlock(w);
+    return 1;
+}
+
+int yamd_save_writer_poll(yamd_save_writer *w, yamd_save_result *out) {
+    save_done *d;
+    if (!w || !out) return 0;
+    sw_lock(w);
+    d = w->done_head;
+    if (!d) {
+        sw_unlock(w);
+        return 0;
+    }
+    w->done_head = d->next;
+    if (!w->done_head) w->done_tail = NULL;
+    *out = d->result;
+    sw_unlock(w);
+    free(d);
+    return 1;
+}
+
+int yamd_save_writer_flush(yamd_save_writer *w) {
+    int ok;
+    if (!w) return 0;
+    sw_lock(w);
+    while (w->head || w->busy) sw_wait(w);
+    ok = w->last_ok;
+    sw_unlock(w);
+    return ok;
 }

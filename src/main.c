@@ -45,11 +45,10 @@ static void window_frame(cui_ctx *ctx, void *user) {
     yamd_trace_mark(YAMD_TRACE_INPUT);
     cmd = yamd_app_frame(st->app, st->ui);
     yamd_trace_mark(YAMD_TRACE_FRAME);
-    if (cmd != YAMD_CMD_NONE) {
-        (void)yamd_app_command(st->app, cmd);
-        /* The title can change with a save or an edit. */
-        cui_app_set_title(NULL, yamd_app_title(st->app));
-    }
+    if (cmd != YAMD_CMD_NONE) (void)yamd_app_command(st->app, cmd);
+    /* The title changes with edits, saves, a background save completing and
+     * external reloads; keep the window title in step every frame. */
+    cui_app_set_title(NULL, yamd_app_title(st->app));
     yamd_trace_end_frame();
     if (st->app->quit) cui_app_quit(NULL);
 }

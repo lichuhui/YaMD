@@ -103,6 +103,51 @@ int yamd_file_copy_path(const char *path, char *out, size_t out_cap);
 /* 64-bit FNV-1a digest of a byte range, the content summary of the identity. */
 uint64_t yamd_file_digest(const char *data, size_t len);
 
+/* ---- background save (NFR-PERF-033) ----
+ *
+ * Saving a document at least YAMD_BG_SAVE_MIN_BYTES long runs the blocking
+ * part (temporary file, flush/fsync, atomic replace) on one worker thread; the
+ * UI thread only checks the external file, encodes the payload into a buffer
+ * and submits it. The worker returns a result the app collects next frame to
+ * clear the modified flag and record the new file identity. */
+#define YAMD_BG_SAVE_MIN_BYTES (64u * 1024u)
+
+typedef struct yamd_save_result {
+    char path[1024];
+    int ok;
+    char err[256];
+    uint64_t size;      /* bytes written (the payload length) */
+    uint64_t digest;    /* FNV-1a digest of the payload written */
+    int64_t mtime;      /* file stamp after the replace */
+    int have_mtime;
+} yamd_save_result;
+
+/* Encodes the document for saving into a malloc'd buffer (encoding, BOM,
+ * newline bytes exactly as the buffer holds them); no disk access. */
+int yamd_file_prepare_payload(yamd_doc *doc, char **out, size_t *out_len, char *err,
+                              size_t err_cap);
+
+/* Applies a completed background save to `doc`: records the file identity of
+ * what was written and, when `clear_modified` is set, clears the modified
+ * flag. */
+void yamd_file_apply_save_result(yamd_doc *doc, const yamd_save_result *res,
+                                 int clear_modified);
+
+typedef struct yamd_save_writer yamd_save_writer;
+yamd_save_writer *yamd_save_writer_new(void);
+void yamd_save_writer_free(yamd_save_writer *w);
+/* Queues writing `payload` (malloc'd, ownership passes to the writer on
+ * success) to `path` with the same temp+fsync+replace sequence. Returns 1 on
+ * success, 0 with `err` filled (caller keeps payload). */
+int yamd_save_writer_submit(yamd_save_writer *w, const char *path, char *payload,
+                            size_t len, char *err, size_t err_cap);
+/* Non-blocking: takes one finished job into `out` and returns 1, or 0 when
+ * nothing has finished yet. */
+int yamd_save_writer_poll(yamd_save_writer *w, yamd_save_result *out);
+/* Waits until every queued write finished (results stay for poll). Returns 1
+ * when the last write succeeded. */
+int yamd_save_writer_flush(yamd_save_writer *w);
+
 /* ---- recovery snapshots (docs/04 §4.7.3, docs/03 §3.9.9) ----
  *
  * Every document with unsaved modifications gets a snapshot in the per-user
