@@ -189,6 +189,11 @@ typedef struct yamd_shell {
     int search_pending;
     int quick_pending;
     char quick_req_root[1024]; /* folder the quick-open index was last asked for */
+    /* The outline rebuild runs on its own queue: it is triggered by every edit
+     * while the outline panel is open and must not queue behind a long search
+     * (or hold one up). One job at a time; the latest revision wins. */
+    struct yamd_task_queue *outline_tasks;
+    struct yamd_shell_job *outline_job;
     /* File tree operations (FR-FILE-012): the selected entry in the file
      * panels, the name prompt for New file / New folder / Rename, and the
      * operation request handed to the app after the frame. */

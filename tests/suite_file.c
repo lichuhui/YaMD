@@ -3085,6 +3085,7 @@ static void case_outline_panel(void) {
         return;
     }
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.outline_count, 5);
     scroll_before = yamd_doc_view_scroll_y(&app.shell.view);
     YAMD_CHECK_NEAR(scroll_before, 0.0, 1.0);
@@ -3119,6 +3120,7 @@ static void case_outline_panel(void) {
     yamd_doc_to_end(&app.doc);
     YAMD_CHECK(yamd_doc_insert(&app.doc, "\n## Epsilon\n\nlast paragraph of the document.\n", 44));
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.outline_count, 6);
     r = sidebar_nav_rect(ui, "Epsilon##o5");
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
@@ -3135,6 +3137,7 @@ static void case_outline_panel(void) {
     /* Source mode: the outline stays available and a jump scrolls the line. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.outline_count, 6);
     {
         double src_scroll = (double)app.shell.editor.scroll_y;
@@ -3152,6 +3155,7 @@ static void case_outline_panel(void) {
     yamd_doc_to_end(&app.doc);
     YAMD_CHECK(yamd_doc_insert(&app.doc, "\n## Zeta\n\nzeta body.\n", 22));
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.outline_count, 7);
     r = sidebar_nav_rect(ui, "Zeta##o6");
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
@@ -5229,6 +5233,123 @@ static void case_background_tasks(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-029: the outline rebuild runs on its own background queue. A frame
+ * after opening submits the job (the old heading list stays up until it
+ * lands); edits while a job is in flight are picked up by the next job so the
+ * list converges on the latest text; switching tabs cancels the old tab's job
+ * and shows the new tab's headings; source mode refreshes the outline from the
+ * worker without syncing the reading view on the UI thread. */
+static void case_outline_background(void) {
+    char dir[512], a[700], b[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell *sh;
+    int round;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    file_write_text(a, "# One\n\nbody\n\n## Two\n\nmore\n");
+    file_write_text(b, "# B only\n\ntext\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_OUTLINE);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    sh = &app.shell;
+
+    /* The frame submits the rebuild; the headings arrive after it lands. */
+    file_frame(&app, ui);
+    YAMD_CHECK(sh->outline_job != NULL);
+    YAMD_CHECK_INT(sh->outline_count, 0);
+    file_settle(&app, ui);
+    YAMD_CHECK(sh->outline_job == NULL);
+    YAMD_CHECK_INT(sh->outline_count, 2);
+    YAMD_CHECK(sidebar_nav_rect(ui, "One##o0").w > 0.0f);
+    YAMD_CHECK(sidebar_nav_rect(ui, "Two##o1").w > 0.0f);
+
+    /* Both fresh documents are at the same revision: the cache is still keyed
+     * by tab, so opening b replaces a's two headings with b's one. */
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK(sh->outline_job == NULL);
+    YAMD_CHECK_INT(sh->outline_count, 1);
+    YAMD_CHECK(sidebar_nav_rect(ui, "B only##o0").w > 0.0f);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(sh->outline_count, 2);
+
+    /* Two edits before the first rebuild lands: the list ends up matching the
+     * latest text (Three and Four both present, in order). */
+    yamd_doc_to_end(&app.doc);
+    {
+        const char *s1 = "\n### Three\n\nx\n";
+        YAMD_CHECK(yamd_doc_insert(&app.doc, s1, strlen(s1)));
+    }
+    file_frame(&app, ui);
+    YAMD_CHECK(sh->outline_job != NULL);
+    yamd_doc_to_end(&app.doc);
+    {
+        const char *s2 = "\n## Four\n\ny\n";
+        YAMD_CHECK(yamd_doc_insert(&app.doc, s2, strlen(s2)));
+    }
+    file_frame(&app, ui);
+    for (round = 0; round < 4 && (sh->outline_job != NULL || sh->outline_count != 4); round++)
+        file_settle(&app, ui);
+    YAMD_CHECK(sh->outline_job == NULL);
+    YAMD_CHECK_INT(sh->outline_count, 4);
+    YAMD_CHECK(sidebar_nav_rect(ui, "Three##o2").w > 0.0f);
+    YAMD_CHECK(sidebar_nav_rect(ui, "Four##o3").w > 0.0f);
+
+    /* Switching tabs while a rebuild is in flight cancels it: only the new
+     * tab's headings end up in the panel. */
+    yamd_doc_to_end(&app.doc);
+    {
+        const char *s3 = "\n## Five\n\nz\n";
+        YAMD_CHECK(yamd_doc_insert(&app.doc, s3, strlen(s3)));
+    }
+    file_frame(&app, ui);
+    YAMD_CHECK(sh->outline_job != NULL);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK(sh->outline_job == NULL);
+    YAMD_CHECK_INT(sh->outline_count, 1);
+    YAMD_CHECK(sidebar_nav_rect(ui, "B only##o0").w > 0.0f);
+
+    /* Source mode: the outline still refreshes after an edit, from the
+     * background parse, and the reading view is not synced on the UI thread
+     * for it (its source revision stays where it was). */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
+    file_frame(&app, ui);
+    {
+        unsigned before = sh->view.source_revision;
+        const char *s4 = "\n## Six\n\nw\n";
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, s4, strlen(s4)));
+        file_frame(&app, ui);
+        YAMD_CHECK(sh->outline_job != NULL);
+        YAMD_CHECK_INT(sh->view.source_revision, before);
+        file_settle(&app, ui);
+        YAMD_CHECK_INT(sh->outline_count, 2);
+        YAMD_CHECK(sidebar_nav_rect(ui, "Six##o1").w > 0.0f);
+        YAMD_CHECK_INT(sh->view.source_revision, before);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -5273,6 +5394,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-026", "无损往返：UTF-8/CRLF 与 GB18030 文档编辑一处保存后除插入字节外逐字节一致", 5, case_one_edit_round_trip },
     { "TC-FILE-027", "大文档后台保存：命令提交后异步落盘、完成后清修改标记与快照、保存期间新编辑保留、异步失败报告、退出前冲刷", 5, case_background_save },
     { "TC-FILE-028", "后台任务：任务队列顺序与轮询、可取消扫描/搜索、工作区旧根扫描丢弃、搜索旧查询结果丢弃", 3, case_background_tasks },
+    { "TC-FILE-029", "大纲后台重建：帧内只提交不解析、连续编辑收敛到最新标题、切标签取消旧任务、源码模式不触发 UI 线程解析", 3, case_outline_background },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

@@ -2259,3 +2259,18 @@ sanitizer + 两个 bench 任务）：
 - **工作区 adopt 必须重放当前展开列表**：扫描副本带着提交时的展开列表，但扫描期间用户可能展开/折叠；adopt 只搬 entries，然后按主工作区当前的 `expanded` 重算每个条目的 expanded 标志，避免旧快照覆盖交互。
 - **测试必须显式等后台结果，帧轮询路径仍要被执行**：`file_settle` = `yamd_app_flush_tasks`（等待+应用 app 扫描）+ 两帧（帧内 `shell_tasks_poll` 应用 shell 结果）。把 shell 结果应用只放在帧里，去掉帧内 poll 的变异才能被打红；否则测试直接 poll 会把这条路径盖掉。
 - **`volatile` 取消旗标与参数类型**：worker 轮询的 `volatile int cancelled` 传给 `const volatile int *cancel`，否则 MSVC 报 C4090；C 结构体不完整类型不能在前面函数里访问字段，作业结构体定义要放在第一个使用它的函数之前。
+
+## 第七十九轮：大纲重建后台任务队列与源码模式免同步解析（TC-FILE-029）
+
+- [x] 1. `shell` 新增第三条任务队列 `outline_tasks` 与 `outline_job`；`ensure_outline` 在帧内只做缓存命中判断、文本快照与提交，同标签在途期间不堆叠任务，切标签取消旧任务；无线程/提交失败回退同步解析。
+- [x] 2. `shell_outline_work`/`outline_build` 在 worker 上对快照独立解析（`typora` + `defer_inlines=1`，仅标题解析行内）并收集标题；`outline_cache_move` 换入结果；`shell_tasks_poll`/`yamd_shell_wait_idle`/`shell_tasks_shutdown` 覆盖大纲队列；首次加载显示 `Building outline...`；job 释放回收快照与结果。
+- [x] 3. `yamd_shell_build` 去掉 `need_outline` 对 `yamd_doc_view_sync` 的强制：源码模式编辑不再在 UI 线程重解析阅读视图。
+- [x] 4. 测试：新增 `TC-FILE-029`（39 断言：只提交不解析、结果落地、同修订号按标签键重建、连续编辑收敛、在途切标签、源码模式不推进 `view.source_revision`）；`TC-FILE-013` 显式等待后台大纲结果。
+- [x] 5. 变异 `mutate63.py` 10 条全部断言捕获；MSVC 0 警告；全套 240 例 / 15310 断言 0 失败；ASan/Clang 通过 `TC-FILE`（39 / 1898）；更新进展文档/README/经验/记忆。
+
+### 回顾（第七十九轮）
+
+- **大纲单独一条队列**：大纲在面板可见时每次编辑都要重建，放进搜索+快速打开队列会与长搜索互相阻塞；独立队列加“一次只保留一个任务”的合并策略，既隔离延迟也避免每键复制整篇文本快照堆出内存峰值（10 MB 文档尤其重要）。新修订等当前解析落地后由下一帧发现修订号不匹配再提交，连续输入最终收敛到最新文本。
+- **大纲不再依赖视图语法树**：快照在 worker 上自建语法树（只解析标题行内），缓存键回到纯 `tab_id + revision`；因此源码模式无需为了大纲在 UI 线程同步阅读视图（去掉 `need_outline` 分支）。测试用 `view.source_revision` 不被推进作为“无 UI 解析”的断言，比断言耗时更稳定。
+- **缓存键必须同时含标签与修订号**：两个新打开的文档修订号相同（都从 1 开始），只按修订号判断会把 A 标签的大纲留在 B 标签；`TC-FILE-029` 专门先在同修订号下切换标签验证按标签键重建。
+- **测试要显式等待后台大纲**：`file_settle`（`yamd_app_flush_tasks` + 两帧）驱动 `shell_tasks_poll` 换入结果；连续编辑场景最多再调用一次以等待新修订任务落地，避免依赖 worker 速度。

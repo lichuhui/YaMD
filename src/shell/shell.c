@@ -38,12 +38,13 @@ static void shell_tasks_poll(yamd_shell *shell);
 static void shell_tasks_shutdown(yamd_shell *shell);
 static void shell_search_work(void *user);
 static void shell_quick_work(void *user);
+static void shell_outline_work(void *user);
 static struct yamd_shell_job *shell_job_new(int kind);
 static void shell_job_free(struct yamd_shell_job *job);
 static void quick_index_destroy(struct yamd_quick_index *qi);
 
 struct yamd_shell_job {
-    int kind; /* 1 search, 2 quick-open index */
+    int kind; /* 1 search, 2 quick-open index, 3 outline rebuild */
     volatile int cancelled;
     char root[1024];
     char query[256];
@@ -51,6 +52,13 @@ struct yamd_shell_job {
     int whole_word;
     yamd_search_results results;
     struct yamd_quick_index *qi;
+    /* kind 3: a snapshot of the document text and the revision it came from;
+     * the worker parses it on its own tree and returns a fresh outline cache. */
+    char *text;
+    size_t text_len;
+    unsigned tab_id;
+    unsigned revision;
+    struct yamd_outline_cache *outline;
 };
 
 /* The caret, drawn into the pixels the blocks were painted into. Two points
@@ -567,9 +575,77 @@ static void outline_collect(yamd_outline_cache *c, yamd_md_document *md, yamd_md
     }
 }
 
-/* Rebuilds the cached outline when the document, tab or parse changed. */
+/* Builds the heading list of one snapshot: `c` is emptied first and the items
+ * come out with offsets into `text`. Parses its own tree (blocks now, inlines
+ * only for headings), so it can run on a worker thread. */
+static void outline_build(yamd_outline_cache *c, const char *text, size_t len) {
+    yamd_md_options md_options;
+    yamd_md_document *md;
+    int blocks, i;
+
+    if (!c) return;
+    outline_cache_clear(c);
+    md = NULL;
+    if (text || len == 0) {
+        yamd_md_options_typora(&md_options);
+        md_options.defer_inlines = 1;
+        md = yamd_md_parse(text ? text : "", len, &md_options);
+    }
+    if (!md) return;
+    blocks = yamd_md_block_count(md);
+    for (i = 0; i < blocks; i++) {
+        size_t s = 0, e = 0;
+        yamd_md_node *node = yamd_md_block_at(md, i, &s, &e);
+        if (node) outline_collect(c, md, node);
+    }
+    yamd_md_free(md);
+}
+
+/* A snapshot of the document text for a background outline rebuild. */
+static char *outline_snapshot(const yamd_doc *doc, size_t len) {
+    const char *text;
+    char *copy;
+    if (len == 0) return NULL;
+    text = yamd_doc_text(doc);
+    if (!text) return NULL;
+    copy = (char *)malloc(len);
+    if (copy) memcpy(copy, text, len);
+    return copy;
+}
+
+static void outline_cache_move(yamd_outline_cache *dst, yamd_outline_cache *src) {
+    if (!dst || !src) return;
+    outline_cache_clear(dst);
+    *dst = *src;
+    memset(src, 0, sizeof *src);
+}
+
+static void shell_outline_work(void *user) {
+    struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+    yamd_outline_cache *c;
+    if (job->cancelled) return;
+    c = (yamd_outline_cache *)calloc(1, sizeof *c);
+    if (!c) return;
+    outline_build(c, job->text ? job->text : "", job->text_len);
+    free(job->text);
+    job->text = NULL;
+    c->valid = 1;
+    c->tab_id = job->tab_id;
+    c->revision = job->revision;
+    job->outline = c;
+}
+
+/* Rebuilds the cached outline when the document or tab changed. The parse
+ * runs on the outline worker: the frame only snapshots the text and submits,
+ * keeps showing the previous heading list until the result for this revision
+ * arrives, and adopts it in shell_tasks_poll. While a job for the same tab is
+ * still running new revisions wait for it instead of queueing another parse;
+ * a tab switch cancels the old job. Without a worker the rebuild is done in
+ * place. */
 static void ensure_outline(yamd_shell *shell, const yamd_shell_frame *frame) {
     yamd_outline_cache *c = shell->outline_cache;
+    struct yamd_shell_job *job;
+    size_t len;
     if (!c) {
         c = (yamd_outline_cache *)calloc(1, sizeof *c);
         if (!c) {
@@ -578,26 +654,41 @@ static void ensure_outline(yamd_shell *shell, const yamd_shell_frame *frame) {
         }
         shell->outline_cache = c;
     }
-    if (c->valid && c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision &&
-        c->md == (const void *)shell->view.md &&
-        shell->view.source_revision == frame->doc->revision) {
+    if (c->valid && c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision) {
         shell->outline_count = c->count;
         return;
     }
-    outline_cache_clear(c);
+    if (shell->outline_job) {
+        /* One job at a time: a newer revision of the same document is picked
+         * up after this one lands (the next frame sees the revision mismatch
+         * and submits a snapshot of the latest text). */
+        if (shell->outline_job->tab_id == frame->active_tab_id) return;
+        shell->outline_job->cancelled = 1;
+        shell->outline_job = NULL;
+    }
+    if (!shell->outline_tasks) shell->outline_tasks = yamd_task_queue_new();
+    job = shell_job_new(3);
+    if (job) {
+        len = frame->doc->len;
+        job->text = len ? outline_snapshot(frame->doc, len) : NULL;
+        if (len == 0 || job->text) {
+            job->text_len = len;
+            job->tab_id = frame->active_tab_id;
+            job->revision = frame->doc->revision;
+            if (shell->outline_tasks &&
+                yamd_task_queue_submit(shell->outline_tasks, shell_outline_work, job)) {
+                shell->outline_job = job;
+                return;
+            }
+        }
+        shell_job_free(job);
+    }
+    /* Fallback: build it here so the panel still updates. */
     c->valid = 1;
     c->tab_id = frame->active_tab_id;
     c->revision = frame->doc->revision;
-    c->md = (const void *)shell->view.md;
-    if (shell->view.md && shell->view.source_revision == frame->doc->revision) {
-        yamd_md_document *md = shell->view.md;
-        int blocks = yamd_md_block_count(md), i;
-        for (i = 0; i < blocks; i++) {
-            size_t s = 0, e = 0;
-            yamd_md_node *node = yamd_md_block_at(md, i, &s, &e);
-            if (node) outline_collect(c, md, node);
-        }
-    }
+    len = frame->doc->len;
+    outline_build(c, len ? yamd_doc_text(frame->doc) : "", len);
     shell->outline_count = c->count;
 }
 
@@ -716,7 +807,7 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
     ensure_outline(shell, frame);
     c = shell->outline_cache;
     if (!c || c->count == 0) {
-        cui_muted(ctx, "No headings");
+        cui_muted(ctx, shell->outline_job ? "Building outline..." : "No headings");
         return;
     }
     for (i = 0; i < c->count; i++)
@@ -1337,6 +1428,11 @@ static void shell_job_free(struct yamd_shell_job *job) {
     if (!job) return;
     if (job->kind == 1) yamd_search_results_free(&job->results);
     quick_index_destroy(job->qi);
+    free(job->text);
+    if (job->outline) {
+        outline_cache_clear(job->outline);
+        free(job->outline);
+    }
     free(job);
 }
 
@@ -1361,45 +1457,66 @@ static void shell_quick_work(void *user) {
 
 static void shell_tasks_poll(yamd_shell *shell) {
     void *user;
-    if (!shell || !shell->tasks) return;
-    while (yamd_task_queue_poll(shell->tasks, &user)) {
-        struct yamd_shell_job *job = (struct yamd_shell_job *)user;
-        if (job->kind == 1) {
-            if (job == shell->search_job) {
-                shell->search_job = NULL;
-                shell->search_pending = 0;
-                if (!job->cancelled && shell->search_panel) {
-                    yamd_search_panel *sp = shell->search_panel;
-                    yamd_search_results_free(&sp->results);
-                    sp->results = job->results;
-                    yamd_search_results_init(&job->results);
-                    sp->searching = 0;
-                    shell->search_files = sp->results.file_count;
-                    shell->search_matches = sp->results.total;
+    if (!shell) return;
+    if (shell->tasks) {
+        while (yamd_task_queue_poll(shell->tasks, &user)) {
+            struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+            if (job->kind == 1) {
+                if (job == shell->search_job) {
+                    shell->search_job = NULL;
+                    shell->search_pending = 0;
+                    if (!job->cancelled && shell->search_panel) {
+                        yamd_search_panel *sp = shell->search_panel;
+                        yamd_search_results_free(&sp->results);
+                        sp->results = job->results;
+                        yamd_search_results_init(&job->results);
+                        sp->searching = 0;
+                        shell->search_files = sp->results.file_count;
+                        shell->search_matches = sp->results.total;
+                    }
+                }
+            } else if (job->kind == 2) {
+                if (job == shell->quick_job) {
+                    shell->quick_job = NULL;
+                    shell->quick_pending = 0;
+                    if (!job->cancelled && job->qi &&
+                        strcmp(job->root, shell->quick_req_root) == 0) {
+                        shell_quick_index_free(shell);
+                        shell->quick_index = job->qi;
+                        job->qi = NULL;
+                        snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s",
+                                 job->root);
+                        shell->quick_open_built = 1;
+                    }
                 }
             }
-        } else if (job->kind == 2) {
-            if (job == shell->quick_job) {
-                shell->quick_job = NULL;
-                shell->quick_pending = 0;
-                if (!job->cancelled && job->qi &&
-                    strcmp(job->root, shell->quick_req_root) == 0) {
-                    shell_quick_index_free(shell);
-                    shell->quick_index = job->qi;
-                    job->qi = NULL;
-                    snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s",
-                             job->root);
-                    shell->quick_open_built = 1;
-                }
-            }
+            shell_job_free(job);
         }
-        shell_job_free(job);
+    }
+    if (shell->outline_tasks) {
+        while (yamd_task_queue_poll(shell->outline_tasks, &user)) {
+            struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+            if (job->kind == 3 && job == shell->outline_job) {
+                shell->outline_job = NULL;
+                if (!job->cancelled && job->outline) {
+                    if (!shell->outline_cache)
+                        shell->outline_cache =
+                            (yamd_outline_cache *)calloc(1, sizeof *shell->outline_cache);
+                    if (shell->outline_cache) {
+                        outline_cache_move(shell->outline_cache, job->outline);
+                        shell->outline_count = shell->outline_cache->count;
+                    }
+                }
+            }
+            shell_job_free(job);
+        }
     }
 }
 
 void yamd_shell_wait_idle(yamd_shell *shell) {
     if (!shell) return;
     if (shell->tasks) (void)yamd_task_queue_wait_idle(shell->tasks);
+    if (shell->outline_tasks) (void)yamd_task_queue_wait_idle(shell->outline_tasks);
 }
 
 static void shell_tasks_shutdown(yamd_shell *shell) {
@@ -1413,14 +1530,28 @@ static void shell_tasks_shutdown(yamd_shell *shell) {
         shell->quick_job->cancelled = 1;
         shell->quick_job = NULL;
     }
-    if (!shell->tasks) return;
-    (void)yamd_task_queue_wait_idle(shell->tasks);
-    while (yamd_task_queue_poll(shell->tasks, &user)) {
-        struct yamd_shell_job *job = (struct yamd_shell_job *)user;
-        shell_job_free(job);
+    if (shell->outline_job) {
+        shell->outline_job->cancelled = 1;
+        shell->outline_job = NULL;
     }
-    yamd_task_queue_free(shell->tasks);
-    shell->tasks = NULL;
+    if (shell->tasks) {
+        (void)yamd_task_queue_wait_idle(shell->tasks);
+        while (yamd_task_queue_poll(shell->tasks, &user)) {
+            struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+            shell_job_free(job);
+        }
+        yamd_task_queue_free(shell->tasks);
+        shell->tasks = NULL;
+    }
+    if (shell->outline_tasks) {
+        (void)yamd_task_queue_wait_idle(shell->outline_tasks);
+        while (yamd_task_queue_poll(shell->outline_tasks, &user)) {
+            struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+            shell_job_free(job);
+        }
+        yamd_task_queue_free(shell->outline_tasks);
+        shell->outline_tasks = NULL;
+    }
     shell->search_pending = 0;
     shell->quick_pending = 0;
 }
@@ -1761,7 +1892,6 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     int show_sidebar = sb && sb->visible ? 1 : 0;
     int sidebar_overlay = show_sidebar && viewport.x < 900.0f;
     int sidebar_split = show_sidebar && !sidebar_overlay;
-    int need_outline = show_sidebar && sb && sb->panel == YAMD_SIDEBAR_OUTLINE;
 
     shell->frames_built++;
     shell->sidebar_visible = show_sidebar;
@@ -1781,7 +1911,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     /* The rendered view follows the document and the theme. Syncing is a
      * revision comparison, so a frame that did not edit anything does no work
      * here. */
-    if (shell->render || need_outline) {
+    if (shell->render) {
         (void)yamd_doc_view_sync(&shell->view, frame->doc);
         yamd_doc_view_set_theme(&shell->view, shell->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
         /* The caret the paint will draw, and permission to bring it into the
