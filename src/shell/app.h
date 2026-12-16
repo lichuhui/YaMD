@@ -12,6 +12,29 @@
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
 
+#define YAMD_APP_MAX_TABS 32
+
+/* One open document's state. The active tab's document lives in yamd_app.doc
+ * (so every existing command and view keeps its single-document path); an
+ * inactive tab keeps its document here, and the active slot's doc is an empty
+ * placeholder. Switching swaps the document with that placeholder and copies
+ * the per-document file-state fields below between here and the app. */
+typedef struct yamd_app_tab {
+    yamd_doc doc;
+    char recovery_key[1024];
+    int snapshot_active;
+    int snapshot_armed;
+    double snapshot_next_at;
+    int autosave_armed;
+    double autosave_next_at;
+    double external_check_at;
+    int external_check_armed;
+    int recovered;
+    double view_scroll;   /* rendered view offset, in points */
+    float editor_scroll;  /* source view offset, in points */
+    unsigned id;          /* stable suffix for the CUI tab title key */
+} yamd_app_tab;
+
 typedef struct yamd_app {
     yamd_doc doc;
     yamd_shell shell;
@@ -46,6 +69,15 @@ typedef struct yamd_app {
     int autosave_armed;
     double autosave_next_at;
     int recovered;       /* the buffer came from a recovery snapshot */
+    /* Tabs (docs/06 §6.5.6 loops 10-11, FR-FILE-015). tab_count is always at
+     * least one: closing the last tab leaves a fresh untitled one. */
+    yamd_app_tab tabs[YAMD_APP_MAX_TABS];
+    int tab_count;
+    int active_tab;
+    unsigned next_tab_id;
+    int close_pending_tab;   /* tab the close prompt is about, or -1 */
+    int started;             /* yamd_app_start ran; app_free may save the session */
+    char session_path[1024]; /* <config dir>/session, "" when disabled */
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -69,5 +101,22 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
 
 /* The window title: the file's base name plus the modified mark. */
 const char *yamd_app_title(yamd_app *app);
+
+/* Tabs. `yamd_app_open` opens `path` in a new tab (or switches to the tab that
+ * already has that path); a NULL path opens an untitled tab. Returns 1 on
+ * success, 0 with `app->message` set. */
+int yamd_app_open(yamd_app *app, const char *path);
+int yamd_app_select_tab(yamd_app *app, int index);
+/* Asks to close a tab: a clean tab closes now and returns 1; a tab with
+ * unsaved changes opens the shell's close prompt and returns 0 until the user
+ * chooses Save / Don't Save / Cancel. */
+int yamd_app_request_close_tab(yamd_app *app, int index);
+int yamd_app_tab_count(const yamd_app *app);
+int yamd_app_active_tab(const yamd_app *app);
+
+/* Writes the session file (paths of tabs that have one, active tab and each
+ * view's scroll offset). Called on exit; exposed for tests. Returns 1 when
+ * written or disabled, 0 on a write failure. */
+int yamd_app_save_session(yamd_app *app);
 
 #endif /* YAMD_SHELL_APP_H */

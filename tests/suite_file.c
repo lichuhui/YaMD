@@ -13,9 +13,11 @@
 #include "fixtures/fixture_memfs.h"
 #include "core/text_util.h"
 #include "service/file.h"
+#include "service/session.h"
 #include "shell/app.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -947,6 +949,17 @@ static void file_key(yamd_ui *ui, cui_key key) {
     cui_input_key(ctx, key, false, 0);
 }
 
+static void file_key_mods(yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, mods);
+    cui_input_key(ctx, key, false, mods);
+}
+
+static void file_frame_n(yamd_app *app, yamd_ui *ui, int n) {
+    int i;
+    for (i = 0; i < n; i++) file_frame(app, ui);
+}
+
 /* TC-FILE-006: an unmodified document reloads when the file changes on disk,
  * within the two-second poll; a document with unsaved edits is left alone and
  * waits for the save-time conflict. The first half pins down the identity and
@@ -1451,6 +1464,451 @@ static void case_autosave_interval(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- tabs and the session (TC-FILE-010/011) ---- */
+
+/* TC-FILE-010: opening two files makes two tabs; switching keeps each tab's
+ * document and is driven through the real tab strip (Ctrl+Tab / Ctrl+Shift+Tab
+ * go to CUI and come back as a selection result). Closing a clean tab happens
+ * at once; closing a tab with unsaved edits opens the three-choice prompt and
+ * leaves both the tab and the disk unchanged until a choice is made: Esc
+ * cancels, Don't Save closes without writing, Save writes and closes. Closing
+ * the last tab leaves a fresh untitled one. */
+static void case_tabs(void) {
+    char dir[512], dir2[512], a[600], b[600], c[600], n1[600], n2[600];
+    yamd_app app;
+    yamd_ui *ui;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(c, sizeof c, "%s/c.md", dir);
+    file_write_text(a, "alpha line\n");
+    file_write_text(b, "beta line\n");
+    file_write_text(c, "gamma line\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0'; /* no session/recovery writes in this case */
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\n");
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+
+    /* A second document becomes a second tab and the active one. */
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "beta line\n");
+    YAMD_CHECK_STR(app.doc.path, b);
+    YAMD_CHECK_STR(yamd_app_title(&app), "b.md - YaMD");
+    /* The reading view re-parsed too: two files opened fresh can share a
+     * revision counter, so the tab switch must not reuse the old tree. */
+    YAMD_CHECK_INT((int)app.shell.view.source_len, (int)app.doc.len);
+
+    /* Opening a path that is already open switches to its tab, not a third. */
+    YAMD_CHECK_INT(yamd_app_open(&app, a), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\n");
+
+    /* Ctrl+Tab and Ctrl+Shift+Tab are the tab strip's shortcuts: the canvas
+     * lets them through to CUI and the returned selection switches tabs. */
+    file_key_mods(ui, CUI_KEY_TAB, CUI_MOD_CTRL);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "beta line\n");
+    YAMD_CHECK_INT((int)app.shell.view.source_len, (int)app.doc.len);
+    file_key_mods(ui, CUI_KEY_TAB, CUI_MOD_CTRL | CUI_MOD_SHIFT);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\n");
+    YAMD_CHECK_INT((int)app.shell.view.source_len, (int)app.doc.len);
+
+    /* Closing a clean tab with Ctrl+W closes it at once, no prompt. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    file_key_mods(ui, CUI_KEY_W, CUI_MOD_PRIMARY);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\n");
+    YAMD_CHECK_FALSE(app.shell.close_prompt_open);
+
+    /* Unsaved edits: closing asks first. Ctrl+W on a dirty tab opens the
+     * prompt; nothing closes and nothing is written while it is up. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "MINE", 4));
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\nMINE");
+    file_key_mods(ui, CUI_KEY_W, CUI_MOD_PRIMARY);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.close_prompt_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\nMINE");
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(file_has_text(a, "alpha line\n"));
+
+    /* Esc cancels: the tab and its edits stay, disk untouched. */
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.close_prompt_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\nMINE");
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(file_has_text(a, "alpha line\n"));
+
+    /* Add a clean second tab so closing the dirty one leaves it active. */
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha line\nMINE");
+
+    /* Don't Save (second button): the tab closes, disk keeps the old text. */
+    file_key_mods(ui, CUI_KEY_W, CUI_MOD_PRIMARY);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.close_prompt_open);
+    file_conflict_choose(&app, ui, 1);
+    YAMD_CHECK_FALSE(app.shell.close_prompt_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "beta line\n");
+    YAMD_CHECK_STR(app.doc.path, b);
+    YAMD_CHECK(file_has_text(a, "alpha line\n"));
+
+    /* Save (first button): the dirty tab is written and then closed. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "SAVED", 5));
+    YAMD_CHECK_INT(yamd_app_open(&app, c), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "beta line\nSAVED");
+    file_key_mods(ui, CUI_KEY_W, CUI_MOD_PRIMARY);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.close_prompt_open);
+    file_conflict_choose(&app, ui, 0);
+    YAMD_CHECK_FALSE(app.shell.close_prompt_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "gamma line\n");
+    YAMD_CHECK_STR(app.doc.path, c);
+    YAMD_CHECK(file_has_text(b, "beta line\nSAVED"));
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") == NULL);
+
+    /* Closing the last (clean) tab leaves one fresh untitled tab. */
+    YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_INT((int)app.doc.len, 0);
+    YAMD_CHECK(app.doc.path == NULL);
+    YAMD_CHECK_STR(yamd_app_title(&app), "Untitled - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+
+    /* Two documents with the same base name still get two distinct tabs:
+     * the caption is the same, the hidden ##tab<id> key and contents differ. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir2, sizeof dir2), 0);
+    snprintf(n1, sizeof n1, "%s/note.md", dir);
+    snprintf(n2, sizeof n2, "%s/note.md", dir2);
+    file_write_text(n1, "first note\n");
+    file_write_text(n2, "second note\n");
+    YAMD_CHECK_INT(yamd_app_open(&app, n1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_open(&app, n2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "second note\n");
+    YAMD_CHECK_STR(yamd_app_title(&app), "note.md - YaMD");
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "first note\n");
+    YAMD_CHECK_STR(yamd_app_title(&app), "note.md - YaMD");
+    YAMD_CHECK_INT((int)app.shell.view.source_len, (int)app.doc.len);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+    yamd_test_temp_cleanup(dir2);
+}
+
+/* Writes a document tall enough to scroll through a small window. */
+static void file_write_long(const char *path, const char *tag, int paragraphs) {
+    FILE *f = fopen(path, "wb");
+    int i;
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    for (i = 0; i < paragraphs; i++)
+        fprintf(f, "# %s %03d\n\nparagraph %03d of the %s document with enough words to wrap.\n\n",
+                tag, i, i, tag);
+    fclose(f);
+}
+
+static char *file_dup_str(const char *s) {
+    size_t n = strlen(s);
+    char *out = (char *)malloc(n + 1);
+    if (out) memcpy(out, s, n + 1);
+    return out;
+}
+
+/* TC-FILE-011: the session container round-trips paths and scroll offsets;
+ * after three documents are opened, scrolled to different places, one is left
+ * active and the app exits, a fresh start with no path restores the three
+ * tabs, the active one and each view's scroll. A corrupt/truncated session is
+ * ignored; starting with a path opens that path and does not restore the old
+ * session. */
+static void case_session_restore(void) {
+    char dir[512], cfg[600], sesspath[700];
+    char p1[600], p2[600], p3[600], other[600];
+    char err[256], scratch[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings defaults;
+    double s0, s1, s2;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    YAMD_CHECK_INT(yamd_session_path_from_config(cfg, sesspath, sizeof sesspath), 1);
+    YAMD_CHECK(strstr(sesspath, "session") != NULL);
+    YAMD_CHECK_INT(yamd_session_path_from_config("config.jsonc", scratch, sizeof scratch), 1);
+    YAMD_CHECK_STR(scratch, "./session");
+    YAMD_CHECK_INT(yamd_session_path_from_config("", scratch, sizeof scratch), 0);
+    YAMD_CHECK_INT(yamd_session_path_from_config(cfg, scratch, 8), 0);
+    YAMD_CHECK_INT(yamd_settings_default_path(scratch, sizeof scratch), 1);
+    YAMD_CHECK_INT(yamd_session_path_default(scratch, 8), 0);
+
+    /* Session container: paths with spaces and non-ASCII bytes survive,
+     * offsets are exact, and active is kept. */
+    snprintf(scratch, sizeof scratch, "%s/container.bin", dir);
+    {
+        yamd_session s, r;
+        memset(&s, 0, sizeof s);
+        memset(&r, 0, sizeof r);
+        s.tabs = (yamd_session_tab *)calloc(2, sizeof *s.tabs);
+        YAMD_CHECK(s.tabs != NULL);
+        if (s.tabs) {
+            s.tabs[0].path = file_dup_str("/tmp/one.md");
+            s.tabs[0].view_scroll = 123.5;
+            s.tabs[0].editor_scroll = 45.25f;
+            s.tabs[1].path = file_dup_str("C:/dir with space/\xe6\x96\x87\xe6\xa1\xa3.md");
+            s.tabs[1].view_scroll = 0.0;
+            s.tabs[1].editor_scroll = 0.0f;
+            s.tab_count = 2;
+            s.active = 1;
+            YAMD_CHECK_INT(yamd_session_write(scratch, &s, err, sizeof err), 1);
+            YAMD_CHECK_INT(yamd_session_read(scratch, &r), 1);
+            YAMD_CHECK_INT(r.tab_count, 2);
+            YAMD_CHECK_INT(r.active, 1);
+            YAMD_CHECK_STR(r.tabs[0].path, "/tmp/one.md");
+            YAMD_CHECK_STR(r.tabs[1].path,
+                            "C:/dir with space/\xe6\x96\x87\xe6\xa1\xa3.md");
+            YAMD_CHECK_NEAR(r.tabs[0].view_scroll, 123.5, 1e-9);
+            YAMD_CHECK_NEAR((double)r.tabs[0].editor_scroll, 45.25, 1e-5);
+            yamd_session_free(&r);
+            yamd_session_free(&s);
+
+            /* Truncated file, wrong magic and wrong version are all refused
+             * and leave the destination zeroed. */
+            {
+                size_t len = 0;
+                char *bytes = read_all_bytes(scratch, &len);
+                YAMD_CHECK(bytes != NULL && len > 40);
+                if (bytes) {
+                    FILE *f = fopen(scratch, "wb");
+                    YAMD_CHECK(f != NULL);
+                    if (f) {
+                        fwrite(bytes, 1, len / 2, f);
+                        fclose(f);
+                    }
+                    YAMD_CHECK_INT(yamd_session_read(scratch, &r), 0);
+                    YAMD_CHECK_INT(r.tab_count, 0);
+                    YAMD_CHECK(r.tabs == NULL);
+                    f = fopen(scratch, "wb");
+                    YAMD_CHECK(f != NULL);
+                    if (f) {
+                        bytes[8] = 9;
+                        fwrite(bytes, 1, len, f);
+                        fclose(f);
+                    }
+                    YAMD_CHECK_INT(yamd_session_read(scratch, &r), 0);
+                    YAMD_CHECK_INT(r.tab_count, 0);
+                    /* Right version, wrong magic is refused too. */
+                    f = fopen(scratch, "wb");
+                    YAMD_CHECK(f != NULL);
+                    if (f) {
+                        bytes[8] = 1;
+                        bytes[4] = 'X';
+                        fwrite(bytes, 1, len, f);
+                        fclose(f);
+                    }
+                    YAMD_CHECK_INT(yamd_session_read(scratch, &r), 0);
+                    YAMD_CHECK_INT(r.tab_count, 0);
+                    free(bytes);
+                }
+            }
+        }
+        yamd_session_free(&s);
+    }
+
+    snprintf(p1, sizeof p1, "%s/one.md", dir);
+    snprintf(p2, sizeof p2, "%s/two.md", dir);
+    snprintf(p3, sizeof p3, "%s/three docs.md", dir);
+    snprintf(other, sizeof other, "%s/other.md", dir);
+    file_write_long(p1, "ONE", 50);
+    file_write_long(p2, "TWO", 50);
+    file_write_long(p3, "THREE", 50);
+    file_write_text(other, "other\n");
+
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, p1), 1);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_open(&app, p2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_open(&app, p3), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    YAMD_CHECK_STR(app.doc.path, p3);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "THREE 000") != NULL);
+
+    /* Give each tab a distinct scroll offset through the real view. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 120.0), 0);
+    file_frame_n(&app, ui, 2);
+    s0 = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(s0 > 10.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 210.0), 0);
+    file_frame_n(&app, ui, 2);
+    s1 = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(s1 > 10.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 300.0), 0);
+    file_frame_n(&app, ui, 2);
+    s2 = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(s2 > 10.0);
+    YAMD_CHECK(fabs(s0 - s1) > 1.0 && fabs(s1 - s2) > 1.0 && fabs(s0 - s2) > 1.0);
+
+    /* Switching within the session restores each tab's place before exit. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), s0, 1.0);
+    YAMD_CHECK_STR(app.doc.path, p1);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), s1, 1.0);
+    YAMD_CHECK_STR(app.doc.path, p2);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), s2, 1.0);
+
+    /* Exit on the middle tab; the session file has all three docs and places. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+    {
+        yamd_session saved;
+        memset(&saved, 0, sizeof saved);
+        YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
+        YAMD_CHECK_INT(saved.tab_count, 3);
+        YAMD_CHECK_INT(saved.active, 1);
+        if (saved.tab_count == 3) {
+            YAMD_CHECK_STR(saved.tabs[0].path, p1);
+            YAMD_CHECK_STR(saved.tabs[1].path, p2);
+            YAMD_CHECK_STR(saved.tabs[2].path, p3);
+            YAMD_CHECK_NEAR(saved.tabs[0].view_scroll, s0, 1.0);
+            YAMD_CHECK_NEAR(saved.tabs[1].view_scroll, s1, 1.0);
+            YAMD_CHECK_NEAR(saved.tabs[2].view_scroll, s2, 1.0);
+        }
+        yamd_session_free(&saved);
+    }
+
+    /* A fresh start with no path restores the three documents, the active
+     * middle tab, its content and each tab's scroll offset. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(app.doc.path, p2);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "TWO 000") != NULL);
+    YAMD_CHECK_STR(yamd_app_title(&app), "two.md - YaMD");
+    YAMD_CHECK_INT(app.recovered, 0);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), s1, 1.0);
+        YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), s0, 1.0);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "ONE 000") != NULL);
+        YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), s2, 1.0);
+        YAMD_CHECK_STR(app.doc.path, p3);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "THREE 000") != NULL);
+    }
+    yamd_app_free(&app);
+    if (ui) yamd_ui_destroy(ui);
+
+    /* Starting with a path ignores the saved session and opens just that file. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, other), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(app.doc.path, other);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "other\n");
+    yamd_app_free(&app);
+
+    /* A damaged session file is ignored: the app opens as a fresh untitled. */
+    file_write_text(sesspath, "YAMDSES1\x01\x00\x00\x00\xff\xff\xff\xff");
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK(app.doc.path == NULL);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    yamd_app_free(&app);
+
+    /* The default session path helper is exercised too; settings defaults
+     * keep the documented autosave interval independent of sessions. */
+    yamd_settings_defaults(&defaults);
+    YAMD_CHECK_INT(defaults.auto_save_interval, 300);
+    (void)scratch;
+    (void)defaults;
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -1472,6 +1930,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-007", "外部修改（有冲突）：保存弹出三个选择，选择前文件不变，三种选择各自生效", 5, case_external_conflict },
     { "TC-FILE-008", "恢复快照：未保存修改立即写快照并每 10 秒刷新，强杀子进程后重新启动恢复内容并可保存", 5, case_recovery_snapshot },
     { "TC-FILE-009", "定时自动保存：配置间隔到期写入文件、清除快照、不覆盖外部修改、间隔 0 关闭", 3, case_autosave_interval },
+    { "TC-FILE-010", "标签页：打开两文件出现两标签、切换保留文档、关闭有修改的标签先询问（Esc/不保存/保存）", 3, case_tabs },
+    { "TC-FILE-011", "会话恢复：三文档、活动标签与滚动位置退出重开恢复，损坏会话忽略，命令行路径不恢复旧会话", 5, case_session_restore },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

@@ -48,6 +48,8 @@ static void paint_caret(void *user, yamd_canvas *canvas, double scale, double or
 
 void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
+    shell->tab_select_request = -1;
+    shell->tab_close_request = -1;
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -129,6 +131,17 @@ static int shell_wants_key(void *user, const yamd_ui_event *ev) {
     if (ev->alt) return 0;
     mods = (ev->ctrl ? CUI_MOD_CTRL : 0) | (ev->shift ? CUI_MOD_SHIFT : 0) |
            (ev->alt ? CUI_MOD_ALT : 0) | (ev->super ? CUI_MOD_SUPER : 0);
+    /* The tab strip's own shortcuts (Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp/Down
+     * and Ctrl+W) are read by CUI's tab strip, which reports selection, close
+     * and move results back to the app. Keeping them out of the canvas queue is
+     * the same rule as the menu accelerators above. */
+    if ((ev->raw == (int)CUI_KEY_W) && mods == CUI_MOD_PRIMARY) return 0;
+    if ((ev->raw == (int)CUI_KEY_TAB) &&
+        (mods == CUI_MOD_CTRL || mods == (CUI_MOD_CTRL | CUI_MOD_SHIFT)))
+        return 0;
+    if ((ev->raw == (int)CUI_KEY_PAGE_UP || ev->raw == (int)CUI_KEY_PAGE_DOWN) &&
+        mods == CUI_MOD_CTRL)
+        return 0;
     for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
         if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 0;
     }
@@ -286,17 +299,36 @@ static yamd_cmd_context shell_context_kind(const yamd_doc *doc, size_t offset) {
     return kind;
 }
 
-/* One tab, for the document that is open. Several documents and their closing
- * rules are M5's work (docs/06 §6.5.6); M0 has exactly one. */
-static void build_tabs(yamd_ui *ui, const yamd_shell_frame *frame) {
+/* One tab per open document (docs/03 §3.2). CUI owns the strip's geometry,
+ * clicks, drag affordances and the Ctrl+W / Ctrl+Tab shortcuts; it only
+ * reports what changed. Selection and close requests are stored here for the
+ * app to carry out after the frame, because changing the active document is
+ * the app's to do. Reordering is disabled for now: the app's active document
+ * lives in app->doc and the inactive ones in tabs[], so a move needs the same
+ * exchange a selection does; the loop that owns tabs will add it. */
+static void build_tabs(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
-    cui_doc_tab tabs[1];
-    int active = 0;
-    tabs[0].title = frame->title ? frame->title : "Untitled";
-    tabs[0].icon = NULL;
-    tabs[0].tooltip = NULL;
-    tabs[0].dirty = frame->doc->modified != 0;
-    (void)cui_doc_tabs(ctx, "tabs", tabs, 1, &active, .no_close = true);
+    cui_doc_tab tabs[YAMD_SHELL_MAX_TABS];
+    cui_doc_tabs_opts opts;
+    cui_doc_tabs_result res;
+    int count = frame->tab_count, i, active;
+
+    if (!frame->tabs || count <= 0) return;
+    if (count > YAMD_SHELL_MAX_TABS) count = YAMD_SHELL_MAX_TABS;
+    for (i = 0; i < count; i++) {
+        tabs[i].title = frame->tabs[i].title ? frame->tabs[i].title : "Untitled";
+        tabs[i].icon = NULL;
+        tabs[i].tooltip = NULL;
+        tabs[i].dirty = frame->tabs[i].dirty != 0;
+    }
+    memset(&opts, 0, sizeof opts);
+    opts.shortcuts = true;
+    opts.no_reorder = true;
+    active = frame->active_tab;
+    if (active < 0 || active >= count) active = 0;
+    res = cui_doc_tabs_ex(ctx, "tabs", tabs, count, &active, &opts);
+    if (res.close >= 0) shell->tab_close_request = res.close;
+    if (active != frame->active_tab) shell->tab_select_request = active;
 }
 
 /* The conflict dialog from docs/03 §3.9.10: the file changed on disk while the
@@ -332,6 +364,48 @@ static void build_conflict_dialog(yamd_shell *shell, yamd_ui *ui) {
     if (cui_button_ex(ctx, "Save a Copy", &button)) {
         shell->conflict_choice = YAMD_CONFLICT_SAVE_COPY;
         shell->conflict_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_dialog_end(ctx);
+}
+
+/* The close-unsaved dialog from docs/03 §3.9.12: three choices in the order
+ * the spec lists them. An Esc/outside dismissal closes the modal without a
+ * choice; reporting CANCEL here is what lets the app clear its pending tab.
+ *
+ * Called every frame, not only while the prompt is open: CUI needs the frame
+ * after a button closes the modal to hand focus back to the opener and to
+ * reset its modal state. Skipping it leaves the focus on a button that no
+ * longer exists, so reopening the prompt would start Tab from the wrong place. */
+static void build_close_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts button;
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = 480;
+    opts.no_close_button = true;
+    opts.description = "This document has unsaved changes. Save them before closing?";
+    if (!cui_dialog_begin(ctx, "Close Tab", &shell->close_prompt_open, &opts))
+        return;
+    if (!shell->close_prompt_open && shell->close_choice == YAMD_CLOSE_NONE)
+        shell->close_choice = YAMD_CLOSE_CANCEL;
+    cui_dialog_footer_begin(ctx);
+    memset(&button, 0, sizeof button);
+    button.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, "Save", &button)) {
+        shell->close_choice = YAMD_CLOSE_SAVE;
+        shell->close_prompt_open = false;
+    }
+    memset(&button, 0, sizeof button);
+    if (cui_button_ex(ctx, "Don't Save", &button)) {
+        shell->close_choice = YAMD_CLOSE_DISCARD;
+        shell->close_prompt_open = false;
+    }
+    memset(&button, 0, sizeof button);
+    if (cui_button_ex(ctx, "Cancel", &button)) {
+        shell->close_choice = YAMD_CLOSE_CANCEL;
+        shell->close_prompt_open = false;
     }
     cui_dialog_footer_end(ctx);
     cui_dialog_end(ctx);
@@ -435,7 +509,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * sees the notch in the frame it landed in (TC-SHELL-010). */
     yamd_ui_take_wheel(ui);
     chosen = build_menu_bar(shell, ui, frame->doc);
-    build_tabs(ui, frame);
+    build_tabs(shell, ui, frame);
 
     /* The rendered view follows the document and the theme. Syncing is a
      * revision comparison, so a frame that did not edit anything does no work
@@ -625,11 +699,12 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         }
     }
     if (shell->conflict_open) build_conflict_dialog(shell, ui);
+    else build_close_dialog(shell, ui);
     build_status_bar(ui, frame->doc, frame->status);
     if (shell->cache_dir_pending) {
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
-    } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open) {
+    } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open && !shell->close_prompt_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

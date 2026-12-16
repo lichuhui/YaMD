@@ -138,6 +138,12 @@ int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t l
  * offset. This is what a frame calls. */
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc);
 
+/* Forgets the parse's document identity so the next sync re-parses even when
+ * the new document has the same address and revision counter. Tab switches
+ * swap the document behind the same app->doc; session restore starts from a
+ * fresh view. */
+void yamd_doc_view_invalidate(yamd_doc_view *view);
+
 /* The faces the document is measured and drawn with. Borrowed. NULL draws the
  * surfaces and the lines but no glyphs, which is what a machine without a font
  * file gets instead of a crash. */

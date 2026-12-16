@@ -156,22 +156,37 @@ static void doc_view_set_doc_dir(yamd_doc_view *view, const char *path) {
 static void doc_view_stats(yamd_doc_view *view);
 
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
+    const struct yamd_doc *previous;
+    int same_doc;
     double keep;
     int rc;
 
     if (!view || !doc) return -1;
+    /* Two documents can share a revision number (both fresh, both one edit in):
+     * the identity of the parsed source is the document, not just its counter.
+     * Switching tabs must re-parse even when the numbers happen to match. */
+    previous = view->doc;
+    same_doc = previous == doc;
     view->doc = doc;
-    if (view->have_revision && view->source_revision == doc->revision) return 0;
+    if (view->have_revision && same_doc && view->source_revision == doc->revision) return 0;
     doc_view_set_doc_dir(view, doc->path);
+    if (!same_doc) {
+        view->expand_have_caret = 0;
+        view->expand_sig = 0;
+        view->have_followed = 0;
+        view->goal_valid = 0;
+    }
     /* An edit keeps the reader where they were: the scroll offset belongs to
-     * the person, not to the text. */
-    keep = view->requested_scroll;
+     * the person, not to the text. A different document starts at its own top;
+     * the tab's saved offset is applied by the caller after this sync. */
+    keep = same_doc ? view->requested_scroll : 0.0;
     /* One incremental edit since the parse we hold: patch the tree and the
      * height index in place. The check is deliberately strict - only the very
      * next serial, only a single-range replacement whose old length matches
      * the source we parsed - so an undo with several edits, a paste that
      * spans several transactions or a whole-file replacement re-parses. */
-    if (view->have_revision && view->md && view->synced_edit_valid && doc->edit_incremental &&
+    if (same_doc && view->have_revision && view->md && view->synced_edit_valid &&
+        doc->edit_incremental &&
         doc->edit_serial == view->synced_edit_serial + 1 &&
         doc->edit_end_old <= view->source_len &&
         doc->edit_start <= doc->edit_end_old &&
@@ -207,6 +222,17 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     view->synced_edit_valid = 1;
     view->requested_scroll = keep;
     return rc;
+}
+
+void yamd_doc_view_invalidate(yamd_doc_view *view) {
+    if (!view) return;
+    view->doc = NULL;
+    view->have_revision = 0;
+    view->synced_edit_valid = 0;
+    view->expand_have_caret = 0;
+    view->expand_sig = 0;
+    view->have_followed = 0;
+    view->goal_valid = 0;
 }
 
 void yamd_doc_view_set_image_base_dir(yamd_doc_view *view, const char *dir) {

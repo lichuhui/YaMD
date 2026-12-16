@@ -6,6 +6,7 @@
 #include "core/version.h"
 #include "service/file.h"
 #include "service/image.h"
+#include "service/session.h"
 #include "support/clock.h"
 #include "support/log.h"
 
@@ -13,24 +14,101 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The recovery directory and session file are both derived from the config
+ * path (docs/04 §4.4.8, §4.7.3). A blank settings_path disables both; tests
+ * that set it after init call this through yamd_app_start. */
+static void app_refresh_dirs(yamd_app *app) {
+    app->recovery_dir[0] = '\0';
+    app->session_path[0] = '\0';
+    if (!app->settings_path[0]) return;
+    (void)yamd_recovery_dir_from_config(app->settings_path, app->recovery_dir,
+                                        sizeof app->recovery_dir);
+    (void)yamd_session_path_from_config(app->settings_path, app->session_path,
+                                        sizeof app->session_path);
+}
+
+/* The document a tab index names: the active one lives in app->doc, the
+ * inactive ones in their slot. */
+static yamd_doc *app_tab_doc(yamd_app *app, int index) {
+    if (!app || index < 0 || index >= app->tab_count) return NULL;
+    return index == app->active_tab ? &app->doc : &app->tabs[index].doc;
+}
+
+/* Mirrors the active tab's file-state fields into its slot (and captures the
+ * current view offsets) so per-tab loops can work on one uniform struct. */
+static void app_active_to_slot(yamd_app *app) {
+    yamd_app_tab *t;
+    if (!app || app->tab_count <= 0 || app->active_tab < 0 ||
+        app->active_tab >= app->tab_count)
+        return;
+    t = &app->tabs[app->active_tab];
+    snprintf(t->recovery_key, sizeof t->recovery_key, "%s", app->recovery_key);
+    t->snapshot_active = app->snapshot_active;
+    t->snapshot_armed = app->snapshot_armed;
+    t->snapshot_next_at = app->snapshot_next_at;
+    t->autosave_armed = app->autosave_armed;
+    t->autosave_next_at = app->autosave_next_at;
+    t->external_check_at = app->external_check_at;
+    t->external_check_armed = app->external_check_armed;
+    t->recovered = app->recovered;
+    /* Use the requested offset: after a tab switch it already names the new
+     * tab's place while scroll_y still holds the old tab's painted offset. */
+    t->view_scroll = app->shell.view.requested_scroll;
+    t->editor_scroll = app->shell.editor.scroll_y;
+}
+
+static void app_slot_to_active(yamd_app *app) {
+    yamd_app_tab *t;
+    if (!app || app->tab_count <= 0 || app->active_tab < 0 ||
+        app->active_tab >= app->tab_count)
+        return;
+    t = &app->tabs[app->active_tab];
+    snprintf(app->recovery_key, sizeof app->recovery_key, "%s", t->recovery_key);
+    app->snapshot_active = t->snapshot_active;
+    app->snapshot_armed = t->snapshot_armed;
+    app->snapshot_next_at = t->snapshot_next_at;
+    app->autosave_armed = t->autosave_armed;
+    app->autosave_next_at = t->autosave_next_at;
+    app->external_check_at = t->external_check_at;
+    app->external_check_armed = t->external_check_armed;
+    app->recovered = t->recovered;
+}
+
 void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
     yamd_doc_init(&app->doc);
     yamd_shell_init(&app->shell);
     yamd_settings_defaults(&app->settings);
     (void)yamd_settings_default_path(app->settings_path, sizeof app->settings_path);
-    (void)yamd_recovery_dir_from_config(app->settings_path, app->recovery_dir,
-                                        sizeof app->recovery_dir);
+    /* One implicit untitled tab until yamd_app_start opens a path or the
+     * session: its active slot's doc is the empty placeholder. */
+    app->tab_count = 1;
+    app->active_tab = 0;
+    app->next_tab_id = 1;
+    app->tabs[0].id = 1;
+    yamd_doc_init(&app->tabs[0].doc);
+    app->close_pending_tab = -1;
+    app_refresh_dirs(app);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
 }
 
 void yamd_app_free(yamd_app *app) {
+    int i;
     if (!app) return;
+    if (app->started && app->session_path[0]) (void)yamd_app_save_session(app);
+    if (app->tab_count > 0 && app->active_tab >= 0 && app->active_tab < app->tab_count)
+        app_active_to_slot(app);
     /* A clean document needs no recovery snapshot; an unsaved one keeps it so
      * the next start can offer the draft back. */
-    if (app->snapshot_active && !app->doc.modified && app->recovery_dir[0])
-        (void)yamd_recovery_remove(app->recovery_dir, app->recovery_key);
+    if (app->recovery_dir[0]) {
+        for (i = 0; i < app->tab_count; i++) {
+            yamd_doc *doc = app_tab_doc(app, i);
+            if (!doc) continue;
+            if (app->tabs[i].snapshot_active && !doc->modified)
+                (void)yamd_recovery_remove(app->recovery_dir, app->tabs[i].recovery_key);
+        }
+    }
     /* The shell's view holds a picture in the window's context: free it while
      * the context is still alive. */
     yamd_shell_free(&app->shell);
@@ -38,6 +116,8 @@ void yamd_app_free(yamd_app *app) {
     yamd_face_free(app->view_face);
     app->view_fonts = NULL;
     app->view_face = NULL;
+    for (i = 0; i < app->tab_count && i < YAMD_APP_MAX_TABS; i++)
+        yamd_doc_free(&app->tabs[i].doc);
     yamd_doc_free(&app->doc);
 }
 
@@ -98,39 +178,46 @@ static void app_recovery_clear(yamd_app *app, int remove_file) {
     app->snapshot_armed = 0;
 }
 
+/* Applies a recovery snapshot's bytes, path and metadata to a document. The
+ * document is marked modified so the title and the next save treat it as a
+ * working copy the user still has to commit. */
+static int app_snapshot_apply(yamd_doc *doc, const yamd_recovery_snapshot *snap) {
+    const char *use_path;
+    size_t len;
+    const char *text;
+    size_t caret, anchor;
+
+    if (!yamd_doc_set_text(doc, snap->text, snap->text_len)) return 0;
+    use_path = snap->path && snap->path[0] ? snap->path : NULL;
+    if (!yamd_doc_set_path(doc, use_path)) return 0;
+    doc->encoding = snap->encoding;
+    doc->bom = snap->bom;
+    doc->eol = snap->eol;
+    len = doc->len;
+    text = yamd_doc_text(doc);
+    caret = snap->caret > len ? len : snap->caret;
+    anchor = snap->anchor > len ? len : snap->anchor;
+    while (caret > 0 && !yamd_grapheme_is_boundary(text, len, caret)) caret--;
+    while (anchor > 0 && !yamd_grapheme_is_boundary(text, len, anchor)) anchor--;
+    doc->caret = caret;
+    doc->anchor = anchor;
+    doc->modified = 1;
+    return 1;
+}
+
 /* Restores a snapshot found in the recovery directory. The document opens
  * with the original path (or untitled), modified and marked as recovered so
  * the title says so and the user decides whether to save. */
 static int app_try_recover(yamd_app *app, const char *path) {
     yamd_recovery_snapshot snap;
-    const char *use_path;
     const char *base;
 
     if (!app->recovery_dir[0]) return 0;
     if (!yamd_recovery_find(app->recovery_dir, path, &snap)) return 0;
-    if (!yamd_doc_set_text(&app->doc, snap.text, snap.text_len)) {
+    if (!app_snapshot_apply(&app->doc, &snap)) {
         yamd_recovery_snapshot_free(&snap);
         return 0;
     }
-    use_path = snap.path && snap.path[0] ? snap.path : NULL;
-    if (!yamd_doc_set_path(&app->doc, use_path)) {
-        yamd_recovery_snapshot_free(&snap);
-        return 0;
-    }
-    app->doc.encoding = snap.encoding;
-    app->doc.bom = snap.bom;
-    app->doc.eol = snap.eol;
-    {
-        size_t len = app->doc.len;
-        const char *text = yamd_doc_text(&app->doc);
-        size_t caret = snap.caret > len ? len : snap.caret;
-        size_t anchor = snap.anchor > len ? len : snap.anchor;
-        while (caret > 0 && !yamd_grapheme_is_boundary(text, len, caret)) caret--;
-        while (anchor > 0 && !yamd_grapheme_is_boundary(text, len, anchor)) anchor--;
-        app->doc.caret = caret;
-        app->doc.anchor = anchor;
-    }
-    app->doc.modified = 1;
     app->recovered = 1;
     app->snapshot_active = 1;
     app->snapshot_armed = 1;
@@ -145,20 +232,383 @@ static int app_try_recover(yamd_app *app, const char *path) {
     return 1;
 }
 
-int yamd_app_start(yamd_app *app, const char *path) {
+/* Applies the active tab's stored scroll offset to the view that is about to
+ * paint it. The caret's first follow is marked done so a restored offset is
+ * not overridden by a caret that happens to sit at the top of the document;
+ * an actual caret movement resumes the follow. */
+static void app_apply_tab_scroll(yamd_app *app) {
+    const yamd_app_tab *t;
+    if (!app || app->active_tab < 0 || app->active_tab >= app->tab_count) return;
+    t = &app->tabs[app->active_tab];
+    /* The active document's address never changes when tabs swap contents, so
+     * forget the old parse explicitly rather than letting identical revision
+     * counters reuse it. */
+    yamd_doc_view_invalidate(&app->shell.view);
+    if (app->shell.render) {
+        (void)yamd_doc_view_sync(&app->shell.view, &app->doc);
+        (void)yamd_doc_view_scroll_to(&app->shell.view, t->view_scroll);
+        app->shell.view.have_followed = 1;
+        app->shell.view.followed_caret = app->doc.caret;
+        app->shell.view.follow = 1;
+    } else {
+        app->shell.editor.scroll_y = (float)t->editor_scroll;
+        app->shell.editor.fitted = 1;
+        app->shell.editor.fitted_caret = app->doc.caret;
+    }
+}
+
+int yamd_app_select_tab(yamd_app *app, int index) {
+    yamd_app_tab *cur, *dst;
+    yamd_doc old_active, empty;
+
+    if (!app || index < 0 || index >= app->tab_count) return 0;
+    if (index == app->active_tab) return 1;
+    app_active_to_slot(app);
+    cur = &app->tabs[app->active_tab];
+    dst = &app->tabs[index];
+    old_active = app->doc;
+    empty = cur->doc;      /* the active slot holds the empty placeholder */
+    app->doc = dst->doc;   /* the target becomes the active document */
+    cur->doc = old_active; /* the old active goes to its own slot */
+    dst->doc = empty;      /* the new active slot holds the placeholder */
+    app->active_tab = index;
+    app_slot_to_active(app);
+    app_apply_tab_scroll(app);
+    yamd_app_title(app);
+    return 1;
+}
+
+int yamd_app_tab_count(const yamd_app *app) { return app ? app->tab_count : 0; }
+
+int yamd_app_active_tab(const yamd_app *app) { return app ? app->active_tab : -1; }
+
+static void app_tab_slot_reset(yamd_app_tab *t) {
+    unsigned id = t->id;
+    yamd_doc_free(&t->doc);
+    memset(t, 0, sizeof *t);
+    yamd_doc_init(&t->doc);
+    t->id = id;
+}
+
+int yamd_app_open(yamd_app *app, const char *path) {
     char err[256];
-    (void)yamd_app_load_fonts(app);
-    if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
-    app_apply_image_settings(app);
-    app->recovery_dir[0] = '\0';
-    if (app->settings_path[0])
-        (void)yamd_recovery_dir_from_config(app->settings_path, app->recovery_dir,
-                                            sizeof app->recovery_dir);
-    if (app_try_recover(app, path)) return 1;
-    if (!path) {
+    int i, idx;
+    yamd_app_tab *nt;
+
+    if (!app) return 0;
+    if (path && path[0]) {
+        for (i = 0; i < app->tab_count; i++) {
+            yamd_doc *d = app_tab_doc(app, i);
+            if (d && d->path && strcmp(d->path, path) == 0)
+                return yamd_app_select_tab(app, i);
+        }
+    }
+    if (app->tab_count >= YAMD_APP_MAX_TABS) {
+        snprintf(app->message, sizeof app->message, "too many open tabs");
+        return 0;
+    }
+    idx = app->tab_count;
+    nt = &app->tabs[idx];
+    app_tab_slot_reset(nt);
+    nt->id = ++app->next_tab_id;
+    nt->recovery_key[0] = '\0';
+    if (path && path[0]) {
+        if (!yamd_file_open(&nt->doc, path, err, sizeof err)) {
+            /* A path that does not exist starts a new document there: docs/06
+             * TC-FILE-015. The path is kept so that Save writes it. */
+            if (!yamd_doc_set_path(&nt->doc, path)) {
+                app_tab_slot_reset(nt);
+                snprintf(app->message, sizeof app->message, "%s", err);
+                return 0;
+            }
+            snprintf(app->message, sizeof app->message, "%s", err);
+            yamd_log_write(YAMD_LOG_WARN, "%s", err);
+        } else {
+            app->message[0] = '\0';
+        }
+    } else {
+        app->message[0] = '\0';
+    }
+    app->tab_count = idx + 1;
+    return yamd_app_select_tab(app, idx);
+}
+
+/* Removes a non-active slot, its document and its recovery snapshot; the
+ * active index follows the slots that shifted left of it. */
+static void app_remove_inactive_tab(yamd_app *app, int index) {
+    yamd_app_tab *t = &app->tabs[index];
+    int i;
+
+    if (t->snapshot_active && app->recovery_dir[0])
+        (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+    yamd_doc_free(&t->doc);
+    for (i = index; i + 1 < app->tab_count; i++) app->tabs[i] = app->tabs[i + 1];
+    app->tab_count--;
+    memset(&app->tabs[app->tab_count], 0, sizeof app->tabs[0]);
+    if (index < app->active_tab) app->active_tab--;
+}
+
+/* Closes a tab immediately. The app always keeps at least one tab: closing
+ * the last one replaces it with a fresh untitled document. */
+static void app_close_tab_now(yamd_app *app, int index) {
+    if (!app || index < 0 || index >= app->tab_count) return;
+    app_active_to_slot(app);
+    if (index != app->active_tab) {
+        app_remove_inactive_tab(app, index);
+        yamd_app_title(app);
+        return;
+    }
+    if (app->tab_count == 1) {
+        yamd_app_tab *t = &app->tabs[0];
+        unsigned old_rev = app->doc.revision;
+        unsigned id = t->id;
+
+        if (t->snapshot_active && app->recovery_dir[0])
+            (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+        yamd_doc_free(&app->doc);
+        yamd_doc_init(&app->doc);
+        app->doc.revision = old_rev + 1;
+        yamd_doc_free(&t->doc);
+        memset(t, 0, sizeof *t);
+        yamd_doc_init(&t->doc);
+        t->id = id;
+        app->tab_count = 1;
+        app->active_tab = 0;
+        app->recovery_key[0] = '\0';
+        app->snapshot_active = 0;
+        app->snapshot_armed = 0;
+        app->snapshot_next_at = 0.0;
+        app->autosave_armed = 0;
+        app->autosave_next_at = 0.0;
+        app->external_check_armed = 0;
+        app->external_check_at = 0.0;
+        app->recovered = 0;
+        app->close_pending_tab = -1;
+        app_apply_tab_scroll(app);
+        yamd_app_title(app);
+        return;
+    }
+    {
+        int next = (index + 1 < app->tab_count) ? index + 1 : index - 1;
+        (void)yamd_app_select_tab(app, next);
+        app_remove_inactive_tab(app, index);
+        yamd_app_title(app);
+    }
+}
+
+int yamd_app_request_close_tab(yamd_app *app, int index) {
+    yamd_doc *doc;
+    if (!app || index < 0 || index >= app->tab_count) return 0;
+    doc = app_tab_doc(app, index);
+    if (doc && doc->modified) {
+        app->shell.close_prompt_open = true;
+        app->shell.close_choice = YAMD_CLOSE_NONE;
+        app->close_pending_tab = index;
+        return 0;
+    }
+    app->close_pending_tab = -1;
+    app_close_tab_now(app, index);
+    return 1;
+}
+
+/* Saves a specific tab before closing it (the close prompt's Save choice).
+ * A tab with no path yet or a failed save stays open with the reason in the
+ * status message. */
+static int app_save_tab_for_close(yamd_app *app, int index) {
+    char err[256];
+    yamd_doc *doc;
+    yamd_app_tab *t;
+
+    if (!app || index < 0 || index >= app->tab_count) return 0;
+    app_active_to_slot(app);
+    doc = app_tab_doc(app, index);
+    t = &app->tabs[index];
+    if (!doc->path) {
+        snprintf(app->message, sizeof app->message, "the document has no path yet");
+        return 0;
+    }
+    if (!yamd_file_save(doc, err, sizeof err)) {
+        snprintf(app->message, sizeof app->message, "%s", err);
+        yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+        return 0;
+    }
+    if (t->snapshot_active && app->recovery_dir[0])
+        (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+    t->snapshot_active = 0;
+    t->snapshot_armed = 0;
+    t->autosave_armed = 0;
+    t->recovered = 0;
+    if (index == app->active_tab) {
+        app_slot_to_active(app);
+        yamd_app_title(app);
+    }
+    return 1;
+}
+
+static void app_apply_close_choice(yamd_app *app, yamd_close_choice choice) {
+    int index = app->close_pending_tab;
+    app->close_pending_tab = -1;
+    if (index < 0 || index >= app->tab_count) return;
+    if (choice == YAMD_CLOSE_SAVE) {
+        if (!app_save_tab_for_close(app, index)) return;
+    } else if (choice != YAMD_CLOSE_DISCARD) {
+        return;
+    }
+    app_close_tab_now(app, index);
+}
+
+/* Writes the tabs that have a path, the active one and each view's scroll
+ * offset to `<config dir>/session`. An untitled-only session removes any old
+ * file so the next empty start still falls through to draft recovery. */
+int yamd_app_save_session(yamd_app *app) {
+    yamd_session sess;
+    char err[256];
+    int i, out = 0, active_out = 0, ok;
+
+    if (!app) return 0;
+    if (!app->session_path[0]) return 1;
+    app_active_to_slot(app);
+    memset(&sess, 0, sizeof sess);
+    sess.tabs = (yamd_session_tab *)calloc(
+        (size_t)(app->tab_count > 0 ? app->tab_count : 1), sizeof *sess.tabs);
+    if (!sess.tabs) return 0;
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_doc *doc = app_tab_doc(app, i);
+        yamd_app_tab *t = &app->tabs[i];
+        size_t len;
+        char *copy;
+        if (!doc || !doc->path || !doc->path[0]) continue;
+        len = strlen(doc->path);
+        copy = (char *)malloc(len + 1);
+        if (!copy) {
+            yamd_session_free(&sess);
+            return 0;
+        }
+        memcpy(copy, doc->path, len + 1);
+        sess.tabs[out].path = copy;
+        sess.tabs[out].view_scroll = t->view_scroll;
+        sess.tabs[out].editor_scroll = t->editor_scroll;
+        if (i == app->active_tab) active_out = out;
+        out++;
+    }
+    sess.tab_count = out;
+    sess.active = active_out;
+    if (out == 0) {
+        free(sess.tabs);
+        (void)remove(app->session_path);
+        return 1;
+    }
+    ok = yamd_session_write(app->session_path, &sess, err, sizeof err);
+    if (!ok) yamd_log_write(YAMD_LOG_WARN, "session: %s", err);
+    yamd_session_free(&sess);
+    return ok;
+}
+
+/* Opens the saved session's tabs, checking each path for a recovery snapshot
+ * first, and restores the active tab and scroll offsets. Missing files are
+ * skipped; a session whose tabs all disappeared leaves one untitled tab. */
+static int app_restore_session(yamd_app *app, const yamd_session *sess) {
+    char err[256];
+    double now = yamd_clock_now();
+    int i, out = 0, active_out = -1;
+
+    if (!app || !sess || sess->tab_count <= 0) return 0;
+    for (i = 0; i < app->tab_count && i < YAMD_APP_MAX_TABS; i++)
+        yamd_doc_free(&app->tabs[i].doc);
+    memset(app->tabs, 0, sizeof app->tabs);
+    app->tab_count = 0;
+    app->active_tab = 0;
+    app->next_tab_id = 0;
+    for (i = 0; i < sess->tab_count && out < YAMD_APP_MAX_TABS; i++) {
+        const char *p = sess->tabs[i].path;
+        yamd_doc tmp;
+        yamd_recovery_snapshot snap;
+        yamd_app_tab meta;
+        int have = 0;
+
+        if (!p || !p[0]) continue;
+        memset(&meta, 0, sizeof meta);
+        yamd_doc_init(&tmp);
+        if (app->recovery_dir[0] && yamd_recovery_find(app->recovery_dir, p, &snap)) {
+            if (app_snapshot_apply(&tmp, &snap)) {
+                meta.recovered = 1;
+                meta.snapshot_active = 1;
+                meta.snapshot_armed = 1;
+                meta.snapshot_next_at = now + 10.0;
+                snprintf(meta.recovery_key, sizeof meta.recovery_key, "%s", p);
+                have = 1;
+            }
+            yamd_recovery_snapshot_free(&snap);
+        }
+        if (have || yamd_file_open(&tmp, p, err, sizeof err)) {
+            meta.doc = tmp;
+            meta.id = ++app->next_tab_id;
+            meta.view_scroll = sess->tabs[i].view_scroll;
+            meta.editor_scroll = sess->tabs[i].editor_scroll;
+            app->tabs[out] = meta;
+            if (i == sess->active) active_out = out;
+            out++;
+        } else {
+            yamd_doc_free(&tmp);
+        }
+    }
+    if (out == 0) {
+        yamd_app_tab *t = &app->tabs[0];
+        memset(t, 0, sizeof *t);
+        yamd_doc_init(&t->doc);
+        t->id = ++app->next_tab_id;
+        app->tab_count = 1;
+        app->active_tab = 0;
+        app->recovery_key[0] = '\0';
+        app->snapshot_active = 0;
+        app->snapshot_armed = 0;
+        app->autosave_armed = 0;
+        app->external_check_armed = 0;
+        app->recovered = 0;
+        app_apply_tab_scroll(app);
         yamd_app_title(app);
         return 1;
     }
+    app->tab_count = out;
+    if (active_out < 0) active_out = 0;
+    if (active_out >= out) active_out = out - 1;
+    {
+        yamd_doc placeholder = app->doc; /* the empty document from init */
+        app->doc = app->tabs[active_out].doc;
+        app->tabs[active_out].doc = placeholder;
+    }
+    app->active_tab = active_out;
+    app_slot_to_active(app);
+    app_apply_tab_scroll(app);
+    if (app->recovered) {
+        const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+        snprintf(app->message, sizeof app->message, "Recovered unsaved changes for %.200s", base);
+    }
+    yamd_app_title(app);
+    return 1;
+}
+
+int yamd_app_start(yamd_app *app, const char *path) {
+    char err[256];
+    yamd_session sess;
+
+    (void)yamd_app_load_fonts(app);
+    if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
+    app_apply_image_settings(app);
+    app_refresh_dirs(app);
+    app->started = 1;
+    if (!path) {
+        if (app->session_path[0] && yamd_session_read(app->session_path, &sess)) {
+            int restored = 0;
+            if (sess.tab_count > 0) restored = app_restore_session(app, &sess);
+            yamd_session_free(&sess);
+            if (restored) return 1;
+        }
+        if (app_try_recover(app, NULL)) return 1;
+        yamd_app_title(app);
+        return 1;
+    }
+    if (app_try_recover(app, path)) return 1;
     if (!yamd_file_open(&app->doc, path, err, sizeof err)) {
         /* A path that does not exist starts a new document there: docs/06
          * TC-FILE-015. The path is kept so that Save writes it. */
@@ -514,47 +964,60 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     }
 }
 
-/* Checks the open file against the identity recorded at open/save. With no
+/* Checks every open file against the identity recorded at open/save. With no
  * unsaved edits an external change reloads immediately and leaves a status
  * notice; with unsaved edits nothing is changed here, because the conflict is
  * resolved in front of the next save (docs/03 §3.9.10). */
 static void app_poll_external(yamd_app *app) {
     double now;
-    int changed = 0;
+    int i, reloaded = 0;
 
-    if (!app || !app->doc.path || !app->doc.identity.valid) return;
+    if (!app) return;
+    app_active_to_slot(app);
     now = yamd_clock_now();
-    if (!app->external_check_armed) {
-        app->external_check_at = now + 2.0;
-        app->external_check_armed = 1;
-        return;
-    }
-    if (now < app->external_check_at) return;
-    app->external_check_at = now + 2.0;
-    if (yamd_file_check_external(&app->doc, &changed) != 0 || !changed) return;
-    if (app->doc.modified) return;
-    {
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_app_tab *t = &app->tabs[i];
+        yamd_doc *doc = app_tab_doc(app, i);
+        int changed = 0;
         char err[256];
-        if (!yamd_file_reload(&app->doc, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "cannot reload %.200s: %s",
-                     yamd_file_base_name(app->doc.path), err);
-            yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
-            return;
+        char base[256];
+
+        if (!doc || !doc->path || !doc->identity.valid) continue;
+        if (!t->external_check_armed) {
+            t->external_check_at = now + 2.0;
+            t->external_check_armed = 1;
+            continue;
         }
-        app_recovery_clear(app, 1);
-        app->recovered = 0;
-        snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %.200s",
-                 yamd_file_base_name(app->doc.path));
+        if (now < t->external_check_at) continue;
+        t->external_check_at = now + 2.0;
+        if (yamd_file_check_external(doc, &changed) != 0 || !changed) continue;
+        if (doc->modified) continue;
+        if (!yamd_file_reload(doc, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "cannot reload %.200s: %s",
+                     yamd_file_base_name(doc->path), err);
+            yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+            continue;
+        }
+        if (t->snapshot_active && app->recovery_dir[0])
+            (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+        t->snapshot_active = 0;
+        t->snapshot_armed = 0;
+        t->autosave_armed = 0;
+        t->recovered = 0;
+        snprintf(base, sizeof base, "%.200s", yamd_file_base_name(doc->path));
+        snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %s", base);
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
-        yamd_app_title(app);
+        reloaded = 1;
     }
+    app_slot_to_active(app);
+    if (reloaded) yamd_app_title(app);
 }
 
 /* One shared timer tick for the two period jobs of docs/03 §3.9.9: recovery
  * snapshots every 10 seconds for any unsaved document (immediately on the first
  * dirty frame, so a kill right after an edit still recovers it), and optional
  * timed autosave at settings.auto_save_interval seconds. Both use the same
- * injectable clock and the same due check. */
+ * injectable clock and the same due check; every tab has its own schedule. */
 static int app_timer_due(int *armed, double *next_at, double now, double delay) {
     if (!*armed) {
         *armed = 1;
@@ -569,52 +1032,68 @@ static int app_timer_due(int *armed, double *next_at, double now, double delay) 
 static void app_file_timers(yamd_app *app) {
     double now = yamd_clock_now();
     char err[256];
+    int i, saved = 0;
 
-    /* Recovery snapshot: always on while the document has unsaved changes. */
-    if (app->doc.modified && app->recovery_dir[0]) {
-        if (!app->snapshot_armed) {
-            app->snapshot_armed = 1;
-            app->snapshot_next_at = now;
-        }
-        if (now >= app->snapshot_next_at) {
-            if (yamd_recovery_write(app->recovery_dir, &app->doc, now, err, sizeof err)) {
-                app->snapshot_active = 1;
-                snprintf(app->recovery_key, sizeof app->recovery_key, "%s",
-                         app->doc.path ? app->doc.path : "");
-            } else {
-                yamd_log_write(YAMD_LOG_WARN, "recovery snapshot: %s", err);
-            }
-            app->snapshot_next_at = now + 10.0;
-        }
-    } else {
-        app->snapshot_armed = 0;
-    }
+    app_active_to_slot(app);
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_app_tab *t = &app->tabs[i];
+        yamd_doc *doc = app_tab_doc(app, i);
 
-    /* Timed autosave: optional (interval 0 disables), never while showing a
-     * recovered draft the user has not decided to save yet. */
-    if (app->settings.auto_save_interval > 0 &&
-        app->doc.modified && app->doc.path && !app->recovered) {
-        int interval = app->settings.auto_save_interval;
-        if (app_timer_due(&app->autosave_armed, &app->autosave_next_at, now, (double)interval)) {
-            if (yamd_file_save(&app->doc, err, sizeof err)) {
-                app_recovery_clear(app, 1);
-                app->recovered = 0;
-                snprintf(app->message, sizeof app->message, "Autosaved %.200s",
-                         yamd_file_base_name(app->doc.path));
-                yamd_log_write(YAMD_LOG_INFO, "%s", app->message);
-                yamd_app_title(app);
-            } else if (strstr(err, "changed on disk")) {
-                snprintf(app->message, sizeof app->message,
-                         "Autosave skipped: the file changed on disk");
-                yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
-            } else {
-                snprintf(app->message, sizeof app->message, "Autosave failed: %.200s", err);
-                yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+        if (!doc) continue;
+        /* Recovery snapshot: always on while the document has unsaved changes. */
+        if (doc->modified && app->recovery_dir[0]) {
+            if (!t->snapshot_armed) {
+                t->snapshot_armed = 1;
+                t->snapshot_next_at = now;
             }
+            if (now >= t->snapshot_next_at) {
+                if (yamd_recovery_write(app->recovery_dir, doc, now, err, sizeof err)) {
+                    t->snapshot_active = 1;
+                    snprintf(t->recovery_key, sizeof t->recovery_key, "%s",
+                             doc->path ? doc->path : "");
+                } else {
+                    yamd_log_write(YAMD_LOG_WARN, "recovery snapshot: %s", err);
+                }
+                t->snapshot_next_at = now + 10.0;
+            }
+        } else {
+            t->snapshot_armed = 0;
         }
-    } else {
-        app->autosave_armed = 0;
+
+        /* Timed autosave: optional (interval 0 disables), never while showing
+         * a recovered draft the user has not decided to save yet. */
+        if (app->settings.auto_save_interval > 0 && doc->modified && doc->path &&
+            !t->recovered) {
+            int interval = app->settings.auto_save_interval;
+            if (app_timer_due(&t->autosave_armed, &t->autosave_next_at, now,
+                              (double)interval)) {
+                if (yamd_file_save(doc, err, sizeof err)) {
+                    if (t->snapshot_active && app->recovery_dir[0])
+                        (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+                    t->snapshot_active = 0;
+                    t->snapshot_armed = 0;
+                    t->autosave_armed = 0;
+                    t->recovered = 0;
+                    snprintf(app->message, sizeof app->message, "Autosaved %.200s",
+                             yamd_file_base_name(doc->path));
+                    yamd_log_write(YAMD_LOG_INFO, "%s", app->message);
+                    saved = 1;
+                } else if (strstr(err, "changed on disk")) {
+                    snprintf(app->message, sizeof app->message,
+                             "Autosave skipped: the file changed on disk");
+                    yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+                } else {
+                    snprintf(app->message, sizeof app->message, "Autosave failed: %.200s",
+                             err);
+                    yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+                }
+            }
+        } else {
+            t->autosave_armed = 0;
+        }
     }
+    app_slot_to_active(app);
+    if (saved) yamd_app_title(app);
 }
 
 /* Carries out the conflict choice made in the shell dialog. */
@@ -670,16 +1149,52 @@ static void app_apply_conflict_choice(yamd_app *app, yamd_conflict_choice choice
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_frame frame;
     yamd_shell_command cmd;
+    char tab_labels[YAMD_APP_MAX_TABS][640];
+    yamd_shell_tab stabs[YAMD_APP_MAX_TABS];
+    int i, ntabs;
+
     app_poll_external(app);
     app->ui = ui;
+    ntabs = app->tab_count;
+    if (ntabs < 1) ntabs = 1;
+    if (ntabs > YAMD_APP_MAX_TABS) ntabs = YAMD_APP_MAX_TABS;
+    for (i = 0; i < ntabs; i++) {
+        yamd_doc *d = app_tab_doc(app, i);
+        const char *base = d && d->path ? yamd_file_base_name(d->path) : "Untitled";
+        /* "##tab<id>" is CUI's hidden key: the caption shows only the name,
+         * while the tab's identity survives a rename/save. */
+        snprintf(tab_labels[i], sizeof tab_labels[i], "%s##tab%u", base,
+                 app->tabs[i].id ? app->tabs[i].id : (unsigned)(i + 1));
+        stabs[i].title = tab_labels[i];
+        stabs[i].dirty = d && d->modified ? 1 : 0;
+    }
     frame.doc = &app->doc;
     frame.title = yamd_app_title(app);
     frame.status = app->message[0] ? app->message : NULL;
+    frame.tabs = stabs;
+    frame.tab_count = ntabs;
+    frame.active_tab = app->active_tab;
     cmd = yamd_shell_build(&app->shell, ui, &frame);
     if (app->shell.conflict_choice != YAMD_CONFLICT_NONE) {
         yamd_conflict_choice choice = app->shell.conflict_choice;
         app->shell.conflict_choice = YAMD_CONFLICT_NONE;
         app_apply_conflict_choice(app, choice);
+    }
+    if (app->shell.tab_select_request >= 0) {
+        int select_index = app->shell.tab_select_request;
+        app->shell.tab_select_request = -1;
+        if (select_index >= 0 && select_index < app->tab_count)
+            (void)yamd_app_select_tab(app, select_index);
+    }
+    if (app->shell.tab_close_request >= 0) {
+        int close_index = app->shell.tab_close_request;
+        app->shell.tab_close_request = -1;
+        (void)yamd_app_request_close_tab(app, close_index);
+    }
+    if (app->shell.close_choice != YAMD_CLOSE_NONE) {
+        yamd_close_choice choice = app->shell.close_choice;
+        app->shell.close_choice = YAMD_CLOSE_NONE;
+        app_apply_close_choice(app, choice);
     }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
@@ -839,6 +1354,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         snprintf(app->message, sizeof app->message, "%s", yamd_version_line());
         return 1;
     case YAMD_CMD_EXIT:
+        (void)yamd_app_save_session(app);
         app->quit = 1;
         return 1;
     default:

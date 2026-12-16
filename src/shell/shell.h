@@ -21,6 +21,25 @@ typedef enum yamd_conflict_choice {
     YAMD_CONFLICT_SAVE_COPY     /* save my edits as a separate copy */
 } yamd_conflict_choice;
 
+/* What the user chose in the close-unsaved dialog (docs/03 §3.9.12): a tab
+ * with unsaved changes asks whether to save before closing. */
+typedef enum yamd_close_choice {
+    YAMD_CLOSE_NONE = 0,
+    YAMD_CLOSE_SAVE,
+    YAMD_CLOSE_DISCARD,
+    YAMD_CLOSE_CANCEL
+} yamd_close_choice;
+
+#define YAMD_SHELL_MAX_TABS 64
+
+/* One entry of the document tab strip. The title is passed to CUI whole: the
+ * app appends a "##tab<id>" key so two documents with the same base name keep
+ * their own tab state while the caption shows only the name. */
+typedef struct yamd_shell_tab {
+    const char *title;
+    int dirty;
+} yamd_shell_tab;
+
 typedef struct yamd_shell {
     yamd_editor_view editor;
     /* The document laid out and painted, not its source. It paints into the
@@ -77,12 +96,22 @@ typedef struct yamd_shell {
      * and drained by the app after the frame. */
     bool conflict_open;
     yamd_conflict_choice conflict_choice;
+    /* Tab strip results drained by the app after the frame: selection and
+     * close requests from clicking/keys/Ctrl+W, and the pending close prompt.
+     * -1 means "nothing requested this frame". */
+    int tab_select_request;
+    int tab_close_request;
+    bool close_prompt_open;
+    yamd_close_choice close_choice;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {
     const yamd_doc *doc;
     const char *title;      /* the window title: the file's base name */
     const char *status;     /* last action notice shown in the status bar, or NULL */
+    const yamd_shell_tab *tabs; /* the open documents, or NULL for one implicit tab */
+    int tab_count;
+    int active_tab;
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);
