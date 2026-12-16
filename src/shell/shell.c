@@ -112,7 +112,10 @@ static const struct {
     yamd_shell_command command;
 } k_shortcuts[] = {
     { CUI_MOD_PRIMARY, CUI_KEY_S, YAMD_CMD_SAVE },
+    { CUI_MOD_PRIMARY, CUI_KEY_O, YAMD_CMD_OPEN },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_S, YAMD_CMD_SAVE_AS },
     { CUI_MOD_PRIMARY, CUI_KEY_P, YAMD_CMD_QUICK_OPEN },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_T, YAMD_CMD_REOPEN_CLOSED },
     { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_R, YAMD_CMD_READ_ONLY },
     { CUI_MOD_PRIMARY, CUI_KEY_Z, YAMD_CMD_UNDO },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_Z, YAMD_CMD_REDO },
@@ -1566,7 +1569,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         cui_request_component_focus(ctx, (cui_id)canvas_id);
     }
 
-    if (shell->cache_picker_open) {
+    /* The pickers are submitted every frame like the close dialog: CUI needs
+     * the closed frame to reset the dialog state and return focus, otherwise a
+     * second open starts from stale modal state (Esc would not close it). */
+    {
         char picked[1024];
         picked[0] = '\0';
         if (cui_file_picker(ctx, "image-cache-picker", &shell->cache_picker_open, picked,
@@ -1574,6 +1580,35 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                             .start = shell->cache_picker_start)) {
             snprintf(shell->pending_cache_dir, sizeof shell->pending_cache_dir, "%s", picked);
             shell->cache_dir_pending = 1;
+        }
+    }
+    {
+        char picked[1024];
+        picked[0] = '\0';
+        if (cui_file_picker(ctx, "open-file-picker", &shell->open_picker_open, picked,
+                            sizeof picked, .title = "Open",
+                            .start = shell->open_picker_start,
+                            .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd",
+                            .filter_label = "Markdown") &&
+            picked[0]) {
+            snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", picked);
+            shell->file_open_offset = 0;
+            shell->file_open_has_offset = 0;
+            shell->file_open_pending = 1;
+        }
+    }
+    {
+        char picked[1024];
+        picked[0] = '\0';
+        if (cui_file_picker(ctx, "save-as-picker", &shell->save_as_picker_open, picked,
+                            sizeof picked, .title = "Save As", .save = true,
+                            .start = shell->save_as_picker_start,
+                            .name = shell->save_as_picker_name,
+                            .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd",
+                            .filter_label = "Markdown") &&
+            picked[0]) {
+            snprintf(shell->save_as_path, sizeof shell->save_as_path, "%s", picked);
+            shell->save_as_pending = 1;
         }
     }
     if (shell->conflict_open) build_conflict_dialog(shell, ui);

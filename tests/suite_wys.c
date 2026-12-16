@@ -3202,6 +3202,9 @@ typedef struct wys_snapshot {
     char clipboard[256];
     int readonly;
     int quick_open;
+    int open_picker;
+    int save_as_picker;
+    int closed_count;
     int rc;
 } wys_snapshot;
 
@@ -3228,6 +3231,9 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     snprintf(s->clipboard, sizeof s->clipboard, "%s", clip ? clip : "");
     s->readonly = yamd_doc_readonly(&app->doc);
     s->quick_open = app->shell.quick_open_open ? 1 : 0;
+    s->open_picker = app->shell.open_picker_open ? 1 : 0;
+    s->save_as_picker = app->shell.save_as_picker_open ? 1 : 0;
+    s->closed_count = app->closed_count;
     s->rc = rc;
 }
 
@@ -3251,6 +3257,9 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_STR(a->clipboard, b->clipboard);
     YAMD_CHECK_INT(a->readonly, b->readonly);
     YAMD_CHECK_INT(a->quick_open, b->quick_open);
+    YAMD_CHECK_INT(a->open_picker, b->open_picker);
+    YAMD_CHECK_INT(a->save_as_picker, b->save_as_picker);
+    YAMD_CHECK_INT(a->closed_count, b->closed_count);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3471,6 +3480,16 @@ static void case_menu_commands(void) {
         case YAMD_CMD_QUICK_OPEN:
             YAMD_CHECK_INT(dapp.shell.quick_open_open, 1);
             break;
+        case YAMD_CMD_OPEN:
+            YAMD_CHECK_INT(dapp.shell.open_picker_open, 1);
+            break;
+        case YAMD_CMD_SAVE_AS:
+            YAMD_CHECK_INT(dapp.shell.save_as_picker_open, 1);
+            break;
+        case YAMD_CMD_REOPEN_CLOSED:
+            YAMD_CHECK_INT(rc_direct, 0);
+            YAMD_CHECK(strstr(dapp.message, "closed") != NULL);
+            break;
         case YAMD_CMD_READ_ONLY:
             YAMD_CHECK_INT(yamd_doc_readonly(&dapp.doc), 1);
             break;
@@ -3530,8 +3549,8 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 31);
-    YAMD_CHECK_INT(later, 3);
+    YAMD_CHECK_INT(tested, 34);
+    YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and
      * Ctrl+Y reach the same commands and change the document accordingly. */

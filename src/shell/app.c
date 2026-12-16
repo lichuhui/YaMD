@@ -401,12 +401,29 @@ int yamd_app_open(yamd_app *app, const char *path) {
     return yamd_app_select_tab(app, idx);
 }
 
+/* Pushes a closed tab's path for Reopen closed tab (newest last); duplicates
+ * stay so closing the same file twice needs two reopens. */
+static void app_record_closed(yamd_app *app, const char *path) {
+    int i;
+    if (!app || !path || !path[0]) return;
+    if (app->closed_count >= YAMD_APP_MAX_CLOSED) {
+        for (i = 1; i < app->closed_count; i++)
+            memcpy(app->closed_paths[i - 1], app->closed_paths[i],
+                   sizeof app->closed_paths[0]);
+        app->closed_count--;
+    }
+    snprintf(app->closed_paths[app->closed_count], sizeof app->closed_paths[0], "%s",
+             path);
+    app->closed_count++;
+}
+
 /* Removes a non-active slot, its document and its recovery snapshot; the
  * active index follows the slots that shifted left of it. */
 static void app_remove_inactive_tab(yamd_app *app, int index) {
     yamd_app_tab *t = &app->tabs[index];
     int i;
 
+    if (t->doc.path && t->doc.path[0]) app_record_closed(app, t->doc.path);
     if (t->snapshot_active && app->recovery_dir[0])
         (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
     yamd_doc_free(&t->doc);
@@ -433,6 +450,7 @@ static void app_close_tab_now(yamd_app *app, int index) {
 
         if (t->snapshot_active && app->recovery_dir[0])
             (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+        if (app->doc.path && app->doc.path[0]) app_record_closed(app, app->doc.path);
         yamd_doc_free(&app->doc);
         yamd_doc_init(&app->doc);
         app->doc.revision = old_rev + 1;
@@ -1629,6 +1647,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
                 app_apply_jump(app, offset);
         }
     }
+    if (app->shell.save_as_pending) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s", app->shell.save_as_path);
+        app->shell.save_as_pending = 0;
+        app->shell.save_as_path[0] = '\0';
+        if (path[0]) (void)yamd_app_save_as(app, path);
+    }
     if (app->shell.outline_jump_pending) {
         size_t offset = app->shell.outline_jump_offset;
         app->shell.outline_jump_pending = 0;
@@ -1658,6 +1683,35 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     return cmd;
 }
 
+/* Save As (FR-FILE-001): write to a new path and move the document there.
+ * A clean save; the old file and its recovery snapshot are left/removed as
+ * appropriate, and the title, identity and workspace root follow the path. */
+int yamd_app_save_as(yamd_app *app, const char *path) {
+    char err[256];
+    char old_key[1024];
+
+    if (!app || !path || !path[0]) {
+        if (app) snprintf(app->message, sizeof app->message, "no file name given");
+        return 0;
+    }
+    old_key[0] = '\0';
+    if (app->recovery_key[0]) snprintf(old_key, sizeof old_key, "%s", app->recovery_key);
+    if (!yamd_file_save_as(&app->doc, path, err, sizeof err)) {
+        snprintf(app->message, sizeof app->message, "%s", err);
+        yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+        return 0;
+    }
+    if (app->snapshot_active && app->recovery_dir[0])
+        (void)yamd_recovery_remove(app->recovery_dir, old_key);
+    app->snapshot_active = 0;
+    app->snapshot_armed = 0;
+    app->autosave_armed = 0;
+    app->recovered = 0;
+    app->message[0] = '\0';
+    yamd_app_title(app);
+    return 1;
+}
+
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     char err[256];
     app->message[0] = '\0';
@@ -1669,6 +1723,50 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     switch (cmd) {
     case YAMD_CMD_NONE:
         return 1;
+    case YAMD_CMD_OPEN:
+    case YAMD_CMD_SAVE_AS: {
+        char dir[1024];
+        const char *d = NULL;
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open)
+            return 0;
+        dir[0] = '\0';
+        if (app->doc.path && app->doc.path[0]) {
+            if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir))
+                d = dir;
+        } else if (app->workspace.root[0]) {
+            snprintf(dir, sizeof dir, "%s", app->workspace.root);
+            d = dir;
+        }
+        if (!d) d = ".";
+        if (cmd == YAMD_CMD_OPEN) {
+            snprintf(app->shell.open_picker_start, sizeof app->shell.open_picker_start,
+                     "%s", d);
+            app->shell.open_picker_open = true;
+        } else {
+            const char *name = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled.md";
+            snprintf(app->shell.save_as_picker_start,
+                     sizeof app->shell.save_as_picker_start, "%s", d);
+            snprintf(app->shell.save_as_picker_name,
+                     sizeof app->shell.save_as_picker_name, "%s", name);
+            app->shell.save_as_picker_open = true;
+        }
+        return 1;
+    }
+    case YAMD_CMD_REOPEN_CLOSED: {
+        char path[1024];
+        if (app->closed_count <= 0) {
+            snprintf(app->message, sizeof app->message, "no recently closed files");
+            return 0;
+        }
+        snprintf(path, sizeof path, "%s", app->closed_paths[app->closed_count - 1]);
+        app->closed_count--;
+        if (!yamd_app_open(app, path)) {
+            app_record_closed(app, path);
+            return 0;
+        }
+        return 1;
+    }
     case YAMD_CMD_QUICK_OPEN:
         /* The shell owns the dialog; opening resets the query and asks it to
          * focus the field and rebuild the file index on the next frame. */

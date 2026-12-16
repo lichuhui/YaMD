@@ -3561,6 +3561,7 @@ static void case_read_only_mode(void) {
     YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_BOLD));
     YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_HEADING_1));
     YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_SAVE));
+    YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_SAVE_AS));
     YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_UNDO));
     YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_READ_ONLY));
     YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_COPY) ||
@@ -3641,6 +3642,259 @@ static void case_read_only_mode(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-018: Open... and Save As... through the real CUI file picker.
+ * Ctrl+O opens the picker in the document's folder, Esc closes it without
+ * opening anything; choosing a file in the picker opens it in a new tab.
+ * Save As starts with the current file name, saving under a new name writes
+ * that file, leaves the original untouched, updates path/title/saved state,
+ * and later saves keep writing the new path. */
+static void case_open_save_as_dialogs(void) {
+    char dir[512], a[700], z[700], saved[700];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(z, sizeof z, "%s/z.md", dir);
+    snprintf(saved, sizeof saved, "%s/saved.md", dir);
+    file_write_text(a, "# A\n\nalpha\n");
+    file_write_text(z, "# Z\n\nzeta\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 3);
+
+    /* Ctrl+O opens the picker; Esc closes it and opens nothing. */
+    file_key_mods(ui, CUI_KEY_O, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.open_picker_open);
+    YAMD_CHECK_STR(app.shell.open_picker_start, dir);
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.open_picker_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+
+    /* Choose z.md (the second row: a.md first, z.md second) and press Enter. */
+    file_key_mods(ui, CUI_KEY_O, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.open_picker_open);
+    file_click_at(&app, ui, 600.0f, 260.0f);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.open_picker_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "z.md - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Z\n\nzeta\n");
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "z.md");
+
+    /* Ctrl+Shift+S opens Save As with the current name and folder. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "MORE", 4));
+    file_frame_n(&app, ui, 1);
+    file_key_mods(ui, CUI_KEY_S, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SAVE_AS);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    YAMD_CHECK_STR(app.shell.save_as_picker_start, dir);
+    YAMD_CHECK_STR(app.shell.save_as_picker_name, "z.md");
+
+    /* Focus the name field, replace the name with saved.md and submit. The new
+     * file gets the edited text; the original z.md is untouched; the document
+     * now names saved.md and is no longer modified. */
+    file_click_at(&app, ui, 300.0f, 581.0f);
+    file_frame_n(&app, ui, 2);
+    file_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    file_frame(&app, ui);
+    file_release_mods(ui);
+    cui_input_text(ctx, "saved.md");
+    file_frame_n(&app, ui, 2);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.save_as_picker_open);
+    YAMD_CHECK_FALSE(app.shell.save_as_pending != 0);
+    YAMD_CHECK(file_exists_path(saved));
+    YAMD_CHECK(file_has_text(saved, "# Z\n\nzeta\nMORE"));
+    YAMD_CHECK(file_has_text(z, "# Z\n\nzeta\n"));
+    YAMD_CHECK_STR(yamd_app_title(&app), "saved.md - YaMD");
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "saved.md");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Z\n\nzeta\nMORE");
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+
+    /* A later save keeps writing the new path, not the original file. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "!", 1));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK(file_has_text(saved, "# Z\n\nzeta\nMORE!"));
+    YAMD_CHECK(file_has_text(z, "# Z\n\nzeta\n"));
+
+    /* Esc cancels a second Save As without changing path or files. */
+    file_key_mods(ui, CUI_KEY_S, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SAVE_AS);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.save_as_picker_open);
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "saved.md");
+    YAMD_CHECK(file_has_text(saved, "# Z\n\nzeta\nMORE!"));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-019: Reopen closed tab (Ctrl+Shift+T). Closing a tab remembers its
+ * path; the shortcut reopens the most recent one first (LIFO), both for clean
+ * tabs and tabs whose unsaved edits were discarded; closing the last tab
+ * still keeps its path for reopening; with nothing closed it reports why. */
+static void case_reopen_closed_tab(void) {
+    char dir[512], a[700], b[700], c[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(c, sizeof c, "%s/c.md", dir);
+    file_write_text(a, "# A\n");
+    file_write_text(b, "# B\n");
+    file_write_text(c, "# C\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+
+    /* Nothing closed yet: the command refuses with a reason. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REOPEN_CLOSED), 0);
+    YAMD_CHECK(strstr(app.message, "closed") != NULL);
+
+    /* Open b, close it cleanly, then Ctrl+Shift+T brings it back active. */
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    file_key_mods(ui, CUI_KEY_T, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_REOPEN_CLOSED);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 3);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "b.md - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# B\n");
+    YAMD_CHECK_INT((int)app.closed_count, 0);
+
+    /* Dirty tab discarded on close: reopening loads the disk version. */
+    YAMD_CHECK_INT(yamd_app_open(&app, c), 1);
+    file_frame_n(&app, ui, 3);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT", 4));
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 2), 0);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.close_prompt_open);
+    file_conflict_choose(&app, ui, 1); /* Don't Save */
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.close_prompt_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK(file_has_text(c, "# C\n"));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REOPEN_CLOSED), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_STR(yamd_app_title(&app), "c.md - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# C\n");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* LIFO: close c then b (clean); reopen returns b, then c. */
+    YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "b.md - YaMD");
+    YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REOPEN_CLOSED), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_STR(yamd_app_title(&app), "b.md - YaMD");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REOPEN_CLOSED), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_STR(yamd_app_title(&app), "c.md - YaMD");
+
+    /* Closing the last tab (a) leaves a fresh untitled tab but still remembers
+     * a.md for reopening. */
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    {
+        /* Close c and b first to reach the single a tab. */
+        YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 2), 1);
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 1), 1);
+        file_frame_n(&app, ui, 2);
+    }
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+    {
+        int before = app.closed_count;
+        YAMD_CHECK_INT(yamd_app_request_close_tab(&app, 0), 1);
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+        YAMD_CHECK_STR(yamd_app_title(&app), "Untitled - YaMD");
+        YAMD_CHECK_INT(app.doc.path == NULL, 1);
+        YAMD_CHECK_INT(app.closed_count, before + 1);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REOPEN_CLOSED), 1);
+        file_frame_n(&app, ui, 3);
+        YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# A\n");
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -3674,6 +3928,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-014", "快速打开：模糊匹配评分、Ctrl+P 对话框列出文件、输入过滤、回车/下键打开与 Esc 关闭", 3, case_quick_open },
     { "TC-FILE-015", "命令行启动：存在路径打开、不存在路径新建并保存、--new 跳过会话、--reopen-file 跳过恢复快照", 5, case_command_line_start },
     { "TC-FILE-016", "只读模式：只读文件自动禁用修改命令与输入、导航与选区可用、Ctrl+Alt+R 切换", 3, case_read_only_mode },
+    { "TC-FILE-018", "打开与另存为对话框：Ctrl+O 选文件打开、Esc 取消、Save As 改名保存并更新路径与保存状态", 3, case_open_save_as_dialogs },
+    { "TC-FILE-019", "重新打开已关闭的标签：Ctrl+Shift+T 后进先出重开、丢弃修改后加载磁盘版本、关闭最后标签后仍可重开", 3, case_reopen_closed_tab },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

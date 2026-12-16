@@ -15,6 +15,7 @@
 #include "shell/ui_cui.h"
 
 #define YAMD_APP_MAX_TABS 32
+#define YAMD_APP_MAX_CLOSED 16
 
 /* One open document's state. The active tab's document lives in yamd_app.doc
  * (so every existing command and view keeps its single-document path); an
@@ -101,6 +102,10 @@ typedef struct yamd_app {
     int workspace_check_armed;
     int jump_pending;
     size_t jump_offset;
+    /* Recently closed tab paths for Reopen closed tab (Ctrl+Shift+T, FR-FILE-001):
+     * a stack, newest at closed_count - 1. Only tabs that had a path are kept. */
+    char closed_paths[YAMD_APP_MAX_CLOSED][1024];
+    int closed_count;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -132,6 +137,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui);
 /* Carries out a command. Returns false when the command could not be done,
  * with `app->message` set. */
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
+
+/* Save As: writes the active document to `path` and makes that path the
+ * document's path (title, identity, saved state, recovery snapshot). Returns 1
+ * on success, 0 with `app->message` set. */
+int yamd_app_save_as(yamd_app *app, const char *path);
 
 /* The window title: the file's base name plus the modified mark. */
 const char *yamd_app_title(yamd_app *app);

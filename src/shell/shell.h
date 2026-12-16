@@ -169,6 +169,15 @@ typedef struct yamd_shell {
     int quick_open_focus;
     int quick_open_built;
     char quick_open_root[1024];
+    /* Open and Save As dialogs (FR-FILE-001): CUI's file picker, one per
+     * command. A chosen path is handed to the app as a pending request. */
+    bool open_picker_open;
+    char open_picker_start[1024];
+    bool save_as_picker_open;
+    char save_as_picker_start[1024];
+    char save_as_picker_name[256];
+    int save_as_pending;
+    char save_as_path[1024];
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

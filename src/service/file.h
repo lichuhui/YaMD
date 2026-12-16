@@ -89,6 +89,12 @@ int yamd_file_check_external(const yamd_doc *doc, int *changed);
  * copy" choice: the original file on disk is not touched. */
 int yamd_file_save_copy(yamd_doc *doc, const char *copy_path, char *err, size_t err_cap);
 
+/* Save As: writes the document to `path` atomically, then makes that path the
+ * document's path: the modified flag clears, the file identity is recorded and
+ * the read-only flag reflects the new file. The old file on disk is left as it
+ * was. Returns false and leaves the document unchanged on failure. */
+int yamd_file_save_as(yamd_doc *doc, const char *path, char *err, size_t err_cap);
+
 /* Chooses the first free sibling name like "<stem> (copy).md", "<stem> (copy
  * 2).md" next to `path`. Returns 1 when a name was written, 0 when the path is
  * unusable or the buffer is too small. */

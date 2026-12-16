@@ -15,14 +15,16 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     /* File */
     { YAMD_CMD_NEW, "New", NULL, YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
-    { YAMD_CMD_OPEN, "Open...", NULL, YAMD_CMD_MENU_FILE,
-      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_LATER, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_OPEN, "Open...", "Ctrl+O", YAMD_CMD_MENU_FILE,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_QUICK_OPEN, "Quick open...", "Ctrl+P", YAMD_CMD_MENU_FILE,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_REOPEN_CLOSED, "Reopen closed tab", "Ctrl+Shift+T", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE, "Save", "Ctrl+S", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_PATH, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S", YAMD_CMD_MENU_FILE,
-      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_LATER, YAMD_CMD_CHECK_NONE, 0 },
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_EXIT, "Exit", NULL, YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
@@ -129,6 +131,7 @@ int yamd_cmd_in_context(const yamd_cmd_entry *entry, yamd_cmd_context ctx) {
 int yamd_cmd_modifies(yamd_command id) {
     switch (id) {
     case YAMD_CMD_SAVE:
+    case YAMD_CMD_SAVE_AS:
     case YAMD_CMD_UNDO:
     case YAMD_CMD_REDO:
     case YAMD_CMD_CUT:

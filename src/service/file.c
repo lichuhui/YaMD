@@ -532,6 +532,45 @@ int yamd_file_save_copy(yamd_doc *doc, const char *copy_path, char *err, size_t 
     return ok;
 }
 
+int yamd_file_save_as(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
+    char *copy = NULL;
+    char *payload = NULL;
+    size_t payload_len = 0;
+    int ok = 0;
+
+    if (!doc || !path || !path[0]) {
+        if (err) snprintf(err, err_cap, "no path given");
+        return 0;
+    }
+    copy = (char *)malloc(strlen(path) + 1);
+    if (!copy) {
+        if (err) snprintf(err, err_cap, "out of memory");
+        return 0;
+    }
+    memcpy(copy, path, strlen(path) + 1);
+    if (!build_payload(doc, &payload, &payload_len, err, err_cap)) {
+        free(copy);
+        return 0;
+    }
+    if (write_atomic(copy, payload, payload_len, err, err_cap)) {
+        int64_t mtime = 0;
+        int have_mtime = query_stat(copy, &mtime);
+        int read_only = yamd_file_path_readonly(copy);
+        if (yamd_doc_set_path(doc, copy)) {
+            identity_record(&doc->identity, payload, payload_len, mtime, have_mtime);
+            doc->modified = 0;
+            doc->file_readonly = read_only;
+            doc->readonly_user = 0;
+            ok = 1;
+        } else if (err) {
+            snprintf(err, err_cap, "out of memory");
+        }
+    }
+    free(payload);
+    free(copy);
+    return ok;
+}
+
 int yamd_file_reload(yamd_doc *doc, char *err, size_t err_cap) {
     size_t caret, anchor, len;
     yamd_encoding encoding;
