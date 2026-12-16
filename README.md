@@ -164,7 +164,7 @@ Windows 使用 Ninja 时程序在 `build\bin\yamd.exe`；多配置生成器（�
 - `yamd_tests`（Windows 本地）：241 个用例，15402 个断言（`YAMD_TEST_TIMING=0` 口径；当前共享机同时运行 ASan 24 小时浸泡，未在安静机器上重测含时钟判定的完整计数）；功能与结构断言全部通过，性能判定随负载浮动，`yamd_bench_gate` 同；跨应用剪贴板 TC-SHELL-025 需要本机系统剪贴板可用
 - CommonMark 0.31.2：652/652
 - 文本模糊测试：10,000,000 次随机编辑，消毒器运行无报告
-- 编辑模型模糊测试：1,000,000 次随机按键与命令（seed 20261216，CTest `yamd_wys_fuzz`），每步检查 I1/I3/I5/I8；`yamd_tests` 内另跑 2 万次烟测（`TC-WYS-019-SMOKE`）。24 小时浸泡可一次 `--seconds 86400 --iterations 50000`，也可分批（适合中途关机）：每次运行 `--seconds 10800 --iterations 50000 --state build/soak_wys_state.txt --target 86400`（消毒器下跑 `build-asan` 可执行文件），状态文件累计已完成块种子链/耗时/操作数，关机后重跑同一命令继续，累计满 86400 秒即完成
+- 编辑模型模糊测试：1,000,000 次随机按键与命令（seed 20261216，CTest `yamd_wys_fuzz`），每步检查 I1/I3/I5/I8；`yamd_tests` 内另跑 2 万次烟测（`TC-WYS-019-SMOKE`）。24 小时浸泡可一次 `--seconds 86400 --iterations 50000`，也可分批（适合中途关机）：每次运行 `--seconds 10800 --iterations 50000 --state build/soak_wys_state.txt --target 86400`（消毒器下跑 `build-asan` 可执行文件），状态文件累计已完成块种子链/耗时/操作数，关机后重跑同一命令继续，累计满 86400 秒即完成。也可用 `--shard I/N` 把同一累计浸泡拆到 N 个并行进程（N 个核）：分片 I 用状态文件 `<FILE>.shard<I>` 跑全局种子链的第 I、I+N、I+2N… 块，各自目标为 `target/N`，每批结束读取全部兄弟状态并打印合并耗时/操作数，全部满目标后把合并摘要写入 `<FILE>`（标记 `combined 1`）；例如 8 批并行 3 小时（每片 `--seconds 10800 --state build/soak_wys_state.txt --shard I/8 --target 86400`）即累计 24 小时
 - 覆盖率：`text` 行 98.51% / 分支 91.15%，`model` 行 97.87% / 分支 85.02%，
   Markdown 内核（`md.c` / `md_block.c` / `md_inline.c` / `md_html.c` / `md_ref.c`）行 96.76% / 分支 85.03%
 
