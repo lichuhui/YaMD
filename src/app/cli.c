@@ -6,9 +6,11 @@ const char *yamd_cli_usage(void) {
     return "usage: yamd [options] [file]\n"
            "\n"
            "options:\n"
-           "  --version   print the version and exit\n"
-           "  --help      print this help and exit\n"
-           "  --trace     write one trace line per frame to stdout\n";
+           "  --version      print the version and exit\n"
+           "  --help         print this help and exit\n"
+           "  --trace        write one trace line per frame to stdout\n"
+           "  --new          start a new untitled document (ignore the saved session)\n"
+           "  --reopen-file  reopen the given file from disk (ignore recovery snapshots)\n";
 }
 
 yamd_cli yamd_cli_parse(int argc, char **argv) {
@@ -17,6 +19,8 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
     cli.action = YAMD_CLI_RUN;
     cli.path = NULL;
     cli.trace = 0;
+    cli.new_file = 0;
+    cli.reopen = 0;
     cli.error = NULL;
 
     for (i = 1; i < argc; i++) {
@@ -33,6 +37,14 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
             cli.trace = 1;
             continue;
         }
+        if (strcmp(a, "--new") == 0) {
+            cli.new_file = 1;
+            continue;
+        }
+        if (strcmp(a, "--reopen-file") == 0) {
+            cli.reopen = 1;
+            continue;
+        }
         if (a[0] == '-') {
             cli.action = YAMD_CLI_BAD_ARG;
             cli.error = a;
@@ -44,6 +56,15 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
             return cli;
         }
         cli.path = a;
+    }
+    if (cli.new_file && cli.path) {
+        cli.action = YAMD_CLI_BAD_ARG;
+        cli.error = "--new takes no file";
+        cli.new_file = 0;
+    } else if (cli.reopen && !cli.path) {
+        cli.action = YAMD_CLI_BAD_ARG;
+        cli.error = "--reopen-file requires a file";
+        cli.reopen = 0;
     }
     return cli;
 }

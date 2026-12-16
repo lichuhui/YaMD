@@ -245,6 +245,10 @@ int yamd_file_check_external(const yamd_doc *doc, int *changed) {
 
 /* Shared tail of opening: the document is already UTF-8. */
 static int finish_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
+    int read_only;
+    /* `path` may be doc->path itself (yamd_file_reload): read its attributes
+     * before set_path frees the old string (found by ASan). */
+    read_only = yamd_file_path_readonly(path);
     doc->eol = yamd_text_detect_eol(yamd_doc_text(doc), doc->len);
     /* Opening reads from the top. M0 put the caret at the end so that "open a
      * file, type, save" appended - a scaffold for a canvas with no way to place
@@ -259,6 +263,7 @@ static int finish_open(yamd_doc *doc, const char *path, char *err, size_t err_ca
         return 0;
     }
     doc->modified = 0;
+    doc->file_readonly = read_only;
     return 1;
 }
 
@@ -596,6 +601,23 @@ int yamd_file_copy_path(const char *path, char *out, size_t out_cap) {
         if (!path_exists(out)) return 1;
     }
     return 0;
+}
+
+int yamd_file_path_readonly(const char *path) {
+    if (!path || !path[0]) return 0;
+#if defined(_WIN32)
+    {
+        DWORD attrs = GetFileAttributesA(path);
+        if (attrs == INVALID_FILE_ATTRIBUTES) return 0;
+        return (attrs & FILE_ATTRIBUTE_READONLY) != 0;
+    }
+#else
+    {
+        struct stat st;
+        if (stat(path, &st) != 0) return 0;
+        return (st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) == 0;
+    }
+#endif
 }
 
 const char *yamd_file_base_name(const char *path) {

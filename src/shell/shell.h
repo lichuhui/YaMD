@@ -68,6 +68,7 @@ typedef struct yamd_shell_tab {
 struct yamd_workspace;
 struct yamd_outline_cache;
 struct yamd_search_panel;
+struct yamd_quick_index;
 
 typedef struct yamd_shell {
     yamd_editor_view editor;
@@ -156,6 +157,18 @@ typedef struct yamd_shell {
     char file_open_path[1024];
     size_t file_open_offset;
     int file_open_has_offset;
+    /* Quick open (Ctrl+P, docs/03 §3.7): a modal with a query field and the
+     * fuzzy-matched file list. The index is built when the dialog opens from
+     * the open folder; the selected result is handed to the app through the
+     * same file_open_pending fields as the sidebar. */
+    struct yamd_quick_index *quick_index;
+    bool quick_open_open;
+    char quick_open_query[128];
+    int quick_open_selected;
+    int quick_open_match_count;
+    int quick_open_focus;
+    int quick_open_built;
+    char quick_open_root[1024];
 } yamd_shell;
 
 typedef struct yamd_shell_frame {
@@ -179,5 +192,11 @@ void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts
 /* Builds one frame. Returns the command the user asked for this frame, or
  * YAMD_CMD_NONE. */
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame);
+
+/* Is the command enabled for the given document in this window? The menu
+ * items derive their disabled state from the same rule; tests and the command
+ * layer use this for read-only checks (FR-WYS-019). */
+int yamd_shell_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                               const yamd_doc *doc, yamd_command cmd);
 
 #endif /* YAMD_SHELL_SHELL_H */

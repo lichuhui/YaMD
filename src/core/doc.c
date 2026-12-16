@@ -1065,6 +1065,10 @@ void yamd_doc_to_end(yamd_doc *doc) {
     doc->anchor = doc->len;
 }
 
+int yamd_doc_readonly(const yamd_doc *doc) {
+    return doc && (doc->file_readonly || doc->readonly_user);
+}
+
 int yamd_doc_has_selection(const yamd_doc *doc) { return doc->caret != doc->anchor; }
 
 int yamd_doc_selection(const yamd_doc *doc, size_t *start, size_t *end) {

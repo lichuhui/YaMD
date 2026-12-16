@@ -24,6 +24,7 @@ typedef enum yamd_command {
     YAMD_CMD_NONE = 0,
     YAMD_CMD_NEW,
     YAMD_CMD_OPEN,
+    YAMD_CMD_QUICK_OPEN,
     YAMD_CMD_SAVE,
     YAMD_CMD_SAVE_AS,
     YAMD_CMD_EXIT,
@@ -34,6 +35,7 @@ typedef enum yamd_command {
     YAMD_CMD_PASTE,
     YAMD_CMD_FIND,
     YAMD_CMD_SOURCE_MODE,
+    YAMD_CMD_READ_ONLY,
     YAMD_CMD_SIDEBAR_TOGGLE,
     YAMD_CMD_SIDEBAR_OUTLINE,
     YAMD_CMD_SIDEBAR_FILES,
@@ -109,7 +111,8 @@ typedef enum yamd_cmd_checked {
     YAMD_CMD_CHECK_SIDEBAR_VISIBLE,
     YAMD_CMD_CHECK_SIDEBAR_OUTLINE,
     YAMD_CMD_CHECK_SIDEBAR_FILES,
-    YAMD_CMD_CHECK_SIDEBAR_TREE
+    YAMD_CMD_CHECK_SIDEBAR_TREE,
+    YAMD_CMD_CHECK_READ_ONLY
 } yamd_cmd_checked;
 
 typedef struct yamd_cmd_entry {
@@ -132,5 +135,9 @@ const yamd_cmd_entry *yamd_cmd_find(yamd_command id);
 
 /* Does this row appear in the right-click menu of a block offering `ctx`? */
 int yamd_cmd_in_context(const yamd_cmd_entry *entry, yamd_cmd_context ctx);
+
+/* Does this command change the document's text or write it? These are the rows
+ * disabled while the document is read-only (FR-WYS-019, FR-FILE-010). */
+int yamd_cmd_modifies(yamd_command id);
 
 #endif /* YAMD_CORE_CMD_H */

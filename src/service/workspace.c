@@ -88,6 +88,37 @@ static int glob_match_ci(const char *pattern, const char *name) {
     return *pattern == '\0';
 }
 
+int yamd_workspace_fuzzy_score(const char *query, const char *text) {
+    int qi = 0, qlen, score = 0, last = -1, consecutive = 0, i;
+    int basename_start = 0;
+    if (!query || !text) return -1;
+    qlen = (int)strlen(query);
+    if (qlen == 0) return 0;
+    for (i = 0; text[i]; i++)
+        if (text[i] == '/' || text[i] == '\\') basename_start = i + 1;
+    for (i = 0; text[i] && qi < qlen; i++) {
+        if (ascii_lower((unsigned char)text[i]) != ascii_lower((unsigned char)query[qi]))
+            continue;
+        if (last >= 0) {
+            int gap = i - last - 1;
+            if (gap == 0) {
+                consecutive++;
+                score += 12 + consecutive * 4;
+            } else {
+                consecutive = 0;
+                score += 4 - gap;
+            }
+        } else {
+            score += 8 - i + (i >= basename_start ? 6 : 0);
+        }
+        last = i;
+        qi++;
+    }
+    if (qi < qlen) return -1;
+    score -= (int)strlen(text) / 4;
+    return score > 0 ? score : 1;
+}
+
 int yamd_workspace_is_markdown_name(const char *name) {
     static const char *const k_ext[] = { ".md", ".markdown", ".mdown", ".mkd", ".qmd" };
     size_t len, i;

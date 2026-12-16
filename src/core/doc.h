@@ -46,6 +46,11 @@ typedef struct yamd_doc {
     size_t caret;        /* byte offset; always a character boundary */
     size_t anchor;       /* the other end of the selection; == caret when none */
     int modified;        /* changed since the last save */
+    /* Read-only mode (docs/03 §3.4.2, FR-FILE-010, FR-WYS-019): the file on
+     * disk is not writable (file_readonly), or the user turned the mode on
+     * (readonly_user). Either one disables every edit command and input. */
+    int file_readonly;
+    int readonly_user;
     /* Bumped by every edit, save and undo. A view that re-parses on change
      * compares this number instead of memcmp'ing the buffer: a 10 MB document
      * compared per frame is the whole frame budget spent on "did it change". */
@@ -157,6 +162,10 @@ void yamd_doc_to_end(yamd_doc *doc);
 
 /* True when the selection is non-empty. */
 int yamd_doc_has_selection(const yamd_doc *doc);
+
+/* Is this document read-only right now: the file is not writable or the user
+ * turned read-only mode on? */
+int yamd_doc_readonly(const yamd_doc *doc);
 
 /* The selection in document order: returns 1 with *start < *end, or 0 (and
  * leaves both alone) when there is none. */

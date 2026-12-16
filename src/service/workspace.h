@@ -82,6 +82,11 @@ void yamd_workspace_set_expanded(yamd_workspace *ws, const char *rel, int open);
 /* Non-zero for the Markdown extensions YaMD opens (FR-FILE-021). */
 int yamd_workspace_is_markdown_name(const char *name);
 
+/* Fuzzy match score of `query` against `text` for quick open: case-insensitive
+ * subsequence matching where consecutive and earlier matches score higher.
+ * Returns -1 when `query` does not match; an empty query matches with score 0. */
+int yamd_workspace_fuzzy_score(const char *query, const char *text);
+
 /* Calls `visit` for every Markdown file under `root` (hidden files/folders
  * skipped, names sorted for deterministic order). Returning 0 from `visit`
  * stops the walk. Returns the number of files visited. */

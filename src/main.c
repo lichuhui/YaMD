@@ -79,7 +79,9 @@ int main(int argc, char **argv) {
 
     yamd_trace_enable(cli.trace != 0);
     yamd_app_init(&app);
-    if (!yamd_app_start(&app, cli.path)) {
+    if (!yamd_app_start_mode(&app, cli.path,
+                             cli.new_file ? YAMD_START_NEW
+                                          : (cli.reopen ? YAMD_START_REOPEN : YAMD_START_DEFAULT))) {
         fprintf(stderr, "yamd: %s\n", app.message);
         yamd_app_free(&app);
         return 1;

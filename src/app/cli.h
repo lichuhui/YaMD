@@ -18,6 +18,8 @@ typedef struct yamd_cli {
     yamd_cli_action action;
     const char *path;    /* the file to open, or NULL */
     int trace;           /* --trace: write the frame trace to stdout */
+    int new_file;        /* --new: start a fresh untitled document (no session restore) */
+    int reopen;          /* --reopen-file: with a file, ignore recovery and read it from disk */
     const char *error;   /* for YAMD_CLI_BAD_ARG */
 } yamd_cli;
 

@@ -339,6 +339,25 @@ static void app_tab_slot_reset(yamd_app_tab *t) {
     t->id = id;
 }
 
+/* Same file path for opening de-duplication: separators are treated alike and
+ * Windows paths compare case-insensitively, so a path from the workspace walk
+ * (built from the folder's separator style) still matches the tab opened from
+ * a mixed-separator command line path. */
+static int app_same_path(const char *a, const char *b) {
+    if (!a || !b) return a == b;
+    while (*a && *b) {
+        int ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca == '\\' || ca == '/') ca = '/';
+        if (cb == '\\' || cb == '/') cb = '/';
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
 int yamd_app_open(yamd_app *app, const char *path) {
     char err[256];
     int i, idx;
@@ -348,7 +367,7 @@ int yamd_app_open(yamd_app *app, const char *path) {
     if (path && path[0]) {
         for (i = 0; i < app->tab_count; i++) {
             yamd_doc *d = app_tab_doc(app, i);
-            if (d && d->path && strcmp(d->path, path) == 0)
+            if (d && d->path && app_same_path(d->path, path))
                 return yamd_app_select_tab(app, i);
         }
     }
@@ -794,7 +813,7 @@ static int app_restore_session(yamd_app *app, const yamd_session *sess) {
     return 1;
 }
 
-int yamd_app_start(yamd_app *app, const char *path) {
+int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     char err[256];
     yamd_session sess;
 
@@ -803,6 +822,15 @@ int yamd_app_start(yamd_app *app, const char *path) {
     app_apply_image_settings(app);
     app_refresh_dirs(app);
     app->started = 1;
+    if (mode == YAMD_START_NEW) {
+        /* --new: a fresh untitled document; the saved session and any recovery
+         * draft are left alone. */
+        app->doc.file_readonly = 0;
+        app->doc.readonly_user = 0;
+        app->recovered = 0;
+        yamd_app_title(app);
+        return app_session_mark_clean(app);
+    }
     if (!path) {
         if (app->session_path[0] && yamd_session_read(app->session_path, &sess)) {
             int restored = 0;
@@ -815,12 +843,15 @@ int yamd_app_start(yamd_app *app, const char *path) {
         yamd_app_title(app);
         return app_session_mark_clean(app);
     }
-    if (app_try_recover(app, path)) return app_session_mark_clean(app);
+    if (mode != YAMD_START_REOPEN && app_try_recover(app, path))
+        return app_session_mark_clean(app);
     if (!yamd_file_open(&app->doc, path, err, sizeof err)) {
         /* A path that does not exist starts a new document there: docs/06
          * TC-FILE-015. The path is kept so that Save writes it. */
         if (yamd_doc_set_path(&app->doc, path)) {
-            snprintf(app->message, sizeof app->message, "%s", err);
+            app->doc.file_readonly = 0;
+            app->doc.readonly_user = 0;
+            app->message[0] = '\0';
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
             yamd_app_title(app);
             return app_session_mark_clean(app);
@@ -830,6 +861,10 @@ int yamd_app_start(yamd_app *app, const char *path) {
     }
     yamd_app_title(app);
     return app_session_mark_clean(app);
+}
+
+int yamd_app_start(yamd_app *app, const char *path) {
+    return yamd_app_start_mode(app, path, YAMD_START_DEFAULT);
 }
 
 /* Window placement and sidebar state (docs/04 §4.4.8). A real window updates
@@ -1024,6 +1059,17 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     if (app->shell.render) (void)yamd_doc_view_sync(&app->shell.view, &app->doc);
     switch (ev->kind) {
     case YAMD_UI_EVENT_KEY: {
+        /* Read-only mode keeps navigation and selection; every key that could
+         * edit text is consumed without doing anything (FR-WYS-019). */
+        if (yamd_doc_readonly(&app->doc)) {
+            int nav = ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT ||
+                      ev->key == YAMD_UI_KEY_UP || ev->key == YAMD_UI_KEY_DOWN ||
+                      ev->key == YAMD_UI_KEY_HOME || ev->key == YAMD_UI_KEY_END ||
+                      ev->key == YAMD_UI_KEY_PAGE_UP || ev->key == YAMD_UI_KEY_PAGE_DOWN ||
+                      (ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_A);
+            if (ev->key == YAMD_UI_KEY_TAB) return 0; /* focus navigation */
+            if (!nav) return 1;
+        }
         /* Shift turns every movement into an extension of the selection: the
          * caret moves, the anchor stays. The movement functions below move the
          * caret (and by default drop the selection), so the anchor is saved
@@ -1173,6 +1219,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
         return handled;
     }
     case YAMD_UI_EVENT_TEXT:
+        if (yamd_doc_readonly(&app->doc)) return 1;
         if (yamd_editor_text(&app->doc, ev->text, ev->text_len)) {
             yamd_app_title(app);
             return 1;
@@ -1307,7 +1354,7 @@ static void app_file_timers(yamd_app *app) {
         /* Timed autosave: optional (interval 0 disables), never while showing
          * a recovered draft the user has not decided to save yet. */
         if (app->settings.auto_save_interval > 0 && doc->modified && doc->path &&
-            !t->recovered) {
+            !t->recovered && !yamd_doc_readonly(doc)) {
             int interval = app->settings.auto_save_interval;
             if (app_timer_due(&t->autosave_armed, &t->autosave_next_at, now,
                               (double)interval)) {
@@ -1572,13 +1619,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.file_open_pending = 0;
         app->shell.file_open_has_offset = 0;
         if (path[0]) {
-            int same = app->doc.path && strcmp(app->doc.path, path) == 0;
+            int same = app->doc.path && app_same_path(app->doc.path, path);
             if (!same) {
                 if (!yamd_app_open(app, path)) {
                     yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
                 }
             }
-            if (has_offset && app->doc.path && strcmp(app->doc.path, path) == 0)
+            if (has_offset && app->doc.path && app_same_path(app->doc.path, path))
                 app_apply_jump(app, offset);
         }
     }
@@ -1599,7 +1646,9 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     }
     if (app->shell.task_toggle_pending) {
         app->shell.task_toggle_pending = 0;
-        if (yamd_edit_toggle_task(&app->doc, app->shell.task_toggle_at)) yamd_app_title(app);
+        if (!yamd_doc_readonly(&app->doc) &&
+            yamd_edit_toggle_task(&app->doc, app->shell.task_toggle_at))
+            yamd_app_title(app);
     }
     yamd_ui_dispatch(ui, route_input, app);
     /* After input: an edit made this frame gets its first recovery snapshot in
@@ -1612,8 +1661,33 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     char err[256];
     app->message[0] = '\0';
+    if (yamd_doc_readonly(&app->doc) && yamd_cmd_modifies(cmd)) {
+        snprintf(app->message, sizeof app->message,
+                 "Read-only mode: this command is unavailable");
+        return 0;
+    }
     switch (cmd) {
     case YAMD_CMD_NONE:
+        return 1;
+    case YAMD_CMD_QUICK_OPEN:
+        /* The shell owns the dialog; opening resets the query and asks it to
+         * focus the field and rebuild the file index on the next frame. */
+        if (app->shell.conflict_open || app->shell.close_prompt_open) return 0;
+        app->shell.quick_open_open = true;
+        app->shell.quick_open_query[0] = '\0';
+        app->shell.quick_open_selected = 0;
+        app->shell.quick_open_match_count = 0;
+        app->shell.quick_open_focus = 1;
+        app->shell.quick_open_built = 0;
+        return 1;
+    case YAMD_CMD_READ_ONLY:
+        if (app->doc.file_readonly && !app->doc.readonly_user) {
+            snprintf(app->message, sizeof app->message, "The file is read-only");
+            return 0;
+        }
+        app->doc.readonly_user = !app->doc.readonly_user;
+        snprintf(app->message, sizeof app->message, "Read-only mode %s",
+                 app->doc.readonly_user ? "on" : "off");
         return 1;
     case YAMD_CMD_NEW:
         /* A fresh untitled document: the old bytes and their undo history go.
@@ -1621,6 +1695,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
          * M5. */
         if (!yamd_doc_set_text(&app->doc, "", 0)) return 0;
         if (!yamd_doc_set_path(&app->doc, NULL)) return 0;
+        app->doc.file_readonly = 0;
+        app->doc.readonly_user = 0;
         app_recovery_clear(app, 1);
         app->recovered = 0;
         app->autosave_armed = 0;

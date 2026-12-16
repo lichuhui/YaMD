@@ -111,8 +111,19 @@ void yamd_app_free(yamd_app *app);
  * documents, it just draws surfaces and no glyphs. */
 const char *yamd_app_load_fonts(yamd_app *app);
 
+/* How the application opens: normally (restoring the saved session when no
+ * path is given), as a fresh untitled document (`--new`, skipping the session
+ * and recovery), or reopening a named file from disk (`--reopen-file`,
+ * skipping its recovery snapshot). */
+typedef enum yamd_start_mode {
+    YAMD_START_DEFAULT = 0,
+    YAMD_START_NEW,
+    YAMD_START_REOPEN
+} yamd_start_mode;
+
 /* Loads the file named on the command line, or starts an empty document. */
 int yamd_app_start(yamd_app *app, const char *path);
+int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode);
 
 /* One frame of a real window: builds the shell, applies the keyboard, and
  * returns the command the user chose. */

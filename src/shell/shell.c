@@ -29,8 +29,10 @@
 
 struct yamd_outline_cache;
 struct yamd_search_panel;
+struct yamd_quick_index;
 static void shell_outline_free(yamd_shell *shell);
 static void shell_search_panel_free(yamd_shell *shell);
+static void shell_quick_index_free(yamd_shell *shell);
 
 /* The caret, drawn into the pixels the blocks were painted into. Two points
  * wide at the run's height, in the text colour: a shape the theme decides the
@@ -65,6 +67,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->sidebar_ratio_fallback = 0.25f;
     shell->outline_cache = NULL;
     shell->search_panel = NULL;
+    shell->quick_index = NULL;
+    shell->quick_open_selected = 0;
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -79,6 +83,7 @@ void yamd_shell_free(yamd_shell *shell) {
     if (!shell) return;
     shell_outline_free(shell);
     shell_search_panel_free(shell);
+    shell_quick_index_free(shell);
     /* The view holds a picture in the context it last painted into, so it has
      * to go before the window's context does. */
     yamd_doc_view_free(&shell->view);
@@ -107,6 +112,8 @@ static const struct {
     yamd_shell_command command;
 } k_shortcuts[] = {
     { CUI_MOD_PRIMARY, CUI_KEY_S, YAMD_CMD_SAVE },
+    { CUI_MOD_PRIMARY, CUI_KEY_P, YAMD_CMD_QUICK_OPEN },
+    { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_R, YAMD_CMD_READ_ONLY },
     { CUI_MOD_PRIMARY, CUI_KEY_Z, YAMD_CMD_UNDO },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_Z, YAMD_CMD_REDO },
     { CUI_MOD_PRIMARY, CUI_KEY_Y, YAMD_CMD_REDO },
@@ -190,6 +197,7 @@ static int has_clipboard(const yamd_ui *ui) {
 }
 
 static int cmd_disabled(const yamd_ui *ui, const yamd_doc *doc, const yamd_cmd_entry *entry) {
+    if (yamd_doc_readonly(doc) && yamd_cmd_modifies(entry->id)) return 1;
     switch (entry->avail) {
     case YAMD_CMD_AVAIL_ALWAYS: return 0;
     case YAMD_CMD_AVAIL_PATH: return doc->path == NULL;
@@ -202,7 +210,7 @@ static int cmd_disabled(const yamd_ui *ui, const yamd_doc *doc, const yamd_cmd_e
     }
 }
 
-static int cmd_checked(yamd_shell *shell, const yamd_cmd_entry *entry) {
+static int cmd_checked(yamd_shell *shell, const yamd_doc *doc, const yamd_cmd_entry *entry) {
     switch (entry->checked) {
     case YAMD_CMD_CHECK_SOURCE_MODE: return shell->render == 0;
     case YAMD_CMD_CHECK_DARK_MODE: return shell->dark != 0;
@@ -215,6 +223,8 @@ static int cmd_checked(yamd_shell *shell, const yamd_cmd_entry *entry) {
         return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_FILES;
     case YAMD_CMD_CHECK_SIDEBAR_TREE:
         return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_TREE;
+    case YAMD_CMD_CHECK_READ_ONLY:
+        return yamd_doc_readonly(doc);
     case YAMD_CMD_CHECK_NONE:
     default: return 0;
     }
@@ -229,7 +239,7 @@ static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
     memset(&opts, 0, sizeof opts);
     opts.shortcut = entry->shortcut;
     opts.disabled = cmd_disabled(ui, doc, entry) != 0;
-    opts.checked = cmd_checked(shell, entry) != 0;
+    opts.checked = cmd_checked(shell, doc, entry) != 0;
     return cui_menu_item_ex(ctx, entry->label, &opts) ? 1 : 0;
 }
 
@@ -1035,6 +1045,220 @@ static void build_close_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* ---- quick open (Ctrl+P, docs/03 §3.7, FR-FILE-017) ---------------------- */
+
+typedef struct yamd_quick_item {
+    char *path;
+    char *rel;
+} yamd_quick_item;
+
+typedef struct yamd_quick_index {
+    yamd_quick_item *items;
+    int count;
+    int cap;
+    int *order;      /* matching item indices for the current query, best first */
+    int *scores;
+    int order_cap;
+} yamd_quick_index;
+
+static void shell_quick_index_free(yamd_shell *shell) {
+    int i;
+    yamd_quick_index *qi;
+    if (!shell || !shell->quick_index) return;
+    qi = shell->quick_index;
+    for (i = 0; i < qi->count; i++) {
+        free(qi->items[i].path);
+        free(qi->items[i].rel);
+    }
+    free(qi->items);
+    free(qi->order);
+    free(qi->scores);
+    free(qi);
+    shell->quick_index = NULL;
+}
+
+static int quick_open_visit(void *user, const char *path, const char *rel) {
+    yamd_quick_index *qi = (yamd_quick_index *)user;
+    char *p, *r;
+    if (qi->count >= 10000) return 0;
+    if (qi->count >= qi->cap) {
+        int nc = qi->cap ? qi->cap * 2 : 64;
+        yamd_quick_item *ni = (yamd_quick_item *)realloc(qi->items, sizeof *ni * (size_t)nc);
+        if (!ni) return 1;
+        qi->items = ni;
+        qi->cap = nc;
+    }
+    p = (char *)malloc(strlen(path) + 1);
+    r = (char *)malloc(strlen(rel) + 1);
+    if (!p || !r) {
+        free(p);
+        free(r);
+        return 1;
+    }
+    memcpy(p, path, strlen(path) + 1);
+    memcpy(r, rel, strlen(rel) + 1);
+    qi->items[qi->count].path = p;
+    qi->items[qi->count].rel = r;
+    qi->count++;
+    return 1;
+}
+
+/* Rebuilds the file index from the workspace root (only when the dialog is
+ * opened or the folder changes). */
+static void quick_open_rebuild(yamd_shell *shell, const char *root) {
+    yamd_quick_index *qi;
+    const char *want = root ? root : "";
+    if (shell->quick_index && shell->quick_open_built &&
+        strcmp(shell->quick_open_root, want) == 0)
+        return;
+    shell_quick_index_free(shell);
+    qi = (yamd_quick_index *)calloc(1, sizeof *qi);
+    if (!qi) {
+        shell->quick_open_built = 1;
+        shell->quick_open_root[0] = '\0';
+        shell->quick_open_match_count = 0;
+        return;
+    }
+    shell->quick_index = qi;
+    snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s", want);
+    shell->quick_open_built = 1;
+    if (want[0]) (void)yamd_workspace_walk_markdown(want, quick_open_visit, qi);
+}
+
+/* Filters the index by the query and keeps the matches sorted by score
+ * (stable: equal scores keep the walk's name order). At most 100 are kept. */
+static void quick_open_filter(yamd_shell *shell) {
+    yamd_quick_index *qi = shell->quick_index;
+    int i, n = 0;
+    const int limit = 100;
+    shell->quick_open_match_count = 0;
+    if (!qi) return;
+    if (qi->order_cap < qi->count + 1) {
+        int nc = qi->count + 1;
+        int *no = (int *)realloc(qi->order, sizeof *no * (size_t)nc);
+        int *ns;
+        if (!no) return;
+        qi->order = no;
+        ns = (int *)realloc(qi->scores, sizeof *ns * (size_t)nc);
+        if (!ns) return;
+        qi->scores = ns;
+        qi->order_cap = nc;
+    }
+    for (i = 0; i < qi->count && n < limit; i++) {
+        int sc = yamd_workspace_fuzzy_score(shell->quick_open_query, qi->items[i].rel);
+        int at = n;
+        if (sc < 0) continue;
+        while (at > 0 && qi->scores[at - 1] < sc) {
+            qi->order[at] = qi->order[at - 1];
+            qi->scores[at] = qi->scores[at - 1];
+            at--;
+        }
+        qi->order[at] = i;
+        qi->scores[at] = sc;
+        n++;
+    }
+    shell->quick_open_match_count = n;
+    if (n == 0) shell->quick_open_selected = 0;
+    else if (shell->quick_open_selected >= n) shell->quick_open_selected = n - 1;
+    else if (shell->quick_open_selected < 0) shell->quick_open_selected = 0;
+}
+
+static void quick_open_choose(yamd_shell *shell, const char *path) {
+    if (!path || !path[0]) return;
+    snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", path);
+    shell->file_open_offset = 0;
+    shell->file_open_has_offset = 0;
+    shell->file_open_pending = 1;
+    shell->quick_open_open = false;
+    shell->quick_open_focus = 0;
+}
+
+/* The quick-open modal: a query field and the matched files. The frame calls
+ * this every frame (like the close dialog) so CUI sees the close edge and
+ * returns focus; the index is rebuilt from the folder whenever it opens. */
+static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_input_opts io;
+    cui_box listbox;
+    int input_flags = 0;
+    int rank;
+    char chosen[1024];
+    const char *root = frame->workspace ? frame->workspace->root : "";
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = 520;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Quick Open", &shell->quick_open_open, &opts))
+        return;
+    if (!shell->quick_open_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    quick_open_rebuild(shell, root);
+    if (shell->quick_open_focus) {
+        shell->quick_open_focus = 0;
+        cui_focus_id(ctx, cui_make_id(ctx, "quick-open-input"));
+    }
+    memset(&io, 0, sizeof io);
+    io.placeholder = "Search files";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    input_flags = cui_input_ex(ctx, "quick-open-input", shell->quick_open_query,
+                               sizeof shell->quick_open_query, &io);
+    if (input_flags & CUI_CHANGED) shell->quick_open_selected = 0;
+    quick_open_filter(shell);
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->quick_open_open)
+        shell->quick_open_open = false;
+    if (cui_key_pressed(ctx, CUI_KEY_DOWN) && shell->quick_open_match_count > 0) {
+        shell->quick_open_selected++;
+        if (shell->quick_open_selected >= shell->quick_open_match_count)
+            shell->quick_open_selected = 0;
+    }
+    if (cui_key_pressed(ctx, CUI_KEY_UP) && shell->quick_open_match_count > 0) {
+        shell->quick_open_selected--;
+        if (shell->quick_open_selected < 0)
+            shell->quick_open_selected = shell->quick_open_match_count - 1;
+    }
+    chosen[0] = '\0';
+    if ((input_flags & CUI_SUBMITTED) && shell->quick_open_match_count > 0 &&
+        shell->quick_index) {
+        int item = shell->quick_index->order[shell->quick_open_selected];
+        snprintf(chosen, sizeof chosen, "%s", shell->quick_index->items[item].path);
+    }
+    if (shell->quick_open_match_count == 0) {
+        if (!root[0]) cui_muted(ctx, "No folder open");
+        else if (shell->quick_open_query[0]) cui_muted(ctx, "No matching files");
+        else cui_muted(ctx, "No files in this folder");
+    } else {
+        memset(&listbox, 0, sizeof listbox);
+        listbox.id = "quick-open-list";
+        listbox.width = CUI_FILL;
+        listbox.height = CUI_PX(300);
+        listbox.gap = 2.0f;
+        listbox.scroll_y = true;
+        listbox.clip = true;
+        listbox.pad_y = 2.0f;
+        cui_box_begin(ctx, &listbox);
+        for (rank = 0; rank < shell->quick_open_match_count; rank++) {
+            int item = shell->quick_index->order[rank];
+            const char *rel = shell->quick_index->items[item].rel;
+            char shown[520], label[560];
+            cui_list_item_opts lo;
+            display_sanitize(rel, shown, sizeof shown);
+            if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(file)");
+            snprintf(label, sizeof label, "%s##q%d", shown, rank);
+            memset(&lo, 0, sizeof lo);
+            lo.selected = rank == shell->quick_open_selected;
+            if (cui_list_item_ex(ctx, label, &lo))
+                snprintf(chosen, sizeof chosen, "%s", shell->quick_index->items[item].path);
+        }
+        cui_box_end(ctx);
+    }
+    if (chosen[0]) quick_open_choose(shell, chosen);
+    cui_dialog_end(ctx);
+}
+
 static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *status) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
@@ -1353,13 +1577,25 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         }
     }
     if (shell->conflict_open) build_conflict_dialog(shell, ui);
-    else build_close_dialog(shell, ui);
+    else {
+        build_close_dialog(shell, ui);
+        build_quick_open(shell, ui, frame);
+    }
     build_status_bar(ui, frame->doc, frame->status);
     if (shell->cache_dir_pending) {
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
-    } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open && !shell->close_prompt_open) {
+    } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
+               !shell->close_prompt_open && !shell->quick_open_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;
+}
+
+int yamd_shell_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                               const yamd_doc *doc, yamd_command cmd) {
+    const yamd_cmd_entry *entry = yamd_cmd_find(cmd);
+    (void)shell;
+    if (!entry || !doc) return 0;
+    return !cmd_disabled(ui, doc, entry);
 }

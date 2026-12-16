@@ -148,4 +148,9 @@ void yamd_recovery_snapshot_free(yamd_recovery_snapshot *snap);
 /* The file's base name, for the window title. */
 const char *yamd_file_base_name(const char *path);
 
+/* Is the named file read-only on disk (Windows read-only attribute, POSIX no
+ * write permission bit)? A missing path is not read-only. Used when opening a
+ * file to enter read-only mode automatically (FR-FILE-010). */
+int yamd_file_path_readonly(const char *path);
+
 #endif /* YAMD_SERVICE_FILE_H */

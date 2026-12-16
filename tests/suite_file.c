@@ -28,6 +28,8 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <io.h>
+#include <sys/stat.h>
 #include <sys/utime.h>
 #else
 #include <sys/stat.h>
@@ -965,6 +967,13 @@ static void file_key_mods(yamd_ui *ui, cui_key key, int mods) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_input_key(ctx, key, true, mods);
     cui_input_key(ctx, key, false, mods);
+}
+
+/* A platform releases the modifier after a shortcut (key NONE with mods 0);
+ * the test driver has to send that release too, otherwise the next text typed
+ * into a CUI field is treated as Ctrl+text. */
+static void file_release_mods(yamd_ui *ui) {
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_NONE, false, 0);
 }
 
 static void file_frame_n(yamd_app *app, yamd_ui *ui, int n) {
@@ -3262,6 +3271,376 @@ static void case_search_panel(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- quick open, command line and read-only mode (loops 15–17) ---- */
+
+static void file_chmod_readonly(const char *path, int on) {
+#if defined(_WIN32)
+    int mode = on ? _S_IREAD : (_S_IREAD | _S_IWRITE);
+    YAMD_CHECK(_chmod(path, mode) == 0);
+#else
+    YAMD_CHECK(chmod(path, on ? 0444 : 0644) == 0);
+#endif
+}
+
+/* TC-FILE-014: quick open (Ctrl+P). The fuzzy scorer is checked directly
+ * (subsequence, case folding, missing letters rejected), then the real modal
+ * is driven through the keyboard: Ctrl+P opens it with every Markdown file in
+ * the folder, typing narrows the list, Enter opens the selected file in a new
+ * tab, Esc closes without opening anything, Down moves the selection, and a
+ * click on a result opens that file too. */
+static void case_quick_open(void) {
+    char dir[512], sub[600], alpha[700], notes[700], readme[700], deep[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    cui_ctx *ctx;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    file_mkdir(sub);
+    snprintf(alpha, sizeof alpha, "%s/alpha.md", dir);
+    snprintf(notes, sizeof notes, "%s/notes.md", dir);
+    snprintf(readme, sizeof readme, "%s/readme.md", dir);
+    snprintf(deep, sizeof deep, "%s/sub/deep.md", dir);
+    file_write_text(alpha, "# Alpha\n");
+    file_write_text(notes, "# Notes\n");
+    file_write_text(readme, "# Readme\n");
+    file_write_text(deep, "# Deep\n");
+
+    YAMD_CHECK(yamd_workspace_fuzzy_score("rea", "readme.md") > 0);
+    YAMD_CHECK(yamd_workspace_fuzzy_score("REA", "readme.md") > 0);
+    YAMD_CHECK(yamd_workspace_fuzzy_score("sub/deep", "sub/deep.md") > 0);
+    YAMD_CHECK(yamd_workspace_fuzzy_score("dep", "sub/deep.md") > 0);
+    YAMD_CHECK(yamd_workspace_fuzzy_score("xyz", "readme.md") < 0);
+    YAMD_CHECK_INT(yamd_workspace_fuzzy_score("", "readme.md"), 0);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, alpha), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 3);
+
+    /* Ctrl+P reaches the quick open command through the real accelerator. */
+    file_key_mods(ui, CUI_KEY_P, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_QUICK_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.quick_open_open);
+    YAMD_CHECK_INT(app.shell.quick_open_match_count, 4);
+
+    /* Typing narrows the list to readme.md; Enter opens it in a new tab. */
+    cui_input_text(ctx, "rea");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.quick_open_query, "rea");
+    YAMD_CHECK_INT(app.shell.quick_open_match_count, 1);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.quick_open_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "readme.md - YaMD");
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "readme.md");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Readme\n");
+
+    /* Esc closes the dialog without opening the matched file. */
+    file_key_mods(ui, CUI_KEY_P, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_QUICK_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.quick_open_open);
+    YAMD_CHECK_INT(app.shell.quick_open_match_count, 4);
+    cui_input_text(ctx, "notes");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.quick_open_match_count, 1);
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.quick_open_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_STR(yamd_app_title(&app), "readme.md - YaMD");
+
+    /* Down moves the selection: the empty query lists sub/deep.md first and
+     * alpha.md second, so Down + Enter switches to the existing alpha tab. */
+    file_key_mods(ui, CUI_KEY_P, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_QUICK_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(app.shell.quick_open_selected, 0);
+    file_key(ui, CUI_KEY_DOWN);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.quick_open_selected, 1);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.quick_open_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(yamd_app_title(&app), "alpha.md - YaMD");
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "alpha.md");
+
+    /* A nested path matches too: "sub/deep" opens sub/deep.md in a new tab. */
+    file_key_mods(ui, CUI_KEY_P, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_QUICK_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    cui_input_text(ctx, "sub/deep");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.quick_open_match_count, 1);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.quick_open_open);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_STR(yamd_app_title(&app), "deep.md - YaMD");
+    YAMD_CHECK_STR(yamd_file_base_name(app.doc.path), "deep.md");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Deep\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-015: command-line startup. An existing path opens its file; a path
+ * that does not exist starts a new empty document at that path (saved to it
+ * when the user saves). --new starts a fresh untitled document and skips the
+ * saved session; --reopen-file reads a named file from disk and ignores a
+ * recovery snapshot for it. */
+static void case_command_line_start(void) {
+    char dir[512], cfg[600], rd[700], existing[700], missing[700], re[700], err[256];
+    yamd_app app;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    snprintf(existing, sizeof existing, "%s/existing.md", dir);
+    snprintf(missing, sizeof missing, "%s/missing.md", dir);
+    snprintf(re, sizeof re, "%s/re.md", dir);
+    file_write_text(existing, "hello existing\n");
+    file_write_text(re, "disk version\n");
+
+    /* An existing path opens its file. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, existing), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(app.doc.path, existing);
+    YAMD_CHECK_STR(yamd_app_title(&app), "existing.md - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "hello existing\n");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    yamd_app_free(&app); /* writes the session naming existing.md */
+
+    /* With no path the saved session comes back; --new skips it. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(app.doc.path, existing);
+    yamd_app_free(&app);
+
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start_mode(&app, NULL, YAMD_START_NEW), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK(app.doc.path == NULL);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    YAMD_CHECK_STR(yamd_app_title(&app), "Untitled - YaMD");
+    YAMD_CHECK_INT(app.recovered, 0);
+    yamd_app_free(&app);
+
+    /* A path that does not exist is a new document at that path: nothing is
+     * written until the user saves. */
+    YAMD_CHECK_FALSE(file_exists_path(missing));
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, missing), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(app.doc.path, missing);
+    YAMD_CHECK_STR(yamd_app_title(&app), "missing.md - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_STR(app.message, "");
+    YAMD_CHECK_FALSE(file_exists_path(missing));
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "fresh content\n", 14));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK(file_exists_path(missing));
+    YAMD_CHECK(file_has_text(missing, "fresh content\n"));
+    yamd_app_free(&app);
+
+    /* --reopen-file ignores a recovery snapshot and reads the file on disk. */
+    YAMD_CHECK_INT(yamd_recovery_dir_from_config(cfg, rd, sizeof rd), 1);
+    {
+        yamd_doc draft;
+        yamd_doc_init(&draft);
+        YAMD_CHECK(yamd_doc_set_text(&draft, "recovered draft\n", 16));
+        YAMD_CHECK(yamd_doc_set_path(&draft, re));
+        draft.modified = 1;
+        YAMD_CHECK_INT(yamd_recovery_write(rd, &draft, 1.0, err, sizeof err), 1);
+        yamd_doc_free(&draft);
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, re), 1);
+    YAMD_CHECK_INT(app.recovered, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "recovered draft\n");
+    yamd_app_free(&app);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start_mode(&app, re, YAMD_START_REOPEN), 1);
+    YAMD_CHECK_INT(app.recovered, 0);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "disk version\n");
+    YAMD_CHECK_STR(yamd_app_title(&app), "re.md - YaMD");
+    yamd_app_free(&app);
+
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-016: read-only mode. Opening a file that is read-only on disk puts
+ * the document in read-only mode: Ctrl+B (and every edit command) does
+ * nothing and the menu reports the command unavailable, typing does nothing,
+ * the document stays unmodified and the file unchanged; navigation and
+ * selection still work. The mode cannot be left while the file is read-only.
+ * On a writable document Ctrl+Alt+R turns the mode on (editing is blocked) and
+ * off again (typing works). */
+static void case_read_only_mode(void) {
+    char dir[512], ro[700], rw[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    static const char kRo[] = "# Read only\n\nline two\n";
+    static const char kRw[] = "# Writable\n\nbody\n";
+    size_t ro_len = strlen(kRo);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(ro, sizeof ro, "%s/ro.md", dir);
+    snprintf(rw, sizeof rw, "%s/rw.md", dir);
+    file_write_text(ro, kRo);
+    file_write_text(rw, kRw);
+    file_chmod_readonly(ro, 1);
+    file_chmod_readonly(rw, 0);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, ro), 1);
+    YAMD_CHECK_INT(app.doc.file_readonly, 1);
+    YAMD_CHECK_INT(yamd_doc_readonly(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_app_title(&app), "ro.md - YaMD");
+    {
+        /* Reloading the document passes doc->path back into the open path; the
+         * read-only flag must survive that reload. */
+        char rerr[128];
+        YAMD_CHECK_INT(yamd_file_reload(&app.doc, rerr, sizeof rerr), 1);
+        YAMD_CHECK_INT(app.doc.file_readonly, 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), kRo);
+    }
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        file_chmod_readonly(ro, 0);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+
+    /* Modification commands are unavailable; View toggles stay enabled. */
+    YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_BOLD));
+    YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_HEADING_1));
+    YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_SAVE));
+    YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_UNDO));
+    YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_READ_ONLY));
+    YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_COPY) ||
+               yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_QUICK_OPEN));
+
+    /* Ctrl+B reaches the command but it refuses to run: no markers, no edit. */
+    file_key_mods(ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 0);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kRo);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK(strstr(app.message, "Read-only") != NULL);
+
+    /* Typing and editing keys do nothing; navigation and Ctrl+A still work. */
+    app.doc.caret = app.doc.anchor = 0;
+    yamd_ui_push_text(ui, "X");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kRo);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kRo);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_RIGHT, 0, 0, 0);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+    YAMD_CHECK_INT((int)app.doc.anchor, 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_A, 1, 0, 0);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT((int)app.doc.anchor, 0);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)ro_len);
+    yamd_ui_push_text(ui, "Y");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kRo);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* Ctrl+Alt+R cannot leave read-only mode while the file itself is not
+     * writable; Save refuses and the file is untouched. */
+    file_key_mods(ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_READ_ONLY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 0);
+    YAMD_CHECK_INT(yamd_doc_readonly(&app.doc), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 0);
+    YAMD_CHECK(file_has_text(ro, kRo));
+
+    /* A writable document is editable; Ctrl+Alt+R turns read-only on (typing
+     * and Ctrl+B are blocked) and turns it off again (typing works). */
+    YAMD_CHECK_INT(yamd_app_open(&app, rw), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_doc_readonly(&app.doc), 0);
+    YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_BOLD));
+    file_key_mods(ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_READ_ONLY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(yamd_doc_readonly(&app.doc), 1);
+    YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_BOLD));
+    app.doc.caret = app.doc.anchor = 0;
+    yamd_ui_push_text(ui, "Z");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kRw);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    file_key_mods(ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_READ_ONLY);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(yamd_doc_readonly(&app.doc), 0);
+    YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_BOLD));
+    yamd_ui_push_text(ui, "Z");
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "Z") != NULL);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    file_chmod_readonly(ro, 0);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -3292,6 +3671,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-012b", "文件树变更检查：2 秒内新建文件出现、删除消失、展开状态保持", 3, case_workspace_change_refresh },
     { "TC-FILE-013", "大纲面板：列出全部标题、点击滚动到标题并移动光标、编辑后刷新、源码模式跳转", 3, case_outline_panel },
     { "TC-FILE-017", "搜索面板：跨文件字面搜索、区分大小写/全词选项、数量与截断、点击结果打开文件并定位匹配", 3, case_search_panel },
+    { "TC-FILE-014", "快速打开：模糊匹配评分、Ctrl+P 对话框列出文件、输入过滤、回车/下键打开与 Esc 关闭", 3, case_quick_open },
+    { "TC-FILE-015", "命令行启动：存在路径打开、不存在路径新建并保存、--new 跳过会话、--reopen-file 跳过恢复快照", 5, case_command_line_start },
+    { "TC-FILE-016", "只读模式：只读文件自动禁用修改命令与输入、导航与选区可用、Ctrl+Alt+R 切换", 3, case_read_only_mode },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

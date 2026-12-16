@@ -3200,6 +3200,8 @@ typedef struct wys_snapshot {
     int picker_open;
     char picker_start[512];
     char clipboard[256];
+    int readonly;
+    int quick_open;
     int rc;
 } wys_snapshot;
 
@@ -3224,6 +3226,8 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     snprintf(s->picker_start, sizeof s->picker_start, "%s", app->shell.cache_picker_start);
     clip = yamd_ui_clipboard(ui);
     snprintf(s->clipboard, sizeof s->clipboard, "%s", clip ? clip : "");
+    s->readonly = yamd_doc_readonly(&app->doc);
+    s->quick_open = app->shell.quick_open_open ? 1 : 0;
     s->rc = rc;
 }
 
@@ -3245,6 +3249,8 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->picker_open, b->picker_open);
     YAMD_CHECK_STR(a->picker_start, b->picker_start);
     YAMD_CHECK_STR(a->clipboard, b->clipboard);
+    YAMD_CHECK_INT(a->readonly, b->readonly);
+    YAMD_CHECK_INT(a->quick_open, b->quick_open);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3462,6 +3468,12 @@ static void case_menu_commands(void) {
         case YAMD_CMD_SOURCE_MODE:
             YAMD_CHECK_INT(dapp.shell.render, 0);
             break;
+        case YAMD_CMD_QUICK_OPEN:
+            YAMD_CHECK_INT(dapp.shell.quick_open_open, 1);
+            break;
+        case YAMD_CMD_READ_ONLY:
+            YAMD_CHECK_INT(yamd_doc_readonly(&dapp.doc), 1);
+            break;
         case YAMD_CMD_SIDEBAR_TOGGLE:
             YAMD_CHECK_INT(dapp.sidebar.visible, 1);
             break;
@@ -3518,7 +3530,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 29);
+    YAMD_CHECK_INT(tested, 31);
     YAMD_CHECK_INT(later, 3);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

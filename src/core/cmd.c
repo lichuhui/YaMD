@@ -17,6 +17,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_OPEN, "Open...", NULL, YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_LATER, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_QUICK_OPEN, "Quick open...", "Ctrl+P", YAMD_CMD_MENU_FILE,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE, "Save", "Ctrl+S", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_PATH, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S", YAMD_CMD_MENU_FILE,
@@ -58,6 +60,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SOURCE_MODE, "Source mode", "Ctrl+/", YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SOURCE_MODE, 0 },
+    { YAMD_CMD_READ_ONLY, "Read only mode", "Ctrl+Alt+R", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_READ_ONLY, 0 },
     { YAMD_CMD_TOGGLE_DARK, "Dark mode", NULL, YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_DARK_MODE, 0 },
     { YAMD_CMD_TOGGLE_REMOTE_IMAGES, "Remote images", NULL, YAMD_CMD_MENU_VIEW,
@@ -120,4 +124,29 @@ const yamd_cmd_entry *yamd_cmd_find(yamd_command id) {
 int yamd_cmd_in_context(const yamd_cmd_entry *entry, yamd_cmd_context ctx) {
     if (!entry || !(entry->place & YAMD_CMD_IN_CONTEXT)) return 0;
     return (entry->context & (unsigned)ctx) != 0;
+}
+
+int yamd_cmd_modifies(yamd_command id) {
+    switch (id) {
+    case YAMD_CMD_SAVE:
+    case YAMD_CMD_UNDO:
+    case YAMD_CMD_REDO:
+    case YAMD_CMD_CUT:
+    case YAMD_CMD_PASTE:
+    case YAMD_CMD_BOLD:
+    case YAMD_CMD_ITALIC:
+    case YAMD_CMD_STRIKE:
+    case YAMD_CMD_CODE:
+    case YAMD_CMD_LINK:
+    case YAMD_CMD_PARAGRAPH:
+    case YAMD_CMD_HEADING_1:
+    case YAMD_CMD_HEADING_2:
+    case YAMD_CMD_HEADING_3:
+    case YAMD_CMD_HEADING_4:
+    case YAMD_CMD_HEADING_5:
+    case YAMD_CMD_HEADING_6:
+        return 1;
+    default:
+        return 0;
+    }
 }

@@ -65,6 +65,46 @@ static void case_no_arguments(void) {
     YAMD_CHECK_INT(cli.trace, 0);
 }
 
+static void case_new_flag(void) {
+    const char *argv[] = { "yamd", "--new", NULL };
+    yamd_cli cli = yamd_cli_parse(2, (char **)argv);
+    YAMD_CHECK_INT(cli.action, YAMD_CLI_RUN);
+    YAMD_CHECK_INT(cli.new_file, 1);
+    YAMD_CHECK(cli.path == NULL);
+    /* --new with a file is contradictory: the new document has no path. */
+    {
+        const char *bad[] = { "yamd", "--new", "a.md", NULL };
+        yamd_cli b = yamd_cli_parse(3, (char **)bad);
+        YAMD_CHECK_INT(b.action, YAMD_CLI_BAD_ARG);
+        YAMD_CHECK(strstr(b.error, "--new") != NULL);
+    }
+}
+
+static void case_reopen_flag(void) {
+    const char *argv[] = { "yamd", "--reopen-file", "notes.md", NULL };
+    yamd_cli cli = yamd_cli_parse(3, (char **)argv);
+    YAMD_CHECK_INT(cli.action, YAMD_CLI_RUN);
+    YAMD_CHECK_INT(cli.reopen, 1);
+    YAMD_CHECK_STR(cli.path, "notes.md");
+    YAMD_CHECK_INT(cli.new_file, 0);
+    /* Without a file there is nothing to reopen. */
+    {
+        const char *bad[] = { "yamd", "--reopen-file", NULL };
+        yamd_cli b = yamd_cli_parse(2, (char **)bad);
+        YAMD_CHECK_INT(b.action, YAMD_CLI_BAD_ARG);
+        YAMD_CHECK(strstr(b.error, "--reopen-file") != NULL);
+    }
+    /* Flags can follow the file as well. */
+    {
+        const char *after[] = { "yamd", "--trace", "notes.md", "--reopen-file", NULL };
+        yamd_cli c = yamd_cli_parse(4, (char **)after);
+        YAMD_CHECK_INT(c.action, YAMD_CLI_RUN);
+        YAMD_CHECK_INT(c.trace, 1);
+        YAMD_CHECK_INT(c.reopen, 1);
+        YAMD_CHECK_STR(c.path, "notes.md");
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CLI-001", "版本参数：程序带 --version 启动时输出版本号", 5, case_version },
     { "TC-CLI-002", "版本参数：-v 与 --version 等价", 1, case_version_short },
@@ -73,7 +113,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CLI-005", "追踪开关：--trace 与文件参数同时给出", 1, case_trace_flag },
     { "TC-CLI-006", "未知参数：报告为参数错误并指出是哪一个", 1, case_unknown_argument },
     { "TC-CLI-007", "多个文件：报告为参数错误", 1, case_too_many_files },
-    { "TC-CLI-008", "无参数：打开空白文档", 1, case_no_arguments }
+    { "TC-CLI-008", "无参数：打开空白文档", 1, case_no_arguments },
+    { "TC-CLI-009", "新文档参数：--new 单独有效，与文件路径同用报错", 1, case_new_flag },
+    { "TC-CLI-010", "重开参数：--reopen-file 带文件有效、缺文件报错、可在路径之后", 1, case_reopen_flag }
 };
 
 const yamd_test_suite yamd_suite_cli = { "cli", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };
