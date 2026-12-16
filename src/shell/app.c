@@ -132,6 +132,7 @@ void yamd_app_init(yamd_app *app) {
     app->sidebar.visible = 0;
     app->sidebar.ratio = 0.25f;
     app->sidebar.panel = YAMD_SIDEBAR_OUTLINE;
+    app->sidebar.outline_flat = 0;
     app_refresh_dirs(app);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
@@ -640,6 +641,7 @@ static int app_session_build(yamd_app *app, yamd_session *sess) {
     sess->sidebar.visible = app->sidebar.visible;
     sess->sidebar.ratio = app->sidebar.ratio;
     sess->sidebar.panel = app->sidebar.panel;
+    sess->sidebar.outline_flat = app->sidebar.outline_flat ? 1 : 0;
     return 1;
 }
 
@@ -694,6 +696,7 @@ static uint64_t app_session_signature(yamd_app *app) {
         app_sig_bytes(&h, &rbits, sizeof rbits);
     }
     app_sig_bytes(&h, &app->sidebar.panel, sizeof app->sidebar.panel);
+    app_sig_bytes(&h, &app->sidebar.outline_flat, sizeof app->sidebar.outline_flat);
     return h;
 }
 
@@ -1057,6 +1060,8 @@ static void app_apply_session_layout(yamd_app *app, const yamd_session *sess) {
     app->sidebar.visible = sess->sidebar.visible ? 1 : 0;
     app->sidebar.ratio = sess->sidebar.ratio;
     app->sidebar.panel = sess->sidebar.panel;
+    app->sidebar.outline_flat = sess->sidebar.outline_flat ? 1 : 0;
+    app->shell.outline_flat = app->sidebar.outline_flat;
 }
 
 /* Opens the saved session's tabs, checking each path for a recovery snapshot
@@ -1968,11 +1973,17 @@ static void app_apply_jump(yamd_app *app, size_t offset) {
 /* Drag-reorder of an outline heading (docs/03 §3.4.1, FR-FILE-023): cuts the
  * source range [start, end) and inserts it at `at` as one edit, so undo brings
  * the old order back in a single step. The caret lands on the moved heading. */
-static int app_apply_outline_move(yamd_app *app, size_t start, size_t end, size_t at) {
+static int app_apply_outline_move(yamd_app *app, size_t start, size_t end, size_t at,
+                                  int top_level) {
+    struct chunk {
+        const char *p;
+        size_t n;
+    } chunks[4];
     const char *text;
-    size_t len, lo, hi, n, new_start;
-    char *buf;
-    int ok;
+    size_t len, lo, hi, flen = 0, moved_at = 0, desired = 0, actual = 0, rep_len;
+    size_t cap;
+    char *full;
+    int nch = 0, moved_chunk, k, ok;
 
     if (!app || yamd_doc_readonly(&app->doc)) return 0;
     len = app->doc.len;
@@ -1980,30 +1991,73 @@ static int app_apply_outline_move(yamd_app *app, size_t start, size_t end, size_
     if (at == start || at == end || (at > start && at < end)) return 0;
     text = yamd_doc_text(&app->doc);
     if (!text) return 0;
+
+    /* Raw output is the original with the moved section cut out and inserted:
+     * moving earlier: prefix + [start,end) + [at,start) + suffix;
+     * moving later:   prefix + [end,at) + [start,end) + suffix. */
+    memset(chunks, 0, sizeof chunks);
     if (at <= start) {
         lo = at;
         hi = end;
-        n = end - at;
-        buf = (char *)malloc(n);
-        if (!buf) return 0;
-        memcpy(buf, text + start, end - start);
-        memcpy(buf + (end - start), text + at, start - at);
-        new_start = at;
+        chunks[nch].p = text;          chunks[nch].n = at;           nch++;
+        chunks[nch].p = text + start;  chunks[nch].n = end - start;  nch++;
+        chunks[nch].p = text + at;     chunks[nch].n = start - at;   nch++;
+        chunks[nch].p = text + end;    chunks[nch].n = len - end;    nch++;
+        moved_chunk = 1;
     } else {
         lo = start;
         hi = at;
-        n = at - start;
-        buf = (char *)malloc(n);
-        if (!buf) return 0;
-        memcpy(buf, text + end, at - end);
-        memcpy(buf + (at - end), text + start, end - start);
-        new_start = at - (end - start);
+        chunks[nch].p = text;          chunks[nch].n = start;        nch++;
+        chunks[nch].p = text + end;    chunks[nch].n = at - end;     nch++;
+        chunks[nch].p = text + start;  chunks[nch].n = end - start;  nch++;
+        chunks[nch].p = text + at;     chunks[nch].n = len - at;     nch++;
+        moved_chunk = 2;
     }
-    ok = yamd_doc_replace(&app->doc, lo, hi, buf, n);
-    free(buf);
+    while (desired < len && text[len - 1 - desired] == '\n') desired++;
+    cap = len + (desired > 16 ? desired : 16) + 16;
+    full = (char *)malloc(cap);
+    if (!full) return 0;
+
+    for (k = 0; k < nch; k++) {
+        if (chunks[k].n == 0) continue;
+        if (top_level && flen > 0) {
+            /* Keep a blank line between top-level sections: source formatting
+             * might otherwise leave a heading glued to the previous line. */
+            if (!(flen >= 2 && full[flen - 2] == '\n' && full[flen - 1] == '\n')) {
+                if (full[flen - 1] == '\n') {
+                    full[flen++] = '\n';
+                } else {
+                    full[flen++] = '\n';
+                    full[flen++] = '\n';
+                }
+            }
+        }
+        if (k == moved_chunk) moved_at = flen;
+        memcpy(full + flen, chunks[k].p, chunks[k].n);
+        flen += chunks[k].n;
+    }
+    if (top_level) {
+        /* Keep the document's own trailing newline count (a section moved to
+         * the end may bring the blank line that separated its old neighbour). */
+        while (actual < flen && full[flen - 1 - actual] == '\n') actual++;
+        if (actual > desired) flen -= actual - desired;
+        else if (actual < desired) {
+            while (actual < desired && flen + 1 < cap) {
+                full[flen++] = '\n';
+                actual++;
+            }
+        }
+    }
+    if (flen < lo || flen < lo + (len - hi)) {
+        free(full);
+        return 0;
+    }
+    rep_len = flen - lo - (len - hi);
+    ok = yamd_doc_replace(&app->doc, lo, hi, full + lo, rep_len);
+    free(full);
     if (!ok) return 0;
     yamd_app_title(app);
-    app_apply_jump(app, new_start);
+    app_apply_jump(app, moved_at);
     return 1;
 }
 
@@ -2126,6 +2180,10 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
                 : 0;
         cmd = yamd_shell_build(&app->shell, ui, &frame);
     }
+    /* The Flat checkbox lives in the outline panel; its state belongs to the
+     * sidebar session state (written by the delayed session writer). */
+    if (app->shell.outline_flat != app->sidebar.outline_flat)
+        app->sidebar.outline_flat = app->shell.outline_flat ? 1 : 0;
     if (app->shell.workspace_rescan_request) {
         app->shell.workspace_rescan_request = 0;
         app_workspace_submit_scan(app);
@@ -2210,8 +2268,9 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         size_t start = app->shell.outline_move_start;
         size_t end = app->shell.outline_move_end;
         size_t at = app->shell.outline_move_at;
+        int top_level = app->shell.outline_move_top_level;
         app->shell.outline_move_pending = 0;
-        (void)app_apply_outline_move(app, start, end, at);
+        (void)app_apply_outline_move(app, start, end, at, top_level);
     }
     if (app->shell.outline_jump_pending) {
         size_t offset = app->shell.outline_jump_offset;

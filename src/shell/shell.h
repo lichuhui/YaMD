@@ -47,6 +47,7 @@ typedef struct yamd_sidebar_state {
     int visible;
     float ratio;   /* width as a fraction of the window width, 0..1 */
     int panel;     /* yamd_sidebar_panel */
+    int outline_flat; /* outline panel: flat list instead of the collapsible tree */
 } yamd_sidebar_state;
 
 /* What one frame tells the sidebar builder. `ratio` is borrowed: CUI's split
@@ -156,7 +157,8 @@ typedef struct yamd_shell {
      * index for the active tab; drag-reorder gesture state and the source move
      * request handed to the app after the frame. */
     int outline_flat;
-    unsigned char *outline_collapsed;
+    unsigned long long *outline_collapsed; /* keys of folded headings (stable across edits) */
+    int outline_collapsed_count;
     int outline_collapsed_cap;
     unsigned outline_tab_id;
     int outline_visible;
@@ -169,6 +171,7 @@ typedef struct yamd_shell {
     size_t outline_move_start;
     size_t outline_move_end;
     size_t outline_move_at;
+    int outline_move_top_level;
     int search_files;
     int search_matches;
     int outline_jump_pending;

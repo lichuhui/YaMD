@@ -187,6 +187,7 @@ static int session_encode(const yamd_session *session, unsigned char **out_buf,
     side.ratio = session->sidebar.ratio;
     if (!isfinite(side.ratio) || !(side.ratio > 0.0f) || !(side.ratio < 1.0f))
         side.ratio = 0.25f;
+    side.outline_flat = session->sidebar.outline_flat ? 1 : 0;
     for (i = 0; i < session->tab_count; i++) {
         const char *p = session->tabs[i].path;
         size_t len = p ? strlen(p) : 0;
@@ -227,7 +228,7 @@ static int session_encode(const yamd_session *session, unsigned char **out_buf,
         memcpy(&bits, &side.ratio, sizeof bits);
         put_u32(buf + 56, bits);
     }
-    put_u32(buf + 60, 0u);
+    put_u32(buf + 60, (uint32_t)side.outline_flat);
     at = SESSION_V2_HEADER;
     for (i = 0; i < session->tab_count; i++) {
         const char *p = session->tabs[i].path;
@@ -330,6 +331,7 @@ int yamd_session_read(const char *path, yamd_session *session) {
     out.sidebar.visible = 1;
     out.sidebar.ratio = 0.25f;
     out.sidebar.panel = 0;
+    out.sidebar.outline_flat = 0;
     memset(header, 0, sizeof header);
     f = fopen(path, "rb");
     if (!f) return 0;
@@ -347,7 +349,7 @@ int yamd_session_read(const char *path, yamd_session *session) {
     if (version == 1u) {
         header_size = SESSION_V1_HEADER;
     } else if (version == 2u) {
-        uint32_t win_valid, has_pos, maxed, svis, spanel, ratio_bits;
+        uint32_t win_valid, has_pos, maxed, svis, spanel, ratio_bits, sflat;
         float ratio;
         if (fread(header + SESSION_V1_HEADER, 1, SESSION_V2_HEADER - SESSION_V1_HEADER, f) !=
             SESSION_V2_HEADER - SESSION_V1_HEADER) {
@@ -361,9 +363,10 @@ int yamd_session_read(const char *path, yamd_session *session) {
         svis = get_u32(header + 48);
         spanel = get_u32(header + 52);
         ratio_bits = get_u32(header + 56);
+        sflat = get_u32(header + 60);
         memcpy(&ratio, &ratio_bits, sizeof ratio);
         if (win_valid > 1u || maxed > 1u || has_pos > 1u || svis > 1u || spanel > 3u ||
-            !isfinite(ratio) || !(ratio > 0.0f) || !(ratio < 1.0f)) {
+            sflat > 1u || !isfinite(ratio) || !(ratio > 0.0f) || !(ratio < 1.0f)) {
             fclose(f);
             return 0;
         }
@@ -384,6 +387,7 @@ int yamd_session_read(const char *path, yamd_session *session) {
         out.sidebar.visible = (int)svis;
         out.sidebar.panel = (int)spanel;
         out.sidebar.ratio = ratio;
+        out.sidebar.outline_flat = (int)sflat;
     } else {
         fclose(f);
         return 0;

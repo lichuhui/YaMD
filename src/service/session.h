@@ -19,7 +19,7 @@
  *   48  uint32 sidebar_visible
  *   52  uint32 sidebar_panel         (0..3, YAMD_SIDEBAR_*)
  *   56  uint32 sidebar_ratio         (IEEE-754 float bits, 0..1)
- *   60  uint32 reserved = 0
+ *   60  uint32 outline_flat       (0 tree, 1 flat outline list; 0 in older files)
  *   then, for each tab (document order):
  *   0   uint32 path_len
  *   4   uint32 reserved = 0
@@ -64,6 +64,7 @@ typedef struct yamd_session_sidebar {
     int visible;
     float ratio;
     int panel;
+    int outline_flat; /* 0 collapsible tree, 1 flat outline list */
 } yamd_session_sidebar;
 
 typedef struct yamd_session {

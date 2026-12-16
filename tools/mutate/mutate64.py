@@ -15,7 +15,7 @@ MUTATIONS = [
     (
         "fold_button_does_not_toggle",
         SHELL,
-        "                    outline_set_collapsed(shell, i, !collapsed);\n",
+        "                    outline_set_collapsed(shell, c, i, !collapsed);\n",
         "                    (void)collapsed;\n",
         "TC-FILE-030",
         "pressing the fold control leaves the heading expanded",
@@ -48,8 +48,10 @@ MUTATIONS = [
     (
         "tab_switch_keeps_collapsed",
         SHELL,
-        "            memset(shell->outline_collapsed, 0, (size_t)shell->outline_collapsed_cap);\n",
-        "            (void)shell->outline_collapsed;\n",
+        "        shell->outline_tab_id = frame->active_tab_id;\n"
+        "        outline_collapse_clear(shell);\n",
+        "        shell->outline_tab_id = frame->active_tab_id;\n"
+        "        (void)shell;\n",
         "TC-FILE-030",
         "collapsed flags from one tab hide headings in the next",
     ),
@@ -84,8 +86,8 @@ MUTATIONS = [
     (
         "splice_after_copies_wrong_part",
         APP,
-        "        memcpy(buf, text + end, at - end);\n",
-        "        memcpy(buf, text + start, at - end);\n",
+        "        chunks[nch].p = text + end;    chunks[nch].n = at - end;     nch++;\n",
+        "        chunks[nch].p = text + start;  chunks[nch].n = at - end;     nch++;\n",
         "TC-FILE-030",
         "moving a section later splices the dragged heading bytes instead of the middle",
     ),

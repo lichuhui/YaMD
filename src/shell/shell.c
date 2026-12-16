@@ -11,6 +11,7 @@
 #include <cui/cui.h>
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -466,7 +467,9 @@ static const char *const k_sidebar_titles[4] = {
 typedef struct yamd_outline_item {
     int level;          /* 1..6 */
     size_t offset;      /* source offset to put the caret on and scroll to */
-    size_t start;       /* source offset of the heading block (for section moves) */
+    size_t start;       /* line start of the heading (container marker included) */
+    int top_level;      /* 1: a top-level heading, 0: inside a quote/list/... */
+    uint64_t key;       /* identity of the heading for collapse state */
     char *title;        /* malloc'd visible heading text */
 } yamd_outline_item;
 
@@ -488,11 +491,17 @@ static void outline_cache_clear(yamd_outline_cache *c) {
     memset(c, 0, sizeof *c);
 }
 
-static void shell_outline_free(yamd_shell *shell) {
+static void outline_collapse_clear(yamd_shell *shell) {
     if (!shell) return;
     free(shell->outline_collapsed);
     shell->outline_collapsed = NULL;
+    shell->outline_collapsed_count = 0;
     shell->outline_collapsed_cap = 0;
+}
+
+static void shell_outline_free(yamd_shell *shell) {
+    if (!shell) return;
+    outline_collapse_clear(shell);
     if (!shell->outline_cache) return;
     outline_cache_clear(shell->outline_cache);
     free(shell->outline_cache);
@@ -500,7 +509,7 @@ static void shell_outline_free(yamd_shell *shell) {
 }
 
 static void outline_cache_add(yamd_outline_cache *c, int level, size_t offset, size_t start,
-                              char *title) {
+                              int top_level, char *title) {
     if (!title) return;
     if (c->count >= c->cap) {
         int nc = c->cap ? c->cap * 2 : 16;
@@ -515,6 +524,8 @@ static void outline_cache_add(yamd_outline_cache *c, int level, size_t offset, s
     c->items[c->count].level = level;
     c->items[c->count].offset = offset;
     c->items[c->count].start = start;
+    c->items[c->count].top_level = top_level;
+    c->items[c->count].key = 0;
     c->items[c->count].title = title;
     c->count++;
 }
@@ -566,7 +577,8 @@ static char *outline_heading_title(yamd_md_document *md, yamd_md_node *node) {
     return buf;
 }
 
-static void outline_collect(yamd_outline_cache *c, yamd_md_document *md, yamd_md_node *node) {
+static void outline_collect(yamd_outline_cache *c, yamd_md_document *md, yamd_md_node *node,
+                            int nested) {
     if (!node) return;
     if (node->type == YAMD_MD_HEADING) {
         size_t off = node->start;
@@ -574,14 +586,66 @@ static void outline_collect(yamd_outline_cache *c, yamd_md_document *md, yamd_md
         if (node->content_start > node->start && node->content_start <= node->end)
             off = node->content_start;
         title = outline_heading_title(md, node);
-        outline_cache_add(c, node->level, off, node->start, title);
+        outline_cache_add(c, node->level, off, node->start, nested ? 0 : 1, title);
         return;
     }
     if (node->type == YAMD_MD_BLOCK_QUOTE || node->type == YAMD_MD_LIST ||
         node->type == YAMD_MD_ITEM || node->type == YAMD_MD_FOOTNOTE_DEF) {
         yamd_md_node *ch;
-        for (ch = node->first_child; ch; ch = ch->next) outline_collect(c, md, ch);
+        for (ch = node->first_child; ch; ch = ch->next) outline_collect(c, md, ch, 1);
     }
+}
+
+static uint64_t outline_heading_key(int level, const char *title) {
+    uint64_t h = 1469598103934665603ull;
+    const char *p;
+    h ^= (uint64_t)(unsigned char)level;
+    h *= 1099511628211ull;
+    for (p = title ? title : ""; *p; p++) {
+        h ^= (uint64_t)(unsigned char)*p;
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1;
+}
+
+/* Gives every heading a key of level, text and occurrence (same level and text
+ * headings get successive occurrence numbers), so folding follows a heading
+ * across edits that insert or delete other headings before it. Also moves each
+ * heading's start to its line start so nested headings carry their container
+ * markers (`> `, list markers) when their section source is moved. */
+static void outline_prepare_items(yamd_outline_cache *c, const char *text, size_t len) {
+    struct key_slot {
+        uint64_t base;
+        int count;
+    } *tab = NULL;
+    size_t cap = 1, i;
+    int k;
+
+    for (k = 0; k < c->count; k++) {
+        size_t ls = c->items[k].start;
+        while (ls > 0 && ls <= len && text[ls - 1] != '\n') ls--;
+        c->items[k].start = ls;
+    }
+    while (cap < (size_t)c->count * 2 + 1) cap <<= 1;
+    tab = (struct key_slot *)calloc(cap, sizeof *tab);
+    for (k = 0; k < c->count; k++) {
+        uint64_t base = outline_heading_key(c->items[k].level, c->items[k].title);
+        int occ = 0;
+        if (tab) {
+            size_t idx = (size_t)base & (cap - 1);
+            while (tab[idx].base && tab[idx].base != base) idx = (idx + 1) & (cap - 1);
+            if (!tab[idx].base) {
+                tab[idx].base = base;
+                tab[idx].count = 1;
+            } else {
+                occ = tab[idx].count++;
+            }
+        }
+        c->items[k].key = base + (uint64_t)occ * 0x9E3779B97F4A7C15ull;
+        if (!c->items[k].key) c->items[k].key = 1;
+    }
+    free(tab);
+    (void)i;
 }
 
 /* Builds the heading list of one snapshot: `c` is emptied first and the items
@@ -605,8 +669,9 @@ static void outline_build(yamd_outline_cache *c, const char *text, size_t len) {
     for (i = 0; i < blocks; i++) {
         size_t s = 0, e = 0;
         yamd_md_node *node = yamd_md_block_at(md, i, &s, &e);
-        if (node) outline_collect(c, md, node);
+        if (node) outline_collect(c, md, node, 0);
     }
+    outline_prepare_items(c, text ? text : "", len);
     yamd_md_free(md);
 }
 
@@ -665,8 +730,7 @@ static void ensure_outline(yamd_shell *shell, const yamd_shell_frame *frame) {
     }
     if (shell->outline_tab_id != frame->active_tab_id) {
         shell->outline_tab_id = frame->active_tab_id;
-        if (shell->outline_collapsed && shell->outline_collapsed_cap > 0)
-            memset(shell->outline_collapsed, 0, (size_t)shell->outline_collapsed_cap);
+        outline_collapse_clear(shell);
         shell->outline_drag_press = -1;
         shell->outline_drag_from = -1;
         shell->outline_drag_active = 0;
@@ -815,27 +879,61 @@ static void display_sanitize(const char *src, char *out, size_t cap) {
     out[o] = '\0';
 }
 
-/* Collapsed flags of the outline's headings, keyed by heading index in the
- * cached list, for the active tab. */
-static int outline_is_collapsed(yamd_shell *shell, int index) {
-    return index >= 0 && index < shell->outline_collapsed_cap && shell->outline_collapsed &&
-           shell->outline_collapsed[index] != 0;
+/* Collapsed headings of the active tab: a list of heading keys (level, text
+ * and occurrence), so a fold stays on its heading when headings are inserted or
+ * deleted before it. */
+static int outline_is_collapsed(yamd_shell *shell, const yamd_outline_cache *c, int index) {
+    uint64_t key;
+    int k;
+    if (!shell || !c || index < 0 || index >= c->count) return 0;
+    key = c->items[index].key;
+    for (k = 0; k < shell->outline_collapsed_count; k++)
+        if (shell->outline_collapsed[k] == key) return 1;
+    return 0;
 }
 
-static void outline_set_collapsed(yamd_shell *shell, int index, int on) {
-    if (!shell || index < 0) return;
-    if (index >= shell->outline_collapsed_cap) {
-        int nc = shell->outline_collapsed_cap ? shell->outline_collapsed_cap * 2 : 64;
-        unsigned char *na;
-        while (nc <= index) nc *= 2;
-        na = (unsigned char *)realloc(shell->outline_collapsed, (size_t)nc);
-        if (!na) return;
-        memset(na + shell->outline_collapsed_cap, 0,
-               (size_t)(nc - shell->outline_collapsed_cap));
-        shell->outline_collapsed = na;
-        shell->outline_collapsed_cap = nc;
+static void outline_set_collapsed(yamd_shell *shell, const yamd_outline_cache *c, int index,
+                                  int on) {
+    uint64_t key;
+    int k;
+    if (!shell || !c || index < 0 || index >= c->count) return;
+    key = c->items[index].key;
+    for (k = 0; k < shell->outline_collapsed_count; k++)
+        if (shell->outline_collapsed[k] == key) break;
+    if (on) {
+        if (k < shell->outline_collapsed_count) return;
+        if (shell->outline_collapsed_count >= shell->outline_collapsed_cap) {
+            int nc = shell->outline_collapsed_cap ? shell->outline_collapsed_cap * 2 : 16;
+            unsigned long long *na = (unsigned long long *)realloc(
+                shell->outline_collapsed, sizeof *na * (size_t)nc);
+            if (!na) return;
+            shell->outline_collapsed = na;
+            shell->outline_collapsed_cap = nc;
+        }
+        shell->outline_collapsed[shell->outline_collapsed_count++] = key;
+    } else if (k < shell->outline_collapsed_count) {
+        shell->outline_collapsed[k] =
+            shell->outline_collapsed[--shell->outline_collapsed_count];
     }
-    shell->outline_collapsed[index] = on ? 1 : 0;
+}
+
+/* Drops folded keys whose heading disappeared (deleted or edited text), so the
+ * list does not grow without bound. */
+static void outline_collapse_prune(yamd_shell *shell, const yamd_outline_cache *c) {
+    int w = 0, k, i;
+    if (!shell || !c) return;
+    for (k = 0; k < shell->outline_collapsed_count; k++) {
+        uint64_t key = shell->outline_collapsed[k];
+        int found = 0;
+        for (i = 0; i < c->count; i++) {
+            if (c->items[i].key == key) {
+                found = 1;
+                break;
+            }
+        }
+        if (found) shell->outline_collapsed[w++] = key;
+    }
+    shell->outline_collapsed_count = w;
 }
 
 /* Source end of a heading's section: the start of the next heading at the same
@@ -884,7 +982,8 @@ static void outline_handle_drag(yamd_shell *shell, cui_ctx *ctx,
     if (!down && shell->outline_drag_press >= 0) {
         if (shell->outline_drag_active && shell->outline_drag_from >= 0 && hover_item >= 0 &&
             hover_item != shell->outline_drag_from && c && c->valid &&
-            c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision) {
+            c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision &&
+            c->items[shell->outline_drag_from].top_level == c->items[hover_item].top_level) {
             int from = shell->outline_drag_from;
             size_t len = frame->doc->len;
             size_t a = c->items[from].start;
@@ -896,6 +995,7 @@ static void outline_handle_drag(yamd_shell *shell, cui_ctx *ctx,
                 shell->outline_move_start = a;
                 shell->outline_move_end = b;
                 shell->outline_move_at = p;
+                shell->outline_move_top_level = c->items[from].top_level;
             }
         }
         shell->outline_drag_press = -1;
@@ -957,7 +1057,7 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
 
         if (!show_flat && hide_level > 0 && item->level > hide_level) continue;
         if (!show_flat && hide_level > 0 && item->level <= hide_level) hide_level = 0;
-        if (!show_flat && has_children) collapsed = outline_is_collapsed(shell, i);
+        if (!show_flat && has_children) collapsed = outline_is_collapsed(shell, c, i);
         display_sanitize(title, shown, sizeof shown);
         if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(heading)");
         snprintf(label, sizeof label, "%s##o%d", shown, i);
@@ -978,8 +1078,8 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
                 bo.tooltip = collapsed ? "Expand" : "Collapse";
                 snprintf(flabel, sizeof flabel, "%s###fold%d", collapsed ? "▸" : "▾", i);
                 if (cui_button_ex(ctx, flabel, &bo)) {
-                    outline_set_collapsed(shell, i, !collapsed);
-                    collapsed = outline_is_collapsed(shell, i);
+                    outline_set_collapsed(shell, c, i, !collapsed);
+                    collapsed = outline_is_collapsed(shell, c, i);
                 }
             } else {
                 cui_box spacer;
@@ -1678,6 +1778,7 @@ static void shell_tasks_poll(yamd_shell *shell) {
                     if (shell->outline_cache) {
                         outline_cache_move(shell->outline_cache, job->outline);
                         shell->outline_count = shell->outline_cache->count;
+                        outline_collapse_prune(shell, shell->outline_cache);
                     }
                 }
             }

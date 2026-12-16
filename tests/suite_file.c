@@ -1943,6 +1943,7 @@ static void case_session_restore(void) {
             s.sidebar.visible = 0;
             s.sidebar.ratio = 0.375f;
             s.sidebar.panel = 2;
+            s.sidebar.outline_flat = 1;
             YAMD_CHECK_INT(yamd_session_write(scratch, &s, err, sizeof err), 1);
             YAMD_CHECK_INT(yamd_session_read(scratch, &r), 1);
             YAMD_CHECK_INT(r.tab_count, 2);
@@ -1962,6 +1963,7 @@ static void case_session_restore(void) {
             YAMD_CHECK_INT(r.sidebar.visible, 0);
             YAMD_CHECK_NEAR((double)r.sidebar.ratio, 0.375, 1e-6);
             YAMD_CHECK_INT(r.sidebar.panel, 2);
+            YAMD_CHECK_INT(r.sidebar.outline_flat, 1);
             yamd_session_free(&r);
             yamd_session_free(&s);
 
@@ -2047,6 +2049,7 @@ static void case_session_restore(void) {
                 YAMD_CHECK_INT(r.sidebar.visible, 1);
                 YAMD_CHECK_NEAR((double)r.sidebar.ratio, 0.25, 1e-6);
                 YAMD_CHECK_INT(r.sidebar.panel, 0);
+                YAMD_CHECK_INT(r.sidebar.outline_flat, 0);
                 yamd_session_free(&r);
             }
         }
@@ -2315,7 +2318,9 @@ static void case_session_delayed_write(void) {
      * t=5.1; at t=5.0 the file still holds the previous state. */
     YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
     yamd_app_set_sidebar(&app, 1, 0.4f, YAMD_SIDEBAR_FILES);
+    app.shell.outline_flat = 1;
     file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.sidebar.outline_flat, 1);
     yamd_fixture_clock_advance(1.9);
     file_frame_n(&app, ui, 1); /* t=5.0 */
     memset(&saved, 0, sizeof saved);
@@ -2332,6 +2337,7 @@ static void case_session_delayed_write(void) {
     YAMD_CHECK_INT(saved.sidebar.visible, 1);
     YAMD_CHECK_NEAR((double)saved.sidebar.ratio, 0.4, 1e-6);
     YAMD_CHECK_INT(saved.sidebar.panel, YAMD_SIDEBAR_FILES);
+    YAMD_CHECK_INT(saved.sidebar.outline_flat, 1);
     yamd_session_free(&saved);
 
     /* A final change still inside the delay is written by exit. */
@@ -2344,6 +2350,7 @@ static void case_session_delayed_write(void) {
     memset(&saved, 0, sizeof saved);
     YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
     YAMD_CHECK_INT(saved.sidebar.panel, YAMD_SIDEBAR_SEARCH);
+    YAMD_CHECK_INT(saved.sidebar.outline_flat, 1);
     yamd_session_free(&saved);
 
     /* A fresh start restores the tabs, active tab, window placement and
@@ -2368,7 +2375,9 @@ static void case_session_delayed_write(void) {
         YAMD_CHECK_INT(side->visible, 1);
         YAMD_CHECK_NEAR((double)side->ratio, 0.4, 1e-6);
         YAMD_CHECK_INT(side->panel, YAMD_SIDEBAR_SEARCH);
+        YAMD_CHECK_INT(side->outline_flat, 1);
     }
+    YAMD_CHECK_INT(app.shell.outline_flat, 1);
     yamd_app_free(&app);
     yamd_test_temp_cleanup(dir);
 }
@@ -5394,12 +5403,14 @@ static void outline_drag_row(yamd_app *app, yamd_ui *ui, const char *from_label,
  * undoable edit and places the caret on the moved heading; dropping after
  * another places it after that section; readonly documents refuse the move. */
 static void case_outline_collapse_flat_drag(void) {
-    char dir[512], a[700], b[700], c[700];
+    char dir[512], a[700], b[700], c[700], d[700], e[700];
     const char *orig = "# Alpha\n\nalpha body line\n\n## Beta\n\nbeta body line\n\n"
                        "### Gamma\n\ngamma body line\n\n## Delta\n\ndelta body line\n\n"
                        "# Omega\n\nomega body line\n";
-    const char *expected_cb = "# A\n\na body\n\n## C\n\nc body\n## B\n\nb body\n\n";
+    const char *expected_cb = "# A\n\na body\n\n## C\n\nc body\n\n## B\n\nb body\n";
     const char *orig_c = "# A\n\na body\n\n## B\n\nb body\n\n## C\n\nc body\n";
+    const char *orig_q = "> # Quote A\n>\n> body a\n>\n> ## Quote B\n>\n> body b\n>\n";
+    const char *expected_q = "> ## Quote B\n>\n> body b\n>\n> # Quote A\n>\n> body a\n>\n";
     yamd_app app;
     yamd_ui *ui;
     cui_rect r;
@@ -5409,9 +5420,14 @@ static void case_outline_collapse_flat_drag(void) {
     snprintf(a, sizeof a, "%s/a.md", dir);
     snprintf(b, sizeof b, "%s/b.md", dir);
     snprintf(c, sizeof c, "%s/c.md", dir);
+    snprintf(d, sizeof d, "%s/d.md", dir);
+    snprintf(e, sizeof e, "%s/e.md", dir);
     file_write_text(a, orig);
-    file_write_text(b, "# A2\n\n## B2\n\n### C2\n");
+    file_write_text(b, "# Alpha\n\n## Beta\n\n### Gamma\n");
     file_write_text(c, orig_c);
+    file_write_text(d, "# One\n\nbody\n\n## Two\n\ntwo body\n\n### Three\n\nthree\n\n"
+                      "## Four\n\nfour\n");
+    file_write_text(e, orig_q);
 
     yamd_app_init(&app);
     app.settings_path[0] = '\0';
@@ -5482,8 +5498,8 @@ static void case_outline_collapse_flat_drag(void) {
     file_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(app.shell.outline_visible, 6);
 
-    /* Switching tabs clears the collapsed flags: b's B2 (index 1, same index
-     * that was folded in a) is expanded, all three headings visible. */
+    /* Switching tabs clears the collapsed flags: b has the same titles as a
+     * (Beta was just folded there), so only the reset keeps all three visible. */
     r = outline_fold_rect(ui, 1);
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -5546,6 +5562,49 @@ static void case_outline_collapse_flat_drag(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_READ_ONLY), 1);
     file_frame(&app, ui);
     YAMD_CHECK_INT(app.doc.readonly_user, 0);
+
+    /* Collapse state follows its heading when another heading is inserted
+     * before it: Two moves from index 1 to 2 and stays folded (Three hidden). */
+    YAMD_CHECK_INT(yamd_app_open(&app, d), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 4);
+    r = outline_fold_rect(ui, 1);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 3);
+    app.doc.caret = 0;
+    app.doc.anchor = 0;
+    {
+        const char *ins = "# Zero\n\nzero body\n\n";
+        YAMD_CHECK(yamd_doc_insert(&app.doc, ins, strlen(ins)));
+    }
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 5);
+    YAMD_CHECK_INT(app.shell.outline_visible, 4); /* Zero, One, Two, Four */
+    r = outline_fold_rect(ui, 2);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 5);
+
+    /* A heading nested in a block quote drags with its container marker: both
+     * sections keep their `> ` prefixes and the quoted order swaps exactly. */
+    YAMD_CHECK_INT(yamd_app_open(&app, e), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 2);
+    outline_drag_row(&app, ui, "Quote B##o1", "Quote A##o0", 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), expected_q);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_INT((int)app.doc.caret, 0);
+    YAMD_CHECK_INT(app.shell.outline_count, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_q);
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
