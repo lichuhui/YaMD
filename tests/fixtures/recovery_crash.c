@@ -49,8 +49,9 @@ int main(int argc, char **argv) {
     yamd_ui_begin(ui, 1.0f / 60.0f);
     (void)yamd_app_frame(&app, ui);
     yamd_ui_end(ui);
-    /* Forced termination: no app_free, no UI destroy, no flush at exit. The
-     * recovery snapshot was written synchronously inside the frame above. */
+    /* Wait for the background snapshot from the frame above to land, then
+     * terminate without app_free, UI destroy or any clean-up. */
+    (void)yamd_app_flush_recovery_writes(&app);
     (void)err;
     _exit(77);
 }

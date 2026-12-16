@@ -116,6 +116,7 @@ typedef struct yamd_app {
     int (*reveal_fn)(void *user, const char *path, char *err, size_t err_cap);
     void *reveal_user;
     char trash_dir[1024];
+    struct yamd_recovery_writer *recovery_writer; /* background snapshots (NFR-PERF-034) */
     struct {
         int valid;
         int kind;      /* yamd_fsop_kind of the last reversible operation */
@@ -201,6 +202,11 @@ const yamd_sidebar_state *yamd_app_sidebar(const yamd_app *app);
 /* Waits for queued background session writes to finish. Returns 1 when the
  * last write succeeded (or there was nothing to write), 0 on failure. */
 int yamd_app_flush_session_writes(yamd_app *app);
+
+/* Waits for queued background recovery snapshots to finish (NFR-PERF-034):
+ * app_free calls it, tests and the crash fixture call it before checking or
+ * dying. Returns 1 when the last write succeeded (or there was none). */
+int yamd_app_flush_recovery_writes(yamd_app *app);
 
 /* Replaces the launcher used by New Window (FR-FILE-016 / FR-FILE-012 "Open in
  * new window"): `fn` starts the new window process (opening `path` when it is

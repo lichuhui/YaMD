@@ -265,6 +265,12 @@ add_executable(yamd_edit_bench tools/bench/edit.c)
 target_link_libraries(yamd_edit_bench PRIVATE yamd_shell)
 yamd_set_warnings(yamd_edit_bench)
 
+# NFR-PERF-034: recovery snapshot serialization (UI thread) and the background
+# writer's atomic write time.
+add_executable(yamd_recovery_bench tools/bench/recovery.c)
+target_link_libraries(yamd_recovery_bench PRIVATE yamd_core)
+yamd_set_warnings(yamd_recovery_bench)
+
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.
 add_executable(yamd_verify tools/verify/verify.c)

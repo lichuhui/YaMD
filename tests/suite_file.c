@@ -17,6 +17,7 @@
 #include "service/session.h"
 #include "service/workspace.h"
 #include "shell/app.h"
+#include "support/clock.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -1274,18 +1275,21 @@ static void case_recovery_snapshot(void) {
         YAMD_CHECK_FALSE(yamd_recovery_find(recdir, path, &(yamd_recovery_snapshot){0}));
         yamd_doc_to_end(&app.doc);
         YAMD_CHECK(yamd_doc_insert(&app.doc, "A", 1));
-        file_frame(&app, ui); /* first dirty frame writes at once */
+        file_frame(&app, ui); /* first dirty frame schedules the snapshot */
+        YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
         YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
         YAMD_CHECK_STR(snap_text, "one\r\ntwo\r\nA");
         /* More edits inside the 10 s window are not snapshotted yet. */
         YAMD_CHECK(yamd_doc_insert(&app.doc, "B", 1));
         yamd_fixture_clock_advance(5.0);
         file_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
         YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
         YAMD_CHECK_STR(snap_text, "one\r\ntwo\r\nA");
         /* Crossing the 10 s boundary refreshes it with the latest buffer. */
         yamd_fixture_clock_advance(5.1);
         file_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
         YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
         YAMD_CHECK_STR(snap_text, "one\r\ntwo\r\nAB");
     }
@@ -1355,6 +1359,7 @@ static void case_recovery_snapshot(void) {
             file_frame(&app, ui);
             YAMD_CHECK(yamd_doc_insert(&app.doc, "untitled draft", 14));
             file_frame(&app, ui);
+            YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
             YAMD_CHECK(file_snapshot_text(urecdir, "", snap_text, sizeof snap_text));
             YAMD_CHECK_STR(snap_text, "untitled draft");
         }
@@ -1408,6 +1413,7 @@ static void case_autosave_interval(void) {
         file_frame(&app, ui); /* dirty at t = 0: snapshot now, autosave at t = 4 */
         YAMD_CHECK_INT(app.doc.modified, 1);
         YAMD_CHECK(file_has_text(path, "base\n"));
+        YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
         YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
         YAMD_CHECK_STR(snap_text, "base\n EDIT");
 
@@ -4529,6 +4535,143 @@ static void case_new_tab_command(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-024: the recovery snapshot writer (NFR-PERF-034). Snapshots are
+ * serialized in the frame and written by one worker thread: two dirty tabs
+ * queue two independent snapshots that land with one flush, a removal waits
+ * for the queue then removes the file, and the UI-thread serialization of a
+ * D-M-sized (1 MB) document stays within the 2 ms budget. */
+static void case_recovery_writer(void) {
+    char dir[512], cfg[600], a[700], b[700], recdir[700], snap_text[512];
+    char out[800];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_doc doc;
+    unsigned char *payload = NULL;
+    size_t payload_len = 0, len = 0;
+    yamd_recovery_snapshot snap;
+    double samples[21];
+    int i, j;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    YAMD_CHECK_INT(yamd_recovery_dir_from_config(cfg, recdir, sizeof recdir), 1);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    file_write_text(a, "# A\n");
+    file_write_text(b, "# B\n");
+
+    /* Serialization and payload path: the bytes decode back identically. */
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "serialize me\n", 13), 1);
+    YAMD_CHECK_INT(yamd_doc_set_path(&doc, a), 1);
+    YAMD_CHECK_INT(yamd_recovery_serialize(&doc, 12.5, &payload, &payload_len, out, sizeof out), 1);
+    YAMD_CHECK(payload != NULL && payload_len > 13 + 64);
+    YAMD_CHECK_INT(yamd_recovery_file_path(recdir, a, out, sizeof out), 1);
+    YAMD_CHECK(strstr(out, ".snap") != NULL);
+    YAMD_CHECK_INT(yamd_recovery_file_path("", a, out, sizeof out), 0);
+    free(payload);
+    payload = NULL;
+    yamd_doc_free(&doc);
+
+    /* Two dirty tabs: both snapshots are queued by their frames. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_fixture_clock_install();
+    file_frame(&app, ui);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT-A", 6));
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame(&app, ui);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT-B", 6));
+    file_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
+    YAMD_CHECK(file_snapshot_text(recdir, a, snap_text, sizeof snap_text));
+    YAMD_CHECK(strstr(snap_text, "EDIT-A") != NULL);
+    YAMD_CHECK(file_snapshot_text(recdir, b, snap_text, sizeof snap_text));
+    YAMD_CHECK(strstr(snap_text, "EDIT-B") != NULL);
+    yamd_fixture_clock_uninstall();
+
+    /* Saving while a snapshot is still queued: the removal waits for the
+     * queued write first, so no late write can recreate the snapshot. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "X", 1));
+    file_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK(file_has_text(b, "# B\nEDIT-BX"));
+    YAMD_CHECK_FALSE(file_snapshot_text(recdir, b, snap_text, sizeof snap_text));
+    YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
+    YAMD_CHECK_FALSE(file_snapshot_text(recdir, b, snap_text, sizeof snap_text));
+
+    /* A writer removal waits for queued writes and then deletes the file. */
+    memset(&snap, 0, sizeof snap);
+    YAMD_CHECK_INT(yamd_recovery_find(recdir, a, &snap), 1);
+    yamd_recovery_snapshot_free(&snap);
+    YAMD_CHECK_INT(yamd_recovery_file_path(recdir, a, out, sizeof out), 1);
+    {
+        yamd_recovery_writer *w = yamd_recovery_writer_new();
+        YAMD_CHECK(w != NULL);
+        if (w) {
+            unsigned char *data = (unsigned char *)malloc(4);
+            YAMD_CHECK(data != NULL);
+            if (data) {
+                memcpy(data, "abc\n", 4);
+                YAMD_CHECK_INT(yamd_recovery_writer_submit(w, out, data, 4, snap_text,
+                                                           sizeof snap_text), 1);
+                YAMD_CHECK_INT(yamd_recovery_writer_remove(w, out, snap_text, sizeof snap_text), 1);
+                YAMD_CHECK_FALSE(file_exists_path(out));
+            }
+            yamd_recovery_writer_free(w);
+        }
+    }
+
+    /* D-M-sized serialization stays under the 2 ms UI budget (median of 21
+     * runs; gated like the other timing tests). */
+    {
+        size_t big_len = 1024u * 1024u;
+        char *big = (char *)malloc(big_len + 1);
+        YAMD_CHECK(big != NULL);
+        if (big) {
+            for (i = 0; (size_t)i < big_len; i++) big[i] = (i % 79 == 78) ? '\n' : 'a';
+            yamd_doc_init(&doc);
+            YAMD_CHECK_INT(yamd_doc_set_text(&doc, big, big_len), 1);
+            YAMD_CHECK(yamd_doc_text(&doc) != NULL); /* warm the text cache */
+            for (i = 0; i < 21; i++) {
+                double t0 = yamd_clock_system();
+                unsigned char *d2 = NULL;
+                YAMD_CHECK_INT(yamd_recovery_serialize(&doc, 1.0, &d2, &payload_len, out,
+                                                       sizeof out), 1);
+                samples[i] = (yamd_clock_system() - t0) * 1000.0;
+                free(d2);
+            }
+            yamd_doc_free(&doc);
+            for (i = 1; i < 21; i++) {
+                double v = samples[i];
+                for (j = i; j > 0 && samples[j - 1] > v; j--) samples[j] = samples[j - 1];
+                samples[j] = v;
+            }
+            {
+                const char *timing = getenv("YAMD_TEST_TIMING");
+                if (!timing || strcmp(timing, "0") != 0) YAMD_CHECK(samples[10] <= 2.0);
+            }
+            free(big);
+        }
+    }
+    (void)len;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -4568,6 +4711,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-021", "文件树操作：新建文件/文件夹、重命名、复制、移到废纸篓、复制路径、文件管理器显示、在新窗口打开与撤销最后一次操作", 3, case_file_tree_operations },
     { "TC-FILE-022", "文件选择器：Open 的 All files 切换可打开非 Markdown 文件；Save As 覆盖需二次确认（Replace），Esc 取消不写", 3, case_file_dialog_extras },
     { "TC-FILE-023", "新建与新建标签页：Ctrl+N / Ctrl+Alt+T 新建未命名标签并保留原标签内容", 3, case_new_tab_command },
+    { "TC-FILE-024", "恢复快照后台写线程：多标签快照排队落盘与移除、1 MB 序列化 UI 耗时中位 ≤2 ms", 5, case_recovery_writer },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

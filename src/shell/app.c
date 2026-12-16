@@ -33,6 +33,20 @@ static void app_refresh_dirs(yamd_app *app) {
                                             sizeof app->trash_dir);
 }
 
+/* Removes a snapshot through the background writer when one exists: queued
+ * writes finish first so a late write cannot recreate a snapshot that a save
+ * just cleared. Falls back to the synchronous removal before any writer. */
+static void app_snapshot_remove(yamd_app *app, const char *dir, const char *key) {
+    char file[1200], err[256];
+    if (!app || !dir || !dir[0]) return;
+    if (app->recovery_writer && yamd_recovery_file_path(dir, key, file, sizeof file)) {
+        if (!yamd_recovery_writer_remove(app->recovery_writer, file, err, sizeof err))
+            yamd_log_write(YAMD_LOG_WARN, "recovery snapshot: %s", err);
+        return;
+    }
+    (void)yamd_recovery_remove(dir, key);
+}
+
 /* The document a tab index names: the active one lives in app->doc, the
  * inactive ones in their slot. */
 static yamd_doc *app_tab_doc(yamd_app *app, int index) {
@@ -117,6 +131,8 @@ void yamd_app_init(yamd_app *app) {
 void yamd_app_free(yamd_app *app) {
     int i;
     if (!app) return;
+    /* Let queued snapshots land before the cleanup below inspects them. */
+    (void)yamd_app_flush_recovery_writes(app);
     if (app->started && app->session_path[0]) (void)yamd_app_save_session(app);
     if (app->session_writer) {
         yamd_session_writer_free(app->session_writer);
@@ -131,8 +147,12 @@ void yamd_app_free(yamd_app *app) {
             yamd_doc *doc = app_tab_doc(app, i);
             if (!doc) continue;
             if (app->tabs[i].snapshot_active && !doc->modified)
-                (void)yamd_recovery_remove(app->recovery_dir, app->tabs[i].recovery_key);
+                app_snapshot_remove(app, app->recovery_dir, app->tabs[i].recovery_key);
         }
+    }
+    if (app->recovery_writer) {
+        yamd_recovery_writer_free(app->recovery_writer);
+        app->recovery_writer = NULL;
     }
     /* The shell's view holds a picture in the window's context: free it while
      * the context is still alive. */
@@ -199,7 +219,7 @@ static void app_apply_image_settings(yamd_app *app) {
  * and forgets the schedule for the current dirty episode. */
 static void app_recovery_clear(yamd_app *app, int remove_file) {
     if (remove_file && app->snapshot_active && app->recovery_dir[0])
-        (void)yamd_recovery_remove(app->recovery_dir, app->recovery_key);
+        app_snapshot_remove(app, app->recovery_dir, app->recovery_key);
     app->snapshot_active = 0;
     app->snapshot_armed = 0;
 }
@@ -429,7 +449,7 @@ static void app_remove_inactive_tab(yamd_app *app, int index) {
 
     if (t->doc.path && t->doc.path[0]) app_record_closed(app, t->doc.path);
     if (t->snapshot_active && app->recovery_dir[0])
-        (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+        app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
     yamd_doc_free(&t->doc);
     for (i = index; i + 1 < app->tab_count; i++) app->tabs[i] = app->tabs[i + 1];
     app->tab_count--;
@@ -453,7 +473,7 @@ static void app_close_tab_now(yamd_app *app, int index) {
         unsigned id = t->id;
 
         if (t->snapshot_active && app->recovery_dir[0])
-            (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+            app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
         if (app->doc.path && app->doc.path[0]) app_record_closed(app, app->doc.path);
         yamd_doc_free(&app->doc);
         yamd_doc_init(&app->doc);
@@ -523,7 +543,7 @@ static int app_save_tab_for_close(yamd_app *app, int index) {
         return 0;
     }
     if (t->snapshot_active && app->recovery_dir[0])
-        (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+        app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
     t->snapshot_active = 0;
     t->snapshot_armed = 0;
     t->autosave_armed = 0;
@@ -946,6 +966,19 @@ int yamd_app_fs_undo(yamd_app *app) {
     app_workspace_after_op(app);
     snprintf(app->message, sizeof app->message, "Undid last file operation");
     return 1;
+}
+
+/* Waits for queued background recovery snapshots (NFR-PERF-034). Called by
+ * app_free and exposed for tests and the crash fixture. Returns 1 when the
+ * last write succeeded (or there was nothing to write). */
+int yamd_app_flush_recovery_writes(yamd_app *app) {
+    char err[256];
+    int ok;
+    if (!app || !app->recovery_writer) return 1;
+    ok = yamd_recovery_writer_flush(app->recovery_writer);
+    if (yamd_recovery_writer_take_error(app->recovery_writer, err, sizeof err))
+        yamd_log_write(YAMD_LOG_WARN, "recovery snapshot: %s", err);
+    return ok;
 }
 
 int yamd_app_flush_session_writes(yamd_app *app) {
@@ -1580,7 +1613,7 @@ static void app_poll_external(yamd_app *app) {
             continue;
         }
         if (t->snapshot_active && app->recovery_dir[0])
-            (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+            app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
         t->snapshot_active = 0;
         t->snapshot_armed = 0;
         t->autosave_armed = 0;
@@ -1610,6 +1643,39 @@ static int app_timer_due(int *armed, double *next_at, double now, double delay) 
     return 1;
 }
 
+/* Schedules a snapshot on the background writer (NFR-PERF-034): the frame
+ * only serializes the bytes; the worker creates the directory, writes the temp
+ * file, flushes it and replaces the snapshot. Without a writer thread the old
+ * synchronous write is the fallback. */
+static int app_snapshot_submit(yamd_app *app, yamd_doc *doc, double now, char *err,
+                               size_t err_cap) {
+    unsigned char *data = NULL;
+    size_t len = 0;
+    char file[1200];
+
+    if (!app->recovery_dir[0]) {
+        if (err) snprintf(err, err_cap, "no recovery directory");
+        return 0;
+    }
+    if (!yamd_recovery_serialize(doc, now, &data, &len, err, err_cap)) return 0;
+    if (!yamd_recovery_file_path(app->recovery_dir, doc->path ? doc->path : "", file,
+                                 sizeof file)) {
+        free(data);
+        if (err) snprintf(err, err_cap, "recovery path is too long");
+        return 0;
+    }
+    if (!app->recovery_writer) app->recovery_writer = yamd_recovery_writer_new();
+    if (!app->recovery_writer) {
+        free(data);
+        return yamd_recovery_write(app->recovery_dir, doc, now, err, err_cap);
+    }
+    if (!yamd_recovery_writer_submit(app->recovery_writer, file, data, len, err, err_cap)) {
+        free(data);
+        return 0;
+    }
+    return 1;
+}
+
 static void app_file_timers(yamd_app *app) {
     double now = yamd_clock_now();
     char err[256];
@@ -1628,7 +1694,7 @@ static void app_file_timers(yamd_app *app) {
                 t->snapshot_next_at = now;
             }
             if (now >= t->snapshot_next_at) {
-                if (yamd_recovery_write(app->recovery_dir, doc, now, err, sizeof err)) {
+                if (app_snapshot_submit(app, doc, now, err, sizeof err)) {
                     t->snapshot_active = 1;
                     snprintf(t->recovery_key, sizeof t->recovery_key, "%s",
                              doc->path ? doc->path : "");
@@ -1650,7 +1716,7 @@ static void app_file_timers(yamd_app *app) {
                               (double)interval)) {
                 if (yamd_file_save(doc, err, sizeof err)) {
                     if (t->snapshot_active && app->recovery_dir[0])
-                        (void)yamd_recovery_remove(app->recovery_dir, t->recovery_key);
+                        app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
                     t->snapshot_active = 0;
                     t->snapshot_armed = 0;
                     t->autosave_armed = 0;
@@ -1984,7 +2050,7 @@ int yamd_app_save_as(yamd_app *app, const char *path) {
         return 0;
     }
     if (app->snapshot_active && app->recovery_dir[0])
-        (void)yamd_recovery_remove(app->recovery_dir, old_key);
+        app_snapshot_remove(app, app->recovery_dir, old_key);
     app->snapshot_active = 0;
     app->snapshot_armed = 0;
     app->autosave_armed = 0;

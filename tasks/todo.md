@@ -2201,3 +2201,18 @@ sanitizer + 两个 bench 任务）：
 - **“第一次 Esc 离开输入框，第二次关闭对话框”**：CUI 文本输入聚焦时 `edit_prev` 为真，模态 Esc 让焦点先离开输入框；测试确认取消覆盖时按两次 Esc（中间断言对话框仍在），并验证磁盘未被写入。
 - **新建不能再清空活动文档**：多标签下 `New` 直接 `yamd_doc_set_text("")` 会丢掉当前文档未保存内容；改为 `yamd_app_open(app, NULL)` 后旧文档留在原标签、由关闭流程负责询问，`New tab` 共用同一行为。
 - **选择器两个开关默认关闭**：`all_files_toggle`/`confirm_overwrite` 都是可选字段，既有缓存目录选择器等调用不受影响；`Replace` 标签和 `File exists` 提示只在目标存在时出现，已存在目标下的按钮 id 随之变化，测试用 `cui_get_rect` 取 `Replace` 按钮而非硬算坐标。
+
+## 第七十五轮：恢复快照后台写线程与 NFR-PERF-034 测量（TC-FILE-024）
+
+- [x] 1. `service/file`：`yamd_recovery_serialize`（帧内组装单个缓冲区）与 `yamd_recovery_file_path`；`yamd_recovery_write` 复用序列化+原子写；新增 `yamd_recovery_writer` 单工作线程队列（submit/flush/remove/take_error/free，Win32 条件变量与 POSIX pthread，worker 建目录+临时文件+落盘+替换）。
+- [x] 2. `app`：`recovery_writer` 字段、`yamd_app_flush_recovery_writes`；恢复定时器改为序列化+提交；`app_free` 先 flush 再清理并释放线程；所有快照删除统一走 `app_snapshot_remove`（经 writer 排队等待在途写）；`recovery_crash` 夹具 `_exit` 前 flush。
+- [x] 3. 新增基准 `tools/bench/recovery.c`（`yamd_recovery_bench`），1 MB 文档测得 UI 序列化中位 0.248 ms（最大 0.290）、提交 0.010 ms、后台写入中位 5.51 ms（5.05–6.35），满足 NFR-PERF-034 的 ≤2 ms / ≤50 ms。
+- [x] 4. 测试：`TC-FILE-024`（62 断言，计时模式 63：序列化/路径、两标签排队落盘、保存与排队写竞争不复活、writer 移除等待队列、1 MB 序列化中位 ≤2 ms 计时判定）；`TC-FILE-008/009` 读取快照前显式 flush；更新命令/夹具。
+- [x] 5. 变异 `mutate59.py` 6 条全部断言捕获；MSVC 0 警告；全套 235 例 / 15093 断言 0 失败；ASan/Clang 通过 `TC-FILE`（34 / 1681）；更新进展文档/README/经验/记忆。
+
+### 回顾（第七十五轮）
+
+- **恢复快照拆成“序列化 + 队列写”**：帧内只做一次 malloc+memcpy 生成完整快照字节（D-M 1 MB 实测 0.25 ms，远低于 2 ms UI 预算），worker 负责建目录、写临时文件、fsync 与原子替换（实测 5.5 ms，低于 50 ms 预算）；线程创建失败回退原同步写，功能不丢。
+- **迟到写会复活已删除的快照**：保存/重载/关闭清理快照时，如果队列里还有同一文件的写任务，直接 unlink 会被 worker 随后重命名复活；`app_snapshot_remove` 与 `yamd_recovery_writer_remove` 先 flush 队列再删除，`TC-FILE-024` 增加“编辑后不 flush 直接保存，再 flush 后快照仍不存在”的回归。
+- **崩溃夹具需要显式 flush**：快照改为异步后，子进程一帧后立刻 `_exit(77)` 可能赶在 worker 落盘前；“恢复最近 10 秒输入”语义允许这种丢失，但崩溃恢复用例要验证已落盘的快照可恢复，因此夹具在 `_exit` 前调用 `yamd_app_flush_recovery_writes`，测试读快照前同样显式 flush，避免靠 sleep/轮询碰运气。
+- **多标签快照要队列而非单槽**：会话写线程只保留最新 pending 快照（单文件），恢复快照每个标签一个文件，worker 需要 FIFO 队列；测试让两个脏标签在同一批帧里排队，断言一次 flush 后两份快照各自存在且内容对应。

@@ -31,6 +31,7 @@
 #  include <windows.h>
 #else
 #  include <dirent.h>
+#  include <pthread.h>
 #  include <sys/stat.h>
 #  include <sys/types.h>
 #  include <unistd.h>
@@ -153,18 +154,23 @@ int yamd_recovery_dir_default(char *out, size_t cap) {
     return yamd_recovery_dir_from_config(config, out, cap);
 }
 
-int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *err,
-                        size_t err_cap) {
-    unsigned char header[RECOVERY_HEADER];
-    char file[1200], temp[1300];
-    const char *path;
-    size_t path_len, text_len;
-    const char *text;
-    FILE *f;
-    int ok = 0;
+int yamd_recovery_file_path(const char *dir, const char *original_path, char *out, size_t cap) {
+    if (!dir || !dir[0] || !out || cap == 0) return 0;
+    snapshot_path_for(dir, original_path, out, cap);
+    return 1;
+}
 
-    if (!dir || !dir[0] || !doc) {
-        if (err) snprintf(err, err_cap, "no recovery directory");
+int yamd_recovery_serialize(const yamd_doc *doc, double now, unsigned char **out, size_t *len,
+                            char *err, size_t err_cap) {
+    unsigned char header[RECOVERY_HEADER];
+    const char *path, *text;
+    size_t path_len, text_len, total;
+    unsigned char *buf;
+
+    if (out) *out = NULL;
+    if (len) *len = 0;
+    if (!doc) {
+        if (err) snprintf(err, err_cap, "no document");
         return 0;
     }
     text = yamd_doc_text(doc);
@@ -179,12 +185,12 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
         if (err) snprintf(err, err_cap, "document too large for a recovery snapshot");
         return 0;
     }
-    if (!mkdir_p(dir)) {
-        if (err) snprintf(err, err_cap, "cannot create recovery directory %s", dir);
+    total = (size_t)RECOVERY_HEADER + path_len + text_len;
+    buf = (unsigned char *)malloc(total ? total : 1);
+    if (!buf) {
+        if (err) snprintf(err, err_cap, "out of memory");
         return 0;
     }
-    snapshot_path_for(dir, path, file, sizeof file);
-    snprintf(temp, sizeof temp, "%s.tmp", file);
     memset(header, 0, sizeof header);
     memcpy(header, "YAMDREC1", 8);
     put_u32(header + 8, 1u);
@@ -200,7 +206,22 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
     }
     put_u64(header + 48, (uint64_t)path_len);
     put_u64(header + 56, (uint64_t)text_len);
+    memcpy(buf, header, sizeof header);
+    if (path_len) memcpy(buf + RECOVERY_HEADER, path, path_len);
+    if (text_len) memcpy(buf + RECOVERY_HEADER + path_len, text, text_len);
+    if (out) *out = buf;
+    if (len) *len = total;
+    return 1;
+}
 
+/* Same-directory temp file, flush + sync, then replace: an interrupted write
+ * leaves the previous snapshot intact and no half file under the final name. */
+static int write_atomic_file(const char *file, const unsigned char *data, size_t len,
+                             char *err, size_t err_cap) {
+    char temp[1400];
+    FILE *f;
+    int ok;
+    snprintf(temp, sizeof temp, "%s.tmp", file);
     f = fopen(temp, "wb");
     if (!f) {
         if (err) snprintf(err, err_cap, "cannot write %s: %s", temp, strerror(errno));
@@ -209,9 +230,7 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
 #if !defined(_WIN32)
     (void)chmod(temp, 0600);
 #endif
-    ok = fwrite(header, 1, sizeof header, f) == sizeof header;
-    if (ok && path_len) ok = fwrite(path, 1, path_len, f) == path_len;
-    if (ok && text_len) ok = fwrite(text, 1, text_len, f) == text_len;
+    ok = len == 0 || fwrite(data, 1, len, f) == len;
     if (ok) ok = sync_file(f);
     if (fclose(f) != 0) ok = 0;
     if (!ok) {
@@ -233,6 +252,29 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
     }
 #endif
     return 1;
+}
+
+int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *err,
+                        size_t err_cap) {
+    unsigned char *data = NULL;
+    size_t len = 0;
+    char file[1200];
+    int ok;
+
+    if (!dir || !dir[0] || !doc) {
+        if (err) snprintf(err, err_cap, "no recovery directory");
+        return 0;
+    }
+    if (!yamd_recovery_serialize(doc, now, &data, &len, err, err_cap)) return 0;
+    if (!mkdir_p(dir)) {
+        free(data);
+        if (err) snprintf(err, err_cap, "cannot create recovery directory %s", dir);
+        return 0;
+    }
+    snapshot_path_for(dir, doc->path ? doc->path : "", file, sizeof file);
+    ok = write_atomic_file(file, data, len, err, err_cap);
+    free(data);
+    return ok;
 }
 
 int yamd_recovery_remove(const char *dir, const char *original_path) {
@@ -386,4 +428,262 @@ int yamd_recovery_find(const char *dir, const char *preferred_path, yamd_recover
         return read_snapshot_file(file, out);
     }
     return scan_latest(dir, out);
+}
+
+/* ---- background writer (NFR-PERF-034) ------------------------------------ */
+
+typedef struct recovery_job {
+    char *file;
+    unsigned char *data;
+    size_t len;
+    int remove_it;
+    struct recovery_job *next;
+} recovery_job;
+
+struct yamd_recovery_writer {
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE cv;
+    HANDLE thread;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t cv;
+    pthread_t thread;
+#endif
+    recovery_job *head;
+    recovery_job *tail;
+    int stop;
+    int busy;
+    int last_ok;
+    int error_pending;
+    char last_err[256];
+};
+
+static void rw_lock(yamd_recovery_writer *w) {
+#if defined(_WIN32)
+    EnterCriticalSection(&w->lock);
+#else
+    pthread_mutex_lock(&w->lock);
+#endif
+}
+
+static void rw_unlock(yamd_recovery_writer *w) {
+#if defined(_WIN32)
+    LeaveCriticalSection(&w->lock);
+#else
+    pthread_mutex_unlock(&w->lock);
+#endif
+}
+
+static void rw_wait(yamd_recovery_writer *w) {
+#if defined(_WIN32)
+    (void)SleepConditionVariableCS(&w->cv, &w->lock, INFINITE);
+#else
+    (void)pthread_cond_wait(&w->cv, &w->lock);
+#endif
+}
+
+static void rw_wake_all(yamd_recovery_writer *w) {
+#if defined(_WIN32)
+    WakeAllConditionVariable(&w->cv);
+#else
+    pthread_cond_broadcast(&w->cv);
+#endif
+}
+
+static void rw_job_free(recovery_job *j) {
+    if (!j) return;
+    free(j->file);
+    free(j->data);
+    free(j);
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI recovery_writer_thread(void *user)
+#else
+static void *recovery_writer_thread(void *user)
+#endif
+{
+    yamd_recovery_writer *w = (yamd_recovery_writer *)user;
+    for (;;) {
+        recovery_job *j;
+        int ok;
+        char err[256];
+
+        rw_lock(w);
+        while (!w->head && !w->stop) rw_wait(w);
+        if (!w->head && w->stop) {
+            rw_unlock(w);
+            break;
+        }
+        j = w->head;
+        w->head = j->next;
+        if (!w->head) w->tail = NULL;
+        w->busy = 1;
+        rw_unlock(w);
+
+        err[0] = '\0';
+        if (j->remove_it) {
+            ok = remove(j->file) == 0;
+            if (!ok && errno == ENOENT) ok = 1;
+            if (!ok) snprintf(err, sizeof err, "cannot remove %.200s", j->file);
+        } else {
+            char dir[1200];
+            const char *slash = NULL, *q;
+            size_t n;
+            for (q = j->file; *q; q++)
+                if (*q == '/' || *q == '\\') slash = q;
+            if (slash) {
+                n = slash == j->file ? 1 : (size_t)(slash - j->file);
+                if (n >= sizeof dir) n = sizeof dir - 1;
+                memcpy(dir, j->file, n);
+                dir[n] = '\0';
+            } else {
+                snprintf(dir, sizeof dir, ".");
+            }
+            if (!mkdir_p(dir)) {
+                ok = 0;
+                snprintf(err, sizeof err, "cannot create recovery directory %.200s", dir);
+            } else {
+                ok = write_atomic_file(j->file, j->data, j->len, err, sizeof err);
+            }
+        }
+        rw_job_free(j);
+
+        rw_lock(w);
+        w->busy = 0;
+        w->last_ok = ok;
+        if (!ok) {
+            w->error_pending = 1;
+            snprintf(w->last_err, sizeof w->last_err, "%s", err);
+        }
+        rw_wake_all(w);
+        rw_unlock(w);
+    }
+#if defined(_WIN32)
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+yamd_recovery_writer *yamd_recovery_writer_new(void) {
+    yamd_recovery_writer *w = (yamd_recovery_writer *)calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->last_ok = 1;
+#if defined(_WIN32)
+    InitializeCriticalSection(&w->lock);
+    InitializeConditionVariable(&w->cv);
+    w->thread = CreateThread(NULL, 0, recovery_writer_thread, w, 0, NULL);
+    if (!w->thread) {
+        DeleteCriticalSection(&w->lock);
+        free(w);
+        return NULL;
+    }
+#else
+    if (pthread_mutex_init(&w->lock, NULL) != 0) {
+        free(w);
+        return NULL;
+    }
+    if (pthread_cond_init(&w->cv, NULL) != 0) {
+        pthread_mutex_destroy(&w->lock);
+        free(w);
+        return NULL;
+    }
+    if (pthread_create(&w->thread, NULL, recovery_writer_thread, w) != 0) {
+        pthread_cond_destroy(&w->cv);
+        pthread_mutex_destroy(&w->lock);
+        free(w);
+        return NULL;
+    }
+#endif
+    return w;
+}
+
+void yamd_recovery_writer_free(yamd_recovery_writer *w) {
+    recovery_job *j;
+    if (!w) return;
+    rw_lock(w);
+    j = w->head;
+    while (j) {
+        recovery_job *next = j->next;
+        rw_job_free(j);
+        j = next;
+    }
+    w->head = w->tail = NULL;
+    w->stop = 1;
+    rw_wake_all(w);
+    rw_unlock(w);
+#if defined(_WIN32)
+    WaitForSingleObject(w->thread, INFINITE);
+    CloseHandle(w->thread);
+    DeleteCriticalSection(&w->lock);
+#else
+    (void)pthread_join(w->thread, NULL);
+    pthread_cond_destroy(&w->cv);
+    pthread_mutex_destroy(&w->lock);
+#endif
+    free(w);
+}
+
+int yamd_recovery_writer_submit(yamd_recovery_writer *w, const char *file_path,
+                                unsigned char *data, size_t len, char *err, size_t err_cap) {
+    recovery_job *j;
+    char *copy;
+    if (!w || !file_path || !file_path[0]) {
+        if (err) snprintf(err, err_cap, "invalid recovery writer arguments");
+        return 0;
+    }
+    j = (recovery_job *)calloc(1, sizeof *j);
+    copy = (char *)malloc(strlen(file_path) + 1);
+    if (!j || !copy) {
+        free(j);
+        free(copy);
+        if (err) snprintf(err, err_cap, "out of memory");
+        return 0;
+    }
+    memcpy(copy, file_path, strlen(file_path) + 1);
+    j->file = copy;
+    j->data = data;
+    j->len = len;
+    rw_lock(w);
+    if (w->tail) w->tail->next = j;
+    else w->head = j;
+    w->tail = j;
+    rw_wake_all(w);
+    rw_unlock(w);
+    return 1;
+}
+
+int yamd_recovery_writer_flush(yamd_recovery_writer *w) {
+    int ok;
+    if (!w) return 0;
+    rw_lock(w);
+    while (w->head || w->busy) rw_wait(w);
+    ok = w->last_ok;
+    rw_unlock(w);
+    return ok;
+}
+
+/* Waits for queued writes, then removes the snapshot (save, reload, close). */
+int yamd_recovery_writer_remove(yamd_recovery_writer *w, const char *file_path, char *err,
+                                size_t err_cap) {
+    if (!file_path || !file_path[0]) return 1;
+    if (w) (void)yamd_recovery_writer_flush(w);
+    if (remove(file_path) == 0 || errno == ENOENT) return 1;
+    if (err) snprintf(err, err_cap, "cannot remove %.200s", file_path);
+    return 0;
+}
+
+int yamd_recovery_writer_take_error(yamd_recovery_writer *w, char *out, size_t cap) {
+    int had;
+    if (!w) return 0;
+    rw_lock(w);
+    had = w->error_pending;
+    if (had) {
+        if (out && cap) snprintf(out, cap, "%s", w->last_err);
+        w->error_pending = 0;
+    }
+    rw_unlock(w);
+    return had;
 }

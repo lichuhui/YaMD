@@ -142,6 +142,37 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
  * (NULL or "" for untitled). Removing a snapshot that is not there succeeds. */
 int yamd_recovery_remove(const char *dir, const char *original_path);
 
+/* The snapshot file path for a document with original path `original_path`.
+ * Returns 1 when `dir` is set and the path fits. */
+int yamd_recovery_file_path(const char *dir, const char *original_path, char *out, size_t cap);
+
+/* Serializes a snapshot (header + original path + UTF-8 text) into a malloc'd
+ * buffer the caller frees. Runs on the UI thread before the background writer
+ * (NFR-PERF-034): one copy of the buffer, no disk access. Returns 1 on success,
+ * 0 with a message in `err`. */
+int yamd_recovery_serialize(const yamd_doc *doc, double now, unsigned char **out, size_t *len,
+                            char *err, size_t err_cap);
+
+/* Background snapshot writer (NFR-PERF-034): a single worker thread drains a
+ * queue of snapshot writes (temp file + flush + replace) and removals, so the
+ * UI frame only pays for serialization. */
+typedef struct yamd_recovery_writer yamd_recovery_writer;
+yamd_recovery_writer *yamd_recovery_writer_new(void);
+void yamd_recovery_writer_free(yamd_recovery_writer *w);
+/* Queues a write of `data` (malloc'd; ownership passes to the writer on
+ * success) to `file_path`; any missing parent directories are created by the
+ * worker. Returns 1 on success, 0 with `err` on failure (caller keeps data). */
+int yamd_recovery_writer_submit(yamd_recovery_writer *w, const char *file_path,
+                                unsigned char *data, size_t len, char *err, size_t err_cap);
+/* Waits until every queued write is done; returns 1 when all succeeded. */
+int yamd_recovery_writer_flush(yamd_recovery_writer *w);
+/* Waits for queued writes, then removes `file_path` (a missing file is fine). */
+int yamd_recovery_writer_remove(yamd_recovery_writer *w, const char *file_path, char *err,
+                                size_t err_cap);
+/* Takes the last background failure message, if any. Returns 1 when one was
+ * waiting. */
+int yamd_recovery_writer_take_error(yamd_recovery_writer *w, char *out, size_t cap);
+
 /* Looks for a snapshot to recover at startup. With a non-empty
  * `preferred_path`, only the snapshot for that path qualifies; NULL (or "")
  * scans the directory and returns the most recently written snapshot, for
