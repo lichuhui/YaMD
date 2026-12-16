@@ -1645,6 +1645,170 @@ static void case_tabs(void) {
     yamd_test_temp_cleanup(dir2);
 }
 
+static void file_write_long(const char *path, const char *tag, int paragraphs);
+
+/* Returns the CUI rect of a tab by its full title ("caption##tab<id>"). The
+ * strip is built under the pushed id "tabs", which is part of the id hash. */
+static cui_rect tab_rect_for(yamd_ui *ui, const char *title) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id id;
+    cui_push_id(ctx, "tabs");
+    id = cui_make_id(ctx, title);
+    cui_pop_id(ctx);
+    return cui_get_rect(ctx, id);
+}
+
+/* A real pointer drag across the tab strip: hover the source tab, press,
+ * move to the target tab while held, release, and let the frame carry the
+ * move result back to the app. */
+static void file_drag_tab(yamd_app *app, yamd_ui *ui, const char *from_title,
+                          const char *to_title) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect rf = tab_rect_for(ui, from_title);
+    cui_rect rt = tab_rect_for(ui, to_title);
+    float fx, fy, tx, ty;
+
+    YAMD_CHECK(rf.w > 0.0f && rf.h > 0.0f);
+    YAMD_CHECK(rt.w > 0.0f && rt.h > 0.0f);
+    fx = rf.x + rf.w * 0.5f;
+    fy = rf.y + rf.h * 0.5f;
+    tx = rt.x + rt.w * 0.5f;
+    ty = rt.y + rt.h * 0.5f;
+    cui_input_mouse_move(ctx, fx, fy);
+    file_frame(app, ui); /* hover the tab */
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    file_frame(app, ui); /* press: selects the tab and arms a drag */
+    cui_input_mouse_move(ctx, tx, ty);
+    file_frame(app, ui); /* crossing the threshold starts the drag */
+    file_frame(app, ui); /* pose settles over the target slot */
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    file_frame(app, ui); /* drop: CUI reports move_from/move_to */
+    file_frame_n(app, ui, 2);
+}
+
+/* TC-FILE-010b: tabs can be dragged to another slot. The real pointer drag
+ * goes through CUI's tab strip: pressing a tab selects it, the drop reports
+ * move_from/move_to plus the selection in the new order, and the app moves the
+ * slot with its document, per-tab state and scroll offset. The dragged tab is
+ * active in its new position while its old selection and every other tab keep
+ * their own scroll offsets. The direct API also moves the active slot and an
+ * inactive slot across the active one. */
+static void case_tab_drag_reorder(void) {
+    char dir[512], a[600], b[600], c[600];
+    yamd_app app;
+    yamd_ui *ui;
+    double sa, sb, sc;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(c, sizeof c, "%s/c.md", dir);
+    file_write_long(a, "ALPHA", 50);
+    file_write_long(b, "BETA", 50);
+    file_write_long(c, "GAMMA", 50);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_open(&app, c), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+
+    /* Each tab gets its own scroll offset. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 100.0), 0);
+    file_frame_n(&app, ui, 2);
+    sa = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 200.0), 0);
+    file_frame_n(&app, ui, 2);
+    sb = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 300.0), 0);
+    file_frame_n(&app, ui, 2);
+    sc = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(sa > 10.0 && sb > 10.0 && sc > 10.0);
+    YAMD_CHECK(fabs(sa - sb) > 1.0 && fabs(sb - sc) > 1.0);
+
+    /* Drag A (first) past C (last): order becomes B, C, A and the dragged tab
+     * is active at index 2 with its own scroll offset. */
+    file_drag_tab(&app, ui, "a.md##tab1", "c.md##tab3");
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    YAMD_CHECK_STR(app.doc.path, a);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "ALPHA 000") != NULL);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sa, 1.0);
+
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, b);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "BETA 000") != NULL);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sb, 1.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, c);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sc, 1.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, a);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sa, 1.0);
+
+    /* Drag C (middle) onto B (first): order becomes C, B, A. */
+    file_drag_tab(&app, ui, "c.md##tab3", "b.md##tab2");
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK_STR(app.doc.path, c);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sc, 1.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 1), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, b);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sb, 1.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, a);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sa, 1.0);
+
+    /* Direct API: invalid indices fail, same index succeeds without changing
+     * the order or selection, and moving A past the active C slot leaves C
+     * active by identity at its shifted index. */
+    YAMD_CHECK_INT(yamd_app_move_tab(&app, -1, 0), 0);
+    YAMD_CHECK_INT(yamd_app_move_tab(&app, 0, 3), 0);
+    YAMD_CHECK_INT(yamd_app_move_tab(&app, 2, 2), 1);
+    YAMD_CHECK_STR(app.doc.path, a);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, c);
+    YAMD_CHECK_INT(yamd_app_move_tab(&app, 2, 0), 1);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(app.doc.path, c);
+    YAMD_CHECK_STR(yamd_app_title(&app), "c.md - YaMD");
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sc, 1.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, a);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sa, 1.0);
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 2), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.doc.path, b);
+    YAMD_CHECK_NEAR(yamd_doc_view_scroll_y(&app.shell.view), sb, 1.0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 /* Writes a document tall enough to scroll through a small window. */
 static void file_write_long(const char *path, const char *tag, int paragraphs) {
     FILE *f = fopen(path, "wb");
@@ -1931,6 +2095,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-008", "恢复快照：未保存修改立即写快照并每 10 秒刷新，强杀子进程后重新启动恢复内容并可保存", 5, case_recovery_snapshot },
     { "TC-FILE-009", "定时自动保存：配置间隔到期写入文件、清除快照、不覆盖外部修改、间隔 0 关闭", 3, case_autosave_interval },
     { "TC-FILE-010", "标签页：打开两文件出现两标签、切换保留文档、关闭有修改的标签先询问（Esc/不保存/保存）", 3, case_tabs },
+    { "TC-FILE-010b", "标签拖动排序：真实指针拖拽左右移动、槽位文档与滚动随行、活动标签跟随、API 与原位/非法参数", 3, case_tab_drag_reorder },
     { "TC-FILE-011", "会话恢复：三文档、活动标签与滚动位置退出重开恢复，损坏会话忽略，命令行路径不恢复旧会话", 5, case_session_restore },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },

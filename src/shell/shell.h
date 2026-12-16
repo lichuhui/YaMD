@@ -101,6 +101,8 @@ typedef struct yamd_shell {
      * -1 means "nothing requested this frame". */
     int tab_select_request;
     int tab_close_request;
+    int tab_move_from;
+    int tab_move_to;
     bool close_prompt_open;
     yamd_close_choice close_choice;
 } yamd_shell;

@@ -278,6 +278,33 @@ int yamd_app_select_tab(yamd_app *app, int index) {
     return 1;
 }
 
+int yamd_app_move_tab(yamd_app *app, int from, int to) {
+    yamd_app_tab moved;
+    int i;
+
+    if (!app || from < 0 || to < 0 || from >= app->tab_count || to >= app->tab_count)
+        return 0;
+    if (from == to) return 1;
+    app_active_to_slot(app);
+    moved = app->tabs[from];
+    if (from < to) {
+        for (i = from; i < to; i++) app->tabs[i] = app->tabs[i + 1];
+    } else {
+        for (i = from; i > to; i--) app->tabs[i] = app->tabs[i - 1];
+    }
+    app->tabs[to] = moved;
+    /* The active slot holds the placeholder doc and the active metadata; it
+     * moves like any other slot, and app->doc keeps holding the active text. */
+    if (app->active_tab == from)
+        app->active_tab = to;
+    else if (from < to && app->active_tab > from && app->active_tab <= to)
+        app->active_tab--;
+    else if (from > to && app->active_tab >= to && app->active_tab < from)
+        app->active_tab++;
+    app_slot_to_active(app);
+    return 1;
+}
+
 int yamd_app_tab_count(const yamd_app *app) { return app ? app->tab_count : 0; }
 
 int yamd_app_active_tab(const yamd_app *app) { return app ? app->active_tab : -1; }
@@ -1179,6 +1206,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         yamd_conflict_choice choice = app->shell.conflict_choice;
         app->shell.conflict_choice = YAMD_CONFLICT_NONE;
         app_apply_conflict_choice(app, choice);
+    }
+    if (app->shell.tab_move_from >= 0 && app->shell.tab_move_to >= 0) {
+        int move_from = app->shell.tab_move_from;
+        int move_to = app->shell.tab_move_to;
+        app->shell.tab_move_from = -1;
+        app->shell.tab_move_to = -1;
+        (void)yamd_app_move_tab(app, move_from, move_to);
     }
     if (app->shell.tab_select_request >= 0) {
         int select_index = app->shell.tab_select_request;

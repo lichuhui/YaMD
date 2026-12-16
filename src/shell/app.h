@@ -107,6 +107,13 @@ const char *yamd_app_title(yamd_app *app);
  * success, 0 with `app->message` set. */
 int yamd_app_open(yamd_app *app, const char *path);
 int yamd_app_select_tab(yamd_app *app, int index);
+/* Moves the tab at `from` to position `to` (drag reordering). Everything the
+ * tab owns moves with it: its document, its recovery/autosave/external-check
+ * state, its scroll offsets and its stable tab id. The active slot's new
+ * position is tracked with the same rule CUI uses for its selection; the
+ * active document itself stays in app->doc. Returns 1 on success (including
+ * a no-op move to the same index), 0 on an invalid index. */
+int yamd_app_move_tab(yamd_app *app, int from, int to);
 /* Asks to close a tab: a clean tab closes now and returns 1; a tab with
  * unsaved changes opens the shell's close prompt and returns 0 until the user
  * chooses Save / Don't Save / Cancel. */

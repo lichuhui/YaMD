@@ -50,6 +50,8 @@ void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
     shell->tab_select_request = -1;
     shell->tab_close_request = -1;
+    shell->tab_move_from = -1;
+    shell->tab_move_to = -1;
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -300,12 +302,13 @@ static yamd_cmd_context shell_context_kind(const yamd_doc *doc, size_t offset) {
 }
 
 /* One tab per open document (docs/03 §3.2). CUI owns the strip's geometry,
- * clicks, drag affordances and the Ctrl+W / Ctrl+Tab shortcuts; it only
- * reports what changed. Selection and close requests are stored here for the
- * app to carry out after the frame, because changing the active document is
- * the app's to do. Reordering is disabled for now: the app's active document
- * lives in app->doc and the inactive ones in tabs[], so a move needs the same
- * exchange a selection does; the loop that owns tabs will add it. */
+ * clicks, drag reordering and the Ctrl+W / Ctrl+Tab shortcuts; it only reports
+ * what changed. Selection, move and close requests are stored here for the app
+ * to carry out after the frame, because changing the active document or the
+ * tab order is the app's to do. On a move the final `active` index is the
+ * selection in the new order (a press on a tab selects it before the drag, and
+ * CUI folds that into the returned index), so it is passed on even when the
+ * numeric index happens to match last frame's. */
 static void build_tabs(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_doc_tab tabs[YAMD_SHELL_MAX_TABS];
@@ -323,12 +326,19 @@ static void build_tabs(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *f
     }
     memset(&opts, 0, sizeof opts);
     opts.shortcuts = true;
-    opts.no_reorder = true;
     active = frame->active_tab;
     if (active < 0 || active >= count) active = 0;
+    shell->tab_move_from = -1;
+    shell->tab_move_to = -1;
+    shell->tab_select_request = -1;
     res = cui_doc_tabs_ex(ctx, "tabs", tabs, count, &active, &opts);
     if (res.close >= 0) shell->tab_close_request = res.close;
-    if (active != frame->active_tab) shell->tab_select_request = active;
+    if (res.move_from >= 0 && res.move_to >= 0) {
+        shell->tab_move_from = res.move_from;
+        shell->tab_move_to = res.move_to;
+    }
+    if (res.changed || res.move_from >= 0 || active != frame->active_tab)
+        shell->tab_select_request = active;
 }
 
 /* The conflict dialog from docs/03 §3.9.10: the file changed on disk while the
