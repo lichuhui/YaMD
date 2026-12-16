@@ -1,13 +1,18 @@
 /* File cases: reading, the BOM, newline style, the atomic save that keeps the
  * original intact when a write fails (docs/04 §4.7.2, docs/05 NFR-STAB-009),
- * and the M1 encoding round trip (TC-TXT-014, NFR-COMPAT-008). Recovery
- * snapshots and external-change detection are M5's.
+ * and the M1 encoding round trip (TC-TXT-014, NFR-COMPAT-008). M5 adds the
+ * newline majority rule (TC-FILE-001), the three-by-three lossless round trip
+ * (TC-FILE-002), a forced kill between temp write and replace (TC-FILE-003),
+ * a read-only destination (TC-FILE-004) and a full disk (TC-FILE-005).
+ * Recovery snapshots and external-change detection follow in M5.
  */
 #include "test.h"
 
 #include "fixtures/fixture_doc.h"
 #include "fixtures/fixture_memfs.h"
+#include "core/text_util.h"
 #include "service/file.h"
+#include "shell/app.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -542,6 +547,375 @@ static void case_winapi_failures(void) {
 }
 #endif
 
+/* TC-FILE-001: a file with mixed line endings is saved with the style that
+ * occurs most often; CRLF is one break, not a CR followed by an LF. */
+static void case_eol_majority(void) {
+    char dir[512], path[600], err[256];
+    size_t len = 0;
+    char *bytes;
+    yamd_doc doc;
+    FILE *f;
+    static const char kMixed[] = "a\r\nb\r\nc\nd\r\ne"; /* 3 CRLF, 1 LF */
+    static const char kTie[] = "a\r\nb\nc";             /* 1 and 1: LF wins */
+    static const struct {
+        const char *text;
+        yamd_eol want;
+    } in_memory[] = {
+        { "a\r\nb\r\nc\nd\r\ne", YAMD_EOL_CRLF },
+        { "a\nb\nc\r\nd\n", YAMD_EOL_LF },
+        { "a\rb\rc\r\nd", YAMD_EOL_CR },
+        { "a\r\nb\nc", YAMD_EOL_LF },
+        { "a\rb\nc\r", YAMD_EOL_CR },
+        { "no breaks", YAMD_EOL_LF }
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof in_memory / sizeof in_memory[0]; i++)
+        YAMD_CHECK_INT(yamd_text_detect_eol(in_memory[i].text, strlen(in_memory[i].text)),
+                       in_memory[i].want);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/mixed.md", dir);
+    f = fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    YAMD_CHECK_INT(fwrite(kMixed, 1, sizeof kMixed - 1, f), sizeof kMixed - 1);
+    fclose(f);
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_file_open(&doc, path, err, sizeof err));
+    YAMD_CHECK_INT(doc.eol, YAMD_EOL_CRLF);
+    /* The mixed bytes stay in the buffer verbatim, so saving without edits is
+     * still a lossless round trip. */
+    YAMD_CHECK_INT(doc.len, sizeof kMixed - 1);
+    YAMD_CHECK_MEM(yamd_doc_text(&doc), kMixed, sizeof kMixed - 1);
+    YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+    bytes = read_all_bytes(path, &len);
+    YAMD_CHECK(bytes != NULL);
+    if (bytes) {
+        YAMD_CHECK_INT(len, sizeof kMixed - 1);
+        YAMD_CHECK_MEM(bytes, kMixed, sizeof kMixed - 1);
+        free(bytes);
+    }
+    yamd_doc_free(&doc);
+
+    /* A tie between two styles resolves to LF deterministically, and the
+     * majority is counted over the encoded bytes of a non-UTF-8 file too. */
+    {
+        char *encoded = NULL;
+        size_t elen = 0;
+        static const char kGb[] = "标题\r\n第一行\r\n第二行\n第三行";
+        YAMD_CHECK(yamd_encoding_encode(YAMD_ENC_GB18030, kGb, strlen(kGb), &encoded, &elen));
+        snprintf(path, sizeof path, "%s/mixed-gb.md", dir);
+        f = fopen(path, "wb");
+        YAMD_CHECK(f != NULL);
+        if (f) {
+            YAMD_CHECK_INT(fwrite(encoded, 1, elen, f), elen);
+            fclose(f);
+        }
+        free(encoded);
+        yamd_doc_init(&doc);
+        YAMD_CHECK(yamd_file_open_encoding(&doc, path, YAMD_ENC_GB18030, err, sizeof err));
+        YAMD_CHECK_INT(doc.eol, YAMD_EOL_CRLF);
+        YAMD_CHECK(strstr(yamd_doc_text(&doc), "第一行") != NULL);
+        yamd_doc_free(&doc);
+    }
+    /* Tie through a file: open records LF. */
+    snprintf(path, sizeof path, "%s/tie.md", dir);
+    f = fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (f) {
+        YAMD_CHECK_INT(fwrite(kTie, 1, sizeof kTie - 1, f), sizeof kTie - 1);
+        fclose(f);
+    }
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_file_open(&doc, path, err, sizeof err));
+    YAMD_CHECK_INT(doc.eol, YAMD_EOL_LF);
+    yamd_doc_free(&doc);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-002: open, do not modify, save: the file is byte-identical for
+ * three encodings times three newline styles (NFR-PERF-036, NFR-STAB-012). */
+static void case_lossless_matrix(void) {
+    static const struct {
+        yamd_encoding encoding;
+        const char *text;
+        const char *needle;
+    } encodings[] = {
+        { YAMD_ENC_UTF8, "# 标题\n\nline1: 你好\nline2: 测试\n", "你好" },
+        { YAMD_ENC_GB18030, "# 标题\n\nline1: 你好\nline2: 测试\n", "你好" },
+        { YAMD_ENC_BIG5, "# 標題\n\nline1: 你好\nline2: 測試\n", "測試" }
+    };
+    static const struct {
+        const char *name;
+        const char *bytes;
+        size_t len;
+        yamd_eol eol;
+    } eols[] = {
+        { "LF", "\n", 1, YAMD_EOL_LF },
+        { "CRLF", "\r\n", 2, YAMD_EOL_CRLF },
+        { "CR", "\r", 1, YAMD_EOL_CR }
+    };
+    char dir[512], err[256];
+    size_t ei, ni;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    for (ei = 0; ei < sizeof encodings / sizeof encodings[0]; ei++) {
+        char *encoded = NULL;
+        size_t encoded_len = 0;
+
+        YAMD_CHECK(yamd_encoding_encode(encodings[ei].encoding, encodings[ei].text,
+                                        strlen(encodings[ei].text), &encoded, &encoded_len));
+        if (!encoded) continue;
+        for (ni = 0; ni < sizeof eols / sizeof eols[0]; ni++) {
+            char *variant, *saved;
+            size_t variant_len = 0, saved_len = 0;
+            char path[600];
+            yamd_doc doc;
+            FILE *f;
+
+            variant = rewrite_newlines(encoded, encoded_len, eols[ni].bytes, eols[ni].len,
+                                       &variant_len);
+            YAMD_CHECK(variant != NULL);
+            if (!variant) continue;
+            snprintf(path, sizeof path, "%s/%s-%s.md", dir,
+                     yamd_encoding_name(encodings[ei].encoding), eols[ni].name);
+            f = fopen(path, "wb");
+            YAMD_CHECK(f != NULL);
+            if (!f) {
+                free(variant);
+                continue;
+            }
+            YAMD_CHECK_INT(fwrite(variant, 1, variant_len, f), variant_len);
+            fclose(f);
+
+            yamd_doc_init(&doc);
+            if (encodings[ei].encoding == YAMD_ENC_UTF8)
+                YAMD_CHECK(yamd_file_open(&doc, path, err, sizeof err));
+            else
+                YAMD_CHECK(yamd_file_open_encoding(&doc, path, encodings[ei].encoding,
+                                                   err, sizeof err));
+            YAMD_CHECK_INT(doc.encoding, encodings[ei].encoding);
+            YAMD_CHECK_INT(doc.bom, 0);
+            YAMD_CHECK_INT(doc.eol, eols[ni].eol);
+            YAMD_CHECK_INT(doc.modified, 0);
+            YAMD_CHECK(strstr(yamd_doc_text(&doc), encodings[ei].needle) != NULL);
+            YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+            YAMD_CHECK_INT(doc.modified, 0);
+            saved = read_all_bytes(path, &saved_len);
+            YAMD_CHECK(saved != NULL);
+            YAMD_CHECK_INT(saved_len, variant_len);
+            if (saved && saved_len == variant_len) YAMD_CHECK_MEM(saved, variant, variant_len);
+            free(saved);
+            free(variant);
+            yamd_doc_free(&doc);
+        }
+        free(encoded);
+    }
+    yamd_test_temp_cleanup(dir);
+}
+
+#if defined(YAMD_SAVE_CRASH_PATH)
+static int file_equals(const char *path, const char *expected, size_t expected_len) {
+    size_t len = 0;
+    char *bytes = read_all_bytes(path, &len);
+    int same = bytes != NULL && len == expected_len &&
+               (expected_len == 0 || memcmp(bytes, expected, expected_len) == 0);
+    free(bytes);
+    return same;
+}
+
+static int temp_exists(const char *path) {
+    char temp[700];
+    FILE *f;
+    snprintf(temp, sizeof temp, "%s.yamd-tmp", path);
+    f = fopen(temp, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+#endif
+
+/* TC-FILE-003: a process killed after the temporary file is written (or while
+ * it is half written) must leave the original file intact; the next save over
+ * the leftover temporary file succeeds. */
+static void case_save_killed_process(void) {
+#if defined(YAMD_SAVE_CRASH_PATH)
+    char dir[512], path[600], err[256];
+    static const char kOriginal[] = "original\n";
+    static const char kExpected[] = "original\nchanged";
+    const char *argv[5];
+    int rc;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+
+    /* Injection point 1: temporary file complete, process dies before the
+     * replace step. The original must be untouched and the temp holds the new
+     * bytes, proving the kill happened where the helper was told to. */
+    snprintf(path, sizeof path, "%s/after-temp.md", dir);
+    {
+        FILE *f = fopen(path, "wb");
+        YAMD_CHECK(f != NULL);
+        if (!f) return;
+        YAMD_CHECK_INT(fwrite(kOriginal, 1, sizeof kOriginal - 1, f), sizeof kOriginal - 1);
+        fclose(f);
+    }
+    argv[0] = YAMD_SAVE_CRASH_PATH;
+    argv[1] = path;
+    argv[2] = "temp";
+    argv[3] = "changed";
+    argv[4] = NULL;
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK(rc == 77);
+    YAMD_CHECK(file_equals(path, kOriginal, sizeof kOriginal - 1));
+    YAMD_CHECK(temp_exists(path));
+    /* A later save removes the leftover temporary file and succeeds. */
+    argv[2] = "normal";
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK_INT(rc, 0);
+    YAMD_CHECK(file_equals(path, kExpected, sizeof kExpected - 1));
+    YAMD_CHECK_FALSE(temp_exists(path));
+
+    /* Injection point 2: the process dies while the temporary file is only
+     * half written. Again the original is intact, and the truncated temp does
+     * not reach it; a normal save over it succeeds. */
+    snprintf(path, sizeof path, "%s/mid-write.md", dir);
+    {
+        FILE *f = fopen(path, "wb");
+        YAMD_CHECK(f != NULL);
+        if (!f) return;
+        YAMD_CHECK_INT(fwrite(kOriginal, 1, sizeof kOriginal - 1, f), sizeof kOriginal - 1);
+        fclose(f);
+    }
+    argv[0] = YAMD_SAVE_CRASH_PATH;
+    argv[1] = path;
+    argv[2] = "partial";
+    argv[3] = "changed";
+    argv[4] = NULL;
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK(rc == 77);
+    YAMD_CHECK(file_equals(path, kOriginal, sizeof kOriginal - 1));
+    YAMD_CHECK(temp_exists(path));
+    {
+        /* The temporary file is a strict prefix of the new contents, not the
+         * new contents itself: the kill really happened mid-write. */
+        char temp[700];
+        size_t tlen = 0;
+        char *tbytes;
+        snprintf(temp, sizeof temp, "%s.yamd-tmp", path);
+        tbytes = read_all_bytes(temp, &tlen);
+        YAMD_CHECK(tbytes != NULL);
+        if (tbytes) {
+            YAMD_CHECK(tlen > 0 && tlen < sizeof kExpected - 1);
+            YAMD_CHECK_MEM(tbytes, kExpected, tlen);
+            free(tbytes);
+        }
+    }
+    argv[2] = "normal";
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK_INT(rc, 0);
+    YAMD_CHECK(file_equals(path, kExpected, sizeof kExpected - 1));
+    YAMD_CHECK_FALSE(temp_exists(path));
+
+    (void)err;
+    yamd_test_temp_cleanup(dir);
+#else
+    YAMD_CHECK(0);
+#endif
+}
+
+/* TC-FILE-004: the destination directory is read-only. The save fails with a
+ * message, the original stays as it was, and the document stays modified so a
+ * retry after fixing permissions can still save it. */
+static void case_readonly_destination(void) {
+    char err[256];
+    const char *text;
+    size_t len = 0;
+    yamd_doc doc;
+
+    YAMD_CHECK(yamd_memfs_install() != NULL);
+    yamd_memfs_put("/ro.md", "original\n", 9);
+    yamd_fixture_doc_from(&doc, "original\n");
+    YAMD_CHECK(yamd_doc_set_path(&doc, "/ro.md"));
+    yamd_doc_to_end(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, "!", 1));
+
+    yamd_memfs_fail_next(YAMD_MEMFS_FAULT_ACCESS);
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK(strstr(err, "access denied") != NULL);
+    YAMD_CHECK_INT(doc.modified, 1);
+    YAMD_CHECK_INT(yamd_memfs_temp_count(), 0);
+    text = yamd_memfs_get("/ro.md", &len);
+    YAMD_CHECK(text != NULL && len == 9);
+    if (text) YAMD_CHECK_MEM(text, "original\n", 9);
+
+    /* After the permissions are fixed the same document saves cleanly. */
+    YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK_INT(doc.modified, 0);
+    text = yamd_memfs_get("/ro.md", &len);
+    YAMD_CHECK(text != NULL && len == 10);
+    if (text) YAMD_CHECK_MEM(text, "original\n!", 10);
+    yamd_fixture_doc_dispose(&doc);
+
+    /* Through the application command the failure is surfaced as a status
+     * message and the window title keeps its modified mark. */
+    {
+        yamd_app app;
+        yamd_app_init(&app);
+        YAMD_CHECK(yamd_doc_set_text(&app.doc, "original\n", 9));
+        YAMD_CHECK(yamd_doc_set_path(&app.doc, "/ro.md"));
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, "!", 1));
+        yamd_memfs_fail_next(YAMD_MEMFS_FAULT_ACCESS);
+        YAMD_CHECK_FALSE(yamd_app_command(&app, YAMD_CMD_SAVE));
+        YAMD_CHECK(strstr(app.message, "access denied") != NULL);
+        YAMD_CHECK_INT(app.doc.modified, 1);
+        YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
+        YAMD_CHECK_INT(yamd_memfs_temp_count(), 0);
+        yamd_app_free(&app);
+    }
+    yamd_memfs_reset();
+}
+
+/* TC-FILE-005: the disk fills while the temporary file is being written. The
+ * save fails, no temporary file is left behind, and the original is intact. */
+static void case_disk_full(void) {
+    char err[256];
+    const char *text;
+    size_t len = 0;
+    yamd_doc doc;
+
+    YAMD_CHECK(yamd_memfs_install() != NULL);
+    yamd_memfs_put("/full.md", "original\n", 9);
+    yamd_fixture_doc_from(&doc, "original\n");
+    YAMD_CHECK(yamd_doc_set_path(&doc, "/full.md"));
+    yamd_doc_to_end(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, " more text", 10));
+
+    yamd_memfs_fail_next(YAMD_MEMFS_FAULT_PARTIAL);
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK(strstr(err, "no space") != NULL);
+    YAMD_CHECK_INT(doc.modified, 1);
+    /* The stand-in really did create a half-written temporary file: the save
+     * path has to remove it (the old code did not call discard here). */
+    YAMD_CHECK_INT(yamd_memfs_writes(), 1);
+    YAMD_CHECK_INT(yamd_memfs_temp_count(), 0);
+    text = yamd_memfs_get("/full.md", &len);
+    YAMD_CHECK(text != NULL && len == 9);
+    if (text) YAMD_CHECK_MEM(text, "original\n", 9);
+    YAMD_CHECK_FALSE(yamd_memfs_exists("/full.md.yamd-tmp"));
+
+    YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK_INT(doc.modified, 0);
+    text = yamd_memfs_get("/full.md", &len);
+    YAMD_CHECK(text != NULL && len == 19);
+    if (text) YAMD_CHECK_MEM(text, "original\n more text", 19);
+    yamd_fixture_doc_dispose(&doc);
+    yamd_memfs_reset();
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -554,6 +928,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-006", "替换失败：不留下临时文件，原文件不变", 1, case_failed_replace_cleans_up },
     { "TC-TXT-014", "编码往返：GB18030、Big5、Shift_JIS 读入后按原编码保存", 1, case_encoding_roundtrip },
     { "TC-TXT-014-EOL", "无修改往返：四种编码 × LF/CRLF/CR 逐字节一致", 1, case_eol_roundtrip },
+    { "TC-FILE-001", "换行符识别：混合换行的文件取占多数的风格，CRLF 算一次", 1, case_eol_majority },
+    { "TC-FILE-002", "无修改往返：三种编码 × 三种换行符打开保存逐字节一致", 5, case_lossless_matrix },
+    { "TC-FILE-003", "保存中途终止：临时文件写完与写一半时终止进程，原文件完整", 5, case_save_killed_process },
+    { "TC-FILE-004", "目录只读：保存失败并提示，原文件不变，文档保持未保存", 5, case_readonly_destination },
+    { "TC-FILE-005", "磁盘写满：写临时文件失败后不留残片，原文件不变", 1, case_disk_full },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

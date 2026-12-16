@@ -40,8 +40,16 @@ yamd_set_warnings(yamd_tests)
 target_compile_definitions(yamd_tests PRIVATE
     YAMD_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data"
     YAMD_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-    YAMD_DATASET_PATH="$<TARGET_FILE:yamd_dataset>")
+    YAMD_DATASET_PATH="$<TARGET_FILE:yamd_dataset>"
+    YAMD_SAVE_CRASH_PATH="$<TARGET_FILE:yamd_save_crash>")
 add_dependencies(yamd_tests yamd_dataset)
+
+# TC-FILE-003: a child process that dies during a save at a chosen point, so
+# the parent can prove the original file is intact after a forced kill.
+add_executable(yamd_save_crash fixtures/save_crash.c)
+target_link_libraries(yamd_save_crash PRIVATE yamd_core)
+yamd_set_warnings(yamd_save_crash)
+add_dependencies(yamd_tests yamd_save_crash)
 
 add_test(NAME yamd_tests COMMAND yamd_tests)
 set_tests_properties(yamd_tests PROPERTIES TIMEOUT 300)

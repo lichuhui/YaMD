@@ -51,17 +51,45 @@ static yamd_fs_result mem_read(void *user, const char *path, char **out, size_t 
     return YAMD_FS_OK;
 }
 
+static mem_file *mem_put_file(mem_state *st, const char *path, const char *data, size_t len) {
+    mem_file *f = find(st, path);
+    if (!f) {
+        if (st->file_count >= MEMFS_MAX_FILES) return NULL;
+        f = &st->files[st->file_count++];
+        f->path = copy_bytes(path, strlen(path));
+        f->data = NULL;
+        f->len = 0;
+    }
+    free(f->data);
+    f->data = copy_bytes(data, len);
+    f->len = len;
+    return f->data ? f : NULL;
+}
+
 static yamd_fs_result mem_write_temp(void *user, const char *path, const char *data, size_t len,
                                      char *temp_path, size_t cap) {
     mem_state *st = (mem_state *)user;
     st->writes++;
+    snprintf(temp_path, cap, "%s.yamd-tmp", path);
     if (st->fault == YAMD_MEMFS_FAULT_WRITE) {
         /* "next" means one operation: a later save must succeed. */
         st->fault = YAMD_MEMFS_FAULT_NONE;
         return YAMD_FS_NO_SPACE;
     }
-    snprintf(temp_path, cap, "%s.yamd-tmp", path);
-    st->temp_files++;
+    if (st->fault == YAMD_MEMFS_FAULT_ACCESS) {
+        st->fault = YAMD_MEMFS_FAULT_NONE;
+        return YAMD_FS_ACCESS;
+    }
+    if (st->fault == YAMD_MEMFS_FAULT_PARTIAL) {
+        /* A write that ran out of space half way: the temporary file exists
+         * with a truncated prefix of the payload and the save must remove it.
+         * The next operation succeeds. */
+        size_t half = len / 2;
+        st->fault = YAMD_MEMFS_FAULT_NONE;
+        st->temp_files++;
+        if (!mem_put_file(st, temp_path, data, half)) return YAMD_FS_IO;
+        return YAMD_FS_NO_SPACE;
+    }
     /* The temporary file is kept in the same table under its own name, which
      * lets a test see that a failed save cleaned it up. */
     if (find(st, temp_path)) {
@@ -71,12 +99,8 @@ static yamd_fs_result mem_write_temp(void *user, const char *path, const char *d
         f->len = len;
         return f->data ? YAMD_FS_OK : YAMD_FS_IO;
     }
-    if (st->file_count >= MEMFS_MAX_FILES) return YAMD_FS_IO;
-    st->files[st->file_count].path = copy_bytes(temp_path, strlen(temp_path));
-    st->files[st->file_count].data = copy_bytes(data, len);
-    st->files[st->file_count].len = len;
-    if (!st->files[st->file_count].path || !st->files[st->file_count].data) return YAMD_FS_IO;
-    st->file_count++;
+    st->temp_files++;
+    if (!mem_put_file(st, temp_path, data, len)) return YAMD_FS_IO;
     return YAMD_FS_OK;
 }
 
@@ -105,6 +129,7 @@ static yamd_fs_result mem_replace(void *user, const char *temp_path, const char 
     /* The temporary file is gone after a replace, as on a real disk. */
     free(t->path);
     t->path = NULL;
+    if (st->temp_files > 0) st->temp_files--;
     {
         int i;
         for (i = 0; i < st->file_count; i++) {

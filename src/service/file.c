@@ -289,6 +289,7 @@ int yamd_file_save(yamd_doc *doc, char *err, size_t err_cap) {
     size_t encoded_len = 0;
     yamd_fs_result r;
 
+    temp[0] = '\0';
     if (!doc->path) {
         if (err) snprintf(err, err_cap, "the document has no path");
         return 0;
@@ -328,6 +329,11 @@ int yamd_file_save(yamd_doc *doc, char *err, size_t err_cap) {
         free(payload);
     }
     if (r != YAMD_FS_OK) {
+        /* A failed write can leave a half-written temporary file behind (a
+         * full disk, a driver error, a read-only directory); removing it here
+         * keeps the directory clean and the original file is never touched
+         * (NFR-STAB-009, TC-FILE-004/005). */
+        if (temp[0] && g_active->discard) g_active->discard(g_active->user, temp);
         if (err) snprintf(err, err_cap, "cannot write %s: %s", doc->path, result_text(r));
         return 0;
     }

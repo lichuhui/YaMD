@@ -10,9 +10,11 @@
 
 typedef enum yamd_memfs_fault {
     YAMD_MEMFS_FAULT_NONE = 0,
-    YAMD_MEMFS_FAULT_WRITE,     /* write_temp fails */
+    YAMD_MEMFS_FAULT_WRITE,     /* write_temp fails before creating anything */
     YAMD_MEMFS_FAULT_REPLACE,   /* replace fails, the original stays */
-    YAMD_MEMFS_FAULT_DISCARD    /* replace fails, and discard is what cleans up */
+    YAMD_MEMFS_FAULT_DISCARD,   /* replace fails, and discard is what cleans up */
+    YAMD_MEMFS_FAULT_ACCESS,    /* the destination is read-only: write_temp fails */
+    YAMD_MEMFS_FAULT_PARTIAL    /* write_temp leaves a half-written temporary file, then fails */
 } yamd_memfs_fault;
 
 /* Installs a fresh stand-in and returns its interface. The stand-in is freed
