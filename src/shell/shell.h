@@ -142,6 +142,7 @@ typedef struct yamd_shell {
     int sidebar_visible;
     int sidebar_panel;
     int sidebar_panel_request;
+    int workspace_rescan_request; /* sort/filter toggles ask the app to rescan */
     float sidebar_ratio_fallback; /* used when the frame borrows no ratio */
     /* Sidebar panel state: the cached outline of the active document, the
      * search box/options/results, and the requests they hand to the app after
@@ -179,6 +180,15 @@ typedef struct yamd_shell {
     char save_as_picker_name[256];
     int save_as_pending;
     char save_as_path[1024];
+    /* Background jobs on the shell's own worker queue: search and the
+     * quick-open file index. `*_job` is the latest job context; older ones
+     * are cancelled and dropped when their completion arrives. */
+    struct yamd_task_queue *tasks;
+    struct yamd_shell_job *search_job;
+    struct yamd_shell_job *quick_job;
+    int search_pending;
+    int quick_pending;
+    char quick_req_root[1024]; /* folder the quick-open index was last asked for */
     /* File tree operations (FR-FILE-012): the selected entry in the file
      * panels, the name prompt for New file / New folder / Rename, and the
      * operation request handed to the app after the frame. */
@@ -209,6 +219,10 @@ typedef struct yamd_shell_frame {
 
 void yamd_shell_init(yamd_shell *shell);
 void yamd_shell_free(yamd_shell *shell);
+
+/* Waits until background search and quick-open jobs have finished (their
+ * results are applied by the next frame's poll; used by tests and app flush). */
+void yamd_shell_wait_idle(yamd_shell *shell);
 
 /* The faces the reading view draws with. Borrowed; NULL draws no glyphs. */
 void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts);

@@ -8,6 +8,7 @@
 #include "service/image.h"
 #include "service/process.h"
 #include "service/session.h"
+#include "service/task.h"
 #include "service/workspace.h"
 #include "support/clock.h"
 #include "support/log.h"
@@ -16,6 +17,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef struct yamd_ws_job {
+    yamd_workspace scanned;
+    volatile int cancelled;
+} yamd_ws_job;
+
+static void app_workspace_submit_scan(yamd_app *app);
+static void app_workspace_poll(yamd_app *app);
 
 /* The recovery directory and session file are both derived from the config
  * path (docs/04 §4.4.8, §4.7.3). A blank settings_path disables both; tests
@@ -152,6 +161,21 @@ void yamd_app_free(yamd_app *app) {
             if (app->tabs[i].snapshot_active && !doc->modified)
                 app_snapshot_remove(app, app->recovery_dir, app->tabs[i].recovery_key);
         }
+    }
+    if (app->ws_job) {
+        app->ws_job->cancelled = 1;
+        app->ws_job = NULL;
+    }
+    if (app->tasks) {
+        void *user;
+        (void)yamd_task_queue_wait_idle(app->tasks);
+        while (yamd_task_queue_poll(app->tasks, &user)) {
+            yamd_ws_job *job = (yamd_ws_job *)user;
+            yamd_workspace_free(&job->scanned);
+            free(job);
+        }
+        yamd_task_queue_free(app->tasks);
+        app->tasks = NULL;
     }
     if (app->recovery_writer) {
         yamd_recovery_writer_free(app->recovery_writer);
@@ -811,7 +835,7 @@ static void app_rename_open_docs(yamd_app *app, const char *from, const char *to
 }
 
 static void app_workspace_after_op(yamd_app *app) {
-    if (app->workspace.root[0]) (void)yamd_workspace_refresh(&app->workspace);
+    if (app->workspace.root[0]) app_workspace_submit_scan(app);
 }
 
 int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target,
@@ -1825,15 +1849,68 @@ static int app_dir_within_root(const char *dir, const char *root) {
     return 1;
 }
 
+static void app_workspace_scan_work(void *user) {
+    yamd_ws_job *job = (yamd_ws_job *)user;
+    if (job->cancelled) return;
+    (void)yamd_workspace_refresh_interruptible(&job->scanned, &job->cancelled);
+}
+
+/* Starts a background scan of the current root. A scan in flight is cancelled
+ * (cooperatively) and its result will be dropped; without a worker or memory
+ * the scan falls back to the synchronous refresh so the tree still updates. */
+static void app_workspace_submit_scan(yamd_app *app) {
+    yamd_ws_job *job;
+    if (!app || !app->workspace.root[0]) return;
+    if (app->ws_job) {
+        app->ws_job->cancelled = 1;
+        app->ws_job = NULL;
+    }
+    if (!app->tasks) app->tasks = yamd_task_queue_new();
+    job = (yamd_ws_job *)calloc(1, sizeof *job);
+    if (!job) {
+        (void)yamd_workspace_refresh(&app->workspace);
+        return;
+    }
+    yamd_workspace_clone_settings(&app->workspace, &job->scanned);
+    if (!app->tasks || !yamd_task_queue_submit(app->tasks, app_workspace_scan_work, job)) {
+        yamd_workspace_free(&job->scanned);
+        free(job);
+        (void)yamd_workspace_refresh(&app->workspace);
+        return;
+    }
+    app->ws_job = job;
+}
+
+static void app_workspace_poll(yamd_app *app) {
+    void *user;
+    if (!app || !app->tasks) return;
+    while (yamd_task_queue_poll(app->tasks, &user)) {
+        yamd_ws_job *job = (yamd_ws_job *)user;
+        if (job == app->ws_job) {
+            if (!job->cancelled && job->scanned.root[0] &&
+                strcmp(job->scanned.root, app->workspace.root) == 0)
+                yamd_workspace_adopt(&app->workspace, &job->scanned);
+            app->ws_job = NULL;
+        }
+        yamd_workspace_free(&job->scanned);
+        free(job);
+    }
+}
+
 static void app_workspace_tick(yamd_app *app) {
     char root[YAMD_WORKSPACE_PATH_MAX];
     double now = yamd_clock_now();
     int panel_files;
 
+    app_workspace_poll(app);
     if (app->doc.path &&
         yamd_workspace_root_from_document(app->doc.path, root, sizeof root)) {
         int keep = app->workspace.root[0] && app_dir_within_root(root, app->workspace.root);
         if (!keep && strcmp(root, app->workspace.root) != 0) {
+            if (app->ws_job) {
+                app->ws_job->cancelled = 1;
+                app->ws_job = NULL;
+            }
             yamd_workspace_set_root(&app->workspace, root);
             app->workspace_check_armed = 0;
         }
@@ -1846,14 +1923,14 @@ static void app_workspace_tick(yamd_app *app) {
         return;
     }
     if (!app->workspace_check_armed) {
-        if (!app->workspace.scanned) (void)yamd_workspace_refresh(&app->workspace);
+        if (!app->workspace.scanned && !app->ws_job) app_workspace_submit_scan(app);
         app->workspace_check_armed = 1;
         app->workspace_check_at = now + 2.0;
         return;
     }
     if (now >= app->workspace_check_at) {
         app->workspace_check_at = now + 2.0;
-        (void)yamd_workspace_refresh(&app->workspace);
+        app_workspace_submit_scan(app);
     }
 }
 
@@ -1954,6 +2031,13 @@ int yamd_app_flush_save_writes(yamd_app *app) {
     return app->save_last_ok;
 }
 
+void yamd_app_flush_tasks(yamd_app *app) {
+    if (!app) return;
+    if (app->tasks) (void)yamd_task_queue_wait_idle(app->tasks);
+    app_workspace_poll(app);
+    yamd_shell_wait_idle(&app->shell);
+}
+
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_frame frame;
     yamd_shell_command cmd;
@@ -1998,6 +2082,10 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
                 ? app->tabs[app->active_tab].id
                 : 0;
         cmd = yamd_shell_build(&app->shell, ui, &frame);
+    }
+    if (app->shell.workspace_rescan_request) {
+        app->shell.workspace_rescan_request = 0;
+        app_workspace_submit_scan(app);
     }
     if (app->shell.conflict_choice != YAMD_CONFLICT_NONE) {
         yamd_conflict_choice choice = app->shell.conflict_choice;

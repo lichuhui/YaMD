@@ -391,9 +391,11 @@ static int file_visible(const yamd_workspace *ws, const ws_raw_entry *raw) {
     return 1;
 }
 
-static void scan_dir(yamd_workspace *ws, const char *dirpath, const char *relprefix, int depth) {
+static void scan_dir(yamd_workspace *ws, const char *dirpath, const char *relprefix, int depth,
+                     const volatile int *cancel) {
     ws_raw_list list;
     int i;
+    if (cancel && *cancel) return;
     if (depth > YAMD_WORKSPACE_MAX_DEPTH || ws->count >= YAMD_WORKSPACE_MAX_ENTRIES) return;
     memset(&list, 0, sizeof list);
     list_dir_raw(dirpath, &list);
@@ -402,6 +404,7 @@ static void scan_dir(yamd_workspace *ws, const char *dirpath, const char *relpre
     for (i = 0; i < list.count; i++) {
         ws_raw_entry *raw = &list.items[i];
         char rel[YAMD_WORKSPACE_PATH_MAX + 256];
+        if (cancel && *cancel) break;
         char full[YAMD_WORKSPACE_PATH_MAX + 256];
         if (ws->count >= YAMD_WORKSPACE_MAX_ENTRIES) break;
         if (raw->hidden && !ws->show_hidden) continue;
@@ -417,7 +420,7 @@ static void scan_dir(yamd_workspace *ws, const char *dirpath, const char *relpre
             int before;
             if (idx < 0) continue;
             before = ws->count;
-            scan_dir(ws, full, rel, depth + 1);
+            scan_dir(ws, full, rel, depth + 1, cancel);
             if (ws->count == before) {
                 /* Empty after filtering: a folder with no visible file is not
                  * part of the Markdown tree. It is the last entry because no
@@ -483,12 +486,47 @@ void yamd_workspace_set_filter(yamd_workspace *ws, const char *filter) {
     snprintf(ws->filter, sizeof ws->filter, "%s", filter ? filter : "");
 }
 
-int yamd_workspace_refresh(yamd_workspace *ws) {
+int yamd_workspace_refresh_interruptible(yamd_workspace *ws, const volatile int *cancel) {
     if (!ws) return 0;
     workspace_clear_entries(ws);
     ws->scanned = 1;
-    if (ws->root[0]) scan_dir(ws, ws->root, "", 0);
-    return 1;
+    if (ws->root[0]) scan_dir(ws, ws->root, "", 0, cancel);
+    return cancel && *cancel ? 0 : 1;
+}
+
+int yamd_workspace_refresh(yamd_workspace *ws) {
+    return yamd_workspace_refresh_interruptible(ws, NULL);
+}
+
+void yamd_workspace_clone_settings(const yamd_workspace *src, yamd_workspace *dst) {
+    int i;
+    if (!dst) return;
+    yamd_workspace_init(dst);
+    if (!src) return;
+    snprintf(dst->root, sizeof dst->root, "%s", src->root);
+    dst->sort = src->sort;
+    dst->show_hidden = src->show_hidden;
+    dst->show_non_markdown = src->show_non_markdown;
+    snprintf(dst->filter, sizeof dst->filter, "%s", src->filter);
+    for (i = 0; i < src->expanded_count; i++)
+        yamd_workspace_set_expanded(dst, src->expanded[i], 1);
+}
+
+void yamd_workspace_adopt(yamd_workspace *ws, yamd_workspace *scanned) {
+    int i;
+    if (!ws || !scanned) return;
+    workspace_clear_entries(ws);
+    free(ws->entries);
+    ws->entries = scanned->entries;
+    ws->count = scanned->count;
+    ws->cap = scanned->cap;
+    ws->scanned = scanned->scanned;
+    scanned->entries = NULL;
+    scanned->count = 0;
+    scanned->cap = 0;
+    scanned->scanned = 0;
+    for (i = 0; i < ws->count; i++)
+        ws->entries[i].expanded = yamd_workspace_is_expanded(ws, ws->entries[i].rel);
 }
 
 /* ---- walk Markdown files (search / quick open reuse) ---------------------- */

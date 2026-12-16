@@ -17,10 +17,10 @@
 > 文件树操作（FR-FILE-012）已落地：新建文件/文件夹、重命名、复制（文件与文件夹递归）、移到废纸篓（YaMD 配置目录下的 trash，支持撤销移回）、复制路径、在文件管理器中显示、在新窗口打开、撤销最后一次可逆操作；
 > 已知未做：大纲拖动重排与折叠/扁平切换；搜索正则（FR-FIND-003 的 M8 部分）；
 > 打开（Ctrl+O）与另存为（Ctrl+Shift+S）已接入 CUI 文件选择器：选择结果打开新标签或写到新路径并更新文档路径/标题/保存状态，原文件不变；Open 的 `All files` 复选可列出非 Markdown 文件，Save As 覆盖已有目标需切到 `Replace` 二次确认（Esc 取消不写）；重新打开已关闭标签（Ctrl+Shift+T）按后进先出重开；新建窗口（Ctrl+Shift+N / `--new-window`）启动独立进程（同一可执行文件带 `--new-window`），新窗口为全新未命名文档且不读不写共享会话文件；新建（Ctrl+N）与新建标签页（Ctrl+Alt+T / macOS Cmd+T）在现有标签旁开未命名标签，不丢弃当前文档；
-> 目录扫描、搜索与大纲重建目前同步在 UI 线程（未接入工作线程/任务队列）；未命名标签依靠恢复快照而非会话标签列表恢复；
+> 目录扫描、搜索与快速打开索引已移到后台任务队列（`service/task` 单工作线程、协作取消与过期结果丢弃）：工作区扫描结果在工作线程完成后由帧内轮询合并，搜索/快速打开索引在 shell 自己的任务队列上运行，请求变化会取消旧任务并丢弃其结果；大纲重建仍同步在 UI 线程（复用当前解析树缓存，按标签 id + 修订号 + 树指针命中）；未命名标签依靠恢复快照而非会话标签列表恢复；
 > AC-M5-2 故障矩阵五项全部有自动化覆盖（保存中途终止 TC-FILE-003、磁盘写满 TC-FILE-005、目录只读 TC-FILE-004、文件被独占锁定 TC-FILE-025（Windows 真实共享锁）、网络磁盘断开 TC-FILE-025（替换阶段注入 I/O 失败模拟）），任一情况原文件完整且无临时残留；AC-M5-4 的 NFR-STAB-010/011/012 已映射到 TC-FILE-008/024、TC-FILE-006/007、TC-FILE-001/002/026；AC-M5-3：NFR-PERF-033 大文档保存 UI 中位 7.64 ms / 总耗时中位 38.82 ms、NFR-PERF-034 恢复快照后台写 1 MB UI 0.248 ms / 后台 5.51 ms、NFR-PERF-035/036 由 TC-FILE-006/001/002/026 覆盖；
 > 窗口位置/大小的真实平台恢复通过 CUI `cui_app_desc.placement`/`cui_app_placement` 接线，本机自动化用例只验证无头状态与序列化。
-> 最近更新：2026-12-16（第七十七轮：大文档后台保存与 NFR-PERF-033 测量，TC-FILE-027）。
+> 最近更新：2026-12-16（第七十八轮：目录扫描/搜索/快速打开索引后台任务队列，TC-FILE-028）。
 
 ## 已实现（循环 1–5）
 
@@ -42,6 +42,7 @@
 | `service/search`（搜索面板） | 新增 `src/service/search.c/.h`：在文件夹下对 Markdown 文件做字节级字面搜索，ASCII 大小写折叠由 `case_sensitive` 控制，`whole_word` 要求匹配两侧不是 ASCII 字母数字或下划线；结果按文件分组（`path/rel/count/matches`），每个匹配记录 1 起始行号、文件内字节偏移（供跳转）与修剪/截断到 160 字节（UTF-8 边界）的行文本；总匹配上限 500 并置 `truncated`；文件读取失败或无权限跳过，不产生半截结果。当前同步执行（后台任务队列属 M8） |
 | `shell`/`app` 面板内容（循环 12–15） | 大纲：shell 缓存 `yamd_outline_cache`（键为标签页 id、文档 revision、视图解析树指针），从当前解析树递归收集标题（引用/列表/脚注内的标题也收集），用模型原子拼接解码后的可见标题文字并去掉标记，`cui_nav_item_ex` 按标题级别左缩进；当前章节按光标位置高亮；点击经 `outline_jump_pending` 交 app 移动光标并把块顶滚到视口顶部（源码模式滚到对应行）；视图在源码模式下且大纲面板可见时也同步解析。文件列表/文件树：CUI select 选排序、输入框输入过滤器、Hidden/All files 复选（改动即重扫工作区），滚动列表用 `cui_tree_begin/end` 渲染可展开树或顶层平铺文件；点击叶子写 `file_open_pending` 交 app 打开/切换标签，文件夹展开状态写回 workspace。搜索面板：`cui_search_ex` 输入、Case sensitive/Whole word 复选、结果摘要与分组列表（`cui_list_item_ex`），点击结果携带偏移交 app 打开文件并定位。app：每帧把活动文档路径对应文件夹同步进 `yamd_workspace`（在当前根内打开的子文件夹文件不换根，外部文件才加载其文件夹），文件/树面板可见时首帧扫描并每 2 秒重扫（共享可注入时钟），而后处理文件打开/大纲跳转/搜索结果跳转；新开标签的首次滚动在下一帧补做。`doc_view`/`editor_view` 增加按源码偏移滚动定位；`outline` 跳转与搜索跳转共用光标+滚动路径 |
 | `shell`/`app` + 服务（第七十轮，循环 15–17） | 快速打开：`workspace` 新增模糊评分（大小写不敏感子序列、连续/前部/基名加权、越短越好，空查询匹配全部）；`shell` 新增快速打开模态 `cui_dialog_begin("Quick Open")`，打开时按当前工作区根 `walk_markdown` 建索引（最多 10000 项），输入框过滤按分数稳定排序并最多保留 100 个候选，支持上下键循环选择、回车提交、Esc 关闭、点击命中（`cui_list_item_ex`，显示文本折叠 `##`）；选定路径经既有 `file_open_pending` 交 app 打开/切标签。命令行：`cli` 新增 `--new`（跳过会话与恢复，启动空白未命名文档）与 `--reopen-file <path>`（跳过恢复快照从磁盘重开；与路径组合校验，错误报 BAD_ARG）；`main` 映射到 `yamd_app_start_mode`（DEFAULT/NEW/REOPEN）；缺失路径启动为新文档（保留路径、清空状态提示、不写盘直到保存）；`yamd_app_open` 去重比较对分隔符与 Windows 大小写归一（`app_same_path`）。只读：`doc` 新增 `file_readonly`/`readonly_user` 与 `yamd_doc_readonly`；`service/file` 新增 `yamd_file_path_readonly`（Windows 只读属性 / POSIX 写位全无），打开与重载写入文件只读标志（重载先读属性再替换路径，修复 ASan 发现的释放后使用）；`cmd` 新增 `Quick open...`（Ctrl+P）、`Read only mode`（Ctrl+Alt+R，勾选）与 `yamd_cmd_modifies`；菜单禁用、命令层、键盘输入/文本/任务复选框统一拦截修改，保留导航、选区与复制；只读文件上 Ctrl+Alt+R 拒绝离开只读；手动只读可切换；`yamd_shell_command_enabled` 公开菜单可用判定 |
+| `service/task` + `workspace`/`search` + `shell`/`app`（第七十八轮） | 后台任务队列（docs/04 §4.5.2）：新增 `service/task` 单工作线程 FIFO 队列（submit/poll/wait_idle/free，Win32 条件变量与 POSIX pthread，完成队列由 UI 线程轮询）；`workspace` 新增 `refresh_interruptible`（协作取消检查在每个目录与条目循环）、`clone_settings`（复制 root/排序/显示开关/过滤/展开路径）与 `adopt`（把工作线程扫描结果并入主工作区并按当前展开列表重新同步 expanded 标志）；`search` 新增 `search_run_interruptible`（按文件/按行检查取消，取消返回 0）。`app` 持有自己的任务队列：`app_workspace_tick` 改为提交后台扫描（文件/树面板可见时首次及每 2 秒、`workspace_rescan_request` 排序/过滤/显示开关变化、文件操作后），每帧 `app_workspace_poll` 取回结果——根已变化/被取消的结果直接丢弃，与当前根一致才 adopt；`yamd_app_flush_tasks` 等待并应用。`shell` 持有第二个任务队列：搜索面板在查询/选项/根变化时提交后台搜索（旧任务标取消并在到达时丢弃，面板显示 `Searching...`），快速打开在打开/根变化时后台构建索引（旧索引释放，加载中显示 `Scanning files...`），`shell_tasks_poll` 在每帧 `yamd_shell_build` 开头应用结果；`yamd_shell_wait_idle` 只等待不应用（结果由下一帧 poll 落地）。`app_free`/`shell_free` 取消并回收任务与上下文。新增 `TC-FILE-028` 并把工作区/搜索/快速打开用例改为显式等待后台结果（`file_settle`） |
 | `service/file` 保存写线程 + `app` + `main`（第七十七轮） | 大文档后台保存（NFR-PERF-033）：`service/file` 新增 `yamd_file_prepare_payload`（编码负载到内存）、`yamd_file_apply_save_result`（记录身份并按需清 modified）与 `yamd_save_writer` 单工作线程队列（`submit` 转移负载所有权、worker 调 `write_atomic` 临时文件+落盘+替换并计算 FNV 摘要与 stat、`poll` 非阻塞取结果、`flush` 等待队列清空、`free`）；阈值 `YAMD_BG_SAVE_MIN_BYTES`（64 KiB）。`app` 新增 `save_writer`/`save_pending`/`save_last_ok` 与 `yamd_app_flush_save_writes`：SAVE 命令先照旧做外部修改检查与冲突处理，文档 ≥64 KiB 时只编码并提交、返回 1 并写 `Saving <name>`；每帧 `app_save_poll` 取回结果，若目标标签仍在且路径与 revision 未变则清 `modified`、移除恢复快照并刷新标题，若保存期间有新编辑则只更新文件身份、保持 `modified`；失败写错误消息并保持未保存；`app_free` 先 flush 后台保存再清理；`main` 每帧同步窗口标题（异步完成也能去掉 `*`）；小文档保持同步保存，线程创建失败回退同步写。新增 `yamd_save_bench` |
 | `tests/suite_file` 故障矩阵与无损往返（第七十六轮） | AC-M5-2 补齐两项：`TC-FILE-025` 在真实临时目录上注入“替换阶段 I/O 失败”的文件系统包装（模拟网络共享在写完临时文件后断开）与 Windows 真实独占锁（`CreateFileA` 共享模式 0 锁住目标文件）：两种失败下保存均报错（`cannot replace ... I/O error` / `access denied`）、原文件内容不变、不残留 `.yamd-tmp` 临时文件、文档保持 modified 与标题 ` *`，故障解除后同一文档保存成功；`TC-FILE-026` 验证 NFR-STAB-012 单处编辑无损往返：UTF-8+BOM+CRLF 文档在中文段落处插入一个字节并保存后 BOM、CRLF、其余正文逐字节不变；GB18030+LF 文档同样验证编码与非编辑字节保持；覆盖 `decode`/BOM/编码路径上的偏移与截断变异 |
 | `service/file` 恢复写线程 + `app`（第七十五轮） | 恢复快照后台写（NFR-PERF-034）：`service/file` 新增 `yamd_recovery_file_path`、`yamd_recovery_serialize`（帧内只构建头部+路径+正文的单个缓冲区）与 `yamd_recovery_writer`（单工作线程队列：提交转移缓冲区所有权、worker 建目录并原子写临时文件/落盘/替换；`flush` 等待队列清空；`remove` 先 flush 再删除；`take_error` 取出后台错误；Win32 条件变量/POSIX pthread，线程创建失败回退同步写）。`app` 新增 `recovery_writer` 字段与 `yamd_app_flush_recovery_writes`：恢复定时器改为序列化+提交，`app_free` 先 flush 再清理未修改快照并在末尾释放线程，所有保存/重载/关闭/另存为的快照删除统一走 `app_snapshot_remove`（有 writer 时经其排队删除，避免迟到写复活已删除快照）；`tests/fixtures/recovery_crash.c` 在 `_exit(77)` 前 flush 后台快照。新增基准 `yamd_recovery_bench` |
@@ -75,7 +76,7 @@
 | TC-FILE-015 | 49 | 通过 | 命令行启动：存在路径打开文件且标题/内容正确；无路径启动恢复会话；`--new` 启动空白未命名并跳过会话；不存在路径启动为带路径的新文档、保存前不落盘、输入并保存后创建文件；默认启动 re.md 会从恢复快照显示草稿，`--reopen-file` 跳过快照读磁盘版本且未修改 |
 | TC-FILE-016 | 56 | 通过 | 只读模式：只读文件打开自动只读并支持重载后保持；菜单中 Bold/标题/Save/Save As/Undo 不可用而 Read only 可用；真实 Ctrl+B 产生命令但执行失败且文档不变；输入文本/退格不生效，右键导航与 Ctrl+A 选区仍可用；只读文件上 Ctrl+Alt+R 拒绝并保持只读、Save 被拒且文件不变；可写文档上 Ctrl+Alt+R 进入只读（输入被拦、Bold 禁用）再退出后输入生效且文档标脏 |
 
-`file` 套件当前 37 例 / 1809 断言，`cli` 套件 11 例 / 46 断言；全套 238 例 / 15221 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
+`file` 套件当前 38 例 / 1859 断言，`cli` 套件 11 例 / 46 断言；全套 239 例 / 15271 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
 
 ## 第六十二轮（M5 循环 1–5）
 
@@ -512,3 +513,25 @@
 | 异步保存完成不移除恢复快照 | 红（027：快照仍存在） |
 | 大文档走同步保存路径 | 红（027：save_pending 未激活） |
 | 应用保存结果不清 modified | 红（027：保存后 modified 期望 0） |
+
+## 第七十八轮（目录扫描/搜索/快速打开索引后台化）
+
+- **任务队列**：新增 `service/task`（`task.h/.c`，加入 `yamd_core`）：单工作线程按提交顺序执行闭包，完成后把 `user` 指针放入完成队列；UI 线程用 `poll` 非阻塞取走结果，`wait_idle` 等待队列与在途任务清空；取消由调用方上下文中的 `volatile int cancelled` 协作完成，结果是否过期由调用方比较上下文指针判定。无新线程池/第三方依赖，Win32 与 POSIX 各一套锁/条件变量实现。
+- **工作区扫描**：`workspace` 新增 `refresh_interruptible`/`clone_settings`/`adopt`。`app_workspace_tick` 不再在帧内 `yamd_workspace_refresh`：文件/树面板可见时提交后台扫描副本，排序/过滤/Hidden/All files 变化由 shell 置 `workspace_rescan_request` 交 app 提交新扫描，文件树操作后也走同一路径；每帧 `app_workspace_poll` 在任务完成后仅在根未变且未被取消时 `adopt`（保留当前设置与展开列表并重算 expanded 标志），旧根或已取消的结果释放丢弃；线程创建/提交失败回退同步扫描。
+- **搜索**：`search` 新增 `search_run_interruptible`（按文件与逐行检查取消旗标）。`shell` 搜索面板记录上次请求的根/查询/选项：变化时取消旧任务、清空结果并提交后台搜索；完成后仅当仍是当前任务才交换结果并更新 `search_files/search_matches`；面板在等待期间显示 `Searching...`。
+- **快速打开索引**：快速打开改为 `quick_open_ensure`：打开或根变化时取消旧索引任务并提交后台 `walk_markdown` 构建，加载中列表为空并显示 `Scanning files...`；完成且仍是当前请求（`quick_req_root` 一致）才换上索引并置 `quick_open_built`；关闭/取消的旧索引任务释放。
+- **测试**：新增 `TC-FILE-028`（50 断言：任务队列顺序与轮询、`search_run_interruptible`/`workspace_refresh_interruptible` 取消返回与空结果、工作区根切换后旧根扫描丢弃/新根 adopt、搜索首查询被新查询取代后只显示新结果并正确跳转）；更新 `TC-FILE-012/012b/014/017/021` 用 `file_settle`/`yamd_app_flush_tasks` 显式等待后台结果。MSVC 全量 0 警告；全套 239 例 / 15271 断言（`YAMD_TEST_TIMING=0`，0 失败）；`file` 38 例 / 1859 断言；ASan 与 Clang 通过 `TC-FILE`（38 / 1859）；`mutate62.py` 8 条变异全部由断言失败捕获。
+- **已知限制**：`workspace` 的展开/折叠仍同步修改展开列表（不触发扫描）；大纲重建仍同步 UI 线程；任务队列按子系统分两条（app 扫描一条、shell 搜索+快速打开一条），同一队列内长搜索会排队挡住快速打开索引；取消是协作式（检查点之间的一次目录读取/单个文件读取不可中断）；未做 UI 线程耗时的定量基准。
+
+### 第七十八轮变异（TC-FILE-028 / TC-FILE-012 / 014 / 017）
+
+| 变异 | 结果 |
+|---|---|
+| 完成的任务不进入轮询队列 | 红（028：poll 取不到完成项） |
+| 搜索被取消仍报告完成 | 红（028：取消搜索返回 1） |
+| 工作区刷新被取消仍报告完成 | 红（028：取消刷新返回 1） |
+| 工作区扫描结果不并入主工作区 | 红（028：新根条目为空） |
+| 忽略排序/过滤触发的重扫请求 | 红（012：过滤后条目数未更新） |
+| 快速打开索引 worker 不遍历文件 | 红（014：候选为 0） |
+| 搜索 worker 不执行搜索 | 红（017：匹配数为 0） |
+| 帧构建不轮询 shell 任务完成队列 | 红（017：结果不出现） |

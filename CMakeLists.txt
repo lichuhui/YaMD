@@ -140,6 +140,7 @@ add_library(yamd_core STATIC
     src/service/file.c
     src/service/workspace.c
     src/service/search.c
+    src/service/task.c
     src/service/recovery.c
     src/service/session.c
     src/service/process.c

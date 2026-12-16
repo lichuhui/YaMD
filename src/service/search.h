@@ -2,8 +2,8 @@
  * sidebar presence in FR-FILE-011). Results are grouped by file and carry the
  * byte offset of each match so a result click can place the caret there.
  *
- * Search reads the files on disk synchronously for now; moving it to the
- * background task queue comes with the M8 search work (NFR-PERF-032). */
+ * The app runs this on its background task queue; `_interruptible` lets a
+ * superseded search stop early. */
 #ifndef YAMD_SERVICE_SEARCH_H
 #define YAMD_SERVICE_SEARCH_H
 
@@ -42,5 +42,11 @@ void yamd_search_results_free(yamd_search_results *results);
  * (ASCII alphanumeric or underscore counts as a word byte). */
 int yamd_search_run(const char *root, const char *query, int case_sensitive,
                     int whole_word, yamd_search_results *out);
+
+/* Same search, stopping early when `*cancel` becomes non-zero; returns 1 when
+ * the search completed, 0 when cancelled (partial results should be freed). */
+int yamd_search_run_interruptible(const char *root, const char *query, int case_sensitive,
+                                  int whole_word, yamd_search_results *out,
+                                  const volatile int *cancel);
 
 #endif /* YAMD_SERVICE_SEARCH_H */

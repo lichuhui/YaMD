@@ -128,6 +128,11 @@ typedef struct yamd_app {
         char path[1024];
     } save_pending;
     int save_last_ok;
+    /* Background work (directory scan; the shell owns search and quick-open
+     * jobs on its own queue): app->tasks runs the workspace scan and polls the
+     * result each frame; `ws_job` is the latest scan (stale ones are dropped). */
+    struct yamd_task_queue *tasks;
+    struct yamd_ws_job *ws_job;
     struct {
         int valid;
         int kind;      /* yamd_fsop_kind of the last reversible operation */
@@ -224,6 +229,11 @@ int yamd_app_flush_recovery_writes(yamd_app *app);
  * tests call it after Save. Returns 1 when the last save succeeded (or there
  * was none), 0 on failure or while a save is still pending. */
 int yamd_app_flush_save_writes(yamd_app *app);
+
+/* Waits for background work (workspace scan and the shell's search/quick-open
+ * jobs) and applies the finished results. Tests call it before asserting on
+ * scanned trees, search results or the quick-open list. */
+void yamd_app_flush_tasks(yamd_app *app);
 
 /* Replaces the launcher used by New Window (FR-FILE-016 / FR-FILE-012 "Open in
  * new window"): `fn` starts the new window process (opening `path` when it is

@@ -75,6 +75,20 @@ void yamd_workspace_set_filter(yamd_workspace *ws, const char *filter);
  * Returns 1 on completion (including an empty/unset root). */
 int yamd_workspace_refresh(yamd_workspace *ws);
 
+/* Same scan, stopping early when `*cancel` becomes non-zero (checked between
+ * folders and entries; the caller discards the partial entries). Returns 1
+ * when the scan completed, 0 when cancelled. */
+int yamd_workspace_refresh_interruptible(yamd_workspace *ws, const volatile int *cancel);
+
+/* Copies the scan settings (root, sort, hidden/non-Markdown flags, filter and
+ * expanded paths) into `dst` without entries, for a background scan copy. */
+void yamd_workspace_clone_settings(const yamd_workspace *src, yamd_workspace *dst);
+
+/* Moves the scanned entries from `scanned` into `ws` (which keeps its current
+ * settings and expanded list) and re-applies the expanded flags. `scanned`
+ * keeps its settings and loses its entries. */
+void yamd_workspace_adopt(yamd_workspace *ws, yamd_workspace *scanned);
+
 /* Folder expansion by relative path. */
 int yamd_workspace_is_expanded(const yamd_workspace *ws, const char *rel);
 void yamd_workspace_set_expanded(yamd_workspace *ws, const char *rel, int open);

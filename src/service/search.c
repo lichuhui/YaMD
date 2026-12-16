@@ -110,6 +110,7 @@ typedef struct search_ctx {
     int case_sensitive;
     int whole_word;
     yamd_search_results *out;
+    const volatile int *cancel;
 } search_ctx;
 
 static int match_at(const char *text, size_t at, const search_ctx *ctx) {
@@ -129,6 +130,7 @@ static int match_at(const char *text, size_t at, const search_ctx *ctx) {
 static int search_file(void *user, const char *path, const char *rel) {
     search_ctx *ctx = (search_ctx *)user;
     FILE *f;
+    if (ctx->cancel && *ctx->cancel) return 0;
     long size;
     char *data = NULL;
     size_t len, pos;
@@ -150,6 +152,10 @@ static int search_file(void *user, const char *path, const char *rel) {
     pos = 0;
     while (pos <= len) {
         size_t line_start = pos, line_end = pos, content_end;
+        if (ctx->cancel && *ctx->cancel) {
+            free(data);
+            return 0;
+        }
         while (line_end < len && data[line_end] != '\n') line_end++;
         content_end = line_end;
         if (content_end > line_start && data[content_end - 1] == '\r') content_end--;
@@ -199,8 +205,9 @@ done:
     return ctx->out->truncated ? 0 : 1;
 }
 
-int yamd_search_run(const char *root, const char *query, int case_sensitive,
-                    int whole_word, yamd_search_results *out) {
+int yamd_search_run_interruptible(const char *root, const char *query, int case_sensitive,
+                                  int whole_word, yamd_search_results *out,
+                                  const volatile int *cancel) {
     search_ctx ctx;
     if (!out) return 0;
     yamd_search_results_free(out);
@@ -212,6 +219,12 @@ int yamd_search_run(const char *root, const char *query, int case_sensitive,
     ctx.case_sensitive = case_sensitive ? 1 : 0;
     ctx.whole_word = whole_word ? 1 : 0;
     ctx.out = out;
+    ctx.cancel = cancel;
     (void)yamd_workspace_walk_markdown(root, search_file, &ctx);
-    return 1;
+    return cancel && *cancel ? 0 : 1;
+}
+
+int yamd_search_run(const char *root, const char *query, int case_sensitive,
+                    int whole_word, yamd_search_results *out) {
+    return yamd_search_run_interruptible(root, query, case_sensitive, whole_word, out, NULL);
 }

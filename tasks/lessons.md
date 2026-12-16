@@ -622,3 +622,10 @@
 - **异步保存的完成条件要有 revision**：`save_pending` 记录提交时的 `tab_id`/`revision`/`path`；完成时路径与 revision 不变才清 `modified` 和恢复快照，有新编辑则只更新文件身份（摘要/大小/mtime）并保持未保存，下一次保存再写新内容。
 - **标题刷新不要绑在“有命令”上**：`main` 每帧同步 `cui_app_set_title`，否则异步保存完成、后台快照等无命令帧的状态变化不会反映到窗口标题。
 - **基准覆盖完整 UI 命令路径**：`yamd_save_bench` 直接调 `yamd_app_command(SAVE)` 再 `yamd_app_flush_save_writes`，分别计 UI 时间（外部检查+编码+提交）与总耗时（含 worker 落盘）；不要只测 `write_atomic` 一层就宣称达标。
+
+## 第七十八轮：后台化目录扫描/搜索/快速打开索引
+
+- **异步任务的取消与结果丢弃分离**：取消只是让 worker 尽早结束（协作检查 `volatile int cancelled`），结果是否采用看“job == 当前任务指针”；被取消/过期的任务仍会经 poll 回来，由 poll 统一释放上下文，避免卡住或泄漏。
+- **两条队列隔离不同延迟特征**：长搜索与快速打开索引放同一队列会互相阻塞；app 扫描一条、shell 搜索+索引一条。每条都有独立的取消/回收路径，`app_free`/`shell_free` 先取消、等 idle、poll 丢弃再释放队列。
+- **采用扫描结果要合并当前交互状态**：adopt 只搬迁 entries，展开标志按主工作区当前 expanded 列表重算；否则扫描期间用户的展开/折叠会被旧副本覆盖。
+- **测试助手不要替产品走帧轮询**：`yamd_shell_wait_idle` 只等不应用，应用必须在 `yamd_shell_build` 的 poll 里；否则“帧不轮询”的变异不会被发现。测试用 `file_settle`（等待 + 帧）驱动结果落地。

@@ -1,6 +1,7 @@
 #include "shell/shell.h"
 #include "service/image.h"
 #include "service/search.h"
+#include "service/task.h"
 #include "service/workspace.h"
 #include "core/cmd.h"
 #include "core/md.h"
@@ -33,6 +34,24 @@ struct yamd_quick_index;
 static void shell_outline_free(yamd_shell *shell);
 static void shell_search_panel_free(yamd_shell *shell);
 static void shell_quick_index_free(yamd_shell *shell);
+static void shell_tasks_poll(yamd_shell *shell);
+static void shell_tasks_shutdown(yamd_shell *shell);
+static void shell_search_work(void *user);
+static void shell_quick_work(void *user);
+static struct yamd_shell_job *shell_job_new(int kind);
+static void shell_job_free(struct yamd_shell_job *job);
+static void quick_index_destroy(struct yamd_quick_index *qi);
+
+struct yamd_shell_job {
+    int kind; /* 1 search, 2 quick-open index */
+    volatile int cancelled;
+    char root[1024];
+    char query[256];
+    int case_sensitive;
+    int whole_word;
+    yamd_search_results results;
+    struct yamd_quick_index *qi;
+};
 
 /* The caret, drawn into the pixels the blocks were painted into. Two points
  * wide at the run's height, in the text colour: a shape the theme decides the
@@ -81,6 +100,7 @@ void yamd_shell_init(yamd_shell *shell) {
 
 void yamd_shell_free(yamd_shell *shell) {
     if (!shell) return;
+    shell_tasks_shutdown(shell);
     shell_outline_free(shell);
     shell_search_panel_free(shell);
     shell_quick_index_free(shell);
@@ -590,6 +610,14 @@ typedef struct yamd_search_panel {
     char root[1024];
     yamd_search_results results;
     int have_root;
+    /* The parameters of the latest submitted search (or the last applied one)
+     * and whether a background job for them is still running. */
+    char req_query[256];
+    char req_root[1024];
+    int req_case;
+    int req_whole;
+    int req_valid;
+    int searching;
 } yamd_search_panel;
 
 static void shell_search_panel_free(yamd_shell *shell) {
@@ -609,15 +637,54 @@ static yamd_search_panel *shell_search_panel_get(yamd_shell *shell) {
     return shell->search_panel;
 }
 
+/* The search panel keeps its last query and submits a background search when
+ * the query, options or folder changed; a superseded job is cancelled and its
+ * result discarded when it arrives. */
 static void search_panel_run(yamd_shell *shell, yamd_search_panel *sp, const char *root) {
-    yamd_search_results_free(&sp->results);
+    struct yamd_shell_job *job;
+    if (!shell || !sp) return;
+    if (shell->search_job) {
+        shell->search_job->cancelled = 1;
+        shell->search_job = NULL;
+    }
+    shell->search_pending = 0;
+    sp->searching = 0;
     snprintf(sp->root, sizeof sp->root, "%s", root ? root : "");
     sp->have_root = 1;
-    if (sp->root[0] && sp->query[0])
+    snprintf(sp->req_root, sizeof sp->req_root, "%s", sp->root);
+    snprintf(sp->req_query, sizeof sp->req_query, "%s", sp->query);
+    sp->req_case = sp->case_sensitive ? 1 : 0;
+    sp->req_whole = sp->whole_word ? 1 : 0;
+    sp->req_valid = 1;
+    yamd_search_results_free(&sp->results);
+    shell->search_files = 0;
+    shell->search_matches = 0;
+    if (!sp->root[0] || !sp->query[0]) return;
+    if (!shell->tasks) shell->tasks = yamd_task_queue_new();
+    job = shell_job_new(1);
+    if (!job) {
         (void)yamd_search_run(sp->root, sp->query, sp->case_sensitive, sp->whole_word,
                               &sp->results);
-    shell->search_files = sp->results.file_count;
-    shell->search_matches = sp->results.total;
+        shell->search_files = sp->results.file_count;
+        shell->search_matches = sp->results.total;
+        return;
+    }
+    snprintf(job->root, sizeof job->root, "%s", sp->root);
+    snprintf(job->query, sizeof job->query, "%s", sp->query);
+    job->case_sensitive = sp->case_sensitive ? 1 : 0;
+    job->whole_word = sp->whole_word ? 1 : 0;
+    if (!shell->tasks || !yamd_task_queue_submit(shell->tasks, shell_search_work, job)) {
+        job->cancelled = 1;
+        shell_job_free(job);
+        (void)yamd_search_run(sp->root, sp->query, sp->case_sensitive, sp->whole_word,
+                              &sp->results);
+        shell->search_files = sp->results.file_count;
+        shell->search_matches = sp->results.total;
+        return;
+    }
+    shell->search_job = job;
+    shell->search_pending = 1;
+    sp->searching = 1;
 }
 
 /* ---- sidebar panel rendering --------------------------------------------- */
@@ -743,7 +810,7 @@ static int build_tree_row(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws, in
     return end > idx ? end : idx + 1;
 }
 
-static void build_file_controls(yamd_ui *ui, yamd_workspace *ws) {
+static void build_file_controls(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws) {
     static const char *const k_sort_labels[4] = { "Natural", "Name", "Modified", "Created" };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     int sort_idx = (int)ws->sort;
@@ -757,7 +824,7 @@ static void build_file_controls(yamd_ui *ui, yamd_workspace *ws) {
     so.width = CUI_FILL;
     if (cui_select_ex(ctx, "sidebar-sort", k_sort_labels, 4, &sort_idx, &so)) {
         yamd_workspace_set_sort(ws, (yamd_ws_sort)sort_idx);
-        (void)yamd_workspace_refresh(ws);
+        shell->workspace_rescan_request = 1;
     }
     memset(&io, 0, sizeof io);
     io.placeholder = "Filter";
@@ -765,7 +832,7 @@ static void build_file_controls(yamd_ui *ui, yamd_workspace *ws) {
     io.width = CUI_FILL;
     io.clearable = true;
     ev = cui_input_ex(ctx, "sidebar-filter", ws->filter, sizeof ws->filter, &io);
-    if (ev & CUI_CHANGED) (void)yamd_workspace_refresh(ws);
+    if (ev & CUI_CHANGED) shell->workspace_rescan_request = 1;
 
     memset(&row, 0, sizeof row);
     row.dir = CUI_ROW;
@@ -776,12 +843,12 @@ static void build_file_controls(yamd_ui *ui, yamd_workspace *ws) {
     v = ws->show_hidden != 0;
     if (cui_checkbox_ex(ctx, "Hidden", &v, NULL)) {
         yamd_workspace_set_show_hidden(ws, v ? 1 : 0);
-        (void)yamd_workspace_refresh(ws);
+        shell->workspace_rescan_request = 1;
     }
     v = ws->show_non_markdown != 0;
     if (cui_checkbox_ex(ctx, "All files", &v, NULL)) {
         yamd_workspace_set_show_non_markdown(ws, v ? 1 : 0);
-        (void)yamd_workspace_refresh(ws);
+        shell->workspace_rescan_request = 1;
     }
     cui_box_end(ctx);
 }
@@ -925,7 +992,7 @@ static void build_file_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
         cui_muted(ctx, "No folder open");
         return;
     }
-    build_file_controls(ui, ws);
+    build_file_controls(shell, ui, ws);
     if (!ws->root[0]) {
         cui_muted(ctx, "No folder open");
         return;
@@ -1004,11 +1071,19 @@ static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_
         need = 1;
     }
     cui_box_end(ctx);
-    if (!sp->have_root || strcmp(sp->root, root) != 0) need = 1;
+    if (!sp->req_valid || strcmp(sp->req_root, root ? root : "") != 0 ||
+        strcmp(sp->req_query, sp->query) != 0 ||
+        sp->req_case != (sp->case_sensitive ? 1 : 0) ||
+        sp->req_whole != (sp->whole_word ? 1 : 0))
+        need = 1;
     if (need) search_panel_run(shell, sp, root);
 
     if (!sp->query[0]) {
         cui_muted(ctx, "Type to search files");
+        return;
+    }
+    if (sp->searching && sp->results.file_count == 0) {
+        cui_muted(ctx, "Searching...");
         return;
     }
     if (sp->results.total == 0) {
@@ -1203,11 +1278,9 @@ typedef struct yamd_quick_index {
     int order_cap;
 } yamd_quick_index;
 
-static void shell_quick_index_free(yamd_shell *shell) {
+static void quick_index_destroy(struct yamd_quick_index *qi) {
     int i;
-    yamd_quick_index *qi;
-    if (!shell || !shell->quick_index) return;
-    qi = shell->quick_index;
+    if (!qi) return;
     for (i = 0; i < qi->count; i++) {
         free(qi->items[i].path);
         free(qi->items[i].rel);
@@ -1216,6 +1289,11 @@ static void shell_quick_index_free(yamd_shell *shell) {
     free(qi->order);
     free(qi->scores);
     free(qi);
+}
+
+static void shell_quick_index_free(yamd_shell *shell) {
+    if (!shell || !shell->quick_index) return;
+    quick_index_destroy(shell->quick_index);
     shell->quick_index = NULL;
 }
 
@@ -1245,26 +1323,159 @@ static int quick_open_visit(void *user, const char *path, const char *rel) {
     return 1;
 }
 
-/* Rebuilds the file index from the workspace root (only when the dialog is
- * opened or the folder changes). */
-static void quick_open_rebuild(yamd_shell *shell, const char *root) {
-    yamd_quick_index *qi;
+/* ---- background jobs for search and quick open --------------------------- */
+
+static struct yamd_shell_job *shell_job_new(int kind) {
+    struct yamd_shell_job *job = (struct yamd_shell_job *)calloc(1, sizeof *job);
+    if (!job) return NULL;
+    job->kind = kind;
+    if (kind == 1) yamd_search_results_init(&job->results);
+    return job;
+}
+
+static void shell_job_free(struct yamd_shell_job *job) {
+    if (!job) return;
+    if (job->kind == 1) yamd_search_results_free(&job->results);
+    quick_index_destroy(job->qi);
+    free(job);
+}
+
+static void shell_search_work(void *user) {
+    struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+    if (job->cancelled) return;
+    (void)yamd_search_run_interruptible(job->root, job->query, job->case_sensitive,
+                                        job->whole_word, &job->results, &job->cancelled);
+}
+
+static int quick_walk_visit(void *user, const char *path, const char *rel) {
+    struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+    if (job->cancelled) return 0;
+    return quick_open_visit(job->qi, path, rel);
+}
+
+static void shell_quick_work(void *user) {
+    struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+    if (job->cancelled || !job->qi || !job->root[0]) return;
+    (void)yamd_workspace_walk_markdown(job->root, quick_walk_visit, job);
+}
+
+static void shell_tasks_poll(yamd_shell *shell) {
+    void *user;
+    if (!shell || !shell->tasks) return;
+    while (yamd_task_queue_poll(shell->tasks, &user)) {
+        struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+        if (job->kind == 1) {
+            if (job == shell->search_job) {
+                shell->search_job = NULL;
+                shell->search_pending = 0;
+                if (!job->cancelled && shell->search_panel) {
+                    yamd_search_panel *sp = shell->search_panel;
+                    yamd_search_results_free(&sp->results);
+                    sp->results = job->results;
+                    yamd_search_results_init(&job->results);
+                    sp->searching = 0;
+                    shell->search_files = sp->results.file_count;
+                    shell->search_matches = sp->results.total;
+                }
+            }
+        } else if (job->kind == 2) {
+            if (job == shell->quick_job) {
+                shell->quick_job = NULL;
+                shell->quick_pending = 0;
+                if (!job->cancelled && job->qi &&
+                    strcmp(job->root, shell->quick_req_root) == 0) {
+                    shell_quick_index_free(shell);
+                    shell->quick_index = job->qi;
+                    job->qi = NULL;
+                    snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s",
+                             job->root);
+                    shell->quick_open_built = 1;
+                }
+            }
+        }
+        shell_job_free(job);
+    }
+}
+
+void yamd_shell_wait_idle(yamd_shell *shell) {
+    if (!shell) return;
+    if (shell->tasks) (void)yamd_task_queue_wait_idle(shell->tasks);
+}
+
+static void shell_tasks_shutdown(yamd_shell *shell) {
+    void *user;
+    if (!shell) return;
+    if (shell->search_job) {
+        shell->search_job->cancelled = 1;
+        shell->search_job = NULL;
+    }
+    if (shell->quick_job) {
+        shell->quick_job->cancelled = 1;
+        shell->quick_job = NULL;
+    }
+    if (!shell->tasks) return;
+    (void)yamd_task_queue_wait_idle(shell->tasks);
+    while (yamd_task_queue_poll(shell->tasks, &user)) {
+        struct yamd_shell_job *job = (struct yamd_shell_job *)user;
+        shell_job_free(job);
+    }
+    yamd_task_queue_free(shell->tasks);
+    shell->tasks = NULL;
+    shell->search_pending = 0;
+    shell->quick_pending = 0;
+}
+
+/* Ensures the file index for `root` is (or is being) built on the worker: a
+ * cached index for the same folder is reused until the dialog reopens; a
+ * superseded job is cancelled and dropped. Without a worker or memory the
+ * index is built synchronously. */
+static void quick_open_ensure(yamd_shell *shell, const char *root) {
     const char *want = root ? root : "";
+    struct yamd_shell_job *job;
+    snprintf(shell->quick_req_root, sizeof shell->quick_req_root, "%s", want);
     if (shell->quick_index && shell->quick_open_built &&
         strcmp(shell->quick_open_root, want) == 0)
         return;
+    if (shell->quick_pending && shell->quick_job && strcmp(shell->quick_job->root, want) == 0)
+        return;
+    if (shell->quick_job) {
+        shell->quick_job->cancelled = 1;
+        shell->quick_job = NULL;
+    }
+    shell->quick_pending = 0;
     shell_quick_index_free(shell);
-    qi = (yamd_quick_index *)calloc(1, sizeof *qi);
-    if (!qi) {
+    shell->quick_open_built = 0;
+    shell->quick_open_root[0] = '\0';
+    shell->quick_open_match_count = 0;
+    if (!want[0]) {
         shell->quick_open_built = 1;
-        shell->quick_open_root[0] = '\0';
-        shell->quick_open_match_count = 0;
         return;
     }
-    shell->quick_index = qi;
-    snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s", want);
-    shell->quick_open_built = 1;
-    if (want[0]) (void)yamd_workspace_walk_markdown(want, quick_open_visit, qi);
+    if (!shell->tasks) shell->tasks = yamd_task_queue_new();
+    job = shell_job_new(2);
+    if (job) job->qi = (yamd_quick_index *)calloc(1, sizeof *job->qi);
+    if (!job || !job->qi) {
+        shell_job_free(job);
+        job = NULL;
+        shell->quick_index = (yamd_quick_index *)calloc(1, sizeof *shell->quick_index);
+        if (shell->quick_index)
+            (void)yamd_workspace_walk_markdown(want, quick_open_visit, shell->quick_index);
+        snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s", want);
+        shell->quick_open_built = 1;
+        return;
+    }
+    snprintf(job->root, sizeof job->root, "%s", want);
+    if (!shell->tasks || !yamd_task_queue_submit(shell->tasks, shell_quick_work, job)) {
+        shell->quick_index = job->qi;
+        job->qi = NULL;
+        shell_job_free(job);
+        (void)yamd_workspace_walk_markdown(want, quick_open_visit, shell->quick_index);
+        snprintf(shell->quick_open_root, sizeof shell->quick_open_root, "%s", want);
+        shell->quick_open_built = 1;
+        return;
+    }
+    shell->quick_job = job;
+    shell->quick_pending = 1;
 }
 
 /* Filters the index by the query and keeps the matches sorted by score
@@ -1337,7 +1548,7 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
         cui_dialog_end(ctx);
         return;
     }
-    quick_open_rebuild(shell, root);
+    quick_open_ensure(shell, root);
     if (shell->quick_open_focus) {
         shell->quick_open_focus = 0;
         cui_focus_id(ctx, cui_make_id(ctx, "quick-open-input"));
@@ -1370,6 +1581,7 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     }
     if (shell->quick_open_match_count == 0) {
         if (!root[0]) cui_muted(ctx, "No folder open");
+        else if (!shell->quick_index) cui_muted(ctx, "Scanning files...");
         else if (shell->quick_open_query[0]) cui_muted(ctx, "No matching files");
         else cui_muted(ctx, "No files in this folder");
     } else {
@@ -1558,6 +1770,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     shell->outline_jump_pending = 0;
     shell->file_open_pending = 0;
     shell->file_open_has_offset = 0;
+    /* Apply finished background search / quick-open jobs before building. */
+    shell_tasks_poll(shell);
     /* The wheel goes into the queue before the canvas is built, so the route
      * sees the notch in the frame it landed in (TC-SHELL-010). */
     yamd_ui_take_wheel(ui);

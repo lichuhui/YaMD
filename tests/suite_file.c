@@ -15,6 +15,7 @@
 #include "service/file.h"
 #include "service/search.h"
 #include "service/session.h"
+#include "service/task.h"
 #include "service/workspace.h"
 #include "shell/app.h"
 #include "support/clock.h"
@@ -981,6 +982,13 @@ static void file_release_mods(yamd_ui *ui) {
 static void file_frame_n(yamd_app *app, yamd_ui *ui, int n) {
     int i;
     for (i = 0; i < n; i++) file_frame(app, ui);
+}
+
+/* Waits for background tasks (workspace scan, search, quick-open index) and
+ * runs two frames so the shell renders their results. */
+static void file_settle(yamd_app *app, yamd_ui *ui) {
+    yamd_app_flush_tasks(app);
+    file_frame_n(app, ui, 2);
 }
 
 /* TC-FILE-006: an unmodified document reloads when the file changes on disk,
@@ -2892,6 +2900,7 @@ static void case_workspace_tree(void) {
     }
     ctx = yamd_ui_ctx(ui);
     file_frame_n(&app, ui, 4);
+    file_settle(&app, ui);
     YAMD_CHECK_STR(app.workspace.root, dir);
     YAMD_CHECK(app.workspace.scanned);
     YAMD_CHECK(ws_index(&app.workspace, "alpha.md") >= 0);
@@ -2934,10 +2943,12 @@ static void case_workspace_tree(void) {
     file_frame_n(&app, ui, 2);
     file_key(ui, CUI_KEY_ENTER);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK_INT((int)app.workspace.sort, YAMD_WS_SORT_NAME);
     r = sidebar_check_rect(ui, "Hidden");
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.workspace.show_hidden, 1);
     YAMD_CHECK(ws_index(&app.workspace, ".hidden.md") >= 0);
     r = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-filter"));
@@ -2945,6 +2956,7 @@ static void case_workspace_tree(void) {
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     cui_input_text(ctx, "file*");
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_STR(app.workspace.filter, "file*");
     YAMD_CHECK_INT(app.workspace.count, 2);
     YAMD_CHECK(ws_index(&app.workspace, "file2.md") >= 0);
@@ -2988,6 +3000,7 @@ static void case_workspace_change_refresh(void) {
         return;
     }
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.workspace.scanned, 1);
     YAMD_CHECK(ws_index(&app.workspace, "a.md") >= 0);
     YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
@@ -3008,6 +3021,7 @@ static void case_workspace_change_refresh(void) {
     YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
     yamd_fixture_clock_advance(0.3);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK(ws_index(&app.workspace, "new.md") >= 0);
     YAMD_CHECK_INT(yamd_workspace_is_expanded(&app.workspace, "sub"), 1);
     r = sidebar_tree_rect(ui, NULL, "new.md##tnew.md");
@@ -3017,6 +3031,7 @@ static void case_workspace_change_refresh(void) {
     remove(p);
     yamd_fixture_clock_advance(2.1);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
     YAMD_CHECK_INT(yamd_workspace_is_expanded(&app.workspace, "sub"), 1);
 
@@ -3227,6 +3242,7 @@ static void case_search_panel(void) {
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     cui_input_text(ctx, "needle");
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.search_matches, 5);
     YAMD_CHECK_INT(app.shell.search_files, 3);
 
@@ -3235,6 +3251,7 @@ static void case_search_panel(void) {
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.search_matches, 3);
     YAMD_CHECK_INT(app.shell.search_files, 2);
 
@@ -3243,6 +3260,7 @@ static void case_search_panel(void) {
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.search_matches, 2);
     YAMD_CHECK_INT(app.shell.search_files, 2);
 
@@ -3250,6 +3268,7 @@ static void case_search_panel(void) {
     r = sidebar_check_rect(ui, "Case sensitive");
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.search_matches, 4);
     YAMD_CHECK_INT(app.shell.search_files, 3);
 
@@ -3262,9 +3281,11 @@ static void case_search_panel(void) {
     file_frame(&app, ui);
     file_key(ui, CUI_KEY_BACKSPACE);
     file_frame_n(&app, ui, 2);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.search_matches, 0);
     cui_input_text(ctx, "another");
     file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.search_matches, 1);
     YAMD_CHECK_INT(app.shell.search_files, 1);
     snprintf(label, sizeof label, "%s##m0_0", "prefix another needle end");
@@ -3346,6 +3367,7 @@ static void case_quick_open(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     file_frame_n(&app, ui, 4);
     file_release_mods(ui);
+    file_settle(&app, ui);
     YAMD_CHECK(app.shell.quick_open_open);
     YAMD_CHECK_INT(app.shell.quick_open_match_count, 4);
 
@@ -3370,6 +3392,7 @@ static void case_quick_open(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     file_frame_n(&app, ui, 4);
     file_release_mods(ui);
+    file_settle(&app, ui);
     YAMD_CHECK(app.shell.quick_open_open);
     YAMD_CHECK_INT(app.shell.quick_open_match_count, 4);
     cui_input_text(ctx, "notes");
@@ -3389,6 +3412,7 @@ static void case_quick_open(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     file_frame_n(&app, ui, 4);
     file_release_mods(ui);
+    file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.quick_open_selected, 0);
     file_key(ui, CUI_KEY_DOWN);
     file_frame_n(&app, ui, 2);
@@ -3408,6 +3432,7 @@ static void case_quick_open(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     file_frame_n(&app, ui, 4);
     file_release_mods(ui);
+    file_settle(&app, ui);
     cui_input_text(ctx, "sub/deep");
     file_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(app.shell.quick_open_match_count, 1);
@@ -4183,6 +4208,7 @@ static void case_file_tree_operations(void) {
     snprintf(notes, sizeof notes, "%s/notes.md", dir);
     YAMD_CHECK(file_exists_path(notes));
     YAMD_CHECK_STR(app.message, "Created notes.md");
+    yamd_app_flush_tasks(&app);
     YAMD_CHECK(ws_index(&app.workspace, "notes.md") >= 0);
     YAMD_CHECK_INT(app.fs_undo.valid, 1);
 
@@ -4200,6 +4226,7 @@ static void case_file_tree_operations(void) {
     YAMD_CHECK_FALSE(file_exists_path(notes));
     YAMD_CHECK(strstr(app.message, "Undid") != NULL);
     YAMD_CHECK_INT(app.fs_undo.valid, 0);
+    yamd_app_flush_tasks(&app);
     YAMD_CHECK_INT(ws_index(&app.workspace, "notes.md"), -1);
 
     /* Esc closes the name prompt without creating anything. */
@@ -5055,6 +5082,153 @@ static void case_background_save(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+typedef struct file_task_probe {
+    int order[4];
+    int count;
+    int id;
+} file_task_probe;
+
+static void file_task_probe_run(void *user) {
+    file_task_probe *p = (file_task_probe *)user;
+    if (p->count < 4) p->order[p->count++] = p->id;
+}
+
+/* TC-FILE-028: background scanning, search and quick-open index work
+ * (docs/04 §4.5.2). The task queue runs jobs in order on one worker and hands
+ * results back through poll; the interruptible service entry points stop on
+ * their cancel flag; a workspace scan for a folder the document has left is
+ * dropped while the new folder's scan lands; a search whose query changed
+ * before it finished is discarded and only the latest query's results show. */
+static void case_background_tasks(void) {
+    char dir[512], da[600], db[600], a[700], b[700], s1[700], s2[700];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_rect r;
+    void *user = NULL;
+    yamd_task_queue *q;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(da, sizeof da, "%s/da", dir);
+    snprintf(db, sizeof db, "%s/db", dir);
+    file_mkdir(da);
+    file_mkdir(db);
+    snprintf(a, sizeof a, "%s/da/a.md", dir);
+    snprintf(b, sizeof b, "%s/db/b.md", dir);
+    file_write_text(a, "# A\n");
+    file_write_text(b, "# B\n");
+    snprintf(s1, sizeof s1, "%s/s1.md", db);
+    snprintf(s2, sizeof s2, "%s/s2.md", db);
+    file_write_text(s1, "needle here\n");
+    file_write_text(s2, "zzz here\n");
+
+    /* Queue order and poll. */
+    q = yamd_task_queue_new();
+    YAMD_CHECK(q != NULL);
+    if (q) {
+        file_task_probe p1, p2, p3;
+        memset(&p1, 0, sizeof p1);
+        memset(&p2, 0, sizeof p2);
+        memset(&p3, 0, sizeof p3);
+        p1.id = 1;
+        p2.id = 2;
+        p3.id = 3;
+        YAMD_CHECK_INT(yamd_task_queue_submit(q, file_task_probe_run, &p1), 1);
+        YAMD_CHECK_INT(yamd_task_queue_submit(q, file_task_probe_run, &p2), 1);
+        YAMD_CHECK_INT(yamd_task_queue_submit(q, file_task_probe_run, &p3), 1);
+        YAMD_CHECK_INT(yamd_task_queue_wait_idle(q), 1);
+        YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 1);
+        YAMD_CHECK(user == &p1);
+        YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 1);
+        YAMD_CHECK(user == &p2);
+        YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 1);
+        YAMD_CHECK(user == &p3);
+        YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 0);
+        YAMD_CHECK_INT(p1.count, 1);
+        YAMD_CHECK_INT(p1.order[0], 1);
+        YAMD_CHECK_INT(p2.order[0], 2);
+        YAMD_CHECK_INT(p3.order[0], 3);
+        yamd_task_queue_free(q);
+    }
+
+    /* Interruptible service entry points stop on their cancel flag. */
+    {
+        int cancel = 1;
+        yamd_search_results res;
+        yamd_workspace ws;
+        yamd_search_results_init(&res);
+        YAMD_CHECK_INT(yamd_search_run_interruptible(dir, "needle", 0, 0, &res, &cancel), 0);
+        YAMD_CHECK_INT(res.total, 0);
+        yamd_search_results_free(&res);
+        yamd_workspace_init(&ws);
+        yamd_workspace_set_root(&ws, dir);
+        YAMD_CHECK_INT(yamd_workspace_refresh_interruptible(&ws, &cancel), 0);
+        YAMD_CHECK_INT(ws.count, 0);
+        cancel = 0;
+        YAMD_CHECK_INT(yamd_workspace_refresh_interruptible(&ws, &cancel), 1);
+        YAMD_CHECK(ws.count > 0);
+        yamd_workspace_free(&ws);
+    }
+
+    /* Workspace: the scan for the first folder is dropped when the active
+     * document moves to another folder before the result is collected. */
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_TREE);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame(&app, ui); /* submits the scan for da */
+    YAMD_CHECK_STR(app.workspace.root, da);
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame(&app, ui); /* root moves to db; the old job is cancelled */
+    file_settle(&app, ui);
+    YAMD_CHECK_STR(app.workspace.root, db);
+    YAMD_CHECK(ws_index(&app.workspace, "b.md") >= 0);
+    YAMD_CHECK(ws_index(&app.workspace, "s1.md") >= 0);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "a.md"), -1);
+    YAMD_CHECK_INT(app.workspace.count, 3);
+
+    /* Search: the first query is superseded before its result is collected;
+     * only the second query's results appear and clicking one jumps there. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_SEARCH), 1);
+    file_frame_n(&app, ui, 2);
+    r = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-search"));
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    cui_input_text(ctx, "needle");
+    file_frame(&app, ui); /* submits the "needle" search */
+    file_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    file_frame(&app, ui);
+    file_release_mods(ui);
+    cui_input_text(ctx, "zzz");
+    file_frame(&app, ui); /* cancels "needle", submits "zzz" */
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.search_matches, 1);
+    YAMD_CHECK_INT(app.shell.search_files, 1);
+    {
+        char label[128];
+        snprintf(label, sizeof label, "%s##m0_0", "zzz here");
+        r = cui_get_rect(ctx, cui_make_id(ctx, label) ^ 0x115E0008u);
+        YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+        file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        file_frame_n(&app, ui, 3);
+        YAMD_CHECK_STR(yamd_app_title(&app), "s2.md - YaMD");
+        YAMD_CHECK(strstr(app.doc.path ? app.doc.path : "", "s2.md") != NULL);
+        YAMD_CHECK_INT((int)app.doc.caret, 0);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -5098,6 +5272,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-025", "故障矩阵：替换阶段网络断开 I/O 失败与目标文件被独占锁定，原文件完整、无临时残留、修改状态保留", 5, case_save_fault_lock_and_disconnect },
     { "TC-FILE-026", "无损往返：UTF-8/CRLF 与 GB18030 文档编辑一处保存后除插入字节外逐字节一致", 5, case_one_edit_round_trip },
     { "TC-FILE-027", "大文档后台保存：命令提交后异步落盘、完成后清修改标记与快照、保存期间新编辑保留、异步失败报告、退出前冲刷", 5, case_background_save },
+    { "TC-FILE-028", "后台任务：任务队列顺序与轮询、可取消扫描/搜索、工作区旧根扫描丢弃、搜索旧查询结果丢弃", 3, case_background_tasks },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

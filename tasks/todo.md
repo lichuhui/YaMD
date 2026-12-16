@@ -2244,3 +2244,18 @@ sanitizer + 两个 bench 任务）：
 - **完成结果必须带修订号判定**：保存期间用户可能继续输入；`app_save_poll` 只在标签路径与 `doc->revision` 未变时清 `modified` 并删快照，否则只把文件身份更新为“磁盘上实际写出的负载”并保持 modified，避免把新编辑误标为已保存（TC-FILE-027 专门覆盖）。
 - **UI 标题更新不在命令返回时才做**：异步保存完成发生在没有命令的帧里，`main` 原来只在 `cmd != NONE` 时设标题；改为每帧 `cui_app_set_title`，后台保存完成/外部重载也能实时去掉 `*`。
 - **后台写线程失败要能回退**：线程创建失败回退同步保存，worker 结果队列取走后再应用；测试替换 `yamd_fs_set` 注入替换失败需在 flush 后再恢复全局接口，文档已注明。
+
+## 第七十八轮：目录扫描/搜索/快速打开索引后台化（TC-FILE-028）
+
+- [x] 1. 新增 `service/task`（单工作线程队列：submit/poll/wait_idle/free，Win32 条件变量/POSIX pthread）。
+- [x] 2. `workspace` 增加 `refresh_interruptible`/`clone_settings`/`adopt`；`search` 增加 `search_run_interruptible`。
+- [x] 3. `app` 后台工作区扫描（首帧/2 秒/排序过滤开关/文件操作触发，根变化或取消丢弃旧结果，`app_workspace_poll` 每帧 adopt，`yamd_app_flush_tasks`）；`shell` 后台搜索与快速打开索引（旧任务取消丢弃、`Searching...`/`Scanning files...` 状态、`shell_tasks_poll` 帧内应用、`yamd_shell_wait_idle` 只等待）；释放路径取消回收上下文。
+- [x] 4. 测试 `TC-FILE-028` 与现有工作区/搜索/快速打开用例显式等待（`file_settle`/`flush_tasks`）。
+- [x] 5. 变异 `mutate62.py` 8 条全部断言捕获；MSVC 0 警告；全套 239 例 / 15271 断言 0 失败；ASan/Clang 通过 `TC-FILE`（38 / 1859）；更新文档/README/经验/记忆。
+
+### 回顾（第七十八轮）
+
+- **两条任务队列按子系统分开**：app 的扫描任务写 `yamd_workspace` 副本后再 adopt，shell 的搜索/快速打开任务写各自的临时结果；共享一条队列会让长搜索阻塞快速打开索引。每条队列内结果都靠“上下文指针是否为当前任务”判断新旧，旧任务取消后仍会被 poll 到并释放内存，不泄漏。
+- **工作区 adopt 必须重放当前展开列表**：扫描副本带着提交时的展开列表，但扫描期间用户可能展开/折叠；adopt 只搬 entries，然后按主工作区当前的 `expanded` 重算每个条目的 expanded 标志，避免旧快照覆盖交互。
+- **测试必须显式等后台结果，帧轮询路径仍要被执行**：`file_settle` = `yamd_app_flush_tasks`（等待+应用 app 扫描）+ 两帧（帧内 `shell_tasks_poll` 应用 shell 结果）。把 shell 结果应用只放在帧里，去掉帧内 poll 的变异才能被打红；否则测试直接 poll 会把这条路径盖掉。
+- **`volatile` 取消旗标与参数类型**：worker 轮询的 `volatile int cancelled` 传给 `const volatile int *cancel`，否则 MSVC 报 C4090；C 结构体不完整类型不能在前面函数里访问字段，作业结构体定义要放在第一个使用它的函数之前。
