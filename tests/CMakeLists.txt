@@ -35,7 +35,7 @@ add_executable(yamd_tests
     fixtures/window.c
     fixtures/random.c
 )
-target_link_libraries(yamd_tests PRIVATE yamd_test_framework yamd_shell yamd_tool_gate)
+target_link_libraries(yamd_tests PRIVATE yamd_test_framework yamd_shell yamd_tool_gate yamd_wys_fuzz_core)
 yamd_set_warnings(yamd_tests)
 target_compile_definitions(yamd_tests PRIVATE
     YAMD_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data"
@@ -69,6 +69,12 @@ set_tests_properties(yamd_md_fuzz PROPERTIES TIMEOUT 300)
 add_test(NAME yamd_vis_fuzz
     COMMAND yamd_vis_fuzz --iterations 100000 --seed 20261211)
 set_tests_properties(yamd_vis_fuzz PROPERTIES TIMEOUT 300)
+
+# TC-WYS-019: one million random keys/commands over the editing model, checking
+# invariants I1, I3, I5 and I8 after every operation (docs/06 §6.5.5 loop 20).
+add_test(NAME yamd_wys_fuzz
+    COMMAND yamd_wys_fuzz --iterations 1000000 --seed 20261216)
+set_tests_properties(yamd_wys_fuzz PROPERTIES TIMEOUT 900)
 
 # The dataset generator must be reproducible from its seed (TC-INFRA-006).
 add_test(NAME yamd_dataset_repeat

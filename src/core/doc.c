@@ -738,14 +738,23 @@ static void patch_line_index(yamd_doc *doc, size_t start, size_t end, size_t old
         starts = doc->line_starts = grown;
         doc->line_cap = cap;
     }
-    /* Move the untouched suffix, adjusting every offset by the edit delta. */
+    /* Move the untouched suffix, adjusting every offset by the edit delta.
+     * The suffix can shift left when the edit removed line breaks and right
+     * when it added them; the two directions need opposite loop orders or the
+     * copy overwrites a source slot before reading it. */
     {
-        size_t src_end = old_count;
-        size_t dst_end = prefix_count + mid_count + (old_count - suffix_idx);
-        while (src_end > suffix_idx) {
-            src_end--;
-            dst_end--;
-            starts[dst_end] = (size_t)((ptrdiff_t)starts[src_end] + delta);
+        size_t suffix_count = old_count - suffix_idx;
+        size_t dst = prefix_count + mid_count;
+        if (dst < suffix_idx) {
+            size_t j;
+            for (j = 0; j < suffix_count; j++)
+                starts[dst + j] = (size_t)((ptrdiff_t)starts[suffix_idx + j] + delta);
+        } else {
+            size_t j = suffix_count;
+            while (j > 0) {
+                j--;
+                starts[dst + j] = (size_t)((ptrdiff_t)starts[suffix_idx + j] + delta);
+            }
         }
     }
     if (mid_count) memcpy(starts + prefix_count, mid, mid_count * sizeof *mid);

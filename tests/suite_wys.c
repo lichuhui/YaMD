@@ -20,6 +20,7 @@
 #include "shell/doc_view.h"
 #include "shell/ui_cui.h"
 #include "support/clock.h"
+#include "wys_fuzz.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -4096,6 +4097,35 @@ static void case_edit_latency(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-WYS-019 smoke: random keys and editing commands over the M4 model. The
+ * full acceptance run is the separate `yamd_wys_fuzz` CTest executable at one
+ * million operations; this in-process batch keeps `yamd_tests` fast while
+ * giving the suite a deterministic replay if the fuzzer regresses. */
+static void case_wys_fuzz_smoke(void) {
+    yamd_wys_fuzz_stats st;
+    char err[512];
+    int rc;
+
+    err[0] = '\0';
+    rc = yamd_wys_fuzz_run(20000, 20261216ull, &st, err, sizeof err, 1);
+    if (rc != 0) yamd_test_note("%s", err);
+    YAMD_CHECK_INT(rc, 0);
+    YAMD_CHECK_INT((int)st.iterations, 20000);
+    /* The run actually reached every operation class and every invariant. */
+    YAMD_CHECK(st.text_ops > 2000);
+    YAMD_CHECK(st.key_ops > 3000);
+    YAMD_CHECK(st.command_ops > 1000);
+    YAMD_CHECK(st.command_edits > 100);
+    YAMD_CHECK(st.edit_steps > 2000);
+    YAMD_CHECK(st.i1_checks > 20000);
+    YAMD_CHECK(st.i3_checks > 20000);
+    YAMD_CHECK(st.i5_checks > 1000);
+    YAMD_CHECK(st.i8_checks > 20000);
+    YAMD_CHECK(st.undo_steps > 1000);
+    YAMD_CHECK(st.redo_steps > 1000);
+    YAMD_CHECK(st.undo_cmds > 0);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -4126,7 +4156,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },
-    { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency }
+    { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency },
+    { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke }
 };
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

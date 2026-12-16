@@ -136,6 +136,32 @@ static void case_line_index(void) {
     YAMD_CHECK_INT(yamd_text_line_count("a\rb", 3), 2);
     YAMD_CHECK_INT(yamd_text_line_count("a\r\nb", 4), 2);
     YAMD_CHECK_INT(yamd_text_line_count("a\r\n", 3), 1);
+
+    /* Incremental patching of a built index: removing a whole line moves the
+     * suffix starts left, and the copy must not clobber a slot it still has to
+     * read (the overlap that TC-WYS-019 fuzzing found, making END underflow). */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "a\nbb\nccc\ndddd\neeeee\nffffff",
+                                 strlen("a\nbb\nccc\ndddd\neeeee\nffffff")));
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 6);
+    YAMD_CHECK(yamd_doc_replace(&doc, 2, 5, "", 0));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "a\nccc\ndddd\neeeee\nffffff");
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 5);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 1), 0);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 2), 2);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 3), 6);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 4), 11);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 5), 17);
+    /* Insertion is the other direction: the suffix moves right and still has
+     * to keep every start. */
+    YAMD_CHECK(yamd_doc_replace(&doc, 2, 2, "XX\nYY\n", 6));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "a\nXX\nYY\nccc\ndddd\neeeee\nffffff");
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 7);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 2), 2);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 3), 5);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 4), 8);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 5), 12);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 6), 17);
+    YAMD_CHECK_INT(yamd_doc_line_start(&doc, 7), 23);
     yamd_doc_free(&doc);
 }
 

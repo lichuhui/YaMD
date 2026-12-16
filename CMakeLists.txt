@@ -213,6 +213,16 @@ add_executable(yamd_vis_fuzz tools/fuzz/vis_fuzz.c)
 target_link_libraries(yamd_vis_fuzz PRIVATE yamd_core)
 yamd_set_warnings(yamd_vis_fuzz)
 
+# TC-WYS-019: random keys and commands over the M4 editing model. The engine is
+# a small static library so the test suite can run a smoke batch in-process.
+add_library(yamd_wys_fuzz_core STATIC tools/fuzz/wys_fuzz_core.c)
+target_include_directories(yamd_wys_fuzz_core PUBLIC tools/fuzz)
+target_link_libraries(yamd_wys_fuzz_core PUBLIC yamd_shell yamd_core)
+yamd_set_warnings(yamd_wys_fuzz_core)
+add_executable(yamd_wys_fuzz tools/fuzz/wys_fuzz.c)
+target_link_libraries(yamd_wys_fuzz PRIVATE yamd_wys_fuzz_core)
+yamd_set_warnings(yamd_wys_fuzz)
+
 # AC-M2-3's reproducible incremental-update measurement.
 add_executable(yamd_md_update_bench tools/bench/md_update.c)
 target_link_libraries(yamd_md_update_bench PRIVATE yamd_core)

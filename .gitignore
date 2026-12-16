@@ -15,6 +15,7 @@ Testing/
 # so they do not need to be in the repository (docs/05 §5.2.2).
 tests/data/dataset/
 tests/data/tmp/
+wys_fuzz_fail.md
 
 # Editor and OS noise
 .vs/
