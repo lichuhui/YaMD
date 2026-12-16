@@ -18,9 +18,9 @@
 > 已知未做：大纲拖动重排与折叠/扁平切换；搜索正则（FR-FIND-003 的 M8 部分）；
 > 打开（Ctrl+O）与另存为（Ctrl+Shift+S）已接入 CUI 文件选择器：选择结果打开新标签或写到新路径并更新文档路径/标题/保存状态，原文件不变；Open 的 `All files` 复选可列出非 Markdown 文件，Save As 覆盖已有目标需切到 `Replace` 二次确认（Esc 取消不写）；重新打开已关闭标签（Ctrl+Shift+T）按后进先出重开；新建窗口（Ctrl+Shift+N / `--new-window`）启动独立进程（同一可执行文件带 `--new-window`），新窗口为全新未命名文档且不读不写共享会话文件；新建（Ctrl+N）与新建标签页（Ctrl+Alt+T / macOS Cmd+T）在现有标签旁开未命名标签，不丢弃当前文档；
 > 目录扫描、搜索与大纲重建目前同步在 UI 线程（未接入工作线程/任务队列）；未命名标签依靠恢复快照而非会话标签列表恢复；
-> AC-M5-3：NFR-PERF-034 已实现并测量，NFR-PERF-035/036 已由 TC-FILE-006/002 覆盖，NFR-PERF-033（保存后台线程与耗时）尚未达标/测量；AC-M5-2 故障矩阵的“文件被锁定/网络磁盘断开”与 AC-M5-4（NFR-STAB-010 至 012）验收记录尚未补齐；
+> AC-M5-2 故障矩阵五项全部有自动化覆盖（保存中途终止 TC-FILE-003、磁盘写满 TC-FILE-005、目录只读 TC-FILE-004、文件被独占锁定 TC-FILE-025（Windows 真实共享锁）、网络磁盘断开 TC-FILE-025（替换阶段注入 I/O 失败模拟）），任一情况原文件完整且无临时残留；AC-M5-4 的 NFR-STAB-010/011/012 已映射到 TC-FILE-008/024、TC-FILE-006/007、TC-FILE-001/002/026；AC-M5-3 仅剩 NFR-PERF-033（保存后台线程与耗时）尚未达标/测量；
 > 窗口位置/大小的真实平台恢复通过 CUI `cui_app_desc.placement`/`cui_app_placement` 接线，本机自动化用例只验证无头状态与序列化。
-> 最近更新：2026-12-16（第七十五轮：恢复快照后台写线程与 NFR-PERF-034 测量，TC-FILE-024）。
+> 最近更新：2026-12-16（第七十六轮：故障矩阵锁定/网络断开与单处编辑无损往返，TC-FILE-025/026）。
 
 ## 已实现（循环 1–5）
 
@@ -42,6 +42,7 @@
 | `service/search`（搜索面板） | 新增 `src/service/search.c/.h`：在文件夹下对 Markdown 文件做字节级字面搜索，ASCII 大小写折叠由 `case_sensitive` 控制，`whole_word` 要求匹配两侧不是 ASCII 字母数字或下划线；结果按文件分组（`path/rel/count/matches`），每个匹配记录 1 起始行号、文件内字节偏移（供跳转）与修剪/截断到 160 字节（UTF-8 边界）的行文本；总匹配上限 500 并置 `truncated`；文件读取失败或无权限跳过，不产生半截结果。当前同步执行（后台任务队列属 M8） |
 | `shell`/`app` 面板内容（循环 12–15） | 大纲：shell 缓存 `yamd_outline_cache`（键为标签页 id、文档 revision、视图解析树指针），从当前解析树递归收集标题（引用/列表/脚注内的标题也收集），用模型原子拼接解码后的可见标题文字并去掉标记，`cui_nav_item_ex` 按标题级别左缩进；当前章节按光标位置高亮；点击经 `outline_jump_pending` 交 app 移动光标并把块顶滚到视口顶部（源码模式滚到对应行）；视图在源码模式下且大纲面板可见时也同步解析。文件列表/文件树：CUI select 选排序、输入框输入过滤器、Hidden/All files 复选（改动即重扫工作区），滚动列表用 `cui_tree_begin/end` 渲染可展开树或顶层平铺文件；点击叶子写 `file_open_pending` 交 app 打开/切换标签，文件夹展开状态写回 workspace。搜索面板：`cui_search_ex` 输入、Case sensitive/Whole word 复选、结果摘要与分组列表（`cui_list_item_ex`），点击结果携带偏移交 app 打开文件并定位。app：每帧把活动文档路径对应文件夹同步进 `yamd_workspace`（在当前根内打开的子文件夹文件不换根，外部文件才加载其文件夹），文件/树面板可见时首帧扫描并每 2 秒重扫（共享可注入时钟），而后处理文件打开/大纲跳转/搜索结果跳转；新开标签的首次滚动在下一帧补做。`doc_view`/`editor_view` 增加按源码偏移滚动定位；`outline` 跳转与搜索跳转共用光标+滚动路径 |
 | `shell`/`app` + 服务（第七十轮，循环 15–17） | 快速打开：`workspace` 新增模糊评分（大小写不敏感子序列、连续/前部/基名加权、越短越好，空查询匹配全部）；`shell` 新增快速打开模态 `cui_dialog_begin("Quick Open")`，打开时按当前工作区根 `walk_markdown` 建索引（最多 10000 项），输入框过滤按分数稳定排序并最多保留 100 个候选，支持上下键循环选择、回车提交、Esc 关闭、点击命中（`cui_list_item_ex`，显示文本折叠 `##`）；选定路径经既有 `file_open_pending` 交 app 打开/切标签。命令行：`cli` 新增 `--new`（跳过会话与恢复，启动空白未命名文档）与 `--reopen-file <path>`（跳过恢复快照从磁盘重开；与路径组合校验，错误报 BAD_ARG）；`main` 映射到 `yamd_app_start_mode`（DEFAULT/NEW/REOPEN）；缺失路径启动为新文档（保留路径、清空状态提示、不写盘直到保存）；`yamd_app_open` 去重比较对分隔符与 Windows 大小写归一（`app_same_path`）。只读：`doc` 新增 `file_readonly`/`readonly_user` 与 `yamd_doc_readonly`；`service/file` 新增 `yamd_file_path_readonly`（Windows 只读属性 / POSIX 写位全无），打开与重载写入文件只读标志（重载先读属性再替换路径，修复 ASan 发现的释放后使用）；`cmd` 新增 `Quick open...`（Ctrl+P）、`Read only mode`（Ctrl+Alt+R，勾选）与 `yamd_cmd_modifies`；菜单禁用、命令层、键盘输入/文本/任务复选框统一拦截修改，保留导航、选区与复制；只读文件上 Ctrl+Alt+R 拒绝离开只读；手动只读可切换；`yamd_shell_command_enabled` 公开菜单可用判定 |
+| `tests/suite_file` 故障矩阵与无损往返（第七十六轮） | AC-M5-2 补齐两项：`TC-FILE-025` 在真实临时目录上注入“替换阶段 I/O 失败”的文件系统包装（模拟网络共享在写完临时文件后断开）与 Windows 真实独占锁（`CreateFileA` 共享模式 0 锁住目标文件）：两种失败下保存均报错（`cannot replace ... I/O error` / `access denied`）、原文件内容不变、不残留 `.yamd-tmp` 临时文件、文档保持 modified 与标题 ` *`，故障解除后同一文档保存成功；`TC-FILE-026` 验证 NFR-STAB-012 单处编辑无损往返：UTF-8+BOM+CRLF 文档在中文段落处插入一个字节并保存后 BOM、CRLF、其余正文逐字节不变；GB18030+LF 文档同样验证编码与非编辑字节保持；覆盖 `decode`/BOM/编码路径上的偏移与截断变异 |
 | `service/file` 恢复写线程 + `app`（第七十五轮） | 恢复快照后台写（NFR-PERF-034）：`service/file` 新增 `yamd_recovery_file_path`、`yamd_recovery_serialize`（帧内只构建头部+路径+正文的单个缓冲区）与 `yamd_recovery_writer`（单工作线程队列：提交转移缓冲区所有权、worker 建目录并原子写临时文件/落盘/替换；`flush` 等待队列清空；`remove` 先 flush 再删除；`take_error` 取出后台错误；Win32 条件变量/POSIX pthread，线程创建失败回退同步写）。`app` 新增 `recovery_writer` 字段与 `yamd_app_flush_recovery_writes`：恢复定时器改为序列化+提交，`app_free` 先 flush 再清理未修改快照并在末尾释放线程，所有保存/重载/关闭/另存为的快照删除统一走 `app_snapshot_remove`（有 writer 时经其排队删除，避免迟到写复活已删除快照）；`tests/fixtures/recovery_crash.c` 在 `_exit(77)` 前 flush 后台快照。新增基准 `yamd_recovery_bench` |
 | CUI 文件选择器补丁 + `shell`/`app`/`cmd`（第七十四轮） | CUI 第四处本地补丁：`cui_file_picker_opts` 新增 `all_files_toggle`（Open 页脚显示 `All files` 复选，勾选时丢弃 filter，重新列出全部文件）与 `confirm_overwrite`（保存目标已存在时首次点击/回车只把按钮改为 `Replace` 并显示 `File exists`，再次确认才写出；目标改名会解除已确认状态），两者默认关闭不影响其他调用；Open 选择器启用 `all_files_toggle`、Save As 启用 `confirm_overwrite`。`cmd` 新建命令语义修正：`New`（补 `Ctrl+N` 与菜单标注）与新增 `New tab`（`Ctrl+Alt+T`，macOS `Cmd+T`）都经 `yamd_app_open(app, NULL)` 在现有标签旁开未命名标签，不再覆盖活动文档内容；`YAMD_CMD_NEW` 不属修改类命令，只读模式下仍可用 |
 | `service/fileops` + `service/process` + `shell`/`app`（第七十三轮） | 文件树操作（FR-FILE-012）：新增 `service/fileops`（`new_file`/`new_folder`/`rename`/`move`/`duplicate`/`remove`/`trash`/`trash_dir_from_config`；名称校验拒绝空、`.`/`..`、分隔符、控制字符与 Windows 非法字符；不覆盖已有项；文件夹递归复制/删除深度上限 16、条目上限 4000；副本命名 `<stem> (copy).md`/`(copy 2)`，文件夹 `<name> (copy)`；废纸篓移到配置目录下 `trash/`，重名用 `name.2`/`name.3`）。`service/process` 扩展 `--new-window <path>` 与 `reveal`（Windows Explorer `/select`、macOS `open -R`、Linux `xdg-open` 目录）；CLI 允许 `--new-window` 带一个文件，`YAMD_START_WINDOW` 打开该文件且不读写会话。`shell` 文件面板新增 `New file`/`New folder` 按钮与 `Actions` 菜单（Rename.../Duplicate/Move to Trash/Copy path/Reveal in file manager/Open in new window/Undo last file operation）及名称输入模态（Esc 取消、Enter/按钮提交、空名称禁用确认），点击树/列表节点记录选中项，请求经 `fs_request_*` 交 app。`app` 新增 `yamd_app_fs_operation`/`yamd_app_fs_undo`/`yamd_app_open_in_new_window`/`yamd_app_reveal_in_file_manager` 与启动器注入 setter；可逆操作记录到 `fs_undo`（新建/复制→删除、重命名→改回、移入废纸篓→移回），重命名同步更新已打开文档路径/恢复键/标题，操作后刷新工作区并更新选中项；Copy path 写剪贴板 |
@@ -73,7 +74,7 @@
 | TC-FILE-015 | 49 | 通过 | 命令行启动：存在路径打开文件且标题/内容正确；无路径启动恢复会话；`--new` 启动空白未命名并跳过会话；不存在路径启动为带路径的新文档、保存前不落盘、输入并保存后创建文件；默认启动 re.md 会从恢复快照显示草稿，`--reopen-file` 跳过快照读磁盘版本且未修改 |
 | TC-FILE-016 | 56 | 通过 | 只读模式：只读文件打开自动只读并支持重载后保持；菜单中 Bold/标题/Save/Save As/Undo 不可用而 Read only 可用；真实 Ctrl+B 产生命令但执行失败且文档不变；输入文本/退格不生效，右键导航与 Ctrl+A 选区仍可用；只读文件上 Ctrl+Alt+R 拒绝并保持只读、Save 被拒且文件不变；可写文档上 Ctrl+Alt+R 进入只读（输入被拦、Bold 禁用）再退出后输入生效且文档标脏 |
 
-`file` 套件当前 34 例 / 1681 断言，`cli` 套件 11 例 / 46 断言；全套 235 例 / 15093 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
+`file` 套件当前 36 例 / 1746 断言，`cli` 套件 11 例 / 46 断言；全套 237 例 / 15158 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
 
 ## 第六十二轮（M5 循环 1–5）
 
@@ -461,3 +462,27 @@
 | writer 移除不删文件 | 红（024：移除后文件仍在） |
 | 快照路径助手总返回失败 | 红（024：路径助手断言失败） |
 | app 提交不真正入队 | 红（024：快照未写盘） |
+
+## 第七十六轮（AC-M5-2 故障矩阵补全与 AC-M5-4 无损往返）
+
+- **AC-M5-2 故障注入矩阵**：
+  - 保存中途终止：`TC-FILE-003`（真实子进程在临时文件写完后/写一半后 `_exit(77)`）；原文件完整、残留临时文件可被下次保存覆盖。
+  - 磁盘写满：`TC-FILE-005`（memfs 写出半截临时文件后返回 no space）；失败清理临时文件、原文件不变。
+  - 目录只读：`TC-FILE-004`（memfs 写临时文件失败返回 access）；原文件不变、`modified` 保留、临时文件不残留。
+  - 文件被锁定：`TC-FILE-025`（Windows 用 `CreateFileA(GENERIC_READ|GENERIC_WRITE, share=0)` 独占锁住目标，保存的 replace 返回 access denied；锁释放后原文件内容未被破坏，再次保存成功并写入新内容）。
+  - 网络磁盘断开：`TC-FILE-025`（包装真实磁盘的 `yamd_fs`：`write_temp`/`discard`/`stat` 委托磁盘，`replace` 注入 `YAMD_FS_IO` 并在替换阶段失败；行为同断线——临时文件已写完但无法替换，报 `I/O error`，原文件完整、临时文件被 discard、再次保存成功）。真实 SMB 断线无法在无网自动化环境复现，注入点选在与断线相同的“替换阶段 I/O 失败”语义。
+- **AC-M5-4 稳定性映射**：NFR-STAB-010 恢复点 → `TC-FILE-008`（崩溃子进程恢复）、`TC-FILE-024`（10 秒刷新与后台落盘）；NFR-STAB-011 外部修改保护 → `TC-FILE-006`（无冲突自动重载、保存拒绝）、`TC-FILE-007`（三选项冲突对话框）；NFR-STAB-012 无损往返 → `TC-FILE-001/002`（换行/编码 3×3 逐字节往返）与新增 `TC-FILE-026`（单处编辑后除插入字节外逐字节一致，UTF-8+BOM+CRLF 与 GB18030+LF 各一组）。
+- **验证**：新增 `TC-FILE-025`（37 断言）与 `TC-FILE-026`（28 断言）；MSVC 全量 0 警告；全套 237 例 / 15158 断言（`YAMD_TEST_TIMING=0`，0 失败；`TC-FILE-024` 计时模式下仍通过）；`file` 36 例 / 1746 断言；ASan 与 Clang 通过 `TC-FILE`（36 / 1746）；`mutate60.py` 7 条变异全部由断言失败捕获。
+- **剩余**：AC-M5-3 的 NFR-PERF-033（保存/另存为后台线程、总耗时 ≤300 ms、UI ≤16.7 ms）仍未实现与测量；后台化扫描/搜索与 M6 工作未开始。AC-M5-1（TC-FILE-001 至 016）全部通过。
+
+### 第七十六轮变异（TC-FILE-025 / TC-FILE-026）
+
+| 变异 | 结果 |
+|---|---|
+| I/O 错误文本被改掉 | 红（025：消息不含 `I/O error`） |
+| 替换失败不清理临时文件 | 红（025：`discard_calls`/临时文件不存在断言失败） |
+| 替换失败误报为写失败 | 红（025：消息不含 `cannot replace`） |
+| 保存失败清掉 `modified` | 红（025：失败后修改标记断言失败） |
+| BOM 写入偏移写错 | 红（026：BOM 后的正文字节不符） |
+| 写出负载丢掉最后一字节 | 红（026：文件长度/末字节不符） |
+| 保存成功仍保留 `modified` | 红（025：成功后修改标记断言失败） |

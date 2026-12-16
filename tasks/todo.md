@@ -2216,3 +2216,16 @@ sanitizer + 两个 bench 任务）：
 - **迟到写会复活已删除的快照**：保存/重载/关闭清理快照时，如果队列里还有同一文件的写任务，直接 unlink 会被 worker 随后重命名复活；`app_snapshot_remove` 与 `yamd_recovery_writer_remove` 先 flush 队列再删除，`TC-FILE-024` 增加“编辑后不 flush 直接保存，再 flush 后快照仍不存在”的回归。
 - **崩溃夹具需要显式 flush**：快照改为异步后，子进程一帧后立刻 `_exit(77)` 可能赶在 worker 落盘前；“恢复最近 10 秒输入”语义允许这种丢失，但崩溃恢复用例要验证已落盘的快照可恢复，因此夹具在 `_exit` 前调用 `yamd_app_flush_recovery_writes`，测试读快照前同样显式 flush，避免靠 sleep/轮询碰运气。
 - **多标签快照要队列而非单槽**：会话写线程只保留最新 pending 快照（单文件），恢复快照每个标签一个文件，worker 需要 FIFO 队列；测试让两个脏标签在同一批帧里排队，断言一次 flush 后两份快照各自存在且内容对应。
+
+## 第七十六轮：AC-M5-2 故障矩阵补全与 AC-M5-4 单处编辑无损往返（TC-FILE-025/026）
+
+- [x] 1. `TC-FILE-025`：真实临时目录 + 注入 `replace` 失败（`YAMD_FS_IO`）的磁盘包装 fs 模拟网络盘断线；Windows 真实独占锁定（`CreateFileA` share=0）目标文件；验证保存失败报错、原文件完整、无临时残留、`modified`/标题星号保留，故障解除后保存成功；记录 `discard_calls`/`replace_calls`。
+- [x] 2. `TC-FILE-026`：UTF-8+BOM+CRLF（含中文标题与段落）在中间插入一字节后保存，BOM/CRLF/其余正文字节逐一相等；GB18030+LF 同样验证编码与非编辑字节不变。
+- [x] 3. 文档：`docs/verification/m5-progress.md` 增加 AC-M5-2 五场景矩阵表、AC-M5-4（NFR-STAB-010/011/012）用例映射、NFR-STAB-012 单处编辑证据；更新待办/README/经验/记忆。
+- [x] 4. 变异 `mutate60.py` 7 条全部断言捕获；MSVC 0 警告；全套 237 例 / 15158 断言 0 失败；ASan/Clang 通过 `TC-FILE`（36 / 1746）。
+
+### 回顾（第七十六轮）
+
+- **故障矩阵的“锁定”要用真实 OS 锁**：Windows `CreateFileA` 共享模式 0 持有目标文件时，保存的临时文件能写成功但 `MoveFileExA` 替换失败；被锁期间连读取也被拒绝，所以“原文件完整”的断言要在解锁之后读取验证，锁期间断言临时文件已清、`modified` 与标题星号保留。
+- **网络断线用替换阶段 I/O 失败表达**：用包装真实磁盘的 `yamd_fs` 在 `replace` 返回 `YAMD_FS_IO`（写入/清理/stat 全部委托真实磁盘），等价于“临时文件写完但无法替换”的断线语义；同时核对 `discard` 被调用且 `.yamd-tmp` 消失；文档如实写明是注入模拟而非真实 SMB。
+- **无损往返要覆盖 BOM 与编码**：单处编辑后逐字节对比整份文件，BOM 偏移写错、末尾丢字节、换行被改写都会被 TC-FILE-026 抓到；GB18030 用编码后的前缀长度计算插入偏移，不把 UTF-8 偏移直接套用到非 UTF-8 字节流。

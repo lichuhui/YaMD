@@ -30,6 +30,7 @@
 #if defined(_WIN32)
 #include <direct.h>
 #include <io.h>
+#include <windows.h>
 #include <sys/stat.h>
 #include <sys/utime.h>
 #else
@@ -4672,6 +4673,219 @@ static void case_recovery_writer(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* A file system around the real disk whose replace step can fail with an I/O
+ * error, standing in for a network share that goes away between writing the
+ * temporary file and replacing the target (AC-M5-2). */
+typedef struct fault_fs {
+    yamd_fs fs;
+    const yamd_fs *disk;
+    int fail_replace;
+    int replace_calls;
+    int discard_calls;
+} fault_fs;
+
+static yamd_fs_result fault_read(void *user, const char *path, char **out, size_t *len) {
+    fault_fs *f = (fault_fs *)user;
+    return f->disk->read_file(f->disk->user, path, out, len);
+}
+static yamd_fs_result fault_write_temp(void *user, const char *path, const char *data,
+                                       size_t len, char *temp, size_t cap) {
+    fault_fs *f = (fault_fs *)user;
+    return f->disk->write_temp(f->disk->user, path, data, len, temp, cap);
+}
+static yamd_fs_result fault_replace(void *user, const char *temp, const char *path) {
+    fault_fs *f = (fault_fs *)user;
+    f->replace_calls++;
+    if (f->fail_replace) return YAMD_FS_IO;
+    return f->disk->replace(f->disk->user, temp, path);
+}
+static void fault_discard(void *user, const char *temp) {
+    fault_fs *f = (fault_fs *)user;
+    f->discard_calls++;
+    if (f->disk->discard) f->disk->discard(f->disk->user, temp);
+}
+static yamd_fs_result fault_stat(void *user, const char *path, uint64_t *size, int64_t *mtime) {
+    fault_fs *f = (fault_fs *)user;
+    return f->disk->stat_file(f->disk->user, path, size, mtime);
+}
+
+/* TC-FILE-025: AC-M5-2 fault matrix, the two remaining scenarios. A save whose
+ * replace step fails (a network share disappearing = injected I/O error) and a
+ * target locked exclusively by another handle (Windows sharing lock) both fail
+ * with a message, keep the original intact, keep the document modified and
+ * leave no temporary file; after the fault clears the same document saves. */
+static void case_save_fault_lock_and_disconnect(void) {
+    char dir[512], path[700], temp[800], err[256];
+    yamd_app app;
+    fault_fs ff;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/net.md", dir);
+    snprintf(temp, sizeof temp, "%s.yamd-tmp", path);
+    file_write_text(path, "original\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT", 4));
+
+    /* Network share disappears at replace: I/O error, original untouched. */
+    memset(&ff, 0, sizeof ff);
+    ff.disk = yamd_fs_disk();
+    ff.fs.user = &ff;
+    ff.fs.read_file = fault_read;
+    ff.fs.write_temp = fault_write_temp;
+    ff.fs.replace = fault_replace;
+    ff.fs.discard = fault_discard;
+    ff.fs.stat_file = fault_stat;
+    ff.fail_replace = 1;
+    YAMD_CHECK(yamd_fs_set(&ff.fs) == yamd_fs_disk());
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 0);
+    YAMD_CHECK_INT(ff.replace_calls, 1);
+    YAMD_CHECK_INT(ff.discard_calls, 1);
+    YAMD_CHECK(strstr(app.message, "cannot replace") != NULL);
+    YAMD_CHECK(strstr(app.message, "I/O error") != NULL);
+    YAMD_CHECK(file_has_text(path, "original\n"));
+    YAMD_CHECK_FALSE(file_exists_path(temp));
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
+    YAMD_CHECK_INT(yamd_file_save(&app.doc, err, sizeof err), 0);
+    YAMD_CHECK(strstr(err, "cannot replace") != NULL);
+    YAMD_CHECK(file_has_text(path, "original\n"));
+    YAMD_CHECK_FALSE(file_exists_path(temp));
+
+    /* Fault clears: the next save succeeds and replaces the file. */
+    ff.fail_replace = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(ff.replace_calls, 3);
+    YAMD_CHECK(file_has_text(path, "original\nEDIT"));
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_FALSE(file_exists_path(temp));
+    YAMD_CHECK(yamd_fs_set(NULL) == &ff.fs);
+
+#if defined(_WIN32)
+    /* Real exclusive lock: another handle opens the target without sharing. */
+    {
+        HANDLE lock;
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, "LOCK", 4));
+        lock = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+        YAMD_CHECK(lock != INVALID_HANDLE_VALUE);
+        if (lock != INVALID_HANDLE_VALUE) {
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 0);
+            YAMD_CHECK(strstr(app.message, "cannot replace") != NULL);
+            YAMD_CHECK_FALSE(file_exists_path(temp));
+            YAMD_CHECK_INT(app.doc.modified, 1);
+            YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
+            CloseHandle(lock);
+            /* The lock blocked reads too; once released the original is intact
+             * (without the failed LOCK edit) and the next save writes it. */
+            YAMD_CHECK(file_has_text(path, "original\nEDIT"));
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+            YAMD_CHECK(file_has_text(path, "original\nEDITLOCK"));
+            YAMD_CHECK_INT(app.doc.modified, 0);
+            YAMD_CHECK_FALSE(file_exists_path(temp));
+        }
+    }
+#endif
+
+    yamd_app_free(&app);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-026: AC-M5-4 NFR-STAB-012 one-edit lossless round trip: opening a
+ * document, changing one position and saving leaves every other byte (BOM,
+ * encoding bytes, CRLF/LF bytes) exactly as it was. */
+static void case_one_edit_round_trip(void) {
+    char dir[512], path[700], err[256];
+    yamd_doc doc;
+    const char *utf8_src = "# \xE6\xA0\x87\xE9\xA2\x98\r\n\r\n\xE6\xAE\xB5\xE8\x90\xBD\xE4\xB8\x80\r\n\r\n\xE6\xAE\xB5\xE8\x90\xBD\xE4\xBA\x8C\r\n";
+    size_t src_len = strlen(utf8_src);
+    size_t at_utf8, i;
+    char *bytes;
+    size_t bytes_len = 0;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/crlf.md", dir);
+    file_write_text(path, utf8_src);
+    {
+        /* Give the file a UTF-8 BOM before opening it so the round trip must
+         * keep the BOM ahead of the edited bytes. */
+        char *raw = read_all_bytes(path, &bytes_len);
+        FILE *f = fopen(path, "wb");
+        static const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+        YAMD_CHECK(raw != NULL && f != NULL);
+        if (raw && f) {
+            YAMD_CHECK_INT(fwrite(bom, 1, 3, f), 3);
+            YAMD_CHECK_INT(fwrite(raw, 1, bytes_len, f), bytes_len);
+        }
+        if (f) fclose(f);
+        free(raw);
+    }
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_file_open(&doc, path, err, sizeof err), 1);
+    YAMD_CHECK_INT(doc.eol, YAMD_EOL_CRLF);
+    YAMD_CHECK_INT(doc.encoding, YAMD_ENC_UTF8);
+    YAMD_CHECK_INT(doc.bom, 1);
+    at_utf8 = (size_t)(strstr(utf8_src, "\xE6\xAE\xB5\xE8\x90\xBD\xE4\xB8\x80") - utf8_src) + 9;
+    doc.caret = doc.anchor = at_utf8;
+    YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+    YAMD_CHECK_INT(yamd_file_save(&doc, err, sizeof err), 1);
+    bytes = read_all_bytes(path, &bytes_len);
+    YAMD_CHECK(bytes != NULL && bytes_len == src_len + 4);
+    if (bytes && bytes_len == src_len + 4) {
+        static const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+        YAMD_CHECK_MEM(bytes, bom, 3);
+        YAMD_CHECK_MEM(bytes + 3, utf8_src, at_utf8);
+        YAMD_CHECK_INT(bytes[3 + at_utf8], 'X');
+        YAMD_CHECK_MEM(bytes + 4 + at_utf8, utf8_src + at_utf8, src_len - at_utf8);
+    }
+    free(bytes);
+    yamd_doc_free(&doc);
+
+    /* GB18030: non-UTF-8 bytes around the edit stay identical, encoding kept. */
+    {
+        const char *gb_src = "\xE6\xAE\xB5\xE8\x90\xBD\nA\nB\n";
+        char *enc = NULL;
+        size_t enc_len = 0;
+        size_t at_gb;
+        yamd_doc_init(&doc);
+        YAMD_CHECK_INT(yamd_encoding_encode(YAMD_ENC_GB18030, gb_src, strlen(gb_src), &enc,
+                                            &enc_len), 1);
+        snprintf(path, sizeof path, "%s/gb.md", dir);
+        {
+            FILE *f = fopen(path, "wb");
+            YAMD_CHECK(f != NULL);
+            if (f) {
+                YAMD_CHECK_INT(fwrite(enc, 1, enc_len, f), enc_len);
+                fclose(f);
+            }
+        }
+        /* "段落" is 4 bytes in GB18030. */
+        at_gb = 4;
+        YAMD_CHECK_INT(yamd_file_open_encoding(&doc, path, YAMD_ENC_GB18030, err,
+                                               sizeof err), 1);
+        YAMD_CHECK_INT(doc.encoding, YAMD_ENC_GB18030);
+        doc.caret = doc.anchor = 6; /* after the two 3-byte UTF-8 chars */
+        YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+        YAMD_CHECK_INT(yamd_file_save(&doc, err, sizeof err), 1);
+        bytes = read_all_bytes(path, &bytes_len);
+        YAMD_CHECK(bytes != NULL && bytes_len == enc_len + 1);
+        if (bytes && bytes_len == enc_len + 1) {
+            YAMD_CHECK_MEM(bytes, enc, at_gb);
+            YAMD_CHECK_INT(bytes[at_gb], 'X');
+            YAMD_CHECK_MEM(bytes + at_gb + 1, enc + at_gb, enc_len - at_gb);
+        }
+        free(bytes);
+        free(enc);
+        yamd_doc_free(&doc);
+    }
+    (void)i;
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -4712,6 +4926,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-022", "文件选择器：Open 的 All files 切换可打开非 Markdown 文件；Save As 覆盖需二次确认（Replace），Esc 取消不写", 3, case_file_dialog_extras },
     { "TC-FILE-023", "新建与新建标签页：Ctrl+N / Ctrl+Alt+T 新建未命名标签并保留原标签内容", 3, case_new_tab_command },
     { "TC-FILE-024", "恢复快照后台写线程：多标签快照排队落盘与移除、1 MB 序列化 UI 耗时中位 ≤2 ms", 5, case_recovery_writer },
+    { "TC-FILE-025", "故障矩阵：替换阶段网络断开 I/O 失败与目标文件被独占锁定，原文件完整、无临时残留、修改状态保留", 5, case_save_fault_lock_and_disconnect },
+    { "TC-FILE-026", "无损往返：UTF-8/CRLF 与 GB18030 文档编辑一处保存后除插入字节外逐字节一致", 5, case_one_edit_round_trip },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)
