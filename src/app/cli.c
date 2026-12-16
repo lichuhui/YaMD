@@ -10,6 +10,7 @@ const char *yamd_cli_usage(void) {
            "  --help         print this help and exit\n"
            "  --trace        write one trace line per frame to stdout\n"
            "  --new          start a new untitled document (ignore the saved session)\n"
+           "  --new-window   start an independent window (fresh document, no session read or write)\n"
            "  --reopen-file  reopen the given file from disk (ignore recovery snapshots)\n";
 }
 
@@ -21,6 +22,7 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
     cli.trace = 0;
     cli.new_file = 0;
     cli.reopen = 0;
+    cli.new_window = 0;
     cli.error = NULL;
 
     for (i = 1; i < argc; i++) {
@@ -45,6 +47,10 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
             cli.reopen = 1;
             continue;
         }
+        if (strcmp(a, "--new-window") == 0) {
+            cli.new_window = 1;
+            continue;
+        }
         if (a[0] == '-') {
             cli.action = YAMD_CLI_BAD_ARG;
             cli.error = a;
@@ -57,7 +63,14 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
         }
         cli.path = a;
     }
-    if (cli.new_file && cli.path) {
+    if (cli.new_window && (cli.path || cli.new_file || cli.reopen)) {
+        cli.action = YAMD_CLI_BAD_ARG;
+        cli.error = "--new-window takes no other arguments";
+        cli.new_window = 0;
+        cli.new_file = 0;
+        cli.reopen = 0;
+        cli.path = NULL;
+    } else if (cli.new_file && cli.path) {
         cli.action = YAMD_CLI_BAD_ARG;
         cli.error = "--new takes no file";
         cli.new_file = 0;

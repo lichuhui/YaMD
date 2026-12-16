@@ -105,6 +105,37 @@ static void case_reopen_flag(void) {
     }
 }
 
+static void case_new_window_flag(void) {
+    const char *argv[] = { "yamd", "--new-window", NULL };
+    yamd_cli cli = yamd_cli_parse(2, (char **)argv);
+    YAMD_CHECK_INT(cli.action, YAMD_CLI_RUN);
+    YAMD_CHECK_INT(cli.new_window, 1);
+    YAMD_CHECK(cli.path == NULL);
+    YAMD_CHECK_INT(cli.new_file, 0);
+    YAMD_CHECK_INT(cli.reopen, 0);
+    YAMD_CHECK(strstr(yamd_cli_usage(), "--new-window") != NULL);
+    /* The new window takes no file and cannot be combined with the other
+     * start modes: its document is fresh and it owns no session. */
+    {
+        const char *bad[] = { "yamd", "--new-window", "a.md", NULL };
+        yamd_cli b = yamd_cli_parse(3, (char **)bad);
+        YAMD_CHECK_INT(b.action, YAMD_CLI_BAD_ARG);
+        YAMD_CHECK(strstr(b.error, "--new-window") != NULL);
+    }
+    {
+        const char *bad[] = { "yamd", "--new-window", "--new", NULL };
+        yamd_cli b = yamd_cli_parse(3, (char **)bad);
+        YAMD_CHECK_INT(b.action, YAMD_CLI_BAD_ARG);
+        YAMD_CHECK(strstr(b.error, "--new-window") != NULL);
+    }
+    {
+        const char *bad[] = { "yamd", "--new-window", "--reopen-file", "a.md", NULL };
+        yamd_cli b = yamd_cli_parse(4, (char **)bad);
+        YAMD_CHECK_INT(b.action, YAMD_CLI_BAD_ARG);
+        YAMD_CHECK(strstr(b.error, "--new-window") != NULL);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CLI-001", "版本参数：程序带 --version 启动时输出版本号", 5, case_version },
     { "TC-CLI-002", "版本参数：-v 与 --version 等价", 1, case_version_short },
@@ -115,7 +146,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-CLI-007", "多个文件：报告为参数错误", 1, case_too_many_files },
     { "TC-CLI-008", "无参数：打开空白文档", 1, case_no_arguments },
     { "TC-CLI-009", "新文档参数：--new 单独有效，与文件路径同用报错", 1, case_new_flag },
-    { "TC-CLI-010", "重开参数：--reopen-file 带文件有效、缺文件报错、可在路径之后", 1, case_reopen_flag }
+    { "TC-CLI-010", "重开参数：--reopen-file 带文件有效、缺文件报错、可在路径之后", 1, case_reopen_flag },
+    { "TC-CLI-011", "新窗口参数：--new-window 单独有效，与文件或其他启动模式同用报错", 1, case_new_window_flag }
 };
 
 const yamd_test_suite yamd_suite_cli = { "cli", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

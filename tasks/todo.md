@@ -2154,3 +2154,18 @@ sanitizer + 两个 bench 任务）：
 - **关闭栈覆盖三种关闭**：活动标签关闭（先切到相邻标签再移除旧槽）、后台标签直接移除、关闭最后一个标签重置为未命名——三处都要在释放路径前把路径入栈；重开失败要把路径放回栈。
 - **真实文件选择器测试**：无头 1000×700 下对话框固定宽度 780，浏览器列表矩形 x=322,y=185,w=544，首行中心 y≈230，行高 30，名称框 x=134,y=563,w=586.5；测试用真实 Ctrl+O/Ctrl+Shift+S、点击行、点击名称框、Ctrl+A/输入/Enter 驱动完整选择流程，坐标在 3.8 后在无头布局变化时需同步。
 - **命令遍历覆盖新命令**：Open/Save As 从 LATER 变可用后，`TC-WYS-017` 遍历条数 34、仅 Find 仍为 LATER，并把打开/另存为/关闭栈字段纳入快照比较；`REOPEN_CLOSED` 在空栈上直接命令与菜单都返回 0 并给出同一提示。
+
+## 第七十二轮：新建窗口（Ctrl+Shift+N / `--new-window`，TC-FILE-020/TC-CLI-011）
+
+- [x] 1. 新增 `service/process`：`yamd_process_spawn_window` 以同一可执行文件带 `--new-window` 启动独立进程（Windows `GetModuleFileNameA`+`CreateProcessA`，POSIX `fork`+`execl`，Linux `/proc/self/exe`、macOS `_NSGetExecutablePath`），失败返回错误消息；加入 `yamd_core`。
+- [x] 2. CLI 新增 `--new-window` 与用法说明，校验不与文件、`--new`、`--reopen-file` 组合；`app` 新增 `YAMD_START_WINDOW`（全新未命名文档、`session_path` 置空使该进程不读不写共享会话文件），`main` 映射参数。
+- [x] 3. 命令表新增 `New window`（Ctrl+Shift+N，File 菜单，非修改类命令/只读仍可用）；app 命令经可替换启动器（`yamd_app_set_window_spawner`）调用平台启动，失败写状态消息返回 0，成功写 `Opened a new window` 且不改当前窗口状态。
+- [x] 4. 测试：`TC-FILE-020`（命令表/快捷键/真实 Ctrl+Shift+N/启动器调用与失败路径/只读可用/新窗口空白不恢复会话且退出不改第一窗口会话文件）、`TC-CLI-011`；`TC-WYS-017` 遍历更新到 35 条并把启动器调用次数纳入快照。
+- [x] 5. 变异 `mutate56.py` 10 条全部由断言捕获；MSVC 全量构建 0 警告，全套 231 例 / 14740 断言（`YAMD_TEST_TIMING=0`）0 失败；更新进展文档/README/功能矩阵/经验/记忆。
+
+### 回顾（第七十二轮）
+
+- **新窗口必须和第一窗口隔离会话文件**：新进程若按默认模式恢复会话会复制一组标签，若照常退出又会用自己的标签覆盖第一窗口的 `session`。用 `YAMD_START_WINDOW` 在启动时清空 `session_path` 让子进程既不恢复也不写共享会话（延迟写盘、退出写盘全部因空路径跳过），比在 CLI 里叠两个参数更集中；恢复快照按路径/未命名草稿仍独立工作。
+- **平台启动要可注入才能测**：真实启动子进程在无头用例里会拉起测试程序自身；`app` 保存 `window_spawn` 回调，默认走 `yamd_process_spawn_window`，测试与 `TC-WYS-017` 菜单遍历注入计数/失败替身，验证命令层接线、失败提示与只读可用性；平台启动函数只做编译验证并在文档里写明。
+- **启动参数组合要早拒绝**：`--new-window` 自带全新文档语义，与文件、`--new`、`--reopen-file` 同时给出直接报 `BAD_ARG`，避免子进程进入含糊的启动模式；校验放在 `--new-window` 分支最先，错误消息必须含 `--new-window` 让测试能断言是这条规则。
+- **WYS 命令遍历里每条命令都要有确定性替身**：新增会触达外部世界的命令（启动进程）必须在 `wys_cmd_prepare` 里注入替身并把调用次数纳入快照，否则菜单遍历会真的启动进程且“直接执行与菜单一致”无法比较。

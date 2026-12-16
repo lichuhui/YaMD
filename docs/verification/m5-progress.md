@@ -15,11 +15,11 @@
 > 四个面板内容已落地：文件树/文件列表按自然/名称/修改时间/创建时间排序、隐藏/全部文件/通配符过滤、2 秒重扫保持展开；
 > 大纲从解析树提取标题层级、点击移动光标并把标题滚到视口顶部（源码模式同步滚动行）；搜索面板跨文件字面搜索（区分大小写/全词/截断 500 条）、点击结果打开文件并定位匹配。
 > 已知未做：文件树的新建/重命名/复制/移动/删除等文件操作（FR-FILE-012）；大纲拖动重排与折叠/扁平切换；搜索正则（FR-FIND-003 的 M8 部分）；
-> 打开（Ctrl+O）与另存为（Ctrl+Shift+S）已接入 CUI 文件选择器：选择结果打开新标签或写到新路径并更新文档路径/标题/保存状态，原文件不变；重新打开已关闭标签（Ctrl+Shift+T）按后进先出重开；新建窗口（Ctrl+Shift+N）未做；
+> 打开（Ctrl+O）与另存为（Ctrl+Shift+S）已接入 CUI 文件选择器：选择结果打开新标签或写到新路径并更新文档路径/标题/保存状态，原文件不变；重新打开已关闭标签（Ctrl+Shift+T）按后进先出重开；新建窗口（Ctrl+Shift+N / `--new-window`）启动独立进程（同一可执行文件带 `--new-window`），新窗口为全新未命名文档且不读不写共享会话文件；
 > 目录扫描、搜索与大纲重建目前同步在 UI 线程（未接入工作线程/任务队列）；未命名标签依靠恢复快照而非会话标签列表恢复；
 > AC-M5-2 故障矩阵的“文件被锁定/网络磁盘断开”、AC-M5-3（NFR-PERF-033 至 036）与 AC-M5-4（NFR-STAB-010 至 012）尚未完整验收；
 > 窗口位置/大小的真实平台恢复通过 CUI `cui_app_desc.placement`/`cui_app_placement` 接线，本机自动化用例只验证无头状态与序列化。
-> 最近更新：2026-12-16（第七十一轮：打开/另存为对话框与重新打开已关闭标签，TC-FILE-018/019）。
+> 最近更新：2026-12-16（第七十二轮：新建窗口 Ctrl+Shift+N 与 `--new-window`，TC-FILE-020/TC-CLI-011）。
 
 ## 已实现（循环 1–5）
 
@@ -41,6 +41,7 @@
 | `service/search`（搜索面板） | 新增 `src/service/search.c/.h`：在文件夹下对 Markdown 文件做字节级字面搜索，ASCII 大小写折叠由 `case_sensitive` 控制，`whole_word` 要求匹配两侧不是 ASCII 字母数字或下划线；结果按文件分组（`path/rel/count/matches`），每个匹配记录 1 起始行号、文件内字节偏移（供跳转）与修剪/截断到 160 字节（UTF-8 边界）的行文本；总匹配上限 500 并置 `truncated`；文件读取失败或无权限跳过，不产生半截结果。当前同步执行（后台任务队列属 M8） |
 | `shell`/`app` 面板内容（循环 12–15） | 大纲：shell 缓存 `yamd_outline_cache`（键为标签页 id、文档 revision、视图解析树指针），从当前解析树递归收集标题（引用/列表/脚注内的标题也收集），用模型原子拼接解码后的可见标题文字并去掉标记，`cui_nav_item_ex` 按标题级别左缩进；当前章节按光标位置高亮；点击经 `outline_jump_pending` 交 app 移动光标并把块顶滚到视口顶部（源码模式滚到对应行）；视图在源码模式下且大纲面板可见时也同步解析。文件列表/文件树：CUI select 选排序、输入框输入过滤器、Hidden/All files 复选（改动即重扫工作区），滚动列表用 `cui_tree_begin/end` 渲染可展开树或顶层平铺文件；点击叶子写 `file_open_pending` 交 app 打开/切换标签，文件夹展开状态写回 workspace。搜索面板：`cui_search_ex` 输入、Case sensitive/Whole word 复选、结果摘要与分组列表（`cui_list_item_ex`），点击结果携带偏移交 app 打开文件并定位。app：每帧把活动文档路径对应文件夹同步进 `yamd_workspace`（在当前根内打开的子文件夹文件不换根，外部文件才加载其文件夹），文件/树面板可见时首帧扫描并每 2 秒重扫（共享可注入时钟），而后处理文件打开/大纲跳转/搜索结果跳转；新开标签的首次滚动在下一帧补做。`doc_view`/`editor_view` 增加按源码偏移滚动定位；`outline` 跳转与搜索跳转共用光标+滚动路径 |
 | `shell`/`app` + 服务（第七十轮，循环 15–17） | 快速打开：`workspace` 新增模糊评分（大小写不敏感子序列、连续/前部/基名加权、越短越好，空查询匹配全部）；`shell` 新增快速打开模态 `cui_dialog_begin("Quick Open")`，打开时按当前工作区根 `walk_markdown` 建索引（最多 10000 项），输入框过滤按分数稳定排序并最多保留 100 个候选，支持上下键循环选择、回车提交、Esc 关闭、点击命中（`cui_list_item_ex`，显示文本折叠 `##`）；选定路径经既有 `file_open_pending` 交 app 打开/切标签。命令行：`cli` 新增 `--new`（跳过会话与恢复，启动空白未命名文档）与 `--reopen-file <path>`（跳过恢复快照从磁盘重开；与路径组合校验，错误报 BAD_ARG）；`main` 映射到 `yamd_app_start_mode`（DEFAULT/NEW/REOPEN）；缺失路径启动为新文档（保留路径、清空状态提示、不写盘直到保存）；`yamd_app_open` 去重比较对分隔符与 Windows 大小写归一（`app_same_path`）。只读：`doc` 新增 `file_readonly`/`readonly_user` 与 `yamd_doc_readonly`；`service/file` 新增 `yamd_file_path_readonly`（Windows 只读属性 / POSIX 写位全无），打开与重载写入文件只读标志（重载先读属性再替换路径，修复 ASan 发现的释放后使用）；`cmd` 新增 `Quick open...`（Ctrl+P）、`Read only mode`（Ctrl+Alt+R，勾选）与 `yamd_cmd_modifies`；菜单禁用、命令层、键盘输入/文本/任务复选框统一拦截修改，保留导航、选区与复制；只读文件上 Ctrl+Alt+R 拒绝离开只读；手动只读可切换；`yamd_shell_command_enabled` 公开菜单可用判定 |
+| `service/process` + `shell`/`app` + CLI（第七十二轮） | 新建窗口（FR-FILE-016）：`service/process` 新增 `yamd_process_spawn_window`（Windows `GetModuleFileNameA` + `CreateProcessA` 启动自身带 `--new-window`，POSIX `fork`+`execl` 自身路径来自 `/proc/self/exe` 或 `_NSGetExecutablePath`）；CLI 新增 `--new-window`（不与文件、`--new`、`--reopen-file` 组合，`--new-window` 单独有效）；`app` 新增启动模式 `YAMD_START_WINDOW`（全新未命名文档、清空 `session_path` 使该进程不读不写共享会话文件，恢复快照保持独立）；命令表新增 `New window`（Ctrl+Shift+N，File 菜单，只读模式仍可用），app 命令通过可替换的启动器（`yamd_app_set_window_spawner`）调用平台启动，失败时写状态消息并返回 0，成功写 `Opened a new window`；`main` 映射 `--new-window` 到 `YAMD_START_WINDOW` |
 | `service/file` + `shell`/`app`（第七十一轮） | 打开与另存为：`service/file` 新增 `yamd_file_save_as`（按当前编码/BOM/换行构建负载并原子写入目标，成功后复制路径到文档、记录文件身份、清修改标记与只读标志）；`shell` 接入 `cui_file_picker`：`Open...` 以当前文档目录（或无路径时工作区根/`.`）为起始目录、Markdown 扩展名过滤，选择结果经 `file_open_pending` 交 app 打开/切标签；`Save As...` 以当前文件名/`Untitled.md` 为默认名，选择结果经 `save_as_pending` 交 `yamd_app_save_as`（成功后清理原恢复快照、清 `recovered`/自动保存状态、刷新标题）；三个文件选择器（含既有缓存目录选择器）改为每帧调用 `cui_file_picker`，让 CUI 在关闭帧复位模态状态与焦点（重复打开后 Esc 才正常关闭）。重新打开已关闭标签：`yamd_app` 维护最多 16 条关闭标签路径栈，关闭任意标签（含关闭最后一个标签重置为未命名、丢弃修改后关闭）前入栈；`Reopen closed tab`（Ctrl+Shift+T）弹出最新路径并经 `yamd_app_open` 重开，失败时放回；`Open...`/`Save As...`/`Reopen closed tab` 从 LATER 启用并加入 Ctrl+O/Ctrl+Shift+S/Ctrl+Shift+T；Save As 归入修改类命令，只读模式禁用 |
 ## 用例
 
@@ -68,7 +69,7 @@
 | TC-FILE-015 | 49 | 通过 | 命令行启动：存在路径打开文件且标题/内容正确；无路径启动恢复会话；`--new` 启动空白未命名并跳过会话；不存在路径启动为带路径的新文档、保存前不落盘、输入并保存后创建文件；默认启动 re.md 会从恢复快照显示草稿，`--reopen-file` 跳过快照读磁盘版本且未修改 |
 | TC-FILE-016 | 56 | 通过 | 只读模式：只读文件打开自动只读并支持重载后保持；菜单中 Bold/标题/Save/Save As/Undo 不可用而 Read only 可用；真实 Ctrl+B 产生命令但执行失败且文档不变；输入文本/退格不生效，右键导航与 Ctrl+A 选区仍可用；只读文件上 Ctrl+Alt+R 拒绝并保持只读、Save 被拒且文件不变；可写文档上 Ctrl+Alt+R 进入只读（输入被拦、Bold 禁用）再退出后输入生效且文档标脏 |
 
-`file` 套件当前 29 例 / 1374 断言，`cli` 套件 10 例 / 33 断言；全套 229 例 / 14615 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
+`file` 套件当前 30 例 / 1410 断言，`cli` 套件 11 例 / 45 断言；全套 231 例 / 14740 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
 
 ## 第六十二轮（M5 循环 1–5）
 
@@ -357,3 +358,26 @@
 | Ctrl+Shift+S 映射到 Save | 红（018：命令 ID 不符） |
 | Ctrl+Shift+T 映射错命令 | 红（019：命令 ID 不符） |
 | Save As 不算修改类命令 | 红（016：只读时 Save As 菜单仍可用） |
+
+## 第七十二轮（新建窗口：Ctrl+Shift+N / `--new-window`）
+
+- **独立进程**：`service/process` 新增 `yamd_process_spawn_window`，Windows 用 `GetModuleFileNameA` 取自身路径并 `CreateProcessA` 以 `"<exe>" --new-window` 启动；POSIX 用 `fork` + `execl`（Linux `/proc/self/exe`，macOS `_NSGetExecutablePath`）。`fork` 失败与找不到自身可执行文件都返回错误消息。
+- **新窗口不碰共享会话**：CLI 新增 `--new-window`（单独有效，与文件、`--new`、`--reopen-file` 组合报 `BAD_ARG`）；`app` 新增 `YAMD_START_WINDOW` 启动模式：全新未命名文档、把 `session_path` 置空，因此既不恢复第一窗口的会话，退出与延迟写盘也不会覆盖第一窗口的会话文件；恢复快照仍按路径独立工作。
+- **命令与菜单**：命令表新增 `New window`（`YAMD_CMD_NEW_WINDOW`，File 菜单第 2 项，`Ctrl+Shift+N`，`YAMD_CMD_AVAIL_ALWAYS`，不属于修改类命令，只读模式下仍可用）；app 命令通过可替换启动器（默认平台启动器，测试用 `yamd_app_set_window_spawner` 注入）启动新进程，失败写状态消息并返回 0，成功写 `Opened a new window` 且不改当前文档/标签/标题。
+- **验证**：新增 `TC-FILE-020`（36 断言：命令表标签/快捷键/菜单/非修改类、真实 Ctrl+Shift+N 触发命令并调用启动器、当前窗口保持不变、启动器失败上报且不改状态、只读模式仍可用、`YAMD_START_WINDOW` 新窗口为空白未命名且退出后第一窗口会话文件逐字节不变）与 `TC-CLI-011`（12 断言）；`TC-WYS-017` 命令遍历更新到 35 条并把启动器调用次数纳入快照。MSVC 全量构建 0 警告；全套 231 例 / 14740 断言（`YAMD_TEST_TIMING=0`，0 失败）；`file` 套件 30 例 / 1410 断言；`cli` 套件 11 例 / 45 断言；`mutate56.py` 10 条变异全部由断言失败捕获。
+- **已知限制**：平台启动器本身（`CreateProcessA`/`fork+execl`）只做编译验证，自动化用例通过注入启动器验证命令层与接线；新窗口退出不写会话，因此两个窗口不同步标签列表；`--new-window` 是新窗口内部参数，普通用户入口是菜单/快捷键。
+
+### 第七十二轮变异（TC-FILE-020 / TC-CLI-011 / TC-WYS-017）
+
+| 变异 | 结果 |
+|---|---|
+| CLI 不记录 `--new-window` | 红（011：`new_window` 期望 1 得 0） |
+| CLI 允许 `--new-window` 与其他参数组合 | 红（011：组合未报 BAD_ARG） |
+| 命令表把 New window 标为 LATER | 红（017：遍历计数/禁用状态不符） |
+| 把 New window 算作修改类命令 | 红（020：只读模式下菜单不可用） |
+| Ctrl+Shift+N 映射到 New | 红（020：命令 ID 不符） |
+| NEW_WINDOW 不调用启动器即报成功 | 红（020：启动器调用次数为 0） |
+| NEW_WINDOW 成功返回 0 | 红（020：执行命令返回 0） |
+| NEW_WINDOW 失败返回 1 | 红（020：失败路径未返回 0） |
+| WINDOW 模式保留 session_path | 红（020：退出后会话文件被改写） |
+| WINDOW 模式仍恢复会话 | 红（020：新窗口不是空白未命名） |

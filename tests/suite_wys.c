@@ -3205,8 +3205,20 @@ typedef struct wys_snapshot {
     int open_picker;
     int save_as_picker;
     int closed_count;
+    int spawn_count;
     int rc;
 } wys_snapshot;
+
+/* New Window starts another process through the launcher the app is given;
+ * the menu walk must not start a real one, so the probe counts the calls. */
+static int wys_spawn_calls;
+
+static int wys_fake_spawn(void *user, char *err, size_t err_cap) {
+    (void)err;
+    (void)err_cap;
+    (*(int *)user)++;
+    return 1;
+}
 
 static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *s) {
     const char *clip;
@@ -3234,6 +3246,7 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->open_picker = app->shell.open_picker_open ? 1 : 0;
     s->save_as_picker = app->shell.save_as_picker_open ? 1 : 0;
     s->closed_count = app->closed_count;
+    s->spawn_count = wys_spawn_calls;
     s->rc = rc;
 }
 
@@ -3260,6 +3273,7 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->open_picker, b->open_picker);
     YAMD_CHECK_INT(a->save_as_picker, b->save_as_picker);
     YAMD_CHECK_INT(a->closed_count, b->closed_count);
+    YAMD_CHECK_INT(a->spawn_count, b->spawn_count);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3288,6 +3302,8 @@ static void wys_cmd_prepare(yamd_app *app, yamd_ui *ui, const char *tmp,
     const char *doc_text = "hello world\n";
 
     yamd_app_init(app);
+    wys_spawn_calls = 0;
+    yamd_app_set_window_spawner(app, wys_fake_spawn, &wys_spawn_calls);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
     snprintf(app->settings_path, sizeof app->settings_path, "%s", cfg);
     snprintf(path, sizeof path, "%s/doc.md", tmp);
@@ -3490,6 +3506,10 @@ static void case_menu_commands(void) {
             YAMD_CHECK_INT(rc_direct, 0);
             YAMD_CHECK(strstr(dapp.message, "closed") != NULL);
             break;
+        case YAMD_CMD_NEW_WINDOW:
+            YAMD_CHECK_INT(wys_spawn_calls, 1);
+            YAMD_CHECK_STR(dapp.message, "Opened a new window");
+            break;
         case YAMD_CMD_READ_ONLY:
             YAMD_CHECK_INT(yamd_doc_readonly(&dapp.doc), 1);
             break;
@@ -3549,7 +3569,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 34);
+    YAMD_CHECK_INT(tested, 35);
     YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

@@ -3895,6 +3895,123 @@ static void case_reopen_closed_tab(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+typedef struct file_spawn_probe {
+    int calls;
+    int fail;
+} file_spawn_probe;
+
+static int file_fake_spawn(void *user, char *err, size_t err_cap) {
+    file_spawn_probe *p = (file_spawn_probe *)user;
+    p->calls++;
+    if (p->fail) {
+        snprintf(err, err_cap, "cannot start a window for test");
+        return 0;
+    }
+    return 1;
+}
+
+/* TC-FILE-020: New window (Ctrl+Shift+N, FR-FILE-016). The command asks the
+ * launcher for another process and reports failure; the current window is
+ * untouched. The child window (--new-window) starts fresh and leaves the first
+ * window's session file alone. */
+static void case_new_window(void) {
+    char dir[512], a[700], cfg[700], sesspath[800];
+    yamd_app app, win;
+    yamd_ui *ui, *wui;
+    yamd_shell_command cmd;
+    const yamd_cmd_entry *entry;
+    file_spawn_probe probe;
+    size_t before_len = 0, after_len = 0;
+    char *before, *after;
+
+    entry = yamd_cmd_find(YAMD_CMD_NEW_WINDOW);
+    YAMD_CHECK(entry != NULL);
+    if (entry) {
+        YAMD_CHECK_STR(entry->label, "New window");
+        YAMD_CHECK_STR(entry->shortcut, "Ctrl+Shift+N");
+        YAMD_CHECK_INT(entry->menu, YAMD_CMD_MENU_FILE);
+        YAMD_CHECK(entry->avail == YAMD_CMD_AVAIL_ALWAYS);
+    }
+    YAMD_CHECK_INT(yamd_cmd_modifies(YAMD_CMD_NEW_WINDOW), 0);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    YAMD_CHECK_INT(yamd_session_path_from_config(cfg, sesspath, sizeof sesspath), 1);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    file_write_text(a, "# A\n");
+
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    /* The first window owns the session; write it so the new window's exit
+     * could be seen clobbering it. */
+    YAMD_CHECK_INT(yamd_app_save_session(&app), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    memset(&probe, 0, sizeof probe);
+    yamd_app_set_window_spawner(&app, file_fake_spawn, &probe);
+    file_frame_n(&app, ui, 3);
+
+    /* Ctrl+Shift+N asks for a new window: the launcher runs once, the current
+     * window and document stay as they were. */
+    file_key_mods(ui, CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NEW_WINDOW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_INT(probe.calls, 1);
+    YAMD_CHECK_STR(app.message, "Opened a new window");
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# A\n");
+
+    /* A launcher failure is reported and changes nothing. */
+    probe.fail = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_NEW_WINDOW), 0);
+    YAMD_CHECK_INT(probe.calls, 2);
+    YAMD_CHECK(strstr(app.message, "cannot start a window") != NULL);
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+
+    /* New window is not an edit command: read-only mode still allows it. */
+    app.doc.readonly_user = 1;
+    YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc, YAMD_CMD_NEW_WINDOW));
+    app.doc.readonly_user = 0;
+
+    /* The child window (--new-window) starts fresh: it does not restore the
+     * session and its exit leaves the first window's session file alone. */
+    before = read_all_bytes(sesspath, &before_len);
+    YAMD_CHECK(before != NULL && before_len > 0);
+    yamd_app_init(&win);
+    snprintf(win.settings_path, sizeof win.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start_mode(&win, NULL, YAMD_START_WINDOW), 1);
+    YAMD_CHECK_STR(yamd_app_title(&win), "Untitled - YaMD");
+    YAMD_CHECK_INT(yamd_app_tab_count(&win), 1);
+    YAMD_CHECK_INT(win.doc.path == NULL, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&win.doc), "");
+    YAMD_CHECK_STR(win.session_path, "");
+    wui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(wui != NULL);
+    if (wui) file_frame_n(&win, wui, 3);
+    yamd_app_free(&win);
+    if (wui) yamd_ui_destroy(wui);
+    after = read_all_bytes(sesspath, &after_len);
+    YAMD_CHECK(after != NULL);
+    YAMD_CHECK_INT(after_len, before_len);
+    if (after && before && after_len == before_len)
+        YAMD_CHECK_MEM(after, before, before_len);
+    free(after);
+    free(before);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -3930,6 +4047,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-016", "只读模式：只读文件自动禁用修改命令与输入、导航与选区可用、Ctrl+Alt+R 切换", 3, case_read_only_mode },
     { "TC-FILE-018", "打开与另存为对话框：Ctrl+O 选文件打开、Esc 取消、Save As 改名保存并更新路径与保存状态", 3, case_open_save_as_dialogs },
     { "TC-FILE-019", "重新打开已关闭的标签：Ctrl+Shift+T 后进先出重开、丢弃修改后加载磁盘版本、关闭最后标签后仍可重开", 3, case_reopen_closed_tab },
+    { "TC-FILE-020", "新建窗口：Ctrl+Shift+N 启动独立进程、失败报告且不改当前窗口、新窗口不读写会话文件", 3, case_new_window },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

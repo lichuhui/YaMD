@@ -23,6 +23,7 @@
 typedef enum yamd_command {
     YAMD_CMD_NONE = 0,
     YAMD_CMD_NEW,
+    YAMD_CMD_NEW_WINDOW,
     YAMD_CMD_OPEN,
     YAMD_CMD_QUICK_OPEN,
     YAMD_CMD_SAVE,

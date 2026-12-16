@@ -6,6 +6,7 @@
 #include "core/version.h"
 #include "service/file.h"
 #include "service/image.h"
+#include "service/process.h"
 #include "service/session.h"
 #include "service/workspace.h"
 #include "support/clock.h"
@@ -700,6 +701,12 @@ static void app_session_tick(yamd_app *app) {
     }
 }
 
+void yamd_app_set_window_spawner(yamd_app *app, yamd_window_spawn_fn fn, void *user) {
+    if (!app) return;
+    app->window_spawn = fn;
+    app->window_spawn_user = fn ? user : NULL;
+}
+
 int yamd_app_flush_session_writes(yamd_app *app) {
     char err[256];
     int ok;
@@ -840,6 +847,17 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     app_apply_image_settings(app);
     app_refresh_dirs(app);
     app->started = 1;
+    if (mode == YAMD_START_WINDOW) {
+        /* --new-window: an independent window starts with a fresh untitled
+         * document. It neither restores the first window's session nor writes
+         * it on exit (FR-FILE-016: each window is its own process). */
+        app->session_path[0] = '\0';
+        app->doc.file_readonly = 0;
+        app->doc.readonly_user = 0;
+        app->recovered = 0;
+        yamd_app_title(app);
+        return app_session_mark_clean(app);
+    }
     if (mode == YAMD_START_NEW) {
         /* --new: a fresh untitled document; the saved session and any recovery
          * draft are left alone. */
@@ -1787,6 +1805,22 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         snprintf(app->message, sizeof app->message, "Read-only mode %s",
                  app->doc.readonly_user ? "on" : "off");
         return 1;
+    case YAMD_CMD_NEW_WINDOW: {
+        int ok;
+        err[0] = '\0';
+        if (app->window_spawn)
+            ok = app->window_spawn(app->window_spawn_user, err, sizeof err);
+        else
+            ok = yamd_process_spawn_window(err, sizeof err);
+        if (!ok) {
+            snprintf(app->message, sizeof app->message, "%s",
+                     err[0] ? err : "cannot open a new window");
+            yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+            return 0;
+        }
+        snprintf(app->message, sizeof app->message, "Opened a new window");
+        return 1;
+    }
     case YAMD_CMD_NEW:
         /* A fresh untitled document: the old bytes and their undo history go.
          * Asking about unsaved changes belongs to the document-closing flow in

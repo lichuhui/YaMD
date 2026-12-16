@@ -106,6 +106,11 @@ typedef struct yamd_app {
      * a stack, newest at closed_count - 1. Only tabs that had a path are kept. */
     char closed_paths[YAMD_APP_MAX_CLOSED][1024];
     int closed_count;
+    /* New Window (FR-FILE-016) starts another copy of the program. Tests
+     * replace the platform launcher through the setter so a headless run never
+     * starts a real process. */
+    int (*window_spawn)(void *user, char *err, size_t err_cap);
+    void *window_spawn_user;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -123,7 +128,8 @@ const char *yamd_app_load_fonts(yamd_app *app);
 typedef enum yamd_start_mode {
     YAMD_START_DEFAULT = 0,
     YAMD_START_NEW,
-    YAMD_START_REOPEN
+    YAMD_START_REOPEN,
+    YAMD_START_WINDOW  /* --new-window: fresh window, the session file is not touched */
 } yamd_start_mode;
 
 /* Loads the file named on the command line, or starts an empty document. */
@@ -184,5 +190,11 @@ const yamd_sidebar_state *yamd_app_sidebar(const yamd_app *app);
 /* Waits for queued background session writes to finish. Returns 1 when the
  * last write succeeded (or there was nothing to write), 0 on failure. */
 int yamd_app_flush_session_writes(yamd_app *app);
+
+/* Replaces the launcher used by New Window (FR-FILE-016): `fn` starts the new
+ * window process and returns 1, or 0 with `err` filled. Passing NULL restores
+ * the platform launcher (a new process running this executable). */
+typedef int (*yamd_window_spawn_fn)(void *user, char *err, size_t err_cap);
+void yamd_app_set_window_spawner(yamd_app *app, yamd_window_spawn_fn fn, void *user);
 
 #endif /* YAMD_SHELL_APP_H */
