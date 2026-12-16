@@ -1095,6 +1095,59 @@ int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc
     return 0;
 }
 
+int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, int *index,
+                            int *row, int *col, double *left, double *top, double *width,
+                            double *height) {
+    int lo = 0, hi = 0, i;
+
+    if (!view || !view->lazy) return 0;
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    for (i = lo; i < hi; i++) {
+        double top_doc = yamd_lazy_block_top(view->lazy, i);
+        double h = yamd_lazy_block_height(view->lazy, i);
+        const yamd_box *box, *rb, *cell;
+        double x0, x1, rel;
+        int r = 0, c = 0, hit_row = -1, hit_col = -1;
+
+        if (doc_y < top_doc || doc_y > top_doc + h) continue;
+        box = yamd_lazy_block_box(view->lazy, i);
+        if (!box || box->role != YAMD_BOX_ROLE_TABLE) continue;
+        x0 = DOC_VIEW_PADDING + box->x;
+        x1 = x0 + box->w;
+        if (x < x0 || x > x1) continue;
+        rel = x - x0;
+        for (rb = box->first_child; rb; rb = rb->next, r++) {
+            if (doc_y < top_doc + rb->y || doc_y > top_doc + rb->y + rb->h) continue;
+            hit_row = r;
+            for (cell = rb->first_child; cell; cell = cell->next, c++) {
+                if (rel >= cell->x && rel <= cell->x + cell->w) {
+                    hit_col = c;
+                    break;
+                }
+            }
+            if (hit_col < 0) {
+                /* In the last pixel past a cell edge: take the last column. */
+                hit_col = c > 0 ? c - 1 : 0;
+            }
+            break;
+        }
+        if (hit_row < 0) continue;
+        if (index) *index = i;
+        if (row) *row = hit_row;
+        if (col) *col = hit_col;
+        if (left) *left = x0;
+        if (top) *top = top_doc - view->scroll_y;
+        if (width) *width = box->w;
+        if (height) *height = box->h;
+        return 1;
+    }
+    return 0;
+}
+
 void yamd_doc_view_reveal(yamd_doc_view *view) {
     if (view) view->have_followed = 0;
 }

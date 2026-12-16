@@ -273,6 +273,17 @@ int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc
                                  double tolerance, int *index, int *column, double *width,
                                  double *boundary_x);
 
+/* Table hit test for hover controls and drag reordering. (x, doc_y) is in
+ * canvas points (x from the canvas' left edge, doc_y from the top of the
+ * document). Returns 1 when the point lies inside a laid-out table, filling
+ * the block index, the data row (0 header, 1.. body) and column under the
+ * point, and the table's rectangle in canvas-local viewport points (left/top
+ * from the canvas' left/top edge with the scroll already subtracted, width,
+ * height). Returns 0 otherwise. */
+int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, int *index,
+                            int *row, int *col, double *left, double *top, double *width,
+                            double *height);
+
 /* Asks the next paint to bring the caret into the viewport even though it did
  * not move (`yamd_editor_reveal` for the rendered view). */
 void yamd_doc_view_reveal(yamd_doc_view *view);

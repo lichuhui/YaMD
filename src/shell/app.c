@@ -2297,6 +2297,48 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             yamd_edit_table_resize_col(&app->doc, start, col, dx, width))
             yamd_app_title(app);
     }
+    if (app->shell.table_op_pending) {
+        yamd_table_op op = app->shell.table_op;
+        size_t start = app->shell.table_op_start;
+        int row = app->shell.table_op_row, col = app->shell.table_op_col;
+        int a = app->shell.table_op_a, b = app->shell.table_op_b;
+        int changed = 0;
+        app->shell.table_op_pending = 0;
+        app->shell.table_op = YAMD_TABLE_OP_NONE;
+        if (!yamd_doc_readonly(&app->doc)) {
+            if (op == YAMD_TABLE_OP_ALIGN_LEFT || op == YAMD_TABLE_OP_ALIGN_CENTER ||
+                op == YAMD_TABLE_OP_ALIGN_RIGHT) {
+                changed = yamd_edit_table_set_align(
+                    &app->doc, start, col, op == YAMD_TABLE_OP_ALIGN_LEFT ? 1
+                                           : op == YAMD_TABLE_OP_ALIGN_CENTER ? 2
+                                                                              : 3);
+            } else if (op == YAMD_TABLE_OP_DELETE_TABLE) {
+                changed = yamd_edit_table_delete_table(&app->doc, start);
+            } else if (op == YAMD_TABLE_OP_MOVE_ROW) {
+                changed = yamd_edit_table_move_body_row(&app->doc, start, a, b);
+            } else if (op == YAMD_TABLE_OP_MOVE_COL) {
+                changed = yamd_edit_table_move_col(&app->doc, start, a, b);
+            } else if (op >= YAMD_TABLE_OP_ADD_ROW && op <= YAMD_TABLE_OP_DELETE_COL) {
+                size_t pos = 0, old_caret = app->doc.caret, old_anchor = app->doc.anchor;
+                if (yamd_table_cell_position(&app->doc, start, row, col, &pos)) {
+                    app->doc.caret = app->doc.anchor = pos;
+                    if (op == YAMD_TABLE_OP_ADD_ROW)
+                        changed = yamd_edit_table_insert_row(&app->doc, 0);
+                    else if (op == YAMD_TABLE_OP_DELETE_ROW)
+                        changed = yamd_edit_table_delete_row(&app->doc);
+                    else if (op == YAMD_TABLE_OP_ADD_COL)
+                        changed = yamd_edit_table_insert_col(&app->doc, 1);
+                    else
+                        changed = yamd_edit_table_delete_col(&app->doc);
+                    if (!changed) {
+                        app->doc.caret = old_caret;
+                        app->doc.anchor = old_anchor;
+                    }
+                }
+            }
+            if (changed) yamd_app_title(app);
+        }
+    }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
      * it - `frame.doc` is const so that a view cannot move the caret behind the

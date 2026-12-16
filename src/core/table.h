@@ -54,4 +54,33 @@ int yamd_edit_table_move_row(yamd_doc *doc, int dir);
 int yamd_edit_table_resize_col(yamd_doc *doc, size_t table_pos, int col, double dx,
                                double width);
 
+/* Sets one column's alignment in the delimiter row: 1 left (`:---`), 2 center
+ * (`:---:`), 3 right (`---:`), 0 none (`---`). Dash counts and the other
+ * columns' alignment are preserved; only the delimiter row is rewritten, in
+ * one transaction (the caret follows by the same offset mapping as a resize).
+ * Returns 1 when the alignment changed. */
+int yamd_edit_table_set_align(yamd_doc *doc, size_t table_pos, int col, int align);
+
+/* Deletes the whole table block at `table_pos` in one transaction; the caret
+ * stays at the table's old start (clamped to the new document length).
+ * Returns 1 when the table was removed. */
+int yamd_edit_table_delete_table(yamd_doc *doc, size_t table_pos);
+
+/* Moves the body row currently at `from_body` (0-based among the body rows,
+ * the header excluded) to final body position `to_body`. The header and
+ * delimiter stay; the moved row's cells move with it (including alignment).
+ * The caret lands in the moved row's first cell. One undo transaction. */
+int yamd_edit_table_move_body_row(yamd_doc *doc, size_t table_pos, int from_body, int to_body);
+
+/* Moves column `from_col` to final position `to_col` across every row and the
+ * delimiter (alignment cells move with their column). The caret lands in the
+ * moved column's header cell. One undo transaction. */
+int yamd_edit_table_move_col(yamd_doc *doc, size_t table_pos, int from_col, int to_col);
+
+/* Places the caret on the content start of the cell at data `row` (0 header,
+ * 1.. body) and `col` of the table at `table_pos` without editing. Returns 1
+ * when the cell exists. */
+int yamd_table_cell_position(const yamd_doc *doc, size_t table_pos, int row, int col,
+                             size_t *out);
+
 #endif /* YAMD_CORE_TABLE_H */

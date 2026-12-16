@@ -22,6 +22,23 @@ typedef enum yamd_conflict_choice {
     YAMD_CONFLICT_SAVE_COPY     /* save my edits as a separate copy */
 } yamd_conflict_choice;
 
+/* Operations requested by the table hover toolbar and drag reordering
+ * (FR-TBL-003/006, docs/03 §3.9.3). The shell reports the table's start offset
+ * and the target row/column; the app carries the edit out after the frame. */
+typedef enum yamd_table_op {
+    YAMD_TABLE_OP_NONE = 0,
+    YAMD_TABLE_OP_ALIGN_LEFT,
+    YAMD_TABLE_OP_ALIGN_CENTER,
+    YAMD_TABLE_OP_ALIGN_RIGHT,
+    YAMD_TABLE_OP_ADD_ROW,
+    YAMD_TABLE_OP_DELETE_ROW,
+    YAMD_TABLE_OP_ADD_COL,
+    YAMD_TABLE_OP_DELETE_COL,
+    YAMD_TABLE_OP_DELETE_TABLE,
+    YAMD_TABLE_OP_MOVE_ROW,
+    YAMD_TABLE_OP_MOVE_COL
+} yamd_table_op;
+
 /* What the user chose in the close-unsaved dialog (docs/03 §3.9.12): a tab
  * with unsaved changes asks whether to save before closing. */
 typedef enum yamd_close_choice {
@@ -253,6 +270,33 @@ typedef struct yamd_shell {
     int table_resize_pending_col;
     double table_resize_pending_dx;
     double table_resize_pending_width;
+    /* Table hover state (FR-TBL-003): the table under the pointer and the cell
+     * in it, the table's window rectangle, and the toolbar built above it. */
+    int table_hover_valid;
+    int table_hover_block;
+    size_t table_hover_start;
+    int table_hover_row;
+    int table_hover_col;
+    double table_hover_x, table_hover_y, table_hover_w, table_hover_h;
+    int table_toolbar_shown;
+    double table_toolbar_x, table_toolbar_y, table_toolbar_w, table_toolbar_h;
+    /* Table drag reordering (FR-TBL-006): pressing in a body row's left
+     * padding strip arms a row drag; the header row's top strip arms a column
+     * drag. Past the threshold the target row/column follows the pointer and
+     * releasing hands the move to the app. */
+    int table_drag_armed; /* 0 none, 1 row, 2 column */
+    int table_drag_active;
+    int table_drag_block;
+    int table_drag_from_row, table_drag_from_col;
+    int table_drag_target_row, table_drag_target_col;
+    size_t table_drag_start;
+    double table_drag_x0, table_drag_y0;
+    /* A toolbar or drag-reorder operation handed to the app after the frame. */
+    int table_op_pending;
+    yamd_table_op table_op;
+    size_t table_op_start;
+    int table_op_row, table_op_col;
+    int table_op_a, table_op_b;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

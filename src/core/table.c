@@ -623,29 +623,63 @@ static int tbl_parse_delim(const char *p, size_t len, int *left, int *right, int
     return 1;
 }
 
+static int tbl_load_delim(const tbl_ctx *t, int *dashes, int *left, int *right) {
+    int i;
+    if (t->lines < 2 || t->line[1].count < t->cols) return 0;
+    for (i = 0; i < t->cols; i++) {
+        const tbl_cell *cell = &t->line[1].cell[i];
+        if (!tbl_parse_delim(t->src + cell->start, cell->len, &left[i], &right[i], &dashes[i]))
+            return 0;
+    }
+    return 1;
+}
+
+/* Rewrites the delimiter row canonically from dash counts and alignment
+ * flags; only that line's bytes are replaced, in one undo transaction. The
+ * caret and anchor follow the length change through the document's offset
+ * mapping. */
+static int tbl_rewrite_delim(yamd_doc *doc, const tbl_ctx *t, const int *dashes, const int *left,
+                             const int *right) {
+    tbl_buf b;
+    int i, ok;
+
+    memset(&b, 0, sizeof b);
+    if (!tbl_put(&b, "|", 1)) return 0;
+    for (i = 0; i < t->cols; i++) {
+        int k;
+        if (!tbl_put(&b, " ", 1)) goto fail;
+        if (left[i] && !tbl_put(&b, ":", 1)) goto fail;
+        for (k = 0; k < dashes[i]; k++)
+            if (!tbl_put(&b, "-", 1)) goto fail;
+        if (right[i] && !tbl_put(&b, ":", 1)) goto fail;
+        if (!tbl_put(&b, " |", 2)) goto fail;
+    }
+    b.data[b.len] = '\0';
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, t->line[1].start, t->line[1].end, b.data, b.len);
+    yamd_doc_end_transaction(doc);
+    free(b.data);
+    return ok;
+
+fail:
+    free(b.data);
+    return 0;
+}
+
 int yamd_edit_table_resize_col(yamd_doc *doc, size_t table_pos, int col, double dx,
                                double width) {
     tbl_ctx t;
     int dashes[TBL_MAX_COLS], left[TBL_MAX_COLS], right[TBL_MAX_COLS];
     int i, total = 0, d0, d1, new0, new1, ok;
     double delta;
-    tbl_buf b;
-    size_t old_s, old_e;
 
     if (!doc || col < 0 || !(width > 0.0)) return 0;
     if (!tbl_load(doc, table_pos, &t)) return 0;
-    if (col + 1 >= t.cols || t.lines < 2 || t.line[1].count < t.cols) {
+    if (col + 1 >= t.cols || !tbl_load_delim(&t, dashes, left, right)) {
         tbl_free(&t);
         return 0;
     }
-    for (i = 0; i < t.cols; i++) {
-        const tbl_cell *cell = &t.line[1].cell[i];
-        if (!tbl_parse_delim(t.src + cell->start, cell->len, &left[i], &right[i], &dashes[i])) {
-            tbl_free(&t);
-            return 0;
-        }
-        total += dashes[i];
-    }
+    for (i = 0; i < t.cols; i++) total += dashes[i];
     d0 = dashes[col];
     d1 = dashes[col + 1];
     delta = dx * (double)total / width;
@@ -659,33 +693,147 @@ int yamd_edit_table_resize_col(yamd_doc *doc, size_t table_pos, int col, double 
     }
     dashes[col] = new0;
     dashes[col + 1] = new1;
+    ok = tbl_rewrite_delim(doc, &t, dashes, left, right);
+    tbl_free(&t);
+    return ok;
+}
 
-    memset(&b, 0, sizeof b);
-    if (!tbl_put(&b, "|", 1)) {
+int yamd_edit_table_set_align(yamd_doc *doc, size_t table_pos, int col, int align) {
+    tbl_ctx t;
+    int dashes[TBL_MAX_COLS], left[TBL_MAX_COLS], right[TBL_MAX_COLS];
+    int want_l, want_r, ok;
+
+    if (!doc || col < 0 || align < 0 || align > 3) return 0;
+    if (!tbl_load(doc, table_pos, &t)) return 0;
+    if (col >= t.cols || !tbl_load_delim(&t, dashes, left, right)) {
         tbl_free(&t);
         return 0;
     }
-    for (i = 0; i < t.cols; i++) {
-        int k;
-        if (!tbl_put(&b, " ", 1)) goto fail;
-        if (left[i] && !tbl_put(&b, ":", 1)) goto fail;
-        for (k = 0; k < dashes[i]; k++)
-            if (!tbl_put(&b, "-", 1)) goto fail;
-        if (right[i] && !tbl_put(&b, ":", 1)) goto fail;
-        if (!tbl_put(&b, " |", 2)) goto fail;
+    want_l = align == 1 || align == 2;
+    want_r = align == 2 || align == 3;
+    if (left[col] == want_l && right[col] == want_r) {
+        tbl_free(&t);
+        return 0;
     }
-    b.data[b.len] = '\0';
-    old_s = t.line[1].start;
-    old_e = t.line[1].end;
-    yamd_doc_begin_transaction(doc);
-    ok = yamd_doc_replace(doc, old_s, old_e, b.data, b.len);
-    yamd_doc_end_transaction(doc);
-    free(b.data);
+    left[col] = want_l;
+    right[col] = want_r;
+    ok = tbl_rewrite_delim(doc, &t, dashes, left, right);
     tbl_free(&t);
     return ok;
+}
 
-fail:
-    free(b.data);
+int yamd_edit_table_delete_table(yamd_doc *doc, size_t table_pos) {
+    tbl_ctx t;
+    size_t new_len, caret;
+    int ok;
+
+    if (!doc || !tbl_load(doc, table_pos, &t)) return 0;
+    new_len = doc->len - (t.end - t.start);
+    caret = t.start > new_len ? new_len : t.start;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, t.start, t.end, NULL, 0);
+    if (ok) doc->caret = doc->anchor = caret;
+    yamd_doc_end_transaction(doc);
     tbl_free(&t);
-    return 0;
+    return ok;
+}
+
+/* Maps a final index j to the source index for moving an item from `from` to
+ * final position `to` (remove and insert). */
+static int tbl_move_index(int j, int from, int to) {
+    if (from < to) {
+        if (j < from) return j;
+        if (j < to) return j + 1;
+        if (j == to) return from;
+        return j;
+    }
+    if (j < to) return j;
+    if (j == to) return from;
+    if (j <= from) return j - 1;
+    return j;
+}
+
+int yamd_edit_table_move_body_row(yamd_doc *doc, size_t table_pos, int from_body, int to_body) {
+    tbl_ctx t;
+    tbl_oline *out;
+    int body_count, i, caret_line, ok;
+
+    if (!doc || !tbl_load(doc, table_pos, &t)) return 0;
+    body_count = t.lines - 2;
+    if (body_count < 2 || from_body < 0 || from_body >= body_count || to_body < 0 ||
+        to_body >= body_count || from_body == to_body) {
+        tbl_free(&t);
+        return 0;
+    }
+    out = (tbl_oline *)calloc((size_t)t.lines, sizeof *out);
+    if (!out) {
+        tbl_free(&t);
+        return 0;
+    }
+    tbl_copy_line(&t, 0, &out[0], 0);
+    tbl_copy_line(&t, 1, &out[1], 1);
+    for (i = 0; i < body_count; i++) {
+        int src = tbl_move_index(i, from_body, to_body);
+        tbl_copy_line(&t, 2 + src, &out[2 + i], 0);
+    }
+    caret_line = tbl_data_line(to_body + 1);
+    ok = tbl_emit(doc, &t, out, t.lines, t.cols, caret_line, 0, 0);
+    free(out);
+    tbl_free(&t);
+    return ok;
+}
+
+int yamd_edit_table_move_col(yamd_doc *doc, size_t table_pos, int from_col, int to_col) {
+    tbl_ctx t;
+    tbl_oline *out;
+    int l, j, ok;
+
+    if (!doc || !tbl_load(doc, table_pos, &t)) return 0;
+    if (from_col < 0 || from_col >= t.cols || to_col < 0 || to_col >= t.cols ||
+        from_col == to_col) {
+        tbl_free(&t);
+        return 0;
+    }
+    out = (tbl_oline *)calloc((size_t)t.lines, sizeof *out);
+    if (!out) {
+        tbl_free(&t);
+        return 0;
+    }
+    for (l = 0; l < t.lines; l++) {
+        int delim = l == 1;
+        for (j = 0; j < t.cols; j++) {
+            int src = tbl_move_index(j, from_col, to_col);
+            if (src >= 0 && src < t.line[l].count) {
+                out[l].cell[j].ptr = t.src + t.line[l].cell[src].start;
+                out[l].cell[j].len = t.line[l].cell[src].len;
+            } else {
+                out[l].cell[j].ptr = delim ? k_dashes : k_empty;
+                out[l].cell[j].len = delim ? sizeof k_dashes - 1 : 0;
+            }
+        }
+    }
+    ok = tbl_emit(doc, &t, out, t.lines, t.cols, 0, to_col, 0);
+    free(out);
+    tbl_free(&t);
+    return ok;
+}
+
+int yamd_table_cell_position(const yamd_doc *doc, size_t table_pos, int row, int col,
+                             size_t *out) {
+    tbl_ctx t;
+    int line_idx;
+    size_t pos;
+
+    if (!doc || !out || !tbl_load(doc, table_pos, &t)) return 0;
+    if (row < 0 || row >= t.lines - 1 || col < 0 || col >= t.cols) {
+        tbl_free(&t);
+        return 0;
+    }
+    line_idx = tbl_data_line(row);
+    if (col < t.line[line_idx].count) pos = t.line[line_idx].cell[col].start;
+    else pos = t.line[line_idx].end;
+    if (pos > doc->len) pos = doc->len;
+    *out = pos;
+    tbl_free(&t);
+    return 1;
 }

@@ -2219,6 +2219,137 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
     update_ime_rect(p->shell, ui, p->doc, rect);
 }
 
+/* Any modal that should keep the table hover toolbar and drag gestures quiet. */
+static int shell_table_modal(const yamd_shell *shell) {
+    return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
+           shell->fs_prompt_open || shell->table_dialog_open;
+}
+
+/* Finds the rendered table under the pointer and remembers the table, the
+ * data row and the column under it (FR-TBL-003/006). While the pointer sits on
+ * last frame's toolbar the remembered table stays put so its buttons still
+ * know their target cell. */
+static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *ctx) {
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    double lx, ly, doc_y, left, top, w, h;
+    int bi, row, col;
+    size_t bs = 0, be = 0;
+
+    if (shell->table_toolbar_shown && shell->table_hover_valid &&
+        (double)mp.x >= shell->table_toolbar_x &&
+        (double)mp.x <= shell->table_toolbar_x + shell->table_toolbar_w &&
+        (double)mp.y >= shell->table_toolbar_y &&
+        (double)mp.y <= shell->table_toolbar_y + shell->table_toolbar_h)
+        return;
+    shell->table_hover_valid = 0;
+    if (!shell->render || yamd_doc_readonly(doc) || shell_table_modal(shell)) return;
+    if (shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
+    lx = (double)mp.x - (double)shell->canvas_x;
+    ly = (double)mp.y - (double)shell->canvas_y;
+    if (lx < 0.0 || ly < 0.0 || lx > (double)shell->canvas_w || ly > (double)shell->canvas_h)
+        return;
+    doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
+    if (!yamd_doc_view_table_hit(&shell->view, lx, doc_y, &bi, &row, &col, &left, &top, &w, &h))
+        return;
+    if (yamd_doc_view_block_range(&shell->view, bi, &bs, &be) != 0) return;
+    shell->table_hover_valid = 1;
+    shell->table_hover_block = bi;
+    shell->table_hover_start = bs;
+    shell->table_hover_row = row;
+    shell->table_hover_col = col;
+    shell->table_hover_x = (double)shell->canvas_x + left;
+    shell->table_hover_y = (double)shell->canvas_y + top;
+    shell->table_hover_w = w;
+    shell->table_hover_h = h;
+    (void)be;
+}
+
+static void table_toolbar_request(yamd_shell *shell, yamd_table_op op, int a) {
+    shell->table_op_pending = 1;
+    shell->table_op = op;
+    shell->table_op_start = shell->table_hover_start;
+    shell->table_op_row = shell->table_hover_row;
+    shell->table_op_col = shell->table_hover_col;
+    shell->table_op_a = a;
+    shell->table_op_b = 0;
+}
+
+/* The floating toolbar above a hovered table (FR-TBL-003, docs/03 §3.9.3):
+ * left/center/right alignment for the hovered column, row and column
+ * insertion/deletion for the hovered cell, and Delete table. */
+static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    cui_box box;
+    cui_button_opts cb;
+    double x, y, w, h;
+
+    shell->table_toolbar_shown = 0;
+    if (!shell->table_hover_valid || shell->table_resize_active || shell->table_drag_armed)
+        return;
+    w = shell->table_hover_w;
+    if (w < 340.0) w = 340.0;
+    x = shell->table_hover_x;
+    if (x + w > (double)shell->canvas_x + (double)shell->canvas_w)
+        x = (double)shell->canvas_x + (double)shell->canvas_w - w;
+    if (x < (double)shell->canvas_x) x = (double)shell->canvas_x;
+    h = 26.0;
+    /* Above the table when there is room; otherwise just below it, so the
+     * toolbar never covers the header row's drag strip or a right click on
+     * the first rows. */
+    y = shell->table_hover_y - h - 4.0;
+    if (y < (double)shell->canvas_y + 2.0) {
+        y = shell->table_hover_y + shell->table_hover_h + 4.0;
+        if (y + h > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+            y = (double)shell->canvas_y + (double)shell->canvas_h - h - 2.0;
+    }
+
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "table-toolbar", (float)x, (float)y, (float)w, (float)h, &oo);
+    memset(&box, 0, sizeof box);
+    box.id = "table-toolbar-box";
+    box.dir = CUI_ROW;
+    box.gap = 4.0f;
+    box.pad = 3.0f;
+    box.bg = CUI_COLOR_SURFACE;
+    box.border = 1.0f;
+    box.border_color = CUI_COLOR_BORDER;
+    box.radius = 6.0f;
+    box.width = CUI_FILL;
+    box.height = CUI_FILL;
+    box.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &box);
+    cui_push_id(ctx, "table-toolbar");
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    if (cui_button_ex(ctx, "Left", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_LEFT, 1);
+    if (cui_button_ex(ctx, "Center", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_CENTER, 2);
+    if (cui_button_ex(ctx, "Right", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_RIGHT, 3);
+    if (cui_button_ex(ctx, "Add row", &cb)) table_toolbar_request(shell, YAMD_TABLE_OP_ADD_ROW, 0);
+    if (cui_button_ex(ctx, "Delete row", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
+    if (cui_button_ex(ctx, "Add column", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_ADD_COL, 0);
+    if (cui_button_ex(ctx, "Delete column", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.variant = CUI_BUTTON_DANGER;
+    if (cui_button_ex(ctx, "Delete table", &cb))
+        table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_TABLE, 0);
+    cui_pop_id(ctx);
+    cui_box_end(ctx);
+    cui_overlay_end(ctx);
+    shell->table_toolbar_x = x;
+    shell->table_toolbar_y = y;
+    shell->table_toolbar_w = w;
+    shell->table_toolbar_h = h;
+    shell->table_toolbar_shown = 1;
+}
+
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const yamd_shell_sidebar *sb = frame->sidebar;
@@ -2293,6 +2424,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * (docs/04 §4.3, TC-SHELL-009). */
     canvas_id = (uint32_t)cui_last_id(ctx);
     shell->canvas_id = canvas_id;
+    update_table_hover(shell, frame->doc, ctx);
     /* A right click on the document opens the context menu for the block
      * under the pointer, generated from the command table. The menu has to be
      * entered right after the canvas so CUI anchors its popup there, and the
@@ -2304,7 +2436,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             shell->canvas_h > 0.0f && rx >= 0.0 && ry >= 0.0 &&
             rx < (double)shell->canvas_w && ry < (double)shell->canvas_h) {
             size_t offset = 0;
-            int hit = shell->render
+            int hit;
+            hit = shell->render
                           ? yamd_doc_view_hit(&shell->view, rx,
                                               ry + yamd_doc_view_scroll_y(&shell->view), &offset)
                           : yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)rx, (float)ry,
@@ -2328,6 +2461,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             if (context_cmd != YAMD_CMD_NONE) chosen = context_cmd;
         }
     }
+    /* The table hover toolbar floats over the canvas once the canvas and its
+     * right-click anchor are built. */
+    build_table_toolbar(shell, ui);
     /* The narrow sidebar overlays the canvas after the canvas (and its
      * right-click popup anchor) so it paints and hit-tests above it. */
     if (sidebar_overlay)
@@ -2341,15 +2477,15 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * frame leaves focus alone, so a click elsewhere is not undone. */
     if (shell->frames_built == 1) cui_request_component_focus(ctx, (cui_id)canvas_id);
 
-    /* A press near a table column's boundary starts a column-width drag
-     * (FR-TBL-005) instead of placing the caret; the drag's travel is turned
-     * into a delimiter dash change on release, handed to the app after this
-     * frame. While a drag is active (and on the frame it ends) the caret's
-     * click handling below is skipped so the release does not move the caret. */
+    /* Table mouse gestures (FR-TBL-005/006): a press near a column boundary
+     * starts a width drag; a press in a body row's left padding strip (or the
+     * header row's top strip) arms a row (or column) reorder drag. While any
+     * such gesture is active, and on its release frame, the caret's click
+     * handling below is skipped so the release does not move the caret. */
     {
-        int resize_frame = 0;
+        int gesture_frame = 0;
         if (shell->table_resize_active) {
-            resize_frame = 1;
+            gesture_frame = 1;
             shell->table_resize_x = (double)canvas.mouse.x;
             if (!cui_mouse_down(ctx, CUI_MOUSE_LEFT)) {
                 double dx = shell->table_resize_x - shell->table_resize_x0;
@@ -2361,6 +2497,47 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                     shell->table_resize_pending_width = shell->table_resize_width;
                 }
                 shell->table_resize_active = 0;
+                shell->press_active = 0;
+                shell->press_moved = 0;
+                shell->have_click = 0;
+            }
+        } else if (shell->table_drag_armed) {
+            int kind = shell->table_drag_armed;
+            cui_vec2 mp = cui_mouse_pos(ctx);
+            gesture_frame = 1;
+            if (fabs((double)mp.x - shell->table_drag_x0) > 4.0 ||
+                fabs((double)mp.y - shell->table_drag_y0) > 4.0)
+                shell->table_drag_active = 1;
+            if (shell->table_drag_active) {
+                double lx = (double)mp.x - (double)shell->canvas_x;
+                double ly = (double)mp.y - (double)shell->canvas_y;
+                double doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
+                int bi = -1, row = -1, col = -1;
+                double left = 0.0, top = 0.0, w = 0.0, h = 0.0;
+                if (yamd_doc_view_table_hit(&shell->view, lx, doc_y, &bi, &row, &col, &left,
+                                            &top, &w, &h) &&
+                    bi == shell->table_drag_block) {
+                    if (kind == 1 && row >= 1) shell->table_drag_target_row = row;
+                    else if (kind == 2) shell->table_drag_target_col = col;
+                }
+            }
+            if (!cui_mouse_down(ctx, CUI_MOUSE_LEFT)) {
+                if (shell->table_drag_active) {
+                    int from = kind == 1 ? shell->table_drag_from_row : shell->table_drag_from_col;
+                    int to = kind == 1 ? shell->table_drag_target_row : shell->table_drag_target_col;
+                    if (from != to) {
+                        shell->table_op_pending = 1;
+                        shell->table_op =
+                            kind == 1 ? YAMD_TABLE_OP_MOVE_ROW : YAMD_TABLE_OP_MOVE_COL;
+                        shell->table_op_start = shell->table_drag_start;
+                        shell->table_op_a = kind == 1 ? from - 1 : from;
+                        shell->table_op_b = kind == 1 ? to - 1 : to;
+                        shell->table_op_row = 0;
+                        shell->table_op_col = 0;
+                    }
+                }
+                shell->table_drag_armed = 0;
+                shell->table_drag_active = 0;
                 shell->press_active = 0;
                 shell->press_moved = 0;
                 shell->have_click = 0;
@@ -2380,11 +2557,31 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                     shell->table_resize_x0 = (double)canvas.mouse.x;
                     shell->table_resize_x = (double)canvas.mouse.x;
                     shell->table_resize_width = tw;
-                    resize_frame = 1;
+                    gesture_frame = 1;
+                }
+            } else if (shell->table_hover_valid) {
+                cui_vec2 mp = cui_mouse_pos(ctx);
+                double relx = (double)mp.x - shell->table_hover_x;
+                double rely = (double)mp.y - shell->table_hover_y;
+                int kind = 0;
+                if (shell->table_hover_row >= 1 && relx >= 0.0 && relx <= 10.0) kind = 1;
+                else if (shell->table_hover_row == 0 && rely >= 0.0 && rely <= 6.0) kind = 2;
+                if (kind) {
+                    shell->table_drag_armed = kind;
+                    shell->table_drag_active = 0;
+                    shell->table_drag_block = shell->table_hover_block;
+                    shell->table_drag_from_row = shell->table_hover_row;
+                    shell->table_drag_target_row = shell->table_hover_row;
+                    shell->table_drag_from_col = shell->table_hover_col;
+                    shell->table_drag_target_col = shell->table_hover_col;
+                    shell->table_drag_start = shell->table_hover_start;
+                    shell->table_drag_x0 = (double)mp.x;
+                    shell->table_drag_y0 = (double)mp.y;
+                    gesture_frame = 1;
                 }
             }
         }
-        if (resize_frame) {
+        if (gesture_frame) {
             shell->click_pending = 0;
             cui_request_component_focus(ctx, (cui_id)canvas_id);
         }
@@ -2400,7 +2597,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
          * click that did not drag, landing on the same spot within half a
          * second of the last, selects the word under it. A drag never counts as
          * half of a double click. */
-        if (!resize_frame &&
+        if (!gesture_frame &&
             (canvas.clicked || canvas.pressed || shell->press_active) && shell->canvas_w > 0.0f &&
             shell->canvas_h > 0.0f) {
         size_t offset = 0;

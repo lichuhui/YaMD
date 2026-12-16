@@ -1003,6 +1003,427 @@ static void case_table_move_row(void) {
     yamd_ui_destroy(ui);
 }
 
+
+/* ---- hover toolbar and drag reorder helpers (TC-TBL-007 / TC-TBL-008) ---- */
+
+/* The window coordinates of the centre of a table cell, and the table's
+ * window rectangle; the table is the first top-level block with role TABLE. */
+static int table_cell_center(yamd_app *app, int row, int col, float *wx, float *wy) {
+    int bi = -1, i, count = yamd_doc_view_block_count(&app->shell.view);
+    const yamd_box *box = NULL, *rb, *cell;
+    double pad, top, scroll;
+    for (i = 0; i < count; i++) {
+        const yamd_box *b = yamd_doc_view_block_box(&app->shell.view, i);
+        if (b && b->role == YAMD_BOX_ROLE_TABLE) {
+            bi = i;
+            box = b;
+            break;
+        }
+    }
+    if (!box) return 0;
+    rb = box->first_child;
+    for (i = 0; i < row && rb; i++) rb = rb->next;
+    if (!rb) return 0;
+    cell = rb->first_child;
+    for (i = 0; i < col && cell; i++) cell = cell->next;
+    if (!cell) return 0;
+    pad = ((double)app->shell.canvas_w - box->w) / 2.0;
+    if (pad < 0.0) pad = 0.0;
+    top = yamd_doc_view_block_top(&app->shell.view, bi);
+    scroll = yamd_doc_view_scroll_y(&app->shell.view);
+    if (wx) *wx = app->shell.canvas_x + (float)(pad + box->x + rb->x + cell->x + cell->w * 0.5);
+    if (wy) *wy = app->shell.canvas_y + (float)(top + rb->y + rb->h * 0.5 - scroll);
+    return 1;
+}
+
+static int table_window_rect(yamd_app *app, float *left, float *top, float *width,
+                             float *height) {
+    int i, count = yamd_doc_view_block_count(&app->shell.view);
+    for (i = 0; i < count; i++) {
+        const yamd_box *b = yamd_doc_view_block_box(&app->shell.view, i);
+        double pad, t, scroll;
+        if (!b || b->role != YAMD_BOX_ROLE_TABLE) continue;
+        pad = ((double)app->shell.canvas_w - b->w) / 2.0;
+        if (pad < 0.0) pad = 0.0;
+        t = yamd_doc_view_block_top(&app->shell.view, i);
+        scroll = yamd_doc_view_scroll_y(&app->shell.view);
+        if (left) *left = app->shell.canvas_x + (float)pad;
+        if (top) *top = app->shell.canvas_y + (float)(t - scroll);
+        if (width) *width = (float)b->w;
+        if (height) *height = (float)b->h;
+        return 1;
+    }
+    return 0;
+}
+
+static cui_rect table_toolbar_button(yamd_ui *ui, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id id;
+    cui_push_id(ctx, "table-toolbar");
+    id = cui_make_id(ctx, label);
+    cui_pop_id(ctx);
+    return cui_get_rect(ctx, id);
+}
+
+static void table_click_at(yamd_app *app, yamd_ui *ui, float wx, float wy) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, wx, wy);
+    table_frame_n(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    table_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    table_frame_n(app, ui, 3);
+}
+
+static void table_hover_cell(yamd_app *app, yamd_ui *ui, int row, int col) {
+    float wx = 0.0f, wy = 0.0f;
+    YAMD_CHECK(table_cell_center(app, row, col, &wx, &wy));
+    cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+    table_frame_n(app, ui, 2);
+}
+
+/* TC-TBL-007: the hover toolbar (FR-TBL-003, docs/03 §3.9.3). Hovering a
+ * rendered table shows the toolbar above it (below it when there is no room
+ * above) and remembers the hovered cell; clicking Left/Center/Right aligns the
+ * hovered column (`:---`, `:---:`, `---:`), Add/Delete row and column act on
+ * the hovered cell, and Delete table removes the table. Every action is one
+ * undo step; leaving the table hides the toolbar; read-only hides it. */
+static void case_table_hover_toolbar(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
+    cui_rect r;
+    int cols = 0, rows = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+
+    /* Hover the body's first cell: toolbar appears and remembers row 1, col 0. */
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+
+    /* Left aligns the hovered column with `:---`. */
+    r = table_toolbar_button(ui, "Left");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| :--- | --- |\n| c | d |\n");
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Center and Right on the same hovered column. */
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Center");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| :---: | --- |\n| c | d |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Right");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| ---: | --- |\n| c | d |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Alignment follows the hovered column: hovering the second column's
+     * cell and clicking Center aligns column 1. */
+    table_hover_cell(&app, ui, 1, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 1);
+    r = table_toolbar_button(ui, "Center");
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | :---: |\n| c | d |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Add row inserts below the hovered row; Delete row removes it. */
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Add row");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Delete row");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Add column inserts after the hovered column; Delete column removes the
+     * hovered column. */
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Add column");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a |  | b |\n| --- | --- | --- |\n| c |  | d |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    table_hover_cell(&app, ui, 1, 1);
+    r = table_toolbar_button(ui, "Delete column");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a |\n| --- |\n| c |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Delete table removes the whole block; undo restores it. */
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Delete table");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Moving the pointer away from the table and its toolbar hides both. */
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+    cui_input_mouse_move(yamd_ui_ctx(ui), app.shell.canvas_x + 30.0f,
+                         app.shell.canvas_y + app.shell.canvas_h - 10.0f);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+
+    /* Read-only: no hover state and no toolbar. */
+    app.doc.readonly_user = 1;
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+    app.doc.readonly_user = 0;
+
+    /* Core alignment: idempotent repeat returns 0, align 0 clears the colons. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    YAMD_CHECK_INT(yamd_edit_table_set_align(&app.doc, 0, 0, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| :--- | --- |\n| c | d |\n");
+    YAMD_CHECK_INT(yamd_edit_table_set_align(&app.doc, 0, 0, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_table_set_align(&app.doc, 0, 0, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT(yamd_edit_table_set_align(&app.doc, 0, 2, 1), 0);
+
+    /* Toolbar placement: a table with a paragraph above has room and gets the
+     * toolbar above it; a table at the top of the document gets it below. */
+    {
+        const char *with_intro = "text\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+        float tl = 0.0f, tt = 0.0f;
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, with_intro, strlen(with_intro)), 1);
+        app.doc.caret = app.doc.anchor = 36;
+        table_frame_n(&app, ui, 3);
+        table_hover_cell(&app, ui, 1, 0);
+        YAMD_CHECK(table_window_rect(&app, &tl, &tt, NULL, NULL));
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5);
+        cui_input_mouse_move(yamd_ui_ctx(ui), app.shell.canvas_x + 10.0f,
+                             app.shell.canvas_y + 5.0f);
+        table_frame_n(&app, ui, 2);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* Drag the row grip (the first column's left padding strip) from row `from`
+ * to row `to`, or a column's header top strip from `from` to `to`. */
+static void table_drag_row(yamd_app *app, yamd_ui *ui, int from_row, int to_row) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    float fx = 0.0f, fy = 0.0f, tx = 0.0f, ty = 0.0f;
+    float left = 0.0f;
+    YAMD_CHECK(table_cell_center(app, from_row, 0, &fx, &fy));
+    YAMD_CHECK(table_cell_center(app, to_row, 0, &tx, &ty));
+    YAMD_CHECK(table_window_rect(app, &left, NULL, NULL, NULL));
+    fx = left + 3.0f;
+    tx = left + 3.0f;
+    cui_input_mouse_move(ctx, fx, fy);
+    table_frame_n(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    table_frame(app, ui);
+    cui_input_mouse_move(ctx, (fx + tx) * 0.5f, (fy + ty) * 0.5f);
+    table_frame(app, ui);
+    cui_input_mouse_move(ctx, tx, ty);
+    table_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    table_frame_n(app, ui, 3);
+}
+
+static void table_drag_col(yamd_app *app, yamd_ui *ui, int from_col, int to_col) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    float fx = 0.0f, fy = 0.0f, tx = 0.0f, ty = 0.0f;
+    float top = 0.0f;
+    YAMD_CHECK(table_cell_center(app, 0, from_col, &fx, &fy));
+    YAMD_CHECK(table_cell_center(app, 0, to_col, &tx, &ty));
+    YAMD_CHECK(table_window_rect(app, NULL, &top, NULL, NULL));
+    fy = top + 2.0f;
+    ty = top + 2.0f;
+    cui_input_mouse_move(ctx, fx, fy);
+    table_frame_n(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    table_frame(app, ui);
+    cui_input_mouse_move(ctx, (fx + tx) * 0.5f, fy);
+    table_frame(app, ui);
+    cui_input_mouse_move(ctx, tx, ty);
+    table_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    table_frame_n(app, ui, 3);
+}
+
+/* TC-TBL-008: dragging rows and columns (FR-TBL-006). Dragging a body row by
+ * the left padding strip moves it to the row under the pointer; dragging a
+ * column header by its top strip moves the whole column (delimiter alignment
+ * included). Each drag is one undo step and puts the caret in the moved cell;
+ * a press without travel, a header-row row drag, and read-only change nothing. */
+static void case_table_drag_reorder(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n| g | h |\n";
+    const char *aligned = "| a | b | c |\n| :--- | ---: | :---: |\n| 1 | 2 | 3 |\n";
+    int cols = 0, rows = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Row drag down: body row 1 (c d) past body row 2 (e f). */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    table_frame_n(&app, ui, 3);
+    table_drag_row(&app, ui, 1, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n| e | f |\n| c | d |\n| g | h |\n");
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 4);
+    YAMD_CHECK_INT((int)app.doc.caret, 36); /* moved row's first cell */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    table_frame_n(&app, ui, 3);
+
+    /* Row drag up: the last body row (g h) to the first body row. */
+    app.doc.caret = app.doc.anchor = 2;
+    table_drag_row(&app, ui, 3, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n| g | h |\n| c | d |\n| e | f |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 3);
+
+    /* Dragging the header row's strip does nothing; a small move under the
+     * drag threshold does nothing either. */
+    {
+        float left = 0.0f, fx = 0.0f, fy = 0.0f, tx = 0.0f, ty = 0.0f;
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        YAMD_CHECK(table_cell_center(&app, 0, 0, &fx, &fy));
+        YAMD_CHECK(table_window_rect(&app, &left, NULL, NULL, NULL));
+        cui_input_mouse_move(ctx, left + 3.0f, fy);
+        table_frame_n(&app, ui, 2);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+        table_frame(&app, ui);
+        YAMD_CHECK(table_cell_center(&app, 1, 0, &tx, &ty));
+        cui_input_mouse_move(ctx, left + 3.0f, ty);
+        table_frame(&app, ui);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+        table_frame_n(&app, ui, 3);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+        YAMD_CHECK(table_cell_center(&app, 1, 0, &fx, &fy));
+        YAMD_CHECK(table_window_rect(&app, &left, NULL, NULL, NULL));
+        cui_input_mouse_move(ctx, left + 3.0f, fy);
+        table_frame_n(&app, ui, 2);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+        table_frame(&app, ui);
+        cui_input_mouse_move(ctx, left + 3.0f, fy + 2.0f);
+        table_frame(&app, ui);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+        table_frame_n(&app, ui, 3);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    }
+
+    /* Column drag right: move column 1 (b, right-aligned) past column 2
+     * (c, centered). Every row and the delimiter's alignment move with it. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, aligned, strlen(aligned)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    table_frame_n(&app, ui, 3);
+    table_drag_col(&app, ui, 1, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | c | b |\n| :--- | :---: | ---: |\n| 1 | 3 | 2 |\n");
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 3);
+    YAMD_CHECK_INT(rows, 2);
+    YAMD_CHECK_INT((int)app.doc.caret, 10); /* header cell of moved column "b" */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), aligned);
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    table_frame_n(&app, ui, 3);
+
+    /* Column drag left: column 2 (c, centered) to the first column. */
+    table_drag_col(&app, ui, 2, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| c | a | b |\n| :---: | :--- | ---: |\n| 3 | 1 | 2 |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), aligned);
+    table_frame_n(&app, ui, 3);
+
+    /* A click on the column strip without moving changes nothing. */
+    {
+        float top = 0.0f, fx = 0.0f, fy = 0.0f;
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        YAMD_CHECK(table_cell_center(&app, 0, 1, &fx, &fy));
+        YAMD_CHECK(table_window_rect(&app, NULL, &top, NULL, NULL));
+        cui_input_mouse_move(ctx, fx, top + 2.0f);
+        table_frame_n(&app, ui, 2);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+        table_frame(&app, ui);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+        table_frame_n(&app, ui, 3);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), aligned);
+    }
+
+    /* Read-only: the drag does not move anything. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    table_frame_n(&app, ui, 3);
+    app.doc.readonly_user = 1;
+    table_drag_row(&app, ui, 1, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
@@ -1015,7 +1436,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-005", "列宽拖动：拖动列边界改分隔行破折号个数、列宽按比例变化、点击不动、只读拒绝", 5,
       case_table_col_resize },
     { "TC-TBL-006", "移动行：Alt+上下交换正文行、光标跟随单元格、首末行与表头不动、单步撤销", 5,
-      case_table_move_row }
+      case_table_move_row },
+    { "TC-TBL-007", "悬停工具栏：对齐当前列、行列增删、删除表格、离开隐藏与只读隐藏", 5,
+      case_table_hover_toolbar },
+    { "TC-TBL-008", "拖动排序：拖动行左侧把手与表头列顶部把手重排、对齐随列移动、单步撤销", 5,
+      case_table_drag_reorder }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,

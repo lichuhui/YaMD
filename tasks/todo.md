@@ -2400,3 +2400,38 @@ sanitizer + 两个 bench 任务）：
   用例也要同步更新为 Delete column。
 - 列宽改动保持两列破折号总数不变，宽度粒度是表宽/总破折号数；这是布局比例的必然
   代价，需在文档中写明并夹取每列至少 1 个破折号。
+
+
+## 第八十五轮：M6 表格悬停工具栏与行列拖动排序（TC-TBL-007/008）
+
+- [x] 1. 核心 `table.c/.h` 新增：`set_align`（1 左 `:---`、2 中 `:---:`、3 右 `---:`、
+      0 清空，保留破折号与其它列，只重写分隔行，同值返回 0）、`delete_table`、
+      `move_body_row(from,to)` / `move_col(from,to)`（共用 move_index 移除-插入），
+      `table_cell_position` 供工具栏目标定位；`resize_col` 与 `set_align` 共用
+      `tbl_load_delim`/`tbl_rewrite_delim` 去掉重复分隔行重建。
+- [x] 2. `doc_view` 新增 `yamd_doc_view_table_hit`（指针下表格块、数据行、列与表格
+      视口矩形，按行盒 y/单元格 x 命中）。
+- [x] 3. `shell` 悬停状态与 `table-toolbar` CUI overlay 工具栏（Left/Center/Right、
+      Add/Delete row、Add/Delete column、Delete table；表格上方无空间时放到下方；
+      指针停在工具栏上保持悬停目标；按钮 id 作用域 `table-toolbar`）；`app` 帧后
+      处理 `table_op_pending`（行/列增删经 cell_position 复用既有操作，失败恢复光标）。
+- [x] 4. 拖动排序：正文行第一列左侧留白 10pt 为行把手，表头单元格顶部留白 6pt 为
+      列把手；4px 阈值激活，按 `table_hit` 跟目标行列，释放发 MOVE_ROW/MOVE_COL；
+      拖动/缩放帧抑制光标选区；只读隐藏工具栏且不启动拖动。
+- [x] 5. 测试 `tests/suite_table.c` 新增 TC-TBL-007（75 断言）与 TC-TBL-008（54
+      断言），覆盖真实按钮点击、悬停目标列/行、删除表格、隐藏/只读/位置、真实鼠标
+      行/列拖动上下左右分支、对齐随列、单步撤销、阈值与表头/原地点击。
+- [x] 6. 验证：MSVC 0 警告，249 例 / 15909 断言（TIMING=0 全过）；ASan 同结果；
+      Clang 同结果；`mutate68.py` 21 条全红。
+- [x] 7. 同步 README / m6-progress / lessons / 记忆。
+
+### 回顾（第八十五轮）
+
+- 工具栏浮在表上方时表格贴顶会盖住表头（右键菜单、列拖动条都失效）；无空间时放到
+  表格下方，测试用“有上文表格在上方”和“表格贴顶在下方”分别钉住。
+- 工具栏 overlay 非透明会接管指针，指针移到工具栏时必须沿用上一帧悬停的目标单元格；
+  去掉保持逻辑按钮就在点击前消失（变异捕获）。
+- 表头行不能当行拖动源、列拖动要连分隔行对齐一起搬；两者共用 `tbl_move_index`
+  后，上下移两个分支都要有用例。
+- overlay 内 CUI 按钮 id 需固定 push_id 作用域（`table-toolbar`），测试按同一作用域
+  取矩形点击，避免按窗口坐标猜按钮位置。
