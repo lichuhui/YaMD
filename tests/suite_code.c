@@ -14,6 +14,7 @@
 #include "core/syntax.h"
 #include "core/theme.h"
 #include "shell/app.h"
+#include "service/task.h"
 #include "shell/ui_cui.h"
 #include "support/clock.h"
 
@@ -94,6 +95,61 @@ static int code_line_has_kind(const yamd_box *line, const char *text, yamd_synta
         if (run->text && strcmp(run->text, text) == 0 && run->syntax == kind) return 1;
     }
     return 0;
+}
+
+static const yamd_box *code_find_role(const yamd_box *box, int role) {
+    const yamd_box *child;
+    if (!box) return NULL;
+    if (box->role == role) return box;
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *hit = code_find_role(child, role);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+static const yamd_box *code_view_any_code(yamd_doc_view *view) {
+    int i, count = yamd_doc_view_block_count(view);
+    for (i = 0; i < count; i++) {
+        const yamd_box *box = yamd_doc_view_block_box(view, i);
+        const yamd_box *hit = code_find_role(box, YAMD_BOX_ROLE_CODE);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+typedef struct code_cancel_job {
+    volatile int started;
+    volatile int release;
+    volatile int cancel;
+    volatile int ran;
+} code_cancel_job;
+
+static void code_spin_wait(volatile int *flag) {
+    while (!*flag) {
+        /* spin; the worker sets the flag within microseconds */
+    }
+}
+
+static void code_task_wait_run(void *user) {
+    code_cancel_job *job = (code_cancel_job *)user;
+    job->started = 1;
+    while (!job->release) {
+    }
+    job->ran++;
+}
+
+static void code_task_cancel_run(void *user) {
+    code_cancel_job *job = (code_cancel_job *)user;
+    double until;
+    job->started = 1;
+    while (!job->cancel) {
+    }
+    /* Give the waiter a window to prove it actually waited for this return. */
+    until = yamd_clock_system() + 0.005;
+    while (yamd_clock_system() < until) {
+    }
+    job->ran++;
 }
 
 static int code_is_span_kind(yamd_syntax_kind k) {
@@ -1027,6 +1083,101 @@ static void case_code_incremental(void) {
         free(edited);
     }
     free(edited2);
+
+    /* Chunked scanning: begin splits the lines without scanning any, scan_some
+     * advances a bounded number of lines and complete only becomes true when
+     * the last line is done. The resulting tokens equal set_text's. */
+    {
+        yamd_syntax_session *chunk = yamd_syntax_session_new(def);
+        char *edit3 = NULL, *edit4 = NULL;
+        int scanned_count = -1;
+        YAMD_CHECK(chunk != NULL);
+        if (chunk) {
+            YAMD_CHECK_INT(yamd_syntax_session_begin(chunk, base, strlen(base)), 0);
+            YAMD_CHECK_INT(yamd_syntax_session_complete(chunk), 0);
+            YAMD_CHECK_INT(yamd_syntax_session_scan_some(chunk, 50, &scanned_count), 0);
+            YAMD_CHECK_INT(scanned_count, 50);
+            YAMD_CHECK_INT(yamd_syntax_session_complete(chunk), 0);
+            YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, base, strlen(base)), 0);
+            while (!yamd_syntax_session_complete(chunk)) {
+                YAMD_CHECK_INT(yamd_syntax_session_scan_some(chunk, 100, &scanned_count), 0);
+                YAMD_CHECK(scanned_count > 0 && scanned_count <= 100);
+            }
+            YAMD_CHECK_INT(yamd_syntax_session_line_count(chunk), 200);
+            YAMD_CHECK(code_sessions_equal(chunk, fresh));
+
+            /* Editing line 99 after 120 lines were scanned: lines 99..199 are
+             * re-scanned (the unscanned tail has no old tokens to trust), and
+             * the result equals a fresh full scan. */
+            YAMD_CHECK_INT(yamd_syntax_session_begin(chunk, base, strlen(base)), 0);
+            YAMD_CHECK_INT(yamd_syntax_session_scan_some(chunk, 120, &scanned_count), 0);
+            YAMD_CHECK_INT(scanned_count, 120);
+            edit3 = code_replace_line(base, 99, "return 99;\n", &offset);
+            YAMD_CHECK(edit3 != NULL);
+            if (edit3) {
+                YAMD_CHECK_INT(yamd_syntax_session_update(chunk, edit3, strlen(edit3), 99,
+                                                          &rescanned), 0);
+                YAMD_CHECK_INT(rescanned, 101);
+                YAMD_CHECK_INT(yamd_syntax_session_complete(chunk), 1);
+                YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, edit3, strlen(edit3)), 0);
+                YAMD_CHECK(code_sessions_equal(chunk, fresh));
+                free(edit3);
+            }
+
+            /* Editing line 150 when only 120 lines were scanned starts at the
+             * unscanned line 120, not at 150 (lines 120..149 were never done). */
+            YAMD_CHECK_INT(yamd_syntax_session_begin(chunk, base, strlen(base)), 0);
+            YAMD_CHECK_INT(yamd_syntax_session_scan_some(chunk, 120, &scanned_count), 0);
+            edit4 = code_replace_line(base, 150, "return 150;\n", &offset);
+            YAMD_CHECK(edit4 != NULL);
+            if (edit4) {
+                YAMD_CHECK_INT(yamd_syntax_session_update(chunk, edit4, strlen(edit4), 150,
+                                                          &rescanned), 0);
+                YAMD_CHECK_INT(rescanned, 80);
+                YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, edit4, strlen(edit4)), 0);
+                YAMD_CHECK(code_sessions_equal(chunk, fresh));
+                free(edit4);
+            }
+            yamd_syntax_session_free(chunk);
+        }
+    }
+
+    /* Task queue cancellation: a queued job is removed before it runs; a
+     * running job is waited for after its own cancel flag is set. */
+    {
+        yamd_task_queue *q = yamd_task_queue_new();
+        code_cancel_job j1, j2, j3;
+        void *user = NULL;
+        YAMD_CHECK(q != NULL);
+        if (q) {
+            memset(&j1, 0, sizeof j1);
+            memset(&j2, 0, sizeof j2);
+            memset(&j3, 0, sizeof j3);
+            YAMD_CHECK_INT(yamd_task_queue_submit(q, code_task_wait_run, &j1), 1);
+            code_spin_wait(&j1.started);
+            YAMD_CHECK_INT(yamd_task_queue_submit(q, code_task_wait_run, &j2), 1);
+            YAMD_CHECK_INT(yamd_task_queue_cancel(q, &j2), 1);
+            j2.release = 1;
+            j1.release = 1;
+            YAMD_CHECK_INT(yamd_task_queue_wait_idle(q), 1);
+            YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 1);
+            YAMD_CHECK(user == &j1);
+            YAMD_CHECK_INT(j1.ran, 1);
+            YAMD_CHECK_INT(j2.ran, 0);
+            YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 0);
+
+            YAMD_CHECK_INT(yamd_task_queue_submit(q, code_task_cancel_run, &j3), 1);
+            code_spin_wait(&j3.started);
+            j3.cancel = 1;
+            YAMD_CHECK_INT(yamd_task_queue_cancel(q, &j3), 0);
+            YAMD_CHECK_INT(j3.ran, 1);
+            YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 1);
+            YAMD_CHECK(user == &j3);
+            YAMD_CHECK_INT(yamd_task_queue_poll(q, &user), 0);
+            yamd_task_queue_free(q);
+        }
+    }
+
     yamd_syntax_session_free(inc);
     yamd_syntax_session_free(fresh);
 
@@ -1274,6 +1425,8 @@ static void case_code_highlight_performance(void) {
             }
             yamd_doc_view_syntax_wait(&app.shell.view);
             YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+            YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+            YAMD_CHECK(yamd_doc_view_syntax_chunks(&app.shell.view) >= 2);
             job_ms = yamd_doc_view_syntax_last_ms(&app.shell.view);
             YAMD_CHECK(job_ms > 0.0);
 #if defined(__SANITIZE_ADDRESS__)
@@ -1310,6 +1463,249 @@ static void case_code_highlight_performance(void) {
     free(code);
 }
 
+
+/* TC-CODE-006: a code block nested in a block quote is highlighted by the
+ * same background cache as a top-level block, and an edit inside it is
+ * updated incrementally by resolving its child path after the re-parse. */
+static void case_code_nested_blocks(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char base[8192], *markdown;
+    size_t base_len, markdown_len = 0, pos;
+    const char *p, *needle = "int v99 = 99;";
+    const yamd_box *code;
+    const yamd_box *line;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    code_make_200(base, sizeof base, 0);
+    base_len = strlen(base);
+    markdown = (char *)malloc(base_len * 3 + 64);
+    YAMD_CHECK(markdown != NULL);
+    if (!markdown) {
+        yamd_ui_destroy(ui);
+        return;
+    }
+    memcpy(markdown + markdown_len, "> ```c\n", 7);
+    markdown_len += 7;
+    for (p = base; *p; ) {
+        const char *eol = strchr(p, '\n');
+        size_t n = eol ? (size_t)(eol - p + 1) : strlen(p);
+        memcpy(markdown + markdown_len, "> ", 2);
+        markdown_len += 2;
+        memcpy(markdown + markdown_len, p, n);
+        markdown_len += n;
+        p = eol ? eol + 1 : p + n;
+    }
+    memcpy(markdown + markdown_len, "> ```\n", 6);
+    markdown_len += 6;
+    markdown[markdown_len] = '\0';
+
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, markdown, markdown_len), 1);
+    code_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 1);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+    yamd_doc_view_syntax_wait(&app.shell.view);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+    code_frame(&app, ui);
+    code = code_view_any_code(&app.shell.view);
+    YAMD_CHECK(code != NULL);
+    YAMD_CHECK(code != NULL && code_box_has_syntax(code));
+    line = code_nth(code, 99);
+    YAMD_CHECK(line != NULL && code_line_has_kind(line, "int", YAMD_SYNTAX_KEYWORD));
+    YAMD_CHECK_INT(yamd_doc_view_syntax_updates(&app.shell.view), 0);
+
+    /* Replace line 99 inside the quote with `return 99;`: the nested block is
+     * resolved by its path and its session is updated from that line only. */
+    pos = (size_t)(strstr(markdown, needle) - markdown);
+    YAMD_CHECK(pos < markdown_len);
+    YAMD_CHECK_INT(yamd_doc_replace(&app.doc, pos, pos + strlen(needle), "return 99;", 9), 1);
+    code_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_updates(&app.shell.view), 1);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_rescanned(&app.shell.view), 1);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+    code = code_view_any_code(&app.shell.view);
+    YAMD_CHECK(code != NULL);
+    line = code_nth(code, 99);
+    YAMD_CHECK(line != NULL && code_line_has_kind(line, "return", YAMD_SYNTAX_KEYWORD));
+    YAMD_CHECK(line != NULL && code_line_has_kind(line, "99", YAMD_SYNTAX_NUMBER));
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(markdown);
+}
+
+/* TC-CODE-007: cache lifetime across edits and scrolling.
+ * A block-count change before a cached code block shifts its top-level index
+ * and keeps its ready session (it is not re-submitted or cleared); scrolling a
+ * block more than a screen away evicts its session, and scrolling back
+ * re-highlights it in the background. */
+static void case_code_cache_remap_evict(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const yamd_box *code;
+    int chunks_before, evict_before;
+    char big[4096], *markdown;
+    size_t big_len = 0, mlen = 0, pos;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Three long paragraphs then a fenced code block: splitting the first
+     * paragraph adds a block in the changed region, shifting the code block's
+     * index without touching its content. */
+    {
+        const char *doc =
+            "AAAA aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa "
+            "aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa "
+            "aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa.\n\n"
+            "BBBB bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb "
+            "bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb "
+            "bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb.\n\n"
+            "CCCC cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc "
+            "cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc "
+            "cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc cccc.\n\n"
+            "DDDD dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd "
+            "dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd dddd.\n\n"
+            "```c\nint q = 7;\n// mark\n```\n";
+        size_t dlen = strlen(doc);
+        YAMD_CHECK(dlen > 1024);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, dlen), 1);
+        code_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 1);
+        yamd_doc_view_syntax_wait(&app.shell.view);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+        code_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+        code = code_view_any_code(&app.shell.view);
+        YAMD_CHECK(code != NULL && code_box_has_syntax(code));
+        chunks_before = yamd_doc_view_syntax_chunks(&app.shell.view);
+        /* Split the first paragraph in two: one extra top-level block before
+         * the code block, inside the re-parsed region. */
+        pos = (size_t)(strstr(doc, "AAAA aaaa") - doc) + 4;
+        YAMD_CHECK_INT(yamd_doc_replace(&app.doc, pos, pos, "\n\nIntro", 7), 1);
+        code_frame(&app, ui);
+        /* The code block moved from index 3 to 4; its session is still ready
+         * (no pending job, no re-scan chunks, still coloured). */
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_chunks(&app.shell.view), chunks_before);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_updates(&app.shell.view), 0);
+        code = code_view_any_code(&app.shell.view);
+        YAMD_CHECK(code != NULL && code_box_has_syntax(code));
+    }
+
+    /* Eviction: a short code block, 120 filler paragraphs, then another code
+     * block. Scrolling to the bottom leaves the first block far outside the
+     * kept range, so its session is evicted; scrolling back re-highlights it. */
+    for (i = 0; i < 100; i++)
+        big_len += (size_t)snprintf(big + big_len, sizeof big - big_len, "int a%d = %d;\n", i, i);
+    markdown = (char *)malloc(big_len + 4096);
+    YAMD_CHECK(markdown != NULL);
+    if (markdown) {
+        mlen = (size_t)snprintf(markdown, big_len + 4096, "```c\n%s```\n\n", big);
+        for (i = 0; i < 120; i++)
+            mlen += (size_t)snprintf(markdown + mlen, big_len + 4096 - mlen,
+                                     "filler paragraph %d\n\n", i);
+        mlen += (size_t)snprintf(markdown + mlen, big_len + 4096 - mlen,
+                                 "```js\nconst x = 1;\n```\n");
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, markdown, mlen), 1);
+        code_frame(&app, ui);
+        yamd_doc_view_syntax_wait(&app.shell.view);
+        code_frame(&app, ui);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+        code = code_view_any_code(&app.shell.view);
+        YAMD_CHECK(code != NULL && code_box_has_syntax(code));
+        evict_before = yamd_doc_view_syntax_evictions(&app.shell.view);
+        chunks_before = yamd_doc_view_syntax_chunks(&app.shell.view);
+
+        YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view,
+                                               yamd_doc_view_total_height(&app.shell.view)),
+                       0);
+        code_frame(&app, ui);
+        yamd_doc_view_syntax_wait(&app.shell.view);
+        code_frame(&app, ui);
+        YAMD_CHECK(yamd_doc_view_syntax_evictions(&app.shell.view) > evict_before);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+
+        evict_before = yamd_doc_view_syntax_evictions(&app.shell.view);
+        chunks_before = yamd_doc_view_syntax_chunks(&app.shell.view);
+        YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view, 0.0), 0);
+        code_frame(&app, ui);
+        yamd_doc_view_syntax_wait(&app.shell.view);
+        code_frame(&app, ui);
+        YAMD_CHECK(yamd_doc_view_syntax_evictions(&app.shell.view) > evict_before);
+        YAMD_CHECK(yamd_doc_view_syntax_chunks(&app.shell.view) > chunks_before);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+        YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+        code = code_view_any_code(&app.shell.view);
+        YAMD_CHECK(code != NULL && code_box_has_syntax(code));
+        free(markdown);
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-CODE-008: an edit on a block whose background highlight is still pending
+ * does not drop the job and start over: the job is stopped, whatever session
+ * it built is updated from the changed line and adopted on the same frame,
+ * and the block is already coloured on the next paint. */
+static void case_code_pending_edit(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char base[8192];
+    char *markdown;
+    size_t markdown_len, code_len, pos;
+    const char *needle = "int v99 = 99;";
+    const yamd_box *code, *line;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    code_make_200(base, sizeof base, 0);
+    code_len = strlen(base);
+    markdown = (char *)malloc(code_len + 16);
+    YAMD_CHECK(markdown != NULL);
+    if (!markdown) {
+        yamd_ui_destroy(ui);
+        return;
+    }
+    markdown_len = (size_t)snprintf(markdown, code_len + 16, "```c\n%s```\n", base);
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, markdown, markdown_len), 1);
+    code_frame(&app, ui);
+    /* The job was submitted during the layout and has not been polled yet: the
+     * block is pending no matter how fast the worker is. */
+    YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 1);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+    pos = (size_t)(strstr(markdown, needle) - markdown);
+    YAMD_CHECK(pos < markdown_len);
+    YAMD_CHECK_INT(yamd_doc_replace(&app.doc, pos, pos + strlen(needle), "return 99;", 9), 1);
+    code_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_updates(&app.shell.view), 1);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_pending(&app.shell.view), 0);
+    YAMD_CHECK_INT(yamd_doc_view_syntax_cached(&app.shell.view), 1);
+    YAMD_CHECK(yamd_doc_view_syntax_rescanned(&app.shell.view) >= 1);
+    YAMD_CHECK(yamd_doc_view_syntax_rescanned(&app.shell.view) <= 200);
+    code = code_view_any_code(&app.shell.view);
+    YAMD_CHECK(code != NULL && code_box_has_syntax(code));
+    line = code_nth(code, 99);
+    YAMD_CHECK(line != NULL && code_line_has_kind(line, "return", YAMD_SYNTAX_KEYWORD));
+    YAMD_CHECK(line != NULL && code_line_has_kind(line, "99", YAMD_SYNTAX_NUMBER));
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(markdown);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -1320,7 +1716,13 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-004", "增量高亮：修改第 100 行只重扫该行，注释状态恢复即停，与全量结果一致", 1,
       case_code_incremental },
     { "TC-CODE-005", "高亮性能：5000 行代码块先显示纯文本、完整高亮不超过 50 毫秒、几何不变", 6,
-      case_code_highlight_performance }
+      case_code_highlight_performance },
+    { "TC-CODE-006", "嵌套代码块：引用内代码块走后台缓存与路径增量编辑", 5,
+      case_code_nested_blocks },
+    { "TC-CODE-007", "缓存生命周期：块数变化后索引移位保留会话、移出视口淘汰并重新高亮", 5,
+      case_code_cache_remap_evict },
+    { "TC-CODE-008", "待处理编辑：高亮任务未完成时编辑不从零重扫、同帧接管会话并着色", 5,
+      case_code_pending_edit }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

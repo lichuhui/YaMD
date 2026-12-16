@@ -217,7 +217,7 @@ MUTATIONS = [
     (
         "session_state_not_inherited",
         SYNTAX,
-        "        state = s->end_state[changed_line - 1];\n",
+        "        state = s->end_state[start - 1];\n",
         "        yamd_syntax_state_init(&state);\n",
         "TC-CODE-004",
         "an incremental update starts with a fresh state instead of the previous line's",
@@ -241,24 +241,32 @@ MUTATIONS = [
     (
         "session_never_stops",
         SYNTAX,
-        "        if (had_old && count == old_lines && i >= changed_line &&\n"
-        "            syn_state_equal(&state, &old_end))\n"
-        "            break;\n",
-        "        if (had_old && count == old_lines && i > count &&\n"
-        "            syn_state_equal(&state, &old_end))\n"
-        "            break;\n",
+        "        if (had_old && old_complete && count == old_lines && i >= changed_line &&\n"
+        "            syn_state_equal(&state, &old_end)) {\n"
+        "            stopped = 1;\n"
+        "            break;\n"
+        "        }\n",
+        "        if (had_old && old_complete && count == old_lines && i > count &&\n"
+        "            syn_state_equal(&state, &old_end)) {\n"
+        "            stopped = 1;\n"
+        "            break;\n"
+        "        }\n",
         "TC-CODE-004",
         "an incremental update re-scans all following lines even when the state matches",
     ),
     (
         "session_shift_stops_early",
         SYNTAX,
-        "        if (had_old && count == old_lines && i >= changed_line &&\n"
-        "            syn_state_equal(&state, &old_end))\n"
-        "            break;\n",
-        "        if (had_old && i >= changed_line &&\n"
-        "            syn_state_equal(&state, &old_end))\n"
-        "            break;\n",
+        "        if (had_old && old_complete && count == old_lines && i >= changed_line &&\n"
+        "            syn_state_equal(&state, &old_end)) {\n"
+        "            stopped = 1;\n"
+        "            break;\n"
+        "        }\n",
+        "        if (had_old && old_complete && i >= changed_line &&\n"
+        "            syn_state_equal(&state, &old_end)) {\n"
+        "            stopped = 1;\n"
+        "            break;\n"
+        "        }\n",
         "TC-CODE-004",
         "inserting a line stops early and leaves shifted lines with stale tokens",
     ),

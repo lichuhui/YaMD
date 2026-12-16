@@ -1545,6 +1545,11 @@ struct yamd_syntax_session {
     int lines;
     int cap_lines;
     int last_scanned;
+    /* How many lines from the top have tokens/end states, and whether that is
+     * every line. A session built by begin/scan_some is partial until the
+     * worker finishes it; update treats the unscanned tail as needing work. */
+    int scanned;
+    int complete;
     size_t *line_start;
     size_t *line_len;
     yamd_syntax_state *start_state;
@@ -1693,6 +1698,65 @@ void yamd_syntax_session_free(yamd_syntax_session *s) {
     free(s);
 }
 
+int yamd_syntax_session_begin(yamd_syntax_session *s, const char *text, size_t len) {
+    int count = 0, i;
+    size_t *starts = NULL, *lens = NULL;
+
+    if (!s) return -1;
+    syn_session_free_lines(s);
+    s->scanned = 0;
+    s->complete = 0;
+    s->last_scanned = 0;
+    if (syn_session_copy_text(s, text, len) != 0) return -1;
+    if (syn_split_lines(s->text, len, &starts, &lens, &count) != 0) return -1;
+    if (syn_session_reserve(s, count) != 0) {
+        free(starts);
+        free(lens);
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        s->line_start[i] = starts[i];
+        s->line_len[i] = lens[i];
+    }
+    free(starts);
+    free(lens);
+    s->lines = count;
+    s->scanned = 0;
+    s->complete = count == 0;
+    return 0;
+}
+
+int yamd_syntax_session_scan_some(yamd_syntax_session *s, int max_lines, int *scanned) {
+    yamd_syntax_state state;
+    int n = 0;
+
+    if (scanned) *scanned = 0;
+    if (!s) return -1;
+    if (s->complete) return 0;
+    if (max_lines < 1) max_lines = 1;
+    if (s->scanned > 0) state = s->end_state[s->scanned - 1];
+    else yamd_syntax_state_init(&state);
+    while (s->scanned < s->lines && n < max_lines) {
+        int i = s->scanned;
+        s->tokens[i].count = 0;
+        s->start_state[i] = state;
+        if (yamd_syntax_scan_line(s->def, s->text + s->line_start[i], s->line_len[i], &state,
+                                  &s->tokens[i]) != 0)
+            return -1;
+        s->end_state[i] = state;
+        s->scanned++;
+        n++;
+    }
+    s->last_scanned = n;
+    if (s->scanned >= s->lines) s->complete = 1;
+    if (scanned) *scanned = n;
+    return 0;
+}
+
+int yamd_syntax_session_complete(const yamd_syntax_session *s) {
+    return s && s->complete;
+}
+
 int yamd_syntax_session_set_text(yamd_syntax_session *s, const char *text, size_t len) {
     int count = 0, i;
     size_t *starts = NULL, *lens = NULL;
@@ -1724,18 +1788,22 @@ int yamd_syntax_session_set_text(yamd_syntax_session *s, const char *text, size_
         s->end_state[i] = state;
     }
     s->last_scanned = count;
+    s->scanned = count;
+    s->complete = 1;
     return 0;
 }
 
 int yamd_syntax_session_update(yamd_syntax_session *s, const char *text, size_t len,
                                int changed_line, int *rescanned) {
-    int old_lines, count = 0, i;
+    int old_lines, old_scanned, old_complete, count = 0, i, start;
     size_t *starts = NULL, *lens = NULL;
     yamd_syntax_state state;
-    int scanned = 0;
+    int scanned = 0, stopped = 0;
 
     if (!s) return -1;
     old_lines = s->lines;
+    old_scanned = s->scanned;
+    old_complete = s->complete;
     if (changed_line < 0) changed_line = 0;
     if (syn_session_copy_text(s, text, len) != 0) return -1;
     if (syn_split_lines(s->text, len, &starts, &lens, &count) != 0) return -1;
@@ -1751,16 +1819,21 @@ int yamd_syntax_session_update(yamd_syntax_session *s, const char *text, size_t 
     }
     free(starts);
     free(lens);
-    if (changed_line == 0) {
+    /* A partial session scanned only the prefix; an edit below that prefix
+     * still leaves the unscanned lines between it and the edit needing work,
+     * so scanning starts at the earliest line that is not known to be valid. */
+    start = changed_line;
+    if (!old_complete && start > old_scanned) start = old_scanned;
+    if (start == 0) {
         yamd_syntax_state_init(&state);
-    } else if (changed_line - 1 < old_lines) {
-        state = s->end_state[changed_line - 1];
+    } else if (start - 1 < old_lines && (old_complete || start - 1 < old_scanned)) {
+        state = s->end_state[start - 1];
     } else {
         yamd_syntax_state_init(&state);
     }
-    for (i = changed_line; i < count; i++) {
+    for (i = start; i < count; i++) {
         yamd_syntax_state old_end;
-        int had_old = i < old_lines;
+        int had_old = i < old_lines && (old_complete || i < old_scanned);
         if (had_old) old_end = s->end_state[i];
         s->tokens[i].count = 0;
         s->start_state[i] = state;
@@ -1769,16 +1842,23 @@ int yamd_syntax_session_update(yamd_syntax_session *s, const char *text, size_t 
             return -1;
         s->end_state[i] = state;
         scanned++;
-        /* Early stop is only sound when line numbers did not shift: an
-         * inserted or deleted line makes every cached token below it belong
-         * to another line, so that case re-scans to the end. */
-        if (had_old && count == old_lines && i >= changed_line &&
-            syn_state_equal(&state, &old_end))
+        /* Early stop is only sound when line numbers did not shift and the
+         * old session was complete below the edit: an inserted or deleted line
+         * shifts every cached token below it, and a partial session has no
+         * valid end state to compare the remainder against. */
+        if (had_old && old_complete && count == old_lines && i >= changed_line &&
+            syn_state_equal(&state, &old_end)) {
+            stopped = 1;
             break;
+        }
     }
     s->lines = count;
     s->last_scanned = scanned;
     if (rescanned) *rescanned = scanned;
+    if (stopped || i >= count) {
+        s->scanned = count;
+        s->complete = 1;
+    }
     return 0;
 }
 

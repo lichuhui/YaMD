@@ -2561,3 +2561,45 @@ sanitizer + 两个 bench 任务）：
   会话增量更新，只重扫受影响行；块数改变使顶层下标整体移位才整表清空重算。
 - **几何必须与纯文本一致**：缓存 span 走 `lay_code_line` 预计算路径仍按原字体
   测量切 run，测试比较纯文本/着色两个阶段块宽高与首末行宽。
+
+
+## 第八十八轮：解决视图高亮接线的剩余限制（TC-CODE-004/005/006/007/008）
+
+- [x] 1. `core/syntax.c/.h`：增量会话新增 `begin` / `scan_some(max_lines)` /
+      `complete` 分片接口（`scanned`/`complete` 字段）；`session_update` 支持
+      部分会话：起始行取 `min(changed_line, scanned)`，只有旧会话完整且行数
+      不变才允许提前停止，更新后补齐尾部。
+- [x] 2. `core/md.h`、`core/md_block.c`：新增 `yamd_md_source_to_raw`，用
+      `inline_segs` 段表把源码偏移映射到 literal 偏移（嵌套引用/列表代码块
+      剥掉每行前缀后按 raw 行号算改动行）。
+- [x] 3. `service/task.h/.c`：新增 `yamd_task_queue_cancel(q, user)`（排队摘除
+      返回 1；运行中等待回调返回，记录 `busy_user`；完成结果留队列）。
+- [x] 4. `shell/doc_view.c/.h`：缓存条目标识改为「顶层块下标+子路径」，支持
+      任意嵌套 fenced 代码块；后台任务 256 行分片循环 + 原子取消标志 + chunks；
+      条目持有任务对象，取消/淘汰安全回收；`on_edit` 完整重解析才清缓存，
+      块数变化后缀平移、区域内按路径解析（文本未变保留/变了增量/待处理取消
+      收割完整或部分会话同帧更新，>20000 行或未运行退回同步/后台）；`paint`
+      滚动后按 lazy 可见范围淘汰；新增 `syntax_cached/chunks/evictions`。
+- [x] 5. 测试 `tests/suite_code.c`：TC-CODE-004 扩展分片/部分更新/队列取消；
+      TC-CODE-005 扩展 cached/chunks；新增 TC-CODE-006 嵌套块后缓存与增量、
+      TC-CODE-007 块数变化平移保留与可见范围淘汰重亮、TC-CODE-008 待处理块
+      编辑同帧增量接管着色。
+- [x] 6. 验证：MSVC 257 例 / 18434 断言（TIMING=0）全绿；Clang 同结果；
+      ASan 全量同结果无报告；`mutate71.py` 20 条全红；`mutate69.py` 27 条与
+      `mutate70.py` 9 条模式更新后全红。
+- [x] 7. 同步 README / m6-progress / lessons / 记忆。
+
+### 回顾（第八十八轮）
+
+- 编辑在嵌套块内时 `edit_start - content_start` 不是 literal 偏移（引用每行
+  有 `> ` 前缀）；要用解析器的 segment 映射取 raw 偏移再算行号，否则行号偏
+  到后面一行，看起来更新成功却着色错位。
+- 待处理块编辑的确定性测试利用「首帧才提交任务、poll 只在下一帧开头」：首帧
+  后 pending 必为 1，无论 worker 多快；编辑帧走取消+回收路径，不会退化成
+  竞态等待。
+- 取消排队任务必须返回“已摘除”并让调用方自己释放 job；运行任务取消要等
+  回调返回（worker 每 256 行检查原子标志）并把完成结果留在 poll 队列，避免
+  双重释放或漏回收。
+- 缓存路径键不用 node id：md_update 重解析区域里的节点会拿新 id，但它的树
+  位置（顶层下标+子节点序号）在代码文本编辑前后稳定；后缀块数变化只需平移
+  下标。

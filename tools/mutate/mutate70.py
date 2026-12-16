@@ -28,32 +28,31 @@ MUTATIONS = [
     (
         "pending_scans_inline",
         DOC_VIEW,
-        "            if (entry->text_len == len &&\n"
-        "                (len == 0 || (entry->text && memcmp(entry->text, text, len) == 0)))\n"
-        "                return 1; /* still waiting: plain for this layout pass */\n",
-        "            if (entry->text_len == len &&\n"
-        "                (len == 0 || (entry->text && memcmp(entry->text, text, len) == 0)))\n"
-        "                return 0; /* still waiting: plain for this layout pass */\n",
+        "            if (entry->job->len == len &&\n"
+        "                (len == 0 || (entry->job->text && memcmp(entry->job->text, text, len) == 0)))\n"
+        "                return 1; /* still pending: plain for this layout pass */\n",
+        "            if (entry->job->len == len &&\n"
+        "                (len == 0 || (entry->job->text && memcmp(entry->job->text, text, len) == 0)))\n"
+        "                return 0; /* still pending: plain for this layout pass */\n",
         "TC-CODE-005",
         "a pending block falls back to the synchronous scan on its first paint",
     ),
     (
         "poll_generation_inverted",
         DOC_VIEW,
-        "        if (job->generation == view->syntax_gen) {\n",
-        "        if (job->generation != view->syntax_gen) {\n",
+        "    if (job->generation == view->syntax_gen) {\n",
+        "    if (job->generation != view->syntax_gen) {\n",
         "TC-CODE-005",
         "a finished background job is discarded as stale",
     ),
     (
         "adopt_does_not_invalidate_block",
         DOC_VIEW,
-        "                        view->syntax_last_ms = job->ms;\n"
-        "                        if (view->lazy)\n"
-        "                            yamd_lazy_invalidate_block(view->lazy, entry->top_index);\n"
-        "                        adopted = 1;\n",
-        "                        view->syntax_last_ms = job->ms;\n"
-        "                        adopted = 1;\n",
+        "            view->syntax_last_ms = job->ms;\n"
+        "            if (view->lazy) yamd_lazy_invalidate_block(view->lazy, entry->top_index);\n"
+        "            adopted = 1;\n",
+        "            view->syntax_last_ms = job->ms;\n"
+        "            adopted = 1;\n",
         "TC-CODE-005",
         "adopting a session leaves the plain box cached so colour never appears",
     ),
@@ -68,9 +67,11 @@ MUTATIONS = [
     (
         "edit_never_updates_session",
         DOC_VIEW,
-        "                if (yamd_syntax_session_update(entry->session, lit, len, changed_line,\n"
+        "                if (doc_view_edit_changed_line(node, lit, len, edit_start, &changed_line) &&\n"
+        "                    yamd_syntax_session_update(entry->session, lit, len, changed_line,\n"
         "                                               &rescanned) == 0) {\n",
-        "                if (yamd_syntax_session_update(entry->session, lit, len, changed_line,\n"
+        "                if (doc_view_edit_changed_line(node, lit, len, edit_start, &changed_line) &&\n"
+        "                    yamd_syntax_session_update(entry->session, lit, len, changed_line,\n"
         "                                               &rescanned) == 2) {\n",
         "TC-CODE-004",
         "the incremental update path never takes a successful session update",

@@ -269,6 +269,14 @@ const yamd_md_node *yamd_md_root_const(const yamd_md_document *doc);
 int yamd_md_block_count(const yamd_md_document *doc);
 yamd_md_node *yamd_md_block_at(yamd_md_document *doc, int index, size_t *start, size_t *end);
 
+/* Maps a source byte offset inside a leaf's content to the corresponding byte
+ * offset in its literal (`node->literal`). For a top-level block the two are
+ * the same offset; a fenced code block inside a quote or list has its prefix
+ * ("> ", list indentation) stripped from the literal, so its raw line starts
+ * are shorter than the source line starts. Returns (size_t)-1 when `src` is
+ * outside the node's content range. */
+size_t yamd_md_source_to_raw(const yamd_md_node *node, size_t src);
+
 /* The parsed bytes that node ranges index into, and their length. Valid until
  * the document is updated or freed. The lazy layout reads it to estimate a
  * block's height from the number of source lines before laying it out

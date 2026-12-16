@@ -149,6 +149,17 @@ void yamd_syntax_session_free(yamd_syntax_session *session);
 /* Replaces the text and highlights every line. Returns 0 on success. */
 int yamd_syntax_session_set_text(yamd_syntax_session *session, const char *text, size_t len);
 
+/* The chunked form of set_text: `begin` takes the text and splits it into
+ * lines without scanning any, `scan_some` scans up to `max_lines` lines from
+ * where the previous chunk stopped (the worker checks its cancellation flag
+ * between chunks), and `complete` says whether every line has tokens. A
+ * session built this way can still be handed to yamd_syntax_session_update:
+ * lines before the edit keep what was scanned and the unscanned tail is
+ * scanned in the same pass. */
+int yamd_syntax_session_begin(yamd_syntax_session *session, const char *text, size_t len);
+int yamd_syntax_session_scan_some(yamd_syntax_session *session, int max_lines, int *scanned);
+int yamd_syntax_session_complete(const yamd_syntax_session *session);
+
 /* Tells the session that the text was edited starting at `changed_line`
  * (0-based; the line containing the first changed byte). Lines before it keep
  * their cached tokens. Scanning starts at `changed_line` and stops after the

@@ -224,6 +224,25 @@ static int md_ends_with_blank_line(const yamd_md_node *node) {
     return 0;
 }
 
+size_t yamd_md_source_to_raw(const yamd_md_node *node, size_t src) {
+    const md_seg *segs;
+    size_t n, i;
+    if (!node) return (size_t)-1;
+    if (src < node->content_start || src > node->content_end) return (size_t)-1;
+    segs = (const md_seg *)node->inline_segs;
+    n = node->inline_seg_count;
+    if (!segs || n == 0) {
+        return src >= node->content_start ? src - node->content_start : (size_t)-1;
+    }
+    for (i = 0; i < n; i++) {
+        size_t s0 = segs[i].src_start;
+        size_t e0 = s0 + segs[i].len;
+        if (src < s0) return segs[i].raw_start;
+        if (src < e0) return segs[i].raw_start + (src - s0);
+    }
+    return segs[n - 1].raw_start + segs[n - 1].len;
+}
+
 /* Finalizes `node`: flushes its accumulated lines, parses inlines for leaf
  * text blocks, and makes its parent the new tip. */
 static void md_finalize(md_parser *p, yamd_md_node *node) {

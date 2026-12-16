@@ -25,6 +25,14 @@ int yamd_task_queue_submit(yamd_task_queue *q, void (*run)(void *user), void *us
  * job was returned, 0 when none has finished. */
 int yamd_task_queue_poll(yamd_task_queue *q, void **user);
 
+/* Cancels the job whose user pointer is `user`. A job still waiting in the
+ * queue is removed before it ever runs: returns 1 and the caller still owns
+ * `user` (it will never be returned by poll). If the job already finished, or
+ * is running, this waits for a running job to return and returns 0; the job's
+ * result stays in the finished queue for poll. A running job stops early only
+ * if its own callback checks a flag the caller set before calling this. */
+int yamd_task_queue_cancel(yamd_task_queue *q, void *user);
+
 /* Waits until every queued and running job finished (their completions stay
  * queued for poll). Returns 1. */
 int yamd_task_queue_wait_idle(yamd_task_queue *q);

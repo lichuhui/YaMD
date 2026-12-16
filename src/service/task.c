@@ -34,6 +34,7 @@ struct yamd_task_queue {
     size_t done_head, done_count, done_cap;
     int stop;
     int busy;
+    void *busy_user;
 };
 
 static void tq_lock(yamd_task_queue *q) {
@@ -92,6 +93,7 @@ static void *task_thread(void *user)
         run = n->run;
         arg = n->user;
         q->busy = 1;
+        q->busy_user = arg;
         tq_unlock(q);
         free(n);
 
@@ -108,6 +110,7 @@ static void *task_thread(void *user)
         }
         if (q->done_count < q->done_cap) q->done[q->done_count++] = arg;
         q->busy = 0;
+        q->busy_user = NULL;
         tq_wake_all(q);
         tq_unlock(q);
     }
@@ -191,6 +194,27 @@ int yamd_task_queue_submit(yamd_task_queue *q, void (*run)(void *user), void *us
     tq_wake_all(q);
     tq_unlock(q);
     return 1;
+}
+
+int yamd_task_queue_cancel(yamd_task_queue *q, void *user) {
+    task_node **pp;
+    if (!q || !user) return 0;
+    tq_lock(q);
+    pp = &q->head;
+    while (*pp) {
+        if ((*pp)->user == user) {
+            task_node *n = *pp;
+            *pp = n->next;
+            if (!*pp) q->tail = NULL;
+            tq_unlock(q);
+            free(n);
+            return 1;
+        }
+        pp = &(*pp)->next;
+    }
+    while (q->busy && q->busy_user == user) tq_wait(q);
+    tq_unlock(q);
+    return 0;
 }
 
 int yamd_task_queue_poll(yamd_task_queue *q, void **user) {
