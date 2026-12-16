@@ -164,7 +164,7 @@ Windows 使用 Ninja 时程序在 `build\bin\yamd.exe`；多配置生成器（�
 - `yamd_tests`（Windows 本地）：204 个用例，12833 个断言；功能与结构断言全部通过，性能用例 TC-LAY-014、TC-WYS-018 在当前共享机负载下两条时钟判定未过（`YAMD_TEST_TIMING=0` 下 204 例 / 12824 断言全过；性能判定随负载浮动，`yamd_bench_gate` 同；跨应用剪贴板 TC-SHELL-025 需要本机系统剪贴板可用）
 - CommonMark 0.31.2：652/652
 - 文本模糊测试：10,000,000 次随机编辑，消毒器运行无报告
-- 编辑模型模糊测试：1,000,000 次随机按键与命令（seed 20261216，CTest `yamd_wys_fuzz`），每步检查 I1/I3/I5/I8；`yamd_tests` 内另跑 2 万次烟测（`TC-WYS-019-SMOKE`）
+- 编辑模型模糊测试：1,000,000 次随机按键与命令（seed 20261216，CTest `yamd_wys_fuzz`），每步检查 I1/I3/I5/I8；`yamd_tests` 内另跑 2 万次烟测（`TC-WYS-019-SMOKE`）。24 小时浸泡用 `yamd_wys_fuzz --seconds 86400 --iterations 50000`（消毒器下跑 `build-asan` 可执行文件）
 - 覆盖率：`text` 行 98.51% / 分支 91.15%，`model` 行 97.87% / 分支 85.02%，
   Markdown 内核（`md.c` / `md_block.c` / `md_inline.c` / `md_html.c` / `md_ref.c`）行 96.76% / 分支 85.03%
 
