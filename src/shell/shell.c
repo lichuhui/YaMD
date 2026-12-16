@@ -93,6 +93,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->sidebar_panel_request = -1;
     shell->sidebar_ratio_fallback = 0.25f;
     shell->outline_cache = NULL;
+    shell->outline_drag_press = -1;
+    shell->outline_drag_from = -1;
     shell->search_panel = NULL;
     shell->quick_index = NULL;
     shell->quick_open_selected = 0;
@@ -464,6 +466,7 @@ static const char *const k_sidebar_titles[4] = {
 typedef struct yamd_outline_item {
     int level;          /* 1..6 */
     size_t offset;      /* source offset to put the caret on and scroll to */
+    size_t start;       /* source offset of the heading block (for section moves) */
     char *title;        /* malloc'd visible heading text */
 } yamd_outline_item;
 
@@ -486,13 +489,18 @@ static void outline_cache_clear(yamd_outline_cache *c) {
 }
 
 static void shell_outline_free(yamd_shell *shell) {
-    if (!shell || !shell->outline_cache) return;
+    if (!shell) return;
+    free(shell->outline_collapsed);
+    shell->outline_collapsed = NULL;
+    shell->outline_collapsed_cap = 0;
+    if (!shell->outline_cache) return;
     outline_cache_clear(shell->outline_cache);
     free(shell->outline_cache);
     shell->outline_cache = NULL;
 }
 
-static void outline_cache_add(yamd_outline_cache *c, int level, size_t offset, char *title) {
+static void outline_cache_add(yamd_outline_cache *c, int level, size_t offset, size_t start,
+                              char *title) {
     if (!title) return;
     if (c->count >= c->cap) {
         int nc = c->cap ? c->cap * 2 : 16;
@@ -506,6 +514,7 @@ static void outline_cache_add(yamd_outline_cache *c, int level, size_t offset, c
     }
     c->items[c->count].level = level;
     c->items[c->count].offset = offset;
+    c->items[c->count].start = start;
     c->items[c->count].title = title;
     c->count++;
 }
@@ -565,7 +574,7 @@ static void outline_collect(yamd_outline_cache *c, yamd_md_document *md, yamd_md
         if (node->content_start > node->start && node->content_start <= node->end)
             off = node->content_start;
         title = outline_heading_title(md, node);
-        outline_cache_add(c, node->level, off, title);
+        outline_cache_add(c, node->level, off, node->start, title);
         return;
     }
     if (node->type == YAMD_MD_BLOCK_QUOTE || node->type == YAMD_MD_LIST ||
@@ -653,6 +662,14 @@ static void ensure_outline(yamd_shell *shell, const yamd_shell_frame *frame) {
             return;
         }
         shell->outline_cache = c;
+    }
+    if (shell->outline_tab_id != frame->active_tab_id) {
+        shell->outline_tab_id = frame->active_tab_id;
+        if (shell->outline_collapsed && shell->outline_collapsed_cap > 0)
+            memset(shell->outline_collapsed, 0, (size_t)shell->outline_collapsed_cap);
+        shell->outline_drag_press = -1;
+        shell->outline_drag_from = -1;
+        shell->outline_drag_active = 0;
     }
     if (c->valid && c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision) {
         shell->outline_count = c->count;
@@ -798,20 +815,125 @@ static void display_sanitize(const char *src, char *out, size_t cap) {
     out[o] = '\0';
 }
 
+/* Collapsed flags of the outline's headings, keyed by heading index in the
+ * cached list, for the active tab. */
+static int outline_is_collapsed(yamd_shell *shell, int index) {
+    return index >= 0 && index < shell->outline_collapsed_cap && shell->outline_collapsed &&
+           shell->outline_collapsed[index] != 0;
+}
+
+static void outline_set_collapsed(yamd_shell *shell, int index, int on) {
+    if (!shell || index < 0) return;
+    if (index >= shell->outline_collapsed_cap) {
+        int nc = shell->outline_collapsed_cap ? shell->outline_collapsed_cap * 2 : 64;
+        unsigned char *na;
+        while (nc <= index) nc *= 2;
+        na = (unsigned char *)realloc(shell->outline_collapsed, (size_t)nc);
+        if (!na) return;
+        memset(na + shell->outline_collapsed_cap, 0,
+               (size_t)(nc - shell->outline_collapsed_cap));
+        shell->outline_collapsed = na;
+        shell->outline_collapsed_cap = nc;
+    }
+    shell->outline_collapsed[index] = on ? 1 : 0;
+}
+
+/* Source end of a heading's section: the start of the next heading at the same
+ * or a shallower level, or the end of the document. */
+static size_t outline_section_end(const yamd_outline_cache *c, int index, size_t doc_len) {
+    int k;
+    for (k = index + 1; k < c->count; k++)
+        if (c->items[k].level <= c->items[index].level) return c->items[k].start;
+    return doc_len;
+}
+
+/* Outline drag-reorder (docs/03 §3.4.1): pressing a heading row and dragging
+ * past a small threshold picks it up; releasing over another visible row drops
+ * its section before the target (upper half) or after its section (lower
+ * half). The result is a source splice handed to the app through
+ * outline_move_*. Clicking without dragging is left to the row's own jump. */
+static void outline_handle_drag(yamd_shell *shell, cui_ctx *ctx,
+                                const yamd_outline_cache *c, const yamd_shell_frame *frame,
+                                int hover_item, int hover_after) {
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    int down = cui_mouse_down(ctx, CUI_MOUSE_LEFT) ? 1 : 0;
+    int pressed = cui_mouse_clicked(ctx, CUI_MOUSE_LEFT) ? 1 : 0;
+    int readonly = yamd_doc_readonly(frame->doc) ? 1 : 0;
+
+    if (pressed) {
+        if (!readonly && hover_item >= 0) {
+            shell->outline_drag_press = hover_item;
+            shell->outline_drag_press_x = mp.x;
+            shell->outline_drag_press_y = mp.y;
+            shell->outline_drag_from = -1;
+            shell->outline_drag_active = 0;
+        } else {
+            shell->outline_drag_press = -1;
+            shell->outline_drag_from = -1;
+            shell->outline_drag_active = 0;
+        }
+    }
+    if (down && shell->outline_drag_press >= 0 && shell->outline_drag_from < 0) {
+        float dx = mp.x - shell->outline_drag_press_x;
+        float dy = mp.y - shell->outline_drag_press_y;
+        if (dx * dx + dy * dy > 16.0f && !readonly) {
+            shell->outline_drag_from = shell->outline_drag_press;
+            shell->outline_drag_active = 1;
+        }
+    }
+    if (!down && shell->outline_drag_press >= 0) {
+        if (shell->outline_drag_active && shell->outline_drag_from >= 0 && hover_item >= 0 &&
+            hover_item != shell->outline_drag_from && c && c->valid &&
+            c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision) {
+            int from = shell->outline_drag_from;
+            size_t len = frame->doc->len;
+            size_t a = c->items[from].start;
+            size_t b = outline_section_end(c, from, len);
+            size_t p = hover_after ? outline_section_end(c, hover_item, len)
+                                   : c->items[hover_item].start;
+            if (a < b && b <= len && p <= len && !(p > a && p < b) && p != a && p != b) {
+                shell->outline_move_pending = 1;
+                shell->outline_move_start = a;
+                shell->outline_move_end = b;
+                shell->outline_move_at = p;
+            }
+        }
+        shell->outline_drag_press = -1;
+        shell->outline_drag_from = -1;
+        shell->outline_drag_active = 0;
+    }
+    if (!down && shell->outline_drag_press < 0) {
+        shell->outline_drag_from = -1;
+        shell->outline_drag_active = 0;
+    }
+}
+
 static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_outline_cache *c;
     cui_box body;
-    int active = -1, i;
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    int active = -1, i, hide_level = 0, visible = 0;
+    int hover_item = -1, hover_after = 0;
+    int show_flat = shell->outline_flat != 0;
+    int readonly = yamd_doc_readonly(frame->doc) ? 1 : 0;
+    bool flat_value;
 
     ensure_outline(shell, frame);
     c = shell->outline_cache;
     if (!c || c->count == 0) {
+        shell->outline_visible = 0;
         cui_muted(ctx, shell->outline_job ? "Building outline..." : "No headings");
         return;
     }
     for (i = 0; i < c->count; i++)
         if (c->items[i].offset <= frame->doc->caret) active = i;
+
+    /* Collapsible tree (default) or a flat list of every heading. */
+    flat_value = show_flat != 0;
+    if (cui_checkbox_ex(ctx, "Flat", &flat_value, NULL))
+        shell->outline_flat = flat_value ? 1 : 0;
+    show_flat = shell->outline_flat != 0;
 
     memset(&body, 0, sizeof body);
     body.id = "sidebar-body";
@@ -824,29 +946,80 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
     cui_box_begin(ctx, &body);
     for (i = 0; i < c->count; i++) {
         yamd_outline_item *item = &c->items[i];
-        char shown[260], label[320];
+        char shown[260], label[320], flabel[48];
         cui_box rowbox;
         cui_nav_opts opts;
         const char *title = item->title ? item->title : "";
+        int has_children = i + 1 < c->count && c->items[i + 1].level > item->level;
+        int collapsed = 0;
+        cui_id nav_id;
+        cui_rect nr;
+
+        if (!show_flat && hide_level > 0 && item->level > hide_level) continue;
+        if (!show_flat && hide_level > 0 && item->level <= hide_level) hide_level = 0;
+        if (!show_flat && has_children) collapsed = outline_is_collapsed(shell, i);
         display_sanitize(title, shown, sizeof shown);
         if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(heading)");
         snprintf(label, sizeof label, "%s##o%d", shown, i);
         memset(&rowbox, 0, sizeof rowbox);
-        rowbox.dir = CUI_COLUMN;
+        rowbox.dir = CUI_ROW;
         rowbox.width = CUI_FILL;
+        rowbox.align = CUI_ALIGN_CENTER;
         rowbox.gap = 0;
-        rowbox.pad_left = (float)(item->level > 1 ? (item->level - 1) * 12 : 0);
+        rowbox.pad_left = show_flat ? 0.0f : (float)(item->level > 1 ? (item->level - 1) * 12 : 0);
         cui_box_begin(ctx, &rowbox);
+        if (!show_flat) {
+            if (has_children) {
+                cui_button_opts bo;
+                memset(&bo, 0, sizeof bo);
+                bo.variant = CUI_BUTTON_GHOST;
+                bo.size = CUI_SIZE_SM;
+                bo.width = CUI_PX(22);
+                bo.tooltip = collapsed ? "Expand" : "Collapse";
+                snprintf(flabel, sizeof flabel, "%s###fold%d", collapsed ? "▸" : "▾", i);
+                if (cui_button_ex(ctx, flabel, &bo)) {
+                    outline_set_collapsed(shell, i, !collapsed);
+                    collapsed = outline_is_collapsed(shell, i);
+                }
+            } else {
+                cui_box spacer;
+                memset(&spacer, 0, sizeof spacer);
+                spacer.width = CUI_PX(22);
+                spacer.height = CUI_PX(1);
+                cui_box_begin(ctx, &spacer);
+                cui_box_end(ctx);
+            }
+        }
         memset(&opts, 0, sizeof opts);
         opts.group = "outline";
         opts.selected = i == active;
         if (cui_nav_item_ex(ctx, label, &opts)) {
-            shell->outline_jump_pending = 1;
-            shell->outline_jump_offset = item->offset;
+            /* A drag release over a row must not also jump to it. */
+            if (!shell->outline_drag_active) {
+                shell->outline_jump_pending = 1;
+                shell->outline_jump_offset = item->offset;
+            }
+        }
+        nav_id = cui_make_id(ctx, label) ^ 0x4A570005u;
+        nr = cui_get_rect(ctx, nav_id);
+        if (nr.w > 0.0f && nr.h > 0.0f && mp.x >= nr.x && mp.x <= nr.x + nr.w &&
+            mp.y >= nr.y && mp.y <= nr.y + nr.h) {
+            hover_item = i;
+            hover_after = mp.y > nr.y + nr.h * 0.5f;
         }
         cui_box_end(ctx);
+        visible++;
+        if (!show_flat && collapsed) hide_level = item->level;
     }
     cui_box_end(ctx);
+    shell->outline_visible = visible;
+    if (!readonly) {
+        outline_handle_drag(shell, ctx, c, frame, hover_item, hover_after);
+    } else if (shell->outline_drag_press >= 0) {
+        shell->outline_drag_press = -1;
+        shell->outline_drag_from = -1;
+        shell->outline_drag_active = 0;
+    }
 }
 
 static int build_tree_row(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws, int idx,
@@ -1898,6 +2071,11 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     shell->sidebar_panel = sb ? sb->panel : 0;
     shell->sidebar_panel_request = -1;
     shell->outline_jump_pending = 0;
+    if (!(show_sidebar && sb && sb->panel == YAMD_SIDEBAR_OUTLINE)) {
+        shell->outline_drag_press = -1;
+        shell->outline_drag_from = -1;
+        shell->outline_drag_active = 0;
+    }
     shell->file_open_pending = 0;
     shell->file_open_has_offset = 0;
     /* Apply finished background search / quick-open jobs before building. */

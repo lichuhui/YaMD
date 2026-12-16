@@ -1965,6 +1965,49 @@ static void app_apply_jump(yamd_app *app, size_t offset) {
     }
 }
 
+/* Drag-reorder of an outline heading (docs/03 §3.4.1, FR-FILE-023): cuts the
+ * source range [start, end) and inserts it at `at` as one edit, so undo brings
+ * the old order back in a single step. The caret lands on the moved heading. */
+static int app_apply_outline_move(yamd_app *app, size_t start, size_t end, size_t at) {
+    const char *text;
+    size_t len, lo, hi, n, new_start;
+    char *buf;
+    int ok;
+
+    if (!app || yamd_doc_readonly(&app->doc)) return 0;
+    len = app->doc.len;
+    if (start >= end || end > len || at > len) return 0;
+    if (at == start || at == end || (at > start && at < end)) return 0;
+    text = yamd_doc_text(&app->doc);
+    if (!text) return 0;
+    if (at <= start) {
+        lo = at;
+        hi = end;
+        n = end - at;
+        buf = (char *)malloc(n);
+        if (!buf) return 0;
+        memcpy(buf, text + start, end - start);
+        memcpy(buf + (end - start), text + at, start - at);
+        new_start = at;
+    } else {
+        lo = start;
+        hi = at;
+        n = at - start;
+        buf = (char *)malloc(n);
+        if (!buf) return 0;
+        memcpy(buf, text + end, at - end);
+        memcpy(buf + (at - end), text + start, end - start);
+        new_start = at - (end - start);
+    }
+    ok = yamd_doc_replace(&app->doc, lo, hi, buf, n);
+    free(buf);
+    if (!ok) return 0;
+    yamd_app_title(app);
+    app_apply_jump(app, new_start);
+    return 1;
+}
+
+
 /* Applies a completed background save (NFR-PERF-033) once, on the frame that
  * polls it. The disk now holds the payload submitted from the document's
  * revision at submit time: when no newer edit arrived the document is clean
@@ -2162,6 +2205,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.fs_request_kind = YAMD_FSOP_NONE;
         (void)yamd_app_fs_operation(app, (yamd_fsop_kind)kind, target, name);
         yamd_app_title(app);
+    }
+    if (app->shell.outline_move_pending) {
+        size_t start = app->shell.outline_move_start;
+        size_t end = app->shell.outline_move_end;
+        size_t at = app->shell.outline_move_at;
+        app->shell.outline_move_pending = 0;
+        (void)app_apply_outline_move(app, start, end, at);
     }
     if (app->shell.outline_jump_pending) {
         size_t offset = app->shell.outline_jump_offset;

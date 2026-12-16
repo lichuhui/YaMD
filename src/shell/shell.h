@@ -151,6 +151,24 @@ typedef struct yamd_shell {
     struct yamd_outline_cache *outline_cache;
     struct yamd_search_panel *search_panel;
     int outline_count;
+    /* Outline presentation (FR-FILE-023): a flat list (no indentation, no
+     * collapsing) or the default collapsible tree; collapsed flags per heading
+     * index for the active tab; drag-reorder gesture state and the source move
+     * request handed to the app after the frame. */
+    int outline_flat;
+    unsigned char *outline_collapsed;
+    int outline_collapsed_cap;
+    unsigned outline_tab_id;
+    int outline_visible;
+    int outline_drag_press;
+    int outline_drag_from;
+    int outline_drag_active;
+    float outline_drag_press_x;
+    float outline_drag_press_y;
+    int outline_move_pending;
+    size_t outline_move_start;
+    size_t outline_move_end;
+    size_t outline_move_at;
     int search_files;
     int search_matches;
     int outline_jump_pending;

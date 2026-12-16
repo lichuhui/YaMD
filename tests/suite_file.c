@@ -5350,6 +5350,208 @@ static void case_outline_background(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static cui_rect outline_fold_rect(yamd_ui *ui, int index) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    char key[32];
+    snprintf(key, sizeof key, "###fold%d", index);
+    return cui_get_rect(ctx, cui_make_id(ctx, key));
+}
+
+/* Drags an outline row onto another: press on the centre of `from_label`, move
+ * to the upper quarter of `to_label` (drop before) or lower quarter (drop
+ * after), release. Frames run between each step like a real pointer. */
+static void outline_drag_row(yamd_app *app, yamd_ui *ui, const char *from_label,
+                             const char *to_label, int after) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect rf = sidebar_nav_rect(ui, from_label);
+    cui_rect rt = sidebar_nav_rect(ui, to_label);
+    float fx, fy, tx, ty;
+
+    YAMD_CHECK(rf.w > 0.0f && rf.h > 0.0f);
+    YAMD_CHECK(rt.w > 0.0f && rt.h > 0.0f);
+    fx = rf.x + rf.w * 0.5f;
+    fy = rf.y + rf.h * 0.5f;
+    tx = rt.x + rt.w * 0.5f;
+    ty = rt.y + rt.h * (after ? 0.75f : 0.25f);
+    cui_input_mouse_move(ctx, fx, fy);
+    file_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    file_frame(app, ui); /* press arms the row */
+    cui_input_mouse_move(ctx, tx, ty);
+    file_frame(app, ui); /* crossing the threshold picks the row up */
+    file_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    file_frame(app, ui); /* release: the section move is requested and applied */
+    file_settle(app, ui);
+}
+
+/* TC-FILE-030: the outline's collapsible tree and flat view (FR-FILE-023) and
+ * drag-reorder of headings (docs/03 §3.4.1). Collapsing a heading hides its
+ * nested headings while keeping the cache count; collapsed state survives a
+ * rebuild; the Flat switch shows every heading with no indentation and keeps
+ * the collapsed flags for when it is turned off; switching tabs resets them.
+ * Dragging a heading before another moves its whole section's source in one
+ * undoable edit and places the caret on the moved heading; dropping after
+ * another places it after that section; readonly documents refuse the move. */
+static void case_outline_collapse_flat_drag(void) {
+    char dir[512], a[700], b[700], c[700];
+    const char *orig = "# Alpha\n\nalpha body line\n\n## Beta\n\nbeta body line\n\n"
+                       "### Gamma\n\ngamma body line\n\n## Delta\n\ndelta body line\n\n"
+                       "# Omega\n\nomega body line\n";
+    const char *expected_cb = "# A\n\na body\n\n## C\n\nc body\n## B\n\nb body\n\n";
+    const char *orig_c = "# A\n\na body\n\n## B\n\nb body\n\n## C\n\nc body\n";
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect r;
+    size_t new_c_pos;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(c, sizeof c, "%s/c.md", dir);
+    file_write_text(a, orig);
+    file_write_text(b, "# A2\n\n## B2\n\n### C2\n");
+    file_write_text(c, orig_c);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_OUTLINE);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 5);
+    YAMD_CHECK_INT(app.shell.outline_visible, 5);
+
+    /* Fold Beta (index 1): Gamma hides, the cache still holds 5 headings. */
+    r = outline_fold_rect(ui, 1);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 4);
+    YAMD_CHECK_INT(app.shell.outline_count, 5);
+    /* A rebuild keeps the folded heading folded. */
+    yamd_doc_to_end(&app.doc);
+    {
+        const char *zs = "\n## Zeta\n\nzeta\n";
+        YAMD_CHECK(yamd_doc_insert(&app.doc, zs, strlen(zs)));
+    }
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 6);
+    YAMD_CHECK_INT(app.shell.outline_visible, 5);
+    /* Unfold Beta: all six headings show again. */
+    r = outline_fold_rect(ui, 1);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 6);
+
+    /* Fold Alpha (index 0) hides Beta..Zeta (all deeper); Flat shows every
+     * heading at the same indentation, and turning Flat off restores folds. */
+    r = outline_fold_rect(ui, 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 3); /* Alpha, Omega, Zeta */
+    r = sidebar_check_rect(ui, "Flat");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_flat, 1);
+    YAMD_CHECK_INT(app.shell.outline_visible, 6);
+    {
+        cui_rect rb = sidebar_nav_rect(ui, "Beta##o1");
+        cui_rect rg = sidebar_nav_rect(ui, "Gamma##o2");
+        YAMD_CHECK(rb.w > 0.0f && rg.w > 0.0f);
+        YAMD_CHECK(fabs(rg.x - rb.x) < 0.5f);
+    }
+    r = sidebar_check_rect(ui, "Flat");
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_flat, 0);
+    YAMD_CHECK_INT(app.shell.outline_visible, 3);
+    r = outline_fold_rect(ui, 0);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 6);
+
+    /* Switching tabs clears the collapsed flags: b's B2 (index 1, same index
+     * that was folded in a) is expanded, all three headings visible. */
+    r = outline_fold_rect(ui, 1);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.outline_visible, 5);
+    YAMD_CHECK_INT(yamd_app_open(&app, b), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 3);
+    YAMD_CHECK_INT(app.shell.outline_visible, 3);
+
+    /* ---- drag reorder on a fresh document ---- */
+    YAMD_CHECK_INT(yamd_app_open(&app, c), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 3);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_c);
+
+    /* Drag C before B: C's section lands ahead of B's, caret on C. */
+    outline_drag_row(&app, ui, "C##o2", "B##o1", 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), expected_cb);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    new_c_pos = (size_t)(strstr(expected_cb, "## C") - expected_cb);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)new_c_pos);
+    YAMD_CHECK_INT(app.shell.outline_count, 3);
+    YAMD_CHECK(sidebar_nav_rect(ui, "C##o1").w > 0.0f);
+    /* Undo puts the original order back in one step. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_c);
+
+    /* Drag B after C: B's section moves after C's section (lower half drop). */
+    outline_drag_row(&app, ui, "B##o1", "C##o2", 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), expected_cb);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_c);
+
+    /* Read-only: a drag does nothing and leaves the state as it was. */
+    {
+        int was_modified = app.doc.modified ? 1 : 0;
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_READ_ONLY), 1);
+        file_frame(&app, ui);
+        YAMD_CHECK_INT(app.doc.readonly_user, 1);
+        outline_drag_row(&app, ui, "C##o2", "B##o1", 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_c);
+        YAMD_CHECK_INT(app.doc.modified ? 1 : 0, was_modified);
+    }
+    /* The app also refuses a move request that reaches it directly. */
+    app.shell.outline_move_pending = 1;
+    app.shell.outline_move_start = (size_t)(strstr(orig_c, "## C") - orig_c);
+    app.shell.outline_move_end = app.doc.len;
+    app.shell.outline_move_at = (size_t)(strstr(orig_c, "## B") - orig_c);
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_c);
+    YAMD_CHECK_INT(app.shell.outline_move_pending, 0);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_READ_ONLY), 1);
+    file_frame(&app, ui);
+    YAMD_CHECK_INT(app.doc.readonly_user, 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -5395,6 +5597,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-027", "大文档后台保存：命令提交后异步落盘、完成后清修改标记与快照、保存期间新编辑保留、异步失败报告、退出前冲刷", 5, case_background_save },
     { "TC-FILE-028", "后台任务：任务队列顺序与轮询、可取消扫描/搜索、工作区旧根扫描丢弃、搜索旧查询结果丢弃", 3, case_background_tasks },
     { "TC-FILE-029", "大纲后台重建：帧内只提交不解析、连续编辑收敛到最新标题、切标签取消旧任务、源码模式不触发 UI 线程解析", 3, case_outline_background },
+    { "TC-FILE-030", "大纲折叠/扁平与拖动重排：折叠隐藏子标题且重建与切换保留规则、Flat 去缩进并保留折叠、拖到前后移动整节源码单步撤销、只读拒绝", 3, case_outline_collapse_flat_drag },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)
