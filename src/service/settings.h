@@ -1,8 +1,9 @@
 /* User settings (docs/04 §4.11.2): a small JSON-with-comments file in the
- * per-user configuration directory. Today it carries the two image choices:
- * whether remote pictures may be downloaded once into the local cache, and
- * where that cache lives. Unknown keys are ignored so a newer file still opens
- * in an older build; a missing file means the defaults.
+ * per-user configuration directory. Today it carries the two image choices
+ * (whether remote pictures may be downloaded once into the local cache, and
+ * where that cache lives) and the timed autosave interval. Unknown keys are
+ * ignored so a newer file still opens in an older build; a missing file means
+ * the defaults.
  */
 #ifndef YAMD_SERVICE_SETTINGS_H
 #define YAMD_SERVICE_SETTINGS_H
@@ -18,9 +19,14 @@ typedef struct yamd_settings {
      * cache directory. `~` and %VAR% / $VAR are expanded on load; a relative
      * path is resolved against the configuration file's directory. */
     char cache_dir[1024];
+    /* Timed autosave interval in seconds (FR-FILE-005). 0 turns it off; the
+     * default is 300 (five minutes). Recovery snapshots are separate and are
+     * always on. */
+    int auto_save_interval;
 } yamd_settings;
 
-/* Defaults: remote caching on, built-in cache directory. */
+/* Defaults: remote caching on, built-in cache directory, autosave every 300
+ * seconds. */
 void yamd_settings_defaults(yamd_settings *settings);
 
 /* The per-user config.jsonc path (honours YAMD_CONFIG when set). Returns 0

@@ -34,6 +34,18 @@ typedef struct yamd_app {
      * seconds on the shared clock, so tests can advance it by hand. */
     double external_check_at;
     int external_check_armed;
+    /* Recovery snapshots and timed autosave (docs/03 §3.9.9). The recovery
+     * directory is derived from settings_path; a blank settings_path disables
+     * both. `recovery_key` is the original path string the active snapshot was
+     * filed under ("" for an untitled document). */
+    char recovery_dir[1024];
+    char recovery_key[1024];
+    int snapshot_active;
+    int snapshot_armed;
+    double snapshot_next_at;
+    int autosave_armed;
+    double autosave_next_at;
+    int recovered;       /* the buffer came from a recovery snapshot */
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);

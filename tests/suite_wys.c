@@ -3974,6 +3974,10 @@ static void case_edit_latency(void) {
         return;
     }
     yamd_app_init(&app);
+    /* This case measures the edit path, not periodic file I/O: keep recovery
+     * snapshots and timed autosave out of the measured frames. */
+    app.settings_path[0] = '\0';
+    app.settings.auto_save_interval = 0;
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     YAMD_CHECK_INT(app.shell.render, 1);
     ui = yamd_ui_create(1080, 720, 1.0f);

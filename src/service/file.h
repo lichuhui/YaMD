@@ -97,6 +97,54 @@ int yamd_file_copy_path(const char *path, char *out, size_t out_cap);
 /* 64-bit FNV-1a digest of a byte range, the content summary of the identity. */
 uint64_t yamd_file_digest(const char *data, size_t len);
 
+/* ---- recovery snapshots (docs/04 §4.7.3, docs/03 §3.9.9) ----
+ *
+ * Every document with unsaved modifications gets a snapshot in the per-user
+ * recovery directory; the user's own file is never touched. All three
+ * platforms use the same container: a fixed little-endian header naming the
+ * original path, encoding/BOM/newline metadata, caret, snapshot time and the
+ * UTF-8 buffer length, followed by the path bytes and the buffer. Writes are
+ * atomic (same-directory temporary file, then replace) and POSIX files are
+ * created user-only (0600, directory 0700).
+ */
+typedef struct yamd_recovery_snapshot {
+    char *path;          /* malloc'd original file path ("" for an untitled document) */
+    char *text;          /* malloc'd UTF-8 buffer */
+    size_t text_len;
+    yamd_encoding encoding;
+    int bom;
+    yamd_eol eol;
+    size_t caret, anchor;
+    double saved_at;
+} yamd_recovery_snapshot;
+
+/* The recovery directory belonging to a config path: the config file's
+ * directory with "/recovery" appended. A path with no separator uses
+ * "./recovery"; an empty/NULL path fails. */
+int yamd_recovery_dir_from_config(const char *config_path, char *out, size_t cap);
+
+/* The same for the default config.jsonc location (honours YAMD_CONFIG). */
+int yamd_recovery_dir_default(char *out, size_t cap);
+
+/* Writes (or replaces) the snapshot for `doc` in `dir`. An untitled document
+ * uses the empty path as its key, so its draft can be recovered too. Returns 1
+ * on success; on failure returns 0 with a message in `err`. */
+int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *err,
+                        size_t err_cap);
+
+/* Removes the snapshot for a document with original path `original_path`
+ * (NULL or "" for untitled). Removing a snapshot that is not there succeeds. */
+int yamd_recovery_remove(const char *dir, const char *original_path);
+
+/* Looks for a snapshot to recover at startup. With a non-empty
+ * `preferred_path`, only the snapshot for that path qualifies; NULL (or "")
+ * scans the directory and returns the most recently written snapshot, for
+ * drafts and for starting with no file argument. On success fills `out` with
+ * malloc'd strings (free with yamd_recovery_snapshot_free) and returns 1;
+ * returns 0 when there is none or the file is unreadable/corrupt. */
+int yamd_recovery_find(const char *dir, const char *preferred_path, yamd_recovery_snapshot *out);
+void yamd_recovery_snapshot_free(yamd_recovery_snapshot *snap);
+
 /* The file's base name, for the window title. */
 const char *yamd_file_base_name(const char *path);
 

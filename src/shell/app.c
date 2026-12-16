@@ -1,6 +1,7 @@
 #include "shell/app.h"
 #include "core/edit_rules.h"
 #include "core/format.h"
+#include "core/grapheme.h"
 #include "core/utf8.h"
 #include "core/version.h"
 #include "service/file.h"
@@ -18,12 +19,18 @@ void yamd_app_init(yamd_app *app) {
     yamd_shell_init(&app->shell);
     yamd_settings_defaults(&app->settings);
     (void)yamd_settings_default_path(app->settings_path, sizeof app->settings_path);
+    (void)yamd_recovery_dir_from_config(app->settings_path, app->recovery_dir,
+                                        sizeof app->recovery_dir);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
 }
 
 void yamd_app_free(yamd_app *app) {
     if (!app) return;
+    /* A clean document needs no recovery snapshot; an unsaved one keeps it so
+     * the next start can offer the draft back. */
+    if (app->snapshot_active && !app->doc.modified && app->recovery_dir[0])
+        (void)yamd_recovery_remove(app->recovery_dir, app->recovery_key);
     /* The shell's view holds a picture in the window's context: free it while
      * the context is still alive. */
     yamd_shell_free(&app->shell);
@@ -82,11 +89,72 @@ static void app_apply_image_settings(yamd_app *app) {
                                       app->settings.cache_dir[0] ? app->settings.cache_dir : NULL);
 }
 
+/* Drops the active recovery snapshot (after a successful save, reload or New)
+ * and forgets the schedule for the current dirty episode. */
+static void app_recovery_clear(yamd_app *app, int remove_file) {
+    if (remove_file && app->snapshot_active && app->recovery_dir[0])
+        (void)yamd_recovery_remove(app->recovery_dir, app->recovery_key);
+    app->snapshot_active = 0;
+    app->snapshot_armed = 0;
+}
+
+/* Restores a snapshot found in the recovery directory. The document opens
+ * with the original path (or untitled), modified and marked as recovered so
+ * the title says so and the user decides whether to save. */
+static int app_try_recover(yamd_app *app, const char *path) {
+    yamd_recovery_snapshot snap;
+    const char *use_path;
+    const char *base;
+
+    if (!app->recovery_dir[0]) return 0;
+    if (!yamd_recovery_find(app->recovery_dir, path, &snap)) return 0;
+    if (!yamd_doc_set_text(&app->doc, snap.text, snap.text_len)) {
+        yamd_recovery_snapshot_free(&snap);
+        return 0;
+    }
+    use_path = snap.path && snap.path[0] ? snap.path : NULL;
+    if (!yamd_doc_set_path(&app->doc, use_path)) {
+        yamd_recovery_snapshot_free(&snap);
+        return 0;
+    }
+    app->doc.encoding = snap.encoding;
+    app->doc.bom = snap.bom;
+    app->doc.eol = snap.eol;
+    {
+        size_t len = app->doc.len;
+        const char *text = yamd_doc_text(&app->doc);
+        size_t caret = snap.caret > len ? len : snap.caret;
+        size_t anchor = snap.anchor > len ? len : snap.anchor;
+        while (caret > 0 && !yamd_grapheme_is_boundary(text, len, caret)) caret--;
+        while (anchor > 0 && !yamd_grapheme_is_boundary(text, len, anchor)) anchor--;
+        app->doc.caret = caret;
+        app->doc.anchor = anchor;
+    }
+    app->doc.modified = 1;
+    app->recovered = 1;
+    app->snapshot_active = 1;
+    app->snapshot_armed = 1;
+    app->snapshot_next_at = yamd_clock_now() + 10.0;
+    app->autosave_armed = 0;
+    snprintf(app->recovery_key, sizeof app->recovery_key, "%s", snap.path ? snap.path : "");
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+    snprintf(app->message, sizeof app->message, "Recovered unsaved changes for %.200s", base);
+    yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+    yamd_recovery_snapshot_free(&snap);
+    yamd_app_title(app);
+    return 1;
+}
+
 int yamd_app_start(yamd_app *app, const char *path) {
     char err[256];
     (void)yamd_app_load_fonts(app);
     if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
     app_apply_image_settings(app);
+    app->recovery_dir[0] = '\0';
+    if (app->settings_path[0])
+        (void)yamd_recovery_dir_from_config(app->settings_path, app->recovery_dir,
+                                            sizeof app->recovery_dir);
+    if (app_try_recover(app, path)) return 1;
     if (!path) {
         yamd_app_title(app);
         return 1;
@@ -109,7 +177,8 @@ int yamd_app_start(yamd_app *app, const char *path) {
 
 const char *yamd_app_title(yamd_app *app) {
     const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
-    snprintf(app->title, sizeof app->title, "%s%s - YaMD", base, app->doc.modified ? " *" : "");
+    snprintf(app->title, sizeof app->title, "%s%s%s - YaMD", base,
+             app->recovered ? " (Recovered)" : "", app->doc.modified ? " *" : "");
     return app->title;
 }
 
@@ -472,10 +541,79 @@ static void app_poll_external(yamd_app *app) {
             yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
             return;
         }
+        app_recovery_clear(app, 1);
+        app->recovered = 0;
         snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %.200s",
                  yamd_file_base_name(app->doc.path));
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         yamd_app_title(app);
+    }
+}
+
+/* One shared timer tick for the two period jobs of docs/03 §3.9.9: recovery
+ * snapshots every 10 seconds for any unsaved document (immediately on the first
+ * dirty frame, so a kill right after an edit still recovers it), and optional
+ * timed autosave at settings.auto_save_interval seconds. Both use the same
+ * injectable clock and the same due check. */
+static int app_timer_due(int *armed, double *next_at, double now, double delay) {
+    if (!*armed) {
+        *armed = 1;
+        *next_at = now + delay;
+        return 0;
+    }
+    if (now < *next_at) return 0;
+    *next_at = now + delay;
+    return 1;
+}
+
+static void app_file_timers(yamd_app *app) {
+    double now = yamd_clock_now();
+    char err[256];
+
+    /* Recovery snapshot: always on while the document has unsaved changes. */
+    if (app->doc.modified && app->recovery_dir[0]) {
+        if (!app->snapshot_armed) {
+            app->snapshot_armed = 1;
+            app->snapshot_next_at = now;
+        }
+        if (now >= app->snapshot_next_at) {
+            if (yamd_recovery_write(app->recovery_dir, &app->doc, now, err, sizeof err)) {
+                app->snapshot_active = 1;
+                snprintf(app->recovery_key, sizeof app->recovery_key, "%s",
+                         app->doc.path ? app->doc.path : "");
+            } else {
+                yamd_log_write(YAMD_LOG_WARN, "recovery snapshot: %s", err);
+            }
+            app->snapshot_next_at = now + 10.0;
+        }
+    } else {
+        app->snapshot_armed = 0;
+    }
+
+    /* Timed autosave: optional (interval 0 disables), never while showing a
+     * recovered draft the user has not decided to save yet. */
+    if (app->settings.auto_save_interval > 0 &&
+        app->doc.modified && app->doc.path && !app->recovered) {
+        int interval = app->settings.auto_save_interval;
+        if (app_timer_due(&app->autosave_armed, &app->autosave_next_at, now, (double)interval)) {
+            if (yamd_file_save(&app->doc, err, sizeof err)) {
+                app_recovery_clear(app, 1);
+                app->recovered = 0;
+                snprintf(app->message, sizeof app->message, "Autosaved %.200s",
+                         yamd_file_base_name(app->doc.path));
+                yamd_log_write(YAMD_LOG_INFO, "%s", app->message);
+                yamd_app_title(app);
+            } else if (strstr(err, "changed on disk")) {
+                snprintf(app->message, sizeof app->message,
+                         "Autosave skipped: the file changed on disk");
+                yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+            } else {
+                snprintf(app->message, sizeof app->message, "Autosave failed: %.200s", err);
+                yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+            }
+        }
+    } else {
+        app->autosave_armed = 0;
     }
 }
 
@@ -489,6 +627,8 @@ static void app_apply_conflict_choice(yamd_app *app, yamd_conflict_choice choice
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return;
         }
+        app_recovery_clear(app, 1);
+        app->recovered = 0;
         snprintf(app->message, sizeof app->message, "Saved, overwriting the version on disk");
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         yamd_app_title(app);
@@ -499,6 +639,8 @@ static void app_apply_conflict_choice(yamd_app *app, yamd_conflict_choice choice
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return;
         }
+        app_recovery_clear(app, 1);
+        app->recovered = 0;
         snprintf(app->message, sizeof app->message, "Reloaded the version on disk");
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         yamd_app_title(app);
@@ -554,6 +696,9 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         if (yamd_edit_toggle_task(&app->doc, app->shell.task_toggle_at)) yamd_app_title(app);
     }
     yamd_ui_dispatch(ui, route_input, app);
+    /* After input: an edit made this frame gets its first recovery snapshot in
+     * the same frame, so a kill before the next frame still recovers it. */
+    app_file_timers(app);
     return cmd;
 }
 
@@ -569,6 +714,9 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
          * M5. */
         if (!yamd_doc_set_text(&app->doc, "", 0)) return 0;
         if (!yamd_doc_set_path(&app->doc, NULL)) return 0;
+        app_recovery_clear(app, 1);
+        app->recovered = 0;
+        app->autosave_armed = 0;
         yamd_app_title(app);
         return 1;
     case YAMD_CMD_UNDO:
@@ -594,6 +742,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                     yamd_log_write(YAMD_LOG_ERROR, "%s", err);
                     return 0;
                 }
+                app_recovery_clear(app, 1);
+                app->recovered = 0;
                 snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %s",
                          yamd_file_base_name(app->doc.path));
                 yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
@@ -612,6 +762,9 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return 0;
         }
+        app_recovery_clear(app, 1);
+        app->recovered = 0;
+        app->autosave_armed = 0;
         yamd_app_title(app);
         return 1;
     }

@@ -75,6 +75,39 @@ const char *yamd_test_mem_diff(const void *a, const void *b, size_t n) {
 
 /* ---- running ---- */
 
+/* Each case runs with its own YAMD_CONFIG pointing into a fresh temporary
+ * directory. Code that derives the recovery directory or reads user settings
+ * from the default config path therefore stays inside this case's sandbox: an
+ * unsaved draft left by one case can never reappear in the next, and no test
+ * touches the real user configuration directory. Cases that set their own
+ * settings_path (or clear it) still override this. */
+static int test_setenv(const char *name, const char *value) {
+#if defined(_WIN32)
+    return _putenv_s(name, value ? value : "") == 0;
+#else
+    if (!value) return unsetenv(name) == 0;
+    return setenv(name, value, 1) == 0;
+#endif
+}
+
+static void run_case_sandboxed(const yamd_test_case *c) {
+    char dir[512], cfg[600], old[1024];
+    const char *old_p = getenv("YAMD_CONFIG");
+    int have_dir;
+
+    if (old_p) snprintf(old, sizeof old, "%s", old_p);
+    have_dir = yamd_test_temp_dir(dir, sizeof dir) == 0;
+    if (have_dir) {
+        snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+        (void)test_setenv("YAMD_CONFIG", cfg);
+    }
+    c->fn();
+    if (have_dir) {
+        (void)test_setenv("YAMD_CONFIG", old_p ? old : NULL);
+        yamd_test_temp_cleanup(dir);
+    }
+}
+
 static int case_selected(const char *id) {
     /* A case marked "-SELFTEST" is written to fail on purpose and is started
      * only by the case that checks the framework's reporting (TC-INFRA-001).
@@ -123,7 +156,7 @@ int yamd_test_run_all(const yamd_test_suite *const *suites, int suite_count, int
             g_checks = 0;
             printf("  %s L%d %s\n", c->id, c->level, c->name);
             fflush(stdout);
-            c->fn();
+            run_case_sandboxed(c);
             run_cases++;
             total_checks += g_checks;
             if (g_case_failures) {

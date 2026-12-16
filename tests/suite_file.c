@@ -1199,6 +1199,258 @@ static void case_external_conflict(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- recovery snapshots and timed autosave (TC-FILE-008/009) ---- */
+
+static int file_snapshot_text(const char *recovery_dir, const char *path, char *out,
+                              size_t out_cap) {
+    yamd_recovery_snapshot snap;
+    if (!yamd_recovery_find(recovery_dir, path, &snap)) return 0;
+    snprintf(out, out_cap, "%s", snap.text ? snap.text : "");
+    yamd_recovery_snapshot_free(&snap);
+    return 1;
+}
+
+/* TC-FILE-008: unsaved edits go into a recovery snapshot (immediately on the
+ * first dirty frame and refreshed every 10 seconds), a forced child kill leaves
+ * the user's file untouched, and a fresh start recovers the snapshot, marks it
+ * recovered, and clears it once the user saves. Drafts with no path recover too. */
+static void case_recovery_snapshot(void) {
+    char dir[512], cfg[600], path[600], recdir[700], err[256];
+    char snap_text[512];
+    yamd_app app;
+    yamd_ui *ui;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(path, sizeof path, "%s/draft.md", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    YAMD_CHECK_INT(yamd_recovery_dir_from_config(cfg, recdir, sizeof recdir), 1);
+    YAMD_CHECK(strstr(recdir, "recovery") != NULL);
+    file_write_text(path, "one\r\ntwo\r\n");
+
+    yamd_fixture_clock_install();
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    YAMD_CHECK_INT(app.doc.eol, YAMD_EOL_CRLF);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        file_frame(&app, ui); /* clean: no snapshot yet */
+        YAMD_CHECK_FALSE(yamd_recovery_find(recdir, path, &(yamd_recovery_snapshot){0}));
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, "A", 1));
+        file_frame(&app, ui); /* first dirty frame writes at once */
+        YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+        YAMD_CHECK_STR(snap_text, "one\r\ntwo\r\nA");
+        /* More edits inside the 10 s window are not snapshotted yet. */
+        YAMD_CHECK(yamd_doc_insert(&app.doc, "B", 1));
+        yamd_fixture_clock_advance(5.0);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+        YAMD_CHECK_STR(snap_text, "one\r\ntwo\r\nA");
+        /* Crossing the 10 s boundary refreshes it with the latest buffer. */
+        yamd_fixture_clock_advance(5.1);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+        YAMD_CHECK_STR(snap_text, "one\r\ntwo\r\nAB");
+    }
+    yamd_app_free(&app);
+    if (ui) yamd_ui_destroy(ui);
+    yamd_fixture_clock_uninstall();
+
+    /* Real forced termination: the child writes the snapshot via its frame and
+     * dies with _exit(77). The user's file stays as it was on disk. */
+    snprintf(path, sizeof path, "%s/crash.md", dir);
+    file_write_text(path, "base\n");
+    {
+        const char *argv[5];
+        int rc;
+        argv[0] = YAMD_RECOVERY_CRASH_PATH;
+        argv[1] = cfg;
+        argv[2] = path;
+        argv[3] = " RECOVERED";
+        argv[4] = NULL;
+        rc = yamd_test_run_process(argv, NULL, 0);
+        YAMD_CHECK_INT(rc, 77);
+    }
+    YAMD_CHECK(file_has_text(path, "base\n"));
+    YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+    YAMD_CHECK_STR(snap_text, "base\n RECOVERED");
+
+    /* Fresh start finds the snapshot for the same path and opens it as a
+     * recovered, modified document; the title says so and the disk is still
+     * untouched until the user saves. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "base\n RECOVERED");
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_INT(app.recovered, 1);
+    YAMD_CHECK(strstr(app.message, "Recovered") != NULL);
+    YAMD_CHECK(strstr(yamd_app_title(&app), "(Recovered)") != NULL);
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
+    YAMD_CHECK(file_has_text(path, "base\n"));
+    ui = yamd_ui_create(800, 600, 1.0f);
+    if (ui) {
+        file_frame(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "base\n RECOVERED");
+    }
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_INT(app.recovered, 0);
+    YAMD_CHECK(strstr(yamd_app_title(&app), "(Recovered)") == NULL);
+    YAMD_CHECK(file_has_text(path, "base\n RECOVERED"));
+    YAMD_CHECK_FALSE(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+    yamd_app_free(&app);
+    if (ui) yamd_ui_destroy(ui);
+
+    /* An untitled draft with no CLI path is recovered when starting empty
+     * (in its own config/recovery directory, so no other draft is in scan). */
+    {
+        char udir[512], untitled_cfg[600], urecdir[700];
+        YAMD_CHECK_INT(yamd_test_temp_dir(udir, sizeof udir), 0);
+        snprintf(untitled_cfg, sizeof untitled_cfg, "%s/config.jsonc", udir);
+        file_write_text(untitled_cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+        YAMD_CHECK_INT(yamd_recovery_dir_from_config(untitled_cfg, urecdir, sizeof urecdir), 1);
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", untitled_cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+        ui = yamd_ui_create(800, 600, 1.0f);
+        if (ui) {
+            file_frame(&app, ui);
+            YAMD_CHECK(yamd_doc_insert(&app.doc, "untitled draft", 14));
+            file_frame(&app, ui);
+            YAMD_CHECK(file_snapshot_text(urecdir, "", snap_text, sizeof snap_text));
+            YAMD_CHECK_STR(snap_text, "untitled draft");
+        }
+        yamd_app_free(&app);
+        if (ui) yamd_ui_destroy(ui);
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", untitled_cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "untitled draft");
+        YAMD_CHECK(app.doc.path == NULL);
+        YAMD_CHECK_INT(app.recovered, 1);
+        YAMD_CHECK(strstr(yamd_app_title(&app), "Untitled (Recovered)") != NULL);
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(udir);
+    }
+
+    (void)err;
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-009: timed autosave writes the open file when the configured
+ * interval elapses, resets for the next dirty period, clears the recovery
+ * snapshot on success, never overwrites an externally changed file, and an
+ * interval of 0 disables it. The clock is advanced by hand. */
+static void case_autosave_interval(void) {
+    char dir[512], cfg[600], path[600], recdir[700], snap_text[512];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings defaults;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    yamd_settings_defaults(&defaults);
+    YAMD_CHECK_INT(defaults.auto_save_interval, 300);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 4\n}\n");
+    YAMD_CHECK_INT(yamd_recovery_dir_from_config(cfg, recdir, sizeof recdir), 1);
+    snprintf(path, sizeof path, "%s/autosave.md", dir);
+    file_write_text(path, "base\n");
+
+    yamd_fixture_clock_install();
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    YAMD_CHECK_INT(app.settings.auto_save_interval, 4);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        file_frame(&app, ui); /* clean at t = 0 */
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, " EDIT", 5));
+        file_frame(&app, ui); /* dirty at t = 0: snapshot now, autosave at t = 4 */
+        YAMD_CHECK_INT(app.doc.modified, 1);
+        YAMD_CHECK(file_has_text(path, "base\n"));
+        YAMD_CHECK(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+        YAMD_CHECK_STR(snap_text, "base\n EDIT");
+
+        yamd_fixture_clock_advance(3.9);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, "base\n")); /* interval not reached */
+        YAMD_CHECK_INT(app.doc.modified, 1);
+
+        yamd_fixture_clock_advance(0.2);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, "base\n EDIT"));
+        YAMD_CHECK_INT(app.doc.modified, 0);
+        YAMD_CHECK(strstr(app.message, "Autosaved") != NULL);
+        YAMD_CHECK(strstr(yamd_app_title(&app), " *") == NULL);
+        YAMD_CHECK_FALSE(file_snapshot_text(recdir, path, snap_text, sizeof snap_text));
+
+        /* A clean stretch resets the schedule; the next dirty period waits the
+         * full interval again. */
+        yamd_fixture_clock_advance(2.0);
+        file_frame(&app, ui);
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, "2", 1));
+        file_frame(&app, ui);
+        yamd_fixture_clock_advance(3.9);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, "base\n EDIT"));
+        yamd_fixture_clock_advance(0.2);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, "base\n EDIT2"));
+        YAMD_CHECK_INT(app.doc.modified, 0);
+
+        /* Autosave must not overwrite an externally changed file: it skips,
+         * keeps the edits modified and does not pop the conflict dialog. */
+        yamd_doc_to_end(&app.doc);
+        YAMD_CHECK(yamd_doc_insert(&app.doc, "3", 1));
+        file_frame(&app, ui);
+        file_write_text(path, "EXTERNAL\n");
+        yamd_fixture_clock_advance(4.1);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, "EXTERNAL\n"));
+        YAMD_CHECK_INT(app.doc.modified, 1);
+        YAMD_CHECK_FALSE(app.shell.conflict_open);
+        YAMD_CHECK(strstr(app.message, "changed on disk") != NULL ||
+                       strstr(app.message, "Autosave") != NULL);
+    }
+    yamd_app_free(&app);
+    if (ui) yamd_ui_destroy(ui);
+
+    /* Setting the interval to 0 disables timed autosave entirely. */
+    {
+        char cfg0[600], path0[600];
+        snprintf(cfg0, sizeof cfg0, "%s/off.jsonc", dir);
+        file_write_text(cfg0, "{\n  \"auto_save_interval\": 0\n}\n");
+        snprintf(path0, sizeof path0, "%s/off.md", dir);
+        file_write_text(path0, "base\n");
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg0);
+        YAMD_CHECK_INT(yamd_app_start(&app, path0), 1);
+        YAMD_CHECK_INT(app.settings.auto_save_interval, 0);
+        ui = yamd_ui_create(800, 600, 1.0f);
+        if (ui) {
+            file_frame(&app, ui);
+            yamd_doc_to_end(&app.doc);
+            YAMD_CHECK(yamd_doc_insert(&app.doc, "X", 1));
+            file_frame(&app, ui);
+            yamd_fixture_clock_advance(1000.0);
+            file_frame(&app, ui);
+            YAMD_CHECK(file_has_text(path0, "base\n"));
+            YAMD_CHECK_INT(app.doc.modified, 1);
+        }
+        yamd_app_free(&app);
+        if (ui) yamd_ui_destroy(ui);
+    }
+    yamd_fixture_clock_uninstall();
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -1218,6 +1470,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-005", "磁盘写满：写临时文件失败后不留残片，原文件不变", 1, case_disk_full },
     { "TC-FILE-006", "外部修改（无冲突）：2 秒内自动重新载入并提示，有未保存修改时不重载", 5, case_external_autoreload },
     { "TC-FILE-007", "外部修改（有冲突）：保存弹出三个选择，选择前文件不变，三种选择各自生效", 5, case_external_conflict },
+    { "TC-FILE-008", "恢复快照：未保存修改立即写快照并每 10 秒刷新，强杀子进程后重新启动恢复内容并可保存", 5, case_recovery_snapshot },
+    { "TC-FILE-009", "定时自动保存：配置间隔到期写入文件、清除快照、不覆盖外部修改、间隔 0 关闭", 3, case_autosave_interval },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

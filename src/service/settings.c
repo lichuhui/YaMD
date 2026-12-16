@@ -25,6 +25,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     memset(settings, 0, sizeof *settings);
     settings->remote_images = 1;
     settings->cache_dir[0] = '\0';
+    settings->auto_save_interval = 300;
 }
 
 int yamd_settings_default_path(char *out, size_t cap) {
@@ -401,6 +402,24 @@ static int sj_bool(settings_json *j, int *value) {
     return 0;
 }
 
+static int sj_int(settings_json *j, int *value) {
+    long v = 0;
+    int any = 0, neg = 0;
+    sj_skip(j);
+    if (j->at < j->len && j->s[j->at] == '-') {
+        neg = 1;
+        j->at++;
+    }
+    while (j->at < j->len && isdigit((unsigned char)j->s[j->at])) {
+        if (v < 100000000L) v = v * 10 + (j->s[j->at] - '0');
+        j->at++;
+        any = 1;
+    }
+    if (!any) return 0;
+    *value = (int)(neg ? -v : v);
+    return 1;
+}
+
 /* ---- load and save ---- */
 
 static unsigned char *settings_read_file(const char *path, size_t *len_out) {
@@ -483,6 +502,10 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (raw_len > 0 && !settings_expand_path(raw, base_dir, parsed.cache_dir,
                                                       sizeof parsed.cache_dir))
                 goto fail;
+        } else if (strcmp(key, "auto_save_interval") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            parsed.auto_save_interval = value >= 0 ? value : 300;
         } else {
             if (!sj_skip_value(&j)) goto fail;
         }
@@ -589,6 +612,7 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     ok = fputs("{\n", f) >= 0;
     if (ok) ok = fputs("  \"remote_images\": ", f) >= 0;
     if (ok) ok = fputs(settings->remote_images ? "true,\n" : "false,\n", f) >= 0;
+    if (ok) ok = fprintf(f, "  \"auto_save_interval\": %d,\n", settings->auto_save_interval) > 0;
     if (ok) ok = fputs("  \"image_cache_dir\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->cache_dir);
     if (ok) ok = fputs("\n}\n", f) >= 0;
