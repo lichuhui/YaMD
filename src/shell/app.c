@@ -7,6 +7,7 @@
 #include "service/file.h"
 #include "service/image.h"
 #include "service/session.h"
+#include "service/workspace.h"
 #include "support/clock.h"
 #include "support/log.h"
 
@@ -89,6 +90,8 @@ void yamd_app_init(yamd_app *app) {
     app->tabs[0].id = 1;
     yamd_doc_init(&app->tabs[0].doc);
     app->close_pending_tab = -1;
+    yamd_workspace_init(&app->workspace);
+    app->jump_pending = 0;
     /* Window and sidebar defaults until a session supplies saved state. */
     app->window.valid = 1;
     app->window.x = 0;
@@ -134,6 +137,7 @@ void yamd_app_free(yamd_app *app) {
     yamd_face_free(app->view_face);
     app->view_fonts = NULL;
     app->view_face = NULL;
+    yamd_workspace_free(&app->workspace);
     for (i = 0; i < app->tab_count && i < YAMD_APP_MAX_TABS; i++)
         yamd_doc_free(&app->tabs[i].doc);
     yamd_doc_free(&app->doc);
@@ -1386,6 +1390,94 @@ static void app_apply_conflict_choice(yamd_app *app, yamd_conflict_choice choice
     }
 }
 
+/* The folder of the active document, kept in sync with the workspace. The
+ * tree is scanned only while a file panel is visible (or on its first show),
+ * so an app with the sidebar hidden never touches the file system here. */
+/* Is `dir` the workspace root or a folder under it? Opening a file that the
+ * tree already shows keeps the root, so clicking a nested file does not move
+ * the tree out from under the user; a file outside the root loads its folder
+ * (FR-FILE-002). */
+static int app_dir_within_root(const char *dir, const char *root) {
+    size_t n;
+    int i;
+    if (!dir || !root || !root[0] || !dir[0]) return 0;
+    n = strlen(root);
+    while (n > 1 && (root[n - 1] == '/' || root[n - 1] == '\\')) n--;
+    if (dir[n] != '\0' && dir[n] != '/' && dir[n] != '\\') return 0;
+    for (i = 0; i < (int)n; i++) {
+        int a = (unsigned char)dir[i], b = (unsigned char)root[i];
+        if (a == '\\' || a == '/') a = '/';
+        if (b == '\\' || b == '/') b = '/';
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static void app_workspace_tick(yamd_app *app) {
+    char root[YAMD_WORKSPACE_PATH_MAX];
+    double now = yamd_clock_now();
+    int panel_files;
+
+    if (app->doc.path &&
+        yamd_workspace_root_from_document(app->doc.path, root, sizeof root)) {
+        int keep = app->workspace.root[0] && app_dir_within_root(root, app->workspace.root);
+        if (!keep && strcmp(root, app->workspace.root) != 0) {
+            yamd_workspace_set_root(&app->workspace, root);
+            app->workspace_check_armed = 0;
+        }
+    }
+    panel_files = app->sidebar.visible &&
+                  (app->sidebar.panel == YAMD_SIDEBAR_FILES ||
+                   app->sidebar.panel == YAMD_SIDEBAR_TREE);
+    if (!panel_files) {
+        app->workspace_check_armed = 0;
+        return;
+    }
+    if (!app->workspace_check_armed) {
+        if (!app->workspace.scanned) (void)yamd_workspace_refresh(&app->workspace);
+        app->workspace_check_armed = 1;
+        app->workspace_check_at = now + 2.0;
+        return;
+    }
+    if (now >= app->workspace_check_at) {
+        app->workspace_check_at = now + 2.0;
+        (void)yamd_workspace_refresh(&app->workspace);
+    }
+}
+
+/* Scrolls the active view so `offset`'s block/line is at the top. Returns 1
+ * when the view could scroll now, 0 when it needs a paint first (a newly
+ * opened tab has no height index yet; the jump is retried on the next frame). */
+static int app_try_jump_scroll(yamd_app *app, size_t offset) {
+    if (!app) return 0;
+    if (offset > app->doc.len) offset = app->doc.len;
+    if (app->shell.render) {
+        (void)yamd_doc_view_sync(&app->shell.view, &app->doc);
+        return yamd_doc_view_scroll_to_offset(&app->shell.view, offset) == 0;
+    }
+    (void)yamd_editor_scroll_to_offset(&app->shell.editor, &app->doc, offset);
+    return 1;
+}
+
+/* Moves the caret and brings the target to the top of the view (outline and
+ * search-result jumps). A newly opened tab retries the scroll after its first
+ * paint. */
+static void app_apply_jump(yamd_app *app, size_t offset) {
+    if (!app) return;
+    if (offset > app->doc.len) offset = app->doc.len;
+    app->doc.caret = offset;
+    app->doc.anchor = offset;
+    app->shell.view.goal_valid = 0;
+    if (app_try_jump_scroll(app, offset)) {
+        app->jump_pending = 0;
+    } else {
+        app->jump_pending = 1;
+        app->jump_offset = offset;
+    }
+}
+
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_frame frame;
     yamd_shell_command cmd;
@@ -1394,6 +1486,10 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     int i, ntabs;
 
     app_poll_external(app);
+    if (app->jump_pending) {
+        if (app_try_jump_scroll(app, app->jump_offset)) app->jump_pending = 0;
+    }
+    app_workspace_tick(app);
     app->ui = ui;
     ntabs = app->tab_count;
     if (ntabs < 1) ntabs = 1;
@@ -1420,6 +1516,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         sb.panel = app->sidebar.panel;
         sb.ratio = &app->sidebar.ratio;
         frame.sidebar = &sb;
+        frame.workspace = &app->workspace;
+        frame.active_tab_id =
+            (app->active_tab >= 0 && app->active_tab < app->tab_count)
+                ? app->tabs[app->active_tab].id
+                : 0;
         cmd = yamd_shell_build(&app->shell, ui, &frame);
     }
     if (app->shell.conflict_choice != YAMD_CONFLICT_NONE) {
@@ -1460,6 +1561,31 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             app->sidebar.panel = panel;
             app->sidebar.visible = 1;
         }
+    }
+    /* A file chosen in the file list/tree, or a search result: open or switch
+     * to its tab and, for a search match, place the caret and scroll there. */
+    if (app->shell.file_open_pending) {
+        char path[1024];
+        size_t offset = app->shell.file_open_offset;
+        int has_offset = app->shell.file_open_has_offset;
+        snprintf(path, sizeof path, "%s", app->shell.file_open_path);
+        app->shell.file_open_pending = 0;
+        app->shell.file_open_has_offset = 0;
+        if (path[0]) {
+            int same = app->doc.path && strcmp(app->doc.path, path) == 0;
+            if (!same) {
+                if (!yamd_app_open(app, path)) {
+                    yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+                }
+            }
+            if (has_offset && app->doc.path && strcmp(app->doc.path, path) == 0)
+                app_apply_jump(app, offset);
+        }
+    }
+    if (app->shell.outline_jump_pending) {
+        size_t offset = app->shell.outline_jump_offset;
+        app->shell.outline_jump_pending = 0;
+        app_apply_jump(app, offset);
     }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies

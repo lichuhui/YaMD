@@ -270,6 +270,10 @@ void yamd_doc_view_reveal(yamd_doc_view *view);
 /* Scrolls by `dy` points (positive is down), clamped to the document. */
 int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy);
 int yamd_doc_view_scroll_to(yamd_doc_view *view, double y);
+/* Scrolls so the block holding `offset` starts at the top of the viewport.
+ * Returns -1 before the index exists (the caller retries after the next
+ * paint). Used by outline and search-result jumps. */
+int yamd_doc_view_scroll_to_offset(yamd_doc_view *view, size_t offset);
 
 double yamd_doc_view_scroll_y(const yamd_doc_view *view);
 double yamd_doc_view_total_height(const yamd_doc_view *view);

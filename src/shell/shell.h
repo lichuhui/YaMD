@@ -65,6 +65,10 @@ typedef struct yamd_shell_tab {
     int dirty;
 } yamd_shell_tab;
 
+struct yamd_workspace;
+struct yamd_outline_cache;
+struct yamd_search_panel;
+
 typedef struct yamd_shell {
     yamd_editor_view editor;
     /* The document laid out and painted, not its source. It paints into the
@@ -137,6 +141,21 @@ typedef struct yamd_shell {
     int sidebar_panel;
     int sidebar_panel_request;
     float sidebar_ratio_fallback; /* used when the frame borrows no ratio */
+    /* Sidebar panel state: the cached outline of the active document, the
+     * search box/options/results, and the requests they hand to the app after
+     * the frame (open a file from a tree/list/search result, jump to a heading
+     * from the outline). */
+    struct yamd_outline_cache *outline_cache;
+    struct yamd_search_panel *search_panel;
+    int outline_count;
+    int search_files;
+    int search_matches;
+    int outline_jump_pending;
+    size_t outline_jump_offset;
+    int file_open_pending;
+    char file_open_path[1024];
+    size_t file_open_offset;
+    int file_open_has_offset;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {
@@ -147,6 +166,8 @@ typedef struct yamd_shell_frame {
     int tab_count;
     int active_tab;
     const yamd_shell_sidebar *sidebar; /* NULL: no sidebar this frame */
+    struct yamd_workspace *workspace; /* open folder for the file panels */
+    unsigned active_tab_id;           /* stable id of the active tab, for caches */
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);

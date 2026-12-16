@@ -10,6 +10,7 @@
 #include "core/font_file.h"
 #include "service/session.h"
 #include "service/settings.h"
+#include "service/workspace.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
 
@@ -92,6 +93,14 @@ typedef struct yamd_app {
     double session_due_at;
     int session_seen;
     int session_dirty;
+    /* Open folder for the sidebar panels (docs/04 §4.4.8), refreshed every
+     * two seconds while a file panel is visible; files opened from a panel or
+     * result and a jump waiting for the next paint. */
+    yamd_workspace workspace;
+    double workspace_check_at;
+    int workspace_check_armed;
+    int jump_pending;
+    size_t jump_offset;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);

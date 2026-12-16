@@ -1,13 +1,17 @@
 #include "shell/shell.h"
 #include "service/image.h"
+#include "service/search.h"
+#include "service/workspace.h"
 #include "core/cmd.h"
 #include "core/md.h"
+#include "core/model.h"
 #include "core/text_util.h"
 
 #include <cui/cui.h>
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* CUI's component macros take the options as a variadic `...`, and its
@@ -22,6 +26,11 @@
  * option is present the macro is kept, because it is then a plain variadic call
  * and not the extension. The convention is worth keeping: a CUI upgrade that
  * adds an option to one of these calls should keep using the _ex form. */
+
+struct yamd_outline_cache;
+struct yamd_search_panel;
+static void shell_outline_free(yamd_shell *shell);
+static void shell_search_panel_free(yamd_shell *shell);
 
 /* The caret, drawn into the pixels the blocks were painted into. Two points
  * wide at the run's height, in the text colour: a shape the theme decides the
@@ -54,6 +63,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->tab_move_to = -1;
     shell->sidebar_panel_request = -1;
     shell->sidebar_ratio_fallback = 0.25f;
+    shell->outline_cache = NULL;
+    shell->search_panel = NULL;
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -66,6 +77,8 @@ void yamd_shell_init(yamd_shell *shell) {
 
 void yamd_shell_free(yamd_shell *shell) {
     if (!shell) return;
+    shell_outline_free(shell);
+    shell_search_panel_free(shell);
     /* The view holds a picture in the context it last painted into, so it has
      * to go before the window's context does. */
     yamd_doc_view_free(&shell->view);
@@ -393,19 +406,516 @@ static void build_conflict_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
-/* The sidebar's four panels, in the order the nav strip shows them; the
- * panel bodies themselves belong to the workspace loops (file list/tree,
- * outline and search) and stay empty for now. */
+/* The sidebar's four panels, in the order the nav strip shows them. */
 static const char *const k_sidebar_titles[4] = {
     "Outline", "File list", "File tree", "Search"
 };
 
-/* The sidebar surface itself: one column with the panel nav on top and the
- * selected panel's title below a hairline. It fills the pane the split or the
- * overlay gives it and catches clicks in its own rectangle (the opaque overlay
- * does; the split pane does so when the box is drawn with a background). */
+/* ---- outline cache ------------------------------------------------------- */
+
+typedef struct yamd_outline_item {
+    int level;          /* 1..6 */
+    size_t offset;      /* source offset to put the caret on and scroll to */
+    char *title;        /* malloc'd visible heading text */
+} yamd_outline_item;
+
+typedef struct yamd_outline_cache {
+    int valid;
+    unsigned tab_id;
+    unsigned revision;
+    const void *md;
+    yamd_outline_item *items;
+    int count;
+    int cap;
+} yamd_outline_cache;
+
+static void outline_cache_clear(yamd_outline_cache *c) {
+    int i;
+    if (!c) return;
+    for (i = 0; i < c->count; i++) free(c->items[i].title);
+    free(c->items);
+    memset(c, 0, sizeof *c);
+}
+
+static void shell_outline_free(yamd_shell *shell) {
+    if (!shell || !shell->outline_cache) return;
+    outline_cache_clear(shell->outline_cache);
+    free(shell->outline_cache);
+    shell->outline_cache = NULL;
+}
+
+static void outline_cache_add(yamd_outline_cache *c, int level, size_t offset, char *title) {
+    if (!title) return;
+    if (c->count >= c->cap) {
+        int nc = c->cap ? c->cap * 2 : 16;
+        yamd_outline_item *ni = (yamd_outline_item *)realloc(c->items, sizeof *ni * (size_t)nc);
+        if (!ni) {
+            free(title);
+            return;
+        }
+        c->items = ni;
+        c->cap = nc;
+    }
+    c->items[c->count].level = level;
+    c->items[c->count].offset = offset;
+    c->items[c->count].title = title;
+    c->count++;
+}
+
+/* The visible text of a heading: the decoded TEXT atoms of its block (marks
+ * like the leading hashes and emphasis delimiters are left out). */
+static char *outline_heading_title(yamd_md_document *md, yamd_md_node *node) {
+    yamd_atoms atoms;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int i;
+
+    yamd_md_ensure_inlines(md, node);
+    yamd_atoms_init(&atoms);
+    if (yamd_model_block(md, node, &atoms) == 0) {
+        for (i = 0; i < atoms.count; i++) {
+            const yamd_atom *a = &atoms.items[i];
+            if (a->kind != YAMD_ATOM_TEXT || !a->text || a->text_len == 0) continue;
+            if (len + a->text_len + 1 > cap) {
+                size_t nc = cap ? cap * 2 : 32;
+                char *nb;
+                while (nc < len + a->text_len + 1) nc *= 2;
+                nb = (char *)realloc(buf, nc);
+                if (!nb) break;
+                buf = nb;
+                cap = nc;
+            }
+            memcpy(buf + len, a->text, a->text_len);
+            len += a->text_len;
+        }
+    }
+    yamd_atoms_free(&atoms);
+    if (!buf) {
+        buf = (char *)malloc(1);
+        if (!buf) return NULL;
+        len = 0;
+    }
+    buf[len] = '\0';
+    while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t' || buf[len - 1] == '\r'))
+        buf[--len] = '\0';
+    if (len == 0) {
+        const char *fallback = "(heading)";
+        char *fb = (char *)malloc(strlen(fallback) + 1);
+        free(buf);
+        if (!fb) return NULL;
+        memcpy(fb, fallback, strlen(fallback) + 1);
+        return fb;
+    }
+    return buf;
+}
+
+static void outline_collect(yamd_outline_cache *c, yamd_md_document *md, yamd_md_node *node) {
+    if (!node) return;
+    if (node->type == YAMD_MD_HEADING) {
+        size_t off = node->start;
+        char *title;
+        if (node->content_start > node->start && node->content_start <= node->end)
+            off = node->content_start;
+        title = outline_heading_title(md, node);
+        outline_cache_add(c, node->level, off, title);
+        return;
+    }
+    if (node->type == YAMD_MD_BLOCK_QUOTE || node->type == YAMD_MD_LIST ||
+        node->type == YAMD_MD_ITEM || node->type == YAMD_MD_FOOTNOTE_DEF) {
+        yamd_md_node *ch;
+        for (ch = node->first_child; ch; ch = ch->next) outline_collect(c, md, ch);
+    }
+}
+
+/* Rebuilds the cached outline when the document, tab or parse changed. */
+static void ensure_outline(yamd_shell *shell, const yamd_shell_frame *frame) {
+    yamd_outline_cache *c = shell->outline_cache;
+    if (!c) {
+        c = (yamd_outline_cache *)calloc(1, sizeof *c);
+        if (!c) {
+            shell->outline_count = 0;
+            return;
+        }
+        shell->outline_cache = c;
+    }
+    if (c->valid && c->tab_id == frame->active_tab_id && c->revision == frame->doc->revision &&
+        c->md == (const void *)shell->view.md &&
+        shell->view.source_revision == frame->doc->revision) {
+        shell->outline_count = c->count;
+        return;
+    }
+    outline_cache_clear(c);
+    c->valid = 1;
+    c->tab_id = frame->active_tab_id;
+    c->revision = frame->doc->revision;
+    c->md = (const void *)shell->view.md;
+    if (shell->view.md && shell->view.source_revision == frame->doc->revision) {
+        yamd_md_document *md = shell->view.md;
+        int blocks = yamd_md_block_count(md), i;
+        for (i = 0; i < blocks; i++) {
+            size_t s = 0, e = 0;
+            yamd_md_node *node = yamd_md_block_at(md, i, &s, &e);
+            if (node) outline_collect(c, md, node);
+        }
+    }
+    shell->outline_count = c->count;
+}
+
+/* ---- search panel state -------------------------------------------------- */
+
+typedef struct yamd_search_panel {
+    char query[256];
+    int case_sensitive;
+    int whole_word;
+    char root[1024];
+    yamd_search_results results;
+    int have_root;
+} yamd_search_panel;
+
+static void shell_search_panel_free(yamd_shell *shell) {
+    if (!shell || !shell->search_panel) return;
+    yamd_search_results_free(&shell->search_panel->results);
+    free(shell->search_panel);
+    shell->search_panel = NULL;
+}
+
+static yamd_search_panel *shell_search_panel_get(yamd_shell *shell) {
+    if (!shell->search_panel) {
+        yamd_search_panel *sp = (yamd_search_panel *)calloc(1, sizeof *sp);
+        if (!sp) return NULL;
+        yamd_search_results_init(&sp->results);
+        shell->search_panel = sp;
+    }
+    return shell->search_panel;
+}
+
+static void search_panel_run(yamd_shell *shell, yamd_search_panel *sp, const char *root) {
+    yamd_search_results_free(&sp->results);
+    snprintf(sp->root, sizeof sp->root, "%s", root ? root : "");
+    sp->have_root = 1;
+    if (sp->root[0] && sp->query[0])
+        (void)yamd_search_run(sp->root, sp->query, sp->case_sensitive, sp->whole_word,
+                              &sp->results);
+    shell->search_files = sp->results.file_count;
+    shell->search_matches = sp->results.total;
+}
+
+/* ---- sidebar panel rendering --------------------------------------------- */
+
+/* CUI text/label controls stop showing a string at "##" (the hidden key marker
+ * used by tabs and ids); user content such as Markdown line snippets can
+ * contain it, so display copies collapse "##" to "#". */
+static void display_sanitize(const char *src, char *out, size_t cap) {
+    size_t i = 0, o = 0;
+    if (!out || cap == 0) return;
+    if (!src) src = "";
+    while (src[i] && o + 1 < cap) {
+        if (src[i] == '#' && src[i + 1] == '#') {
+            i++;
+            continue;
+        }
+        out[o++] = src[i++];
+        if (o + 4 >= cap) break;
+    }
+    out[o] = '\0';
+}
+
+static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_outline_cache *c;
+    cui_box body;
+    int active = -1, i;
+
+    ensure_outline(shell, frame);
+    c = shell->outline_cache;
+    if (!c || c->count == 0) {
+        cui_muted(ctx, "No headings");
+        return;
+    }
+    for (i = 0; i < c->count; i++)
+        if (c->items[i].offset <= frame->doc->caret) active = i;
+
+    memset(&body, 0, sizeof body);
+    body.id = "sidebar-body";
+    body.width = CUI_FILL;
+    body.height = CUI_FILL;
+    body.scroll_y = true;
+    body.clip = true;
+    body.gap = 0;
+    body.pad_y = 2;
+    cui_box_begin(ctx, &body);
+    for (i = 0; i < c->count; i++) {
+        yamd_outline_item *item = &c->items[i];
+        char shown[260], label[320];
+        cui_box rowbox;
+        cui_nav_opts opts;
+        const char *title = item->title ? item->title : "";
+        display_sanitize(title, shown, sizeof shown);
+        if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(heading)");
+        snprintf(label, sizeof label, "%s##o%d", shown, i);
+        memset(&rowbox, 0, sizeof rowbox);
+        rowbox.dir = CUI_COLUMN;
+        rowbox.width = CUI_FILL;
+        rowbox.gap = 0;
+        rowbox.pad_left = (float)(item->level > 1 ? (item->level - 1) * 12 : 0);
+        cui_box_begin(ctx, &rowbox);
+        memset(&opts, 0, sizeof opts);
+        opts.group = "outline";
+        opts.selected = i == active;
+        if (cui_nav_item_ex(ctx, label, &opts)) {
+            shell->outline_jump_pending = 1;
+            shell->outline_jump_offset = item->offset;
+        }
+        cui_box_end(ctx);
+    }
+    cui_box_end(ctx);
+}
+
+static int build_tree_row(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws, int idx,
+                          const char *active_path) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_ws_entry *entry = &ws->entries[idx];
+    char shown[240], label[1400];
+    cui_tree_opts to;
+    bool open = entry->expanded != 0;
+    bool was = open;
+    bool body;
+    int end;
+
+    snprintf(shown, sizeof shown, "%.200s", entry->name ? entry->name : "");
+    display_sanitize(shown, label, sizeof label);
+    {
+        char key[1200];
+        display_sanitize(entry->rel ? entry->rel : "", key, sizeof key);
+        {
+            size_t used = strlen(label);
+            snprintf(label + used, sizeof label - used, "##t%s", key);
+        }
+    }
+    memset(&to, 0, sizeof to);
+    to.leaf = entry->is_dir ? false : true;
+    to.selected = (!entry->is_dir && active_path && active_path[0] &&
+                   strcmp(entry->path, active_path) == 0);
+    body = cui_tree_begin(ctx, label, &open, &to);
+    if ((int)open != (int)was) {
+        entry->expanded = open ? 1 : 0;
+        yamd_workspace_set_expanded(ws, entry->rel, entry->expanded);
+    }
+    if (cui_tree_clicked(ctx) && !entry->is_dir) {
+        shell->file_open_pending = 1;
+        snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", entry->path);
+        shell->file_open_offset = 0;
+        shell->file_open_has_offset = 0;
+    }
+    end = entry->subtree_end;
+    if (body) {
+        int i = idx + 1;
+        while (i < end && i < ws->count) {
+            int next = build_tree_row(shell, ui, ws, i, active_path);
+            i = next > i ? next : i + 1;
+        }
+        cui_tree_end(ctx);
+    }
+    return end > idx ? end : idx + 1;
+}
+
+static void build_file_controls(yamd_ui *ui, yamd_workspace *ws) {
+    static const char *const k_sort_labels[4] = { "Natural", "Name", "Modified", "Created" };
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    int sort_idx = (int)ws->sort;
+    cui_select_opts so;
+    cui_input_opts io;
+    cui_box row;
+    bool v;
+    int ev;
+
+    memset(&so, 0, sizeof so);
+    so.width = CUI_FILL;
+    if (cui_select_ex(ctx, "sidebar-sort", k_sort_labels, 4, &sort_idx, &so)) {
+        yamd_workspace_set_sort(ws, (yamd_ws_sort)sort_idx);
+        (void)yamd_workspace_refresh(ws);
+    }
+    memset(&io, 0, sizeof io);
+    io.placeholder = "Filter";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    io.clearable = true;
+    ev = cui_input_ex(ctx, "sidebar-filter", ws->filter, sizeof ws->filter, &io);
+    if (ev & CUI_CHANGED) (void)yamd_workspace_refresh(ws);
+
+    memset(&row, 0, sizeof row);
+    row.dir = CUI_ROW;
+    row.width = CUI_FILL;
+    row.gap = 8.0f;
+    row.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &row);
+    v = ws->show_hidden != 0;
+    if (cui_checkbox_ex(ctx, "Hidden", &v, NULL)) {
+        yamd_workspace_set_show_hidden(ws, v ? 1 : 0);
+        (void)yamd_workspace_refresh(ws);
+    }
+    v = ws->show_non_markdown != 0;
+    if (cui_checkbox_ex(ctx, "All files", &v, NULL)) {
+        yamd_workspace_set_show_non_markdown(ws, v ? 1 : 0);
+        (void)yamd_workspace_refresh(ws);
+    }
+    cui_box_end(ctx);
+}
+
+static void build_file_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame,
+                             int tree) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_workspace *ws = frame->workspace;
+    cui_box listbox;
+    int i, shown = 0;
+    const char *active_path = frame->doc->path;
+
+    if (!ws) {
+        cui_muted(ctx, "No folder open");
+        return;
+    }
+    build_file_controls(ui, ws);
+    if (!ws->root[0]) {
+        cui_muted(ctx, "No folder open");
+        return;
+    }
+    memset(&listbox, 0, sizeof listbox);
+    listbox.id = "sidebar-list";
+    listbox.width = CUI_FILL;
+    listbox.height = CUI_FILL;
+    listbox.gap = 2.0f;
+    listbox.scroll_y = true;
+    listbox.clip = true;
+    listbox.pad_y = 2.0f;
+    cui_box_begin(ctx, &listbox);
+    if (tree) {
+        i = 0;
+        while (i < ws->count) {
+            int next = build_tree_row(shell, ui, ws, i, active_path);
+            shown++;
+            i = next > i ? next : i + 1;
+        }
+    } else {
+        for (i = 0; i < ws->count; i++) {
+            if (ws->entries[i].depth != 0 || ws->entries[i].is_dir) continue;
+            (void)build_tree_row(shell, ui, ws, i, active_path);
+            shown++;
+        }
+    }
+    if (shown == 0) cui_muted(ctx, "No matching files");
+    cui_box_end(ctx);
+}
+
+static int search_results_clicked(yamd_shell *shell, yamd_search_file *f, yamd_search_match *m) {
+    shell->file_open_pending = 1;
+    snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", f->path);
+    shell->file_open_offset = m->offset;
+    shell->file_open_has_offset = 1;
+    return 1;
+}
+
+static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_search_panel *sp = shell_search_panel_get(shell);
+    const char *root = frame->workspace ? frame->workspace->root : "";
+    cui_input_opts io;
+    cui_box row, listbox;
+    int flags;
+    bool v;
+    int need = 0, fi, mi;
+
+    if (!sp) {
+        cui_muted(ctx, "Search is unavailable");
+        return;
+    }
+    memset(&io, 0, sizeof io);
+    io.placeholder = "Search files";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    flags = cui_search_ex(ctx, "sidebar-search", sp->query, sizeof sp->query, &io);
+    if (flags & (CUI_CHANGED | CUI_SUBMITTED)) need = 1;
+
+    memset(&row, 0, sizeof row);
+    row.dir = CUI_ROW;
+    row.width = CUI_FILL;
+    row.gap = 8.0f;
+    row.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &row);
+    v = sp->case_sensitive != 0;
+    if (cui_checkbox_ex(ctx, "Case sensitive", &v, NULL)) {
+        sp->case_sensitive = v ? 1 : 0;
+        need = 1;
+    }
+    v = sp->whole_word != 0;
+    if (cui_checkbox_ex(ctx, "Whole word", &v, NULL)) {
+        sp->whole_word = v ? 1 : 0;
+        need = 1;
+    }
+    cui_box_end(ctx);
+    if (!sp->have_root || strcmp(sp->root, root) != 0) need = 1;
+    if (need) search_panel_run(shell, sp, root);
+
+    if (!sp->query[0]) {
+        cui_muted(ctx, "Type to search files");
+        return;
+    }
+    if (sp->results.total == 0) {
+        cui_muted(ctx, sp->root[0] ? "No matches" : "No folder open");
+        return;
+    }
+    {
+        char summary[128];
+        snprintf(summary, sizeof summary, "%d matches in %d files%s", sp->results.total,
+                 sp->results.file_count, sp->results.truncated ? " (more)" : "");
+        cui_muted(ctx, summary);
+    }
+    memset(&listbox, 0, sizeof listbox);
+    listbox.id = "sidebar-list";
+    listbox.width = CUI_FILL;
+    listbox.height = CUI_FILL;
+    listbox.gap = 2.0f;
+    listbox.scroll_y = true;
+    listbox.clip = true;
+    listbox.pad_y = 2.0f;
+    cui_box_begin(ctx, &listbox);
+    for (fi = 0; fi < sp->results.file_count; fi++) {
+        yamd_search_file *f = &sp->results.files[fi];
+        char header[320];
+        display_sanitize(f->rel ? f->rel : f->path, header, sizeof header - 24);
+        {
+            size_t n = strlen(header);
+            snprintf(header + n, sizeof header - n, " (%d)", f->count);
+        }
+        cui_nav_section(ctx, header);
+        for (mi = 0; mi < f->count; mi++) {
+            yamd_search_match *m = &f->matches[mi];
+            char shown[260], label[320], sub[512];
+            cui_list_item_opts lo;
+            const char *snippet = m->line_text ? m->line_text : "";
+            display_sanitize(snippet, shown, sizeof shown);
+            if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(blank)");
+            snprintf(label, sizeof label, "%s##m%d_%d", shown, fi, mi);
+            display_sanitize(f->rel ? f->rel : f->path, sub, sizeof sub - 24);
+            {
+                size_t n = strlen(sub);
+                snprintf(sub + n, sizeof sub - n, ":%d", m->line);
+            }
+            memset(&lo, 0, sizeof lo);
+            lo.subtitle = sub;
+            if (cui_list_item_ex(ctx, label, &lo)) search_results_clicked(shell, f, m);
+        }
+    }
+    cui_box_end(ctx);
+}
+
+/* The sidebar surface itself: one column with the panel nav on top, the
+ * selected panel's title below a hairline and that panel's content filling the
+ * rest. It fills the pane the split or the overlay gives it and catches clicks
+ * in its own rectangle (the opaque overlay does; the split pane does so when the
+ * box is drawn with a background). */
 static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
-                                   const yamd_shell_sidebar *sb) {
+                                   const yamd_shell_sidebar *sb,
+                                   const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_box box;
     int panel = sb->panel, i;
@@ -432,6 +942,13 @@ static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
     }
     cui_separator(ctx);
     cui_nav_section(ctx, k_sidebar_titles[panel]);
+    switch (panel) {
+    case YAMD_SIDEBAR_OUTLINE: build_outline_panel(shell, ui, frame); break;
+    case YAMD_SIDEBAR_FILES: build_file_panel(shell, ui, frame, 0); break;
+    case YAMD_SIDEBAR_TREE: build_file_panel(shell, ui, frame, 1); break;
+    case YAMD_SIDEBAR_SEARCH: build_search_panel(shell, ui, frame); break;
+    default: break;
+    }
     cui_box_end(ctx);
 }
 
@@ -445,7 +962,8 @@ static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
  * falls back to the window, and the next frame has the real rectangle. */
 static void build_sidebar_overlay(yamd_shell *shell, yamd_ui *ui,
                                   const yamd_shell_sidebar *sb, uint32_t canvas_id,
-                                  float viewport_w, float viewport_h) {
+                                  float viewport_w, float viewport_h,
+                                  const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts opts;
     cui_split_opts split_opts;
@@ -467,7 +985,7 @@ static void build_sidebar_overlay(yamd_shell *shell, yamd_ui *ui,
     split_opts.min_second = 320.0f;
     split_opts.first_hit_opaque = true;
     cui_split_begin(ctx, "sidebar-overlay-split", ratio, &split_opts);
-    build_sidebar_contents(shell, ui, sb);
+    build_sidebar_contents(shell, ui, sb, frame);
     cui_split_next(ctx);
     /* The second pane is deliberately empty: it paints nothing and records no
      * hit, so the canvas below keeps clicks beside the sidebar. */
@@ -614,11 +1132,15 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     int show_sidebar = sb && sb->visible ? 1 : 0;
     int sidebar_overlay = show_sidebar && viewport.x < 900.0f;
     int sidebar_split = show_sidebar && !sidebar_overlay;
+    int need_outline = show_sidebar && sb && sb->panel == YAMD_SIDEBAR_OUTLINE;
 
     shell->frames_built++;
     shell->sidebar_visible = show_sidebar;
     shell->sidebar_panel = sb ? sb->panel : 0;
     shell->sidebar_panel_request = -1;
+    shell->outline_jump_pending = 0;
+    shell->file_open_pending = 0;
+    shell->file_open_has_offset = 0;
     /* The wheel goes into the queue before the canvas is built, so the route
      * sees the notch in the frame it landed in (TC-SHELL-010). */
     yamd_ui_take_wheel(ui);
@@ -628,7 +1150,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     /* The rendered view follows the document and the theme. Syncing is a
      * revision comparison, so a frame that did not edit anything does no work
      * here. */
-    if (shell->render) {
+    if (shell->render || need_outline) {
         (void)yamd_doc_view_sync(&shell->view, frame->doc);
         yamd_doc_view_set_theme(&shell->view, shell->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
         /* The caret the paint will draw, and permission to bring it into the
@@ -651,7 +1173,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         split_opts.min_first = 160.0f;
         split_opts.min_second = 320.0f;
         cui_split_begin(ctx, "sidebar-split", ratio, &split_opts);
-        build_sidebar_contents(shell, ui, sb);
+        build_sidebar_contents(shell, ui, sb, frame);
         cui_split_next(ctx);
     }
     /* Focusable with component input: the editor routes its own keys, as
@@ -704,7 +1226,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     /* The narrow sidebar overlays the canvas after the canvas (and its
      * right-click popup anchor) so it paints and hit-tests above it. */
     if (sidebar_overlay)
-        build_sidebar_overlay(shell, ui, sb, canvas_id, viewport.x, viewport.y);
+        build_sidebar_overlay(shell, ui, sb, canvas_id, viewport.x, viewport.y, frame);
     /* The accelerators have to reach CUI's key state, so the capture is told
      * which keys are not the canvas's before it takes any. */
     yamd_ui_set_key_filter(ui, shell_wants_key, shell);

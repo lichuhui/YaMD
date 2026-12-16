@@ -1133,6 +1133,11 @@ static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, si
     ls = last_ls;
     for (;;) {
         size_t lstart = 0, lend = 0, lnext = 0;
+        /* Every yamd_doc_replace may reallocate the materialized buffer, so
+         * the source pointer and the line bounds are re-read after each edit:
+         * using the old `src` below is a use-after-free (found by the 24-hour
+         * fuzz soak). Edits are bottom-up, so lines above `ls` keep their
+         * offsets and `ls`/`first_ls` stay valid as line starts. */
         src = yamd_doc_text(doc);
         len = doc->len;
         line_at(src, len, ls, &lstart, &lend, &lnext);
@@ -1145,8 +1150,6 @@ static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, si
             char numbuf[16];
             size_t dstart = item->start, dlen = 0;
             int nl;
-            src = yamd_doc_text(doc);
-            len = doc->len;
             while (dstart + dlen < len && src[dstart + dlen] >= '0' &&
                    src[dstart + dlen] <= '9')
                 dlen++;
@@ -1156,6 +1159,12 @@ static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, si
                 if (!yamd_doc_replace(doc, dstart, dstart + dlen, numbuf, (size_t)nl))
                     break;
                 changed = 1;
+                /* The number changed length: refresh src and this line's end
+                 * before the indent step reads them. */
+                src = yamd_doc_text(doc);
+                len = doc->len;
+                line_at(src, len, lstart, &lstart, &lend, &lnext);
+                (void)lnext;
             }
         }
         if (!only_blanks(src, lstart, lend)) {
@@ -1181,8 +1190,10 @@ static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, si
         }
         if (ls <= first_ls) break;
         {
-            size_t prev_end = break_before(src, ls);
-            size_t prev_ls = 0, a = 0, b = 0;
+            size_t prev_end, prev_ls = 0, a = 0, b = 0;
+            src = yamd_doc_text(doc);
+            len = doc->len;
+            prev_end = break_before(src, ls);
             line_at(src, len, prev_end, &prev_ls, &a, &b);
             (void)a;
             (void)b;

@@ -3018,6 +3018,34 @@ static void case_indent_rules(void) {
     EDIT_TAB("```c\n  int a;\n```\n", 10, 1, "```c\nint a;\n```\n", 8);
     EDIT_TAB("```c\n\tint a;\n```\n", 9, 1, "```c\nint a;\n```\n", 8);
 
+    /* Multi-line item near the materialized buffer's 64-byte capacity: the
+     * first indent replacement reallocates the buffer, and the loop keeps
+     * walking the remaining lines. Using the old source pointer here is a
+     * use-after-free (caught by the ASan fuzz soak). The continuation line is
+     * shifted by two spaces as well. */
+    {
+        char src[128], want[128];
+        size_t n = 0, k;
+        n += (size_t)snprintf(src + n, sizeof src - n, "- a\n- b\n  ");
+        for (k = 0; k < 51; k++) src[n++] = 'x';
+        src[n++] = '\n';
+        src[n] = '\0';
+        YAMD_CHECK_INT((int)n, 62); /* +1 reaches 63, > 64 after indenting */
+        {
+            size_t m = 0;
+            m += (size_t)snprintf(want + m, sizeof want - m, "- a\n  - b\n    ");
+            for (k = 0; k < 51; k++) want[m++] = 'x';
+            want[m++] = '\n';
+            want[m] = '\0';
+        }
+        EDIT_TAB(src, 6, 0, want, 8);
+        /* Shift+Tab returns to the original bytes and caret. */
+        yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 1, 0);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+        YAMD_CHECK_INT((int)app.doc.caret, 6);
+    }
+
     /* One undo step restores the document. */
     EDIT_DOC("- one\n- two\n", 8);
     yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);

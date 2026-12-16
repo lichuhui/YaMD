@@ -47,6 +47,18 @@ int yamd_editor_scroll_by(yamd_editor_view *view, double dy) {
     return view->scroll_y != before;
 }
 
+int yamd_editor_scroll_to_offset(yamd_editor_view *view, const yamd_doc *doc, size_t offset) {
+    int line = 1, col = 1;
+    float target;
+    if (!view || !doc) return -1;
+    yamd_doc_line_col(doc, offset, &line, &col);
+    if (line < 1) line = 1;
+    target = (float)(line - 1) * line_step(view);
+    view->scroll_y = clamp_scroll(view, target);
+    view->fitted = 0;
+    return 0;
+}
+
 /* The lines the canvas can show, and only those. A 10 MB source is a million
  * lines; measuring every one of them per frame is the frame budget spent on
  * text nobody is looking at (docs/01 NFR-PERF-006). */

@@ -1070,6 +1070,14 @@ int yamd_doc_view_scroll_by(yamd_doc_view *view, double dy) {
     return yamd_doc_view_scroll_to(view, view->requested_scroll + dy);
 }
 
+int yamd_doc_view_scroll_to_offset(yamd_doc_view *view, size_t offset) {
+    int index;
+    if (!view) return -1;
+    index = yamd_doc_view_block_at(view, offset);
+    if (index < 0 || !view->lazy) return -1;
+    return yamd_doc_view_scroll_to(view, yamd_lazy_block_top(view->lazy, index));
+}
+
 /* Brings the caret into the viewport, once per caret movement. Scrolling does
  * not move the caret, so a wheel notch is never undone; moving it does, which is
  * when the reader expects the view to follow. Returns 1 when the offset moved. */

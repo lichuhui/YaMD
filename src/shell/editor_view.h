@@ -70,6 +70,9 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
 /* Moves the offset by `dy` points (positive is forward, into the document),
  * clamped to the content. Returns 1 when it moved, 0 at either end. */
 int yamd_editor_scroll_by(yamd_editor_view *view, double dy);
+/* Scrolls so the line holding `offset` is at the top of the source canvas.
+ * Used by outline and search-result jumps in source mode. */
+int yamd_editor_scroll_to_offset(yamd_editor_view *view, const yamd_doc *doc, size_t offset);
 
 /* Handles one key. Returns true when the key changed the document. */
 int yamd_editor_key(yamd_doc *doc, yamd_ui_key key, int ctrl, int shift, int alt);

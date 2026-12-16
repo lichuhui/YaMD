@@ -13,14 +13,26 @@
 #include "fixtures/fixture_memfs.h"
 #include "core/text_util.h"
 #include "service/file.h"
+#include "service/search.h"
 #include "service/session.h"
+#include "service/workspace.h"
 #include "shell/app.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#include <sys/utime.h>
+#else
+#include <sys/stat.h>
+#include <utime.h>
+#endif
 
 static void case_round_trip(void) {
     yamd_doc doc;
@@ -2620,6 +2632,636 @@ static void case_sidebar_controls(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- sidebar panel content: file tree/list, outline, search (loops 12–15) ---- */
+
+static void file_mkdir(const char *path) {
+#if defined(_WIN32)
+    int r = _mkdir(path);
+#else
+    int r = mkdir(path, 0700);
+#endif
+    YAMD_CHECK(r == 0 || errno == EEXIST);
+}
+
+static void file_set_mtime(const char *path, time_t when) {
+#if defined(_WIN32)
+    struct _utimbuf ub;
+    ub.actime = when;
+    ub.modtime = when;
+    YAMD_CHECK(_utime(path, &ub) == 0);
+#else
+    struct utimbuf ub;
+    ub.actime = when;
+    ub.modtime = when;
+    YAMD_CHECK(utime(path, &ub) == 0);
+#endif
+}
+
+static int ws_index(const yamd_workspace *ws, const char *rel) {
+    int i;
+    for (i = 0; i < ws->count; i++)
+        if (strcmp(ws->entries[i].rel, rel) == 0) return i;
+    return -1;
+}
+
+typedef struct walk_counter {
+    int count;
+    int saw_sub;
+    int saw_hidden;
+} walk_counter;
+
+static int walk_count_visitor(void *user, const char *path, const char *rel) {
+    walk_counter *c = (walk_counter *)user;
+    (void)path;
+    c->count++;
+    if (strcmp(rel, "sub/deep/deep.md") == 0) c->saw_sub = 1;
+    if (strstr(rel, ".hidden") != NULL) c->saw_hidden = 1;
+    return 1;
+}
+
+static cui_rect sidebar_tree_rect(yamd_ui *ui, const char *parent_label, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id id;
+    cui_rect r;
+    if (parent_label) cui_push_id(ctx, parent_label);
+    id = cui_make_id(ctx, label) ^ 0x7EEE0007u;
+    r = cui_get_rect(ctx, id);
+    if (parent_label) cui_pop_id(ctx);
+    return r;
+}
+
+static cui_rect sidebar_check_rect(yamd_ui *ui, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    return cui_get_rect(ctx, cui_make_id(ctx, label) ^ 0xC0EC0001u);
+}
+
+/* TC-FILE-012: the workspace scan behind the file tree and file list, and the
+ * real file panel controls. The scan keeps folders first, prunes folders with
+ * no visible file, sorts by natural/name/modified time, hides dot files and
+ * non-Markdown files unless asked, filters by wildcard, and keeps a folder's
+ * expansion across rescans. The UI lists the tree, opens a file on click,
+ * expands a folder, opens a file inside it, switches to the flat file list,
+ * toggles Hidden, and filters by typing into the filter field. */
+static void case_workspace_tree(void) {
+    char dir[512], sub[600], deep[600], empty[600], nm[600], p[700];
+    yamd_workspace ws;
+    yamd_app app;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_rect r;
+    int i;
+    const char *expected_natural[8] = {
+        "sub", "deep", "deep.md", "inner.md",
+        "alpha.md", "beta.md", "file2.md", "file10.md"
+    };
+    const char *expected_name_files[4] = { "alpha.md", "beta.md", "file10.md", "file2.md" };
+    const char *expected_modified_files[4] = { "beta.md", "file10.md", "file2.md", "alpha.md" };
+    static const char kAlpha[] = "# Alpha\n\nfirst file\n";
+    static const char kBeta[] = "# Beta\n\nsecond file\n";
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    snprintf(deep, sizeof deep, "%s/sub/deep", dir);
+    snprintf(empty, sizeof empty, "%s/empty", dir);
+    snprintf(nm, sizeof nm, "%s/nm", dir);
+    file_mkdir(sub);
+    file_mkdir(deep);
+    file_mkdir(empty);
+    file_mkdir(nm);
+    snprintf(p, sizeof p, "%s/alpha.md", dir); file_write_text(p, kAlpha);
+    snprintf(p, sizeof p, "%s/beta.md", dir); file_write_text(p, kBeta);
+    snprintf(p, sizeof p, "%s/file2.md", dir); file_write_text(p, "# two\n");
+    snprintf(p, sizeof p, "%s/file10.md", dir); file_write_text(p, "# ten\n");
+    snprintf(p, sizeof p, "%s/note.txt", dir); file_write_text(p, "plain\n");
+    snprintf(p, sizeof p, "%s/.hidden.md", dir); file_write_text(p, "# hidden\n");
+    snprintf(p, sizeof p, "%s/sub/inner.md", dir); file_write_text(p, "# inner\n");
+    snprintf(p, sizeof p, "%s/sub/deep/deep.md", dir); file_write_text(p, "# deep\n");
+    snprintf(p, sizeof p, "%s/readme.txt", dir); file_write_text(p, "txt\n");
+    snprintf(p, sizeof p, "%s/empty/readme.txt", dir); file_write_text(p, "txt\n");
+    snprintf(p, sizeof p, "%s/nm/readme.txt", dir); file_write_text(p, "txt\n");
+
+    /* Path and extension helpers. */
+    YAMD_CHECK_INT(yamd_workspace_root_from_document("/a/b/c.md", p, sizeof p), 1);
+    YAMD_CHECK_STR(p, "/a/b");
+    YAMD_CHECK_INT(yamd_workspace_root_from_document("c.md", p, sizeof p), 1);
+    YAMD_CHECK_STR(p, ".");
+    YAMD_CHECK_INT(yamd_workspace_root_from_document(NULL, p, sizeof p), 0);
+    YAMD_CHECK_INT(yamd_workspace_is_markdown_name("a.md"), 1);
+    YAMD_CHECK_INT(yamd_workspace_is_markdown_name("a.MARKDOWN"), 1);
+    YAMD_CHECK_INT(yamd_workspace_is_markdown_name("a.qmd"), 1);
+    YAMD_CHECK_INT(yamd_workspace_is_markdown_name("a.txt"), 0);
+    YAMD_CHECK_INT(yamd_workspace_is_markdown_name("md"), 0);
+
+    yamd_workspace_init(&ws);
+    yamd_workspace_set_root(&ws, dir);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    YAMD_CHECK_INT(ws.count, 8);
+    for (i = 0; i < 8 && i < ws.count; i++) YAMD_CHECK_STR(ws.entries[i].name, expected_natural[i]);
+    if (ws.count == 8) {
+        YAMD_CHECK_STR(ws.entries[0].rel, "sub");
+        YAMD_CHECK_INT(ws.entries[0].is_dir, 1);
+        YAMD_CHECK_INT(ws.entries[0].depth, 0);
+        YAMD_CHECK_INT(ws.entries[0].subtree_end, 4);
+        YAMD_CHECK_INT(ws.entries[1].depth, 1);
+        YAMD_CHECK_INT(ws.entries[2].depth, 2);
+        YAMD_CHECK_STR(ws.entries[2].rel, "sub/deep/deep.md");
+        YAMD_CHECK_INT(ws.entries[3].subtree_end, 4);
+    }
+    YAMD_CHECK_INT(ws_index(&ws, "note.txt"), -1);
+    YAMD_CHECK_INT(ws_index(&ws, ".hidden.md"), -1);
+
+    /* Syntax extensions and name order: lexicographic file10 before file2. */
+    YAMD_CHECK_INT(yamd_workspace_is_markdown_name("A.MD"), 1);
+    yamd_workspace_set_sort(&ws, YAMD_WS_SORT_NAME);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    {
+        int n = 0;
+        for (i = 0; i < ws.count; i++)
+            if (ws.entries[i].depth == 0 && !ws.entries[i].is_dir) {
+                if (n < 4) YAMD_CHECK_STR(ws.entries[i].name, expected_name_files[n]);
+                n++;
+            }
+        YAMD_CHECK_INT(n, 4);
+    }
+
+    /* Modified order: newest first. */
+    snprintf(p, sizeof p, "%s/alpha.md", dir); file_set_mtime(p, (time_t)1000);
+    snprintf(p, sizeof p, "%s/beta.md", dir); file_set_mtime(p, (time_t)4000);
+    snprintf(p, sizeof p, "%s/file2.md", dir); file_set_mtime(p, (time_t)2000);
+    snprintf(p, sizeof p, "%s/file10.md", dir); file_set_mtime(p, (time_t)3000);
+    yamd_workspace_set_sort(&ws, YAMD_WS_SORT_MODIFIED);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    {
+        int n = 0;
+        for (i = 0; i < ws.count; i++)
+            if (ws.entries[i].depth == 0 && !ws.entries[i].is_dir) {
+                if (n < 4) YAMD_CHECK_STR(ws.entries[i].name, expected_modified_files[n]);
+                n++;
+            }
+        YAMD_CHECK_INT(n, 4);
+    }
+    /* Created order is accepted and keeps every visible entry. */
+    yamd_workspace_set_sort(&ws, YAMD_WS_SORT_CREATED);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    YAMD_CHECK_INT(ws.count, 8);
+
+    /* Wildcard filter and folder pruning. */
+    yamd_workspace_set_sort(&ws, YAMD_WS_SORT_NATURAL);
+    yamd_workspace_set_filter(&ws, "file*.md");
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    YAMD_CHECK_INT(ws.count, 2);
+    if (ws.count >= 2) {
+        YAMD_CHECK_STR(ws.entries[0].rel, "file2.md");
+        YAMD_CHECK_STR(ws.entries[1].rel, "file10.md");
+    }
+    yamd_workspace_set_filter(&ws, "inner*");
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    YAMD_CHECK_INT(ws.count, 2);
+    if (ws.count >= 2) {
+        YAMD_CHECK_STR(ws.entries[0].rel, "sub");
+        YAMD_CHECK_STR(ws.entries[1].rel, "sub/inner.md");
+    }
+    yamd_workspace_set_filter(&ws, "");
+
+    /* Hidden files and non-Markdown files. */
+    yamd_workspace_set_show_hidden(&ws, 1);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    YAMD_CHECK(ws_index(&ws, ".hidden.md") >= 0);
+    yamd_workspace_set_show_hidden(&ws, 0);
+    yamd_workspace_set_show_non_markdown(&ws, 1);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    YAMD_CHECK(ws_index(&ws, "note.txt") >= 0);
+    YAMD_CHECK(ws_index(&ws, "empty/readme.txt") >= 0);
+    YAMD_CHECK(ws_index(&ws, "nm/readme.txt") >= 0);
+    yamd_workspace_set_show_non_markdown(&ws, 0);
+
+    /* Expansion survives a rescan by relative path. */
+    yamd_workspace_set_expanded(&ws, "sub", 1);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    i = ws_index(&ws, "sub");
+    YAMD_CHECK(i >= 0);
+    if (i >= 0) YAMD_CHECK_INT(ws.entries[i].expanded, 1);
+    yamd_workspace_set_expanded(&ws, "sub", 0);
+    YAMD_CHECK_INT(yamd_workspace_refresh(&ws), 1);
+    i = ws_index(&ws, "sub");
+    if (i >= 0) YAMD_CHECK_INT(ws.entries[i].expanded, 0);
+
+    /* The Markdown walk used by search returns every visible Markdown file. */
+    {
+        walk_counter wc;
+        memset(&wc, 0, sizeof wc);
+        YAMD_CHECK_INT(yamd_workspace_walk_markdown(dir, walk_count_visitor, &wc), 6);
+        YAMD_CHECK_INT(wc.count, 6);
+        YAMD_CHECK_INT(wc.saw_sub, 1);
+        YAMD_CHECK_INT(wc.saw_hidden, 0);
+    }
+    yamd_workspace_free(&ws);
+
+    /* ---- UI: real tree/list panel through an app frame ---- */
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, (snprintf(p, sizeof p, "%s/alpha.md", dir), p)), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_TREE);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_STR(app.workspace.root, dir);
+    YAMD_CHECK(app.workspace.scanned);
+    YAMD_CHECK(ws_index(&app.workspace, "alpha.md") >= 0);
+    YAMD_CHECK(ws_index(&app.workspace, ".hidden.md") < 0);
+
+    /* Clicking beta.md opens it in a second tab. */
+    r = sidebar_tree_rect(ui, NULL, "beta.md##tbeta.md");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_STR(yamd_app_title(&app), "beta.md - YaMD");
+    YAMD_CHECK(strstr(app.doc.path ? app.doc.path : "", "beta.md") != NULL);
+
+    /* Expanding "sub" with a click shows its children; clicking inner.md opens
+     * it in a third tab. */
+    r = sidebar_tree_rect(ui, NULL, "sub##tsub");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(yamd_workspace_is_expanded(&app.workspace, "sub"), 1);
+    file_frame_n(&app, ui, 2);
+    r = sidebar_tree_rect(ui, "sub##tsub", "inner.md##tsub/inner.md");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_STR(yamd_app_title(&app), "inner.md - YaMD");
+    /* Opening a nested file keeps the workspace root (it is inside the open
+     * folder); opening a file outside it would load that file's folder. */
+    YAMD_CHECK_STR(app.workspace.root, dir);
+
+    /* The flat file list shares the workspace; Hidden and the filter field
+     * change what it shows through the real controls. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_FILES), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_FILES);
+    /* The sort select is a real CUI select: open it, move to Name, enter. */
+    r = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-sort"));
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_key(ui, CUI_KEY_DOWN);
+    file_frame_n(&app, ui, 2);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT((int)app.workspace.sort, YAMD_WS_SORT_NAME);
+    r = sidebar_check_rect(ui, "Hidden");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(app.workspace.show_hidden, 1);
+    YAMD_CHECK(ws_index(&app.workspace, ".hidden.md") >= 0);
+    r = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-filter"));
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    cui_input_text(ctx, "file*");
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_STR(app.workspace.filter, "file*");
+    YAMD_CHECK_INT(app.workspace.count, 2);
+    YAMD_CHECK(ws_index(&app.workspace, "file2.md") >= 0);
+    YAMD_CHECK(ws_index(&app.workspace, "file10.md") >= 0);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "alpha.md"), -1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-012b: while a file panel is visible the workspace rescans on the
+ * shared clock every two seconds: a file created meanwhile appears in the tree
+ * after the next due frame (not before), a deleted one disappears, and an
+ * expanded folder stays expanded across the refresh. */
+static void case_workspace_change_refresh(void) {
+    char dir[512], p[700], sub[600];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect r;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(p, sizeof p, "%s/a.md", dir);
+    file_write_text(p, "# A\n");
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    file_mkdir(sub);
+    snprintf(p, sizeof p, "%s/sub/inner.md", dir);
+    file_write_text(p, "# inner\n");
+
+    yamd_fixture_clock_install();
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, (snprintf(p, sizeof p, "%s/a.md", dir), p)), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_TREE);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_fixture_clock_uninstall();
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.workspace.scanned, 1);
+    YAMD_CHECK(ws_index(&app.workspace, "a.md") >= 0);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
+
+    /* Expand the folder first so the refresh has state to preserve. */
+    r = sidebar_tree_rect(ui, NULL, "sub##tsub");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(yamd_workspace_is_expanded(&app.workspace, "sub"), 1);
+
+    /* New file: not there before the 2-second tick, there at the tick. */
+    snprintf(p, sizeof p, "%s/new.md", dir);
+    file_write_text(p, "# new\n");
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
+    yamd_fixture_clock_advance(1.9);
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
+    yamd_fixture_clock_advance(0.3);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(ws_index(&app.workspace, "new.md") >= 0);
+    YAMD_CHECK_INT(yamd_workspace_is_expanded(&app.workspace, "sub"), 1);
+    r = sidebar_tree_rect(ui, NULL, "new.md##tnew.md");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+
+    /* Deleted file disappears on the next tick. */
+    remove(p);
+    yamd_fixture_clock_advance(2.1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "new.md"), -1);
+    YAMD_CHECK_INT(yamd_workspace_is_expanded(&app.workspace, "sub"), 1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_fixture_clock_uninstall();
+    yamd_test_temp_cleanup(dir);
+}
+
+static void file_write_outline_doc(const char *path) {
+    FILE *f = fopen(path, "wb");
+    int i, s;
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    for (s = 0; s < 5; s++) {
+        static const char *const kHeads[5] = { "# Alpha", "## Beta", "### Gamma",
+                                               "## Delta", "# Omega" };
+        fprintf(f, "%s\n\n", kHeads[s]);
+        for (i = 0; i < 18; i++) fprintf(f, "paragraph %d of section %d with several words.\n\n", i, s);
+    }
+    fclose(f);
+}
+
+/* TC-FILE-013: the outline panel lists every heading (hierarchical indent via
+ * level), clicking an item moves the caret there and scrolls the reading view
+ * so the heading is at the top; editing the document adds a heading on the
+ * next frame; the same jump works in source mode (scrolls the source line). */
+static void case_outline_panel(void) {
+    char dir[512], path[600];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect r;
+    const char *text;
+    size_t delta_off = 0, eps_off = 0;
+    double scroll_before, scroll_after, top;
+    int bi;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/outline.md", dir);
+    file_write_outline_doc(path);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_OUTLINE);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.outline_count, 5);
+    scroll_before = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK_NEAR(scroll_before, 0.0, 1.0);
+    {
+        /* Heading levels are indented: h3 starts further right than h2. */
+        cui_rect rb = sidebar_nav_rect(ui, "Beta##o1");
+        cui_rect rg = sidebar_nav_rect(ui, "Gamma##o2");
+        YAMD_CHECK(rb.w > 0.0f && rg.w > 0.0f);
+        YAMD_CHECK(rg.x > rb.x + 5.0f);
+    }
+
+    /* Click the fourth heading (Delta at outline index 3). */
+    r = sidebar_nav_rect(ui, "Delta##o3");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 3);
+    text = yamd_doc_text(&app.doc);
+    {
+        const char *hit = strstr(text + 1, "Delta");
+        YAMD_CHECK(hit != NULL);
+        if (hit) delta_off = (size_t)(hit - text);
+    }
+    YAMD_CHECK_INT((int)app.doc.caret, (int)delta_off);
+    scroll_after = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK(scroll_after > 100.0);
+    bi = yamd_doc_view_block_at(&app.shell.view, delta_off);
+    YAMD_CHECK(bi >= 0);
+    top = yamd_doc_view_block_top(&app.shell.view, bi);
+    YAMD_CHECK(fabs(top - scroll_after) < 60.0);
+
+    /* Append a new heading: the outline updates on the next frame. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "\n## Epsilon\n\nlast paragraph of the document.\n", 44));
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.outline_count, 6);
+    r = sidebar_nav_rect(ui, "Epsilon##o5");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.3f);
+    file_frame_n(&app, ui, 2);
+    {
+        const char *hit = strstr(yamd_doc_text(&app.doc), "Epsilon");
+        YAMD_CHECK(hit != NULL);
+        if (hit) eps_off = (size_t)(hit - yamd_doc_text(&app.doc));
+    }
+    YAMD_CHECK_INT((int)app.doc.caret, (int)eps_off);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) > scroll_after);
+
+    /* Source mode: the outline stays available and a jump scrolls the line. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.outline_count, 6);
+    {
+        double src_scroll = (double)app.shell.editor.scroll_y;
+        r = sidebar_nav_rect(ui, "Beta##o1");
+        YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+        file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.editor.scroll_y >= 0.0f);
+        YAMD_CHECK(app.shell.editor.scroll_y != (float)src_scroll ||
+                   (strstr(yamd_doc_text(&app.doc) + app.doc.caret, "Beta") != NULL));
+        YAMD_CHECK(app.shell.editor.scroll_y > 0.0f);
+    }
+    /* Editing in source mode still refreshes the outline (the view is synced
+     * for the outline even though the canvas is the plain source view). */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "\n## Zeta\n\nzeta body.\n", 22));
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.outline_count, 7);
+    r = sidebar_nav_rect(ui, "Zeta##o6");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc) + app.doc.caret, "Zeta") != NULL);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-017: the search panel runs a literal cross-file search over the
+ * workspace with Case sensitive and Whole word options, reports the match and
+ * file counts, and clicking a result opens/switches to the file and places the
+ * caret at the match. The service caps results and marks truncation. */
+static void case_search_panel(void) {
+    char dir[512], sdir[512], path[600], p[700], label[512];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_rect r;
+    yamd_search_results res;
+    FILE *f;
+    int i;
+    size_t match_at = 0;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/one.md", dir);
+    file_write_text(path, "First needle here\nsecond Needle here\nneedleman\n");
+    snprintf(p, sizeof p, "%s/two.md", dir);
+    {
+        /* A long second file so jumping to its match also scrolls the newly
+         * opened tab (the scroll waits for its first paint). */
+        FILE *tf = fopen(p, "wb");
+        long mark_at = 0;
+        YAMD_CHECK(tf != NULL);
+        if (tf) {
+            for (i = 0; i < 80; i++) fprintf(tf, "filler paragraph %d for scrolling.\n\n", i);
+            mark_at = ftell(tf);
+            fputs("prefix another needle end\n", tf);
+            fclose(tf);
+        }
+        match_at = (size_t)mark_at + 7;
+    }
+    snprintf(p, sizeof p, "%s/sub", dir);
+    file_mkdir(p);
+    snprintf(p, sizeof p, "%s/sub/three.md", dir);
+    file_write_text(p, "NO NEEDLE\n");
+    snprintf(p, sizeof p, "%s/ignored.txt", dir);
+    file_write_text(p, "needle in text\n");
+
+    /* Service cap and truncation flag. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(sdir, sizeof sdir), 0);
+    snprintf(p, sizeof p, "%s/many.md", sdir);
+    f = fopen(p, "wb");
+    YAMD_CHECK(f != NULL);
+    if (f) {
+        for (i = 0; i < 600; i++) fputs("needle\n", f);
+        fclose(f);
+    }
+    yamd_search_results_init(&res);
+    YAMD_CHECK_INT(yamd_search_run(sdir, "needle", 0, 0, &res), 1);
+    YAMD_CHECK_INT(res.total, YAMD_SEARCH_MAX_MATCHES);
+    YAMD_CHECK_INT(res.file_count, 1);
+    YAMD_CHECK_INT(res.truncated, 1);
+    yamd_search_results_free(&res);
+    yamd_test_temp_cleanup(sdir);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, (snprintf(p, sizeof p, "%s/one.md", dir), p)), 1);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_SEARCH);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.search_matches, 0);
+
+    /* Type "needle" into the real search field. */
+    r = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-search"));
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    cui_input_text(ctx, "needle");
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.search_matches, 5);
+    YAMD_CHECK_INT(app.shell.search_files, 3);
+
+    /* Case sensitive: three lowercase matches in two files. */
+    r = sidebar_check_rect(ui, "Case sensitive");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.search_matches, 3);
+    YAMD_CHECK_INT(app.shell.search_files, 2);
+
+    /* Whole word with case sensitive: "needleman" drops out. */
+    r = sidebar_check_rect(ui, "Whole word");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.search_matches, 2);
+    YAMD_CHECK_INT(app.shell.search_files, 2);
+
+    /* Case sensitive off with whole word: "Needle"/"NEEDLE" join, "needleman" stays out. */
+    r = sidebar_check_rect(ui, "Case sensitive");
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.search_matches, 4);
+    YAMD_CHECK_INT(app.shell.search_files, 3);
+
+    /* Replace the query with "another": one result in two.md; clicking it
+     * opens two.md and moves the caret to the match offset (7). The checkbox
+     * clicks moved the focus, so click the field again before editing it. */
+    r = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-search"));
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    file_frame(&app, ui);
+    file_key(ui, CUI_KEY_BACKSPACE);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.search_matches, 0);
+    cui_input_text(ctx, "another");
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.search_matches, 1);
+    YAMD_CHECK_INT(app.shell.search_files, 1);
+    snprintf(label, sizeof label, "%s##m0_0", "prefix another needle end");
+    r = cui_get_rect(ctx, cui_make_id(ctx, label) ^ 0x115E0008u);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_STR(yamd_app_title(&app), "two.md - YaMD");
+    YAMD_CHECK(strstr(app.doc.path ? app.doc.path : "", "two.md") != NULL);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)match_at);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) > 100.0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -2646,6 +3288,10 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-011", "会话恢复：三文档、活动标签与滚动位置退出重开恢复，损坏会话忽略，命令行路径不恢复旧会话", 5, case_session_restore },
     { "TC-FILE-011b", "会话延迟后台写盘：2 秒静默后写、连续变化重置延迟、窗口几何与侧边栏随会话恢复、退出写最终态", 5, case_session_delayed_write },
     { "TC-FILE-011c", "侧边栏控件：宽窗口分栏与拖动改宽、导航点击与快捷键切面板、窄窗口覆盖不挤画布且拦截侧栏内点击、状态随会话恢复", 5, case_sidebar_controls },
+    { "TC-FILE-012", "工作区与文件面板：排序/过滤/隐藏/全部文件/展开保持扫描，真实点击树节点打开文件、展开文件夹、过滤输入", 3, case_workspace_tree },
+    { "TC-FILE-012b", "文件树变更检查：2 秒内新建文件出现、删除消失、展开状态保持", 3, case_workspace_change_refresh },
+    { "TC-FILE-013", "大纲面板：列出全部标题、点击滚动到标题并移动光标、编辑后刷新、源码模式跳转", 3, case_outline_panel },
+    { "TC-FILE-017", "搜索面板：跨文件字面搜索、区分大小写/全词选项、数量与截断、点击结果打开文件并定位匹配", 3, case_search_panel },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)
