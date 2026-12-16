@@ -11,6 +11,16 @@
 #include "shell/editor_view.h"
 #include "shell/ui_cui.h"
 
+/* What the user chose in the external-change conflict dialog (docs/03 §3.9.10).
+ * The shell only reports the choice; the app performs the save, reload or
+ * copy on the frame after the button is pressed. */
+typedef enum yamd_conflict_choice {
+    YAMD_CONFLICT_NONE = 0,
+    YAMD_CONFLICT_KEEP_MINE,    /* keep my edits and overwrite the file */
+    YAMD_CONFLICT_RELOAD_DISK,  /* discard my edits and reload the disk version */
+    YAMD_CONFLICT_SAVE_COPY     /* save my edits as a separate copy */
+} yamd_conflict_choice;
+
 typedef struct yamd_shell {
     yamd_editor_view editor;
     /* The document laid out and painted, not its source. It paints into the
@@ -62,11 +72,17 @@ typedef struct yamd_shell {
      * remembered while CUI keeps the popup. */
     size_t context_offset;
     yamd_cmd_context context_kind;
+    /* Modal dialog for a save that found the file changed on disk while the
+     * document has unsaved edits. `conflict_choice` is set once by a button
+     * and drained by the app after the frame. */
+    bool conflict_open;
+    yamd_conflict_choice conflict_choice;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {
     const yamd_doc *doc;
     const char *title;      /* the window title: the file's base name */
+    const char *status;     /* last action notice shown in the status bar, or NULL */
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);

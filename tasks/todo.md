@@ -2006,3 +2006,17 @@ sanitizer + 两个 bench 任务）：
 - 失败路径也要清理临时文件，且由保存层调用 `discard`：底层实现可能已经清理，也可能留下半写文件；保存层统一在写失败时清理，并保证 `modified` 不清零，重试才能成功。
 - 测试替身的计数语义要和断言一致：`memfs` 的 `temp_count()` 原先在成功替换后不递减、覆盖遗留临时文件时重复递增，导致“零残留”断言测不到东西；先修替身记账再写新断言。
 - 无损往返矩阵要覆盖非 UTF-8 编码：UTF-8 自动检测走 `yamd_file_open`，GB18030/Big5 的自动识别存在字节歧义，按既有约定显式指定编码（`yamd_file_open_encoding`），循环体对 3 编码 × 3 换行逐字节比较。
+
+## 第六十三轮：M5 循环 6–7 外部修改检测与冲突处理（TC-FILE-006/007）
+
+- [x] 1. 文档增加 `yamd_file_identity`（大小、修改时间戳、FNV-1a 摘要），打开/保存记录；`yamd_fs` 增加 `stat_file`（磁盘 `GetFileAttributesExA`/`st_mtim`，`memfs` 递增时间戳）；`yamd_file_check_external` 先比大小+时间戳、变化才读文件算摘要确认；`yamd_file_reload`、`yamd_file_save_overwrite`、`yamd_file_save_copy`、`yamd_file_copy_path`；普通 `yamd_file_save` 外部已改时拒绝覆盖。
+- [x] 2. `app_frame` 用共享时钟每 2 秒轮询，未修改文档自动重载并更新标题/状态提示（`yamd_shell_frame.status` 状态栏显示）；有未保存修改时不重载。保存命令先检测外部修改：无修改自动重载，有修改打开冲突对话框并返回失败且不写盘。
+- [x] 3. `shell.c` 模态冲突对话框（`cui_dialog_begin`）三个按钮 `Keep My Edits` / `Reload from Disk` / `Save a Copy`，Esc 取消；`app.c` 处理三种选择（覆盖并刷新身份、重新载入清历史、另存空闲副本名而不动原文件）。
+- [x] 4. 测试：`TC-FILE-006`（45 断言：身份/摘要规则、2 秒轮询节奏、自动重载与提示、身份刷新、脏文档不重载）、`TC-FILE-007`（64 断言：冲突弹窗、Esc 取消、三个按钮真实 Tab/Enter 选择与结果、选择前磁盘不变、副本命名冲突）；变异 `mutate47.py` 12 条全红；MSVC 0 警告；全套 211 例 / 13155 断言（`YAMD_TEST_TIMING=0` 211 例 / 13146 断言 0 失败）；ASan/Clang 通过 `TC-FILE`；更新 M5 进展文档/README/记忆。
+
+### 回顾（第六十三轮）
+
+- 外部修改检测要区分“元数据变了”和“内容变了”：先 stat 大小+时间戳（快路径），变化后再读文件算摘要确认；`memfs` 每次写递增时间戳，测试才能确定地覆盖两条路径（同内容重写不重载、同样大小改内容重载）。
+- 保存前保护放在文件服务本身（`yamd_file_save` 拒绝覆盖），而不是只放在应用命令里；应用命令负责把冲突变成可选择的对话框，用户选择后再走明确的覆盖/重载/副本 API。
+- 冲突对话框的验收要驱动真实 UI：用 Tab 在三个按钮间走焦点并用 Enter 触发，三个全新状态分别选 0/1/2 号按钮验证不同结果，既证明弹窗存在也证明按钮接线；变异里删掉/改错任一按钮都会被对应场景打红。
+- 状态栏提示需要从 app 传进 shell frame（`frame.status`），否则重载消息只留在 `app.message` 里用户看不见。

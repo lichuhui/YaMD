@@ -30,6 +30,10 @@ typedef struct yamd_app {
      * (the clipboard) run after the frame returned, while the window is still
      * in it. NULL before the first frame. */
     yamd_ui *ui;
+    /* External-change poll (docs/03 §3.9.10): the file is checked every two
+     * seconds on the shared clock, so tests can advance it by hand. */
+    double external_check_at;
+    int external_check_armed;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);

@@ -1291,5 +1291,8 @@ int yamd_doc_set_path(yamd_doc *doc, const char *path) {
     }
     free(doc->path);
     doc->path = copy;
+    /* A new path has no recorded file state yet; the next open or save
+     * records the identity. */
+    doc->identity.valid = 0;
     return 1;
 }

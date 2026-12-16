@@ -9,6 +9,7 @@
 #include "test.h"
 
 #include "fixtures/fixture_doc.h"
+#include "fixtures/fixture_clock.h"
 #include "fixtures/fixture_memfs.h"
 #include "core/text_util.h"
 #include "service/file.h"
@@ -916,6 +917,288 @@ static void case_disk_full(void) {
     yamd_memfs_reset();
 }
 
+/* ---- external-change detection and conflict handling (TC-FILE-006/007) ---- */
+
+static void file_write_text(const char *path, const char *text) {
+    FILE *f = fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    YAMD_CHECK_INT(fwrite(text, 1, strlen(text), f), strlen(text));
+    fclose(f);
+}
+
+static int file_has_text(const char *path, const char *expected) {
+    size_t len = 0, want = strlen(expected);
+    char *bytes = read_all_bytes(path, &len);
+    int same = bytes != NULL && len == want && (want == 0 || memcmp(bytes, expected, want) == 0);
+    free(bytes);
+    return same;
+}
+
+static void file_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static void file_key(yamd_ui *ui, cui_key key) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, 0);
+    cui_input_key(ctx, key, false, 0);
+}
+
+/* TC-FILE-006: an unmodified document reloads when the file changes on disk,
+ * within the two-second poll; a document with unsaved edits is left alone and
+ * waits for the save-time conflict. The first half pins down the identity and
+ * digest check on the memory file system, the second runs the poll on a real
+ * file and a clock the test advances by hand (fixture clock). */
+static void case_external_autoreload(void) {
+    char dir[512], path[600], err[256];
+    yamd_doc doc;
+    yamd_app app;
+    yamd_ui *ui;
+    int changed;
+
+    /* Identity: same content rewritten (mtime moved) is not a change; changed
+     * bytes are; a normal save refuses to overwrite the external version. */
+    YAMD_CHECK(yamd_memfs_install() != NULL);
+    yamd_memfs_put("/id.md", "alpha\n", 6);
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_file_open(&doc, "/id.md", err, sizeof err));
+    YAMD_CHECK_INT(doc.identity.valid, 1);
+    YAMD_CHECK_INT(doc.identity.size, 6);
+    changed = -1;
+    YAMD_CHECK_INT(yamd_file_check_external(&doc, &changed), 0);
+    YAMD_CHECK_INT(changed, 0);
+    yamd_memfs_put("/id.md", "alpha\n", 6); /* mtime moves, bytes do not */
+    changed = 99;
+    YAMD_CHECK_INT(yamd_file_check_external(&doc, &changed), 0);
+    YAMD_CHECK_INT(changed, 0);
+    yamd_memfs_put("/id.md", "beta!\n", 6);
+    changed = 0;
+    YAMD_CHECK_INT(yamd_file_check_external(&doc, &changed), 0);
+    YAMD_CHECK_INT(changed, 1);
+    yamd_doc_to_end(&doc);
+    YAMD_CHECK(yamd_doc_insert(&doc, "X", 1));
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_file_save(&doc, err, sizeof err));
+    YAMD_CHECK(strstr(err, "changed on disk") != NULL);
+    YAMD_CHECK_MEM(yamd_memfs_get("/id.md", NULL), "beta!\n", 6);
+    YAMD_CHECK_INT(doc.modified, 1);
+    YAMD_CHECK(yamd_file_reload(&doc, err, sizeof err));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "beta!\n");
+    YAMD_CHECK_INT(doc.modified, 0);
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&doc));
+    changed = 99;
+    YAMD_CHECK_INT(yamd_file_check_external(&doc, &changed), 0);
+    YAMD_CHECK_INT(changed, 0);
+    yamd_doc_free(&doc);
+    yamd_memfs_reset();
+
+    /* Poll on a real file with a hand-advanced clock. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/poll.md", dir);
+    file_write_text(path, "first\n");
+    yamd_fixture_clock_install();
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_fixture_clock_uninstall();
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame(&app, ui); /* t = 0: arms the 2 s poll */
+    file_write_text(path, "second version\n");
+    yamd_fixture_clock_advance(1.0);
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "first\n");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    yamd_fixture_clock_advance(1.01);
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "second version\n");
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK(strstr(app.message, "reload") != NULL);
+    YAMD_CHECK(strstr(yamd_app_title(&app), " *") == NULL);
+
+    /* The identity recorded by the reload is the new file state. */
+    file_write_text(path, "third\n different length\n");
+    app.message[0] = '\0';
+    yamd_fixture_clock_advance(1.0);
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "second version\n");
+    yamd_fixture_clock_advance(1.1);
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "third\n different length\n");
+    YAMD_CHECK(strstr(app.message, "reload") != NULL);
+
+    /* With unsaved edits the poll must not reload: the user's text wins until
+     * they decide at save time. */
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "mine", 4));
+    file_frame(&app, ui);
+    file_write_text(path, "external while dirty\n");
+    yamd_fixture_clock_advance(2.1);
+    file_frame(&app, ui);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "mine") != NULL);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(file_has_text(path, "external while dirty\n"));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_fixture_clock_uninstall();
+    yamd_test_temp_cleanup(dir);
+}
+
+/* Prepares an app whose file has unsaved edits and was then changed on disk. */
+static int file_conflict_setup(yamd_app *app, yamd_ui **ui_out, const char *path,
+                               const char *base, const char *mine, const char *external) {
+    file_write_text(path, base);
+    yamd_app_init(app);
+    app->settings_path[0] = '\0';
+    if (!yamd_app_start(app, path)) return 0;
+    *ui_out = yamd_ui_create(800, 600, 1.0f);
+    if (!*ui_out) return 0;
+    file_frame(app, *ui_out);
+    yamd_doc_to_end(&app->doc);
+    if (!yamd_doc_insert(&app->doc, mine, strlen(mine))) return 0;
+    file_frame(app, *ui_out);
+    file_write_text(path, external);
+    return 1;
+}
+
+static void file_conflict_choose(yamd_app *app, yamd_ui *ui, int button_index) {
+    int i;
+    for (i = 0; i <= button_index; i++) {
+        file_key(ui, CUI_KEY_TAB);
+        file_frame(app, ui);
+    }
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame(app, ui);
+}
+
+/* TC-FILE-007: with unsaved edits and an externally changed file, Save opens a
+ * dialog with three choices and writes nothing before one is chosen. Escape
+ * cancels; each of the three choices does what it says; a save never silently
+ * overwrites the external version. */
+static void case_external_conflict(void) {
+    char dir[512], path[600];
+    yamd_app app;
+    yamd_ui *ui;
+
+    static const char kBase[] = "base\n";
+    static const char kMine[] = "base\nMINE";
+    static const char kExternal[] = "EXTERNAL VERSION\n";
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+
+    /* Escape cancels the dialog; disk and document stay as they were, and a
+     * second Save asks again. */
+    snprintf(path, sizeof path, "%s/escape.md", dir);
+    if (file_conflict_setup(&app, &ui, path, kBase, "MINE", kExternal)) {
+        YAMD_CHECK_FALSE(yamd_app_command(&app, YAMD_CMD_SAVE));
+        YAMD_CHECK(app.shell.conflict_open);
+        YAMD_CHECK_INT(app.shell.conflict_choice, YAMD_CONFLICT_NONE);
+        YAMD_CHECK(file_has_text(path, kExternal));
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), kMine);
+        YAMD_CHECK_INT(app.doc.modified, 1);
+        file_frame(&app, ui);
+        YAMD_CHECK(app.shell.conflict_open);
+        file_key(ui, CUI_KEY_ESCAPE);
+        file_frame(&app, ui);
+        YAMD_CHECK_FALSE(app.shell.conflict_open);
+        YAMD_CHECK_INT(app.shell.conflict_choice, YAMD_CONFLICT_NONE);
+        YAMD_CHECK(file_has_text(path, kExternal));
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), kMine);
+        YAMD_CHECK_INT(app.doc.modified, 1);
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    } else {
+        YAMD_CHECK(0);
+    }
+
+    /* Choice 1: keep my edits and overwrite the file. */
+    snprintf(path, sizeof path, "%s/keep.md", dir);
+    if (file_conflict_setup(&app, &ui, path, kBase, "MINE", kExternal)) {
+        int changed = 0;
+        YAMD_CHECK_FALSE(yamd_app_command(&app, YAMD_CMD_SAVE));
+        YAMD_CHECK(app.shell.conflict_open);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, kExternal)); /* nothing written yet */
+        file_conflict_choose(&app, ui, 0);
+        YAMD_CHECK_FALSE(app.shell.conflict_open);
+        YAMD_CHECK_INT(app.shell.conflict_choice, YAMD_CONFLICT_NONE);
+        YAMD_CHECK_INT(app.doc.modified, 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), kMine);
+        YAMD_CHECK(file_has_text(path, kMine));
+        YAMD_CHECK(strstr(yamd_app_title(&app), " *") == NULL);
+        YAMD_CHECK(strstr(app.message, "overwrit") != NULL);
+        YAMD_CHECK_INT(yamd_file_check_external(&app.doc, &changed), 0);
+        YAMD_CHECK_INT(changed, 0);
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    } else {
+        YAMD_CHECK(0);
+    }
+
+    /* Choice 2: discard my edits and reload the disk version. */
+    snprintf(path, sizeof path, "%s/reload.md", dir);
+    if (file_conflict_setup(&app, &ui, path, kBase, "MINE", kExternal)) {
+        YAMD_CHECK_FALSE(yamd_app_command(&app, YAMD_CMD_SAVE));
+        YAMD_CHECK(app.shell.conflict_open);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, kExternal));
+        file_conflict_choose(&app, ui, 1);
+        YAMD_CHECK_FALSE(app.shell.conflict_open);
+        YAMD_CHECK_INT(app.shell.conflict_choice, YAMD_CONFLICT_NONE);
+        YAMD_CHECK_INT(app.doc.modified, 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), kExternal);
+        YAMD_CHECK(file_has_text(path, kExternal));
+        YAMD_CHECK_FALSE(yamd_doc_can_undo(&app.doc));
+        YAMD_CHECK(strstr(yamd_app_title(&app), " *") == NULL);
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    } else {
+        YAMD_CHECK(0);
+    }
+
+    /* Choice 3: save my edits as a copy; the original file stays external. */
+    snprintf(path, sizeof path, "%s/notes.md", dir);
+    if (file_conflict_setup(&app, &ui, path, kBase, "MINE", kExternal)) {
+        char copy[700];
+        YAMD_CHECK_FALSE(yamd_app_command(&app, YAMD_CMD_SAVE));
+        YAMD_CHECK(app.shell.conflict_open);
+        file_frame(&app, ui);
+        YAMD_CHECK(file_has_text(path, kExternal));
+        file_conflict_choose(&app, ui, 2);
+        YAMD_CHECK_FALSE(app.shell.conflict_open);
+        YAMD_CHECK_INT(app.shell.conflict_choice, YAMD_CONFLICT_NONE);
+        YAMD_CHECK(file_has_text(path, kExternal));
+        YAMD_CHECK_INT(app.doc.modified, 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), kMine);
+        YAMD_CHECK_STR(app.doc.path, path);
+        snprintf(copy, sizeof copy, "%s/notes (copy).md", dir);
+        YAMD_CHECK(file_has_text(copy, kMine));
+        YAMD_CHECK(strstr(app.message, "copy") != NULL);
+        /* A second copy gets the next free name. */
+        {
+            char expect[700];
+            YAMD_CHECK_INT(yamd_file_copy_path(path, copy, sizeof copy), 1);
+            snprintf(expect, sizeof expect, "%s/notes (copy 2).md", dir);
+            YAMD_CHECK_STR(copy, expect);
+        }
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    } else {
+        YAMD_CHECK(0);
+    }
+
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -933,6 +1216,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-003", "保存中途终止：临时文件写完与写一半时终止进程，原文件完整", 5, case_save_killed_process },
     { "TC-FILE-004", "目录只读：保存失败并提示，原文件不变，文档保持未保存", 5, case_readonly_destination },
     { "TC-FILE-005", "磁盘写满：写临时文件失败后不留残片，原文件不变", 1, case_disk_full },
+    { "TC-FILE-006", "外部修改（无冲突）：2 秒内自动重新载入并提示，有未保存修改时不重载", 5, case_external_autoreload },
+    { "TC-FILE-007", "外部修改（有冲突）：保存弹出三个选择，选择前文件不变，三种选择各自生效", 5, case_external_conflict },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

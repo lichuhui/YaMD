@@ -33,6 +33,11 @@ typedef struct yamd_fs {
     yamd_fs_result (*replace)(void *user, const char *temp_path, const char *path);
     /* Removes a temporary file after a failure. */
     void (*discard)(void *user, const char *temp_path);
+    /* Reads the file's size and modification stamp without reading its bytes.
+     * `mtime` is an opaque platform value; only equality is meaningful. A NULL
+     * entry means the stand-in cannot stat, and external-change detection
+     * falls back to reading the file. */
+    yamd_fs_result (*stat_file)(void *user, const char *path, uint64_t *size, int64_t *mtime);
 } yamd_fs;
 
 /* The real disk. */
@@ -52,8 +57,45 @@ int yamd_file_open_encoding(yamd_doc *doc, const char *path, yamd_encoding encod
                             char *err, size_t err_cap);
 
 /* Writes the document: same directory temporary file, then replace. Returns
- * false and writes a message to `err` on failure, leaving the original intact. */
+ * false and writes a message to `err` on failure, leaving the original intact.
+ *
+ * Before writing, the file on disk is compared with the document's file
+ * identity: if another program changed it since the document was opened or last
+ * saved, the save is refused ("changed on disk") so the external version is
+ * never silently overwritten (NFR-STAB-011). The application asks the user
+ * what to do and then calls yamd_file_save_overwrite or yamd_file_reload. */
 int yamd_file_save(yamd_doc *doc, char *err, size_t err_cap);
+
+/* Saves unconditionally, replacing whatever is on disk, and records the new
+ * file identity. Used after the user chose "keep my edits and overwrite". */
+int yamd_file_save_overwrite(yamd_doc *doc, char *err, size_t err_cap);
+
+/* Reloads the file from disk into the document, keeping the path and clamping
+ * the caret/selection into the new text. The document's modified flag is
+ * cleared and its undo history is dropped; the file identity is recorded
+ * again. Returns false and leaves the document as it was on a read error. */
+int yamd_file_reload(yamd_doc *doc, char *err, size_t err_cap);
+
+/* Compares the file on disk with the document's file identity. `*changed` is
+ * set to 1 when the file's bytes differ from what was recorded, 0 when the
+ * quick size/mtime check matches or the content digest confirms they are the
+ * same. Returns 0 on success and -1 when the file cannot be examined (a missing
+ * file counts as "not changed": saving recreates it). */
+int yamd_file_check_external(const yamd_doc *doc, int *changed);
+
+/* Saves the current document text to another path (encoding, BOM and newline
+ * bytes preserved as they are) without changing the document's path, its
+ * modified flag or its file identity. Used by the conflict dialog's "save a
+ * copy" choice: the original file on disk is not touched. */
+int yamd_file_save_copy(yamd_doc *doc, const char *copy_path, char *err, size_t err_cap);
+
+/* Chooses the first free sibling name like "<stem> (copy).md", "<stem> (copy
+ * 2).md" next to `path`. Returns 1 when a name was written, 0 when the path is
+ * unusable or the buffer is too small. */
+int yamd_file_copy_path(const char *path, char *out, size_t out_cap);
+
+/* 64-bit FNV-1a digest of a byte range, the content summary of the identity. */
+uint64_t yamd_file_digest(const char *data, size_t len);
 
 /* The file's base name, for the window title. */
 const char *yamd_file_base_name(const char *path);

@@ -24,6 +24,18 @@ typedef enum yamd_eol {
 struct yamd_txn;
 struct yamd_piece;
 
+/* The file on disk at the moment the document was opened or last saved: its
+ * size, its modification stamp and a digest of its bytes (docs/04 §4.4.2
+ * "文件身份"). External-change detection compares the current file against
+ * this; a save records it again. Invalid for a document that has never been
+ * read from or written to a file. */
+typedef struct yamd_file_identity {
+    int valid;
+    uint64_t size;
+    int64_t mtime;      /* platform stamp; only equality is meaningful */
+    uint64_t digest;    /* 64-bit FNV-1a of the raw file bytes */
+} yamd_file_identity;
+
 typedef struct yamd_doc {
     /* The materialized view: valid after yamd_doc_text(). `len` is always
      * authoritative; `buf` may be stale after an edit until it is asked for.
@@ -52,6 +64,7 @@ typedef struct yamd_doc {
     yamd_encoding encoding; /* the file's encoding, preserved on save */
     yamd_eol eol;        /* the file's newline style, preserved on save */
     char *path;          /* absolute path, or NULL for a new document */
+    yamd_file_identity identity; /* last seen file state, for external-change checks */
 
     /* Undo and redo (docs/04 §4.4.7). Each stack entry is one transaction;
      * only doc.c knows its shape. */

@@ -5,6 +5,7 @@
 #include "core/version.h"
 #include "service/file.h"
 #include "service/image.h"
+#include "support/clock.h"
 #include "support/log.h"
 
 #include <stdio.h>
@@ -444,13 +445,100 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     }
 }
 
+/* Checks the open file against the identity recorded at open/save. With no
+ * unsaved edits an external change reloads immediately and leaves a status
+ * notice; with unsaved edits nothing is changed here, because the conflict is
+ * resolved in front of the next save (docs/03 §3.9.10). */
+static void app_poll_external(yamd_app *app) {
+    double now;
+    int changed = 0;
+
+    if (!app || !app->doc.path || !app->doc.identity.valid) return;
+    now = yamd_clock_now();
+    if (!app->external_check_armed) {
+        app->external_check_at = now + 2.0;
+        app->external_check_armed = 1;
+        return;
+    }
+    if (now < app->external_check_at) return;
+    app->external_check_at = now + 2.0;
+    if (yamd_file_check_external(&app->doc, &changed) != 0 || !changed) return;
+    if (app->doc.modified) return;
+    {
+        char err[256];
+        if (!yamd_file_reload(&app->doc, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "cannot reload %.200s: %s",
+                     yamd_file_base_name(app->doc.path), err);
+            yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+            return;
+        }
+        snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %.200s",
+                 yamd_file_base_name(app->doc.path));
+        yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+        yamd_app_title(app);
+    }
+}
+
+/* Carries out the conflict choice made in the shell dialog. */
+static void app_apply_conflict_choice(yamd_app *app, yamd_conflict_choice choice) {
+    char err[256];
+    switch (choice) {
+    case YAMD_CONFLICT_KEEP_MINE:
+        if (!yamd_file_save_overwrite(&app->doc, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "%s", err);
+            yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+            return;
+        }
+        snprintf(app->message, sizeof app->message, "Saved, overwriting the version on disk");
+        yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+        yamd_app_title(app);
+        break;
+    case YAMD_CONFLICT_RELOAD_DISK:
+        if (!yamd_file_reload(&app->doc, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "%s", err);
+            yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+            return;
+        }
+        snprintf(app->message, sizeof app->message, "Reloaded the version on disk");
+        yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+        yamd_app_title(app);
+        break;
+    case YAMD_CONFLICT_SAVE_COPY: {
+        char copy[1024];
+        if (!yamd_file_copy_path(app->doc.path, copy, sizeof copy)) {
+            snprintf(app->message, sizeof app->message, "cannot choose a name for the copy");
+            return;
+        }
+        if (!yamd_file_save_copy(&app->doc, copy, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "%s", err);
+            yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+            return;
+        }
+        snprintf(app->message, sizeof app->message, "Saved a copy to %s",
+                 yamd_file_base_name(copy));
+        yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+        break;
+    }
+    case YAMD_CONFLICT_NONE:
+    default:
+        break;
+    }
+}
+
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_frame frame;
     yamd_shell_command cmd;
+    app_poll_external(app);
     app->ui = ui;
     frame.doc = &app->doc;
     frame.title = yamd_app_title(app);
+    frame.status = app->message[0] ? app->message : NULL;
     cmd = yamd_shell_build(&app->shell, ui, &frame);
+    if (app->shell.conflict_choice != YAMD_CONFLICT_NONE) {
+        yamd_conflict_choice choice = app->shell.conflict_choice;
+        app->shell.conflict_choice = YAMD_CONFLICT_NONE;
+        app_apply_conflict_choice(app, choice);
+    }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
      * it - `frame.doc` is const so that a view cannot move the caret behind the
@@ -489,9 +577,34 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_REDO:
         if (yamd_doc_redo(&app->doc)) yamd_app_title(app);
         return 1;
-    case YAMD_CMD_SAVE:
+    case YAMD_CMD_SAVE: {
+        int changed = 0;
+        int check;
         if (!app->doc.path) {
             snprintf(app->message, sizeof app->message, "the document has no path yet");
+            return 0;
+        }
+        check = yamd_file_check_external(&app->doc, &changed);
+        if (check == 0 && changed) {
+            if (!app->doc.modified) {
+                /* No edits of ours to risk: reload the external version instead
+                 * of writing the stale buffer over it (docs/03 §3.9.10). */
+                if (!yamd_file_reload(&app->doc, err, sizeof err)) {
+                    snprintf(app->message, sizeof app->message, "%s", err);
+                    yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+                    return 0;
+                }
+                snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %s",
+                         yamd_file_base_name(app->doc.path));
+                yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+                yamd_app_title(app);
+                return 1;
+            }
+            /* Unsaved edits and a changed file: ask before touching the disk. */
+            app->shell.conflict_open = true;
+            app->shell.conflict_choice = YAMD_CONFLICT_NONE;
+            snprintf(app->message, sizeof app->message,
+                     "The file changed on disk. Choose how to save your edits.");
             return 0;
         }
         if (!yamd_file_save(&app->doc, err, sizeof err)) {
@@ -501,6 +614,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         }
         yamd_app_title(app);
         return 1;
+    }
     case YAMD_CMD_COPY:
         return clipboard_take(app, 0);
     case YAMD_CMD_CUT:

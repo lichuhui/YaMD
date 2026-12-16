@@ -10,6 +10,7 @@ typedef struct mem_file {
     char *path;
     char *data;
     size_t len;
+    int64_t mtime;
 } mem_file;
 
 typedef struct mem_state {
@@ -19,6 +20,7 @@ typedef struct mem_state {
     int temp_files;
     int writes;
     int replaces;
+    int64_t clock;      /* bumped on every write so a test's external edit moves mtime */
 } mem_state;
 
 static mem_state *g_state;
@@ -63,6 +65,7 @@ static mem_file *mem_put_file(mem_state *st, const char *path, const char *data,
     free(f->data);
     f->data = copy_bytes(data, len);
     f->len = len;
+    f->mtime = ++st->clock;
     return f->data ? f : NULL;
 }
 
@@ -97,6 +100,7 @@ static yamd_fs_result mem_write_temp(void *user, const char *path, const char *d
         free(f->data);
         f->data = copy_bytes(data, len);
         f->len = len;
+        f->mtime = ++st->clock;
         return f->data ? YAMD_FS_OK : YAMD_FS_IO;
     }
     st->temp_files++;
@@ -124,6 +128,7 @@ static yamd_fs_result mem_replace(void *user, const char *temp_path, const char 
     free(target->data);
     target->data = t->data;
     target->len = t->len;
+    target->mtime = ++st->clock;
     t->data = NULL;
     t->len = 0;
     /* The temporary file is gone after a replace, as on a real disk. */
@@ -158,6 +163,15 @@ static void mem_discard(void *user, const char *temp_path) {
     }
 }
 
+static yamd_fs_result mem_stat(void *user, const char *path, uint64_t *size, int64_t *mtime) {
+    mem_state *st = (mem_state *)user;
+    mem_file *f = find(st, path);
+    if (!f) return YAMD_FS_NOT_FOUND;
+    if (size) *size = (uint64_t)f->len;
+    if (mtime) *mtime = f->mtime;
+    return YAMD_FS_OK;
+}
+
 const yamd_fs *yamd_memfs_install(void) {
     yamd_fs *fs;
     yamd_memfs_reset();
@@ -170,6 +184,7 @@ const yamd_fs *yamd_memfs_install(void) {
     fs->write_temp = mem_write_temp;
     fs->replace = mem_replace;
     fs->discard = mem_discard;
+    fs->stat_file = mem_stat;
     yamd_fs_set(fs);
     return fs;
 }
@@ -202,6 +217,7 @@ int yamd_memfs_put(const char *path, const void *data, size_t len) {
     free(f->data);
     f->data = copy_bytes(data, len);
     f->len = len;
+    f->mtime = ++g_state->clock;
     return f->data != NULL;
 }
 

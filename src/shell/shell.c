@@ -299,7 +299,45 @@ static void build_tabs(yamd_ui *ui, const yamd_shell_frame *frame) {
     (void)cui_doc_tabs(ctx, "tabs", tabs, 1, &active, .no_close = true);
 }
 
-static void build_status_bar(yamd_ui *ui, const yamd_doc *doc) {
+/* The conflict dialog from docs/03 §3.9.10: the file changed on disk while the
+ * document has unsaved edits. Three choices in the order the spec lists them;
+ * nothing on disk is written until the app handles the choice next frame. */
+static void build_conflict_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts button;
+
+    if (!shell->conflict_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 560;
+    opts.no_close_button = true;
+    opts.description =
+        "The file changed on disk while you have unsaved edits. Keep your edits and "
+        "overwrite the file, discard them and reload the version on disk, or save your "
+        "edits as a copy.";
+    if (!cui_dialog_begin(ctx, "File Changed on Disk", &shell->conflict_open, &opts)) return;
+    cui_dialog_footer_begin(ctx);
+    memset(&button, 0, sizeof button);
+    button.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, "Keep My Edits", &button)) {
+        shell->conflict_choice = YAMD_CONFLICT_KEEP_MINE;
+        shell->conflict_open = false;
+    }
+    memset(&button, 0, sizeof button);
+    if (cui_button_ex(ctx, "Reload from Disk", &button)) {
+        shell->conflict_choice = YAMD_CONFLICT_RELOAD_DISK;
+        shell->conflict_open = false;
+    }
+    memset(&button, 0, sizeof button);
+    if (cui_button_ex(ctx, "Save a Copy", &button)) {
+        shell->conflict_choice = YAMD_CONFLICT_SAVE_COPY;
+        shell->conflict_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_dialog_end(ctx);
+}
+
+static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *status) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
     int line = 1, col = 1;
@@ -312,6 +350,7 @@ static void build_status_bar(yamd_ui *ui, const yamd_doc *doc) {
 
     cui_status_bar_begin(ctx, "status", NULL);
     cui_status_bar_text_ex(ctx, left, NULL);
+    cui_status_bar_text_ex(ctx, status && status[0] ? status : "", NULL);
     cui_status_bar_spacer(ctx);
     cui_status_bar_text_ex(ctx, "UTF-8", NULL);
     cui_status_bar_text_ex(ctx, doc->eol == YAMD_EOL_CRLF ? "CRLF" : doc->eol == YAMD_EOL_CR ? "CR" : "LF", NULL);
@@ -585,11 +624,12 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             shell->cache_dir_pending = 1;
         }
     }
-    build_status_bar(ui, frame->doc);
+    if (shell->conflict_open) build_conflict_dialog(shell, ui);
+    build_status_bar(ui, frame->doc, frame->status);
     if (shell->cache_dir_pending) {
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
-    } else if (chosen == YAMD_CMD_NONE) {
+    } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;
