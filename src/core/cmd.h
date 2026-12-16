@@ -66,7 +66,15 @@ typedef enum yamd_command {
     YAMD_CMD_HEADING_6,
     /* Table insertion (FR-TBL-001): Ctrl+T opens the size dialog and
      * inserts the table's source at the caret. */
-    YAMD_CMD_TABLE
+    YAMD_CMD_TABLE,
+    /* Table editing (FR-TBL-004/006): row and column insertion/deletion and
+     * moving a body row with Alt+Up/Down. */
+    YAMD_CMD_TABLE_INSERT_ROW,
+    YAMD_CMD_TABLE_DELETE_ROW,
+    YAMD_CMD_TABLE_INSERT_COL,
+    YAMD_CMD_TABLE_DELETE_COL,
+    YAMD_CMD_TABLE_MOVE_ROW_UP,
+    YAMD_CMD_TABLE_MOVE_ROW_DOWN
 } yamd_command;
 
 /* Kept as the name the shell and app sources already use. */
@@ -92,8 +100,9 @@ enum {
  * the bitmask of them it can act on. */
 typedef enum yamd_cmd_context {
     YAMD_CMD_CTX_TEXT = 1u << 0,   /* top-level paragraph or heading */
-    YAMD_CMD_CTX_INLINE = 1u << 1, /* table, list or quote: inline commands only */
-    YAMD_CMD_CTX_CLIP = 1u << 2    /* code and other blocks: clipboard only */
+    YAMD_CMD_CTX_INLINE = 1u << 1, /* list or quote: inline commands only */
+    YAMD_CMD_CTX_CLIP = 1u << 2,   /* code and other blocks: clipboard only */
+    YAMD_CMD_CTX_TABLE = 1u << 3   /* table: inline commands plus row/column edits */
 } yamd_cmd_context;
 
 /* Enabled state: ALWAYS is unconditional; the others ask the document, the

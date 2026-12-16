@@ -1048,6 +1048,53 @@ int yamd_doc_view_table_next_cell(yamd_doc_view *view, const struct yamd_doc *do
     return 0;
 }
 
+int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc_y,
+                                 double tolerance, int *index, int *column, double *width,
+                                 double *boundary_x) {
+    int lo = 0, hi = 0, i;
+
+    if (!view || !view->lazy || tolerance < 0.0) return 0;
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    for (i = lo; i < hi; i++) {
+        double top = yamd_lazy_block_top(view->lazy, i);
+        double h = yamd_lazy_block_height(view->lazy, i);
+        const yamd_box *box, *row, *cell;
+        double best = 0.0, bx = 0.0;
+        int c = 0, hit = -1;
+
+        if (doc_y < top || doc_y > top + h) continue;
+        box = yamd_lazy_block_box(view->lazy, i);
+        if (!box || box->role != YAMD_BOX_ROLE_TABLE) continue;
+        row = box->first_child;
+        if (!row || !row->first_child) continue;
+        for (cell = row->first_child; cell; cell = cell->next, c++) {
+            double edge, d;
+            if (!cell->next) break; /* the last column's right edge is not a boundary */
+            /* cell->x carries its cumulative offset inside the row, so its
+             * right edge is the boundary after this column, in canvas points. */
+            edge = DOC_VIEW_PADDING + box->x + row->x + cell->x + cell->w;
+            d = fabs(x - edge);
+            if (d <= tolerance && (hit < 0 || d < best)) {
+                hit = c;
+                best = d;
+                bx = edge;
+            }
+        }
+        if (hit >= 0) {
+            if (index) *index = i;
+            if (column) *column = hit;
+            if (width) *width = box->w > 0.0 ? box->w : 1.0;
+            if (boundary_x) *boundary_x = bx;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void yamd_doc_view_reveal(yamd_doc_view *view) {
     if (view) view->have_followed = 0;
 }

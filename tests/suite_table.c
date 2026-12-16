@@ -1,12 +1,15 @@
-/* M6 table editing (docs/06 §6.5.7, TC-TBL-001..003): creating a table from a
+/* M6 table editing (docs/06 §6.5.7, TC-TBL-001..006): creating a table from a
  * pipe header row or the Ctrl+T size dialog, walking its cells with Tab and
- * Shift+Tab (a new row at the end of the walk), and typing inside one cell
- * without touching the rest of the table's source. */
+ * Shift+Tab (a new row at the end of the walk), typing inside one cell without
+ * touching the rest of the table's source, adding/deleting rows and columns,
+ * dragging a column boundary to change the delimiter dashes, and moving a body
+ * row with Alt+Up/Down. */
 #include "test.h"
 
 #include "core/cmd.h"
 #include "core/doc.h"
 #include "core/md.h"
+#include "core/table.h"
 #include "core/utf8.h"
 #include "shell/app.h"
 #include "shell/ui_cui.h"
@@ -454,13 +457,565 @@ static void case_table_cell_edit(void) {
     yamd_ui_destroy(ui);
 }
 
+
+static yamd_shell_command table_shortcut(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_shell_command cmd;
+    cui_input_key(ctx, key, true, mods);
+    cmd = table_frame(app, ui);
+    cui_input_key(ctx, key, false, mods);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    return cmd;
+}
+
+static void table_cui_key(yamd_ui *ui, cui_key key) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, 0);
+    cui_input_key(ctx, key, false, 0);
+}
+
+/* The ordinal of a table context-menu item among the rows the table's menu
+ * shows, in command-table order. */
+static int table_ctx_ordinal(yamd_command want) {
+    size_t i;
+    int n = 0;
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *e = &yamd_cmd_table[i];
+        if (e->id == want) break;
+        if (yamd_cmd_in_context(e, YAMD_CMD_CTX_TABLE)) n++;
+    }
+    return n;
+}
+
+/* Opens the real right-click menu on the table at `offset` and picks the row
+ * for `want` with Down/Enter; returns the command the menu reports. */
+static yamd_shell_command table_context_pick(yamd_app *app, yamd_ui *ui, size_t offset,
+                                             yamd_command want) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    double x = 0.0, y = 0.0, h = 0.0;
+    float wx, wy;
+    int ordinal = table_ctx_ordinal(want), i;
+
+    if (yamd_doc_view_caret(&app->shell.view, offset, &x, &y, &h) != 0) return YAMD_CMD_NONE;
+    wx = app->shell.canvas_x + (float)x;
+    wy = app->shell.canvas_y +
+         (float)(y - yamd_doc_view_scroll_y(&app->shell.view) + h * 0.5);
+    cui_input_mouse_move(ctx, wx, wy);
+    table_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_RIGHT, true);
+    table_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_RIGHT, false);
+    for (i = 0; i < ordinal + 1; i++) {
+        table_cui_key(ui, CUI_KEY_DOWN);
+        table_frame(app, ui);
+    }
+    table_cui_key(ui, CUI_KEY_ENTER);
+    return table_frame(app, ui);
+}
+
+/* TC-TBL-004: adding and deleting rows and columns.
+ *
+ * Ctrl+Enter inserts a row below the caret's row (below the header it becomes
+ * the first body row), Ctrl+Shift+Backspace deletes the caret's row (deleting
+ * the header promotes the first body row; the last header row cannot be
+ * deleted), and the table's right-click menu offers Insert column right and
+ * Delete column, both reachable through the real menu. Every rebuild keeps the
+ * table valid: the delimiter row has one cell per column, alignment colons are
+ * preserved, each edit is one undo step, and the caret lands in the affected
+ * row's cell. */
+static void case_table_row_col_ops(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
+    const char *two_body = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n";
+    const char *aligned = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |\n";
+    yamd_shell_command cmd;
+    int cols = 0, rows = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Ctrl+Enter in the body's first cell inserts a row below it; the caret
+     * lands in the same column of the new empty row, and undo restores. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 2);
+    cmd = table_shortcut(&app, ui, CUI_KEY_ENTER, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_INSERT_ROW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 36);
+    YAMD_CHECK_INT((int)app.doc.anchor, 36);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 3);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+
+    /* Ctrl+Enter in the header row inserts a new first body row: the header
+     * stays the header and the old body follows the new row. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    table_frame_n(&app, ui, 2);
+    cmd = table_shortcut(&app, ui, CUI_KEY_ENTER, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_INSERT_ROW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n|  |  |\n| c | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 3);
+
+    /* Insert row above goes before the caret's body row (direct core call). */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    YAMD_CHECK_INT(yamd_edit_table_insert_row(&app.doc, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n|  |  |\n| c | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+
+    /* Insert row above the header: the new empty row becomes the header and
+     * the old header moves to the first body row. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_table_insert_row(&app.doc, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "|  |  |\n| --- | --- |\n| a | b |\n| c | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+
+    /* Ctrl+Shift+Backspace deletes the caret's body row; with only the header
+     * left the table is still one valid row and the caret returns to the
+     * header cell. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 2);
+    cmd = table_shortcut(&app, ui, CUI_KEY_BACKSPACE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_DELETE_ROW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 1);
+
+    /* Deleting the header row promotes the first body row to header. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    table_frame_n(&app, ui, 2);
+    cmd = table_shortcut(&app, ui, CUI_KEY_BACKSPACE, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_DELETE_ROW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| c | d |\n| --- | --- |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 1);
+
+    /* Deleting the only (header) row is refused: the table keeps its row. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    YAMD_CHECK_INT(yamd_edit_table_delete_row(&app.doc), 1); /* body row gone */
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n");
+    app.doc.caret = app.doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_table_delete_row(&app.doc), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n");
+
+    /* Deleting a middle body row keeps the other rows and returns the caret
+     * to the previous row's same column. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, two_body, strlen(two_body)), 1);
+    app.doc.caret = app.doc.anchor = 36; /* "e" in the second body row */
+    YAMD_CHECK_INT(yamd_edit_table_delete_row(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), two_body);
+
+    /* Right-click menu: Insert column right adds an empty column after the
+     * caret's column in every row, including the delimiter. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26; /* "c", column 0 */
+    table_frame_n(&app, ui, 3);
+    cmd = table_context_pick(&app, ui, 26, YAMD_CMD_TABLE_INSERT_COL);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_INSERT_COL);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a |  | b |\n| --- | --- | --- |\n| c |  | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 35);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 3);
+    YAMD_CHECK_INT(rows, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    /* Inserting a column into an aligned table keeps the existing alignment
+     * colons and gives the new column a plain `---`. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, aligned, strlen(aligned)), 1);
+    {
+        const char *at = strstr(aligned, "\n| 1 | 2 | 3 |\n");
+        size_t cpos = (size_t)(at - aligned) + 7; /* the "2" cell, column 1 */
+        YAMD_CHECK(cpos < strlen(aligned));
+        app.doc.caret = app.doc.anchor = cpos;
+        table_frame_n(&app, ui, 3);
+        cmd = table_context_pick(&app, ui, cpos, YAMD_CMD_TABLE_INSERT_COL);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_INSERT_COL);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+        table_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "| a | b |  | c |\n| :--- | :---: | --- | ---: |\n| 1 | 2 |  | 3 |\n");
+        YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+        YAMD_CHECK_INT(cols, 4);
+        YAMD_CHECK_INT(rows, 2);
+    }
+
+    /* Right-click menu: Delete column removes the caret's column from every
+     * row; alignment colons on the remaining columns stay. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, aligned, strlen(aligned)), 1);
+    {
+        const char *at = strstr(aligned, "\n| 1 | 2 | 3 |\n");
+        size_t cpos = (size_t)(at - aligned) + 7; /* the "2" cell, column 1 */
+        app.doc.caret = app.doc.anchor = cpos;
+        table_frame_n(&app, ui, 3);
+        cmd = table_context_pick(&app, ui, cpos, YAMD_CMD_TABLE_DELETE_COL);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_DELETE_COL);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+        table_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "| a | c |\n| :--- | ---: |\n| 1 | 3 |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 28);
+        YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+        YAMD_CHECK_INT(cols, 2);
+        YAMD_CHECK_INT(rows, 2);
+    }
+
+    /* Deleting a column through the shortcutless command on a two-column
+     * table leaves one column and keeps the neighboring cell. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26; /* column 0 */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE_DELETE_COL), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| b |\n| --- |\n| d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 16);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 1);
+    YAMD_CHECK_INT(rows, 2);
+
+    /* The last remaining column cannot be deleted. */
+    app.doc.caret = app.doc.anchor = 16;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE_DELETE_COL), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| b |\n| --- |\n| d |\n");
+
+    /* Insert column left (direct core call) adds the column before the
+     * caret's column and keeps the caret in its original cell. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26; /* "c", column 0 */
+    YAMD_CHECK_INT(yamd_edit_table_insert_col(&app.doc, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "|  | a | b |\n| --- | --- | --- |\n|  | c | d |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 38); /* "c" shifted one column right */
+
+    /* CRLF documents keep their line breaks through a table rebuild. */
+    {
+        const char *crlf = "| a | b |\r\n| --- | --- |\r\n| c | d |\r\n";
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, crlf, strlen(crlf)), 1);
+        app.doc.eol = YAMD_EOL_CRLF;
+        app.doc.caret = app.doc.anchor = 28;
+        YAMD_CHECK_INT(yamd_edit_table_insert_row(&app.doc, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "| a | b |\r\n| --- | --- |\r\n| c | d |\r\n|  |  |\r\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 39);
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), crlf);
+        app.doc.eol = YAMD_EOL_LF;
+    }
+
+    /* Read-only refuses the table editing commands. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    app.doc.readonly_user = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE_INSERT_ROW), 0);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE_DELETE_COL), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* Cell geometry of a laid-out two-column table for the column drag: the
+ * boundary between column 0 and column 1 in canvas-local points, the table's
+ * layout width and a point inside the table. */
+static int table_boundary_point(yamd_app *app, double *bx, double *by, double *width) {
+    const yamd_box *box = yamd_doc_view_block_box(&app->shell.view, 0);
+    const yamd_box *row, *cell;
+    double pad, top, scroll;
+    if (!box || box->role != YAMD_BOX_ROLE_TABLE) return 0;
+    row = box->first_child;
+    if (!row) return 0;
+    cell = row->first_child;
+    if (!cell || !cell->next) return 0;
+    pad = ((double)app->shell.canvas_w - box->w) / 2.0;
+    if (pad < 0.0) pad = 0.0;
+    *bx = pad + box->x + row->x + cell->x + cell->w;
+    top = yamd_doc_view_block_top(&app->shell.view, 0);
+    scroll = yamd_doc_view_scroll_y(&app->shell.view);
+    *by = top + box->h * 0.5 - scroll;
+    *width = box->w;
+    return 1;
+}
+
+static void table_drag_mouse(yamd_app *app, yamd_ui *ui, float wx, float wy, float dx) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, wx, wy);
+    table_frame_n(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    table_frame(app, ui);
+    cui_input_mouse_move(ctx, wx + dx, wy);
+    table_frame_n(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    table_frame_n(app, ui, 3);
+}
+
+/* TC-TBL-005: dragging a column boundary changes the delimiter row's dash
+ * counts; the other lines stay byte for byte, the columns' laid-out widths
+ * follow the new ratio, the pair's total dash count is kept, drags clamp at
+ * one dash per column, a click without travel changes nothing, alignment
+ * colons survive, and the edit is one undo step. Read-only refuses. */
+static void case_table_col_resize(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
+    double bx = 0.0, by = 0.0, width = 0.0, old_w0 = 0.0, old_dx = 0.0;
+    const yamd_box *box, *row, *cell;
+    int cols = 0, rows = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    YAMD_CHECK(table_boundary_point(&app, &bx, &by, &width));
+    YAMD_CHECK(width > 100.0);
+    box = yamd_doc_view_block_box(&app.shell.view, 0);
+    row = box ? box->first_child : NULL;
+    cell = row ? row->first_child : NULL;
+    YAMD_CHECK(cell != NULL);
+    if (cell) {
+        old_w0 = cell->w;
+        old_dx = width / 6.0; /* one dash unit of a 6-dash delimiter */
+        table_drag_mouse(&app, ui,
+                         app.shell.canvas_x + (float)bx,
+                         app.shell.canvas_y + (float)by,
+                         (float)old_dx);
+    }
+    /* Column 0 grew by one dash (3 -> 4), column 1 shrank (3 -> 2); only the
+     * delimiter row was rewritten. */
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| ---- | -- |\n| c | d |\n");
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 2);
+    box = yamd_doc_view_block_box(&app.shell.view, 0);
+    row = box ? box->first_child : NULL;
+    cell = row ? row->first_child : NULL;
+    YAMD_CHECK(cell != NULL && cell->next != NULL);
+    if (cell && cell->next) {
+        YAMD_CHECK_NEAR(cell->w / cell->next->w, 2.0, 0.02);
+        YAMD_CHECK(cell->w > old_w0);
+    }
+
+    /* One undo step restores the original delimiter. */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    table_frame_n(&app, ui, 2);
+
+    /* Dragging far left clamps at one dash for the first column. */
+    YAMD_CHECK(table_boundary_point(&app, &bx, &by, &width));
+    table_drag_mouse(&app, ui,
+                     app.shell.canvas_x + (float)bx,
+                     app.shell.canvas_y + (float)by,
+                     (float)(-2.0 * width));
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| - | ----- |\n| c | d |\n");
+    box = yamd_doc_view_block_box(&app.shell.view, 0);
+    row = box ? box->first_child : NULL;
+    cell = row ? row->first_child : NULL;
+    if (cell && cell->next) YAMD_CHECK_NEAR(cell->w / cell->next->w, 0.2, 0.02);
+
+    /* Dragging far right clamps at one dash for the second column. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    YAMD_CHECK(table_boundary_point(&app, &bx, &by, &width));
+    table_drag_mouse(&app, ui,
+                     app.shell.canvas_x + (float)bx,
+                     app.shell.canvas_y + (float)by,
+                     (float)(2.0 * width));
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| ----- | - |\n| c | d |\n");
+    box = yamd_doc_view_block_box(&app.shell.view, 0);
+    row = box ? box->first_child : NULL;
+    cell = row ? row->first_child : NULL;
+    if (cell && cell->next) YAMD_CHECK_NEAR(cell->w / cell->next->w, 5.0, 0.05);
+
+    /* A press and release on the boundary without moving changes nothing. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    YAMD_CHECK(table_boundary_point(&app, &bx, &by, &width));
+    table_drag_mouse(&app, ui,
+                     app.shell.canvas_x + (float)bx,
+                     app.shell.canvas_y + (float)by, 0.0f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    /* Read-only refuses the drag. */
+    app.doc.readonly_user = 1;
+    YAMD_CHECK(table_boundary_point(&app, &bx, &by, &width));
+    table_drag_mouse(&app, ui,
+                     app.shell.canvas_x + (float)bx,
+                     app.shell.canvas_y + (float)by,
+                     (float)(width / 6.0));
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    app.doc.readonly_user = 0;
+
+    /* Alignment colons on the delimiter survive a resync of the two columns
+     * (direct core call): 3/3 -> 4/2 with the outer colons kept. */
+    {
+        const char *aligned = "| a | b |\n| :--- | ---: |\n| c | d |\n";
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, aligned, strlen(aligned)), 1);
+        app.doc.caret = app.doc.anchor = 28; /* "c" in the body */
+        YAMD_CHECK_INT(yamd_edit_table_resize_col(&app.doc, 0, 0, 500.0 / 6.0, 500.0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "| a | b |\n| :---- | --: |\n| c | d |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 28);
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), aligned);
+        /* No change on a zero drag or a bad column. */
+        YAMD_CHECK_INT(yamd_edit_table_resize_col(&app.doc, 0, 0, 0.0, 500.0), 0);
+        YAMD_CHECK_INT(yamd_edit_table_resize_col(&app.doc, 0, 1, 50.0, 500.0), 0);
+    }
+
+    /* Rewriting a delimiter with extra spaces shrinks it; the caret in the
+     * body follows the length change and still sits in its cell. */
+    {
+        const char *spaced = "| a | b |\n|  ---  |  --- |\n| c | d |\n";
+        const char *want = "| a | b |\n| ---- | -- |\n| c | d |\n";
+        size_t cpos = (size_t)(strstr(spaced, "| c |") - spaced) + 2;
+        size_t wpos = (size_t)(strstr(want, "| c |") - want) + 2;
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, spaced, strlen(spaced)), 1);
+        app.doc.caret = app.doc.anchor = cpos;
+        YAMD_CHECK_INT(yamd_edit_table_resize_col(&app.doc, 0, 0, 500.0 / 6.0, 500.0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)wpos);
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), spaced);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)cpos);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-TBL-006: Alt+Down moves the caret's body row one row down (swapping
+ * with the next body row) and Alt+Up moves it back; the caret follows its cell
+ * (same column, same offset in the cell text), the header stays the header,
+ * moving past the first/last body row is a no-op, and each move is one undo
+ * step. */
+static void case_table_move_row(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n| g | h |\n";
+    const char *moved = "| a | b |\n| --- | --- |\n| c | d |\n| g | h |\n| e | f |\n";
+    yamd_shell_command cmd;
+    int cols = 0, rows = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 37; /* just after "e" in the second body row */
+    table_frame_n(&app, ui, 2);
+
+    cmd = table_shortcut(&app, ui, CUI_KEY_DOWN, CUI_MOD_ALT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_MOVE_ROW_DOWN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), moved);
+    YAMD_CHECK_INT((int)app.doc.caret, 47); /* after "e" in its moved row */
+    YAMD_CHECK_INT((int)app.doc.anchor, 47);
+    YAMD_CHECK_INT(table_shape(yamd_doc_text(&app.doc), &cols, &rows), YAMD_MD_TABLE);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(rows, 4);
+
+    /* Undo returns the row order and the caret. */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 37);
+    table_frame_n(&app, ui, 2);
+
+    /* Alt+Up moves it back up again. */
+    cmd = table_shortcut(&app, ui, CUI_KEY_DOWN, CUI_MOD_ALT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_MOVE_ROW_DOWN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), moved);
+    cmd = table_shortcut(&app, ui, CUI_KEY_UP, CUI_MOD_ALT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_MOVE_ROW_UP);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT((int)app.doc.caret, 37);
+
+    /* At the first body row Alt+Up does nothing; at the last body row
+     * Alt+Down does nothing; the header row is never moved. */
+    app.doc.caret = app.doc.anchor = 27; /* "c" first body row */
+    cmd = table_shortcut(&app, ui, CUI_KEY_UP, CUI_MOD_ALT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_MOVE_ROW_UP);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    app.doc.caret = app.doc.anchor = 47; /* "g" last body row */
+    cmd = table_shortcut(&app, ui, CUI_KEY_DOWN, CUI_MOD_ALT);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_MOVE_ROW_DOWN);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    app.doc.caret = app.doc.anchor = 2; /* header row */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE_MOVE_ROW_DOWN), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+
+    /* Read-only refuses the move even when the shortcut reports the command. */
+    app.doc.caret = app.doc.anchor = 37;
+    app.doc.readonly_user = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE_MOVE_ROW_DOWN), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
     { "TC-TBL-002", "单元格导航：Tab 依次经过全部单元格并在末尾新增一行，Shift+Tab 反向", 5,
       case_table_navigation },
     { "TC-TBL-003", "单元格编辑：输入只改该单元格源码，其余单元格与分隔行不变", 5,
-      case_table_cell_edit }
+      case_table_cell_edit },
+    { "TC-TBL-004", "行列增删：Ctrl+Enter 增行、Ctrl+Shift+Backspace 删行、右键菜单增删列、对齐保留、单步撤销", 5,
+      case_table_row_col_ops },
+    { "TC-TBL-005", "列宽拖动：拖动列边界改分隔行破折号个数、列宽按比例变化、点击不动、只读拒绝", 5,
+      case_table_col_resize },
+    { "TC-TBL-006", "移动行：Alt+上下交换正文行、光标跟随单元格、首末行与表头不动、单步撤销", 5,
+      case_table_move_row }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,

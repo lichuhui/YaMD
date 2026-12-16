@@ -239,6 +239,20 @@ typedef struct yamd_shell {
     int table_insert_pending;
     int table_pending_rows;
     int table_pending_cols;
+    /* Dragging a table column boundary (FR-TBL-005): the press must land
+     * within a few points of the boundary, then the pointer's horizontal
+     * travel is turned into a delimiter dash count change on release. */
+    int table_resize_active;
+    size_t table_resize_start;
+    int table_resize_col;
+    double table_resize_x0;
+    double table_resize_x;
+    double table_resize_width;
+    int table_resize_pending;
+    size_t table_resize_pending_start;
+    int table_resize_pending_col;
+    double table_resize_pending_dx;
+    double table_resize_pending_width;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

@@ -1,9 +1,11 @@
 #include "core/cmd.h"
 
-#define INLINE_CTX ((unsigned)(YAMD_CMD_CTX_TEXT | YAMD_CMD_CTX_INLINE))
-#define ANY_CTX ((unsigned)(YAMD_CMD_CTX_TEXT | YAMD_CMD_CTX_INLINE | YAMD_CMD_CTX_CLIP))
+#define INLINE_CTX ((unsigned)(YAMD_CMD_CTX_TEXT | YAMD_CMD_CTX_INLINE | YAMD_CMD_CTX_TABLE))
+#define ANY_CTX ((unsigned)(YAMD_CMD_CTX_TEXT | YAMD_CMD_CTX_INLINE | YAMD_CMD_CTX_CLIP | \
+                            YAMD_CMD_CTX_TABLE))
 #define TEXT_CTX ((unsigned)YAMD_CMD_CTX_TEXT)
 #define CLIP_CTX ((unsigned)YAMD_CMD_CTX_CLIP)
+#define TABLE_CTX ((unsigned)YAMD_CMD_CTX_TABLE)
 
 #if defined(__APPLE__)
 #define STRIKE_LABEL "Ctrl+Shift+`"
@@ -114,6 +116,18 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       TEXT_CTX },
     { YAMD_CMD_TABLE, "Table", "Ctrl+T", YAMD_CMD_MENU_FORMAT,
       YAMD_CMD_IN_MENU, 5, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_TABLE_INSERT_ROW, "Insert row below", "Ctrl+Enter", YAMD_CMD_MENU_NONE,
+      YAMD_CMD_IN_CONTEXT, 5, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, TABLE_CTX },
+    { YAMD_CMD_TABLE_DELETE_ROW, "Delete row", "Ctrl+Shift+Backspace", YAMD_CMD_MENU_NONE,
+      YAMD_CMD_IN_CONTEXT, 5, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, TABLE_CTX },
+    { YAMD_CMD_TABLE_INSERT_COL, "Insert column right", NULL, YAMD_CMD_MENU_NONE,
+      YAMD_CMD_IN_CONTEXT, 6, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, TABLE_CTX },
+    { YAMD_CMD_TABLE_DELETE_COL, "Delete column", NULL, YAMD_CMD_MENU_NONE,
+      YAMD_CMD_IN_CONTEXT, 6, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, TABLE_CTX },
+    { YAMD_CMD_TABLE_MOVE_ROW_UP, "Move row up", "Alt+Up", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_TABLE_MOVE_ROW_DOWN, "Move row down", "Alt+Down", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
     /* Help */
     { YAMD_CMD_ABOUT, "About YaMD", NULL, YAMD_CMD_MENU_HELP,
@@ -155,6 +169,12 @@ int yamd_cmd_modifies(yamd_command id) {
     case YAMD_CMD_HEADING_5:
     case YAMD_CMD_HEADING_6:
     case YAMD_CMD_TABLE:
+    case YAMD_CMD_TABLE_INSERT_ROW:
+    case YAMD_CMD_TABLE_DELETE_ROW:
+    case YAMD_CMD_TABLE_INSERT_COL:
+    case YAMD_CMD_TABLE_DELETE_COL:
+    case YAMD_CMD_TABLE_MOVE_ROW_UP:
+    case YAMD_CMD_TABLE_MOVE_ROW_DOWN:
         return 1;
     default:
         return 0;

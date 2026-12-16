@@ -112,6 +112,7 @@ add_library(yamd_core STATIC
     src/core/doc.c
     src/core/cmd.c
     src/core/edit_rules.c
+    src/core/table.c
     src/core/format.c
     src/core/md.c
     src/core/md_block.c

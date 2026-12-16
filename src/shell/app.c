@@ -2,6 +2,7 @@
 #include "core/edit_rules.h"
 #include "core/format.h"
 #include "core/grapheme.h"
+#include "core/table.h"
 #include "core/utf8.h"
 #include "core/version.h"
 #include "service/file.h"
@@ -2286,6 +2287,16 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         if (!yamd_doc_readonly(&app->doc) && yamd_edit_insert_table(&app->doc, rows, cols))
             yamd_app_title(app);
     }
+    if (app->shell.table_resize_pending) {
+        size_t start = app->shell.table_resize_pending_start;
+        int col = app->shell.table_resize_pending_col;
+        double dx = app->shell.table_resize_pending_dx;
+        double width = app->shell.table_resize_pending_width;
+        app->shell.table_resize_pending = 0;
+        if (!yamd_doc_readonly(&app->doc) &&
+            yamd_edit_table_resize_col(&app->doc, start, col, dx, width))
+            yamd_app_title(app);
+    }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
      * it - `frame.doc` is const so that a view cannot move the caret behind the
@@ -2553,6 +2564,31 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.table_cols = 3;
         app->shell.table_insert_pending = 0;
         return 1;
+    case YAMD_CMD_TABLE_INSERT_ROW:
+    case YAMD_CMD_TABLE_DELETE_ROW:
+    case YAMD_CMD_TABLE_INSERT_COL:
+    case YAMD_CMD_TABLE_DELETE_COL:
+    case YAMD_CMD_TABLE_MOVE_ROW_UP:
+    case YAMD_CMD_TABLE_MOVE_ROW_DOWN: {
+        int changed = 0;
+        if (cmd == YAMD_CMD_TABLE_INSERT_ROW) changed = yamd_edit_table_insert_row(&app->doc, 0);
+        else if (cmd == YAMD_CMD_TABLE_DELETE_ROW) changed = yamd_edit_table_delete_row(&app->doc);
+        else if (cmd == YAMD_CMD_TABLE_INSERT_COL)
+            changed = yamd_edit_table_insert_col(&app->doc, 1);
+        else if (cmd == YAMD_CMD_TABLE_DELETE_COL)
+            changed = yamd_edit_table_delete_col(&app->doc);
+        else if (cmd == YAMD_CMD_TABLE_MOVE_ROW_UP)
+            changed = yamd_edit_table_move_row(&app->doc, -1);
+        else
+            changed = yamd_edit_table_move_row(&app->doc, 1);
+        if (changed) {
+            yamd_app_title(app);
+            return 1;
+        }
+        snprintf(app->message, sizeof app->message,
+                 "Table editing needs the caret in a table row or column that can change");
+        return 0;
+    }
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
         return 1;

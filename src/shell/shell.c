@@ -178,6 +178,10 @@ static const struct {
 #else
     { CUI_MOD_ALT | CUI_MOD_SHIFT, CUI_KEY_5, YAMD_CMD_STRIKE },
 #endif
+    { CUI_MOD_PRIMARY, CUI_KEY_ENTER, YAMD_CMD_TABLE_INSERT_ROW },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_BACKSPACE, YAMD_CMD_TABLE_DELETE_ROW },
+    { CUI_MOD_ALT, CUI_KEY_UP, YAMD_CMD_TABLE_MOVE_ROW_UP },
+    { CUI_MOD_ALT, CUI_KEY_DOWN, YAMD_CMD_TABLE_MOVE_ROW_DOWN },
     { CUI_MOD_PRIMARY, CUI_KEY_0, YAMD_CMD_PARAGRAPH },
     { CUI_MOD_PRIMARY, CUI_KEY_1, YAMD_CMD_HEADING_1 },
     { CUI_MOD_PRIMARY, CUI_KEY_2, YAMD_CMD_HEADING_2 },
@@ -370,8 +374,8 @@ static yamd_cmd_context shell_context_kind(const yamd_doc *doc, size_t offset) {
             case YAMD_MD_PARAGRAPH:
             case YAMD_MD_HEADING: kind = YAMD_CMD_CTX_TEXT; break;
             case YAMD_MD_LIST:
-            case YAMD_MD_BLOCK_QUOTE:
-            case YAMD_MD_TABLE: kind = YAMD_CMD_CTX_INLINE; break;
+            case YAMD_MD_BLOCK_QUOTE: kind = YAMD_CMD_CTX_INLINE; break;
+            case YAMD_MD_TABLE: kind = YAMD_CMD_CTX_TABLE; break;
             default: kind = YAMD_CMD_CTX_CLIP; break;
             }
             break;
@@ -2337,20 +2341,68 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * frame leaves focus alone, so a click elsewhere is not undone. */
     if (shell->frames_built == 1) cui_request_component_focus(ctx, (cui_id)canvas_id);
 
-    /* A click in the document places the caret, in whichever view is running.
-     * The canvas reports it with the position it was pressed at, so nothing here
-     * guesses where the pointer is; the rectangle is last frame's, which is the
-     * one the click hit.
-     *
-     * Three gestures, one hit test. CUI reports `pressed` while the button is
-     * held and `clicked` on the release, so: the press puts both ends of the
-     * selection on the byte; holding the button and moving the pointer moves the
-     * caret only (the anchor stays where the press put it); and a click that
-     * did not drag, landing on the same spot within half a second of the last,
-     * selects the word under it. A drag never counts as half of a double
-     * click. */
-    if ((canvas.clicked || canvas.pressed || shell->press_active) && shell->canvas_w > 0.0f &&
-        shell->canvas_h > 0.0f) {
+    /* A press near a table column's boundary starts a column-width drag
+     * (FR-TBL-005) instead of placing the caret; the drag's travel is turned
+     * into a delimiter dash change on release, handed to the app after this
+     * frame. While a drag is active (and on the frame it ends) the caret's
+     * click handling below is skipped so the release does not move the caret. */
+    {
+        int resize_frame = 0;
+        if (shell->table_resize_active) {
+            resize_frame = 1;
+            shell->table_resize_x = (double)canvas.mouse.x;
+            if (!cui_mouse_down(ctx, CUI_MOUSE_LEFT)) {
+                double dx = shell->table_resize_x - shell->table_resize_x0;
+                if (dx >= 0.5 || dx <= -0.5) {
+                    shell->table_resize_pending = 1;
+                    shell->table_resize_pending_start = shell->table_resize_start;
+                    shell->table_resize_pending_col = shell->table_resize_col;
+                    shell->table_resize_pending_dx = dx;
+                    shell->table_resize_pending_width = shell->table_resize_width;
+                }
+                shell->table_resize_active = 0;
+                shell->press_active = 0;
+                shell->press_moved = 0;
+                shell->have_click = 0;
+            }
+        } else if (shell->render && canvas.pressed && shell->canvas_w > 0.0f &&
+                   shell->canvas_h > 0.0f && !yamd_doc_readonly(frame->doc)) {
+            int bi = -1, col = -1;
+            double tw = 0.0, bx = 0.0;
+            double doc_y = (double)canvas.mouse.y + yamd_doc_view_scroll_y(&shell->view);
+            if (yamd_doc_view_table_boundary(&shell->view, (double)canvas.mouse.x, doc_y, 5.0,
+                                             &bi, &col, &tw, &bx)) {
+                size_t bs = 0, be = 0;
+                if (yamd_doc_view_block_range(&shell->view, bi, &bs, &be) == 0) {
+                    shell->table_resize_active = 1;
+                    shell->table_resize_start = bs;
+                    shell->table_resize_col = col;
+                    shell->table_resize_x0 = (double)canvas.mouse.x;
+                    shell->table_resize_x = (double)canvas.mouse.x;
+                    shell->table_resize_width = tw;
+                    resize_frame = 1;
+                }
+            }
+        }
+        if (resize_frame) {
+            shell->click_pending = 0;
+            cui_request_component_focus(ctx, (cui_id)canvas_id);
+        }
+        /* A click in the document places the caret, in whichever view is
+         * running. The canvas reports it with the position it was pressed at,
+         * so nothing here guesses where the pointer is; the rectangle is last
+         * frame's, which is the one the click hit.
+         *
+         * Three gestures, one hit test. CUI reports `pressed` while the button
+         * is held and `clicked` on the release, so: the press puts both ends of
+         * the selection on the byte; holding the button and moving the pointer
+         * moves the caret only (the anchor stays where the press put it); and a
+         * click that did not drag, landing on the same spot within half a
+         * second of the last, selects the word under it. A drag never counts as
+         * half of a double click. */
+        if (!resize_frame &&
+            (canvas.clicked || canvas.pressed || shell->press_active) && shell->canvas_w > 0.0f &&
+            shell->canvas_h > 0.0f) {
         size_t offset = 0;
         int hit;
         int checkbox_hit = 0;
@@ -2441,6 +2493,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         }
         /* Clicking the document is also asking to type in it. */
         cui_request_component_focus(ctx, (cui_id)canvas_id);
+    }
     }
 
     /* The pickers are submitted every frame like the close dialog: CUI needs

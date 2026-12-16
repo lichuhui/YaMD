@@ -263,6 +263,16 @@ int yamd_doc_view_checkbox_at(const yamd_doc_view *view, double x, double y, siz
 int yamd_doc_view_table_next_cell(yamd_doc_view *view, const struct yamd_doc *doc, size_t caret,
                                   int dir, size_t *out);
 
+/* Column-boundary hit test for dragging a table column wider or narrower
+ * (FR-TBL-005). (x, doc_y) is in canvas points (x from the canvas' left edge,
+ * doc_y from the top of the document). Returns 1 when the point lies within
+ * `tolerance` points of the boundary after column `column` of a laid-out
+ * table, filling the block index, the column on the boundary's left, the
+ * table's layout width and the boundary's canvas x. Returns 0 otherwise. */
+int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc_y,
+                                 double tolerance, int *index, int *column, double *width,
+                                 double *boundary_x);
+
 /* Asks the next paint to bring the caret into the viewport even though it did
  * not move (`yamd_editor_reveal` for the rendered view). */
 void yamd_doc_view_reveal(yamd_doc_view *view);

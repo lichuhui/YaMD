@@ -2358,3 +2358,45 @@ sanitizer + 两个 bench 任务）：
 - **结构体布局变化会暴露未初始化的测试栈变量**：`TC-SHELL-001/003` 的
   `yamd_shell_frame` 没清零，以前碰巧为 0，加字段后 ASan 读到 0x1999… 的 ratio
   指针在 `cui_split_begin` 崩溃；测试应 `memset` 初始化。
+
+
+## 第八十四轮：M6 表格行列增删、列宽拖动与行移动（TC-TBL-004/005/006）
+
+- [x] 1. 新增 `src/core/table.c/.h`（编入 `yamd_core`）：表格源码模型（顶层 TABLE 块
+      按行拆 header/delimiter/body，按解析器规则拆格：转义竖线与代码段内竖线不拆格、
+      去单元格首尾空白）；统一规范输出 `| cell | cell |` 重建整表（保持文档换行风格
+      与表尾换行），每步单事务 + 光标落目标单元格内容起点（UTF-8 边界回退）。
+- [x] 2. `yamd_edit_table_insert_row(above)` / `delete_row`（删表头晋升首正文行、唯一
+      表头行拒绝）/ `insert_col(right)`（新分隔格 `---`、光标留原格）/ `delete_col`
+      （保留对齐冒号、最后一列拒绝）/ `move_row(dir)`（正文行交换、表头不动、光标
+      随单元格保列与格内偏移）/ `resize_col(table_start, col, dx, width)`（边界两侧
+      列共享原破折号总数，`dx * total / width` 取整、最少 1、只重写分隔行、保留对齐
+      冒号，光标由 `yamd_doc_replace` 统一映射）。
+- [x] 3. 命令表：新增 6 个命令（Insert row below Ctrl+Enter、Delete row
+      Ctrl+Shift+Backspace、Insert column right、Delete column 为表格右键上下文
+      命令；Move row up/down Alt+Up/Alt+Down 为纯快捷键命令）；新增
+      `YAMD_CMD_CTX_TABLE`，表格上下文返回它且行内/剪贴板命令掩码包含它；6 个命令
+      全部归入 `yamd_cmd_modifies`。
+- [x] 4. 交互：`shell` 快捷键表加 Ctrl+Enter / Ctrl+Shift+Backspace / Alt+Up /
+      Alt+Down；渲染态画布鼠标按下命中列边界（5 pt 容差）进入拖动，按住帧跟踪指针、
+      释放帧把 dx/表起始/列号/表宽交 app 调 `resize_col`，拖动帧抑制选区与点击。
+      `doc_view` 新增 `yamd_doc_view_table_boundary`（行盒单元格 x+w 加 24 pt 左
+      内边距，末列右边不算边界）。
+- [x] 5. 测试 `tests/suite_table.c` 增加 TC-TBL-004（105 断言）、TC-TBL-005（41）、
+      TC-TBL-006（30），覆盖真实快捷键、真实右键菜单选表项、真实鼠标拖动列边界
+      （含左/右夹取、原点击不动、只读拒绝）、对齐冒号、CRLF 文档、非规范分隔行缩短
+      时光标跟随、撤销；更新 `TC-WYS-017c` 表格菜单末项为 Delete column。
+- [x] 6. 验证：MSVC 0 警告，247 例 / 15780 断言（TIMING=0 全过）；ASan 同结果；
+      Clang 同结果；`mutate67.py` 21 条全部断言捕获。
+- [x] 7. 同步 README / m6-progress / lessons / 记忆。
+
+### 回顾（第八十四轮）
+
+- 重建光标时把辅助函数返回的绝对位置又加了一次 `cell_off`，光标翻倍越界；测试在
+  命令返回后立刻断言光标，第一时间暴露。
+- 列宽改写先手动平移光标会被 `yamd_doc_replace` 的 `map_offset` 再平移一次；交回
+  文档替换统一映射，并用“带多余空白的非规范分隔行缩短”钉住长度变化分支。
+- 表格需要独立 `CTX_TABLE` 上下文位；原有行内/剪贴板掩码要并入，表格右键菜单末项
+  用例也要同步更新为 Delete column。
+- 列宽改动保持两列破折号总数不变，宽度粒度是表宽/总破折号数；这是布局比例的必然
+  代价，需在文档中写明并夹取每列至少 1 个破折号。

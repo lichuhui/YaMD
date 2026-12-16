@@ -3746,8 +3746,8 @@ static void case_context_menu_blocks(void) {
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
 
-    /* A table's inline menu has no heading or Paragraph item: its last item
-     * is Link. */
+    /* A table's menu has the inline styles plus the table editing commands
+     * and no heading or Paragraph item: its last item is Delete column. */
     ui = yamd_ui_create(800, 600, 1.0f);
     YAMD_CHECK(ui != NULL);
     if (!ui) {
@@ -3763,7 +3763,7 @@ static void case_context_menu_blocks(void) {
     app.doc.anchor = app.doc.caret = 2;
     wys_warm(&app, ui);
     cmd = wys_context_pick_last(&app, ui, 2);
-    YAMD_CHECK_INT(cmd, YAMD_CMD_LINK);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE_DELETE_COL);
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
 
