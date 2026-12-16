@@ -1868,6 +1868,11 @@ static int file_exists_path(const char *path) {
     return 1;
 }
 
+static int path_exists_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
 /* TC-FILE-011: the session container round-trips paths and scroll offsets;
  * after three documents are opened, scrolled to different places, one is left
  * active and the app exits, a fresh start with no path restores the three
@@ -3900,8 +3905,9 @@ typedef struct file_spawn_probe {
     int fail;
 } file_spawn_probe;
 
-static int file_fake_spawn(void *user, char *err, size_t err_cap) {
+static int file_fake_spawn(void *user, const char *path, char *err, size_t err_cap) {
     file_spawn_probe *p = (file_spawn_probe *)user;
+    (void)path;
     p->calls++;
     if (p->fail) {
         snprintf(err, err_cap, "cannot start a window for test");
@@ -4012,6 +4018,280 @@ static void case_new_window(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+typedef struct file_launch_probe {
+    int spawn_calls;
+    char spawn_path[1024];
+    int reveal_calls;
+    char reveal_path[1024];
+    int fail;
+} file_launch_probe;
+
+static int file_fake_spawn_path(void *user, const char *path, char *err, size_t err_cap) {
+    file_launch_probe *p = (file_launch_probe *)user;
+    p->spawn_calls++;
+    snprintf(p->spawn_path, sizeof p->spawn_path, "%s", path ? path : "");
+    if (p->fail) {
+        snprintf(err, err_cap, "cannot start a window for test");
+        return 0;
+    }
+    return 1;
+}
+
+static int file_fake_reveal(void *user, const char *path, char *err, size_t err_cap) {
+    file_launch_probe *p = (file_launch_probe *)user;
+    p->reveal_calls++;
+    snprintf(p->reveal_path, sizeof p->reveal_path, "%s", path ? path : "");
+    if (p->fail) {
+        snprintf(err, err_cap, "cannot open the file manager for test");
+        return 0;
+    }
+    return 1;
+}
+
+/* TC-FILE-021: file tree operations (FR-FILE-012). The service creates files
+ * and folders, renames, duplicates files and folders, moves to the trash,
+ * removes and rejects invalid names and overwrites. The app records the last
+ * operation for undo, keeps open documents' paths in step with a rename, hands
+ * copy path / reveal / open in new window to the clipboard and launchers, and
+ * the real panel buttons and Actions menu drive New file and Undo. */
+static void case_file_tree_operations(void) {
+    char dir[512], cfg[700], a[700], notes[700], renamed[700], copy[700];
+    char sub[700], subcopy[700], nested[800], out[800], err[256];
+    yamd_app app, win;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_rect r;
+    file_launch_probe probe;
+    int i;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    file_write_text(a, "# A\n");
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    file_mkdir(sub);
+    snprintf(nested, sizeof nested, "%s/sub/inner.md", dir);
+    file_write_text(nested, "# Inner\n");
+
+    /* ---- service: create, validate, rename, duplicate, trash, remove ---- */
+    {
+        char work[600], f[700], g[700], h[700], trash[700];
+        snprintf(work, sizeof work, "%s/svc", dir);
+        file_mkdir(work);
+        snprintf(trash, sizeof trash, "%s/trash", work);
+        YAMD_CHECK_INT(yamd_fileop_new_file(work, "one.md", f, sizeof f, err, sizeof err), 1);
+        YAMD_CHECK(file_exists_path(f));
+        YAMD_CHECK_INT(yamd_fileop_new_file(work, "one.md", g, sizeof g, err, sizeof err), 0);
+        YAMD_CHECK(strstr(err, "already exists") != NULL);
+        YAMD_CHECK_INT(yamd_fileop_new_file(work, "a/b.md", g, sizeof g, err, sizeof err), 0);
+        YAMD_CHECK(strstr(err, "invalid name") != NULL);
+        YAMD_CHECK_INT(yamd_fileop_new_file(work, "..", g, sizeof g, err, sizeof err), 0);
+        YAMD_CHECK(strstr(err, "invalid name") != NULL);
+        YAMD_CHECK_INT(yamd_fileop_new_file("", "x.md", g, sizeof g, err, sizeof err), 0);
+        YAMD_CHECK_INT(yamd_fileop_new_folder(work, "sub", h, sizeof h, err, sizeof err), 1);
+        YAMD_CHECK(path_exists_dir(h));
+        YAMD_CHECK_INT(yamd_fileop_new_folder(work, "sub", g, sizeof g, err, sizeof err), 0);
+
+        file_write_text(f, "hello\n");
+        YAMD_CHECK_INT(yamd_fileop_rename(f, "renamed.md", g, sizeof g, err, sizeof err), 1);
+        YAMD_CHECK_FALSE(file_exists_path(f));
+        YAMD_CHECK(file_has_text(g, "hello\n"));
+        YAMD_CHECK_INT(yamd_fileop_new_file(work, "other.md", f, sizeof f, err, sizeof err), 1);
+        YAMD_CHECK_INT(yamd_fileop_rename(g, "other.md", h, sizeof h, err, sizeof err), 0);
+        YAMD_CHECK(strstr(err, "already exists") != NULL);
+        YAMD_CHECK(file_has_text(g, "hello\n"));
+
+        YAMD_CHECK_INT(yamd_fileop_duplicate(g, f, sizeof f, err, sizeof err), 1);
+        YAMD_CHECK_STR(yamd_file_base_name(f), "renamed (copy).md");
+        YAMD_CHECK(file_has_text(f, "hello\n"));
+        YAMD_CHECK_INT(yamd_fileop_duplicate(g, h, sizeof h, err, sizeof err), 1);
+        YAMD_CHECK_STR(yamd_file_base_name(h), "renamed (copy 2).md");
+
+        snprintf(nested, sizeof nested, "%s/sub/inner.md", work);
+        file_write_text(nested, "# Inner\n");
+        YAMD_CHECK_INT(yamd_fileop_duplicate(work, out, sizeof out, err, sizeof err), 1);
+        YAMD_CHECK_STR(yamd_file_base_name(out), "svc (copy)");
+        YAMD_CHECK(path_exists_dir(out));
+        snprintf(subcopy, sizeof subcopy, "%s/svc (copy)/sub/inner.md", dir);
+        YAMD_CHECK(file_has_text(subcopy, "# Inner\n"));
+        YAMD_CHECK_INT(yamd_fileop_remove(out, err, sizeof err), 1);
+        YAMD_CHECK_FALSE(path_exists_dir(out));
+
+        /* Trash: name collision gets a numbered entry; move back restores. */
+        YAMD_CHECK_INT(yamd_fileop_trash(g, trash, out, sizeof out, err, sizeof err), 1);
+        YAMD_CHECK_FALSE(file_exists_path(g));
+        YAMD_CHECK(file_has_text(out, "hello\n"));
+        YAMD_CHECK_STR(yamd_file_base_name(out), "renamed.md");
+        YAMD_CHECK_INT(yamd_fileop_new_file(work, "renamed.md", g, sizeof g, err, sizeof err), 1);
+        YAMD_CHECK_INT(yamd_fileop_trash(g, trash, out, sizeof out, err, sizeof err), 1);
+        YAMD_CHECK_STR(yamd_file_base_name(out), "renamed.md.2");
+        YAMD_CHECK_INT(yamd_fileop_move(out, g, err, sizeof err), 1);
+        YAMD_CHECK(file_exists_path(g));
+        /* Folder removal is recursive. */
+        snprintf(subcopy, sizeof subcopy, "%s/sub", work);
+        YAMD_CHECK_INT(yamd_fileop_remove(subcopy, err, sizeof err), 1);
+        YAMD_CHECK_FALSE(path_exists_dir(subcopy));
+        YAMD_CHECK_FALSE(file_exists_path(nested));
+
+        YAMD_CHECK_INT(yamd_fileop_trash_dir_from_config("/x/y/config.jsonc", out, sizeof out), 1);
+        YAMD_CHECK_STR(out, "/x/y/trash");
+        YAMD_CHECK_INT(yamd_fileop_trash_dir_from_config("config.jsonc", out, sizeof out), 1);
+        YAMD_CHECK_STR(out, "./trash");
+    }
+
+    /* ---- app + real panel ---- */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    YAMD_CHECK(app.trash_dir[0] != '\0');
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    yamd_app_set_sidebar(&app, 1, 0.32f, YAMD_SIDEBAR_TREE);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_STR(app.workspace.root, dir);
+    {
+        char want[800];
+        YAMD_CHECK_INT(yamd_fileop_trash_dir_from_config(cfg, want, sizeof want), 1);
+        YAMD_CHECK_STR(app.trash_dir, want);
+    }
+
+    /* Real "New file" button + name prompt: create notes.md in the root. */
+    r = cui_get_rect(ctx, cui_make_id(ctx, "New file"));
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK(app.shell.fs_prompt_open);
+    YAMD_CHECK_STR(app.shell.fs_prompt_title, "New file");
+    file_frame_n(&app, ui, 1);
+    cui_input_text(ctx, "notes.md");
+    file_frame_n(&app, ui, 1);
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.fs_prompt_open);
+    snprintf(notes, sizeof notes, "%s/notes.md", dir);
+    YAMD_CHECK(file_exists_path(notes));
+    YAMD_CHECK_STR(app.message, "Created notes.md");
+    YAMD_CHECK(ws_index(&app.workspace, "notes.md") >= 0);
+    YAMD_CHECK_INT(app.fs_undo.valid, 1);
+
+    /* Real Actions menu -> "Undo last file operation" removes the new file. */
+    r = cui_get_rect(ctx, cui_make_id(ctx, "Actions"));
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    file_frame_n(&app, ui, 1);
+    for (i = 0; i < 7; i++) {
+        file_key(ui, CUI_KEY_DOWN);
+        file_frame(&app, ui);
+    }
+    file_key(ui, CUI_KEY_ENTER);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(file_exists_path(notes));
+    YAMD_CHECK(strstr(app.message, "Undid") != NULL);
+    YAMD_CHECK_INT(app.fs_undo.valid, 0);
+    YAMD_CHECK_INT(ws_index(&app.workspace, "notes.md"), -1);
+
+    /* Esc closes the name prompt without creating anything. */
+    r = cui_get_rect(ctx, cui_make_id(ctx, "New file"));
+    file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK(app.shell.fs_prompt_open);
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.fs_prompt_open);
+    YAMD_CHECK_INT(app.fs_undo.valid, 0);
+    YAMD_CHECK_FALSE(file_exists_path(notes));
+
+    /* New folder + undo through the app API. */
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_NEW_FOLDER, dir, "docs"), 1);
+    snprintf(sub, sizeof sub, "%s/docs", dir);
+    YAMD_CHECK(path_exists_dir(sub));
+    YAMD_CHECK_STR(app.message, "Created docs");
+    YAMD_CHECK_INT(yamd_app_fs_undo(&app), 1);
+    YAMD_CHECK_FALSE(path_exists_dir(sub));
+    YAMD_CHECK_INT(yamd_app_fs_undo(&app), 0);
+    YAMD_CHECK(strstr(app.message, "nothing") != NULL);
+
+    /* Rename the open document: its path and title follow, Save writes the new
+     * name, undo moves it back. */
+    snprintf(notes, sizeof notes, "%s/a.md", dir);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "EDIT", 4));
+    file_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_RENAME, notes, "renamed.md"), 1);
+    snprintf(renamed, sizeof renamed, "%s/renamed.md", dir);
+    YAMD_CHECK_FALSE(file_exists_path(notes));
+    YAMD_CHECK_STR(yamd_app_title(&app), "renamed.md * - YaMD");
+    YAMD_CHECK_STR(app.doc.path, renamed);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK(file_has_text(renamed, "# A\nEDIT"));
+    YAMD_CHECK_INT(yamd_app_fs_undo(&app), 1);
+    YAMD_CHECK(file_exists_path(notes));
+    YAMD_CHECK_FALSE(file_exists_path(renamed));
+    YAMD_CHECK_STR(app.doc.path, notes);
+    YAMD_CHECK_STR(yamd_app_title(&app), "a.md - YaMD");
+
+    /* Duplicate and undo. */
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_DUPLICATE, notes, NULL), 1);
+    snprintf(copy, sizeof copy, "%s/a (copy).md", dir);
+    YAMD_CHECK(file_exists_path(copy));
+    YAMD_CHECK_STR(app.message, "Duplicated as a (copy).md");
+    YAMD_CHECK_INT(yamd_app_fs_undo(&app), 1);
+    YAMD_CHECK_FALSE(file_exists_path(copy));
+
+    /* Trash and undo: the file moves under the config's trash folder. */
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_TRASH, notes, NULL), 1);
+    YAMD_CHECK_FALSE(file_exists_path(notes));
+    YAMD_CHECK_STR(app.message, "Moved to Trash");
+    {
+        char want[800], trashed[900];
+        YAMD_CHECK_INT(yamd_fileop_trash_dir_from_config(cfg, want, sizeof want), 1);
+        snprintf(trashed, sizeof trashed, "%s/a.md", want);
+        YAMD_CHECK(file_exists_path(trashed));
+    }
+    YAMD_CHECK_INT(yamd_app_fs_undo(&app), 1);
+    YAMD_CHECK(file_exists_path(notes));
+
+    /* Copy path to the clipboard (fallback to the active document). */
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_COPY_PATH, NULL, NULL), 1);
+    YAMD_CHECK_STR(app.message, "Copied path");
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), notes);
+
+    /* Reveal and Open in new window go to the launchers with the entry. */
+    memset(&probe, 0, sizeof probe);
+    yamd_app_set_reveal_launcher(&app, file_fake_reveal, &probe);
+    yamd_app_set_window_spawner(&app, file_fake_spawn_path, &probe);
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_REVEAL, notes, NULL), 1);
+    YAMD_CHECK_STR(app.message, "Opened in the file manager");
+    YAMD_CHECK_INT(probe.reveal_calls, 1);
+    YAMD_CHECK_STR(probe.reveal_path, notes);
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_NEW_WINDOW, notes, NULL), 1);
+    YAMD_CHECK_INT(probe.spawn_calls, 1);
+    YAMD_CHECK_STR(probe.spawn_path, notes);
+    probe.fail = 1;
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_REVEAL, notes, NULL), 0);
+    YAMD_CHECK(strstr(app.message, "cannot open the file manager") != NULL);
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_NEW_WINDOW, notes, NULL), 0);
+    YAMD_CHECK(strstr(app.message, "cannot start a window") != NULL);
+
+    /* A child window started with a file opens that file and stays off the
+     * shared session file. */
+    yamd_app_init(&win);
+    snprintf(win.settings_path, sizeof win.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start_mode(&win, notes, YAMD_START_WINDOW), 1);
+    YAMD_CHECK_STR(yamd_app_title(&win), "a.md - YaMD");
+    YAMD_CHECK_STR(yamd_doc_text(&win.doc), "# A\nEDIT");
+    YAMD_CHECK_STR(win.session_path, "");
+    yamd_app_free(&win);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -4048,6 +4328,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-018", "打开与另存为对话框：Ctrl+O 选文件打开、Esc 取消、Save As 改名保存并更新路径与保存状态", 3, case_open_save_as_dialogs },
     { "TC-FILE-019", "重新打开已关闭的标签：Ctrl+Shift+T 后进先出重开、丢弃修改后加载磁盘版本、关闭最后标签后仍可重开", 3, case_reopen_closed_tab },
     { "TC-FILE-020", "新建窗口：Ctrl+Shift+N 启动独立进程、失败报告且不改当前窗口、新窗口不读写会话文件", 3, case_new_window },
+    { "TC-FILE-021", "文件树操作：新建文件/文件夹、重命名、复制、移到废纸篓、复制路径、文件管理器显示、在新窗口打开与撤销最后一次操作", 3, case_file_tree_operations },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

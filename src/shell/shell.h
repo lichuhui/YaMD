@@ -7,6 +7,7 @@
 
 #include "core/cmd.h"
 #include "core/doc.h"
+#include "service/fileops.h"
 #include "shell/doc_view.h"
 #include "shell/editor_view.h"
 #include "shell/ui_cui.h"
@@ -178,6 +179,20 @@ typedef struct yamd_shell {
     char save_as_picker_name[256];
     int save_as_pending;
     char save_as_path[1024];
+    /* File tree operations (FR-FILE-012): the selected entry in the file
+     * panels, the name prompt for New file / New folder / Rename, and the
+     * operation request handed to the app after the frame. */
+    char file_selected_path[1024];
+    bool fs_prompt_open;
+    int fs_prompt_kind;
+    char fs_prompt_title[64];
+    char fs_prompt_target[1024];
+    char fs_prompt_value[256];
+    int fs_prompt_focus;
+    int fs_request_pending;
+    int fs_request_kind;
+    char fs_request_target[1024];
+    char fs_request_name[256];
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

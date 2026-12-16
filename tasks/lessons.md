@@ -584,3 +584,12 @@
 - **会启动外部进程的命令必须可注入启动器**：真实 `CreateProcess`/`fork` 在无头用例与菜单遍历里会拉起测试程序自身；app 保存启动器回调（默认平台实现），测试注入计数/失败替身验证命令层、失败提示与只读可用；平台启动函数本身只能编译验证，限制写进进展文档。
 - **启动模式参数组合要在 CLI 层早拒绝**：`--new-window` 与文件/`--new`/`--reopen-file` 组合直接 `BAD_ARG`，错误消息包含触发规则名，测试才钉得住是哪条校验。
 - **WYS 菜单遍历新增命令要有确定性替身**：凡是会触达外部世界的命令（启动进程、对话框、磁盘）都要在 `wys_cmd_prepare` 注入替身并把副作用计数放进快照，保证“直接执行与菜单一致”可比较。
+
+
+## 第七十三轮：文件树操作（FR-FILE-012）
+
+- **CUI 的可变参作用域宏不能传空参数**：`cui_menu(ui, label)`、`cui_menu_item(ui, label)`、`cui_button(ui,label)` 这类宏展开会把空 `...` 交给 `CUI__OPTS`，MSVC 通过但 Clang `-Werror,-Wvariadic-macro-arguments-omitted` 直接拒绝；用 `cui_menu_begin(ctx, id, NULL)` + `cui_menu_item_ex(ctx, label, NULL)` + `cui_menu_end(ctx)`，所有验证都要跑 Clang 构建，不能只看 MSVC。
+- **文件操作放服务层，撤销放 app**：名称校验（空、`.`/`..`、分隔符、控制符、Windows 非法字符）、不覆盖、递归复制/删除、回收站重名编号在 `service/fileops` 用真实临时目录测；app 只记 `fs_undo {kind, from, to}` 并调用反向原语，shell 只管选中项与输入模态。撤销后要清记录，第二次撤销返回 0。
+- **移交打开文档的路径**：重命名/移动后比较所有标签的 `doc->path` 更新路径、恢复键与标题，测试通过活动文档改名→保存→撤销确认不会写回旧文件。
+- **回收站语义要诚实**：用配置目录下 `trash/` + `name.2` 编号换取跨平台与可撤销（移回），不是系统回收站；跨卷移动、递归深度（16）与条目（4000）上限写在进展文档，不在 UI 里假装都支持。
+- **真实按钮/菜单测试取矩形**：按钮 id 是 `cui_make_id(ctx,label)`（`cui_button_ex` 直用 label 哈希），下拉菜单初始高亮 -1，Down 次数 = 目标项索引 + 1 再 Enter；侧边栏面板内控件仍可用该 id 直接取矩形，不必硬算坐标。

@@ -14,12 +14,13 @@
 > 已知未达标/限制：恢复快照与自动保存仍是 UI 线程同步写盘，NFR-PERF-034 的后台线程与 UI 线程 ≤ 2 ms 尚未实现/测量（本轮的会话写线程不改变这两项）；
 > 四个面板内容已落地：文件树/文件列表按自然/名称/修改时间/创建时间排序、隐藏/全部文件/通配符过滤、2 秒重扫保持展开；
 > 大纲从解析树提取标题层级、点击移动光标并把标题滚到视口顶部（源码模式同步滚动行）；搜索面板跨文件字面搜索（区分大小写/全词/截断 500 条）、点击结果打开文件并定位匹配。
-> 已知未做：文件树的新建/重命名/复制/移动/删除等文件操作（FR-FILE-012）；大纲拖动重排与折叠/扁平切换；搜索正则（FR-FIND-003 的 M8 部分）；
+> 文件树操作（FR-FILE-012）已落地：新建文件/文件夹、重命名、复制（文件与文件夹递归）、移到废纸篓（YaMD 配置目录下的 trash，支持撤销移回）、复制路径、在文件管理器中显示、在新窗口打开、撤销最后一次可逆操作；
+> 已知未做：大纲拖动重排与折叠/扁平切换；搜索正则（FR-FIND-003 的 M8 部分）；
 > 打开（Ctrl+O）与另存为（Ctrl+Shift+S）已接入 CUI 文件选择器：选择结果打开新标签或写到新路径并更新文档路径/标题/保存状态，原文件不变；重新打开已关闭标签（Ctrl+Shift+T）按后进先出重开；新建窗口（Ctrl+Shift+N / `--new-window`）启动独立进程（同一可执行文件带 `--new-window`），新窗口为全新未命名文档且不读不写共享会话文件；
 > 目录扫描、搜索与大纲重建目前同步在 UI 线程（未接入工作线程/任务队列）；未命名标签依靠恢复快照而非会话标签列表恢复；
 > AC-M5-2 故障矩阵的“文件被锁定/网络磁盘断开”、AC-M5-3（NFR-PERF-033 至 036）与 AC-M5-4（NFR-STAB-010 至 012）尚未完整验收；
 > 窗口位置/大小的真实平台恢复通过 CUI `cui_app_desc.placement`/`cui_app_placement` 接线，本机自动化用例只验证无头状态与序列化。
-> 最近更新：2026-12-16（第七十二轮：新建窗口 Ctrl+Shift+N 与 `--new-window`，TC-FILE-020/TC-CLI-011）。
+> 最近更新：2026-12-16（第七十三轮：文件树操作与撤销，TC-FILE-021）。
 
 ## 已实现（循环 1–5）
 
@@ -41,6 +42,7 @@
 | `service/search`（搜索面板） | 新增 `src/service/search.c/.h`：在文件夹下对 Markdown 文件做字节级字面搜索，ASCII 大小写折叠由 `case_sensitive` 控制，`whole_word` 要求匹配两侧不是 ASCII 字母数字或下划线；结果按文件分组（`path/rel/count/matches`），每个匹配记录 1 起始行号、文件内字节偏移（供跳转）与修剪/截断到 160 字节（UTF-8 边界）的行文本；总匹配上限 500 并置 `truncated`；文件读取失败或无权限跳过，不产生半截结果。当前同步执行（后台任务队列属 M8） |
 | `shell`/`app` 面板内容（循环 12–15） | 大纲：shell 缓存 `yamd_outline_cache`（键为标签页 id、文档 revision、视图解析树指针），从当前解析树递归收集标题（引用/列表/脚注内的标题也收集），用模型原子拼接解码后的可见标题文字并去掉标记，`cui_nav_item_ex` 按标题级别左缩进；当前章节按光标位置高亮；点击经 `outline_jump_pending` 交 app 移动光标并把块顶滚到视口顶部（源码模式滚到对应行）；视图在源码模式下且大纲面板可见时也同步解析。文件列表/文件树：CUI select 选排序、输入框输入过滤器、Hidden/All files 复选（改动即重扫工作区），滚动列表用 `cui_tree_begin/end` 渲染可展开树或顶层平铺文件；点击叶子写 `file_open_pending` 交 app 打开/切换标签，文件夹展开状态写回 workspace。搜索面板：`cui_search_ex` 输入、Case sensitive/Whole word 复选、结果摘要与分组列表（`cui_list_item_ex`），点击结果携带偏移交 app 打开文件并定位。app：每帧把活动文档路径对应文件夹同步进 `yamd_workspace`（在当前根内打开的子文件夹文件不换根，外部文件才加载其文件夹），文件/树面板可见时首帧扫描并每 2 秒重扫（共享可注入时钟），而后处理文件打开/大纲跳转/搜索结果跳转；新开标签的首次滚动在下一帧补做。`doc_view`/`editor_view` 增加按源码偏移滚动定位；`outline` 跳转与搜索跳转共用光标+滚动路径 |
 | `shell`/`app` + 服务（第七十轮，循环 15–17） | 快速打开：`workspace` 新增模糊评分（大小写不敏感子序列、连续/前部/基名加权、越短越好，空查询匹配全部）；`shell` 新增快速打开模态 `cui_dialog_begin("Quick Open")`，打开时按当前工作区根 `walk_markdown` 建索引（最多 10000 项），输入框过滤按分数稳定排序并最多保留 100 个候选，支持上下键循环选择、回车提交、Esc 关闭、点击命中（`cui_list_item_ex`，显示文本折叠 `##`）；选定路径经既有 `file_open_pending` 交 app 打开/切标签。命令行：`cli` 新增 `--new`（跳过会话与恢复，启动空白未命名文档）与 `--reopen-file <path>`（跳过恢复快照从磁盘重开；与路径组合校验，错误报 BAD_ARG）；`main` 映射到 `yamd_app_start_mode`（DEFAULT/NEW/REOPEN）；缺失路径启动为新文档（保留路径、清空状态提示、不写盘直到保存）；`yamd_app_open` 去重比较对分隔符与 Windows 大小写归一（`app_same_path`）。只读：`doc` 新增 `file_readonly`/`readonly_user` 与 `yamd_doc_readonly`；`service/file` 新增 `yamd_file_path_readonly`（Windows 只读属性 / POSIX 写位全无），打开与重载写入文件只读标志（重载先读属性再替换路径，修复 ASan 发现的释放后使用）；`cmd` 新增 `Quick open...`（Ctrl+P）、`Read only mode`（Ctrl+Alt+R，勾选）与 `yamd_cmd_modifies`；菜单禁用、命令层、键盘输入/文本/任务复选框统一拦截修改，保留导航、选区与复制；只读文件上 Ctrl+Alt+R 拒绝离开只读；手动只读可切换；`yamd_shell_command_enabled` 公开菜单可用判定 |
+| `service/fileops` + `service/process` + `shell`/`app`（第七十三轮） | 文件树操作（FR-FILE-012）：新增 `service/fileops`（`new_file`/`new_folder`/`rename`/`move`/`duplicate`/`remove`/`trash`/`trash_dir_from_config`；名称校验拒绝空、`.`/`..`、分隔符、控制字符与 Windows 非法字符；不覆盖已有项；文件夹递归复制/删除深度上限 16、条目上限 4000；副本命名 `<stem> (copy).md`/`(copy 2)`，文件夹 `<name> (copy)`；废纸篓移到配置目录下 `trash/`，重名用 `name.2`/`name.3`）。`service/process` 扩展 `--new-window <path>` 与 `reveal`（Windows Explorer `/select`、macOS `open -R`、Linux `xdg-open` 目录）；CLI 允许 `--new-window` 带一个文件，`YAMD_START_WINDOW` 打开该文件且不读写会话。`shell` 文件面板新增 `New file`/`New folder` 按钮与 `Actions` 菜单（Rename.../Duplicate/Move to Trash/Copy path/Reveal in file manager/Open in new window/Undo last file operation）及名称输入模态（Esc 取消、Enter/按钮提交、空名称禁用确认），点击树/列表节点记录选中项，请求经 `fs_request_*` 交 app。`app` 新增 `yamd_app_fs_operation`/`yamd_app_fs_undo`/`yamd_app_open_in_new_window`/`yamd_app_reveal_in_file_manager` 与启动器注入 setter；可逆操作记录到 `fs_undo`（新建/复制→删除、重命名→改回、移入废纸篓→移回），重命名同步更新已打开文档路径/恢复键/标题，操作后刷新工作区并更新选中项；Copy path 写剪贴板 |
 | `service/process` + `shell`/`app` + CLI（第七十二轮） | 新建窗口（FR-FILE-016）：`service/process` 新增 `yamd_process_spawn_window`（Windows `GetModuleFileNameA` + `CreateProcessA` 启动自身带 `--new-window`，POSIX `fork`+`execl` 自身路径来自 `/proc/self/exe` 或 `_NSGetExecutablePath`）；CLI 新增 `--new-window`（不与文件、`--new`、`--reopen-file` 组合，`--new-window` 单独有效）；`app` 新增启动模式 `YAMD_START_WINDOW`（全新未命名文档、清空 `session_path` 使该进程不读不写共享会话文件，恢复快照保持独立）；命令表新增 `New window`（Ctrl+Shift+N，File 菜单，只读模式仍可用），app 命令通过可替换的启动器（`yamd_app_set_window_spawner`）调用平台启动，失败时写状态消息并返回 0，成功写 `Opened a new window`；`main` 映射 `--new-window` 到 `YAMD_START_WINDOW` |
 | `service/file` + `shell`/`app`（第七十一轮） | 打开与另存为：`service/file` 新增 `yamd_file_save_as`（按当前编码/BOM/换行构建负载并原子写入目标，成功后复制路径到文档、记录文件身份、清修改标记与只读标志）；`shell` 接入 `cui_file_picker`：`Open...` 以当前文档目录（或无路径时工作区根/`.`）为起始目录、Markdown 扩展名过滤，选择结果经 `file_open_pending` 交 app 打开/切标签；`Save As...` 以当前文件名/`Untitled.md` 为默认名，选择结果经 `save_as_pending` 交 `yamd_app_save_as`（成功后清理原恢复快照、清 `recovered`/自动保存状态、刷新标题）；三个文件选择器（含既有缓存目录选择器）改为每帧调用 `cui_file_picker`，让 CUI 在关闭帧复位模态状态与焦点（重复打开后 Esc 才正常关闭）。重新打开已关闭标签：`yamd_app` 维护最多 16 条关闭标签路径栈，关闭任意标签（含关闭最后一个标签重置为未命名、丢弃修改后关闭）前入栈；`Reopen closed tab`（Ctrl+Shift+T）弹出最新路径并经 `yamd_app_open` 重开，失败时放回；`Open...`/`Save As...`/`Reopen closed tab` 从 LATER 启用并加入 Ctrl+O/Ctrl+Shift+S/Ctrl+Shift+T；Save As 归入修改类命令，只读模式禁用 |
 ## 用例
@@ -69,7 +71,7 @@
 | TC-FILE-015 | 49 | 通过 | 命令行启动：存在路径打开文件且标题/内容正确；无路径启动恢复会话；`--new` 启动空白未命名并跳过会话；不存在路径启动为带路径的新文档、保存前不落盘、输入并保存后创建文件；默认启动 re.md 会从恢复快照显示草稿，`--reopen-file` 跳过快照读磁盘版本且未修改 |
 | TC-FILE-016 | 56 | 通过 | 只读模式：只读文件打开自动只读并支持重载后保持；菜单中 Bold/标题/Save/Save As/Undo 不可用而 Read only 可用；真实 Ctrl+B 产生命令但执行失败且文档不变；输入文本/退格不生效，右键导航与 Ctrl+A 选区仍可用；只读文件上 Ctrl+Alt+R 拒绝并保持只读、Save 被拒且文件不变；可写文档上 Ctrl+Alt+R 进入只读（输入被拦、Bold 禁用）再退出后输入生效且文档标脏 |
 
-`file` 套件当前 30 例 / 1410 断言，`cli` 套件 11 例 / 45 断言；全套 231 例 / 14740 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
+`file` 套件当前 31 例 / 1539 断言，`cli` 套件 11 例 / 46 断言；全套 232 例 / 14870 断言（`YAMD_TEST_TIMING=0` 口径，0 失败）。
 
 ## 第六十二轮（M5 循环 1–5）
 
@@ -381,3 +383,37 @@
 | NEW_WINDOW 失败返回 1 | 红（020：失败路径未返回 0） |
 | WINDOW 模式保留 session_path | 红（020：退出后会话文件被改写） |
 | WINDOW 模式仍恢复会话 | 红（020：新窗口不是空白未命名） |
+
+## 第七十三轮（文件树操作与撤销）
+
+- **文件服务**：新增 `src/service/fileops.c/.h`：`yamd_fileop_new_file`（独占创建，防覆盖）、`new_folder`、`rename`、`move`、`duplicate`（文件与文件夹递归复制、`copy_path` 风格命名）、`remove`（递归）、`trash`（配置目录下 `trash/`，重名 `name.2`）、`trash_dir_from_config`；所有名称经校验，错误消息可读。
+- **进程与启动**：`service/process` 的窗口启动改为可选路径参数（`--new-window <path>`）；新增 `yamd_process_reveal` 平台实现；CLI 允许 `--new-window` 带一个文件并拒绝与 `--new`/`--reopen-file` 组合；`YAMD_START_WINDOW` 带路径时从磁盘打开该文件且仍不读写会话文件。
+- **面板与交互**：`shell` 文件面板在排序/过滤行下新增 `New file`/`New folder` 按钮和 `Actions` 菜单（Rename.../Duplicate/Move to Trash/Copy path/Reveal in file manager/Open in new window/Undo last file operation）；名称输入模态复用 CUI 对话框（每帧提交、Esc 取消、空值禁用确认）；点击树/列表任意节点记录 `file_selected_path`；请求经 `fs_request_*` 交 app。
+- **应用与撤销**：`app` 实现 `yamd_app_fs_operation`（含 COPY_PATH/REVEAL/NEW_WINDOW/UNDO）、`yamd_app_fs_undo`、`yamd_app_open_in_new_window`、`yamd_app_reveal_in_file_manager`；可逆操作记入 `fs_undo`（新建/复制→删除、重命名→改回、移入废纸篓→移回），重命名同步更新所有匹配标签的路径与恢复键，完成后刷新工作区并更新选中项；窗口与文件管理器启动器可注入供测试捕获。
+- **验证**：新增 `TC-FILE-021`（129 断言：服务层新建/校验/重命名/复制文件与文件夹/回收站重名/递归删除/路径推导；真实面板点击 `New file` 按钮+输入名字回车创建、真实 `Actions` 菜单触发撤销、Esc 取消；app 层新建/撤销、重命名同步活动文档并保存新路径再撤销、复制/回收站/撤销、复制路径到剪贴板、注入式文件管理器与在新窗口打开含失败路径；`--new-window <file>` 打开文件且不写会话）；`TC-CLI-011` 更新（`--new-window a.md` 合法，46 断言口径）。MSVC 全量 0 警告；全套 232 例 / 14870 断言（`YAMD_TEST_TIMING=0`，0 失败）；`file` 31 例 / 1539 断言；ASan 与 Clang 通过 `TC-FILE`（31 / 1539）；`mutate57.py` 20 条全部由断言失败捕获。
+- **已知限制**：“移到废纸篓”移到 YaMD 配置目录下 `trash/` 而不是系统回收站（为了跨平台与可撤销，支持移回；系统回收站集成未做）；移动仅支持同卷原子重命名，跨卷移动未做复制+删除回退；文件夹复制/删除深度上限 16、单目录条目上限 4000；复制路径/文件管理器显示/新窗口打开需要文件面板选中项或当前文档有路径。
+
+### 第七十三轮变异（TC-FILE-021）
+
+| 变异 | 结果 |
+|---|---|
+| 名称校验接受路径分隔符 | 红（021：`a/b.md` 未报 invalid name） |
+| 名称校验接受 `..` | 红（021：`..` 未报 invalid name） |
+| 重命名不移动文件却报成功 | 红（021：旧路径仍在/文件内容） |
+| 第二个副本名缺少空格 | 红（021：`(copy2)` 不符） |
+| 复制文件夹跳过子文件夹 | 红（021：副本内文件缺失） |
+| 回收站重名编号格式错 | 红（021：`renamed.md-2` 不符） |
+| 移入回收站不移动却报成功 | 红（021：原文件仍在） |
+| 删除文件夹不递归 | 红（021：非空目录删除失败） |
+| 回收站目录名推导错 | 红（021：`/trsh` 不符） |
+| 撤销新建不删除条目 | 红（021：文件仍在） |
+| 撤销后不清记录 | 红（021：第二次撤销未返回 0） |
+| 重命名不更新已打开文档路径 | 红（021：标题仍为旧名） |
+| 回收站操作不可撤销 | 红（021：文件未移回） |
+| 复制路径不写剪贴板 | 红（021：剪贴板断言失败） |
+| 文件管理器显示传空路径 | 红（021：捕获路径不符） |
+| 在新窗口打开丢失路径 | 红（021：捕获路径为空） |
+| 新窗口启动忽略文件参数 | 红（021：标题仍是 Untitled） |
+| New file 按钮不打开输入框 | 红（021：`fs_prompt_open` 为假） |
+| Actions 菜单撤销不发请求 | 红（021：文件仍存在） |
+| Esc 不关闭名称输入框 | 红（021：`fs_prompt_open` 仍为真） |

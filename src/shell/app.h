@@ -8,6 +8,7 @@
 #include "core/doc.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
+#include "service/fileops.h"
 #include "service/session.h"
 #include "service/settings.h"
 #include "service/workspace.h"
@@ -106,11 +107,21 @@ typedef struct yamd_app {
      * a stack, newest at closed_count - 1. Only tabs that had a path are kept. */
     char closed_paths[YAMD_APP_MAX_CLOSED][1024];
     int closed_count;
-    /* New Window (FR-FILE-016) starts another copy of the program. Tests
-     * replace the platform launcher through the setter so a headless run never
-     * starts a real process. */
-    int (*window_spawn)(void *user, char *err, size_t err_cap);
+    /* New Window (FR-FILE-016) starts another copy of the program; file tree
+     * operations (FR-FILE-012) also reveal in the file manager and undo the
+     * last reversible operation. Tests replace the platform launchers through
+     * the setters so a headless run never starts a real process. */
+    int (*window_spawn)(void *user, const char *path, char *err, size_t err_cap);
     void *window_spawn_user;
+    int (*reveal_fn)(void *user, const char *path, char *err, size_t err_cap);
+    void *reveal_user;
+    char trash_dir[1024];
+    struct {
+        int valid;
+        int kind;      /* yamd_fsop_kind of the last reversible operation */
+        char from[1024];
+        char to[1024];
+    } fs_undo;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -191,10 +202,27 @@ const yamd_sidebar_state *yamd_app_sidebar(const yamd_app *app);
  * last write succeeded (or there was nothing to write), 0 on failure. */
 int yamd_app_flush_session_writes(yamd_app *app);
 
-/* Replaces the launcher used by New Window (FR-FILE-016): `fn` starts the new
- * window process and returns 1, or 0 with `err` filled. Passing NULL restores
- * the platform launcher (a new process running this executable). */
-typedef int (*yamd_window_spawn_fn)(void *user, char *err, size_t err_cap);
+/* Replaces the launcher used by New Window (FR-FILE-016 / FR-FILE-012 "Open in
+ * new window"): `fn` starts the new window process (opening `path` when it is
+ * not NULL) and returns 1, or 0 with `err` filled. Passing NULL restores the
+ * platform launcher (a new process running this executable). */
+typedef int (*yamd_window_spawn_fn)(void *user, const char *path, char *err, size_t err_cap);
 void yamd_app_set_window_spawner(yamd_app *app, yamd_window_spawn_fn fn, void *user);
+
+/* Replaces the platform "reveal in file manager" launcher for tests. */
+typedef int (*yamd_reveal_fn)(void *user, const char *path, char *err, size_t err_cap);
+void yamd_app_set_reveal_launcher(yamd_app *app, yamd_reveal_fn fn, void *user);
+
+/* File tree operations (FR-FILE-012): `kind` with `target` (a folder for
+ * NEW_FILE/NEW_FOLDER, the entry otherwise; NULL falls back to the active
+ * document or workspace root as noted in the header of the implementation) and
+ * `name` for NEW_FILE/NEW_FOLDER/RENAME. Returns 1 on success, 0 with
+ * `app->message` set. Reversible operations are remembered for
+ * `yamd_app_fs_undo`. */
+int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target,
+                          const char *name);
+int yamd_app_fs_undo(yamd_app *app);
+int yamd_app_open_in_new_window(yamd_app *app, const char *path);
+int yamd_app_reveal_in_file_manager(yamd_app *app, const char *path);
 
 #endif /* YAMD_SHELL_APP_H */

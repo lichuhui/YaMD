@@ -23,11 +23,14 @@
 static void app_refresh_dirs(yamd_app *app) {
     app->recovery_dir[0] = '\0';
     app->session_path[0] = '\0';
+    app->trash_dir[0] = '\0';
     if (!app->settings_path[0]) return;
     (void)yamd_recovery_dir_from_config(app->settings_path, app->recovery_dir,
                                         sizeof app->recovery_dir);
     (void)yamd_session_path_from_config(app->settings_path, app->session_path,
                                         sizeof app->session_path);
+    (void)yamd_fileop_trash_dir_from_config(app->settings_path, app->trash_dir,
+                                            sizeof app->trash_dir);
 }
 
 /* The document a tab index names: the active one lives in app->doc, the
@@ -707,6 +710,244 @@ void yamd_app_set_window_spawner(yamd_app *app, yamd_window_spawn_fn fn, void *u
     app->window_spawn_user = fn ? user : NULL;
 }
 
+void yamd_app_set_reveal_launcher(yamd_app *app, yamd_reveal_fn fn, void *user) {
+    if (!app) return;
+    app->reveal_fn = fn;
+    app->reveal_user = fn ? user : NULL;
+}
+
+/* Starts a second window, optionally opening `path` (FR-FILE-012 "Open in new
+ * window", FR-FILE-016 New window). */
+int yamd_app_open_in_new_window(yamd_app *app, const char *path) {
+    char err[256];
+    int ok;
+    const char *p = path && path[0] ? path : NULL;
+    if (!app) return 0;
+    err[0] = '\0';
+    if (app->window_spawn)
+        ok = app->window_spawn(app->window_spawn_user, p, err, sizeof err);
+    else
+        ok = yamd_process_spawn_window(p, err, sizeof err);
+    if (!ok) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 err[0] ? err : "cannot open a new window");
+        yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+        return 0;
+    }
+    snprintf(app->message, sizeof app->message, "Opened a new window");
+    return 1;
+}
+
+int yamd_app_reveal_in_file_manager(yamd_app *app, const char *path) {
+    char err[256];
+    int ok;
+    const char *p = path && path[0] ? path : (app->doc.path ? app->doc.path : NULL);
+    if (!app) return 0;
+    if (!p) {
+        snprintf(app->message, sizeof app->message, "Select a file first");
+        return 0;
+    }
+    err[0] = '\0';
+    if (app->reveal_fn)
+        ok = app->reveal_fn(app->reveal_user, p, err, sizeof err);
+    else
+        ok = yamd_process_reveal(p, err, sizeof err);
+    if (!ok) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 err[0] ? err : "cannot open the file manager");
+        yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+        return 0;
+    }
+    snprintf(app->message, sizeof app->message, "Opened in the file manager");
+    return 1;
+}
+
+static void app_select_file(yamd_app *app, const char *path) {
+    snprintf(app->shell.file_selected_path, sizeof app->shell.file_selected_path, "%s",
+             path ? path : "");
+}
+
+/* An open document follows its file when the entry is renamed or moved, so a
+ * later Save writes the new path (all tabs with that path follow). */
+static void app_rename_open_docs(yamd_app *app, const char *from, const char *to) {
+    int i;
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_doc *doc = i == app->active_tab ? &app->doc : &app->tabs[i].doc;
+        if (!doc->path || !app_same_path(doc->path, from)) continue;
+        if (!yamd_doc_set_path(doc, to)) continue;
+        snprintf(app->tabs[i].recovery_key, sizeof app->tabs[i].recovery_key, "%s", to);
+        if (i == app->active_tab) {
+            snprintf(app->recovery_key, sizeof app->recovery_key, "%s", to);
+            yamd_app_title(app);
+        }
+    }
+}
+
+static void app_workspace_after_op(yamd_app *app) {
+    if (app->workspace.root[0]) (void)yamd_workspace_refresh(&app->workspace);
+}
+
+int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target,
+                          const char *name) {
+    char err[256], out[1024];
+    const char *path = target && target[0] ? target : NULL;
+    int ok = 0;
+
+    if (!app) return 0;
+    err[0] = '\0';
+    out[0] = '\0';
+    switch (kind) {
+    case YAMD_FSOP_NEW_FILE:
+    case YAMD_FSOP_NEW_FOLDER: {
+        const char *dir = path ? path : app->workspace.root;
+        if (!dir || !dir[0]) {
+            snprintf(app->message, sizeof app->message, "No folder open");
+            return 0;
+        }
+        ok = kind == YAMD_FSOP_NEW_FILE
+                 ? yamd_fileop_new_file(dir, name, out, sizeof out, err, sizeof err)
+                 : yamd_fileop_new_folder(dir, name, out, sizeof out, err, sizeof err);
+        if (ok) {
+            app->fs_undo.valid = 1;
+            app->fs_undo.kind = kind;
+            app->fs_undo.from[0] = '\0';
+            snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
+            app_select_file(app, out);
+            snprintf(app->message, sizeof app->message, "Created %s", yamd_file_base_name(out));
+        }
+        break;
+    }
+    case YAMD_FSOP_RENAME:
+        if (!path) {
+            snprintf(app->message, sizeof app->message, "Select a file first");
+            return 0;
+        }
+        ok = yamd_fileop_rename(path, name, out, sizeof out, err, sizeof err);
+        if (ok) {
+            app->fs_undo.valid = 1;
+            app->fs_undo.kind = kind;
+            snprintf(app->fs_undo.from, sizeof app->fs_undo.from, "%s", path);
+            snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
+            app_rename_open_docs(app, path, out);
+            app_select_file(app, out);
+            snprintf(app->message, sizeof app->message, "Renamed to %s",
+                     yamd_file_base_name(out));
+        }
+        break;
+    case YAMD_FSOP_DUPLICATE:
+        if (!path) {
+            snprintf(app->message, sizeof app->message, "Select a file first");
+            return 0;
+        }
+        ok = yamd_fileop_duplicate(path, out, sizeof out, err, sizeof err);
+        if (ok) {
+            app->fs_undo.valid = 1;
+            app->fs_undo.kind = kind;
+            app->fs_undo.from[0] = '\0';
+            snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
+            app_select_file(app, out);
+            snprintf(app->message, sizeof app->message, "Duplicated as %s",
+                     yamd_file_base_name(out));
+        }
+        break;
+    case YAMD_FSOP_TRASH:
+        if (!path) {
+            snprintf(app->message, sizeof app->message, "Select a file first");
+            return 0;
+        }
+        ok = yamd_fileop_trash(path, app->trash_dir, out, sizeof out, err, sizeof err);
+        if (ok) {
+            app->fs_undo.valid = 1;
+            app->fs_undo.kind = kind;
+            snprintf(app->fs_undo.from, sizeof app->fs_undo.from, "%s", path);
+            snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
+            app_select_file(app, "");
+            snprintf(app->message, sizeof app->message, "Moved to Trash");
+        }
+        break;
+    case YAMD_FSOP_COPY_PATH:
+        if (!path) path = app->doc.path;
+        if (!path) {
+            snprintf(app->message, sizeof app->message, "Select a file first");
+            return 0;
+        }
+        if (!app->ui) {
+            snprintf(app->message, sizeof app->message, "clipboard is unavailable");
+            return 0;
+        }
+        yamd_ui_clipboard_set(app->ui, path);
+        app_select_file(app, path);
+        snprintf(app->message, sizeof app->message, "Copied path");
+        return 1;
+    case YAMD_FSOP_REVEAL:
+        if (!path) path = app->doc.path;
+        if (!path) {
+            snprintf(app->message, sizeof app->message, "Select a file first");
+            return 0;
+        }
+        return yamd_app_reveal_in_file_manager(app, path);
+    case YAMD_FSOP_NEW_WINDOW:
+        if (!path) path = app->doc.path;
+        return yamd_app_open_in_new_window(app, path);
+    case YAMD_FSOP_UNDO:
+        return yamd_app_fs_undo(app);
+    default:
+        snprintf(app->message, sizeof app->message, "unknown file operation");
+        return 0;
+    }
+    if (!ok) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 err[0] ? err : "file operation failed");
+        yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+        return 0;
+    }
+    app_workspace_after_op(app);
+    return 1;
+}
+
+int yamd_app_fs_undo(yamd_app *app) {
+    char err[256];
+    int ok = 0;
+    if (!app) return 0;
+    if (!app->fs_undo.valid) {
+        snprintf(app->message, sizeof app->message, "nothing to undo");
+        return 0;
+    }
+    err[0] = '\0';
+    switch (app->fs_undo.kind) {
+    case YAMD_FSOP_NEW_FILE:
+    case YAMD_FSOP_NEW_FOLDER:
+    case YAMD_FSOP_DUPLICATE:
+        ok = yamd_fileop_remove(app->fs_undo.to, err, sizeof err);
+        if (ok && app->shell.file_selected_path[0] &&
+            app_same_path(app->shell.file_selected_path, app->fs_undo.to))
+            app_select_file(app, "");
+        break;
+    case YAMD_FSOP_RENAME:
+        ok = yamd_fileop_move(app->fs_undo.to, app->fs_undo.from, err, sizeof err);
+        if (ok) {
+            app_rename_open_docs(app, app->fs_undo.to, app->fs_undo.from);
+            app_select_file(app, app->fs_undo.from);
+        }
+        break;
+    case YAMD_FSOP_TRASH:
+        ok = yamd_fileop_move(app->fs_undo.to, app->fs_undo.from, err, sizeof err);
+        if (ok) app_select_file(app, app->fs_undo.from);
+        break;
+    default:
+        break;
+    }
+    if (!ok) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 err[0] ? err : "nothing to undo");
+        return 0;
+    }
+    app->fs_undo.valid = 0;
+    app_workspace_after_op(app);
+    snprintf(app->message, sizeof app->message, "Undid last file operation");
+    return 1;
+}
+
 int yamd_app_flush_session_writes(yamd_app *app) {
     char err[256];
     int ok;
@@ -848,13 +1089,26 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     app_refresh_dirs(app);
     app->started = 1;
     if (mode == YAMD_START_WINDOW) {
-        /* --new-window: an independent window starts with a fresh untitled
-         * document. It neither restores the first window's session nor writes
-         * it on exit (FR-FILE-016: each window is its own process). */
+        /* --new-window: an independent window opens the named file (when one
+         * is given) or a fresh untitled document. It neither restores the
+         * first window's session nor writes it on exit (FR-FILE-016). */
         app->session_path[0] = '\0';
         app->doc.file_readonly = 0;
         app->doc.readonly_user = 0;
         app->recovered = 0;
+        if (path && path[0]) {
+            if (yamd_file_open(&app->doc, path, err, sizeof err)) {
+                yamd_app_title(app);
+                return app_session_mark_clean(app);
+            }
+            if (yamd_doc_set_path(&app->doc, path)) {
+                app->message[0] = '\0';
+                yamd_app_title(app);
+                return app_session_mark_clean(app);
+            }
+            snprintf(app->message, sizeof app->message, "%s", err);
+            return 0;
+        }
         yamd_app_title(app);
         return app_session_mark_clean(app);
     }
@@ -1672,6 +1926,16 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.save_as_path[0] = '\0';
         if (path[0]) (void)yamd_app_save_as(app, path);
     }
+    if (app->shell.fs_request_pending) {
+        int kind = app->shell.fs_request_kind;
+        char target[1024], name[256];
+        snprintf(target, sizeof target, "%s", app->shell.fs_request_target);
+        snprintf(name, sizeof name, "%s", app->shell.fs_request_name);
+        app->shell.fs_request_pending = 0;
+        app->shell.fs_request_kind = YAMD_FSOP_NONE;
+        (void)yamd_app_fs_operation(app, (yamd_fsop_kind)kind, target, name);
+        yamd_app_title(app);
+    }
     if (app->shell.outline_jump_pending) {
         size_t offset = app->shell.outline_jump_offset;
         app->shell.outline_jump_pending = 0;
@@ -1805,22 +2069,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         snprintf(app->message, sizeof app->message, "Read-only mode %s",
                  app->doc.readonly_user ? "on" : "off");
         return 1;
-    case YAMD_CMD_NEW_WINDOW: {
-        int ok;
-        err[0] = '\0';
-        if (app->window_spawn)
-            ok = app->window_spawn(app->window_spawn_user, err, sizeof err);
-        else
-            ok = yamd_process_spawn_window(err, sizeof err);
-        if (!ok) {
-            snprintf(app->message, sizeof app->message, "%s",
-                     err[0] ? err : "cannot open a new window");
-            yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
-            return 0;
-        }
-        snprintf(app->message, sizeof app->message, "Opened a new window");
-        return 1;
-    }
+    case YAMD_CMD_NEW_WINDOW:
+        return yamd_app_open_in_new_window(app, NULL);
     case YAMD_CMD_NEW:
         /* A fresh untitled document: the old bytes and their undo history go.
          * Asking about unsaved changes belongs to the document-closing flow in

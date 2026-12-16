@@ -715,11 +715,15 @@ static int build_tree_row(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws, in
         entry->expanded = open ? 1 : 0;
         yamd_workspace_set_expanded(ws, entry->rel, entry->expanded);
     }
-    if (cui_tree_clicked(ctx) && !entry->is_dir) {
-        shell->file_open_pending = 1;
-        snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", entry->path);
-        shell->file_open_offset = 0;
-        shell->file_open_has_offset = 0;
+    if (cui_tree_clicked(ctx)) {
+        snprintf(shell->file_selected_path, sizeof shell->file_selected_path, "%s",
+                 entry->path);
+        if (!entry->is_dir) {
+            shell->file_open_pending = 1;
+            snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", entry->path);
+            shell->file_open_offset = 0;
+            shell->file_open_has_offset = 0;
+        }
     }
     end = entry->subtree_end;
     if (body) {
@@ -776,6 +780,133 @@ static void build_file_controls(yamd_ui *ui, yamd_workspace *ws) {
     cui_box_end(ctx);
 }
 
+static int ws_find_path(yamd_workspace *ws, const char *path) {
+    int i;
+    if (!ws || !path || !path[0]) return -1;
+    for (i = 0; i < ws->count; i++)
+        if (ws->entries[i].path && strcmp(ws->entries[i].path, path) == 0) return i;
+    return -1;
+}
+
+static void fs_request_set(yamd_shell *shell, yamd_fsop_kind kind, const char *target,
+                           const char *name) {
+    shell->fs_request_pending = 1;
+    shell->fs_request_kind = (int)kind;
+    snprintf(shell->fs_request_target, sizeof shell->fs_request_target, "%s",
+             target ? target : "");
+    snprintf(shell->fs_request_name, sizeof shell->fs_request_name, "%s", name ? name : "");
+}
+
+/* The entry an action applies to: the selected tree/list entry, else the
+ * active document for file actions (not for New). For New the folder is the
+ * selected folder, the selected file's folder, or the workspace root. */
+static void fs_action_target(yamd_shell *shell, yamd_workspace *ws, const yamd_doc *doc,
+                             int want_dir, char *out, size_t cap) {
+    int idx = ws ? ws_find_path(ws, shell->file_selected_path) : -1;
+    out[0] = '\0';
+    if (idx >= 0) {
+        const char *p = ws->entries[idx].path;
+        if (!want_dir || ws->entries[idx].is_dir) {
+            snprintf(out, cap, "%s", p);
+            return;
+        }
+        {
+            const char *sep = NULL, *q;
+            for (q = p; *q; q++)
+                if (*q == '/' || *q == '\\') sep = q;
+            if (sep) {
+                size_t n = sep == p ? 1 : (size_t)(sep - p);
+                if (n >= cap) n = cap - 1;
+                memcpy(out, p, n);
+                out[n] = '\0';
+            } else {
+                snprintf(out, cap, ".");
+            }
+            return;
+        }
+    }
+    if (!want_dir && doc->path && doc->path[0]) {
+        snprintf(out, cap, "%s", doc->path);
+        return;
+    }
+    if (ws && ws->root[0]) snprintf(out, cap, "%s", ws->root);
+}
+
+static const char *shell_base_name(const char *path) {
+    const char *base = path, *p;
+    for (p = path; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    return base;
+}
+
+static void fs_prompt_open_for(yamd_shell *shell, yamd_workspace *ws, const yamd_doc *doc,
+                               yamd_fsop_kind kind) {
+    char target[1024];
+    fs_action_target(shell, ws, doc, kind != YAMD_FSOP_RENAME, target, sizeof target);
+    if (!target[0]) return;
+    shell->fs_prompt_kind = (int)kind;
+    snprintf(shell->fs_prompt_target, sizeof shell->fs_prompt_target, "%s", target);
+    if (kind == YAMD_FSOP_RENAME) {
+        snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s", "Rename");
+        snprintf(shell->fs_prompt_value, sizeof shell->fs_prompt_value, "%s",
+                 shell_base_name(target));
+    } else {
+        snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s",
+                 kind == YAMD_FSOP_NEW_FILE ? "New file" : "New folder");
+        shell->fs_prompt_value[0] = '\0';
+    }
+    shell->fs_prompt_open = true;
+    shell->fs_prompt_focus = 1;
+}
+
+static void build_file_actions(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws,
+                               const yamd_doc *doc) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_box row;
+    char target[1024];
+
+    memset(&row, 0, sizeof row);
+    row.dir = CUI_ROW;
+    row.width = CUI_FILL;
+    row.gap = 8.0f;
+    row.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &row);
+    if (cui_button_ex(ctx, "New file", NULL))
+        fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_NEW_FILE);
+    if (cui_button_ex(ctx, "New folder", NULL))
+        fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_NEW_FOLDER);
+    if (cui_menu_begin(ctx, "Actions", NULL)) {
+        if (cui_menu_item_ex(ctx, "Rename...", NULL))
+            fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_RENAME);
+        if (cui_menu_item_ex(ctx, "Duplicate", NULL)) {
+            fs_action_target(shell, ws, doc, 0, target, sizeof target);
+            if (target[0]) fs_request_set(shell, YAMD_FSOP_DUPLICATE, target, "");
+        }
+        if (cui_menu_item_ex(ctx, "Move to Trash", NULL)) {
+            fs_action_target(shell, ws, doc, 0, target, sizeof target);
+            if (target[0]) fs_request_set(shell, YAMD_FSOP_TRASH, target, "");
+        }
+        cui_menu_separator(ctx);
+        if (cui_menu_item_ex(ctx, "Copy path", NULL)) {
+            fs_action_target(shell, ws, doc, 0, target, sizeof target);
+            if (target[0]) fs_request_set(shell, YAMD_FSOP_COPY_PATH, target, "");
+        }
+        if (cui_menu_item_ex(ctx, "Reveal in file manager", NULL)) {
+            fs_action_target(shell, ws, doc, 0, target, sizeof target);
+            if (target[0]) fs_request_set(shell, YAMD_FSOP_REVEAL, target, "");
+        }
+        if (cui_menu_item_ex(ctx, "Open in new window", NULL)) {
+            fs_action_target(shell, ws, doc, 0, target, sizeof target);
+            if (target[0]) fs_request_set(shell, YAMD_FSOP_NEW_WINDOW, target, "");
+        }
+        cui_menu_separator(ctx);
+        if (cui_menu_item_ex(ctx, "Undo last file operation", NULL))
+            fs_request_set(shell, YAMD_FSOP_UNDO, "", "");
+        cui_menu_end(ctx);
+    }
+    cui_box_end(ctx);
+}
+
 static void build_file_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame,
                              int tree) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -793,6 +924,7 @@ static void build_file_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
         cui_muted(ctx, "No folder open");
         return;
     }
+    build_file_actions(shell, ui, ws, frame->doc);
     memset(&listbox, 0, sizeof listbox);
     listbox.id = "sidebar-list";
     listbox.width = CUI_FILL;
@@ -1263,6 +1395,57 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     cui_dialog_end(ctx);
 }
 
+/* The name prompt for New file / New folder / Rename (FR-FILE-012). Submitted
+ * every frame like the other dialogs so CUI resets its modal state and focus
+ * when the prompt closes. */
+static void build_fs_prompt(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_input_opts io;
+    int flags;
+    bool submit = false;
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = 420;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, shell->fs_prompt_title[0] ? shell->fs_prompt_title : "File",
+                          &shell->fs_prompt_open, &opts))
+        return;
+    if (!shell->fs_prompt_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (shell->fs_prompt_focus) {
+        shell->fs_prompt_focus = 0;
+        cui_focus_id(ctx, cui_make_id(ctx, "fs-prompt-input"));
+    }
+    memset(&io, 0, sizeof io);
+    io.placeholder = "Name";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    flags = cui_input_ex(ctx, "fs-prompt-input", shell->fs_prompt_value,
+                         sizeof shell->fs_prompt_value, &io);
+    if (flags & CUI_SUBMITTED) submit = true;
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->fs_prompt_open)
+        shell->fs_prompt_open = false;
+    {
+        cui_button_opts cb;
+        const char *confirm_label =
+            shell->fs_prompt_kind == YAMD_FSOP_RENAME ? "Rename" : "Create";
+        memset(&cb, 0, sizeof cb);
+        if (cui_button_ex(ctx, "Cancel", &cb)) shell->fs_prompt_open = false;
+        cb.variant = CUI_BUTTON_PRIMARY;
+        cb.disabled = shell->fs_prompt_value[0] == '\0';
+        if (cui_button_ex(ctx, confirm_label, &cb)) submit = true;
+    }
+    if (submit && shell->fs_prompt_value[0] && shell->fs_prompt_open) {
+        fs_request_set(shell, (yamd_fsop_kind)shell->fs_prompt_kind,
+                       shell->fs_prompt_target, shell->fs_prompt_value);
+        shell->fs_prompt_open = false;
+    }
+    cui_dialog_end(ctx);
+}
+
 static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *status) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
@@ -1616,13 +1799,15 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     else {
         build_close_dialog(shell, ui);
         build_quick_open(shell, ui, frame);
+        build_fs_prompt(shell, ui);
     }
     build_status_bar(ui, frame->doc, frame->status);
     if (shell->cache_dir_pending) {
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
-               !shell->close_prompt_open && !shell->quick_open_open) {
+               !shell->close_prompt_open && !shell->quick_open_open &&
+               !shell->fs_prompt_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

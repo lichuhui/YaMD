@@ -3213,7 +3213,8 @@ typedef struct wys_snapshot {
  * the menu walk must not start a real one, so the probe counts the calls. */
 static int wys_spawn_calls;
 
-static int wys_fake_spawn(void *user, char *err, size_t err_cap) {
+static int wys_fake_spawn(void *user, const char *path, char *err, size_t err_cap) {
+    (void)path;
     (void)err;
     (void)err_cap;
     (*(int *)user)++;

@@ -10,7 +10,7 @@ const char *yamd_cli_usage(void) {
            "  --help         print this help and exit\n"
            "  --trace        write one trace line per frame to stdout\n"
            "  --new          start a new untitled document (ignore the saved session)\n"
-           "  --new-window   start an independent window (fresh document, no session read or write)\n"
+           "  --new-window   start an independent window (optional file; no session read or write)\n"
            "  --reopen-file  reopen the given file from disk (ignore recovery snapshots)\n";
 }
 
@@ -63,13 +63,12 @@ yamd_cli yamd_cli_parse(int argc, char **argv) {
         }
         cli.path = a;
     }
-    if (cli.new_window && (cli.path || cli.new_file || cli.reopen)) {
+    if (cli.new_window && (cli.new_file || cli.reopen)) {
         cli.action = YAMD_CLI_BAD_ARG;
-        cli.error = "--new-window takes no other arguments";
+        cli.error = "--new-window takes no other mode options";
         cli.new_window = 0;
         cli.new_file = 0;
         cli.reopen = 0;
-        cli.path = NULL;
     } else if (cli.new_file && cli.path) {
         cli.action = YAMD_CLI_BAD_ARG;
         cli.error = "--new takes no file";

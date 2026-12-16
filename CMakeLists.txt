@@ -143,6 +143,7 @@ add_library(yamd_core STATIC
     src/service/recovery.c
     src/service/session.c
     src/service/process.c
+    src/service/fileops.c
     src/service/image.c
     src/service/image_avif.c
     src/service/image_jpeg.c

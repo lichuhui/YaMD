@@ -2169,3 +2169,20 @@ sanitizer + 两个 bench 任务）：
 - **平台启动要可注入才能测**：真实启动子进程在无头用例里会拉起测试程序自身；`app` 保存 `window_spawn` 回调，默认走 `yamd_process_spawn_window`，测试与 `TC-WYS-017` 菜单遍历注入计数/失败替身，验证命令层接线、失败提示与只读可用性；平台启动函数只做编译验证并在文档里写明。
 - **启动参数组合要早拒绝**：`--new-window` 自带全新文档语义，与文件、`--new`、`--reopen-file` 同时给出直接报 `BAD_ARG`，避免子进程进入含糊的启动模式；校验放在 `--new-window` 分支最先，错误消息必须含 `--new-window` 让测试能断言是这条规则。
 - **WYS 命令遍历里每条命令都要有确定性替身**：新增会触达外部世界的命令（启动进程）必须在 `wys_cmd_prepare` 里注入替身并把调用次数纳入快照，否则菜单遍历会真的启动进程且“直接执行与菜单一致”无法比较。
+
+## 第七十三轮：文件树操作与撤销（FR-FILE-012，TC-FILE-021）
+
+- [x] 1. 新增 `service/fileops`：新建文件（独占创建）/新建文件夹/重命名/移动/复制文件与文件夹（递归）/递归删除/移入配置目录 `trash/`（重名编号）/`trash_dir_from_config`；名称校验拒绝空、`.`/`..`、分隔符、控制字符与 Windows 非法字符；不覆盖已有项。
+- [x] 2. `service/process` 窗口启动支持可选文件参数（`--new-window <path>`），新增 `yamd_process_reveal`；CLI 允许 `--new-window` 带一个文件，仍拒绝与 `--new`/`--reopen-file` 组合；`YAMD_START_WINDOW` 带路径打开该文件且不读写会话。
+- [x] 3. `shell` 文件面板新增 `New file`/`New folder` 按钮、`Actions` 菜单（Rename.../Duplicate/Move to Trash/Copy path/Reveal in file manager/Open in new window/Undo last file operation）与名称输入模态（Esc 取消、空值禁用确认、每帧提交）；点击树/列表节点记录选中项；请求经 `fs_request_*` 交 app。
+- [x] 4. `app` 实现 `yamd_app_fs_operation`/`yamd_app_fs_undo`/`yamd_app_open_in_new_window`/`yamd_app_reveal_in_file_manager` 与启动器注入 setter；可逆操作记入 `fs_undo`，重命名同步更新打开文档路径/恢复键/标题，完成后刷新工作区与选中项；Copy path 写剪贴板。
+- [x] 5. 测试 `TC-FILE-021`（129 断言：服务层全操作与校验、真实按钮/对话框创建、真实 Actions 菜单撤销、Esc 取消、app 层重命名跟踪保存与撤销、复制/回收站/撤销、剪贴板、注入式文件管理器/新窗口、`--new-window <file>`）、更新 `TC-CLI-011`。
+- [x] 6. 变异 `mutate57.py` 20 条全部由断言失败捕获；MSVC 0 警告；全套 232 例 / 14870 断言 0 失败；ASan/Clang 通过 `TC-FILE`（31 / 1539）；更新进展文档/README/矩阵/经验/记忆。
+
+### 回顾（第七十三轮）
+
+- **文件操作先做服务层再谈 UI**：名称校验、不覆盖、递归复制/删除、回收站编号全部放在 `service/fileops`，真实临时目录直接测；UI 只负责选中项、输入名称和发请求。这样撤销只是 app 层记录 `{kind, from, to}` 再调用服务的反向原语（remove/move），不用把状态混进 shell。
+- **CUI 菜单宏在 Clang 下不能用空变参**：`cui_menu(ctx, "Actions")`/`cui_menu_item(ctx, "...")` 的宏会把空 `...` 传给 `CUI__OPTS`，Clang 报 `-Wvariadic-macro-arguments-omitted`（MSVC 不报）；统一改成 `cui_menu_begin(..., NULL)`/`cui_menu_item_ex(..., NULL)`/`cui_menu_end` 显式调用，与项目里其他控件调用风格一致。
+- **重命名要跟踪已打开文档**：活动与非活动标签都按路径比较更新 `doc->path` 与 `recovery_key`，否则保存会写回旧路径；测试让活动文档改名后 Ctrl+S 写到新文件并撤销回来。
+- **回收站选“配置目录 trash + 可撤销移回”**：系统回收站跨平台 API 不一致且无法程序化恢复；用 `trash/` 目录、重名 `name.2` 并在 `fs_undo` 记录原路径，撤销就是移回。限制（不是系统回收站、跨卷移动未做、递归深度/条目上限）写进进展文档。
+- **菜单遍历/注入式启动器**：`--new-window` 从“无参数”扩为“可选一个文件”后，`TC-CLI-011` 与注入启动器签名都要同步；`wys_cmd_prepare` 已注入窗口启动替身，本轮无需再动但保持签名一致。

@@ -114,13 +114,14 @@ static void case_new_window_flag(void) {
     YAMD_CHECK_INT(cli.new_file, 0);
     YAMD_CHECK_INT(cli.reopen, 0);
     YAMD_CHECK(strstr(yamd_cli_usage(), "--new-window") != NULL);
-    /* The new window takes no file and cannot be combined with the other
-     * start modes: its document is fresh and it owns no session. */
+    /* The new window may open one file (Open in new window), but cannot be
+     * combined with the other start modes: it owns no session. */
     {
-        const char *bad[] = { "yamd", "--new-window", "a.md", NULL };
-        yamd_cli b = yamd_cli_parse(3, (char **)bad);
-        YAMD_CHECK_INT(b.action, YAMD_CLI_BAD_ARG);
-        YAMD_CHECK(strstr(b.error, "--new-window") != NULL);
+        const char *with_file[] = { "yamd", "--new-window", "a.md", NULL };
+        yamd_cli w = yamd_cli_parse(3, (char **)with_file);
+        YAMD_CHECK_INT(w.action, YAMD_CLI_RUN);
+        YAMD_CHECK_INT(w.new_window, 1);
+        YAMD_CHECK_STR(w.path, "a.md");
     }
     {
         const char *bad[] = { "yamd", "--new-window", "--new", NULL };
