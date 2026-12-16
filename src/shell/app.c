@@ -97,7 +97,9 @@ void yamd_app_init(yamd_app *app) {
     app->window.height = 720;
     app->window.maximized = 0;
     app->window.has_position = 0;
-    app->sidebar.visible = 1;
+    /* The sidebar starts hidden (Typora's default); Ctrl+Shift+L, the View
+     * menu or a session that saved it visible shows it. */
+    app->sidebar.visible = 0;
     app->sidebar.ratio = 0.25f;
     app->sidebar.panel = YAMD_SIDEBAR_OUTLINE;
     app_refresh_dirs(app);
@@ -1412,7 +1414,14 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     frame.tabs = stabs;
     frame.tab_count = ntabs;
     frame.active_tab = app->active_tab;
-    cmd = yamd_shell_build(&app->shell, ui, &frame);
+    {
+        yamd_shell_sidebar sb;
+        sb.visible = app->sidebar.visible;
+        sb.panel = app->sidebar.panel;
+        sb.ratio = &app->sidebar.ratio;
+        frame.sidebar = &sb;
+        cmd = yamd_shell_build(&app->shell, ui, &frame);
+    }
     if (app->shell.conflict_choice != YAMD_CONFLICT_NONE) {
         yamd_conflict_choice choice = app->shell.conflict_choice;
         app->shell.conflict_choice = YAMD_CONFLICT_NONE;
@@ -1440,6 +1449,17 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         yamd_close_choice choice = app->shell.close_choice;
         app->shell.close_choice = YAMD_CLOSE_NONE;
         app_apply_close_choice(app, choice);
+    }
+    /* A panel clicked in the sidebar nav selects it and keeps the sidebar up
+     * (if it was visible the click could reach it, so this is the same state;
+     * a menu command below brings a hidden sidebar back). */
+    if (app->shell.sidebar_panel_request >= 0) {
+        int panel = app->shell.sidebar_panel_request;
+        app->shell.sidebar_panel_request = -1;
+        if (panel >= YAMD_SIDEBAR_OUTLINE && panel <= YAMD_SIDEBAR_SEARCH) {
+            app->sidebar.panel = panel;
+            app->sidebar.visible = 1;
+        }
     }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
@@ -1595,6 +1615,19 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         /* The same canvas, two ways of drawing it: the Markdown source as
          * plain text, or the document laid out and painted. */
         app->shell.render = !app->shell.render;
+        return 1;
+    case YAMD_CMD_SIDEBAR_TOGGLE:
+        app->sidebar.visible = !app->sidebar.visible;
+        return 1;
+    case YAMD_CMD_SIDEBAR_OUTLINE:
+    case YAMD_CMD_SIDEBAR_FILES:
+    case YAMD_CMD_SIDEBAR_TREE:
+    case YAMD_CMD_SIDEBAR_SEARCH:
+        app->sidebar.visible = 1;
+        app->sidebar.panel = cmd == YAMD_CMD_SIDEBAR_OUTLINE ? YAMD_SIDEBAR_OUTLINE
+                              : cmd == YAMD_CMD_SIDEBAR_FILES ? YAMD_SIDEBAR_FILES
+                              : cmd == YAMD_CMD_SIDEBAR_TREE ? YAMD_SIDEBAR_TREE
+                                                              : YAMD_SIDEBAR_SEARCH;
         return 1;
     case YAMD_CMD_ABOUT:
         snprintf(app->message, sizeof app->message, "%s", yamd_version_line());

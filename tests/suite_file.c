@@ -2332,6 +2332,294 @@ static void case_session_delayed_write(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- sidebar control (TC-FILE-011c) ---- */
+
+static yamd_shell_command file_frame_cmd(yamd_app *app, yamd_ui *ui) {
+    yamd_shell_command cmd;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    return cmd;
+}
+
+/* A click through CUI's real pointer path: hover, press, release, with a frame
+ * between each so the hit list from the previous layout is current. */
+static void file_click_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, x, y);
+    file_frame(app, ui);
+    file_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    file_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    file_frame(app, ui);
+    file_frame(app, ui);
+}
+
+static cui_rect sidebar_nav_rect(yamd_ui *ui, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id id = cui_make_id(ctx, label) ^ 0x4A570005u;
+    return cui_get_rect(ctx, id);
+}
+
+static cui_rect sidebar_box_rect(yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    return cui_get_rect(ctx, cui_make_id(ctx, "sidebar"));
+}
+
+static void file_write_sections(const char *path) {
+    FILE *f = fopen(path, "wb");
+    int i;
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    for (i = 0; i < 30; i++)
+        fprintf(f, "## Section %02d\n\nbody line %02d with enough words to click into.\n\n", i, i);
+    fclose(f);
+}
+
+/* TC-FILE-011c: the sidebar control. With a wide window, Ctrl+Shift+L shows
+ * the sidebar as a left pane on CUI's split: the canvas narrows and starts to
+ * its right, clicking a nav item switches panels, Ctrl+Shift+3/F switch panels
+ * from the keyboard, dragging the divider changes the saved width ratio, and
+ * the state written on exit is restored on the next start. In a narrow window
+ * the sidebar overlays the canvas (canvas keeps the full width): nav clicks
+ * work, blank sidebar area swallows clicks that would otherwise move the
+ * caret, clicks beside the sidebar still reach the canvas, and toggling the
+ * sidebar off restores the canvas width. */
+static void case_sidebar_controls(void) {
+    char dir[512], cfg[600], sesspath[700], path[600];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    cui_ctx *ctx;
+    cui_rect sb, cr, nr, handle;
+    float full_w, ratio_before, saved_ratio;
+    int saved_panel;
+    yamd_session saved;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    YAMD_CHECK_INT(yamd_session_path_from_config(cfg, sesspath, sizeof sesspath), 1);
+    snprintf(path, sizeof path, "%s/side.md", dir);
+    file_write_sections(path);
+
+    /* ---- wide window: split sidebar ---- */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
+    ui = yamd_ui_create(1200, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 3);
+    /* Default: the sidebar starts hidden; the canvas takes the window width. */
+    YAMD_CHECK_INT(app.sidebar.visible, 0);
+    YAMD_CHECK_INT(app.shell.sidebar_visible, 0);
+    YAMD_CHECK_NEAR((double)app.sidebar.ratio, 0.25, 1e-6);
+    full_w = app.shell.canvas_w;
+    YAMD_CHECK(full_w > 1000.0f);
+    YAMD_CHECK(app.shell.canvas_x <= 1.0f);
+
+    /* Ctrl+Shift+L shows it through the real accelerator path. */
+    file_key_mods(ui, CUI_KEY_L, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SIDEBAR_TOGGLE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_INT(app.sidebar.visible, 1);
+    YAMD_CHECK_INT(app.shell.sidebar_visible, 1);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_OUTLINE);
+
+    sb = sidebar_box_rect(ui);
+    cr = cui_get_rect(ctx, (cui_id)app.shell.canvas_id);
+    YAMD_CHECK(sb.w > 150.0f && sb.h > 150.0f);
+    YAMD_CHECK(sb.x + sb.w <= cr.x + 1.5f);      /* sidebar left of canvas */
+    YAMD_CHECK_NEAR((double)sb.w / 1200.0, (double)app.sidebar.ratio, 0.03);
+    YAMD_CHECK(app.shell.canvas_w < full_w - 100.0f);
+    YAMD_CHECK(app.shell.canvas_x > 150.0f);
+
+    /* Clicking "File list" in the nav strip selects that panel. */
+    nr = sidebar_nav_rect(ui, "File list");
+    YAMD_CHECK(nr.w > 0.0f && nr.h > 0.0f);
+    file_click_at(&app, ui, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_FILES);
+    YAMD_CHECK_INT(app.sidebar.visible, 1);
+    YAMD_CHECK_INT(app.shell.sidebar_panel, YAMD_SIDEBAR_FILES);
+
+    /* Panel shortcuts from the keyboard: Ctrl+Shift+3 -> File tree,
+     * Ctrl+Shift+F -> Search, Ctrl+Shift+1 -> Outline. */
+    file_key_mods(ui, CUI_KEY_3, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SIDEBAR_TREE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_TREE);
+    file_key_mods(ui, CUI_KEY_F, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SIDEBAR_SEARCH);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_SEARCH);
+    file_key_mods(ui, CUI_KEY_1, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SIDEBAR_OUTLINE);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_OUTLINE);
+
+    /* Drag the divider right: the ratio belongs to the app and the pane grows. */
+    ratio_before = app.sidebar.ratio;
+    handle = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-split") ^ 0x77u);
+    YAMD_CHECK(handle.w >= 1.0f && handle.h > 100.0f);
+    {
+        float hx = handle.x + handle.w * 0.5f;
+        float hy = handle.y + handle.h * 0.5f;
+        float target = 430.0f;
+        cui_input_mouse_move(ctx, hx, hy);
+        file_frame(&app, ui);
+        file_frame(&app, ui);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+        file_frame(&app, ui);
+        cui_input_mouse_move(ctx, target, hy);
+        file_frame(&app, ui);
+        file_frame(&app, ui);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+        file_frame(&app, ui);
+    }
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK(fabs(app.sidebar.ratio - ratio_before) > 0.05f);
+    YAMD_CHECK(app.sidebar.ratio > 0.3f && app.sidebar.ratio < 0.65f);
+    sb = sidebar_box_rect(ui);
+    YAMD_CHECK(sb.w > 380.0f && sb.w < 480.0f);
+    YAMD_CHECK(app.shell.canvas_x > 380.0f);
+
+    /* Exit writes the sidebar state into the session; the next start restores
+     * it. */
+    saved_ratio = app.sidebar.ratio;
+    saved_panel = app.sidebar.panel;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    memset(&saved, 0, sizeof saved);
+    YAMD_CHECK_INT(yamd_session_read(sesspath, &saved), 1);
+    YAMD_CHECK_INT(saved.sidebar.visible, 1);
+    YAMD_CHECK_INT(saved.sidebar.panel, saved_panel);
+    YAMD_CHECK_NEAR((double)saved.sidebar.ratio, (double)saved_ratio, 1e-5);
+    yamd_session_free(&saved);
+
+    /* ---- narrow window: sidebar overlays the canvas ---- */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    /* With no path on the command line the start restores the session: the
+     * document, its tab and the sidebar state. */
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
+    YAMD_CHECK_STR(app.doc.path, path);
+    YAMD_CHECK_INT(app.sidebar.visible, 1);       /* restored from the session */
+    YAMD_CHECK_INT(app.sidebar.panel, saved_panel);
+    YAMD_CHECK_NEAR((double)app.sidebar.ratio, (double)saved_ratio, 1e-5);
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    file_frame_n(&app, ui, 4);
+    YAMD_CHECK_INT(app.shell.sidebar_visible, 1);
+    full_w = app.shell.canvas_w;
+    YAMD_CHECK(full_w > 760.0f);                  /* canvas keeps the full width */
+    YAMD_CHECK(app.shell.canvas_x <= 1.0f);
+    sb = sidebar_box_rect(ui);
+    cr = cui_get_rect(ctx, (cui_id)app.shell.canvas_id);
+    YAMD_CHECK(sb.w > 150.0f && sb.h > 150.0f);
+    YAMD_CHECK(sb.x <= 1.5f);
+    YAMD_CHECK(sb.x + sb.w < 800.0f);
+    YAMD_CHECK_NEAR((double)cr.h, (double)app.shell.canvas_h, 1.5);
+
+    /* A nav click inside the overlay switches the panel. */
+    nr = sidebar_nav_rect(ui, "File tree");
+    YAMD_CHECK(nr.w > 0.0f && nr.h > 0.0f);
+    file_click_at(&app, ui, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_TREE);
+    YAMD_CHECK_INT(app.sidebar.visible, 1);
+
+    /* The divider is draggable in the overlay too: widen the sidebar and the
+     * canvas still keeps the window width. */
+    {
+        float before = app.sidebar.ratio;
+        float old_w = sb.w;
+        handle = cui_get_rect(ctx, cui_make_id(ctx, "sidebar-overlay-split") ^ 0x77u);
+        YAMD_CHECK(handle.w >= 1.0f && handle.h > 100.0f);
+        {
+            float hx = handle.x + handle.w * 0.5f;
+            float hy = handle.y + handle.h * 0.5f;
+            cui_input_mouse_move(ctx, hx, hy);
+            file_frame(&app, ui);
+            file_frame(&app, ui);
+            cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+            file_frame(&app, ui);
+            cui_input_mouse_move(ctx, 380.0f, hy);
+            file_frame(&app, ui);
+            file_frame(&app, ui);
+            cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+            file_frame(&app, ui);
+        }
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.sidebar.ratio > before + 0.02f);
+        sb = sidebar_box_rect(ui);
+        YAMD_CHECK(sb.w > old_w + 15.0f);
+        YAMD_CHECK(app.shell.canvas_w > 760.0f);
+        YAMD_CHECK(app.shell.canvas_x <= 1.0f);
+    }
+
+    /* A click on the blank part of the sidebar stays with the overlay: the
+     * caret does not move. */
+    app.doc.caret = app.doc.anchor = 0;
+    file_frame_n(&app, ui, 2);
+    {
+        float bx = sb.x + sb.w - 15.0f;
+        float by = sb.y + sb.h - 15.0f;
+        YAMD_CHECK(by > nr.y + nr.h + 40.0f);
+        file_click_at(&app, ui, bx, by);
+        YAMD_CHECK_INT((int)app.doc.caret, 0);
+        YAMD_CHECK_INT((int)app.doc.anchor, 0);
+    }
+    /* A click beside the sidebar reaches the canvas below it. */
+    {
+        float cx = sb.x + sb.w + 50.0f;
+        float cy = app.shell.canvas_y + app.shell.canvas_h * 0.35f;
+        if (cx > 780.0f) cx = 780.0f;
+        file_click_at(&app, ui, cx, cy);
+        YAMD_CHECK(app.doc.caret != 0);
+    }
+    /* Hiding the sidebar removes the overlay; the canvas stays full width. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_TOGGLE), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.sidebar.visible, 0);
+    YAMD_CHECK_INT(app.shell.sidebar_visible, 0);
+    YAMD_CHECK(app.shell.canvas_x <= 1.0f);
+    YAMD_CHECK(app.shell.canvas_w > 760.0f);
+    /* Choosing a panel while the sidebar is hidden brings it back. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_OUTLINE), 1);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.sidebar.visible, 1);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_OUTLINE);
+    YAMD_CHECK_INT(app.shell.sidebar_visible, 1);
+    YAMD_CHECK(app.shell.canvas_w > 760.0f);
+    sb = sidebar_box_rect(ui);
+    YAMD_CHECK(sb.w > 150.0f);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -2357,6 +2645,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-010b", "标签拖动排序：真实指针拖拽左右移动、槽位文档与滚动随行、活动标签跟随、API 与原位/非法参数", 3, case_tab_drag_reorder },
     { "TC-FILE-011", "会话恢复：三文档、活动标签与滚动位置退出重开恢复，损坏会话忽略，命令行路径不恢复旧会话", 5, case_session_restore },
     { "TC-FILE-011b", "会话延迟后台写盘：2 秒静默后写、连续变化重置延迟、窗口几何与侧边栏随会话恢复、退出写最终态", 5, case_session_delayed_write },
+    { "TC-FILE-011c", "侧边栏控件：宽窗口分栏与拖动改宽、导航点击与快捷键切面板、窄窗口覆盖不挤画布且拦截侧栏内点击、状态随会话恢复", 5, case_sidebar_controls },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

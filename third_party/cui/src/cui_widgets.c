@@ -1453,6 +1453,7 @@ void cui_split_begin(cui_ctx *ui, const char *id_str, float *ratio, const cui_sp
     int p1 = cui__node_new(ui, 0);
     cui_node *pn = &ui->nodes[p1];
     pn->flags |= CUI_NF_CLIP;
+    if (o->first_hit_opaque) pn->flags |= CUI_NF_HIT_OPAQUE;
     if (o->vertical) { pn->h = CUI_GROW(rr * 1000); pn->w = CUI_FILL; }
     else { pn->w = CUI_GROW(rr * 1000); pn->h = CUI_FILL; }
     pn->min_w = o->vertical ? 0 : b->min1;
@@ -1508,3 +1509,19 @@ void cui_split_end(cui_ctx *ui) {
     cui__close(ui);   /* container */
     ui->building.split = b->prev;
 }
+
+/* YaMD local patch: a container above the flow, for the narrow-window sidebar
+ * overlay. Children lay out inside its rectangle; layout clips them to it, and
+ * an opaque overlay's hit region stops clicks from falling through to the page
+ * (the hit is recorded after the flow children, so it wins the pointer test). */
+void cui_overlay_begin(cui_ctx *ui, const char *id_str, float x, float y, float w, float h,
+                       const cui_overlay_opts *o) {
+    int i = cui__absolute(ui, cui_make_id(ui, id_str), x, y, w, h);
+    cui_node *n = &ui->nodes[i];
+    n->dir = CUI_COLUMN;
+    n->flags |= CUI_NF_OVERLAY | CUI_NF_CLIP;
+    if (!o || !o->transparent) n->flags |= CUI_NF_HIT_OPAQUE;
+    cui__open(ui, i);
+}
+
+void cui_overlay_end(cui_ctx *ui) { cui__close(ui); }

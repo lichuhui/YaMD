@@ -32,6 +32,31 @@ typedef enum yamd_close_choice {
 
 #define YAMD_SHELL_MAX_TABS 64
 
+/* Sidebar state (docs/03 §3.4.1, FR-FILE-011): the panels the sidebar shows,
+ * whether it is visible, and its width as a fraction of the window. The app
+ * owns the state (it is session state); the shell renders it. */
+typedef enum yamd_sidebar_panel {
+    YAMD_SIDEBAR_OUTLINE = 0,
+    YAMD_SIDEBAR_FILES = 1,
+    YAMD_SIDEBAR_TREE = 2,
+    YAMD_SIDEBAR_SEARCH = 3
+} yamd_sidebar_panel;
+
+typedef struct yamd_sidebar_state {
+    int visible;
+    float ratio;   /* width as a fraction of the window width, 0..1 */
+    int panel;     /* yamd_sidebar_panel */
+} yamd_sidebar_state;
+
+/* What one frame tells the sidebar builder. `ratio` is borrowed: CUI's split
+ * divider writes through it while dragged, so the app's saved width follows
+ * the gesture without a separate request. */
+typedef struct yamd_shell_sidebar {
+    int visible;
+    int panel;
+    float *ratio;
+} yamd_shell_sidebar;
+
 /* One entry of the document tab strip. The title is passed to CUI whole: the
  * app appends a "##tab<id>" key so two documents with the same base name keep
  * their own tab state while the caption shows only the name. */
@@ -105,6 +130,13 @@ typedef struct yamd_shell {
     int tab_move_to;
     bool close_prompt_open;
     yamd_close_choice close_choice;
+    /* Sidebar state copied from the frame for the menu check marks and the
+     * test seam, and a panel clicked in the nav strip for the app to apply after
+     * the frame. The ratio pointer stays borrowed from the frame. */
+    int sidebar_visible;
+    int sidebar_panel;
+    int sidebar_panel_request;
+    float sidebar_ratio_fallback; /* used when the frame borrows no ratio */
 } yamd_shell;
 
 typedef struct yamd_shell_frame {
@@ -114,6 +146,7 @@ typedef struct yamd_shell_frame {
     const yamd_shell_tab *tabs; /* the open documents, or NULL for one implicit tab */
     int tab_count;
     int active_tab;
+    const yamd_shell_sidebar *sidebar; /* NULL: no sidebar this frame */
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);

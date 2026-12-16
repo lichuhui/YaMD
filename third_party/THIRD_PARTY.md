@@ -58,11 +58,15 @@ Notes on modifications and build details:
   `height`, and un-premultiplies tiny-skia's RGBA output before returning it.
 - **stb_image** is kept only for GIF (first frame), BMP and TGA. Its JPEG branch
   is not compiled; JPEG goes through libjpeg-turbo's TurboJPEG API.
-- **CUI** is kept as a vendored copy with two YaMD local patches on top of
-  the pinned release: Win32 clipboard line-ending/retry handling, and a public
+- **CUI** is kept as a vendored copy with three YaMD local patches on top of
+  the pinned release: Win32 clipboard line-ending/retry handling, a public
   `cui_set_text_input_rect()` that lets a self-drawn canvas tell the platform
   where the IME candidate window belongs (CUI's own text fields still call the
-  same platform hook themselves).
+  same platform hook themselves), and public overlay support for the
+  narrow-window sidebar covering the canvas (docs/03 §3.2): `cui_overlay_begin/end()`
+  (an absolutely positioned container above the flow) and the `first_hit_opaque`
+  option on `cui_split` (its first pane catches clicks in its rectangle, so the
+  sidebar pane can overlay the canvas while clicks beside it reach the canvas).
 - **nanosvg** (used in the previous round) was removed together with
   `src/service/image_wic.c`; Windows Imaging Component is no longer linked or
   used by YaMD.

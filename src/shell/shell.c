@@ -52,6 +52,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->tab_close_request = -1;
     shell->tab_move_from = -1;
     shell->tab_move_to = -1;
+    shell->sidebar_panel_request = -1;
+    shell->sidebar_ratio_fallback = 0.25f;
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -96,6 +98,11 @@ static const struct {
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_Z, YAMD_CMD_REDO },
     { CUI_MOD_PRIMARY, CUI_KEY_Y, YAMD_CMD_REDO },
     { CUI_MOD_PRIMARY, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_L, YAMD_CMD_SIDEBAR_TOGGLE },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_1, YAMD_CMD_SIDEBAR_OUTLINE },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_2, YAMD_CMD_SIDEBAR_FILES },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_3, YAMD_CMD_SIDEBAR_TREE },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_F, YAMD_CMD_SIDEBAR_SEARCH },
     { CUI_MOD_PRIMARY, CUI_KEY_C, YAMD_CMD_COPY },
     { CUI_MOD_PRIMARY, CUI_KEY_X, YAMD_CMD_CUT },
     { CUI_MOD_PRIMARY, CUI_KEY_V, YAMD_CMD_PASTE },
@@ -188,6 +195,13 @@ static int cmd_checked(yamd_shell *shell, const yamd_cmd_entry *entry) {
     case YAMD_CMD_CHECK_DARK_MODE: return shell->dark != 0;
     case YAMD_CMD_CHECK_REMOTE_IMAGES:
         return yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&shell->view));
+    case YAMD_CMD_CHECK_SIDEBAR_VISIBLE: return shell->sidebar_visible != 0;
+    case YAMD_CMD_CHECK_SIDEBAR_OUTLINE:
+        return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_OUTLINE;
+    case YAMD_CMD_CHECK_SIDEBAR_FILES:
+        return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_FILES;
+    case YAMD_CMD_CHECK_SIDEBAR_TREE:
+        return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_TREE;
     case YAMD_CMD_CHECK_NONE:
     default: return 0;
     }
@@ -379,6 +393,88 @@ static void build_conflict_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* The sidebar's four panels, in the order the nav strip shows them; the
+ * panel bodies themselves belong to the workspace loops (file list/tree,
+ * outline and search) and stay empty for now. */
+static const char *const k_sidebar_titles[4] = {
+    "Outline", "File list", "File tree", "Search"
+};
+
+/* The sidebar surface itself: one column with the panel nav on top and the
+ * selected panel's title below a hairline. It fills the pane the split or the
+ * overlay gives it and catches clicks in its own rectangle (the opaque overlay
+ * does; the split pane does so when the box is drawn with a background). */
+static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
+                                   const yamd_shell_sidebar *sb) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_box box;
+    int panel = sb->panel, i;
+
+    if (panel < YAMD_SIDEBAR_OUTLINE || panel > YAMD_SIDEBAR_SEARCH)
+        panel = YAMD_SIDEBAR_OUTLINE;
+    memset(&box, 0, sizeof box);
+    box.id = "sidebar";
+    box.width = CUI_FILL;
+    box.height = CUI_FILL;
+    box.bg = CUI_COLOR_SURFACE;
+    box.pad = 12.0f;
+    box.gap = 6.0f;
+    box.clip = true;
+    cui_box_begin(ctx, &box);
+    cui_nav_section(ctx, "Panels");
+    for (i = 0; i < 4; i++) {
+        cui_nav_opts opts;
+        memset(&opts, 0, sizeof opts);
+        opts.group = "sidebar";
+        opts.selected = i == panel;
+        if (cui_nav_item_ex(ctx, k_sidebar_titles[i], &opts))
+            shell->sidebar_panel_request = i;
+    }
+    cui_separator(ctx);
+    cui_nav_section(ctx, k_sidebar_titles[panel]);
+    cui_box_end(ctx);
+}
+
+/* The narrow-window sidebar (docs/03 §3.2): under 900 points it covers the
+ * canvas instead of shrinking it. It sits in a transparent overlay over the
+ * canvas rectangle with a transparent-background split inside: the first pane
+ * holds the sidebar and catches clicks in its own rectangle (including blank
+ * space), while the empty second pane lets clicks beside the sidebar reach the
+ * canvas underneath. CUI's divider keeps the width draggable in both modes.
+ * The canvas rectangle is last layout's; the first frame of a restored sidebar
+ * falls back to the window, and the next frame has the real rectangle. */
+static void build_sidebar_overlay(yamd_shell *shell, yamd_ui *ui,
+                                  const yamd_shell_sidebar *sb, uint32_t canvas_id,
+                                  float viewport_w, float viewport_h) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts opts;
+    cui_split_opts split_opts;
+    float *ratio = sb->ratio ? sb->ratio : &shell->sidebar_ratio_fallback;
+    cui_rect cr = cui_get_rect(ctx, (cui_id)canvas_id);
+    float x = 0.0f, y = 0.0f, w = viewport_w, h = viewport_h;
+
+    if (cr.w > 0.0f && cr.h > 0.0f) {
+        x = cr.x;
+        y = cr.y;
+        w = cr.w;
+        h = cr.h;
+    }
+    memset(&opts, 0, sizeof opts);
+    opts.transparent = true;
+    cui_overlay_begin(ctx, "sidebar-overlay", x, y, w, h, &opts);
+    memset(&split_opts, 0, sizeof split_opts);
+    split_opts.min_first = 160.0f;
+    split_opts.min_second = 320.0f;
+    split_opts.first_hit_opaque = true;
+    cui_split_begin(ctx, "sidebar-overlay-split", ratio, &split_opts);
+    build_sidebar_contents(shell, ui, sb);
+    cui_split_next(ctx);
+    /* The second pane is deliberately empty: it paints nothing and records no
+     * hit, so the canvas below keeps clicks beside the sidebar. */
+    cui_split_end(ctx);
+    cui_overlay_end(ctx);
+}
+
 /* The close-unsaved dialog from docs/03 §3.9.12: three choices in the order
  * the spec lists them. An Esc/outside dismissal closes the modal without a
  * choice; reporting CANCEL here is what lets the app clear its pending tab.
@@ -508,13 +604,21 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
+    const yamd_shell_sidebar *sb = frame->sidebar;
     yamd_shell_command chosen;
     yamd_canvas_paint_user paint_user;
     cui_canvas_opts canvas_opts;
     cui_canvas_result canvas;
+    cui_vec2 viewport = cui_viewport_size(ctx);
     uint32_t canvas_id;
+    int show_sidebar = sb && sb->visible ? 1 : 0;
+    int sidebar_overlay = show_sidebar && viewport.x < 900.0f;
+    int sidebar_split = show_sidebar && !sidebar_overlay;
 
     shell->frames_built++;
+    shell->sidebar_visible = show_sidebar;
+    shell->sidebar_panel = sb ? sb->panel : 0;
+    shell->sidebar_panel_request = -1;
     /* The wheel goes into the queue before the canvas is built, so the route
      * sees the notch in the frame it landed in (TC-SHELL-010). */
     yamd_ui_take_wheel(ui);
@@ -537,12 +641,26 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
 
     paint_user.shell = shell;
     paint_user.doc = frame->doc;
+    /* The wide sidebar shares the row with the canvas through CUI's split: the
+     * first pane is the sidebar, the divider reports the dragged ratio through
+     * the app's borrowed pointer, and the canvas fills the second pane. */
+    if (sidebar_split) {
+        cui_split_opts split_opts;
+        float *ratio = sb->ratio ? sb->ratio : &shell->sidebar_ratio_fallback;
+        memset(&split_opts, 0, sizeof split_opts);
+        split_opts.min_first = 160.0f;
+        split_opts.min_second = 320.0f;
+        cui_split_begin(ctx, "sidebar-split", ratio, &split_opts);
+        build_sidebar_contents(shell, ui, sb);
+        cui_split_next(ctx);
+    }
     /* Focusable with component input: the editor routes its own keys, as
      * docs/03 §3.3 says the editing canvas is built. */
     canvas_opts.focusable = true;
     canvas_opts.component_input = true;
     canvas = cui_canvas_ex(ctx, "editor", CUI_FILL, CUI_FILL, paint_document, &paint_user,
                            sizeof paint_user, &canvas_opts);
+    if (sidebar_split) cui_split_end(ctx);
     /* The canvas takes the window's keys from here on: one queued event per
      * press, and the route decides whether it was the canvas's business
      * (docs/04 §4.3, TC-SHELL-009). */
@@ -583,6 +701,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             if (context_cmd != YAMD_CMD_NONE) chosen = context_cmd;
         }
     }
+    /* The narrow sidebar overlays the canvas after the canvas (and its
+     * right-click popup anchor) so it paints and hit-tests above it. */
+    if (sidebar_overlay)
+        build_sidebar_overlay(shell, ui, sb, canvas_id, viewport.x, viewport.y);
     /* The accelerators have to reach CUI's key state, so the capture is told
      * which keys are not the canvas's before it takes any. */
     yamd_ui_set_key_filter(ui, shell_wants_key, shell);

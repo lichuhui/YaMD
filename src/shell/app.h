@@ -15,22 +15,6 @@
 
 #define YAMD_APP_MAX_TABS 32
 
-/* Sidebar state saved in the session (docs/03 §3.4.1). The panels are the
- * documented views; the sidebar widgets arrive in the workspace loops, which
- * will drive these fields. */
-typedef enum yamd_sidebar_panel {
-    YAMD_SIDEBAR_OUTLINE = 0,
-    YAMD_SIDEBAR_FILES = 1,
-    YAMD_SIDEBAR_TREE = 2,
-    YAMD_SIDEBAR_SEARCH = 3
-} yamd_sidebar_panel;
-
-typedef struct yamd_sidebar_state {
-    int visible;
-    float ratio;   /* width as a fraction of the window width, 0..1 */
-    int panel;     /* yamd_sidebar_panel */
-} yamd_sidebar_state;
-
 /* One open document's state. The active tab's document lives in yamd_app.doc
  * (so every existing command and view keeps its single-document path); an
  * inactive tab keeps its document here, and the active slot's doc is an empty

@@ -42,9 +42,22 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     { YAMD_CMD_FIND, "Find...", "Ctrl+F", YAMD_CMD_MENU_EDIT,
       YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_LATER, YAMD_CMD_CHECK_NONE, 0 },
 
-    /* View */
+    /* View. The sidebar entries follow docs/03 §3.7: outline, file list,
+     * file tree, then show/hide. The search panel has its documented shortcut
+     * (Ctrl+Shift+F) and no menu row yet; its panel body arrives with the
+     * workspace search loop. */
+    { YAMD_CMD_SIDEBAR_OUTLINE, "Outline", "Ctrl+Shift+1", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SIDEBAR_OUTLINE, 0 },
+    { YAMD_CMD_SIDEBAR_FILES, "File list", "Ctrl+Shift+2", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SIDEBAR_FILES, 0 },
+    { YAMD_CMD_SIDEBAR_TREE, "File tree", "Ctrl+Shift+3", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SIDEBAR_TREE, 0 },
+    { YAMD_CMD_SIDEBAR_TOGGLE, "Sidebar", "Ctrl+Shift+L", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SIDEBAR_VISIBLE, 0 },
+    { YAMD_CMD_SIDEBAR_SEARCH, "Search panel", "Ctrl+Shift+F", YAMD_CMD_MENU_VIEW,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SOURCE_MODE, "Source mode", "Ctrl+/", YAMD_CMD_MENU_VIEW,
-      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SOURCE_MODE, 0 },
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SOURCE_MODE, 0 },
     { YAMD_CMD_TOGGLE_DARK, "Dark mode", NULL, YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_DARK_MODE, 0 },
     { YAMD_CMD_TOGGLE_REMOTE_IMAGES, "Remote images", NULL, YAMD_CMD_MENU_VIEW,

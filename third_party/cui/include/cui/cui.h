@@ -601,10 +601,26 @@ CUI_API void cui_scroll_reveal(cui_ctx *ui, const char *scroll_id, cui_id row);
 
 /* Resizable split view: two panes with a draggable divider. `ratio` is the
  * size of the first pane in 0..1. Call cui_split_next between the panes. */
-typedef struct cui_split_opts { int _; bool vertical; float min_first, min_second; cui_size width, height; } cui_split_opts;
+typedef struct cui_split_opts {
+    int _;
+    bool vertical;
+    float min_first, min_second;
+    cui_size width, height;
+    bool first_hit_opaque;     /* the first pane catches clicks in its own rectangle (YaMD local patch) */
+} cui_split_opts;
 CUI_API void cui_split_begin(cui_ctx *ui, const char *id, float *ratio, const cui_split_opts *opts);
 CUI_API void cui_split_next(cui_ctx *ui);
 CUI_API void cui_split_end(cui_ctx *ui);
+
+/* Overlay container laid over the normal flow at (x, y) in window points:
+ * it paints after its siblings, lays out its children inside the rectangle and
+ * takes the pointer before anything below it. Unless `transparent`, its whole
+ * rectangle catches clicks, so the flow underneath does not receive them.
+ * YaMD adds this to CUI for the narrow-window sidebar (docs/03 §3.2). */
+typedef struct cui_overlay_opts { int _; bool transparent; } cui_overlay_opts;
+CUI_API void cui_overlay_begin(cui_ctx *ui, const char *id, float x, float y, float w, float h,
+                               const cui_overlay_opts *opts);
+CUI_API void cui_overlay_end(cui_ctx *ui);
 
 /* ------------------------------------------------------------------------ */
 /* Identity                                                                 */
