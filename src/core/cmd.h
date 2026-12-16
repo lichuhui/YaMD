@@ -63,7 +63,10 @@ typedef enum yamd_command {
     YAMD_CMD_HEADING_3,
     YAMD_CMD_HEADING_4,
     YAMD_CMD_HEADING_5,
-    YAMD_CMD_HEADING_6
+    YAMD_CMD_HEADING_6,
+    /* Table insertion (FR-TBL-001): Ctrl+T opens the size dialog and
+     * inserts the table's source at the caret. */
+    YAMD_CMD_TABLE
 } yamd_command;
 
 /* Kept as the name the shell and app sources already use. */

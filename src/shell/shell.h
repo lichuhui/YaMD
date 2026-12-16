@@ -229,6 +229,16 @@ typedef struct yamd_shell {
     int fs_request_kind;
     char fs_request_target[1024];
     char fs_request_name[256];
+    /* Insert Table (FR-TBL-001, Ctrl+T): a modal asking for the row and column
+     * counts; confirming hands the sizes to the app, which inserts the table's
+     * source at the caret after the frame. */
+    bool table_dialog_open;
+    int table_dialog_focus;
+    double table_rows;
+    double table_cols;
+    int table_insert_pending;
+    int table_pending_rows;
+    int table_pending_cols;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

@@ -586,6 +586,102 @@ static int enter_heading(yamd_doc *doc, yamd_md_node *heading, const char *src, 
     }
 }
 
+/* Splits a single line into the cells of a pipe-table header row, either
+ * "| a | b |" or "a | b": unescaped pipes separate cells, outer pipes and
+ * surrounding spaces/tabs are dropped, and a trailing pipe is not a cell of
+ * its own. Returns the cell count (1 or more), or 0 when the line is empty or
+ * has too many cells. `cell_off`/`cell_len` receive trimmed cell ranges; the
+ * caller decides how many columns a table needs. */
+static int pipe_header_cells(const char *s, size_t ls, size_t le, size_t *cell_off,
+                             size_t *cell_len, int cap) {
+    size_t p = ls, b = le, i, seg;
+    int count = 0;
+
+    while (p < b && (s[p] == ' ' || s[p] == '\t')) p++;
+    while (b > p && (s[b - 1] == ' ' || s[b - 1] == '\t')) b--;
+    if (p >= b) return 0;
+    if (s[p] == '|') p++;
+    if (b > p && s[b - 1] == '|') b--;
+    seg = p;
+    for (i = p; i <= b; i++) {
+        if (i < b && s[i] == '\\' && i + 1 < b) {
+            i++;
+            continue;
+        }
+        if (i == b || s[i] == '|') {
+            size_t cs = seg, ce = i;
+            while (cs < ce && (s[cs] == ' ' || s[cs] == '\t')) cs++;
+            while (ce > cs && (s[ce - 1] == ' ' || s[ce - 1] == '\t')) ce--;
+            if (count >= cap) return 0;
+            cell_off[count] = cs;
+            cell_len[count] = ce - cs;
+            count++;
+            seg = i + 1;
+        }
+    }
+    return count;
+}
+
+/* A paragraph that is one pipe-table header row turns into a table on Enter:
+ * the header line, a delimiter row of the same columns, and one empty body
+ * row with the caret in its first cell (FR-TBL-001). The table then has two
+ * rows and `cols` columns. One undo transaction. Returns 1 when converted. */
+static int enter_pipe_table(yamd_doc *doc, yamd_md_node *para, const char *src) {
+    /* The paragraph's range starts after up to three bytes of indentation,
+     * so the replacement has to begin at the line's first byte. */
+    size_t ls = para->start;
+    size_t pe = content_tail(src, para->start, para->end);
+    size_t cell_off[64], cell_len[64];
+    size_t bl = 0, n = 0, i, header_len, delim_len, body_len, body_start, caret, end;
+    const char *brk = doc_break(doc, &bl);
+    char buf[4096];
+    int cols, c;
+
+    while (ls > 0 && src[ls - 1] != '\n' && src[ls - 1] != '\r') ls--;
+    for (i = ls; i < pe; i++)
+        if (src[i] == '\n' || src[i] == '\r') return 0;
+    cols = pipe_header_cells(src, ls, pe, cell_off, cell_len, 64);
+    if (cols < 2) return 0;
+    header_len = 1;
+    for (c = 0; c < cols; c++) header_len += cell_len[c] + 3;
+    delim_len = 1 + (size_t)cols * 6;
+    body_len = 1 + (size_t)cols * 3;
+    if (header_len + delim_len + body_len + 3 * bl > sizeof buf) return 0;
+
+    buf[n++] = '|';
+    for (c = 0; c < cols; c++) {
+        buf[n++] = ' ';
+        if (cell_len[c]) {
+            memcpy(buf + n, src + cell_off[c], cell_len[c]);
+            n += cell_len[c];
+        }
+        buf[n++] = ' ';
+        buf[n++] = '|';
+    }
+    memcpy(buf + n, brk, bl);
+    n += bl;
+    buf[n++] = '|';
+    for (c = 0; c < cols; c++) {
+        memcpy(buf + n, " --- |", 6);
+        n += 6;
+    }
+    memcpy(buf + n, brk, bl);
+    n += bl;
+    body_start = n;
+    buf[n++] = '|';
+    for (c = 0; c < cols; c++) {
+        memcpy(buf + n, "  |", 3);
+        n += 3;
+    }
+    memcpy(buf + n, brk, bl);
+    n += bl;
+    caret = body_start + 2; /* after "| " in the first cell of the body row */
+    end = para->end;
+    if (end < pe) end = pe;
+    if (end > doc->len) end = doc->len;
+    return replace_with(doc, ls, end, buf, n, caret);
+}
+
 static int enter_paragraph(yamd_doc *doc, yamd_md_node *para, const char *src, size_t len,
                            int shift) {
     size_t caret = doc->caret;
@@ -595,6 +691,7 @@ static int enter_paragraph(yamd_doc *doc, yamd_md_node *para, const char *src, s
     char buf[16];
 
     if (shift) return insert_at(doc, caret, "  \n", 3, caret + 3);
+    if (enter_pipe_table(doc, para, src)) return 1;
     if (2 * bl > sizeof buf) return 0;
     memcpy(buf, brk, bl);
     memcpy(buf + bl, brk, bl);
@@ -1407,4 +1504,107 @@ int yamd_edit_toggle_task(yamd_doc *doc, size_t marker_start) {
     yamd_doc_end_transaction(doc);
     if (ok) doc->anchor = doc->caret;
     return ok;
+}
+
+
+/* Inserts an empty table as its own block at the caret (FR-TBL-001, Ctrl+T).
+ * A blank document or an empty paragraph slot is replaced; inside any other
+ * block the table follows that block, separated from its neighbours by blank
+ * lines. The caret goes after "| " of the header row's first cell. */
+int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols) {
+    yamd_md_options options;
+    yamd_md_document *md = NULL;
+    yamd_md_node *block = NULL;
+    const char *src;
+    const char *brk;
+    size_t bl = 0, n = 0, i, tlen, out_len = 0, start, end, prefix = 0, suffix, caret;
+    size_t bs = 0, be = 0;
+    char table[8192], out[8500];
+    int r, c, blank_doc, blank_block = 0, has_block = 0;
+
+    if (!doc || rows < 1 || rows > 64 || cols < 1 || cols > 32) return 0;
+    src = yamd_doc_text(doc);
+    brk = doc_break(doc, &bl);
+
+    /* The table text, joined by the document's own line break:
+     * header row, delimiter row, rows - 1 body rows. */
+    table[n++] = '|';
+    for (c = 0; c < cols; c++) {
+        table[n++] = ' ';
+        table[n++] = ' ';
+        table[n++] = '|';
+    }
+    memcpy(table + n, brk, bl);
+    n += bl;
+    table[n++] = '|';
+    for (c = 0; c < cols; c++) {
+        memcpy(table + n, " --- |", 6);
+        n += 6;
+    }
+    for (r = 1; r < rows; r++) {
+        memcpy(table + n, brk, bl);
+        n += bl;
+        table[n++] = '|';
+        for (c = 0; c < cols; c++) {
+            memcpy(table + n, "  |", 3);
+            n += 3;
+        }
+    }
+    tlen = n;
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    if (src && doc->len) md = yamd_md_parse(src, doc->len, &options);
+    if (md) {
+        block = edit_block_at(md, doc->caret);
+        if (block) {
+            has_block = 1;
+            bs = block->start;
+            be = block->end > doc->len ? doc->len : block->end;
+            blank_block = block->type == YAMD_MD_PARAGRAPH;
+            for (i = bs; blank_block && i < be; i++)
+                if (src[i] != ' ' && src[i] != '\t' && src[i] != '\n' && src[i] != '\r')
+                    blank_block = 0;
+        }
+        yamd_md_free(md);
+        block = NULL;
+    }
+    blank_doc = rest_is_blank(src, 0, doc->len);
+
+    if (blank_doc) {
+        start = 0;
+        end = doc->len;
+        suffix = bl;
+    } else if (has_block && blank_block) {
+        start = bs;
+        end = be;
+        suffix = bl;
+    } else {
+        /* After the block that holds the caret, with blank-line separation
+         * before the table and after it when content follows directly. */
+        start = end = has_block ? be : doc->len;
+        if (start == 0 || src[start - 1] == '\n' || src[start - 1] == '\r') prefix = bl;
+        else prefix = 2 * bl;
+        if (start < doc->len && src[start] != '\n' && src[start] != '\r') suffix = 2 * bl;
+        else suffix = bl;
+    }
+    if (prefix + tlen + suffix > sizeof out) return 0;
+    if (prefix) {
+        memcpy(out + out_len, brk, bl);
+        out_len += bl;
+        if (prefix == 2 * bl) {
+            memcpy(out + out_len, brk, bl);
+            out_len += bl;
+        }
+    }
+    memcpy(out + out_len, table, tlen);
+    out_len += tlen;
+    memcpy(out + out_len, brk, bl);
+    out_len += bl;
+    if (suffix == 2 * bl) {
+        memcpy(out + out_len, brk, bl);
+        out_len += bl;
+    }
+    caret = start + prefix + 2;
+    return replace_with(doc, start, end, out, out_len, caret);
 }

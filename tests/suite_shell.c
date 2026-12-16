@@ -30,6 +30,7 @@ static void case_three_frames(void) {
     if (!ui) return;
     yamd_shell_init(&shell);
     yamd_fixture_doc_from(&doc, "");
+    memset(&frame, 0, sizeof frame);
     frame.doc = &doc;
     frame.title = "Untitled";
 
@@ -224,6 +225,7 @@ static void case_caret_at_trailing_break(void) {
     YAMD_CHECK(yamd_fixture_doc_from(&doc, "a\n"));
     doc.caret = doc.len;
     doc.anchor = doc.len;
+    memset(&frame, 0, sizeof frame);
     frame.doc = &doc;
     frame.title = "Untitled";
 

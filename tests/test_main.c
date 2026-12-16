@@ -26,6 +26,7 @@ extern const yamd_test_suite yamd_suite_render;
 extern const yamd_test_suite yamd_suite_view;
 extern const yamd_test_suite yamd_suite_perf;
 extern const yamd_test_suite yamd_suite_wys;
+extern const yamd_test_suite yamd_suite_table;
 
 static const yamd_test_suite *const k_suites[] = {
     &yamd_suite_infra,
@@ -43,7 +44,8 @@ static const yamd_test_suite *const k_suites[] = {
     &yamd_suite_render,
     &yamd_suite_view,
     &yamd_suite_perf,
-    &yamd_suite_wys
+    &yamd_suite_wys,
+    &yamd_suite_table
 };
 
 int main(int argc, char **argv) {

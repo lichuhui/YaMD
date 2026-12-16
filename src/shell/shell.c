@@ -146,8 +146,10 @@ static const struct {
     { CUI_MOD_PRIMARY, CUI_KEY_N, YAMD_CMD_NEW },
 #if defined(__APPLE__)
     { CUI_MOD_PRIMARY, CUI_KEY_T, YAMD_CMD_NEW_TAB },
+    { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T, YAMD_CMD_TABLE },
 #else
     { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T, YAMD_CMD_NEW_TAB },
+    { CUI_MOD_PRIMARY, CUI_KEY_T, YAMD_CMD_TABLE },
 #endif
     { CUI_MOD_PRIMARY, CUI_KEY_O, YAMD_CMD_OPEN },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_S, YAMD_CMD_SAVE_AS },
@@ -2069,6 +2071,65 @@ static void build_fs_prompt(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Insert Table (FR-TBL-001, Ctrl+T): row and column counts with steppers.
+ * Submitted every frame like the other dialogs so CUI resets its modal state
+ * and returns focus when it closes. Enter in a field or the Insert button
+ * confirms; Esc and Cancel close without inserting. */
+static void build_table_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_number_opts no;
+    int submit = 0;
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = 300;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Insert Table", &shell->table_dialog_open, &opts)) return;
+    if (!shell->table_dialog_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (shell->table_dialog_focus) {
+        shell->table_dialog_focus = 0;
+        cui_focus_id(ctx, cui_make_id(ctx, "table-rows"));
+    }
+    memset(&no, 0, sizeof no);
+    no.label = "Rows";
+    no.step = 1;
+    no.decimals = 0;
+    no.width = CUI_FILL;
+    cui_number_ex(ctx, "table-rows", &shell->table_rows, 1, 64, &no);
+    memset(&no, 0, sizeof no);
+    no.label = "Columns";
+    no.step = 1;
+    no.decimals = 0;
+    no.width = CUI_FILL;
+    cui_number_ex(ctx, "table-cols", &shell->table_cols, 1, 32, &no);
+    if (cui_key_pressed(ctx, CUI_KEY_ENTER) && shell->table_dialog_open) submit = 1;
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->table_dialog_open)
+        shell->table_dialog_open = false;
+    {
+        cui_button_opts cb;
+        memset(&cb, 0, sizeof cb);
+        if (cui_button_ex(ctx, "Cancel", &cb)) shell->table_dialog_open = false;
+        cb.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ctx, "Insert", &cb)) submit = 1;
+    }
+    if (submit && shell->table_dialog_open) {
+        int rows = (int)(shell->table_rows + 0.5);
+        int cols = (int)(shell->table_cols + 0.5);
+        if (rows < 1) rows = 1;
+        if (rows > 64) rows = 64;
+        if (cols < 1) cols = 1;
+        if (cols > 32) cols = 32;
+        shell->table_pending_rows = rows;
+        shell->table_pending_cols = cols;
+        shell->table_insert_pending = 1;
+        shell->table_dialog_open = false;
+    }
+    cui_dialog_end(ctx);
+}
+
 static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *status) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
@@ -2429,6 +2490,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_close_dialog(shell, ui);
         build_quick_open(shell, ui, frame);
         build_fs_prompt(shell, ui);
+        build_table_dialog(shell, ui);
     }
     build_status_bar(ui, frame->doc, frame->status);
     if (shell->cache_dir_pending) {
@@ -2436,7 +2498,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         chosen = YAMD_CMD_SET_CACHE_DIR;
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
                !shell->close_prompt_open && !shell->quick_open_open &&
-               !shell->fs_prompt_open) {
+               !shell->fs_prompt_open && !shell->table_dialog_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

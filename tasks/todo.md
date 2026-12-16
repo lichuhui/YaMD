@@ -2313,3 +2313,48 @@ sanitizer + 两个 bench 任务）：
 - [x] 2. 状态文件新增 `shard_index`/`shard_total`/`combined` 字段并兼容旧文件（默认 0/0/0）；分片续跑校验归属，不匹配报错；非分片模式拒绝续跑 `combined 1` 的合并摘要。
 - [x] 3. 每批结束 `soak_combined_report` 读取全部兄弟分片状态，打印合并片数/耗时/块数/操作数与目标状态；全部分片达到各自目标后把合并摘要原子写入 `<FILE>`（`combined 1`），并打印 `soak complete`。
 - [x] 4. 手工验证 2 片各 2 秒（目标 4 秒）：分片 0 完成后合并 1/2 待续、分片 1 完成后合并 4.1/4.0 秒/40 块/4 万操作并写合并摘要；再次运行提示分片已完成且合并目标已达；非分片续跑合并摘要被拒；用 0/3 复用 0/2 状态被拒；非法 `2/2` 被拒；清理临时状态文件。更新 README 与 AC-M4-5 描述。
+
+
+## 第八十三轮：M6 表格创建、单元格导航与编辑（TC-TBL-001/002/003）
+
+进入 M6（表格、图片与代码块）。M5 已完成；按计划顺序先做表格编辑循环 1–3，其余
+（TC-TBL-004 行列增删、005 列宽拖动、006 移动行）下一轮。
+
+- [x] 1. `edit_rules.c`：`enter_paragraph` 在段落是单行管道表头（≥2 列）时转换为
+      GFM 表格——表头行规范化、分隔行、一行空表体，光标在表体首格，单步撤销；
+      多行段、单列、纯文本仍走普通分段。行首缩进要按行首替换（段落节点 start
+      在缩进之后）。CRLF 文档沿用文档换行符。
+- [x] 2. `yamd_edit_insert_table(rows, cols)`：`blank` 文档/空段落占位替换，其它块
+      之后插入并补空行分隔（块尾无换行时前置两个换行），行数 1..64、列数 1..32；
+      光标落在表头首格。
+- [x] 3. 命令 `YAMD_CMD_TABLE`（Format 菜单 `Table`，Ctrl+T，macOS Cmd+Option+T；
+      归入修改类命令，只读禁用/拒绝）；`shell` 新增 `Insert Table` 模态（Rows /
+      Columns 两个数字输入，默认 3×3，Enter 或 Insert 确认，Esc/Cancel 取消），
+      确认后经 shell 字段交 app 在帧后插入。
+- [x] 4. 测试：新增 `tests/suite_table.c` 套件 `table`，TC-TBL-001（管道行 Enter
+      转换含 LF/CRLF/缩进/非转换边界/Ctrl+T 默认与自定义 2×4/文本块后插入/无尾
+      换行/Esc/只读）、TC-TBL-002（Tab 顺序、末格新增一行并落首格、撤销、
+      Shift+Tab 反向与首格停留、双空格单元格落内容起点）、TC-TBL-003（单元内输入
+      只改该格、撤销、选区替换、多字节）。
+- [x] 5. 更新 `TC-WYS-017` 菜单遍历：命令 36 → 37、快照纳入 table 对话框状态。
+- [x] 6. 顺带修复 `TC-SHELL-001/003` 未清零的 `yamd_shell_frame` 栈上脏字段（ASan
+      在 `cui_split_begin` 以野 ratio 指针崩溃）。
+- [x] 7. 验证：MSVC 全量 0 警告、244 例 / 15604 断言（TIMING=0）；ASan 同结果；
+      Clang 同结果；`mutate66.py` 15 条全部由断言捕获。
+- [x] 8. 同步 README、`docs/verification/m6-progress.md`、记忆日志。
+
+### 回顾（第八十三轮）
+
+- **CUI 快捷键的测试时序**：Ctrl+A 选择要在按键按下/释放后**跑一帧**再释放修饰
+  （`CUI_KEY_NONE`），在帧前释放会让字段把 Ctrl+A 当普通字符插入（行字段变成
+  “23”、列字段“34”被夹到 32）。点击字段本身（带模态层 id 作用域）是有效的。
+- **段落节点 start 在缩进之后**：按 `para->start` 替换整行会给表格留下原缩进；
+  替换范围要用行首。
+- **重复守卫吃掉变异**：`pipe_header_cells` 与调用方各判一次 `cols < 2`，删掉其中
+  一个行为不变（变异存活）。把“表格至少两列”的政策只留在 `enter_pipe_table`，
+  助手只负责拆格，变异即刻被抓。
+- **单空格单元格区分不了 `seg_start+1` 与内容起点**：Tab 落点变异存活后补了双空格
+  单元格 fixture，再抓到 `content_start` 覆盖那一行。
+- **结构体布局变化会暴露未初始化的测试栈变量**：`TC-SHELL-001/003` 的
+  `yamd_shell_frame` 没清零，以前碰巧为 0，加字段后 ASan 读到 0x1999… 的 ratio
+  指针在 `cui_split_begin` 崩溃；测试应 `memset` 初始化。

@@ -112,6 +112,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     { YAMD_CMD_PARAGRAPH, "Paragraph", "Ctrl+0", YAMD_CMD_MENU_FORMAT,
       YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 4, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE,
       TEXT_CTX },
+    { YAMD_CMD_TABLE, "Table", "Ctrl+T", YAMD_CMD_MENU_FORMAT,
+      YAMD_CMD_IN_MENU, 5, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
     /* Help */
     { YAMD_CMD_ABOUT, "About YaMD", NULL, YAMD_CMD_MENU_HELP,
@@ -152,6 +154,7 @@ int yamd_cmd_modifies(yamd_command id) {
     case YAMD_CMD_HEADING_4:
     case YAMD_CMD_HEADING_5:
     case YAMD_CMD_HEADING_6:
+    case YAMD_CMD_TABLE:
         return 1;
     default:
         return 0;

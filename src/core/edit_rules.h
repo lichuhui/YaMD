@@ -53,4 +53,12 @@ int yamd_edit_tab_md(yamd_doc *doc, int outdent, struct yamd_md_document *md);
  * document changed. */
 int yamd_edit_toggle_task(yamd_doc *doc, size_t marker_start);
 
+/* Inserts a GFM table with `rows` rows (a header row plus `rows - 1` empty
+ * body rows) and `cols` columns at the caret (FR-TBL-001, Ctrl+T). An empty
+ * paragraph slot under the caret is replaced; inside any other block the
+ * table is placed after that block as its own block with blank-line
+ * separation. The caret lands in the first cell of the header row. One undo
+ * transaction. Returns 1 when the document changed. */
+int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */

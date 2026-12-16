@@ -2277,6 +2277,15 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.outline_jump_pending = 0;
         app_apply_jump(app, offset);
     }
+    if (app->shell.table_insert_pending) {
+        int rows = app->shell.table_pending_rows;
+        int cols = app->shell.table_pending_cols;
+        app->shell.table_insert_pending = 0;
+        app->shell.table_pending_rows = 0;
+        app->shell.table_pending_cols = 0;
+        if (!yamd_doc_readonly(&app->doc) && yamd_edit_insert_table(&app->doc, rows, cols))
+            yamd_app_title(app);
+    }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
      * it - `frame.doc` is const so that a view cannot move the caret behind the
@@ -2531,6 +2540,19 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (yamd_format_heading(&app->doc, level)) yamd_app_title(app);
         return 1;
     }
+    case YAMD_CMD_TABLE:
+        /* The shell owns the size dialog; confirming it inserts the table's
+         * source at the caret on the next frame (FR-TBL-001). */
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open || app->shell.fs_prompt_open ||
+            app->shell.table_dialog_open)
+            return 0;
+        app->shell.table_dialog_open = true;
+        app->shell.table_dialog_focus = 1;
+        app->shell.table_rows = 3;
+        app->shell.table_cols = 3;
+        app->shell.table_insert_pending = 0;
+        return 1;
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
         return 1;
