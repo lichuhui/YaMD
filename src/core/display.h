@@ -7,6 +7,8 @@
 
 #include <stddef.h>
 
+#include "core/syntax.h"
+
 typedef enum yamd_box_type {
     YAMD_BOX_ROW = 0,
     YAMD_BOX_TEXT,
@@ -78,6 +80,9 @@ struct yamd_box {
     char *text;      /* TEXT, DELIM, DIAGRAM_*, RUN; IMAGE: the source URL */
     char *alt;       /* IMAGE placeholder: alt text when pixels are unavailable */
     unsigned style;  /* RUN: YAMD_FONT_* bits from core/font.h */
+    /* RUN inside a highlighted code block: the lexical class of the text, so
+     * the theme picks its ink. YAMD_SYNTAX_TEXT means "no highlight". */
+    yamd_syntax_kind syntax;
     /* The source bytes this box was made from, or 0/0 when it was not made from
      * any (a synthesized list bullet, a rule, a reference metric). A RUN's range
      * is the bytes of the atoms it concatenates - the display model guarantees

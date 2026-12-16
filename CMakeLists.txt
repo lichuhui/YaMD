@@ -113,6 +113,7 @@ add_library(yamd_core STATIC
     src/core/cmd.c
     src/core/edit_rules.c
     src/core/table.c
+    src/core/syntax.c
     src/core/format.c
     src/core/md.c
     src/core/md_block.c
@@ -248,6 +249,12 @@ yamd_set_warnings(yamd_md_update_equiv)
 add_executable(yamd_render_bench tools/bench/render.c)
 target_link_libraries(yamd_render_bench PRIVATE yamd_core)
 yamd_set_warnings(yamd_render_bench)
+
+# TC-CODE-005: the 5,000-line code block full highlight and one-line incremental
+# update, measured without the test runner.
+add_executable(yamd_highlight_bench tools/bench/highlight.c)
+target_link_libraries(yamd_highlight_bench PRIVATE yamd_core)
+yamd_set_warnings(yamd_highlight_bench)
 
 # TC-LAY-014: what opening a document costs, phase by phase and repeated (an
 # open happens once, so the noise has to be visible for the number to mean

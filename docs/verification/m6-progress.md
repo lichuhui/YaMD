@@ -3,9 +3,12 @@
 > 对应 docs/06 §6.5.7（16 个红-绿循环）。状态：**进行中**。循环 1–6
 > （表格创建、单元格导航、单元格内编辑、行列增删、列宽拖动、行移动）
 > 在第八十三、八十四轮落地；第八十五轮补齐 FR-TBL-003 悬停工具栏与
-> FR-TBL-006 行列拖动排序（TC-TBL-007/008）。循环 7–13（代码高亮）与
-> 14–16（图片粘贴/缩放/引用更新/上传/损坏占位）、行/列头悬浮增删按钮、
-> 超过 6 列 10 行改输入数量待做。
+> FR-TBL-006 行列拖动排序（TC-TBL-007/008）；第八十六轮落地循环 7–10
+> 与 16（TC-CODE-001 至 005：高亮引擎、30 种核心语言、用户语法定义、
+> 语言清单、增量会话、5000 行高亮性能）。循环 11–15
+> （图片粘贴/缩放/引用更新/上传/损坏占位）、行/列头悬浮增删按钮、
+> 超过 6 列 10 行改输入数量、代码块语言输入框/复制按钮、增量与后台
+> 高亮接入视图待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -187,3 +190,71 @@
 - 行/列拖动把手是隐藏的留白条：正文行第一列左内边距 10pt 内按下可上下拖行；表头单元格顶部 6pt 内按下可左右拖列；没有可见的把手图标/拖动插入线，表头行不可作为行拖动源，拖到表外时目标保持最后命中的行/列。
 - 工具栏的行/列增删作用于悬停单元格所在行列（Add row 等价于下方插入，Add column 等价于右侧插入）；行/列首独立的“添加/删除”悬浮按钮与 FR-TBL-004“超过 6 列 10 行改为输入数量”未做。
 - 工具栏在指针离开表格与工具栏后立即消失；没有延迟淡出动画；嵌套在引用/列表内的表格不参与悬停与拖动；对齐只改光标/悬停列，无多列批量对齐。
+
+
+## 第八十六轮：代码语法高亮（TC-CODE-001..005）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/syntax.c/.h`（新增，编入 `yamd_core`） | 自研数据驱动词法引擎。语言定义是数据行：关键字/字面量/类型名、行注释与块注释标记、引号、扫描标志（`CI` 忽略大小写、`TRIPLE` Python 三引号、`BACKTICK` 跨行模板/原始字符串、`PROP_COLON` 键/属性前冒号、`PHP` 标签、`HASH_WORD` 预处理指令、`MARKUP` HTML/XML 模式、`MARKDOWN` 模式）。`yamd_syntax_lookup` 按首词匹配名称/别名，ASCII 不区分大小写，接受 `python title=x`、`lang-js` 与首尾空白；内置 30 种核心语言（C、C++、C#、Java、JavaScript、TypeScript、Python、Go、Rust、Ruby、PHP、Swift、Kotlin、Scala、Dart、Objective-C、Shell、PowerShell、SQL、HTML、CSS、XML、JSON、YAML、TOML、Lua、Perl、R、Haskell、Markdown）带完整词法定义，另补齐 Typora 清单其余语言（ASP、Groovy、Julia、Elixir、Erlang、Clojure、Lisp、Scheme、OCaml、F#、VB、COBOL、Fortran、Pascal、Prolog、Tcl、Awk、Sed、Vim、Nginx、Dockerfile、Makefile、CMake、Diff、LaTeX、GraphQL、Protobuf、Vue、Svelte、Handlebars、EJS、Pug、Stylus/SCSS/Sass/Less、CoffeeScript、MATLAB、Solidity、Verilog/VHDL/SystemVerilog、Assembly、Zig、Nim、Crystal、D、Ada、GLSL/HLSL/WGSL、CUDA、Text/CSV/TSV、reStructuredText、AsciiDoc、Org、HTTP、INI/Properties、Batch、Mermaid/Flow/PlantUML/Graphviz 等），`yamd_syntax_alias_count/alias` 暴露完整名称清单。`yamd_syntax_define(text,len)` 解析用户语法定义（`name`/`alias`/`extends`/`keyword`/`literal`/`type`/`line_comment`/`block_comment`/`flags`，`extends` 把基语言规则前置合并），`yamd_syntax_load_file` 读取单个 `.lang` 文件，`yamd_syntax_load_dir` 扫描 `*.lang`（Windows `FindFirstFileA` / POSIX `dirent`，按名排序，缺失目录返回 0），`yamd_syntax_clear_user` 只清除用户定义。逐行扫描 `yamd_syntax_scan_line` 携带跨行状态 `yamd_syntax_state`（块注释、三引号/模板字符串、标记标签内、括号嵌套深度），输出覆盖整行的不重叠 span（相邻同类合并），支持转义字符串、数字前缀/小数/指数/后缀、CSS `#rrggbb`、通用标识符、`@interface` 等 `@` 关键字、`$true` 字面量。`yamd_syntax_highlight` 扫描整段文本（换行以 TEXT 覆盖）。增量会话 `yamd_syntax_session` 为每行缓存结束状态与 token；`session_update(text, changed_line)` 从改动行起扫描，遇结束状态等于该行旧缓存状态即停；行数变化（插入/删除行）时禁用提前停止并重扫到末尾以保证移位后的缓存正确。 |
+| `core/display.h`、`core/theme.h/.c` | `yamd_box` 新增 `yamd_syntax_kind syntax`（0 = TEXT，不影响既有盒子快照）。主题新增六个不透明且浅/深不同的代码 token：`code-comment`、`code-keyword`、`code-string`、`code-number`、`code-literal`、`code-type`（浅色 #57606A/#CF222E/#0A3069/#0550AE/#8250DF/#953800，深色 #8B949E/#FF7B72/#A5D6FF/#79C0FF/#D2A8FF/#FFA657；对代码背景对比度 4.74–12.03）；`yamd_theme_foreground` 按 `box->syntax` 解析对应 token，普通 `code-text`/行内代码行为不变。 |
+| `core/layout.c/.h` | `yamd_layout_options.highlight_code`（默认 1；置 0 时布局只产生无色单 run，可先显示纯文本）。`lay_code_block` 从 info 字符串取语言，`lay_code_line` 按 `yamd_syntax_scan_line` 切分：行号 gutter 不变，代码列按 span 逐段生成 `YAMD_FONT_MONO` run 并写入 `run->syntax`，每段 src 范围仍连续覆盖该行字节，空行保留零宽 run；未知语言/未标语言/plaintext 保持单 run。行宽与块高不随着色改变。 |
+| `tools/bench/highlight.c`（新增 CMake 目标 `yamd_highlight_bench`） | 5000 行 C 代码全文高亮与第 100 行单行编辑周期（30 轮）的计时探针，输出 median/P95/max 与重扫行数；记录数字的一条可复现命令。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-CODE-001 | 1047 | 30 种核心语言各一段样例：高亮 span 覆盖整段且相邻不同类；每段预期 token 的 kind、起始偏移与**精确长度**（关键字、字面量、类型、注释、字符串、数字、标签/属性、Markdown 标题/列表/代码段、HTML 注释、PHP/CSS/模板字符串、Python 跨行三引号）。带 `c` 标记的代码块布局切出关键字/数字/注释/文本 run 且 `run->syntax` 正确、run 连续铺满代码列（末段右缘 == 行宽）、行宽/块高与不开启高亮时逐项一致；主题浅/深解析出对应 token 且浅深不同；无标记围栏仍为行号 + 单文本 run（旧路径不变）。 |
+| TC-CODE-002 | 43 | 自定义语法定义（`extends: c` + 自有 `keyword`/`literal`/`line_comment`）：自身关键字、继承的 C 关键字/块注释/行注释、字面量、自有 `;;` 注释分别着色；别名 `MY-LANG`/`ml`/`MyLang` 不区分大小写解析到同一定义；写 `.lang` 临时文件 `yamd_syntax_load_file` 加载、目录 `yamd_syntax_load_dir` 扫描、`clear_user` 后内置保留而自定义消失；畸形定义（无 `name`）拒绝且不留注册；增量会话在同一自定义语法上工作。 |
+| TC-CODE-003 | 1181 | 显式 Typora 语言/别名清单（150+ 项）逐项解析成功且全大写仍解析到同一定义；注册表自身 `yamd_syntax_alias_count` ≥ 125，每个名字可查且与 `yamd_syntax_language` 规范名互相覆盖；info 字符串取首词、`lang-` 前缀、首尾空白、大小写不敏感；未知/空/NULL 拒绝；30 种核心语言均非 plaintext，`text` 为 plaintext。 |
+| TC-CODE-004 | 49 | 200 行 C：改第 100 行（0-based 99）只重扫 1 行，结果 token 与新全量扫描逐行逐 span 相等，第 100 行之后的旧行 token 摘要不变；块注释内改一行重扫 1 行且仍为单个 COMMENT；删除块注释起始行后只重扫 5 行（到原结束行恢复 `comment=0` 即停），后续行不再处理且等于全量；插入一行时因行号移位重扫 151 行（到末尾）并等于全量、新行/旧行 token 正确；改首行仅重扫 1 行。 |
+| TC-CODE-005 | 27 | 5000 行 C 代码块：`highlight_code=0` 布局得到 5000 个行盒、每行行号 + 单 TEXT run（首尾行文本正确），即先显示纯文本；全文 `yamd_syntax_highlight` 覆盖 87,780 字节、20,000 span（关键字/数字/注释计数断言）；计时（非 `YAMD_TEST_TIMING=0` 且非 ASan 构建时判定）≤ 50 ms；开启高亮后布局仍 5000 行、行宽/行高逐行与纯文本一致、块宽高一致，首行有 COMMENT run、第二行有关键字 run。 |
+
+### 变异（`tools/mutate/mutate69.py`，27 条全部由断言捕获）
+
+| 变异 | 结果 |
+|---|---|
+| 关键字输出为 TEXT | 红（001） |
+| 字面量输出为 TEXT | 红（001） |
+| 类型名输出为 TEXT | 红（001） |
+| 行注释输出为 TEXT | 红（001） |
+| 当行闭合块注释仍留状态到下一行 | 红（001：CSS 后续行被当注释） |
+| 字符串不含闭合引号 | 红（001：精确长度不符） |
+| 数字丢掉小写后缀（10px） | 红（001） |
+| 反引号模板串不按字符串扫描 | 红（001：JS） |
+| 三引号跨行状态被丢弃 | 红（001：Python 第二行） |
+| 忽略大小写关闭 | 红（001 SQL 小写 / 003 大写别名） |
+| PHP 标签标志移除 | 红（001：`<?php`/`?>`） |
+| Markdown 标题判断失效 | 红（001） |
+| 标记名输出为 TYPE | 红（001：HTML/XML） |
+| 标记属性输出为 KEYWORD | 红（001） |
+| 冒号前键名判断失效 | 红（001：CSS/YAML） |
+| `lang-` 前缀不剥离 | 红（003） |
+| 别名比较区分大小写 | 红（003） |
+| `extends` 不继承规则 | 红（002） |
+| `clear_user` 保留旧定义 | 红（002） |
+| 增量更新不继承上一行状态 | 红（004：块注释内行） |
+| 状态相等恒为真（每行即停） | 红（004：删除注释起始应扫 5 行） |
+| 增量永不提前停止 | 红（004：应只扫 1 行） |
+| 行号移位仍提前停止 | 红（004：插行应扫 151 行且缓存一致） |
+| `highlight_code` 取反 | 红（001：着色布局无语法 run） |
+| 语法 run 的 `syntax` 被清为 TEXT | 红（001） |
+| 语法 run 的 x 不前进 | 红（001：run 不连续铺满行） |
+| 关键字 run 解析成普通代码色 | 红（001：主题 token 断言） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **254 例 / 18292 断言**（`YAMD_TEST_TIMING=0`，0 失败；新增 `suite_code.c` 5 例 2347 断言；主题新增 6 个 token 使 `TC-LAY-011` 断言由 160 增至 196）。
+- ASan 全量 254 例 / 18292 断言 0 失败、无消毒器报告；Clang `-Werror` 构建 254 例 / 18292 断言 0 失败。
+- `tools/mutate/mutate69.py` 27 条变异全部由断言失败捕获；此前表格用例与全量 254 例保持通过。
+- 性能探针（可复现）：`./build/bin/yamd_highlight_bench.exe 30`（5000 行 / 87,780 字节 / 20,000 span）输出 `full_median_ms=6.118, full_p95_ms=6.940, full_max_ms=7.442; inc_median_ms=0.0861, inc_p95_ms=0.1218, inc_max_ms=0.2082; inc_rescanned_lines=1`，即首次全文高亮中位 6.1 ms（≤50 ms），单行增量更新中位 0.086 ms（≤2 ms）；`TC-CODE-005` 在默认计时构建下同样按 50 ms 判定通过。
+
+### 已知限制
+
+- **增量高亮与后台高亮尚未接入视图**：`yamd_syntax_session` 与 `highlight_code` 选项已就绪并有用例，但 `doc_view`/`lazy` 仍是每次块重排同步全量扫描当前代码块（5000 行约 6–7 ms），没有把每块会话缓存起来跨帧复用，也没有把大代码块的高亮任务交给后台线程后回填（NFR-PERF-021 的“先纯文本后着色”当前依靠 `highlight_code=0` 再重排的布局能力，编辑增量 ≤2 ms 仅在引擎会话层达标）。这是下一步接入编辑管线的重点。
+- **词法深度**：数据驱动通用扫描器不做嵌套块注释（OCaml/Haskell 的嵌套注释只按最近结束标记）、不解析 C++ 原始字符串/JS 模板 `${}` 插值/Rust 生命周期/Perl 正则与 heredoc、C#/PHP 等字符串插值；HTML 注释不跨行、`<script>`/`<style>` 内不切到 JS/CSS；Markdown 只高亮标题/围栏/列表标记/行内代码；SQL 关键字与类型按词表匹配而非语法；用户语法格式是 YaMD 自己的行式 key/value 文本（`grammars/*.lang`），不是 TextMate/CodeMirror 语法文件，也尚未在应用启动时自动扫描配置目录（`load_dir` 能力已测但未接到 app 初始化）。
+- **代码块交互未做**：左上角语言输入框与补全、复制按钮、行号/自动换行偏好的运行时开关、默认语言偏好（FR-CODE-001/003/004/005/007）不在本轮；布局目前始终显示行号、不自动换行（沿用 TC-LAY-006）。语言名称列表覆盖 Typora 清单及大量常用别名（注册表 ≥125 项），但未逐一做 CodeMirror 级别的分词等价对照：TC-CODE-001 的 30 份样例是本项目定义的词法参考结果。
+- **主题/颜色**：新增 6 个代码颜色 token 已通过浅/深不透明与差异检查，并在 TC-CODE-001 核对了背景对比度（4.74–12.03，均 ≥ AA 4.5）；尚未支持 FR-CODE-008 的主题文件自定义代码颜色加载（属 M10 主题系统）。

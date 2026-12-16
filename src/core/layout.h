@@ -69,6 +69,10 @@ typedef struct yamd_layout_options {
      * can stand. Everything else stays hidden, which is the rendered state. */
     size_t expand_caret;
     int expand_show;
+    /* Highlight fenced code blocks whose info string names a known language.
+     * On by default. A caller that shows the text first and completes colour
+     * afterwards lays out with this off, then again with it on. */
+    int highlight_code;
 } yamd_layout_options;
 
 /* Width 640, size 16, line height 1.6, no font chain, no images. */

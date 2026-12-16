@@ -1,0 +1,1167 @@
+/* M6 code syntax highlighting (docs/06 §6.5.7, TC-CODE-001..005): thirty core
+ * languages colour a representative snippet with the expected lexical classes,
+ * a user grammar in the configuration format registers and highlights a custom
+ * language, every name in Typora's language list resolves case-insensitively,
+ * editing one line re-scans only until the line state matches what it was, and
+ * a five-thousand-line block's text is laid out plain first and highlighted
+ * within the 50 ms budget. */
+#include "test.h"
+
+#include "core/display.h"
+#include "core/layout.h"
+#include "core/md.h"
+#include "core/syntax.h"
+#include "core/theme.h"
+#include "support/clock.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const yamd_syntax_definition *code_lang(const char *name) {
+    return yamd_syntax_lookup(name, strlen(name));
+}
+
+static const yamd_box *code_nth(const yamd_box *box, int n) {
+    const yamd_box *child = box ? box->first_child : NULL;
+    while (child && n > 0) {
+        child = child->next;
+        n--;
+    }
+    return child;
+}
+
+static int code_count_type(const yamd_box *box, yamd_box_type type) {
+    const yamd_box *child;
+    int n = 0;
+    if (!box) return 0;
+    for (child = box->first_child; child; child = child->next) {
+        if (child->type == type) n++;
+        n += code_count_type(child, type);
+    }
+    return n;
+}
+
+/* Parses `markdown` and lays it out with highlighting on or off. */
+static yamd_box *code_layout(const char *markdown, int highlight) {
+    yamd_md_options md_options;
+    yamd_layout_options options;
+    yamd_md_document *md;
+    yamd_box *box;
+
+    yamd_md_options_typora(&md_options);
+    md = yamd_md_parse(markdown, strlen(markdown), &md_options);
+    if (!md) return NULL;
+    yamd_layout_options_init(&options);
+    options.width = 480.0;
+    options.highlight_code = highlight;
+    box = yamd_layout_document(md, &options);
+    yamd_md_free(md);
+    return box;
+}
+
+static int code_is_span_kind(yamd_syntax_kind k) {
+    return (unsigned)k <= (unsigned)YAMD_SYNTAX_TYPE;
+}
+
+/* Every byte of `text` is covered by its spans in order, and adjacent spans
+ * have different kinds. */
+static int code_check_cover(const yamd_syntax_definition *def, const char *text) {
+    yamd_syntax_tokens tokens;
+    size_t at = 0;
+    int i, ok = 1;
+
+    yamd_syntax_tokens_init(&tokens);
+    if (yamd_syntax_highlight(def, text, strlen(text), &tokens) != 0) {
+        yamd_syntax_tokens_free(&tokens);
+        return 0;
+    }
+    for (i = 0; i < tokens.count; i++) {
+        const yamd_syntax_span *sp = &tokens.items[i];
+        if (sp->start != at || sp->len == 0 || !code_is_span_kind(sp->kind)) ok = 0;
+        if (i > 0 && tokens.items[i - 1].kind == sp->kind) ok = 0;
+        at = sp->start + sp->len;
+    }
+    if (at != strlen(text)) ok = 0;
+    yamd_syntax_tokens_free(&tokens);
+    return ok;
+}
+
+/* The first token of `text` that covers `pos` and its kind. Returns 0 when no
+ * token covers it. */
+static int code_kind_at(const yamd_syntax_definition *def, const char *text, size_t pos,
+                        size_t *span_start, size_t *span_len, yamd_syntax_kind *kind) {
+    yamd_syntax_tokens tokens;
+    int i, found = 0;
+    yamd_syntax_tokens_init(&tokens);
+    if (yamd_syntax_highlight(def, text, strlen(text), &tokens) != 0) {
+        yamd_syntax_tokens_free(&tokens);
+        return 0;
+    }
+    for (i = 0; i < tokens.count; i++) {
+        const yamd_syntax_span *sp = &tokens.items[i];
+        if (pos >= sp->start && pos < sp->start + sp->len) {
+            if (span_start) *span_start = sp->start;
+            if (span_len) *span_len = sp->len;
+            if (kind) *kind = sp->kind;
+            found = 1;
+            break;
+        }
+    }
+    yamd_syntax_tokens_free(&tokens);
+    return found;
+}
+
+typedef struct code_expect {
+    const char *needle;
+    yamd_syntax_kind kind;
+    int exact; /* 1: the token starts at the needle's first byte */
+} code_expect;
+
+typedef struct code_sample {
+    const char *lang;
+    const char *text;
+    const code_expect *expect;
+    int expect_count;
+} code_sample;
+
+#define E(needle_, kind_) { needle_, kind_, 1 }
+#define EP(needle_, kind_) { needle_, kind_, 0 }
+
+/* Thirty languages, one snippet each, with the class of every construct the
+ * language's definition claims to colour: comments, keywords, literals, type
+ * names, numbers, strings and (for markup) tags and attributes. */
+static const code_expect k_expect_c[] = {
+    E("#include", YAMD_SYNTAX_KEYWORD), E("size_t", YAMD_SYNTAX_TYPE),
+    E("void", YAMD_SYNTAX_KEYWORD), EP("main", YAMD_SYNTAX_TEXT),
+    E("// count", YAMD_SYNTAX_COMMENT), EP("printf", YAMD_SYNTAX_TEXT),
+    E("\"hi\"", YAMD_SYNTAX_STRING), E("return", YAMD_SYNTAX_KEYWORD),
+    E("42", YAMD_SYNTAX_NUMBER)};
+static const char k_src_c[] = "#include <stdio.h>\n"
+                              "size_t main(void) {\n"
+                              "    // count\n"
+                              "    printf(\"hi\");\n"
+                              "    return 42;\n"
+                              "}\n";
+static const code_expect k_expect_cpp[] = {
+    E("class", YAMD_SYNTAX_KEYWORD), EP("Box", YAMD_SYNTAX_TEXT),
+    E("public", YAMD_SYNTAX_KEYWORD), E("int", YAMD_SYNTAX_KEYWORD),
+    E("0", YAMD_SYNTAX_NUMBER), E("// note", YAMD_SYNTAX_COMMENT),
+    E("const", YAMD_SYNTAX_KEYWORD), E("\"x\"", YAMD_SYNTAX_STRING)};
+static const char k_src_cpp[] = "class Box { public: int n = 0; };\n"
+                                "// note\n"
+                                "const char *s = \"x\";\n";
+static const code_expect k_expect_cs[] = {
+    E("public", YAMD_SYNTAX_KEYWORD), E("class", YAMD_SYNTAX_KEYWORD),
+    E("int", YAMD_SYNTAX_KEYWORD), E("7", YAMD_SYNTAX_NUMBER),
+    E("// note", YAMD_SYNTAX_COMMENT), E("true", YAMD_SYNTAX_LITERAL),
+    E("\"x\"", YAMD_SYNTAX_STRING), E("string", YAMD_SYNTAX_KEYWORD)};
+static const char k_src_cs[] = "public class Box {\n"
+                               "  int n = 7; // note\n"
+                               "  bool ok = true;\n"
+                               "  string s = \"x\";\n"
+                               "}\n";
+static const code_expect k_expect_java[] = {
+    E("public", YAMD_SYNTAX_KEYWORD), E("class", YAMD_SYNTAX_KEYWORD),
+    E("static", YAMD_SYNTAX_KEYWORD), E("void", YAMD_SYNTAX_KEYWORD),
+    E("String", YAMD_SYNTAX_TYPE), E("\"hi\"", YAMD_SYNTAX_STRING),
+    E("3", YAMD_SYNTAX_NUMBER), E("// c", YAMD_SYNTAX_COMMENT)};
+static const char k_src_java[] = "public class Main {\n"
+                                 "  static void run() { String s = \"hi\"; int n = 3; } // c\n"
+                                 "}\n";
+static const code_expect k_expect_js[] = {
+    E("const", YAMD_SYNTAX_KEYWORD), E("1", YAMD_SYNTAX_NUMBER),
+    E("// add", YAMD_SYNTAX_COMMENT), E("let", YAMD_SYNTAX_KEYWORD),
+    E("`hi`", YAMD_SYNTAX_STRING), E("return", YAMD_SYNTAX_KEYWORD),
+    E("true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_js[] = "const f = (x) => x + 1; // add\n"
+                               "let s = `hi`;\n"
+                               "return true;\n";
+static const code_expect k_expect_ts[] = {
+    E("interface", YAMD_SYNTAX_KEYWORD), E("number", YAMD_SYNTAX_KEYWORD),
+    E("const", YAMD_SYNTAX_KEYWORD), E("1", YAMD_SYNTAX_NUMBER),
+    E("// note", YAMD_SYNTAX_COMMENT), E("string", YAMD_SYNTAX_KEYWORD),
+    E("\"x\"", YAMD_SYNTAX_STRING)};
+static const char k_src_ts[] = "interface Point { x: number; }\n"
+                               "const p: Point = { x: 1 };\n"
+                               "let s: string = \"x\"; // note\n";
+static const code_expect k_expect_py[] = {
+    E("def", YAMD_SYNTAX_KEYWORD), EP("add", YAMD_SYNTAX_TEXT),
+    E("\"\"\"doc", YAMD_SYNTAX_STRING), E("more\"\"\"", YAMD_SYNTAX_STRING),
+    E("# note", YAMD_SYNTAX_COMMENT), E("return", YAMD_SYNTAX_KEYWORD),
+    E("1", YAMD_SYNTAX_NUMBER), E("None", YAMD_SYNTAX_LITERAL),
+    E("int", YAMD_SYNTAX_TYPE)};
+static const char k_src_py[] = "def add(a, b):\n"
+                               "    \"\"\"doc\n"
+                               "more\"\"\"\n"
+                               "    # note\n"
+                               "    return a + 1\n"
+                               "\n"
+                               "ok: int = None\n";
+static const code_expect k_expect_go[] = {
+    E("package", YAMD_SYNTAX_KEYWORD), E("func", YAMD_SYNTAX_KEYWORD),
+    E("int", YAMD_SYNTAX_TYPE), E("// note", YAMD_SYNTAX_COMMENT),
+    E("return", YAMD_SYNTAX_KEYWORD), E("1", YAMD_SYNTAX_NUMBER),
+    E("var", YAMD_SYNTAX_KEYWORD), E("true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_go[] = "package main\n"
+                               "\n"
+                               "func add(a int) int {\n"
+                               "    // note\n"
+                               "    return a + 1\n"
+                               "}\n"
+                               "\n"
+                               "var ok = true\n";
+static const code_expect k_expect_rust[] = {
+    E("fn", YAMD_SYNTAX_KEYWORD), E("let", YAMD_SYNTAX_KEYWORD),
+    E("i32", YAMD_SYNTAX_TYPE), E("5", YAMD_SYNTAX_NUMBER),
+    E("// note", YAMD_SYNTAX_COMMENT), E("\"hi\"", YAMD_SYNTAX_STRING)};
+static const char k_src_rust[] = "fn main() {\n"
+                                 "    let x: i32 = 5; // note\n"
+                                 "    println!(\"hi\");\n"
+                                 "}\n";
+static const code_expect k_expect_ruby[] = {
+    E("def", YAMD_SYNTAX_KEYWORD), E("\"hi #{name}\"", YAMD_SYNTAX_STRING),
+    E("# note", YAMD_SYNTAX_COMMENT), E("42", YAMD_SYNTAX_NUMBER),
+    E("end", YAMD_SYNTAX_KEYWORD), E("true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_ruby[] = "def greet(name)\n"
+                                 "  puts \"hi #{name}\"\n"
+                                 "  # note\n"
+                                 "  ok = true\n"
+                                 "  42\n"
+                                 "end\n";
+static const code_expect k_expect_php[] = {
+    E("<?php", YAMD_SYNTAX_KEYWORD), E("function", YAMD_SYNTAX_KEYWORD),
+    E("// note", YAMD_SYNTAX_COMMENT), E("return", YAMD_SYNTAX_KEYWORD),
+    E("1", YAMD_SYNTAX_NUMBER), E("\"hi\"", YAMD_SYNTAX_STRING),
+    E("?>", YAMD_SYNTAX_KEYWORD)};
+static const char k_src_php[] = "<?php\n"
+                                "function f($x) {\n"
+                                "    // note\n"
+                                "    return $x + 1;\n"
+                                "}\n"
+                                "$s = \"hi\";\n"
+                                "?>\n";
+static const code_expect k_expect_swift[] = {
+    E("func", YAMD_SYNTAX_KEYWORD), E("Int", YAMD_SYNTAX_TYPE),
+    E("// note", YAMD_SYNTAX_COMMENT), E("return", YAMD_SYNTAX_KEYWORD),
+    E("1", YAMD_SYNTAX_NUMBER), E("let", YAMD_SYNTAX_KEYWORD),
+    E("\"hi\"", YAMD_SYNTAX_STRING)};
+static const char k_src_swift[] = "func add(a: Int, b: Int) -> Int {\n"
+                                  "    // note\n"
+                                  "    return a + 1\n"
+                                  "}\n"
+                                  "let s = \"hi\"\n";
+static const code_expect k_expect_kotlin[] = {
+    E("fun", YAMD_SYNTAX_KEYWORD), E("// note", YAMD_SYNTAX_COMMENT),
+    E("val", YAMD_SYNTAX_KEYWORD), E("Int", YAMD_SYNTAX_TYPE),
+    E("3", YAMD_SYNTAX_NUMBER), E("\"hi\"", YAMD_SYNTAX_STRING)};
+static const char k_src_kotlin[] = "fun main() {\n"
+                                   "    // note\n"
+                                   "    val x: Int = 3\n"
+                                   "    println(\"hi\")\n"
+                                   "}\n";
+static const code_expect k_expect_scala[] = {
+    E("object", YAMD_SYNTAX_KEYWORD), E("// note", YAMD_SYNTAX_COMMENT),
+    E("def", YAMD_SYNTAX_KEYWORD), E("Int", YAMD_SYNTAX_TYPE),
+    E("1", YAMD_SYNTAX_NUMBER), E("val", YAMD_SYNTAX_KEYWORD),
+    E("\"hi\"", YAMD_SYNTAX_STRING)};
+static const char k_src_scala[] = "object Main {\n"
+                                  "  // note\n"
+                                  "  def add(a: Int): Int = a + 1\n"
+                                  "}\n"
+                                  "val s = \"hi\"\n";
+static const code_expect k_expect_dart[] = {
+    E("void", YAMD_SYNTAX_KEYWORD), E("// note", YAMD_SYNTAX_COMMENT),
+    E("var", YAMD_SYNTAX_KEYWORD), E("3", YAMD_SYNTAX_NUMBER),
+    E("\"hi\"", YAMD_SYNTAX_STRING)};
+static const char k_src_dart[] = "void main() {\n"
+                                 "  // note\n"
+                                 "  var x = 3;\n"
+                                 "  print(\"hi\");\n"
+                                 "}\n";
+static const code_expect k_expect_objc[] = {
+    E("@interface", YAMD_SYNTAX_KEYWORD), E("NSObject", YAMD_SYNTAX_TYPE),
+    E("void", YAMD_SYNTAX_KEYWORD), E("// note", YAMD_SYNTAX_COMMENT),
+    E("return", YAMD_SYNTAX_KEYWORD), E("@end", YAMD_SYNTAX_KEYWORD)};
+static const char k_src_objc[] = "@interface Foo : NSObject\n"
+                                 "- (void)run {\n"
+                                 "    // note\n"
+                                 "    return;\n"
+                                 "}\n"
+                                 "@end\n";
+static const code_expect k_expect_shell[] = {
+    E("if", YAMD_SYNTAX_KEYWORD), E("\"$x\"", YAMD_SYNTAX_STRING),
+    E("1", YAMD_SYNTAX_NUMBER), E("then", YAMD_SYNTAX_KEYWORD),
+    E("# note", YAMD_SYNTAX_COMMENT), E("echo", YAMD_SYNTAX_KEYWORD),
+    E("\"hi\"", YAMD_SYNTAX_STRING), E("fi", YAMD_SYNTAX_KEYWORD)};
+static const char k_src_shell[] = "if [ \"$x\" = 1 ]; then\n"
+                                  "  # note\n"
+                                  "  echo \"hi\"\n"
+                                  "fi\n";
+static const code_expect k_expect_ps[] = {
+    E("function", YAMD_SYNTAX_KEYWORD), E("# note", YAMD_SYNTAX_COMMENT),
+    E("param", YAMD_SYNTAX_KEYWORD), E("return", YAMD_SYNTAX_KEYWORD),
+    E("1", YAMD_SYNTAX_NUMBER), E("$true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_ps[] = "function Get-Item {\n"
+                               "  # note\n"
+                               "  param($path)\n"
+                               "  return 1\n"
+                               "}\n"
+                               "$ok = $true\n";
+static const code_expect k_expect_sql[] = {
+    E("select", YAMD_SYNTAX_KEYWORD), E("from", YAMD_SYNTAX_KEYWORD),
+    E("42", YAMD_SYNTAX_NUMBER), E("and", YAMD_SYNTAX_KEYWORD),
+    E("'x'", YAMD_SYNTAX_STRING), E("-- note", YAMD_SYNTAX_COMMENT),
+    E("null", YAMD_SYNTAX_LITERAL)};
+static const char k_src_sql[] = "select id, name from users\n"
+                                "where id = 42 and name = 'x' -- note\n"
+                                "or name is null\n";
+static const code_expect k_expect_html[] = {
+    E("<!-- note -->", YAMD_SYNTAX_COMMENT), E("div", YAMD_SYNTAX_KEYWORD),
+    E("class", YAMD_SYNTAX_TYPE), E("\"box\"", YAMD_SYNTAX_STRING),
+    E("id", YAMD_SYNTAX_TYPE), E("'a'", YAMD_SYNTAX_STRING),
+    EP("hi", YAMD_SYNTAX_TEXT)};
+static const char k_src_html[] = "<!-- note -->\n"
+                                 "<div class=\"box\" id='a'>hi</div>\n";
+static const code_expect k_expect_css[] = {
+    E("/* note */", YAMD_SYNTAX_COMMENT), EP("body", YAMD_SYNTAX_TEXT),
+    E("color", YAMD_SYNTAX_TYPE), E("#ff0000", YAMD_SYNTAX_NUMBER),
+    E("margin", YAMD_SYNTAX_TYPE), E("10px", YAMD_SYNTAX_NUMBER)};
+static const char k_src_css[] = "/* note */\n"
+                                "body {\n"
+                                "  color: #ff0000;\n"
+                                "  margin: 10px;\n"
+                                "}\n";
+static const code_expect k_expect_xml[] = {
+    E("xml", YAMD_SYNTAX_KEYWORD), E("version", YAMD_SYNTAX_TYPE),
+    E("\"1.0\"", YAMD_SYNTAX_STRING), E("root", YAMD_SYNTAX_KEYWORD),
+    E("id", YAMD_SYNTAX_TYPE), E("\"1\"", YAMD_SYNTAX_STRING),
+    EP("text", YAMD_SYNTAX_TEXT)};
+static const char k_src_xml[] = "<?xml version=\"1.0\"?>\n"
+                                "<root id=\"1\">text</root>\n";
+static const code_expect k_expect_json[] = {
+    E("\"name\"", YAMD_SYNTAX_STRING), E("\"x\"", YAMD_SYNTAX_STRING),
+    E("12", YAMD_SYNTAX_NUMBER), E("true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_json[] = "{\n"
+                                 "  \"name\": \"x\",\n"
+                                 "  \"n\": 12,\n"
+                                 "  \"ok\": true\n"
+                                 "}\n";
+static const code_expect k_expect_yaml[] = {
+    E("name", YAMD_SYNTAX_TYPE), EP("demo", YAMD_SYNTAX_TEXT),
+    E("# note", YAMD_SYNTAX_COMMENT), E("count", YAMD_SYNTAX_TYPE),
+    E("3", YAMD_SYNTAX_NUMBER), E("ok", YAMD_SYNTAX_TYPE),
+    E("true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_yaml[] = "name: demo # note\n"
+                                 "count: 3\n"
+                                 "ok: true\n";
+static const code_expect k_expect_toml[] = {
+    E("\"x\"", YAMD_SYNTAX_STRING), E("# note", YAMD_SYNTAX_COMMENT),
+    E("3", YAMD_SYNTAX_NUMBER), E("true", YAMD_SYNTAX_LITERAL)};
+static const char k_src_toml[] = "name = \"x\" # note\n"
+                                 "count = 3\n"
+                                 "ok = true\n";
+static const code_expect k_expect_lua[] = {
+    E("local", YAMD_SYNTAX_KEYWORD), E("function", YAMD_SYNTAX_KEYWORD),
+    E("-- note", YAMD_SYNTAX_COMMENT), E("return", YAMD_SYNTAX_KEYWORD),
+    E("1", YAMD_SYNTAX_NUMBER), E("end", YAMD_SYNTAX_KEYWORD),
+    E("\"hi\"", YAMD_SYNTAX_STRING)};
+static const char k_src_lua[] = "local function add(a)\n"
+                                "  -- note\n"
+                                "  return a + 1\n"
+                                "end\n"
+                                "local s = \"hi\"\n";
+static const code_expect k_expect_perl[] = {
+    E("sub", YAMD_SYNTAX_KEYWORD), E("# note", YAMD_SYNTAX_COMMENT),
+    E("my", YAMD_SYNTAX_KEYWORD), E("\"hi\"", YAMD_SYNTAX_STRING),
+    E("return", YAMD_SYNTAX_KEYWORD), E("1", YAMD_SYNTAX_NUMBER)};
+static const char k_src_perl[] = "sub add {\n"
+                                 "  # note\n"
+                                 "  my $x = \"hi\";\n"
+                                 "  return 1;\n"
+                                 "}\n";
+static const code_expect k_expect_r[] = {
+    E("function", YAMD_SYNTAX_KEYWORD), E("# note", YAMD_SYNTAX_COMMENT),
+    E("if", YAMD_SYNTAX_KEYWORD), E("1", YAMD_SYNTAX_NUMBER),
+    E("return", YAMD_SYNTAX_KEYWORD), E("TRUE", YAMD_SYNTAX_LITERAL)};
+static const char k_src_r[] = "f <- function(x) {\n"
+                              "  # note\n"
+                              "  if (x > 1) return(TRUE)\n"
+                              "}\n";
+static const code_expect k_expect_hs[] = {
+    E("Int", YAMD_SYNTAX_TYPE), E("1", YAMD_SYNTAX_NUMBER),
+    E("-- note", YAMD_SYNTAX_COMMENT), E("\"hi\"", YAMD_SYNTAX_STRING),
+    E("True", YAMD_SYNTAX_LITERAL)};
+static const char k_src_hs[] = "add :: Int -> Int\n"
+                               "add x = x + 1 -- note\n"
+                               "msg = \"hi\"\n"
+                               "ok = True\n";
+static const code_expect k_expect_md[] = {
+    E("# Title", YAMD_SYNTAX_KEYWORD), E("-", YAMD_SYNTAX_KEYWORD),
+    E("`code`", YAMD_SYNTAX_STRING)};
+static const char k_src_md[] = "# Title\n"
+                               "\n"
+                               "- item\n"
+                               "\n"
+                               "`code`\n";
+
+#define SAMPLE_(langname_, src_, expect_)                                                              \
+    { langname_, src_, expect_, (int)(sizeof(expect_) / sizeof((expect_)[0])) }
+#define SAMPLE(lang_, expect_) SAMPLE_(#lang_, k_src_##lang_, expect_)
+
+static const code_sample k_samples[] = {
+    SAMPLE(c, k_expect_c),       SAMPLE(cpp, k_expect_cpp),   SAMPLE(cs, k_expect_cs),
+    SAMPLE(java, k_expect_java), SAMPLE(js, k_expect_js),     SAMPLE(ts, k_expect_ts),
+    SAMPLE(py, k_expect_py),     SAMPLE(go, k_expect_go),     SAMPLE(rust, k_expect_rust),
+    SAMPLE(ruby, k_expect_ruby), SAMPLE(php, k_expect_php),   SAMPLE(swift, k_expect_swift),
+    SAMPLE(kotlin, k_expect_kotlin), SAMPLE(scala, k_expect_scala), SAMPLE(dart, k_expect_dart),
+    SAMPLE(objc, k_expect_objc), SAMPLE(shell, k_expect_shell), SAMPLE(ps, k_expect_ps),
+    SAMPLE(sql, k_expect_sql),   SAMPLE(html, k_expect_html), SAMPLE(css, k_expect_css),
+    SAMPLE(xml, k_expect_xml),   SAMPLE(json, k_expect_json), SAMPLE(yaml, k_expect_yaml),
+    SAMPLE(toml, k_expect_toml), SAMPLE(lua, k_expect_lua),   SAMPLE(perl, k_expect_perl),
+    SAMPLE(r, k_expect_r),       SAMPLE(hs, k_expect_hs),     SAMPLE(md, k_expect_md)};
+
+/* TC-CODE-001: the thirty core languages colour their snippets with the
+ * expected lexical classes. Each span stream tiles the whole text; the layout
+ * splits a labelled fence into syntax runs, each resolving to its theme token,
+ * while an unlabelled fence stays one plain run; switching theme changes ink
+ * only - the geometry (line widths, block height) is identical. */
+static void case_code_core_languages(void) {
+    static const char k_markdown[] = "```c\n"
+                                     "int x = 1; // c\n"
+                                     "```\n";
+    size_t i, j;
+    int count = (int)(sizeof k_samples / sizeof k_samples[0]);
+
+    YAMD_CHECK_INT(count, 30);
+    for (i = 0; i < (size_t)count; i++) {
+        const code_sample *s = &k_samples[i];
+        const yamd_syntax_definition *def = code_lang(s->lang);
+        YAMD_CHECK(def != NULL);
+        if (!def) { yamd_test_note("missing language %s", s->lang); continue; }
+        if (!code_check_cover(def, s->text)) yamd_test_note("cover failed: %s", s->lang);
+        YAMD_CHECK(code_check_cover(def, s->text));
+        for (j = 0; j < (size_t)s->expect_count; j++) {
+            const code_expect *e = &s->expect[j];
+            const char *hit = strstr(s->text, e->needle);
+            size_t start = 0, len = 0;
+            yamd_syntax_kind kind = YAMD_SYNTAX_TEXT;
+            YAMD_CHECK(hit != NULL);
+            if (!hit) continue;
+            YAMD_CHECK(code_kind_at(def, s->text, (size_t)(hit - s->text), &start, &len, &kind));
+            if (!e->exact) continue;
+            YAMD_CHECK_INT(kind, e->kind);
+            YAMD_CHECK_INT(start, (size_t)(hit - s->text));
+            YAMD_CHECK_INT(len, strlen(e->needle));
+        }
+    }
+
+    /* Labelled fence: every run carries its syntax class and the theme resolves
+     * it to the matching token; the text still tiles the line. */
+    {
+        yamd_box *colored = code_layout(k_markdown, 1);
+        yamd_box *plain = code_layout(k_markdown, 0);
+        const yamd_box *block, *line, *run, *pblock, *pline;
+        const yamd_box *kw_run = NULL, *num_run = NULL, *comment_run = NULL;
+        const yamd_box *text_run = NULL;
+        yamd_theme light, dark;
+        yamd_rgba kw_light, kw_dark;
+        int runs = 0;
+        double run_ink = 0.0;
+
+        YAMD_CHECK(colored != NULL && plain != NULL);
+        if (colored && plain) {
+            block = code_nth(colored, 0);
+            line = block ? block->first_child : NULL;
+            pblock = code_nth(plain, 0);
+            pline = pblock ? pblock->first_child : NULL;
+            YAMD_CHECK(block != NULL && line != NULL && pblock != NULL && pline != NULL);
+            YAMD_CHECK(block->role == YAMD_BOX_ROLE_CODE && pblock->role == YAMD_BOX_ROLE_CODE);
+            YAMD_CHECK_INT((int)code_count_type(line, YAMD_BOX_RUN) >= 4, 1);
+            {
+                const yamd_box *prev_code = NULL;
+                double last_end = 0.0;
+                for (run = line ? line->first_child : NULL; run; run = run->next) {
+                    if (run->type != YAMD_BOX_RUN) continue;
+                    runs++;
+                    /* The label is the first run; code runs tile the code column
+                     * without gaps or overlap. */
+                    if (run == (line ? line->first_child : NULL)) continue;
+                    if (prev_code) YAMD_CHECK_NEAR(run->x, prev_code->x + prev_code->w, 0.001);
+                    prev_code = run;
+                    last_end = run->x + run->w;
+                    if (run->text && strcmp(run->text, "int") == 0) kw_run = run;
+                    if (run->text && strcmp(run->text, "1") == 0) num_run = run;
+                    if (run->text && strcmp(run->text, "// c") == 0) comment_run = run;
+                    if (run->text && strstr(run->text, "x") != NULL) text_run = run;
+                    run_ink += run->w;
+                }
+                if (line && prev_code) YAMD_CHECK_NEAR(last_end, line->w, 0.001);
+            }
+            YAMD_CHECK(runs >= 4);
+            YAMD_CHECK(kw_run != NULL && num_run != NULL && comment_run != NULL);
+            YAMD_CHECK(text_run != NULL && text_run->syntax == YAMD_SYNTAX_TEXT);
+            if (kw_run) YAMD_CHECK_INT(kw_run->syntax, YAMD_SYNTAX_KEYWORD);
+            if (num_run) YAMD_CHECK_INT(num_run->syntax, YAMD_SYNTAX_NUMBER);
+            if (comment_run) YAMD_CHECK_INT(comment_run->syntax, YAMD_SYNTAX_COMMENT);
+            /* The runs end where the plain line ended, and the two layouts have
+             * the same line width and block height: colour is not geometry. */
+            if (line && pline) {
+                YAMD_CHECK_NEAR(line->w, pline->w, 0.001);
+                YAMD_CHECK_NEAR(block->h, pblock->h, 0.001);
+                YAMD_CHECK_NEAR(line->w, ((const yamd_box *)pline->last_child)->x +
+                                              ((const yamd_box *)pline->last_child)->w,
+                                0.001);
+            }
+            (void)run_ink;
+
+            yamd_theme_init(&light, YAMD_THEME_LIGHT);
+            yamd_theme_init(&dark, YAMD_THEME_DARK);
+            if (kw_run) {
+                kw_light = yamd_theme_foreground(&light, kw_run, YAMD_PLACE_CODE);
+                kw_dark = yamd_theme_foreground(&dark, kw_run, YAMD_PLACE_CODE);
+                YAMD_CHECK_MEM(&kw_light, &light.token[YAMD_THEME_CODE_KEYWORD],
+                               sizeof kw_light);
+                YAMD_CHECK_MEM(&kw_dark, &dark.token[YAMD_THEME_CODE_KEYWORD], sizeof kw_dark);
+                YAMD_CHECK(kw_light.r != kw_dark.r || kw_light.g != kw_dark.g ||
+                           kw_light.b != kw_dark.b);
+            }
+            if (text_run) {
+                yamd_rgba ink = yamd_theme_foreground(&light, text_run, YAMD_PLACE_CODE);
+                YAMD_CHECK_MEM(&ink, &light.token[YAMD_THEME_CODE_TEXT], sizeof ink);
+            }
+        }
+        yamd_box_free(colored);
+        yamd_box_free(plain);
+    }
+
+    /* Unlabelled fence stays one plain run per line (the old path is untouched). */
+    {
+        yamd_box *box = code_layout("```\nx = 1 // y\n```\n", 1);
+        const yamd_box *block = code_nth(box, 0);
+        const yamd_box *line = block ? block->first_child : NULL;
+        YAMD_CHECK(line != NULL);
+        if (line) {
+            YAMD_CHECK_INT((int)code_count_type(line, YAMD_BOX_RUN), 2); /* label + text */
+            YAMD_CHECK_INT(code_nth(line, 1)->syntax, YAMD_SYNTAX_TEXT);
+        }
+        yamd_box_free(box);
+    }
+}
+
+/* TC-CODE-002: a user grammar loaded from the configuration format highlights
+ * a custom language; `extends` inherits the base language's rules and can add
+ * its own words; aliases are case-insensitive; a grammar file and a directory
+ * of `*.lang` files register the same way; clearing removes only user
+ * definitions. */
+static void case_code_custom_syntax(void) {
+    static const char k_grammar[] =
+        "# a tiny demo language built on C's comments\n"
+        "name: mylang\n"
+        "alias: ml, my-lang\n"
+        "extends: c\n"
+        "keyword: shazam let fn\n"
+        "literal: yes no\n"
+        "line_comment: ;;\n";
+    static const char k_source[] =
+        "shazam let x = yes; // old\n"
+        "fn add(a) { /* block */ return a + 1;; tail\n";
+    const yamd_syntax_definition *def;
+    const yamd_syntax_definition *by_alias;
+    yamd_syntax_tokens tokens;
+    size_t pos;
+    char dir[512], path[600];
+    FILE *f;
+    int rescanned = 0;
+    yamd_syntax_session *session;
+
+    yamd_syntax_clear_user();
+    def = yamd_syntax_define(k_grammar, strlen(k_grammar));
+    YAMD_CHECK(def != NULL);
+    if (!def) return;
+    YAMD_CHECK_STR(yamd_syntax_name(def), "mylang");
+    by_alias = yamd_syntax_lookup("MY-LANG", 7);
+    YAMD_CHECK(by_alias == def);
+    YAMD_CHECK(yamd_syntax_lookup("ml", 2) == def);
+    YAMD_CHECK(yamd_syntax_lookup("MyLang", 6) == def);
+
+    YAMD_CHECK(code_check_cover(def, k_source));
+    YAMD_CHECK(code_kind_at(def, k_source, 0, &pos, NULL, NULL) != 0);
+    {
+        size_t start = 0, len = 0;
+        yamd_syntax_kind kind = YAMD_SYNTAX_TEXT;
+        /* its own keyword and the inherited C keyword both colour */
+        YAMD_CHECK(code_kind_at(def, k_source, 0, &start, &len, &kind));
+        YAMD_CHECK_INT(start, 0);
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_KEYWORD);
+        pos = (size_t)(strstr(k_source, "let") - k_source);
+        YAMD_CHECK(code_kind_at(def, k_source, pos, &start, &len, &kind));
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_KEYWORD);
+        pos = (size_t)(strstr(k_source, "return") - k_source);
+        YAMD_CHECK(code_kind_at(def, k_source, pos, &start, &len, &kind));
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_KEYWORD);
+        pos = (size_t)(strstr(k_source, "yes") - k_source);
+        YAMD_CHECK(code_kind_at(def, k_source, pos, &start, &len, &kind));
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_LITERAL);
+        pos = (size_t)(strstr(k_source, ";; tail") - k_source);
+        YAMD_CHECK(code_kind_at(def, k_source, pos, &start, &len, &kind));
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_COMMENT);
+        /* the inherited block comment still closes before `return` */
+        pos = (size_t)(strstr(k_source, "/* block */") - k_source);
+        YAMD_CHECK(code_kind_at(def, k_source, pos, &start, &len, &kind));
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_COMMENT);
+        YAMD_CHECK_INT(start, pos);
+        YAMD_CHECK_INT(len, strlen("/* block */"));
+    }
+    /* Extending C keeps C's `//` marker beside the grammar's own `;;`. */
+    {
+        size_t start = 0, len = 0;
+        yamd_syntax_kind kind = YAMD_SYNTAX_TEXT;
+        pos = (size_t)(strstr(k_source, "// old") - k_source);
+        YAMD_CHECK(code_kind_at(def, k_source, pos, &start, &len, &kind));
+        YAMD_CHECK_INT(kind, YAMD_SYNTAX_COMMENT);
+        YAMD_CHECK_INT(start, pos);
+    }
+    yamd_syntax_tokens_init(&tokens);
+    YAMD_CHECK_INT(yamd_syntax_highlight(def, k_source, strlen(k_source), &tokens), 0);
+    YAMD_CHECK(tokens.count > 0);
+    yamd_syntax_tokens_free(&tokens);
+
+    /* Grammar file and directory loading use the same definition path. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/mylang.lang", dir);
+    f = fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (f) {
+        fwrite(k_grammar, 1, strlen(k_grammar), f);
+        fclose(f);
+    }
+    yamd_syntax_clear_user();
+    YAMD_CHECK(yamd_syntax_lookup("mylang", 6) == NULL);
+    YAMD_CHECK(yamd_syntax_load_file(path) != NULL);
+    YAMD_CHECK(yamd_syntax_lookup("mylang", 6) != NULL);
+    yamd_syntax_clear_user();
+    YAMD_CHECK(yamd_syntax_load_dir(dir) >= 1);
+    YAMD_CHECK(yamd_syntax_lookup("mylang", 6) != NULL);
+    yamd_test_temp_cleanup(dir);
+    yamd_syntax_clear_user();
+    YAMD_CHECK(yamd_syntax_lookup("mylang", 6) == NULL);
+    /* Built-ins survive clearing. */
+    YAMD_CHECK(code_lang("c") != NULL);
+
+    /* A malformed definition is refused and leaves no lookup behind. */
+    {
+        static const char k_bad[] = "alias: nameless\nkeyword: x\n";
+        YAMD_CHECK(yamd_syntax_define(k_bad, strlen(k_bad)) == NULL);
+        YAMD_CHECK(yamd_syntax_lookup("nameless", 8) == NULL);
+    }
+
+    /* The incremental session uses the same engine on the custom grammar. */
+    def = yamd_syntax_define(k_grammar, strlen(k_grammar));
+    YAMD_CHECK(def != NULL);
+    session = def ? yamd_syntax_session_new(def) : NULL;
+    YAMD_CHECK(session != NULL);
+    if (session) {
+        YAMD_CHECK_INT(yamd_syntax_session_set_text(session, k_source, strlen(k_source)), 0);
+        YAMD_CHECK_INT(yamd_syntax_session_update(session, k_source, strlen(k_source), 0,
+                                                  &rescanned), 0);
+        YAMD_CHECK_INT(rescanned, 1);
+        yamd_syntax_session_free(session);
+    }
+    yamd_syntax_clear_user();
+}
+
+/* TC-CODE-003: every language and alias Typora lists resolves, case-insensitively
+ * and with surrounding info-string words ignored; the built-in registry exposes
+ * at least that list; unknown names return NULL. */
+static const char *const k_typora_languages[] = {
+    "asp", "aspx", "c", "cpp", "c++", "csharp", "c#", "cs", "css", "coffeescript", "coffee",
+    "diff", "patch", "dockerfile", "docker", "elixir", "erlang", "fortran", "go", "golang",
+    "groovy", "haskell", "hs", "html", "htm", "http", "ini", "java", "javascript", "js", "jsx",
+    "json", "julia", "kotlin", "kt", "latex", "tex", "less", "lisp", "lua", "makefile", "make",
+    "markdown", "md", "gfm", "matlab", "nginx", "objective-c", "objc", "ocaml", "pascal", "perl",
+    "php", "powershell", "ps1", "properties", "python", "py", "r", "ruby", "rb", "rust", "rs",
+    "sass", "scss", "scala", "shell", "sh", "bash", "zsh", "sql", "mysql", "postgresql", "swift",
+    "toml", "text", "txt", "plaintext", "typescript", "ts", "tsx", "vb", "vbnet", "verilog",
+    "vhdl", "xml", "yaml", "yml", "zig", "dart", "solidity", "protobuf", "proto", "graphql",
+    "gql", "nginxconf", "gradle", "clojure", "scheme", "fsharp", "cobol", "prolog", "tcl",
+    "awk", "sed", "vim", "viml", "stylus", "pug", "jade", "handlebars", "hbs", "ejs", "vue",
+    "svelte", "matlab", "octave", "assembly", "asm", "nasm", "cuda", "glsl", "hlsl", "wgsl",
+    "sol", "cr", "crystal", "nim", "d", "ada", "delphi", "vbs", "vbscript", "jl", "elixir", "ex",
+    "cljs", "edn", "mli", "fsx", "cbl", "f90", "f95", "pp", "pas", "gawk", "mawk", "nginxconf",
+    "dockerfile", "mk", "cmake", "udiff", "restructuredtext", "rst", "asciidoc", "adoc", "org",
+    "csv", "tsv", "mermaid", "flow", "plantuml", "puml", "dot", "graphviz", "gql", "proto",
+    "systemverilog", "sv", "vhdl", "vhd", "pl", "pm"};
+
+static void case_code_language_list(void) {
+    size_t i, n = sizeof k_typora_languages / sizeof k_typora_languages[0];
+    int count = yamd_syntax_alias_count();
+    char buf[128];
+    int listed = 0;
+
+    for (i = 0; i < n; i++) {
+        const char *name = k_typora_languages[i];
+        const yamd_syntax_definition *def = yamd_syntax_lookup(name, strlen(name));
+        char upper[64];
+        size_t k, len = strlen(name);
+        YAMD_CHECK(def != NULL);
+        if (!def) continue;
+        /* The same name in upper case resolves to the same definition. */
+        if (len < sizeof upper) {
+            for (k = 0; k <= len; k++) {
+                char c = name[k];
+                upper[k] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+            }
+            YAMD_CHECK(yamd_syntax_lookup(upper, len) == def);
+        }
+    }
+
+    /* The registry's own name list: at least the ~125 Typora entries, every
+     * name resolves, and both listings cover the same languages. */
+    YAMD_CHECK(count >= 125);
+    for (i = 0; i < (size_t)count; i++) {
+        const yamd_syntax_definition *def;
+        YAMD_CHECK_INT(yamd_syntax_alias((int)i, buf, sizeof buf), 1);
+        def = yamd_syntax_lookup(buf, strlen(buf));
+        YAMD_CHECK(def != NULL);
+        if (def) listed++;
+    }
+    YAMD_CHECK_INT(listed, count);
+    for (i = 0; i < (size_t)yamd_syntax_language_count(); i++) {
+        const yamd_syntax_definition *def = yamd_syntax_language((int)i);
+        YAMD_CHECK(def != NULL);
+        if (def) YAMD_CHECK(yamd_syntax_lookup(yamd_syntax_name(def),
+                                               strlen(yamd_syntax_name(def))) != NULL);
+    }
+
+    /* Info-string forms: first word only, leading lang- prefix stripped,
+     * unknown and empty names refused. */
+    YAMD_CHECK(yamd_syntax_lookup("python title=demo", 18) == code_lang("py"));
+    YAMD_CHECK(yamd_syntax_lookup("  Python  ", 10) == code_lang("python"));
+    YAMD_CHECK(yamd_syntax_lookup("lang-js", 7) == code_lang("javascript"));
+    YAMD_CHECK(yamd_syntax_lookup("not-a-language", 14) == NULL);
+    YAMD_CHECK(yamd_syntax_lookup("", 0) == NULL);
+    YAMD_CHECK(yamd_syntax_lookup(NULL, 3) == NULL);
+
+    /* Every one of the thirty core languages has its canonical name and is not
+     * the plain-text language. */
+    for (i = 0; i < sizeof k_samples / sizeof k_samples[0]; i++) {
+        const yamd_syntax_definition *def = code_lang(k_samples[i].lang);
+        YAMD_CHECK(def != NULL);
+        if (def) YAMD_CHECK_INT(yamd_syntax_is_plain(def), 0);
+    }
+    YAMD_CHECK_INT(yamd_syntax_is_plain(code_lang("text")), 1);
+}
+
+/* Writes the lines of a C document: 200 simple statements, unless `comment`
+ * is set, in which case lines 8..12 hold one block comment. */
+static void code_make_200(char *buf, size_t cap, int comment) {
+    size_t n = 0;
+    int i;
+    for (i = 0; i < 200; i++) {
+        if (comment) {
+            if (i == 8) n += (size_t)snprintf(buf + n, cap - n, "/* open\n");
+            else if (i == 12) n += (size_t)snprintf(buf + n, cap - n, "close */\n");
+            else if (i > 8 && i < 12) n += (size_t)snprintf(buf + n, cap - n, "inside %d\n", i);
+            else n += (size_t)snprintf(buf + n, cap - n, "int v%d = %d;\n", i, i);
+        } else {
+            n += (size_t)snprintf(buf + n, cap - n, "int v%d = %d;\n", i, i);
+        }
+    }
+}
+
+/* Replaces line `line` (0-based) in `text` with `replacement` and returns a
+ * fresh malloc'd copy; `*offset` receives the byte offset where the edit
+ * started. */
+static char *code_replace_line(const char *text, int line, const char *replacement,
+                               size_t *offset) {
+    size_t len = strlen(text), pos = 0, ls = 0, le = 0, le_end = 0;
+    int i = 0;
+    char *out;
+    while (pos < len) {
+        ls = pos;
+        while (pos < len && text[pos] != '\n' && text[pos] != '\r') pos++;
+        le = pos;
+        if (pos < len) {
+            if (text[pos] == '\r') {
+                pos++;
+                if (pos < len && text[pos] == '\n') pos++;
+            } else {
+                pos++;
+            }
+        }
+        le_end = pos;
+        if (i == line) break;
+        i++;
+    }
+    if (le_end == 0) le_end = le;
+    if (offset) *offset = ls;
+    out = (char *)malloc(len - (le_end - ls) + strlen(replacement) + 1);
+    if (!out) return NULL;
+    memcpy(out, text, ls);
+    memcpy(out + ls, replacement, strlen(replacement));
+    strcpy(out + ls + strlen(replacement), text + le_end);
+    return out;
+}
+
+/* The token stream of one line from a session, compacted to "kind:start:len"
+ * triples in a caller buffer, for comparing unchanged lines exactly. */
+static int code_line_digest(yamd_syntax_session *s, int line, char *out, size_t cap) {
+    int count = 0, i;
+    const yamd_syntax_span *sp = yamd_syntax_session_spans(s, line, &count);
+    size_t n = 0;
+    for (i = 0; i < count; i++) {
+        int w = snprintf(out + n, cap - n, "%d:%zu:%zu;", (int)sp[i].kind, sp[i].start, sp[i].len);
+        if (w < 0 || (size_t)w >= cap - n) return -1;
+        n += (size_t)w;
+    }
+    return (int)n;
+}
+
+static int code_sessions_equal(yamd_syntax_session *a, yamd_syntax_session *b) {
+    int lines = yamd_syntax_session_line_count(a);
+    int i;
+    if (lines != yamd_syntax_session_line_count(b)) return 0;
+    for (i = 0; i < lines; i++) {
+        int ca = 0, cb = 0;
+        const yamd_syntax_span *sa = yamd_syntax_session_spans(a, i, &ca);
+        const yamd_syntax_span *sb = yamd_syntax_session_spans(b, i, &cb);
+        if (ca != cb) return 0;
+        {
+            int k;
+            for (k = 0; k < ca; k++)
+                if (sa[k].start != sb[k].start || sa[k].len != sb[k].len ||
+                    sa[k].kind != sb[k].kind)
+                    return 0;
+        }
+    }
+    return 1;
+}
+
+/* TC-CODE-004: editing line 100 of a 200-line block re-scans one line, not the
+ * rest; opening a block comment re-scans only until the comment closes; the
+ * incremental result is token-for-token equal to a fresh full scan after every
+ * edit, and lines before the edit keep their cached spans. */
+static void case_code_incremental(void) {
+    const yamd_syntax_definition *def = code_lang("c");
+    yamd_syntax_session *inc, *fresh;
+    char base[8192], *edited, *edited2 = NULL;
+    size_t offset = 0;
+    int rescanned = -1, lines;
+    char before_0[2048], behind[2048], after_behind[2048];
+
+    YAMD_CHECK(def != NULL);
+    if (!def) return;
+    code_make_200(base, sizeof base, 0);
+    inc = yamd_syntax_session_new(def);
+    fresh = yamd_syntax_session_new(def);
+    YAMD_CHECK(inc != NULL && fresh != NULL);
+    if (!inc || !fresh) {
+        yamd_syntax_session_free(inc);
+        yamd_syntax_session_free(fresh);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(inc, base, strlen(base)), 0);
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, base, strlen(base)), 0);
+    lines = yamd_syntax_session_line_count(inc);
+    YAMD_CHECK_INT(lines, 200);
+    YAMD_CHECK_INT(yamd_syntax_session_last_scanned(inc), 200);
+    YAMD_CHECK(code_line_digest(inc, 0, before_0, sizeof before_0) > 0);
+    YAMD_CHECK(code_line_digest(inc, 100, behind, sizeof behind) > 0);
+
+    /* Edit line 99 (the 100th line): only that line is re-scanned. */
+    edited = code_replace_line(base, 99, "return 99;\n", &offset);
+    YAMD_CHECK(edited != NULL);
+    if (!edited) return;
+    YAMD_CHECK_INT(yamd_syntax_session_update(inc, edited, strlen(edited), 99, &rescanned), 0);
+    YAMD_CHECK_INT(rescanned, 1);
+    YAMD_CHECK_INT(yamd_syntax_session_last_scanned(inc), 1);
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, edited, strlen(edited)), 0);
+    YAMD_CHECK(code_sessions_equal(inc, fresh));
+    /* line 99 now starts with `return` (keyword) and holds 99 as a number */
+    {
+        int count = 0, k;
+        const yamd_syntax_span *sp = yamd_syntax_session_spans(inc, 99, &count);
+        const char *line_text = edited + offset;
+        int saw_return = 0, saw_num = 0;
+        for (k = 0; k < count; k++) {
+            if (sp[k].kind == YAMD_SYNTAX_KEYWORD && sp[k].len == 6 &&
+                strncmp(line_text + sp[k].start, "return", 6) == 0)
+                saw_return = 1;
+            if (sp[k].kind == YAMD_SYNTAX_NUMBER && sp[k].len == 2 &&
+                strncmp(line_text + sp[k].start, "99", 2) == 0)
+                saw_num = 1;
+        }
+        YAMD_CHECK(saw_return);
+        YAMD_CHECK(saw_num);
+    }
+    /* Earlier lines and lines after the edit kept their cached token stream. */
+    YAMD_CHECK(code_line_digest(inc, 0, after_behind, sizeof after_behind) > 0);
+    YAMD_CHECK_STR(after_behind, before_0);
+    YAMD_CHECK(code_line_digest(inc, 100, after_behind, sizeof after_behind) > 0);
+    YAMD_CHECK_STR(after_behind, behind);
+
+    /* A line edit inside a block comment: state at line end is unchanged, so
+     * only that line is scanned. */
+    code_make_200(base, sizeof base, 1);
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(inc, base, strlen(base)), 0);
+    YAMD_CHECK_INT(yamd_syntax_session_line_count(inc), 200);
+    edited = code_replace_line(base, 10, "inside changed\n", &offset);
+    YAMD_CHECK(edited != NULL);
+    if (edited) {
+        YAMD_CHECK_INT(yamd_syntax_session_update(inc, edited, strlen(edited), 10, &rescanned), 0);
+        YAMD_CHECK_INT(rescanned, 1);
+        YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, edited, strlen(edited)), 0);
+        YAMD_CHECK(code_sessions_equal(inc, fresh));
+        /* still one comment token over the edited line */
+        {
+            int count = 0;
+            const yamd_syntax_span *sp = yamd_syntax_session_spans(inc, 10, &count);
+            YAMD_CHECK_INT(count, 1);
+            if (count == 1) YAMD_CHECK_INT(sp[0].kind, YAMD_SYNTAX_COMMENT);
+        }
+        free(edited);
+    }
+    edited = NULL;
+
+    /* Removing the opener on line 8: scanning starts there and stops at line
+     * 12, where the closing "* /" ends in the same state the old comment block left
+     * the following lines in; lines 13..199 are not scanned. */
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(inc, base, strlen(base)), 0);
+    edited2 = code_replace_line(base, 8, "int opener = 8;\n", &offset);
+    YAMD_CHECK(edited2 != NULL);
+    if (edited2) {
+        YAMD_CHECK_INT(yamd_syntax_session_update(inc, edited2, strlen(edited2), 8,
+                                                  &rescanned), 0);
+        YAMD_CHECK_INT(rescanned, 5); /* lines 8,9,10,11,12 */
+        YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, edited2, strlen(edited2)), 0);
+        YAMD_CHECK(code_sessions_equal(inc, fresh));
+        /* line 9 `inside 9` is no longer a comment; line 13 after the old
+         * comment is still an ordinary statement. */
+        {
+            int count = 0, k, has_comment = 0;
+            const yamd_syntax_span *sp = yamd_syntax_session_spans(inc, 9, &count);
+            for (k = 0; k < count; k++)
+                if (sp[k].kind == YAMD_SYNTAX_COMMENT) has_comment = 1;
+            YAMD_CHECK_INT(has_comment, 0);
+        }
+    }
+
+    /* Inserting a line shifts the line numbers, so the session cannot stop on
+     * a matching state before the end: it re-scans from the insertion point
+     * through the last line, and the result still equals a fresh scan. */
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(inc, base, strlen(base)), 0);
+    {
+        size_t pos = (size_t)(strstr(base, "int v50") - base);
+        size_t len = strlen(base);
+        char *grown = (char *)malloc(len + 3);
+        YAMD_CHECK(grown != NULL);
+        if (grown) {
+            memcpy(grown, base, pos);
+            memcpy(grown + pos, "x\n", 2);
+            memcpy(grown + pos + 2, base + pos, len - pos + 1);
+            YAMD_CHECK_INT(yamd_syntax_session_update(inc, grown, len + 2, 50, &rescanned), 0);
+            YAMD_CHECK_INT(rescanned, 151); /* 201 - 50 */
+            YAMD_CHECK_INT(yamd_syntax_session_line_count(inc), 201);
+            YAMD_CHECK_INT(yamd_syntax_session_set_text(fresh, grown, len + 2), 0);
+            YAMD_CHECK(code_sessions_equal(inc, fresh));
+            /* line 50 is the inserted line; line 51 is the old line 50. */
+            {
+                int count = 0, k, saw_x = 0, saw_int = 0;
+                const yamd_syntax_span *sp = yamd_syntax_session_spans(inc, 50, &count);
+                for (k = 0; k < count; k++)
+                    if (sp[k].kind == YAMD_SYNTAX_TEXT && sp[k].len == 1) saw_x++;
+                YAMD_CHECK(saw_x >= 1);
+                sp = yamd_syntax_session_spans(inc, 51, &count);
+                for (k = 0; k < count; k++)
+                    if (sp[k].kind == YAMD_SYNTAX_KEYWORD && sp[k].len == 3) saw_int++;
+                YAMD_CHECK(saw_int == 1);
+            }
+            free(grown);
+        }
+    }
+
+    /* A plain `int v` edit on the very first line re-scans just that line. */
+    YAMD_CHECK_INT(yamd_syntax_session_set_text(inc, base, strlen(base)), 0);
+    edited = code_replace_line(base, 0, "long v0 = 0;\n", &offset);
+    YAMD_CHECK(edited != NULL);
+    if (edited) {
+        YAMD_CHECK_INT(yamd_syntax_session_update(inc, edited, strlen(edited), 0, &rescanned), 0);
+        YAMD_CHECK_INT(rescanned, 1);
+        free(edited);
+    }
+    free(edited2);
+    yamd_syntax_session_free(inc);
+    yamd_syntax_session_free(fresh);
+}
+
+/* Builds the 5000-line C code block (`int vN = N;`, comment lines every 100). */
+static char *code_make_5000(size_t *out_len) {
+    const int n = 5000;
+    size_t cap = (size_t)n * 32 + 64;
+    char *buf = (char *)malloc(cap);
+    size_t len = 0;
+    int i;
+    if (!buf) return NULL;
+    for (i = 0; i < n; i++) {
+        if (i % 500 == 0) len += (size_t)snprintf(buf + len, cap - len, "// line %d\n", i);
+        else len += (size_t)snprintf(buf + len, cap - len, "int v%d = %d;\n", i, i);
+    }
+    *out_len = len;
+    return buf;
+}
+
+/* TC-CODE-005: a 5000-line code block can be laid out plain before any colour
+ * is applied (the text a reader sees immediately), the highlight of all 5000
+ * lines produces the right tokens within 50 ms, and switching highlighting on
+ * keeps every line's geometry identical while adding the coloured runs. */
+static void case_code_highlight_performance(void) {
+    const yamd_syntax_definition *def = code_lang("c");
+    size_t code_len = 0, markdown_len, i;
+    char *code = code_make_5000(&code_len);
+    char *markdown;
+    double ms = -1.0;
+    yamd_syntax_tokens tokens;
+    yamd_box *plain = NULL, *colored = NULL;
+    const yamd_box *pblock, *cblock;
+    int rc;
+
+    YAMD_CHECK(def != NULL);
+    YAMD_CHECK(code != NULL);
+    if (!def || !code) {
+        free(code);
+        return;
+    }
+    markdown = (char *)malloc(code_len + 32);
+    YAMD_CHECK(markdown != NULL);
+    if (!markdown) {
+        free(code);
+        return;
+    }
+    markdown_len = (size_t)snprintf(markdown, code_len + 32, "```c\n%s```\n", code);
+    YAMD_CHECK(markdown_len > code_len);
+
+    /* Plain first: 5000 lines of text with no syntax runs, no highlight wait. */
+    plain = code_layout(markdown, 0);
+    YAMD_CHECK(plain != NULL);
+    pblock = code_nth(plain, 0);
+    YAMD_CHECK(pblock != NULL);
+    if (pblock) {
+        YAMD_CHECK(pblock->role == YAMD_BOX_ROLE_CODE);
+        YAMD_CHECK_INT((long long)code_count_type(pblock, YAMD_BOX_LINE), 5000);
+        {
+            const yamd_box *first = pblock->first_child;
+            const yamd_box *last = first;
+            while (last && last->next) last = last->next;
+            YAMD_CHECK(first != NULL && last != NULL);
+            if (first) {
+                const yamd_box *text = code_nth(first, 1);
+                YAMD_CHECK(text != NULL && text->syntax == YAMD_SYNTAX_TEXT);
+                YAMD_CHECK(text != NULL && strcmp(text->text, "// line 0") == 0);
+            }
+            if (last) {
+                const yamd_box *text = code_nth(last, 1);
+                YAMD_CHECK(text != NULL && text->syntax == YAMD_SYNTAX_TEXT);
+                YAMD_CHECK(text != NULL && strcmp(text->text, "int v4999 = 4999;") == 0);
+            }
+        }
+    }
+
+    /* The full highlight of the 5000-line text. */
+    yamd_syntax_tokens_init(&tokens);
+    ms = yamd_clock_system();
+    rc = yamd_syntax_highlight(def, code, code_len, &tokens);
+    ms = (yamd_clock_system() - ms) * 1000.0;
+    YAMD_CHECK_INT(rc, 0);
+    YAMD_CHECK(tokens.count > 15000);
+    /* token stream covers the text and starts with a comment, includes keywords
+     * and numbers. */
+    {
+        int saw_kw = 0, saw_num = 0, saw_comment = 0;
+        size_t at = 0;
+        for (i = 0; i < (size_t)tokens.count; i++) {
+            if (tokens.items[i].start != at) break;
+            at += tokens.items[i].len;
+            if (tokens.items[i].kind == YAMD_SYNTAX_KEYWORD) saw_kw++;
+            if (tokens.items[i].kind == YAMD_SYNTAX_NUMBER) saw_num++;
+            if (tokens.items[i].kind == YAMD_SYNTAX_COMMENT) saw_comment++;
+        }
+        YAMD_CHECK_INT(at, code_len);
+        YAMD_CHECK(saw_kw > 4000);
+        YAMD_CHECK(saw_num > 4000);
+        YAMD_CHECK(saw_comment > 5);
+    }
+    yamd_test_note("5000-line C highlight: %.2f ms, %d spans (budget 50 ms)", ms, tokens.count);
+#if defined(__SANITIZE_ADDRESS__)
+    yamd_test_note("sanitizer build: the highlight time above is measured, not judged");
+#else
+    {
+        const char *timing = getenv("YAMD_TEST_TIMING");
+        int judge = !(timing && strcmp(timing, "0") == 0);
+        if (judge) {
+            YAMD_CHECK(ms <= 50.0);
+        } else {
+            yamd_test_note("shared-runner timing: the highlight time above is measured, not judged");
+        }
+    }
+#endif
+    yamd_syntax_tokens_free(&tokens);
+
+    /* Highlighted layout: same lines and widths as the plain one, now split
+     * into coloured runs (the first line is a comment, the second a keyword). */
+    colored = code_layout(markdown, 1);
+    YAMD_CHECK(colored != NULL);
+    cblock = code_nth(colored, 0);
+    YAMD_CHECK(cblock != NULL);
+    if (pblock && cblock) {
+        const yamd_box *pl = pblock->first_child, *cl = cblock->first_child;
+        YAMD_CHECK_NEAR(cblock->w, pblock->w, 0.001);
+        YAMD_CHECK_NEAR(cblock->h, pblock->h, 0.001);
+        YAMD_CHECK_INT((long long)code_count_type(cblock, YAMD_BOX_LINE), 5000);
+        /* Compare the geometry of every line and the first/last line's runs. */
+        while (pl && cl) {
+            if (pl->w != cl->w || pl->h != cl->h) {
+                YAMD_CHECK(0);
+                break;
+            }
+            pl = pl->next;
+            cl = cl->next;
+        }
+        {
+            const yamd_box *first = pblock->first_child;
+            const yamd_box *second = first ? first->next : NULL;
+            const yamd_box *first_color = cblock->first_child;
+            const yamd_box *second_color = first_color ? first_color->next : NULL;
+            const yamd_box *r;
+            int saw_comment = 0, saw_kw = 0;
+            if (first && first_color) YAMD_CHECK_NEAR(first_color->w, first->w, 0.001);
+            for (r = first_color ? first_color->first_child : NULL; r; r = r->next)
+                if (r->syntax == YAMD_SYNTAX_COMMENT) saw_comment = 1;
+            for (r = second_color ? second_color->first_child : NULL; r; r = r->next)
+                if (r->syntax == YAMD_SYNTAX_KEYWORD) saw_kw = 1;
+            YAMD_CHECK(saw_comment);
+            YAMD_CHECK(saw_kw);
+            (void)second;
+        }
+    }
+    yamd_box_free(plain);
+    yamd_box_free(colored);
+    free(markdown);
+    free(code);
+}
+
+static const yamd_test_case k_cases[] = {
+    { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
+      case_code_core_languages },
+    { "TC-CODE-002", "自定义语法：从定义与 grammars 目录加载后高亮、extends 继承、别名不区分大小写", 1,
+      case_code_custom_syntax },
+    { "TC-CODE-003", "语言清单：Typora 列出的语言与别名全部识别，大小写与附加信息不敏感", 1,
+      case_code_language_list },
+    { "TC-CODE-004", "增量高亮：修改第 100 行只重扫该行，注释状态恢复即停，与全量结果一致", 1,
+      case_code_incremental },
+    { "TC-CODE-005", "高亮性能：5000 行代码块先显示纯文本、完整高亮不超过 50 毫秒、几何不变", 6,
+      case_code_highlight_performance }
+};
+
+const yamd_test_suite yamd_suite_code = { "code", k_cases,
+                                          (int)(sizeof k_cases / sizeof k_cases[0]) };

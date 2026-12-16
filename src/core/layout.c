@@ -1,4 +1,5 @@
 #include "core/layout.h"
+#include "core/syntax.h"
 
 #include "core/font.h"
 #include "core/grapheme.h"
@@ -21,6 +22,7 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->image_label_fallback = 0;
     options->expand_caret = 0;
     options->expand_show = 0;
+    options->highlight_code = 1;
 }
 
 /* ---------------------------------------------------------------------------
@@ -771,9 +773,15 @@ static int lay_code_span(const char *s, size_t len, size_t *cursor, size_t *end)
 
 /* One source line: the number right-aligned in the gutter, the text in the
  * column after it, both monospace. The line is as wide as its text, whatever
- * the available width is - code does not wrap, the viewport scrolls. */
+ * the available width is - code does not wrap, the viewport scrolls.
+ *
+ * When the block names a known language the text is split into one run per
+ * lexical span, each carrying its kind for the theme; the runs still tile the
+ * line's bytes, so a caret offset maps to exactly one run as before. Without a
+ * language the line stays the one plain run it always was. */
 static yamd_box *lay_code_line(const char *text, size_t len, int number, double gutter,
                                double code_x, size_t src_start,
+                               const yamd_syntax_definition *lang, yamd_syntax_state *syn_state,
                                const yamd_layout_options *options) {
     double size = options->font_size;
     yamd_font_metrics vertical = yamd_font_vertical(options->fonts, size);
@@ -791,17 +799,72 @@ static yamd_box *lay_code_line(const char *text, size_t len, int number, double 
      * exactly the line's bytes, which is what a caret in a code block needs. */
     label = lay_run(digits, strlen(digits), YAMD_FONT_MONO,
                     LAY_CODE_INSET + gutter - label_w, label_w, leading / 2.0, 0, 0, options);
-    run = lay_run(text, len, YAMD_FONT_MONO, code_x, text_w, leading / 2.0, src_start,
-                  src_start + len, options);
-    if (!label || !run) {
-        yamd_box_free(label);
-        yamd_box_free(run);
+    if (!label) {
         yamd_box_free(line);
         return NULL;
     }
     line->h = options->line_height * size;
     line->baseline = leading / 2.0 + vertical.ascent;
     line->w = code_x + text_w;
+
+    if (lang && !yamd_syntax_is_plain(lang) && syn_state) {
+        yamd_syntax_tokens tokens;
+        int k, rc;
+        yamd_syntax_tokens_init(&tokens);
+        rc = yamd_syntax_scan_line(lang, text, len, syn_state, &tokens);
+        if (rc != 0) {
+            yamd_syntax_tokens_free(&tokens);
+            yamd_box_free(label);
+            yamd_box_free(line);
+            return NULL;
+        }
+        if (tokens.count == 0) {
+            /* An empty line is still one zero-width run at the code column, so
+             * a caret on it has a box to land on. */
+            run = lay_run(text, len, YAMD_FONT_MONO, code_x, 0.0, leading / 2.0, src_start,
+                          src_start, options);
+            if (!run) {
+                yamd_syntax_tokens_free(&tokens);
+                yamd_box_free(label);
+                yamd_box_free(line);
+                return NULL;
+            }
+            yamd_box_append(line, label);
+            yamd_box_append(line, run);
+            yamd_syntax_tokens_free(&tokens);
+            return line;
+        }
+        yamd_box_append(line, label);
+        label = NULL;
+        {
+            double x = code_x;
+            for (k = 0; k < tokens.count; k++) {
+                const yamd_syntax_span *sp = &tokens.items[k];
+                double w = yamd_font_advance(options->fonts, text + sp->start, sp->len,
+                                             YAMD_FONT_MONO, size);
+                run = lay_run(text + sp->start, sp->len, YAMD_FONT_MONO, x, w, leading / 2.0,
+                              src_start + sp->start, src_start + sp->start + sp->len, options);
+                if (!run) {
+                    yamd_syntax_tokens_free(&tokens);
+                    yamd_box_free(line);
+                    return NULL;
+                }
+                run->syntax = sp->kind;
+                yamd_box_append(line, run);
+                x += w;
+            }
+        }
+        yamd_syntax_tokens_free(&tokens);
+        return line;
+    }
+
+    run = lay_run(text, len, YAMD_FONT_MONO, code_x, text_w, leading / 2.0, src_start,
+                  src_start + len, options);
+    if (!run) {
+        yamd_box_free(label);
+        yamd_box_free(line);
+        return NULL;
+    }
     yamd_box_append(line, label);
     yamd_box_append(line, run);
     return line;
@@ -825,6 +888,13 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     size_t content;
     yamd_box *block, *line;
     int number = 0;
+    const yamd_syntax_definition *lang = NULL;
+    yamd_syntax_state syn_state;
+
+    yamd_syntax_state_init(&syn_state);
+    if (ctx->options->highlight_code && node->info && node->info_len)
+        lang = yamd_syntax_lookup(node->info, node->info_len);
+    if (lang && yamd_syntax_is_plain(lang)) lang = NULL;
 
     while (lay_code_span(s, len, &cursor, &end)) lines++;
     for (k = lines; k >= 10; k /= 10) digits++;
@@ -844,7 +914,7 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
         size_t start = cursor; /* lay_code_span moves the cursor past the line */
         if (!lay_code_span(s, len, &cursor, &end)) break;
         line = lay_code_line(s + start, end - start, ++number, gutter, code_x,
-                             content + start, ctx->options);
+                             content + start, lang, &syn_state, ctx->options);
         if (!line) goto fail;
         line->x = 0.0;
         line->y = y;

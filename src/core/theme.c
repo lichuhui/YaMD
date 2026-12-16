@@ -26,6 +26,12 @@ static const yamd_rgba k_light[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_HEADING */ {31, 35, 40, 255},
     /* YAMD_THEME_LINK */ {9, 105, 218, 255},
     /* YAMD_THEME_CODE_TEXT */ {36, 41, 47, 255},
+    /* YAMD_THEME_CODE_COMMENT */ {87, 96, 106, 255},
+    /* YAMD_THEME_CODE_KEYWORD */ {207, 34, 46, 255},
+    /* YAMD_THEME_CODE_STRING */ {10, 48, 105, 255},
+    /* YAMD_THEME_CODE_NUMBER */ {5, 80, 174, 255},
+    /* YAMD_THEME_CODE_LITERAL */ {130, 80, 223, 255},
+    /* YAMD_THEME_CODE_TYPE */ {149, 56, 0, 255},
     /* YAMD_THEME_QUOTE_BAR */ {208, 215, 222, 255},
     /* YAMD_THEME_RULE */ {208, 215, 222, 255},
     /* YAMD_THEME_TABLE_BORDER */ {208, 215, 222, 255}
@@ -43,6 +49,12 @@ static const yamd_rgba k_dark[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_HEADING */ {240, 246, 252, 255},
     /* YAMD_THEME_LINK */ {88, 166, 255, 255},
     /* YAMD_THEME_CODE_TEXT */ {201, 209, 217, 255},
+    /* YAMD_THEME_CODE_COMMENT */ {139, 148, 158, 255},
+    /* YAMD_THEME_CODE_KEYWORD */ {255, 123, 114, 255},
+    /* YAMD_THEME_CODE_STRING */ {165, 214, 255, 255},
+    /* YAMD_THEME_CODE_NUMBER */ {121, 192, 255, 255},
+    /* YAMD_THEME_CODE_LITERAL */ {210, 168, 255, 255},
+    /* YAMD_THEME_CODE_TYPE */ {255, 166, 87, 255},
     /* YAMD_THEME_QUOTE_BAR */ {48, 54, 61, 255},
     /* YAMD_THEME_RULE */ {48, 54, 61, 255},
     /* YAMD_THEME_TABLE_BORDER */ {48, 54, 61, 255}
@@ -74,6 +86,12 @@ const char *yamd_theme_token_name(yamd_theme_token token) {
     case YAMD_THEME_HEADING: return "heading";
     case YAMD_THEME_LINK: return "link";
     case YAMD_THEME_CODE_TEXT: return "code-text";
+    case YAMD_THEME_CODE_COMMENT: return "code-comment";
+    case YAMD_THEME_CODE_KEYWORD: return "code-keyword";
+    case YAMD_THEME_CODE_STRING: return "code-string";
+    case YAMD_THEME_CODE_NUMBER: return "code-number";
+    case YAMD_THEME_CODE_LITERAL: return "code-literal";
+    case YAMD_THEME_CODE_TYPE: return "code-type";
     case YAMD_THEME_QUOTE_BAR: return "quote-bar";
     case YAMD_THEME_RULE: return "rule";
     case YAMD_THEME_TABLE_BORDER: return "table-border";
@@ -104,6 +122,17 @@ yamd_rgba yamd_theme_foreground(const yamd_theme *theme, const yamd_box *box,
      * source the reader is editing, not the document's own text. */
     if (box && (box->style & YAMD_FONT_MARK)) return theme->token[YAMD_THEME_TEXT_MUTED];
     if (box && (box->style & YAMD_FONT_LINK)) return theme->token[YAMD_THEME_LINK];
+    if (box && box->syntax != YAMD_SYNTAX_TEXT) {
+        switch (box->syntax) {
+        case YAMD_SYNTAX_COMMENT: return theme->token[YAMD_THEME_CODE_COMMENT];
+        case YAMD_SYNTAX_KEYWORD: return theme->token[YAMD_THEME_CODE_KEYWORD];
+        case YAMD_SYNTAX_STRING: return theme->token[YAMD_THEME_CODE_STRING];
+        case YAMD_SYNTAX_NUMBER: return theme->token[YAMD_THEME_CODE_NUMBER];
+        case YAMD_SYNTAX_LITERAL: return theme->token[YAMD_THEME_CODE_LITERAL];
+        case YAMD_SYNTAX_TYPE: return theme->token[YAMD_THEME_CODE_TYPE];
+        default: break;
+        }
+    }
     if (box && (box->style & YAMD_FONT_MONO)) return theme->token[YAMD_THEME_CODE_TEXT];
     if (place == YAMD_PLACE_CODE) return theme->token[YAMD_THEME_CODE_TEXT];
     if (box && box->role == YAMD_BOX_ROLE_HEADING) return theme->token[YAMD_THEME_HEADING];
