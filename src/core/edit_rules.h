@@ -61,4 +61,13 @@ int yamd_edit_toggle_task(yamd_doc *doc, size_t marker_start);
  * transaction. Returns 1 when the document changed. */
 int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols);
 
+/* Sets the info string of the top-level fenced code block at `block_index`
+ * (FR-CODE-001): trims surrounding spaces/tabs, rejects line breaks and a
+ * backtick inside a backtick fence, and replaces the whole info part of the
+ * opening fence line with " <language>" (or nothing for an empty language).
+ * One undo transaction; returns 1 when the document changed, 0 when the block
+ * is not a top-level fenced code block, the language is invalid, or it already
+ * spells that value. */
+int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *language);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */

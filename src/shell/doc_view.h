@@ -327,6 +327,20 @@ int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, i
                             int *row, int *col, double *left, double *top, double *width,
                             double *height);
 
+/* Geometry of a top-level fenced code block for its hover controls
+ * (FR-CODE-001/005): returns 1 when `index` is a laid-out code block, filling
+ * its canvas-local document rectangle (left from the canvas' left edge, top
+ * from the top of the document, width, height). Returns 0 for other blocks or
+ * when the block has no box in the kept range. */
+int yamd_doc_view_code_block_box(const yamd_doc_view *view, int index, double *left,
+                                 double *top, double *width, double *height);
+
+/* Finds the top-level code block under (x, doc_y) in canvas-local document
+ * coordinates; same rectangle convention as code_block_box. Returns 1 when
+ * the point lands inside one. */
+int yamd_doc_view_code_block_at(const yamd_doc_view *view, double x, double doc_y, int *index,
+                                double *left, double *top, double *width, double *height);
+
 /* Asks the next paint to bring the caret into the viewport even though it did
  * not move (`yamd_editor_reveal` for the rendered view). */
 void yamd_doc_view_reveal(yamd_doc_view *view);

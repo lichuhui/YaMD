@@ -124,6 +124,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->search_panel = NULL;
     shell->quick_index = NULL;
     shell->quick_open_selected = 0;
+    shell->code_ui_block = -1;
+    shell->code_ctrl_block = -1;
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -2673,6 +2675,190 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui) {
     shell->table_toolbar_shown = 1;
 }
 
+/* Code block controls (FR-CODE-001/005, docs/03 §3.9.5): a language field at
+ * the top-left of the hovered/active top-level fenced code block and a Copy
+ * button. The field is expanded while the caret is inside the block; when the
+ * pointer only hovers a non-empty block it collapses to a language label and
+ * clicking that label puts the caret into the block so the field expands. */
+static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
+                                const yamd_shell_frame *frame) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    cui_overlay_opts oo;
+    cui_box box;
+    const yamd_md_node *node;
+    const char *src_lang, *lit;
+    size_t lit_len = 0, bs = 0, be = 0;
+    int active = -1, hover = -1, target = -1, ro = 0;
+    int old_shown = shell->code_ctrl_shown, old_block = shell->code_ctrl_block;
+    double old_x = shell->code_ctrl_x, old_y = shell->code_ctrl_y;
+    double old_w = shell->code_ctrl_w, old_h = shell->code_ctrl_h;
+    double al = 0.0, at = 0.0, ah = 0.0;
+    double hl = 0.0, ht = 0.0, hh = 0.0;
+    double gl, gt, gh, bx, by, cw, ch = 34.0;
+    int editing, empty, show_input, flags = 0;
+    size_t lang_len;
+
+    shell->code_ui_visible = 0;
+    shell->code_ui_block = -1;
+    shell->code_ui_editing = 0;
+    shell->code_ui_readonly = 0;
+    shell->code_ctrl_shown = 0;
+    if (!shell->render || !frame->doc || shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
+    if (shell_table_modal(shell) || shell->image_picker_open ||
+        shell->image_ops_folder_picker_open)
+        return;
+
+    if (yamd_doc_view_block_at(&shell->view, frame->doc->caret) >= 0) {
+        int bi = yamd_doc_view_block_at(&shell->view, frame->doc->caret);
+        if (yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, NULL, &ah)) active = bi;
+    }
+    /* While the pointer is on last frame's controls, keep their block even if
+     * the controls extend past the block's right edge. */
+    if (old_shown && old_block >= 0 && (double)mp.x >= old_x && (double)mp.x <= old_x + old_w &&
+        (double)mp.y >= old_y && (double)mp.y <= old_y + old_h) {
+        if (yamd_doc_view_code_block_box(&shell->view, old_block, &hl, &ht, NULL, &hh))
+            hover = old_block;
+    } else {
+        double lx = (double)mp.x - (double)shell->canvas_x;
+        double ly = (double)mp.y - (double)shell->canvas_y;
+        if (lx >= 0.0 && ly >= 0.0 && lx <= (double)shell->canvas_w &&
+            ly <= (double)shell->canvas_h) {
+            int hb = -1;
+            double doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
+            if (yamd_doc_view_code_block_at(&shell->view, lx, doc_y, &hb, &hl, &ht, NULL, &hh))
+                hover = hb;
+        }
+    }
+    target = active >= 0 ? active : hover;
+    if (target < 0) return;
+    if (target == active) {
+        gl = al;
+        gt = at;
+        gh = ah;
+    } else {
+        gl = hl;
+        gt = ht;
+        gh = hh;
+    }
+    node = yamd_md_block_at(shell->view.md, target, &bs, &be);
+    if (!node || node->type != YAMD_MD_CODE_BLOCK || !node->fenced) return;
+    (void)be;
+
+    ro = yamd_doc_readonly(frame->doc);
+    editing = target == active;
+    empty = node->literal_len == 0;
+    show_input = editing || empty;
+    src_lang = node->info ? node->info : "";
+    lit = node->literal ? node->literal : "";
+    lit_len = node->literal_len;
+
+    cw = 238.0;
+    bx = (double)shell->canvas_x + gl;
+    by = (double)shell->canvas_y + gt - yamd_doc_view_scroll_y(&shell->view) - ch - 2.0;
+    /* Float above the block; at the top of the viewport it sits just below,
+     * so the controls never cover the code (or a right click on it). */
+    if (by < (double)shell->canvas_y + 2.0) {
+        double bottom = (double)shell->canvas_y + gt - yamd_doc_view_scroll_y(&shell->view) + gh +
+                        2.0;
+        by = bottom;
+        if (by + ch > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+            by = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - ch;
+        if (by < (double)shell->canvas_y + 2.0) by = (double)shell->canvas_y + 2.0;
+    }
+    if (bx + cw > (double)shell->canvas_x + (double)shell->canvas_w - 4.0)
+        bx = (double)shell->canvas_x + (double)shell->canvas_w - 4.0 - cw;
+    if (bx < (double)shell->canvas_x + 2.0) bx = (double)shell->canvas_x + 2.0;
+
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "code-controls", (float)bx, (float)by, (float)cw, (float)ch, &oo);
+    cui_push_id(ctx, "code-controls");
+    memset(&box, 0, sizeof box);
+    box.id = "code-controls-box";
+    box.dir = CUI_ROW;
+    box.gap = 4.0f;
+    box.pad = 2.0f;
+    box.bg = CUI_COLOR_SURFACE;
+    box.border = 1.0f;
+    box.border_color = CUI_COLOR_BORDER;
+    box.radius = 6.0f;
+    box.width = CUI_FILL;
+    box.height = CUI_FILL;
+    box.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &box);
+    if (show_input) {
+        cui_input_opts io;
+        if (shell->code_lang_focus_pending) {
+            shell->code_lang_focus_pending = 0;
+            cui_focus_id(ctx, cui_make_id(ctx, "code-language-input"));
+        }
+        lang_len = node->info_len < sizeof shell->code_ui_lang - 1
+                       ? node->info_len
+                       : sizeof shell->code_ui_lang - 1;
+        memcpy(shell->code_ui_lang, src_lang, lang_len);
+        shell->code_ui_lang[lang_len] = '\0';
+        memset(&io, 0, sizeof io);
+        io.placeholder = "language";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_GROW(1);
+        io.disabled = ro != 0;
+        flags = cui_input_ex(ctx, "code-language-input", shell->code_ui_lang,
+                             sizeof shell->code_ui_lang, &io);
+        if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && !ro) {
+            shell->code_lang_pending = 1;
+            shell->code_lang_pending_block = target;
+            snprintf(shell->code_lang_pending_value, sizeof shell->code_lang_pending_value,
+                     "%s", shell->code_ui_lang);
+        }
+    } else {
+        char label[160], shown[128];
+        cui_button_opts cb;
+        lang_len = node->info_len < sizeof shown - 1 ? node->info_len : sizeof shown - 1;
+        memcpy(shown, src_lang, lang_len);
+        shown[lang_len] = '\0';
+        snprintf(label, sizeof label, "%s###code-language-label", shown[0] ? shown : "text");
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.variant = CUI_BUTTON_GHOST;
+        cb.tooltip = "Edit code language";
+        if (cui_button_ex(ctx, label, &cb)) {
+            shell->code_focus_pending = 1;
+            shell->code_focus_offset = bs;
+            shell->code_lang_focus_pending = 1;
+        }
+    }
+    {
+        cui_button_opts cb;
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.tooltip = "Copy code";
+        if (cui_button_ex(ctx, "Copy", &cb)) {
+            char *copy = (char *)malloc(lit_len + 1);
+            if (copy) {
+                memcpy(copy, lit, lit_len);
+                copy[lit_len] = '\0';
+                yamd_ui_clipboard_set(ui, copy);
+                free(copy);
+                shell->code_copy_pending = 1;
+            }
+        }
+    }
+    cui_box_end(ctx);
+    cui_pop_id(ctx);
+    cui_overlay_end(ctx);
+
+    shell->code_ui_visible = 1;
+    shell->code_ui_block = target;
+    shell->code_ui_editing = show_input ? 1 : 0;
+    shell->code_ui_readonly = ro ? 1 : 0;
+    shell->code_ctrl_shown = 1;
+    shell->code_ctrl_block = target;
+    shell->code_ctrl_x = bx;
+    shell->code_ctrl_y = by;
+    shell->code_ctrl_w = cw;
+    shell->code_ctrl_h = ch;
+}
+
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const yamd_shell_sidebar *sb = frame->sidebar;
@@ -2802,6 +2988,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     /* The table hover toolbar floats over the canvas once the canvas and its
      * right-click anchor are built. */
     build_table_toolbar(shell, ui);
+    build_code_controls(shell, ui, frame);
     /* The narrow sidebar overlays the canvas after the canvas (and its
      * right-click popup anchor) so it paints and hit-tests above it. */
     if (sidebar_overlay)

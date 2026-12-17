@@ -8,6 +8,7 @@
 #include "test.h"
 
 #include "core/display.h"
+#include "core/edit_rules.h"
 #include "core/layout.h"
 #include "core/lazy.h"
 #include "core/md.h"
@@ -1706,6 +1707,176 @@ static void case_code_pending_edit(void) {
     free(markdown);
 }
 
+static void code_frames(yamd_app *app, yamd_ui *ui, int n) {
+    int i;
+    for (i = 0; i < n; i++) code_frame(app, ui);
+}
+
+static void code_click_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, x, y);
+    code_frames(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    code_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    code_frames(app, ui, 2);
+}
+
+static void code_hover_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_input_mouse_move(yamd_ui_ctx(ui), x, y);
+    code_frames(app, ui, 2);
+}
+
+static void code_tap_key(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, mods);
+    cui_input_key(ctx, key, false, mods);
+    code_frame(app, ui);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+}
+
+static cui_rect code_ctrl_rect(yamd_ui *ui, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id(ctx, "code-controls");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* TC-CODE-009: code block controls (FR-CODE-001/005, docs/03 §3.9.5). An
+ * active code block shows the language field with its info string; typing a
+ * new language rewrites the fence's info string in one undo step and clears
+ * invalid input; moving the caret out collapses the field to a language label
+ * on hover and clicking it puts the caret back; the Copy button puts the code
+ * literal on the clipboard; read-only blocks keep the field disabled; the
+ * controls appear only over the hovered/active block. */
+static void case_code_block_controls(void) {
+    const char *md = "# Title\n\n```python\nprint(\"hi\")\n```\n\nTail\n";
+    char tmp[512];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect in, copy, label;
+    double cx = 0.0, cy = 0.0, ch = 0.0, scroll;
+    float body_wx, body_wy;
+    size_t body;
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, md, strlen(md)), 1);
+    body = (size_t)(strstr(md, "print") - md) + 2;
+    app.doc.caret = app.doc.anchor = body;
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.code_ui_visible, 1);
+    YAMD_CHECK_INT(app.shell.code_ui_block, 1);
+    YAMD_CHECK_INT(app.shell.code_ui_editing, 1);
+    in = code_ctrl_rect(ui, "code-language-input");
+    copy = code_ctrl_rect(ui, "Copy");
+    YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
+    YAMD_CHECK(copy.w > 0.0f && copy.h > 0.0f);
+    YAMD_CHECK(app.shell.code_ui_editing == 1);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "python");
+
+    /* Copy puts the literal (without fences) on the clipboard. */
+    code_click_at(&app, ui, copy.x + copy.w * 0.5f, copy.y + copy.h * 0.5f);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "print(\"hi\")\n");
+    YAMD_CHECK_STR(app.message, "Copied code");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), md);
+
+    /* Edit the language in the field: Ctrl+A then type `rust`. */
+    code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
+    YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "python");
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "python");
+    cui_input_text(yamd_ui_ctx(ui), "rust");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "rust");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```rust\nprint(\"hi\")\n```\n\nTail\n");
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK(yamd_doc_undo(&app.doc) == 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), md);
+    YAMD_CHECK(yamd_doc_redo(&app.doc) == 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```rust\nprint(\"hi\")\n```\n\nTail\n");
+
+    /* Core helper: trimming, same-value no-op, invalid values and nested
+     * blocks. */
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 1, "  rust  "), 0);
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 1, "bad\nlang"), 0);
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 1, "bad`lang"), 0);
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 0, "rust"), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```rust\nprint(\"hi\")\n```\n\nTail\n");
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 1, "  js  "), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```js\nprint(\"hi\")\n```\n\nTail\n");
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 1, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```\nprint(\"hi\")\n```\n\nTail\n");
+
+    /* Restore the language, then move the caret out: hovering shows the
+     * collapsed language label, not the input. */
+    YAMD_CHECK_INT(yamd_edit_set_code_language(&app.doc, 1, "python"), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    scroll = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, body, &cx, &cy, &ch), 0);
+    body_wx = (float)((double)app.shell.canvas_x + cx);
+    body_wy = (float)((double)app.shell.canvas_y + cy - scroll + ch * 0.5);
+    code_hover_at(&app, ui, body_wx, body_wy);
+    YAMD_CHECK_INT(app.shell.code_ui_visible, 1);
+    YAMD_CHECK_INT(app.shell.code_ui_block, 1);
+    YAMD_CHECK_INT(app.shell.code_ui_editing, 0);
+    in = code_ctrl_rect(ui, "code-language-input");
+    label = code_ctrl_rect(ui, "###code-language-label");
+    YAMD_CHECK(label.w > 0.0f && label.h > 0.0f);
+
+    /* Clicking the label puts the caret into the block and expands the field
+     * (with the field focused so the next typed characters replace/append). */
+    code_click_at(&app, ui, label.x + label.w * 0.5f, label.y + label.h * 0.5f);
+    YAMD_CHECK(app.doc.caret >= 9 && app.doc.caret <= 18);
+    YAMD_CHECK_INT(app.shell.code_ui_editing, 1);
+    in = code_ctrl_rect(ui, "code-language-input");
+    YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
+    YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
+
+    /* Move the pointer and caret away: controls disappear. */
+    app.doc.caret = app.doc.anchor = 0;
+    code_hover_at(&app, ui, 4.0f, 4.0f);
+    YAMD_CHECK_INT(app.shell.code_ui_visible, 0);
+    YAMD_CHECK_INT(app.shell.code_ctrl_shown, 0);
+
+    /* Read-only: the field stays visible while active but is disabled and
+     * cannot change the document; Copy still works. */
+    app.doc.readonly_user = 1;
+    app.doc.caret = app.doc.anchor = body;
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.code_ui_visible, 1);
+    YAMD_CHECK_INT(app.shell.code_ui_readonly, 1);
+    in = code_ctrl_rect(ui, "code-language-input");
+    YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
+    code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
+    YAMD_CHECK(!cui_wants_keyboard(yamd_ui_ctx(ui)));
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    cui_input_text(yamd_ui_ctx(ui), "c");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```python\nprint(\"hi\")\n```\n\nTail\n");
+    copy = code_ctrl_rect(ui, "Copy");
+    yamd_ui_clipboard_set(ui, "");
+    code_click_at(&app, ui, copy.x + copy.w * 0.5f, copy.y + copy.h * 0.5f);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "print(\"hi\")\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(tmp);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -1722,7 +1893,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-007", "缓存生命周期：块数变化后索引移位保留会话、移出视口淘汰并重新高亮", 5,
       case_code_cache_remap_evict },
     { "TC-CODE-008", "待处理编辑：高亮任务未完成时编辑不从零重扫、同帧接管会话并着色", 5,
-      case_code_pending_edit }
+      case_code_pending_edit },
+    { "TC-CODE-009", "代码块控件：语言输入框改写围栏信息串、语法补全外的非法值拒绝、移出收起为标签、复制代码与只读", 3,
+      case_code_block_controls }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

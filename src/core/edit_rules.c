@@ -1608,3 +1608,70 @@ int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols) {
     caret = start + prefix + 2;
     return replace_with(doc, start, end, out, out_len, caret);
 }
+
+/* Sets the info string of a top-level fenced code block (FR-CODE-001): replace
+ * everything after the opening fence on its line with " <language>" (or
+ * nothing when cleared). The block is located by its top-level index, which is
+ * what the rendered view's hover controls carry; nested code blocks are not
+ * addressed here. Invalid values leave the document untouched. */
+int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *language) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    yamd_md_node *block;
+    const char *src, *s = language ? language : "";
+    size_t len = 0, start = 0, bs = 0, be = 0;
+    size_t line_end, fence_end, i, n = 0;
+    char lang[128];
+    char repl[132];
+    int ok;
+
+    if (!doc || block_index < 0) return 0;
+    while (s[start] == ' ' || s[start] == '\t') start++;
+    len = strlen(s);
+    while (len > start && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+    if (len - start + 1 > sizeof lang) return 0;
+    for (i = start; i < len; i++) {
+        if (s[i] == '\r' || s[i] == '\n' || ((unsigned char)s[i] < 0x20 && s[i] != '\t'))
+            return 0;
+        lang[n++] = s[i];
+    }
+    lang[n] = '\0';
+
+    src = yamd_doc_text(doc);
+    if (!src) return 0;
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    md = yamd_md_parse(src, doc->len, &options);
+    if (!md) return 0;
+    block = yamd_md_block_at(md, block_index, &bs, &be);
+    if (!block || block->type != YAMD_MD_CODE_BLOCK || !block->fenced || block->fence_len <= 0) {
+        yamd_md_free(md);
+        return 0;
+    }
+    line_end = block->start;
+    while (line_end < doc->len && src[line_end] != '\n' && src[line_end] != '\r') line_end++;
+    fence_end = block->start + (size_t)block->fence_len;
+    if (fence_end > line_end) {
+        yamd_md_free(md);
+        return 0;
+    }
+    if (block->fence_char == '`' && strchr(lang, '`')) {
+        yamd_md_free(md);
+        return 0;
+    }
+    if (n) {
+        memcpy(repl, lang, n);
+        i = n;
+    } else {
+        i = 0;
+    }
+    if (line_end - fence_end == i && (i == 0 || memcmp(src + fence_end, repl, i) == 0)) {
+        yamd_md_free(md);
+        return 0;
+    }
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, fence_end, line_end, repl, i);
+    yamd_doc_end_transaction(doc);
+    yamd_md_free(md);
+    return ok;
+}

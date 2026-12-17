@@ -1794,6 +1794,49 @@ static int doc_view_image_find(const yamd_doc_view *view, int by_point, double x
     return 1;
 }
 
+int yamd_doc_view_code_block_box(const yamd_doc_view *view, int index, double *left,
+                                 double *top, double *width, double *height) {
+    const yamd_box *box;
+    if (!view || !view->lazy || index < 0 || index >= yamd_lazy_block_count(view->lazy))
+        return 0;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box || box->role != YAMD_BOX_ROLE_CODE) return 0;
+    if (left) *left = DOC_VIEW_PADDING + box->x;
+    if (top) *top = yamd_lazy_block_top(view->lazy, index);
+    if (width) *width = box->w;
+    if (height) *height = box->h;
+    return 1;
+}
+
+int yamd_doc_view_code_block_at(const yamd_doc_view *view, double x, double doc_y, int *index,
+                                double *left, double *top, double *width, double *height) {
+    int lo = 0, hi = 0, i;
+    if (!view || !view->lazy) return 0;
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    for (i = lo; i < hi; i++) {
+        double top_doc = yamd_lazy_block_top(view->lazy, i);
+        double h = yamd_lazy_block_height(view->lazy, i);
+        const yamd_box *box;
+        double x0;
+        if (doc_y < top_doc || doc_y > top_doc + h) continue;
+        box = yamd_lazy_block_box(view->lazy, i);
+        if (!box || box->role != YAMD_BOX_ROLE_CODE) continue;
+        x0 = DOC_VIEW_PADDING + box->x;
+        if (x < x0 || x > x0 + box->w) continue;
+        if (index) *index = i;
+        if (left) *left = x0;
+        if (top) *top = top_doc;
+        if (width) *width = box->w;
+        if (height) *height = box->h;
+        return 1;
+    }
+    return 0;
+}
+
 int yamd_doc_view_image_at(const yamd_doc_view *view, double x, double doc_y, double *left,
                            double *top, double *width, double *height, size_t *src_start,
                            size_t *src_end) {

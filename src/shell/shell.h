@@ -357,6 +357,25 @@ typedef struct yamd_shell {
     bool upload_settings_open;
     int upload_settings_preset;
     char upload_settings_command[1024];
+    /* Code block hover controls (FR-CODE-001/005, docs/03 §3.9.5): the
+     * top-level fenced code block showing them, whether the language field is
+     * expanded (caret inside) or collapsed to a label (hover only), its
+     * working buffer, and the requests the app drains after the frame. */
+    int code_ui_visible;
+    int code_ui_block;
+    int code_ui_editing;
+    int code_ui_readonly;
+    char code_ui_lang[128];
+    int code_lang_pending;
+    int code_lang_pending_block;
+    char code_lang_pending_value[128];
+    int code_copy_pending;
+    int code_focus_pending;
+    size_t code_focus_offset;
+    int code_lang_focus_pending;
+    int code_ctrl_shown;
+    int code_ctrl_block;
+    double code_ctrl_x, code_ctrl_y, code_ctrl_w, code_ctrl_h;
     /* Result of the last Test upload (FR-IMG-008): shown in its own modal
      * ("Test Upload Result") with the returned address or the error text;
      * cancelled tests do not open it. */

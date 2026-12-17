@@ -3307,6 +3307,25 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.outline_jump_pending = 0;
         app_apply_jump(app, offset);
     }
+    if (app->shell.code_lang_pending) {
+        int bi = app->shell.code_lang_pending_block;
+        char lang[128];
+        snprintf(lang, sizeof lang, "%s", app->shell.code_lang_pending_value);
+        app->shell.code_lang_pending = 0;
+        app->shell.code_lang_pending_value[0] = '\0';
+        if (!yamd_doc_readonly(&app->doc) && yamd_edit_set_code_language(&app->doc, bi, lang))
+            yamd_app_title(app);
+    }
+    if (app->shell.code_copy_pending) {
+        app->shell.code_copy_pending = 0;
+        snprintf(app->message, sizeof app->message, "Copied code");
+    }
+    if (app->shell.code_focus_pending) {
+        size_t at = app->shell.code_focus_offset;
+        app->shell.code_focus_pending = 0;
+        if (at > app->doc.len) at = app->doc.len;
+        app->doc.caret = app->doc.anchor = at;
+    }
     if (app->shell.table_insert_pending) {
         int rows = app->shell.table_pending_rows;
         int cols = app->shell.table_pending_cols;
