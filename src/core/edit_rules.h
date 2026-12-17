@@ -78,4 +78,19 @@ int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *lang
  * (control characters/newlines/backticks or too long). */
 int yamd_edit_insert_code_block(yamd_doc *doc, const char *language);
 
+/* Auto-pairing on text input (FR-WYS-017): a single ASCII character typed
+ * into the document. With a non-empty selection the selection is wrapped by
+ * the matching pair: `()[]{}` and quotes `"`/`'` when `brackets` is on, and
+ * the symmetric Markdown symbols `* ~ ` _` (plus `= $ ^`) when `markdown` is
+ * on; the original text stays selected inside the pair, in one undo step.
+ * With an empty selection an opening bracket, quote or enabled Markdown
+ * symbol inserts its matching pair and leaves the caret between the two;
+ * typing a closing character when the next byte is the same character moves
+ * past it without editing. Returns 1 when the input was consumed by one of
+ * these rules, 0 when the caller should insert `text` normally (including
+ * multi-byte text, multi-character input, unknown characters and closed
+ * groups). */
+int yamd_edit_auto_pair(yamd_doc *doc, const char *text, size_t len, int brackets,
+                        int markdown);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */

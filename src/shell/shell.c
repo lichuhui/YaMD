@@ -2679,6 +2679,11 @@ static void pref_page_editor(yamd_shell *shell, cui_ctx *ctx) {
     (void)cui_select_ex(ctx, "default-eol", k_eols, 3, &shell->preferences_default_eol, &so);
     cui_muted(ctx,
               "Used for new documents; files that already exist keep their own line endings.");
+    (void)cui_switch_ex(ctx, "Auto pair brackets", &shell->preferences_auto_pair_brackets, NULL);
+    (void)cui_switch_ex(ctx, "Auto pair markdown", &shell->preferences_auto_pair_markdown, NULL);
+    cui_muted(ctx,
+              "Brackets pairs ()[]{} and quotes; Markdown mode pairs * ~ ` _ and wraps "
+              "selections with = $ ^.");
 }
 
 static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {

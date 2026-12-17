@@ -937,3 +937,11 @@
 - **偏好页滚动区测试**：高于滚动视口的行仍能取到 rect，但点击坐标不在对话框可见区，录制/切换不会发生；UI 测试只点击列表顶部可见行，或通过 `cui_scroll_to` 滚动。CUI 控件文字不进入 `yamd_ui_drew_text`（该接口只记录画布文本 run），界面状态断言用 shell 暴露的计数字段（如 `preferences_conflicts`）。
 - **保存文件跨平台替换**：Windows `rename` 不能覆盖已有文件，keybindings 保存与 settings 一样先 `remove(path)` 再 `rename(tmp, path)`；变异验证时删除 `remove(path)` 在第二次 Save 暴露。
 - **字面量长度与拷贝长度要对齐**：`memcpy(dst, "/keybindings.jsonc", 20)` 中字面量含终止符只有 19 字节，多拷 1 字节被 MSVC 测试放过、被 ASan 以 global-buffer-overflow 抓住；路径拼接改用 `static const char suffix[]` + `sizeof suffix`，容量检查同步用 `sizeof suffix`。验证不能只看 MSVC 全绿，ASan 必跑。
+
+## 第一百一十一轮：自动配对（FR-WYS-017）
+
+- **输入辅助放在文本事件入口**：`YAMD_UI_EVENT_TEXT` 是源码/阅读两视图唯一的文本输入入口；自动配对函数只在单字节输入且命中规则时返回 1 消费输入，其余返回 0 交给 `yamd_editor_text` 保持原插入路径。跳过闭合符只移动光标不产生撤销记录；插入与选区包裹用单次 `yamd_doc_replace`，撤销一步恢复文本与选区。
+- **选区包裹返回 1 且保留内部选区**：`[start+1, start+1+len)` 让用户能继续对原文本操作；包裹成功但未设置 anchor/caret 时 `replace` 的光标会落在闭合符后，测试需断言选区边界和撤销后的原始方向（`caret`/`anchor`）。
+- **两个开关的变异要用“相反取值”和“仅一组启用”区分**：配置两个值同为 false 时“markdown 抄 brackets”的变异不可见；选区包裹只测两组都开时“括号关闭时仍包裹”和“仅 Markdown 时不包裹”都绿。补 `true/false` 配置和 `brackets=0,markdown=1` 选区用例后全部捕获。
+- **恢复快照干扰重启断言**：测试里输入字符后文档 modified 会产生 recovery 快照，重启测试前设 `modified=0` 并让 `yamd_app_free` 删除快照，否则新实例恢复旧草稿覆盖空文档。
+- **变异等价判断**：仅在两组开关都关时屏蔽选区分支的变异与“分支不命中后落到同样什么都不做的空光标路径”等价，删除或改成在 Markdown 开启时跳过选区包裹的可区分变异。

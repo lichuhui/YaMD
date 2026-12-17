@@ -4,6 +4,7 @@
 #include "core/md.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- small source helpers ---- */
@@ -1805,4 +1806,112 @@ int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *lang
     yamd_doc_end_transaction(doc);
     yamd_md_free(md);
     return ok;
+}
+
+/* ---- auto-pairing (FR-WYS-017) ------------------------------------------ */
+
+static char pair_closer_for(char open) {
+    switch (open) {
+    case '(': return ')';
+    case '[': return ']';
+    case '{': return '}';
+    default: return 0;
+    }
+}
+
+static int pair_is_closer(char c) { return c == ')' || c == ']' || c == '}'; }
+
+static int pair_is_markdown_symmetric(char c) {
+    return c == '*' || c == '~' || c == '`' || c == '_';
+}
+
+static int pair_is_markdown_wrap(char c) { return c == '=' || c == '$' || c == '^'; }
+
+static int pair_insert_at_caret(yamd_doc *doc, size_t at, char open, char close) {
+    char pair[2];
+    pair[0] = open;
+    pair[1] = close;
+    if (!yamd_doc_replace(doc, at, at, pair, 2)) return 0;
+    doc->caret = at + 1;
+    doc->anchor = at + 1;
+    return 1;
+}
+
+int yamd_edit_auto_pair(yamd_doc *doc, const char *text, size_t len, int brackets,
+                        int markdown) {
+    const char *src;
+    char ch, open = 0, close = 0;
+    size_t start, end, at, inner;
+
+    if (!doc || !text || len != 1) return 0;
+    ch = text[0];
+    if ((unsigned char)ch >= 0x80) return 0;
+    src = yamd_doc_text(doc);
+    if (!src) src = "";
+
+    /* A selection is wrapped by the pair this character opens. */
+    if (yamd_doc_selection(doc, &start, &end)) {
+        if (brackets) {
+            open = pair_closer_for(ch);
+            if (open) {
+                close = open;
+                open = ch;
+            } else if (ch == '"' || ch == '\'') {
+                open = close = ch;
+            }
+        }
+        if (!open && markdown &&
+            (pair_is_markdown_symmetric(ch) || pair_is_markdown_wrap(ch))) {
+            open = close = ch;
+        }
+        if (!open) return 0;
+        inner = end - start;
+        if (inner > (size_t)-3) return 0;
+        {
+            char *buf = (char *)malloc(inner + 2);
+            int ok;
+            if (!buf) return 0;
+            buf[0] = open;
+            memcpy(buf + 1, src + start, inner);
+            buf[inner + 1] = close;
+            ok = yamd_doc_replace(doc, start, end, buf, inner + 2);
+            free(buf);
+            if (!ok) return 0;
+        }
+        doc->anchor = start + 1;
+        doc->caret = start + 1 + inner;
+        return 1;
+    }
+
+    at = doc->caret > doc->len ? doc->len : doc->caret;
+    if (brackets) {
+        open = pair_closer_for(ch);
+        if (open) {
+            close = open;
+            open = ch;
+            return pair_insert_at_caret(doc, at, open, close);
+        }
+        if (ch == '"' || ch == '\'') {
+            if (at < doc->len && src[at] == ch) {
+                doc->caret = doc->anchor = at + 1;
+                return 1;
+            }
+            return pair_insert_at_caret(doc, at, ch, ch);
+        }
+        if (pair_is_closer(ch)) {
+            if (at < doc->len && src[at] == ch) {
+                doc->caret = doc->anchor = at + 1;
+                return 1;
+            }
+            return 0;
+        }
+    }
+    if (markdown && pair_is_markdown_symmetric(ch)) {
+        if (at < doc->len && src[at] == ch) {
+            doc->caret = doc->anchor = at + 1;
+            return 1;
+        }
+        return pair_insert_at_caret(doc, at, ch, ch);
+    }
+    return 0;
 }

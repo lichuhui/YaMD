@@ -334,6 +334,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_STR(s.light_theme, "github");
     YAMD_CHECK_STR(s.dark_theme, "night");
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_LF);
+    YAMD_CHECK_INT(s.auto_pair_brackets, 1);
+    YAMD_CHECK_INT(s.auto_pair_markdown, 1);
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
     YAMD_CHECK_INT(s.code_line_numbers, 1);
@@ -348,6 +350,8 @@ static void case_pref_settings_file(void) {
              "  \"font_size\": 20,\n"
              "  \"show_status_bar\": false,\n"
              "  \"default_eol\": \"crlf\",\n"
+             "  \"auto_pair_brackets\": false,\n"
+             "  \"auto_pair_markdown\": false,\n"
              "  \"code_highlight\": false,\n"
              "  \"markdown_strict\": true,\n"
              "  \"light_theme\": \" solar \",\n"
@@ -366,6 +370,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_STR(s.light_theme, "solar");
     YAMD_CHECK_STR(s.dark_theme, "moon");
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
+    YAMD_CHECK_INT(s.auto_pair_brackets, 0);
+    YAMD_CHECK_INT(s.auto_pair_markdown, 0);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
     YAMD_CHECK_INT(s.code_line_numbers, 0);
@@ -384,12 +390,28 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_STR(s.light_theme, "solar");
     YAMD_CHECK_STR(s.dark_theme, "moon");
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
+    YAMD_CHECK_INT(s.auto_pair_brackets, 0);
+    YAMD_CHECK_INT(s.auto_pair_markdown, 0);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
     YAMD_CHECK_INT(s.code_line_numbers, 0);
     YAMD_CHECK_INT(s.code_wrap, 1);
     YAMD_CHECK_STR(s.code_default_language, "python");
     YAMD_CHECK_STR(s.code_last_language, "rust");
+
+    /* The two auto-pair switches are independent. */
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"auto_pair_brackets\": true, \"auto_pair_markdown\": false }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.auto_pair_brackets, 1);
+    YAMD_CHECK_INT(s.auto_pair_markdown, 0);
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"auto_pair_brackets\": false, \"auto_pair_markdown\": true }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.auto_pair_brackets, 0);
+    YAMD_CHECK_INT(s.auto_pair_markdown, 1);
 
     YAMD_CHECK_INT(settings_write_text(cfg, "{ \"default_eol\": \"cr\" }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
@@ -635,6 +657,8 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK(pref_rect_xor(ui, "Show status bar", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
     YAMD_CHECK(pref_rect(ui, "default-eol").w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Auto pair brackets", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Auto pair markdown", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_MARKDOWN);
     YAMD_CHECK(pref_rect_xor(ui, "Highlight code blocks", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Code line numbers", 0x5D17C002u).w > 0.0f);
@@ -1569,6 +1593,320 @@ static void case_keymap_rebind_ui(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FIND-011: auto-pairing (FR-WYS-017): brackets/quotes and Markdown symbols
+ * pair when typed into an empty caret, closing characters skip over the next
+ * matching character, a selection is wrapped by the matching pair (including
+ * = $ ^ in Markdown mode) and stays selected, single-step undo; the two
+ * Preferences switches persist in config.jsonc and apply to real typing
+ * immediately and across a restart. */
+static void case_auto_pair(void) {
+    static const struct {
+        const char *in;
+        const char *out;
+    } k_brackets[] = {{"(", "()"}, {"[", "[]"}, {"{", "{}"}, {"\"", "\"\""}, {"'", "''"}};
+    static const struct {
+        const char *in;
+        const char *out;
+    } k_md[] = {{"*", "**"}, {"~", "~~"}, {"`", "``"}, {"_", "__"}};
+    static const struct {
+        const char *open;
+        const char *wrapped;
+    } k_wrap[] = {{"(", "(hello)"}, {"[", "[hello]"}, {"{", "{hello}"}, {"\"", "\"hello\""},
+                  {"'", "'hello'"}};
+    static const struct {
+        const char *open;
+        const char *wrapped;
+    } k_md_wrap[] = {{"*", "*hello*"}, {"~", "~hello~"}, {"`", "`hello`"}, {"_", "_hello_"},
+                     {"=", "=hello="}, {"$", "$hello$"}, {"^", "^hello^"}};
+    size_t i;
+    yamd_doc doc;
+    const char *p;
+    size_t slo = 0, shi = 0;
+
+    yamd_doc_init(&doc);
+    for (i = 0; i < sizeof k_brackets / sizeof k_brackets[0]; i++) {
+        YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_brackets[i].in, 1, 1, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), k_brackets[i].out);
+        YAMD_CHECK_INT((int)doc.len, 2);
+        YAMD_CHECK_INT(doc.caret, 1);
+        YAMD_CHECK_INT(doc.anchor, 1);
+        YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 1);
+        YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+        YAMD_CHECK_INT((int)doc.len, 0);
+        YAMD_CHECK_INT(doc.caret, 0);
+        /* With brackets off the character is not consumed for any of them. */
+        YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_brackets[i].in, 1, 0, 0), 0);
+        YAMD_CHECK_INT((int)doc.len, 0);
+        YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 0);
+    }
+    for (i = 0; i < sizeof k_md / sizeof k_md[0]; i++) {
+        YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_md[i].in, 1, 1, 1), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), k_md[i].out);
+        YAMD_CHECK_INT(doc.caret, 1);
+        YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+        YAMD_CHECK_INT((int)doc.len, 0);
+        YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_md[i].in, 1, 1, 0), 0);
+        YAMD_CHECK_INT((int)doc.len, 0);
+        /* Markdown off still lets brackets pair. */
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "(", 1, 1, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "()");
+    }
+
+    /* Typing a closing character next to the same character moves past it. */
+    {
+        static const struct {
+            const char *text;
+            size_t caret;
+            const char *type;
+            size_t after;
+        } k_skip[] = {{"()", 1, ")", 2}, {"[]", 1, "]", 2}, {"{}", 1, "}", 2},
+                      {"\"\"", 1, "\"", 2}, {"''", 1, "'", 2}, {"**", 1, "*", 2},
+                      {"~~", 1, "~", 2}, {"``", 1, "`", 2}, {"__", 1, "_", 2}};
+        for (i = 0; i < sizeof k_skip / sizeof k_skip[0]; i++) {
+            YAMD_CHECK(yamd_doc_set_text(&doc, k_skip[i].text, strlen(k_skip[i].text)));
+            doc.caret = doc.anchor = k_skip[i].caret;
+            YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_skip[i].type, 1, 1, 1), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), k_skip[i].text);
+            YAMD_CHECK_INT(doc.caret, k_skip[i].after);
+            YAMD_CHECK_INT(doc.anchor, k_skip[i].after);
+            YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 0);
+        }
+        /* Not a matching next character: not consumed. */
+        YAMD_CHECK(yamd_doc_set_text(&doc, "a", 1));
+        doc.caret = doc.anchor = 0;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, ")", 1, 1, 1), 0);
+        YAMD_CHECK(yamd_doc_set_text(&doc, "()", 2));
+        doc.caret = doc.anchor = 0;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, ")", 1, 1, 1), 0);
+        doc.caret = doc.anchor = 2;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, ")", 1, 1, 1), 0);
+        /* A disabled group neither inserts nor skips. */
+        YAMD_CHECK(yamd_doc_set_text(&doc, "**", 2));
+        doc.caret = doc.anchor = 1;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "*", 1, 1, 0), 0);
+        YAMD_CHECK_INT(doc.caret, 1);
+        YAMD_CHECK(yamd_doc_set_text(&doc, "()", 2));
+        doc.caret = doc.anchor = 1;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, ")", 1, 0, 1), 0);
+        YAMD_CHECK_INT(doc.caret, 1);
+    }
+
+    /* A selection is wrapped and stays selected inside the pair. */
+    for (i = 0; i < sizeof k_wrap / sizeof k_wrap[0]; i++) {
+        YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+        doc.anchor = 0;
+        doc.caret = 5;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_wrap[i].open, 1, 1, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), k_wrap[i].wrapped);
+        YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+        YAMD_CHECK_INT(slo, 1);
+        YAMD_CHECK_INT(shi, 6);
+        YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
+        YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+        YAMD_CHECK_INT(slo, 0);
+        YAMD_CHECK_INT(shi, 5);
+        YAMD_CHECK_INT(doc.caret, 5);
+        YAMD_CHECK_INT(doc.anchor, 0);
+    }
+    for (i = 0; i < sizeof k_md_wrap / sizeof k_md_wrap[0]; i++) {
+        YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+        doc.anchor = 0;
+        doc.caret = 5;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_md_wrap[i].open, 1, 1, 1), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), k_md_wrap[i].wrapped);
+        YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+        YAMD_CHECK_INT(slo, 1);
+        YAMD_CHECK_INT(shi, 6);
+        /* Markdown off: no Markdown wrap, brackets still wrap. */
+        YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+        doc.anchor = 0;
+        doc.caret = 5;
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, k_md_wrap[i].open, 1, 1, 0), 0);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
+        YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "(", 1, 1, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "(hello)");
+    }
+    /* Multiline selection wrapped by a backtick. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "ab\ncd", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "`", 1, 1, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "`ab\ncd`");
+    YAMD_CHECK_INT(doc.anchor, 1);
+    YAMD_CHECK_INT(doc.caret, 6);
+    /* Both switches off: a selection is not wrapped. Markdown-only mode
+     * wraps with Markdown characters but not with brackets. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "(", 1, 0, 0), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "*", 1, 0, 0), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "=", 1, 0, 0), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "*", 1, 0, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "*hello*");
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+    YAMD_CHECK_INT(slo, 1);
+    YAMD_CHECK_INT(shi, 6);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "=", 1, 0, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "=hello=");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "(", 1, 0, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
+
+    /* Wrap-only characters do nothing with an empty caret; closing brackets
+     * do not wrap a selection. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    doc.caret = doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "=", 1, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "$", 1, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "^", 1, 1, 1), 0);
+    YAMD_CHECK_INT((int)doc.len, 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, ")", 1, 1, 1), 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "*", 1, 0, 0), 0);
+    /* Non-single-byte input and unknown characters are left to normal insert. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    p = "ab";
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, p, 2, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, p, 0, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "\xE4\xB8\xAD", 3, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, "a", 1, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(NULL, "(", 1, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_auto_pair(&doc, NULL, 1, 1, 1), 0);
+    yamd_doc_free(&doc);
+
+    /* Real window: default settings pair typing; Preferences Editor switches
+     * persist to config.jsonc, apply immediately and survive a restart. */
+    {
+        char dir[1024], cfg[1100];
+        yamd_app app;
+        yamd_ui *ui;
+        yamd_settings loaded;
+        YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+        snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+        ui = yamd_ui_create(900, 700, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            YAMD_CHECK_INT(settings_write_text(cfg, "{\n}\n"), 1);
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            YAMD_CHECK_INT(app.settings.auto_pair_brackets, 1);
+            YAMD_CHECK_INT(app.settings.auto_pair_markdown, 1);
+            pref_frame_n(&app, ui, 2);
+            yamd_ui_push_text(ui, "(");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "()");
+            YAMD_CHECK_INT(app.doc.caret, 1);
+            yamd_ui_push_text(ui, ")");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "()");
+            YAMD_CHECK_INT(app.doc.caret, 2);
+            yamd_ui_push_text(ui, "*");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "()**");
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "()");
+            YAMD_CHECK_INT(app.doc.caret, 2);
+
+            /* Open Preferences > Editor: both switches mirrored from settings. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            pref_frame_n(&app, ui, 2);
+            pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
+            YAMD_CHECK(pref_rect_xor(ui, "Auto pair brackets", 0x5D17C002u).w > 0.0f);
+            YAMD_CHECK(pref_rect_xor(ui, "Auto pair markdown", 0x5D17C002u).w > 0.0f);
+            YAMD_CHECK(app.shell.preferences_auto_pair_brackets);
+            YAMD_CHECK(app.shell.preferences_auto_pair_markdown);
+
+            /* Turn brackets off, leave Markdown on, Save: applies now. */
+            pref_click_xor(&app, ui, "Auto pair brackets", 0x5D17C002u);
+            YAMD_CHECK_FALSE(app.shell.preferences_auto_pair_brackets);
+            pref_click(&app, ui, "Save");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(app.message, "Preferences saved");
+            YAMD_CHECK_INT(app.settings.auto_pair_brackets, 0);
+            YAMD_CHECK_INT(app.settings.auto_pair_markdown, 1);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            yamd_ui_push_text(ui, "(");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "(");
+            YAMD_CHECK_INT(app.doc.caret, 1);
+            yamd_ui_push_text(ui, "[");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "([");
+            YAMD_CHECK_INT(app.doc.caret, 2);
+            yamd_ui_push_text(ui, "*");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "([**");
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            /* The saved config carries the false flag. */
+            YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+            YAMD_CHECK_INT(loaded.auto_pair_brackets, 0);
+            YAMD_CHECK_INT(loaded.auto_pair_markdown, 1);
+
+            /* Reopen: brackets back on, Markdown off; Save. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            pref_frame_n(&app, ui, 2);
+            pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
+            YAMD_CHECK_FALSE(app.shell.preferences_auto_pair_brackets);
+            YAMD_CHECK(app.shell.preferences_auto_pair_markdown);
+            pref_click_xor(&app, ui, "Auto pair brackets", 0x5D17C002u);
+            pref_click_xor(&app, ui, "Auto pair markdown", 0x5D17C002u);
+            pref_click(&app, ui, "Save");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_INT(app.settings.auto_pair_brackets, 1);
+            YAMD_CHECK_INT(app.settings.auto_pair_markdown, 0);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            yamd_ui_push_text(ui, "(");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "()");
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            yamd_ui_push_text(ui, "*");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "*");
+            YAMD_CHECK_INT(app.doc.caret, 1);
+            /* Clean the draft so the restart check is not answered by a
+             * recovered recovery snapshot instead of the settings file. */
+            app.doc.modified = 0;
+            yamd_app_free(&app);
+
+            /* Restart: the toggles load from config.jsonc and apply. */
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            YAMD_CHECK_INT(app.settings.auto_pair_brackets, 1);
+            YAMD_CHECK_INT(app.settings.auto_pair_markdown, 0);
+            pref_frame_n(&app, ui, 2);
+            yamd_ui_push_text(ui, "[");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "[]");
+            yamd_app_free(&app);
+        }
+        yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(dir);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -1585,7 +1923,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CMD-004", "快捷键冲突检测：重复组合报告冲突并在偏好页标出、解析忽略非法项、保存回读与特殊字符转义", 4,
       case_keymap_conflicts },
     { "TC-CMD-005", "默认快捷键：全部内置键位映射到对应命令并经真实窗口加速键路径逐个触发", 4,
-      case_keymap_defaults }
+      case_keymap_defaults },
+    { "TC-FIND-011", "自动配对：括号/引号与 Markdown 符号开关、闭合符跳过、选区包裹含 = $ ^、单步撤销与 Editor 偏好持久化即时生效", 4,
+      case_auto_pair }
 };
 
 

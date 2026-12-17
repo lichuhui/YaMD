@@ -1679,6 +1679,8 @@ static int app_preferences_apply(yamd_app *app) {
     next.font_size = font_size;
     next.show_status_bar = sh->preferences_show_status_bar ? 1 : 0;
     next.default_eol = eol;
+    next.auto_pair_brackets = sh->preferences_auto_pair_brackets ? 1 : 0;
+    next.auto_pair_markdown = sh->preferences_auto_pair_markdown ? 1 : 0;
     next.code_highlight = sh->preferences_code_highlight ? 1 : 0;
     next.markdown_strict = sh->preferences_markdown_strict ? 1 : 0;
     next.code_line_numbers = sh->preferences_code_line_numbers ? 1 : 0;
@@ -2892,6 +2894,12 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     }
     case YAMD_UI_EVENT_TEXT:
         if (yamd_doc_readonly(&app->doc)) return 1;
+        if (yamd_edit_auto_pair(&app->doc, ev->text, ev->text_len,
+                                app->settings.auto_pair_brackets,
+                                app->settings.auto_pair_markdown)) {
+            yamd_app_title(app);
+            return 1;
+        }
         if (yamd_editor_text(&app->doc, ev->text, ev->text_len)) {
             yamd_app_title(app);
             return 1;
@@ -4213,6 +4221,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.preferences_default_eol < YAMD_DEFAULT_EOL_LF ||
             app->shell.preferences_default_eol > YAMD_DEFAULT_EOL_CR)
             app->shell.preferences_default_eol = YAMD_DEFAULT_EOL_LF;
+        app->shell.preferences_auto_pair_brackets = app->settings.auto_pair_brackets != 0;
+        app->shell.preferences_auto_pair_markdown = app->settings.auto_pair_markdown != 0;
         app->shell.preferences_code_highlight = app->settings.code_highlight != 0;
         app->shell.preferences_markdown_strict = app->settings.markdown_strict != 0;
         app->shell.preferences_code_line_numbers = app->settings.code_line_numbers != 0;

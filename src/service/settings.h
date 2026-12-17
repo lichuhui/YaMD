@@ -87,6 +87,12 @@ typedef struct yamd_settings {
     char dark_theme[64];
     /* Editor: line ending for new documents (existing files keep their own). */
     int default_eol;
+    /* Editor: auto-pair the two groups of characters (FR-WYS-017, docs/04
+     * §4.11.2): brackets and quotes (`()[]{}'"`) and Markdown symbols
+     * (`* ~ ` _` paired, with selections wrapped by `= $ ^` and the other
+     * symmetric chars). Both default on. */
+    int auto_pair_brackets;
+    int auto_pair_markdown;
     /* Markdown: syntax-highlight fenced code blocks (default on); strict mode
      * keeps GFM and disables the Typora dialect additions. */
     int code_highlight;

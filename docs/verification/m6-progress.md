@@ -43,7 +43,8 @@
 > 全部文档颜色令牌主题选择器、渐变、变量两遍收集、浅色/深色主题名偏好与热重载
 > （TC-CODE-015、TC-CODE-014/TC-PREF-001/003 扩展）；第一百一十轮推进 M10，
 > 落地自定义键位（`keybindings.jsonc`、Preferences Shortcuts 页、冲突检测，
-> TC-CMD-003/004/005）。
+> TC-CMD-003/004/005）；第一百一十一轮进入 M8 编辑效率，落地自动配对
+> （FR-WYS-017，TC-FIND-011）。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -1166,3 +1167,36 @@
 - **键位文件**：只写回被用户改过的行（`""` 表示清除），不保留用户手写的注释与排版；未知命令名/非法组合静默忽略不回显错误；`keybindings.jsonc` 与 `config.jsonc` 分开保存，不存在版本号/迁移。
 - **Shortcuts 页**：滚动区固定 360 点高，命令按命令表顺序列出（非分类/搜索）；录制后立即写入工作副本，没有逐命令重置默认按钮；关闭对话框丢弃未保存录制依赖 app 通过 `preferences_keymap` 复制实现。
 - **启动/热更新**：键位文件只在启动与 Preferences Save 读取，外部编辑不会热更新（下次启动生效）；`Preferences` 第 9 个标签页超出 FR-PREF-001 八个分区之外的独立入口（按 docs/03 §3.8.4 快捷键页）。
+
+## 第一百一十一轮：自动配对（FR-WYS-017，TC-FIND-011）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/edit_rules.h/.c` | 新增 `yamd_edit_auto_pair(doc, text, len, brackets, markdown)`：仅处理 UTF-8 单字节输入；空光标下括号 `( [ {`（配 `) ] }`）及引号 `" '` 插入成对字符且光标落在中间，Markdown 符号 ``* ~ ` _`` 插入同字符双连；闭合符/对称符在下一字节为同一字符时仅移动光标跳过（不产生撤销事务）；非空选区按匹配符包裹（括号配对应闭合、引号与已启用的 Markdown 对称符/`= $ ^` 双写同字符），保留原选区为 `[start+1, start+1+len)`，单事务可撤销；关闭对应开关组时既不插入也不跳过，未知字符/多字节/多字符输入返回 0 交回普通插入。 |
+| `service/settings.h/.c` | 新增 `auto_pair_brackets`、`auto_pair_markdown`（默认均为 1，即 `true`）；JSONC 读写两键。 |
+| `shell/shell.h/.c` | Preferences Editor 页新增 `Auto pair brackets`（`preferences_auto_pair_brackets`）与 `Auto pair markdown`（`preferences_auto_pair_markdown`）两个开关及说明。 |
+| `shell/app.c` | `YAMD_UI_EVENT_TEXT` 在只读检查后先调用 `yamd_edit_auto_pair`（传入当前设置两项开关），命中则消费该输入，否则回退 `yamd_editor_text` 普通插入；Preferences 打开预填两开关、Save 校验并写入 `config.jsonc`（随 `app->settings` 提交，输入路径立即生效）、重启后加载生效。 |
+| `tests/suite_settings.c` | 新增 TC-FIND-011（**411 断言**）：核心五类括号/引号与四类 Markdown 符号插入、光标/锚点/撤销、关闭组不消费、9 类闭合符跳过、不匹配不消费、选区括号与引号包裹、多行反引号包裹、`= $ ^` 仅 Markdown 且有选区时包裹、开关全关不包裹、仅 Markdown 包裹 Markdown 符不包裹括号、空光标 `= $ ^` 不动作、闭合符不包裹选区、多字节/多字符/未知字符/空参数返回 0、真实 app 默认打字配对与跳过、撤销、Editor 页两开关控件与预填、关闭任一开关 Save 即时生效并写入配置、重启后加载生效。TC-PREF-001 扩至 **101 断言**：两开关默认值、JSONC 读写、保存回读与相互独立取值；TC-PREF-003 Editor 页两开关控件存在。 |
+| `tools/mutate/mutate89.py`（新增） | **40 条变异**：括号闭合映射/插入光标与锚点/单字符限制、未知字符选区误包裹、包裹丢闭合符/选区位置/括号开符、Markdown 选区包裹字符与 `^`/`~` 缺失、开括号不插入、引号与闭合符及 Markdown 符号跳过条件与光标、开关组被忽略、选区开关条件；设置默认值/读取/独立值/保存写出；Editor 页开关缺失/写错字段；app 预填错误/交换、保存保留旧值、文本输入禁用/交换/两开关恒开。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-FIND-011（新增） | 411 | 自动配对核心规则（两类开关、插入、跳过、选区包裹、撤销）与真实输入路径、Editor 开关持久化及重启生效。 |
+| TC-PREF-001（扩展） | 101 | `auto_pair_brackets`/`auto_pair_markdown` 默认、JSONC 往返、独立取值。 |
+| TC-PREF-003（扩展） | 187 | Editor 页两个自动配对开关控件存在。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **290 例 / 22168 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **290 例 / 22168 断言** 0 失败；ASan 全量 **290 例 / 22168 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate89.py` **40/40 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **范围**：自动配对只作用于单字节 ASCII 文本输入；输入法组合/粘贴/多字符输入不配对；不识别代码块、行内代码或链接地址等上下文，所有可编辑位置一视同仁；没有智能标点（智能引号/破折号/省略号，FR-WYS-021 P2）与 Emoji 冒号补全（FR-WYS-018）。
+- **配对语义**：Markdown 对称符 `* ~ \` _` 插入单个双连（`*|*` 而非 `**|**`），`= $ ^` 仅在选中文本时包裹、空光标不插入；引号按普通对称字符配对，不做“单词内撇号不配对”的上下文判断；被包裹选区保持原文本选中（正向选区），反向选区包裹后方向归一化。
+- **开关**：`auto_pair_brackets` 管理 `()[]{}"'''`，`auto_pair_markdown` 管理 ``* ~ ` _` 与选区包裹 `= $ ^`；两者默认开启，Preferences Editor 页可分别关闭并写入 `config.jsonc`；未在切换后恢复已输入内容。

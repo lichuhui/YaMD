@@ -33,6 +33,8 @@ void yamd_settings_defaults(yamd_settings *settings) {
     snprintf(settings->light_theme, sizeof settings->light_theme, "%s", "github");
     snprintf(settings->dark_theme, sizeof settings->dark_theme, "%s", "night");
     settings->default_eol = YAMD_DEFAULT_EOL_LF;
+    settings->auto_pair_brackets = 1;
+    settings->auto_pair_markdown = 1;
     settings->code_highlight = 1;
     settings->markdown_strict = 0;
     settings->code_line_numbers = 1;
@@ -653,6 +655,14 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (strcmp(raw, "lf") == 0) parsed.default_eol = YAMD_DEFAULT_EOL_LF;
             else if (strcmp(raw, "crlf") == 0) parsed.default_eol = YAMD_DEFAULT_EOL_CRLF;
             else if (strcmp(raw, "cr") == 0) parsed.default_eol = YAMD_DEFAULT_EOL_CR;
+        } else if (strcmp(key, "auto_pair_brackets") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.auto_pair_brackets = value;
+        } else if (strcmp(key, "auto_pair_markdown") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.auto_pair_markdown = value;
         } else if (strcmp(key, "code_highlight") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -852,6 +862,14 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
                      settings->default_eol == YAMD_DEFAULT_EOL_CRLF ? "crlf"
                      : settings->default_eol == YAMD_DEFAULT_EOL_CR ? "cr"
                                                                    : "lf") > 0;
+    if (ok)
+        ok = fputs(settings->auto_pair_brackets ? "  \"auto_pair_brackets\": true,\n"
+                                                : "  \"auto_pair_brackets\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->auto_pair_markdown ? "  \"auto_pair_markdown\": true,\n"
+                                                : "  \"auto_pair_markdown\": false,\n",
+                   f) >= 0;
     if (ok)
         ok = fputs(settings->code_highlight ? "  \"code_highlight\": true,\n"
                                             : "  \"code_highlight\": false,\n",

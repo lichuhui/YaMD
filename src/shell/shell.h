@@ -473,6 +473,8 @@ typedef struct yamd_shell {
     char preferences_light_theme[64];
     char preferences_dark_theme[64];
     int preferences_default_eol;
+    bool preferences_auto_pair_brackets;
+    bool preferences_auto_pair_markdown;
     bool preferences_code_highlight;
     bool preferences_markdown_strict;
     bool preferences_code_line_numbers;

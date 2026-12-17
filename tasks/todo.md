@@ -3007,3 +3007,19 @@ sanitizer + 两个 bench 任务）：
 - **别名与覆盖语义**：Redo 默认有 Ctrl+Shift+Z 与 Ctrl+Y 两个组合；改绑后旧别名必须一起失效，因此别名只在 `!overridden` 时参与 `command_hotkeys`/`lookup`/冲突检测；`known` 与 `overridden` 分开记录，无默认绑定的命令（如 toggle-dark）通过文件改绑也能被查找并写回。
 - **组合键格式化的分隔符与缓冲**：第一版格式化在修饰键后直接拼按键名得到 `Ctrl+ShiftK`，导致保存/回读/冲突全错；`if (first) '+'` 与 `!first` 语义相反是经典笔误。缓冲检查里中间 `> cap` 分支被末尾检查覆盖（不可达），已删除并把变异改到末尾 `cap` 检查。
 - **测试控件必须在滚动区可见**：Shortcuts 页行数多，超过 360 点高的行 `pref_rect` 仍有矩形但点击落在别处，录制测试全静默不生效；改测表头附近可见的 New/Open 行，并把冲突标注通过 `preferences_conflicts` 字段断言（CUI 控件文字不进 `yamd_ui_drew_text` 的文档文本 run）。
+
+## 第一百一十一轮：自动配对（FR-WYS-017，TC-FIND-011）
+
+- [x] 1. `core/edit_rules`：新增 `yamd_edit_auto_pair`：括号/引号与 Markdown 符号两组开关；空光标插入成对字符并置中；闭合/对称符跳过；选区按匹配符或 `= $ ^` 包裹并保持内部选区；单事务撤销；多字节/多字符/未知字符不消费。
+- [x] 2. `service/settings`：新增 `auto_pair_brackets`/`auto_pair_markdown` 默认开启与 JSONC 读写。
+- [x] 3. `shell` Prefs Editor 页两开关 + `shell.h` 工作字段；`app` 文本输入路径调用自动配对、偏好打开预填、保存提交配置并即时/重启生效。
+- [x] 4. 测试：新增 TC-FIND-011（411 断言）、扩展 TC-PREF-001（101 断言）与 TC-PREF-003 控件检查；`mutate89.py` 40 条全部捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 290 例 / 22168 断言 0 失败；更新文档/记忆并提交。
+
+### 回顾（第一百一十一轮）
+
+- **编辑器文本输入先过自动配对再走普通插入**：`YAMD_UI_EVENT_TEXT` 只读检查后调用 `yamd_edit_auto_pair`，返回 1 表示已消费（插入配对、包裹选区或仅跳过下一字符），返回 0 才交给 `yamd_editor_text`；跳过不产生撤销事务，插入/包裹单事务可撤销。
+- **选区包裹与开关独立**：括号组管理 `()[]{}"'''`，Markdown 组管理 ``* ~ ` _`` 并对选区额外支持 `= $ ^`；两组开关关闭时对应字符既不插入也不跳过；测试需分别覆盖“全关不包裹”和“仅 Markdown 时 Markdown 符包裹但括号不包裹”，否则两个条件变异假绿。
+- **设置两项开关要独立验证**：TC-PREF-001 原配置两个值同为 false，无法区分“markdown 抄了 brackets”的变异；补充 `true/false` 与 `false/true` 两组配置断言。
+- **重启测试要清理恢复快照**：键入字符使文档 modified 后 `yamd_app_free` 前需置 `modified=0` 才会删除恢复快照，否则第二次启动会恢复草稿而干扰按配置重新加载的断言。
+- **变异等价**：`!(brackets == 0 && markdown == 0)` 只在两组都关时屏蔽选区包裹，而此时后续空光标路径也因两组关闭直接返回 0，属于等价变异；改为 `&& !markdown`（Markdown 开启时跳过选区包裹）后由 `*` 选区包裹断言捕获。
