@@ -93,6 +93,11 @@ typedef struct yamd_settings {
      * symmetric chars). Both default on. */
     int auto_pair_brackets;
     int auto_pair_markdown;
+    /* Editor: smart punctuation on input (FR-WYS-021). Smart quotes turns
+     * straight quotes into curly quotes; smart dashes turns -- into an en dash,
+     * --- into an em dash and ... into an ellipsis. Both default off. */
+    int smart_quotes;
+    int smart_dashes;
     /* Markdown: syntax-highlight fenced code blocks (default on); strict mode
      * keeps GFM and disables the Typora dialect additions. */
     int code_highlight;

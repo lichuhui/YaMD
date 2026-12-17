@@ -93,4 +93,34 @@ int yamd_edit_insert_code_block(yamd_doc *doc, const char *language);
 int yamd_edit_auto_pair(yamd_doc *doc, const char *text, size_t len, int brackets,
                         int markdown);
 
+/* Smart punctuation flags for yamd_edit_smart_punct (FR-WYS-021): curly
+ * quotes, dashes (`--` en dash, `---` em dash) and `...` ellipsis can each be
+ * enabled on their own. */
+#define YAMD_SMART_QUOTES 1
+#define YAMD_SMART_DASHES 2
+#define YAMD_SMART_ELLIPSIS 4
+
+/* Smart punctuation on text input (FR-WYS-021): a single ASCII character typed
+ * into editable text. With YAMD_SMART_QUOTES, `"` and `'` become the curly
+ * opening or closing quote chosen from the character before the caret (start
+ * of text, whitespace and opening punctuation open; anything else closes); a
+ * non-empty selection is wrapped in the curly pair and stays selected. With
+ * `pair_quotes` on, an opening quote inserts both curly quotes with the caret
+ * between them, and a closing quote typed before the matching closing curly
+ * quote steps over it without an edit. A quote escaped by an odd number of
+ * backslashes is inserted literally so auto-pairing does not turn it into a
+ * pair. With YAMD_SMART_DASHES, `-` after an unescaped single `-` replaces the
+ * pair with an en dash, and `-` after an en dash turns it into an em dash.
+ * With YAMD_SMART_ELLIPSIS, `.` after two unescaped dots replaces them with
+ * an ellipsis. Conversions are ignored inside code/math/diagram/front-matter
+ * or HTML blocks and inline code/math/HTML, and for any input other than a
+ * single ASCII byte. Returns 1 when the input was consumed (including a caret
+ * step over a closing quote), 0 when the caller should insert `text`. */
+int yamd_edit_smart_punct(yamd_doc *doc, const char *text, size_t len, int flags,
+                          int pair_quotes);
+/* The same with a parse the caller already holds for this document (the
+ * rendered view's tree); `md` may be NULL, which parses internally. */
+int yamd_edit_smart_punct_md(yamd_doc *doc, const char *text, size_t len, int flags,
+                             int pair_quotes, struct yamd_md_document *md);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */

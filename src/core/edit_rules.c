@@ -2,6 +2,7 @@
 
 #include "core/grapheme.h"
 #include "core/md.h"
+#include "core/utf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1914,4 +1915,281 @@ int yamd_edit_auto_pair(yamd_doc *doc, const char *text, size_t len, int bracket
         return pair_insert_at_caret(doc, at, ch, ch);
     }
     return 0;
+}
+
+
+/* ---- smart punctuation (FR-WYS-021) -------------------------------------- */
+
+static int smart_prev_cp(const char *s, size_t at, uint32_t *cp) {
+    int n;
+    size_t start;
+    if (at == 0) return 0;
+    n = yamd_utf8_prev(s, at, at);
+    if (n <= 0) n = 1;
+    start = at - (size_t)n;
+    if (yamd_utf8_decode(s, at, start, cp) <= 0) *cp = (unsigned char)s[start];
+    return 1;
+}
+
+static int smart_next_cp(const char *s, size_t len, size_t at, uint32_t *cp) {
+    if (at >= len) return 0;
+    if (yamd_utf8_decode(s, len, at, cp) <= 0) *cp = (unsigned char)s[at];
+    return 1;
+}
+
+static int smart_is_space(uint32_t cp) {
+    return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == '\v' ||
+           cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+           cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF;
+}
+
+static int smart_is_open_punct(uint32_t cp) {
+    switch (cp) {
+    case '(':
+    case '[':
+    case '{':
+    case '<':
+    case '-':
+    case '/':
+    case '\\':
+    case '=':
+    case '+':
+    case '*':
+    case '`':
+    case 0x00AB: /* left-pointing double angle quote */
+    case 0x2013: /* en dash */
+    case 0x2014: /* em dash */
+    case 0x2026: /* ellipsis */
+    case 0x2039: /* single left-pointing angle quote */
+    case 0x3008:
+    case 0x300A:
+    case 0x300C:
+    case 0x300E:
+    case 0x3010:
+    case 0x3014:
+    case 0xFF08:
+    case 0xFF3B:
+    case 0xFF5B:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* True when `pos` is preceded by an odd run of backslashes. */
+static int smart_escaped(const char *s, size_t pos) {
+    size_t n = 0;
+    while (pos > 0 && s[pos - 1] == '\\') {
+        pos--;
+        n++;
+    }
+    return (n & 1u) != 0;
+}
+
+static int smart_encode(uint32_t cp, char out[4]) {
+    size_t used = 0;
+    int n = yamd_utf8_encode(cp, out, 4, &used);
+    return n > 0 ? (int)used : 0;
+}
+
+static uint32_t smart_quote_cp(char quote, int opening) {
+    if (quote == '"') return opening ? 0x201C : 0x201D;
+    return opening ? 0x2018 : 0x2019;
+}
+
+static int smart_is_blocked_type(yamd_md_type type) {
+    return type == YAMD_MD_CODE_BLOCK || type == YAMD_MD_MATH_BLOCK ||
+           type == YAMD_MD_DIAGRAM_BLOCK || type == YAMD_MD_FRONT_MATTER ||
+           type == YAMD_MD_HTML_BLOCK;
+}
+
+static int smart_find_inline(const yamd_md_node *n, size_t at, const yamd_md_type *types,
+                             int count) {
+    const yamd_md_node *child;
+    int i;
+    for (child = n->first_child; child; child = child->next) {
+        if (smart_find_inline(child, at, types, count)) return 1;
+    }
+    for (i = 0; i < count; i++) {
+        if (n->type == types[i] && n->start < at && at < n->end) return 1;
+    }
+    return 0;
+}
+
+/* True when the byte position `at` is inside code, math, a diagram, front
+ * matter, raw HTML or an inline code/math/HTML span, where smart punctuation
+ * leaves the text alone. `given` may be a tree for this document. */
+static int smart_in_code(const yamd_doc *doc, const char *src, size_t len, size_t at,
+                         yamd_md_document *given) {
+    yamd_md_options options;
+    yamd_md_document *md = given;
+    yamd_md_node *root;
+    const char *msrc;
+    size_t mlen = 0;
+    int owned = 0, blocked = 0;
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    if (md && (!yamd_md_source(md, &mlen) || mlen != doc->len)) md = NULL;
+    if (!md) {
+        md = yamd_md_parse(src, len, &options);
+        owned = 1;
+    }
+    if (!md) return 0;
+    msrc = yamd_md_source(md, &mlen);
+    if (!msrc || mlen != len) {
+        if (owned) yamd_md_free(md);
+        return 0;
+    }
+    root = edit_block_at(md, at);
+    if (root && smart_is_blocked_type(root->type)) {
+        if (root->type == YAMD_MD_FRONT_MATTER || root->type == YAMD_MD_HTML_BLOCK) {
+            blocked = at >= root->start && at <= root->end;
+        } else {
+            size_t start = 0, end = 0;
+            if (block_span(root, msrc, mlen, &start, &end))
+                blocked = at >= start && at <= end;
+            else
+                blocked = at >= root->start && at <= root->end;
+        }
+    }
+    if (!blocked && root && yamd_md_ensure_inlines(md, root) == 0) {
+        yamd_md_type types[3];
+        types[0] = YAMD_MD_CODE;
+        types[1] = YAMD_MD_MATH_INLINE;
+        types[2] = YAMD_MD_HTML_INLINE;
+        blocked = smart_find_inline(root, at, types, 3);
+    }
+    if (owned) yamd_md_free(md);
+    return blocked;
+}
+
+int yamd_edit_smart_punct_md(yamd_doc *doc, const char *text, size_t len, int flags,
+                             int pair_quotes, yamd_md_document *md) {
+    const char *src;
+    char ch;
+    size_t at, start = 0, end = 0;
+    int selected, has_prev, has_next;
+    uint32_t prev = 0, next = 0;
+
+    if (!doc || !text || len != 1 || flags == 0) return 0;
+    ch = text[0];
+    if ((unsigned char)ch >= 0x80) return 0;
+    if (ch != '"' && ch != '\'' && ch != '-' && ch != '.') return 0;
+    if (ch == '"' || ch == '\'') {
+        if (!(flags & YAMD_SMART_QUOTES)) return 0;
+    } else if (ch == '-') {
+        if (!(flags & YAMD_SMART_DASHES)) return 0;
+    } else if (!(flags & YAMD_SMART_ELLIPSIS)) {
+        return 0;
+    }
+    src = yamd_doc_text(doc);
+    if (!src) src = "";
+    selected = yamd_doc_selection(doc, &start, &end);
+    at = doc->caret > doc->len ? doc->len : doc->caret;
+    if (smart_in_code(doc, src, doc->len, selected ? start : at, md)) return 0;
+
+    if (selected) {
+        char open[4], close[4];
+        char *buf;
+        size_t inner = end - start;
+        int olen, clen, ok;
+
+        if (ch != '"' && ch != '\'') return 0;
+        olen = smart_encode(smart_quote_cp(ch, 1), open);
+        clen = smart_encode(smart_quote_cp(ch, 0), close);
+        if (olen <= 0 || clen <= 0 || inner > (size_t)-9) return 0;
+        buf = (char *)malloc(inner + (size_t)olen + (size_t)clen);
+        if (!buf) return 0;
+        memcpy(buf, open, (size_t)olen);
+        if (inner) memcpy(buf + olen, src + start, inner);
+        memcpy(buf + olen + inner, close, (size_t)clen);
+        ok = yamd_doc_replace(doc, start, end, buf, inner + (size_t)olen + (size_t)clen);
+        free(buf);
+        if (!ok) return 0;
+        doc->anchor = start + (size_t)olen;
+        doc->caret = start + (size_t)olen + inner;
+        return 1;
+    }
+
+    has_prev = smart_prev_cp(src, at, &prev);
+    has_next = smart_next_cp(src, doc->len, at, &next);
+
+    if (ch == '"' || ch == '\'') {
+        int opening = !has_prev || smart_is_space(prev) || smart_is_open_punct(prev);
+        char q[4], other[4];
+        int qlen, olen;
+
+        if (smart_escaped(src, at)) {
+            /* Keep the straight quote literal and consume it so auto-pairing
+             * does not turn an escaped quote into a pair. */
+            return yamd_doc_insert(doc, &ch, 1);
+        }
+        qlen = smart_encode(smart_quote_cp(ch, opening), q);
+        olen = smart_encode(smart_quote_cp(ch, 0), other);
+        if (qlen <= 0 || olen <= 0) return 0;
+        if (pair_quotes) {
+            if (!opening && has_next && next == (uint32_t)smart_quote_cp(ch, 0)) {
+                doc->caret = doc->anchor = at + (size_t)olen;
+                return 1;
+            }
+            if (opening) {
+                char pair[8];
+                memcpy(pair, q, (size_t)qlen);
+                memcpy(pair + qlen, other, (size_t)olen);
+                if (!yamd_doc_replace(doc, at, at, pair, (size_t)qlen + (size_t)olen)) return 0;
+                doc->caret = doc->anchor = at + (size_t)qlen;
+                return 1;
+            }
+        }
+        if (!yamd_doc_insert(doc, q, (size_t)qlen)) return 0;
+        return 1;
+    }
+
+    if (ch == '-') {
+        if (has_prev && prev == '-') {
+            size_t p = at - 1;
+            char dash[4];
+            int dlen;
+            if (p > 0 && src[p - 1] == '-') return 0;
+            if (smart_escaped(src, p)) return 0;
+            dlen = smart_encode(0x2013, dash);
+            if (dlen <= 0) return 0;
+            if (!yamd_doc_replace(doc, p, at, dash, (size_t)dlen)) return 0;
+            doc->caret = doc->anchor = p + (size_t)dlen;
+            return 1;
+        }
+        if (has_prev && prev == 0x2013) {
+            int nprev = yamd_utf8_prev(src, doc->len, at);
+            size_t p;
+            char dash[4];
+            int dlen;
+            if (nprev <= 0) nprev = 3;
+            p = at - (size_t)nprev;
+            if (smart_escaped(src, p)) return 0;
+            dlen = smart_encode(0x2014, dash);
+            if (dlen <= 0) return 0;
+            if (!yamd_doc_replace(doc, p, at, dash, (size_t)dlen)) return 0;
+            doc->caret = doc->anchor = p + (size_t)dlen;
+            return 1;
+        }
+        return 0;
+    }
+
+    /* ch == '.' */
+    if (at >= 2 && src[at - 1] == '.' && src[at - 2] == '.' &&
+        (at == 2 || src[at - 3] != '.') && !smart_escaped(src, at - 2)) {
+        char ell[4];
+        int elen = smart_encode(0x2026, ell);
+        if (elen <= 0) return 0;
+        if (!yamd_doc_replace(doc, at - 2, at, ell, (size_t)elen)) return 0;
+        doc->caret = doc->anchor = at - 2 + (size_t)elen;
+        return 1;
+    }
+    return 0;
+}
+
+int yamd_edit_smart_punct(yamd_doc *doc, const char *text, size_t len, int flags,
+                          int pair_quotes) {
+    return yamd_edit_smart_punct_md(doc, text, len, flags, pair_quotes, NULL);
 }

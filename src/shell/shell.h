@@ -475,6 +475,8 @@ typedef struct yamd_shell {
     int preferences_default_eol;
     bool preferences_auto_pair_brackets;
     bool preferences_auto_pair_markdown;
+    bool preferences_smart_quotes;
+    bool preferences_smart_dashes;
     bool preferences_code_highlight;
     bool preferences_markdown_strict;
     bool preferences_code_line_numbers;

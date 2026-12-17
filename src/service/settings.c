@@ -35,6 +35,8 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->default_eol = YAMD_DEFAULT_EOL_LF;
     settings->auto_pair_brackets = 1;
     settings->auto_pair_markdown = 1;
+    settings->smart_quotes = 0;
+    settings->smart_dashes = 0;
     settings->code_highlight = 1;
     settings->markdown_strict = 0;
     settings->code_line_numbers = 1;
@@ -663,6 +665,14 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.auto_pair_markdown = value;
+        } else if (strcmp(key, "smart_quotes") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.smart_quotes = value;
+        } else if (strcmp(key, "smart_dashes") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.smart_dashes = value;
         } else if (strcmp(key, "code_highlight") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -869,6 +879,14 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok)
         ok = fputs(settings->auto_pair_markdown ? "  \"auto_pair_markdown\": true,\n"
                                                 : "  \"auto_pair_markdown\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->smart_quotes ? "  \"smart_quotes\": true,\n"
+                                          : "  \"smart_quotes\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->smart_dashes ? "  \"smart_dashes\": true,\n"
+                                          : "  \"smart_dashes\": false,\n",
                    f) >= 0;
     if (ok)
         ok = fputs(settings->code_highlight ? "  \"code_highlight\": true,\n"

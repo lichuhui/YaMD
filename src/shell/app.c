@@ -1681,6 +1681,8 @@ static int app_preferences_apply(yamd_app *app) {
     next.default_eol = eol;
     next.auto_pair_brackets = sh->preferences_auto_pair_brackets ? 1 : 0;
     next.auto_pair_markdown = sh->preferences_auto_pair_markdown ? 1 : 0;
+    next.smart_quotes = sh->preferences_smart_quotes ? 1 : 0;
+    next.smart_dashes = sh->preferences_smart_dashes ? 1 : 0;
     next.code_highlight = sh->preferences_code_highlight ? 1 : 0;
     next.markdown_strict = sh->preferences_markdown_strict ? 1 : 0;
     next.code_line_numbers = sh->preferences_code_line_numbers ? 1 : 0;
@@ -2894,6 +2896,16 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     }
     case YAMD_UI_EVENT_TEXT:
         if (yamd_doc_readonly(&app->doc)) return 1;
+        if (app->shell.render && (app->settings.smart_quotes || app->settings.smart_dashes)) {
+            int smart_flags = 0;
+            if (app->settings.smart_quotes) smart_flags |= YAMD_SMART_QUOTES;
+            if (app->settings.smart_dashes) smart_flags |= YAMD_SMART_DASHES | YAMD_SMART_ELLIPSIS;
+            if (yamd_edit_smart_punct_md(&app->doc, ev->text, ev->text_len, smart_flags,
+                                         app->settings.auto_pair_brackets, rendered_md(app))) {
+                yamd_app_title(app);
+                return 1;
+            }
+        }
         if (yamd_edit_auto_pair(&app->doc, ev->text, ev->text_len,
                                 app->settings.auto_pair_brackets,
                                 app->settings.auto_pair_markdown)) {
@@ -4223,6 +4235,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.preferences_default_eol = YAMD_DEFAULT_EOL_LF;
         app->shell.preferences_auto_pair_brackets = app->settings.auto_pair_brackets != 0;
         app->shell.preferences_auto_pair_markdown = app->settings.auto_pair_markdown != 0;
+        app->shell.preferences_smart_quotes = app->settings.smart_quotes != 0;
+        app->shell.preferences_smart_dashes = app->settings.smart_dashes != 0;
         app->shell.preferences_code_highlight = app->settings.code_highlight != 0;
         app->shell.preferences_markdown_strict = app->settings.markdown_strict != 0;
         app->shell.preferences_code_line_numbers = app->settings.code_line_numbers != 0;

@@ -336,6 +336,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_LF);
     YAMD_CHECK_INT(s.auto_pair_brackets, 1);
     YAMD_CHECK_INT(s.auto_pair_markdown, 1);
+    YAMD_CHECK_INT(s.smart_quotes, 0);
+    YAMD_CHECK_INT(s.smart_dashes, 0);
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
     YAMD_CHECK_INT(s.code_line_numbers, 1);
@@ -352,6 +354,8 @@ static void case_pref_settings_file(void) {
              "  \"default_eol\": \"crlf\",\n"
              "  \"auto_pair_brackets\": false,\n"
              "  \"auto_pair_markdown\": false,\n"
+             "  \"smart_quotes\": true,\n"
+             "  \"smart_dashes\": true,\n"
              "  \"code_highlight\": false,\n"
              "  \"markdown_strict\": true,\n"
              "  \"light_theme\": \" solar \",\n"
@@ -372,6 +376,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(s.auto_pair_brackets, 0);
     YAMD_CHECK_INT(s.auto_pair_markdown, 0);
+    YAMD_CHECK_INT(s.smart_quotes, 1);
+    YAMD_CHECK_INT(s.smart_dashes, 1);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
     YAMD_CHECK_INT(s.code_line_numbers, 0);
@@ -392,6 +398,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(s.auto_pair_brackets, 0);
     YAMD_CHECK_INT(s.auto_pair_markdown, 0);
+    YAMD_CHECK_INT(s.smart_quotes, 1);
+    YAMD_CHECK_INT(s.smart_dashes, 1);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
     YAMD_CHECK_INT(s.code_line_numbers, 0);
@@ -412,6 +420,20 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.auto_pair_brackets, 0);
     YAMD_CHECK_INT(s.auto_pair_markdown, 1);
+
+    /* The two smart-punctuation switches are independent too. */
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"smart_quotes\": true, \"smart_dashes\": false }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.smart_quotes, 1);
+    YAMD_CHECK_INT(s.smart_dashes, 0);
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"smart_quotes\": false, \"smart_dashes\": true }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.smart_quotes, 0);
+    YAMD_CHECK_INT(s.smart_dashes, 1);
 
     YAMD_CHECK_INT(settings_write_text(cfg, "{ \"default_eol\": \"cr\" }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
@@ -659,6 +681,8 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK(pref_rect(ui, "default-eol").w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Auto pair brackets", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Auto pair markdown", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Smart quotes", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Smart dashes", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_MARKDOWN);
     YAMD_CHECK(pref_rect_xor(ui, "Highlight code blocks", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Code line numbers", 0x5D17C002u).w > 0.0f);
@@ -1907,6 +1931,564 @@ static void case_auto_pair(void) {
     }
 }
 
+/* TC-WYS-036: smart punctuation (FR-WYS-021). Input-time conversion:
+ * straight quotes become curly opening/closing quotes from the preceding
+ * character (wrapping a selection, pairing with auto-pair, stepping over a
+ * closing curly quote, and leaving escaped quotes literal); -- becomes an en
+ * dash, --- an em dash and ... an ellipsis; all conversions are skipped in
+ * code/math/diagram/front-matter/HTML blocks and inline code/math/HTML. The
+ * Editor switches persist in config.jsonc and apply to real typing (only in
+ * the rendered view) immediately and across a restart. */
+#define SPC_DQO "\xE2\x80\x9C"
+#define SPC_DQC "\xE2\x80\x9D"
+#define SPC_SQO "\xE2\x80\x98"
+#define SPC_SQC "\xE2\x80\x99"
+#define SPC_NDASH "\xE2\x80\x93"
+#define SPC_EMDASH "\xE2\x80\x94"
+#define SPC_ELL "\xE2\x80\xA6"
+
+static void smart_core_type(yamd_doc *doc, char ch, int flags, int pair_quotes) {
+    char t[1];
+    t[0] = ch;
+    if (!yamd_edit_smart_punct(doc, t, 1, flags, pair_quotes)) {
+        if (yamd_doc_insert(doc, t, 1)) doc->anchor = doc->caret;
+    }
+}
+
+static void smart_push_text(yamd_app *app, yamd_ui *ui, const char *s) {
+    size_t i;
+    for (i = 0; s[i]; i++) {
+        char one[2];
+        one[0] = s[i];
+        one[1] = '\0';
+        yamd_ui_push_text(ui, one);
+        pref_frame_n(app, ui, 1);
+    }
+}
+
+static void case_smart_punct(void) {
+    yamd_doc doc;
+    size_t slo = 0, shi = 0;
+    yamd_md_options mdopts;
+    yamd_md_document *md = NULL;
+
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(NULL, "\"", 1, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, NULL, 1, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 0, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "ab", 2, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\xE4\xB8\xAD", 3, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "x", 1, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, 0, 1), 0);
+    YAMD_CHECK_INT(
+        yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_DASHES | YAMD_SMART_ELLIPSIS, 0), 0);
+    YAMD_CHECK_INT(
+        yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_QUOTES | YAMD_SMART_ELLIPSIS, 1), 0);
+    YAMD_CHECK_INT(
+        yamd_edit_smart_punct(&doc, ".", 1, YAMD_SMART_QUOTES | YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK_INT((int)doc.len, 0);
+    YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 0);
+
+    /* Single curly quotes: start of text opens, a word closes, a space or
+     * opening punctuation opens; single quotes work the same way. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_DQO);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_INT((int)doc.len, 0);
+    YAMD_CHECK_INT(doc.caret, 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "'", 1, YAMD_SMART_QUOTES, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_SQO);
+    YAMD_CHECK_INT(doc.caret, 3);
+    {
+        static const struct {
+            const char *before;
+            size_t caret;
+            const char *type;
+            const char *out;
+            size_t after;
+        } k_quotes[] = {
+            {" ", 1, "\"", " " SPC_DQO, 4},
+            {"a", 1, "\"", "a" SPC_DQC, 4},
+            {"(", 1, "\"", "(" SPC_DQO, 4},
+            {"-", 1, "\"", "-" SPC_DQO, 4},
+            {"\xE2\x80\x94", 3, "\"", "\xE2\x80\x94" SPC_DQO, 6},
+            {"\xE3\x80\x8C", 3, "\"", "\xE3\x80\x8C" SPC_DQO, 6},
+            {"\xE3\x80\x80", 3, "\"", "\xE3\x80\x80" SPC_DQO, 6},
+            {"\xC2\xA0", 2, "'", "\xC2\xA0" SPC_SQO, 5},
+            {"\n", 1, "'", "\n" SPC_SQO, 4},
+            {"don", 3, "'", "don" SPC_SQC, 6},
+            {"don", 3, "\"", "don" SPC_DQC, 6},
+            {" ", 1, "'", " " SPC_SQO, 4},
+        };
+        size_t i;
+        for (i = 0; i < sizeof k_quotes / sizeof k_quotes[0]; i++) {
+            YAMD_CHECK(yamd_doc_set_text(&doc, k_quotes[i].before, strlen(k_quotes[i].before)));
+            doc.caret = doc.anchor = k_quotes[i].caret;
+            YAMD_CHECK_INT(
+                yamd_edit_smart_punct(&doc, k_quotes[i].type, 1, YAMD_SMART_QUOTES, 0), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), k_quotes[i].out);
+            YAMD_CHECK_INT(doc.caret, k_quotes[i].after);
+            YAMD_CHECK_INT(doc.anchor, k_quotes[i].after);
+            YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), k_quotes[i].before);
+            YAMD_CHECK_INT(doc.caret, k_quotes[i].caret);
+        }
+    }
+
+    /* With pairing on, an opening quote inserts both curly quotes with the
+     * caret between them; a closing quote before the closing curly quote steps
+     * over it without an edit. With pairing off it inserts one quote. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_DQO SPC_DQC);
+    YAMD_CHECK_INT((int)doc.len, 6);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_INT((int)doc.len, 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "'", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_SQO SPC_SQC);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK(yamd_doc_set_text(&doc, SPC_DQO SPC_DQC, 6));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_DQO SPC_DQC);
+    YAMD_CHECK_INT(doc.caret, 6);
+    YAMD_CHECK_INT(doc.anchor, 6);
+    YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, SPC_DQO "hi" SPC_DQC, 8));
+    doc.caret = doc.anchor = 5;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_DQO "hi" SPC_DQC);
+    YAMD_CHECK_INT(doc.caret, 8);
+    YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, SPC_SQO SPC_SQC, 6));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "'", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_SQO SPC_SQC);
+    YAMD_CHECK_INT(doc.caret, 6);
+    /* Pairing off: the closing quote is inserted instead of skipped. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, SPC_DQO SPC_DQC, 6));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_DQO SPC_DQC SPC_DQC);
+    YAMD_CHECK_INT(doc.caret, 6);
+    /* A closing quote with no curly quote after it is inserted. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "a", 1));
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "a" SPC_DQC);
+    YAMD_CHECK_INT(doc.caret, 4);
+    YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 1);
+
+    /* Escaped quote: inserted straight and consumed even with pairing on. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "\\", 1));
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "\\\"");
+    YAMD_CHECK_INT((int)doc.len, 2);
+    YAMD_CHECK_INT(doc.caret, 2);
+    YAMD_CHECK_INT(doc.anchor, 2);
+    /* An even number of backslashes does not escape the quote. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "\\\\", 2));
+    doc.caret = doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "\\\\" SPC_DQO);
+    YAMD_CHECK_INT(doc.caret, 5);
+
+    /* Selection wrapped in curly quotes and kept selected. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_DQO "hello" SPC_DQC);
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+    YAMD_CHECK_INT(slo, 3);
+    YAMD_CHECK_INT(shi, 8);
+    YAMD_CHECK_INT(doc.anchor, 3);
+    YAMD_CHECK_INT(doc.caret, 8);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+    YAMD_CHECK_INT(slo, 0);
+    YAMD_CHECK_INT(shi, 5);
+    YAMD_CHECK_INT(doc.caret, 5);
+    YAMD_CHECK_INT(doc.anchor, 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "'", 1, YAMD_SMART_QUOTES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_SQO "hello" SPC_SQC);
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+    YAMD_CHECK_INT(slo, 3);
+    YAMD_CHECK_INT(shi, 8);
+    /* Dashes and dots with a selection are left to the normal insertion. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello", 5));
+    doc.anchor = 0;
+    doc.caret = 5;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, 7, 1), 0);
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, ".", 1, 7, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello");
+    YAMD_CHECK_INT(yamd_doc_selection(&doc, &slo, &shi), 1);
+    YAMD_CHECK_INT(slo, 0);
+    YAMD_CHECK_INT(shi, 5);
+
+    /* Dashes: -- -> en dash, --- -> em dash (typed through the fallback
+     * insertion), escaped dashes and an existing dash run are left alone. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "-", 1));
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_NDASH);
+    YAMD_CHECK_INT((int)doc.len, 3);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "-");
+    YAMD_CHECK_INT(doc.caret, 1);
+    YAMD_CHECK(yamd_doc_set_text(&doc, SPC_NDASH, 3));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_EMDASH);
+    YAMD_CHECK_INT((int)doc.len, 3);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "\\-", 2));
+    doc.caret = doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "\\-");
+    YAMD_CHECK_INT(doc.caret, 2);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "\\" SPC_NDASH, 4));
+    doc.caret = doc.anchor = 4;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "\\" SPC_NDASH);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "--", 2));
+    doc.caret = doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "--");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "---", 3));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "---");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "-", 1));
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_QUOTES | YAMD_SMART_ELLIPSIS, 1),
+                   0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    smart_core_type(&doc, '-', YAMD_SMART_DASHES, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "-");
+    doc.anchor = doc.caret;
+    smart_core_type(&doc, '-', YAMD_SMART_DASHES, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_NDASH);
+    YAMD_CHECK_INT(doc.caret, 3);
+    doc.anchor = doc.caret;
+    smart_core_type(&doc, '-', YAMD_SMART_DASHES, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_EMDASH);
+    YAMD_CHECK_INT(doc.caret, 3);
+
+    /* Ellipsis: three typed dots become one ellipsis; fewer dots, a fourth
+     * dot, an escaped run and the dashes-only flag leave it alone. */
+    YAMD_CHECK(yamd_doc_set_text(&doc, "..", 2));
+    doc.caret = doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, ".", 1, YAMD_SMART_ELLIPSIS, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_ELL);
+    YAMD_CHECK_INT((int)doc.len, 3);
+    YAMD_CHECK_INT(doc.caret, 3);
+    YAMD_CHECK_INT(doc.anchor, 3);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "..");
+    YAMD_CHECK_INT(doc.caret, 2);
+    YAMD_CHECK(yamd_doc_set_text(&doc, ".", 1));
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, ".", 1, YAMD_SMART_ELLIPSIS, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), ".");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "...", 3));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, ".", 1, YAMD_SMART_ELLIPSIS, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "...");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "\\..", 3));
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, ".", 1, YAMD_SMART_ELLIPSIS, 1), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "\\..");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "..", 2));
+    doc.caret = doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, ".", 1, YAMD_SMART_DASHES, 1), 0);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    smart_core_type(&doc, '.', YAMD_SMART_ELLIPSIS, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), ".");
+    doc.anchor = doc.caret;
+    smart_core_type(&doc, '.', YAMD_SMART_ELLIPSIS, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "..");
+    doc.anchor = doc.caret;
+    smart_core_type(&doc, '.', YAMD_SMART_ELLIPSIS, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), SPC_ELL);
+    YAMD_CHECK_INT(doc.caret, 3);
+
+    /* Code, math, diagram, front matter, raw HTML and inline code/math/HTML
+     * keep ASCII punctuation; the boundary after an inline code span is normal
+     * paragraph text again. */
+    {
+        static const struct {
+            const char *text;
+            size_t caret;
+            int pair_quotes;
+        } k_blocked[] = {
+            {"```\n\n```\n", 4, 1},          {"```\nab\n```\n", 5, 1},
+            {"$$\nx\n$$\n", 4, 0},           {"```mermaid\nx\n```\n", 12, 0},
+            {"---\ntitle: x\n---\n", 12, 1}, {"<div>\nx\n</div>\n", 7, 1},
+            {"`x`", 2, 1},                   {"$x$", 2, 0},
+            {"a <span>b</span>", 3, 1},
+        };
+        size_t i;
+        for (i = 0; i < sizeof k_blocked / sizeof k_blocked[0]; i++) {
+            YAMD_CHECK(yamd_doc_set_text(&doc, k_blocked[i].text, strlen(k_blocked[i].text)));
+            doc.caret = doc.anchor = k_blocked[i].caret;
+            YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES,
+                                                 k_blocked[i].pair_quotes),
+                           0);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), k_blocked[i].text);
+            YAMD_CHECK_INT(doc.caret, k_blocked[i].caret);
+            YAMD_CHECK_INT(yamd_doc_can_undo(&doc), 0);
+            /* Dashes are blocked there too (declarative check of the same path). */
+            YAMD_CHECK(yamd_doc_set_text(&doc, k_blocked[i].text, strlen(k_blocked[i].text)));
+            doc.caret = doc.anchor = k_blocked[i].caret;
+            YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "-", 1, YAMD_SMART_DASHES, 0), 0);
+        }
+        YAMD_CHECK(yamd_doc_set_text(&doc, "`x`", 3));
+        doc.caret = doc.anchor = 3;
+        YAMD_CHECK_INT(yamd_edit_smart_punct(&doc, "\"", 1, YAMD_SMART_QUOTES, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "`x`" SPC_DQO);
+        YAMD_CHECK_INT(doc.caret, 6);
+    }
+    /* The caller-provided parse is used for the same block decisions. */
+    {
+        const char *src = "`x`";
+        YAMD_CHECK(yamd_doc_set_text(&doc, src, 3));
+        doc.caret = doc.anchor = 2;
+        yamd_md_options_typora(&mdopts);
+        mdopts.defer_inlines = 1;
+        md = yamd_md_parse(src, 3, &mdopts);
+        YAMD_CHECK(md != NULL);
+        if (md) {
+            YAMD_CHECK_INT(yamd_edit_smart_punct_md(&doc, "\"", 1, YAMD_SMART_QUOTES, 1, md), 0);
+            yamd_doc_free(&doc);
+            yamd_doc_init(&doc);
+            YAMD_CHECK(yamd_doc_set_text(&doc, src, 3));
+            doc.caret = doc.anchor = 3;
+            YAMD_CHECK_INT(yamd_edit_smart_punct_md(&doc, "\"", 1, YAMD_SMART_QUOTES, 1, md), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&doc), "`x`" SPC_DQO SPC_DQC);
+            YAMD_CHECK_INT(doc.caret, 6);
+            yamd_md_free(md);
+            md = NULL;
+        }
+    }
+    yamd_doc_free(&doc);
+
+    /* Real window: defaults keep ASCII; Editor switches persist to
+     * config.jsonc and apply immediately in the rendered view (not the source
+     * view), then survive a restart. */
+    {
+        char dir[1024], cfg[1100];
+        yamd_app app;
+        yamd_ui *ui;
+        yamd_settings loaded;
+        YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+        snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+        ui = yamd_ui_create(900, 720, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            YAMD_CHECK_INT(settings_write_text(cfg, "{\n}\n"), 1);
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            YAMD_CHECK_INT(app.settings.smart_quotes, 0);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 0);
+            pref_frame_n(&app, ui, 2);
+            /* Default off: auto pair still gives straight quotes; dashes stay. */
+            smart_push_text(&app, ui, "\"");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "\"\"");
+            YAMD_CHECK_INT(app.doc.caret, 1);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "--");
+
+            /* Open Preferences > Editor: both switches mirrored, off. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            pref_frame_n(&app, ui, 2);
+            pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
+            YAMD_CHECK(pref_rect_xor(ui, "Smart quotes", 0x5D17C002u).w > 0.0f);
+            YAMD_CHECK(pref_rect_xor(ui, "Smart dashes", 0x5D17C002u).w > 0.0f);
+            YAMD_CHECK_FALSE(app.shell.preferences_smart_quotes);
+            YAMD_CHECK_FALSE(app.shell.preferences_smart_dashes);
+            /* Turning one switch on leaves the other one alone; Save keeps
+             * the asymmetric pair (quotes on, dashes off). */
+            pref_click_xor(&app, ui, "Smart quotes", 0x5D17C002u);
+            YAMD_CHECK(app.shell.preferences_smart_quotes);
+            YAMD_CHECK_FALSE(app.shell.preferences_smart_dashes);
+            pref_click(&app, ui, "Save");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(app.message, "Preferences saved");
+            YAMD_CHECK_INT(app.settings.smart_quotes, 1);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 0);
+            YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+            YAMD_CHECK_INT(loaded.smart_quotes, 1);
+            YAMD_CHECK_INT(loaded.smart_dashes, 0);
+            /* Only quotes are converted while dashes are off. */
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "\"");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_DQO SPC_DQC);
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "--");
+            /* Reopen, turn dashes on too, Save: both switches are independent
+             * and now on. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            pref_frame_n(&app, ui, 2);
+            pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
+            YAMD_CHECK(app.shell.preferences_smart_quotes);
+            YAMD_CHECK_FALSE(app.shell.preferences_smart_dashes);
+            pref_click_xor(&app, ui, "Smart dashes", 0x5D17C002u);
+            YAMD_CHECK(app.shell.preferences_smart_dashes);
+            pref_click(&app, ui, "Save");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_INT(app.settings.smart_quotes, 1);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 1);
+            YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+            YAMD_CHECK_INT(loaded.smart_quotes, 1);
+            YAMD_CHECK_INT(loaded.smart_dashes, 1);
+
+            /* Rendered view typing: paired curly quotes, skip over the closer,
+             * en/em dash and ellipsis. */
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "\"");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_DQO SPC_DQC);
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            YAMD_CHECK_INT(app.doc.anchor, 3);
+            smart_push_text(&app, ui, "hi\"");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_DQO "hi" SPC_DQC);
+            YAMD_CHECK_INT(app.doc.caret, 8);
+            YAMD_CHECK_INT(app.doc.anchor, 8);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_NDASH);
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            smart_push_text(&app, ui, "-");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_EMDASH);
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "...");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_ELL);
+            YAMD_CHECK_INT(app.doc.caret, 3);
+            /* Escaped quote stays straight and is not auto-paired. */
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "\\\"");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "\\\"");
+            YAMD_CHECK_INT(app.doc.caret, 2);
+            /* Code block: smart punctuation stays out, auto pair does not touch - */
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "```\n\n```\n", 9));
+            app.doc.caret = app.doc.anchor = 4;
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```\n--\n```\n");
+            YAMD_CHECK_INT(app.doc.caret, 6);
+            /* Source view: no input conversion (plain -- stays ASCII). */
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            app.shell.render = 0;
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "--");
+            app.shell.render = 1;
+            pref_frame_n(&app, ui, 2);
+
+            /* Clean the draft so the restart check is not answered by a
+             * recovered recovery snapshot instead of the settings file. */
+            app.doc.modified = 0;
+            yamd_app_free(&app);
+
+            /* Restart: both toggles load from config.jsonc and apply. */
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            YAMD_CHECK_INT(app.settings.smart_quotes, 1);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 1);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), SPC_NDASH);
+
+            /* Turn both off in Preferences and Save: typing is ASCII again. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            pref_frame_n(&app, ui, 2);
+            pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
+            YAMD_CHECK(app.shell.preferences_smart_quotes);
+            YAMD_CHECK(app.shell.preferences_smart_dashes);
+            pref_click_xor(&app, ui, "Smart quotes", 0x5D17C002u);
+            pref_click_xor(&app, ui, "Smart dashes", 0x5D17C002u);
+            pref_click(&app, ui, "Save");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_INT(app.settings.smart_quotes, 0);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 0);
+            YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+            YAMD_CHECK_INT(loaded.smart_quotes, 0);
+            YAMD_CHECK_INT(loaded.smart_dashes, 0);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "\"");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "\"\"");
+            YAMD_CHECK_INT(app.doc.caret, 1);
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+            pref_frame_n(&app, ui, 1);
+            smart_push_text(&app, ui, "--");
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "--");
+            app.doc.modified = 0;
+            yamd_app_free(&app);
+
+            /* Asymmetric settings: the two switches and prefilled fields stay
+             * independent through open and Save. */
+            YAMD_CHECK_INT(settings_write_text(
+                               cfg, "{ \"smart_quotes\": true, \"smart_dashes\": false }\n"),
+                           1);
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            YAMD_CHECK_INT(app.settings.smart_quotes, 1);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 0);
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            pref_frame_n(&app, ui, 2);
+            pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
+            YAMD_CHECK(app.shell.preferences_smart_quotes);
+            YAMD_CHECK_FALSE(app.shell.preferences_smart_dashes);
+            /* Toggle the dashes switch only and Save: quotes stays true, dashes
+             * becomes true without swapping the two fields. */
+            pref_click_xor(&app, ui, "Smart dashes", 0x5D17C002u);
+            pref_click(&app, ui, "Save");
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_INT(app.settings.smart_quotes, 1);
+            YAMD_CHECK_INT(app.settings.smart_dashes, 1);
+            YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+            YAMD_CHECK_INT(loaded.smart_quotes, 1);
+            YAMD_CHECK_INT(loaded.smart_dashes, 1);
+            app.doc.modified = 0;
+            yamd_app_free(&app);
+        }
+        yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(dir);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -1925,7 +2507,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CMD-005", "默认快捷键：全部内置键位映射到对应命令并经真实窗口加速键路径逐个触发", 4,
       case_keymap_defaults },
     { "TC-FIND-011", "自动配对：括号/引号与 Markdown 符号开关、闭合符跳过、选区包裹含 = $ ^、单步撤销与 Editor 偏好持久化即时生效", 4,
-      case_auto_pair }
+      case_auto_pair },
+    { "TC-WYS-036", "智能标点：智能引号/破折号/省略号输入转换、选区包裹、成对引号与闭合跳过、转义、代码区忽略、偏好开关持久化与即时生效", 4,
+      case_smart_punct }
 };
 
 

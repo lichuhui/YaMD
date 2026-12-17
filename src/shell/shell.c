@@ -2684,6 +2684,11 @@ static void pref_page_editor(yamd_shell *shell, cui_ctx *ctx) {
     cui_muted(ctx,
               "Brackets pairs ()[]{} and quotes; Markdown mode pairs * ~ ` _ and wraps "
               "selections with = $ ^.");
+    (void)cui_switch_ex(ctx, "Smart quotes", &shell->preferences_smart_quotes, NULL);
+    (void)cui_switch_ex(ctx, "Smart dashes", &shell->preferences_smart_dashes, NULL);
+    cui_muted(ctx,
+              "Typed straight quotes become curly quotes; -- becomes an en dash, --- an em dash "
+              "and ... an ellipsis. Skipped in code and math.");
 }
 
 static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {
