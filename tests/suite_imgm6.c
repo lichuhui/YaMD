@@ -732,6 +732,81 @@ static void case_img_rename_refs(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IMG-114: moving an image file to the trash rewrites references in every
+ * open document to the new location (FR-IMG-007), preserving relative/./ style
+ * and raw <img src>; undoing the trash restores both the file and the
+ * references. */
+static void case_img_trash_refs(void) {
+    char dir[1024], doc_path[1100], doc2_path[1100], cfg[1100], image_path[1200];
+    char other_path[1200], trashed[1300];
+    unsigned char *png, *filtered = NULL;
+    size_t png_len = 0;
+    const char *src1 =
+        "![a](assets/pic.png) and ![b](./assets/pic.png)\n\n"
+        "<img src=\"assets/pic.png\" alt=\"c\" width=\"12\" height=\"9\" />\n\n"
+        "![z](assets/other.png)\n";
+    const char *want1 =
+        "![a](trash/pic.png) and ![b](./trash/pic.png)\n\n"
+        "<img src=\"trash/pic.png\" alt=\"c\" width=\"12\" height=\"9\" />\n\n"
+        "![z](assets/other.png)\n";
+    const char *src2 = "![d](assets/pic.png) ![z2](assets/other.png)\n";
+    const char *want2 = "![d](trash/pic.png) ![z2](assets/other.png)\n";
+    yamd_ui *ui;
+    yamd_app app;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    YAMD_CHECK(png != NULL);
+    if (!png) return;
+    snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
+    snprintf(doc2_path, sizeof doc2_path, "%s/doc2.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(image_path, sizeof image_path, "%s/assets/pic.png", dir);
+    snprintf(other_path, sizeof other_path, "%s/assets/other.png", dir);
+    snprintf(trashed, sizeof trashed, "%s/trash/pic.png", dir);
+    YAMD_CHECK(yamd_image_write_file(image_path, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_image_write_file(other_path, png, png_len, NULL, 0));
+    YAMD_CHECK(imgm6_write_text(doc_path, "x\n"));
+    YAMD_CHECK(imgm6_write_text(doc2_path, src2));
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(png);
+        free(filtered);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src1, strlen(src1)));
+    YAMD_CHECK_INT(yamd_app_open(&app, doc2_path), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src2, strlen(src2)));
+    imgm6_frame_n(&app, ui, 2);
+
+    YAMD_CHECK_INT(yamd_app_fs_operation(&app, YAMD_FSOP_TRASH, image_path, NULL), 1);
+    YAMD_CHECK_STR(app.message, "Moved to Trash");
+    YAMD_CHECK_FALSE(imgm6_file_exists(image_path));
+    YAMD_CHECK(imgm6_file_exists(trashed));
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), want2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.tabs[0].doc), want1);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src2);
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, want2, strlen(want2)));
+
+    YAMD_CHECK_INT(yamd_app_fs_undo(&app), 1);
+    YAMD_CHECK(imgm6_file_exists(image_path));
+    YAMD_CHECK_FALSE(imgm6_file_exists(trashed));
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.tabs[0].doc), src1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(png);
+    free(filtered);
+    yamd_test_temp_cleanup(dir);
+}
+
 /* TC-IMG-104: the upload command (FR-IMG-008, loop 14). Uploading all local
  * images runs the configured command on the background worker with each
  * unique image path and replaces the Markdown and <img> destinations with the
@@ -2865,7 +2940,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-112", "iPic 桥：URL 编码、localhost 回调地址提取、缺 url/超时/取消、预设选择与端到端上传", 4,
       case_img_ipic_bridge },
     { "TC-IMG-113", "全部移动复制下载网络图片：去重、按字节扩展名、重名后缀、失败与关闭开关、移动下载与单步撤销", 4,
-      case_img_download_remote }
+      case_img_download_remote },
+    { "TC-IMG-114", "置入废纸篓与撤销更新所有打开文档的图片引用：相对/./风格、<img src>、多标签与单步撤销", 4,
+      case_img_trash_refs }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

@@ -934,6 +934,7 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
             app->fs_undo.kind = kind;
             snprintf(app->fs_undo.from, sizeof app->fs_undo.from, "%s", path);
             snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
+            (void)yamd_app_update_image_refs(app, path, out);
             app_select_file(app, "");
             snprintf(app->message, sizeof app->message, "Moved to Trash");
         }
@@ -1006,7 +1007,10 @@ int yamd_app_fs_undo(yamd_app *app) {
         break;
     case YAMD_FSOP_TRASH:
         ok = yamd_fileop_move(app->fs_undo.to, app->fs_undo.from, err, sizeof err);
-        if (ok) app_select_file(app, app->fs_undo.from);
+        if (ok) {
+            (void)yamd_app_update_image_refs(app, app->fs_undo.to, app->fs_undo.from);
+            app_select_file(app, app->fs_undo.from);
+        }
         break;
     default:
         break;
