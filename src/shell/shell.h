@@ -467,6 +467,8 @@ typedef struct yamd_shell {
     bool preferences_dark;
     double preferences_font_size;
     bool preferences_show_status_bar;
+    char preferences_light_theme[64];
+    char preferences_dark_theme[64];
     int preferences_default_eol;
     bool preferences_code_highlight;
     bool preferences_markdown_strict;

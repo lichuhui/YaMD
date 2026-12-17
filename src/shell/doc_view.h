@@ -63,13 +63,15 @@ typedef struct yamd_doc_view {
     const struct yamd_font_chain *fonts;
 
     yamd_theme theme;
-    /* Theme files (FR-CODE-008, docs/04 §4.10.4): the directory and theme name
-     * the code-colour cascade is read from, and a dirty flag that forces the
-     * next set_theme to reload them (the shell calls set_theme every frame;
-     * an unchanged kind without the flag does no file work). An empty name
-     * picks the default for the kind ("github" / "night"). */
+    /* Theme files (FR-CODE-008/FR-UI-004, docs/04 §4.10.4): the directory and
+     * the theme names used in light and dark mode. An empty name picks the
+     * default for the kind ("github" / "night"). `theme_stamp` is a hash of
+     * the three cascade files' mtimes and sizes, so an external edit reloads
+     * on the next set_theme call; `theme_dirty` forces a reload after Save. */
     char theme_dir[1024];
-    char theme_name[64];
+    char theme_name_light[64];
+    char theme_name_dark[64];
+    unsigned long long theme_stamp;
     int theme_dirty;
     yamd_layout_options layout; /* width is overwritten on every rebuild */
     /* Strict Markdown mode (Preferences > Markdown): parse with GFM only, no
@@ -188,12 +190,12 @@ void yamd_doc_view_invalidate(yamd_doc_view *view);
  * file gets instead of a crash. */
 void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *fonts);
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind);
-/* Points the theme cascade at `themes_dir` and `theme_name` (NULL/empty:
- * the default name for the current kind) and reloads the theme now. Called at
- * startup and after Preferences Save; a theme file change is picked up on the
- * next call. */
+/* Points the theme cascade at `themes_dir` and the light/dark theme names
+ * (NULL/empty: the default name for that kind) and reloads the theme now.
+ * Called at startup and after Preferences Save; an external change to the
+ * theme files is picked up by set_theme when their stamps differ. */
 void yamd_doc_view_set_theme_files(yamd_doc_view *view, const char *themes_dir,
-                                   const char *theme_name);
+                                   const char *light_name, const char *dark_name);
 /* Preferences > Appearance / Markdown: base body font size in points, fenced
  * code syntax highlighting and strict Markdown mode. Each invalidates the
  * layout index (the parse too for strict mode) when the value changes. */

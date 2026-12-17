@@ -80,6 +80,11 @@ typedef struct yamd_settings {
     int dark_mode;
     int font_size;
     int show_status_bar;
+    /* Appearance: the theme names used in light and dark mode (FR-UI-004,
+     * FR-CODE-008). They name `<themes dir>/<name>.css` (and `<name>.user
+     * .css`); defaults are "github" for light and "night" for dark. */
+    char light_theme[64];
+    char dark_theme[64];
     /* Editor: line ending for new documents (existing files keep their own). */
     int default_eol;
     /* Markdown: syntax-highlight fenced code blocks (default on); strict mode
@@ -115,6 +120,12 @@ typedef struct yamd_settings {
 /* Defaults: remote caching on, built-in cache directory, autosave every 300
  * seconds. */
 void yamd_settings_defaults(yamd_settings *settings);
+
+/* Trims surrounding spaces/tabs of a theme name into `out` and rejects values
+ * that cannot be a file base name inside the themes directory: empty, control
+ * characters, path separators, Windows-reserved characters or "..". Returns 1
+ * when the name is valid. */
+int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap);
 
 /* Trims surrounding spaces/tabs of a code-block language token into `out`
  * (cap includes the terminator), rejecting control characters and backticks.

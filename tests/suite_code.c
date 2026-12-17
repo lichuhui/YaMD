@@ -321,7 +321,8 @@ static const char k_src_rust[] = "fn main() {\n"
                                  "    println!(\"hi\");\n"
                                  "}\n";
 static const code_expect k_expect_ruby[] = {
-    E("def", YAMD_SYNTAX_KEYWORD), E("\"hi #{name}\"", YAMD_SYNTAX_STRING),
+    E("def", YAMD_SYNTAX_KEYWORD), E("\"hi ", YAMD_SYNTAX_STRING),
+    E("#{name}", YAMD_SYNTAX_TEXT),
     E("# note", YAMD_SYNTAX_COMMENT), E("42", YAMD_SYNTAX_NUMBER),
     E("end", YAMD_SYNTAX_KEYWORD), E("true", YAMD_SYNTAX_LITERAL)};
 static const char k_src_ruby[] = "def greet(name)\n"
@@ -2991,6 +2992,264 @@ static void case_code_theme_colors(void) {
         yamd_ui_destroy(ui);
         yamd_test_temp_cleanup(tmp);
         }
+
+        /* ---- document token selectors, borders, gradients, variables ---- */
+        {
+            static const char k_css_doc[] =
+                ":root { --fg: #111111; --bg: #fafafa; --accent: var(--fg); }\n"
+                "body { color: var(--fg); background: var(--bg); }\n"
+                "h1, h2 { color: #222222; }\n"
+                "a { color: var(--accent); }\n"
+                "code { color: #333333; background-color: #eeeeee; }\n"
+                "mark { background: #ffff00; }\n"
+                "th { background-color: #dddddd; border-color: #cccccc; }\n"
+                "td { border-bottom-color: #bbbbbb; }\n"
+                "table { border-color: #aaaaaa; }\n"
+                "blockquote { color: #444444; border-left-color: #999999; }\n"
+                "hr { border-color: #888888; }\n"
+                "::selection { background: #777777; }\n"
+                ".md-fences { background: linear-gradient(to right, #101010, #202020); }\n"
+                ".cm-keyword { color: linear-gradient(rgb(1, 2, 3), #fff); }\n";
+            yamd_theme_init(&t, YAMD_THEME_LIGHT);
+            YAMD_CHECK_INT(yamd_theme_apply_css(&t, k_css_doc, strlen(k_css_doc)), 17);
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TEXT], 0x11, 0x11, 0x11, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_BACKGROUND], 0xfa, 0xfa, 0xfa, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_HEADING], 0x22, 0x22, 0x22, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_LINK], 0x11, 0x11, 0x11, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TEXT], 0x33, 0x33, 0x33, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_INLINE_CODE_BACKGROUND], 0xee, 0xee, 0xee,
+                                    255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_HIGHLIGHT_BACKGROUND], 0xff, 0xff, 0, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TABLE_HEAD_BACKGROUND], 0xdd, 0xdd, 0xdd,
+                                    255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TABLE_BORDER], 0xaa, 0xaa, 0xaa, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TEXT_MUTED], 0x44, 0x44, 0x44, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_QUOTE_BAR], 0x99, 0x99, 0x99, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_RULE], 0x88, 0x88, 0x88, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_SELECTION_BACKGROUND], 0x77, 0x77, 0x77,
+                                    255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_BACKGROUND], 0x10, 0x10, 0x10, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_KEYWORD], 1, 2, 3, 255));
+        }
+        {
+            static const char k_css_var[] =
+                ".cm-keyword { color: var(--late); }\n"
+                ":root { --late: #0a0b0c; }\n"
+                ".cm-type { color: var(--late); }\n"
+                ":root { --late: #0d0e0f; }\n"
+                ":root { --v1: #010101; --v2: var(--v1); --v3: var(--v2); --v4: var(--v3);\n"
+                "        --v5: var(--v4); --v6: var(--v5); }\n"
+                ".cm-comment { color: var(--v6); }\n"
+                ":root { --cycle: var(--cycle); }\n"
+                ".cm-string { color: var(--cycle); }\n";
+            yamd_theme_init(&t, YAMD_THEME_LIGHT);
+            YAMD_CHECK_INT(yamd_theme_apply_css(&t, k_css_var, strlen(k_css_var)), 3);
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_KEYWORD], 0x0d, 0x0e, 0x0f, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TYPE], 0x0d, 0x0e, 0x0f, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_COMMENT], 1, 1, 1, 255));
+            YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_STRING], 10, 48, 105, 255));
+        }
+
+        /* ---- selected theme names + external edit hot reload ---- */
+        {
+            char tmp2[512], th2[560], cfg2[600], tp2[700];
+            yamd_app app2;
+            yamd_ui *ui2;
+            yamd_settings st2;
+            YAMD_CHECK_INT(yamd_test_temp_dir(tmp2, sizeof tmp2), 0);
+            snprintf(th2, sizeof th2, "%s/themes", tmp2);
+            YAMD_CHECK(code_mkdir(th2));
+            snprintf(cfg2, sizeof cfg2, "%s/config.jsonc", tmp2);
+            snprintf(tp2, sizeof tp2, "%s/solar.css", th2);
+            YAMD_CHECK(code_write_text(tp2, ".cm-comment { color: #123456; }\n"));
+            snprintf(tp2, sizeof tp2, "%s/moon.css", th2);
+            YAMD_CHECK(code_write_text(tp2, ".cm-number { color: #654321; }\n"));
+            yamd_settings_defaults(&st2);
+            st2.auto_save_interval = 0;
+            snprintf(st2.light_theme, sizeof st2.light_theme, "%s", "solar");
+            snprintf(st2.dark_theme, sizeof st2.dark_theme, "%s", "moon");
+            YAMD_CHECK_INT(yamd_settings_save(&st2, cfg2), 1);
+            ui2 = yamd_ui_create(900, 650, 1.0f);
+            YAMD_CHECK(ui2 != NULL);
+            if (ui2) {
+                yamd_app_init(&app2);
+                snprintf(app2.settings_path, sizeof app2.settings_path, "%s", cfg2);
+                YAMD_CHECK_INT(yamd_app_start(&app2, NULL), 1);
+                YAMD_CHECK_STR(app2.settings.light_theme, "solar");
+                YAMD_CHECK_STR(app2.settings.dark_theme, "moon");
+                YAMD_CHECK(code_rgba_is(app2.shell.view.theme.token[YAMD_THEME_CODE_COMMENT],
+                                        0x12, 0x34, 0x56, 255));
+                YAMD_CHECK(code_rgba_is(app2.shell.view.theme.token[YAMD_THEME_CODE_NUMBER],
+                                        5, 80, 174, 255));
+                YAMD_CHECK_INT(yamd_app_command(&app2, YAMD_CMD_TOGGLE_DARK), 1);
+                code_frames(&app2, ui2, 2);
+                YAMD_CHECK_INT(app2.shell.view.theme.kind, YAMD_THEME_DARK);
+                YAMD_CHECK(code_rgba_is(app2.shell.view.theme.token[YAMD_THEME_CODE_NUMBER],
+                                        0x65, 0x43, 0x21, 255));
+                YAMD_CHECK(code_rgba_is(app2.shell.view.theme.token[YAMD_THEME_CODE_COMMENT],
+                                        139, 148, 158, 255));
+                YAMD_CHECK_INT(yamd_app_command(&app2, YAMD_CMD_TOGGLE_DARK), 1);
+                code_frames(&app2, ui2, 2);
+                /* External edit: size and mtime change, the next frame reloads. */
+                snprintf(tp2, sizeof tp2, "%s/solar.css", th2);
+                YAMD_CHECK(code_write_text(
+                    tp2, "/* edited */ .cm-comment { color: #abcdef; }\n"));
+                code_frames(&app2, ui2, 2);
+                YAMD_CHECK(code_rgba_is(app2.shell.view.theme.token[YAMD_THEME_CODE_COMMENT],
+                                        0xab, 0xcd, 0xef, 255));
+                yamd_app_free(&app2);
+            }
+            yamd_ui_destroy(ui2);
+            yamd_test_temp_cleanup(tmp2);
+        }
+    }
+}
+
+/* TC-CODE-015: known-limitation closure for deeper lexing: Python f-strings
+ * ({...} interpolation, {{ }} escapes, raw/triple prefixes, multi-line),
+ * Ruby double-quoted #{...} interpolation (single quotes stay literal, nested
+ * strings, multi-line), HTML script/style `type` attribute (JS/CSS MIME only,
+ * others stay plain text, type does not leak between tags) and a six-level
+ * nested template (stack raised from 4 to 8). */
+static void case_code_fstring_type(void) {
+    const yamd_syntax_definition *def;
+
+    /* ---- Python f-strings ---- */
+    {
+        static const char k_py[] = "name = \"world\"\n"
+                                   "msg = f\"hi {name} {1 + 2} {{lit}}\"\n"
+                                   "raw = rf'x={name!s}'\n"
+                                   "doc = f\"\"\"line\n"
+                                   "{name}\n"
+                                   "end\"\"\"\n"
+                                   "ok = f'{3}'\n"
+                                   "plain = \"no {code}\"\n"
+                                   "after = 4\n";
+        def = code_lang("python");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_py));
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "msg = f\"hi ", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "\"hi ", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "{name}", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK(code_expect_span_at(def, k_py, "{name}", YAMD_SYNTAX_TEXT, 6));
+            YAMD_CHECK(code_expect_span_at(def, k_py, "1 +", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK(code_expect_span_at(def, k_py, "2} {{", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "lit", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "x=", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "name!s", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "line\n", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "{name}\n", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK(code_expect_span_at(def, k_py, "end\"\"\"", YAMD_SYNTAX_STRING, 6));
+            YAMD_CHECK(code_expect_span_at(def, k_py, "3}'", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "plain", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "{code}", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK(code_expect_span_at(def, k_py, "4\n", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_py, "after", 0), YAMD_SYNTAX_TEXT);
+        }
+    }
+
+    /* ---- Ruby #{...} interpolation ---- */
+    {
+        static const char k_rb[] = "name = \"Ann\"\n"
+                                   "puts \"hi #{name} and #{1 + 2}\"\n"
+                                   "raw = '#{name}'\n"
+                                   "nested = \"a #{\"in #{name}\"} : b\"\n"
+                                   "tail = \"multi\n"
+                                   "line #{name}\"\n"
+                                   "ok = 3 # note\n";
+        def = code_lang("ruby");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_rb));
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "\"hi ", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "#{name}", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, " and ", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK(code_expect_span_at(def, k_rb, "1 +", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK(code_expect_span_at(def, k_rb, "2}\"", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "#{name}'", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "a #{", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "in #{", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "} : b", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, " : b\"", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "line #{", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_rb, "#{name}\"\n", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK(code_expect_span_at(def, k_rb, "3 # note", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK(code_expect_span_at(def, k_rb, "# note", YAMD_SYNTAX_COMMENT, 6));
+        }
+    }
+
+    /* ---- HTML script/style type attribute ---- */
+    {
+        static const char k_types[] =
+            "<script type=\"application/json\">{\"a\": 1}</script>\n"
+            "<script type=\"module\">const a = 1;</script>\n"
+            "<script type=\"text/javascript; charset=utf-8\">let b = 2;</script>\n"
+            "<style type=\"text/css\">body { color: #ff0000; }</style>\n"
+            "<style type=\"text/less\">@x: 1; color: red;</style>\n"
+            "<div type=\"application/json\"></div><script>var c = 3;</script>\n";
+        def = code_lang("html");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_types));
+            /* application/json: body stays plain text. */
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "\"a\": 1", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "1}", 0), YAMD_SYNTAX_TEXT);
+            /* module and text/javascript; charset: JavaScript. */
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "const a", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_types, "1;", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "let b", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_types, "2;", YAMD_SYNTAX_NUMBER, 1));
+            /* text/css: CSS tokens; text/less: plain text. */
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "color", 0), YAMD_SYNTAX_TYPE);
+            YAMD_CHECK(code_expect_span_at(def, k_types, "#ff0000", YAMD_SYNTAX_NUMBER, 7));
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "1; color", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "color", 1), YAMD_SYNTAX_TEXT);
+            /* The div's type attr does not leak into the next script tag. */
+            YAMD_CHECK_INT(code_kind_of(def, k_types, "var c", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_types, "3;", YAMD_SYNTAX_NUMBER, 1));
+        }
+    }
+
+    /* ---- six nested template levels (the stack holds eight) ---- */
+    {
+        static const char k_deep[] = "let s = `a${`b${`c${`d${`e${`f${1}g`}e`}d`}c`}b`}a`;\n"
+                                     "let after = 2;\n";
+        def = code_lang("javascript");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_deep));
+            YAMD_CHECK(code_expect_span_at(def, k_deep, "1}", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_deep, "g`", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_deep, "let after", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_deep, "2;", YAMD_SYNTAX_NUMBER, 1));
+        }
+    }
+
+    /* ---- user grammar flags for the two interpolation kinds ---- */
+    {
+        static const char k_gf[] = "name: flang\nkeyword: zed\nflags: fstring\n";
+        static const char k_fs[] = "x = f\"a {zed + 1} b\"\n";
+        static const char k_gh[] = "name: hlang\nkeyword: zed\nflags: hash_interp\n";
+        static const char k_hs[] = "s = \"a #{zed + 2} b\"\n";
+        yamd_syntax_clear_user();
+        def = yamd_syntax_define(k_gf, strlen(k_gf));
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_fs));
+            YAMD_CHECK_INT(code_kind_of(def, k_fs, "zed", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_fs, "1}", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_fs, " b\"", 0), YAMD_SYNTAX_STRING);
+        }
+        def = yamd_syntax_define(k_gh, strlen(k_gh));
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_hs));
+            YAMD_CHECK_INT(code_kind_of(def, k_hs, "zed", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_hs, "2}", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_hs, " b\"", 0), YAMD_SYNTAX_STRING);
+        }
+        yamd_syntax_clear_user();
     }
 }
 
@@ -3021,8 +3280,10 @@ static const yamd_test_case k_cases[] = {
       case_code_layout_options },
     { "TC-CODE-013", "更深词法：块注释嵌套、模板字符串插值（嵌套/跨行/转义）、HTML 内嵌 JS/CSS 跨行与大小写", 1,
       case_code_deeper_lexing },
-    { "TC-CODE-014", "主题文件代码配色：CSS 子集解析/颜色/变量/选择器、层叠顺序、启动与深色切换及偏好保存重载", 1,
-      case_code_theme_colors }
+    { "TC-CODE-014", "主题文件代码配色与文档令牌：CSS 子集解析/颜色/变量/选择器/渐变/层叠、主题名选择与热重载", 1,
+      case_code_theme_colors },
+    { "TC-CODE-015", "更深词法限制补齐：Python f-string、Ruby 插值、HTML type 属性与 8 层嵌套模板", 1,
+      case_code_fstring_type }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

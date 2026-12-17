@@ -2975,3 +2975,19 @@ sanitizer + 两个 bench 任务）：
 - **跨行 `<script>` 的 `embed` 判定要区分“找到闭合标签”与“行尾没找到”**：初版在扫描到行尾时也执行清除，导致内嵌只在开始标签同一行生效，后续行退回标记文本；条件必须是真正找到 `</script` 才复位。
 - **主题文件只做代码配色子集**：不是 CSS 引擎；选择器取最后一个复合选择器并忽略其他类，`@media` 整块跳过且不能吞掉后续规则（测试在 `@media` 后放一条普通规则）；`theme_dirty` 避免 shell 每帧 `set_theme` 重复读盘，同时让保存偏好与深浅色切换能重载。
 - **`strstr` 断言词要在全文中唯一**：`still */` 同时出现在前面的测试行导致嵌套注释变异假绿，改为 `still */ let` 才让“继续行不识别嵌套”的变异被捕获。
+
+## 第一百零九轮：解决更深词法与主题文件已知限制（TC-CODE-015、TC-CODE-014 扩展、TC-PREF 扩展）
+
+- [x] 1. `core/syntax`：Python f-string（`f`/`F`/`rf`/`fr` 前缀，单/双/三引号、`{...}` 插值、`{{`/`}}` 转义、跨行三引号）；Ruby 双引号字符串 `#{...}` 插值（单引号不插值）；HTML `<script>`/`<style>` 读取 `type` 属性（JS/CSS MIME 才着色，其余以纯文本吞到闭合标签，`type` 不串标签）；插值/模板嵌套栈上限 4 → 8。
+- [x] 2. `service/theme`：变量收集改为全局预扫（`:root` 可在引用之后）；`var()` 解析深度 4 → 16 且循环引用安全；渐变背景取第一个颜色；选择器扩展到全部文档颜色令牌（body/#write、h1–h6、a、code/tt、mark、th、blockquote、hr、table/td/th、`::selection`）并支持 `border-color` 系列。
+- [x] 3. `service/settings`、`shell/shell`、`shell/app`、`shell/doc_view`：新增 `light_theme`/`dark_theme` 设置（默认 github/night，清洗校验、JSONC 读写）、Appearance 页两个输入框、深浅色分别使用所选主题名；视图监测主题文件 mtime/size（未标脏且未变化时不读盘，外部修改自动重载）。
+- [x] 4. 测试：新增 TC-CODE-015（65 断言）覆盖 f-string/Ruby 插值/HTML type/6 层嵌套；扩展 TC-CODE-014 至 118 断言（全令牌选择器、渐变、变量顺序/深度/循环、主题名选择、热重载）与 TC-PREF-001/003（87/185 断言，主题名设置、Appearance 控件与校验）；`mutate87.py` 64/64 全部捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 286 例 / 20886 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百零九轮）
+
+- **插值状态要统一成可嵌套的帧**：JS 模板、Python f-string、Ruby `#{}` 都遵循"文本态（`template_depth == 0`）↔ 插值代码态（`> 0`）"，嵌套开启另一个插值字符串时把 `{depth, quote, fstring}` 压栈、关闭时弹栈；Ruby 嵌套字符串关闭时若只恢复 `quote`/`fstring` 不恢复 `template_depth`，外层 `}` 会失去配平。状态比较需覆盖 `fstring` 与三层栈数组。
+- **HTML `type` 属性判定要按标签重置**：属性名识别 `type` → 读取引号值按 MIME 归类 → `>` 时决定 embed 类型并同时清零 `tag_attr_type`/`tag_mime`，否则 `<div type="application/json">` 的判定会泄漏到下一个 `<script>`。不支持的类型用 embed 3/4 吞成纯文本，闭合标签名字仍按 script/style 区分。
+- **主题 CSS 变量必须两遍扫描**：同一遍里按文档顺序更新变量会让写在 `:root` 之前的规则读到旧值；先 `collect_only` 预扫全部 `:root`（后定义覆盖），应用遍忽略 `:root`。测试在两条 `:root` 之间放一条规则才能让"应用遍再次收集"的变异变红。
+- **主题热重载用 mtime+size 印章**：shell 每帧调用 `set_theme`，同 kind 且未标脏时先比对三个级联文件的 `_stat64`/`stat` 印章，变了才重载——既避免每帧读盘，又能感知外部编辑；测试写不同长度内容确保印章变化。
+- **变异陷阱**：三引号 f-string 用 `term=1` 闭合在 token 模型中与正确实现等价（剩余两个引号合并成同一 STRING 跨度），改为"三引号被记成单行"；`st->fstring = 3` 改成 0 仍被通用多行字符串分支兜住，需要补"续行内 `#{name}` 为 TEXT"的断言；删除变量/参数导致 `C4189/C4100` 的变异算编译失败，改为保留使用但改变语义（如 `(unsigned)ok * 0u`、`dark_name ? light_name : ""`）。

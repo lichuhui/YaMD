@@ -24,7 +24,9 @@ enum {
     SYN_F_MARKUP = 1u << 6,   /* HTML/XML tags, attributes and comments */
     SYN_F_MARKDOWN = 1u << 7, /* headings, fences, list markers and code spans */
     SYN_F_TEMPLATE = 1u << 8, /* `...` is a template literal with ${...} code */
-    SYN_F_NESTED_COMMENT = 1u << 9 /* block comments nest */
+    SYN_F_NESTED_COMMENT = 1u << 9, /* block comments nest */
+    SYN_F_FSTRING = 1u << 10, /* Python f-strings interpolate {...} */
+    SYN_F_HASH_INTERP = 1u << 11 /* double-quoted strings interpolate #{...} (Ruby) */
 };
 
 enum {
@@ -204,10 +206,11 @@ static const yamd_syntax_definition k_builtins[] = {
     B("typescript", "ts tsx", KW_TS, KW_JS_LIT,
       "string number boolean any void never unknown object Array Promise Record Map Set", "//", "/*", "*/",
       SYN_F_BACKTICK | SYN_F_TEMPLATE, 0),
-    B("python", "py python3", KW_PYTHON, KW_PY_LIT, TY_PY, "#", "", "", SYN_F_TRIPLE, 0),
+    B("python", "py python3", KW_PYTHON, KW_PY_LIT, TY_PY, "#", "", "",
+      SYN_F_TRIPLE | SYN_F_FSTRING, 0),
     B("go", "golang", KW_GO, KW_GO_LIT, TY_GO, "//", "/*", "*/", SYN_F_BACKTICK, 0),
     B("rust", "rs", KW_RUST, KW_RUST_LIT, TY_RUST, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
-    B("ruby", "rb", KW_RUBY, KW_RUBY_LIT, TY_RUBY, "#", "", "", 0, 0),
+    B("ruby", "rb", KW_RUBY, KW_RUBY_LIT, TY_RUBY, "#", "", "", SYN_F_HASH_INTERP, 0),
     B("php", "php5 php7 php8", KW_PHP, KW_PHP_LIT, TY_PHP, "// #", "/*", "*/", SYN_F_PHP, 0),
     B("swift", "swift", KW_SWIFT, KW_SWIFT_LIT, TY_SWIFT, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
     B("kotlin", "kt kts", KW_KOTLIN, KW_KOTLIN_LIT, TY_KOTLIN, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
@@ -681,6 +684,8 @@ static void syn_apply_flag(yamd_syntax_definition *def, const char *value, size_
     if (syn_list_has(value, len, "hash_word", 9, 1)) def->flags |= SYN_F_HASH_WORD;
     if (syn_list_has(value, len, "template", 8, 1)) def->flags |= SYN_F_TEMPLATE;
     if (syn_list_has(value, len, "nested_comment", 14, 1)) def->flags |= SYN_F_NESTED_COMMENT;
+    if (syn_list_has(value, len, "fstring", 7, 1)) def->flags |= SYN_F_FSTRING;
+    if (syn_list_has(value, len, "hash_interp", 11, 1)) def->flags |= SYN_F_HASH_INTERP;
 }
 
 const yamd_syntax_definition *yamd_syntax_define(const char *text, size_t len) {
@@ -1092,10 +1097,41 @@ static int syn_ci_word_at(const char *s, size_t len, size_t at, const char *word
     return 1;
 }
 
+/* HTML MIME comparison for a script/style `type` attribute: case-insensitive
+ * name, optional whitespace, optional `;charset=...` parameters. */
+static int syn_mime_equal(const char *v, size_t len, const char *mime) {
+    size_t i = 0, n = strlen(mime);
+    while (i < len && (v[i] == ' ' || v[i] == '\t')) i++;
+    if (len - i >= n && syn_ci_equal(v + i, n, mime, n)) {
+        size_t k = i + n;
+        while (k < len && (v[k] == ' ' || v[k] == '\t')) k++;
+        return k == len || v[k] == ';';
+    }
+    return 0;
+}
+
+static int syn_mime_is_script(const char *v, size_t len) {
+    size_t i = 0;
+    while (i < len && (v[i] == ' ' || v[i] == '\t')) i++;
+    if (i == len) return 1;
+    return syn_mime_equal(v, len, "text/javascript") ||
+           syn_mime_equal(v, len, "application/javascript") ||
+           syn_mime_equal(v, len, "text/ecmascript") ||
+           syn_mime_equal(v, len, "application/ecmascript") ||
+           syn_mime_equal(v, len, "module");
+}
+
+static int syn_mime_is_css(const char *v, size_t len) {
+    size_t i = 0;
+    while (i < len && (v[i] == ' ' || v[i] == '\t')) i++;
+    if (i == len) return 1;
+    return syn_mime_equal(v, len, "text/css");
+}
+
 /* Finds the `</script` / `</style` closing tag for an embedded body starting at
  * `from`; returns its offset, or `len` when the body runs to the line end. */
 static size_t syn_embed_close_at(const char *s, size_t len, size_t from, unsigned embed) {
-    const char *name = embed == 1 ? "script" : "style";
+    const char *name = (embed == 1 || embed == 3) ? "script" : "style";
     size_t n = strlen(name), i;
     for (i = from; i + 2 + n <= len; i++) {
         if (s[i] == '<' && s[i + 1] == '/' && syn_ci_word_at(s, len, i + 2, name)) {
@@ -1115,6 +1151,7 @@ static void syn_embed_reset(yamd_syntax_state *st) {
     st->depth = 0;
     st->template_depth = 0;
     st->template_stack_n = 0;
+    st->fstring = 0;
 }
 
 static int syn_scan_markup_line(const yamd_syntax_definition *def, const char *s, size_t len,
@@ -1126,12 +1163,18 @@ static int syn_scan_markup_line(const yamd_syntax_definition *def, const char *s
         if (st.embed) {
             size_t close = syn_embed_close_at(s, len, i, st.embed);
             if (close > i) {
-                const yamd_syntax_definition *inner = yamd_syntax_lookup(
-                    st.embed == 1 ? "javascript" : "css", st.embed == 1 ? 10 : 3);
-                if (inner) {
-                    if (syn_scan_code(inner, s, i, close, &st, out) != 0) return -1;
-                } else if (syn_push(out, i, close - i, YAMD_SYNTAX_TEXT) != 0) {
-                    return -1;
+                if (st.embed == 3 || st.embed == 4) {
+                    /* Unsupported MIME type: keep the body opaque plain text
+                     * until the matching closing tag. */
+                    if (syn_push(out, i, close - i, YAMD_SYNTAX_TEXT) != 0) return -1;
+                } else {
+                    const yamd_syntax_definition *inner = yamd_syntax_lookup(
+                        st.embed == 1 ? "javascript" : "css", st.embed == 1 ? 10 : 3);
+                    if (inner) {
+                        if (syn_scan_code(inner, s, i, close, &st, out) != 0) return -1;
+                    } else if (syn_push(out, i, close - i, YAMD_SYNTAX_TEXT) != 0) {
+                        return -1;
+                    }
                 }
                 i = close;
             }
@@ -1146,13 +1189,16 @@ static int syn_scan_markup_line(const yamd_syntax_definition *def, const char *s
         if (st.in_tag) {
             if (s[i] == '>') {
                 unsigned want = st.tag_embed;
+                unsigned mime = st.tag_mime;
                 int self_close = i > 0 && s[i - 1] == '/';
                 st.in_tag = 0;
                 st.tag_name = 0;
                 st.tag_embed = 0;
+                st.tag_attr_type = 0;
+                st.tag_mime = 0;
                 if (syn_push(out, i, 1, YAMD_SYNTAX_TEXT) != 0) return -1;
                 if (want && !self_close) {
-                    st.embed = want;
+                    st.embed = mime ? (want == 1 ? 3u : 4u) : want;
                     syn_embed_reset(&st);
                 }
                 i++;
@@ -1171,6 +1217,13 @@ static int syn_scan_markup_line(const yamd_syntax_definition *def, const char *s
                     j++;
                 }
                 if (j < len) j++;
+                if (st.tag_attr_type) {
+                    size_t ve = (j > i && s[j - 1] == q) ? j - 1 : j;
+                    int ok = st.tag_embed == 2 ? syn_mime_is_css(s + i + 1, ve - i - 1)
+                                               : syn_mime_is_script(s + i + 1, ve - i - 1);
+                    st.tag_mime = ok ? 0u : 1u;
+                    st.tag_attr_type = 0;
+                }
                 if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
                 i = j;
                 st.tag_name = 0;
@@ -1201,6 +1254,8 @@ static int syn_scan_markup_line(const yamd_syntax_definition *def, const char *s
                     continue;
                 }
                 if (syn_push(out, i, j - i, YAMD_SYNTAX_TYPE) != 0) return -1;
+                st.tag_attr_type =
+                    (j - i == 4 && syn_ci_word_at(s, len, i, "type")) ? 1u : 0u;
                 i = j;
                 continue;
             }
@@ -1294,6 +1349,32 @@ static int syn_scan_markdown(const char *s, size_t len, yamd_syntax_state *state
     return 0;
 }
 
+/* Saves the outer interpolated string's state before a nested template,
+ * f-string or Ruby string starts inside its interpolation expression. */
+static void syn_push_interp_frame(yamd_syntax_state *st) {
+    if (st->template_stack_n < 8) {
+        int n = (int)st->template_stack_n++;
+        st->template_stack[n] = st->template_depth;
+        st->quote_stack[n] = st->quote;
+        st->fstring_stack[n] = st->fstring;
+    }
+}
+
+/* Closes the innermost interpolated text: returns to the enclosing
+ * interpolation expression when there is one, otherwise to ordinary code. */
+static void syn_pop_interp_frame(yamd_syntax_state *st) {
+    if (st->template_stack_n > 0) {
+        int n = --st->template_stack_n;
+        st->template_depth = st->template_stack[n];
+        st->quote = st->quote_stack[n];
+        st->fstring = st->fstring_stack[n];
+    } else {
+        st->quote = 0;
+        st->fstring = 0;
+        st->template_depth = 0;
+    }
+}
+
 /* Scans template-literal text from `*pos` (either just after the opening
  * backtick or where a previous interpolation ended). Emits STRING runs and
  * `${` as TEXT; a closing backtick returns to the enclosing interpolation (if
@@ -1308,15 +1389,7 @@ static int syn_scan_template_body(const char *s, size_t end, size_t *pos,
         }
         if (s[j] == '`') {
             if (j + 1 > i && syn_push(out, i, j + 1 - i, YAMD_SYNTAX_STRING) != 0) return -1;
-            if (st->template_stack_n > 0) {
-                /* Back in the outer template's `${...}` expression: the
-                 * template quote stays active until that interpolation (or
-                 * the outer template) ends. */
-                st->quote = '`';
-                st->template_depth = st->template_stack[--st->template_stack_n];
-            } else {
-                st->quote = 0;
-            }
+            syn_pop_interp_frame(st);
             *pos = j + 1;
             return 0;
         }
@@ -1324,6 +1397,7 @@ static int syn_scan_template_body(const char *s, size_t end, size_t *pos,
             if (j > i && syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
             if (syn_push(out, j, 2, YAMD_SYNTAX_TEXT) != 0) return -1;
             st->quote = '`';
+            st->fstring = 0;
             st->template_depth = 1;
             *pos = j + 2;
             return 0;
@@ -1332,6 +1406,97 @@ static int syn_scan_template_body(const char *s, size_t end, size_t *pos,
     }
     if (end > i && syn_push(out, i, end - i, YAMD_SYNTAX_STRING) != 0) return -1;
     st->quote = '`';
+    st->fstring = 0;
+    st->template_depth = 0;
+    *pos = end;
+    return 0;
+}
+
+/* Scans Python f-string text from `*pos`. `{` starts an interpolation unless
+ * doubled (`{{`); `}}` is an escaped brace. A single-quoted f-string ends at
+ * the line end when unclosed, a triple-quoted one continues on the next line. */
+static int syn_scan_fstring_body(const char *s, size_t end, size_t *pos,
+                                 yamd_syntax_state *st, yamd_syntax_tokens *out) {
+    size_t i = *pos, j = i;
+    char q = (char)st->quote;
+    size_t term = st->fstring == 2 ? 3 : 1;
+    while (j < end) {
+        if (s[j] == '\\' && j + 1 < end) {
+            j += 2;
+            continue;
+        }
+        if (term == 3) {
+            if (j + 3 <= end && s[j] == q && s[j + 1] == q && s[j + 2] == q) {
+                if (j + 3 > i && syn_push(out, i, j + 3 - i, YAMD_SYNTAX_STRING) != 0)
+                    return -1;
+                syn_pop_interp_frame(st);
+                *pos = j + 3;
+                return 0;
+            }
+        } else if (s[j] == q) {
+            if (j + 1 > i && syn_push(out, i, j + 1 - i, YAMD_SYNTAX_STRING) != 0) return -1;
+            syn_pop_interp_frame(st);
+            *pos = j + 1;
+            return 0;
+        }
+        if (s[j] == '{') {
+            if (j + 1 < end && s[j + 1] == '{') {
+                j += 2;
+                continue;
+            }
+            if (j > i && syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
+            if (syn_push(out, j, 1, YAMD_SYNTAX_TEXT) != 0) return -1;
+            st->template_depth = 1;
+            *pos = j + 1;
+            return 0;
+        }
+        if (s[j] == '}' && j + 1 < end && s[j + 1] == '}') {
+            j += 2;
+            continue;
+        }
+        j++;
+    }
+    if (end > i && syn_push(out, i, end - i, YAMD_SYNTAX_STRING) != 0) return -1;
+    if (st->fstring == 2) {
+        st->quote = (unsigned char)q;
+        st->template_depth = 0;
+    } else {
+        st->quote = 0;
+        st->fstring = 0;
+        st->template_depth = 0;
+    }
+    *pos = end;
+    return 0;
+}
+
+/* Scans a Ruby double-quoted string's text from `*pos`; `#{` starts an
+ * interpolation, and the string may continue across lines. */
+static int syn_scan_ruby_body(const char *s, size_t end, size_t *pos,
+                              yamd_syntax_state *st, yamd_syntax_tokens *out) {
+    size_t i = *pos, j = i;
+    while (j < end) {
+        if (s[j] == '\\' && j + 1 < end) {
+            j += 2;
+            continue;
+        }
+        if (s[j] == '"') {
+            if (j + 1 > i && syn_push(out, i, j + 1 - i, YAMD_SYNTAX_STRING) != 0) return -1;
+            syn_pop_interp_frame(st);
+            *pos = j + 1;
+            return 0;
+        }
+        if (s[j] == '#' && j + 1 < end && s[j + 1] == '{') {
+            if (j > i && syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
+            if (syn_push(out, j, 2, YAMD_SYNTAX_TEXT) != 0) return -1;
+            st->template_depth = 1;
+            *pos = j + 2;
+            return 0;
+        }
+        j++;
+    }
+    if (end > i && syn_push(out, i, end - i, YAMD_SYNTAX_STRING) != 0) return -1;
+    st->quote = '"';
+    st->fstring = 3;
     st->template_depth = 0;
     *pos = end;
     return 0;
@@ -1401,6 +1566,20 @@ static int syn_scan_code(const yamd_syntax_definition *def, const char *s, size_
             if (closed) st->triple = 0;
             continue;
         }
+        /* Continue an interpolated string's text (outside its interpolation
+         * expression). */
+        if (st->template_depth == 0 && st->fstring == 3) {
+            size_t pos = i;
+            if (syn_scan_ruby_body(s, end, &pos, st, out) != 0) return -1;
+            i = pos;
+            continue;
+        }
+        if (st->template_depth == 0 && (st->fstring == 1 || st->fstring == 2)) {
+            size_t pos = i;
+            if (syn_scan_fstring_body(s, end, &pos, st, out) != 0) return -1;
+            i = pos;
+            continue;
+        }
         /* Continue a template literal's text (outside any `${...}`). */
         if (st->quote == '`' && (def->flags & SYN_F_TEMPLATE) && st->template_depth == 0) {
             size_t pos = i;
@@ -1409,9 +1588,9 @@ static int syn_scan_code(const yamd_syntax_definition *def, const char *s, size_
             continue;
         }
         /* Continue a multiline raw/template string (backtick or other quote),
-         * except while inside a `${...}` interpolation, which is scanned as
+         * except while inside an interpolation expression, which is scanned as
          * ordinary code. */
-        if (st->quote && !((def->flags & SYN_F_TEMPLATE) && st->quote == '`')) {
+        if (st->quote && !st->fstring && !((def->flags & SYN_F_TEMPLATE) && st->quote == '`')) {
             char q = (char)st->quote;
             size_t j = i;
             int closed = 0;
@@ -1502,6 +1681,51 @@ static int syn_scan_code(const yamd_syntax_definition *def, const char *s, size_
             i = j;
             continue;
         }
+        /* Python f-strings: f"...", F'...', rf"...", fr"""...""" etc. */
+        if ((def->flags & SYN_F_FSTRING) &&
+            (i == start || !syn_is_ident_char((unsigned char)s[i - 1]))) {
+            size_t p = i;
+            int fpref = 0, raw = 0;
+            while (p < end) {
+                char c = s[p];
+                if (c == 'f' || c == 'F') {
+                    if (fpref) break;
+                    fpref = 1;
+                } else if (c == 'r' || c == 'R') {
+                    if (raw) break;
+                    raw = 1;
+                } else {
+                    break;
+                }
+                p++;
+                if (p - i > 2) break;
+            }
+            if (fpref && p < end && (s[p] == '"' || s[p] == '\'')) {
+                char fq = s[p];
+                int triple = p + 2 < end && s[p + 1] == fq && s[p + 2] == fq;
+                if (triple) {
+                    if (syn_push(out, i, p + 3 - i, YAMD_SYNTAX_STRING) != 0) return -1;
+                    if (st->template_depth > 0) syn_push_interp_frame(st);
+                    st->quote = (unsigned char)fq;
+                    st->fstring = 2;
+                    st->template_depth = 0;
+                    i = p + 3;
+                } else {
+                    if (syn_push(out, i, p + 1 - i, YAMD_SYNTAX_STRING) != 0) return -1;
+                    if (st->template_depth > 0) syn_push_interp_frame(st);
+                    st->quote = (unsigned char)fq;
+                    st->fstring = 1;
+                    st->template_depth = 0;
+                    i = p + 1;
+                }
+                {
+                    size_t pos = i;
+                    if (syn_scan_fstring_body(s, end, &pos, st, out) != 0) return -1;
+                    i = pos;
+                }
+                continue;
+            }
+        }
         /* Python triple quotes. */
         if ((def->flags & SYN_F_TRIPLE) &&
             (syn_match_at(s, end, i, "\"\"\"") || syn_match_at(s, end, i, "'''"))) {
@@ -1534,16 +1758,30 @@ static int syn_scan_code(const yamd_syntax_definition *def, const char *s, size_
             if (q == '`' && (def->flags & SYN_F_TEMPLATE)) {
                 /* A template literal (possibly nested inside an outer
                  * template's `${...}` expression). */
-                if (st->template_depth > 0) {
-                    if (st->template_stack_n < 4)
-                        st->template_stack[st->template_stack_n++] = st->template_depth;
-                    st->template_depth = 0;
-                }
+                if (st->template_depth > 0) syn_push_interp_frame(st);
+                st->quote = '`';
+                st->fstring = 0;
+                st->template_depth = 0;
                 if (syn_push(out, i, 1, YAMD_SYNTAX_STRING) != 0) return -1;
                 i++;
                 {
                     size_t pos = i;
                     if (syn_scan_template_body(s, end, &pos, st, out) != 0) return -1;
+                    i = pos;
+                }
+                continue;
+            }
+            if (q == '"' && (def->flags & SYN_F_HASH_INTERP)) {
+                /* Ruby double-quoted string with #{...} interpolation. */
+                if (st->template_depth > 0) syn_push_interp_frame(st);
+                st->quote = '"';
+                st->fstring = 3;
+                st->template_depth = 0;
+                if (syn_push(out, i, 1, YAMD_SYNTAX_STRING) != 0) return -1;
+                i++;
+                {
+                    size_t pos = i;
+                    if (syn_scan_ruby_body(s, end, &pos, st, out) != 0) return -1;
                     i = pos;
                 }
                 continue;
@@ -1765,10 +2003,15 @@ static int syn_state_equal(const yamd_syntax_state *a, const yamd_syntax_state *
     if (a->block_comment != b->block_comment || a->triple != b->triple ||
         a->quote != b->quote || a->in_tag != b->in_tag || a->tag_name != b->tag_name ||
         a->depth != b->depth || a->embed != b->embed || a->tag_embed != b->tag_embed ||
-        a->template_depth != b->template_depth || a->template_stack_n != b->template_stack_n)
+        a->tag_attr_type != b->tag_attr_type || a->tag_mime != b->tag_mime ||
+        a->template_depth != b->template_depth || a->fstring != b->fstring ||
+        a->template_stack_n != b->template_stack_n)
         return 0;
     for (i = 0; i < (int)a->template_stack_n; i++)
-        if (a->template_stack[i] != b->template_stack[i]) return 0;
+        if (a->template_stack[i] != b->template_stack[i] ||
+            a->quote_stack[i] != b->quote_stack[i] ||
+            a->fstring_stack[i] != b->fstring_stack[i])
+            return 0;
     return 1;
 }
 

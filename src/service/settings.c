@@ -30,6 +30,8 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->dark_mode = 0;
     settings->font_size = YAMD_FONT_SIZE_DEFAULT;
     settings->show_status_bar = 1;
+    snprintf(settings->light_theme, sizeof settings->light_theme, "%s", "github");
+    snprintf(settings->dark_theme, sizeof settings->dark_theme, "%s", "night");
     settings->default_eol = YAMD_DEFAULT_EOL_LF;
     settings->code_highlight = 1;
     settings->markdown_strict = 0;
@@ -44,6 +46,30 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->image_upload_command[0] = '\0';
     settings->image_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     settings->image_upload_confirmed = 0;
+}
+
+int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap) {
+    size_t start = 0, end, i, n = 0;
+    if (!raw || !out || cap == 0) return 0;
+    end = strlen(raw);
+    while (raw[start] == ' ' || raw[start] == '\t') start++;
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t')) end--;
+    if (end == start || end - start + 1 > cap) return 0;
+    for (i = start; i < end; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c < 0x20 || c == 0x7F) return 0;
+        if (c == '/' || c == '\\' || c == ':' || c == '<' || c == '>' || c == '"' ||
+            c == '|' || c == '?' || c == '*')
+            return 0;
+    }
+    {
+        size_t len = end - start;
+        for (i = 0; i + 2 <= len; i++)
+            if (raw[start + i] == '.' && raw[start + i + 1] == '.') return 0;
+    }
+    for (i = start; i < end; i++) out[n++] = raw[i];
+    out[n] = '\0';
+    return 1;
 }
 
 int yamd_settings_clean_language(const char *raw, char *out, size_t cap) {
@@ -609,6 +635,17 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.show_status_bar = value;
+        } else if (strcmp(key, "light_theme") == 0 || strcmp(key, "dark_theme") == 0) {
+            char raw[256], cleaned[64];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len &&
+                yamd_settings_clean_theme_name(raw, cleaned, sizeof cleaned)) {
+                if (key[1] == 'i')
+                    snprintf(parsed.light_theme, sizeof parsed.light_theme, "%s", cleaned);
+                else
+                    snprintf(parsed.dark_theme, sizeof parsed.dark_theme, "%s", cleaned);
+            }
         } else if (strcmp(key, "default_eol") == 0) {
             char raw[16];
             size_t raw_len = 0;
@@ -800,6 +837,12 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
                                        : "  \"dark_mode\": false,\n",
                    f) >= 0;
     if (ok) ok = fprintf(f, "  \"font_size\": %d,\n", settings->font_size) > 0;
+    if (ok) ok = fputs("  \"light_theme\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->light_theme);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"dark_theme\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->dark_theme);
+    if (ok) ok = fputs(",\n", f) >= 0;
     if (ok)
         ok = fputs(settings->show_status_bar ? "  \"show_status_bar\": true,\n"
                                              : "  \"show_status_bar\": false,\n",

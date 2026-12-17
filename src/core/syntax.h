@@ -63,12 +63,24 @@ typedef struct yamd_syntax_state {
     unsigned tag_name;      /* markup: still reading the tag name */
     int depth;              /* net bracket nesting {} [] () */
     /* Deeper lexing: an HTML <script>/<style> body is scanned by the JS/CSS
-     * definition, a JavaScript template literal scans `${...}` as code, and a
-     * nested block comment counts how many openers are still unmatched. */
-    unsigned embed;         /* 0: none, 1: script (JS), 2: style (CSS) */
+     * definition, a JavaScript template literal or a Python f-string scans
+     * its interpolation as code, and a nested block comment counts how many
+     * openers are still unmatched. */
+    unsigned embed;         /* 0 none, 1 script JS, 2 style CSS, 3 script plain,
+                             * 4 style plain */
     unsigned tag_embed;     /* embed kind a start tag will enter after `>` */
-    unsigned template_depth; /* > 0 while scanning a `${...}` interpolation */
-    unsigned template_stack[4]; /* saved interpolation depths of outer templates */
+    unsigned tag_attr_type; /* markup: the next quoted value is a `type` attr */
+    unsigned tag_mime;      /* markup: the tag's type attr names an unsupported
+                             * MIME type, so its body stays plain text */
+    unsigned template_depth; /* > 0 while scanning an interpolation body */
+    /* Interpolated text kind while template_depth == 0: 0 none (JS template
+     * uses quote == '`' + the template flag), 1 Python f-string (quote is the
+     * delimiter), 2 Python triple-quoted f-string, 3 Ruby #{...} string. */
+    unsigned fstring;
+    /* Saved outer states for nested interpolated strings / templates. */
+    unsigned template_stack[8];
+    unsigned quote_stack[8];
+    unsigned fstring_stack[8];
     unsigned template_stack_n;
 } yamd_syntax_state;
 
@@ -114,7 +126,7 @@ int yamd_syntax_is_plain(const yamd_syntax_definition *def);
  *   type: int string
  *   line_comment: //
  *   block_comment: / *  (two tokens: start end; * and / joined without space)
- *   flags: ci triple backtick prop_colon php_tag hash_word template nested_comment
+ *   flags: ci triple backtick prop_colon php_tag hash_word template nested_comment fstring
  *
  * `keyword`/`literal`/`type`/`alias` may repeat. `extends` copies the fields
  * of a known language before this definition's own fields are applied.

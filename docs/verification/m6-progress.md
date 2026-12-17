@@ -38,7 +38,10 @@
 > 代码块语言输入框与复制按钮已落地（TC-CODE-009）；第一百零七轮补齐代码块行号与
 > 自动换行偏好、默认语言与上次语言、Ctrl+Shift+K 插入命令与语言补全下拉
 > （TC-CODE-010 至 012）；第一百零八轮补齐更深词法（块注释嵌套、JS/TS 模板插值、
-> HTML 内嵌 JS/CSS）与主题文件自定义代码配色（TC-CODE-013/014）。
+> HTML 内嵌 JS/CSS）与主题文件自定义代码配色（TC-CODE-013/014）；第一百零九轮补齐
+> Python f-string、Ruby `#{}` 插值、HTML `type` 属性 MIME 识别、8 层插值栈、
+> 全部文档颜色令牌主题选择器、渐变、变量两遍收集、浅色/深色主题名偏好与热重载
+> （TC-CODE-015、TC-CODE-014/TC-PREF-001/003 扩展）。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -1092,3 +1095,37 @@
 - **更深词法**：嵌套块注释仅对启用旗标的内置语言与用户语法生效（C/C++/Java/C# 等按规范不嵌套）；模板插值只覆盖反引号模板字符串（javascript/typescript/vue/svelte 与 `template` 语法），Python f-string、Ruby `#{}`、shell 展开仍按普通字符串；嵌套模板栈上限 4 层（更深的嵌套会提前恢复外层状态）；HTML 内嵌只识别 `<script>`（按 JavaScript）与 `<style>`（按 CSS），不区分 `type` 属性、不处理 `<template>`/内联事件属性，行内 `<script>` 结束标签按文本扫描（不感知 JS 字符串/注释，与浏览器 HTML 解析一致）。
 - **主题文件范围**：本轮只解析代码配色相关声明（`.cm-*`/`.code-*`/`.md-fences` 等的 `color`/`background`），不是 docs/04 §4.10.3 的完整 CSS 子集（字体、盒模型、边框、分页、其余选择器与样式规则仍未实现，也没有主题兼容性报告）；`<theme>.css` 只按默认主题名 `github`/`night` 查找，尚未提供浅色/深色主题选择偏好（FR-UI-004 的其余部分待 M10）；变量按文档顺序解析（`:root` 需写在引用它的规则之前）；`var()` 解析深度上限 4；不支持渐变背景（按普通颜色解析失败忽略）。
 - **重复解析与缓存**：`theme_dirty` 只在启动、偏好保存与主题种类变化时重载；直接用外部编辑器改主题文件不会热更新（下次保存偏好或切换深浅色时生效）。
+
+## 第一百零九轮：解决更深词法与主题文件已知限制（TC-CODE-015、TC-CODE-014/TC-PREF 扩展）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/syntax.h/.c` | 状态新增 `fstring`（1/2 Python f-string 单/三引号、3 Ruby 插值字符串）、`quote_stack`/`fstring_stack`（插值栈上限 8）、`tag_attr_type`/`tag_mime`（HTML `type` 属性）。Python f-string：识别 `f`/`F`/`rf`/`fr` 前缀（前一字节非标识符字符），单/双/三引号，`{...}` 切入代码扫描（`{{`/`}}` 保持字符串文本），单引号行尾结束、三引号跨行延续；用户语法 `flags: fstring`。Ruby 双引号字符串 `#{...}` 切入代码扫描（单引号不插值），支持嵌套字符串（压栈恢复外层 `quote`/`fstring`）与跨行延续；用户语法 `flags: hash_interp`。HTML `script`/`style` 开始标签读取 `type` 属性值，按 MIME 判定（script 接受空/`text/javascript`/`application/javascript`/`text|application/ecmascript`/`module`，style 接受空/`text/css`，允许 `;charset=...`）；不支持的 MIME 进入纯文本内嵌模式（embed 3/4，只输出 TEXT 直到对应闭合标签），`tag_mime`/`tag_attr_type` 在 `>` 处复位不串标签。 |
+| `service/theme.c` | 解析拆成两遍：`collect_only` 预扫全部 `:root` 变量（后定义覆盖先定义，与规则位置无关），应用遍只解析颜色/背景/边框声明；`var()` 深度上限 16（自引用循环最终解析失败而不崩溃）。渐变值（`linear-gradient`/`radial-gradient` 等含 `gradient` 的函数）取首个可解析颜色参数（支持方向参数、hex/rgb/hsl 带停靠点与命名色）。选择器扩展到文档颜色令牌：`body`/`#write`/`.markdown-body`（TEXT/BACKGROUND）、`h1`–`h6`（HEADING）、`a`（LINK）、`p`（TEXT）、`code`/`tt`（CODE_TEXT/INLINE_CODE_BACKGROUND）、`mark`/`.code-* mark`（HIGHLIGHT_BACKGROUND）、`th`（TABLE_HEAD_BACKGROUND/TABLE_BORDER）、`td`/`table`（TABLE_BORDER）、`blockquote`（TEXT_MUTED/QUOTE_BAR）、`hr`（RULE）、`::selection`（SELECTION_BACKGROUND）；新增 `border-color`/`border-left/top/right/bottom-color` 属性类。 |
+| `service/settings.h/.c` | 新增 `light_theme`（默认 `github`）与 `dark_theme`（默认 `night`）；`yamd_settings_clean_theme_name` 去首尾空白、要求 1–63 字节、拒绝控制字符、`/ \ : < > " \| ? *` 与 `..`；JSONC 读取非法值忽略保留默认，保存写出两键。 |
+| `shell/shell.h/.c` | Appearance 页新增 `Light theme`（`light-theme`）与 `Dark theme`（`dark-theme`）文本输入框及说明，工作字段 `preferences_light_theme`/`preferences_dark_theme`。 |
+| `shell/doc_view.h/.c` | `set_theme_files(view, themes_dir, light_name, dark_name)` 保存两个主题名；`doc_view_theme_name_for` 按 kind 选择；`theme_stamp` 对三个级联文件（`<name>.css`、`base.user.css`、`<name>.user.css`）的 mtime 与 size 做哈希，`set_theme` 在 kind 相同且未标脏时只有 stamp 未变才跳过——外部修改主题文件在下一帧自动重载。 |
+| `shell/app.c` | `app_apply_display_settings` 传递两个主题名；Preferences 打开预填两字段、Save 清洗校验（错误 `Invalid light theme name` / `Invalid dark theme name`）并写入设置；启动、保存与深浅色切换按所选主题名加载。 |
+| `tests/suite_code.c`、`tests/suite_settings.c` | 新增 TC-CODE-015（**65 断言**）：Python f-string（前缀/插值/`{{` 转义/raw 前缀/三引号跨行/单引号状态复位/普通字符串对照）、Ruby `#{...}`（单引号不插值/嵌套字符串/跨行/行注释）、HTML `type` 属性（json 纯文本、module 与带 charset 的 JS、text/css 与 text/less、div 的 type 不泄漏）、6 层嵌套模板与用户语法 `fstring`/`hash_interp` 旗标。TC-CODE-014 扩至 **118 断言**：全部文档令牌选择器与计数 17、边框属性、渐变取首色、`::root` 变量后置与 3 条变量解析/循环变量、浅色/深色主题名启动与切换、外部编辑文件热重载。TC-PREF-001 扩至 87 断言（主题名默认/清洗/非法回退/往返），TC-PREF-003 扩至 185 断言（Appearance 主题名控件、Close 丢弃、Save 持久化、非法名拒绝）。 |
+| `tools/mutate/mutate87.py`（新增） | **64 条变异**：f-string 旗标/前缀/raw/`{{`/三引号/闭合/插值深度、Ruby 旗标/插值/单引号/跨行/嵌套压栈、HTML type 检测/MIME 判定/纯文本模式/闭合名字/标志泄漏、插值栈上限；主题变量深度/两遍收集/变量存储、渐变识别与首色、全部选择器映射、边框属性；主题名默认/清洗/读写/应用接线/Preferences 控件/视图主题名与 stamp 热重载。全部由 TC-CODE-014/015、TC-PREF-001/003 断言捕获（0 green，无编译失败）。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-CODE-015（新增） | 65 | Python f-string、Ruby `#{...}` 插值、HTML script/style `type` MIME、6 层嵌套模板、两个用户语法旗标。 |
+| TC-CODE-014（扩展） | 118 | 全部文档颜色令牌选择器/边框/渐变/变量两遍收集、浅色与深色主题名、外部修改热重载。 |
+| TC-PREF-001 / 003（扩展） | 87 / 185 | `light_theme`/`dark_theme` 默认、清洗校验、JSONC 往返；Appearance 两个主题名输入、丢弃、保存与非法名拒绝。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **286 例 / 20886 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **286 例 / 20886 断言** 0 失败；ASan 全量 **286 例 / 20886 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate87.py` **64/64 条断言捕获**（0 green）。
+
+### 已知限制（更新后）
+
+- **更深词法**：f-string 格式说明符（`f"{x:>10}"`）中的说明文字仍按普通代码着色（只插值花括号内表达式）；Python 三引号 f-string 的单行转义/续行组合与嵌套 f-string 的栈深度上限 8 层共用；Ruby 仅双引号字符串与本引擎已有的嵌套字符串支持 `#{}`，`%` 字符串/heredoc 未做；HTML 只按 `type` 区分 JS/CSS/纯文本，仍不处理 `<template>` 内部脚本、内联事件属性、JSON-LD 等特殊语义，纯文本内嵌按 `</script`/`</style` 字节查找闭合。
+- **主题文件**：仍是 CSS 子集，不是完整 CSS 引擎——只覆盖颜色/背景/边框颜色令牌，字体、字号/行高、盒模型、内外边距、圆角、分页、阴影与兼容性报告等版式规则未实现（M10 范围）；选择器仍是"最后一个复合选择器 + 简单类/标签/id"，不支持 `nth-child`、`:not()` 等组合；渐变仅取首色；`var()` 不支持运行时循环检测（靠 16 层深度上限安全失败）；主题热重载靠每帧对三个文件各做一次 `stat`，未做文件监控；`light_theme`/`dark_theme` 只是文件基名，跟随系统与主题下拉列表（FR-UI-004 其余部分）仍待 M10。

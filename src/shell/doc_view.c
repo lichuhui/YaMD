@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #if defined(_WIN32)
 #  ifndef _WIN32_WINNT
@@ -915,21 +916,73 @@ void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *
     view->have_index = 0;
 }
 
+/* The explicit theme name for a mode, or NULL to use the built-in default
+ * ("github" / "night"). */
+static const char *doc_view_theme_name_for(const yamd_doc_view *view, yamd_theme_kind kind) {
+    const char *name = kind == YAMD_THEME_DARK ? view->theme_name_dark : view->theme_name_light;
+    return name[0] ? name : NULL;
+}
+
+static void doc_view_stamp_file(const char *path, unsigned long long *hash) {
+#if defined(_WIN32)
+    struct _stat64 st;
+    if (_stat64(path, &st) == 0) {
+        *hash ^= (unsigned long long)st.st_mtime * 1099511628211ull;
+        *hash = (*hash << 7) | (*hash >> 57);
+        *hash ^= (unsigned long long)st.st_size * 1469598103934665603ull;
+    }
+#else
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        *hash ^= (unsigned long long)st.st_mtime * 1099511628211ull;
+        *hash = (*hash << 7) | (*hash >> 57);
+        *hash ^= (unsigned long long)st.st_size * 1469598103934665603ull;
+    }
+#endif
+}
+
+/* Hash of the three cascade files' mtimes and sizes for the current mode:
+ * an external edit changes the stamp and triggers a reload. */
+static unsigned long long doc_view_theme_stamp(const yamd_doc_view *view,
+                                               yamd_theme_kind kind) {
+    char path[1400];
+    unsigned long long hash = 1469598103934665603ull;
+    const char *name;
+    if (!view || !view->theme_dir[0]) return 0;
+    name = doc_view_theme_name_for(view, kind);
+    if (!name) name = yamd_theme_default_name(kind);
+    snprintf(path, sizeof path, "%s/%s.css", view->theme_dir, name);
+    doc_view_stamp_file(path, &hash);
+    snprintf(path, sizeof path, "%s/base.user.css", view->theme_dir);
+    doc_view_stamp_file(path, &hash);
+    snprintf(path, sizeof path, "%s/%s.user.css", view->theme_dir, name);
+    doc_view_stamp_file(path, &hash);
+    return hash;
+}
+
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind) {
+    unsigned long long stamp;
     if (!view) return;
-    if (view->theme.kind == kind && !view->theme_dirty) return;
+    if (view->theme.kind == kind && !view->theme_dirty) {
+        stamp = doc_view_theme_stamp(view, kind);
+        if (stamp == view->theme_stamp) return;
+    }
     yamd_theme_init(&view->theme, kind);
     if (view->theme_dir[0])
         (void)yamd_theme_load_cascade(&view->theme, view->theme_dir,
-                                      view->theme_name[0] ? view->theme_name : NULL);
+                                      doc_view_theme_name_for(view, kind));
+    view->theme_stamp = doc_view_theme_stamp(view, kind);
     view->theme_dirty = 0;
 }
 
 void yamd_doc_view_set_theme_files(yamd_doc_view *view, const char *themes_dir,
-                                   const char *theme_name) {
+                                   const char *light_name, const char *dark_name) {
     if (!view) return;
     snprintf(view->theme_dir, sizeof view->theme_dir, "%s", themes_dir ? themes_dir : "");
-    snprintf(view->theme_name, sizeof view->theme_name, "%s", theme_name ? theme_name : "");
+    snprintf(view->theme_name_light, sizeof view->theme_name_light, "%s",
+             light_name ? light_name : "");
+    snprintf(view->theme_name_dark, sizeof view->theme_name_dark, "%s",
+             dark_name ? dark_name : "");
     view->theme_dirty = 1;
     yamd_doc_view_set_theme(view, view->theme.kind);
 }

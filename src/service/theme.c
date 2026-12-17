@@ -341,12 +341,86 @@ static int css_var_lookup(const css_vars *vars, const char *name, size_t nlen, y
     return 0;
 }
 
-/* Resolves a colour value: `var(--name[, fallback])` (possibly nested) or a
- * literal colour, with a trailing `!important` stripped. */
+/* Parses a linear-/radial-gradient value and returns its first colour
+ * argument (docs/04 §4.10.3: gradients take the first colour). */
+static int css_parse_gradient(const char *s, size_t len, yamd_rgba *out) {
+    size_t i = 0, n = len, paren;
+    int named = 0;
+    if (n < 10) return 0;
+    while (i < n && s[i] != '(') i++;
+    if (i >= n || s[n - 1] != ')') return 0;
+    {
+        size_t k;
+        for (k = 0; k + 8 <= i; k++) {
+            if (css_ci_equal(s + k, 8, "gradient", 8)) {
+                named = 1;
+                break;
+            }
+        }
+    }
+    if (!named) return 0;
+    i++;
+    paren = 1;
+    while (i < n && paren > 0) {
+        size_t astart = i, aend, par = 0, ts = 0, te = 0;
+        while (i < n) {
+            char c = s[i];
+            if (c == '(') {
+                par++;
+                i++;
+                continue;
+            }
+            if (c == ')') {
+                if (par == 0) break;
+                par--;
+                i++;
+                continue;
+            }
+            if (c == ',' && par == 0) break;
+            i++;
+        }
+        aend = i;
+        css_trim(s, astart, aend, &ts, &te);
+        if (te > ts) {
+            /* The argument may be a direction ("to right", "180deg") or a
+             * colour with a stop position ("#abc 0%" / "rgb(...) 50%"). */
+            if (css_parse_color(s + ts, te - ts, out)) return 1;
+            if (s[ts] == '#') {
+                size_t k = ts + 1;
+                while (k < te && css_hex_digit((unsigned char)s[k]) >= 0) k++;
+                if (css_parse_color(s + ts, k - ts, out)) return 1;
+            } else if (te - ts >= 4 && (css_ci_equal(s + ts, 4, "rgb(", 4) ||
+                                        css_ci_equal(s + ts, 4, "hsl(", 4))) {
+                size_t k = ts + 4;
+                int par2 = 1;
+                while (k < te && par2 > 0) {
+                    if (s[k] == '(') par2++;
+                    else if (s[k] == ')') par2--;
+                    k++;
+                }
+                if (css_parse_color(s + ts, k - ts, out)) return 1;
+            } else {
+                size_t k = ts;
+                while (k < te && s[k] != ' ' && s[k] != '\t' && s[k] != ',') k++;
+                if (css_parse_color(s + ts, k - ts, out)) return 1;
+            }
+        }
+        if (i < n && s[i] == ',') {
+            i++;
+            continue;
+        }
+        break;
+    }
+    return 0;
+}
+
+/* Resolves a colour value: `var(--name[, fallback])` (possibly nested), a
+ * literal colour or a gradient's first colour, with a trailing `!important`
+ * stripped. */
 static int css_resolve_color(const css_vars *vars, const char *s, size_t len, yamd_rgba *out,
                              int depth) {
     size_t start = 0, end = 0, i;
-    if (depth > 4) return 0;
+    if (depth > 16) return 0;
     css_trim(s, 0, len, &start, &end);
     s += start;
     len = end - start;
@@ -396,7 +470,8 @@ static int css_resolve_color(const css_vars *vars, const char *s, size_t len, ya
         }
         return 0;
     }
-    return css_parse_color(s, len, out);
+    if (css_parse_color(s, len, out)) return 1;
+    return css_parse_gradient(s, len, out);
 }
 
 static void css_var_set(css_vars *vars, const char *name, size_t nlen, const char *value,
@@ -422,15 +497,19 @@ static void css_var_set(css_vars *vars, const char *name, size_t nlen, const cha
     vars->count++;
 }
 
-/* The token a selector targets for `color` (is_background == 0) or
- * `background`/`background-color` (is_background != 0), or -1 when the
- * selector names nothing this module understands. Only the last compound
- * selector matters: `.cm-s-inner .cm-keyword` colours the keyword class. */
-static int css_selector_token(const char *sel, size_t len, int is_background) {
+enum { CSS_PROP_COLOR = 0, CSS_PROP_BACKGROUND = 1, CSS_PROP_BORDER = 2 };
+
+/* The token a selector targets for a colour property (`color`, `background`
+ * or a border colour), or -1 when the selector names nothing this module
+ * understands. Only the last compound selector matters: `.cm-s-inner
+ * .cm-keyword` colours the keyword class; `#write h1` colours headings. */
+static int css_selector_token(const char *sel, size_t len, int prop_kind) {
     size_t start = 0, end = len, i;
+    int is_bg = prop_kind == CSS_PROP_BACKGROUND;
+    int is_border = prop_kind == CSS_PROP_BORDER;
     css_trim(sel, 0, len, &start, &end);
     /* Keep the last compound selector after any combinator (whitespace, >, +,
-     * ~): `.cm-s-inner .cm-keyword` colours the keyword class. */
+     * ~). */
     {
         size_t last = start;
         for (i = start; i < end; i++) {
@@ -440,12 +519,18 @@ static int css_selector_token(const char *sel, size_t len, int is_background) {
         start = last;
         while (start < end && css_is_space(sel[start])) start++;
     }
+    /* `::selection` is a pseudo-element that still names a token. */
+    for (i = start; i + 11 <= end; i++) {
+        if (css_ci_equal(sel + i, 11, "::selection", 11))
+            return is_bg ? YAMD_THEME_SELECTION_BACKGROUND : -1;
+    }
     /* Drop pseudo-classes/elements from the compound. */
     for (i = start; i < end; i++)
         if (sel[i] == ':') {
             end = i;
             break;
         }
+    /* Classes take precedence (code tokens are always class-based). */
     i = start;
     while (i < end) {
         if (sel[i] == '.') {
@@ -460,12 +545,26 @@ static int css_selector_token(const char *sel, size_t len, int is_background) {
                 size_t n = ce - cs;
                 const char *c = sel + cs;
                 if (css_ci_equal(c, n, "md-fences", 9) || css_ci_equal(c, n, "CodeMirror", 10) ||
-                    css_ci_equal(c, n, "code-block", 10))
-                    return is_background ? YAMD_THEME_CODE_BACKGROUND : YAMD_THEME_CODE_TEXT;
-                if (css_ci_equal(c, n, "code-text", 9)) return YAMD_THEME_CODE_TEXT;
+                    css_ci_equal(c, n, "code-block", 10)) {
+                    if (is_border) return -1;
+                    return is_bg ? YAMD_THEME_CODE_BACKGROUND : YAMD_THEME_CODE_TEXT;
+                }
+                if (css_ci_equal(c, n, "code-text", 9))
+                    return prop_kind == CSS_PROP_COLOR ? YAMD_THEME_CODE_TEXT : -1;
                 if (css_ci_equal(c, n, "code-background", 15))
-                    return YAMD_THEME_CODE_BACKGROUND;
-                if (!is_background) {
+                    return is_bg ? YAMD_THEME_CODE_BACKGROUND : -1;
+                if (css_ci_equal(c, n, "markdown-body", 13) || css_ci_equal(c, n, "mark", 4) ||
+                    css_ci_equal(c, n, "md-inline-code", 14))
+                    return css_ci_equal(c, n, "markdown-body", 13)
+                               ? (is_bg ? YAMD_THEME_BACKGROUND
+                                        : (prop_kind == CSS_PROP_COLOR ? YAMD_THEME_TEXT : -1))
+                               : css_ci_equal(c, n, "mark", 4)
+                                     ? (is_bg ? YAMD_THEME_HIGHLIGHT_BACKGROUND : -1)
+                                     : (is_bg ? YAMD_THEME_INLINE_CODE_BACKGROUND
+                                              : (prop_kind == CSS_PROP_COLOR
+                                                     ? YAMD_THEME_CODE_TEXT
+                                                     : -1));
+                if (!is_bg && !is_border) {
                     if (css_ci_equal(c, n, "cm-keyword", 10) ||
                         css_ci_equal(c, n, "code-keyword", 12))
                         return YAMD_THEME_CODE_KEYWORD;
@@ -489,6 +588,56 @@ static int css_selector_token(const char *sel, size_t len, int is_background) {
             i++;
         }
     }
+    /* `#write` and element selectors name the document tokens. */
+    {
+        size_t ts = start, te = end;
+        int is_write = 0;
+        if (ts < te && sel[ts] == '#') {
+            if (css_ci_equal(sel + ts + 1, te - ts - 1, "write", 5)) is_write = 1;
+        }
+        if (is_write || (te - ts == 4 && css_ci_equal(sel + ts, te - ts, "body", 4))) {
+            if (is_border) return -1;
+            return is_bg ? YAMD_THEME_BACKGROUND
+                         : (prop_kind == CSS_PROP_COLOR ? YAMD_THEME_TEXT : -1);
+        }
+        if (ts + 1 < te && (sel[ts] == 'h' || sel[ts] == 'H') && sel[ts + 1] >= '1' &&
+            sel[ts + 1] <= '6' && te - ts == 2) {
+            if (prop_kind == CSS_PROP_COLOR) return YAMD_THEME_HEADING;
+            return -1;
+        }
+        if (!is_bg && !is_border && te - ts == 1 && css_ci_equal(sel + ts, 1, "a", 1))
+            return YAMD_THEME_LINK;
+        if (te - ts == 1 && css_ci_equal(sel + ts, 1, "p", 1))
+            return prop_kind == CSS_PROP_COLOR ? YAMD_THEME_TEXT : -1;
+        if (te - ts == 4 && css_ci_equal(sel + ts, 4, "code", 4)) {
+            if (is_bg) return YAMD_THEME_INLINE_CODE_BACKGROUND;
+            if (prop_kind == CSS_PROP_COLOR) return YAMD_THEME_CODE_TEXT;
+            return -1;
+        }
+        if (te - ts == 2 && css_ci_equal(sel + ts, 2, "tt", 2)) {
+            if (is_bg) return YAMD_THEME_INLINE_CODE_BACKGROUND;
+            if (prop_kind == CSS_PROP_COLOR) return YAMD_THEME_CODE_TEXT;
+            return -1;
+        }
+        if (te - ts == 4 && css_ci_equal(sel + ts, 4, "mark", 4))
+            return is_bg ? YAMD_THEME_HIGHLIGHT_BACKGROUND : -1;
+        if (te - ts == 2 && css_ci_equal(sel + ts, 2, "th", 2)) {
+            if (is_bg) return YAMD_THEME_TABLE_HEAD_BACKGROUND;
+            if (is_border) return YAMD_THEME_TABLE_BORDER;
+            return -1;
+        }
+        if ((te - ts == 2 && css_ci_equal(sel + ts, 2, "td", 2)) ||
+            (te - ts == 5 && css_ci_equal(sel + ts, 5, "table", 5))) {
+            if (is_border) return YAMD_THEME_TABLE_BORDER;
+            return -1;
+        }
+        if (te - ts == 10 && css_ci_equal(sel + ts, 10, "blockquote", 10)) {
+            if (is_border) return YAMD_THEME_QUOTE_BAR;
+            if (prop_kind == CSS_PROP_COLOR) return YAMD_THEME_TEXT_MUTED;
+            return -1;
+        }
+        if (te - ts == 2 && css_ci_equal(sel + ts, 2, "hr", 2)) return YAMD_THEME_RULE;
+    }
     return -1;
 }
 
@@ -510,8 +659,8 @@ static int css_selector_is_root(const char *sel, size_t len) {
 }
 
 /* Applies one declaration to every selector in a comma-separated list that
- * names a code token. Returns 1 when at least one token was set. */
-static int css_apply_rule(yamd_theme *theme, const char *sel, size_t len, int is_background,
+ * names a theme token. Returns 1 when at least one token was set. */
+static int css_apply_rule(yamd_theme *theme, const char *sel, size_t len, int prop_kind,
                           yamd_rgba color) {
     size_t i = 0;
     int hit = 0;
@@ -527,7 +676,7 @@ static int css_apply_rule(yamd_theme *theme, const char *sel, size_t len, int is
         }
         end = i;
         {
-            int token = css_selector_token(sel + start, end - start, is_background);
+            int token = css_selector_token(sel + start, end - start, prop_kind);
             if (token >= 0 && token < YAMD_THEME_TOKEN_COUNT) {
                 theme->token[token] = color;
                 hit = 1;
@@ -569,13 +718,16 @@ static void css_skip_at_rule(const char *s, size_t len, size_t *pos) {
     *pos = p;
 }
 
-int yamd_theme_apply_css(yamd_theme *theme, const char *css, size_t len) {
-    css_vars vars;
+/* One parse pass over the CSS text. `collect_only` gathers every `:root`
+ * custom property into `vars` (last definition wins, regardless of where the
+ * block sits); the apply pass then resolves values against that final table.
+ * Returns the number of declarations applied (0 in the collect pass). */
+static int css_apply_pass(yamd_theme *theme, const char *css, size_t len, css_vars *vars,
+                          int collect_only) {
     size_t pos = 0;
     int applied = 0;
 
-    if (!theme || !css) return 0;
-    memset(&vars, 0, sizeof vars);
+    if (!css) return 0;
     while (pos < len) {
         size_t sel_start, sel_end, p;
         int is_root, found = 0;
@@ -691,25 +843,41 @@ int yamd_theme_apply_css(yamd_theme *theme, const char *css, size_t len) {
             css_trim(css, val_start, val_end, &vs, &ve);
             if (pe <= ps || ve <= vs) continue;
             if (is_root) {
-                if (pe - ps > 2 && css[ps] == '-' && css[ps + 1] == '-')
-                    css_var_set(&vars, css + ps, pe - ps, css + vs, ve - vs);
+                if (collect_only && pe - ps > 2 && css[ps] == '-' && css[ps + 1] == '-')
+                    css_var_set(vars, css + ps, pe - ps, css + vs, ve - vs);
                 continue;
             }
+            if (collect_only) continue;
             {
-                int is_bg;
+                int kind;
                 yamd_rgba color;
-                if (css_ci_equal(css + ps, pe - ps, "color", 5)) is_bg = 0;
+                if (css_ci_equal(css + ps, pe - ps, "color", 5)) kind = CSS_PROP_COLOR;
                 else if (css_ci_equal(css + ps, pe - ps, "background", 10) ||
                          css_ci_equal(css + ps, pe - ps, "background-color", 16))
-                    is_bg = 1;
+                    kind = CSS_PROP_BACKGROUND;
+                else if (css_ci_equal(css + ps, pe - ps, "border-color", 12) ||
+                         css_ci_equal(css + ps, pe - ps, "border-left-color", 17) ||
+                         css_ci_equal(css + ps, pe - ps, "border-top-color", 16) ||
+                         css_ci_equal(css + ps, pe - ps, "border-right-color", 18) ||
+                         css_ci_equal(css + ps, pe - ps, "border-bottom-color", 19))
+                    kind = CSS_PROP_BORDER;
                 else continue;
-                if (!css_resolve_color(&vars, css + vs, ve - vs, &color, 0)) continue;
-                if (css_apply_rule(theme, css + sel_start, sel_end - sel_start, is_bg, color))
+                if (!css_resolve_color(vars, css + vs, ve - vs, &color, 0)) continue;
+                if (theme && css_apply_rule(theme, css + sel_start, sel_end - sel_start, kind,
+                                            color))
                     applied++;
             }
         }
     }
     return applied;
+}
+
+int yamd_theme_apply_css(yamd_theme *theme, const char *css, size_t len) {
+    css_vars vars;
+    if (!theme || !css) return 0;
+    memset(&vars, 0, sizeof vars);
+    (void)css_apply_pass(NULL, css, len, &vars, 1);
+    return css_apply_pass(theme, css, len, &vars, 0);
 }
 
 static int css_read_file(const char *path, char **out, size_t *out_len) {

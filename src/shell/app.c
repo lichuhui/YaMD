@@ -281,7 +281,8 @@ static void app_apply_display_settings(yamd_app *app) {
     themes_dir[0] = '\0';
     if (app->settings_path[0])
         (void)yamd_theme_dir_from_config(app->settings_path, themes_dir, sizeof themes_dir);
-    yamd_doc_view_set_theme_files(view, themes_dir, NULL);
+    yamd_doc_view_set_theme_files(view, themes_dir, app->settings.light_theme,
+                                  app->settings.dark_theme);
     yamd_doc_view_set_theme(view, app->shell.dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
     yamd_doc_view_set_font_size(view, (double)app->settings.font_size);
     yamd_doc_view_set_code_highlight(view, app->settings.code_highlight != 0);
@@ -1543,7 +1544,7 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
 static int app_preferences_apply(yamd_app *app) {
     yamd_shell *sh;
     yamd_settings next;
-    char folder[1024], cmd[1024], code_lang[64];
+    char folder[1024], cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
     const char *f, *c, *p;
     size_t start, len, n;
     int rule, preset, font_size, eol, autosave, i;
@@ -1626,6 +1627,16 @@ static int app_preferences_apply(yamd_app *app) {
         snprintf(app->message, sizeof app->message, "Invalid default code language");
         return 0;
     }
+    if (!yamd_settings_clean_theme_name(sh->preferences_light_theme, light_theme,
+                                        sizeof light_theme)) {
+        snprintf(app->message, sizeof app->message, "Invalid light theme name");
+        return 0;
+    }
+    if (!yamd_settings_clean_theme_name(sh->preferences_dark_theme, dark_theme,
+                                        sizeof dark_theme)) {
+        snprintf(app->message, sizeof app->message, "Invalid dark theme name");
+        return 0;
+    }
     autosave = (int)(sh->preferences_autosave_interval + 0.5);
     if (!(sh->preferences_autosave_interval >= -0.001 &&
           sh->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX + 0.001) ||
@@ -1650,6 +1661,8 @@ static int app_preferences_apply(yamd_app *app) {
     snprintf(next.image_upload_command, sizeof next.image_upload_command, "%s", cmd);
     next.restore_session = sh->preferences_restore_session ? 1 : 0;
     next.dark_mode = sh->preferences_dark ? 1 : 0;
+    snprintf(next.light_theme, sizeof next.light_theme, "%s", light_theme);
+    snprintf(next.dark_theme, sizeof next.dark_theme, "%s", dark_theme);
     next.font_size = font_size;
     next.show_status_bar = sh->preferences_show_status_bar ? 1 : 0;
     next.default_eol = eol;
@@ -4169,6 +4182,10 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.preferences_font_size > (double)YAMD_FONT_SIZE_MAX)
             app->shell.preferences_font_size = (double)YAMD_FONT_SIZE_DEFAULT;
         app->shell.preferences_show_status_bar = app->settings.show_status_bar != 0;
+        snprintf(app->shell.preferences_light_theme, sizeof app->shell.preferences_light_theme,
+                 "%s", app->settings.light_theme);
+        snprintf(app->shell.preferences_dark_theme, sizeof app->shell.preferences_dark_theme,
+                 "%s", app->settings.dark_theme);
         app->shell.preferences_default_eol = app->settings.default_eol;
         if (app->shell.preferences_default_eol < YAMD_DEFAULT_EOL_LF ||
             app->shell.preferences_default_eol > YAMD_DEFAULT_EOL_CR)

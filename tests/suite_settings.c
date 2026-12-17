@@ -330,6 +330,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.dark_mode, 0);
     YAMD_CHECK_INT(s.font_size, YAMD_FONT_SIZE_DEFAULT);
     YAMD_CHECK_INT(s.show_status_bar, 1);
+    YAMD_CHECK_STR(s.light_theme, "github");
+    YAMD_CHECK_STR(s.dark_theme, "night");
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_LF);
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
@@ -347,6 +349,8 @@ static void case_pref_settings_file(void) {
              "  \"default_eol\": \"crlf\",\n"
              "  \"code_highlight\": false,\n"
              "  \"markdown_strict\": true,\n"
+             "  \"light_theme\": \" solar \",\n"
+             "  \"dark_theme\": \"moon\",\n"
              "  \"code_line_numbers\": false,\n"
              "  \"code_wrap\": true,\n"
              "  \"code_default_language\": \" python \",\n"
@@ -358,6 +362,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.dark_mode, 1);
     YAMD_CHECK_INT(s.font_size, 20);
     YAMD_CHECK_INT(s.show_status_bar, 0);
+    YAMD_CHECK_STR(s.light_theme, "solar");
+    YAMD_CHECK_STR(s.dark_theme, "moon");
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
@@ -374,6 +380,8 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.dark_mode, 1);
     YAMD_CHECK_INT(s.font_size, 20);
     YAMD_CHECK_INT(s.show_status_bar, 0);
+    YAMD_CHECK_STR(s.light_theme, "solar");
+    YAMD_CHECK_STR(s.dark_theme, "moon");
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
@@ -413,6 +421,41 @@ static void case_pref_settings_file(void) {
                        cfg, "{ \"code_default_language\": \"  js  \" }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_STR(s.code_default_language, "js");
+
+    /* Theme names are trimmed, validated as plain file names, and invalid or
+     * unsafe values keep the defaults without rejecting the file. */
+    {
+        char out[64];
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("  solar  ", out, sizeof out), 1);
+        YAMD_CHECK_STR(out, "solar");
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("my-theme.1", out, sizeof out), 1);
+        YAMD_CHECK_STR(out, "my-theme.1");
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("   ", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("a/b", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("a\\b", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("a:b", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("..", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("x..y", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("a*b", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name("a\nb", out, sizeof out), 0);
+        YAMD_CHECK_INT(yamd_settings_clean_theme_name(
+                           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl", out,
+                           sizeof out),
+                       0);
+    }
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"light_theme\": \"bad/name\", \"dark_theme\": \"x..y\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.light_theme, "github");
+    YAMD_CHECK_STR(s.dark_theme, "night");
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"light_theme\": \"  paper \", \"dark_theme\": \"ink\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.light_theme, "paper");
+    YAMD_CHECK_STR(s.dark_theme, "ink");
 
     yamd_test_temp_cleanup(dir);
 }
@@ -585,6 +628,8 @@ static void case_pref_dialog_pages(void) {
 
     pref_page(&app, ui, YAMD_PREF_PAGE_APPEARANCE);
     YAMD_CHECK(pref_rect_xor(ui, "Dark mode", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "dark-theme").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "font-size").w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Show status bar", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
@@ -614,6 +659,8 @@ static void case_pref_dialog_pages(void) {
     pref_click_xor(&app, ui, "Dark mode", 0x5D17C002u);
     pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
     pref_set_number(&app, ui, "font-size", "20");
+    pref_replace(&app, ui, "light-theme", "discarded");
+    YAMD_CHECK_STR(app.shell.preferences_light_theme, "discarded");
     YAMD_CHECK(app.shell.preferences_dark);
     YAMD_CHECK_FALSE(app.shell.preferences_show_status_bar);
     YAMD_CHECK(app.shell.preferences_font_size == 20.0);
@@ -622,6 +669,7 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_FALSE(app.shell.preferences_open);
     YAMD_CHECK_INT(app.settings.restore_session, 1);
     YAMD_CHECK_INT(app.settings.dark_mode, 0);
+    YAMD_CHECK_STR(app.settings.light_theme, "github");
     YAMD_CHECK_INT(app.settings.font_size, 18);
     YAMD_CHECK_INT(app.settings.show_status_bar, 1);
     YAMD_CHECK_INT(app.shell.dark, 0);
@@ -638,9 +686,15 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_FALSE(app.shell.preferences_dark);
     YAMD_CHECK(app.shell.preferences_font_size == 18.0);
     YAMD_CHECK(app.shell.preferences_show_status_bar);
+    YAMD_CHECK_STR(app.shell.preferences_light_theme, "github");
+    YAMD_CHECK_STR(app.shell.preferences_dark_theme, "night");
     pref_click_xor(&app, ui, "Dark mode", 0x5D17C002u);
     pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
     pref_set_number(&app, ui, "font-size", "20");
+    pref_replace(&app, ui, "light-theme", "solar");
+    pref_replace(&app, ui, "dark-theme", "moon");
+    YAMD_CHECK_STR(app.shell.preferences_light_theme, "solar");
+    YAMD_CHECK_STR(app.shell.preferences_dark_theme, "moon");
     pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
     YAMD_CHECK_INT(app.shell.preferences_default_eol, YAMD_DEFAULT_EOL_LF);
     pref_click(&app, ui, "default-eol");
@@ -670,6 +724,8 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_STR(app.message, "Preferences saved");
     YAMD_CHECK_INT(app.settings.restore_session, 0);
     YAMD_CHECK_INT(app.settings.dark_mode, 1);
+    YAMD_CHECK_STR(app.settings.light_theme, "solar");
+    YAMD_CHECK_STR(app.settings.dark_theme, "moon");
     YAMD_CHECK_INT(app.settings.font_size, 20);
     YAMD_CHECK_INT(app.settings.show_status_bar, 0);
     YAMD_CHECK_INT(app.settings.default_eol, YAMD_DEFAULT_EOL_CRLF);
@@ -699,6 +755,8 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
     YAMD_CHECK_INT(loaded.restore_session, 0);
     YAMD_CHECK_INT(loaded.dark_mode, 1);
+    YAMD_CHECK_STR(loaded.light_theme, "solar");
+    YAMD_CHECK_STR(loaded.dark_theme, "moon");
     YAMD_CHECK_INT(loaded.font_size, 20);
     YAMD_CHECK_INT(loaded.show_status_bar, 0);
     YAMD_CHECK_INT(loaded.default_eol, YAMD_DEFAULT_EOL_CRLF);
@@ -775,6 +833,21 @@ static void case_pref_dialog_pages(void) {
     pref_frame_n(&app, ui, 1);
     YAMD_CHECK_STR(app.message, "Invalid default code language");
     YAMD_CHECK_STR(app.settings.code_default_language, "python");
+    snprintf(app.shell.preferences_code_default_language,
+             sizeof app.shell.preferences_code_default_language, "python");
+    snprintf(app.shell.preferences_light_theme, sizeof app.shell.preferences_light_theme,
+             "bad/name");
+    app.shell.preferences_save_pending = 1;
+    pref_frame_n(&app, ui, 1);
+    YAMD_CHECK_STR(app.message, "Invalid light theme name");
+    YAMD_CHECK_STR(app.settings.light_theme, "solar");
+    snprintf(app.shell.preferences_light_theme, sizeof app.shell.preferences_light_theme, "solar");
+    snprintf(app.shell.preferences_dark_theme, sizeof app.shell.preferences_dark_theme, "..");
+    app.shell.preferences_save_pending = 1;
+    pref_frame_n(&app, ui, 1);
+    YAMD_CHECK_STR(app.message, "Invalid dark theme name");
+    YAMD_CHECK_STR(app.settings.dark_theme, "moon");
+    snprintf(app.shell.preferences_dark_theme, sizeof app.shell.preferences_dark_theme, "moon");
 
     /* Strict mode is what the view parsed with: front matter is disabled, so
      * the leading `---` is a thematic break, not a front-matter block.

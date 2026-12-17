@@ -2478,7 +2478,24 @@ static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
 
 static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
     cui_number_opts no;
+    cui_input_opts io;
     (void)cui_switch_ex(ctx, "Dark mode", &shell->preferences_dark, NULL);
+    memset(&io, 0, sizeof io);
+    io.label = "Light theme";
+    io.placeholder = "github";
+    io.hint = "Theme file name in the themes folder (without .css) used in light mode.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "light-theme", shell->preferences_light_theme,
+                       sizeof shell->preferences_light_theme, &io);
+    memset(&io, 0, sizeof io);
+    io.label = "Dark theme";
+    io.placeholder = "night";
+    io.hint = "Theme file name in the themes folder (without .css) used in dark mode.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "dark-theme", shell->preferences_dark_theme,
+                       sizeof shell->preferences_dark_theme, &io);
     memset(&no, 0, sizeof no);
     no.label = "Body font size";
     no.step = 1.0;
