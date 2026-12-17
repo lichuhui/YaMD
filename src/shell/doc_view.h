@@ -327,6 +327,14 @@ int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, i
                             int *row, int *col, double *left, double *top, double *width,
                             double *height);
 
+/* Geometry of one cell of a laid-out table, by top-level block `index` and
+ * data `row` (0 header, 1.. body) / `col`. The rectangle is in the same
+ * canvas-local viewport points as yamd_doc_view_table_hit: left from the
+ * canvas' left edge, top from its top with the scroll already subtracted.
+ * Returns 1 when the cell exists. */
+int yamd_doc_view_table_cell_rect(const yamd_doc_view *view, int index, int row, int col,
+                                  double *left, double *top, double *width, double *height);
+
 /* Geometry of a top-level fenced code block for its hover controls
  * (FR-CODE-001/005): returns 1 when `index` is a laid-out code block, filling
  * its canvas-local document rectangle (left from the canvas' left edge, top

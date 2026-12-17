@@ -1909,6 +1909,28 @@ int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc
     return 0;
 }
 
+int yamd_doc_view_table_cell_rect(const yamd_doc_view *view, int index, int row, int col,
+                                  double *left, double *top, double *width, double *height) {
+    const yamd_box *box, *rb, *cell;
+    int i;
+    if (!view || !view->lazy || index < 0 || row < 0 || col < 0 ||
+        index >= yamd_lazy_block_count(view->lazy))
+        return 0;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box || box->role != YAMD_BOX_ROLE_TABLE) return 0;
+    for (rb = box->first_child, i = 0; rb && i < row; rb = rb->next, i++) {
+    }
+    if (!rb) return 0;
+    for (cell = rb->first_child, i = 0; cell && i < col; cell = cell->next, i++) {
+    }
+    if (!cell) return 0;
+    if (left) *left = DOC_VIEW_PADDING + box->x + rb->x + cell->x;
+    if (top) *top = yamd_lazy_block_top(view->lazy, index) + rb->y - view->scroll_y;
+    if (width) *width = cell->w;
+    if (height) *height = rb->h;
+    return 1;
+}
+
 int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, int *index,
                             int *row, int *col, double *left, double *top, double *width,
                             double *height) {

@@ -14,6 +14,7 @@
 #include "shell/app.h"
 #include "shell/ui_cui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1424,6 +1425,457 @@ static void case_table_drag_reorder(void) {
     yamd_ui_destroy(ui);
 }
 
+/* ---- row/column head buttons and over-limit insertion count (TC-TBL-009 / 010) ---- */
+
+static cui_rect table_head_button(yamd_ui *ui, const char *scope, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id id;
+    cui_push_id(ctx, scope);
+    id = cui_make_id(ctx, id_str);
+    cui_pop_id(ctx);
+    return cui_get_rect(ctx, id);
+}
+
+/* Generates a `rows`-row (header included), `cols`-column GFM table. */
+static void table_generate(char *out, size_t cap, int rows, int cols) {
+    size_t used = 0;
+    int r, c;
+    out[0] = '\0';
+    for (r = 0; r < rows; r++) {
+        if (used >= cap) break;
+        used += (size_t)snprintf(out + used, cap - used, "|");
+        for (c = 0; c < cols; c++) {
+            if (used >= cap) break;
+            if (r == 0)
+                used += (size_t)snprintf(out + used, cap - used, " h%d ", c);
+            else
+                used += (size_t)snprintf(out + used, cap - used, " r%dc%d ", r, c);
+            if (used >= cap) break;
+            used += (size_t)snprintf(out + used, cap - used, "|");
+        }
+        if (used >= cap) break;
+        used += (size_t)snprintf(out + used, cap - used, "\n");
+        if (r == 0) {
+            if (used >= cap) break;
+            used += (size_t)snprintf(out + used, cap - used, "|");
+            for (c = 0; c < cols; c++) {
+                if (used >= cap) break;
+                used += (size_t)snprintf(out + used, cap - used, " --- |");
+            }
+            if (used >= cap) break;
+            used += (size_t)snprintf(out + used, cap - used, "\n");
+        }
+    }
+}
+
+static void table_dialog_type_number(yamd_app *app, yamd_ui *ui, const char *text) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_PRIMARY);
+    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_PRIMARY);
+    table_frame(app, ui);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    cui_input_text(ctx, text);
+    table_frame(app, ui);
+}
+
+static void table_dialog_confirm(yamd_app *app, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, CUI_KEY_ENTER, true, 0);
+    table_frame(app, ui);
+    cui_input_key(ctx, CUI_KEY_ENTER, false, 0);
+    table_frame_n(app, ui, 2);
+}
+
+/* TC-TBL-009: row/column head add/delete buttons (FR-TBL-004, docs/03
+ * §3.9.3) and the multi-insert core operations. Hovering a table cell shows a
+ * vertical add/delete pair in the left gutter beside the hovered row and a
+ * horizontal pair at the hovered column's head; they add or delete that row or
+ * column, the pointer can move from the cell onto the buttons without losing
+ * the hovered target, the buttons stay clear of the table and toolbar (above
+ * the table with enough room, otherwise below it), and read-only hides them. */
+static void case_table_head_buttons(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *base = "| a | b |\n| --- | --- |\n| c | d |\n";
+    cui_rect add, del, tb, ch;
+    int rows = 0, cols = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Core multi-row/multi-column insertion and the shape query. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, base, strlen(base)), 1);
+    app.doc.caret = app.doc.anchor = 26; /* body row 1, column 0 */
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 2);
+    YAMD_CHECK_INT(cols, 2);
+
+    YAMD_CHECK_INT(yamd_edit_table_insert_rows(&app.doc, 0, 2), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n|  |  |\n");
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 4);
+    YAMD_CHECK_INT(cols, 2);
+    {
+        const char *txt = yamd_doc_text(&app.doc);
+        const char *blank = strstr(txt, "|  |  |");
+        YAMD_CHECK(blank != NULL);
+        if (blank) YAMD_CHECK_INT((int)app.doc.caret, (int)(blank - txt) + 2);
+    }
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+    app.doc.caret = app.doc.anchor = 26;
+    YAMD_CHECK_INT(yamd_edit_table_insert_cols(&app.doc, 1, 2), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a |  |  | b |\n| --- | --- | --- | --- |\n| c |  |  | d |\n");
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 2);
+    YAMD_CHECK_INT(cols, 4);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+    app.doc.caret = app.doc.anchor = 26;
+    YAMD_CHECK_INT(yamd_edit_table_insert_cols(&app.doc, 0, 2), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "|  |  | a | b |\n| --- | --- | --- | --- |\n|  |  | c | d |\n");
+    {
+        const char *txt = yamd_doc_text(&app.doc);
+        const char *cell = strstr(txt, "c | d");
+        YAMD_CHECK(cell != NULL);
+        if (cell) YAMD_CHECK_INT((int)app.doc.caret, (int)(cell - txt));
+    }
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+    app.doc.caret = app.doc.anchor = 26;
+    YAMD_CHECK_INT(yamd_edit_table_insert_rows(&app.doc, 1, 2), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n|  |  |\n|  |  |\n| c | d |\n");
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 4);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT((int)app.doc.caret, 26);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+    /* Two rows above the header: the first becomes the new header, the other
+     * falls into the body above the old header. */
+    app.doc.caret = app.doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_table_insert_rows(&app.doc, 1, 2), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "|  |  |\n| --- | --- |\n|  |  |\n| a | b |\n| c | d |\n");
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 4);
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+    app.doc.caret = app.doc.anchor = 26;
+    YAMD_CHECK_INT(yamd_edit_table_insert_rows(&app.doc, 0, 0), 0);
+    YAMD_CHECK_INT(yamd_edit_table_insert_cols(&app.doc, 1, -1), 0);
+    YAMD_CHECK_INT(yamd_edit_table_insert_cols(&app.doc, 1, 63), 0); /* 2 + 63 > 64 */
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(yamd_edit_table_insert_cols(&app.doc, 1, 62), 1); /* 64 columns is accepted */
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(cols, 64);
+    YAMD_CHECK_INT(yamd_edit_table_insert_cols(&app.doc, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "plain text", 10), 1);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 0);
+
+    /* UI: a table at the top of the document gets its column head pair below
+     * the table (and the toolbar follows below it), the row pair in the left
+     * gutter. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, base, strlen(base)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+
+    add = table_head_button(ui, "table-row-head", "###row-add");
+    del = table_head_button(ui, "table-row-head", "###row-delete");
+    YAMD_CHECK(add.w > 0.0f && add.h > 0.0f);
+    YAMD_CHECK(del.w > 0.0f && del.h > 0.0f);
+    YAMD_CHECK(add.x + add.w <= (float)app.shell.table_hover_x + 0.5f);
+    YAMD_CHECK(del.y > add.y);
+    ch = table_head_button(ui, "table-column-head", "###col-add");
+    YAMD_CHECK(ch.w > 0.0f && ch.h > 0.0f);
+    YAMD_CHECK(ch.y >= (float)(app.shell.table_hover_y + app.shell.table_hover_h) - 0.5f);
+    tb.x = (float)app.shell.table_toolbar_x;
+    tb.y = (float)app.shell.table_toolbar_y;
+    tb.w = (float)app.shell.table_toolbar_w;
+    tb.h = (float)app.shell.table_toolbar_h;
+    YAMD_CHECK(tb.y >= ch.y + ch.h - 0.5f);
+
+    /* Moving from the cell onto the row head buttons keeps the hover target. */
+    cui_input_mouse_move(yamd_ui_ctx(ui), add.x + add.w * 0.5f, add.y + add.h * 0.5f);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+
+    /* Row head add inserts below the hovered row; delete removes it. */
+    table_click_at(&app, ui, add.x + add.w * 0.5f, add.y + add.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+    table_frame_n(&app, ui, 2);
+
+    table_hover_cell(&app, ui, 1, 0);
+    del = table_head_button(ui, "table-row-head", "###row-delete");
+    YAMD_CHECK(del.w > 0.0f && del.h > 0.0f);
+    table_click_at(&app, ui, del.x + del.w * 0.5f, del.y + del.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+    table_frame_n(&app, ui, 2);
+
+    /* Column head add inserts right of the hovered column; delete removes it. */
+    table_hover_cell(&app, ui, 1, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 1);
+    add = table_head_button(ui, "table-column-head", "###col-add");
+    YAMD_CHECK(add.w > 0.0f && add.h > 0.0f);
+    {
+        cui_rect cdel = table_head_button(ui, "table-column-head", "###col-delete");
+        float cx = 0.0f, cy = 0.0f;
+        double lo = add.x < cdel.x ? add.x : cdel.x;
+        double hi = add.x + add.w > cdel.x + cdel.w ? add.x + add.w : cdel.x + cdel.w;
+        YAMD_CHECK(table_cell_center(&app, 0, 1, &cx, &cy));
+        YAMD_CHECK(fabs((lo + hi) * 0.5 - (double)cx) < 4.0);
+        YAMD_CHECK(cdel.w > 0.0f && cdel.h > 0.0f);
+    }
+    table_click_at(&app, ui, add.x + add.w * 0.5f, add.y + add.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                   "| a | b |  |\n| --- | --- | --- |\n| c | d |  |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+    table_frame_n(&app, ui, 2);
+
+    table_hover_cell(&app, ui, 1, 0);
+    del = table_head_button(ui, "table-column-head", "###col-delete");
+    YAMD_CHECK(del.w > 0.0f && del.h > 0.0f);
+    table_click_at(&app, ui, del.x + del.w * 0.5f, del.y + del.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| b |\n| --- |\n| d |\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+    table_frame_n(&app, ui, 2);
+
+    /* With room above the table the column head pair sits above the table and
+     * the toolbar stacks above the pair, without overlapping either. */
+    {
+        const char *pushed =
+            "one\n\ntwo\n\nthree\n\nfour\n\nfive\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, pushed, strlen(pushed)), 1);
+        app.doc.caret = app.doc.anchor = 62;
+        table_frame_n(&app, ui, 3);
+        table_hover_cell(&app, ui, 1, 0);
+        YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+        ch = table_head_button(ui, "table-column-head", "###col-add");
+        YAMD_CHECK(ch.w > 0.0f && ch.h > 0.0f);
+        YAMD_CHECK(ch.y + ch.h <= (float)app.shell.table_hover_y + 0.5f);
+        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <=
+                   app.shell.table_column_head_y + 0.5);
+        {
+            float tx = (float)app.shell.table_toolbar_x, ty = (float)app.shell.table_toolbar_y;
+            float tw = (float)app.shell.table_toolbar_w, th = (float)app.shell.table_toolbar_h;
+            int overlap = !(tx + tw <= ch.x || ch.x + ch.w <= tx || ty + th <= ch.y ||
+                            ch.y + ch.h <= ty);
+            YAMD_CHECK(!overlap);
+        }
+    }
+
+    /* Leaving the table and its controls hides both pairs. */
+    table_frame_n(&app, ui, 2);
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+    cui_input_mouse_move(yamd_ui_ctx(ui), app.shell.canvas_x + 30.0f,
+                         app.shell.canvas_y + app.shell.canvas_h - 10.0f);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+
+    /* Read-only: no hover, no head buttons. */
+    app.doc.readonly_user = 1;
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-TBL-010: over-limit insertion count (FR-TBL-004). Adding one row to a
+ * table that already has 10 rows, or one column to a table with 6 columns,
+ * opens an "Insert Rows"/"Insert Columns" dialog asking how many to add
+ * (default 1, Enter inserts, Esc/Cancel cancels, one undo step); smaller
+ * tables still add one directly, the two limits are independent, and other
+ * commands are blocked while the dialog is open. */
+static void case_table_count_dialog(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char src[4096], original[4096];
+    cui_rect r, add;
+    int rows = 0, cols = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* 9 rows: Add row still inserts one immediately (10 rows is the boundary;
+     * the table is allowed to reach 10 without asking). */
+    table_generate(src, sizeof src, 9, 2);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Add row");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 10);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* 10 rows: clicking Add row opens the count dialog instead. Enter with
+     * the default 1 would add one; we enter 3 and confirm. */
+    table_generate(src, sizeof src, 10, 2);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Add row");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 1);
+    YAMD_CHECK_INT(app.shell.table_count_kind, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 10);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TABLE), 0);
+    YAMD_CHECK_INT(app.shell.table_dialog_open, 0);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+    r = table_dialog_rect(ui, "Insert Rows", "table-count");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK(app.shell.table_count_value == 1.0);
+    table_dialog_type_number(&app, ui, "3");
+    table_dialog_confirm(&app, ui);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 13);
+    YAMD_CHECK_INT(cols, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* Esc closes the dialog without changing the table; the row count stays
+     * at 10. */
+    table_frame_n(&app, ui, 2);
+    table_hover_cell(&app, ui, 1, 0);
+    add = table_head_button(ui, "table-row-head", "###row-add");
+    YAMD_CHECK(add.w > 0.0f && add.h > 0.0f);
+    table_click_at(&app, ui, add.x + add.w * 0.5f, add.y + add.h * 0.5f);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 1);
+    table_frame_n(&app, ui, 2);
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_input_key(ctx, CUI_KEY_ESCAPE, true, 0);
+        table_frame(&app, ui);
+        cui_input_key(ctx, CUI_KEY_ESCAPE, false, 0);
+        table_frame_n(&app, ui, 2);
+    }
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 10);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* 6 rows x 6 columns: Add row is still immediate (only 6 rows), while
+     * Add column opens the column count dialog; Cancel adds nothing. */
+    table_generate(src, sizeof src, 6, 6);
+    snprintf(original, sizeof original, "%s", src);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Add row");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 7);
+    YAMD_CHECK_INT(cols, 6);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), original);
+    table_frame_n(&app, ui, 2);
+
+    table_hover_cell(&app, ui, 1, 0);
+    r = table_toolbar_button(ui, "Add column");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 1);
+    YAMD_CHECK_INT(app.shell.table_count_kind, 1);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(cols, 6);
+    table_frame_n(&app, ui, 2);
+    r = table_dialog_rect(ui, "Insert Columns", "table-count");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    {
+        cui_rect cancel;
+        cancel = table_dialog_rect(ui, "Insert Columns", "Cancel");
+        YAMD_CHECK(cancel.w > 0.0f && cancel.h > 0.0f);
+        if (cancel.w > 0.0f && cancel.h > 0.0f)
+            table_click(&app, ui, cancel.x + cancel.w * 0.5f, cancel.y + cancel.h * 0.5f);
+    }
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 6);
+    YAMD_CHECK_INT(cols, 6);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), original);
+
+    /* Confirm 2 columns through the column head plus button (column 1):
+     * adds 2 columns right of the hovered column in one undo step. */
+    table_frame_n(&app, ui, 2);
+    table_hover_cell(&app, ui, 1, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 1);
+    add = table_head_button(ui, "table-column-head", "###col-add");
+    YAMD_CHECK(add.w > 0.0f && add.h > 0.0f);
+    table_click_at(&app, ui, add.x + add.w * 0.5f, add.y + add.h * 0.5f);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 1);
+    YAMD_CHECK_INT(app.shell.table_count_kind, 1);
+    table_frame_n(&app, ui, 2);
+    r = table_dialog_rect(ui, "Insert Columns", "table-count");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    table_dialog_type_number(&app, ui, "2");
+    table_dialog_confirm(&app, ui);
+    YAMD_CHECK_INT(app.shell.table_count_dialog_open, 0);
+    YAMD_CHECK_INT(yamd_table_shape_at(&app.doc, 0, &rows, &cols), 1);
+    YAMD_CHECK_INT(rows, 6);
+    YAMD_CHECK_INT(cols, 8);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), original);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
@@ -1440,7 +1892,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-007", "悬停工具栏：对齐当前列、行列增删、删除表格、离开隐藏与只读隐藏", 5,
       case_table_hover_toolbar },
     { "TC-TBL-008", "拖动排序：拖动行左侧把手与表头列顶部把手重排、对齐随列移动、单步撤销", 5,
-      case_table_drag_reorder }
+      case_table_drag_reorder },
+    { "TC-TBL-009", "行列头悬浮按钮：左侧行增删、列头增删、悬停保持、位置与工具栏不重叠、多行多列核心与形状查询", 4,
+      case_table_head_buttons },
+    { "TC-TBL-010", "超限插入数量：10 行后增行/6 列后增列弹数量框、默认 1 与输入 3/2、取消与 Esc、阈值边界、单步撤销", 4,
+      case_table_count_dialog }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,

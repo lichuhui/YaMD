@@ -8,6 +8,7 @@
 #include "core/cmd.h"
 #include "core/md.h"
 #include "core/model.h"
+#include "core/table.h"
 #include "core/text_util.h"
 
 #include <cui/cui.h>
@@ -2166,6 +2167,61 @@ static void build_table_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Over-limit insertion count dialog (FR-TBL-004): adding rows to a table with
+ * 10 or more rows, or columns to one with 6 or more, asks how many to add.
+ * The count is clamped to 1..64; confirming hands the target and count to the
+ * app, Cancel/Esc adds nothing. */
+static void build_table_count_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_number_opts no;
+    const char *title = shell->table_count_kind ? "Insert Columns" : "Insert Rows";
+    int submit = 0;
+
+    if (!shell->table_count_dialog_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 300;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, title, &shell->table_count_dialog_open, &opts)) return;
+    if (!shell->table_count_dialog_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (shell->table_count_focus) {
+        shell->table_count_focus = 0;
+        cui_focus_id(ctx, cui_make_id(ctx, "table-count"));
+    }
+    memset(&no, 0, sizeof no);
+    no.label = shell->table_count_kind ? "Columns to add" : "Rows to add";
+    no.step = 1;
+    no.decimals = 0;
+    no.width = CUI_FILL;
+    cui_number_ex(ctx, "table-count", &shell->table_count_value, 1, 64, &no);
+    if (cui_key_pressed(ctx, CUI_KEY_ENTER) && shell->table_count_dialog_open) submit = 1;
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->table_count_dialog_open)
+        shell->table_count_dialog_open = false;
+    {
+        cui_button_opts cb;
+        memset(&cb, 0, sizeof cb);
+        if (cui_button_ex(ctx, "Cancel", &cb)) shell->table_count_dialog_open = false;
+        cb.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ctx, "Insert", &cb)) submit = 1;
+    }
+    if (submit && shell->table_count_dialog_open) {
+        int count = (int)(shell->table_count_value + 0.5);
+        if (count < 1) count = 1;
+        if (count > 64) count = 64;
+        shell->table_count_pending = 1;
+        shell->table_count_pending_kind = shell->table_count_kind;
+        shell->table_count_pending_count = count;
+        shell->table_count_pending_start = shell->table_count_start;
+        shell->table_count_pending_row = shell->table_count_row;
+        shell->table_count_pending_col = shell->table_count_col;
+        shell->table_count_dialog_open = false;
+    }
+    cui_dialog_end(ctx);
+}
+
 /* Upload command confirmation (NFR-SEC-003): shows the complete command line
  * the first time an upload would run. Upload accepts, Cancel closes; the app
  * drains upload_confirm_result after the frame. */
@@ -2545,9 +2601,9 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 /* Any modal that should keep the table hover toolbar and drag gestures quiet. */
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
-           shell->fs_prompt_open || shell->table_dialog_open || shell->upload_confirm_open ||
-           shell->image_ops_open || shell->upload_settings_open ||
-           shell->upload_result_open;
+           shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
+           shell->upload_confirm_open || shell->image_ops_open ||
+           shell->upload_settings_open || shell->upload_result_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -2560,14 +2616,25 @@ static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *
     int bi, row, col;
     size_t bs = 0, be = 0;
 
-    if (shell->table_toolbar_shown && shell->table_hover_valid &&
-        (double)mp.x >= shell->table_toolbar_x &&
-        (double)mp.x <= shell->table_toolbar_x + shell->table_toolbar_w &&
-        (double)mp.y >= shell->table_toolbar_y &&
-        (double)mp.y <= shell->table_toolbar_y + shell->table_toolbar_h)
+    if (!shell->render || yamd_doc_readonly(doc) || shell_table_modal(shell)) {
+        shell->table_hover_valid = 0;
+        return;
+    }
+    if (shell->table_hover_valid &&
+        ((shell->table_toolbar_shown && (double)mp.x >= shell->table_toolbar_x &&
+          (double)mp.x <= shell->table_toolbar_x + shell->table_toolbar_w &&
+          (double)mp.y >= shell->table_toolbar_y &&
+          (double)mp.y <= shell->table_toolbar_y + shell->table_toolbar_h) ||
+         (shell->table_row_head_shown && (double)mp.x >= shell->table_row_head_x &&
+          (double)mp.x <= shell->table_row_head_x + shell->table_row_head_w &&
+          (double)mp.y >= shell->table_row_head_y &&
+          (double)mp.y <= shell->table_row_head_y + shell->table_row_head_h) ||
+         (shell->table_column_head_shown && (double)mp.x >= shell->table_column_head_x &&
+          (double)mp.x <= shell->table_column_head_x + shell->table_column_head_w &&
+          (double)mp.y >= shell->table_column_head_y &&
+          (double)mp.y <= shell->table_column_head_y + shell->table_column_head_h)))
         return;
     shell->table_hover_valid = 0;
-    if (!shell->render || yamd_doc_readonly(doc) || shell_table_modal(shell)) return;
     if (shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
     lx = (double)mp.x - (double)shell->canvas_x;
     ly = (double)mp.y - (double)shell->canvas_y;
@@ -2599,10 +2666,158 @@ static void table_toolbar_request(yamd_shell *shell, yamd_table_op op, int a) {
     shell->table_op_b = 0;
 }
 
+/* Adding a row/column from a button (FR-TBL-004): a table that has already
+ * reached 10 rows or 6 columns asks how many rows/columns to add in a small
+ * dialog instead of adding one; smaller tables insert one immediately. */
+static void table_add_request(yamd_shell *shell, const yamd_doc *doc, int kind) {
+    int rows = 0, cols = 0, over = 0;
+    if (doc && yamd_table_shape_at(doc, shell->table_hover_start, &rows, &cols)) {
+        if (kind == 0) over = rows >= 10;
+        else over = cols >= 6;
+    }
+    if (!over) {
+        table_toolbar_request(shell, kind == 0 ? YAMD_TABLE_OP_ADD_ROW : YAMD_TABLE_OP_ADD_COL,
+                              0);
+        return;
+    }
+    shell->table_count_dialog_open = true;
+    shell->table_count_focus = 1;
+    shell->table_count_kind = kind;
+    shell->table_count_value = 1;
+    shell->table_count_start = shell->table_hover_start;
+    shell->table_count_row = shell->table_hover_row;
+    shell->table_count_col = shell->table_hover_col;
+}
+
+/* Row/column head add/delete buttons (FR-TBL-004, docs/03 §3.9.3). While a
+ * table cell is hovered a compact pair sits in the left page gutter beside the
+ * hovered row, and another pair sits above the hovered column's header cell
+ * (below the table when there is no room above, with the toolbar moved to
+ * make room). They act on the hovered row/column; the toolbar's row/column
+ * buttons stay available too. */
+static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    cui_box box;
+    cui_button_opts cb;
+    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, x, y, bw = 20.0, bh = 30.0, gap = 2.0;
+    cui_rect r1, r2;
+
+    shell->table_row_head_shown = 0;
+    shell->table_column_head_shown = 0;
+    if (!shell->table_hover_valid || shell->table_resize_active || shell->table_drag_armed)
+        return;
+
+    /* Row head: a vertical pair in the gutter left of the hovered row. */
+    if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block,
+                                      shell->table_hover_row, 0, &l, &t, &w, &h)) {
+        double total = bh * 2.0 + gap;
+        x = shell->table_hover_x - bw - 4.0;
+        if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
+        y = (double)shell->canvas_y + t + h * 0.5 - total * 0.5;
+        if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
+        if (y + total > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+            y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - total;
+        memset(&oo, 0, sizeof oo);
+        cui_overlay_begin(ctx, "table-row-head", (float)x, (float)y, (float)bw, (float)total,
+                          &oo);
+        memset(&box, 0, sizeof box);
+        box.id = "table-row-head-box";
+        box.dir = CUI_COLUMN;
+        box.gap = (float)gap;
+        box.width = CUI_FILL;
+        box.height = CUI_FILL;
+        box.align = CUI_ALIGN_CENTER;
+        cui_box_begin(ctx, &box);
+        cui_push_id(ctx, "table-row-head");
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.width = CUI_PX(bw);
+        cb.tooltip = "Add row below";
+        if (cui_button_ex(ctx, "+###row-add", &cb)) table_add_request(shell, doc, 0);
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.width = CUI_PX(bw);
+        cb.variant = CUI_BUTTON_DANGER;
+        cb.tooltip = "Delete row";
+        if (cui_button_ex(ctx, "-###row-delete", &cb))
+            table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
+        r1 = cui_get_rect(ctx, cui_make_id(ctx, "###row-add"));
+        r2 = cui_get_rect(ctx, cui_make_id(ctx, "###row-delete"));
+        cui_pop_id(ctx);
+        cui_box_end(ctx);
+        cui_overlay_end(ctx);
+        shell->table_row_head_x = r1.x < r2.x ? r1.x : r2.x;
+        shell->table_row_head_y = r1.y < r2.y ? r1.y : r2.y;
+        shell->table_row_head_w = (r1.x + r1.w > r2.x + r2.w ? r1.x + r1.w : r2.x + r2.w) -
+                                  shell->table_row_head_x;
+        shell->table_row_head_h = (r1.y + r1.h > r2.y + r2.h ? r1.y + r1.h : r2.y + r2.h) -
+                                  shell->table_row_head_y;
+        shell->table_row_head_shown = r1.w > 0.0f && r2.w > 0.0f;
+    }
+
+    /* Column head: a horizontal pair above the hovered column (below the
+     * table when the table reaches the top of the viewport). */
+    if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block, 0,
+                                      shell->table_hover_col, &l, &t, &w, &h)) {
+        double total = bw * 2.0 + gap;
+        x = (double)shell->canvas_x + l + w * 0.5 - total * 0.5;
+        if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
+        if (x + total > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
+            x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - total;
+        /* Above the column when the toolbar and these buttons both fit above
+         * the table; otherwise below the table (with the toolbar following
+         * them), so the toolbar is never pushed out of the viewport. */
+        if (shell->table_hover_y - bh - 4.0 - 30.0 - 4.0 >= (double)shell->canvas_y + 2.0) {
+            y = shell->table_hover_y - bh - 4.0;
+        } else {
+            y = shell->table_hover_y + shell->table_hover_h + 4.0;
+            if (y + bh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+                y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - bh;
+        }
+        memset(&oo, 0, sizeof oo);
+        cui_overlay_begin(ctx, "table-column-head", (float)x, (float)y, (float)total, (float)bh,
+                          &oo);
+        memset(&box, 0, sizeof box);
+        box.id = "table-column-head-box";
+        box.dir = CUI_ROW;
+        box.gap = (float)gap;
+        box.width = CUI_FILL;
+        box.height = CUI_FILL;
+        box.align = CUI_ALIGN_CENTER;
+        cui_box_begin(ctx, &box);
+        cui_push_id(ctx, "table-column-head");
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.width = CUI_PX(bw);
+        cb.tooltip = "Add column right";
+        if (cui_button_ex(ctx, "+###col-add", &cb)) table_add_request(shell, doc, 1);
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.width = CUI_PX(bw);
+        cb.variant = CUI_BUTTON_DANGER;
+        cb.tooltip = "Delete column";
+        if (cui_button_ex(ctx, "-###col-delete", &cb))
+            table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
+        r1 = cui_get_rect(ctx, cui_make_id(ctx, "###col-add"));
+        r2 = cui_get_rect(ctx, cui_make_id(ctx, "###col-delete"));
+        cui_pop_id(ctx);
+        cui_box_end(ctx);
+        cui_overlay_end(ctx);
+        shell->table_column_head_x = r1.x < r2.x ? r1.x : r2.x;
+        shell->table_column_head_y = r1.y < r2.y ? r1.y : r2.y;
+        shell->table_column_head_w =
+            (r1.x + r1.w > r2.x + r2.w ? r1.x + r1.w : r2.x + r2.w) - shell->table_column_head_x;
+        shell->table_column_head_h =
+            (r1.y + r1.h > r2.y + r2.h ? r1.y + r1.h : r2.y + r2.h) - shell->table_column_head_y;
+        shell->table_column_head_shown = r1.w > 0.0f && r2.w > 0.0f;
+    }
+}
+
 /* The floating toolbar above a hovered table (FR-TBL-003, docs/03 §3.9.3):
  * left/center/right alignment for the hovered column, row and column
  * insertion/deletion for the hovered cell, and Delete table. */
-static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui) {
+static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
     cui_box box;
@@ -2621,13 +2836,24 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui) {
     h = 26.0;
     /* Above the table when there is room; otherwise just below it, so the
      * toolbar never covers the header row's drag strip or a right click on
-     * the first rows. */
-    y = shell->table_hover_y - h - 4.0;
-    if (y < (double)shell->canvas_y + 2.0) {
-        y = shell->table_hover_y + shell->table_hover_h + 4.0;
-        if (y + h > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-            y = (double)shell->canvas_y + (double)shell->canvas_h - h - 2.0;
+     * the first rows. When the column head pair is shown above the table the
+     * toolbar stacks above that pair; below the table it follows the pair. */
+    if (shell->table_column_head_shown && shell->table_column_head_y < shell->table_hover_y) {
+        /* Column head pair above the table: stack the toolbar above it. */
+        y = shell->table_column_head_y - h - 4.0;
+        if (y < (double)shell->canvas_y + 2.0)
+            y = shell->table_hover_y + shell->table_hover_h + 4.0;
+    } else {
+        y = shell->table_hover_y - h - 4.0;
+        if (y < (double)shell->canvas_y + 2.0) {
+            y = shell->table_hover_y + shell->table_hover_h + 4.0;
+            if (shell->table_column_head_shown)
+                y = shell->table_column_head_y + shell->table_column_head_h + 4.0;
+        }
     }
+    if (y + h > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+        y = (double)shell->canvas_y + (double)shell->canvas_h - h - 2.0;
+    if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
 
     memset(&oo, 0, sizeof oo);
     cui_overlay_begin(ctx, "table-toolbar", (float)x, (float)y, (float)w, (float)h, &oo);
@@ -2653,11 +2879,10 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui) {
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_CENTER, 2);
     if (cui_button_ex(ctx, "Right", &cb))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_RIGHT, 3);
-    if (cui_button_ex(ctx, "Add row", &cb)) table_toolbar_request(shell, YAMD_TABLE_OP_ADD_ROW, 0);
+    if (cui_button_ex(ctx, "Add row", &cb)) table_add_request(shell, doc, 0);
     if (cui_button_ex(ctx, "Delete row", &cb))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
-    if (cui_button_ex(ctx, "Add column", &cb))
-        table_toolbar_request(shell, YAMD_TABLE_OP_ADD_COL, 0);
+    if (cui_button_ex(ctx, "Add column", &cb)) table_add_request(shell, doc, 1);
     if (cui_button_ex(ctx, "Delete column", &cb))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
     memset(&cb, 0, sizeof cb);
@@ -2987,7 +3212,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     }
     /* The table hover toolbar floats over the canvas once the canvas and its
      * right-click anchor are built. */
-    build_table_toolbar(shell, ui);
+    build_table_heads(shell, ui, frame->doc);
+    build_table_toolbar(shell, ui, frame->doc);
     build_code_controls(shell, ui, frame);
     /* The narrow sidebar overlays the canvas after the canvas (and its
      * right-click popup anchor) so it paints and hit-tests above it. */
@@ -3353,6 +3579,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_quick_open(shell, ui, frame);
         build_fs_prompt(shell, ui);
         build_table_dialog(shell, ui);
+        build_table_count_dialog(shell, ui);
         build_upload_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
         build_upload_settings_dialog(shell, ui);
@@ -3365,7 +3592,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
                !shell->close_prompt_open && !shell->quick_open_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
-               !shell->upload_confirm_open && !shell->image_ops_open &&
+               !shell->table_count_dialog_open && !shell->upload_confirm_open &&
+               !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open) {
         chosen = take_shortcut(ui);
     }

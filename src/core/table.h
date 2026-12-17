@@ -21,6 +21,16 @@
  * row. Returns 1 when the document changed. */
 int yamd_edit_table_insert_row(yamd_doc *doc, int above);
 
+/* Inserts `count` empty rows next to the data row holding the caret: `above`
+ * != 0 inserts before it, 0 after it. The delimiter stays where it is; rows
+ * inserted above the header make the first new row the header and move the old
+ * header (and the remaining new rows) into the body. The caret lands in the
+ * first inserted row. Returns 1 when the document changed. */
+int yamd_edit_table_insert_rows(yamd_doc *doc, int above, int count);
+
+/* Convenience for inserting a single row (see above). */
+int yamd_edit_table_insert_row(yamd_doc *doc, int above);
+
 /* Deletes the data row holding the caret. Deleting the header promotes the
  * first body row to header; a table whose only row is the header cannot lose
  * it (returns 0). The caret moves to the same column of the row that takes the
@@ -31,6 +41,14 @@ int yamd_edit_table_delete_row(yamd_doc *doc);
  * 0 before it. Every row (delimiter included) gains a cell; the new delimiter
  * cell is `---`. The caret stays in its cell. */
 int yamd_edit_table_insert_col(yamd_doc *doc, int right);
+
+/* Inserts `count` empty columns next to the caret's column: `right` != 0 after
+ * it, 0 before it. Every row (delimiter included) gains the cells; the new
+ * delimiter cells are `---`. The caret stays in its cell (shifted when the new
+ * columns go before it). Returns 0 when the table is already at the column
+ * limit or `count` is not positive. */
+int yamd_edit_table_insert_cols(yamd_doc *doc, int right, int count);
+
 
 /* Deletes the caret's column from every row and the delimiter. The last
  * remaining column cannot be deleted (returns 0). The caret moves to the
@@ -82,5 +100,11 @@ int yamd_edit_table_move_col(yamd_doc *doc, size_t table_pos, int from_col, int 
  * when the cell exists. */
 int yamd_table_cell_position(const yamd_doc *doc, size_t table_pos, int row, int col,
                              size_t *out);
+
+/* Reports the table containing `table_pos`: `rows` counts the header plus
+ * every body row (so two lines, header and delimiter, report 1), `cols` the
+ * column count. Returns 0 when `table_pos` is not inside a top-level table. */
+int yamd_table_shape_at(const yamd_doc *doc, size_t table_pos, int *rows, int *cols);
+
 
 #endif /* YAMD_CORE_TABLE_H */

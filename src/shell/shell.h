@@ -297,6 +297,29 @@ typedef struct yamd_shell {
     double table_hover_x, table_hover_y, table_hover_w, table_hover_h;
     int table_toolbar_shown;
     double table_toolbar_x, table_toolbar_y, table_toolbar_w, table_toolbar_h;
+    /* Row/column head buttons (FR-TBL-004): compact add/delete pairs beside
+     * the hovered body row and above the hovered column, plus their window
+     * rectangles so the pointer can move onto them without losing the table
+     * hover state. */
+    int table_row_head_shown;
+    double table_row_head_x, table_row_head_y, table_row_head_w, table_row_head_h;
+    int table_column_head_shown;
+    double table_column_head_x, table_column_head_y, table_column_head_w, table_column_head_h;
+    /* Over-limit insertion dialog (FR-TBL-004): adding rows to a table that
+     * already has 10 rows, or columns to one with 6 columns, asks how many to
+     * add instead of adding one. The shell collects the count; the app applies
+     * it after the frame. */
+    bool table_count_dialog_open;
+    int table_count_focus;
+    int table_count_kind; /* 0 rows, 1 columns */
+    double table_count_value;
+    size_t table_count_start;
+    int table_count_row, table_count_col;
+    int table_count_pending;
+    int table_count_pending_kind;
+    int table_count_pending_count;
+    size_t table_count_pending_start;
+    int table_count_pending_row, table_count_pending_col;
     /* Table drag reordering (FR-TBL-006): pressing in a body row's left
      * padding strip arms a row drag; the header row's top strip arms a column
      * drag. Past the threshold the target row/column follows the pointer and

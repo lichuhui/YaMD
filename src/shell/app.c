@@ -3387,6 +3387,29 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             if (changed) yamd_app_title(app);
         }
     }
+    if (app->shell.table_count_pending) {
+        int kind = app->shell.table_count_pending_kind;
+        int count = app->shell.table_count_pending_count;
+        size_t start = app->shell.table_count_pending_start;
+        int row = app->shell.table_count_pending_row;
+        int col = app->shell.table_count_pending_col;
+        app->shell.table_count_pending = 0;
+        if (!yamd_doc_readonly(&app->doc) && count > 0) {
+            size_t pos = 0, old_caret = app->doc.caret, old_anchor = app->doc.anchor;
+            if (yamd_table_cell_position(&app->doc, start, row, col, &pos)) {
+                int changed;
+                app->doc.caret = app->doc.anchor = pos;
+                changed = kind == 0 ? yamd_edit_table_insert_rows(&app->doc, 0, count)
+                                    : yamd_edit_table_insert_cols(&app->doc, 1, count);
+                if (!changed) {
+                    app->doc.caret = old_caret;
+                    app->doc.anchor = old_anchor;
+                } else {
+                    yamd_app_title(app);
+                }
+            }
+        }
+    }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
      * it - `frame.doc` is const so that a view cannot move the caret behind the
@@ -3633,7 +3656,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_IMAGE:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
-            app->shell.table_dialog_open || app->shell.upload_confirm_open ||
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
+            app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open)
@@ -3644,7 +3668,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         const char *text;
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
-            app->shell.table_dialog_open || app->shell.upload_confirm_open ||
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
+            app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open)
@@ -3666,7 +3691,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_UPLOAD_IMAGES:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
-            app->shell.table_dialog_open || app->shell.upload_confirm_open ||
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
+            app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open)
@@ -3688,7 +3714,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
          * source at the caret on the next frame (FR-TBL-001). */
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
-            app->shell.table_dialog_open)
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open)
             return 0;
         app->shell.table_dialog_open = true;
         app->shell.table_dialog_focus = 1;

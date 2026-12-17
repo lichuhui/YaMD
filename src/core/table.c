@@ -379,16 +379,20 @@ fail:
     return 0;
 }
 
-int yamd_edit_table_insert_row(yamd_doc *doc, int above) {
+int yamd_edit_table_insert_rows(yamd_doc *doc, int above, int count) {
     tbl_ctx t;
     tbl_oline *out;
-    int r = 0, c = 0, body_count, body_ins, j, out_lines, caret_line, caret_col, ok;
+    int r = 0, c = 0, body_count, body_ins = 0, j, out_lines, caret_line, caret_col, ok;
     size_t intra = 0;
 
-    if (!doc || !tbl_load(doc, doc->caret, &t)) return 0;
+    if (!doc || count <= 0 || !tbl_load(doc, doc->caret, &t)) return 0;
     tbl_locate(&t, doc->caret, &r, &c, &intra);
     body_count = t.lines - 2;
-    out_lines = t.lines + 1;
+    if ((size_t)count > ((size_t)-1) / sizeof *out - (size_t)t.lines) {
+        tbl_free(&t);
+        return 0;
+    }
+    out_lines = t.lines + count;
     out = (tbl_oline *)calloc((size_t)out_lines, sizeof *out);
     if (!out) {
         tbl_free(&t);
@@ -396,42 +400,51 @@ int yamd_edit_table_insert_row(yamd_doc *doc, int above) {
     }
     caret_col = c;
     if (!above) {
-        body_ins = r; /* body slot before which the new row goes; r = bodies after */
+        body_ins = r; /* body slots before which the new rows go; r = header or body row index */
         if (body_ins > body_count) body_ins = body_count;
         tbl_copy_line(&t, 0, &out[0], 0);
         tbl_copy_line(&t, 1, &out[1], 1);
-        for (j = 0; j <= body_count; j++) {
-            if (j == body_ins) tbl_blank_line(&out[2 + j], t.cols, 0);
-            else {
-                int src = j < body_ins ? j : j - 1;
+        for (j = 0; j < body_count + count; j++) {
+            if (j >= body_ins && j < body_ins + count) {
+                tbl_blank_line(&out[2 + j], t.cols, 0);
+            } else {
+                int src = j < body_ins ? j : j - count;
                 tbl_copy_line(&t, 2 + src, &out[2 + j], 0);
             }
         }
-        caret_line = tbl_data_line(r + 1);
+        caret_line = 2 + body_ins;
     } else if (r == 0) {
+        /* Above the header: the first new blank row becomes the header, any
+         * further new rows become body rows above the old header. */
         tbl_blank_line(&out[0], t.cols, 0);
         tbl_copy_line(&t, 1, &out[1], 1);
-        tbl_copy_line(&t, 0, &out[2], 0);
-        for (j = 0; j < body_count; j++) tbl_copy_line(&t, 2 + j, &out[3 + j], 0);
+        for (j = 0; j < count - 1; j++) tbl_blank_line(&out[2 + j], t.cols, 0);
+        tbl_copy_line(&t, 0, &out[2 + count - 1], 0);
+        for (j = 0; j < body_count; j++) tbl_copy_line(&t, 2 + j, &out[2 + count + j], 0);
         caret_line = 0;
     } else {
         body_ins = r - 1;
         tbl_copy_line(&t, 0, &out[0], 0);
         tbl_copy_line(&t, 1, &out[1], 1);
-        for (j = 0; j <= body_count; j++) {
-            if (j == body_ins) tbl_blank_line(&out[2 + j], t.cols, 0);
-            else {
-                int src = j < body_ins ? j : j - 1;
+        for (j = 0; j < body_count + count; j++) {
+            if (j >= body_ins && j < body_ins + count) {
+                tbl_blank_line(&out[2 + j], t.cols, 0);
+            } else {
+                int src = j < body_ins ? j : j - count;
                 tbl_copy_line(&t, 2 + src, &out[2 + j], 0);
             }
         }
-        caret_line = tbl_data_line(r);
+        caret_line = 2 + body_ins;
     }
     (void)intra;
     ok = tbl_emit(doc, &t, out, out_lines, t.cols, caret_line, caret_col, 0);
     free(out);
     tbl_free(&t);
     return ok;
+}
+
+int yamd_edit_table_insert_row(yamd_doc *doc, int above) {
+    return yamd_edit_table_insert_rows(doc, above, 1);
 }
 
 int yamd_edit_table_delete_row(yamd_doc *doc) {
@@ -477,20 +490,20 @@ int yamd_edit_table_delete_row(yamd_doc *doc) {
     return ok;
 }
 
-int yamd_edit_table_insert_col(yamd_doc *doc, int right) {
+int yamd_edit_table_insert_cols(yamd_doc *doc, int right, int count) {
     tbl_ctx t;
     tbl_oline *out;
     int r = 0, c = 0, l, j, p, new_cols, caret_line, caret_col, ok;
     size_t intra = 0;
 
-    if (!doc || !tbl_load(doc, doc->caret, &t)) return 0;
-    if (t.cols >= TBL_MAX_COLS) {
+    if (!doc || count <= 0 || !tbl_load(doc, doc->caret, &t)) return 0;
+    if (count > TBL_MAX_COLS - t.cols) {
         tbl_free(&t);
         return 0;
     }
     tbl_locate(&t, doc->caret, &r, &c, &intra);
     p = right ? c + 1 : c;
-    new_cols = t.cols + 1;
+    new_cols = t.cols + count;
     out = (tbl_oline *)calloc((size_t)t.lines, sizeof *out);
     if (!out) {
         tbl_free(&t);
@@ -499,11 +512,11 @@ int yamd_edit_table_insert_col(yamd_doc *doc, int right) {
     for (l = 0; l < t.lines; l++) {
         int delim = l == 1;
         for (j = 0; j < new_cols; j++) {
-            if (j == p) {
+            if (j >= p && j < p + count) {
                 out[l].cell[j].ptr = delim ? k_dashes : k_empty;
                 out[l].cell[j].len = delim ? sizeof k_dashes - 1 : 0;
             } else {
-                int src_c = j < p ? j : j - 1;
+                int src_c = j < p ? j : j - count;
                 if (src_c < t.line[l].count) {
                     out[l].cell[j].ptr = t.src + t.line[l].cell[src_c].start;
                     out[l].cell[j].len = t.line[l].cell[src_c].len;
@@ -515,11 +528,15 @@ int yamd_edit_table_insert_col(yamd_doc *doc, int right) {
         }
     }
     caret_line = tbl_data_line(r);
-    caret_col = right ? c : c + 1;
+    caret_col = right ? c : c + count;
     ok = tbl_emit(doc, &t, out, t.lines, new_cols, caret_line, caret_col, intra);
     free(out);
     tbl_free(&t);
     return ok;
+}
+
+int yamd_edit_table_insert_col(yamd_doc *doc, int right) {
+    return yamd_edit_table_insert_cols(doc, right, 1);
 }
 
 int yamd_edit_table_delete_col(yamd_doc *doc) {
@@ -834,6 +851,15 @@ int yamd_table_cell_position(const yamd_doc *doc, size_t table_pos, int row, int
     else pos = t.line[line_idx].end;
     if (pos > doc->len) pos = doc->len;
     *out = pos;
+    tbl_free(&t);
+    return 1;
+}
+
+int yamd_table_shape_at(const yamd_doc *doc, size_t table_pos, int *rows, int *cols) {
+    tbl_ctx t;
+    if (!doc || !tbl_load(doc, table_pos, &t)) return 0;
+    if (rows) *rows = t.lines - 1; /* header + body, the delimiter row does not count */
+    if (cols) *cols = t.cols;
     tbl_free(&t);
     return 1;
 }
