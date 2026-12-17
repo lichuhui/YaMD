@@ -22,7 +22,9 @@
 > Save 关闭、默认上传命令可取消与 POSIX 超时，TC-IMG-111）；第九十三轮补齐
 > iPic 内置桥（`iPic:///upload` + localhost 回调、预设与配置、命令框禁用与预览，
 > TC-IMG-112）；第九十四轮 Windows 取消改用 Job Object 终止整棵进程树；第九十五轮
-> 加 Toolhelp32 进程树快照兜底，覆盖 Job 失败与 BREAKAWAY 后代（TC-IMG-111）。
+> 加 Toolhelp32 进程树快照兜底，覆盖 Job 失败与 BREAKAWAY 后代（TC-IMG-111）。第九十六轮
+> 加环境标签清扫（对抗 `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 父 PID 伪造）与
+> `SeDebugPrivilege` 启用后重试 OpenProcess（TC-IMG-111 扩至 83 断言）。
 > 偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、
 > 代码块语言输入框/复制按钮、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
@@ -702,6 +704,31 @@
 
 ### 已知限制（更新后）
 
-- **Toolhelp32 兜底依赖父 PID 链**：后代若用 `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 伪造父进程且同时脱离 Job，快照链可能看不到；`OpenProcess` 被拒绝（不同权限/更高完整性级别进程）也无法终止。同用户常规上传工具不受影响。
+- ~~**Toolhelp32 兜底依赖父 PID 链**：后代若用 `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 伪造父进程且同时脱离 Job，快照链可能看不到；`OpenProcess` 被拒绝（不同权限/更高完整性级别进程）也无法终止。~~ → 第九十六轮增加创建者环境标签清扫与 `SeDebugPrivilege` 启用后重试；普通未提升账户对更高完整性进程仍受 Windows 权限边界限制，见第九十六轮限制。
 - **嵌套 Job 宿主**：本机测试显示即使 Job 仅设 `KILL_ON_JOB_CLOSE`，在宿主外层 Job 嵌套下 `CREATE_BREAKAWAY_FROM_JOB` 仍可能成功；现在由快照兜底按父 PID 终止，不依赖 Job 拒绝 breakaway。
+- 本机仍为 Windows；POSIX `fork/poll/进程组 kill` 分支未实际编译运行；iPic `open -g` 默认启动器未真机验证；替身 runner 不可中断、结果在下一次 frame poll 应用、无偏好设置图片页、命令协议非 JSON 参数数组、iPic 回调 URL 未编码 `&`/空白截断等限制保持。
+
+## 第九十六轮：父 PID 伪造与高完整性子进程的取消兜底（TC-IMG-111 扩展）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/process.c`（Windows 环境标签） | 根进程启动时生成唯一 `YAMD_UPLOAD_TAG=<pid>-<tick>-<序号>`（`InterlockedIncrement` 跨线程递增），`process_win_env_with_tag` 复制当前环境、替换已有同名项并按变量名不区分大小写有序插入，经 `CreateProcessA` 的 `lpEnvironment` 传给上传根进程。子进程即使使用 `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 伪造父 PID 并继承目标进程的 Job，其环境块仍来自创建者，因此带标签。`process_win_has_tag` 用 `NtQueryInformationProcess(ProcessBasicInformation)` 读目标 PEB（x64 原生偏移 0x20/0x80，WOW64 偏移 0x10/0x48），`ReadProcessMemory` 按 `VirtualQueryEx` 区域边界分块读取环境块，按字符串起始边界精确匹配完整的 `YAMD_UPLOAD_TAG=<值>` 项；`process_win_kill_tagged` 枚举 Toolhelp32 进程、跳过自身/根/系统 PID，杀掉带标签进程（最多 4 轮，无匹配提前停）。`process_win_kill_descendants` 每轮先做标签清扫再做父 PID 快照树清扫；`process_win_kill_tree` 前后各清扫一次；取消/超时路径已由 `cleaned` 标记清理过，其他退出路径（正常结束、失败、读管道提前断开）在关闭 Job 后补一次标签清扫。`OpenProcess` 访问被拒绝时不中断其它进程清理。 |
+| `service/process.c/.h`（Windows 权限重试） | 新增 `process_win_enable_debug_privilege`：`OpenProcessToken(TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY)` + `LookupPrivilegeValueA(SE_DEBUG_NAME)` + `AdjustTokenPrivileges(SE_PRIVILEGE_ENABLED)`，仅在实际启用成功时返回 1。统一终止入口 `process_win_open_terminate` 首次 `OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE)` 返回 `ERROR_ACCESS_DENIED` 时尝试启用 `SeDebugPrivilege` 并重试一次；`process_win_kill_pid` 复用该入口，树清扫与标签清扫都走它。新增测试接缝 `yamd_process_set_deny_open_once(pid)`（返回旧 PID，POSIX no-op 返回 0）：让指定 PID 的下一次打开模拟被拒绝，只有重试成功后清除模拟，若重试缺失则后续所有打开持续失败。`CMakeLists.txt` 的 Windows 链接补 `advapi32`。 |
+| `tests/fixtures/upload_tree.c` | 新增 `--parent-pidfile <started> <done> <pidfile>`（父进程写子 PID 后等待）与 `--parent-spoof <started> <done> <escaped>`（通过 `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 把子进程父进程指向夹具自己的父进程即测试进程，成功写 `escaped`；子进程 PPID 在树外并继承测试进程的 Job，只带创建者环境标签）。 |
+| `tests/suite_imgm6.c` | TC-IMG-111 从 53 扩到 **83 断言**（+30）：① 父 PID 伪造场景（Job 启用）断言 `escaped` 存在（伪造成功）、取消后立即与 1.5 秒后 `done` 均不存在、`Upload cancelled`、进度清零、文档不变；② 访问被拒绝重试场景（Job 关闭强制走快照/标签路径）读取子 PID、设置拒绝接缝、断言取消后立即与 1.5 秒后 `done` 均不存在、接缝复位；两场景后恢复 Job 接缝状态。 |
+| `tools/mutate/mutate75.py`、`mutate77.py` | 更新 `mutate75.py` 的取消/快照锚点，16 条仍全部捕获；新增 `mutate77.py` 7 条：标签值置空、标签未随环境传入、标签前缀拼错、扫描时不带值、精确项条件反转、树清扫跳过标签清扫、拒绝后移除重试 OpenProcess，全部由 TC-IMG-111 断言捕获。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **269 例 / 19356 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-111 83 断言）。
+- Clang `-Werror`：`yamd_tests` 全量 **269 例 / 19356 断言** 0 失败；ASan 全量 **269 例 / 19356 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate77.py` **7/7 断言捕获**；`mutate75.py` **16/16 断言捕获**；更新后 `mutate74.py` 27/27、`mutate76.py` 15/15 仍全部捕获（0 green）。
+
+### 已知限制（更新后）
+
+- **环境标签的覆盖边界**：只终止继承了创建者环境块的后代；若工具显式清空/自建全新环境（`CreateProcess` 传入自定义 `lpEnvironment`）、或跨到更高完整性级别导致无法打开读取环境，则标签清扫发现不了。此时仍依赖 Job Object 与父 PID 快照树。WOW64 32 位目标的环境偏移已按常见布局支持但本机没有 32 位夹具验证，可能退化到树清扫。
+- **高完整性进程的权限边界**：取消/超时仍以 Job Object（`TerminateJobObject` 不受目标进程 DACL 限制）为主；一旦子进程脱离 Job 且完整性高于 YaMD 所在进程，`OpenProcess` 会被 Windows 拒绝。若 YaMD 令牌带 `SeDebugPrivilege`（如以管理员身份提升运行），新增的启用+重试可终止；未提升的普通账户按 Windows 安全模型无法终止经 UAC 提升后脱离 Job 的进程，需要用户以管理员身份运行或由系统策略授予调试权限，代码不会绕过此边界。测试接缝只能验证拒绝后的重试路径，无法在普通账户下真实制造高完整性目标（同用户常规上传工具不受影响）。
+- 第九十五轮原有限制中“Toolhelp32 兜底依赖父 PID 链”已由环境标签补齐（继承默认环境时）；“`OpenProcess` 被拒绝后无法终止”已由 `SeDebugPrivilege` 启用+重试在具备该特权的令牌上补齐，普通未提升账户的更高完整性进程仍属系统权限边界。
 - 本机仍为 Windows；POSIX `fork/poll/进程组 kill` 分支未实际编译运行；iPic `open -g` 默认启动器未真机验证；替身 runner 不可中断、结果在下一次 frame poll 应用、无偏好设置图片页、命令协议非 JSON 参数数组、iPic 回调 URL 未编码 `&`/空白截断等限制保持。

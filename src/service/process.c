@@ -146,11 +146,314 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
 }
 
 static int g_process_win_job_object = 1;
+static DWORD g_process_win_test_deny_pid = 0;
+static int g_process_win_test_deny_retried = 0;
 
 int yamd_process_set_job_object(int enabled) {
     int old = g_process_win_job_object;
     g_process_win_job_object = enabled ? 1 : 0;
     return old;
+}
+
+int yamd_process_set_deny_open_once(unsigned long pid) {
+    DWORD old = g_process_win_test_deny_pid;
+    g_process_win_test_deny_pid = (DWORD)pid;
+    g_process_win_test_deny_retried = 0;
+    return (int)old;
+}
+
+/* Enables SeDebugPrivilege on our own token when the account has it (elevated
+ * administrators). It lets OpenProcess terminate children whose integrity
+ * level or ACL would otherwise deny PROCESS_TERMINATE. Returns 1 only when the
+ * privilege is actually enabled; failure is harmless (the caller retries once
+ * and leaves the process alone if access is still denied). */
+static int process_win_enable_debug_privilege(void) {
+    HANDLE token = NULL;
+    LUID luid;
+    TOKEN_PRIVILEGES tp;
+    DWORD adjusted = 0;
+    int ok = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+        return 0;
+    if (LookupPrivilegeValueA(NULL, SE_DEBUG_NAME, &luid)) {
+        memset(&tp, 0, sizeof tp);
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        SetLastError(ERROR_SUCCESS);
+        adjusted = AdjustTokenPrivileges(token, FALSE, &tp, (DWORD)sizeof tp, NULL, NULL);
+        ok = adjusted && GetLastError() == ERROR_SUCCESS;
+    }
+    CloseHandle(token);
+    return ok;
+}
+
+/* Opens a process for termination. A denied attempt enables SeDebugPrivilege
+ * and retries once; higher-integrity children of an unelevated account remain
+ * protected by Windows and are left alone after the retry fails. */
+static HANDLE process_win_open_terminate(DWORD pid) {
+    HANDLE h;
+    if (g_process_win_test_deny_pid == pid && !g_process_win_test_deny_retried) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        h = NULL;
+    } else {
+        h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    }
+    if (!h && GetLastError() == ERROR_ACCESS_DENIED) {
+        (void)process_win_enable_debug_privilege();
+        h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (h && g_process_win_test_deny_pid == pid) g_process_win_test_deny_retried = 1;
+    }
+    return h;
+}
+
+static int process_win_kill_pid(DWORD pid) {
+    HANDLE h = process_win_open_terminate(pid);
+    if (!h) return 0;
+    (void)TerminateProcess(h, 1);
+    (void)WaitForSingleObject(h, 200);
+    CloseHandle(h);
+    return 1;
+}
+
+/* ---- per-command environment tag (Windows) ----
+ *
+ * A descendant can leave the Job and forge its parent PID with
+ * PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, so neither Job membership nor the
+ * Toolhelp32 parent chain is a complete identity. The root process is started
+ * with a unique YAMD_UPLOAD_TAG variable in its environment; ordinary children
+ * inherit the creator's environment even when they spoof their parent, so the
+ * cancellation sweep can kill processes carrying this command's tag. */
+
+#define YAMD_UPLOAD_TAG_NAME "YAMD_UPLOAD_TAG"
+
+static void process_win_make_tag(char *out, size_t cap) {
+    static LONG seq = 0;
+    LONG n = InterlockedIncrement(&seq);
+    if (!out || cap == 0) return;
+    snprintf(out, cap, "%lu-%lu-%ld", (unsigned long)GetCurrentProcessId(),
+             (unsigned long)GetTickCount(), (long)n);
+}
+
+static int process_win_env_name_cmp(const char *a, const char *b) {
+    size_t i = 0;
+    for (;;) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca == '=' || ca == '\0') ca = '=';
+        if (cb == '=' || cb == '\0') cb = '=';
+        if (ca >= 'a' && ca <= 'z') ca = (unsigned char)(ca - 'a' + 'A');
+        if (cb >= 'a' && cb <= 'z') cb = (unsigned char)(cb - 'a' + 'A');
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (ca == '=') return 0;
+        i++;
+    }
+}
+
+/* Builds an ANSI environment block equal to the current environment plus a
+ * unique tag entry (existing entries with the same name are replaced) in
+ * case-insensitive sorted order. Returns NULL on allocation failure. */
+static char *process_win_env_with_tag(const char *tag_value) {
+    char tag_line[160];
+    char *src;
+    char *out, *q;
+    const char *p;
+    size_t total, len;
+    int inserted = 0;
+
+    snprintf(tag_line, sizeof tag_line, "%s=%s", YAMD_UPLOAD_TAG_NAME, tag_value);
+    src = GetEnvironmentStringsA();
+    if (!src) return NULL;
+    total = strlen(tag_line) + 2; /* entry NUL + block NUL */
+    for (p = src; *p; p += strlen(p) + 1) {
+        if (process_win_env_name_cmp(p, tag_line) == 0) continue;
+        total += strlen(p) + 1;
+    }
+    out = (char *)malloc(total);
+    if (!out) {
+        FreeEnvironmentStringsA(src);
+        return NULL;
+    }
+    q = out;
+    for (p = src; *p; p += strlen(p) + 1) {
+        if (process_win_env_name_cmp(p, tag_line) == 0) continue;
+        if (!inserted && process_win_env_name_cmp(p, tag_line) > 0) {
+            len = strlen(tag_line);
+            memcpy(q, tag_line, len + 1);
+            q += len + 1;
+            inserted = 1;
+        }
+        len = strlen(p);
+        memcpy(q, p, len + 1);
+        q += len + 1;
+    }
+    if (!inserted) {
+        len = strlen(tag_line);
+        memcpy(q, tag_line, len + 1);
+        q += len + 1;
+    }
+    *q = '\0';
+    FreeEnvironmentStringsA(src);
+    return out;
+}
+
+/* Builds the wide "NAME=value" needle once for the snapshot sweep. */
+static size_t process_win_build_wtag(const char *tag_value, WCHAR *out, size_t cap) {
+    const char *prefix = YAMD_UPLOAD_TAG_NAME "=";
+    size_t n = 0;
+    if (!out || cap < 2) return 0;
+    while (*prefix && n + 1 < cap) out[n++] = (WCHAR)(unsigned char)*prefix++;
+    while (tag_value && *tag_value && n + 1 < cap)
+        out[n++] = (WCHAR)(unsigned char)*tag_value++;
+    out[n] = 0;
+    return n;
+}
+
+typedef LONG (NTAPI *process_ntquery_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+
+typedef struct process_win_pbi {
+    LONG ExitStatus;
+    PVOID PebBaseAddress;
+    ULONG_PTR AffinityMask;
+    LONG BasePriority;
+    ULONG_PTR UniqueProcessId;
+    ULONG_PTR InheritedFromUniqueProcessId;
+} process_win_pbi;
+
+/* Reads another process's environment block (via its PEB) and checks whether
+ * the exact YAMD_UPLOAD_TAG entry is present. Only same-user, same-integrity
+ * processes can be read; higher-integrity processes are skipped. */
+static int process_win_has_tag(DWORD pid, const WCHAR *wtag, size_t wtag_len) {
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    process_ntquery_fn query;
+    process_win_pbi pbi;
+    HANDLE h;
+    ULONG ret = 0;
+    ULONG_PTR params = 0, env_addr = 0;
+    size_t ptr_size, params_off, env_off;
+    WCHAR *env = NULL;
+    SIZE_T used = 0, cap_bytes, read_bytes;
+    int match = 0;
+#if defined(_WIN64)
+    BOOL wow = FALSE;
+#else
+    int target32 = 1;
+#endif
+
+    if (!wtag || !wtag_len || !ntdll) return 0;
+    query = (process_ntquery_fn)(void *)GetProcAddress(ntdll, "NtQueryInformationProcess");
+    if (!query) return 0;
+    h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!h) return 0;
+    memset(&pbi, 0, sizeof pbi);
+    if (query(h, 0, &pbi, (ULONG)sizeof pbi, &ret) < 0 || !pbi.PebBaseAddress) {
+        CloseHandle(h);
+        return 0;
+    }
+#if defined(_WIN64)
+    ptr_size = sizeof(void *);
+    params_off = 0x20;
+    env_off = 0x80;
+    if (pid != 0 && IsWow64Process(h, &wow) && wow) {
+        ptr_size = 4;
+        params_off = 0x10;
+        env_off = 0x48;
+    }
+#else
+    ptr_size = 4;
+    params_off = 0x10;
+    env_off = 0x48;
+    (void)target32;
+#endif
+    if (!ReadProcessMemory(h, (char *)pbi.PebBaseAddress + params_off, &params, ptr_size, NULL) ||
+        !params) {
+        CloseHandle(h);
+        return 0;
+    }
+    if (!ReadProcessMemory(h, (char *)params + env_off, &env_addr, ptr_size, NULL) ||
+        !env_addr) {
+        CloseHandle(h);
+        return 0;
+    }
+    cap_bytes = 32768 * sizeof(WCHAR);
+    env = (WCHAR *)malloc(cap_bytes);
+    if (!env) {
+        CloseHandle(h);
+        return 0;
+    }
+    memset(env, 0, cap_bytes);
+    while (used + sizeof(WCHAR) < cap_bytes) {
+        size_t check_from = used >= sizeof(WCHAR) ? (used / sizeof(WCHAR)) - 1 : 0;
+        size_t i, count;
+        MEMORY_BASIC_INFORMATION mbi;
+        read_bytes = 1024;
+        if (VirtualQueryEx(h, (char *)env_addr + used, &mbi, sizeof mbi) == sizeof mbi &&
+            mbi.RegionSize > 0) {
+            SIZE_T remain = (SIZE_T)(((char *)mbi.BaseAddress + mbi.RegionSize) -
+                                     ((char *)env_addr + used));
+            if (remain < read_bytes) read_bytes = remain;
+        }
+        if (used + read_bytes >= cap_bytes) read_bytes = cap_bytes - used - sizeof(WCHAR);
+        if (read_bytes == 0) break;
+        if (!ReadProcessMemory(h, (char *)env_addr + used, (char *)env + used,
+                               read_bytes, &read_bytes) ||
+            read_bytes == 0)
+            break;
+        used += read_bytes;
+        count = used / sizeof(WCHAR);
+        for (i = check_from; i + 1 < count; i++) {
+            if (env[i] == 0 && env[i + 1] == 0) {
+                used = (i + 2) * sizeof(WCHAR);
+                goto scanned;
+            }
+        }
+    }
+scanned:
+    {
+        size_t count = used / sizeof(WCHAR), i;
+        for (i = 0; i + 1 < count; i++) {
+            size_t j;
+            if (i > 0 && env[i - 1] != 0) continue;
+            for (j = 0; j < wtag_len && i + j < count; j++)
+                if (env[i + j] != wtag[j]) break;
+            if (j == wtag_len && i + wtag_len < count && env[i + wtag_len] == 0) {
+                match = 1;
+                break;
+            }
+            if (env[i] == 0 && env[i + 1] == 0) break;
+        }
+    }
+    free(env);
+    CloseHandle(h);
+    return match;
+}
+
+/* Terminates tagged processes outside the snapshot tree (parent PID spoofed
+ * and/or Job escaped). Stops once a pass finds none left. */
+static void process_win_kill_tagged(const WCHAR *wtag, size_t wtag_len, DWORD root) {
+    int pass;
+    if (!wtag || !wtag_len) return;
+    for (pass = 0; pass < 4; pass++) {
+        HANDLE snap;
+        PROCESSENTRY32 pe;
+        int any = 0;
+        snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return;
+        memset(&pe, 0, sizeof pe);
+        pe.dwSize = (DWORD)sizeof pe;
+        if (Process32First(snap, &pe)) {
+            do {
+                DWORD pid = pe.th32ProcessID;
+                if (pid == 0 || pid == 4 || pid == root || pid == GetCurrentProcessId()) continue;
+                if (process_win_has_tag(pid, wtag, wtag_len)) {
+                    any = 1;
+                    (void)process_win_kill_pid(pid);
+                }
+            } while (Process32Next(snap, &pe));
+        }
+        CloseHandle(snap);
+        if (!any) break;
+    }
 }
 
 static int process_win_in_list(const DWORD *pids, size_t count, DWORD pid) {
@@ -210,43 +513,36 @@ static int process_win_collect_tree(DWORD root, DWORD **out, size_t *count_out) 
     return 1;
 }
 
-/* Fallback tree termination through process snapshots: handles a failed Job
- * creation/assignment and descendants outside the Job. Repeats so children
+/* Fallback tree termination through process snapshots plus the per-command
+ * environment tag: covers a failed Job creation/assignment and descendants
+ * that escaped the Job or spoofed their parent PID. Repeats so children
  * spawned while the first snapshot is being killed are also caught. */
-static void process_win_kill_descendants(DWORD root) {
+static void process_win_kill_descendants(DWORD root, const WCHAR *wtag, size_t wtag_len) {
     int pass;
     for (pass = 0; pass < 4; pass++) {
         DWORD *pids = NULL;
         size_t count = 0, i;
+        process_win_kill_tagged(wtag, wtag_len, root);
         if (!process_win_collect_tree(root, &pids, &count)) return;
-        if (count <= 1) {
-            free(pids);
-            return;
-        }
-        for (i = count; i > 1; i--) {
-            HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pids[i - 1]);
-            if (h) {
-                (void)TerminateProcess(h, 1);
-                (void)WaitForSingleObject(h, 200);
-                CloseHandle(h);
-            }
-        }
+        for (i = count; i > 1; i--) (void)process_win_kill_pid(pids[i - 1]);
         free(pids);
     }
 }
 
-static void process_win_kill_tree(HANDLE *job, HANDLE process, DWORD root_pid) {
-    /* Snapshot-kill descendants first (captures any process that escaped the
-     * Job), then terminate the Job and the direct child, then sweep again for
-     * anything spawned before the root died. Works with or without a Job. */
-    process_win_kill_descendants(root_pid);
+static void process_win_kill_tree(HANDLE *job, HANDLE process, DWORD root_pid,
+                                  const WCHAR *wtag, size_t wtag_len) {
+    /* Snapshot/tag kill first (captures any process that escaped the Job or
+     * spoofed its parent PID), then terminate the Job and the direct child,
+     * then sweep again for anything spawned before the root died. Works with
+     * or without a Job. */
+    process_win_kill_descendants(root_pid, wtag, wtag_len);
     if (*job) {
         (void)TerminateJobObject(*job, 1);
         (void)CloseHandle(*job);
         *job = NULL;
     }
     (void)TerminateProcess(process, 1);
-    process_win_kill_descendants(root_pid);
+    process_win_kill_descendants(root_pid, wtag, wtag_len);
     (void)WaitForSingleObject(process, 1000);
 }
 
@@ -259,9 +555,13 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     DWORD exit_code = 1, start_tick, now;
-    int ok = 0, finished = 0;
+    int ok = 0, finished = 0, cleaned = 0;
     size_t used = 0;
     char *mutable_cmdline;
+    char *env_block = NULL;
+    char tag_value[96];
+    WCHAR wtag[160];
+    size_t wtag_len = 0;
 
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
@@ -309,18 +609,24 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     si.hStdOutput = wr;
     si.hStdError = wr;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    process_win_make_tag(tag_value, sizeof tag_value);
+    wtag_len = process_win_build_wtag(tag_value, wtag, sizeof wtag / sizeof wtag[0]);
+    env_block = process_win_env_with_tag(tag_value);
     memset(&pi, 0, sizeof pi);
     if (!CreateProcessA(NULL, mutable_cmdline, NULL, NULL, TRUE,
-                        CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+                        CREATE_NO_WINDOW | CREATE_SUSPENDED, env_block, NULL, &si, &pi)) {
         if (err && err_cap)
             snprintf(err, err_cap, "cannot start the upload command (error %lu)",
                      (unsigned long)GetLastError());
         if (job) CloseHandle(job);
+        free(env_block);
         CloseHandle(rd);
         CloseHandle(wr);
         free(mutable_cmdline);
         return -1;
     }
+    free(env_block);
+    env_block = NULL;
     free(mutable_cmdline);
     CloseHandle(wr);
     if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
@@ -332,7 +638,8 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     for (;;) {
         DWORD avail = 0;
         if (cancelled && cancelled(cancel_user)) {
-            process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId);
+            process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId, wtag, wtag_len);
+            cleaned = 1;
             if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
             break;
         }
@@ -372,7 +679,8 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
             }
             now = GetTickCount();
             if (timeout_ms > 0 && now - start_tick >= (DWORD)timeout_ms) {
-                process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId);
+                process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId, wtag, wtag_len);
+                cleaned = 1;
                 if (err && err_cap) snprintf(err, err_cap, "the upload command timed out");
                 break;
             }
@@ -394,6 +702,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
             out[--used] = '\0';
     }
     if (job) CloseHandle(job);
+    if (!cleaned) process_win_kill_tagged(wtag, wtag_len, 0);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(rd);
@@ -628,5 +937,10 @@ int yamd_process_capture(const char *command, const char *argument, char *out, s
 int yamd_process_set_job_object(int enabled) {
     (void)enabled;
     return 1;
+}
+
+int yamd_process_set_deny_open_once(unsigned long pid) {
+    (void)pid;
+    return 0;
 }
 #endif

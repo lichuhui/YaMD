@@ -2085,6 +2085,105 @@ static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *ma
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
     yamd_app_free(&app);
 }
+
+static int imgm6_wait_file(const char *path, double timeout) {
+    double deadline = yamd_clock_system() + timeout;
+    while (!imgm6_file_exists(path) && yamd_clock_system() < deadline) imgm6_sleep_ms(20);
+    return imgm6_file_exists(path);
+}
+
+static int imgm6_read_pid(const char *path, unsigned long *out) {
+    FILE *f = fopen(path, "rb");
+    unsigned long pid = 0;
+    if (!f) return 0;
+    if (fscanf(f, "%lu", &pid) != 1) pid = 0;
+    fclose(f);
+    if (out) *out = pid;
+    return pid != 0;
+}
+
+/* Parent-PID spoof scenario: the root fixture starts its child with
+ * PROC_THREAD_ATTRIBUTE_PARENT_PROCESS pointing at the test process, so the
+ * child's PPID is outside the tree and it inherits the test's Job instead of
+ * the command Job. The child still inherits the root's environment, so the
+ * per-command YAMD_UPLOAD_TAG sweep must find and terminate it. */
+static void imgm6_run_spoof_cancel(char *doc_path, char *cfg, char *marker, char *done_path,
+                                   char *escaped_path) {
+    char cmd[1800];
+    yamd_app app;
+    double t0;
+    int done = 0, total = 0;
+    remove(marker);
+    remove(done_path);
+    remove(escaped_path);
+    snprintf(cmd, sizeof cmd,
+             "\"%s\" --parent-spoof \"%s\" \"%s\" \"%s\" --ignore=%%s",
+             YAMD_UPLOAD_TREE_PATH, marker, done_path, escaped_path);
+    YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
+             cmd);
+    app.settings.image_upload_confirmed = 1;
+    YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
+    YAMD_CHECK(imgm6_wait_file(marker, 3.0));
+    YAMD_CHECK(imgm6_file_exists(escaped_path));
+    YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
+    t0 = yamd_clock_system();
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    imgm6_sleep_ms(1500);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    YAMD_CHECK_STR(app.message, "Upload cancelled");
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
+    yamd_app_free(&app);
+}
+
+/* Access-denied retry scenario: Job disabled so termination goes through the
+ * OpenProcess path. The seam makes the first open for the child PID fail with
+ * ERROR_ACCESS_DENIED; the retry after enabling SeDebugPrivilege must kill it
+ * (otherwise it writes `done` after 1.2s). */
+static void imgm6_run_pidfile_cancel(char *doc_path, char *cfg, char *marker, char *done_path,
+                                     char *pid_path) {
+    char cmd[1800];
+    yamd_app app;
+    double t0;
+    unsigned long child_pid = 0;
+    int done = 0, total = 0;
+    remove(marker);
+    remove(done_path);
+    remove(pid_path);
+    snprintf(cmd, sizeof cmd,
+             "\"%s\" --parent-pidfile \"%s\" \"%s\" \"%s\" --ignore=%%s",
+             YAMD_UPLOAD_TREE_PATH, marker, done_path, pid_path);
+    YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
+             cmd);
+    app.settings.image_upload_confirmed = 1;
+    YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
+    YAMD_CHECK(imgm6_wait_file(marker, 3.0));
+    YAMD_CHECK(imgm6_wait_file(pid_path, 1.0));
+    YAMD_CHECK(imgm6_read_pid(pid_path, &child_pid));
+    YAMD_CHECK_INT(yamd_process_set_deny_open_once(child_pid), 0);
+    YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
+    t0 = yamd_clock_system();
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    imgm6_sleep_ms(1500);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    YAMD_CHECK_INT(yamd_process_set_deny_open_once(0), (int)child_pid);
+    YAMD_CHECK_STR(app.message, "Upload cancelled");
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
+    yamd_app_free(&app);
+}
 #endif
 
 /* TC-IMG-111: upload command line formatting and process control (FR-IMG-008,
@@ -2169,6 +2268,15 @@ static void case_img_upload_process(void) {
         imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, -1);
         YAMD_CHECK_INT(yamd_process_set_job_object(0), 1);
         imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, 1);
+        YAMD_CHECK_INT(yamd_process_set_job_object(1), 0);
+
+        /* Parent PID spoof + inherited Job escape: the child is outside the
+         * tree and Job; the environment tag sweep must kill it. */
+        YAMD_CHECK_INT(yamd_process_set_job_object(1), 1);
+        imgm6_run_spoof_cancel(doc_path, cfg, marker, done_path, escaped_path);
+        YAMD_CHECK_INT(yamd_process_set_job_object(0), 1);
+        /* Access-denied retry after enabling SeDebugPrivilege. */
+        imgm6_run_pidfile_cancel(doc_path, cfg, marker, done_path, escaped_path);
         YAMD_CHECK_INT(yamd_process_set_job_object(1), 0);
     }
 #else

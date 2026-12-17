@@ -2782,3 +2782,18 @@ sanitizer + 两个 bench 任务）：
 - **快照兜底要用关闭 Job 的接缝强制走到**：`yamd_process_set_job_object(0)` 让第二次取消没有 Job 可用，escaped 标记证明子进程确实脱离 Job，等待超过子进程 1.2 秒写 done 的时间窗后仍无 done，才能证明快照真的杀掉后代。
 - **避免 shell 嵌套 start 构造子进程**：批处理/标题/引号在 CreateProcess 下不可靠；扩展 `yamd_upload_tree` 夹具增加 `--parent-breakaway` 最稳。
 - **Toolhelp32 头文件顺序**：`<windows.h>` 必须在 `<tlhelp32.h>` 前包含，否则进程条目结构未定义导致大量 C2059。
+
+## 第九十六轮：父 PID 伪造与高完整性进程的取消兜底
+
+- [x] 1. `service/process.c` Windows：上传根进程注入唯一 `YAMD_UPLOAD_TAG` 环境标签（有序 ANSI 环境块替换同名项）；`NtQueryInformationProcess` + 读 PEB/环境精确匹配标签，Toolhelp32 枚举并杀带标签进程，合并进取消/超时/结束清理路径。
+- [x] 2. `OpenProcess(PROCESS_TERMINATE)` 被拒时启用 `SeDebugPrivilege` 并重试一次（`OpenProcessToken`/`LookupPrivilegeValueA`/`AdjustTokenPrivileges`），`advapi32` 链接；测试接缝 `yamd_process_set_deny_open_once(pid)`。
+- [x] 3. 夹具新增 `--parent-pidfile` 与 `--parent-spoof`（`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 指向测试进程，伪造父 PID 且继承测试进程 Job）；TC-IMG-111 扩至 83 断言覆盖两场景。
+- [x] 4. 验证：MSVC/Clang/ASan 全量 269 例/19356 断言 0 失败；`mutate77.py` 7/7、`mutate75.py` 16/16、`mutate74.py` 27/27、`mutate76.py` 15/15 全断言捕获；同步 README/m6-progress/lessons/记忆并提交。
+
+### 回顾（第九十六轮）
+
+- **父 PID 与 Job 都不是完整身份**：`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 可让子进程 PPID 指向树外进程并继承目标进程的 Job；但环境块仍来自创建者，因此唯一环境标签（`YAMD_UPLOAD_TAG=<pid>-<tick>-<seq>`）能通过读目标 PEB 环境精确找回。
+- **测试要构造真实逃逸**：夹具 `--parent-spoof` 把父进程设为测试进程，成功写 `escaped` 标记，再让子进程在 1.2 秒后写 `done`；只断言 `done` 不存在不够，必须断言 `escaped` 证明伪造/逃逸确实发生，才能证明环境标签清扫有效。
+- **权限重试要真走 OpenProcess 分支**：Job 启用时 `TerminateJobObject` 可能直接杀掉子进程，测试需关闭 Job 接缝强制走 OpenProcess 路径；拒绝接缝只有在重试成功打开后才清除，若删掉重试则后续每次都被模拟拒绝，`done` 必然出现被抓到。
+- **读远程环境要按内存区域边界分块**：环境块可能贴近页边界，直接跨区 ReadProcessMemory 会整块失败；先 `VirtualQueryEx` 截到区域剩余长度，再循环读到双 NUL，并精确匹配环境项起始与结尾 NUL。
+- **权限边界如实保留**：`SeDebugPrivilege` 只在令牌本来具备时可启用；未提升账户无法终止经 UAC 提升并脱离 Job 的子进程，这是 Windows 安全模型而非可绕过的实现缺口，文档与已知限制必须写清。

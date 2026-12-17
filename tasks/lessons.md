@@ -828,3 +828,11 @@
 - **Job Object 不是唯一保险**：Job 创建/分配可能失败，嵌套 Job 宿主里 `CREATE_BREAKAWAY_FROM_JOB` 甚至可能在 Job 只设 `KILL_ON_JOB_CLOSE` 时成功（实测 `IsProcessInJob=1`、flags=0x2000 仍逃出）。因此取消流程要用 Toolhelp32 快照按父 PID 链收集后代、逆序 `TerminateProcess` 多次扫描，再配合 Job 终止与关句柄，前后各扫一次。
 - **别在测试里假定 Job 一定拒绝 breakaway**：应记录 escaped 标记来观察是否真的越狱，并断言越狱子进程不会写出 done；用 `yamd_process_set_job_object(0)` 关闭 Job 强制走快照兜底，第二个场景要求 escaped 存在，才能证明快照杀掉的是已脱离 Job 的后代。
 - **Toolhelp32 收集树**：`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` + `Process32First/Next` 按 `th32ParentProcessID` 扩展动态 PID 数组到固定点（最多 8 轮），终止时逆序（后代优先）并重复最多 4 轮，覆盖扫描期间新生的进程；`<windows.h>` 放在 `<tlhelp32.h>` 之前。
+
+## 第九十六轮：父 PID 伪造与高完整性取消兜底
+
+- **环境变量比父 PID/Job 更难伪造**：`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 会把父 PID、令牌、句柄和 Job 换成目标进程的，但 `lpEnvironment=NULL` 时环境块仍来自创建者；为每次上传注入唯一标签，取消时读同用户进程 PEB 环境做精确匹配，就能覆盖伪造父 PID 并逃出 Job 的后代（显式清空环境的工具除外）。
+- **读远程环境要防越界**：`NtQueryInformationProcess(ProcessBasicInformation)` 取 PEB，按 x64（0x20/0x80）或 WOW64（0x10/0x48）偏移读 ProcessParameters/Environment；用 `VirtualQueryEx` 把每次 `ReadProcessMemory` 截到区域剩余长度，循环到双 NUL，并只在环境项起始处比较完整 `NAME=value` 且要求结尾为 NUL。
+- **模拟权限拒绝的接缝要“赖住”**：拒绝一次后只有重试 `OpenProcess` 成功才清除模拟；否则删除重试代码的变异会被后续清扫补杀而假绿。测试同时关闭 Job 接缝，确保真的走到 OpenProcess 路径。
+- **真实逃逸用真实标记证明**：夹具 `--parent-spoof` 把父进程指向测试进程并写 `escaped`，再等到子进程本该写 `done` 之后断言 `done` 不存在；没有 `escaped` 断言可能只是普通子树被树清扫杀掉。
+- **权限不是代码能绕过的**：`SeDebugPrivilege` 启用+重试只在管理员提升/带该特权的令牌上生效；普通未提升账户对更高完整性且脱离 Job 的子进程保持无法终止，应如实写入已知限制，不伪造“完全解决”。

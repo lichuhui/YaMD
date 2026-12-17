@@ -52,4 +52,10 @@ int yamd_process_capture(const char *command, const char *argument, char *out, s
  * POSIX). Cancellation still terminates the whole process tree either way. */
 int yamd_process_set_job_object(int enabled);
 
+/* Windows only test seam: make the next termination attempt for `pid` see
+ * ERROR_ACCESS_DENIED once, then behave normally after the elevated-privilege
+ * retry path runs (clearing the seam). Passing 0 disables it. Returns the
+ * previous target PID (no-op returning 0 on POSIX). */
+int yamd_process_set_deny_open_once(unsigned long pid);
+
 #endif /* YAMD_SERVICE_PROCESS_H */

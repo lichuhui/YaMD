@@ -163,9 +163,10 @@ yamd_set_warnings(yamd_core)
 target_link_libraries(yamd_core PUBLIC Threads::Threads
     yamd_webp yamd_avif yamd_jpeg yamd_wuffs yamd_stb_image yamd_svg)
 if(WIN32)
-    # WinHTTP for the once-per-image remote cache and Winsock for the iPic
-    # localhost callback bridge.
-    target_link_libraries(yamd_core PUBLIC winhttp ws2_32)
+    # WinHTTP for the once-per-image remote cache, Winsock for the iPic
+    # localhost callback bridge, Advapi32 for enabling SeDebugPrivilege when
+    # terminating higher-integrity upload children.
+    target_link_libraries(yamd_core PUBLIC winhttp ws2_32 advapi32)
 endif()
 add_dependencies(yamd_core yamd_libjpeg_build yamd_resvg_build)
 # Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.
