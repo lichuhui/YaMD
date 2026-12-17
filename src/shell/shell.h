@@ -399,6 +399,20 @@ typedef struct yamd_shell {
     int code_ctrl_shown;
     int code_ctrl_block;
     double code_ctrl_x, code_ctrl_y, code_ctrl_w, code_ctrl_h;
+    /* Preferences dialog (File > Preferences..., Ctrl+,): the Image page's
+     * working fields, copied from yamd_settings on open and applied by the
+     * app after the frame when Save is pressed. */
+    bool preferences_open;
+    int preferences_page;
+    bool preferences_remote_images;
+    int preferences_rule;
+    char preferences_folder[1024];
+    bool preferences_relative;
+    bool preferences_dot_prefix;
+    int preferences_upload_preset;
+    char preferences_upload_command[1024];
+    int preferences_save_pending;
+    int preferences_refocus;
     /* Result of the last Test upload (FR-IMG-008): shown in its own modal
      * ("Test Upload Result") with the returned address or the error text;
      * cancelled tests do not open it. */

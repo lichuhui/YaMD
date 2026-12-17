@@ -3511,6 +3511,9 @@ static void case_menu_commands(void) {
         case YAMD_CMD_QUICK_OPEN:
             YAMD_CHECK_INT(dapp.shell.quick_open_open, 1);
             break;
+        case YAMD_CMD_PREFERENCES:
+            YAMD_CHECK_INT(dapp.shell.preferences_open, 1);
+            break;
         case YAMD_CMD_TABLE:
             YAMD_CHECK_INT(dapp.shell.table_dialog_open, 1);
             YAMD_CHECK_INT((int)dapp.shell.table_rows, 3);
@@ -3596,7 +3599,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 40);
+    YAMD_CHECK_INT(tested, 41);
     YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

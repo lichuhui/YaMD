@@ -883,3 +883,10 @@
 - **移走文件与撤销要成对改引用**：`YAMD_FSOP_TRASH` 成功后把引用改写到废纸篓新路径，`yamd_app_fs_undo` 移回文件后再反向改写；两条路径都走现有 `yamd_app_update_image_refs`，同时覆盖活动文档与后台标签页。
 - **只改目标任务**：引用收集返回绝对化 `ref->path`，改写前必须与 `old_path` 做路径相等比较；测试要混合一张无关图片引用，否则“跳过旧路径匹配”的变异会因所有引用都该改而等价假绿。
 - **风格沿用原引用**：重写使用每条引用自己的 `absolute`/`dot_prefix` 与文档基准目录，保证 `./` 前缀和相对路径保留，`<img>` 只改 `src` 属性。
+
+## 第一百零四轮：偏好设置图片页
+
+- **快捷键返回值必须由宿主执行**：`yamd_app_frame` 通过返回值把 shell 选中的快捷键命令交给主循环/测试，`imgm6_frame_n` 会丢弃返回值；测试真实快捷键时需接住 `yamd_frame` 的 `yamd_shell_command` 再调 `yamd_app_command`。
+- **对话框关闭后要还画布焦点**：模态里点击控件会把组件焦点留在对话框，关闭后不归还时 `cui_component_has_input(canvas)` 为假，全局快捷键失效；关闭后下一帧（对话框已关闭的帧）请求画布焦点才能可靠恢复。
+- **测试输入框按键组合要按 CUI 事件顺序送**：Ctrl+A 必须 `cui_input_key(down/up)` 后先跑一帧再补 `CUI_KEY_NONE`，否则组合键状态被提前清除，只是在光标处追加而非替换。
+- **复选框/开关的 CUI 查询 id 带盐值**：`cui_checkbox_ex`/`cui_switch_ex` 的 id 分别是 label 的 `make_id ^ 0xC0EC0001` / `^ 0x5D17C002`，测试查询矩形必须用同一盐值并套上对话框外层哈希与内层 `preferences` 域。

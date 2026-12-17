@@ -48,6 +48,8 @@ typedef enum yamd_command {
     YAMD_CMD_TOGGLE_REMOTE_IMAGES,
     YAMD_CMD_CHOOSE_CACHE_DIR,
     YAMD_CMD_SET_CACHE_DIR,
+    /* Preferences dialog (image page now, further pages later). */
+    YAMD_CMD_PREFERENCES,
     YAMD_CMD_ABOUT,
     /* Style commands (docs/03 3.7 "格式" and "段落"): inline toggles and the
      * block heading levels. HEADING_1..HEADING_6 are contiguous, in order, so

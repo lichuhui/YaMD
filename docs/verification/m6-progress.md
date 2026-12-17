@@ -30,7 +30,8 @@
 > （TC-TBL-009/010）；第九十九至一百零一轮修复行头按钮高度并按行高自适应、
 > 改用加号/减号图标并验证多档 DPI 点击区域（TC-TBL-011）；第一百零二轮把网络
 > 图片下载接入“全部移动/复制图片”（TC-IMG-113）；第一百零三轮置入废纸篓及撤销时
-> 更新所有打开文档的图片引用（TC-IMG-114）；偏好设置图片页仍待做；
+> 更新所有打开文档的图片引用（TC-IMG-114）；第一百零四轮新增 Preferences 对话框的
+> 图片页（TC-IMG-115）；偏好设置其余分区与文档级覆盖仍待做；
 > 代码块语言输入框与复制按钮已落地（TC-CODE-009）；行号/自动换行/默认语言偏好、
 > 语言补全下拉、Ctrl+Shift+K 插入命令、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
@@ -525,7 +526,7 @@
 
 ### 已知限制
 
-- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；~~没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮~~ → 第九十一轮已加 PicGo-Core / PicGo / uPic 预设与测试上传，第九十三轮补齐 iPic URL-scheme 桥；偏好设置图片页未做，规则通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
+- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；~~没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮~~ → 第九十一轮已加 PicGo-Core / PicGo / uPic 预设与测试上传，第九十三轮补齐 iPic URL-scheme 桥；~~偏好设置图片页未做~~ → 第一百零四轮已新增 Preferences 的 Image 页；规则仍可通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
 - **`typora-root-url` 范围**：只识别文档开头、以独立 `---` 行闭合的简单 YAML 行式 `typora-root-url: value`（不处理 UTF-8 BOM、多行折叠 YAML、行尾 `#` 注释或环境变量展开）；仅本地文件夹根：相对路径与前导 `/` 都按文档目录相对解析，Windows 盘符/UNC 根作为绝对路径；`http(s)://` 远程根尚未接入（会被当相对路径拼接）。清除键时若该块另有注释行会保留空块（只计非空白内容）。
 - **面板形态**：是模态对话框而非 Typora 的下拉子菜单/浮层；字段修改只有点击对应按钮（或输入框回车）才生效，规则下拉立即生效；目标文件夹选择器已接但只通过测试打开/关闭，未在自动化中驱动选目录回调（代码直接写回文件夹输入框）。
 - **全部移动/复制**：只处理 Markdown 行内图片、行内 `<img>` 与整块 `<img>`；引用式图片定义（`![a][ref]`）、多标签 HTML 块内 `<img>` 与未打开文档不处理；不下载远端图片（跳过）；目标文件夹已有同名文件即使字节相同也会新建 `-1` 名；移动后撤销文档不会把文件移回，文件复制/移动中途失败时已处理的文件不回滚。
@@ -920,3 +921,33 @@
 - **引用改写到废纸篓路径而非删除引用**：置入废纸篓后文档图片仍指向 `<配置目录>/trash/<name>` 的相对或绝对路径，图片继续可显示；不自动从源文档移除 Markdown 图片语法，也不区分“用户想保留引用”与“用户想清理引用”，未提供独立“删除图片并移除引用”命令。只有原引用指向被移走文件时才改写，同目录其他图片与远程引用不变。
 - **仅覆盖应用内“移到废纸篓”**：通过外部文件管理器删除/移动、或未来若新增的文件树“移动”入口尚未挂钩；删除已打开文档本身、清理废纸篓目录或跨卷移动不在本轮范围。
 - **撤销语义**：撤销文件操作会恢复文件并反向改回引用，但两次改写各自是独立撤销事务；文档撤销只改文字不移回文件（与既有重命名行为一致）。若废纸篓目标路径与原文档目录跨盘符，相对路径回退为规范化绝对路径。
+
+## 第一百零四轮：偏好设置图片页（TC-IMG-115）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/cmd.h/.c`、`shell/shell.c` | 新增命令 `YAMD_CMD_PREFERENCES`（File 菜单 `Preferences...`，快捷键 `Ctrl+,`，在快捷键表中绑定，不属修改类命令因此只读可用）。`shell.h` 新增 `preferences_*` 工作字段与 `preferences_save_pending` / `preferences_refocus`。新增模态 `build_preferences_dialog`（标题 `Preferences`，内部 id 域 `preferences`）：单页标签 `Image`（`tabs`），控件依次为 `Remote images` 开关、`insert-rule` 保存规则下拉（与 Image Operations 共用 Keep/Copy/Upload 语义）、`image-folder` 输入、`Relative paths` 与 `./ prefix` 复选框、`upload-tool` 预设下拉（选预设填入默认命令）、`upload-command` 输入（iPic 预设禁用）及底部 `Close` / `Save`。打开时由 app 从 `yamd_settings` 预填工作字段；Close 与 Esc 丢弃修改并关闭；Save 置 `preferences_save_pending` 后关闭；关闭后下一帧请求把组件焦点还给编辑画布，避免快捷键失效。 |
+| `shell/app.c` | `YAMD_CMD_PREFERENCES` 拒绝在其他模态打开时进入，预填工作字段并打开面板。新增 `app_preferences_apply`：校验规则、目录（去首尾空白、拒绝控制换行、空值合法）与上传命令（复用 `app_upload_settings_store` 的校验/命令变更重置 `image_upload_confirmed`）；更新 `remote_images`、`image_insert_rule`、`image_folder`、`image_path_relative`、`image_path_dot_prefix`、上传预设与命令；应用远程图片开关到视图并写入 `config.jsonc`，消息 `Preferences saved`。其他打开对话框/图像上传/表格等命令的模态守卫加入 `preferences_open`。 |
+| `tests/suite_imgm6.c` | 新增辅助 `imgm6_pref_rect_xor`/`imgm6_pref_click_xor`/`imgm6_pref_replace`（外层对话框 id 哈希、内层 `preferences`、开关/复选框 id 盐值）与 TC-IMG-115（**102 断言**）：初始 `yamd_settings` 设非默认值后打开面板断言全部字段预填与控件矩形存在；修改开关/规则/目录/路径风格/上传工具（预设自动填命令）与命令后 Close 丢弃，断言内存设置与磁盘 `config.jsonc` 不变；重新打开断言回到已保存值，再修改并 Save，断言消息、内存与磁盘字段、上传命令变更重置确认、远程开关写回；Esc 丢弃修改；Ctrl+, 经真实快捷键返回 `YAMD_CMD_PREFERENCES` 并打开；只读文档仍可打开/关闭。 |
+| `tools/mutate/mutate82.py`（新增） | **14 条变异**：打开时忽略远程/规则/目录/命令、选预设不填默认命令、Close/Esc 误保存、Save 反转远程/忽略规则/目录/相对路径/`./` 前缀、保留旧上传确认、跳过写盘；全部由 TC-IMG-115 断言捕获。 |
+| `tests/suite_wys.c` | TC-WYS-017 的命令遍历计数 40 → 41，并对 `YAMD_CMD_PREFERENCES` 直接命令断言打开 `preferences_open`。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IMG-115（新增） | 102 | 图片页预填、控件几何、Close/Esc 丢弃、Save 校验与持久化、上传预设联动命令、上传确认重置、只读可用与 Ctrl+, 快捷键。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **276 例 / 19936 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-115 102 断言）。
+- Clang `-Werror` 全量 **276 例 / 19936 断言** 0 失败；ASan 全量 **276 例 / 19936 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate82.py` **14/14 条全部由断言捕获**（0 green）；既有 `mutate74`–`mutate81` 未涉及本轮改动，保持上次全红结果。
+
+### 已知限制（更新后）
+
+- **只新增了 Image 页**：Preferences 对话框目前只有一个 `Image` 标签页（通用/外观/编辑器/Markdown/文件/导出/拼写等其余分区归后续偏好设置工作）；没有文档级图片规则/路径覆盖，仍为全局 `yamd_settings`。
+- **路径与命令保存语义**：图片目录按输入去首尾空白写入 `config.jsonc`，相对路径在下次加载时会按配置目录展开（与既有 `yamd_settings_load` 行为一致），对话框不显示解析后的绝对目录；上传命令变更才重置首次确认，未提供“测试上传”按钮（仍在 Image Operations → Upload settings...）；iPic 预设下命令框禁用且保存时清空命令。
+- **Esc 与溢出**：按下 Esc 时关闭面板并丢弃未保存字段且不处理其他对话框的取消；面板内字段较多时依赖 CUI 对话框布局，本机测试只验证 900×700 默认缩放下的控件矩形，未做小窗口滚动/高 DPI 视觉快照验收。

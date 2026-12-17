@@ -2893,3 +2893,17 @@ sanitizer + 两个 bench 任务）：
 
 - **“改写被移动文件”要验证不会误改其他文件**：原先“忽略旧路径匹配”的变异在只有一张图的文档上与原逻辑等价（所有引用都该改），测试必须同时放一个无关图片引用，才能让该变异变红。
 - **双向操作要成对更新引用**：移到废纸篓与撤销分别调用同一改写函数（旧→新、新→旧），撤销后才能同时恢复文件位置与两个标签页的 Markdown；只改去程会导致撤销后引用悬空。
+
+## 第一百零四轮：偏好设置图片页（TC-IMG-115）
+
+- [x] 1. 新增 `YAMD_CMD_PREFERENCES`（File > Preferences... / Ctrl+,）与 `Preferences` 模态对话框的 `Image` 页：远程图片开关、插入规则、图片目录、相对路径/`./` 前缀、上传工具预设、上传命令、Close/Save；打开预填设置，Close/Esc 丢弃，Save 交 app 校验应用并持久化。
+- [x] 2. app 实现 `app_preferences_apply`（目录/命令校验、上传命令变更重置确认、写 config.jsonc、应用远程开关），模态守卫加入 `preferences_open`，关闭后下一帧归还编辑画布焦点。
+- [x] 3. 测试：新增 TC-IMG-115（102 断言）覆盖预填/编辑/丢弃/保存/持久化/只读/Ctrl+,；TC-WYS-017 命令计数更新为 41；`mutate82.py` 14 条变异全捕获。
+- [x] 4. 验证：MSVC/Clang/ASan 全量 276 例/19936 断言 0 失败；更新文档/记忆并提交。
+
+### 回顾（第一百零四轮）
+
+- **快捷键返回值必须由宿主执行**：`yamd_app_frame` 通过返回值把 shell 选中的快捷键命令交给主循环/测试，`imgm6_frame_n` 会丢弃返回值；测试真实快捷键时需接住 `yamd_frame` 的 `yamd_shell_command` 再调 `yamd_app_command`。
+- **对话框关闭后要还画布焦点**：模态里点击控件会把组件焦点留在对话框，关闭后不归还时 `cui_component_has_input(canvas)` 为假，全局快捷键失效；关闭后下一帧（对话框已关闭的帧）请求画布焦点才能可靠恢复。
+- **测试输入框按键组合要按 CUI 事件顺序送**：Ctrl+A 必须 `cui_input_key(down/up)` 后先跑一帧再补 `CUI_KEY_NONE`，否则组合键状态被提前清除，只是在光标处追加而非替换。
+- **复选框/开关的 CUI 查询 id 带盐值**：`cui_checkbox_ex`/`cui_switch_ex` 的 id 分别是 label 的 `make_id ^ 0xC0EC0001` / `^ 0x5D17C002`，测试查询矩形必须用同一盐值并套上对话框外层哈希与内层 `preferences` 域。

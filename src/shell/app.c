@@ -1491,6 +1491,53 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
     return 1;
 }
 
+/* Applies the Preferences dialog's Image page (FR-IMG-002/008). The folder
+ * and upload command are trimmed/validated like the panel paths; Save writes
+ * the entire settings file and applies the remote-image switch immediately. */
+static int app_preferences_apply(yamd_app *app, int remote, int rule, const char *folder_in,
+                                 int relative, int dot_prefix, int preset,
+                                 const char *command) {
+    char folder[1024];
+    const char *f = folder_in ? folder_in : "";
+    size_t start = 0, len, n;
+    const char *p;
+    if (!app) return 0;
+    if (rule < YAMD_IMAGE_KEEP || rule > YAMD_IMAGE_UPLOAD) {
+        snprintf(app->message, sizeof app->message, "Invalid image save rule");
+        return 0;
+    }
+    while (f[start] == ' ' || f[start] == '\t') start++;
+    for (p = f; *p; p++) {
+        if (*p == '\r' || *p == '\n') {
+            snprintf(app->message, sizeof app->message, "Invalid image folder");
+            return 0;
+        }
+    }
+    len = strlen(f);
+    while (len > start && (f[len - 1] == ' ' || f[len - 1] == '\t')) len--;
+    n = len - start;
+    if (n + 1 > sizeof folder) {
+        snprintf(app->message, sizeof app->message, "The image folder path is too long");
+        return 0;
+    }
+    memcpy(folder, f + start, n);
+    folder[n] = '\0';
+    if (!app_upload_settings_store(app, preset, command, 0, 0)) return 0;
+    app->settings.remote_images = remote ? 1 : 0;
+    app->settings.image_insert_rule = rule;
+    snprintf(app->settings.image_folder, sizeof app->settings.image_folder, "%s", folder);
+    app->settings.image_path_relative = relative ? 1 : 0;
+    app->settings.image_path_dot_prefix = dot_prefix ? 1 : 0;
+    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    if (app->settings_path[0] &&
+        !yamd_settings_save(&app->settings, app->settings_path)) {
+        snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+        return 0;
+    }
+    snprintf(app->message, sizeof app->message, "Preferences saved");
+    return 1;
+}
+
 /* Whether an upload can start with these settings: a custom/preset command,
  * or the built-in iPic URL-scheme bridge (which needs no command string). */
 static int app_upload_configured(const yamd_settings *settings) {
@@ -3304,6 +3351,16 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.image_op = YAMD_IMAGE_OP_NONE;
         (void)app_image_op_apply(app, op, rule, op_root, op_folder, preset, op_command);
     }
+    if (app->shell.preferences_save_pending) {
+        app->shell.preferences_save_pending = 0;
+        (void)app_preferences_apply(app, app->shell.preferences_remote_images ? 1 : 0,
+                                    app->shell.preferences_rule,
+                                    app->shell.preferences_folder,
+                                    app->shell.preferences_relative ? 1 : 0,
+                                    app->shell.preferences_dot_prefix ? 1 : 0,
+                                    app->shell.preferences_upload_preset,
+                                    app->shell.preferences_upload_command);
+    }
     if (app->shell.outline_move_pending) {
         size_t start = app->shell.outline_move_start;
         size_t end = app->shell.outline_move_end;
@@ -3492,7 +3549,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         char dir[1024];
         const char *d = NULL;
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open)
+            app->shell.quick_open_open || app->shell.preferences_open)
             return 0;
         dir[0] = '\0';
         if (app->doc.path && app->doc.path[0]) {
@@ -3534,7 +3591,9 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_QUICK_OPEN:
         /* The shell owns the dialog; opening resets the query and asks it to
          * focus the field and rebuild the file index on the next frame. */
-        if (app->shell.conflict_open || app->shell.close_prompt_open) return 0;
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.preferences_open)
+            return 0;
         app->shell.quick_open_open = true;
         app->shell.quick_open_query[0] = '\0';
         app->shell.quick_open_selected = 0;
@@ -3670,7 +3729,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open)
+            app->shell.upload_result_open || app->shell.preferences_open)
             return 0;
         return app_open_image_picker(app);
     case YAMD_CMD_IMAGE_OPS: {
@@ -3682,7 +3741,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open)
+            app->shell.upload_result_open || app->shell.preferences_open)
             return 0;
         root[0] = '\0';
         text = yamd_doc_text(&app->doc);
@@ -3705,7 +3764,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open)
+            app->shell.upload_result_open || app->shell.preferences_open)
             return 0;
         return yamd_app_upload_images(app);
     case YAMD_CMD_PARAGRAPH:
@@ -3724,7 +3783,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
          * source at the caret on the next frame (FR-TBL-001). */
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
-            app->shell.table_dialog_open || app->shell.table_count_dialog_open)
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
+            app->shell.preferences_open)
             return 0;
         app->shell.table_dialog_open = true;
         app->shell.table_dialog_focus = 1;
@@ -3804,6 +3864,32 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                               : cmd == YAMD_CMD_SIDEBAR_FILES ? YAMD_SIDEBAR_FILES
                               : cmd == YAMD_CMD_SIDEBAR_TREE ? YAMD_SIDEBAR_TREE
                                                               : YAMD_SIDEBAR_SEARCH;
+        return 1;
+    case YAMD_CMD_PREFERENCES:
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open || app->shell.fs_prompt_open ||
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
+            app->shell.upload_confirm_open || app->shell.image_picker_open ||
+            app->shell.image_ops_open || app->shell.image_ops_folder_picker_open ||
+            app->shell.upload_settings_open || app->shell.upload_result_open ||
+            app->shell.preferences_open)
+            return 0;
+        app->shell.preferences_page = 0;
+        app->shell.preferences_remote_images = app->settings.remote_images != 0;
+        app->shell.preferences_rule = app->settings.image_insert_rule;
+        snprintf(app->shell.preferences_folder, sizeof app->shell.preferences_folder, "%s",
+                 app->settings.image_folder);
+        app->shell.preferences_relative = app->settings.image_path_relative != 0;
+        app->shell.preferences_dot_prefix = app->settings.image_path_dot_prefix != 0;
+        app->shell.preferences_upload_preset = app->settings.image_upload_preset;
+        if (app->shell.preferences_upload_preset < 0 ||
+            app->shell.preferences_upload_preset >= YAMD_UPLOAD_PRESET_COUNT)
+            app->shell.preferences_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
+        snprintf(app->shell.preferences_upload_command,
+                 sizeof app->shell.preferences_upload_command, "%s",
+                 app->settings.image_upload_command);
+        app->shell.preferences_save_pending = 0;
+        app->shell.preferences_open = true;
         return 1;
     case YAMD_CMD_ABOUT:
         snprintf(app->message, sizeof app->message, "%s", yamd_version_line());

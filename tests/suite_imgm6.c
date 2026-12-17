@@ -212,6 +212,48 @@ static void imgm6_upload_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
         imgm6_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
 }
 
+/* A control inside the Preferences dialog (title "Preferences", inner id
+ * scope "preferences"); `xor_salt` selects the CUI id salt for switches and
+ * checkboxes (0 for inputs, selects, tabs and buttons). */
+static cui_rect imgm6_pref_rect_xor(yamd_ui *ui, const char *id_str, unsigned xor_salt) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Preferences") ^ 0xD1A106u));
+    cui_push_id(ctx, "preferences");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str) ^ xor_salt);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static cui_rect imgm6_pref_rect(yamd_ui *ui, const char *id_str) {
+    return imgm6_pref_rect_xor(ui, id_str, 0);
+}
+
+static void imgm6_pref_click_xor(yamd_app *app, yamd_ui *ui, const char *id_str,
+                                 unsigned xor_salt) {
+    cui_rect r = imgm6_pref_rect_xor(ui, id_str, xor_salt);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
+static void imgm6_pref_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
+    imgm6_pref_click_xor(app, ui, id_str, 0);
+}
+
+static void imgm6_pref_replace(yamd_app *app, yamd_ui *ui, const char *id_str,
+                               const char *text) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    imgm6_pref_click(app, ui, id_str);
+    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_CTRL);
+    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_CTRL);
+    imgm6_frame_n(app, ui, 1);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    cui_input_text(ctx, text);
+    imgm6_frame_n(app, ui, 2);
+}
+
 /* A control inside the Test Upload Result dialog (title "Test Upload
  * Result", inner id scope "upload-result"). */
 static cui_rect imgm6_result_rect(yamd_ui *ui, const char *id_str) {
@@ -2914,6 +2956,193 @@ static void case_img_download_remote(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IMG-115: Preferences dialog's Image page (FR-IMG-002/004/008). The
+ * File > Preferences... command (Ctrl+,) opens a modal prefilled from
+ * yamd_settings; controls expose remote images, the insert rule, default
+ * image folder, relative/./ path style and upload tool/command. Close and Esc
+ * discard edits; Save validates, applies the remote switch, persists every
+ * field to config.jsonc and resets upload confirmation when the command
+ * changes. Preferences remain available in read-only documents. */
+static void case_img_preferences_page(void) {
+    char dir[1024], cfg[1100], folder[1200], old_folder[1200];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    cui_ctx *ctx;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(old_folder, sizeof old_folder, "%s/initial-assets", dir);
+    snprintf(folder, sizeof folder, "%s/newpics", dir);
+    ui = yamd_ui_create(900, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    yamd_settings_defaults(&app.settings);
+    app.settings.remote_images = 0;
+    app.settings.image_insert_rule = YAMD_IMAGE_KEEP;
+    snprintf(app.settings.image_folder, sizeof app.settings.image_folder, "%s", old_folder);
+    app.settings.image_path_relative = 0;
+    app.settings.image_path_dot_prefix = 1;
+    app.settings.image_upload_preset = YAMD_UPLOAD_PRESET_PICGO;
+    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command,
+             "old --upload");
+    app.settings.image_upload_confirmed = 1;
+    YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "doc\n", 4));
+    imgm6_frame_n(&app, ui, 2);
+
+    /* Open from the command, prefilled from settings. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    YAMD_CHECK(app.shell.preferences_open);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_page, 0);
+    YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.shell.preferences_folder, old_folder);
+    YAMD_CHECK_INT(app.shell.preferences_relative, 0);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 1);
+    YAMD_CHECK_INT(app.shell.preferences_upload_preset, YAMD_UPLOAD_PRESET_PICGO);
+    YAMD_CHECK_STR(app.shell.preferences_upload_command, "old --upload");
+    YAMD_CHECK(imgm6_pref_rect(ui, "tabs").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect_xor(ui, "Remote images", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "insert-rule").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "image-folder").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect_xor(ui, "Relative paths", 0xC0EC0001u).w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect_xor(ui, "./ prefix", 0xC0EC0001u).w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "upload-tool").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "upload-command").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "Close").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "Save").w > 0.0f);
+
+    /* Edit many fields, then Close: the settings and config are untouched. */
+    imgm6_pref_click_xor(&app, ui, "Remote images", 0x5D17C002u);
+    YAMD_CHECK_INT(app.shell.preferences_remote_images, 1);
+    imgm6_pref_click_xor(&app, ui, "Relative paths", 0xC0EC0001u);
+    YAMD_CHECK_INT(app.shell.preferences_relative, 1);
+    imgm6_pref_click_xor(&app, ui, "./ prefix", 0xC0EC0001u);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 0);
+    imgm6_pref_click(&app, ui, "insert-rule");
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_COPY);
+    imgm6_pref_click(&app, ui, "upload-tool");
+    imgm6_key(&app, ui, CUI_KEY_UP);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(app.shell.preferences_upload_command, "picgo upload");
+    imgm6_pref_replace(&app, ui, "image-folder", folder);
+    YAMD_CHECK_STR(app.shell.preferences_folder, folder);
+    imgm6_pref_replace(&app, ui, "upload-command", "picgo upload --fast");
+    YAMD_CHECK_STR(app.shell.preferences_upload_command, "picgo upload --fast");
+    imgm6_pref_click(&app, ui, "Close");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_INT(app.settings.remote_images, 0);
+    YAMD_CHECK_INT(app.settings.image_insert_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.settings.image_folder, old_folder);
+    YAMD_CHECK_INT(app.settings.image_path_relative, 0);
+    YAMD_CHECK_INT(app.settings.image_path_dot_prefix, 1);
+    YAMD_CHECK_INT(app.settings.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO);
+    YAMD_CHECK_STR(app.settings.image_upload_command, "old --upload");
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.image_insert_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(loaded.image_folder, old_folder);
+
+    /* Reopening reloads the persisted values; make the real edits and Save. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.shell.preferences_folder, old_folder);
+    YAMD_CHECK_INT(app.shell.preferences_relative, 0);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 1);
+    YAMD_CHECK_INT(app.shell.preferences_upload_preset, YAMD_UPLOAD_PRESET_PICGO);
+    YAMD_CHECK_STR(app.shell.preferences_upload_command, "old --upload");
+
+    imgm6_pref_click_xor(&app, ui, "Remote images", 0x5D17C002u);
+    imgm6_pref_click_xor(&app, ui, "Relative paths", 0xC0EC0001u);
+    imgm6_pref_click_xor(&app, ui, "./ prefix", 0xC0EC0001u);
+    imgm6_pref_click(&app, ui, "insert-rule");
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_replace(&app, ui, "image-folder", folder);
+    imgm6_pref_click(&app, ui, "upload-tool");
+    imgm6_key(&app, ui, CUI_KEY_UP);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.preferences_upload_command, "picgo upload");
+    imgm6_pref_replace(&app, ui, "upload-command", "picgo upload --fast");
+    imgm6_pref_click(&app, ui, "Save");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.message, "Preferences saved");
+    YAMD_CHECK_INT(app.settings.remote_images, 1);
+    YAMD_CHECK_INT(app.settings.image_insert_rule, YAMD_IMAGE_COPY);
+    YAMD_CHECK_STR(app.settings.image_folder, folder);
+    YAMD_CHECK_INT(app.settings.image_path_relative, 1);
+    YAMD_CHECK_INT(app.settings.image_path_dot_prefix, 0);
+    YAMD_CHECK_INT(app.settings.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(app.settings.image_upload_command, "picgo upload --fast");
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.remote_images, 1);
+    YAMD_CHECK_INT(loaded.image_insert_rule, YAMD_IMAGE_COPY);
+    YAMD_CHECK_STR(loaded.image_folder, folder);
+    YAMD_CHECK_INT(loaded.image_path_relative, 1);
+    YAMD_CHECK_INT(loaded.image_path_dot_prefix, 0);
+    YAMD_CHECK_INT(loaded.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(loaded.image_upload_command, "picgo upload --fast");
+    YAMD_CHECK_INT(loaded.image_upload_confirmed, 0);
+
+    /* Esc discards edits and closes the modal. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_click_xor(&app, ui, "Remote images", 0x5D17C002u);
+    YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
+    imgm6_key(&app, ui, CUI_KEY_ESCAPE);
+    imgm6_frame_n(&app, ui, 1);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_INT(app.settings.remote_images, 1);
+    YAMD_CHECK_STR(app.settings.image_upload_command, "picgo upload --fast");
+
+    /* Ctrl+, opens the dialog; Preferences stays available in read-only. */
+    {
+        yamd_shell_command cmd;
+        cui_input_key(ctx, CUI_KEY_COMMA, true, CUI_MOD_PRIMARY);
+        cui_input_key(ctx, CUI_KEY_COMMA, false, CUI_MOD_PRIMARY);
+        cmd = imgm6_frame(&app, ui);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_PREFERENCES);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+        imgm6_frame_n(&app, ui, 2);
+        cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+        YAMD_CHECK(app.shell.preferences_open);
+    }
+    imgm6_pref_click(&app, ui, "Close");
+    imgm6_frame_n(&app, ui, 1);
+    app.doc.readonly_user = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    YAMD_CHECK(app.shell.preferences_open);
+    imgm6_frame_n(&app, ui, 1);
+    imgm6_pref_click(&app, ui, "Close");
+    imgm6_frame_n(&app, ui, 1);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -2942,7 +3171,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-113", "全部移动复制下载网络图片：去重、按字节扩展名、重名后缀、失败与关闭开关、移动下载与单步撤销", 4,
       case_img_download_remote },
     { "TC-IMG-114", "置入废纸篓与撤销更新所有打开文档的图片引用：相对/./风格、<img src>、多标签与单步撤销", 4,
-      case_img_trash_refs }
+      case_img_trash_refs },
+    { "TC-IMG-115", "偏好设置图片页：预填、远程图片开关、插入规则/目录/相对路径/./前缀、上传预设与命令、Close/Esc 丢弃、Save 持久化、只读可用与 Ctrl+,", 4,
+      case_img_preferences_page }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

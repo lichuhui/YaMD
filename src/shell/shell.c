@@ -211,6 +211,7 @@ static const struct {
 #else
     { CUI_MOD_ALT | CUI_MOD_SHIFT, CUI_KEY_5, YAMD_CMD_STRIKE },
 #endif
+    { CUI_MOD_PRIMARY, CUI_KEY_COMMA, YAMD_CMD_PREFERENCES },
     { CUI_MOD_PRIMARY, CUI_KEY_ENTER, YAMD_CMD_TABLE_INSERT_ROW },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_BACKSPACE, YAMD_CMD_TABLE_DELETE_ROW },
     { CUI_MOD_ALT, CUI_KEY_UP, YAMD_CMD_TABLE_MOVE_ROW_UP },
@@ -2465,6 +2466,120 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Preferences dialog (File > Preferences..., Ctrl+,) — Image page. The
+ * working fields are copied from yamd_settings when opened, so Close/Esc
+ * discards edits; Save hands them to the app, which validates and persists
+ * them in config.jsonc and applies the remote-image switch to the view. */
+static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui) {
+    static const char *const k_rules[] = {
+        "Keep original location", "Copy to folder", "Upload with command"
+    };
+    static const char *const k_pages[] = { "Image" };
+    const char *items[YAMD_UPLOAD_PRESET_COUNT];
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_tabs_opts to;
+    cui_select_opts so;
+    cui_input_opts io;
+    cui_button_opts cb;
+    char hint[320];
+    int i, page, changed;
+
+    if (!shell->preferences_open) return;
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) {
+        shell->preferences_open = false;
+        shell->preferences_refocus = 1;
+        return;
+    }
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Preferences", &shell->preferences_open, &opts)) return;
+    if (!shell->preferences_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (shell->preferences_rule < YAMD_IMAGE_KEEP ||
+        shell->preferences_rule > YAMD_IMAGE_UPLOAD)
+        shell->preferences_rule = YAMD_IMAGE_COPY;
+    if (shell->preferences_upload_preset < 0 ||
+        shell->preferences_upload_preset >= YAMD_UPLOAD_PRESET_COUNT)
+        shell->preferences_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
+    for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
+        items[i] = yamd_upload_preset_label(i);
+
+    cui_push_id(ctx, "preferences");
+    page = shell->preferences_page;
+    memset(&to, 0, sizeof to);
+    if (cui_tabs_ex(ctx, "tabs", k_pages, 1, &page, &to)) shell->preferences_page = page;
+
+    memset(&so, 0, sizeof so);
+    (void)cui_switch_ex(ctx, "Remote images", &shell->preferences_remote_images, NULL);
+
+    memset(&so, 0, sizeof so);
+    so.label = "When inserting a local image";
+    so.width = CUI_FILL;
+    (void)cui_select_ex(ctx, "insert-rule", k_rules, 3, &shell->preferences_rule, &so);
+
+    memset(&io, 0, sizeof io);
+    io.label = "Image folder";
+    io.placeholder = "assets";
+    io.hint = "Default destination for copied images; empty uses <document folder>/assets.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "image-folder", shell->preferences_folder,
+                       sizeof shell->preferences_folder, &io);
+    (void)cui_checkbox_ex(ctx, "Relative paths", &shell->preferences_relative, NULL);
+    (void)cui_checkbox_ex(ctx, "./ prefix", &shell->preferences_dot_prefix, NULL);
+
+    memset(&so, 0, sizeof so);
+    so.label = "Upload tool";
+    so.width = CUI_FILL;
+    changed = cui_select_ex(ctx, "upload-tool", items, YAMD_UPLOAD_PRESET_COUNT,
+                            &shell->preferences_upload_preset, &so);
+    if (changed && shell->preferences_upload_preset != YAMD_UPLOAD_PRESET_CUSTOM)
+        snprintf(shell->preferences_upload_command, sizeof shell->preferences_upload_command,
+                 "%s", yamd_upload_preset_command(shell->preferences_upload_preset));
+    if (shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_CUSTOM)
+        snprintf(hint, sizeof hint,
+                 "Image path is the last argument; example: my-uploader upload");
+    else if (shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC)
+        snprintf(hint, sizeof hint,
+                 "macOS only: opens iPic via iPic:///upload; the address returns on a "
+                 "localhost callback.");
+    else
+        snprintf(hint, sizeof hint,
+                 "Image path is the last argument; example: %s <image path>",
+                 yamd_upload_preset_command(shell->preferences_upload_preset));
+    memset(&io, 0, sizeof io);
+    io.label = "Upload command";
+    io.placeholder = shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC
+                         ? "Built-in iPic URL scheme"
+                         : "picgo upload";
+    io.hint = hint;
+    io.width = CUI_FILL;
+    io.disabled = shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC;
+    (void)cui_input_ex(ctx, "upload-command", shell->preferences_upload_command,
+                       sizeof shell->preferences_upload_command, &io);
+
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Close", &cb)) {
+        shell->preferences_open = false;
+        shell->preferences_refocus = 1;
+    }
+    memset(&cb, 0, sizeof cb);
+    cb.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, "Save", &cb)) {
+        shell->preferences_save_pending = 1;
+        shell->preferences_open = false;
+        shell->preferences_refocus = 1;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
 /* Result of a Test upload (FR-IMG-008, docs/03 §3.9.13): a modal showing
  * the returned address or the tool error. Cancelled runs open no result. */
 static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
@@ -2603,7 +2718,8 @@ static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
            shell->upload_confirm_open || shell->image_ops_open ||
-           shell->upload_settings_open || shell->upload_result_open;
+           shell->upload_settings_open || shell->upload_result_open ||
+           shell->preferences_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -3594,9 +3710,14 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_upload_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
         build_upload_settings_dialog(shell, ui);
+        build_preferences_dialog(shell, ui);
         build_upload_result_dialog(shell, ui);
     }
     build_status_bar(shell, ui, frame);
+    if (shell->preferences_refocus && !shell_table_modal(shell)) {
+        shell->preferences_refocus = 0;
+        if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);
+    }
     if (shell->cache_dir_pending) {
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
@@ -3605,7 +3726,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->fs_prompt_open && !shell->table_dialog_open &&
                !shell->table_count_dialog_open && !shell->upload_confirm_open &&
                !shell->image_ops_open &&
-               !shell->upload_settings_open && !shell->upload_result_open) {
+               !shell->upload_settings_open && !shell->upload_result_open &&
+               !shell->preferences_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;
