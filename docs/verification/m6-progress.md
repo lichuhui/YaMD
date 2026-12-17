@@ -41,7 +41,9 @@
 > HTML 内嵌 JS/CSS）与主题文件自定义代码配色（TC-CODE-013/014）；第一百零九轮补齐
 > Python f-string、Ruby `#{}` 插值、HTML `type` 属性 MIME 识别、8 层插值栈、
 > 全部文档颜色令牌主题选择器、渐变、变量两遍收集、浅色/深色主题名偏好与热重载
-> （TC-CODE-015、TC-CODE-014/TC-PREF-001/003 扩展）。
+> （TC-CODE-015、TC-CODE-014/TC-PREF-001/003 扩展）；第一百一十轮推进 M10，
+> 落地自定义键位（`keybindings.jsonc`、Preferences Shortcuts 页、冲突检测，
+> TC-CMD-003/004/005）。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -1129,3 +1131,38 @@
 
 - **更深词法**：f-string 格式说明符（`f"{x:>10}"`）中的说明文字仍按普通代码着色（只插值花括号内表达式）；Python 三引号 f-string 的单行转义/续行组合与嵌套 f-string 的栈深度上限 8 层共用；Ruby 仅双引号字符串与本引擎已有的嵌套字符串支持 `#{}`，`%` 字符串/heredoc 未做；HTML 只按 `type` 区分 JS/CSS/纯文本，仍不处理 `<template>` 内部脚本、内联事件属性、JSON-LD 等特殊语义，纯文本内嵌按 `</script`/`</style` 字节查找闭合。
 - **主题文件**：仍是 CSS 子集，不是完整 CSS 引擎——只覆盖颜色/背景/边框颜色令牌，字体、字号/行高、盒模型、内外边距、圆角、分页、阴影与兼容性报告等版式规则未实现（M10 范围）；选择器仍是"最后一个复合选择器 + 简单类/标签/id"，不支持 `nth-child`、`:not()` 等组合；渐变仅取首色；`var()` 不支持运行时循环检测（靠 16 层深度上限安全失败）；主题热重载靠每帧对三个文件各做一次 `stat`，未做文件监控；`light_theme`/`dark_theme` 只是文件基名，跟随系统与主题下拉列表（FR-UI-004 其余部分）仍待 M10。
+
+## 第一百一十轮：自定义键位（keybindings.jsonc、Shortcuts 偏好页与冲突检测，TC-CMD-003/004/005）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/cmd.h/.c` | 新增哨兵 `YAMD_CMD_COUNT`；新增 `yamd_cmd_name`/`yamd_cmd_from_name`：每个命令的稳定 kebab-case 名（`save`、`heading-1`、`toggle-dark`…），作为 `keybindings.jsonc` 的键，未知 id/名字返回 NULL / `YAMD_CMD_NONE`。 |
+| `service/keymap.h/.c`（新增） | 自带修饰键与按键枚举（与 CUI 解耦）；`yamd_keymap` 保存每命令绑定 + `known`/`overridden` 标志；`yamd_keymap_init` 安装与 docs/03 §3.8.1/3.8.2 一致的默认表（37 个默认绑定，含平台差异：macOS Cmd+T / Cmd+Option+T / Cmd+Ctrl+I / Control+Shift+`），Redo 额外保留 Ctrl+Y 别名，用户改绑后别名失效；`yamd_keymap_parse_combo` 解析大小写不敏感修饰键（Ctrl/Primary/Cmd/Mod → Primary；Control 真实 Control；Alt/Option/Opt；Shift；Win/Super/Meta）与按键名、支持 `Ctrl + Shift + K` 空白、空串清除、无修饰键只允许 F1–F12、拒绝缺键/未知键/多键/键后修饰符；`yamd_keymap_format_combo` 输出 `Ctrl+Alt+Shift+K` 规范形式（空绑定输出空串）；`yamd_keymap_load_text` 解析 JSONC 对象（注释、尾逗号、字符串转义、null/`""` 清除、未知命令/非法组合/非字符串值忽略），失败原子回滚；`yamd_keymap_load_file` 缺失保持现状返回 1、坏文件返回 0；`yamd_keymap_save_file` 只写出 overridden 行（清除写成 `""`）、转义反斜杠/引号、临时文件+删除替换；`yamd_keymap_path_from_config` 派生同目录 `keybindings.jsonc`；`yamd_keymap_binding/is_known/set`、`command_hotkeys`（含别名）、`has_hotkey`、`lookup`（按命令 id 顺序，冲突取首个）、`conflict_partner`/`conflict_count`（互报对方）、`default_binding`。 |
+| `shell/shell.h/.c` | 移除静态 `k_shortcuts` 表；新增 CUI 键/修饰键与 keymap 的双向转换（`PRIMARY`/`CTRL`/`ALT`/`SHIFT`/`SUPER` 平台映射）；`shell_wants_key` 用 `yamd_keymap_has_hotkey` 判断加速键并留给 CUI，`take_shortcut` 遍历命令绑定与别名用 `cui_shortcut` 匹配；菜单标签按活动绑定格式化（`cmd_shortcut_label/show`，`yamd_shell_set_keymap` 重算；未绑定命令不显示标签，无默认命令仍回退命令表标签）；Preferences 新增第 9 个标签页 `Shortcuts`：滚动区列出命令表全部命令，每行 `cui_shortcut_recorder`（id `shortcut-<name>`）录制/清除，实时更新 `preferences_keymap`，冲突行标注 `Conflicts with <label>` 并计数 `preferences_conflicts`。 |
+| `shell/app.c` | `yamd_app_start_mode` 读取同目录 `keybindings.jsonc`（缺失/坏文件回退默认）并 `yamd_shell_set_keymap` 安装；`YAMD_CMD_PREFERENCES` 打开时复制当前 keymap 为工作副本；`app_preferences_apply` 保存设置后写 `keybindings.jsonc`（失败提示 `cannot write <path>` 并拒绝提交），再安装工作副本使改绑立即生效；Close/Esc 不触碰 live keymap。 |
+| `tests/suite_settings.c` | 新增 TC-CMD-004（**366 断言**）：命令名全表唯一与往返、组合键解析/格式化（大小写/空白/标点/反斜杠/F 键/Control/Option/清除/非法输入/短缓冲）、默认表查询与别名、JSONC 覆盖（注释/尾逗号/null/空串/未知命令/非法组合/错误类型/无默认命令改绑）、冲突三命令互报与解析、坏文本与非法值、原子性、缺失/坏文件、保存只写覆盖行/清除/转义/回读、路径派生。TC-CMD-003（**100 断言**）：真实 app 加载 keybindings.jsonc 改绑与清除、旧键与新键真实加速键、Redo 别名失效、菜单标签刷新、Preferences Shortcuts 页控件与录制、Close/Esc 丢弃、冲突标注与解决、Save 持久化全部覆盖并立即生效、Backspace 清除、重开回填、坏文件回退默认。TC-CMD-005（**389 断言**）：全部默认键位格式/解析/查找往返、文档化具体默认（Save/Bold/New/Redo/Heading 6/Code Block/Table Delete Row/Table Move Row Down）、36+ 个默认绑定逐个经真实窗口加速键返回对应命令、无默认 F8/F9 不触发。 |
+| `tools/mutate/mutate88.py`（新增） | **55 条变异**：命令名映射；默认表键位/修饰键/重复/查询；解析大小写/Option/裸键/空串/多键/键后修饰/Control 语义；格式化分隔符/Alt/空绑定/缓冲上限；加载 null 清除/命令名/未知值类型/尾随垃圾/逗号/缺失文件/坏文件；保存写默认/跳过清除/反斜杠转义/覆盖替换；路径派生；known/overridden 标志、Redo 别名、查找顺序、冲突自查/计数；shell 加速键匹配/修饰键转换/按键映射/标签显隐与刷新/捕获过滤；Shortcuts 页录制/id/截断/冲突标注/页面构建；app 启动加载/安装/打开副本/保存文件/即时应用。预期全部由 TC-CMD-003/004/005 断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-CMD-003（新增） | 100 | 文件与偏好页改绑/清除、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、冲突标注与解决、坏文件回退默认。 |
+| TC-CMD-004（新增） | 366 | keymap 解析/格式化/默认表/JSONC 原子加载/保存回读/冲突检测/路径派生。 |
+| TC-CMD-005（新增） | 389 | 默认键位映射与文档化具体默认，全部默认组合经真实窗口加速键逐个触发。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **289 例 / 21741 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **289 例 / 21741 断言** 0 失败；ASan 全量 **289 例 / 21741 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate88.py` **55/55 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **键位表达**：`+` 本身不能作为按键（组合键分隔符）；组合键解析与格式化以 `Ctrl` 表示平台主修饰键（macOS 上为 Cmd），真实 Control 用 `Control` 记法（`format_combo` 在 macOS 将 `YAMD_HOTKEY_MOD_CTRL` 输出为 `Control`）；不校验与 CUI 保留键（F10 菜单栏、Alt 助记键、Ctrl+W/Tab/PageUp/PageDown 标签栏）的冲突，绑定这些组合不会生效。
+- **冲突策略**：重复组合保留两个绑定并在 Shortcuts 页互报，分发取命令 id 最小者；没有自动解绑或替换提示。
+- **键位文件**：只写回被用户改过的行（`""` 表示清除），不保留用户手写的注释与排版；未知命令名/非法组合静默忽略不回显错误；`keybindings.jsonc` 与 `config.jsonc` 分开保存，不存在版本号/迁移。
+- **Shortcuts 页**：滚动区固定 360 点高，命令按命令表顺序列出（非分类/搜索）；录制后立即写入工作副本，没有逐命令重置默认按钮；关闭对话框丢弃未保存录制依赖 app 通过 `preferences_keymap` 复制实现。
+- **启动/热更新**：键位文件只在启动与 Preferences Save 读取，外部编辑不会热更新（下次启动生效）；`Preferences` 第 9 个标签页超出 FR-PREF-001 八个分区之外的独立入口（按 docs/03 §3.8.4 快捷键页）。

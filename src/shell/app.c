@@ -9,6 +9,7 @@
 #include "service/image.h"
 #include "service/image_manage.h"
 #include "service/ipic.h"
+#include "service/keymap.h"
 #include "service/process.h"
 #include "service/session.h"
 #include "service/task.h"
@@ -1215,6 +1216,18 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
 
     (void)yamd_app_load_fonts(app);
     if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
+    /* Key bindings live in keybindings.jsonc beside config.jsonc; a missing or
+     * malformed file leaves the built-in defaults in place (FR-CMD-002). */
+    {
+        yamd_keymap km;
+        yamd_keymap_init(&km);
+        if (app->settings_path[0]) {
+            char kb_path[1120];
+            if (yamd_keymap_path_from_config(app->settings_path, kb_path, sizeof kb_path))
+                (void)yamd_keymap_load_file(&km, kb_path);
+        }
+        yamd_shell_set_keymap(&app->shell, &km);
+    }
     app_apply_image_settings(app);
     app_apply_display_settings(app);
     app_refresh_dirs(app);
@@ -1677,6 +1690,15 @@ static int app_preferences_apply(yamd_app *app) {
         snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
         return 0;
     }
+    if (app->settings_path[0]) {
+        char kb_path[1120];
+        if (yamd_keymap_path_from_config(app->settings_path, kb_path, sizeof kb_path) &&
+            !yamd_keymap_save_file(&sh->preferences_keymap, kb_path)) {
+            snprintf(app->message, sizeof app->message, "cannot write %.230s", kb_path);
+            return 0;
+        }
+    }
+    yamd_shell_set_keymap(sh, &sh->preferences_keymap);
     autosave_changed = next.auto_save_interval != app->settings.auto_save_interval;
     app->settings = next;
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
@@ -4175,6 +4197,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 0;
         app->shell.preferences_page = YAMD_PREF_PAGE_GENERAL;
         app->shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+        app->shell.preferences_keymap = app->shell.keymap;
         app->shell.preferences_restore_session = app->settings.restore_session != 0;
         app->shell.preferences_dark = app->shell.dark != 0;
         app->shell.preferences_font_size = (double)app->settings.font_size;

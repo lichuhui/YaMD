@@ -112,6 +112,220 @@ static void paint_caret(void *user, yamd_canvas *canvas, double scale, double or
     yamd_canvas_fill(canvas, x * scale, (y - origin_y) * scale, 2.0 * scale, h * scale, ink);
 }
 
+/* ---- keymap adapter (FR-CMD-002): CUI's keys/mods <-> service/keymap ---- */
+
+static yamd_hotkey_key shell_hotkey_key_from_cui(cui_key key) {
+    switch (key) {
+    case CUI_KEY_TAB: return YAMD_HOTKEY_KEY_TAB;
+    case CUI_KEY_ENTER: return YAMD_HOTKEY_KEY_ENTER;
+    case CUI_KEY_ESCAPE: return YAMD_HOTKEY_KEY_ESCAPE;
+    case CUI_KEY_BACKSPACE: return YAMD_HOTKEY_KEY_BACKSPACE;
+    case CUI_KEY_DELETE: return YAMD_HOTKEY_KEY_DELETE;
+    case CUI_KEY_SPACE: return YAMD_HOTKEY_KEY_SPACE;
+    case CUI_KEY_LEFT: return YAMD_HOTKEY_KEY_LEFT;
+    case CUI_KEY_RIGHT: return YAMD_HOTKEY_KEY_RIGHT;
+    case CUI_KEY_UP: return YAMD_HOTKEY_KEY_UP;
+    case CUI_KEY_DOWN: return YAMD_HOTKEY_KEY_DOWN;
+    case CUI_KEY_HOME: return YAMD_HOTKEY_KEY_HOME;
+    case CUI_KEY_END: return YAMD_HOTKEY_KEY_END;
+    case CUI_KEY_PAGE_UP: return YAMD_HOTKEY_KEY_PAGE_UP;
+    case CUI_KEY_PAGE_DOWN: return YAMD_HOTKEY_KEY_PAGE_DOWN;
+    case CUI_KEY_A: return YAMD_HOTKEY_KEY_A;
+    case CUI_KEY_B: return YAMD_HOTKEY_KEY_B;
+    case CUI_KEY_C: return YAMD_HOTKEY_KEY_C;
+    case CUI_KEY_D: return YAMD_HOTKEY_KEY_D;
+    case CUI_KEY_E: return YAMD_HOTKEY_KEY_E;
+    case CUI_KEY_F: return YAMD_HOTKEY_KEY_F;
+    case CUI_KEY_G: return YAMD_HOTKEY_KEY_G;
+    case CUI_KEY_H: return YAMD_HOTKEY_KEY_H;
+    case CUI_KEY_I: return YAMD_HOTKEY_KEY_I;
+    case CUI_KEY_J: return YAMD_HOTKEY_KEY_J;
+    case CUI_KEY_K: return YAMD_HOTKEY_KEY_K;
+    case CUI_KEY_L: return YAMD_HOTKEY_KEY_L;
+    case CUI_KEY_M: return YAMD_HOTKEY_KEY_M;
+    case CUI_KEY_N: return YAMD_HOTKEY_KEY_N;
+    case CUI_KEY_O: return YAMD_HOTKEY_KEY_O;
+    case CUI_KEY_P: return YAMD_HOTKEY_KEY_P;
+    case CUI_KEY_Q: return YAMD_HOTKEY_KEY_Q;
+    case CUI_KEY_R: return YAMD_HOTKEY_KEY_R;
+    case CUI_KEY_S: return YAMD_HOTKEY_KEY_S;
+    case CUI_KEY_T: return YAMD_HOTKEY_KEY_T;
+    case CUI_KEY_U: return YAMD_HOTKEY_KEY_U;
+    case CUI_KEY_V: return YAMD_HOTKEY_KEY_V;
+    case CUI_KEY_W: return YAMD_HOTKEY_KEY_W;
+    case CUI_KEY_X: return YAMD_HOTKEY_KEY_X;
+    case CUI_KEY_Y: return YAMD_HOTKEY_KEY_Y;
+    case CUI_KEY_Z: return YAMD_HOTKEY_KEY_Z;
+    case CUI_KEY_0: return YAMD_HOTKEY_KEY_0;
+    case CUI_KEY_1: return YAMD_HOTKEY_KEY_1;
+    case CUI_KEY_2: return YAMD_HOTKEY_KEY_2;
+    case CUI_KEY_3: return YAMD_HOTKEY_KEY_3;
+    case CUI_KEY_4: return YAMD_HOTKEY_KEY_4;
+    case CUI_KEY_5: return YAMD_HOTKEY_KEY_5;
+    case CUI_KEY_6: return YAMD_HOTKEY_KEY_6;
+    case CUI_KEY_7: return YAMD_HOTKEY_KEY_7;
+    case CUI_KEY_8: return YAMD_HOTKEY_KEY_8;
+    case CUI_KEY_9: return YAMD_HOTKEY_KEY_9;
+    case CUI_KEY_MINUS: return YAMD_HOTKEY_KEY_MINUS;
+    case CUI_KEY_EQUAL: return YAMD_HOTKEY_KEY_EQUAL;
+    case CUI_KEY_COMMA: return YAMD_HOTKEY_KEY_COMMA;
+    case CUI_KEY_PERIOD: return YAMD_HOTKEY_KEY_PERIOD;
+    case CUI_KEY_SLASH: return YAMD_HOTKEY_KEY_SLASH;
+    case CUI_KEY_F1: return YAMD_HOTKEY_KEY_F1;
+    case CUI_KEY_F2: return YAMD_HOTKEY_KEY_F2;
+    case CUI_KEY_F3: return YAMD_HOTKEY_KEY_F3;
+    case CUI_KEY_F4: return YAMD_HOTKEY_KEY_F4;
+    case CUI_KEY_F5: return YAMD_HOTKEY_KEY_F5;
+    case CUI_KEY_F6: return YAMD_HOTKEY_KEY_F6;
+    case CUI_KEY_F7: return YAMD_HOTKEY_KEY_F7;
+    case CUI_KEY_F8: return YAMD_HOTKEY_KEY_F8;
+    case CUI_KEY_F9: return YAMD_HOTKEY_KEY_F9;
+    case CUI_KEY_F10: return YAMD_HOTKEY_KEY_F10;
+    case CUI_KEY_F11: return YAMD_HOTKEY_KEY_F11;
+    case CUI_KEY_F12: return YAMD_HOTKEY_KEY_F12;
+    case CUI_KEY_LEFT_BRACKET: return YAMD_HOTKEY_KEY_LEFT_BRACKET;
+    case CUI_KEY_RIGHT_BRACKET: return YAMD_HOTKEY_KEY_RIGHT_BRACKET;
+    case CUI_KEY_SEMICOLON: return YAMD_HOTKEY_KEY_SEMICOLON;
+    case CUI_KEY_APOSTROPHE: return YAMD_HOTKEY_KEY_APOSTROPHE;
+    case CUI_KEY_BACKSLASH: return YAMD_HOTKEY_KEY_BACKSLASH;
+    case CUI_KEY_GRAVE: return YAMD_HOTKEY_KEY_GRAVE;
+    default: return YAMD_HOTKEY_KEY_NONE;
+    }
+}
+
+static cui_key shell_cui_key_from_hotkey(yamd_hotkey_key key) {
+    switch (key) {
+    case YAMD_HOTKEY_KEY_TAB: return CUI_KEY_TAB;
+    case YAMD_HOTKEY_KEY_ENTER: return CUI_KEY_ENTER;
+    case YAMD_HOTKEY_KEY_ESCAPE: return CUI_KEY_ESCAPE;
+    case YAMD_HOTKEY_KEY_BACKSPACE: return CUI_KEY_BACKSPACE;
+    case YAMD_HOTKEY_KEY_DELETE: return CUI_KEY_DELETE;
+    case YAMD_HOTKEY_KEY_SPACE: return CUI_KEY_SPACE;
+    case YAMD_HOTKEY_KEY_LEFT: return CUI_KEY_LEFT;
+    case YAMD_HOTKEY_KEY_RIGHT: return CUI_KEY_RIGHT;
+    case YAMD_HOTKEY_KEY_UP: return CUI_KEY_UP;
+    case YAMD_HOTKEY_KEY_DOWN: return CUI_KEY_DOWN;
+    case YAMD_HOTKEY_KEY_HOME: return CUI_KEY_HOME;
+    case YAMD_HOTKEY_KEY_END: return CUI_KEY_END;
+    case YAMD_HOTKEY_KEY_PAGE_UP: return CUI_KEY_PAGE_UP;
+    case YAMD_HOTKEY_KEY_PAGE_DOWN: return CUI_KEY_PAGE_DOWN;
+    case YAMD_HOTKEY_KEY_A: return CUI_KEY_A;
+    case YAMD_HOTKEY_KEY_B: return CUI_KEY_B;
+    case YAMD_HOTKEY_KEY_C: return CUI_KEY_C;
+    case YAMD_HOTKEY_KEY_D: return CUI_KEY_D;
+    case YAMD_HOTKEY_KEY_E: return CUI_KEY_E;
+    case YAMD_HOTKEY_KEY_F: return CUI_KEY_F;
+    case YAMD_HOTKEY_KEY_G: return CUI_KEY_G;
+    case YAMD_HOTKEY_KEY_H: return CUI_KEY_H;
+    case YAMD_HOTKEY_KEY_I: return CUI_KEY_I;
+    case YAMD_HOTKEY_KEY_J: return CUI_KEY_J;
+    case YAMD_HOTKEY_KEY_K: return CUI_KEY_K;
+    case YAMD_HOTKEY_KEY_L: return CUI_KEY_L;
+    case YAMD_HOTKEY_KEY_M: return CUI_KEY_M;
+    case YAMD_HOTKEY_KEY_N: return CUI_KEY_N;
+    case YAMD_HOTKEY_KEY_O: return CUI_KEY_O;
+    case YAMD_HOTKEY_KEY_P: return CUI_KEY_P;
+    case YAMD_HOTKEY_KEY_Q: return CUI_KEY_Q;
+    case YAMD_HOTKEY_KEY_R: return CUI_KEY_R;
+    case YAMD_HOTKEY_KEY_S: return CUI_KEY_S;
+    case YAMD_HOTKEY_KEY_T: return CUI_KEY_T;
+    case YAMD_HOTKEY_KEY_U: return CUI_KEY_U;
+    case YAMD_HOTKEY_KEY_V: return CUI_KEY_V;
+    case YAMD_HOTKEY_KEY_W: return CUI_KEY_W;
+    case YAMD_HOTKEY_KEY_X: return CUI_KEY_X;
+    case YAMD_HOTKEY_KEY_Y: return CUI_KEY_Y;
+    case YAMD_HOTKEY_KEY_Z: return CUI_KEY_Z;
+    case YAMD_HOTKEY_KEY_0: return CUI_KEY_0;
+    case YAMD_HOTKEY_KEY_1: return CUI_KEY_1;
+    case YAMD_HOTKEY_KEY_2: return CUI_KEY_2;
+    case YAMD_HOTKEY_KEY_3: return CUI_KEY_3;
+    case YAMD_HOTKEY_KEY_4: return CUI_KEY_4;
+    case YAMD_HOTKEY_KEY_5: return CUI_KEY_5;
+    case YAMD_HOTKEY_KEY_6: return CUI_KEY_6;
+    case YAMD_HOTKEY_KEY_7: return CUI_KEY_7;
+    case YAMD_HOTKEY_KEY_8: return CUI_KEY_8;
+    case YAMD_HOTKEY_KEY_9: return CUI_KEY_9;
+    case YAMD_HOTKEY_KEY_MINUS: return CUI_KEY_MINUS;
+    case YAMD_HOTKEY_KEY_EQUAL: return CUI_KEY_EQUAL;
+    case YAMD_HOTKEY_KEY_COMMA: return CUI_KEY_COMMA;
+    case YAMD_HOTKEY_KEY_PERIOD: return CUI_KEY_PERIOD;
+    case YAMD_HOTKEY_KEY_SLASH: return CUI_KEY_SLASH;
+    case YAMD_HOTKEY_KEY_F1: return CUI_KEY_F1;
+    case YAMD_HOTKEY_KEY_F2: return CUI_KEY_F2;
+    case YAMD_HOTKEY_KEY_F3: return CUI_KEY_F3;
+    case YAMD_HOTKEY_KEY_F4: return CUI_KEY_F4;
+    case YAMD_HOTKEY_KEY_F5: return CUI_KEY_F5;
+    case YAMD_HOTKEY_KEY_F6: return CUI_KEY_F6;
+    case YAMD_HOTKEY_KEY_F7: return CUI_KEY_F7;
+    case YAMD_HOTKEY_KEY_F8: return CUI_KEY_F8;
+    case YAMD_HOTKEY_KEY_F9: return CUI_KEY_F9;
+    case YAMD_HOTKEY_KEY_F10: return CUI_KEY_F10;
+    case YAMD_HOTKEY_KEY_F11: return CUI_KEY_F11;
+    case YAMD_HOTKEY_KEY_F12: return CUI_KEY_F12;
+    case YAMD_HOTKEY_KEY_LEFT_BRACKET: return CUI_KEY_LEFT_BRACKET;
+    case YAMD_HOTKEY_KEY_RIGHT_BRACKET: return CUI_KEY_RIGHT_BRACKET;
+    case YAMD_HOTKEY_KEY_SEMICOLON: return CUI_KEY_SEMICOLON;
+    case YAMD_HOTKEY_KEY_APOSTROPHE: return CUI_KEY_APOSTROPHE;
+    case YAMD_HOTKEY_KEY_BACKSLASH: return CUI_KEY_BACKSLASH;
+    case YAMD_HOTKEY_KEY_GRAVE: return CUI_KEY_GRAVE;
+    default: return CUI_KEY_NONE;
+    }
+}
+
+static int shell_hotkey_mods_from_cui(int mods) {
+    int out = 0;
+    if (mods & CUI_MOD_SHIFT) out |= YAMD_HOTKEY_MOD_SHIFT;
+    if (mods & CUI_MOD_ALT) out |= YAMD_HOTKEY_MOD_ALT;
+#if defined(__APPLE__)
+    if (mods & CUI_MOD_PRIMARY) out |= YAMD_HOTKEY_MOD_PRIMARY;
+    if (mods & CUI_MOD_CTRL) out |= YAMD_HOTKEY_MOD_CTRL;
+#else
+    if (mods & CUI_MOD_PRIMARY) out |= YAMD_HOTKEY_MOD_PRIMARY;
+    if (mods & CUI_MOD_SUPER) out |= YAMD_HOTKEY_MOD_SUPER;
+#endif
+    return out;
+}
+
+static int shell_cui_mods_from_hotkey(int mods) {
+    int out = 0;
+    if (mods & YAMD_HOTKEY_MOD_SHIFT) out |= CUI_MOD_SHIFT;
+    if (mods & YAMD_HOTKEY_MOD_ALT) out |= CUI_MOD_ALT;
+#if defined(__APPLE__)
+    if (mods & YAMD_HOTKEY_MOD_PRIMARY) out |= CUI_MOD_PRIMARY;
+    if (mods & YAMD_HOTKEY_MOD_CTRL) out |= CUI_MOD_CTRL;
+    if (mods & YAMD_HOTKEY_MOD_SUPER) out |= CUI_MOD_SUPER;
+#else
+    if (mods & (YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_CTRL)) out |= CUI_MOD_PRIMARY;
+    if (mods & YAMD_HOTKEY_MOD_SUPER) out |= CUI_MOD_SUPER;
+#endif
+    return out;
+}
+
+static void shell_refresh_shortcut_labels(yamd_shell *shell) {
+    int cmd;
+    for (cmd = 0; cmd < (int)YAMD_CMD_COUNT; cmd++) {
+        yamd_hotkey hk;
+        shell->cmd_shortcut_show[cmd] = 0;
+        shell->cmd_shortcut_label[cmd][0] = '\0';
+        if (!yamd_keymap_is_known(&shell->keymap, (yamd_command)cmd)) continue;
+        hk = yamd_keymap_binding(&shell->keymap, (yamd_command)cmd);
+        if (hk.key == YAMD_HOTKEY_KEY_NONE) continue;
+        if (yamd_keymap_format_combo(hk, shell->cmd_shortcut_label[cmd],
+                                     sizeof shell->cmd_shortcut_label[cmd]))
+            shell->cmd_shortcut_show[cmd] = 1;
+    }
+}
+
+void yamd_shell_set_keymap(yamd_shell *shell, const yamd_keymap *keymap) {
+    if (!shell || !keymap) return;
+    shell->keymap = *keymap;
+    shell_refresh_shortcut_labels(shell);
+}
+
+const yamd_keymap *yamd_shell_keymap(const yamd_shell *shell) {
+    return shell ? &shell->keymap : NULL;
+}
+
 void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
     shell->tab_select_request = -1;
@@ -128,6 +342,9 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->quick_open_selected = 0;
     shell->code_ui_block = -1;
     shell->code_ctrl_block = -1;
+    yamd_keymap_init(&shell->keymap);
+    shell->preferences_keymap = shell->keymap;
+    shell_refresh_shortcut_labels(shell);
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
     /* The rendered view is what the window opens on: a document, not its
@@ -155,86 +372,13 @@ void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts
     yamd_doc_view_set_fonts(&shell->view, fonts);
 }
 
-/* The window's accelerators, keyed by the key the window system named and the
- * modifiers that make it. CUI's `.shortcut` on a menu item is a *label* -
- * nothing reads it for a binding - so a window that wants Ctrl+S to save has to
- * look for the key itself, and this table is that look-up. The menu prints the
- * same label beside the same command, which is as much as one table can keep in
- * step without generating the other.
- *
- * Only commands that exist are listed: a shortcut for a greyed-out item would
- * either do nothing (a lie) or report "arrives in a later milestone" (worse).
- * The modifier is always the primary one (Ctrl here, Command on the Mac), which
- * is why there is no field for it - a table that spelled it on every row would
- * have three chances to disagree with itself. */
-static const struct {
-    int mods;
-    cui_key key;
-    yamd_shell_command command;
-} k_shortcuts[] = {
-    { CUI_MOD_PRIMARY, CUI_KEY_S, YAMD_CMD_SAVE },
-    { CUI_MOD_PRIMARY, CUI_KEY_N, YAMD_CMD_NEW },
-#if defined(__APPLE__)
-    { CUI_MOD_PRIMARY, CUI_KEY_T, YAMD_CMD_NEW_TAB },
-    { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T, YAMD_CMD_TABLE },
-#else
-    { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T, YAMD_CMD_NEW_TAB },
-    { CUI_MOD_PRIMARY, CUI_KEY_T, YAMD_CMD_TABLE },
-#endif
-    { CUI_MOD_PRIMARY, CUI_KEY_O, YAMD_CMD_OPEN },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_S, YAMD_CMD_SAVE_AS },
-    { CUI_MOD_PRIMARY, CUI_KEY_P, YAMD_CMD_QUICK_OPEN },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_T, YAMD_CMD_REOPEN_CLOSED },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_N, YAMD_CMD_NEW_WINDOW },
-    { CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_R, YAMD_CMD_READ_ONLY },
-    { CUI_MOD_PRIMARY, CUI_KEY_Z, YAMD_CMD_UNDO },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_Z, YAMD_CMD_REDO },
-    { CUI_MOD_PRIMARY, CUI_KEY_Y, YAMD_CMD_REDO },
-    { CUI_MOD_PRIMARY, CUI_KEY_SLASH, YAMD_CMD_SOURCE_MODE },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_L, YAMD_CMD_SIDEBAR_TOGGLE },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_1, YAMD_CMD_SIDEBAR_OUTLINE },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_2, YAMD_CMD_SIDEBAR_FILES },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_3, YAMD_CMD_SIDEBAR_TREE },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_F, YAMD_CMD_SIDEBAR_SEARCH },
-    { CUI_MOD_PRIMARY, CUI_KEY_C, YAMD_CMD_COPY },
-    { CUI_MOD_PRIMARY, CUI_KEY_X, YAMD_CMD_CUT },
-    { CUI_MOD_PRIMARY, CUI_KEY_V, YAMD_CMD_PASTE },
-    { CUI_MOD_PRIMARY, CUI_KEY_B, YAMD_CMD_BOLD },
-    { CUI_MOD_PRIMARY, CUI_KEY_I, YAMD_CMD_ITALIC },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_CODE },
-    { CUI_MOD_PRIMARY, CUI_KEY_K, YAMD_CMD_LINK },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_K, YAMD_CMD_CODE_BLOCK },
-#if defined(__APPLE__)
-    { CUI_MOD_PRIMARY | CUI_MOD_CTRL, CUI_KEY_I, YAMD_CMD_IMAGE },
-#else
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_I, YAMD_CMD_IMAGE },
-#endif
-#if defined(__APPLE__)
-    { CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_STRIKE },
-#else
-    { CUI_MOD_ALT | CUI_MOD_SHIFT, CUI_KEY_5, YAMD_CMD_STRIKE },
-#endif
-    { CUI_MOD_PRIMARY, CUI_KEY_COMMA, YAMD_CMD_PREFERENCES },
-    { CUI_MOD_PRIMARY, CUI_KEY_ENTER, YAMD_CMD_TABLE_INSERT_ROW },
-    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_BACKSPACE, YAMD_CMD_TABLE_DELETE_ROW },
-    { CUI_MOD_ALT, CUI_KEY_UP, YAMD_CMD_TABLE_MOVE_ROW_UP },
-    { CUI_MOD_ALT, CUI_KEY_DOWN, YAMD_CMD_TABLE_MOVE_ROW_DOWN },
-    { CUI_MOD_PRIMARY, CUI_KEY_0, YAMD_CMD_PARAGRAPH },
-    { CUI_MOD_PRIMARY, CUI_KEY_1, YAMD_CMD_HEADING_1 },
-    { CUI_MOD_PRIMARY, CUI_KEY_2, YAMD_CMD_HEADING_2 },
-    { CUI_MOD_PRIMARY, CUI_KEY_3, YAMD_CMD_HEADING_3 },
-    { CUI_MOD_PRIMARY, CUI_KEY_4, YAMD_CMD_HEADING_4 },
-    { CUI_MOD_PRIMARY, CUI_KEY_5, YAMD_CMD_HEADING_5 },
-    { CUI_MOD_PRIMARY, CUI_KEY_6, YAMD_CMD_HEADING_6 }
-};
-
 /* Is this key an accelerator? Asked by the capture before it takes a key: an
  * accelerator left to CUI is one `cui_key_pressed` reports, which is the only
- * way the frame below can see it. */
+ * way the frame below can see it. The bindings come from the shell's keymap
+ * (defaults in service/keymap.c, overrides from keybindings.jsonc). */
 static int shell_wants_key(void *user, const yamd_ui_event *ev) {
-    size_t i;
+    yamd_shell *shell = (yamd_shell *)user;
     int mods;
-    (void)user;
     if (!ev || ev->kind != YAMD_UI_EVENT_KEY) return 1;
     /* The menu bar's own keys are CUI's: F10 focuses it, and Alt is how a
      * mnemonic opens a menu. Leaving them with the canvas would put them in
@@ -255,20 +399,30 @@ static int shell_wants_key(void *user, const yamd_ui_event *ev) {
     if ((ev->raw == (int)CUI_KEY_PAGE_UP || ev->raw == (int)CUI_KEY_PAGE_DOWN) &&
         mods == CUI_MOD_CTRL)
         return 0;
-    for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
-        if (k_shortcuts[i].key == (cui_key)ev->raw && k_shortcuts[i].mods == mods) return 0;
+    if (shell) {
+        yamd_hotkey hk;
+        hk.mods = shell_hotkey_mods_from_cui(mods);
+        hk.key = shell_hotkey_key_from_cui((cui_key)ev->raw);
+        if (yamd_keymap_has_hotkey(&shell->keymap, hk)) return 0;
     }
     return 1;
 }
 
 /* The accelerator this frame, if any. The key is read from CUI's own state (the
  * capture left it there), so this is the same `cui_shortcut` a popup uses. */
-static yamd_shell_command take_shortcut(yamd_ui *ui) {
+static yamd_shell_command take_shortcut(yamd_ui *ui, const yamd_shell *shell) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
-    size_t i;
-    for (i = 0; i < sizeof k_shortcuts / sizeof k_shortcuts[0]; i++) {
-        if (cui_shortcut(ctx, k_shortcuts[i].mods, k_shortcuts[i].key))
-            return k_shortcuts[i].command;
+    int cmd;
+    if (!shell) return YAMD_CMD_NONE;
+    for (cmd = 1; cmd < (int)YAMD_CMD_COUNT; cmd++) {
+        yamd_hotkey list[2];
+        int n = yamd_keymap_command_hotkeys(&shell->keymap, (yamd_command)cmd, list), i;
+        for (i = 0; i < n; i++) {
+            cui_key key = shell_cui_key_from_hotkey(list[i].key);
+            if (key == CUI_KEY_NONE) continue;
+            if (cui_shortcut(ctx, shell_cui_mods_from_hotkey(list[i].mods), key))
+                return (yamd_shell_command)cmd;
+        }
     }
     return YAMD_CMD_NONE;
 }
@@ -317,11 +471,19 @@ static int cmd_checked(yamd_shell *shell, const yamd_doc *doc, const yamd_cmd_en
 /* One menu item from a command-table row. The item's label, shortcut text,
  * enabled state and check mark all come from the row; the caller chooses what
  * to do with the returned true. */
+static const char *shell_cmd_shortcut_text(yamd_shell *shell, const yamd_cmd_entry *entry) {
+    if (shell && yamd_keymap_is_known(&shell->keymap, entry->id)) {
+        int cmd = (int)entry->id;
+        return shell->cmd_shortcut_show[cmd] ? shell->cmd_shortcut_label[cmd] : NULL;
+    }
+    return entry->shortcut;
+}
+
 static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
                           const yamd_doc *doc, const yamd_cmd_entry *entry) {
     cui_menu_item_opts opts;
     memset(&opts, 0, sizeof opts);
-    opts.shortcut = entry->shortcut;
+    opts.shortcut = shell_cmd_shortcut_text(shell, entry);
     opts.disabled = cmd_disabled(ui, doc, entry) != 0;
     opts.checked = cmd_checked(shell, doc, entry) != 0;
     return cui_menu_item_ex(ctx, entry->label, &opts) ? 1 : 0;
@@ -2685,13 +2847,83 @@ static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
               "appear here when spell checking lands.");
 }
 
+/* Shortcuts page (FR-CMD-002, docs/03 §3.8.4): every command in the table
+ * with a key recorder; recording writes the working keymap directly, the
+ * other commands sharing a combination are marked below the row (TC-CMD-004)
+ * and Save persists and applies it. */
+static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
+    cui_scroll_opts so;
+    size_t i;
+    memset(&so, 0, sizeof so);
+    so.id = "shortcuts-scroll";
+    so.width = CUI_FILL;
+    so.height = CUI_PX(360);
+    so.gap = 4;
+    shell->preferences_conflicts = 0;
+    cui_scroll_begin(ctx, &so);
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+        yamd_command cmd = entry->id;
+        yamd_command partner;
+        yamd_hotkey hk = yamd_keymap_binding(&shell->preferences_keymap, cmd);
+        cui_key_combo combo;
+        cui_shortcut_recorder_opts ro;
+        char rid[80];
+        cui_box row;
+        const char *name = yamd_cmd_name(cmd);
+        combo.mods = shell_cui_mods_from_hotkey(hk.mods);
+        combo.key = shell_cui_key_from_hotkey(hk.key);
+        if (hk.key == YAMD_HOTKEY_KEY_NONE) {
+            combo.mods = 0;
+            combo.key = CUI_KEY_NONE;
+        }
+        memset(&row, 0, sizeof row);
+        row.dir = CUI_ROW;
+        row.width = CUI_FILL;
+        row.align = CUI_ALIGN_CENTER;
+        row.gap = 8;
+        cui_box_begin(ctx, &row);
+        cui_label(ctx, entry->label);
+        cui_spacer(ctx);
+        snprintf(rid, sizeof rid, "shortcut-%s", name ? name : "unknown");
+        memset(&ro, 0, sizeof ro);
+        ro.placeholder = "Click to record";
+        ro.width = CUI_PX(190);
+        if (cui_shortcut_recorder_ex(ctx, rid, &combo, &ro)) {
+            yamd_hotkey next;
+            next.mods = shell_hotkey_mods_from_cui(combo.mods);
+            next.key = shell_hotkey_key_from_cui(combo.key);
+            if (combo.key == CUI_KEY_NONE) {
+                next.mods = 0;
+                next.key = YAMD_HOTKEY_KEY_NONE;
+            }
+            yamd_keymap_set(&shell->preferences_keymap, cmd, next);
+        }
+        cui_box_end(ctx);
+        partner = yamd_keymap_conflict_partner(&shell->preferences_keymap, cmd);
+        if (partner != YAMD_CMD_NONE) {
+            const yamd_cmd_entry *pe = yamd_cmd_find(partner);
+            char note[256];
+            shell->preferences_conflicts++;
+            snprintf(note, sizeof note, "Conflicts with %s",
+                     pe && pe->label ? pe->label : "another command");
+            cui_muted(ctx, note);
+        }
+    }
+    cui_scroll_end(ctx);
+    cui_muted(ctx,
+              "Click a shortcut and press the new combination; Backspace clears it. "
+              "Save applies the bindings and writes keybindings.jsonc.");
+}
+
 /* Preferences dialog (File > Preferences..., Ctrl+,): the eight sections of
  * FR-PREF-001. The working fields are copied from yamd_settings when opened,
  * so Close/Esc discards edits; Save hands them to the app, which validates and
  * persists them in config.jsonc and applies them to the live window. */
 static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     static const char *const k_pages[YAMD_PREF_PAGE_COUNT] = {
-        "General", "Appearance", "Editor", "Markdown", "Files", "Image", "Export", "Spelling"
+        "General", "Appearance", "Editor", "Markdown", "Files", "Image", "Export",
+        "Spelling", "Shortcuts"
     };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -2747,6 +2979,7 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     case YAMD_PREF_PAGE_IMAGE: pref_page_image(shell, ctx, doc); break;
     case YAMD_PREF_PAGE_EXPORT: pref_page_export(shell, ctx); break;
     case YAMD_PREF_PAGE_SPELLING: pref_page_spelling(shell, ctx); break;
+    case YAMD_PREF_PAGE_SHORTCUTS: pref_page_shortcuts(shell, ctx); break;
     default: break;
     }
 
@@ -4060,7 +4293,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
                !shell->preferences_open) {
-        chosen = take_shortcut(ui);
+        chosen = take_shortcut(ui, shell);
     }
     return chosen;
 }

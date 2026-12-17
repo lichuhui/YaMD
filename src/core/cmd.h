@@ -85,7 +85,9 @@ typedef enum yamd_command {
     YAMD_CMD_TABLE_INSERT_COL,
     YAMD_CMD_TABLE_DELETE_COL,
     YAMD_CMD_TABLE_MOVE_ROW_UP,
-    YAMD_CMD_TABLE_MOVE_ROW_DOWN
+    YAMD_CMD_TABLE_MOVE_ROW_DOWN,
+    /* Sentinel: one past the last command, for tables indexed by command id. */
+    YAMD_CMD_COUNT
 } yamd_command;
 
 /* Kept as the name the shell and app sources already use. */
@@ -165,5 +167,12 @@ int yamd_cmd_in_context(const yamd_cmd_entry *entry, yamd_cmd_context ctx);
 /* Does this command change the document's text or write it? These are the rows
  * disabled while the document is read-only (FR-WYS-019, FR-FILE-010). */
 int yamd_cmd_modifies(yamd_command id);
+
+/* Stable kebab-case name of a command, used as the key in keybindings.jsonc
+ * (FR-CMD-002, docs/03 §3.8.4): "save", "heading-1", "toggle-dark". NULL for
+ * an unknown id. `yamd_cmd_from_name` is the exact reverse (NULL-safe, returns
+ * YAMD_CMD_NONE when no command has that name). */
+const char *yamd_cmd_name(yamd_command id);
+yamd_command yamd_cmd_from_name(const char *name);
 
 #endif /* YAMD_CORE_CMD_H */

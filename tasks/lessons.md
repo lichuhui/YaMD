@@ -928,3 +928,12 @@
 - **主题变量两遍收集**：先预扫全部 `:root`（后定义覆盖）再应用规则，避免规则位置影响变量值；测试在两条 `:root` 之间放规则以捕获"应用遍重新收集"。渐变取首个可解析颜色参数（跳过方向/角度参数）。选择器扩展时逐个断言令牌值并用精确应用计数抓住单条映射失效。
 - **主题热重载**：视图在 `set_theme` 同 kind 未标脏时比较三个级联文件的 mtime/size 印章；测试改文件长度触发。外部改文件无需 Preferences Save。
 - **变异等价与编译警告**：三引号 f-string 的 `term=1` 与三引号闭合在 token 流上等价（剩余引号合并为同色 STRING）；Ruby 续行不保状态被通用多行字符串兜住，需断言续行内 `#{...}` 为 TEXT；删除局部变量会触发 `/WX` 的 C4189/C4100，变异应保留引用但改变语义。
+
+## 第一百一十轮：自定义键位（keybindings.jsonc、Shortcuts 页与冲突检测）
+
+- **默认绑定表与分发/标签同源**：`shell` 旧静态 `k_shortcuts` 与命令表快捷键标签各写一份，改绑无法同步；把默认表搬进 `service/keymap`，菜单标签从活动绑定格式化刷新，未管理命令回退命令表标签。`known` 与 `overridden` 必须分开：前者控制查找/标签，后者控制写回，无默认命令改绑后才能被保存与分发。
+- **组合键修饰键模型**：`Primary` 表示平台主修饰（Ctrl/Cmd），`Control` 单独表示真实 Control（macOS 默认删除线/图片快捷键用到组合）；解析把 `Ctrl/Primary/Cmd/Mod` 归 Primary、`Control` 归 CTRL。无修饰键只允许 F1–F12；空串合法清除；`+` 不能作为按键。别名（Redo 的 Ctrl+Y）只在未覆盖时参与查找与冲突，改绑后旧键必须失效。
+- **格式化要测回读**：少写 `'+'` 分隔符会让所有保存/加载/冲突测试连锁失败；格式化与解析互为逆操作，测试对每个默认键位做 format→parse 往返。`format_combo` 的中间 `> cap` 检查被末尾 `cap` 检查覆盖，属于不可达分支，删掉并把变异改到末尾检查。
+- **偏好页滚动区测试**：高于滚动视口的行仍能取到 rect，但点击坐标不在对话框可见区，录制/切换不会发生；UI 测试只点击列表顶部可见行，或通过 `cui_scroll_to` 滚动。CUI 控件文字不进入 `yamd_ui_drew_text`（该接口只记录画布文本 run），界面状态断言用 shell 暴露的计数字段（如 `preferences_conflicts`）。
+- **保存文件跨平台替换**：Windows `rename` 不能覆盖已有文件，keybindings 保存与 settings 一样先 `remove(path)` 再 `rename(tmp, path)`；变异验证时删除 `remove(path)` 在第二次 Save 暴露。
+- **字面量长度与拷贝长度要对齐**：`memcpy(dst, "/keybindings.jsonc", 20)` 中字面量含终止符只有 19 字节，多拷 1 字节被 MSVC 测试放过、被 ASan 以 global-buffer-overflow 抓住；路径拼接改用 `static const char suffix[]` + `sizeof suffix`，容量检查同步用 `sizeof suffix`。验证不能只看 MSVC 全绿，ASan 必跑。

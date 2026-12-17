@@ -2991,3 +2991,19 @@ sanitizer + 两个 bench 任务）：
 - **主题 CSS 变量必须两遍扫描**：同一遍里按文档顺序更新变量会让写在 `:root` 之前的规则读到旧值；先 `collect_only` 预扫全部 `:root`（后定义覆盖），应用遍忽略 `:root`。测试在两条 `:root` 之间放一条规则才能让"应用遍再次收集"的变异变红。
 - **主题热重载用 mtime+size 印章**：shell 每帧调用 `set_theme`，同 kind 且未标脏时先比对三个级联文件的 `_stat64`/`stat` 印章，变了才重载——既避免每帧读盘，又能感知外部编辑；测试写不同长度内容确保印章变化。
 - **变异陷阱**：三引号 f-string 用 `term=1` 闭合在 token 模型中与正确实现等价（剩余两个引号合并成同一 STRING 跨度），改为"三引号被记成单行"；`st->fstring = 3` 改成 0 仍被通用多行字符串分支兜住，需要补"续行内 `#{name}` 为 TEXT"的断言；删除变量/参数导致 `C4189/C4100` 的变异算编译失败，改为保留使用但改变语义（如 `(unsigned)ok * 0u`、`dark_name ? light_name : ""`）。
+
+## 第一百一十轮：自定义键位（keybindings.jsonc、Shortcuts 页与冲突检测，TC-CMD-003/004/005）
+
+- [x] 1. `core/cmd`：新增 `YAMD_CMD_COUNT` 与命令稳定 kebab-case 名 `yamd_cmd_name`/`yamd_cmd_from_name`。
+- [x] 2. `service/keymap`（新增）：默认键位表（含平台差异与 Redo Ctrl+Y 别名）、组合键解析/格式化、JSONC 原子加载、只保存覆盖行并转义、`<配置目录>/keybindings.jsonc` 派生、`known/overridden` 标志、查询/查找/冲突互报。
+- [x] 3. `shell`：加速键分发与 `shell_wants_key` 过滤改由 keymap 驱动；菜单标签按活动绑定刷新；Preferences 新增 Shortcuts 页（滚动列出全部命令、录制/清除、冲突标注、工作副本）。
+- [x] 4. `app`：启动加载 `keybindings.jsonc` 并安装；Preferences 打开复制工作副本，Save 写回并立即安装，Close/Esc 丢弃。
+- [x] 5. 测试：新增 TC-CMD-003（100 断言）、TC-CMD-004（366 断言）、TC-CMD-005（389 断言）；`mutate88.py` 55 条全部捕获。
+- [x] 6. 验证：MSVC/Clang/ASan 全量 289 例 / 21741 断言 0 失败；更新文档/记忆并提交。
+
+### 回顾（第一百一十轮）
+
+- **默认表、菜单标签、分发必须同源**：过去 `k_shortcuts` 与命令表 `.shortcut` 是两份，改绑不同步；本轮把默认绑定搬进 keymap，菜单标签也按 keymap 重算（未覆盖的 `Find` 等仍回退命令表标签），改绑后旧键失效、新键与标签同时更新。
+- **别名与覆盖语义**：Redo 默认有 Ctrl+Shift+Z 与 Ctrl+Y 两个组合；改绑后旧别名必须一起失效，因此别名只在 `!overridden` 时参与 `command_hotkeys`/`lookup`/冲突检测；`known` 与 `overridden` 分开记录，无默认绑定的命令（如 toggle-dark）通过文件改绑也能被查找并写回。
+- **组合键格式化的分隔符与缓冲**：第一版格式化在修饰键后直接拼按键名得到 `Ctrl+ShiftK`，导致保存/回读/冲突全错；`if (first) '+'` 与 `!first` 语义相反是经典笔误。缓冲检查里中间 `> cap` 分支被末尾检查覆盖（不可达），已删除并把变异改到末尾 `cap` 检查。
+- **测试控件必须在滚动区可见**：Shortcuts 页行数多，超过 360 点高的行 `pref_rect` 仍有矩形但点击落在别处，录制测试全静默不生效；改测表头附近可见的 New/Open 行，并把冲突标注通过 `preferences_conflicts` 字段断言（CUI 控件文字不进 `yamd_ui_drew_text` 的文档文本 run）。

@@ -5,6 +5,7 @@
 #include "core/edit_rules.h"
 #include "core/md.h"
 #include "service/image.h"
+#include "service/keymap.h"
 #include "service/settings.h"
 #include "shell/app.h"
 
@@ -900,6 +901,674 @@ static void case_pref_dialog_pages(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- Custom keybinding tests (TC-CMD-003/004/005, FR-CMD-002) ----------- */
+
+static cui_key settings_cui_key_from_hotkey(yamd_hotkey_key key) {
+    /* service/keymap's key enum mirrors CUI's order deliberately (the shell
+     * adapter has an explicit switch; tests may use the ordinal directly). */
+    return (cui_key)(int)key;
+}
+
+static int settings_cui_mods_from_hotkey(int mods) {
+    int out = 0;
+    if (mods & YAMD_HOTKEY_MOD_SHIFT) out |= CUI_MOD_SHIFT;
+    if (mods & YAMD_HOTKEY_MOD_ALT) out |= CUI_MOD_ALT;
+#if defined(__APPLE__)
+    if (mods & YAMD_HOTKEY_MOD_PRIMARY) out |= CUI_MOD_PRIMARY;
+    if (mods & YAMD_HOTKEY_MOD_CTRL) out |= CUI_MOD_CTRL;
+    if (mods & YAMD_HOTKEY_MOD_SUPER) out |= CUI_MOD_SUPER;
+#else
+    if (mods & (YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_CTRL)) out |= CUI_MOD_PRIMARY;
+    if (mods & YAMD_HOTKEY_MOD_SUPER) out |= CUI_MOD_SUPER;
+#endif
+    return out;
+}
+
+/* Sends a real accelerator through CUI's input path and returns the command
+ * the frame reported; the key is released afterwards. */
+static yamd_shell_command key_cmd(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_shell_command cmd;
+    cui_input_key(ctx, key, true, mods);
+    cmd = pref_frame(app, ui);
+    cui_input_key(ctx, key, false, mods);
+    pref_frame(app, ui);
+    return cmd;
+}
+
+static void pref_record_combo(yamd_app *app, yamd_ui *ui, const char *id_str, cui_key key,
+                              int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    pref_click(app, ui, id_str);
+    cui_input_key(ctx, key, true, mods);
+    pref_frame(app, ui);
+    cui_input_key(ctx, key, false, mods);
+    pref_frame(app, ui);
+}
+
+/* TC-CMD-004: keybinding parsing, defaults, override loading, conflict
+ * detection, persistence and malformed-input safety (FR-CMD-002, docs/03
+ * §3.8.4). */
+static void case_keymap_conflicts(void) {
+    char dir[1024], cfg[1100], kb[1100], kb2[1100], text[2048], sub[600];
+    yamd_keymap km, fresh;
+    yamd_hotkey hk, def, list[2];
+    const char *combo;
+    int i, cmd;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(kb, sizeof kb, "%s/keybindings.jsonc", dir);
+    snprintf(kb2, sizeof kb2, "%s/other.jsonc", dir);
+
+    /* Every command in the table has a unique kebab-case name that maps back. */
+    for (i = 0; i < (int)yamd_cmd_table_count; i++) {
+        const char *name = yamd_cmd_name(yamd_cmd_table[i].id);
+        YAMD_CHECK(name != NULL && name[0] != '\0');
+        if (name) {
+            YAMD_CHECK_STR(name, yamd_cmd_name(yamd_cmd_table[i].id));
+            YAMD_CHECK_INT(yamd_cmd_from_name(name), yamd_cmd_table[i].id);
+            YAMD_CHECK(strstr(name, " ") == NULL);
+        }
+    }
+    YAMD_CHECK_INT(yamd_cmd_from_name("no-such-command"), YAMD_CMD_NONE);
+    YAMD_CHECK(yamd_cmd_name(YAMD_CMD_NONE) == NULL);
+    YAMD_CHECK(yamd_cmd_name(YAMD_CMD_COUNT) == NULL);
+    YAMD_CHECK_INT(yamd_cmd_from_name("save"), YAMD_CMD_SAVE);
+    YAMD_CHECK_INT(yamd_cmd_from_name("heading-1"), YAMD_CMD_HEADING_1);
+    YAMD_CHECK_INT(yamd_cmd_from_name("table-move-row-down"), YAMD_CMD_TABLE_MOVE_ROW_DOWN);
+
+    /* Combination parsing and formatting. */
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+K", &hk), 1);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_SHIFT);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_K);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, sizeof text), 1);
+    YAMD_CHECK_STR(text, "Ctrl+Shift+K");
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("shift+ctrl+k", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, sizeof text), 1);
+    YAMD_CHECK_STR(text, "Ctrl+Shift+K");
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("  Ctrl + Alt + T  ", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, sizeof text), 1);
+    YAMD_CHECK_STR(text, "Ctrl+Alt+T");
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Alt+Shift+5", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_5);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+/", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_SLASH);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+`", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_GRAVE);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+\\", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_BACKSLASH);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, sizeof text), 1);
+    YAMD_CHECK_STR(text, "Ctrl+\\");
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+Backspace", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_BACKSPACE);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("ctrl+0", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Enter", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_ENTER);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Alt+Up", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_UP);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("F8", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_F8);
+    YAMD_CHECK_INT(hk.mods, 0);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, sizeof text), 1);
+    YAMD_CHECK_STR(text, "F8");
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Control+Shift+`", &hk), 1);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_CTRL | YAMD_HOTKEY_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Option+Q", &hk), 1);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_NONE);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, sizeof text), 1);
+    YAMD_CHECK_STR(text, "");
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("   ", &hk), 1);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_NONE);
+    /* Invalid combinations: bare typing keys, missing key, unknown key. */
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("K", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Enter", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Nope", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+A+B", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl++K", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("++", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+K+Shift", &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Control+Shift+K", &hk), 1);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_CTRL | YAMD_HOTKEY_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo(NULL, &hk), 0);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, text, 4), 0);
+    YAMD_CHECK_INT(yamd_keymap_format_combo(hk, NULL, 0), 0);
+
+    /* Defaults: no conflicts, lookups and aliases. */
+    yamd_keymap_init(&km);
+    YAMD_CHECK_INT(yamd_keymap_conflict_count(&km), 0);
+    YAMD_CHECK(yamd_keymap_default_binding(YAMD_CMD_SAVE, &def));
+    YAMD_CHECK_INT(def.mods, YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(def.key, YAMD_HOTKEY_KEY_S);
+    YAMD_CHECK(yamd_keymap_default_binding(YAMD_CMD_REDO, &def));
+    YAMD_CHECK_INT(def.key, YAMD_HOTKEY_KEY_Z);
+    YAMD_CHECK(!yamd_keymap_default_binding(YAMD_CMD_TOGGLE_DARK, &def));
+    YAMD_CHECK(yamd_keymap_is_known(&km, YAMD_CMD_SAVE));
+    YAMD_CHECK(!yamd_keymap_is_known(&km, YAMD_CMD_TOGGLE_DARK));
+    YAMD_CHECK_INT(yamd_keymap_lookup(&km, def), YAMD_CMD_REDO);
+    {
+        yamd_hotkey y;
+        y.mods = YAMD_HOTKEY_MOD_PRIMARY;
+        y.key = YAMD_HOTKEY_KEY_Y;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, y), YAMD_CMD_REDO);
+        YAMD_CHECK_INT(yamd_keymap_has_hotkey(&km, y), 1);
+        YAMD_CHECK_INT(yamd_keymap_command_hotkeys(&km, YAMD_CMD_REDO, list), 2);
+        YAMD_CHECK_INT(yamd_keymap_command_hotkeys(&km, YAMD_CMD_SAVE, list), 1);
+        YAMD_CHECK_INT(yamd_keymap_command_hotkeys(&km, YAMD_CMD_TOGGLE_DARK, list), 0);
+        y.key = YAMD_HOTKEY_KEY_Q;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, y), YAMD_CMD_NONE);
+        YAMD_CHECK_INT(yamd_keymap_has_hotkey(&km, y), 0);
+    }
+
+    /* Loading overrides with comments, trailing comma, null/empty unbind,
+     * unknown names and invalid values ignored. */
+    snprintf(text, sizeof text,
+             "{\n"
+             "  // override a few bindings\n"
+             "  \"save\": \"Ctrl+Alt+S\",\n"
+             "  \"bold\": \"Ctrl+Alt+B\",\n"
+             "  \"undo\": null,\n"
+             "  \"copy\": \"\",\n"
+             "  \"unknown-command\": \"Ctrl+U\",\n"
+             "  \"italic\": \"NotAKey\",\n"
+             "  \"link\": 42,\n"
+             "  \"redo\": \"Ctrl+Shift+R\",\n"
+             "}\n");
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, text, strlen(text)), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_S);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_BOLD).key, YAMD_HOTKEY_KEY_B);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_BOLD).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_UNDO).key, YAMD_HOTKEY_KEY_NONE);
+    YAMD_CHECK(yamd_keymap_is_known(&km, YAMD_CMD_UNDO));
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_COPY).key, YAMD_HOTKEY_KEY_NONE);
+    {
+        yamd_hotkey alt;
+        alt.mods = YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT;
+        alt.key = YAMD_HOTKEY_KEY_S;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, alt), YAMD_CMD_SAVE);
+        alt.key = YAMD_HOTKEY_KEY_X;
+        alt.mods = YAMD_HOTKEY_MOD_PRIMARY;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, alt), YAMD_CMD_CUT);
+        alt.key = YAMD_HOTKEY_KEY_B;
+        alt.mods = YAMD_HOTKEY_MOD_PRIMARY;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, alt), YAMD_CMD_NONE);
+        alt.mods = YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, alt), YAMD_CMD_BOLD);
+    }
+    /* A command with no default binding can be bound too. */
+    {
+        yamd_hotkey d;
+        YAMD_CHECK_INT(yamd_keymap_load_text(&km, "{ \"toggle-dark\": \"Ctrl+Alt+D\" }",
+                                              strlen("{ \"toggle-dark\": \"Ctrl+Alt+D\" }")),
+                       1);
+        YAMD_CHECK(yamd_keymap_is_known(&km, YAMD_CMD_TOGGLE_DARK));
+        d.mods = YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT;
+        d.key = YAMD_HOTKEY_KEY_D;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, d), YAMD_CMD_TOGGLE_DARK);
+    }
+    /* Invalid combo kept italic's default; wrong value type kept link's. */
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_ITALIC).key, YAMD_HOTKEY_KEY_I);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_ITALIC).mods, YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_LINK).key, YAMD_HOTKEY_KEY_K);
+    /* Rebind drops the Redo alias (Ctrl+Y). */
+    {
+        yamd_hotkey y, r;
+        y.mods = YAMD_HOTKEY_MOD_PRIMARY;
+        y.key = YAMD_HOTKEY_KEY_Y;
+        r = yamd_keymap_binding(&km, YAMD_CMD_REDO);
+        YAMD_CHECK_INT(r.key, YAMD_HOTKEY_KEY_R);
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, y), YAMD_CMD_NONE);
+        YAMD_CHECK_INT(yamd_keymap_command_hotkeys(&km, YAMD_CMD_REDO, list), 1);
+        y.mods = YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_SHIFT;
+        y.key = YAMD_HOTKEY_KEY_Z;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, y), YAMD_CMD_NONE);
+        y.key = YAMD_HOTKEY_KEY_R;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, y), YAMD_CMD_REDO);
+    }
+
+    /* Conflicts: two and three commands sharing one combination report each
+     * other and lookup resolves to the first command id (TC-CMD-004). */
+    snprintf(text, sizeof text,
+             "{\n  \"bold\": \"Ctrl+Alt+X\",\n  \"italic\": \"Ctrl+Alt+X\",\n"
+             "  \"heading-1\": \"Ctrl+Alt+X\"\n}\n");
+    yamd_keymap_init(&km);
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, text, strlen(text)), 1);
+    YAMD_CHECK_INT(yamd_keymap_conflict_count(&km), 3);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_BOLD), YAMD_CMD_ITALIC);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_ITALIC), YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_HEADING_1), YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_SAVE), YAMD_CMD_NONE);
+    {
+        yamd_hotkey x;
+        x.mods = YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT;
+        x.key = YAMD_HOTKEY_KEY_X;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, x), YAMD_CMD_BOLD);
+    }
+    /* Resolving one leaves the other two conflicting. */
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, "{ \"italic\": \"Ctrl+Alt+Y\" }",
+                                          strlen("{ \"italic\": \"Ctrl+Alt+Y\" }")), 1);
+    YAMD_CHECK_INT(yamd_keymap_conflict_count(&km), 2);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_BOLD), YAMD_CMD_HEADING_1);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_HEADING_1), YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&km, YAMD_CMD_ITALIC), YAMD_CMD_NONE);
+
+    /* Malformed text is rejected atomically: the map keeps its old values. */
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, "{ \"save\": ", strlen("{ \"save\": ")), 0);
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, "{ \"save\": \"Ctrl+Alt+S\" } trailing",
+                                          strlen("{ \"save\": \"Ctrl+Alt+S\" } trailing")), 0);
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, "[]", 2), 0);
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, "{ \"save\": \"Ctrl+Alt+S\", }",
+                                          strlen("{ \"save\": \"Ctrl+Alt+S\", }")), 1);
+    YAMD_CHECK_INT(yamd_keymap_load_text(&km, "{ \"save\": \"Ctrl+Alt+S\", \"x\": [1,] }",
+                                          strlen("{ \"save\": \"Ctrl+Alt+S\", \"x\": [1,] }")),
+                   1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_load_text(NULL, text, 1), 0);
+
+    /* File loading: missing keeps the map, malformed returns 0 untouched. */
+    yamd_keymap_init(&fresh);
+    YAMD_CHECK_INT(yamd_keymap_load_file(&fresh, kb), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_SAVE).mods, YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(settings_write_text(kb, "{ \"save\": \"Ctrl+Alt+S\" "), 1);
+    YAMD_CHECK_INT(yamd_keymap_load_file(&fresh, kb), 0);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_SAVE).mods, YAMD_HOTKEY_MOD_PRIMARY);
+
+    /* Save writes only overridden rows (including cleared ones), escapes the
+     * backslash key, and reloads to the same bindings. */
+    yamd_keymap_init(&km);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Alt+S", &hk), 1);
+    yamd_keymap_set(&km, YAMD_CMD_SAVE, hk);
+    hk.key = YAMD_HOTKEY_KEY_NONE;
+    hk.mods = 0;
+    yamd_keymap_set(&km, YAMD_CMD_UNDO, hk);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+\\", &hk), 1);
+    yamd_keymap_set(&km, YAMD_CMD_LINK, hk);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Alt+D", &hk), 1);
+    yamd_keymap_set(&km, YAMD_CMD_TOGGLE_DARK, hk);
+    YAMD_CHECK_INT(yamd_keymap_save_file(&km, kb2), 1);
+    {
+        FILE *f = fopen(kb2, "rb");
+        char saved[1024];
+        size_t got = 0;
+        YAMD_CHECK(f != NULL);
+        if (f) {
+            got = fread(saved, 1, sizeof saved - 1, f);
+            fclose(f);
+            saved[got] = '\0';
+            YAMD_CHECK(strstr(saved, "\"save\": \"Ctrl+Alt+S\"") != NULL);
+            YAMD_CHECK(strstr(saved, "\"undo\": \"\"") != NULL);
+            YAMD_CHECK(strstr(saved, "\"link\": \"Ctrl+\\\\\"") != NULL);
+            YAMD_CHECK(strstr(saved, "\"toggle-dark\": \"Ctrl+Alt+D\"") != NULL);
+            YAMD_CHECK(strstr(saved, "\"bold\"") == NULL);
+            YAMD_CHECK(strstr(saved, "bindings") != NULL);
+        }
+    }
+    yamd_keymap_init(&fresh);
+    YAMD_CHECK_INT(yamd_keymap_load_file(&fresh, kb2), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_SAVE).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_S);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_UNDO).key, YAMD_HOTKEY_KEY_NONE);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_LINK).key, YAMD_HOTKEY_KEY_BACKSLASH);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_LINK).mods, YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_BOLD).key, YAMD_HOTKEY_KEY_B);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_TOGGLE_DARK).key, YAMD_HOTKEY_KEY_D);
+    YAMD_CHECK_INT(yamd_keymap_conflict_count(&fresh), 0);
+    YAMD_CHECK_INT(yamd_keymap_save_file(NULL, kb2), 0);
+    YAMD_CHECK_INT(yamd_keymap_save_file(&km, ""), 0);
+
+    /* Path derivation and error paths. */
+    YAMD_CHECK_INT(yamd_keymap_path_from_config("C:/cfg/config.jsonc", sub,
+                                                sizeof sub),
+                   1);
+    YAMD_CHECK_STR(sub, "C:/cfg/keybindings.jsonc");
+    YAMD_CHECK_INT(yamd_keymap_path_from_config("x/config.jsonc", sub, sizeof sub), 1);
+    YAMD_CHECK_STR(sub, "x/keybindings.jsonc");
+    {
+        char winpath[128], want[160], bs = '\\';
+        snprintf(winpath, sizeof winpath, "C:%ccfg%cconfig.jsonc", bs, bs);
+        YAMD_CHECK_INT(yamd_keymap_path_from_config(winpath, sub, sizeof sub), 1);
+        snprintf(want, sizeof want, "C:%ccfg/keybindings.jsonc", bs);
+        YAMD_CHECK_STR(sub, want);
+    }
+    YAMD_CHECK_INT(yamd_keymap_path_from_config("config.jsonc", sub, sizeof sub), 1);
+    YAMD_CHECK_STR(sub, "./keybindings.jsonc");
+    YAMD_CHECK_INT(yamd_keymap_path_from_config("/config.jsonc", sub, sizeof sub), 1);
+    YAMD_CHECK_STR(sub, "/keybindings.jsonc");
+    YAMD_CHECK_INT(yamd_keymap_path_from_config("x/config.jsonc", sub, 5), 0);
+    YAMD_CHECK_INT(yamd_keymap_path_from_config("", sub, sizeof sub), 0);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+K", &hk), 1);
+    combo = "Ctrl+Shift+K";
+    YAMD_CHECK(combo != NULL);
+    YAMD_CHECK_INT(yamd_keymap_lookup(&fresh, hk), YAMD_CMD_CODE_BLOCK);
+    (void)cmd;
+    (void)cfg;
+
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-CMD-005: every built-in default binding maps to its command in the core
+ * map and triggers that command through the real window accelerator path
+ * (FR-CMD-001, docs/03 §3.8.1/3.8.2). */
+static void case_keymap_defaults(void) {
+    yamd_app app;
+    yamd_ui *ui;
+    int cmd, bound = 0;
+    yamd_keymap km;
+    yamd_hotkey hk;
+    char combo[160];
+
+    /* Core map: every default binding formats/parses and looks up to its
+     * command; default-bound commands are the documented set. */
+    yamd_keymap_init(&km);
+    for (cmd = 1; cmd < (int)YAMD_CMD_COUNT; cmd++) {
+        if (!yamd_keymap_default_binding((yamd_command)cmd, &hk)) continue;
+        bound++;
+        YAMD_CHECK(yamd_keymap_is_known(&km, (yamd_command)cmd));
+        YAMD_CHECK_INT(yamd_keymap_binding(&km, (yamd_command)cmd).mods, hk.mods);
+        YAMD_CHECK_INT(yamd_keymap_binding(&km, (yamd_command)cmd).key, hk.key);
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, hk), cmd);
+        YAMD_CHECK_INT(yamd_keymap_format_combo(hk, combo, sizeof combo), 1);
+        {
+            yamd_hotkey back;
+            YAMD_CHECK_INT(yamd_keymap_parse_combo(combo, &back), 1);
+            YAMD_CHECK_INT(back.mods, hk.mods);
+            YAMD_CHECK_INT(back.key, hk.key);
+        }
+    }
+    YAMD_CHECK(bound >= 36);
+    YAMD_CHECK_INT(yamd_keymap_default_binding(YAMD_CMD_TOGGLE_DARK, &hk), 0);
+    /* The documented concrete defaults (docs/03 3.8.1/3.8.2), so that a table
+     * entry changed together with its own lookup cannot slip through. */
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+S", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+B", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_BOLD).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_BOLD).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+N", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_NEW).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_NEW).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+Z", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_REDO).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_REDO).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+6", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_HEADING_6).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_HEADING_6).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+K", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_CODE_BLOCK).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_CODE_BLOCK).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Shift+Backspace", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_TABLE_DELETE_ROW).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_TABLE_DELETE_ROW).mods, hk.mods);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Alt+Down", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_TABLE_MOVE_ROW_DOWN).key, hk.key);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_TABLE_MOVE_ROW_DOWN).mods, hk.mods);
+
+    /* Real window: each default combination returns its command. */
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    yamd_app_start(&app, NULL);
+    pref_frame_n(&app, ui, 2);
+    for (cmd = 1; cmd < (int)YAMD_CMD_COUNT; cmd++) {
+        yamd_shell_command got;
+        if (!yamd_keymap_default_binding((yamd_command)cmd, &hk)) continue;
+        if (cmd == (int)YAMD_CMD_REDO && 0) continue;
+        got = key_cmd(&app, ui, settings_cui_key_from_hotkey(hk.key),
+                      settings_cui_mods_from_hotkey(hk.mods));
+        if (got != (yamd_shell_command)cmd)
+            yamd_test_note("default shortcut for %s returned %d, expected %d",
+                           yamd_cmd_name((yamd_command)cmd), (int)got, cmd);
+        YAMD_CHECK_INT(got, cmd);
+    }
+    /* Documentation-only commands with no keymap default do not fire. */
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F8, 0), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F9, 0), YAMD_CMD_NONE);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-CMD-003: rebinding through keybindings.jsonc and through the Preferences
+ * Shortcuts page: new keys fire, old keys (including the dropped Redo alias)
+ * stop firing, Close/Esc discard, Save persists and applies immediately,
+ * conflicts are marked live and resolved, clearing unbinds, and a malformed
+ * file falls back to defaults. */
+static void case_keymap_rebind_ui(void) {
+    char dir[1024], cfg[1100], kb[1100], text[2048];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_keymap km;
+    yamd_hotkey hk;
+    cui_ctx *ctx;
+    const yamd_keymap *live;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(kb, sizeof kb, "%s/keybindings.jsonc", dir);
+    YAMD_CHECK_INT(settings_write_text(cfg, "{\n}\n"), 1);
+    YAMD_CHECK_INT(settings_write_text(kb,
+                                       "{\n"
+                                       "  // user overrides\n"
+                                       "  \"bold\": \"Ctrl+Alt+B\",\n"
+                                       "  \"save\": \"\",\n"
+                                       "  \"redo\": \"Ctrl+Shift+R\"\n"
+                                       "}\n"),
+                   1);
+    ui = yamd_ui_create(1000, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    yamd_doc_set_text(&app.doc, "hello world\n", 12);
+    pref_frame_n(&app, ui, 2);
+
+    /* The file overrides are live: old keys dead, new keys fire. */
+    live = yamd_shell_keymap(&app.shell);
+    YAMD_CHECK(live != NULL);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).key, YAMD_HOTKEY_KEY_B);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT),
+                   YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_S, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_Z, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                   YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_Y, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                   YAMD_CMD_REDO);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY), YAMD_CMD_NEW);
+    /* The menu label follows the binding. */
+    YAMD_CHECK(app.shell.cmd_shortcut_show[YAMD_CMD_BOLD]);
+    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_BOLD], "Ctrl+Alt+B");
+    YAMD_CHECK(!app.shell.cmd_shortcut_show[YAMD_CMD_SAVE]);
+
+    /* Open Preferences > Shortcuts: reflects the current map. Rows near the
+     * top of the list are on screen, so the recorder clicks land on them. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 2);
+    pref_page(&app, ui, YAMD_PREF_PAGE_SHORTCUTS);
+    YAMD_CHECK(pref_rect(ui, "shortcut-new").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "shortcut-open").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "shortcut-save").w > 0.0f);
+    YAMD_CHECK_INT(yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_NEW).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_NEW).key,
+                   YAMD_HOTKEY_KEY_N);
+
+    /* Record a new combination for New: the working copy changes immediately,
+     * the live map does not until Save. */
+    pref_record_combo(&app, ui, "shortcut-new", CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    hk = yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_NEW);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_N);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_NEW).mods, YAMD_HOTKEY_MOD_PRIMARY);
+
+    /* Record the same combination for Open: both rows are marked in the dialog
+     * (TC-CMD-004). */
+    pref_record_combo(&app, ui, "shortcut-open", CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    hk = yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_N);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&app.shell.preferences_keymap, YAMD_CMD_NEW),
+                   YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&app.shell.preferences_keymap, YAMD_CMD_OPEN),
+                   YAMD_CMD_NEW);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_conflicts, 2);
+
+    /* Close discards both recordings; reopening starts from the live map. */
+    pref_click(&app, ui, "Close");
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY), YAMD_CMD_NEW);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY), YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 2);
+    pref_page(&app, ui, YAMD_PREF_PAGE_SHORTCUTS);
+    hk = yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_NEW);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_N);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&app.shell.preferences_keymap, YAMD_CMD_NEW),
+                   YAMD_CMD_NONE);
+
+    /* Resolve the conflict by moving Open, then Save: persists the whole
+     * working map (including earlier file overrides) and applies live. */
+    pref_record_combo(&app, ui, "shortcut-new", CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    pref_record_combo(&app, ui, "shortcut-open", CUI_KEY_O, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_conflict_partner(&app.shell.preferences_keymap, YAMD_CMD_OPEN),
+                   YAMD_CMD_NONE);
+    pref_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.preferences_conflicts, 0);
+    pref_click(&app, ui, "Save");
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.message, "Preferences saved");
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_NEW).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_NEW).key, YAMD_HOTKEY_KEY_N);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_OPEN).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_OPEN).key, YAMD_HOTKEY_KEY_O);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_NONE);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_REDO).key, YAMD_HOTKEY_KEY_R);
+    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_NEW], "Ctrl+Alt+N");
+    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_OPEN], "Ctrl+Alt+O");
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NEW);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT),
+                   YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                   YAMD_CMD_REDO);
+
+    /* keybindings.jsonc now holds the saved overrides and reloads into a
+     * fresh map with the same live bindings. */
+    yamd_keymap_init(&km);
+    YAMD_CHECK_INT(yamd_keymap_load_file(&km, kb), 1);
+    hk = yamd_keymap_binding(&km, YAMD_CMD_NEW);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_N);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    hk = yamd_keymap_binding(&km, YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_O);
+    YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_NONE);
+    hk = yamd_keymap_binding(&km, YAMD_CMD_REDO);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_R);
+    YAMD_CHECK_INT(yamd_keymap_conflict_count(&km), 0);
+    {
+        FILE *f = fopen(kb, "rb");
+        YAMD_CHECK(f != NULL);
+        if (f) {
+            size_t got = fread(text, 1, sizeof text - 1, f);
+            fclose(f);
+            text[got] = '\0';
+            YAMD_CHECK(strstr(text, "\"new\": \"Ctrl+Alt+N\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"open\": \"Ctrl+Alt+O\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"bold\": \"Ctrl+Alt+B\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"save\": \"\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"redo\": \"Ctrl+Shift+R\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"copy\"") == NULL);
+        }
+    }
+
+    /* Clear a binding through the recorder (Backspace) and Save: Ctrl+Alt+O
+     * stops firing and the file records the empty combination. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 2);
+    pref_page(&app, ui, YAMD_PREF_PAGE_SHORTCUTS);
+    pref_click(&app, ui, "shortcut-open");
+    cui_input_key(ctx, CUI_KEY_BACKSPACE, true, 0);
+    pref_frame(&app, ui);
+    cui_input_key(ctx, CUI_KEY_BACKSPACE, false, 0);
+    pref_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_OPEN).key,
+                   YAMD_HOTKEY_KEY_NONE);
+    pref_click(&app, ui, "Save");
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Preferences saved");
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
+    yamd_keymap_init(&km);
+    YAMD_CHECK_INT(yamd_keymap_load_file(&km, kb), 1);
+    YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_OPEN).key, YAMD_HOTKEY_KEY_NONE);
+    yamd_app_free(&app);
+
+    /* Esc also discards an in-dialog recording. */
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 2);
+    pref_page(&app, ui, YAMD_PREF_PAGE_SHORTCUTS);
+    pref_record_combo(&app, ui, "shortcut-new", CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT | CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(yamd_keymap_binding(&app.shell.preferences_keymap, YAMD_CMD_NEW).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT | YAMD_HOTKEY_MOD_SHIFT);
+    pref_key(&app, ui, CUI_KEY_ESCAPE);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NEW);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N,
+                           CUI_MOD_PRIMARY | CUI_MOD_ALT | CUI_MOD_SHIFT),
+                   YAMD_CMD_NONE);
+    yamd_app_free(&app);
+
+    /* A malformed keybindings.jsonc leaves all defaults in place. */
+    YAMD_CHECK_INT(settings_write_text(kb, "{ \"bold\": \"Ctrl+Alt+B\" "), 1);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    yamd_app_start(&app, NULL);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY), YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
+    yamd_app_free(&app);
+
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -910,8 +1579,15 @@ static const yamd_test_case k_cases[] = {
     { "TC-PREF-002", "偏好设置启动应用：主题/字号/状态栏/代码高亮/严格模式/新文档换行、Enter 按默认换行、restore_session 开关会话恢复", 4,
       case_pref_app_startup },
     { "TC-PREF-003", "偏好设置八个分区：控件存在、Close/Esc 丢弃、Save 校验持久化并实时生效、深色菜单切换写配置、状态栏显隐", 4,
-      case_pref_dialog_pages }
+      case_pref_dialog_pages },
+    { "TC-CMD-003", "自定义快捷键：keybindings.jsonc 与偏好 Shortcuts 页改绑、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、清除绑定、坏文件回退默认", 4,
+      case_keymap_rebind_ui },
+    { "TC-CMD-004", "快捷键冲突检测：重复组合报告冲突并在偏好页标出、解析忽略非法项、保存回读与特殊字符转义", 4,
+      case_keymap_conflicts },
+    { "TC-CMD-005", "默认快捷键：全部内置键位映射到对应命令并经真实窗口加速键路径逐个触发", 4,
+      case_keymap_defaults }
 };
+
 
 const yamd_test_suite yamd_suite_settings = { "settings", k_cases,
                                               (int)(sizeof k_cases / sizeof k_cases[0]) };

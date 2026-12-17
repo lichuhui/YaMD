@@ -1,5 +1,7 @@
 #include "core/cmd.h"
 
+#include <string.h>
+
 #define INLINE_CTX ((unsigned)(YAMD_CMD_CTX_TEXT | YAMD_CMD_CTX_INLINE | YAMD_CMD_CTX_TABLE))
 #define ANY_CTX ((unsigned)(YAMD_CMD_CTX_TEXT | YAMD_CMD_CTX_INLINE | YAMD_CMD_CTX_CLIP | \
                             YAMD_CMD_CTX_TABLE))
@@ -192,4 +194,71 @@ int yamd_cmd_modifies(yamd_command id) {
     default:
         return 0;
     }
+}
+
+const char *yamd_cmd_name(yamd_command id) {
+    switch (id) {
+    case YAMD_CMD_NEW: return "new";
+    case YAMD_CMD_NEW_WINDOW: return "new-window";
+    case YAMD_CMD_NEW_TAB: return "new-tab";
+    case YAMD_CMD_OPEN: return "open";
+    case YAMD_CMD_QUICK_OPEN: return "quick-open";
+    case YAMD_CMD_SAVE: return "save";
+    case YAMD_CMD_SAVE_AS: return "save-as";
+    case YAMD_CMD_REOPEN_CLOSED: return "reopen-closed";
+    case YAMD_CMD_EXIT: return "exit";
+    case YAMD_CMD_UNDO: return "undo";
+    case YAMD_CMD_REDO: return "redo";
+    case YAMD_CMD_CUT: return "cut";
+    case YAMD_CMD_COPY: return "copy";
+    case YAMD_CMD_PASTE: return "paste";
+    case YAMD_CMD_FIND: return "find";
+    case YAMD_CMD_SOURCE_MODE: return "source-mode";
+    case YAMD_CMD_READ_ONLY: return "read-only";
+    case YAMD_CMD_SIDEBAR_TOGGLE: return "sidebar-toggle";
+    case YAMD_CMD_SIDEBAR_OUTLINE: return "sidebar-outline";
+    case YAMD_CMD_SIDEBAR_FILES: return "sidebar-files";
+    case YAMD_CMD_SIDEBAR_TREE: return "sidebar-tree";
+    case YAMD_CMD_SIDEBAR_SEARCH: return "sidebar-search";
+    case YAMD_CMD_TOGGLE_DARK: return "toggle-dark";
+    case YAMD_CMD_TOGGLE_REMOTE_IMAGES: return "toggle-remote-images";
+    case YAMD_CMD_CHOOSE_CACHE_DIR: return "choose-cache-dir";
+    case YAMD_CMD_SET_CACHE_DIR: return "set-cache-dir";
+    case YAMD_CMD_PREFERENCES: return "preferences";
+    case YAMD_CMD_ABOUT: return "about";
+    case YAMD_CMD_BOLD: return "bold";
+    case YAMD_CMD_ITALIC: return "italic";
+    case YAMD_CMD_STRIKE: return "strike";
+    case YAMD_CMD_CODE: return "code";
+    case YAMD_CMD_LINK: return "link";
+    case YAMD_CMD_IMAGE: return "image";
+    case YAMD_CMD_IMAGE_OPS: return "image-ops";
+    case YAMD_CMD_UPLOAD_IMAGES: return "upload-images";
+    case YAMD_CMD_PARAGRAPH: return "paragraph";
+    case YAMD_CMD_HEADING_1: return "heading-1";
+    case YAMD_CMD_HEADING_2: return "heading-2";
+    case YAMD_CMD_HEADING_3: return "heading-3";
+    case YAMD_CMD_HEADING_4: return "heading-4";
+    case YAMD_CMD_HEADING_5: return "heading-5";
+    case YAMD_CMD_HEADING_6: return "heading-6";
+    case YAMD_CMD_CODE_BLOCK: return "code-block";
+    case YAMD_CMD_TABLE: return "table";
+    case YAMD_CMD_TABLE_INSERT_ROW: return "table-insert-row";
+    case YAMD_CMD_TABLE_DELETE_ROW: return "table-delete-row";
+    case YAMD_CMD_TABLE_INSERT_COL: return "table-insert-col";
+    case YAMD_CMD_TABLE_DELETE_COL: return "table-delete-col";
+    case YAMD_CMD_TABLE_MOVE_ROW_UP: return "table-move-row-up";
+    case YAMD_CMD_TABLE_MOVE_ROW_DOWN: return "table-move-row-down";
+    default: return NULL;
+    }
+}
+
+yamd_command yamd_cmd_from_name(const char *name) {
+    int id;
+    if (!name || !name[0]) return YAMD_CMD_NONE;
+    for (id = (int)YAMD_CMD_NONE + 1; id < (int)YAMD_CMD_COUNT; id++) {
+        const char *n = yamd_cmd_name((yamd_command)id);
+        if (n && strcmp(n, name) == 0) return (yamd_command)id;
+    }
+    return YAMD_CMD_NONE;
 }

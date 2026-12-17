@@ -8,6 +8,7 @@
 #include "core/cmd.h"
 #include "core/doc.h"
 #include "service/fileops.h"
+#include "service/keymap.h"
 #include "shell/doc_view.h"
 #include "shell/editor_view.h"
 #include "shell/ui_cui.h"
@@ -57,7 +58,8 @@ typedef enum yamd_image_op {
 } yamd_image_op;
 
 /* Pages of the Preferences dialog (FR-PREF-001, docs/04 §4.11.2): the eight
- * sections in configuration-file order. */
+ * sections in configuration-file order, followed by the Shortcuts page
+ * (docs/03 §3.8.4, FR-CMD-002). */
 typedef enum yamd_pref_page {
     YAMD_PREF_PAGE_GENERAL = 0,
     YAMD_PREF_PAGE_APPEARANCE,
@@ -67,6 +69,7 @@ typedef enum yamd_pref_page {
     YAMD_PREF_PAGE_IMAGE,
     YAMD_PREF_PAGE_EXPORT,
     YAMD_PREF_PAGE_SPELLING,
+    YAMD_PREF_PAGE_SHORTCUTS,
     YAMD_PREF_PAGE_COUNT
 } yamd_pref_page;
 
@@ -476,6 +479,18 @@ typedef struct yamd_shell {
     bool preferences_code_wrap;
     char preferences_code_default_language[64];
     double preferences_autosave_interval;
+    /* Key bindings (FR-CMD-002, docs/03 §3.8.4): the live map the window
+     * dispatches against, and the Shortcuts page's working copy copied on
+     * open; Save hands the working copy to the app, Close/Esc discards it.
+     * `cmd_shortcut_label` keeps the formatted label of each command's active
+     * binding for the menu items (static storage for the frame). */
+    yamd_keymap keymap;
+    yamd_keymap preferences_keymap;
+    char cmd_shortcut_label[YAMD_CMD_COUNT][40];
+    unsigned char cmd_shortcut_show[YAMD_CMD_COUNT];
+    /* Shortcuts page: how many rows currently show a conflict note (exposed
+     * for tests; 2 for a conflicting pair, 0 when none). */
+    int preferences_conflicts;
     /* Result of the last Test upload (FR-IMG-008): shown in its own modal
      * ("Test Upload Result") with the returned address or the error text;
      * cancelled tests do not open it. */
@@ -523,6 +538,13 @@ void yamd_shell_set_fonts(yamd_shell *shell, const struct yamd_font_chain *fonts
 /* Builds one frame. Returns the command the user asked for this frame, or
  * YAMD_CMD_NONE. */
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame);
+
+/* Installs a keymap as the live accelerators of the window (startup load and
+ * Preferences Save) and refreshes the menu shortcut labels. */
+void yamd_shell_set_keymap(yamd_shell *shell, const yamd_keymap *keymap);
+
+/* The live keymap (tests and the app read the current bindings). */
+const yamd_keymap *yamd_shell_keymap(const yamd_shell *shell);
 
 /* Is the command enabled for the given document in this window? The menu
  * items derive their disabled state from the same rule; tests and the command
