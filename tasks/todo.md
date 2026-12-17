@@ -2755,3 +2755,16 @@ sanitizer + 两个 bench 任务）：
 - **回调服务器要做成全平台可测**：监听/select/accept/读取用 Winsock 与 POSIX socket 两套小封装，测试通过注入启动器同步发真实 HTTP 请求，Windows 上即可覆盖编码、百分号解码、缺 url、超时与取消；macOS `open -g` 分支仍需真机人工验收。
 - **iPic 预设没有命令文本**：预设命令为空但 `app_upload_configured` 仍视为可用；`app_upload_settings_store` 对 iPic 清空命令不要求非空；UI 命令框禁用避免用户误以为可以改，预览单独显示将打开的 iPic URL。
 - **回调 URL 用 http 而非自定义 scheme**：自定义 scheme 需要注册 macOS app bundle/Info.plist；`http://127.0.0.1:<port>` 只需 socket 监听，但会唤起默认浏览器一个本地确认页，且假设 iPic 接受 http 作为 callback scheme；真实 iPic 行为未在本机验证，写入已知限制。
+
+## 第九十四轮：Windows 取消终止整棵进程树
+
+- [x] 1. `service/process.c` Windows 捕获：Job Object（`KILL_ON_JOB_CLOSE`）+ `CREATE_SUSPENDED` 先 `AssignProcessToJobObject` 再 `ResumeThread`；取消/超时 `TerminateJobObject` 并关闭句柄，正常结束也关闭 Job；失败退回直接终止。
+- [x] 2. 新增 `tests/fixtures/upload_tree.c` 夹具（父→子；子写 started、等 2 秒写 done），TC-IMG-111 取消用例改为真实父子进程，取消后立即与 2.6 秒后 done 均不存在。
+- [x] 3. 变异 `mutate75.py` 更新取消锚点并新增 `windows_job_tree_not_killed`；全量验证并更新文档/记忆提交。
+
+### 回顾（第九十四轮）
+
+- 验证：MSVC/Clang/ASan 全量 **269 例 / 19309 断言** 0 失败；`mutate75.py` **16/16 断言捕获**；全量构建更新 `build/bin/yamd.exe`。
+- **Windows 杀进程树要用 Job Object 并在启动时挂入**：必须 `CREATE_SUSPENDED` → `AssignProcessToJobObject` → `ResumeThread`，否则子进程可在挂入前先生成后代逃逸；取消/超时调用 `TerminateJobObject`，并关闭句柄触发 `KILL_ON_JOB_CLOSE`；Job 操作失败时退回 `TerminateProcess` 保证直接子进程仍被杀。
+- **进程树行为要用真实父子夹具验证**：在 shell 里嵌套 `start`/重定向/批量引号在 CreateProcess 命令行下易受空格与解析差异影响；独立夹具 `yamd_upload_tree`（父启动子，子写 started 等待 2 秒写 done）可靠且可跨测试复用。取消后必须等过“后代原本要写 done 的时间窗”再断言 done 不存在，否则只杀父进程的变异也会假绿。
+- **测试夹具也可作为子进程路径**：通过命令 `%s` 占位把图片参数塞进 `--ignore=%s`，既满足上传命令的单路径参数契约，又让夹具可忽略该参数。

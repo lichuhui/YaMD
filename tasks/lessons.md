@@ -816,3 +816,9 @@
 - **平台专属协议也把传输层做成可测**：Winsock/POSIX socket 封装后，测试用注入启动器同步发起真实 HTTP 回调，就能在 Windows 验证编码/解码/超时/取消/端到端；但默认 `open -g` macOS 启动器必须标注未真机验证。
 - **回调 URL 会进浏览器**：选择 `http://127.0.0.1:<port>` 是为了无需注册自定义 URL scheme；代价是默认浏览器会打开本地确认页，且只在已确认流程内监听第一个请求，URL 含未编码 `&`/空白会截断。
 - **“无命令但有内置后端”的预设**：`configured`、保存校验、预览、作业派发、UI 只读禁用要逐点分支处理；测试要同时覆盖空命令保存、配置往返与默认 runner 真正走桥。
+
+## 第九十四轮：Windows 进程树取消
+
+- **Job Object + CREATE_SUSPENDED**：Windows 终止整棵进程树要在启动前创建 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job，`CreateProcessA` 用 `CREATE_SUSPENDED`，`AssignProcessToJobObject` 成功后再 `ResumeThread`；取消/超时 `TerminateJobObject` 并关闭 Job 句柄。失败路径仍保直接 `TerminateProcess` 兜底。
+- **只杀父进程的变异会假绿**：测试必须在取消后等待超过后代完成时间窗（如 2.6 秒）再断言后代产物不存在；仅看 flush 返回时文件不存在抓不到逃逸的后台子进程。
+- **不要用 shell 嵌套 `start` 和批处理引号构造测试子进程**：批处理/标题/参数引号在 CreateProcess 命令行下不可靠；用独立夹具可执行文件（父启动自身为子）稳定可控，也便于跨平台编译。

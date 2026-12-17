@@ -144,12 +144,22 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     return 1;
 }
 
+static void process_win_kill_tree(HANDLE *job, HANDLE process) {
+    if (*job) {
+        (void)TerminateJobObject(*job, 1);
+        (void)CloseHandle(*job);
+        *job = NULL;
+    }
+    (void)TerminateProcess(process, 1);
+    (void)WaitForSingleObject(process, 1000);
+}
+
 int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
                             char *err, size_t err_cap, int timeout_ms,
                             yamd_process_cancel_fn cancelled, void *cancel_user) {
     char cmdline[4096];
     SECURITY_ATTRIBUTES sa;
-    HANDLE rd = NULL, wr = NULL;
+    HANDLE rd = NULL, wr = NULL, job = NULL;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     DWORD exit_code = 1, start_tick, now;
@@ -182,6 +192,19 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
         return -1;
     }
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    /* A Job Object with KILL_ON_JOB_CLOSE lets Cancel/timeout terminate the
+     * whole child process tree on Windows, not only the direct shell. */
+    job = CreateJobObjectA(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
+        memset(&info, 0, sizeof info);
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info,
+                                     sizeof info)) {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -189,11 +212,12 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     si.hStdError = wr;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     memset(&pi, 0, sizeof pi);
-    if (!CreateProcessA(NULL, mutable_cmdline, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
-                        &si, &pi)) {
+    if (!CreateProcessA(NULL, mutable_cmdline, NULL, NULL, TRUE,
+                        CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
         if (err && err_cap)
             snprintf(err, err_cap, "cannot start the upload command (error %lu)",
                      (unsigned long)GetLastError());
+        if (job) CloseHandle(job);
         CloseHandle(rd);
         CloseHandle(wr);
         free(mutable_cmdline);
@@ -201,12 +225,16 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     }
     free(mutable_cmdline);
     CloseHandle(wr);
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
+    (void)ResumeThread(pi.hThread);
     start_tick = GetTickCount();
     for (;;) {
         DWORD avail = 0;
         if (cancelled && cancelled(cancel_user)) {
-            TerminateProcess(pi.hProcess, 1);
-            WaitForSingleObject(pi.hProcess, 1000);
+            process_win_kill_tree(&job, pi.hProcess);
             if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
             break;
         }
@@ -246,8 +274,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
             }
             now = GetTickCount();
             if (timeout_ms > 0 && now - start_tick >= (DWORD)timeout_ms) {
-                TerminateProcess(pi.hProcess, 1);
-                WaitForSingleObject(pi.hProcess, 1000);
+                process_win_kill_tree(&job, pi.hProcess);
                 if (err && err_cap) snprintf(err, err_cap, "the upload command timed out");
                 break;
             }
@@ -268,6 +295,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
                             out[used - 1] == ' ' || out[used - 1] == '\t'))
             out[--used] = '\0';
     }
+    if (job) CloseHandle(job);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(rd);

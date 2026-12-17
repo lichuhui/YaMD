@@ -45,7 +45,8 @@ target_compile_definitions(yamd_tests PRIVATE
     YAMD_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     YAMD_DATASET_PATH="$<TARGET_FILE:yamd_dataset>"
     YAMD_SAVE_CRASH_PATH="$<TARGET_FILE:yamd_save_crash>"
-    YAMD_RECOVERY_CRASH_PATH="$<TARGET_FILE:yamd_recovery_crash>")
+    YAMD_RECOVERY_CRASH_PATH="$<TARGET_FILE:yamd_recovery_crash>"
+    YAMD_UPLOAD_TREE_PATH="$<TARGET_FILE:yamd_upload_tree>")
 add_dependencies(yamd_tests yamd_dataset)
 
 # TC-FILE-003: a child process that dies during a save at a chosen point, so
@@ -61,6 +62,12 @@ add_executable(yamd_recovery_crash fixtures/recovery_crash.c)
 target_link_libraries(yamd_recovery_crash PRIVATE yamd_shell)
 yamd_set_warnings(yamd_recovery_crash)
 add_dependencies(yamd_tests yamd_recovery_crash)
+
+# TC-IMG-111: a parent/child process tree that the upload cancel path must
+# terminate through the Windows Job Object.
+add_executable(yamd_upload_tree fixtures/upload_tree.c)
+yamd_set_warnings(yamd_upload_tree)
+add_dependencies(yamd_tests yamd_upload_tree)
 
 add_test(NAME yamd_tests COMMAND yamd_tests)
 set_tests_properties(yamd_tests PROPERTIES TIMEOUT 300)

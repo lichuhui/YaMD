@@ -14,10 +14,12 @@
 #  endif
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
+#  include <windows.h>
 #else
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
 #  include <sys/socket.h>
+#  include <time.h>
 #  include <unistd.h>
 #endif
 
@@ -2014,6 +2016,17 @@ typedef struct imgm6_cancel_probe {
     int after;
 } imgm6_cancel_probe;
 
+static void imgm6_sleep_ms(int ms) {
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
 static int imgm6_cancel_cb(void *user) {
     imgm6_cancel_probe *c = (imgm6_cancel_probe *)user;
     c->calls++;
@@ -2093,9 +2106,11 @@ static void case_img_upload_process(void) {
     snprintf(marker, sizeof marker, "%s/started.txt", dir);
     snprintf(done_path, sizeof done_path, "%s/done.txt", dir);
 #if defined(_WIN32)
-    snprintf(cmd, sizeof cmd,
-             "cmd /c echo started> \"%s\" & ping -n 6 127.0.0.1 >nul & echo done> \"%s\" & rem %%s",
-             marker, done_path);
+    /* The fixture's parent spawns a child process that writes started, waits
+     * ~2s and writes done. Cancel must kill the whole tree: the descendant
+     * must never reach its done marker. */
+    snprintf(cmd, sizeof cmd, "\"%s\" --parent \"%s\" \"%s\" --ignore=%%s",
+             YAMD_UPLOAD_TREE_PATH, marker, done_path);
 #else
     snprintf(cmd, sizeof cmd, "sh -c 'touch \"%s\"; sleep 5; touch \"%s\"' sh %%s", marker,
              done_path);
@@ -2117,6 +2132,12 @@ static void case_img_upload_process(void) {
     yamd_app_flush_upload(&app);
     YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
     YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+#if defined(_WIN32)
+    /* Wait past the child's own ~2s ping: if the Job Object did not kill the
+     * descendant, it would write done now. */
+    imgm6_sleep_ms(2600);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+#endif
     YAMD_CHECK_STR(app.message, "Upload cancelled");
     YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");

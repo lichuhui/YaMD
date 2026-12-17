@@ -21,7 +21,8 @@
 > 上传命令限制（`%s` 占位与预览/执行同源、日志 URL 提取、独立测试结果对话框、
 > Save 关闭、默认上传命令可取消与 POSIX 超时，TC-IMG-111）；第九十三轮补齐
 > iPic 内置桥（`iPic:///upload` + localhost 回调、预设与配置、命令框禁用与预览，
-> TC-IMG-112）。偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、
+> TC-IMG-112）；第九十四轮 Windows 取消改用 Job Object 终止整棵进程树（TC-IMG-111）。
+> 偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、
 > 代码块语言输入框/复制按钮、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
@@ -613,7 +614,7 @@
 ### 已知限制（更新后）
 
 - ~~**iPic 仍无预设**：iPic 只有 macOS URL scheme 回调、没有命令行入口，仍只能通过自定义包装命令接入；`%s` 可替换路径但不带 URL 回调读取。预设仍假设工具在 PATH/标准安装路径。~~ → 第九十三轮已加内置 iPic 桥（`service/ipic`，URL-scheme 预设 + localhost 回调）；预设命令仍假设其他工具在 PATH/标准安装路径。
-- **取消粒度**：Windows 只终止直接子进程（未用 Job Object 终止整棵进程树），POSIX 终止进程组；替身 runner 仍不能中断（其返回后丢弃）。结果仍在命令结束后下一次 frame poll 应用；测试上传图仍每次覆盖配置目录的 `upload-test.png`。
+- **取消粒度**：~~Windows 只终止直接子进程（未用 Job Object 终止整棵进程树）~~ → 第九十四轮已用 Job Object（`CREATE_SUSPENDED` + `AssignProcessToJobObject` + `TerminateJobObject`/关闭 Job 句柄）终止整棵进程树，POSIX 终止进程组；替身 runner 仍不能中断（其返回后丢弃）。结果仍在命令结束后下一次 frame poll 应用；测试上传图仍每次覆盖配置目录的 `upload-test.png`。
 - **POSIX 分支**：本机为 Windows，`build` / `build-clang` / `build-asan` 验证的是 Windows 路径；POSIX `fork/poll/进程组 kill` 与超时分支已实现但本机未实际编译运行，Linux/macOS CI 需补跑。
 - **无偏好设置页**：上传设置仍在 Image Operations 面板的 Upload Settings 对话框里，规则下拉即时写 `config.jsonc`，无文档级覆盖；偏好设置图片页归后续 M10/偏好设置工作。
 - **命令协议仍非参数数组**：仍把整条命令交给系统 shell/`CreateProcess`，`%s` 是文本替换并以平台引号包住路径；没有 `{path}` JSON 参数数组或输出 JSON 解析（只从输出提取首个 http(s) URL）。
@@ -656,4 +657,27 @@
 
 - **真实 iPic 行为未在本机验证**：本机为 Windows，macOS 默认启动器 `open -g iPic:///...` 分支未编译运行；端到端测试使用假启动器经真实 loopback HTTP 回调验证协议。假设 iPic 能把 `http://127.0.0.1:...` 作为 callback 打开（会唤起默认浏览器一个本地确认页）；若 iPic 拒绝非自定义 scheme 或回调参数未按 URL 解析，需要真实 macOS + iPic 人工验收（AC-M6-3）。
 - **回调协议边界**：只接受第一个回调请求并即关闭监听；`url` 值若含未编码的 `&`/空白会被截断；只处理 `url=` 查询参数，不解析 JSON 响应；测试图仍写配置目录 `upload-test.png`。
-- **其他工具预设**仍要求 CLI 在 PATH 或标准安装路径；Windows 取消只终止直接子进程、POSIX 进程组；无偏好设置页；命令协议非 JSON 参数数组；取消/结果仍在命令结束后下一次 frame poll 应用。
+- **其他工具预设**仍要求 CLI 在 PATH 或标准安装路径；~~Windows 取消只终止直接子进程、POSIX 进程组~~ → 第九十四轮 Windows 用 Job Object 终止整棵进程树，POSIX 终止进程组；无偏好设置页；命令协议非 JSON 参数数组；取消/结果仍在命令结束后下一次 frame poll 应用。
+
+## 第九十四轮：Windows 取消终止整棵进程树（第九十二轮限制补齐）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/process.c`（Windows） | `yamd_process_capture_ex` 在启动命令前创建 Job Object 并设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`；`CreateProcessA` 增加 `CREATE_SUSPENDED`，创建成功后先 `AssignProcessToJobObject` 再 `ResumeThread`，避免子进程在加入 Job 前先创建后代逃逸；Job 创建/设置或分配失败时退回直接 `TerminateProcess`。新增 `process_win_kill_tree`：取消或超时时 `TerminateJobObject`、关闭 Job 句柄并兜底 `TerminateProcess` + 等待；正常完成后也关闭 Job 句柄（`KILL_ON_JOB_CLOSE` 清理残留后代）。 |
+| `tests/fixtures/upload_tree.c`、`tests/CMakeLists.txt` | 新测试夹具 `yamd_upload_tree`：`--parent <started> <done>` 启动自身 `--child`（写 started、等约 2 秒、写 done）并等待；父被取消后若只杀直接子进程，后代会在约 2 秒后写出 done。 |
+| `tests/suite_imgm6.c` | TC-IMG-111 的 Windows 取消用例改用夹具：命令 `"<fixture>" --parent "<started>" "<done>" --ignore=%s`，等 started 后调用 `yamd_app_cancel_upload`，断言 flush < 2 秒、done 立即不存在；再等 2.6 秒后仍不存在 done（证明后代已被 Job Object 终止）。 |
+| `tools/mutate/mutate75.py` | `process_cancel_check_disabled` 锚点适配 `process_win_kill_tree`，新增 `windows_job_tree_not_killed`（取消时不杀 Job 只留直接子进程）→ TC-IMG-111 断言捕获。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **269 例 / 19309 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-111 36 断言）。
+- Clang `-Werror`：`yamd_tests` 全量 **269 例 / 19309 断言** 0 失败；ASan 全量 **269 例 / 19309 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate75.py` **16 条全部由断言捕获**（0 green）；`mutate74.py` 27 条与 `mutate76.py` 15 条不受本轮影响仍全红。
+
+### 已知限制（更新后）
+
+- Windows 进程树终止依赖 Job Object：Job 创建/分配失败（例如宿主环境限制嵌套 Job）时退回只杀直接子进程；显式以 `CREATE_BREAKAWAY_FROM_JOB` 脱离 Job 的后代无法被约束（常规上传工具不会这样做）。
+- 本机仍为 Windows；POSIX `fork/poll/进程组 kill` 分支未在本机实际编译运行，Linux/macOS CI 需补跑；iPic `open -g` 默认启动器未真机验证。
+- 其他第九十二/九十三轮限制保持：替身 runner 不可中断、结果在命令结束后的下一次 frame poll 应用、无偏好设置图片页、命令协议非 JSON 参数数组、iPic 回调仅首个请求且 URL 含未编码 `&`/空白会截断。
