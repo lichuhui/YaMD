@@ -1,6 +1,7 @@
 /* See core/model.h for what this layer is for and why the seam rule is what it
  * is. Everything here is a pure function of the tree and the source bytes. */
 #include "core/model.h"
+#include "core/image_md.h"
 
 #include "core/font.h"
 #include "core/grapheme.h"
@@ -123,8 +124,20 @@ static int model_emit(const char *src, size_t src_len, const yamd_md_node *node,
     style = model_inline_style(style, node->type);
 
     switch (node->type) {
+    case YAMD_MD_HTML_INLINE: {
+        const char *tag = node->literal;
+        size_t tag_len = node->literal_len;
+        yamd_img_tag parsed;
+        if ((!tag || tag_len == 0) && src && node->start < src_len) {
+            tag = src + node->start;
+            tag_len = (node->end < src_len ? node->end : src_len) - node->start;
+        }
+        if (tag && yamd_img_tag_parse(tag, tag_len, &parsed))
+            return atom_push(out, YAMD_ATOM_WIDGET, node->start, node->end, NULL, 0, style, node);
+        return model_push_text(out, src, src_len, node->start, node->end, node->literal,
+                               node->literal_len, style, node);
+    }
     case YAMD_MD_TEXT:
-    case YAMD_MD_HTML_INLINE:
         return model_push_text(out, src, src_len, node->start, node->end, node->literal,
                                node->literal_len, style, node);
     case YAMD_MD_CODE: {
@@ -166,8 +179,21 @@ static int model_emit(const char *src, size_t src_len, const yamd_md_node *node,
          * not part of the rendered state, so the atom swallows them whole -
          * that is also what makes "select the picture" one atom wide. */
         return atom_push(out, YAMD_ATOM_WIDGET, node->start, node->end, NULL, 0, style, node);
+    case YAMD_MD_HTML_BLOCK: {
+        size_t ts = 0, te = 0;
+        if (src && yamd_img_tag_block_range(src, node->start, node->end, &ts, &te)) {
+            if (ts > node->start &&
+                atom_push(out, YAMD_ATOM_MARK, node->start, ts, NULL, 0, style, node))
+                return -1;
+            if (atom_push(out, YAMD_ATOM_WIDGET, ts, te, NULL, 0, style, node)) return -1;
+            if (te < node->end &&
+                atom_push(out, YAMD_ATOM_MARK, te, node->end, NULL, 0, style, node))
+                return -1;
+            return 0;
+        }
+        return model_push_text(out, src, src_len, node->start, node->end, NULL, 0, style, node);
+    }
     case YAMD_MD_CODE_BLOCK:
-    case YAMD_MD_HTML_BLOCK:
     case YAMD_MD_FRONT_MATTER:
         /* Shown as its own source, fences included: a code block is always in its
          * editing state (docs/03 §3.5.1), so hiding the fence would hide bytes

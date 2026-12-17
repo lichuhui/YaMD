@@ -26,6 +26,12 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->remote_images = 1;
     settings->cache_dir[0] = '\0';
     settings->auto_save_interval = 300;
+    settings->image_insert_rule = YAMD_IMAGE_COPY;
+    settings->image_folder[0] = '\0';
+    settings->image_path_relative = 1;
+    settings->image_path_dot_prefix = 0;
+    settings->image_upload_command[0] = '\0';
+    settings->image_upload_confirmed = 0;
 }
 
 int yamd_settings_default_path(char *out, size_t cap) {
@@ -506,6 +512,37 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_int(&j, &value)) goto fail;
             parsed.auto_save_interval = value >= 0 ? value : 300;
+        } else if (strcmp(key, "image_insert_rule") == 0) {
+            char raw[64];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strcmp(raw, "keep") == 0) parsed.image_insert_rule = YAMD_IMAGE_KEEP;
+            else if (strcmp(raw, "copy") == 0) parsed.image_insert_rule = YAMD_IMAGE_COPY;
+            else if (strcmp(raw, "upload") == 0) parsed.image_insert_rule = YAMD_IMAGE_UPLOAD;
+        } else if (strcmp(key, "image_folder") == 0) {
+            char raw[2048];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (raw_len > 0 && !settings_expand_path(raw, base_dir, parsed.image_folder,
+                                                     sizeof parsed.image_folder))
+                goto fail;
+        } else if (strcmp(key, "image_relative_path") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.image_path_relative = value;
+        } else if (strcmp(key, "image_dot_prefix") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.image_path_dot_prefix = value;
+        } else if (strcmp(key, "image_upload_command") == 0) {
+            char raw[1024];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            snprintf(parsed.image_upload_command, sizeof parsed.image_upload_command, "%s", raw);
+        } else if (strcmp(key, "image_upload_confirmed") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.image_upload_confirmed = value;
         } else {
             if (!sj_skip_value(&j)) goto fail;
         }
@@ -615,7 +652,34 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fprintf(f, "  \"auto_save_interval\": %d,\n", settings->auto_save_interval) > 0;
     if (ok) ok = fputs("  \"image_cache_dir\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->cache_dir);
-    if (ok) ok = fputs("\n}\n", f) >= 0;
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"image_insert_rule\": ", f) >= 0;
+    if (ok)
+        ok = fputs(settings->image_insert_rule == YAMD_IMAGE_KEEP
+                       ? "\"keep\",\n"
+                       : settings->image_insert_rule == YAMD_IMAGE_UPLOAD ? "\"upload\",\n"
+                                                                          : "\"copy\",\n",
+                   f) >= 0;
+    if (ok) ok = fputs("  \"image_folder\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->image_folder);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok)
+        ok = fputs(settings->image_path_relative ? "  \"image_relative_path\": true,\n"
+                                                 : "  \"image_relative_path\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->image_path_dot_prefix ? "  \"image_dot_prefix\": true,\n"
+                                                   : "  \"image_dot_prefix\": false,\n",
+                   f) >= 0;
+    if (ok) ok = fputs("  \"image_upload_command\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->image_upload_command);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok)
+        ok = fputs(settings->image_upload_confirmed
+                       ? "  \"image_upload_confirmed\": true\n"
+                       : "  \"image_upload_confirmed\": false\n",
+                   f) >= 0;
+    if (ok) ok = fputs("}\n", f) >= 0;
     if (ok) {
         if (fclose(f) != 0) ok = 0;
     } else {

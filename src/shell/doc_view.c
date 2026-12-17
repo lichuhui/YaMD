@@ -1730,6 +1730,100 @@ int yamd_doc_view_table_next_cell(yamd_doc_view *view, const struct yamd_doc *do
     return 0;
 }
 
+typedef struct doc_view_image_probe {
+    double x, doc_y;       /* query point for hit testing */
+    double left, top, w, h; /* found rect in canvas-local viewport points */
+    size_t src_start, src_end;
+    int hit;
+    int have_range;
+} doc_view_image_probe;
+
+/* Walks one box subtree accumulating the renderer's child offsets: the top
+ * block's effective origin is (DOC_VIEW_PADDING, block top) and each child adds
+ * its own x/y, exactly what core/render.c does. */
+static void doc_view_image_walk(const yamd_doc_view *view, const yamd_box *box, double ax,
+                                double ay, doc_view_image_probe *p) {
+    const yamd_box *child;
+    if (!box || p->hit) return;
+    if (box->type == YAMD_BOX_IMAGE) {
+        if (p->have_range) {
+            if (box->src_start == p->src_start && box->src_end == p->src_end) {
+                p->left = ax;
+                p->top = ay - view->scroll_y;
+                p->w = box->w;
+                p->h = box->h;
+                p->hit = 1;
+                return;
+            }
+        } else if (p->x >= ax && p->x <= ax + box->w && p->doc_y >= ay &&
+                   p->doc_y <= ay + box->h) {
+            p->left = ax;
+            p->top = ay - view->scroll_y;
+            p->w = box->w;
+            p->h = box->h;
+            p->src_start = box->src_start;
+            p->src_end = box->src_end;
+            p->hit = 1;
+            return;
+        }
+    }
+    for (child = box->first_child; child; child = child->next)
+        doc_view_image_walk(view, child, ax + child->x, ay + child->y, p);
+}
+
+static int doc_view_image_find(const yamd_doc_view *view, int by_point, double x, double doc_y,
+                               size_t src_start, size_t src_end, doc_view_image_probe *out) {
+    int lo = 0, hi = 0, i;
+    doc_view_image_probe p;
+    memset(&p, 0, sizeof p);
+    p.x = x;
+    p.doc_y = doc_y;
+    p.src_start = src_start;
+    p.src_end = src_end;
+    p.have_range = !by_point;
+    if (!view || !view->lazy) return 0;
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    for (i = lo; i < hi && !p.hit; i++) {
+        const yamd_box *box = yamd_lazy_block_box(view->lazy, i);
+        double top;
+        if (!box) continue;
+        top = yamd_lazy_block_top(view->lazy, i);
+        doc_view_image_walk(view, box, DOC_VIEW_PADDING, top, &p);
+    }
+    if (!p.hit) return 0;
+    if (out) *out = p;
+    return 1;
+}
+
+int yamd_doc_view_image_at(const yamd_doc_view *view, double x, double doc_y, double *left,
+                           double *top, double *width, double *height, size_t *src_start,
+                           size_t *src_end) {
+    doc_view_image_probe p;
+    if (!doc_view_image_find(view, 1, x, doc_y, 0, 0, &p)) return 0;
+    if (left) *left = p.left;
+    if (top) *top = p.top;
+    if (width) *width = p.w;
+    if (height) *height = p.h;
+    if (src_start) *src_start = p.src_start;
+    if (src_end) *src_end = p.src_end;
+    return 1;
+}
+
+int yamd_doc_view_image_rect(const yamd_doc_view *view, size_t src_start, size_t src_end,
+                             double *left, double *top, double *width, double *height) {
+    doc_view_image_probe p;
+    if (!doc_view_image_find(view, 0, 0.0, 0.0, src_start, src_end, &p)) return 0;
+    if (left) *left = p.left;
+    if (top) *top = p.top;
+    if (width) *width = p.w;
+    if (height) *height = p.h;
+    return 1;
+}
+
 int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc_y,
                                  double tolerance, int *index, int *column, double *width,
                                  double *boundary_x) {

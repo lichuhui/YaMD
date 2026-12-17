@@ -39,6 +39,18 @@ typedef struct yamd_app_tab {
     unsigned id;          /* stable suffix for the CUI tab title key */
 } yamd_app_tab;
 
+/* Platform seam for pasting an image from the system clipboard (FR-IMG-001).
+ * Returns 1 and a malloc'd byte buffer when the clipboard holds a picture;
+ * `name` receives an optional suggested base name (e.g. "clipboard.png"). */
+typedef int (*yamd_clipboard_image_fn)(void *user, unsigned char **data, size_t *len,
+                                       char *name, size_t name_cap);
+
+/* Seam for the external image upload command (FR-IMG-008, NFR-SEC-003). Runs
+ * `command` with `path` as its argument and writes the returned address to
+ * `out`; returns 0 on success. Tests replace the real process with a stub. */
+typedef int (*yamd_upload_run_fn)(void *user, const char *command, const char *path, char *out,
+                                  size_t out_cap, char *err, size_t err_cap);
+
 typedef struct yamd_app {
     yamd_doc doc;
     yamd_shell shell;
@@ -139,6 +151,16 @@ typedef struct yamd_app {
         char from[1024];
         char to[1024];
     } fs_undo;
+    /* Image workflows (FR-IMG-001/005/008, M6 loops 11-15). */
+    yamd_clipboard_image_fn clipboard_image;
+    void *clipboard_image_user;
+    yamd_upload_run_fn upload_run;
+    void *upload_run_user;
+    /* Upload waiting for the first-run command confirmation: 1 = upload all
+     * local images, 2 = insert an image using the upload rule. */
+    int upload_pending_kind;
+    char upload_pending_path[1024];
+    char upload_pending_alt[256];
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -245,6 +267,21 @@ void yamd_app_set_window_spawner(yamd_app *app, yamd_window_spawn_fn fn, void *u
 /* Replaces the platform "reveal in file manager" launcher for tests. */
 typedef int (*yamd_reveal_fn)(void *user, const char *path, char *err, size_t err_cap);
 void yamd_app_set_reveal_launcher(yamd_app *app, yamd_reveal_fn fn, void *user);
+
+/* Image insertion and management (FR-IMG-001/002/005/007/008): the system
+ * clipboard image hook and the upload command runner are platform seams that
+ * tests replace; the functions insert a picture at the caret with the
+ * configured rule (relative path into the configured folder, keep in place or
+ * upload), upload every local image reference in the active document, and
+ * rewrite references after an image file is renamed or moved. They return 1 on
+ * success (0 on failure with app->message set). */
+void yamd_app_set_clipboard_image(yamd_app *app, yamd_clipboard_image_fn fn, void *user);
+void yamd_app_set_upload_runner(yamd_app *app, yamd_upload_run_fn fn, void *user);
+int yamd_app_insert_image_file(yamd_app *app, const char *path);
+int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t len,
+                                const char *name_hint);
+int yamd_app_upload_images(yamd_app *app);
+int yamd_app_update_image_refs(yamd_app *app, const char *old_path, const char *new_path);
 
 /* File tree operations (FR-FILE-012): `kind` with `target` (a folder for
  * NEW_FILE/NEW_FOLDER, the entry otherwise; NULL falls back to the active

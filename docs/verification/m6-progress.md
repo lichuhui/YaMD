@@ -11,7 +11,11 @@
 > 与按可见范围淘汰，TC-CODE-006 至 008）。循环 11–15
 > （图片粘贴/缩放/引用更新/上传/损坏占位）、行/列头悬浮增删按钮、
 > 超过 6 列 10 行改输入数量、代码块语言输入框/复制按钮、更深词法与
-> 主题文件自定义代码颜色仍待做。
+> 主题文件自定义代码颜色仍待做。第八十九轮补齐循环 11–15 的图片工作流
+> （插入/复制/相对路径、拖角缩放、重命名引用更新、上传命令与确认、
+> 损坏占位；用例编号 TC-IMG-101 至 105，因早期解码/缓存用例已占用
+> TC-IMG-001..007）；图片操作面板、全部移动/复制、`typora-root-url`、
+> 上传预设与后台上传仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -361,3 +365,78 @@
 - 完整重解析（front matter 编辑、定义所在区域、超过 2 MiB 区域等）仍清空全部高亮缓存并在下一次布局重新后台高亮；嵌套路径超过 16 层退回布局同步扫描；超过 20000 行的待处理块收到编辑时不同步等待，丢弃条目后下一次布局重新排队。
 - 后台高亮没有 UI 进度条，只提供 `syntax_pending/chunks/cached/evictions/last_ms` 诊断；后台任务仍是单 worker 队列，与其它后台任务共享。
 - 词法深度、代码块交互（语言输入框与补全、复制按钮、行号/自动换行偏好、默认语言）与主题文件自定义代码颜色等第八十六轮列出的其余限制仍未做。
+
+
+## 第八十九轮：M6 图片插入、缩放、引用更新、上传与损坏占位（TC-IMG-101..105）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/image_md.c/.h`（新增，编入 `yamd_core`） | 原始 HTML `<img>` 标签解析 `yamd_img_tag_parse`（大小写不敏感属性名、单双引号/无引号值、`width`/`height` 数字或 `px`、自闭合）；`yamd_img_tag_scale` 保留其它属性并重写 `width`/`height`；`yamd_img_tag_build` 生成 `<img src="..." alt="..." width="..." height="..." />`（转义 `"`/`<`/`>`）；`yamd_img_tag_block_range` 识别“整块只有一个 `<img>` 标签”的 HTML 块。 |
+| `core/model.c`、`core/layout.c` | 行内 HTML `<img>` 与整块 `<img>` 的 HTML 块在显示模型中输出图片 WIDGET 原子（HTML 块外围空白仍是隐藏 MARK，覆盖不变量不变）；布局 `lay_push_html_image` 读取属性里的源地址/替代文字/显式宽高，只给一边时按自然尺寸比例推导，仍受列宽适配约束；无法读取头信息时回退占位标签（alt 优先，空 alt 显示路径）。Markdown 图片的占位回退同样在空 alt 时显示路径，图片盒记录 `src_start/src_end` 供点击/缩放使用。HTML 块在 `lay_one_block` 中对单独 `<img>` 走文本块布局。 |
+| `service/image.c` | 本地图片路径解析前对 Markdown 目标做 `%HH` 百分号解码（空格/括号转义后的路径能打开真实文件）。 |
+| `service/settings.h/.c` | 新增配置字段与 JSONC 读写：`image_insert_rule`（`keep`/`copy`/`upload`，默认 `copy`）、`image_folder`（空时用文档目录下 `assets`，加载时做路径展开/相对配置目录解析）、`image_relative_path`（默认开）、`image_dot_prefix`（默认关）、`image_upload_command`、`image_upload_confirmed`（NFR-SEC-003 首次确认持久化）。 |
+| `service/image_manage.h/.c`（新增，编入 `yamd_core`） | 图片格式扩展名嗅探（PNG/JPEG/GIF/WebP/AVIF/BMP/SVG）、图片扩展名判断、路径绝对/规范化/相对计算、URL 百分号转义与反转义、创建目录的图片写文件与 64 MiB 读文件。`yamd_image_prepare`：按规则处理文件或字节（KEEP 链接原文件；COPY 复制到配置目录或 `<文档目录>/assets`，重名加 `-1`、`-2`；UPLOAD 保留源文件或保存字节后交 app 上传），alt 取目标文件名去掉扩展名的部分，按设置生成相对/绝对且转义的 Markdown 目标。`yamd_image_markdown_path` 生成相对路径并按需加 `./` 前缀。`yamd_image_collect_refs` 收集 Markdown 行内图片、行内 `<img>` 与整块 `<img>` 引用的目标范围与解析后的本地路径。`yamd_image_resize_in_doc` 把范围对应的 Markdown 图片重写为 `<img ... width height />`，已有 `<img>` 仅重写宽高，单事务。 |
+| `service/process.h/.c` | 新增 `yamd_process_capture`：以路径为参数运行外部命令并捕获 stdout 首段、去尾部换行；Windows `CreateProcessA` + 管道 + 30 秒超时终止，POSIX `popen` 简化实现。 |
+| `core/cmd.h/.c`、`shell/shell.h/.c`、`shell/app.h/.c` | 新增命令 `YAMD_CMD_IMAGE`（Format 菜单 `Image`，Ctrl+Shift+I / macOS Cmd+Ctrl+I，修改类）与 `YAMD_CMD_UPLOAD_IMAGES`（Format 菜单 `Upload images`）。图像命令打开 CUI 文件选择器（图片过滤器，起点文档目录/工作区）；shell 读取 CUI 拖放路径中第一张图片交 app；app 新增剪贴板图片平台接缝 `yamd_app_set_clipboard_image`（粘贴时优先取图片字节）、上传命令替身接缝 `yamd_app_set_upload_runner`、公开插入/上传/引用更新函数。插入在光标/选区处写 `![alt](dest)` 单事务；上传规则与上传全部命令在首次未确认时打开 `Run Upload Command` 模态显示完整命令行，确认后持久化并执行；上传全部收集本地图片引用逐个运行命令、去空白取首行、从后向前替换 Markdown 与 `<img>` 目标（单事务），任一失败不改源码。文件树重命名图片后自动更新所有打开文档的引用（保持相对/`./`/绝对风格与 `./` 前缀，单事务），撤销重命名同样更新。图片点击命中与矩形查询 `yamd_doc_view_image_at`/`image_rect`；shell 选中图片画四角手柄，按角拖动按比例计算新尺寸（8..8192，最小按 8）、释放帧交 app 重写源码，只读禁止。 |
+| `tests/suite_imgm6.c`（新增） | 新增套件 `imgm6`（用例编号 TC-IMG-101..105，说明见文件头：早期解码/缓存用例已占用 TC-IMG-001..007）：插入（剪贴板字节、复制目录、相对/`./`、空格转义、百分号解码可读、重名、KEEP、Ctrl+Shift+I 打开/关闭选择器、拖放、配置往返）、缩放（点击选中+手柄、拖右下角把 Markdown 图片变 `<img>` 宽高并更新布局、已有标签只改宽高、撤销、只读拒绝）、重命名引用（Markdown/`./`/`<img src>` 同步改写与文件撤销、文档单步撤销）、上传（首次完整命令行确认、按钮确认写配置、替身命令输出去空白替换两种引用、二次不再询问、取消不执行、失败不改源码）、损坏占位（Markdown 空 alt 与 `<img>` 空 alt 显示路径、有 alt 显示 alt、缓存失败计数、绘制不崩溃）。更新 `TC-WYS-017` 菜单遍历为 39 条命令与图片选择器快照。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IMG-101 | 54 | 120×80 合成 PNG 字节经剪贴板接缝 `Ctrl+V` 复制到配置目录 `pics` 并写 `![clip](./pics/clip.png)`、文件字节一致、光标位置、单步撤销；同名再粘贴得 `clip-1`、`![clip-1](./pics/clip-1.png)`；带空格文件名插入 `![my pic](pics/my%20pic.png)` 且缓存可解析 `%20` 为 120×80；KEEP 不复制并写同目录相对路径；Ctrl+Shift+I 返回 `YAMD_CMD_IMAGE` 打开选择器起始文档目录、Esc 关闭；拖放图片路径下一帧插入 `![dropped](./pics/dropped.png)` 并复制文件；`image_insert_rule/image_folder/image_relative_path/image_dot_prefix/image_upload_command/image_upload_confirmed` 配置加载与保存往返。 |
+| TC-IMG-102 | 29 | 文档 `![pic](pic.png)` 120×80；点击中心后 `image_selected=1` 且选中范围 0..15；从右下角手柄拖动 +60/+40 后源码为 `<img src="pic.png" alt="pic" width="180" height="120" />`、布局图片盒 180×120、单步撤销恢复并回 120×80；已有 `<img ... width="60" height="40" />` 拖角 +30/+20 只改宽高为 90×60 保留 src/alt；只读拖角源码不变。 |
+| TC-IMG-103 | 17 | 图片 `assets/pic.png` 经文件树重命名 `new.png` 后 `![a](assets/pic.png)`→`assets/new.png`、`![b](./assets/pic.png)` 保持 `./assets/new.png`、`<img src="assets/pic.png">` 只改 src 保留 alt/宽高；文档单步撤销恢复全部旧引用；文件重命名撤销把文件移回且引用仍为原样。 |
+| TC-IMG-104 | 39 | 上传命令 `yt-upload --flag`、未确认时 `YAMD_CMD_UPLOAD_IMAGES` 打开模态显示完整命令行、替身 0 次调用；点击对话框 Upload 后替身调用 2 次、命令名正确、Markdown 与 `<img src>` 都换成去空白后的 `https://cdn.example/u.png`、`image_upload_confirmed=1` 且 config.jsonc 写入 true；撤销恢复后再次上传不再弹窗直接执行；重新未确认时点击 Cancel 不调用命令且源码不变；替身失败返回 0、源码不变、消息含 failed。 |
+| TC-IMG-105 | 20 | 损坏文件 `broken.png` 的 `![](broken.png)` 布局产生图片占位盒（宽高 >0、alt 为 `broken.png`）、缓存 failures>0、画布存在；`<img src="broken.png" alt="" ...>` 空 alt 同样显示路径；`![missing](broken.png)` 显示 alt `missing`；全程绘制不崩溃。 |
+
+### 变异（`tools/mutate/mutate72.py`，30 条全部由断言捕获）
+
+| 变异 | 结果 |
+|---|---|
+| 重写 `<img>` 宽度少 1 | 红（102：源码宽度不符） |
+| 生成 `<img>` 丢掉 alt | 红（102：alt 变空） |
+| 独立 `<img>` 块识别反向 | 红（102/105：图片不识别） |
+| HTML 块不输出图片原子 | 红（102：退为文本） |
+| `<img>` HTML 块不布局 | 红（102：没有图片盒） |
+| 布局忽略 `<img>` 显式宽度 | 红（102：布局宽 10 而非 180） |
+| 损坏 Markdown 图片空 alt 不显示路径 | 红（105：alt 为空） |
+| 损坏 `<img>` 空 alt 不显示路径 | 红（105：alt 为空） |
+| 本地图片路径不百分号解码 | 红（101：`my%20pic.png` 读不到） |
+| 空格不转义 | 红（101：期望 `%20`） |
+| 重名覆盖 | 红（101：第二次不生成 `clip-1`） |
+| 不加 `./` 前缀 | 红（101：路径不符） |
+| KEEP 仍复制 | 红（101：路径变 `pics/keep.png`） |
+| alt 保留扩展名 | 红（101：alt 变 `clip.png`） |
+| 不收集 HTML 块 `<img>` 引用 | 红（103/104：`<img>` 未更新） |
+| 粘贴忽略图片接缝 | 红（101：未插入） |
+| 插入后光标不移动 | 红（101：光标位置不符） |
+| 首次上传跳过确认 | 红（104：模态未开、调用数不符） |
+| 确认后不持久化 | 红（104：confirmation 仍为 0） |
+| 上传输出不去前导空白 | 红（104：地址带空白） |
+| 重命名不更新引用 | 红（103：源码不变） |
+| 重命名丢 `./` 风格 | 红（103：`./assets/new.png` 变 `assets/new.png`） |
+| 缩放未应用 | 红（102：源码不变） |
+| Image 命令不开选择器 | 红（101/WYS-017：选择器未开） |
+| 拖放忽略图片 | 红（101：未插入） |
+| 角部按压不启动拖动 | 红（102：resize_active 不为 1） |
+| 拖动方向取反 | 红（102：尺寸缩小） |
+| 拖动结束不交新尺寸 | 红（102：源码不变） |
+| 配置 `image_dot_prefix` 加载忽略 | 红（101：设置值不符） |
+| 保存 KEEP 规则写成 copy | 红（101：往返规则不符） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **262 例 / 18704 断言**（`YAMD_TEST_TIMING=0`，0 失败；新增 `suite_imgm6.c` 5 例 159 断言，既有 `TC-WYS-017` 菜单遍历更新为 39 条命令与图片选择器快照）。
+- Clang `-Werror` 全量 262 例 / 18704 断言 0 失败；ASan 全量 262 例 / 18704 断言 0 失败、无消毒器报告。
+- `tools/mutate/mutate72.py` 30 条变异全部由断言失败捕获。
+
+### 已知限制
+
+- **上传命令目前同步执行**：UI 线程内调用（Windows 30 秒超时由 `yamd_process_capture` 终止；POSIX 的 `popen` 简化实现未施加超时），没有后台队列、进度条与取消，也没有内置 PicGo-Core/PicGo/uPic/iPic 预设或“测试上传”按钮；只支持自定义命令协议（命令 + 路径参数，取输出首行作为地址）。上传输出的地址只去首尾空白，不校验也不做 URL 转义。
+- **剪贴板图片读取是平台接缝**：窗口当前只通过 `yamd_app_set_clipboard_image` 接缝注入图片字节（测试注入 PNG），真实系统剪贴板的 CF_DIB/PNG 读取需要平台层实现，尚未接到真窗口（CUI 仅提供文本剪贴板）。
+- **图片规则/路径风格配置目前只通过 config.jsonc 与 `yamd_settings`**：没有偏好设置界面的“图片”页、没有文档级覆盖设置；`typora-root-url`（FR-IMG-006）尚未作为相对路径起点接入；插入的路径只支持文档相对路径/绝对路径、`./` 前缀与百分号转义，不支持 `<...>` 尖括号写法或标题属性。
+- **图片操作面板未做**：FR-IMG-007 的“移动或复制全部图片”、删除/置入废纸篓时的引用更新、下载网络图片未做；重命名钩子覆盖打开文档里的 Markdown 行内图片、行内 `<img>` 与整块 `<img>`，不覆盖引用式图片定义（`![a][ref]`）与多标签 HTML 块内的 `<img>`，只更新当前打开文档而不扫描未打开文件。
+- **缩放交互**：点击选中只在渲染态生效，四角手柄用主题选区色块绘制，无拖动中实时预览/光标形状；释放后按比例同时写 `width` 和 `height` 整数像素（最小 8、最大 8192），Markdown 图片会转换成 `<img>` 标签（不保留标题属性），不识别 `style="zoom:..."` 与百分比宽高；损坏占位框也可被命中选中但缩放后仍是占位。

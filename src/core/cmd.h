@@ -57,6 +57,10 @@ typedef enum yamd_command {
     YAMD_CMD_STRIKE,
     YAMD_CMD_CODE,
     YAMD_CMD_LINK,
+    /* Image insertion (FR-IMG-001, Ctrl+Shift+I), upload of local images
+     * (FR-IMG-008). */
+    YAMD_CMD_IMAGE,
+    YAMD_CMD_UPLOAD_IMAGES,
     YAMD_CMD_PARAGRAPH,
     YAMD_CMD_HEADING_1,
     YAMD_CMD_HEADING_2,

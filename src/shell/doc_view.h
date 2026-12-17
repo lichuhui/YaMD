@@ -300,6 +300,22 @@ int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc
                                  double tolerance, int *index, int *column, double *width,
                                  double *boundary_x);
 
+/* Image hit test for selecting a picture and starting a corner resize
+ * (FR-IMG-005). (x, doc_y) is in canvas points (x from the canvas' left edge,
+ * doc_y from the top of the document). Returns 1 when the point lies inside a
+ * laid-out image box, filling its rectangle in canvas-local viewport points
+ * (left/top from the canvas' left/top edge with the scroll subtracted, width,
+ * height) and the source range of the Markdown image or `<img ...>` tag.
+ * Returns 0 otherwise. */
+int yamd_doc_view_image_at(const yamd_doc_view *view, double x, double doc_y, double *left,
+                           double *top, double *width, double *height, size_t *src_start,
+                           size_t *src_end);
+
+/* Finds the visible image box whose source range is [src_start, src_end) and
+ * fills its rectangle in canvas-local viewport points. Returns 1 when found. */
+int yamd_doc_view_image_rect(const yamd_doc_view *view, size_t src_start, size_t src_end,
+                             double *left, double *top, double *width, double *height);
+
 /* Table hit test for hover controls and drag reordering. (x, doc_y) is in
  * canvas points (x from the canvas' left edge, doc_y from the top of the
  * document). Returns 1 when the point lies inside a laid-out table, filling

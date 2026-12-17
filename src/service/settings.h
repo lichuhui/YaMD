@@ -10,6 +10,13 @@
 
 #include <stddef.h>
 
+/* What happens to a local picture when it is inserted (FR-IMG-002/008). */
+typedef enum yamd_image_insert_rule {
+    YAMD_IMAGE_KEEP = 0, /* keep the picture where it is and link to it */
+    YAMD_IMAGE_COPY,     /* copy it into the configured folder and link there */
+    YAMD_IMAGE_UPLOAD    /* run the upload command and link to its output */
+} yamd_image_insert_rule;
+
 typedef struct yamd_settings {
     /* Download remote http(s) images once into the local cache. Defaults to
      * on (the behaviour the window shipped with when remote caching was
@@ -23,6 +30,19 @@ typedef struct yamd_settings {
      * default is 300 (five minutes). Recovery snapshots are separate and are
      * always on. */
     int auto_save_interval;
+    /* Image insertion (FR-IMG-002/008). Defaults: copy into an `assets`
+     * folder beside the document, write a relative path, no `./` prefix, and
+     * no upload command. `image_folder` is expanded on load like cache_dir;
+     * a relative value is resolved against the configuration directory. When
+     * it is empty the copy lands in "<document folder>/assets". */
+    int image_insert_rule;
+    char image_folder[1024];
+    int image_path_relative;
+    int image_path_dot_prefix;
+    char image_upload_command[1024];
+    /* NFR-SEC-003: the upload command runs only after the user has confirmed
+     * the complete command line once; the flag persists in config.jsonc. */
+    int image_upload_confirmed;
 } yamd_settings;
 
 /* Defaults: remote caching on, built-in cache directory, autosave every 300

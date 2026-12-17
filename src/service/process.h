@@ -17,4 +17,14 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap);
  * `open -R`, Linux xdg-open on the folder). */
 int yamd_process_reveal(const char *path, char *err, size_t err_cap);
 
+/* Runs a user-configured external command with one file path as its argument,
+ * capturing the first bytes of stdout (used by the image upload command,
+ * FR-IMG-008, NFR-SEC-003). `out` receives the NUL-terminated output (trailing
+ * line breaks trimmed); `err` receives a readable error on failure. Returns 0
+ * when the command exited successfully (exit code 0), non-zero otherwise. A
+ * command that does not exit within `timeout_ms` is terminated and reported as
+ * a failure. */
+int yamd_process_capture(const char *command, const char *argument, char *out, size_t out_cap,
+                         char *err, size_t err_cap, int timeout_ms);
+
 #endif /* YAMD_SERVICE_PROCESS_H */

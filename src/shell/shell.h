@@ -291,6 +291,33 @@ typedef struct yamd_shell {
     int table_drag_target_row, table_drag_target_col;
     size_t table_drag_start;
     double table_drag_x0, table_drag_y0;
+    /* Image insertion (FR-IMG-001): the modal file picker and dropped-file
+     * request hand a path to the app after the frame. */
+    bool image_picker_open;
+    char image_picker_start[1024];
+    int image_insert_pending;
+    char image_insert_path[1024];
+    int image_drop_pending;
+    char image_drop_path[1024];
+    /* Upload command confirmation (NFR-SEC-003): shows the complete command
+     * line before the first run; `upload_confirm_result` is 1 on accept, -1 on
+     * cancel, drained by the app after the frame. */
+    bool upload_confirm_open;
+    char upload_confirm_text[2048];
+    int upload_confirm_result;
+    /* Image selection and corner resize (FR-005): clicking a rendered picture
+     * selects it and draws handles; pressing a corner and dragging produces a
+     * new pixel size, handed to the app after the release frame. */
+    int image_selected;
+    size_t image_sel_start, image_sel_end;
+    int image_resize_active;
+    int image_resize_corner; /* bit 0: right, bit 1: bottom */
+    size_t image_resize_start, image_resize_end;
+    double image_resize_x0, image_resize_y0;
+    double image_resize_w0, image_resize_h0;
+    int image_resize_pending;
+    size_t image_resize_pending_start, image_resize_pending_end;
+    int image_resize_pending_w, image_resize_pending_h;
     /* A toolbar or drag-reorder operation handed to the app after the frame. */
     int table_op_pending;
     yamd_table_op table_op;

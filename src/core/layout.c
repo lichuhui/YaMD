@@ -1,5 +1,6 @@
 #include "core/layout.h"
 #include "core/syntax.h"
+#include "core/image_md.h"
 
 #include "core/font.h"
 #include "core/grapheme.h"
@@ -202,6 +203,8 @@ static int lay_push_image(lay_atoms *out, const yamd_atom *a, const char *src, s
     if (!options->image_label_fallback || !src) return 1;
     {
         size_t alt_start = 0, alt_len = 0;
+        const char *label = NULL;
+        size_t label_len = 0;
         double tw;
         if (node->first_child && node->last_child && node->first_child->start < src_len &&
             node->last_child->end > node->first_child->start) {
@@ -209,9 +212,16 @@ static int lay_push_image(lay_atoms *out, const yamd_atom *a, const char *src, s
             alt_len = (node->last_child->end < src_len ? node->last_child->end : src_len) -
                       alt_start;
         }
-        if (alt_len == 0) return 1;
-        tw = yamd_font_advance(options->fonts, src + alt_start, alt_len, a->style,
-                               options->font_size);
+        if (alt_len > 0) {
+            label = src + alt_start;
+            label_len = alt_len;
+        } else {
+            /* An empty alt still says which file is missing: the path itself
+             * is the placeholder label. */
+            label = node->url;
+            label_len = len;
+        }
+        tw = yamd_font_advance(options->fonts, label, label_len, a->style, options->font_size);
         memset(&atom, 0, sizeof atom);
         atom.cp = 0xFFFC;
         atom.style = a->style;
@@ -220,7 +230,89 @@ static int lay_push_image(lay_atoms *out, const yamd_atom *a, const char *src, s
         atom.height = options->font_size;
         atom.url = node->url;
         atom.url_len = len;
-        atom.label = src + alt_start;
+        atom.label = label;
+        atom.label_len = label_len;
+        atom.start = a->start;
+        atom.end = a->end;
+        return lay_atoms_push(out, &atom);
+    }
+}
+
+/* An inline raw HTML `<img ...>` tag: the source and alt come from attributes;
+ * explicit width/height are honoured, and one missing dimension follows the
+ * picture's header aspect ratio. Without a readable header the same alt/path
+ * label placeholder as a Markdown image is drawn when the view asked for it. */
+static int lay_push_html_image(lay_atoms *out, const yamd_atom *a, const char *src,
+                               size_t src_len, const yamd_layout_options *options) {
+    lay_atom atom;
+    const yamd_md_node *node = a->node;
+    const char *tag = node ? node->literal : NULL;
+    size_t tag_len = node ? node->literal_len : 0;
+    yamd_img_tag it;
+    const char *url = NULL, *altp = NULL;
+    size_t url_len = 0, alt_len = 0;
+    double w = 0.0, h = 0.0;
+
+    if (src && a->start < a->end && a->start < src_len) {
+        tag = src + a->start;
+        tag_len = (a->end < src_len ? a->end : src_len) - a->start;
+    } else if ((!tag || tag_len == 0) && node && src && node->start < src_len) {
+        tag = src + node->start;
+        tag_len = (node->end < src_len ? node->end : src_len) - node->start;
+    }
+    if (!tag || !yamd_img_tag_parse(tag, tag_len, &it)) return 1;
+    url = tag + it.src_start;
+    url_len = it.src_len;
+    if (it.alt_len) {
+        altp = tag + it.alt_start;
+        alt_len = it.alt_len;
+    } else {
+        altp = url;
+        alt_len = url_len;
+    }
+    if (options->image_size &&
+        options->image_size(options->image_ctx, url, url_len, &w, &h) &&
+        w > 0.0 && h > 0.0) {
+        if (it.has_width && it.has_height) {
+            w = (double)it.width;
+            h = (double)it.height;
+        } else if (it.has_width) {
+            double nw = w;
+            w = (double)it.width;
+            h = h * w / nw;
+        } else if (it.has_height) {
+            double nh = h;
+            h = (double)it.height;
+            w = w * h / nh;
+        }
+        if (w > options->width) {
+            h = h * options->width / w;
+            w = options->width;
+        }
+        memset(&atom, 0, sizeof atom);
+        atom.cp = 0xFFFC;
+        atom.style = a->style;
+        atom.image = 1;
+        atom.advance = w;
+        atom.height = h;
+        atom.url = url;
+        atom.url_len = url_len;
+        atom.start = a->start;
+        atom.end = a->end;
+        return lay_atoms_push(out, &atom);
+    }
+    if (!options->image_label_fallback) return 1;
+    {
+        double tw = yamd_font_advance(options->fonts, altp, alt_len, a->style, options->font_size);
+        memset(&atom, 0, sizeof atom);
+        atom.cp = 0xFFFC;
+        atom.style = a->style;
+        atom.image = 1;
+        atom.advance = tw + 12.0;
+        atom.height = options->font_size;
+        atom.url = url;
+        atom.url_len = url_len;
+        atom.label = altp;
         atom.label_len = alt_len;
         atom.start = a->start;
         atom.end = a->end;
@@ -313,6 +405,9 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
              * with no width, not a gap inside a run. */
             if (a->node && a->node->type == YAMD_MD_IMAGE) {
                 if (lay_push_image(out, a, src, src_len, options) < 0) out->failed = 1;
+            } else if (a->node && (a->node->type == YAMD_MD_HTML_INLINE ||
+                                   a->node->type == YAMD_MD_HTML_BLOCK)) {
+                if (lay_push_html_image(out, a, src, src_len, options) < 0) out->failed = 1;
             } else if (!lay_push_barrier(out, a, 0.0)) {
                 out->failed = 1;
             }
@@ -481,6 +576,8 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
             }
             pic->w = items[i].advance;
             pic->h = items[i].height;
+            pic->src_start = items[i].start;
+            pic->src_end = items[i].end;
             pic->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
             pic->y = baseline - pic->h;
             pic->baseline = pic->h;
@@ -1301,6 +1398,29 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
     case YAMD_MD_CODE_BLOCK:
         box = lay_code_block(node, ctx);
         break;
+    case YAMD_MD_HTML_BLOCK: {
+        /* A raw HTML block whose whole content is one <img ...> tag draws the
+         * picture like an inline image atom would; other HTML blocks are not
+         * laid out here (the centre-div wrapper is handled by lay_blocks). */
+        size_t ts = 0, te = 0;
+        const char *lit = node->literal;
+        size_t lit_len = node->literal_len;
+        if (!lit || !lit_len) {
+            size_t doc_len = 0;
+            lit = yamd_md_source(ctx->doc, &doc_len);
+            if (lit && node->start < doc_len) {
+                lit += node->start;
+                lit_len = doc_len - node->start;
+            }
+        }
+        if (!lit || !yamd_img_tag_block_range(lit, 0, lit_len, &ts, &te)) return 1;
+        box = lay_text_block(node, width, base, ctx);
+        if (box) {
+            box->role = YAMD_BOX_ROLE_PARAGRAPH;
+            lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        }
+        break;
+    }
     case YAMD_MD_LIST:
         box = lay_list(node, width, ctx);
         break;

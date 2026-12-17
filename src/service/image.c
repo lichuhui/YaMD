@@ -662,19 +662,39 @@ static int image_resolve(yamd_image_cache *cache, image_entry *e) {
         }
     } else {
         char path[1024];
-        if (image_local_absolute(e->src, e->src_len)) {
-            if (e->src_len >= sizeof path) goto fail;
-            memcpy(path, e->src, e->src_len + 1);
+        char decoded[1024];
+        size_t dlen = 0, i;
+        /* Markdown destinations percent-encode spaces and parentheses
+         * (FR-IMG-002); the file on disk has the plain bytes. */
+        for (i = 0; i < e->src_len && dlen + 1 < sizeof decoded; i++) {
+            if (e->src[i] == '%' && i + 2 < e->src_len &&
+                isxdigit((unsigned char)e->src[i + 1]) &&
+                isxdigit((unsigned char)e->src[i + 2])) {
+                int hi = isdigit((unsigned char)e->src[i + 1])
+                             ? e->src[i + 1] - '0'
+                             : tolower((unsigned char)e->src[i + 1]) - 'a' + 10;
+                int lo = isdigit((unsigned char)e->src[i + 2])
+                             ? e->src[i + 2] - '0'
+                             : tolower((unsigned char)e->src[i + 2]) - 'a' + 10;
+                decoded[dlen++] = (char)((hi << 4) | lo);
+                i += 2;
+            } else {
+                decoded[dlen++] = e->src[i];
+            }
+        }
+        decoded[dlen] = '\0';
+        if (image_local_absolute(decoded, dlen)) {
+            if (dlen >= sizeof path) goto fail;
+            memcpy(path, decoded, dlen + 1);
         } else if (cache->base_dir && cache->base_dir[0]) {
             size_t blen = strlen(cache->base_dir);
-            if (blen + 1 + e->src_len + 1 > sizeof path) goto fail;
+            if (blen + 1 + dlen + 1 > sizeof path) goto fail;
             memcpy(path, cache->base_dir, blen);
             path[blen] = '/';
-            memcpy(path + blen + 1, e->src, e->src_len);
-            path[blen + 1 + e->src_len] = '\0';
+            memcpy(path + blen + 1, decoded, dlen + 1);
         } else {
-            if (e->src_len >= sizeof path) goto fail;
-            memcpy(path, e->src, e->src_len + 1);
+            if (dlen >= sizeof path) goto fail;
+            memcpy(path, decoded, dlen + 1);
         }
         e->bytes = image_read_file(path, &e->bytes_len, IMAGE_MAX_LOCAL);
         if (!e->bytes) goto fail;

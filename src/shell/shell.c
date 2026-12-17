@@ -1,5 +1,6 @@
 #include "shell/shell.h"
 #include "service/image.h"
+#include "service/image_manage.h"
 #include "service/search.h"
 #include "service/task.h"
 #include "service/workspace.h"
@@ -70,12 +71,35 @@ struct yamd_shell_job {
  * caret: the block is a number at that moment, and painting a caret at a
  * guessed position is worse than painting none - the next frame, after the
  * follow, has the real one. */
+/* The selected picture's four corner handles. Coordinates are canvas-local
+ * viewport points, so no origin_y subtraction: the rect came from the view's
+ * hit test at the same scroll offset the paint is using. */
+static void paint_image_handles(yamd_shell *shell, yamd_canvas *canvas, double scale) {
+    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, s;
+    yamd_rgba ink;
+    int i;
+    if (!shell->image_selected) return;
+    if (!yamd_doc_view_image_rect(&shell->view, shell->image_sel_start, shell->image_sel_end, &l,
+                                  &t, &w, &h)) {
+        shell->image_selected = 0;
+        return;
+    }
+    s = 7.0 * scale;
+    ink = yamd_theme_color(&shell->view.theme, YAMD_THEME_SELECTION_BACKGROUND);
+    for (i = 0; i < 4; i++) {
+        double cx = (i & 1) ? l + w : l;
+        double cy = (i & 2) ? t + h : t;
+        yamd_canvas_fill(canvas, cx * scale - s * 0.5, cy * scale - s * 0.5, s, s, ink);
+    }
+}
+
 static void paint_caret(void *user, yamd_canvas *canvas, double scale, double origin_y) {
     yamd_shell *shell = (yamd_shell *)user;
     double x = 0.0, y = 0.0, h = 0.0;
     yamd_rgba ink;
 
     if (!shell || !canvas) return;
+    paint_image_handles(shell, canvas, scale);
     if (yamd_doc_view_caret(&shell->view, shell->view.caret, &x, &y, &h) != 0) return;
     /* Off screen above: not drawn. The canvas would clip the bar to the sliver
      * that reaches past the edge - the same dot the source view's caret became
@@ -173,6 +197,11 @@ static const struct {
     { CUI_MOD_PRIMARY, CUI_KEY_I, YAMD_CMD_ITALIC },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_CODE },
     { CUI_MOD_PRIMARY, CUI_KEY_K, YAMD_CMD_LINK },
+#if defined(__APPLE__)
+    { CUI_MOD_PRIMARY | CUI_MOD_CTRL, CUI_KEY_I, YAMD_CMD_IMAGE },
+#else
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_I, YAMD_CMD_IMAGE },
+#endif
 #if defined(__APPLE__)
     { CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_STRIKE },
 #else
@@ -2134,6 +2163,46 @@ static void build_table_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Upload command confirmation (NFR-SEC-003): shows the complete command line
+ * the first time an upload would run. Upload accepts, Cancel closes; the app
+ * drains upload_confirm_result after the frame. */
+static void build_upload_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+
+    if (!shell->upload_confirm_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    opts.description = shell->upload_confirm_text;
+    if (!cui_dialog_begin(ctx, "Run Upload Command", &shell->upload_confirm_open, &opts)) return;
+    if (!shell->upload_confirm_open) {
+        shell->upload_confirm_result = -1;
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) shell->upload_confirm_open = false;
+    if (!shell->upload_confirm_open) {
+        shell->upload_confirm_result = -1;
+        cui_dialog_end(ctx);
+        return;
+    }
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Cancel", &cb)) {
+        shell->upload_confirm_result = -1;
+        shell->upload_confirm_open = false;
+    }
+    cb.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, "Upload", &cb)) {
+        shell->upload_confirm_result = 1;
+        shell->upload_confirm_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_dialog_end(ctx);
+}
+
 static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *status) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     char left[128];
@@ -2222,7 +2291,7 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 /* Any modal that should keep the table hover toolbar and drag gestures quiet. */
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
-           shell->fs_prompt_open || shell->table_dialog_open;
+           shell->fs_prompt_open || shell->table_dialog_open || shell->upload_confirm_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -2375,6 +2444,21 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     }
     shell->file_open_pending = 0;
     shell->file_open_has_offset = 0;
+    /* A file dropped on the window (FR-IMG-001): CUI reports paths during the
+     * frame and clears them at its end, so the first image path is remembered
+     * here for the app to insert after the frame. */
+    {
+        int dn = cui_dropped_file_count(ctx);
+        int di;
+        for (di = 0; di < dn; di++) {
+            const char *dp = cui_dropped_file(ctx, di);
+            if (dp && yamd_image_path_is_image(dp)) {
+                snprintf(shell->image_drop_path, sizeof shell->image_drop_path, "%s", dp);
+                shell->image_drop_pending = 1;
+                break;
+            }
+        }
+    }
     /* Apply finished background search / quick-open jobs before building. */
     shell_tasks_poll(shell);
     /* The wheel goes into the queue before the canvas is built, so the route
@@ -2484,7 +2568,43 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * handling below is skipped so the release does not move the caret. */
     {
         int gesture_frame = 0;
-        if (shell->table_resize_active) {
+        if (shell->image_resize_active) {
+            gesture_frame = 1;
+            {
+                double lx = (double)canvas.mouse.x, ly = (double)canvas.mouse.y;
+                if (!cui_mouse_down(ctx, CUI_MOUSE_LEFT)) {
+                    double sx = (shell->image_resize_corner & 1) ? 1.0 : -1.0;
+                    double sy = (shell->image_resize_corner & 2) ? 1.0 : -1.0;
+                    double dx = (lx - shell->image_resize_x0) * sx;
+                    double dy = (ly - shell->image_resize_y0) * sy;
+                    double w0 = shell->image_resize_w0, h0 = shell->image_resize_h0, scale;
+                    if (w0 > 0.0 && h0 > 0.0) {
+                        if (fabs(dx) / w0 >= fabs(dy) / h0) scale = (w0 + dx) / w0;
+                        else scale = (h0 + dy) / h0;
+                        if (scale < 0.02) scale = 0.02;
+                        {
+                            int nw = (int)(w0 * scale + 0.5), nh = (int)(h0 * scale + 0.5);
+                            int sw = (int)(w0 + 0.5), sh = (int)(h0 + 0.5);
+                            if (nw < 8) nw = 8;
+                            if (nh < 8) nh = 8;
+                            if (nw > 8192) nw = 8192;
+                            if (nh > 8192) nh = 8192;
+                            if (nw != sw || nh != sh) {
+                                shell->image_resize_pending = 1;
+                                shell->image_resize_pending_start = shell->image_resize_start;
+                                shell->image_resize_pending_end = shell->image_resize_end;
+                                shell->image_resize_pending_w = nw;
+                                shell->image_resize_pending_h = nh;
+                            }
+                        }
+                    }
+                    shell->image_resize_active = 0;
+                    shell->press_active = 0;
+                    shell->press_moved = 0;
+                    shell->have_click = 0;
+                }
+            }
+        } else if (shell->table_resize_active) {
             gesture_frame = 1;
             shell->table_resize_x = (double)canvas.mouse.x;
             if (!cui_mouse_down(ctx, CUI_MOUSE_LEFT)) {
@@ -2544,40 +2664,68 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             }
         } else if (shell->render && canvas.pressed && shell->canvas_w > 0.0f &&
                    shell->canvas_h > 0.0f && !yamd_doc_readonly(frame->doc)) {
-            int bi = -1, col = -1;
-            double tw = 0.0, bx = 0.0;
-            double doc_y = (double)canvas.mouse.y + yamd_doc_view_scroll_y(&shell->view);
-            if (yamd_doc_view_table_boundary(&shell->view, (double)canvas.mouse.x, doc_y, 5.0,
-                                             &bi, &col, &tw, &bx)) {
-                size_t bs = 0, be = 0;
-                if (yamd_doc_view_block_range(&shell->view, bi, &bs, &be) == 0) {
-                    shell->table_resize_active = 1;
-                    shell->table_resize_start = bs;
-                    shell->table_resize_col = col;
-                    shell->table_resize_x0 = (double)canvas.mouse.x;
-                    shell->table_resize_x = (double)canvas.mouse.x;
-                    shell->table_resize_width = tw;
-                    gesture_frame = 1;
+            double lx = (double)canvas.mouse.x, ly = (double)canvas.mouse.y;
+            double doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
+            double il = 0.0, it = 0.0, iw = 0.0, ih = 0.0;
+            size_t is = 0, ie = 0;
+            if (yamd_doc_view_image_at(&shell->view, lx, doc_y, &il, &it, &iw, &ih, &is, &ie)) {
+                /* Clicking a picture selects it; a press near a corner starts a
+                 * resize drag (FR-IMG-005 / docs/03 §3.9.4). */
+                double tol = 8.0, hx, hy;
+                int cx = lx >= il + iw * 0.5 ? 1 : 0;
+                int cy = ly >= it + ih * 0.5 ? 1 : 0;
+                shell->image_selected = 1;
+                shell->image_sel_start = is;
+                shell->image_sel_end = ie;
+                hx = cx ? il + iw : il;
+                hy = cy ? it + ih : it;
+                if (fabs(lx - hx) <= tol && fabs(ly - hy) <= tol) {
+                    shell->image_resize_active = 1;
+                    shell->image_resize_corner = (cy ? 2 : 0) | cx;
+                    shell->image_resize_start = is;
+                    shell->image_resize_end = ie;
+                    shell->image_resize_x0 = lx;
+                    shell->image_resize_y0 = ly;
+                    shell->image_resize_w0 = iw;
+                    shell->image_resize_h0 = ih;
                 }
-            } else if (shell->table_hover_valid) {
-                cui_vec2 mp = cui_mouse_pos(ctx);
-                double relx = (double)mp.x - shell->table_hover_x;
-                double rely = (double)mp.y - shell->table_hover_y;
-                int kind = 0;
-                if (shell->table_hover_row >= 1 && relx >= 0.0 && relx <= 10.0) kind = 1;
-                else if (shell->table_hover_row == 0 && rely >= 0.0 && rely <= 6.0) kind = 2;
-                if (kind) {
-                    shell->table_drag_armed = kind;
-                    shell->table_drag_active = 0;
-                    shell->table_drag_block = shell->table_hover_block;
-                    shell->table_drag_from_row = shell->table_hover_row;
-                    shell->table_drag_target_row = shell->table_hover_row;
-                    shell->table_drag_from_col = shell->table_hover_col;
-                    shell->table_drag_target_col = shell->table_hover_col;
-                    shell->table_drag_start = shell->table_hover_start;
-                    shell->table_drag_x0 = (double)mp.x;
-                    shell->table_drag_y0 = (double)mp.y;
-                    gesture_frame = 1;
+                gesture_frame = 1;
+            } else {
+                int bi = -1, col = -1;
+                double tw = 0.0, bx = 0.0;
+                shell->image_selected = 0;
+                if (yamd_doc_view_table_boundary(&shell->view, lx, doc_y, 5.0, &bi, &col, &tw,
+                                                 &bx)) {
+                    size_t bs = 0, be = 0;
+                    if (yamd_doc_view_block_range(&shell->view, bi, &bs, &be) == 0) {
+                        shell->table_resize_active = 1;
+                        shell->table_resize_start = bs;
+                        shell->table_resize_col = col;
+                        shell->table_resize_x0 = lx;
+                        shell->table_resize_x = lx;
+                        shell->table_resize_width = tw;
+                        gesture_frame = 1;
+                    }
+                } else if (shell->table_hover_valid) {
+                    cui_vec2 mp = cui_mouse_pos(ctx);
+                    double relx = (double)mp.x - shell->table_hover_x;
+                    double rely = (double)mp.y - shell->table_hover_y;
+                    int kind = 0;
+                    if (shell->table_hover_row >= 1 && relx >= 0.0 && relx <= 10.0) kind = 1;
+                    else if (shell->table_hover_row == 0 && rely >= 0.0 && rely <= 6.0) kind = 2;
+                    if (kind) {
+                        shell->table_drag_armed = kind;
+                        shell->table_drag_active = 0;
+                        shell->table_drag_block = shell->table_hover_block;
+                        shell->table_drag_from_row = shell->table_hover_row;
+                        shell->table_drag_target_row = shell->table_hover_row;
+                        shell->table_drag_from_col = shell->table_hover_col;
+                        shell->table_drag_target_col = shell->table_hover_col;
+                        shell->table_drag_start = shell->table_hover_start;
+                        shell->table_drag_x0 = (double)mp.x;
+                        shell->table_drag_y0 = (double)mp.y;
+                        gesture_frame = 1;
+                    }
                 }
             }
         }
@@ -2735,12 +2883,26 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             shell->save_as_pending = 1;
         }
     }
+    {
+        char picked[1024];
+        picked[0] = '\0';
+        if (cui_file_picker(ctx, "image-picker", &shell->image_picker_open, picked,
+                            sizeof picked, .title = "Insert Image",
+                            .start = shell->image_picker_start,
+                            .filter = "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.avif;*.svg;*.tga",
+                            .filter_label = "Images") &&
+            picked[0]) {
+            snprintf(shell->image_insert_path, sizeof shell->image_insert_path, "%s", picked);
+            shell->image_insert_pending = 1;
+        }
+    }
     if (shell->conflict_open) build_conflict_dialog(shell, ui);
     else {
         build_close_dialog(shell, ui);
         build_quick_open(shell, ui, frame);
         build_fs_prompt(shell, ui);
         build_table_dialog(shell, ui);
+        build_upload_confirm_dialog(shell, ui);
     }
     build_status_bar(ui, frame->doc, frame->status);
     if (shell->cache_dir_pending) {
@@ -2748,7 +2910,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         chosen = YAMD_CMD_SET_CACHE_DIR;
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
                !shell->close_prompt_open && !shell->quick_open_open &&
-               !shell->fs_prompt_open && !shell->table_dialog_open) {
+               !shell->fs_prompt_open && !shell->table_dialog_open &&
+               !shell->upload_confirm_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

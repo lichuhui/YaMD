@@ -114,6 +114,7 @@ add_library(yamd_core STATIC
     src/core/edit_rules.c
     src/core/table.c
     src/core/syntax.c
+    src/core/image_md.c
     src/core/format.c
     src/core/md.c
     src/core/md_block.c
@@ -148,6 +149,7 @@ add_library(yamd_core STATIC
     src/service/process.c
     src/service/fileops.c
     src/service/image.c
+    src/service/image_manage.c
     src/service/image_avif.c
     src/service/image_jpeg.c
     src/service/image_stb.c
