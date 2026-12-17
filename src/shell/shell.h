@@ -357,6 +357,12 @@ typedef struct yamd_shell {
     bool upload_settings_open;
     int upload_settings_preset;
     char upload_settings_command[1024];
+    /* Result of the last Test upload (FR-IMG-008): shown in its own modal
+     * ("Test Upload Result") with the returned address or the error text;
+     * cancelled tests do not open it. */
+    bool upload_result_open;
+    int upload_result_ok;
+    char upload_result_text[2048];
     /* Background upload status bar "Cancel" was clicked; the app drains it. */
     int upload_cancel_request;
     /* A toolbar or drag-reorder operation handed to the app after the frame. */

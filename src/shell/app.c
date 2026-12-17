@@ -40,6 +40,7 @@ static int app_open_image_picker(yamd_app *app);
 static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const char *root,
                               const char *folder, int upload_preset,
                               const char *upload_command);
+static int app_upload_cancel_check(void *user);
 
 /* The recovery directory and session file are both derived from the config
  * path (docs/04 §4.4.8, §4.7.3). A blank settings_path disables both; tests
@@ -1397,15 +1398,34 @@ static const unsigned char kUploadTestPng[] = {
 
 static int app_default_upload_run(void *user, const char *command, const char *path, char *out,
                                   size_t out_cap, char *err, size_t err_cap) {
-    (void)user;
-    return yamd_process_capture(command, path, out, out_cap, err, err_cap, 30000);
+    return yamd_process_capture_ex(command, path, out, out_cap, err, err_cap, 30000,
+                                   app_upload_cancel_check, user);
 }
 
 static void app_trim_upload_out(char *s) {
-    char *p = s, *q;
+    char *p = s, *q, *http;
+    size_t n;
     if (!s) return;
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
     if (p != s) memmove(s, p, strlen(p) + 1);
+    /* A tool may log a banner before the address ("[PicGo SUCCESS] https://...").
+     * When the output contains an http(s) URL, keep that address; otherwise
+     * keep the first trimmed line (a custom uploader may return any handle). */
+    http = strstr(s, "https://");
+    q = strstr(s, "http://");
+    if (q && (!http || q < http)) http = q;
+    if (http) {
+        char *end = http;
+        while (*end && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n' &&
+               *end != '"' && *end != '\'' && *end != '<' && *end != '>')
+            end++;
+        n = (size_t)(end - http);
+        while (n > 0 && (http[n - 1] == '.' || http[n - 1] == ',' || http[n - 1] == ';'))
+            n--;
+        memmove(s, http, n);
+        s[n] = '\0';
+        return;
+    }
     for (q = s; *q; q++) {
         if (*q == '\r' || *q == '\n') {
             *q = '\0';
@@ -1476,9 +1496,8 @@ static int app_write_upload_test_image(yamd_app *app, char *out, size_t cap) {
 }
 
 static void app_upload_preview(yamd_app *app, const char *path, char *out, size_t cap) {
-    if (path && path[0])
-        snprintf(out, cap, "%s \"%s\"", app->settings.image_upload_command, path);
-    else
+    if (!yamd_process_format_command(app->settings.image_upload_command,
+                                      path && path[0] ? path : NULL, out, cap))
         snprintf(out, cap, "%s", app->settings.image_upload_command);
 }
 
@@ -1599,6 +1618,10 @@ static int app_upload_cancelled(yamd_upload_job *job) {
     return job && app_upload_flag_val(&job->cancel);
 }
 
+static int app_upload_cancel_check(void *user) {
+    return app_upload_cancelled((yamd_upload_job *)user);
+}
+
 /* Worker: runs the configured command once per unique local image path, with
  * the path as its argument, and keeps the trimmed stdout address. The cancel
  * flag is checked before and after each command (a command in flight cannot be
@@ -1704,7 +1727,7 @@ static int app_upload_submit(yamd_app *app, int kind, char (*paths)[1024], int c
         job->runner_user = app->upload_run_user;
     } else {
         job->runner = app_default_upload_run;
-        job->runner_user = NULL;
+        job->runner_user = job;
     }
     job->paths = (char (*)[1024])calloc((size_t)count, 1024);
     job->urls = (char (*)[1024])calloc((size_t)count, 1024);
@@ -1778,18 +1801,27 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
         return;
     }
     if (job->failed) {
-        if (job->kind == 3)
+        if (job->kind == 3) {
             snprintf(app->message, sizeof app->message, "Test upload failed: %s",
                      job->err[0] ? job->err : "the upload command failed");
-        else
+            app->shell.upload_result_open = true;
+            app->shell.upload_result_ok = 0;
+            snprintf(app->shell.upload_result_text, sizeof app->shell.upload_result_text, "%s",
+                     app->message);
+        } else {
             snprintf(app->message, sizeof app->message, "%s",
                      job->err[0] ? job->err : "the upload command failed");
+        }
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         return;
     }
     if (job->kind == 3) {
         snprintf(app->last_upload_url, sizeof app->last_upload_url, "%s", job->urls[0]);
         snprintf(app->message, sizeof app->message, "Test upload OK: %s", job->urls[0]);
+        app->shell.upload_result_open = true;
+        app->shell.upload_result_ok = 1;
+        snprintf(app->shell.upload_result_text, sizeof app->shell.upload_result_text,
+                 "Upload succeeded:\n%s", job->urls[0]);
         return;
     }
     doc = app_find_doc_by_tab(app, job->tab_id, &is_active);
@@ -3553,7 +3585,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
-            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open)
+            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
+            app->shell.upload_result_open)
             return 0;
         return app_open_image_picker(app);
     case YAMD_CMD_IMAGE_OPS: {
@@ -3563,7 +3596,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
-            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open)
+            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
+            app->shell.upload_result_open)
             return 0;
         root[0] = '\0';
         text = yamd_doc_text(&app->doc);
@@ -3584,7 +3618,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.upload_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
-            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open)
+            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
+            app->shell.upload_result_open)
             return 0;
         return yamd_app_upload_images(app);
     case YAMD_CMD_PARAGRAPH:

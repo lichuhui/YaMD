@@ -2,16 +2,80 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
 #  include <windows.h>
 #else
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <signal.h>
+#  include <sys/time.h>
+#  include <sys/wait.h>
+#  include <time.h>
 #  include <unistd.h>
 #  if defined(__APPLE__)
 #    include <mach-o/dyld.h>
 #  endif
 #endif
+
+/* ---- command line formatting (shared by preview and execution) ---- */
+
+static int process_append(char *out, size_t cap, size_t *used, const char *s, size_t n) {
+    if (*used + n + 1 > cap) return 0;
+    memcpy(out + *used, s, n);
+    *used += n;
+    out[*used] = '\0';
+    return 1;
+}
+
+static int process_append_quoted(char *out, size_t cap, size_t *used, const char *arg) {
+    const char *s = arg ? arg : "";
+#if defined(_WIN32)
+    if (!process_append(out, cap, used, "\"", 1)) return 0;
+    for (; *s; s++) {
+        if (*s == '"') {
+            if (!process_append(out, cap, used, "\\\"", 2)) return 0;
+        } else if (!process_append(out, cap, used, s, 1)) {
+            return 0;
+        }
+    }
+    return process_append(out, cap, used, "\"", 1);
+#else
+    if (!process_append(out, cap, used, "'", 1)) return 0;
+    for (; *s; s++) {
+        if (*s == '\'') {
+            if (!process_append(out, cap, used, "'\\''", 4)) return 0;
+        } else if (!process_append(out, cap, used, s, 1)) {
+            return 0;
+        }
+    }
+    return process_append(out, cap, used, "'", 1);
+#endif
+}
+
+int yamd_process_format_command(const char *command, const char *argument, char *out, size_t cap) {
+    size_t used = 0;
+    const char *p = command ? command : "";
+    int substituted = 0;
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    while (*p) {
+        if (p[0] == '%' && p[1] == 's') {
+            if (!process_append_quoted(out, cap, &used, argument)) return 0;
+            substituted = 1;
+            p += 2;
+        } else if (!process_append(out, cap, &used, p++, 1)) {
+            return 0;
+        }
+    }
+    if (!substituted && argument && argument[0]) {
+        if (!process_append(out, cap, &used, " ", 1)) return 0;
+        if (!process_append_quoted(out, cap, &used, argument)) return 0;
+    }
+    return 1;
+}
 
 #if defined(_WIN32)
 
@@ -80,8 +144,9 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     return 1;
 }
 
-int yamd_process_capture(const char *command, const char *argument, char *out, size_t out_cap,
-                         char *err, size_t err_cap, int timeout_ms) {
+int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
+                            char *err, size_t err_cap, int timeout_ms,
+                            yamd_process_cancel_fn cancelled, void *cancel_user) {
     char cmdline[4096];
     SECURITY_ATTRIBUTES sa;
     HANDLE rd = NULL, wr = NULL;
@@ -98,10 +163,10 @@ int yamd_process_capture(const char *command, const char *argument, char *out, s
         if (err && err_cap) snprintf(err, err_cap, "no upload command configured");
         return -1;
     }
-    if (argument && argument[0])
-        snprintf(cmdline, sizeof cmdline, "%s \"%s\"", command, argument);
-    else
-        snprintf(cmdline, sizeof cmdline, "%s", command);
+    if (!yamd_process_format_command(command, argument, cmdline, sizeof cmdline)) {
+        if (err && err_cap) snprintf(err, err_cap, "the upload command is too long");
+        return -1;
+    }
     mutable_cmdline = (char *)malloc(strlen(cmdline) + 1);
     if (!mutable_cmdline) {
         if (err && err_cap) snprintf(err, err_cap, "out of memory");
@@ -139,6 +204,12 @@ int yamd_process_capture(const char *command, const char *argument, char *out, s
     start_tick = GetTickCount();
     for (;;) {
         DWORD avail = 0;
+        if (cancelled && cancelled(cancel_user)) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1000);
+            if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
+            break;
+        }
         if (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
             char buf[512];
             DWORD want = avail < (DWORD)sizeof buf ? avail : (DWORD)sizeof buf;
@@ -282,42 +353,147 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     return 1;
 }
 
-int yamd_process_capture(const char *command, const char *argument, char *out, size_t out_cap,
-                         char *err, size_t err_cap, int timeout_ms) {
+static long process_now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long)((long long)tv.tv_sec * 1000 + tv.tv_usec / 1000);
+}
+
+static void process_copy_out(char *out, size_t out_cap, size_t *used, const char *buf, size_t n) {
+    if (!out || out_cap == 0 || *used + 1 >= out_cap) return;
+    if (n > out_cap - 1 - *used) n = out_cap - 1 - *used;
+    memcpy(out + *used, buf, n);
+    *used += n;
+}
+
+int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
+                            char *err, size_t err_cap, int timeout_ms,
+                            yamd_process_cancel_fn cancelled, void *cancel_user) {
     char cmd[4096];
-    FILE *f;
+    int fds[2];
+    pid_t pid;
     size_t used = 0;
-    int status = 1;
-    (void)timeout_ms;
+    int status = 0, ok = 0, finished = 0, timed_out = 0, was_cancelled = 0, eof = 0;
+    long start_ms;
+
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (!command || !command[0]) {
         if (err && err_cap) snprintf(err, err_cap, "no upload command configured");
         return -1;
     }
-    if (argument && argument[0])
-        snprintf(cmd, sizeof cmd, "%s '%s'", command, argument);
-    else
-        snprintf(cmd, sizeof cmd, "%s", command);
-    f = popen(cmd, "r");
-    if (!f) {
-        if (err && err_cap) snprintf(err, err_cap, "cannot start the upload command");
+    if (!yamd_process_format_command(command, argument, cmd, sizeof cmd)) {
+        if (err && err_cap) snprintf(err, err_cap, "the upload command is too long");
         return -1;
     }
-    while (used + 1 < out_cap) {
-        size_t got = fread(out + used, 1, out_cap - 1 - used, f);
-        if (got == 0) break;
-        used += got;
+    if (pipe(fds) != 0) {
+        if (err && err_cap) snprintf(err, err_cap, "cannot create the command pipe");
+        return -1;
     }
-    status = pclose(f);
-    if (used < out_cap) out[used] = '\0';
-    else if (out_cap) out[out_cap - 1] = '\0';
-    while (used > 0 && (out[used - 1] == '\r' || out[used - 1] == '\n' ||
-                        out[used - 1] == ' ' || out[used - 1] == '\t'))
-        out[--used] = '\0';
-    if (status == 0) return 0;
-    if (err && err_cap) snprintf(err, err_cap, "the upload command failed");
-    return -1;
+    pid = fork();
+    if (pid < 0) {
+        if (err && err_cap) snprintf(err, err_cap, "cannot start the upload command: %s", strerror(errno));
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0 || dup2(fds[1], STDERR_FILENO) < 0) _exit(127);
+        if (fds[1] > STDERR_FILENO) close(fds[1]);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    (void)setpgid(pid, pid);
+    close(fds[1]);
+    {
+        int flags = fcntl(fds[0], F_GETFL, 0);
+        if (flags >= 0) (void)fcntl(fds[0], F_SETFL, flags | O_NONBLOCK);
+    }
+    start_ms = process_now_ms();
+    while (!finished) {
+        struct pollfd pfd;
+        for (;;) {
+            char buf[512];
+            ssize_t got;
+            if (cancelled && cancelled(cancel_user)) {
+                was_cancelled = 1;
+                break;
+            }
+            got = read(fds[0], buf, sizeof buf);
+            if (got > 0) {
+                process_copy_out(out, out_cap, &used, buf, (size_t)got);
+                continue;
+            }
+            if (got == 0) eof = 1;
+            if (got < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (was_cancelled) break;
+        if (eof) {
+            struct timespec ts;
+            ts.tv_sec = 0;
+            ts.tv_nsec = 20000000L;
+            nanosleep(&ts, NULL);
+        } else {
+            pfd.fd = fds[0];
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            (void)poll(&pfd, 1, 20);
+        }
+        {
+            pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) {
+                for (;;) {
+                    char buf[512];
+                    ssize_t got = read(fds[0], buf, sizeof buf);
+                    if (got > 0) {
+                        process_copy_out(out, out_cap, &used, buf, (size_t)got);
+                        continue;
+                    }
+                    if (got < 0 && errno == EINTR) continue;
+                    break;
+                }
+                finished = 1;
+                break;
+            }
+        }
+        if (timeout_ms > 0 && process_now_ms() - start_ms >= timeout_ms) {
+            timed_out = 1;
+            break;
+        }
+    }
+    if (!finished) {
+        (void)kill(-pid, SIGKILL);
+        (void)kill(pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
+    close(fds[0]);
+    if (finished) {
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) ok = 1;
+        else if (err && err_cap) snprintf(err, err_cap, "the upload command failed");
+    } else if (was_cancelled) {
+        if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
+    } else if (timed_out) {
+        if (err && err_cap) snprintf(err, err_cap, "the upload command timed out");
+    } else if (err && err_cap && !err[0]) {
+        snprintf(err, err_cap, "the upload command failed");
+    }
+    if (out && out_cap) {
+        out[used] = '\0';
+        while (used > 0 && (out[used - 1] == '\r' || out[used - 1] == '\n' ||
+                            out[used - 1] == ' ' || out[used - 1] == '\t'))
+            out[--used] = '\0';
+    }
+    return ok ? 0 : -1;
 }
 
 #endif
+
+int yamd_process_capture(const char *command, const char *argument, char *out, size_t out_cap,
+                         char *err, size_t err_cap, int timeout_ms) {
+    return yamd_process_capture_ex(command, argument, out, out_cap, err, err_cap, timeout_ms, NULL,
+                                   NULL);
+}

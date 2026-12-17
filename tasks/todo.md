@@ -2725,3 +2725,19 @@ sanitizer + 两个 bench 任务）：
   先写盘；`Test upload` 开始前清空 `last_upload_url`，用户取消/失败不会留下上次成功地址。
 - **测试图要用真解码器验证**：内置 70 字节 1×1 PNG 不只断言文件存在与签名，还经图片缓存
   `yamd_image_cache_size` 解出 1×1，保证不是看起来像 PNG 的坏字节。
+
+## 第九十二轮：解决上传命令已知限制（TC-IMG-110 扩展 / TC-IMG-111）
+
+- [x] 1. `service/process`：`yamd_process_format_command` 共享首轮预览与真实执行（`%s` 替换路径并按平台引号/转义，无占位则追加路径，空路径不追加，超长返回 0）；`yamd_process_capture_ex` 取消回调：Windows 捕获循环检查并终止，POSIX 改为 fork/setpgid/poll/非阻塞读并补超时与进程组终止。
+- [x] 2. `shell/app`：默认上传执行器把作业取消标志接入子进程；上传输出从日志前缀中提取首个 http(s) URL 并清理尾标点；独立 `Test Upload Result` 对话框显示地址或错误（失败/取消/模态阻止命令）；Save 关闭上传设置框。
+- [x] 3. 测试：TC-IMG-110 扩到 169 断言（Save 关闭、结果框成功/失败/取消、URL 前缀提取）；新增 TC-IMG-111（35 断言：格式化、超时、取消、默认执行器真实子进程取消、预览 `%s`）。
+- [x] 4. 验证：MSVC/Clang/ASan 全量 268 例/19247 断言；`mutate75.py` 15 条全红，更新 `mutate74.py` 后 27 条全红；更新 README / m6-progress / lessons / 记忆并提交。
+
+### 回顾（第九十二轮）
+
+- **预览与执行必须共用格式化函数**：`Run Upload Command` 里展示的命令行若自己拼引号/`%s`，会和真实执行分叉；抽到 `yamd_process_format_command` 后两边同源，并由预览测试钉住。
+- **取消要传到子进程**：只在 worker 命令前后检查取消标志只能丢弃结果，不能停掉卡住的工具；默认 runner 把 job 指针作为取消上下文传进捕获循环，测试用“marker 已出现后 Cancel、done 不能出现、flush < 2s”证明子进程真的被终止。
+- **POSIX 不能再用 `popen` 做超时/取消**：`popen` 的 `pclose` 会等到底且没有 pid 控制；改 `fork/setpgid/pipe/poll` + 进程组 `SIGKILL`，并顺带统一捕获 stderr。注意本机 Windows 无法运行该分支，需要在 Linux/macOS CI 补跑。
+- **日志前缀是真实预设的常态**：PicGo 输出 `[PicGo SUCCESS] <url>` 等前缀；地址提取先扫描全输出的首个 http(s) URL，找不到才回退首行，避免“预设填对了但替换进去的是日志”。
+- **测试结果框是模态，测试流程要显式关闭**：成功后结果框会阻止下一次 Image Operations，TC-IMG-110 的连续步骤必须在断言结果后点击 Close；取消不开结果框也要单独断言。
+- **变异本身也要过 `/WX`**：`runner_cancel_not_passed` 把唯一使用 `user` 的参数改成 NULL 后触发 C4100 未用参数，被构建拦成 `caught(build)`；改为 `user ? NULL : NULL` 保留引用、运行时仍传 NULL 后由断言捕获。

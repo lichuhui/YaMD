@@ -17,6 +17,7 @@
 #include "service/fileops.h"
 #include "service/image.h"
 #include "service/image_manage.h"
+#include "service/process.h"
 #include "service/settings.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
@@ -193,6 +194,19 @@ static void imgm6_upload_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
     if (r.w > 0.0f && r.h > 0.0f)
         imgm6_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
+/* A control inside the Test Upload Result dialog (title "Test Upload
+ * Result", inner id scope "upload-result"). */
+static cui_rect imgm6_result_rect(yamd_ui *ui, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Test Upload Result") ^ 0xD1A106u));
+    cui_push_id(ctx, "upload-result");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
 }
 
 /* The status bar's Cancel item while an upload runs (status bar id "status",
@@ -1753,7 +1767,7 @@ static void case_img_upload_presets(void) {
     YAMD_CHECK(app.shell.upload_settings_open);
     imgm6_upload_click(&app, ui, "Save");
     imgm6_frame_n(&app, ui, 2);
-    YAMD_CHECK(app.shell.upload_settings_open);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
     YAMD_CHECK_STR(app.message, "Upload settings saved");
     YAMD_CHECK_INT(app.settings.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
     YAMD_CHECK_STR(app.settings.image_upload_command, "picgo upload");
@@ -1765,6 +1779,11 @@ static void case_img_upload_presets(void) {
 
     /* Test upload: closes the settings dialog, shows the complete command
      * line first, then runs in the background and displays the address. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload");
     imgm6_upload_click(&app, ui, "Test upload");
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.upload_settings_open);
@@ -1792,6 +1811,16 @@ static void case_img_upload_presets(void) {
     YAMD_CHECK_INT(loaded.image_upload_confirmed, 1);
     YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+    YAMD_CHECK(app.shell.upload_result_open);
+    YAMD_CHECK_INT(app.shell.upload_result_ok, 1);
+    YAMD_CHECK(strstr(app.shell.upload_result_text, kUrl) != NULL);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 0);
+    r = imgm6_result_rect(ui, "Close");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_result_open);
 
     /* The built-in test image is a complete, decodable 1x1 PNG. */
     got = imgm6_read_file(test_path, &got_len);
@@ -1831,6 +1860,7 @@ static void case_img_upload_presets(void) {
     YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload --fast");
     imgm6_upload_click(&app, ui, "Save");
     imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
     YAMD_CHECK_STR(app.settings.image_upload_command, "picgo upload --fast");
     YAMD_CHECK_INT(app.settings.image_upload_confirmed, 0);
     YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
@@ -1838,6 +1868,10 @@ static void case_img_upload_presets(void) {
     YAMD_CHECK_INT(loaded.image_upload_confirmed, 0);
 
     probe.calls = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
     imgm6_upload_click(&app, ui, "Test upload");
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.upload_settings_open);
@@ -1850,6 +1884,7 @@ static void case_img_upload_presets(void) {
         imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    YAMD_CHECK_FALSE(app.shell.upload_result_open);
     YAMD_CHECK_INT(probe.calls, 0);
     YAMD_CHECK_STR(app.message, "Upload cancelled");
     YAMD_CHECK_STR(yamd_app_last_upload_url(&app), "");
@@ -1881,11 +1916,23 @@ static void case_img_upload_presets(void) {
     YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
     YAMD_CHECK_INT(loaded.image_upload_confirmed, 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+    YAMD_CHECK(app.shell.upload_result_open);
+    YAMD_CHECK_INT(app.shell.upload_result_ok, 0);
+    YAMD_CHECK(strstr(app.shell.upload_result_text, "Test upload failed") != NULL);
+    YAMD_CHECK(strstr(app.shell.upload_result_text, "upload stub failed") != NULL);
+    r = imgm6_result_rect(ui, "Close");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_result_open);
 
     /* The command is now confirmed: the next Test upload runs directly and
-     * reports its address without another prompt. */
+     * reports its address without another prompt. The stub's banner before
+     * the URL is skipped like PicGo's "[PicGo SUCCESS] <url>" output. */
     probe.fail = 0;
     probe.calls = 0;
+    snprintf(probe.output, sizeof probe.output, "[PicGo SUCCESS] %s\n", kUrl);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
     imgm6_frame_n(&app, ui, 2);
     imgm6_panel_click(&app, ui, "Upload settings...");
@@ -1900,6 +1947,16 @@ static void case_img_upload_presets(void) {
     YAMD_CHECK_STR(app.message, expected_msg);
     YAMD_CHECK_STR(yamd_app_last_upload_url(&app), kUrl);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+    YAMD_CHECK(app.shell.upload_result_open);
+    YAMD_CHECK_INT(app.shell.upload_result_ok, 1);
+    YAMD_CHECK(strstr(app.shell.upload_result_text, kUrl) != NULL);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 0);
+    r = imgm6_result_rect(ui, "Close");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_result_open);
 
     /* Choosing Custom keeps the edited command; Close leaves settings as saved. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
@@ -1938,6 +1995,140 @@ static void case_img_upload_presets(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+typedef struct imgm6_cancel_probe {
+    int calls;
+    int after;
+} imgm6_cancel_probe;
+
+static int imgm6_cancel_cb(void *user) {
+    imgm6_cancel_probe *c = (imgm6_cancel_probe *)user;
+    c->calls++;
+    return c->calls >= c->after;
+}
+
+/* TC-IMG-111: upload command line formatting and process control (FR-IMG-008,
+ * NFR-SEC-003). `%s` substitutes the quoted path (multiple times), otherwise
+ * the path is appended; an empty/missing argument leaves the command; an
+ * overlong line is refused. A real child command succeeds and its output is
+ * returned; a command exceeding the timeout is terminated and reported as
+ * timed out; a cancellation callback terminates a long-running command early
+ * and reports it as cancelled. */
+static void case_img_upload_process(void) {
+    char buf[4096], out[256], err[256], dir[1024], doc_path[1100], cfg[1100], marker[1200];
+    char done_path[1200], cmd[1800];
+    imgm6_cancel_probe probe;
+    double t0, deadline;
+    int rc, done = 0, total = 0;
+    yamd_app app;
+#if defined(_WIN32)
+    const char *ok_cmd = "cmd /c echo https://img.example/ok.png";
+    const char *slow_cmd = "cmd /c ping -n 6 127.0.0.1 >nul";
+#else
+    const char *ok_cmd = "printf 'https://img.example/ok.png\\n'";
+    const char *slow_cmd = "sleep 5";
+#endif
+
+    YAMD_CHECK_INT(yamd_process_format_command("tool upload", "a b.png", buf, sizeof buf), 1);
+#if defined(_WIN32)
+    YAMD_CHECK_STR(buf, "tool upload \"a b.png\"");
+    YAMD_CHECK_INT(
+        yamd_process_format_command("tool --file=%s --again=%s", "a b.png", buf, sizeof buf), 1);
+    YAMD_CHECK_STR(buf, "tool --file=\"a b.png\" --again=\"a b.png\"");
+#else
+    YAMD_CHECK_STR(buf, "tool upload 'a b.png'");
+    YAMD_CHECK_INT(
+        yamd_process_format_command("tool --file=%s --again=%s", "a b.png", buf, sizeof buf), 1);
+    YAMD_CHECK_STR(buf, "tool --file='a b.png' --again='a b.png'");
+#endif
+    YAMD_CHECK_INT(yamd_process_format_command("tool upload", NULL, buf, sizeof buf), 1);
+    YAMD_CHECK_STR(buf, "tool upload");
+    YAMD_CHECK_INT(yamd_process_format_command("tool upload", "", buf, sizeof buf), 1);
+    YAMD_CHECK_STR(buf, "tool upload");
+    YAMD_CHECK_INT(yamd_process_format_command("tool", "too-long-path", buf, 8), 0);
+
+    out[0] = '\0';
+    err[0] = '\0';
+    rc = yamd_process_capture_ex(ok_cmd, NULL, out, sizeof out, err, sizeof err, 3000, NULL, NULL);
+    YAMD_CHECK_INT(rc, 0);
+    YAMD_CHECK_STR(out, "https://img.example/ok.png");
+
+    t0 = yamd_clock_system();
+    err[0] = '\0';
+    rc = yamd_process_capture_ex(slow_cmd, NULL, out, sizeof out, err, sizeof err, 80, NULL, NULL);
+    YAMD_CHECK(rc != 0);
+    YAMD_CHECK(strstr(err, "timed out") != NULL);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+
+    memset(&probe, 0, sizeof probe);
+    probe.after = 1;
+    t0 = yamd_clock_system();
+    err[0] = '\0';
+    rc = yamd_process_capture_ex(slow_cmd, NULL, out, sizeof out, err, sizeof err, 5000,
+                                 imgm6_cancel_cb, &probe);
+    YAMD_CHECK(rc != 0);
+    YAMD_CHECK(probe.calls >= 1);
+    YAMD_CHECK(strstr(err, "cancelled") != NULL);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+
+    /* The default upload runner wires the job's cancel flag into the child
+     * process: once the command has started (marker exists), Cancel ends the
+     * background job before the slow command can write its "done" marker. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(marker, sizeof marker, "%s/started.txt", dir);
+    snprintf(done_path, sizeof done_path, "%s/done.txt", dir);
+#if defined(_WIN32)
+    snprintf(cmd, sizeof cmd,
+             "cmd /c echo started> \"%s\" & ping -n 6 127.0.0.1 >nul & echo done> \"%s\" & rem %%s",
+             marker, done_path);
+#else
+    snprintf(cmd, sizeof cmd, "sh -c 'touch \"%s\"; sleep 5; touch \"%s\"' sh %%s", marker,
+             done_path);
+#endif
+    YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
+             cmd);
+    app.settings.image_upload_confirmed = 1;
+    YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
+    deadline = yamd_clock_system() + 3.0;
+    while (!imgm6_file_exists(marker) && yamd_clock_system() < deadline) {
+    }
+    YAMD_CHECK(imgm6_file_exists(marker));
+    YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
+    t0 = yamd_clock_system();
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    YAMD_CHECK_STR(app.message, "Upload cancelled");
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
+    yamd_app_free(&app);
+
+    /* The first-run preview uses the same formatter: a %s command shows the
+     * quoted image path in place of the placeholder. */
+    {
+        yamd_app preview;
+        yamd_app_init(&preview);
+        snprintf(preview.settings_path, sizeof preview.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&preview, doc_path), 1);
+        snprintf(preview.settings.image_upload_command,
+                 sizeof preview.settings.image_upload_command, "tool --file=%%s");
+        preview.settings.image_upload_confirmed = 0;
+        YAMD_CHECK_INT(yamd_app_upload_images(&preview), 1);
+        YAMD_CHECK(preview.shell.upload_confirm_open);
+        YAMD_CHECK(strstr(preview.shell.upload_confirm_text, "tool --file=") != NULL);
+        YAMD_CHECK(strstr(preview.shell.upload_confirm_text, "pic.png") != NULL);
+        YAMD_CHECK(strstr(preview.shell.upload_confirm_text, "%s") == NULL);
+        preview.shell.upload_confirm_open = false;
+        yamd_app_free(&preview);
+    }
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -1958,7 +2149,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-109", "后台上传：状态栏进度与取消项、真实取消丢弃结果、上传规则先本地后替换、首次确认", 4,
       case_img_upload_background },
     { "TC-IMG-110", "上传预设与测试上传：工具默认命令、配置持久化、测试图上传确认与结果地址、改命令重确认、失败与取消", 3,
-      case_img_upload_presets }
+      case_img_upload_presets },
+    { "TC-IMG-111", "上传命令协议与进程控制：%s 占位与追加路径、超时终止、取消终止", 3,
+      case_img_upload_process }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

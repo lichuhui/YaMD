@@ -17,6 +17,25 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap);
  * `open -R`, Linux xdg-open on the folder). */
 int yamd_process_reveal(const char *path, char *err, size_t err_cap);
 
+/* Formats the complete command line for an external tool: if `command`
+ * contains `%s`, every placeholder is replaced by the quoted `argument`;
+ * otherwise a non-empty argument is appended after a space. Quoting is the
+ * platform shell's (`"..."` on Windows, `'...'` on POSIX with embedded quotes
+ * escaped). The preview shown before the first run uses this same formatter.
+ * Returns 1 on success, 0 when the line does not fit. */
+int yamd_process_format_command(const char *command, const char *argument, char *out, size_t cap);
+
+/* Called while a capture waits: return non-zero to terminate the child. */
+typedef int (*yamd_process_cancel_fn)(void *user);
+
+/* Like yamd_process_capture, with an optional cancellation check polled while
+ * the command runs. Cancellation terminates the child process (and its process
+ * group on POSIX) like a timeout, reporting "the upload command was cancelled"
+ * in `err`; the caller discards any partial output. */
+int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
+                            char *err, size_t err_cap, int timeout_ms,
+                            yamd_process_cancel_fn cancelled, void *cancel_user);
+
 /* Runs a user-configured external command with one file path as its argument,
  * capturing the first bytes of stdout (used by the image upload command,
  * FR-IMG-008, NFR-SEC-003). `out` receives the NUL-terminated output (trailing

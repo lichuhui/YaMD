@@ -2389,11 +2389,40 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
     }
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
-    if (cui_button_ex(ctx, "Save", &cb))
+    if (cui_button_ex(ctx, "Save", &cb)) {
         shell_capture_upload_settings(shell, YAMD_IMAGE_OP_SAVE_UPLOAD);
+        shell->upload_settings_open = false;
+    }
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
     if (cui_button_ex(ctx, "Close", &cb)) shell->upload_settings_open = false;
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
+/* Result of a Test upload (FR-IMG-008, docs/03 §3.9.13): a modal showing
+ * the returned address or the tool error. Cancelled runs open no result. */
+static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+
+    if (!shell->upload_result_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    opts.description = shell->upload_result_text;
+    if (!cui_dialog_begin(ctx, "Test Upload Result", &shell->upload_result_open, &opts)) return;
+    if (!shell->upload_result_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) shell->upload_result_open = false;
+    cui_push_id(ctx, "upload-result");
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Close", &cb)) shell->upload_result_open = false;
     cui_dialog_footer_end(ctx);
     cui_pop_id(ctx);
     cui_dialog_end(ctx);
@@ -2509,7 +2538,8 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->upload_confirm_open ||
-           shell->image_ops_open || shell->upload_settings_open;
+           shell->image_ops_open || shell->upload_settings_open ||
+           shell->upload_result_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -3133,6 +3163,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_upload_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
         build_upload_settings_dialog(shell, ui);
+        build_upload_result_dialog(shell, ui);
     }
     build_status_bar(shell, ui, frame);
     if (shell->cache_dir_pending) {
@@ -3142,7 +3173,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->close_prompt_open && !shell->quick_open_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
                !shell->upload_confirm_open && !shell->image_ops_open &&
-               !shell->upload_settings_open) {
+               !shell->upload_settings_open && !shell->upload_result_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

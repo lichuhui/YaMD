@@ -17,7 +17,9 @@
 > TC-IMG-001..007）；第九十轮补齐图片操作面板、全部图片移动/复制、
 > `typora-root-url` 根路径与上传后台化（TC-IMG-106 至 109）；第九十一轮补齐
 > 上传工具预设与“测试上传”（Upload Settings 对话框、PicGo-Core / PicGo / uPic
-> 默认命令、内置测试 PNG、首次确认与结果地址，TC-IMG-110）。偏好设置图片页、
+> 默认命令、内置测试 PNG、首次确认与结果地址，TC-IMG-110）；第九十二轮解决
+> 上传命令限制（`%s` 占位与预览/执行同源、日志 URL 提取、独立测试结果对话框、
+> Save 关闭、默认上传命令可取消与 POSIX 超时，TC-IMG-111）。偏好设置图片页、
 > 行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、代码块语言输入框/复制按钮、
 > 更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
@@ -568,6 +570,49 @@
 ### 已知限制
 
 - **上传工具预设只覆盖真实 CLI**：PicGo-Core（`picgo upload`）、PicGo 桌面版（平台可执行文件 + `upload`）、uPic（`-o url -u`）填默认命令，用户可在输入框改成绝对路径或追加参数；**iPic 没有命令行入口**（只有 macOS URL scheme 回调），未提供预设，只能通过自定义命令/包装脚本接入。预设命令假设可执行文件在 PATH 或标准安装路径。
-- **测试上传落盘位置**：`upload-test.png` 写在 `config.jsonc` 所在目录每次覆盖；没有独立测试结果对话框，地址通过状态栏消息与 `last_upload_url` 展示；`Save` 不关闭对话框，`Test upload` 关闭后按首次确认进入后台作业；命令格式仍为 `command + "路径"`、取输出首行，不支持 `%s` 替换或参数数组。
+- **测试上传落盘位置**：`upload-test.png` 写在 `config.jsonc` 所在目录每次覆盖；~~没有独立测试结果对话框，地址通过状态栏消息与 `last_upload_url` 展示；`Save` 不关闭对话框；命令格式仍为 `command + "路径"`、取输出首行，不支持 `%s` 替换或参数数组~~ → 第九十二轮已加独立 `Test Upload Result` 对话框、`Save` 关闭、`%s` 占位与日志中 URL 提取（仍非参数数组、每次覆盖测试图）。
 - **无偏好设置页**：上传设置只在 Image Operations 面板弹窗中编辑，规则下拉仍即时写 `config.jsonc`；没有文档级覆盖。
-- 第九十轮原有限制仍有效：取消不能中断正在运行的外部命令，结果在完成后的下一帧应用。
+- ~~第九十轮原有限制仍有效：取消不能中断正在运行的外部命令，结果在完成后的下一帧应用。~~ → 第九十二轮上传默认执行器可取消并终止外部命令（Windows 直接子进程，POSIX 进程组），结果仍在完成后的下一帧 poll 应用。
+
+## 第九十二轮：解决上传命令已知限制（TC-IMG-110 扩展 / TC-IMG-111）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/process.h/.c` | 新增 `yamd_process_format_command`：命令含 `%s` 时把所有占位替换为平台原生引号路径（Windows `"..."` 并转义 `\"`，POSIX `'...'` 并把 `'` 写成 `'\''`），不含占位时非空路径追加到末尾，空路径不给命令补参数，结果超长返回 0；`app_upload_preview` 与真实执行共用这一格式化，首轮确认框显示的就是将执行的命令。新增 `yamd_process_capture_ex`（带取消回调）：Windows 捕获循环每轮检查回调，true 时 `TerminateProcess` 并报 `the upload command was cancelled`；POSIX 去掉 `popen`，改用 `fork` + `setpgid` + 管道 + 非阻塞 `poll`/`read` 捕获 stdout+stderr，超时或取消向进程组 `SIGKILL` 并 `waitpid`，同时补齐 POSIX 超时；原 `yamd_process_capture` 保留为无取消包装。 |
+| `shell/app.c` | 默认上传执行器把作业指针传给 `yamd_process_capture_ex` 及取消检查 `app_upload_cancel_check`，状态栏 Cancel 可在命令运行中终止默认外部命令（自定义替身 runner 仍按原接缝由替身返回后丢弃结果）。输出地址提取改为扫描全部输出中的首个 `http(s)://`（跳过 `[PicGo SUCCESS]` 等日志前缀，截止空白/引号/尖括号并去掉尾部 `.,;`），没有 URL 时保留首行 trim 结果。测试上传成功/失败分别填充并打开 `Test Upload Result` 模态（`upload_result_open` / `ok` / `text`，成功显示返回地址，失败显示 `Test upload failed: ...`；用户取消不开结果框），模态期间命令被阻止；`Upload Settings` 的 Save 关闭对话框。 |
+| `shell/shell.c` | 新增 `build_upload_result_dialog`（标题 `Test Upload Result`，内部 id 作用域 `upload-result`，Close 或 Esc 关闭）；`Save` 保存后关闭上传设置对话框；结果对话框纳入模态表、快捷键拦截与 `image_ops` 互斥；清理空命令 `%s` 预览边界。 |
+| `tests/suite_imgm6.c` | TC-IMG-110 扩到 169 断言（+25）：Save 关闭对话框、测试上传成功后结果框打开/含地址/阻止面板、关闭结果框、失败结果框含错误前缀与原因、取消不开结果框、带 `[PicGo SUCCESS]` 前缀的输出仍提取纯 URL；TC-IMG-111（35 断言）：`%s` 多个占位替换与无占位追加路径、空/NULL 参数不加、超长返回 0 且不截断写入、真实命令输出、超时终止、取消回调终止，以及默认上传执行器经真实子进程取消（marker 证明命令已启动、Cancel 后 done 不产生、flush 小于 2 秒），首轮预览含格式化路径且不残留 `%s`。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IMG-110（扩展） | 169 | 上传预设/测试上传全链路 + 独立结果对话框（成功/失败/取消）、Save 关闭、日志前缀 URL 提取、结果模态阻止命令。 |
+| TC-IMG-111（新增） | 35 | `yamd_process_format_command` 占位/追加/引号/超长；`yamd_process_capture_ex` 成功/超时/取消；默认上传执行器取消终止真实子进程；首轮确认预览与执行共用格式化。 |
+
+### 变异（`tools/mutate/mutate75.py` 新增 15 条全部断言捕获；`mutate74.py` 更新后 27 条仍全红）
+
+| 变异 | 结果 |
+|---|---|
+| 无 `%s` 不追加路径 / `%s` 不替换 / 第二个占位后多复制字符 / 超长报成功 | 红（111） |
+| 首轮预览不走格式化（保留 `%s`） | 红（111） |
+| 日志前缀 URL 不提取 | 红（110） |
+| 成功/失败结果框不打开、成功文本丢 URL、Close 不关、模态不拦 | 红（110） |
+| Save 不关设置框 | 红（110） |
+| 默认执行器不传取消回调 / Windows 捕获忽略取消 / Windows 捕获不超时 | 红（111） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **268 例 / 19247 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-110 169、TC-IMG-111 35）。
+- Clang `-Werror`：`yamd_tests` 全量 **268 例 / 19247 断言** 0 失败；ASan 全量 **268 例 / 19247 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate75.py` 15 条全部由断言捕获；`tools/mutate/mutate74.py` 更新 `save_upload_not_dispatched` 与 `test_failure_message_generic` 的锚点后 27 条仍全部由断言捕获（0 green）。首轮 `runner_cancel_not_passed` 因变异把 `user` 变成未用参数触发 `C4100 /WX` 构建失败，已改成仍引用 `user` 但传 NULL 给取消检查后由断言捕获。
+
+### 已知限制（更新后）
+
+- **iPic 仍无预设**：iPic 只有 macOS URL scheme 回调、没有命令行入口，仍只能通过自定义包装命令接入；`%s` 可替换路径但不带 URL 回调读取。预设仍假设工具在 PATH/标准安装路径。
+- **取消粒度**：Windows 只终止直接子进程（未用 Job Object 终止整棵进程树），POSIX 终止进程组；替身 runner 仍不能中断（其返回后丢弃）。结果仍在命令结束后下一次 frame poll 应用；测试上传图仍每次覆盖配置目录的 `upload-test.png`。
+- **POSIX 分支**：本机为 Windows，`build` / `build-clang` / `build-asan` 验证的是 Windows 路径；POSIX `fork/poll/进程组 kill` 与超时分支已实现但本机未实际编译运行，Linux/macOS CI 需补跑。
+- **无偏好设置页**：上传设置仍在 Image Operations 面板的 Upload Settings 对话框里，规则下拉即时写 `config.jsonc`，无文档级覆盖；偏好设置图片页归后续 M10/偏好设置工作。
+- **命令协议仍非参数数组**：仍把整条命令交给系统 shell/`CreateProcess`，`%s` 是文本替换并以平台引号包住路径；没有 `{path}` JSON 参数数组或输出 JSON 解析（只从输出提取首个 http(s) URL）。

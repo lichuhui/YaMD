@@ -791,3 +791,21 @@
   `runner.build()` 找不到 `stddef.h`，全部变异被记成 `caught(build)` 而不是断言捕获。
   导出 MSVC 的 `INCLUDE/LIB/PATH` 确认 baseline 能真编译；日志里出现任何
   `caught(build)` 都按无效重跑，不能计入“全红”。
+
+## 第九十二轮：上传命令限制
+
+- **首轮预览与真实执行共用一个命令行格式化器**：`%s` 占位、追加参数、平台引号与转义只在
+  `yamd_process_format_command` 实现一份；否则确认框里展示的命令和真正执行的不一致。
+- **“取消上传”要终止外部命令而不仅是丢弃结果**：默认捕获器接收取消回调（Windows 循环
+  `TerminateProcess`，POSIX 进程组 `SIGKILL`），worker 仍负责丢弃结果；用“marker 已出现后
+  Cancel、done 不出现、flush < 2s”验证默认执行器真的把取消传到了子进程。
+- **POSIX 捕获不能用 `popen` 做超时**：改为 `fork`+`setpgid`+`pipe`+非阻塞 `poll/read`，
+  超时/取消杀进程组并 `waitpid`；Windows 只杀直接子进程（无 Job Object 树）。本机为
+  Windows 时要在文档写明 POSIX 分支未实际运行，不能只凭共享源码声称三平台已验证。
+- **预设工具输出常带日志前缀**：PicGo 输出 `[PicGo SUCCESS] <url>`；提取地址先扫描输出中
+  首个 `http(s)://` 并清尾部 `.,;`，没有 URL 才回退首行 trim，避免替换进 URL 的是整行日志。
+- **模态结果框会阻塞后续命令**：测试上传成功/失败开 `Test Upload Result`，失败/取消路径要
+  明确区分（取消不开框），连续测试步骤要在断言后关闭结果框；同名 Close 按钮用对话框标题
+  hash + 内部 id 作用域定位。
+- **变异脚本的改动不能制造未用参数**：把 `user` 的唯一使用点删掉会触发 `C4100 /WX` 构建
+  失败而不是断言捕获；保留表达式引用（如 `user ? NULL : NULL`）让变异跑到运行时。
