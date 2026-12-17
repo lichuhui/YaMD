@@ -1378,6 +1378,7 @@ static void case_img_relocate_all(void) {
     yamd_settings_defaults(&settings);
     settings.image_path_relative = 1;
     settings.image_path_dot_prefix = 0;
+    settings.remote_images = 0; /* this case covers local files; remote download is TC-IMG-113 */
     yamd_doc_init(&doc);
     YAMD_CHECK(yamd_doc_set_path(&doc, doc_path));
     YAMD_CHECK(yamd_doc_set_text(&doc, src_copy, strlen(src_copy)));
@@ -2623,6 +2624,221 @@ static void case_img_ipic_bridge(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IMG-113: copy/move all images also downloads referenced remote images
+ * (FR-IMG-007). Unique remote URLs are fetched once through the injected
+ * fetcher, saved into the target folder with an extension sniffed from the
+ * bytes and a free suffix on collision, and rewritten in the same undo step;
+ * fetch failures and non-image responses are skipped and counted; disabling
+ * remote images leaves remote references untouched without fetching; a move
+ * still downloads remote images while moving local files. */
+typedef struct imgm6_remote_fake {
+    const unsigned char *png;
+    size_t png_len;
+    const unsigned char *gif;
+    size_t gif_len;
+    int calls;
+    char seen[8][256];
+} imgm6_remote_fake;
+
+static int imgm6_remote_fetch(void *user, const char *url, unsigned char **data, size_t *len) {
+    imgm6_remote_fake *f = (imgm6_remote_fake *)user;
+    if (f->calls < 8) snprintf(f->seen[f->calls], sizeof f->seen[0], "%s", url);
+    f->calls++;
+    *data = NULL;
+    *len = 0;
+    if (strcmp(url, "https://example.com/pics/remote.png?v=1.2") == 0) {
+        *data = (unsigned char *)malloc(f->png_len);
+        if (!*data) return -1;
+        memcpy(*data, f->png, f->png_len);
+        *len = f->png_len;
+        return 0;
+    }
+    if (strcmp(url, "https://cdn.example/pics/second") == 0) {
+        *data = (unsigned char *)malloc(f->gif_len);
+        if (!*data) return -1;
+        memcpy(*data, f->gif, f->gif_len);
+        *len = f->gif_len;
+        return 0;
+    }
+    if (strcmp(url, "https://example.com/notimage.txt") == 0) {
+        const char *txt = "not an image";
+        *len = strlen(txt);
+        *data = (unsigned char *)malloc(*len);
+        if (!*data) return -1;
+        memcpy(*data, txt, *len);
+        return 0;
+    }
+    return -1; /* bad.example and anything else */
+}
+
+static void case_img_download_remote(void) {
+    char dir[1024], doc_path[1100], assets[1200], dest[1300], target[1200], err[256];
+    char local_path[1300];
+    static const unsigned char gif[] = {
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x21, 0xF9, 0x04, 0x01, 0x00,
+        0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+        0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B
+    };
+    unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL, *got = NULL;
+    size_t png_len = 0, png2_len = 0, got_len = 0;
+    yamd_doc doc;
+    yamd_settings settings;
+    yamd_image_reloc_report rep;
+    imgm6_remote_fake fake;
+    const char *src =
+        "![a](https://example.com/pics/remote.png?v=1.2)\n"
+        "![b](https://example.com/pics/remote.png?v=1.2)\n"
+        "![c](https://cdn.example/pics/second)\n"
+        "![d](https://bad.example/missing.png)\n"
+        "![e](https://example.com/notimage.txt)\n"
+        "![f](pics/local.png)\n";
+    const char *want =
+        "![a](assets/remote-1.png)\n"
+        "![b](assets/remote-1.png)\n"
+        "![c](assets/second.gif)\n"
+        "![d](https://bad.example/missing.png)\n"
+        "![e](https://example.com/notimage.txt)\n"
+        "![f](assets/local.png)\n";
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    png2 = imgm6_png_dim(40, 30, &filtered2, &png2_len);
+    YAMD_CHECK(png != NULL && png2 != NULL);
+    if (!png || !png2) {
+        free(png);
+        free(png2);
+        free(filtered);
+        free(filtered2);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
+    snprintf(assets, sizeof assets, "%s/assets", dir);
+    snprintf(local_path, sizeof local_path, "%s/pics/local.png", dir);
+    YAMD_CHECK(yamd_image_write_file(local_path, png2, png2_len, NULL, 0));
+    /* A different file already owns assets/remote.png: the download picks a
+     * free suffix. */
+    snprintf(dest, sizeof dest, "%s/remote.png", assets);
+    YAMD_CHECK(yamd_image_write_file(dest, (const unsigned char *)"keep", 4, NULL, 0));
+
+    settings.image_path_relative = 1; /* then defaults */
+    yamd_settings_defaults(&settings);
+    settings.image_path_relative = 1;
+    settings.image_path_dot_prefix = 0;
+    settings.remote_images = 1;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_path(&doc, doc_path));
+    YAMD_CHECK(yamd_doc_set_text(&doc, src, strlen(src)));
+
+    memset(&fake, 0, sizeof fake);
+    fake.png = png;
+    fake.png_len = png_len;
+    fake.gif = gif;
+    fake.gif_len = sizeof gif;
+    /* Non-http(s) input is rejected before any fetcher runs. */
+    got = (unsigned char *)&fake;
+    got_len = 99;
+    YAMD_CHECK(yamd_image_fetch_bytes("file:///tmp/x.png", imgm6_remote_fetch, &fake, &got,
+                                      &got_len) != 0);
+    YAMD_CHECK(got == NULL && got_len == 0 && fake.calls == 0);
+    got = NULL;
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_image_relocate_all_ex(&doc, doc_path, dir, assets, 0, &settings,
+                                              imgm6_remote_fetch, &fake, &rep, err, sizeof err),
+                   1);
+    YAMD_CHECK_INT(rep.downloaded, 2);
+    YAMD_CHECK_INT(rep.failed, 2);
+    YAMD_CHECK_INT(rep.copied, 1);
+    YAMD_CHECK_INT(rep.moved, 0);
+    YAMD_CHECK_INT(rep.skipped, 0);
+    YAMD_CHECK_INT(rep.rewritten, 4);
+    YAMD_CHECK_INT(fake.calls, 4);
+    YAMD_CHECK_STR(fake.seen[0], "https://example.com/pics/remote.png?v=1.2");
+    YAMD_CHECK_STR(yamd_doc_text(&doc), want);
+    snprintf(dest, sizeof dest, "%s/remote.png", assets);
+    got = imgm6_read_file(dest, &got_len);
+    YAMD_CHECK(got != NULL && got_len == 4 && memcmp(got, "keep", 4) == 0);
+    free(got);
+    got = NULL;
+    snprintf(dest, sizeof dest, "%s/remote-1.png", assets);
+    got = imgm6_read_file(dest, &got_len);
+    YAMD_CHECK(got != NULL && got_len == png_len && memcmp(got, png, png_len) == 0);
+    free(got);
+    got = NULL;
+    snprintf(dest, sizeof dest, "%s/second.gif", assets);
+    got = imgm6_read_file(dest, &got_len);
+    YAMD_CHECK(got != NULL && got_len == sizeof gif && memcmp(got, gif, sizeof gif) == 0);
+    free(got);
+    got = NULL;
+    snprintf(dest, sizeof dest, "%s/local.png", assets);
+    YAMD_CHECK(imgm6_file_exists(dest));
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), src);
+
+    /* Remote access off: no fetch, remote references untouched, local still
+     * copied. */
+    settings.remote_images = 0;
+    memset(&fake, 0, sizeof fake);
+    fake.png = png;
+    fake.png_len = png_len;
+    fake.gif = gif;
+    fake.gif_len = sizeof gif;
+    snprintf(target, sizeof target, "%s/off", dir);
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_image_relocate_all_ex(&doc, doc_path, dir, target, 0, &settings,
+                                              imgm6_remote_fetch, &fake, &rep, err, sizeof err),
+                   1);
+    YAMD_CHECK_INT(fake.calls, 0);
+    YAMD_CHECK_INT(rep.downloaded, 0);
+    YAMD_CHECK_INT(rep.failed, 0);
+    YAMD_CHECK_INT(rep.copied, 1);
+    YAMD_CHECK_INT(rep.rewritten, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc),
+                   "![a](https://example.com/pics/remote.png?v=1.2)\n"
+                   "![b](https://example.com/pics/remote.png?v=1.2)\n"
+                   "![c](https://cdn.example/pics/second)\n"
+                   "![d](https://bad.example/missing.png)\n"
+                   "![e](https://example.com/notimage.txt)\n"
+                   "![f](off/local.png)\n");
+    snprintf(dest, sizeof dest, "%s/remote.png", target);
+    YAMD_CHECK_FALSE(imgm6_file_exists(dest));
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), src);
+
+    /* Move all: a remote-only document downloads into the target folder even
+     * though there is no local source to remove. */
+    settings.remote_images = 1;
+    memset(&fake, 0, sizeof fake);
+    fake.png = png;
+    fake.png_len = png_len;
+    fake.gif = gif;
+    fake.gif_len = sizeof gif;
+    YAMD_CHECK(yamd_doc_set_text(&doc, "![r](https://example.com/pics/remote.png?v=1.2)\n",
+                                 strlen("![r](https://example.com/pics/remote.png?v=1.2)\n")));
+    snprintf(target, sizeof target, "%s/moved", dir);
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_image_relocate_all_ex(&doc, doc_path, dir, target, 1, &settings,
+                                              imgm6_remote_fetch, &fake, &rep, err, sizeof err),
+                   1);
+    YAMD_CHECK_INT(rep.downloaded, 1);
+    YAMD_CHECK_INT(rep.moved, 0);
+    YAMD_CHECK_INT(rep.failed, 0);
+    YAMD_CHECK_INT(rep.rewritten, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "![r](moved/remote.png)\n");
+    snprintf(dest, sizeof dest, "%s/remote.png", target);
+    YAMD_CHECK(imgm6_file_exists(dest));
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "![r](https://example.com/pics/remote.png?v=1.2)\n");
+
+    yamd_doc_free(&doc);
+    free(png);
+    free(png2);
+    free(filtered);
+    free(filtered2);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -2647,7 +2863,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-111", "上传命令协议与进程控制：%s 占位与追加路径、超时终止、取消终止", 3,
       case_img_upload_process },
     { "TC-IMG-112", "iPic 桥：URL 编码、localhost 回调地址提取、缺 url/超时/取消、预设选择与端到端上传", 4,
-      case_img_ipic_bridge }
+      case_img_ipic_bridge },
+    { "TC-IMG-113", "全部移动复制下载网络图片：去重、按字节扩展名、重名后缀、失败与关闭开关、移动下载与单步撤销", 4,
+      case_img_download_remote }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

@@ -2144,8 +2144,11 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
                      err[0] ? err : "cannot move or copy the images");
             return 0;
         }
-        if (rep.copied == 0 && rep.moved == 0 && rep.rewritten == 0) {
-            if (rep.skipped > 0)
+        if (rep.copied == 0 && rep.moved == 0 && rep.downloaded == 0 && rep.rewritten == 0) {
+            if (rep.failed > 0)
+                snprintf(app->message, sizeof app->message,
+                         "Some remote images could not be downloaded");
+            else if (rep.skipped > 0)
                 snprintf(app->message, sizeof app->message,
                          "Some image files were missing; nothing changed");
             else
@@ -2154,11 +2157,14 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
             return 0;
         }
         if (rep.rewritten > 0) yamd_app_title(app);
-        snprintf(app->message, sizeof app->message, "%s %d image%s%s",
-                 move ? "Moved" : "Copied", move ? rep.moved : rep.copied,
-                 (move ? rep.moved : rep.copied) == 1 ? "" : "s",
-                 rep.skipped > 0 ? " (missing skipped)" : "");
-        return rep.rewritten > 0 || rep.copied > 0 || rep.moved > 0;
+        {
+            int total = (move ? rep.moved : rep.copied) + rep.downloaded;
+            snprintf(app->message, sizeof app->message, "%s %d image%s%s%s",
+                     move ? "Moved" : "Copied", total, total == 1 ? "" : "s",
+                     rep.skipped > 0 ? " (missing skipped)" : "",
+                     rep.failed > 0 ? " (remote downloads failed)" : "");
+        }
+        return rep.rewritten > 0 || rep.copied > 0 || rep.moved > 0 || rep.downloaded > 0;
     }
     case YAMD_IMAGE_OP_OPEN_UPLOAD_SETTINGS:
         app->shell.upload_settings_preset = app->settings.image_upload_preset;

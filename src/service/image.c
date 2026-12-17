@@ -830,3 +830,13 @@ int yamd_image_cache_effective_dir(const yamd_image_cache *cache, char *out, siz
 const char *yamd_image_cache_last_url(const yamd_image_cache *cache) {
     return cache && cache->last_url ? cache->last_url : "";
 }
+
+int yamd_image_fetch_bytes(const char *url, yamd_image_fetch_fn fetch, void *user,
+                           unsigned char **data, size_t *len) {
+    if (data) *data = NULL;
+    if (len) *len = 0;
+    if (!url || !data || !len) return -1;
+    if (!image_is_remote(url, strlen(url))) return -1;
+    if (fetch) return fetch(user, url, data, len);
+    return image_winhttp_fetch(NULL, url, data, len);
+}

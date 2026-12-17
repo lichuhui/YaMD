@@ -1254,9 +1254,10 @@ int yamd_image_resize_in_doc(struct yamd_doc *doc, size_t src_start, size_t src_
 /* ---- move or copy all images (FR-IMG-007) -------------------------------- */
 
 typedef struct im_reloc_src {
-    char old_path[1024];
+    char old_path[1024]; /* local path, or the remote URL */
     char new_path[1024];
-    int state; /* 0 unresolved, 1 copied, 2 moved, 3 missing, 4 already in folder */
+    int state; /* 0 unresolved, 1 copied, 2 moved, 3 missing, 4 already in folder, 5 downloaded */
+    int remote;
 } im_reloc_src;
 
 static int im_dir_equal(const char *a, const char *b) {
@@ -1269,9 +1270,61 @@ static int im_dir_equal(const char *a, const char *b) {
 #endif
 }
 
-int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *base_dir,
-                            const char *target_dir, int move, const yamd_settings *settings,
-                            yamd_image_reloc_report *report, char *err, size_t err_cap) {
+/* File-name stem for a downloaded remote image, taken from the last path
+ * segment of the URL (query/fragment stripped, percent-decoded, characters
+ * outside letters/digits/'-'/'_' collapsed to '_'). Empty or unusable names
+ * become "image". The extension is chosen separately from the bytes. */
+static void im_remote_basename(const char *url, char *out, size_t cap) {
+    const char *p, *path, *end, *last = NULL, *seg;
+    size_t i, n = 0, seg_len = 0;
+    char raw[256];
+
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    p = strstr(url ? url : "", "://");
+    p = p ? p + 3 : (url ? url : "");
+    path = strchr(p, '/');
+    if (!path) {
+        snprintf(out, cap, "image");
+        return;
+    }
+    end = strpbrk(path, "?#");
+    if (!end) end = path + strlen(path);
+    for (i = 0; path + i < end; i++)
+        if (path[i] == '/') last = path + i;
+    seg = last ? last + 1 : path;
+    seg_len = (size_t)(end - seg);
+    if (seg_len == 0 || seg_len >= sizeof raw) {
+        snprintf(out, cap, "image");
+        return;
+    }
+    if (!yamd_image_url_unescape(seg, seg_len, raw, sizeof raw)) {
+        memcpy(raw, seg, seg_len);
+        raw[seg_len] = '\0';
+    }
+    {
+        char *dot = strrchr(raw, '.');
+        if (dot && dot > raw) *dot = '\0';
+    }
+    for (i = 0; raw[i] && n + 1 < cap; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (isalnum(c) || c == '-' || c == '_') {
+            out[n++] = (char)c;
+        } else if (n == 0 || out[n - 1] != '_') {
+            out[n++] = '_';
+        }
+    }
+    while (n > 0 && out[n - 1] == '_') n--;
+    if (n == 0)
+        snprintf(out, cap, "image");
+    else
+        out[n] = '\0';
+}
+
+int yamd_image_relocate_all_ex(yamd_doc *doc, const char *doc_path, const char *base_dir,
+                               const char *target_dir, int move, const yamd_settings *settings,
+                               yamd_image_fetch_fn fetch, void *fetch_user,
+                               yamd_image_reloc_report *report, char *err, size_t err_cap) {
     yamd_settings defaults;
     yamd_image_refs refs;
     im_reloc_src *srcs = NULL;
@@ -1279,7 +1332,7 @@ int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *bas
     char (*dests)[2048] = NULL;
     size_t *rstart = NULL, *rend = NULL;
     int *order = NULL;
-    int src_count = 0, i, j, local = 0, repl_count = 0, ok = 1;
+    int src_count = 0, i, j, repl_count = 0, ok = 1;
 
     if (err && err_cap) err[0] = '\0';
     if (report) memset(report, 0, sizeof *report);
@@ -1322,13 +1375,14 @@ int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *bas
             goto done;
         }
     }
+
+    /* Unique local files first. */
     for (i = 0; i < refs.count; i++) {
         const yamd_image_ref *ref = &refs.items[i];
         int found = -1;
         if (ref->is_remote || !ref->path[0]) continue;
-        local++;
         for (j = 0; j < src_count; j++)
-            if (yamd_image_path_equal(srcs[j].old_path, ref->path)) {
+            if (!srcs[j].remote && yamd_image_path_equal(srcs[j].old_path, ref->path)) {
                 found = j;
                 break;
             }
@@ -1336,17 +1390,40 @@ int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *bas
         if (src_count >= refs.count) break;
         snprintf(srcs[src_count].old_path, sizeof srcs[src_count].old_path, "%s", ref->path);
         srcs[src_count].state = 0;
+        srcs[src_count].remote = 0;
         src_count++;
     }
-    if (local > 0 && src_count > 0 && !im_mkdir_p(target_dir)) {
+    /* Unique remote URLs are collected only when remote downloads are on. */
+    if (settings->remote_images) {
+        for (i = 0; i < refs.count; i++) {
+            const yamd_image_ref *ref = &refs.items[i];
+            int found = -1;
+            if (!ref->is_remote) continue;
+            for (j = 0; j < src_count; j++)
+                if (srcs[j].remote && strcmp(srcs[j].old_path, ref->url) == 0) {
+                    found = j;
+                    break;
+                }
+            if (found >= 0) continue;
+            if (src_count >= refs.count) break;
+            snprintf(srcs[src_count].old_path, sizeof srcs[src_count].old_path, "%s", ref->url);
+            srcs[src_count].state = 0;
+            srcs[src_count].remote = 1;
+            src_count++;
+        }
+    }
+
+    if (src_count > 0 && !im_mkdir_p(target_dir)) {
         im_err(err, err_cap, "cannot create the image folder");
         ok = 0;
         goto done;
     }
+
     for (i = 0; i < src_count; i++) {
         im_reloc_src *src = &srcs[i];
         char sdir[1024], base[256], ext[16], candidate[1400];
         int n;
+        if (src->remote) continue;
         if (!im_path_exists(src->old_path)) {
             src->state = 3;
             if (report) report->skipped++;
@@ -1408,16 +1485,80 @@ int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *bas
         }
         snprintf(src->new_path, sizeof src->new_path, "%s", candidate);
     }
+
+    /* Remote images: fetch once per unique URL and save the raw bytes under a
+     * local name whose extension comes from the sniffed format. */
+    for (i = 0; i < src_count; i++) {
+        im_reloc_src *src = &srcs[i];
+        unsigned char *bytes = NULL;
+        size_t blen = 0;
+        char base[256], ext[16], candidate[1400];
+        int n;
+        if (!src->remote) continue;
+        if (yamd_image_fetch_bytes(src->old_path, fetch, fetch_user, &bytes, &blen) != 0 ||
+            !bytes) {
+            free(bytes);
+            if (report) report->failed++;
+            continue;
+        }
+        if (!yamd_image_format_ext(bytes, blen, ext, sizeof ext)) {
+            free(bytes);
+            if (report) report->failed++;
+            continue;
+        }
+        im_remote_basename(src->old_path, base, sizeof base);
+        n = snprintf(candidate, sizeof candidate, "%s/%s%s", target_dir, base, ext);
+        if (n < 0 || (size_t)n >= sizeof candidate) {
+            free(bytes);
+            im_err(err, err_cap, "the image destination path is too long");
+            ok = 0;
+            goto done;
+        }
+        {
+            int suffix = 1;
+            while (im_path_exists(candidate)) {
+                n = snprintf(candidate, sizeof candidate, "%s/%s-%d%s", target_dir, base,
+                             suffix, ext);
+                if (n < 0 || (size_t)n >= sizeof candidate) {
+                    free(bytes);
+                    im_err(err, err_cap, "the image destination path is too long");
+                    ok = 0;
+                    goto done;
+                }
+                suffix++;
+            }
+        }
+        if (!yamd_image_write_file(candidate, bytes, blen, err, err_cap)) {
+            free(bytes);
+            ok = 0;
+            goto done;
+        }
+        free(bytes);
+        snprintf(src->new_path, sizeof src->new_path, "%s", candidate);
+        src->state = 5;
+        if (report) report->downloaded++;
+    }
+
     for (i = 0; i < refs.count; i++) {
         const yamd_image_ref *ref = &refs.items[i];
         int found = -1;
-        if (ref->is_remote || !ref->path[0]) continue;
-        for (j = 0; j < src_count; j++)
-            if (yamd_image_path_equal(srcs[j].old_path, ref->path)) {
-                found = j;
-                break;
-            }
-        if (found < 0 || srcs[found].state == 3) continue;
+        if (ref->is_remote) {
+            if (!settings->remote_images) continue;
+            for (j = 0; j < src_count; j++)
+                if (srcs[j].remote && strcmp(srcs[j].old_path, ref->url) == 0) {
+                    found = j;
+                    break;
+                }
+            if (found < 0 || srcs[found].state != 5) continue;
+        } else {
+            if (!ref->path[0]) continue;
+            for (j = 0; j < src_count; j++)
+                if (!srcs[j].remote && yamd_image_path_equal(srcs[j].old_path, ref->path)) {
+                    found = j;
+                    break;
+                }
+            if (found < 0 || srcs[found].state == 3) continue;
+        }
         if (!yamd_image_markdown_path_from(use_base, srcs[found].new_path, settings,
                                            dests[repl_count], sizeof dests[repl_count]))
             continue;
@@ -1455,6 +1596,12 @@ done:
     free(rend);
     free(order);
     yamd_image_refs_free(&refs);
-    (void)repl_count;
     return ok;
+}
+
+int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *base_dir,
+                            const char *target_dir, int move, const yamd_settings *settings,
+                            yamd_image_reloc_report *report, char *err, size_t err_cap) {
+    return yamd_image_relocate_all_ex(doc, doc_path, base_dir, target_dir, move, settings, NULL,
+                                      NULL, report, err, err_cap);
 }

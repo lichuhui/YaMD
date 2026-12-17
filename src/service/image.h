@@ -40,6 +40,15 @@ void yamd_image_cache_set_cache_dir(yamd_image_cache *cache, const char *dir);
 /* Enables or disables downloading remote http(s) images. Off by default. */
 void yamd_image_cache_set_remote(yamd_image_cache *cache, int allowed);
 
+/* Downloads the raw bytes of a remote http(s) URL (not rewritten to a PNG
+ * variant) through `fetch`, or the built-in WinHTTP fetcher when `fetch` is
+ * NULL. Returns 0 on success with a malloc'd buffer in *data and its length in
+ * *len (free with free()); non-zero on failure or when `url` is not http(s).
+ * The built-in fetcher is Windows-only; other platforms fail without a custom
+ * `fetch`. */
+int yamd_image_fetch_bytes(const char *url, yamd_image_fetch_fn fetch, void *user,
+                           unsigned char **data, size_t *len);
+
 /* Replaces the network fetcher. NULL restores the built-in WinHTTP one
  * (Win32; on other platforms remote download is unavailable). */
 void yamd_image_cache_set_fetch(yamd_image_cache *cache, yamd_image_fetch_fn fetch, void *user);

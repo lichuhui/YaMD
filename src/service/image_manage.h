@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #include "core/doc.h"
+#include "service/image.h"
 #include "service/settings.h"
 
 /* Sniffs the picture format from its first bytes and writes its canonical
@@ -140,10 +141,12 @@ int yamd_image_resize_in_doc(struct yamd_doc *doc, size_t src_start, size_t src_
                              int height);
 
 typedef struct yamd_image_reloc_report {
-    int copied;    /* files copied into the target folder */
-    int moved;     /* files moved (copied, then the source removed) */
-    int skipped;   /* referenced files that do not exist (left untouched) */
-    int rewritten; /* document destinations rewritten */
+    int copied;     /* files copied into the target folder */
+    int moved;      /* files moved (copied, then the source removed) */
+    int skipped;    /* referenced local files that do not exist (left untouched) */
+    int rewritten;  /* document destinations rewritten */
+    int downloaded; /* remote images downloaded into the target folder */
+    int failed;     /* remote images that could not be fetched or were not images */
 } yamd_image_reloc_report;
 
 /* "Move or copy all images" (FR-IMG-007): relocates every existing local
@@ -158,5 +161,18 @@ typedef struct yamd_image_reloc_report {
 int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *base_dir,
                             const char *target_dir, int move, const yamd_settings *settings,
                             yamd_image_reloc_report *report, char *err, size_t err_cap);
+
+/* Like yamd_image_relocate_all, and also downloads referenced remote http(s)
+ * images into `target_dir` when settings->remote_images is enabled: each unique
+ * URL is fetched once (through `fetch`, or the built-in WinHTTP fetcher when
+ * NULL), its format is sniffed from the bytes for the extension, a collision
+ * gets a free suffix, and the destination is rewritten relative to `base_dir`
+ * in the same undo transaction. A remote fetch failure or non-image response is
+ * skipped and counted in report->failed (the rest of the operation continues).
+ * Local move semantics do not apply to downloaded remote files. */
+int yamd_image_relocate_all_ex(yamd_doc *doc, const char *doc_path, const char *base_dir,
+                               const char *target_dir, int move, const yamd_settings *settings,
+                               yamd_image_fetch_fn fetch, void *fetch_user,
+                               yamd_image_reloc_report *report, char *err, size_t err_cap);
 
 #endif /* YAMD_SERVICE_IMAGE_MANAGE_H */
