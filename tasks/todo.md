@@ -2741,3 +2741,17 @@ sanitizer + 两个 bench 任务）：
 - **日志前缀是真实预设的常态**：PicGo 输出 `[PicGo SUCCESS] <url>` 等前缀；地址提取先扫描全输出的首个 http(s) URL，找不到才回退首行，避免“预设填对了但替换进去的是日志”。
 - **测试结果框是模态，测试流程要显式关闭**：成功后结果框会阻止下一次 Image Operations，TC-IMG-110 的连续步骤必须在断言结果后点击 Close；取消不开结果框也要单独断言。
 - **变异本身也要过 `/WX`**：`runner_cancel_not_passed` 把唯一使用 `user` 的参数改成 NULL 后触发 C4100 未用参数，被构建拦成 `caught(build)`；改为 `user ? NULL : NULL` 保留引用、运行时仍传 NULL 后由断言捕获。
+
+## 第九十三轮：iPic 内置 URL-scheme 桥（TC-IMG-112）
+
+- [x] 1. `service/ipic.h/.c`：实现 iPic 无命令行入口的桥接（URL 编码、`iPic:///upload?filePath=...&callback=http://127.0.0.1:<port>/ipic-result`、localhost HTTP 监听/回调解析/百分号解码/200 页面、超时与取消、macOS `open -g` 默认启动器与测试启动器接缝、非 macOS 报错）。
+- [x] 2. `settings` 增加 `ipic` 预设（名称/标签/空命令）；`app` 作业记录预设并对 iPic 走桥接、允许空命令、预览显示 iPic URL；`shell` 预设下拉加入 iPic，选择后清空并禁用命令框、显示说明。
+- [x] 3. 测试：TC-IMG-112（61 断言）覆盖编码/构建/真实 loopback 回调成功/缺 url/超时/取消/默认启动器错误/默认 runner 端到端/UI 选择禁用与预览；TC-IMG-110/111 保持。
+- [x] 4. 验证：MSVC/Clang/ASan 全量 269 例/19308 断言；`mutate76.py` 15 条全红，`mutate74.py` 27 条与 `mutate75.py` 15 条仍全红；更新 README/m6-progress/lessons/记忆并提交。
+
+### 回顾（第九十三轮）
+
+- **iPic 没有 CLI，但有 URL scheme**：不要伪造一个不存在的 `ipic` 命令；桥接用 `iPic:///upload?filePath=...&callback=`，在本机 loopback 起临时 HTTP 回调服务，iPic 回调被默认浏览器请求到本地后解析 `url` 并返回小页面，CLI 侧即可拿到地址。
+- **回调服务器要做成全平台可测**：监听/select/accept/读取用 Winsock 与 POSIX socket 两套小封装，测试通过注入启动器同步发真实 HTTP 请求，Windows 上即可覆盖编码、百分号解码、缺 url、超时与取消；macOS `open -g` 分支仍需真机人工验收。
+- **iPic 预设没有命令文本**：预设命令为空但 `app_upload_configured` 仍视为可用；`app_upload_settings_store` 对 iPic 清空命令不要求非空；UI 命令框禁用避免用户误以为可以改，预览单独显示将打开的 iPic URL。
+- **回调 URL 用 http 而非自定义 scheme**：自定义 scheme 需要注册 macOS app bundle/Info.plist；`http://127.0.0.1:<port>` 只需 socket 监听，但会唤起默认浏览器一个本地确认页，且假设 iPic 接受 http 作为 callback scheme；真实 iPic 行为未在本机验证，写入已知限制。

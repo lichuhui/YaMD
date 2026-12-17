@@ -8,6 +8,19 @@
  * TC-IMG-001..007, so the feature loops use TC-IMG-101..105 here. */
 #include "test.h"
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#else
+#  include <arpa/inet.h>
+#  include <netinet/in.h>
+#  include <sys/socket.h>
+#  include <unistd.h>
+#endif
+
 #include "core/display.h"
 #include "core/doc.h"
 #include "core/image_md.h"
@@ -17,6 +30,7 @@
 #include "service/fileops.h"
 #include "service/image.h"
 #include "service/image_manage.h"
+#include "service/ipic.h"
 #include "service/process.h"
 #include "service/settings.h"
 #include "shell/app.h"
@@ -2129,6 +2143,297 @@ static void case_img_upload_process(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+typedef struct imgm6_ipic_fake {
+    int calls;
+    char launched[4096];
+    char url_value[512];
+    int omit_url;
+    int no_callback;
+} imgm6_ipic_fake;
+
+static int imgm6_ipic_socket_ready(void) {
+#if defined(_WIN32)
+    static int started = 0;
+    if (!started) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 0;
+        started = 1;
+    }
+#endif
+    return 1;
+}
+
+static int imgm6_ipic_send_callback(int port, const char *query, char *err, size_t err_cap) {
+    char request[2048];
+    int n;
+#if defined(_WIN32)
+    SOCKET s;
+#else
+    int s;
+#endif
+    struct sockaddr_in addr;
+    if (!imgm6_ipic_socket_ready()) return 0;
+    n = snprintf(request, sizeof request,
+                 "GET /ipic-result?%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                 "Connection: close\r\n\r\n",
+                 query, port);
+    if (n <= 0 || (size_t)n >= sizeof request) {
+        if (err && err_cap) snprintf(err, err_cap, "test request too long");
+        return 0;
+    }
+#if defined(_WIN32)
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        if (err && err_cap) snprintf(err, err_cap, "test socket failed");
+        return 0;
+    }
+#else
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) {
+        if (err && err_cap) snprintf(err, err_cap, "test socket failed");
+        return 0;
+    }
+#endif
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(s, (struct sockaddr *)&addr, (int)sizeof addr) != 0) {
+        if (err && err_cap) snprintf(err, err_cap, "test connect failed");
+#if defined(_WIN32)
+        closesocket(s);
+#else
+        close(s);
+#endif
+        return 0;
+    }
+    (void)send(s, request, (int)strlen(request), 0);
+#if defined(_WIN32)
+    closesocket(s);
+#else
+    close(s);
+#endif
+    return 1;
+}
+
+static int imgm6_ipic_launch(void *user, const char *url, char *err, size_t err_cap) {
+    imgm6_ipic_fake *f = (imgm6_ipic_fake *)user;
+    const char *p, *amp, *cb;
+    char path_query[1024], query[2048];
+    size_t n;
+    int port;
+    f->calls++;
+    snprintf(f->launched, sizeof f->launched, "%s", url ? url : "");
+    p = strstr(f->launched, "iPic:///upload?filePath=");
+    if (!p) {
+        if (err && err_cap) snprintf(err, err_cap, "test launcher got no iPic URL");
+        return -1;
+    }
+    p += strlen("iPic:///upload?filePath=");
+    amp = strchr(p, '&');
+    n = amp ? (size_t)(amp - p) : strlen(p);
+    if (n >= sizeof path_query) n = sizeof path_query - 1;
+    memcpy(path_query, p, n);
+    path_query[n] = '\0';
+    if (f->no_callback) return 0;
+    cb = strstr(f->launched, "&callback=http://127.0.0.1:");
+    if (!cb) {
+        if (err && err_cap) snprintf(err, err_cap, "test launcher got no callback URL");
+        return -1;
+    }
+    port = (int)strtol(cb + strlen("&callback=http://127.0.0.1:"), NULL, 10);
+    if (f->omit_url)
+        snprintf(query, sizeof query, "filePath=%s", path_query);
+    else
+        snprintf(query, sizeof query, "filePath=%s&url=%s", path_query, f->url_value);
+    if (!imgm6_ipic_send_callback(port, query, err, err_cap)) return -1;
+    return 0;
+}
+
+/* TC-IMG-112: built-in iPic URL-scheme bridge (FR-IMG-008). The iPic preset
+ * has no command; the bridge percent-encodes the path, opens iPic via its
+ * URL scheme with a localhost callback, waits for the callback request,
+ * percent-decodes the returned address and responds; missing url, timeout and
+ * cancel paths fail cleanly; the preset appears in config/UI, disables the
+ * command field, previews the iPic URL and uploads through the default runner
+ * end to end with a fake launcher. */
+static void case_img_ipic_bridge(void) {
+    char enc[512], url[2048], out[512], err[256], dir[1024], doc_path[1100], cfg[1100];
+    char launched_url[4096];
+    imgm6_ipic_fake fake;
+    imgm6_cancel_probe cancel;
+    yamd_settings loaded;
+    double t0;
+    int rc;
+    yamd_ui *ui;
+    yamd_app app;
+    cui_rect r;
+
+    YAMD_CHECK_INT(yamd_ipic_urlencode("/Users/me/a b&c?#.png", enc, sizeof enc), 1);
+    YAMD_CHECK_STR(enc, "/Users/me/a%20b%26c%3F%23.png");
+    YAMD_CHECK_INT(yamd_ipic_build_url("/tmp/my pic.png",
+                                       "http://127.0.0.1:1234/ipic-result", url, sizeof url),
+                   1);
+    YAMD_CHECK_STR(url,
+                   "iPic:///upload?filePath=/tmp/my%20pic.png&callback=http://127.0.0.1:1234/"
+                   "ipic-result");
+#if defined(__APPLE__)
+    YAMD_CHECK_INT(yamd_ipic_available(), 1);
+#else
+    YAMD_CHECK_INT(yamd_ipic_available(), 0);
+#endif
+    YAMD_CHECK_STR(yamd_upload_preset_name(YAMD_UPLOAD_PRESET_IPIC), "ipic");
+    YAMD_CHECK_INT(yamd_upload_preset_from_name("ipic"), YAMD_UPLOAD_PRESET_IPIC);
+    YAMD_CHECK_STR(yamd_upload_preset_command(YAMD_UPLOAD_PRESET_IPIC), "");
+    YAMD_CHECK(strstr(yamd_upload_preset_label(YAMD_UPLOAD_PRESET_IPIC), "iPic") != NULL);
+
+    memset(&fake, 0, sizeof fake);
+    snprintf(fake.url_value, sizeof fake.url_value,
+             "%s", "https%3A%2F%2Fimg.example%2Fipic%2520x.png%3Fa%3D1%26b%3D2");
+    yamd_ipic_set_launcher(imgm6_ipic_launch, &fake);
+    rc = yamd_ipic_upload("/tmp/my pic&.png", out, sizeof out, err, sizeof err, 3000, NULL, NULL);
+    YAMD_CHECK_INT(rc, 0);
+    YAMD_CHECK_STR(out, "https://img.example/ipic%20x.png?a=1&b=2");
+    YAMD_CHECK_INT(fake.calls, 1);
+    YAMD_CHECK(strstr(fake.launched,
+                      "iPic:///upload?filePath=/tmp/my%20pic%26.png&callback=http://127.0.0.1:"));
+
+    memset(&fake, 0, sizeof fake);
+    fake.omit_url = 1;
+    out[0] = 'x';
+    err[0] = '\0';
+    rc = yamd_ipic_upload("/tmp/a.png", out, sizeof out, err, sizeof err, 3000, NULL, NULL);
+    YAMD_CHECK(rc != 0);
+    YAMD_CHECK_STR(out, "");
+    YAMD_CHECK(strstr(err, "did not return an image address") != NULL);
+
+    memset(&fake, 0, sizeof fake);
+    fake.no_callback = 1;
+    t0 = yamd_clock_system();
+    err[0] = '\0';
+    rc = yamd_ipic_upload("/tmp/a.png", out, sizeof out, err, sizeof err, 80, NULL, NULL);
+    YAMD_CHECK(rc != 0);
+    YAMD_CHECK(strstr(err, "timed out") != NULL);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+
+    memset(&fake, 0, sizeof fake);
+    fake.no_callback = 1;
+    memset(&cancel, 0, sizeof cancel);
+    cancel.after = 1;
+    t0 = yamd_clock_system();
+    err[0] = '\0';
+    rc = yamd_ipic_upload("/tmp/a.png", out, sizeof out, err, sizeof err, 5000,
+                          imgm6_cancel_cb, &cancel);
+    YAMD_CHECK(rc != 0);
+    YAMD_CHECK(cancel.calls >= 1);
+    YAMD_CHECK(strstr(err, "cancelled") != NULL);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+
+    yamd_ipic_set_launcher(NULL, NULL);
+#if !defined(__APPLE__)
+    err[0] = '\0';
+    rc = yamd_ipic_upload("/tmp/a.png", out, sizeof out, err, sizeof err, 300, NULL, NULL);
+    YAMD_CHECK(rc != 0);
+    YAMD_CHECK(strstr(err, "only available on macOS") != NULL);
+#endif
+
+    /* Default runner end to end: upload all replaces the document path with
+     * the address iPic returned over the callback. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
+    memset(&fake, 0, sizeof fake);
+    snprintf(fake.url_value, sizeof fake.url_value, "%s",
+             "https%3A%2F%2Fimg.example%2Fipic.png");
+    yamd_ipic_set_launcher(imgm6_ipic_launch, &fake);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    app.settings.image_upload_preset = YAMD_UPLOAD_PRESET_IPIC;
+    app.settings.image_upload_command[0] = '\0';
+    app.settings.image_upload_confirmed = 1;
+    YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK_INT(fake.calls, 1);
+    YAMD_CHECK(strstr(fake.launched, "iPic:///upload?filePath=") != NULL);
+    YAMD_CHECK(strstr(fake.launched, "pic.png") != NULL);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](https://img.example/ipic.png)\n");
+    YAMD_CHECK_STR(app.message, "Uploaded 1 image");
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, NULL, NULL), 0);
+    yamd_app_free(&app);
+
+    /* UI: choose iPic in Upload Settings, the command field is empty/disabled,
+     * Save persists "ipic" + empty command, and Test upload previews the iPic
+     * URL in the first-run confirmation. */
+    ui = yamd_ui_create(1000, 760, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_ipic_set_launcher(NULL, NULL);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    r = imgm6_upload_rect(ui, "preset");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.upload_settings_preset, YAMD_UPLOAD_PRESET_IPIC);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "");
+    r = imgm6_upload_rect(ui, "command");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f) {
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        cui_input_text(yamd_ui_ctx(ui), "typed");
+        imgm6_frame_n(&app, ui, 2);
+    }
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "");
+    imgm6_upload_click(&app, ui, "Save");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
+    YAMD_CHECK_STR(app.message, "Upload settings saved");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.image_upload_preset, YAMD_UPLOAD_PRESET_IPIC);
+    YAMD_CHECK_STR(loaded.image_upload_command, "");
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.upload_settings_preset, YAMD_UPLOAD_PRESET_IPIC);
+    imgm6_upload_click(&app, ui, "Test upload");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.upload_confirm_open);
+    snprintf(launched_url, sizeof launched_url, "%s", app.shell.upload_confirm_text);
+    YAMD_CHECK(strstr(launched_url, "iPic URL scheme: iPic:///upload?filePath=") != NULL);
+    YAMD_CHECK(strstr(launched_url, "upload-test.png") != NULL);
+    YAMD_CHECK(strstr(launched_url, "callback=http://127.0.0.1:<port>/ipic-result") != NULL);
+    r = imgm6_dialog_rect(ui, "Run Upload Command", "Cancel");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    YAMD_CHECK_STR(app.message, "Upload cancelled");
+    yamd_ipic_set_launcher(NULL, NULL);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -2151,7 +2456,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-110", "上传预设与测试上传：工具默认命令、配置持久化、测试图上传确认与结果地址、改命令重确认、失败与取消", 3,
       case_img_upload_presets },
     { "TC-IMG-111", "上传命令协议与进程控制：%s 占位与追加路径、超时终止、取消终止", 3,
-      case_img_upload_process }
+      case_img_upload_process },
+    { "TC-IMG-112", "iPic 桥：URL 编码、localhost 回调地址提取、缺 url/超时/取消、预设选择与端到端上传", 4,
+      case_img_ipic_bridge }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

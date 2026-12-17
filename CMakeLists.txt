@@ -147,6 +147,7 @@ add_library(yamd_core STATIC
     src/service/recovery.c
     src/service/session.c
     src/service/process.c
+    src/service/ipic.c
     src/service/fileops.c
     src/service/image.c
     src/service/image_manage.c
@@ -162,8 +163,9 @@ yamd_set_warnings(yamd_core)
 target_link_libraries(yamd_core PUBLIC Threads::Threads
     yamd_webp yamd_avif yamd_jpeg yamd_wuffs yamd_stb_image yamd_svg)
 if(WIN32)
-    # WinHTTP for the once-per-image remote cache.
-    target_link_libraries(yamd_core PUBLIC winhttp)
+    # WinHTTP for the once-per-image remote cache and Winsock for the iPic
+    # localhost callback bridge.
+    target_link_libraries(yamd_core PUBLIC winhttp ws2_32)
 endif()
 add_dependencies(yamd_core yamd_libjpeg_build yamd_resvg_build)
 # Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.

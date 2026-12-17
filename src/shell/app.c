@@ -8,6 +8,7 @@
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_manage.h"
+#include "service/ipic.h"
 #include "service/process.h"
 #include "service/session.h"
 #include "service/task.h"
@@ -1436,38 +1437,43 @@ static void app_trim_upload_out(char *s) {
     while (q > s && (q[-1] == ' ' || q[-1] == '\t')) *--q = '\0';
 }
 
-/* Saves an upload-tool preset and command (FR-IMG-008). The command is
- * trimmed; an empty one is allowed for Save (effectively disabling upload)
- * but rejected for Test upload. A changed command drops the one-time command
- * line confirmation (NFR-SEC-003) so the new command line is shown before it
- * runs. */
+/* Saves an upload-tool preset and command (FR-IMG-008). For command-driven
+ * presets the command is trimmed; an empty one is allowed for Save
+ * (effectively disabling upload) but rejected for Test upload. The built-in
+ * iPic URL-scheme preset has no command (the bridge supplies it). A changed
+ * command drops the one-time command line confirmation (NFR-SEC-003) so the
+ * new command line is shown before it runs. */
 static int app_upload_settings_store(yamd_app *app, int preset, const char *command,
                                      int require_command, int save) {
     char cmd[1024];
     const char *s = command ? command : "";
     const char *p;
     size_t start = 0, len, n;
-    while (s[start] == ' ' || s[start] == '\t') start++;
-    for (p = s; *p; p++) {
-        if (*p == '\r' || *p == '\n') {
-            snprintf(app->message, sizeof app->message, "Invalid upload command");
+    if (preset < 0 || preset >= YAMD_UPLOAD_PRESET_COUNT) preset = YAMD_UPLOAD_PRESET_CUSTOM;
+    if (preset == YAMD_UPLOAD_PRESET_IPIC) {
+        cmd[0] = '\0';
+    } else {
+        while (s[start] == ' ' || s[start] == '\t') start++;
+        for (p = s; *p; p++) {
+            if (*p == '\r' || *p == '\n') {
+                snprintf(app->message, sizeof app->message, "Invalid upload command");
+                return 0;
+            }
+        }
+        len = strlen(s);
+        while (len > start && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+        n = len - start;
+        if (n + 1 > sizeof cmd) {
+            snprintf(app->message, sizeof app->message, "the upload command is too long");
+            return 0;
+        }
+        memcpy(cmd, s + start, n);
+        cmd[n] = '\0';
+        if (require_command && n == 0) {
+            snprintf(app->message, sizeof app->message, "No upload command configured");
             return 0;
         }
     }
-    len = strlen(s);
-    while (len > start && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
-    n = len - start;
-    if (n + 1 > sizeof cmd) {
-        snprintf(app->message, sizeof app->message, "the upload command is too long");
-        return 0;
-    }
-    memcpy(cmd, s + start, n);
-    cmd[n] = '\0';
-    if (require_command && n == 0) {
-        snprintf(app->message, sizeof app->message, "No upload command configured");
-        return 0;
-    }
-    if (preset < 0 || preset >= YAMD_UPLOAD_PRESET_COUNT) preset = YAMD_UPLOAD_PRESET_CUSTOM;
     if (strcmp(cmd, app->settings.image_upload_command) != 0)
         app->settings.image_upload_confirmed = 0;
     app->settings.image_upload_preset = preset;
@@ -1479,6 +1485,14 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
         return 0;
     }
     return 1;
+}
+
+/* Whether an upload can start with these settings: a custom/preset command,
+ * or the built-in iPic URL-scheme bridge (which needs no command string). */
+static int app_upload_configured(const yamd_settings *settings) {
+    return settings &&
+           (settings->image_upload_preset == YAMD_UPLOAD_PRESET_IPIC ||
+            settings->image_upload_command[0] != '\0');
 }
 
 /* Writes the built-in test PNG into the config directory beside
@@ -1496,6 +1510,15 @@ static int app_write_upload_test_image(yamd_app *app, char *out, size_t cap) {
 }
 
 static void app_upload_preview(yamd_app *app, const char *path, char *out, size_t cap) {
+    if (app->settings.image_upload_preset == YAMD_UPLOAD_PRESET_IPIC) {
+        char url[4096];
+        if (yamd_ipic_build_url(path && path[0] ? path : "",
+                                "http://127.0.0.1:<port>/ipic-result", url, sizeof url))
+            snprintf(out, cap, "iPic URL scheme: %s", url);
+        else
+            snprintf(out, cap, "%s", "iPic URL scheme");
+        return;
+    }
     if (!yamd_process_format_command(app->settings.image_upload_command,
                                       path && path[0] ? path : NULL, out, cap))
         snprintf(out, cap, "%s", app->settings.image_upload_command);
@@ -1577,6 +1600,7 @@ static unsigned app_active_tab_id(const yamd_app *app) {
 
 typedef struct yamd_upload_job {
     int kind; /* 1 upload all local images, 2 insert with the upload rule, 3 test upload */
+    int preset; /* YAMD_UPLOAD_PRESET_* chosen when the job was submitted */
     unsigned tab_id;
     char command[1024];
     yamd_upload_run_fn runner;
@@ -1623,9 +1647,11 @@ static int app_upload_cancel_check(void *user) {
 }
 
 /* Worker: runs the configured command once per unique local image path, with
- * the path as its argument, and keeps the trimmed stdout address. The cancel
- * flag is checked before and after each command (a command in flight cannot be
- * interrupted, but its result is discarded once cancellation was asked). */
+ * the path as its argument, and keeps the trimmed stdout address. For the
+ * built-in iPic preset with the default runner, the path goes through the
+ * localhost URL-scheme bridge instead of a command line. The cancel flag is
+ * checked before and after each item; the default command/bridge also polls it
+ * while running so Cancel terminates the child or callback wait. */
 static void app_upload_work(void *user) {
     yamd_upload_job *job = (yamd_upload_job *)user;
     int i;
@@ -1638,8 +1664,12 @@ static void app_upload_work(void *user) {
         }
         out[0] = '\0';
         err[0] = '\0';
-        rc = job->runner(job->runner_user, job->command, job->paths[i], out, sizeof out, err,
-                         sizeof err);
+        if (job->preset == YAMD_UPLOAD_PRESET_IPIC && job->runner == app_default_upload_run)
+            rc = yamd_ipic_upload(job->paths[i], out, sizeof out, err, sizeof err, 30000,
+                                  app_upload_cancel_check, job);
+        else
+            rc = job->runner(job->runner_user, job->command, job->paths[i], out, sizeof out, err,
+                             sizeof err);
         if (app_upload_cancelled(job)) {
             job->cancelled = 1;
             break;
@@ -1720,6 +1750,7 @@ static int app_upload_submit(yamd_app *app, int kind, char (*paths)[1024], int c
         return 0;
     }
     job->kind = kind;
+    job->preset = app->settings.image_upload_preset;
     job->tab_id = tab_id;
     snprintf(job->command, sizeof job->command, "%s", app->settings.image_upload_command);
     if (app->upload_run) {
@@ -1998,7 +2029,7 @@ static int app_insert_prepared(yamd_app *app, const yamd_image_prepared *prep) {
     if (app->settings.image_insert_rule == YAMD_IMAGE_UPLOAD) {
         char (*paths)[1024];
         int ok;
-        if (!app->settings.image_upload_command[0]) {
+        if (!app_upload_configured(&app->settings)) {
             snprintf(app->message, sizeof app->message, "No upload command configured");
             return 0;
         }
@@ -2227,7 +2258,7 @@ int yamd_app_upload_images(yamd_app *app) {
         snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
         return 0;
     }
-    if (!app->settings.image_upload_command[0]) {
+    if (!app_upload_configured(&app->settings)) {
         snprintf(app->message, sizeof app->message, "No upload command configured");
         return 0;
     }

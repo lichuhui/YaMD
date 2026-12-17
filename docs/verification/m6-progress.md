@@ -19,9 +19,10 @@
 > 上传工具预设与“测试上传”（Upload Settings 对话框、PicGo-Core / PicGo / uPic
 > 默认命令、内置测试 PNG、首次确认与结果地址，TC-IMG-110）；第九十二轮解决
 > 上传命令限制（`%s` 占位与预览/执行同源、日志 URL 提取、独立测试结果对话框、
-> Save 关闭、默认上传命令可取消与 POSIX 超时，TC-IMG-111）。偏好设置图片页、
-> 行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、代码块语言输入框/复制按钮、
-> 更深词法与主题文件自定义代码颜色仍待做。
+> Save 关闭、默认上传命令可取消与 POSIX 超时，TC-IMG-111）；第九十三轮补齐
+> iPic 内置桥（`iPic:///upload` + localhost 回调、预设与配置、命令框禁用与预览，
+> TC-IMG-112）。偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、
+> 代码块语言输入框/复制按钮、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -514,7 +515,7 @@
 
 ### 已知限制
 
-- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；~~没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮~~ → 第九十一轮已加 PicGo-Core / PicGo / uPic 预设与测试上传（iPic 无 CLI，只能经自定义命令包装，见第九十一轮限制）；偏好设置图片页未做，规则通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
+- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；~~没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮~~ → 第九十一轮已加 PicGo-Core / PicGo / uPic 预设与测试上传，第九十三轮补齐 iPic URL-scheme 桥；偏好设置图片页未做，规则通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
 - **`typora-root-url` 范围**：只识别文档开头、以独立 `---` 行闭合的简单 YAML 行式 `typora-root-url: value`（不处理 UTF-8 BOM、多行折叠 YAML、行尾 `#` 注释或环境变量展开）；仅本地文件夹根：相对路径与前导 `/` 都按文档目录相对解析，Windows 盘符/UNC 根作为绝对路径；`http(s)://` 远程根尚未接入（会被当相对路径拼接）。清除键时若该块另有注释行会保留空块（只计非空白内容）。
 - **面板形态**：是模态对话框而非 Typora 的下拉子菜单/浮层；字段修改只有点击对应按钮（或输入框回车）才生效，规则下拉立即生效；目标文件夹选择器已接但只通过测试打开/关闭，未在自动化中驱动选目录回调（代码直接写回文件夹输入框）。
 - **全部移动/复制**：只处理 Markdown 行内图片、行内 `<img>` 与整块 `<img>`；引用式图片定义（`![a][ref]`）、多标签 HTML 块内 `<img>` 与未打开文档不处理；不下载远端图片（跳过）；目标文件夹已有同名文件即使字节相同也会新建 `-1` 名；移动后撤销文档不会把文件移回，文件复制/移动中途失败时已处理的文件不回滚。
@@ -569,7 +570,7 @@
 
 ### 已知限制
 
-- **上传工具预设只覆盖真实 CLI**：PicGo-Core（`picgo upload`）、PicGo 桌面版（平台可执行文件 + `upload`）、uPic（`-o url -u`）填默认命令，用户可在输入框改成绝对路径或追加参数；**iPic 没有命令行入口**（只有 macOS URL scheme 回调），未提供预设，只能通过自定义命令/包装脚本接入。预设命令假设可执行文件在 PATH 或标准安装路径。
+- **上传工具预设**：~~只覆盖真实 CLI~~ → 第九十三轮为 iPic 增加内置 URL-scheme 桥；PicGo-Core（`picgo upload`）、PicGo 桌面版（平台可执行文件 + `upload`）、uPic（`-o url -u`）填默认命令，用户可在输入框改成绝对路径或追加参数；iPic 选预设后命令框禁用，由内置 `iPic:///upload` + localhost 回调桥接（仅 macOS）。预设命令假设可执行文件在 PATH 或标准安装路径。
 - **测试上传落盘位置**：`upload-test.png` 写在 `config.jsonc` 所在目录每次覆盖；~~没有独立测试结果对话框，地址通过状态栏消息与 `last_upload_url` 展示；`Save` 不关闭对话框；命令格式仍为 `command + "路径"`、取输出首行，不支持 `%s` 替换或参数数组~~ → 第九十二轮已加独立 `Test Upload Result` 对话框、`Save` 关闭、`%s` 占位与日志中 URL 提取（仍非参数数组、每次覆盖测试图）。
 - **无偏好设置页**：上传设置只在 Image Operations 面板弹窗中编辑，规则下拉仍即时写 `config.jsonc`；没有文档级覆盖。
 - ~~第九十轮原有限制仍有效：取消不能中断正在运行的外部命令，结果在完成后的下一帧应用。~~ → 第九十二轮上传默认执行器可取消并终止外部命令（Windows 直接子进程，POSIX 进程组），结果仍在完成后的下一帧 poll 应用。
@@ -611,8 +612,48 @@
 
 ### 已知限制（更新后）
 
-- **iPic 仍无预设**：iPic 只有 macOS URL scheme 回调、没有命令行入口，仍只能通过自定义包装命令接入；`%s` 可替换路径但不带 URL 回调读取。预设仍假设工具在 PATH/标准安装路径。
+- ~~**iPic 仍无预设**：iPic 只有 macOS URL scheme 回调、没有命令行入口，仍只能通过自定义包装命令接入；`%s` 可替换路径但不带 URL 回调读取。预设仍假设工具在 PATH/标准安装路径。~~ → 第九十三轮已加内置 iPic 桥（`service/ipic`，URL-scheme 预设 + localhost 回调）；预设命令仍假设其他工具在 PATH/标准安装路径。
 - **取消粒度**：Windows 只终止直接子进程（未用 Job Object 终止整棵进程树），POSIX 终止进程组；替身 runner 仍不能中断（其返回后丢弃）。结果仍在命令结束后下一次 frame poll 应用；测试上传图仍每次覆盖配置目录的 `upload-test.png`。
 - **POSIX 分支**：本机为 Windows，`build` / `build-clang` / `build-asan` 验证的是 Windows 路径；POSIX `fork/poll/进程组 kill` 与超时分支已实现但本机未实际编译运行，Linux/macOS CI 需补跑。
 - **无偏好设置页**：上传设置仍在 Image Operations 面板的 Upload Settings 对话框里，规则下拉即时写 `config.jsonc`，无文档级覆盖；偏好设置图片页归后续 M10/偏好设置工作。
 - **命令协议仍非参数数组**：仍把整条命令交给系统 shell/`CreateProcess`，`%s` 是文本替换并以平台引号包住路径；没有 `{path}` JSON 参数数组或输出 JSON 解析（只从输出提取首个 http(s) URL）。
+
+## 第九十三轮：iPic 内置 URL-scheme 桥（TC-IMG-112）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/ipic.h/.c`（新增，编入 `yamd_core`） | iPic 没有命令行程序，但公开 URL-scheme 上传服务：`iPic:///upload?filePath=<编码路径>&callback=<URL>`，完成后回调 `...?filePath=...&url=<地址>`。新增 `yamd_ipic_urlencode`（保留字母数字与 `-._~/`，其余字节 `%HH` 大写）；`yamd_ipic_build_url`（拼 `iPic:///upload?filePath=...&callback=...`）；`yamd_ipic_upload`：在 `127.0.0.1` 临时端口监听 HTTP（`socket/bind/listen/select/accept/recv`，Windows Winsock / POSIX 同一实现），`callback=http://127.0.0.1:<port>/ipic-result`，macOS 默认用 `fork`+`exec /usr/bin/open -g <url>` 交给 iPic，等回调请求（轮询取消回调与 `timeout_ms`），解析请求行 `url=` 参数并做百分号解码，返回 200 小页面关闭连接；缺 `url` 报 `iPic did not return an image address`，超时报 `iPic upload timed out`，取消报 `iPic upload cancelled`。非 macOS 默认启动器报 `iPic is only available on macOS`；`yamd_ipic_set_launcher` 提供测试启动器接缝（可模拟 iPic 发起真实 localhost HTTP 回调）。 |
+| `service/settings.h/.c` | 新增 `YAMD_UPLOAD_PRESET_IPIC`（配置名 `"ipic"`，标签 `iPic (macOS URL scheme)`，默认命令空串）；JSONC 读写经既有预设名自动支持 `"ipic"`。 |
+| `shell/app.c` | 上传作业记录提交时的 `preset`；`YAMD_UPLOAD_PRESET_IPIC` 且使用默认 runner 时走 `yamd_ipic_upload`（同时传入作业取消检查），自定义测试替身 runner 仍优先；`app_upload_settings_store` 对 iPic 预设清空并忽略命令文本，不要求命令即可 Save/Test；`app_upload_configured` 让空命令的 iPic 预设计为可上传；首轮确认预览显示 `iPic URL scheme: iPic:///upload?filePath=<编码路径>&callback=http://127.0.0.1:<port>/ipic-result`。 |
+| `shell/shell.c` | Upload Settings 预设下拉加入 `iPic (macOS URL scheme)`；选择后命令输入框禁用、占位 `Built-in iPic URL scheme`，hint 说明 macOS 仅支持与 localhost 回调；选中 iPic 清空旧命令。 |
+| `tests/suite_imgm6.c` | 新增 TC-IMG-112（61 断言）：`urlencode` 空格/`&`/`?`/`#`、`build_url` 精确 URL、`yamd_ipic_available` 平台值、预设名/标签/空命令；假启动器通过真实 loopback socket 发回调请求（百分号编码地址与查询 `&`），断言解码地址、启动 URL 中路径编码与 callback；缺 `url`、80ms 超时、取消回调三条失败路径；非 macOS 默认启动器错误；应用默认 runner 端到端上传全部（文档路径替换为回调地址、Uploaded 1 image、进度清零）；UI 打开 Upload Settings、按 4 次 Down + Enter 选 iPic、命令框禁用且点击输入不改变、Save 持久化 `"ipic"` + 空命令、Test upload 预览含 `iPic:///upload?filePath=`/`upload-test.png`/`callback=http://127.0.0.1:<port>/ipic-result`，取消不运行。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-112（新增） | 61 | 见上；iPic URL 编码/构建、loopback 回调服务器成功与失败/超时/取消、预设与配置、默认 runner 端到端、UI 选择与首轮预览。 |
+
+### 变异（`tools/mutate/mutate76.py` 15 条全部断言捕获）
+
+| 变异 | 结果 |
+|---|---|
+| 空格不编码 / 启动 URL 回调参数加前缀 / `url=` 不识别 / 不百分号解码 / 缺 url 错误文案 | 红（112） |
+| 等待超时文案写成取消 / 等待忽略取消 | 红（112） |
+| 预设名/标签/命令错 | 红（112） |
+| iPic 预设被当成需要命令 / 保存测试要求命令 / 预览退回空命令 | 红（112） |
+| 默认 runner 不派发到桥 / 命令框未禁用 | 红（112） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **269 例 / 19308 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-112 61 断言）。
+- Clang `-Werror`：`yamd_tests` 全量 **269 例 / 19308 断言** 0 失败；ASan 全量 **269 例 / 19308 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate76.py` 15 条全部由断言捕获；`mutate74.py` 27 条与 `mutate75.py` 15 条更新后仍全部捕获（0 green）。
+
+### 已知限制（更新后）
+
+- **真实 iPic 行为未在本机验证**：本机为 Windows，macOS 默认启动器 `open -g iPic:///...` 分支未编译运行；端到端测试使用假启动器经真实 loopback HTTP 回调验证协议。假设 iPic 能把 `http://127.0.0.1:...` 作为 callback 打开（会唤起默认浏览器一个本地确认页）；若 iPic 拒绝非自定义 scheme 或回调参数未按 URL 解析，需要真实 macOS + iPic 人工验收（AC-M6-3）。
+- **回调协议边界**：只接受第一个回调请求并即关闭监听；`url` 值若含未编码的 `&`/空白会被截断；只处理 `url=` 查询参数，不解析 JSON 响应；测试图仍写配置目录 `upload-test.png`。
+- **其他工具预设**仍要求 CLI 在 PATH 或标准安装路径；Windows 取消只终止直接子进程、POSIX 进程组；无偏好设置页；命令协议非 JSON 参数数组；取消/结果仍在命令结束后下一次 frame poll 应用。

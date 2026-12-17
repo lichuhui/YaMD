@@ -2369,15 +2369,21 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
     if (shell->upload_settings_preset == YAMD_UPLOAD_PRESET_CUSTOM)
         snprintf(hint, sizeof hint,
                  "Image path is the last argument; example: my-uploader upload");
+    else if (shell->upload_settings_preset == YAMD_UPLOAD_PRESET_IPIC)
+        snprintf(hint, sizeof hint,
+                 "macOS only: opens iPic via iPic:///upload; the address returns on a localhost callback.");
     else
         snprintf(hint, sizeof hint,
                  "Image path is the last argument; example: %s <image path>",
                  yamd_upload_preset_command(shell->upload_settings_preset));
     memset(&io, 0, sizeof io);
     io.label = "Upload command";
-    io.placeholder = "picgo upload";
+    io.placeholder = shell->upload_settings_preset == YAMD_UPLOAD_PRESET_IPIC
+                         ? "Built-in iPic URL scheme"
+                         : "picgo upload";
     io.hint = hint;
     io.width = CUI_FILL;
+    io.disabled = shell->upload_settings_preset == YAMD_UPLOAD_PRESET_IPIC;
     (void)cui_input_ex(ctx, "command", shell->upload_settings_command,
                        sizeof shell->upload_settings_command, &io);
 

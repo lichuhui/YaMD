@@ -27,12 +27,14 @@ typedef enum yamd_upload_preset {
     YAMD_UPLOAD_PRESET_PICGO_CORE,
     YAMD_UPLOAD_PRESET_PICGO,
     YAMD_UPLOAD_PRESET_UPIC,
+    YAMD_UPLOAD_PRESET_IPIC, /* built-in macOS URL-scheme bridge, no command */
     YAMD_UPLOAD_PRESET_COUNT
 } yamd_upload_preset;
 
-/* The stored config name ("custom", "picgo-core", "picgo", "upic"), the
- * human label shown in the panel, and the default command for a preset
- * (empty for Custom). The returned strings are static. */
+/* The stored config name ("custom", "picgo-core", "picgo", "upic", "ipic"),
+ * the human label shown in the panel, and the default command for a preset
+ * (empty for Custom and for the built-in iPic bridge). The returned strings
+ * are static. */
 const char *yamd_upload_preset_name(int preset);
 /* Returns the preset for a stored name, or -1 when it is not recognized. */
 int yamd_upload_preset_from_name(const char *name);

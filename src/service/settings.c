@@ -40,6 +40,7 @@ const char *yamd_upload_preset_name(int preset) {
     case YAMD_UPLOAD_PRESET_PICGO_CORE: return "picgo-core";
     case YAMD_UPLOAD_PRESET_PICGO: return "picgo";
     case YAMD_UPLOAD_PRESET_UPIC: return "upic";
+    case YAMD_UPLOAD_PRESET_IPIC: return "ipic";
     default: return "custom";
     }
 }
@@ -57,6 +58,7 @@ const char *yamd_upload_preset_label(int preset) {
     case YAMD_UPLOAD_PRESET_PICGO_CORE: return "PicGo-Core (CLI)";
     case YAMD_UPLOAD_PRESET_PICGO: return "PicGo (desktop app)";
     case YAMD_UPLOAD_PRESET_UPIC: return "uPic (CLI)";
+    case YAMD_UPLOAD_PRESET_IPIC: return "iPic (macOS URL scheme)";
     default: return "Custom command";
     }
 }
@@ -78,6 +80,7 @@ const char *yamd_upload_preset_command(int preset) {
 #else
         return "uPic -o url -u";
 #endif
+    case YAMD_UPLOAD_PRESET_IPIC: return "";
     default: return "";
     }
 }
