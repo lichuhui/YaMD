@@ -2742,14 +2742,15 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         cb.width = CUI_PX(bw);
         cb.height = CUI_PX(rbh);
         cb.tooltip = "Add row below";
-        if (cui_button_ex(ctx, "+###row-add", &cb)) table_add_request(shell, doc, 0);
+        if (cui_icon_button_id_ex(ctx, "###row-add", CUI_ICON_PLUS, &cb))
+            table_add_request(shell, doc, 0);
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_PX(bw);
         cb.height = CUI_PX(rbh);
         cb.variant = CUI_BUTTON_DANGER;
         cb.tooltip = "Delete row";
-        if (cui_button_ex(ctx, "-###row-delete", &cb))
+        if (cui_icon_button_id_ex(ctx, "###row-delete", CUI_ICON_MINUS, &cb))
             table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
         r1 = cui_get_rect(ctx, cui_make_id(ctx, "###row-add"));
         r2 = cui_get_rect(ctx, cui_make_id(ctx, "###row-delete"));
@@ -2800,13 +2801,14 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_PX(bw);
         cb.tooltip = "Add column right";
-        if (cui_button_ex(ctx, "+###col-add", &cb)) table_add_request(shell, doc, 1);
+        if (cui_icon_button_id_ex(ctx, "###col-add", CUI_ICON_PLUS, &cb))
+            table_add_request(shell, doc, 1);
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_PX(bw);
         cb.variant = CUI_BUTTON_DANGER;
         cb.tooltip = "Delete column";
-        if (cui_button_ex(ctx, "-###col-delete", &cb))
+        if (cui_icon_button_id_ex(ctx, "###col-delete", CUI_ICON_MINUS, &cb))
             table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
         r1 = cui_get_rect(ctx, cui_make_id(ctx, "###col-add"));
         r2 = cui_get_rect(ctx, cui_make_id(ctx, "###col-delete"));

@@ -450,6 +450,12 @@ bool cui_icon_button_ex(cui_ctx *ui, const char *icon, const cui_button_opts *o)
     return cui__icon_button_id(ui, id, icon, o);
 }
 
+/* YaMD local patch: the caller names the icon button so it is addressable. */
+bool cui_icon_button_id_ex(cui_ctx *ui, const char *id_str, const char *icon,
+                           const cui_button_opts *o) {
+    return cui__button_impl(ui, cui_make_id(ui, id_str), NULL, icon, o);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Badges and avatars                                                       */
 /* ------------------------------------------------------------------------ */

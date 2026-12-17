@@ -734,6 +734,10 @@ typedef struct cui_button_opts {
 CUI_API bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *opts);
 /* Square/round button with only an icon. Give it a tooltip so it has a name. */
 CUI_API bool cui_icon_button_ex(cui_ctx *ui, const char *icon, const cui_button_opts *opts);
+/* YaMD local patch: icon-only button with an explicit id string (so callers
+ * and tests can look it up). The label is NULL, so it lays out icon-only. */
+CUI_API bool cui_icon_button_id_ex(cui_ctx *ui, const char *id, const char *icon,
+                                   const cui_button_opts *opts);
 
 /* Segmented control: a row of options with a gliding highlight. */
 typedef struct cui_segmented_opts { int _; cui_control_size size; bool full_width; const char *const *icons; } cui_segmented_opts;

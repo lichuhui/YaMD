@@ -2842,3 +2842,16 @@ sanitizer + 两个 bench 任务）：
 - **行高可能是 33.6pt 而非 30pt**：单行表格行的布局高度来自字号线高 + 单元格上下 4pt 内边距，默认 30pt 按钮两枚竖排会溢出到上下相邻行；必须按实际 `table_cell_rect` 返回的 `rbh` 计算，不能沿用固定 30。
 - **CUI 按钮默认高度不可配**：标准 `cui_button_opts` 只有 `width` 与 `size`（SM 高度由主题 control_sm=30 决定）；给 CUI 增加可选固定 `height` 是局部补丁（与 `first_hit_opaque` 同类），既有样式不传该字段保持原状。
 - **用行带断言而非仅看渲染**：TC-TBL-009 直接断言 `+` 顶部与 `-` 底部均落在悬停行矩形内且两按钮不重叠，可同时抓住“高度没变小”和“CUI 覆盖未生效”两条变异。
+
+## 第一百轮：行/列头按钮改用加号、减号图标
+
+- [x] 1. CUI 新增 `cui_icon_button_id_ex(ui, id_str, icon, opts)`：纯图标按钮（label NULL、无文本内边距）但保留调用方显式 id；既有 `cui_icon_button_ex` 不变。
+- [x] 2. `shell/shell.c` 行/列头四枚按钮改用 `CUI_ICON_PLUS`/`CUI_ICON_MINUS` 图标，保留原 id（`###row-add`/`###row-delete`/`###col-add`/`###col-delete`）与 tooltip、行高自适应/30pt 高度。
+- [x] 3. 更新 `mutate79.py` 四个按钮变异锚点并新增 `cui_icon_button_id_ignored` 至 26 条；TC-TBL-009/010 断言保持通过。
+- [x] 4. 验证：MSVC/Clang/ASan 全量 272 例/19593 断言 0 失败；`mutate79.py` 26/26 捕获；更新文档/记忆并提交。
+
+### 回顾（第一百轮）
+
+- **图标按钮也要可稳定寻址**：`cui_icon_button_ex` 用 tooltip/图标哈希生成 id，测试与调用方无法按名字查找；新增 `cui_icon_button_id_ex` 让图标按钮仍走 icon-only 布局但 id 由显式字符串给出，原测试键不变。
+- **图标尺寸受控件 SM 固定 14pt 限制**：行头按钮高度由行高算出约 16pt，14pt 图标几乎占满；宽度保持 20pt 不挤占左侧 24pt 页边槽，列头维持 30pt 高。
+- **变异锚点要随调用形式更新**：按钮从 `cui_button_ex` 改为 `cui_icon_button_id_ex` 后四条目标变异锚点同步更新，并补一条显式 id 被忽略的变异验证查找路径。

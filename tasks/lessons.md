@@ -858,3 +858,9 @@
 - **固定 30pt 按钮在 33.6pt 行里竖排必溢出**：表格行高 = 字号线高 + 2*4pt 内边距，默认单行约 33.6pt；两枚 30pt 按钮加间距 62pt 会覆盖相邻行的页边槽。应按行矩形动态算 `(row_h - gap)/2` 并让 CUI 按钮接受可选固定高度。
 - **给 CUI 加最小字段补丁**：`cui_button_opts` 增加 `cui_size height` 并在 `cui__button_impl` 仅对固定尺寸覆盖 `control_height`，不改默认路径；测试用 `add.h < 30` + 行带断言验证。
 - **避免只测显隐**：几何断言要读 `yamd_doc_view_table_cell_rect` 的行顶/行底与按钮矩形上下边界，才能抓住按钮溢出与高度覆盖失效。
+
+## 第一百轮：行/列头图标按钮
+
+- **纯图标 CUI 按钮要显式 id**：`cui_icon_button_ex` 内部用 tooltip 与图标哈希组合 id；需要稳定查找时用新增的 `cui_icon_button_id_ex(ui, id_str, icon, opts)`，内部仍传 label=NULL 以走 icon-only（无左右 padding），并继续支持 `cui_button_opts` 的 `width`/`height`。
+- **图标按钮保持原几何约束**：列头 20×30、行头 20×行高自适应；14pt SM 图标在行头 16pt 高按钮内几乎占满，属于可接受外观，点击区仍小于列头。
+- **换按钮实现要同步更新变异锚点**：按钮调用从文字 `cui_button_ex` 换成图标接口后，涉及目标判断的变异字符串要匹配新调用；新增“忽略显式 id”变异可抓住图标按钮不可寻址的回归。
