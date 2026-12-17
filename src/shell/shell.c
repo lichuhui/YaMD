@@ -2470,10 +2470,11 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
  * working fields are copied from yamd_settings when opened, so Close/Esc
  * discards edits; Save hands them to the app, which validates and persists
  * them in config.jsonc and applies the remote-image switch to the view. */
-static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui) {
+static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     static const char *const k_rules[] = {
         "Keep original location", "Copy to folder", "Upload with command"
     };
+    static const char *const k_scopes[] = { "Global defaults", "This document" };
     static const char *const k_pages[] = { "Image" };
     const char *items[YAMD_UPLOAD_PRESET_COUNT];
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -2481,9 +2482,10 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_tabs_opts to;
     cui_select_opts so;
     cui_input_opts io;
+    cui_check_opts ck;
     cui_button_opts cb;
     char hint[320];
-    int i, page, changed;
+    int i, page, changed, old_scope, doc_scope, ro, doc_disabled;
 
     if (!shell->preferences_open) return;
     if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) {
@@ -2507,34 +2509,83 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui) {
         shell->preferences_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
         items[i] = yamd_upload_preset_label(i);
+    if (shell->preferences_scope < 0 || shell->preferences_scope > 1)
+        shell->preferences_scope = 0;
+    doc_scope = shell->preferences_scope == 1;
+    ro = doc && yamd_doc_readonly(doc);
+    doc_disabled = doc_scope && ro;
 
     cui_push_id(ctx, "preferences");
     page = shell->preferences_page;
     memset(&to, 0, sizeof to);
     if (cui_tabs_ex(ctx, "tabs", k_pages, 1, &page, &to)) shell->preferences_page = page;
 
+    old_scope = shell->preferences_scope;
     memset(&so, 0, sizeof so);
-    (void)cui_switch_ex(ctx, "Remote images", &shell->preferences_remote_images, NULL);
+    so.label = "Apply to";
+    so.width = CUI_FILL;
+    if (cui_select_ex(ctx, "scope", k_scopes, 2, &shell->preferences_scope, &so) &&
+        shell->preferences_scope != old_scope) {
+        if (old_scope == 0) {
+            shell->preferences_global_rule = shell->preferences_rule;
+            snprintf(shell->preferences_global_folder, sizeof shell->preferences_global_folder,
+                     "%s", shell->preferences_folder);
+            shell->preferences_global_relative = shell->preferences_relative;
+            shell->preferences_global_dot_prefix = shell->preferences_dot_prefix;
+        } else {
+            shell->preferences_doc_rule = shell->preferences_rule;
+            snprintf(shell->preferences_doc_folder, sizeof shell->preferences_doc_folder, "%s",
+                     shell->preferences_folder);
+            shell->preferences_doc_relative = shell->preferences_relative;
+            shell->preferences_doc_dot_prefix = shell->preferences_dot_prefix;
+        }
+        if (shell->preferences_scope == 0) {
+            shell->preferences_rule = shell->preferences_global_rule;
+            snprintf(shell->preferences_folder, sizeof shell->preferences_folder, "%s",
+                     shell->preferences_global_folder);
+            shell->preferences_relative = shell->preferences_global_relative;
+            shell->preferences_dot_prefix = shell->preferences_global_dot_prefix;
+        } else {
+            shell->preferences_rule = shell->preferences_doc_rule;
+            snprintf(shell->preferences_folder, sizeof shell->preferences_folder, "%s",
+                     shell->preferences_doc_folder);
+            shell->preferences_relative = shell->preferences_doc_relative;
+            shell->preferences_dot_prefix = shell->preferences_doc_dot_prefix;
+        }
+        doc_scope = shell->preferences_scope == 1;
+        doc_disabled = doc_scope && ro;
+    }
+
+    memset(&ck, 0, sizeof ck);
+    ck.disabled = doc_scope != 0;
+    (void)cui_switch_ex(ctx, "Remote images", &shell->preferences_remote_images, &ck);
 
     memset(&so, 0, sizeof so);
     so.label = "When inserting a local image";
     so.width = CUI_FILL;
+    so.disabled = doc_disabled != 0;
     (void)cui_select_ex(ctx, "insert-rule", k_rules, 3, &shell->preferences_rule, &so);
 
     memset(&io, 0, sizeof io);
-    io.label = "Image folder";
+    io.label = doc_scope ? "Image folder (this document)" : "Image folder";
     io.placeholder = "assets";
     io.hint = "Default destination for copied images; empty uses <document folder>/assets.";
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
+    io.disabled = doc_disabled != 0;
     (void)cui_input_ex(ctx, "image-folder", shell->preferences_folder,
                        sizeof shell->preferences_folder, &io);
-    (void)cui_checkbox_ex(ctx, "Relative paths", &shell->preferences_relative, NULL);
-    (void)cui_checkbox_ex(ctx, "./ prefix", &shell->preferences_dot_prefix, NULL);
+    memset(&ck, 0, sizeof ck);
+    ck.disabled = doc_disabled != 0;
+    (void)cui_checkbox_ex(ctx, "Relative paths", &shell->preferences_relative, &ck);
+    memset(&ck, 0, sizeof ck);
+    ck.disabled = doc_disabled != 0;
+    (void)cui_checkbox_ex(ctx, "./ prefix", &shell->preferences_dot_prefix, &ck);
 
     memset(&so, 0, sizeof so);
     so.label = "Upload tool";
     so.width = CUI_FILL;
+    so.disabled = doc_scope != 0;
     changed = cui_select_ex(ctx, "upload-tool", items, YAMD_UPLOAD_PRESET_COUNT,
                             &shell->preferences_upload_preset, &so);
     if (changed && shell->preferences_upload_preset != YAMD_UPLOAD_PRESET_CUSTOM)
@@ -2558,19 +2609,31 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui) {
                          : "picgo upload";
     io.hint = hint;
     io.width = CUI_FILL;
-    io.disabled = shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC;
+    io.disabled = doc_scope || shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC;
     (void)cui_input_ex(ctx, "upload-command", shell->preferences_upload_command,
                        sizeof shell->preferences_upload_command, &io);
 
     cui_dialog_footer_begin(ctx);
+    if (doc_scope) {
+        memset(&cb, 0, sizeof cb);
+        cb.disabled = ro != 0;
+        if (cui_button_ex(ctx, "Clear document overrides", &cb)) {
+            shell->preferences_clear_pending = 1;
+            shell->preferences_open = false;
+            shell->preferences_refocus = 1;
+        }
+    }
     memset(&cb, 0, sizeof cb);
     if (cui_button_ex(ctx, "Close", &cb)) {
+        shell->preferences_clear_pending = 0;
         shell->preferences_open = false;
         shell->preferences_refocus = 1;
     }
     memset(&cb, 0, sizeof cb);
     cb.variant = CUI_BUTTON_PRIMARY;
+    cb.disabled = doc_disabled != 0;
     if (cui_button_ex(ctx, "Save", &cb)) {
+        shell->preferences_clear_pending = 0;
         shell->preferences_save_pending = 1;
         shell->preferences_open = false;
         shell->preferences_refocus = 1;
@@ -3710,7 +3773,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_upload_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
         build_upload_settings_dialog(shell, ui);
-        build_preferences_dialog(shell, ui);
+        build_preferences_dialog(shell, ui, frame->doc);
         build_upload_result_dialog(shell, ui);
     }
     build_status_bar(shell, ui, frame);

@@ -413,6 +413,19 @@ typedef struct yamd_shell {
     char preferences_upload_command[1024];
     int preferences_save_pending;
     int preferences_refocus;
+    /* Image page scope (FR-IMG-002): global defaults or this document's
+     * front-matter overrides. Each scope keeps its own working copy of the
+     * four document-capable fields while the dialog is open. */
+    int preferences_scope; /* 0 global, 1 this document */
+    int preferences_clear_pending;
+    int preferences_global_rule;
+    char preferences_global_folder[1024];
+    bool preferences_global_relative;
+    bool preferences_global_dot_prefix;
+    int preferences_doc_rule;
+    char preferences_doc_folder[1024];
+    bool preferences_doc_relative;
+    bool preferences_doc_dot_prefix;
     /* Result of the last Test upload (FR-IMG-008): shown in its own modal
      * ("Test Upload Result") with the returned address or the error text;
      * cancelled tests do not open it. */

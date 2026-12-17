@@ -31,7 +31,8 @@
 > 改用加号/减号图标并验证多档 DPI 点击区域（TC-TBL-011）；第一百零二轮把网络
 > 图片下载接入“全部移动/复制图片”（TC-IMG-113）；第一百零三轮置入废纸篓及撤销时
 > 更新所有打开文档的图片引用（TC-IMG-114）；第一百零四轮新增 Preferences 对话框的
-> 图片页（TC-IMG-115）；偏好设置其余分区与文档级覆盖仍待做；
+> 图片页（TC-IMG-115）；第一百零五轮补齐文档级图片设置覆盖（Front Matter 优先、Preferences
+> 全局/本文档范围、单事务写入与清除，TC-IMG-116）；偏好设置其余分区仍待做；
 > 代码块语言输入框与复制按钮已落地（TC-CODE-009）；行号/自动换行/默认语言偏好、
 > 语言补全下拉、Ctrl+Shift+K 插入命令、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
@@ -951,3 +952,33 @@
 - **只新增了 Image 页**：Preferences 对话框目前只有一个 `Image` 标签页（通用/外观/编辑器/Markdown/文件/导出/拼写等其余分区归后续偏好设置工作）；没有文档级图片规则/路径覆盖，仍为全局 `yamd_settings`。
 - **路径与命令保存语义**：图片目录按输入去首尾空白写入 `config.jsonc`，相对路径在下次加载时会按配置目录展开（与既有 `yamd_settings_load` 行为一致），对话框不显示解析后的绝对目录；上传命令变更才重置首次确认，未提供“测试上传”按钮（仍在 Image Operations → Upload settings...）；iPic 预设下命令框禁用且保存时清空命令。
 - **Esc 与溢出**：按下 Esc 时关闭面板并丢弃未保存字段且不处理其他对话框的取消；面板内字段较多时依赖 CUI 对话框布局，本机测试只验证 900×700 默认缩放下的控件矩形，未做小窗口滚动/高 DPI 视觉快照验收。
+
+## 第一百零五轮：文档级图片设置覆盖（TC-IMG-116）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/image_manage.h/.c` | 新增 `yamd_image_doc_settings_read`：解析文档开头闭合 YAML Front Matter 的 `yamd-image-rule`（keep/copy/upload）、`typora-copy-images-to`（空值/引号 `""` 合法，表示覆盖为默认 `<doc>/assets`）、`yamd-image-relative-path`、`yamd-image-dot-prefix`（true/false/yes/no/on/off/1/0）；非法值忽略、缺键继承。新增 `yamd_image_effective_settings` 把全局 `yamd_settings` 与文档覆盖合并。新增 `yamd_image_set_doc_settings`：单事务写入/更新/删除带标志的覆盖键，保留 `title` 等其他 Front Matter 行；清空最后键且无其他内容时整块移除（含其后一个空行）；空文件夹写 `typora-copy-images-to: ""`；返回 1 变更 / 0 相同 / -1 非法或失败。 |
+| `shell/app.c` | 新增 `app_image_settings_for_doc` 取得当前文档有效设置，插入文件/剪贴板字节、`app_insert_prepared` 规则判断、上传后替换插入路径、全部移动/复制目标目录与重定位、Image Operations 面板初始规则/目录均改用有效设置（上传命令/预设与确认仍是全局）。Preferences 打开时区分全局副本与文档副本：有覆盖则默认进入 This document 范围；`app_preferences_apply_doc` 校验规则/目录并写文档覆盖（不动全局配置）；`app_preferences_clear_doc` 清除覆盖；只读拒绝文档范围保存；消息区分 `Document image settings saved/unchanged` 与 `Document image overrides cleared`。 |
+| `shell/shell.h/.c` | Preferences Image 页新增 `Apply to` 下拉 `scope`（Global defaults / This document）与两个范围的独立工作字段。切换范围时保存离开范围的当前字段并载入目标范围字段；本文档范围显示 `Clear document overrides` 按钮，禁用仅全局的 Remote images / upload tool / upload command 控件，只读文档在本文档范围禁用规则/目录/路径/前缀与 Save/Clear。保存时按 scope 路由到 app 的全局或文档应用路径，清空按钮置 `preferences_clear_pending`；关闭仍归还编辑画布焦点。 |
+| `tests/suite_imgm6.c` | 新增 TC-IMG-116（**116 断言**）：服务侧解析全部四键（含引号、空文件夹、非法 rule/bool 忽略）、有效设置合并四项、空文档写入精确文本、重复保存返回 0、撤销、空文件夹引号往返与清除移除块；应用侧全局 KEEP/globalpics/无 `./`，打开 Preferences 断言默认 Global 与清空按钮隐藏；切到 This document 断言字段以全局起步、全局控件禁用（点击 Remote images 无效）、改规则 COPY/文档目录/开 `./` 并保存，断言 Front Matter 精确保留 `title` 且插入四键正确、全局内存与 `config.jsonc` 不变、单步撤销/重做；带覆盖插入 `a.png` 断言复制到 `docpics`（不在 globalpics）且链接 `./docpics/a.png`；重新打开默认 This document、切 Global/回本文档验证两范围字段独立保留；`Clear document overrides` 断言四键消失、`title`/正文/已插入图片保留、单步撤销恢复、再撤销/重做后前缀精确；清理后插入 `b.png` 走全局 KEEP 不复制并链接 `src/b.png`；只读文档在本文档范围点击 Save 无效且文档不变。 |
+| `tools/mutate/mutate83.py`（新增） | **19 条变异**：有效合并忽略 rule/folder/relative/dot、keep 解析为 copy、非法 rule 被接受、空文件夹被忽略、保留其他键条件反转、空文件夹不加引号、写入漏 folder 键、清除留空块、打开忽略文档 scope/规则、范围切换载入全局规则、文档保存路由到全局、文档应用忽略 rule/folder/dot、插入忽略有效设置；全部由 TC-IMG-116 断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IMG-116（新增） | 116 | Front Matter 图片覆盖解析/生效/写入/清除与保留其他键；Preferences 范围切换、字段隔离、只读禁用；插入按有效设置走目录/规则/`./` 前缀；单步撤销。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **277 例 / 20052 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-116 116 断言）。
+- Clang `-Werror` 全量 **277 例 / 20052 断言** 0 失败；ASan 全量 **277 例 / 20052 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate83.py` **19/19 条全部由断言捕获**（0 green）；既有 `mutate74`–`mutate82` 未涉及本轮改动，保持上次全红结果。
+
+### 已知限制（更新后）
+
+- **覆盖键与作用范围**：文档级覆盖只包含插入规则、图片目录、相对路径与 `./` 前缀，不含远程图片开关、上传工具/命令或缓存目录；仅读取文档开头闭合的简单行式 Front Matter（无 BOM/多行折叠 YAML/行尾注释剥离）；同一键重复出现时最后一个生效。插入/剪贴板/上传后替换/全部移动复制与 Image Operations 面板初始值使用有效设置，Image Operations 面板的规则下拉与 Preferences Global 范围仍写全局配置。
+- **Front Matter 写入格式**：目录值按去空白后的原文写入（不自动加引号/转义内部引号或 `#`），写入后可能被严格的 YAML 解析器按注释/转义解释；空目录写 `""`。清除覆盖在仍有其他 Front Matter 行时保留块；所有键清空且无其他行时整块及后随一个空行移除。
+- **Preferences 范围**：其余偏好分区（外观/编辑器/Markdown/文件/导出/拼写）仍未实现，Preferences 仍只有 Image 页；本文档范围只改当前活动文档，不改未打开文档或全局默认；只读文档只能查看/编辑 Global defaults，不能保存本文档覆盖。

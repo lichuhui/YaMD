@@ -2907,3 +2907,18 @@ sanitizer + 两个 bench 任务）：
 - **对话框关闭后要还画布焦点**：模态里点击控件会把组件焦点留在对话框，关闭后不归还时 `cui_component_has_input(canvas)` 为假，全局快捷键失效；关闭后下一帧（对话框已关闭的帧）请求画布焦点才能可靠恢复。
 - **测试输入框按键组合要按 CUI 事件顺序送**：Ctrl+A 必须 `cui_input_key(down/up)` 后先跑一帧再补 `CUI_KEY_NONE`，否则组合键状态被提前清除，只是在光标处追加而非替换。
 - **复选框/开关的 CUI 查询 id 带盐值**：`cui_checkbox_ex`/`cui_switch_ex` 的 id 分别是 label 的 `make_id ^ 0xC0EC0001` / `^ 0x5D17C002`，测试查询矩形必须用同一盐值并套上对话框外层哈希与内层 `preferences` 域。
+
+## 第一百零五轮：文档级图片设置覆盖（TC-IMG-116）
+
+- [x] 1. `service/image_manage` 新增文档级图片覆盖解析（`yamd-image-rule`、`typora-copy-images-to`、`yamd-image-relative-path`、`yamd-image-dot-prefix`）、有效设置合并、单事务 Front Matter 写入/清除（保留其他键、空目录引号、去空块）。
+- [x] 2. `shell/app` 插入/剪贴板/上传后替换/全部移动复制/面板初始化改用文档有效设置；Preferences 打开区分全局与文档副本，有覆盖默认本文档范围；新增文档保存/清除处理与只读拒绝。
+- [x] 3. `shell/shell` Image 页新增 `Apply to` 范围下拉、双范围工作字段切换、本文档范围禁用全局控件/提供 Clear 按钮与只读禁用 Save。
+- [x] 4. 测试：新增 TC-IMG-116（116 断言）覆盖服务解析/写入/清除与端到端插入；`mutate83.py` 19 条变异全捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 277 例/20052 断言 0 失败；更新文档/记忆并提交。
+
+### 回顾（第一百零五轮）
+
+- **文档覆盖要贯穿所有插入入口**：只在 prepare 用有效设置不够，`app_insert_prepared` 的 rule 判断、上传完成后的 Markdown 路径、全部移动/复制目标与面板初始值都要用同一份 effective settings，否则会出现“复制到文档目录却按全局规则处理”。
+- **Front Matter 写入用整块重建**：按行删除/追加多个键会相互移偏移；重建整个闭合 Front Matter、保留其他原始行与关闭换行，再由一次 `yamd_doc_replace` 提交，天然单步撤销。
+- **空目录是有效覆盖**：`typora-copy-images-to: ""` 表示本文档覆盖为默认 `<doc>/assets`，解析必须区分“键不存在”与“空值”，否则无法覆盖全局目录。
+- **开关/范围切换要保留双方编辑**：Preferences 的 Global/This document 各有工作字段，切换时先存离开范围再载入目标范围；只读时禁用本文档范围保存，避免前端绕过 app 拒绝。

@@ -890,3 +890,10 @@
 - **对话框关闭后要还画布焦点**：模态里点击控件会把组件焦点留在对话框，关闭后不归还时 `cui_component_has_input(canvas)` 为假，全局快捷键失效；关闭后下一帧（对话框已关闭的帧）请求画布焦点才能可靠恢复。
 - **测试输入框按键组合要按 CUI 事件顺序送**：Ctrl+A 必须 `cui_input_key(down/up)` 后先跑一帧再补 `CUI_KEY_NONE`，否则组合键状态被提前清除，只是在光标处追加而非替换。
 - **复选框/开关的 CUI 查询 id 带盐值**：`cui_checkbox_ex`/`cui_switch_ex` 的 id 分别是 label 的 `make_id ^ 0xC0EC0001` / `^ 0x5D17C002`，测试查询矩形必须用同一盐值并套上对话框外层哈希与内层 `preferences` 域。
+
+## 第一百零五轮：文档级图片覆盖
+
+- **文档覆盖要贯穿所有插入入口**：除 `yamd_image_prepare_with_base` 外，`app_insert_prepared` 的 rule 分支、上传完成的路径生成、全部复制/移动目标目录与 Image Operations 面板初始值都要读同一份有效设置，避免规则与目录来源不一致。
+- **整块重建 Front Matter 最稳**：多键写入/删除逐条算偏移易错；扫描闭合块、保留非受管原始行、追加受管键后一次事务替换整块，撤销天然单步。
+- **空值要区分存在与缺失**：`typora-copy-images-to: ""` 是有效覆盖（目录为空→默认 assets），解析需用 `folder_set` 和空字符串表示，而不是把空值当未设置。
+- **Preferences 分范围保存要双方隔离**：Global 与 This document 各存一份工作字段，切换时保存当前范围再载入目标范围；Save 按 scope 路由到全局设置或文档 Front Matter，只读文档禁用文档范围保存。

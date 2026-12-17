@@ -3143,6 +3143,291 @@ static void case_img_preferences_page(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IMG-116: document-level image overrides (FR-IMG-002, FR-MD-014). Front
+ * matter keys yamd-image-rule, typora-copy-images-to, yamd-image-relative-path
+ * and yamd-image-dot-prefix override global image insertion settings for one
+ * document. The Preferences Image page gets a scope select (global defaults /
+ * this document), keeps each scope's working values while switching, disables
+ * global-only controls in document scope, saves overrides in one undo step
+ * while preserving other front matter lines, and clears them again. Insertion
+ * uses the effective document settings (copy into the document folder with ./
+ * prefix) and falls back to global settings after clearing. */
+static void case_img_doc_overrides(void) {
+    char dir[1024], cfg[1100], doc_path[1100], folder[1200], global_folder[1200];
+    char src_a[1200], src_b[1200], docpic_a[1300], docpic_b[1300], gpic_a[1300], gpic_b[1300];
+    char want[4096], clear_want[2048];
+    const char *initial = "---\ntitle: Keep me\n---\n\nBody\n";
+    unsigned char *png, *filtered = NULL;
+    size_t png_len = 0;
+    yamd_doc doc;
+    yamd_image_doc_settings ov;
+    yamd_settings global, loaded;
+    yamd_ui *ui;
+    yamd_app app;
+    const char *text;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(doc_path, sizeof doc_path, "%s/notes.md", dir);
+    snprintf(folder, sizeof folder, "%s/docpics", dir);
+    snprintf(global_folder, sizeof global_folder, "%s/globalpics", dir);
+    snprintf(src_a, sizeof src_a, "%s/src/a.png", dir);
+    snprintf(src_b, sizeof src_b, "%s/src/b.png", dir);
+    snprintf(docpic_a, sizeof docpic_a, "%s/docpics/a.png", dir);
+    snprintf(docpic_b, sizeof docpic_b, "%s/docpics/b.png", dir);
+    snprintf(gpic_a, sizeof gpic_a, "%s/globalpics/a.png", dir);
+    snprintf(gpic_b, sizeof gpic_b, "%s/globalpics/b.png", dir);
+
+    /* ---- service: parse, effective merge, setter, preserve/clear ---- */
+    {
+        const char *fm1 =
+            "---\nyamd-image-rule: keep\ntypora-copy-images-to: \"docpics\"\n"
+            "yamd-image-relative-path: false\nyamd-image-dot-prefix: true\ntitle: T\n---\n\nB\n";
+        yamd_image_doc_settings_read(fm1, strlen(fm1), &ov);
+    }
+    YAMD_CHECK_INT(ov.rule_set, 1);
+    YAMD_CHECK_INT(ov.rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_INT(ov.folder_set, 1);
+    YAMD_CHECK_STR(ov.folder, "docpics");
+    YAMD_CHECK_INT(ov.relative_set, 1);
+    YAMD_CHECK_INT(ov.relative, 0);
+    YAMD_CHECK_INT(ov.dot_prefix_set, 1);
+    YAMD_CHECK_INT(ov.dot_prefix, 1);
+    yamd_settings_defaults(&global);
+    global.image_insert_rule = YAMD_IMAGE_COPY;
+    snprintf(global.image_folder, sizeof global.image_folder, "%s", global_folder);
+    global.image_path_relative = 1;
+    global.image_path_dot_prefix = 0;
+    {
+        const char *fm2 =
+            "---\nyamd-image-rule: keep\ntypora-copy-images-to: docpics\n"
+            "yamd-image-relative-path: false\nyamd-image-dot-prefix: true\n---\n";
+        yamd_image_effective_settings(&global, fm2, strlen(fm2), &loaded);
+    }
+    YAMD_CHECK_INT(loaded.image_insert_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(loaded.image_folder, "docpics");
+    YAMD_CHECK_INT(loaded.image_path_relative, 0);
+    YAMD_CHECK_INT(loaded.image_path_dot_prefix, 1);
+    {
+        const char *fm3 =
+            "---\nyamd-image-rule: bogus\ntypora-copy-images-to: \"\"\n"
+            "yamd-image-relative-path: nope\n---\n";
+        yamd_image_doc_settings_read(fm3, strlen(fm3), &ov);
+    }
+    YAMD_CHECK_INT(ov.rule_set, 0);
+    YAMD_CHECK_INT(ov.folder_set, 1);
+    YAMD_CHECK_STR(ov.folder, "");
+    YAMD_CHECK_INT(ov.relative_set, 0);
+
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "", 0));
+    memset(&ov, 0, sizeof ov);
+    ov.rule_set = 1;
+    ov.rule = YAMD_IMAGE_COPY;
+    ov.folder_set = 1;
+    snprintf(ov.folder, sizeof ov.folder, "assets");
+    ov.relative_set = 1;
+    ov.relative = 1;
+    ov.dot_prefix_set = 1;
+    ov.dot_prefix = 0;
+    YAMD_CHECK_INT(yamd_image_set_doc_settings(&doc, &ov), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc),
+                   "---\nyamd-image-rule: copy\ntypora-copy-images-to: assets\n"
+                   "yamd-image-relative-path: true\nyamd-image-dot-prefix: false\n---\n");
+    YAMD_CHECK_INT(yamd_image_set_doc_settings(&doc, &ov), 0);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "x\n", 2));
+    memset(&ov, 0, sizeof ov);
+    ov.folder_set = 1;
+    ov.folder[0] = '\0';
+    YAMD_CHECK_INT(yamd_image_set_doc_settings(&doc, &ov), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "---\ntypora-copy-images-to: \"\"\n---\n\nx\n");
+    yamd_image_doc_settings_read(yamd_doc_text(&doc), doc.len, &ov);
+    YAMD_CHECK_INT(ov.folder_set, 1);
+    YAMD_CHECK_STR(ov.folder, "");
+    memset(&ov, 0, sizeof ov);
+    YAMD_CHECK_INT(yamd_image_set_doc_settings(&doc, &ov), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "x\n");
+    yamd_doc_free(&doc);
+
+    /* ---- app: Preferences scope + insertion with effective settings ---- */
+    png = imgm6_png(&filtered, &png_len);
+    YAMD_CHECK(png != NULL);
+    if (!png) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    YAMD_CHECK(yamd_image_write_file(src_a, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_image_write_file(src_b, png, png_len, NULL, 0));
+    ui = yamd_ui_create(900, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(png);
+        free(filtered);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    yamd_settings_defaults(&app.settings);
+    app.settings.remote_images = 0;
+    app.settings.image_insert_rule = YAMD_IMAGE_KEEP;
+    snprintf(app.settings.image_folder, sizeof app.settings.image_folder, "%s",
+             global_folder);
+    app.settings.image_path_relative = 1;
+    app.settings.image_path_dot_prefix = 0;
+    YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
+    YAMD_CHECK(yamd_doc_set_path(&app.doc, doc_path));
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, initial, strlen(initial)));
+    app.doc.caret = app.doc.anchor = app.doc.len;
+    imgm6_frame_n(&app, ui, 2);
+
+    /* No overrides: opens on Global defaults, Clear button hidden. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_scope, 0);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.shell.preferences_folder, global_folder);
+    YAMD_CHECK(imgm6_pref_rect(ui, "scope").w > 0.0f);
+    YAMD_CHECK_FALSE(imgm6_pref_rect(ui, "Clear document overrides").w > 0.0f);
+
+    /* Switch to This document: copies global as a starting point, disables
+     * global-only controls (clicking Remote images does nothing). */
+    imgm6_pref_click(&app, ui, "scope");
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_scope, 1);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.shell.preferences_folder, global_folder);
+    YAMD_CHECK_INT(app.shell.preferences_relative, 1);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 0);
+    YAMD_CHECK(imgm6_pref_rect(ui, "Clear document overrides").w > 0.0f);
+    imgm6_pref_click_xor(&app, ui, "Remote images", 0x5D17C002u);
+    YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
+    imgm6_pref_click(&app, ui, "upload-tool");
+    imgm6_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.preferences_upload_preset, YAMD_UPLOAD_PRESET_CUSTOM);
+
+    /* Edit rule copy, document folder, ./ prefix; Save writes front matter
+     * and leaves global settings/config untouched. */
+    imgm6_pref_click(&app, ui, "insert-rule");
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_COPY);
+    imgm6_pref_replace(&app, ui, "image-folder", folder);
+    imgm6_pref_click_xor(&app, ui, "./ prefix", 0xC0EC0001u);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 1);
+    imgm6_pref_click(&app, ui, "Save");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.message, "Document image settings saved");
+    snprintf(want, sizeof want,
+             "---\ntitle: Keep me\nyamd-image-rule: copy\ntypora-copy-images-to: %s\n"
+             "yamd-image-relative-path: true\nyamd-image-dot-prefix: true\n---\n\nBody\n",
+             folder);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);
+    YAMD_CHECK_INT(app.settings.image_insert_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.settings.image_folder, global_folder);
+    YAMD_CHECK_INT(app.settings.image_path_dot_prefix, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.image_insert_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(loaded.image_folder, global_folder);
+
+    /* One undo restores the old document; redo brings the overrides back. */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), initial);
+    YAMD_CHECK_INT(yamd_doc_redo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);
+
+    /* Insert with document overrides: rule COPY + doc folder + ./ prefix win
+     * over global KEEP/global folder. */
+    app.doc.caret = app.doc.anchor = app.doc.len;
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, src_a), 1);
+    YAMD_CHECK(imgm6_file_exists(docpic_a));
+    YAMD_CHECK_FALSE(imgm6_file_exists(gpic_a));
+    text = yamd_doc_text(&app.doc);
+    YAMD_CHECK(strstr(text, "./docpics/a.png") != NULL);
+
+    /* Reopening on a document with overrides starts on This document; each
+     * scope keeps its own fields when switching. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_scope, 1);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_COPY);
+    YAMD_CHECK_STR(app.shell.preferences_folder, folder);
+    YAMD_CHECK_INT(app.shell.preferences_relative, 1);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 1);
+    imgm6_pref_click(&app, ui, "scope");
+    imgm6_key(&app, ui, CUI_KEY_UP);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_scope, 0);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_STR(app.shell.preferences_folder, global_folder);
+    YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 0);
+    imgm6_pref_click(&app, ui, "scope");
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_scope, 1);
+    YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_COPY);
+    YAMD_CHECK_STR(app.shell.preferences_folder, folder);
+
+    /* Clear overrides: keys disappear, title and body stay, one undo brings
+     * them back. */
+    imgm6_pref_click(&app, ui, "Clear document overrides");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.message, "Document image overrides cleared");
+    text = yamd_doc_text(&app.doc);
+    YAMD_CHECK(strstr(text, "yamd-image-rule") == NULL);
+    YAMD_CHECK(strstr(text, "typora-copy-images-to") == NULL);
+    YAMD_CHECK(strstr(text, "yamd-image-relative-path") == NULL);
+    YAMD_CHECK(strstr(text, "yamd-image-dot-prefix") == NULL);
+    YAMD_CHECK(strstr(text, "title: Keep me") != NULL);
+    YAMD_CHECK(strstr(text, "Body") != NULL);
+    YAMD_CHECK(strstr(text, "./docpics/a.png") != NULL);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "yamd-image-rule: copy") != NULL);
+    YAMD_CHECK_INT(yamd_doc_redo(&app.doc), 1);
+    snprintf(clear_want, sizeof clear_want, "---\ntitle: Keep me\n---\n\nBody\n");
+    YAMD_CHECK(strncmp(yamd_doc_text(&app.doc), clear_want, strlen(clear_want)) == 0);
+
+    /* Without overrides insertion follows global KEEP: source stays put and
+     * the link points at it, no copy is made. */
+    app.doc.caret = app.doc.anchor = app.doc.len;
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, src_b), 1);
+    YAMD_CHECK_FALSE(imgm6_file_exists(gpic_b));
+    YAMD_CHECK_FALSE(imgm6_file_exists(docpic_b));
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "src/b.png") != NULL);
+
+    /* Read-only document: This document scope disables Save and edits. */
+    app.doc.readonly_user = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_click(&app, ui, "scope");
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    text = yamd_doc_text(&app.doc);
+    imgm6_pref_click(&app, ui, "Save");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.preferences_open);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), text);
+    imgm6_pref_click(&app, ui, "Close");
+    imgm6_frame_n(&app, ui, 1);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(png);
+    free(filtered);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -3173,7 +3458,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-114", "置入废纸篓与撤销更新所有打开文档的图片引用：相对/./风格、<img src>、多标签与单步撤销", 4,
       case_img_trash_refs },
     { "TC-IMG-115", "偏好设置图片页：预填、远程图片开关、插入规则/目录/相对路径/./前缀、上传预设与命令、Close/Esc 丢弃、Save 持久化、只读可用与 Ctrl+,", 4,
-      case_img_preferences_page }
+      case_img_preferences_page },
+    { "TC-IMG-116", "文档级图片覆盖：Front Matter 解析/生效/写入/清除、Preferences 全局/本文档范围与字段切换、插入走覆盖规则与路径、保留其他键、撤销与只读", 4,
+      case_img_doc_overrides }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

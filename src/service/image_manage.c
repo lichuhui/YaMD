@@ -803,6 +803,333 @@ int yamd_image_set_root_url(yamd_doc *doc, const char *value) {
     return ok;
 }
 
+/* ---- per-document image overrides (FR-IMG-002) -------------------------- */
+
+typedef struct im_fm_block_info {
+    int present;
+    size_t body_start;
+    size_t close_start;
+    size_t close_end;
+} im_fm_block_info;
+
+/* Finds a closed front matter block at the start of `s` (opening `---` line,
+ * closed by `---` or `...`). Unlike im_fm_scan this records only the range. */
+static int im_fm_block_scan(const char *s, size_t len, im_fm_block_info *out) {
+    size_t le = 0, next, pos, ls;
+    int closed = 0;
+    memset(out, 0, sizeof *out);
+    if (!s || len < 3) return 0;
+    next = im_line_next(s, len, 0, &le);
+    if (!im_line_is_fence(s, 0, le, "---")) return 0;
+    out->body_start = next;
+    pos = next;
+    while (pos < len) {
+        ls = pos;
+        next = im_line_next(s, len, pos, &le);
+        if (im_line_is_fence(s, ls, le, "---") || im_line_is_fence(s, ls, le, "...")) {
+            out->close_start = ls;
+            out->close_end = next;
+            closed = 1;
+            break;
+        }
+        if (next <= pos) break;
+        pos = next;
+    }
+    if (!closed) {
+        memset(out, 0, sizeof *out);
+        return 0;
+    }
+    out->present = 1;
+    return 1;
+}
+
+/* If [ls,le) is `key : value`, returns the trimmed (and quote-stripped) value
+ * range. The whole line is compared after trimming outer whitespace. */
+static void im_fm_line_kv(const char *s, size_t ls, size_t le, const char *key, int *is_key,
+                          size_t *vs, size_t *vl) {
+    size_t a, b, keylen = strlen(key), p, v, e;
+    *is_key = 0;
+    *vs = *vl = 0;
+    im_line_trim(s, ls, le, &a, &b);
+    if (b - a <= keylen || memcmp(s + a, key, keylen) != 0) return;
+    p = a + keylen;
+    while (p < b && (s[p] == ' ' || s[p] == '\t')) p++;
+    if (p >= b || s[p] != ':') return;
+    p++;
+    while (p < b && (s[p] == ' ' || s[p] == '\t')) p++;
+    v = p;
+    e = b;
+    while (e > v && (s[e - 1] == ' ' || s[e - 1] == '\t')) e--;
+    if (e - v >= 2 && ((s[v] == '"' && s[e - 1] == '"') ||
+                       (s[v] == '\'' && s[e - 1] == '\''))) {
+        v++;
+        e--;
+    }
+    *is_key = 1;
+    *vs = v;
+    *vl = e - v;
+}
+
+/* Finds the last occurrence of `key` in the front matter block. Sets *found
+ * only when the value fits; returns 1 when the block exists. */
+static int im_fm_get_value(const im_fm_block_info *fm, const char *s, const char *key, char *out,
+                           size_t cap, int *found) {
+    size_t p, le, next;
+    *found = 0;
+    if (out && cap) out[0] = '\0';
+    if (!fm || !fm->present) return 0;
+    p = fm->body_start;
+    while (p < fm->close_start) {
+        int is_key;
+        size_t vs, vl;
+        next = im_line_next(s, fm->close_start, p, &le);
+        im_fm_line_kv(s, p, le, key, &is_key, &vs, &vl);
+        if (is_key) {
+            if (out && cap && vl >= cap) {
+                *found = 0; /* too long: treat as absent rather than truncating */
+            } else {
+                *found = 1;
+                if (out && cap) {
+                    memcpy(out, s + vs, vl);
+                    out[vl] = '\0';
+                }
+            }
+        }
+        if (next <= p) break;
+        p = next;
+    }
+    return 1;
+}
+
+static int im_ci_eq(const char *s, size_t len, const char *lit) {
+    size_t n = strlen(lit), i;
+    if (len != n) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char a = (unsigned char)s[i], b = (unsigned char)lit[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static int im_parse_bool_word(const char *v, int *out) {
+    size_t n = strlen(v);
+    if (im_ci_eq(v, n, "true") || im_ci_eq(v, n, "yes") || im_ci_eq(v, n, "on") ||
+        im_ci_eq(v, n, "1")) {
+        *out = 1;
+        return 1;
+    }
+    if (im_ci_eq(v, n, "false") || im_ci_eq(v, n, "no") || im_ci_eq(v, n, "off") ||
+        im_ci_eq(v, n, "0")) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+int yamd_image_doc_settings_read(const char *src, size_t len, yamd_image_doc_settings *out) {
+    im_fm_block_info fm;
+    char val[1024];
+    int found;
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!src || !len || !im_fm_block_scan(src, len, &fm)) return 0;
+    im_fm_get_value(&fm, src, "yamd-image-rule", val, sizeof val, &found);
+    if (found) {
+        if (im_ci_eq(val, strlen(val), "keep")) {
+            out->rule_set = 1;
+            out->rule = YAMD_IMAGE_KEEP;
+        } else if (im_ci_eq(val, strlen(val), "copy")) {
+            out->rule_set = 1;
+            out->rule = YAMD_IMAGE_COPY;
+        } else if (im_ci_eq(val, strlen(val), "upload")) {
+            out->rule_set = 1;
+            out->rule = YAMD_IMAGE_UPLOAD;
+        }
+    }
+    im_fm_get_value(&fm, src, "typora-copy-images-to", val, sizeof val, &found);
+    if (found) {
+        out->folder_set = 1;
+        snprintf(out->folder, sizeof out->folder, "%s", val);
+    }
+    im_fm_get_value(&fm, src, "yamd-image-relative-path", val, sizeof val, &found);
+    if (found && im_parse_bool_word(val, &out->relative)) out->relative_set = 1;
+    im_fm_get_value(&fm, src, "yamd-image-dot-prefix", val, sizeof val, &found);
+    if (found && im_parse_bool_word(val, &out->dot_prefix)) out->dot_prefix_set = 1;
+    return 1;
+}
+
+void yamd_image_effective_settings(const yamd_settings *base, const char *src, size_t len,
+                                   yamd_settings *out) {
+    yamd_image_doc_settings ov;
+    if (!out) return;
+    if (!base) {
+        yamd_settings_defaults(out);
+        return;
+    }
+    *out = *base;
+    if (!src || !len) return;
+    yamd_image_doc_settings_read(src, len, &ov);
+    if (ov.rule_set) out->image_insert_rule = ov.rule;
+    if (ov.folder_set)
+        snprintf(out->image_folder, sizeof out->image_folder, "%s", ov.folder);
+    if (ov.relative_set) out->image_path_relative = ov.relative ? 1 : 0;
+    if (ov.dot_prefix_set) out->image_path_dot_prefix = ov.dot_prefix ? 1 : 0;
+}
+
+static int im_line_is_doc_managed(const char *s, size_t ls, size_t le) {
+    static const char *const keys[] = {
+        "yamd-image-rule", "typora-copy-images-to", "yamd-image-relative-path",
+        "yamd-image-dot-prefix"
+    };
+    size_t i;
+    for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        int is_key;
+        size_t vs, vl;
+        im_fm_line_kv(s, ls, le, keys[i], &is_key, &vs, &vl);
+        if (is_key) return 1;
+    }
+    return 0;
+}
+
+static int im_buf_put(char *buf, size_t cap, size_t *n, const char *s, size_t len) {
+    if (*n + len >= cap) return 0;
+    memcpy(buf + *n, s, len);
+    *n += len;
+    buf[*n] = '\0';
+    return 1;
+}
+
+int yamd_image_set_doc_settings(yamd_doc *doc, const yamd_image_doc_settings *ov) {
+    im_fm_block_info fm;
+    const char *src;
+    char brk[4], clean_folder[1024];
+    size_t blen, cap, n = 0, end = 0, flen = 0, p;
+    char *buf;
+    int close_nl = 0, preserved = 0, new_keys = 0, ok;
+
+    if (!doc || !ov) return -1;
+    if (ov->rule_set && (ov->rule < YAMD_IMAGE_KEEP || ov->rule > YAMD_IMAGE_UPLOAD))
+        return -1;
+    if (ov->folder_set) {
+        const char *f = ov->folder;
+        size_t a = 0, e;
+        while (f[a] == ' ' || f[a] == '\t') a++;
+        e = strlen(f);
+        while (e > a && (f[e - 1] == ' ' || f[e - 1] == '\t')) e--;
+        if (e - a >= sizeof clean_folder) return -1;
+        for (; a < e; a++) {
+            unsigned char c = (unsigned char)f[a];
+            if (c < 0x20 || c == 0x7F) return -1;
+            clean_folder[flen++] = (char)c;
+        }
+        clean_folder[flen] = '\0';
+    }
+    src = yamd_doc_text(doc);
+    if (doc->len && !src) return -1;
+    if (doc->eol == YAMD_EOL_CRLF) snprintf(brk, sizeof brk, "\r\n");
+    else if (doc->eol == YAMD_EOL_CR) snprintf(brk, sizeof brk, "\r");
+    else snprintf(brk, sizeof brk, "\n");
+    blen = strlen(brk);
+    im_fm_block_scan(src ? src : "", doc->len, &fm);
+    if (!fm.present && !ov->rule_set && !ov->folder_set && !ov->relative_set &&
+        !ov->dot_prefix_set)
+        return 0;
+    cap = doc->len + 8192;
+    buf = (char *)malloc(cap);
+    if (!buf) return -1;
+
+    if (!im_buf_put(buf, cap, &n, "---", 3) || !im_buf_put(buf, cap, &n, brk, blen)) goto fail;
+    if (fm.present) {
+        close_nl = fm.close_end > fm.close_start + 3;
+        p = fm.body_start;
+        while (p < fm.close_start) {
+            size_t le = 0, next = im_line_next(src, fm.close_start, p, &le);
+            if (!im_line_is_doc_managed(src, p, le)) {
+                if (!im_buf_put(buf, cap, &n, src + p, next - p)) goto fail;
+                preserved = 1;
+            }
+            if (next <= p) break;
+            p = next;
+        }
+        end = fm.close_end;
+    }
+    if (ov->rule_set) {
+        const char *w = ov->rule == YAMD_IMAGE_KEEP ? "yamd-image-rule: keep"
+                        : ov->rule == YAMD_IMAGE_UPLOAD ? "yamd-image-rule: upload"
+                                                       : "yamd-image-rule: copy";
+        if (!im_buf_put(buf, cap, &n, w, strlen(w)) || !im_buf_put(buf, cap, &n, brk, blen))
+            goto fail;
+        new_keys++;
+    }
+    if (ov->folder_set) {
+        if (flen == 0) {
+            if (!im_buf_put(buf, cap, &n, "typora-copy-images-to: \"\"",
+                            strlen("typora-copy-images-to: \"\"")) ||
+                !im_buf_put(buf, cap, &n, brk, blen))
+                goto fail;
+        } else {
+            if (!im_buf_put(buf, cap, &n, "typora-copy-images-to: ", 23) ||
+                !im_buf_put(buf, cap, &n, clean_folder, flen) ||
+                !im_buf_put(buf, cap, &n, brk, blen))
+                goto fail;
+        }
+        new_keys++;
+    }
+    if (ov->relative_set) {
+        const char *line = ov->relative ? "yamd-image-relative-path: true"
+                                        : "yamd-image-relative-path: false";
+        if (!im_buf_put(buf, cap, &n, line, strlen(line)) || !im_buf_put(buf, cap, &n, brk, blen))
+            goto fail;
+        new_keys++;
+    }
+    if (ov->dot_prefix_set) {
+        const char *line = ov->dot_prefix ? "yamd-image-dot-prefix: true"
+                                          : "yamd-image-dot-prefix: false";
+        if (!im_buf_put(buf, cap, &n, line, strlen(line)) || !im_buf_put(buf, cap, &n, brk, blen))
+            goto fail;
+        new_keys++;
+    }
+    if (fm.present && !preserved && new_keys == 0) {
+        size_t rm_end = fm.close_end;
+        if (rm_end < doc->len) {
+            size_t le = 0, next = im_line_next(src, doc->len, rm_end, &le);
+            int blank = 1;
+            size_t q;
+            for (q = rm_end; q < le; q++)
+                if (src[q] != ' ' && src[q] != '\t' && src[q] != '\r') blank = 0;
+            if (blank && next > rm_end) rm_end = next;
+        }
+        free(buf);
+        if (rm_end == 0) return 0;
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, 0, rm_end, NULL, 0);
+        yamd_doc_end_transaction(doc);
+        return ok ? 1 : -1;
+    }
+    if (!im_buf_put(buf, cap, &n, "---", 3)) goto fail;
+    if (!fm.present) {
+        if (!im_buf_put(buf, cap, &n, brk, blen)) goto fail;
+        if (doc->len && !im_buf_put(buf, cap, &n, brk, blen)) goto fail;
+        end = 0;
+    } else if (close_nl) {
+        if (!im_buf_put(buf, cap, &n, brk, blen)) goto fail;
+    }
+    if (fm.present && n == end && memcmp(buf, src, n) == 0) {
+        free(buf);
+        return 0;
+    }
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, 0, end, buf, n);
+    yamd_doc_end_transaction(doc);
+    free(buf);
+    return ok ? 1 : -1;
+fail:
+    free(buf);
+    return -1;
+}
+
 static int im_path_exists(const char *path) {
 #if defined(_WIN32)
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;

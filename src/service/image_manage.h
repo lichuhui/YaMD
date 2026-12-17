@@ -86,6 +86,45 @@ int yamd_image_base_dir(const char *doc_path, const char *root_url, char *out, s
  * changed, 0 when it already had the requested state or the value is invalid. */
 int yamd_image_set_root_url(yamd_doc *doc, const char *value);
 
+/* ---- per-document image settings (FR-IMG-002) --------------------------- */
+
+/* Front matter overrides for image insertion/path style. A flag `*_set` says
+ * that key is present in the document's YAML front matter and wins over the
+ * global yamd_settings; absent keys inherit the global value. Recognized keys:
+ *   yamd-image-rule: keep | copy | upload
+ *   typora-copy-images-to: <folder>      (empty string means <doc>/assets)
+ *   yamd-image-relative-path: true | false
+ *   yamd-image-dot-prefix: true | false
+ * Invalid/unrecognized values are ignored (treated as absent). */
+typedef struct yamd_image_doc_settings {
+    int rule_set;
+    int rule; /* YAMD_IMAGE_KEEP / COPY / UPLOAD */
+    int folder_set;
+    char folder[1024];
+    int relative_set;
+    int relative;
+    int dot_prefix_set;
+    int dot_prefix;
+} yamd_image_doc_settings;
+
+/* Reads the document's front matter overrides into `out` (zeroed first).
+ * Returns 1 when a closed front matter block was found (even with no
+ * overrides), 0 otherwise. */
+int yamd_image_doc_settings_read(const char *src, size_t len, yamd_image_doc_settings *out);
+
+/* Copies `global` to `out`, then applies any document overrides from the
+ * document text `src[0,len)`. */
+void yamd_image_effective_settings(const yamd_settings *global, const char *src, size_t len,
+                                   yamd_settings *out);
+
+/* Writes the given overrides into the document's front matter in one undo
+ * transaction: a `*_set` field writes/updates its key, a clear field removes
+ * it. Other front matter lines (e.g. typora-root-url, title) are preserved;
+ * clearing the last keys removes an otherwise empty block. Returns 1 when the
+ * document changed, 0 when it already matched (or nothing was present to
+ * clear), and -1 for invalid input or allocation/edit failure. */
+int yamd_image_set_doc_settings(yamd_doc *doc, const yamd_image_doc_settings *settings);
+
 typedef struct yamd_image_prepared {
     char path[1024];    /* the local file on disk (source for keep/upload, copy for copy) */
     char md_path[1024]; /* the destination to write in Markdown (copy/keep rules) */

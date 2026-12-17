@@ -1538,6 +1538,92 @@ static int app_preferences_apply(yamd_app *app, int remote, int rule, const char
     return 1;
 }
 
+/* Saves the Image page's document scope into the active document's front
+ * matter (FR-IMG-002): rule, folder, relative path and ./ prefix are written
+ * as overrides in one undo step; global settings/config.jsonc are untouched. */
+static int app_preferences_apply_doc(yamd_app *app, int rule, const char *folder_in,
+                                     int relative, int dot_prefix) {
+    char folder[1024];
+    const char *f = folder_in ? folder_in : "";
+    const char *p;
+    size_t start = 0, len, n;
+    yamd_image_doc_settings ov;
+    int res;
+    if (!app) return 0;
+    if (yamd_doc_readonly(&app->doc)) {
+        snprintf(app->message, sizeof app->message,
+                 "Read-only mode: this command is unavailable");
+        return 0;
+    }
+    if (rule < YAMD_IMAGE_KEEP || rule > YAMD_IMAGE_UPLOAD) {
+        snprintf(app->message, sizeof app->message, "Invalid image save rule");
+        return 0;
+    }
+    while (f[start] == ' ' || f[start] == '\t') start++;
+    for (p = f; *p; p++) {
+        if (*p == '\r' || *p == '\n') {
+            snprintf(app->message, sizeof app->message, "Invalid image folder");
+            return 0;
+        }
+    }
+    len = strlen(f);
+    while (len > start && (f[len - 1] == ' ' || f[len - 1] == '\t')) len--;
+    n = len - start;
+    if (n + 1 > sizeof folder) {
+        snprintf(app->message, sizeof app->message, "The image folder path is too long");
+        return 0;
+    }
+    memcpy(folder, f + start, n);
+    folder[n] = '\0';
+    memset(&ov, 0, sizeof ov);
+    ov.rule_set = 1;
+    ov.rule = rule;
+    ov.folder_set = 1;
+    snprintf(ov.folder, sizeof ov.folder, "%s", folder);
+    ov.relative_set = 1;
+    ov.relative = relative ? 1 : 0;
+    ov.dot_prefix_set = 1;
+    ov.dot_prefix = dot_prefix ? 1 : 0;
+    res = yamd_image_set_doc_settings(&app->doc, &ov);
+    if (res < 0) {
+        snprintf(app->message, sizeof app->message,
+                 "Cannot update document image settings");
+        return 0;
+    }
+    if (res == 0) {
+        snprintf(app->message, sizeof app->message, "Document image settings unchanged");
+        return 0;
+    }
+    yamd_app_title(app);
+    snprintf(app->message, sizeof app->message, "Document image settings saved");
+    return 1;
+}
+
+static int app_preferences_clear_doc(yamd_app *app) {
+    yamd_image_doc_settings ov;
+    int res;
+    if (!app) return 0;
+    if (yamd_doc_readonly(&app->doc)) {
+        snprintf(app->message, sizeof app->message,
+                 "Read-only mode: this command is unavailable");
+        return 0;
+    }
+    memset(&ov, 0, sizeof ov);
+    res = yamd_image_set_doc_settings(&app->doc, &ov);
+    if (res < 0) {
+        snprintf(app->message, sizeof app->message,
+                 "Cannot update document image settings");
+        return 0;
+    }
+    if (res == 0) {
+        snprintf(app->message, sizeof app->message, "No document image overrides to clear");
+        return 0;
+    }
+    yamd_app_title(app);
+    snprintf(app->message, sizeof app->message, "Document image overrides cleared");
+    return 1;
+}
+
 /* Whether an upload can start with these settings: a custom/preset command,
  * or the built-in iPic URL-scheme bridge (which needs no command string). */
 static int app_upload_configured(const yamd_settings *settings) {
@@ -1638,6 +1724,15 @@ static void app_image_base_dir(const yamd_doc *doc, char *out, size_t cap) {
     root[0] = '\0';
     if (text && len) (void)yamd_image_root_url(text, len, root, sizeof root);
     if (!yamd_image_base_dir(doc ? doc->path : NULL, root, out, cap)) snprintf(out, cap, ".");
+}
+
+/* The effective image settings for the active document: global defaults with
+ * any front-matter overrides (rule, folder, relative path, ./ prefix). */
+static void app_image_settings_for_doc(yamd_app *app, yamd_settings *out) {
+    const char *text = app ? yamd_doc_text(&app->doc) : NULL;
+    if (!app || !out) return;
+    yamd_image_effective_settings(&app->settings, text ? text : "",
+                                  text ? app->doc.len : 0, out);
 }
 
 static unsigned app_active_tab_id(const yamd_app *app) {
@@ -2052,8 +2147,10 @@ static int app_upload_pending_finish(yamd_app *app, int accepted) {
     if (kind == 3) return app_upload_submit_one(app, 3, path, 0);
     if (kind == 2) {
         char base[1200], md_path[2048];
+        yamd_settings eff;
         app_image_base_dir(&app->doc, base, sizeof base);
-        if (!yamd_image_markdown_path_from(base, path, &app->settings, md_path, sizeof md_path))
+        app_image_settings_for_doc(app, &eff);
+        if (!yamd_image_markdown_path_from(base, path, &eff, md_path, sizeof md_path))
             snprintf(md_path, sizeof md_path, "%s", path);
         if (app->upload_job) {
             snprintf(app->message, sizeof app->message, "An upload is already running");
@@ -2077,7 +2174,9 @@ static int app_upload_pending_finish(yamd_app *app, int accepted) {
 }
 
 static int app_insert_prepared(yamd_app *app, const yamd_image_prepared *prep) {
-    if (app->settings.image_insert_rule == YAMD_IMAGE_UPLOAD) {
+    yamd_settings eff;
+    app_image_settings_for_doc(app, &eff);
+    if (eff.image_insert_rule == YAMD_IMAGE_UPLOAD) {
         char (*paths)[1024];
         int ok;
         if (!app_upload_configured(&app->settings)) {
@@ -2173,6 +2272,7 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
     case YAMD_IMAGE_OP_COPY_ALL:
     case YAMD_IMAGE_OP_MOVE_ALL: {
         char base[1200], target[1200], err[256];
+        yamd_settings eff;
         yamd_image_reloc_report rep;
         int move = op == YAMD_IMAGE_OP_MOVE_ALL;
         if (yamd_doc_readonly(&app->doc)) {
@@ -2181,16 +2281,17 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
             return 0;
         }
         app_image_base_dir(&app->doc, base, sizeof base);
+        app_image_settings_for_doc(app, &eff);
         if (folder && folder[0]) {
             snprintf(target, sizeof target, "%s", folder);
-        } else if (!yamd_image_target_folder(app->doc.path, &app->settings, target,
+        } else if (!yamd_image_target_folder(app->doc.path, &eff, target,
                                               sizeof target)) {
             snprintf(app->message, sizeof app->message, "the image folder path is too long");
             return 0;
         }
         err[0] = '\0';
         if (!yamd_image_relocate_all(&app->doc, app->doc.path, base, target, move,
-                                     &app->settings, &rep, err, sizeof err)) {
+                                     &eff, &rep, err, sizeof err)) {
             snprintf(app->message, sizeof app->message, "%s",
                      err[0] ? err : "cannot move or copy the images");
             return 0;
@@ -2270,6 +2371,7 @@ void yamd_app_set_upload_runner(yamd_app *app, yamd_upload_run_fn fn, void *user
 
 int yamd_app_insert_image_file(yamd_app *app, const char *path) {
     yamd_image_prepared prep;
+    yamd_settings eff;
     char base[1200], err[256];
     if (!app || !path) return 0;
     if (yamd_doc_readonly(&app->doc)) {
@@ -2277,8 +2379,9 @@ int yamd_app_insert_image_file(yamd_app *app, const char *path) {
         return 0;
     }
     app_image_base_dir(&app->doc, base, sizeof base);
+    app_image_settings_for_doc(app, &eff);
     err[0] = '\0';
-    if (!yamd_image_prepare_with_base(app->doc.path, base, path, NULL, 0, NULL, &app->settings,
+    if (!yamd_image_prepare_with_base(app->doc.path, base, path, NULL, 0, NULL, &eff,
                                       &prep, err, sizeof err)) {
         snprintf(app->message, sizeof app->message, "%s",
                  err[0] ? err : "cannot insert the image");
@@ -2290,6 +2393,7 @@ int yamd_app_insert_image_file(yamd_app *app, const char *path) {
 int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t len,
                                 const char *name_hint) {
     yamd_image_prepared prep;
+    yamd_settings eff;
     char base[1200], err[256];
     if (!app || !data || len == 0) return 0;
     if (yamd_doc_readonly(&app->doc)) {
@@ -2297,9 +2401,10 @@ int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t
         return 0;
     }
     app_image_base_dir(&app->doc, base, sizeof base);
+    app_image_settings_for_doc(app, &eff);
     err[0] = '\0';
     if (!yamd_image_prepare_with_base(app->doc.path, base, NULL, data, len, name_hint,
-                                      &app->settings, &prep, err, sizeof err)) {
+                                      &eff, &prep, err, sizeof err)) {
         snprintf(app->message, sizeof app->message, "%s",
                  err[0] ? err : "cannot insert the image");
         return 0;
@@ -3351,15 +3456,28 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.image_op = YAMD_IMAGE_OP_NONE;
         (void)app_image_op_apply(app, op, rule, op_root, op_folder, preset, op_command);
     }
-    if (app->shell.preferences_save_pending) {
+    if (app->shell.preferences_save_pending || app->shell.preferences_clear_pending) {
+        int save = app->shell.preferences_save_pending;
+        int clear = app->shell.preferences_clear_pending;
+        int scope = app->shell.preferences_scope;
         app->shell.preferences_save_pending = 0;
-        (void)app_preferences_apply(app, app->shell.preferences_remote_images ? 1 : 0,
-                                    app->shell.preferences_rule,
-                                    app->shell.preferences_folder,
-                                    app->shell.preferences_relative ? 1 : 0,
-                                    app->shell.preferences_dot_prefix ? 1 : 0,
-                                    app->shell.preferences_upload_preset,
-                                    app->shell.preferences_upload_command);
+        app->shell.preferences_clear_pending = 0;
+        if (clear) {
+            (void)app_preferences_clear_doc(app);
+        } else if (save && scope == 1) {
+            (void)app_preferences_apply_doc(app, app->shell.preferences_rule,
+                                            app->shell.preferences_folder,
+                                            app->shell.preferences_relative ? 1 : 0,
+                                            app->shell.preferences_dot_prefix ? 1 : 0);
+        } else if (save) {
+            (void)app_preferences_apply(app, app->shell.preferences_remote_images ? 1 : 0,
+                                        app->shell.preferences_rule,
+                                        app->shell.preferences_folder,
+                                        app->shell.preferences_relative ? 1 : 0,
+                                        app->shell.preferences_dot_prefix ? 1 : 0,
+                                        app->shell.preferences_upload_preset,
+                                        app->shell.preferences_upload_command);
+        }
     }
     if (app->shell.outline_move_pending) {
         size_t start = app->shell.outline_move_start;
@@ -3734,6 +3852,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return app_open_image_picker(app);
     case YAMD_CMD_IMAGE_OPS: {
         char root[1024], folder[1024];
+        yamd_settings eff;
         const char *text;
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
@@ -3747,10 +3866,11 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         text = yamd_doc_text(&app->doc);
         if (text && app->doc.len)
             (void)yamd_image_root_url(text, app->doc.len, root, sizeof root);
-        if (!yamd_image_target_folder(app->doc.path, &app->settings, folder, sizeof folder))
+        app_image_settings_for_doc(app, &eff);
+        if (!yamd_image_target_folder(app->doc.path, &eff, folder, sizeof folder))
             folder[0] = '\0';
         app->shell.image_ops_open = true;
-        app->shell.image_ops_rule = app->settings.image_insert_rule;
+        app->shell.image_ops_rule = eff.image_insert_rule;
         snprintf(app->shell.image_ops_root, sizeof app->shell.image_ops_root, "%s", root);
         snprintf(app->shell.image_ops_folder, sizeof app->shell.image_ops_folder, "%s", folder);
         app->shell.image_op_pending = 0;
@@ -3876,11 +3996,42 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 0;
         app->shell.preferences_page = 0;
         app->shell.preferences_remote_images = app->settings.remote_images != 0;
-        app->shell.preferences_rule = app->settings.image_insert_rule;
-        snprintf(app->shell.preferences_folder, sizeof app->shell.preferences_folder, "%s",
+        app->shell.preferences_global_rule = app->settings.image_insert_rule;
+        snprintf(app->shell.preferences_global_folder,
+                 sizeof app->shell.preferences_global_folder, "%s",
                  app->settings.image_folder);
-        app->shell.preferences_relative = app->settings.image_path_relative != 0;
-        app->shell.preferences_dot_prefix = app->settings.image_path_dot_prefix != 0;
+        app->shell.preferences_global_relative = app->settings.image_path_relative != 0;
+        app->shell.preferences_global_dot_prefix = app->settings.image_path_dot_prefix != 0;
+        {
+            const char *text = yamd_doc_text(&app->doc);
+            yamd_image_doc_settings ov;
+            int has_ov;
+            yamd_image_doc_settings_read(text ? text : "", text ? app->doc.len : 0, &ov);
+            has_ov = ov.rule_set || ov.folder_set || ov.relative_set || ov.dot_prefix_set;
+            app->shell.preferences_doc_rule =
+                ov.rule_set ? ov.rule : app->settings.image_insert_rule;
+            snprintf(app->shell.preferences_doc_folder,
+                     sizeof app->shell.preferences_doc_folder, "%s",
+                     ov.folder_set ? ov.folder : app->settings.image_folder);
+            app->shell.preferences_doc_relative =
+                (ov.relative_set ? ov.relative : app->settings.image_path_relative) != 0;
+            app->shell.preferences_doc_dot_prefix =
+                (ov.dot_prefix_set ? ov.dot_prefix : app->settings.image_path_dot_prefix) != 0;
+            app->shell.preferences_scope = has_ov ? 1 : 0;
+            if (app->shell.preferences_scope == 1) {
+                app->shell.preferences_rule = app->shell.preferences_doc_rule;
+                snprintf(app->shell.preferences_folder, sizeof app->shell.preferences_folder,
+                         "%s", app->shell.preferences_doc_folder);
+                app->shell.preferences_relative = app->shell.preferences_doc_relative;
+                app->shell.preferences_dot_prefix = app->shell.preferences_doc_dot_prefix;
+            } else {
+                app->shell.preferences_rule = app->shell.preferences_global_rule;
+                snprintf(app->shell.preferences_folder, sizeof app->shell.preferences_folder,
+                         "%s", app->shell.preferences_global_folder);
+                app->shell.preferences_relative = app->shell.preferences_global_relative;
+                app->shell.preferences_dot_prefix = app->shell.preferences_global_dot_prefix;
+            }
+        }
         app->shell.preferences_upload_preset = app->settings.image_upload_preset;
         if (app->shell.preferences_upload_preset < 0 ||
             app->shell.preferences_upload_preset >= YAMD_UPLOAD_PRESET_COUNT)
@@ -3889,6 +4040,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                  sizeof app->shell.preferences_upload_command, "%s",
                  app->settings.image_upload_command);
         app->shell.preferences_save_pending = 0;
+        app->shell.preferences_clear_pending = 0;
         app->shell.preferences_open = true;
         return 1;
     case YAMD_CMD_ABOUT:
