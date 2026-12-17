@@ -13,9 +13,11 @@
 #include "service/image.h"
 #include "service/image_manage.h"
 #include "service/task.h"
+#include "service/theme.h"
 #include "support/clock.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -915,7 +917,21 @@ void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *
 
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind) {
     if (!view) return;
+    if (view->theme.kind == kind && !view->theme_dirty) return;
     yamd_theme_init(&view->theme, kind);
+    if (view->theme_dir[0])
+        (void)yamd_theme_load_cascade(&view->theme, view->theme_dir,
+                                      view->theme_name[0] ? view->theme_name : NULL);
+    view->theme_dirty = 0;
+}
+
+void yamd_doc_view_set_theme_files(yamd_doc_view *view, const char *themes_dir,
+                                   const char *theme_name) {
+    if (!view) return;
+    snprintf(view->theme_dir, sizeof view->theme_dir, "%s", themes_dir ? themes_dir : "");
+    snprintf(view->theme_name, sizeof view->theme_name, "%s", theme_name ? theme_name : "");
+    view->theme_dirty = 1;
+    yamd_doc_view_set_theme(view, view->theme.kind);
 }
 
 void yamd_doc_view_set_font_size(yamd_doc_view *view, double size) {

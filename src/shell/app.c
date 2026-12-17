@@ -12,6 +12,7 @@
 #include "service/process.h"
 #include "service/session.h"
 #include "service/task.h"
+#include "service/theme.h"
 #include "service/workspace.h"
 #include "support/clock.h"
 #include "support/log.h"
@@ -270,10 +271,17 @@ static void app_apply_image_settings(yamd_app *app) {
  * mode. Called after config.jsonc loads and after Preferences Save. */
 static void app_apply_display_settings(yamd_app *app) {
     yamd_doc_view *view;
+    char themes_dir[1024];
     if (!app) return;
     view = &app->shell.view;
     app->shell.dark = app->settings.dark_mode != 0;
     app->shell.show_status_bar = app->settings.show_status_bar != 0;
+    /* Theme files live beside config.jsonc in `themes/` (docs/04 §4.10.4).
+     * Pointing the view at them also reloads the cascade on every Save. */
+    themes_dir[0] = '\0';
+    if (app->settings_path[0])
+        (void)yamd_theme_dir_from_config(app->settings_path, themes_dir, sizeof themes_dir);
+    yamd_doc_view_set_theme_files(view, themes_dir, NULL);
     yamd_doc_view_set_theme(view, app->shell.dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
     yamd_doc_view_set_font_size(view, (double)app->settings.font_size);
     yamd_doc_view_set_code_highlight(view, app->settings.code_highlight != 0);

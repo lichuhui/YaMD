@@ -56,12 +56,20 @@ typedef struct yamd_syntax_tokens {
  * below it. Two equal states mean every following line would start exactly as
  * it did before, which is when incremental re-scanning can stop. */
 typedef struct yamd_syntax_state {
-    unsigned block_comment; /* inside a block comment */
+    unsigned block_comment; /* inside a block comment: nesting depth (>= 1) */
     unsigned triple;        /* 1: in """...""", 2: in '''...''' */
     unsigned quote;         /* active multiline string quote byte, or 0 */
     unsigned in_tag;        /* markup: inside <...> */
     unsigned tag_name;      /* markup: still reading the tag name */
     int depth;              /* net bracket nesting {} [] () */
+    /* Deeper lexing: an HTML <script>/<style> body is scanned by the JS/CSS
+     * definition, a JavaScript template literal scans `${...}` as code, and a
+     * nested block comment counts how many openers are still unmatched. */
+    unsigned embed;         /* 0: none, 1: script (JS), 2: style (CSS) */
+    unsigned tag_embed;     /* embed kind a start tag will enter after `>` */
+    unsigned template_depth; /* > 0 while scanning a `${...}` interpolation */
+    unsigned template_stack[4]; /* saved interpolation depths of outer templates */
+    unsigned template_stack_n;
 } yamd_syntax_state;
 
 void yamd_syntax_tokens_init(yamd_syntax_tokens *tokens);
@@ -106,7 +114,7 @@ int yamd_syntax_is_plain(const yamd_syntax_definition *def);
  *   type: int string
  *   line_comment: //
  *   block_comment: / *  (two tokens: start end; * and / joined without space)
- *   flags: ci triple backtick prop_colon php_tag hash_word
+ *   flags: ci triple backtick prop_colon php_tag hash_word template nested_comment
  *
  * `keyword`/`literal`/`type`/`alias` may repeat. `extends` copies the fields
  * of a known language before this definition's own fields are applied.

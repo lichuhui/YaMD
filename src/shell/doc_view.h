@@ -63,6 +63,14 @@ typedef struct yamd_doc_view {
     const struct yamd_font_chain *fonts;
 
     yamd_theme theme;
+    /* Theme files (FR-CODE-008, docs/04 §4.10.4): the directory and theme name
+     * the code-colour cascade is read from, and a dirty flag that forces the
+     * next set_theme to reload them (the shell calls set_theme every frame;
+     * an unchanged kind without the flag does no file work). An empty name
+     * picks the default for the kind ("github" / "night"). */
+    char theme_dir[1024];
+    char theme_name[64];
+    int theme_dirty;
     yamd_layout_options layout; /* width is overwritten on every rebuild */
     /* Strict Markdown mode (Preferences > Markdown): parse with GFM only, no
      * Typora dialect additions. Changing it drops the parse identity so the
@@ -180,6 +188,12 @@ void yamd_doc_view_invalidate(yamd_doc_view *view);
  * file gets instead of a crash. */
 void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *fonts);
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind);
+/* Points the theme cascade at `themes_dir` and `theme_name` (NULL/empty:
+ * the default name for the current kind) and reloads the theme now. Called at
+ * startup and after Preferences Save; a theme file change is picked up on the
+ * next call. */
+void yamd_doc_view_set_theme_files(yamd_doc_view *view, const char *themes_dir,
+                                   const char *theme_name);
 /* Preferences > Appearance / Markdown: base body font size in points, fenced
  * code syntax highlighting and strict Markdown mode. Each invalidates the
  * layout index (the parse too for strict mode) when the value changes. */

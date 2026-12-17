@@ -14,14 +14,22 @@
 #include "core/md.h"
 #include "core/syntax.h"
 #include "core/theme.h"
+#include "service/theme.h"
 #include "shell/app.h"
 #include "service/task.h"
 #include "shell/ui_cui.h"
 #include "support/clock.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  include <direct.h>
+#else
+#  include <sys/stat.h>
+#endif
 
 static const yamd_syntax_definition *code_lang(const char *name) {
     return yamd_syntax_lookup(name, strlen(name));
@@ -2358,6 +2366,634 @@ static void case_code_layout_options(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* ---- TC-CODE-013 / TC-CODE-014 helpers ---------------------------------- */
+
+static int code_kind_of(const yamd_syntax_definition *def, const char *text, const char *needle,
+                        size_t occurrence) {
+    const char *hit = text;
+    size_t start = 0, len = 0, k;
+    yamd_syntax_kind kind = YAMD_SYNTAX_TEXT;
+    for (k = 0; k <= occurrence; k++) {
+        hit = strstr(hit, needle);
+        if (!hit) return -1;
+        if (k < occurrence) hit++;
+    }
+    if (!code_kind_at(def, text, (size_t)(hit - text), &start, &len, &kind)) return -1;
+    return (int)kind;
+}
+
+static int code_expect_span_at(const yamd_syntax_definition *def, const char *text,
+                               const char *needle, yamd_syntax_kind kind, size_t expect_len) {
+    const char *hit = strstr(text, needle);
+    size_t start = 0, len = 0;
+    yamd_syntax_kind k = YAMD_SYNTAX_TEXT;
+    if (!hit) return 0;
+    if (!code_kind_at(def, text, (size_t)(hit - text), &start, &len, &k)) return 0;
+    if (k != kind || start != (size_t)(hit - text)) return 0;
+    if (expect_len && len != expect_len) return 0;
+    return 1;
+}
+
+static int code_write_text(const char *path, const char *text) {
+    FILE *f = fopen(path, "wb");
+    size_t len = strlen(text), wrote;
+    if (!f) return 0;
+    wrote = fwrite(text, 1, len, f);
+    if (fclose(f) != 0) return 0;
+    return wrote == len;
+}
+
+static int code_mkdir(const char *path) {
+#if defined(_WIN32)
+    return _mkdir(path) == 0 || errno == EEXIST;
+#else
+    return mkdir(path, 0777) == 0 || errno == EEXIST;
+#endif
+}
+
+static const yamd_box *code_find_run(const yamd_box *line, const char *text,
+                                     yamd_syntax_kind kind) {
+    const yamd_box *run;
+    for (run = line ? line->first_child : NULL; run; run = run->next) {
+        if (run->type != YAMD_BOX_RUN) continue;
+        if (run->text && strcmp(run->text, text) == 0 && run->syntax == kind) return run;
+    }
+    return NULL;
+}
+
+static int code_rgba_is(yamd_rgba c, unsigned r, unsigned g, unsigned b, unsigned a) {
+    return (unsigned)c.r == r && (unsigned)c.g == g && (unsigned)c.b == b && (unsigned)c.a == a;
+}
+
+static cui_rect code_pref_rect(yamd_ui *ui, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Preferences") ^ 0xD1A106u));
+    cui_push_id(ctx, "preferences");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* TC-CODE-013: deeper lexing (FR-CODE-002): nested block comments (built-in
+ * languages and the `nested_comment` grammar flag), JavaScript/TypeScript
+ * template interpolation (`${...}` with nested braces, nested templates,
+ * multi-line templates and escapes; Go's raw backtick stays a plain string),
+ * and HTML `<script>`/`<style>` bodies scanned with the JS/CSS definitions
+ * across lines, inline, case-insensitively and with self-closing tags. */
+static void case_code_deeper_lexing(void) {
+    const yamd_syntax_definition *def;
+    size_t start = 0, len = 0;
+    yamd_syntax_kind kind = YAMD_SYNTAX_TEXT;
+
+    /* ---- nested block comments ---- */
+    {
+        static const char k_rust[] = "/* outer /* inner */ still */\n"
+                                     "let x = 1;\n"
+                                     "fn f() {\n"
+                                     "    /* start /* a */ b\n"
+                                     "    still comment */ let y = 2;\n"
+                                     "}\n"
+                                     "/* deep /* two\n"
+                                     "close */ let inner */ let after\n"
+                                     "/* open\n"
+                                     "/* inner */ still */ let after2\n"
+                                     "/* a /* b\n"
+                                     "still /* c\n"
+                                     "end */ x */ y */ let after3\n";
+        static const struct {
+            const char *lang;
+            const char *text;
+            const char *kw;
+        } k_nest[] = {
+            {"swift", "/* a /* b */ let inside */ let after\n", "let"},
+            {"kotlin", "/* a /* b */ val inside */ val after\n", "val"},
+            {"scala", "/* a /* b */ val inside */ val after\n", "val"},
+            {"haskell", "{- a {- b -} let inside -} let after\n", "let"},
+            {"ocaml", "(* a (* b *) let inside *) let after\n", "let"},
+            {"fsharp", "(* a (* b *) let inside *) let after\n", "let"},
+            {"nim", "#[ a #[ b ]# proc inside ]# proc after\n", "proc"},
+            {"scheme", "#| a #| b |# define inside |# define after\n", "define"}};
+        size_t i;
+
+        def = code_lang("rust");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_rust));
+            YAMD_CHECK(code_kind_at(def, k_rust, 0, &start, &len, &kind));
+            YAMD_CHECK_INT(kind, YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK_INT(start, 0);
+            YAMD_CHECK_INT(len, strlen("/* outer /* inner */ still */"));
+            YAMD_CHECK(code_kind_of(def, k_rust, "let x", 0) == (int)YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_kind_of(def, k_rust, "inner", 0) == (int)YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK(code_kind_of(def, k_rust, "still comment", 0) == (int)YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK(code_kind_of(def, k_rust, "let y", 0) == (int)YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_rust, "2;", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK(code_kind_of(def, k_rust, "let inner", 0) == (int)YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK(code_kind_of(def, k_rust, "let after", 0) == (int)YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_kind_of(def, k_rust, "still */ let", 0) == (int)YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK(code_kind_of(def, k_rust, "let after2", 0) == (int)YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_kind_of(def, k_rust, "x */", 0) == (int)YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK(code_kind_of(def, k_rust, "let after3", 0) == (int)YAMD_SYNTAX_KEYWORD);
+        }
+        /* C block comments do not nest: the first close marker ends it. */
+        {
+            static const char k_c[] = "/* a /* b */ int x = 1;\n";
+            def = code_lang("c");
+            YAMD_CHECK(def != NULL);
+            if (def) {
+                YAMD_CHECK(code_expect_span_at(def, k_c, "/* a /* b */", YAMD_SYNTAX_COMMENT, 12));
+                YAMD_CHECK(code_kind_of(def, k_c, "int", 0) == (int)YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_check_cover(def, k_c));
+            }
+        }
+        for (i = 0; i < sizeof k_nest / sizeof k_nest[0]; i++) {
+            def = code_lang(k_nest[i].lang);
+            YAMD_CHECK(def != NULL);
+            if (!def) {
+                yamd_test_note("missing language %s", k_nest[i].lang);
+                continue;
+            }
+            if (!code_check_cover(def, k_nest[i].text))
+                yamd_test_note("cover failed: %s", k_nest[i].lang);
+            YAMD_CHECK(code_check_cover(def, k_nest[i].text));
+            if (code_kind_of(def, k_nest[i].text, k_nest[i].kw, 0) != (int)YAMD_SYNTAX_COMMENT)
+                yamd_test_note("nested comment inner keyword not COMMENT: %s", k_nest[i].lang);
+            YAMD_CHECK_INT(code_kind_of(def, k_nest[i].text, k_nest[i].kw, 0),
+                           YAMD_SYNTAX_COMMENT);
+            YAMD_CHECK_INT(code_kind_of(def, k_nest[i].text, k_nest[i].kw, 1),
+                           YAMD_SYNTAX_KEYWORD);
+        }
+        /* The grammar flag turns nesting on for a user language. */
+        {
+            static const char k_g[] =
+                "name: nestlang\nkeyword: zed\nblock_comment: /* */\nflags: nested_comment\n";
+            static const char k_src[] = "/* a /* b */ zed */ zed\n";
+            yamd_syntax_clear_user();
+            def = yamd_syntax_define(k_g, strlen(k_g));
+            YAMD_CHECK(def != NULL);
+            if (def) {
+                YAMD_CHECK(code_check_cover(def, k_src));
+                YAMD_CHECK_INT(code_kind_of(def, k_src, "zed", 0), YAMD_SYNTAX_COMMENT);
+                YAMD_CHECK_INT(code_kind_of(def, k_src, "zed", 1), YAMD_SYNTAX_KEYWORD);
+            }
+            yamd_syntax_clear_user();
+        }
+    }
+
+    /* ---- template interpolation ---- */
+    {
+        static const char k_tmpl[] = "const s = `hi ${name + 1} bye`;\n"
+                                     "const t = `line\n"
+                                     "${ a ? `in ${b} x` : 0 } tail\n"
+                                     "end`;\n"
+                                     "let z = 2;\n";
+        static const char k_obj[] = "const o = `x ${ {a: 1}.a } y`;\n";
+        static const char k_esc[] = "const e = `a \\${b} c`;\n";
+        def = code_lang("javascript");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_tmpl));
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "const", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "hi ", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "${name", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "name", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK(code_expect_span_at(def, k_tmpl, "1}", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "bye", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "line", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "a ?", 0), YAMD_SYNTAX_TEXT);
+            /* `in` is a keyword outside templates, but the nested template's
+             * text is still a string. */
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "in ${b}", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "b}", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "x`", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK(code_expect_span_at(def, k_tmpl, "0 }", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "tail", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "end`", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_tmpl, "let", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_tmpl, "2;", YAMD_SYNTAX_NUMBER, 1));
+            /* A `{...}` object inside the interpolation keeps the closing `}`
+             * of the expression matched. */
+            YAMD_CHECK(code_check_cover(def, k_obj));
+            YAMD_CHECK(code_expect_span_at(def, k_obj, "1}", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_obj, ".a", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK_INT(code_kind_of(def, k_obj, "y`", 0), YAMD_SYNTAX_STRING);
+            /* `\${` does not open an interpolation. */
+            YAMD_CHECK(code_check_cover(def, k_esc));
+            YAMD_CHECK(code_kind_of(def, k_esc, "${b}", 0) == (int)YAMD_SYNTAX_STRING);
+            /* The incremental session sees the same multi-line template. */
+            {
+                yamd_syntax_session *sess = yamd_syntax_session_new(def);
+                int rescanned = 0;
+                YAMD_CHECK(sess != NULL);
+                if (sess) {
+                    YAMD_CHECK_INT(yamd_syntax_session_set_text(sess, k_tmpl, strlen(k_tmpl)), 0);
+                    YAMD_CHECK_INT(yamd_syntax_session_update(sess, k_tmpl, strlen(k_tmpl), 2,
+                                                              &rescanned), 0);
+                    YAMD_CHECK_INT(rescanned, 1);
+                    YAMD_CHECK_INT(yamd_syntax_session_line_count(sess), 5);
+                    /* Changing a line that opens a nested template must not
+                     * stop early at an end state whose nesting stack differs:
+                     * the next line now closes the outer template instead of
+                     * the inner one, so its `z` is code rather than text. */
+                    {
+                        static const char k_old[] = "const a = `x ${`y\n"
+                                                    "y` } z`;\n"
+                                                    "let q = 1;\n";
+                        static const char k_new[] = "const a = `x\n"
+                                                    "y` } z`;\n"
+                                                    "let q = 1;\n";
+                        int count = 0, i;
+                        const yamd_syntax_span *sp;
+                        yamd_syntax_kind zk = YAMD_SYNTAX_TEXT;
+                        YAMD_CHECK_INT(yamd_syntax_session_set_text(sess, k_old, strlen(k_old)), 0);
+                        YAMD_CHECK_INT(yamd_syntax_session_update(sess, k_new, strlen(k_new), 0,
+                                                                  &rescanned), 0);
+                        YAMD_CHECK(rescanned >= 2);
+                        sp = yamd_syntax_session_spans(sess, 1, &count);
+                        for (i = 0; i < count; i++)
+                            if (sp[i].start <= 4 && 4 < sp[i].start + sp[i].len)
+                                zk = sp[i].kind;
+                        YAMD_CHECK_INT(zk, YAMD_SYNTAX_TEXT);
+                    }
+                    yamd_syntax_session_free(sess);
+                }
+            }
+        }
+        /* TypeScript uses the same template rule. */
+        def = code_lang("typescript");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            static const char k_ts[] = "const n: number = 1;\nconst s = `n=${n + 2}`;\n";
+            YAMD_CHECK(code_check_cover(def, k_ts));
+            YAMD_CHECK_INT(code_kind_of(def, k_ts, "n + 2", 0), YAMD_SYNTAX_TEXT);
+            YAMD_CHECK(code_expect_span_at(def, k_ts, "2}", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK_INT(code_kind_of(def, k_ts, "number", 0), YAMD_SYNTAX_KEYWORD);
+        }
+        /* Go raw strings do not interpolate: `${x}` stays a string. */
+        def = code_lang("go");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            static const char k_go[] = "s := `hi ${x}`\nfunc f() {}\n";
+            YAMD_CHECK(code_check_cover(def, k_go));
+            YAMD_CHECK_INT(code_kind_of(def, k_go, "x}", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_go, "func", 0), YAMD_SYNTAX_KEYWORD);
+        }
+        /* A user grammar can opt into templates. */
+        {
+            static const char k_g[] =
+                "name: tmpllang\nkeyword: wow\nline_comment: //\nflags: template\n";
+            static const char k_src[] = "`a ${wow + 1} b` wow\n";
+            yamd_syntax_clear_user();
+            def = yamd_syntax_define(k_g, strlen(k_g));
+            YAMD_CHECK(def != NULL);
+            if (def) {
+                YAMD_CHECK(code_check_cover(def, k_src));
+                YAMD_CHECK_INT(code_kind_of(def, k_src, "a $", 0), YAMD_SYNTAX_STRING);
+                YAMD_CHECK_INT(code_kind_of(def, k_src, "wow", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_expect_span_at(def, k_src, "1}", YAMD_SYNTAX_NUMBER, 1));
+            }
+            yamd_syntax_clear_user();
+        }
+    }
+
+    /* ---- HTML embedded JavaScript and CSS ---- */
+    {
+        static const char k_html[] = "<div id=\"a\">hi</div>\n"
+                                     "<script type=\"text/javascript\">\n"
+                                     "const x = 1; // note\n"
+                                     "let t = `a ${x}`;\n"
+                                     "</script>\n"
+                                     "<style>\n"
+                                     "body { color: #ff0000; margin: 10px; }\n"
+                                     "</style>\n"
+                                     "<p>end</p>\n";
+        def = code_lang("html");
+        YAMD_CHECK(def != NULL);
+        if (def) {
+            YAMD_CHECK(code_check_cover(def, k_html));
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "div", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_kind_of(def, k_html, "\"a\"", 0) == (int)YAMD_SYNTAX_STRING);
+            YAMD_CHECK(code_kind_of(def, k_html, "id", 0) == (int)YAMD_SYNTAX_TYPE);
+            YAMD_CHECK(code_kind_of(def, k_html, "script ", 0) == (int)YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_kind_of(def, k_html, "type", 0) == (int)YAMD_SYNTAX_TYPE);
+            YAMD_CHECK(code_kind_of(def, k_html, "text/javascript", 0) == (int)YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "const", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK(code_expect_span_at(def, k_html, "1; // note", YAMD_SYNTAX_NUMBER, 1));
+            YAMD_CHECK(code_expect_span_at(def, k_html, "// note", YAMD_SYNTAX_COMMENT, 7));
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "let", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "a ${x}", 0), YAMD_SYNTAX_STRING);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "x}", 0), YAMD_SYNTAX_TEXT);
+            /* second and third `script`: closing tag and the JS keyword inside */
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "script>", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "style", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "color", 0), YAMD_SYNTAX_TYPE);
+            YAMD_CHECK(code_expect_span_at(def, k_html, "#ff0000", YAMD_SYNTAX_NUMBER, 7));
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "margin", 0), YAMD_SYNTAX_TYPE);
+            YAMD_CHECK(code_expect_span_at(def, k_html, "10px", YAMD_SYNTAX_NUMBER, 4));
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "style", 1), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "p>end", 0), YAMD_SYNTAX_KEYWORD);
+            YAMD_CHECK_INT(code_kind_of(def, k_html, "end", 0), YAMD_SYNTAX_TEXT);
+        }
+        /* Inline script, uppercase tags and a self-closing tag. */
+        {
+            static const char k_inline[] =
+                "<p>a</p><SCRIPT>var q = 1;</SCRIPT><b>bold</b>\n";
+            static const char k_upper[] = "<style>body{color:red;}</style><p>x</p>\n";
+            static const char k_self[] = "<script src=\"x.js\"/><p>ok</p>\n";
+            def = code_lang("html");
+            YAMD_CHECK(def != NULL);
+            if (def) {
+                YAMD_CHECK(code_check_cover(def, k_inline));
+                YAMD_CHECK_INT(code_kind_of(def, k_inline, "var", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_expect_span_at(def, k_inline, "1;", YAMD_SYNTAX_NUMBER, 1));
+                YAMD_CHECK_INT(code_kind_of(def, k_inline, "SCRIPT", 1), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK_INT(code_kind_of(def, k_inline, "bold", 0), YAMD_SYNTAX_TEXT);
+                YAMD_CHECK_INT(code_kind_of(def, k_inline, "b>bold", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_check_cover(def, k_upper));
+                YAMD_CHECK_INT(code_kind_of(def, k_upper, "style", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK_INT(code_kind_of(def, k_upper, "color", 0), YAMD_SYNTAX_TYPE);
+                YAMD_CHECK_INT(code_kind_of(def, k_upper, "style", 1), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK_INT(code_kind_of(def, k_upper, "x</p", 0), YAMD_SYNTAX_TEXT);
+                YAMD_CHECK(code_check_cover(def, k_self));
+                YAMD_CHECK_INT(code_kind_of(def, k_self, "ok", 0), YAMD_SYNTAX_TEXT);
+                YAMD_CHECK_INT(code_kind_of(def, k_self, "p>ok", 0), YAMD_SYNTAX_KEYWORD);
+            }
+        }
+        /* Embedded state carries across lines: block comment, template and a
+         * start tag whose `>` sits on the next line. */
+        {
+            static const char k_multi[] = "<script>\n"
+                                          "/* one\n"
+                                          "two */ const y = 2;\n"
+                                          "const t = `a ${1 +\n"
+                                          "2} b`;\n"
+                                          "let q = 3;\n"
+                                          "</script>\n";
+            static const char k_tag[] = "<script\n src=\"x.js\">\nconst a = 1;\n</script>\n";
+            def = code_lang("html");
+            YAMD_CHECK(def != NULL);
+            if (def) {
+                YAMD_CHECK(code_check_cover(def, k_multi));
+                YAMD_CHECK_INT(code_kind_of(def, k_multi, "two */ const", 0), YAMD_SYNTAX_COMMENT);
+                YAMD_CHECK_INT(code_kind_of(def, k_multi, "const y", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_expect_span_at(def, k_multi, "2;", YAMD_SYNTAX_NUMBER, 1));
+                YAMD_CHECK(code_expect_span_at(def, k_multi, "1 +", YAMD_SYNTAX_NUMBER, 1));
+                YAMD_CHECK(code_expect_span_at(def, k_multi, "2}", YAMD_SYNTAX_NUMBER, 1));
+                YAMD_CHECK_INT(code_kind_of(def, k_multi, "let q", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_expect_span_at(def, k_multi, "3;", YAMD_SYNTAX_NUMBER, 1));
+                YAMD_CHECK(code_check_cover(def, k_tag));
+                YAMD_CHECK_INT(code_kind_of(def, k_tag, "const", 0), YAMD_SYNTAX_KEYWORD);
+                YAMD_CHECK(code_expect_span_at(def, k_tag, "1;", YAMD_SYNTAX_NUMBER, 1));
+            }
+        }
+        /* Layout turns the embedded tokens into coloured runs. */
+        {
+            static const char k_md[] = "```html\n"
+                                       "<script>const a = 1;</script>\n"
+                                       "```\n";
+            yamd_box *box = code_layout(k_md, 1);
+            const yamd_box *block = code_nth(box, 0);
+            const yamd_box *line = block ? block->first_child : NULL;
+            YAMD_CHECK(line != NULL);
+            if (line) {
+                YAMD_CHECK(code_line_has_kind(line, "const", YAMD_SYNTAX_KEYWORD));
+                YAMD_CHECK(code_line_has_kind(line, "1", YAMD_SYNTAX_NUMBER));
+            }
+            yamd_box_free(box);
+        }
+    }
+}
+
+/* TC-CODE-014: theme files customise the code colours (FR-CODE-008, docs/04
+ * §4.10.3/4.10.4): the CSS subset parser maps code selectors to the theme's
+ * code tokens, resolves colours (hex, rgb/rgba, hsl/hsla, names), custom
+ * properties and `var()`, skips unsupported rules; the cascade loads
+ * `<theme>.css`, `base.user.css`, `<theme>.user.css` in that order; the app
+ * applies it at startup, follows dark-mode switches and reloads it on
+ * Preferences Save. */
+static void case_code_theme_colors(void) {
+    yamd_theme t;
+    yamd_rgba base_heading;
+
+    /* ---- CSS parsing, selectors, colours and variables ---- */
+    yamd_theme_init(&t, YAMD_THEME_LIGHT);
+    base_heading = t.token[YAMD_THEME_HEADING];
+    {
+        static const char k_css[] =
+            "/* theme */\n"
+            ":root { --kw: #112233; --num: rgb(1, 2, 3); }\n"
+            ".cm-s-inner .cm-keyword { color: var(--kw); }\n"
+            ".cm-comment { color: #abc; }\n"
+            ".cm-string, .cm-string-2 { color: hsl(0, 100%, 50%); }\n"
+            ".cm-number { color: var(--num) !important; }\n"
+            ".cm-atom { color: rebeccapurple; }\n"
+            ".md-fences { color: var(--missing, #010203); background-color: #f0f0f0; }\n"
+            ".unknown { color: #ffffff; }\n"
+            ".cm-keyword { background: #ffffff; }\n"
+            "@media print { .cm-literal { color: red; } }\n"
+            ".cm-type { color: #778899; }\n"
+            ".cm-keyword .unknown { color: #ff00ff; }\n";
+        YAMD_CHECK_INT(yamd_theme_apply_css(&t, k_css, strlen(k_css)), 8);
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_KEYWORD], 0x11, 0x22, 0x33, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_COMMENT], 0xaa, 0xbb, 0xcc, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_STRING], 255, 0, 0, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_NUMBER], 1, 2, 3, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_LITERAL], 0x66, 0x33, 0x99, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_HEADING], base_heading.r, base_heading.g,
+                                base_heading.b, base_heading.a));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TYPE], 0x77, 0x88, 0x99, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TEXT], 1, 2, 3, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_BACKGROUND], 0xf0, 0xf0, 0xf0, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_HEADING], base_heading.r, base_heading.g,
+                                base_heading.b, base_heading.a));
+    }
+    {
+        static const char k_css2[] =
+            ":root { --a: #010203; --b: var(--a); --c: var(--nope, #123456); }\n"
+            ".code-keyword { COLOR: RED; }\n"
+            ".code-comment { color: #0f0; }\n"
+            ".code-string { color: #11223380; }\n"
+            ".code-number { color: rgb(100%, 0%, 0%); }\n"
+            ".code-literal { color: var(--b); }\n"
+            ".code-type { color: var(--c); }\n"
+            ".code-text { color: var(--undefined, var(--a)); }\n"
+            ".code-background { color: var(--undefined); }\n"
+            ".cm-def { color: #12; }\n";
+        yamd_theme_init(&t, YAMD_THEME_LIGHT);
+        base_heading = t.token[YAMD_THEME_CODE_TYPE];
+        YAMD_CHECK_INT(yamd_theme_apply_css(&t, k_css2, strlen(k_css2)), 7);
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_KEYWORD], 255, 0, 0, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_COMMENT], 0, 255, 0, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_STRING], 0x11, 0x22, 0x33, 0x80));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_NUMBER], 255, 0, 0, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_LITERAL], 1, 2, 3, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TYPE], 0x12, 0x34, 0x56, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TEXT], 1, 2, 3, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_BACKGROUND], 0xf6, 0xf8, 0xfa, 255));
+        (void)base_heading;
+    }
+    /* A fresh theme: failed values leave tokens unchanged; a later rule wins. */
+    {
+        static const char k_css3[] =
+            ".cm-comment { color: #12; }\n"
+            ".cm-comment { color: #102030; }\n"
+            ".cm-type { color: rgba(10, 20, 30, 0.5); }\n"
+            ".cm-type { color: notacolor; }\n"
+            ".cm-literal { color: hsla(240, 100%, 50%, 0.5); }\n"
+            ".cm-keyword { color: #010101; }\n"
+            ".cm-keyword { color: #020202; }\n"
+            ".cm-string-2 { color: #456789; }\n";
+        yamd_theme_init(&t, YAMD_THEME_LIGHT);
+        YAMD_CHECK_INT(yamd_theme_apply_css(&t, k_css3, strlen(k_css3)), 6);
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_STRING], 0x45, 0x67, 0x89, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_COMMENT], 0x10, 0x20, 0x30, 255));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_TYPE], 10, 20, 30, 128));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_LITERAL], 0, 0, 255, 128));
+        YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_KEYWORD], 2, 2, 2, 255));
+    }
+
+    /* ---- cascade order and theme names ---- */
+    {
+        char dir[512], path[600], sub[560];
+        yamd_theme light, dark;
+        YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+        YAMD_CHECK_INT(yamd_theme_dir_from_config("C:\\cfg\\config.jsonc", sub, sizeof sub), 1);
+        YAMD_CHECK_STR(sub, "C:\\cfg/themes");
+        YAMD_CHECK_INT(yamd_theme_dir_from_config("x/config.jsonc", sub, sizeof sub), 1);
+        YAMD_CHECK_STR(sub, "x/themes");
+        YAMD_CHECK_INT(yamd_theme_dir_from_config("config.jsonc", sub, sizeof sub), 1);
+        YAMD_CHECK_STR(sub, "./themes");
+        snprintf(path, sizeof path, "%s/github.css", dir);
+        YAMD_CHECK(code_write_text(path, ".cm-keyword { color: #010101; }\n"
+                                          ".cm-comment { color: #111111; }\n"));
+        snprintf(path, sizeof path, "%s/base.user.css", dir);
+        YAMD_CHECK(code_write_text(path, ".cm-keyword { color: #020202; }\n"
+                                          ".cm-comment { color: #222222; }\n"
+                                          ".cm-string { color: #333333; }\n"));
+        snprintf(path, sizeof path, "%s/github.user.css", dir);
+        YAMD_CHECK(code_write_text(path, ".cm-keyword { color: #030303; }\n"
+                                          ".cm-type { color: #040404; }\n"));
+        snprintf(path, sizeof path, "%s/night.css", dir);
+        YAMD_CHECK(code_write_text(path, ".cm-number { color: #0a0a0a; }\n"));
+        snprintf(path, sizeof path, "%s/night.user.css", dir);
+        YAMD_CHECK(code_write_text(path, ".cm-number { color: #0b0b0b; }\n"));
+
+        yamd_theme_init(&light, YAMD_THEME_LIGHT);
+        YAMD_CHECK_INT(yamd_theme_load_cascade(&light, dir, NULL), 7);
+        YAMD_CHECK(code_rgba_is(light.token[YAMD_THEME_CODE_KEYWORD], 3, 3, 3, 255));
+        YAMD_CHECK(code_rgba_is(light.token[YAMD_THEME_CODE_COMMENT], 0x22, 0x22, 0x22, 255));
+        YAMD_CHECK(code_rgba_is(light.token[YAMD_THEME_CODE_STRING], 0x33, 0x33, 0x33, 255));
+        YAMD_CHECK(code_rgba_is(light.token[YAMD_THEME_CODE_TYPE], 4, 4, 4, 255));
+
+        yamd_theme_init(&dark, YAMD_THEME_DARK);
+        YAMD_CHECK_INT(yamd_theme_load_cascade(&dark, dir, NULL), 5);
+        YAMD_CHECK(code_rgba_is(dark.token[YAMD_THEME_CODE_KEYWORD], 2, 2, 2, 255));
+        YAMD_CHECK(code_rgba_is(dark.token[YAMD_THEME_CODE_NUMBER], 0x0b, 0x0b, 0x0b, 255));
+        YAMD_CHECK(code_rgba_is(dark.token[YAMD_THEME_CODE_TYPE], 255, 166, 87, 255));
+        /* Unsafe theme names and missing files change nothing. */
+        YAMD_CHECK_INT(yamd_theme_load_cascade(&dark, dir, "../evil"), 0);
+        YAMD_CHECK_INT(yamd_theme_apply_file(&dark, "../no-such-theme-file.css"), -1);
+
+        /* ---- the window loads the cascade, follows dark mode and Save ---- */
+        {
+        char tmp[512], themes[560], cfg[600], tpath[700];
+        yamd_app app;
+        yamd_ui *ui;
+        yamd_settings st;
+        const yamd_box *block, *line, *run;
+        yamd_rgba ink;
+        static const char k_md[] = "```c\nint x = 1;\n```\n";
+
+        YAMD_CHECK_INT(yamd_test_temp_dir(tmp, sizeof tmp), 0);
+        snprintf(themes, sizeof themes, "%s/themes", tmp);
+        YAMD_CHECK(code_mkdir(themes));
+        snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
+        snprintf(tpath, sizeof tpath, "%s/github.css", themes);
+        YAMD_CHECK(code_write_text(tpath, ".cm-comment { color: #111213; }\n"));
+        snprintf(tpath, sizeof tpath, "%s/base.user.css", themes);
+        YAMD_CHECK(code_write_text(tpath, ".cm-keyword { color: #123456; }\n"
+                                          ".md-fences { background-color: #0a0b0c; }\n"));
+        snprintf(tpath, sizeof tpath, "%s/github.user.css", themes);
+        YAMD_CHECK(code_write_text(tpath, ".cm-keyword { color: #654321; }\n"));
+        snprintf(tpath, sizeof tpath, "%s/night.css", themes);
+        YAMD_CHECK(code_write_text(tpath, ".cm-number { color: #abcdef; }\n"));
+        yamd_settings_defaults(&st);
+        st.auto_save_interval = 0;
+        YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
+
+        ui = yamd_ui_create(900, 650, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_KEYWORD], 0x65,
+                                    0x43, 0x21, 255));
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_COMMENT], 0x11,
+                                    0x12, 0x13, 255));
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_BACKGROUND], 0x0a,
+                                    0x0b, 0x0c, 255));
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_NUMBER],
+                                    5, 80, 174, 255));
+
+            /* The rendered code block resolves keyword ink through the file. */
+            YAMD_CHECK(yamd_doc_set_text(&app.doc, k_md, strlen(k_md)));
+            code_frames(&app, ui, 3);
+            block = code_view_block(&app.shell.view);
+            line = block ? block->first_child : NULL;
+            run = line ? code_find_run(line, "int", YAMD_SYNTAX_KEYWORD) : NULL;
+            YAMD_CHECK(run != NULL);
+            if (run) {
+                ink = yamd_theme_foreground(&app.shell.view.theme, run, YAMD_PLACE_CODE);
+                YAMD_CHECK(code_rgba_is(ink, 0x65, 0x43, 0x21, 255));
+            }
+            /* The shell re-applies the theme every frame; file colours must
+             * survive that (the view caches the cascade). */
+            code_frames(&app, ui, 2);
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_KEYWORD], 0x65,
+                                    0x43, 0x21, 255));
+
+            /* Dark mode switches to night.css; github.user.css does not apply
+             * to it, while base.user.css still does. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TOGGLE_DARK), 1);
+            code_frames(&app, ui, 2);
+            YAMD_CHECK(app.shell.dark == 1);
+            YAMD_CHECK_INT(app.shell.view.theme.kind, YAMD_THEME_DARK);
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_NUMBER], 0xab,
+                                    0xcd, 0xef, 255));
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_KEYWORD], 0x12,
+                                    0x34, 0x56, 255));
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_COMMENT],
+                                    139, 148, 158, 255));
+
+            /* Back to light, edit the user override, then Save in Preferences:
+             * the cascade reloads on Save. */
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TOGGLE_DARK), 1);
+            code_frames(&app, ui, 2);
+            YAMD_CHECK(app.shell.dark == 0);
+            snprintf(tpath, sizeof tpath, "%s/github.user.css", themes);
+            YAMD_CHECK(code_write_text(tpath, ".cm-keyword { color: #223344; }\n"));
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+            code_frames(&app, ui, 2);
+            {
+                cui_rect save = code_pref_rect(ui, "Save");
+                YAMD_CHECK(save.w > 0.0f && save.h > 0.0f);
+                if (save.w > 0.0f && save.h > 0.0f)
+                    code_click_at(&app, ui, save.x + save.w * 0.5f, save.y + save.h * 0.5f);
+            }
+            YAMD_CHECK_FALSE(app.shell.preferences_open);
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_KEYWORD], 0x22,
+                                    0x33, 0x44, 255));
+            yamd_app_free(&app);
+        }
+        yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(tmp);
+        }
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -2382,7 +3018,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-011", "语言补全：聚焦输入框按前缀列出语言（不区分大小写）、点击应用并记录上次语言、无匹配/空串/未聚焦隐藏", 4,
       case_code_language_completion },
     { "TC-CODE-012", "代码块行号与自动换行：行号关闭无槽位、换行按列宽拆行且只首行编号、语法着色跨行切片、配置加载应用到视图", 4,
-      case_code_layout_options }
+      case_code_layout_options },
+    { "TC-CODE-013", "更深词法：块注释嵌套、模板字符串插值（嵌套/跨行/转义）、HTML 内嵌 JS/CSS 跨行与大小写", 1,
+      case_code_deeper_lexing },
+    { "TC-CODE-014", "主题文件代码配色：CSS 子集解析/颜色/变量/选择器、层叠顺序、启动与深色切换及偏好保存重载", 1,
+      case_code_theme_colors }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

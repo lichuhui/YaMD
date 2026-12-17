@@ -37,7 +37,8 @@
 > TC-PREF-001 至 003）；偏好设置的主题/键位/语言等 M10 内容仍待做；
 > 代码块语言输入框与复制按钮已落地（TC-CODE-009）；第一百零七轮补齐代码块行号与
 > 自动换行偏好、默认语言与上次语言、Ctrl+Shift+K 插入命令与语言补全下拉
-> （TC-CODE-010 至 012）；更深词法与主题文件自定义代码颜色仍待做。
+> （TC-CODE-010 至 012）；第一百零八轮补齐更深词法（块注释嵌套、JS/TS 模板插值、
+> HTML 内嵌 JS/CSS）与主题文件自定义代码配色（TC-CODE-013/014）。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -1059,3 +1060,35 @@
 - **Ctrl+Shift+K**：在空白文档或空白段落替换、其他块后追加空行分隔；光标在已有围栏代码块内时拒绝（不嵌套）；仅顶层块定位，不处理选区替换；不插入代码模板。
 - **语言补全**：只列内置语言规范名与别名（最多 8 项，按别名表顺序），不包含用户自定义语法；仅聚焦语言输入框且非只读时出现；大小写不敏感前缀匹配，精确输入不列自身；选完后抑制直到再次聚焦语言输入框；无键盘上下选择（需点击）。
 - **偏好页**：行号/换行/默认语言在 Markdown 页；`Copy` 按钮仍无显隐偏好；更深词法（嵌套注释、模板插值、HTML 内嵌 JS/CSS）与主题文件自定义代码颜色仍未做。
+
+## 第一百零八轮：更深词法高亮与主题文件代码配色（TC-CODE-013/014）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/syntax.h/.c` | 状态新增 `embed`（1 script / 2 style）、`tag_embed`、`template_depth` 与 4 层嵌套模板栈；`block_comment` 改为嵌套深度。`SYN_F_NESTED_COMMENT`：块注释按开始/结束标记配对计数（rust/swift/kotlin/scala/haskell/ocaml/fsharp/nim/scheme；同时把 scheme 原先反置的 `|#`/`#|` 修正为 `#|`/`|#`），用户语法 `flags: nested_comment`。`SYN_F_TEMPLATE`：反引号模板字符串内 `${` 切入代码扫描、`}` 按花括号深度配平后回到模板文本，支持跨行、反斜杠转义、嵌套模板（栈）；状态比较包含嵌套栈；javascript/typescript/vue/svelte 启用，Go 原始字符串不插值，用户语法 `flags: template`。HTML：`<script>`/`<style>` 开始标签（含属性、跨行 `>`、自闭合不进入）后分别用 javascript/css 定义扫描正文直到大小写不敏感的 `</script`/`</style`（允许标签后空白/`>`），行内闭合后恢复标记扫描，正文内注释/模板状态跨行延续。 |
+| `service/theme.h/.c`（新增） | 主题文件 CSS 子集解析器：注释、规则、选择器列表、`:root` 自定义属性、`var(--x[, fallback])`（含嵌套回退与 `!important` 剥离）、`#rgb/#rgba/#rrggbb/#rrggbbaa`、`rgb()/rgba()`（整数/百分比/alpha）、`hsl()/hsla()`、CSS 命名颜色表；选择器取最后一个复合选择器（去伪类），映射 `.cm-keyword`/`.cm-comment`/`.cm-string[-2]`/`.cm-number`/`.cm-atom`/`.cm-literal`/`.cm-bool`/`.cm-type`/`.cm-def`/`.cm-builtin` 及 `.code-*` 到代码令牌，`.md-fences`/`.CodeMirror`/`.code-block` 的 `color`/`background`/`background-color` 到代码文字与代码块背景；未知选择器/声明/颜色忽略，`@media`/`@import` 等 at-rule 整块跳过。`yamd_theme_load_cascade` 按 `<name>.css` → `base.user.css` → `<name>.user.css` 顺序叠加（默认浅色 `github`/深色 `night`，拒绝含 `/`、`\`、`:`、`..` 的主题名）；`yamd_theme_dir_from_config` 从 `config.jsonc` 派生 `<配置目录>/themes`。 |
+| `shell/doc_view.h/.c` | 视图新增 `theme_dir`、`theme_name`、`theme_dirty`：`set_theme` 在主题种类相同且未标脏时直接返回（shell 每帧调用不重复读文件），否则 `yamd_theme_init` 后按级联加载；新增 `yamd_doc_view_set_theme_files` 设置路径并立即重载。 |
+| `shell/app.c` | `app_apply_display_settings` 从 `settings_path` 派生 `themes/` 目录并传给视图（主题名传 NULL，按 kind 选默认名），启动与偏好保存共用；深色切换时 shell 下一帧换 kind 触发级联重载，保存时 dirty 标志触发重载。 |
+| `tests/suite_code.c` | 新增 TC-CODE-013（157 断言）：嵌套块注释（rust 一行/跨行/多层深度/内层关闭、C 不嵌套对照、8 种语言与 scheme 标记方向、`nested_comment` 语法）、模板插值（跨行、嵌套模板、对象花括号、转义 `\${`、Go 不插值、TypeScript、`template` 语法、增量会话嵌套栈提前停止）、HTML 内嵌 JS/CSS（跨行/行内/大小写/自闭合/属性标签跨行、正文注释与模板跨行、布局 run 着色）。TC-CODE-014（79 断言）：CSS 解析与颜色/变量/回退/hsl/rgba/命名色、非法值/未知选择器忽略、`@media` 跳过且其后规则仍生效、级联顺序与默认主题名、危险主题名与缺失文件、目录派生、应用启动着色与每帧保持、深色切换、偏好保存重载。 |
+| `tools/mutate/mutate86.py`（新增） | **57 条变异**：嵌套注释各分支/深度保存/内层关闭/语法旗标/scheme 标记；模板旗标/入口/`${`/转义/外层引用/嵌套栈/花括号/闭合/跨度/栈比较；HTML script/style 判定、自闭合、闭合大小写、embed 清除/行尾误清除/定义错/未进入/跨行 tag_embed；主题默认名/hex/alpha/百分比/alpha/hsl/命名色/var/fallback/`!important`/`:root`/变量存取/选择器/关键字映射/背景/属性大小写/at-rule 跳过范围；级联顺序/主题名/派生目录；视图缓存/文件加载/级联；应用接线/主题名/目录派生。全部由 TC-CODE-013/014 断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-CODE-013（新增） | 157 | 嵌套块注释（含用户语法 `nested_comment`）、JS/TS 模板插值（含用户语法 `template`）、HTML 内嵌 JS/CSS 与视图 run 着色。 |
+| TC-CODE-014（新增） | 79 | 主题 CSS 子集解析、颜色格式/变量/选择器、级联顺序与默认主题名、应用启动/深色切换/偏好保存重载。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **285 例 / 20730 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-CODE-013 157 断言、TC-CODE-014 79 断言）。
+- Clang `-Werror` 测试目标全量 **285 例 / 20730 断言** 0 失败；ASan 全量 **285 例 / 20730 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate86.py` **57/57 条断言捕获**（0 green）。
+
+### 已知限制（更新后）
+
+- **更深词法**：嵌套块注释仅对启用旗标的内置语言与用户语法生效（C/C++/Java/C# 等按规范不嵌套）；模板插值只覆盖反引号模板字符串（javascript/typescript/vue/svelte 与 `template` 语法），Python f-string、Ruby `#{}`、shell 展开仍按普通字符串；嵌套模板栈上限 4 层（更深的嵌套会提前恢复外层状态）；HTML 内嵌只识别 `<script>`（按 JavaScript）与 `<style>`（按 CSS），不区分 `type` 属性、不处理 `<template>`/内联事件属性，行内 `<script>` 结束标签按文本扫描（不感知 JS 字符串/注释，与浏览器 HTML 解析一致）。
+- **主题文件范围**：本轮只解析代码配色相关声明（`.cm-*`/`.code-*`/`.md-fences` 等的 `color`/`background`），不是 docs/04 §4.10.3 的完整 CSS 子集（字体、盒模型、边框、分页、其余选择器与样式规则仍未实现，也没有主题兼容性报告）；`<theme>.css` 只按默认主题名 `github`/`night` 查找，尚未提供浅色/深色主题选择偏好（FR-UI-004 的其余部分待 M10）；变量按文档顺序解析（`:root` 需写在引用它的规则之前）；`var()` 解析深度上限 4；不支持渐变背景（按普通颜色解析失败忽略）。
+- **重复解析与缓存**：`theme_dirty` 只在启动、偏好保存与主题种类变化时重载；直接用外部编辑器改主题文件不会热更新（下次保存偏好或切换深浅色时生效）。

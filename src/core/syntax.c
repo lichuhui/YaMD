@@ -22,7 +22,9 @@ enum {
     SYN_F_PHP = 1u << 4,      /* <?php and ?> are keywords */
     SYN_F_HASH_WORD = 1u << 5, /* #include-style directives are keywords */
     SYN_F_MARKUP = 1u << 6,   /* HTML/XML tags, attributes and comments */
-    SYN_F_MARKDOWN = 1u << 7  /* headings, fences, list markers and code spans */
+    SYN_F_MARKDOWN = 1u << 7, /* headings, fences, list markers and code spans */
+    SYN_F_TEMPLATE = 1u << 8, /* `...` is a template literal with ${...} code */
+    SYN_F_NESTED_COMMENT = 1u << 9 /* block comments nest */
 };
 
 enum {
@@ -198,18 +200,18 @@ static const yamd_syntax_definition k_builtins[] = {
     B("csharp", "c# cs c-sharp", KW_CSHARP, KW_CSHARP_LIT, TY_CSHARP, "//", "/*", "*/", 0, 0),
     B("java", "java", KW_JAVA, "true false null", TY_JAVA, "//", "/*", "*/", 0, 0),
     B("javascript", "js jsx node", KW_JS, KW_JS_LIT, "Array Object String Number Boolean Promise Map Set Math JSON",
-      "//", "/*", "*/", SYN_F_BACKTICK, 0),
+      "//", "/*", "*/", SYN_F_BACKTICK | SYN_F_TEMPLATE, 0),
     B("typescript", "ts tsx", KW_TS, KW_JS_LIT,
       "string number boolean any void never unknown object Array Promise Record Map Set", "//", "/*", "*/",
-      SYN_F_BACKTICK, 0),
+      SYN_F_BACKTICK | SYN_F_TEMPLATE, 0),
     B("python", "py python3", KW_PYTHON, KW_PY_LIT, TY_PY, "#", "", "", SYN_F_TRIPLE, 0),
     B("go", "golang", KW_GO, KW_GO_LIT, TY_GO, "//", "/*", "*/", SYN_F_BACKTICK, 0),
-    B("rust", "rs", KW_RUST, KW_RUST_LIT, TY_RUST, "//", "/*", "*/", 0, 0),
+    B("rust", "rs", KW_RUST, KW_RUST_LIT, TY_RUST, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
     B("ruby", "rb", KW_RUBY, KW_RUBY_LIT, TY_RUBY, "#", "", "", 0, 0),
     B("php", "php5 php7 php8", KW_PHP, KW_PHP_LIT, TY_PHP, "// #", "/*", "*/", SYN_F_PHP, 0),
-    B("swift", "swift", KW_SWIFT, KW_SWIFT_LIT, TY_SWIFT, "//", "/*", "*/", 0, 0),
-    B("kotlin", "kt kts", KW_KOTLIN, KW_KOTLIN_LIT, TY_KOTLIN, "//", "/*", "*/", 0, 0),
-    B("scala", "scala", KW_SCALA, KW_SCALA_LIT, TY_SCALA, "//", "/*", "*/", 0, 0),
+    B("swift", "swift", KW_SWIFT, KW_SWIFT_LIT, TY_SWIFT, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
+    B("kotlin", "kt kts", KW_KOTLIN, KW_KOTLIN_LIT, TY_KOTLIN, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
+    B("scala", "scala", KW_SCALA, KW_SCALA_LIT, TY_SCALA, "//", "/*", "*/", SYN_F_NESTED_COMMENT, 0),
     B("dart", "dart", KW_DART, KW_DART_LIT, TY_DART, "//", "/*", "*/", 0, 0),
     B("objective-c", "objc obj-c objectivec", KW_OBJC, KW_OBJC_LIT, TY_OBJC, "//", "/*", "*/", 0, 0),
     B("shell", "sh bash zsh shell-script ksh", KW_SHELL, KW_SHELL_LIT, "", "#", "", "", 0, 0),
@@ -225,7 +227,7 @@ static const yamd_syntax_definition k_builtins[] = {
     B("lua", "lua", KW_LUA, KW_LUA_LIT, "", "--", "--[[", "]]", 0, 0),
     B("perl", "pl pm", KW_PERL, "undef", "", "#", "", "", 0, 0),
     B("r", "r rscript", KW_R, KW_R_LIT, "", "#", "", "", 0, 0),
-    B("haskell", "hs", KW_HASKELL, KW_HASKELL_LIT, TY_HASKELL, "--", "{-", "-}", 0, 0),
+    B("haskell", "hs", KW_HASKELL, KW_HASKELL_LIT, TY_HASKELL, "--", "{-", "-}", SYN_F_NESTED_COMMENT, 0),
     B("markdown", "md gfm", KW_NONE, "", "", "", "", "", SYN_F_MARKDOWN, 0),
 
     /* --- the rest of the Typora language list (TC-CODE-003) --- */
@@ -247,11 +249,11 @@ static const yamd_syntax_definition k_builtins[] = {
     B("lisp", "elisp common-lisp emacs-lisp", "defun defvar defmacro lambda let if cond loop when unless progn setq true false nil t",
       "t nil", "", ";", "", "", 0, 0),
     B("scheme", "scm", "define lambda let let* if cond else begin set! quote true false nil", "true false nil", "", ";",
-      "|#", "#|", 0, 0),
+      "#|", "|#", SYN_F_NESTED_COMMENT, 0),
     B("ocaml", "ml mli", "let rec and in fun function match with | if then else module open type struct end true false",
-      "true false", "int string bool list option", "", "(*", "*)", 0, 0),
+      "true false", "int string bool list option", "", "(*", "*)", SYN_F_NESTED_COMMENT, 0),
     B("fsharp", "fs fsx fsi", "let rec and in fun function match with if then else module open type interface class struct end true false null",
-      "true false null", "int string bool list option", "//", "(*", "*)", SYN_F_TRIPLE, 0),
+      "true false null", "int string bool list option", "//", "(*", "*)", SYN_F_TRIPLE | SYN_F_NESTED_COMMENT, 0),
     B("vb", "vbnet vb.net", "Dim As If Then Else ElseIf End Sub Function For Next While Do Loop Select Case Return Public Private Module Class True False Nothing",
       "True False Nothing", "String Integer Boolean Double", "'", "", "", SYN_F_CI, 0),
     B("vbscript", "vbs", "Dim If Then Else End Sub Function For Next While Do Loop Select Case True False Nothing",
@@ -285,8 +287,10 @@ static const yamd_syntax_definition k_builtins[] = {
       "true false null", "String Int Float Boolean ID", "#", "", "", SYN_F_TRIPLE, 0),
     B("protobuf", "proto protobuf", "syntax package import option message enum service rpc returns repeated optional required reserved oneof map",
       "true false", "int32 int64 uint32 uint64 string bool bytes double float", "//", "/*", "*/", 0, 0),
-    B("vue", "vue", KW_JS " template script style", KW_JS_LIT, "", "//", "/*", "*/", SYN_F_BACKTICK, 0),
-    B("svelte", "svelte", KW_JS " script style", KW_JS_LIT, "", "//", "/*", "*/", SYN_F_BACKTICK, 0),
+    B("vue", "vue", KW_JS " template script style", KW_JS_LIT, "", "//", "/*", "*/",
+      SYN_F_BACKTICK | SYN_F_TEMPLATE, 0),
+    B("svelte", "svelte", KW_JS " script style", KW_JS_LIT, "", "//", "/*", "*/",
+      SYN_F_BACKTICK | SYN_F_TEMPLATE, 0),
     B("handlebars", "hbs mustache", "if unless each with else this true false", "true false", "", "", "{{!", "}}", 0, 0),
     B("ejs", "ejs", KW_JS, KW_JS_LIT, "", "//", "/*", "*/", 0, 0),
     B("pug", "jade pug", "extends block append prepend include mixin if else unless each while case when default",
@@ -314,7 +318,7 @@ static const yamd_syntax_definition k_builtins[] = {
     B("zig", "zig", "const var fn struct enum union if else while for switch return break continue defer errdefer try catch comptime pub test",
       "true false null undefined", "i32 u32 usize f64 bool u8 void", "//", "", "", 0, 0),
     B("nim", "nim", "proc func var let const if elif else for while case of return break continue import export type object enum ref ptr true false nil",
-      "true false nil", "int float string bool seq", "#", "#[", "]#", 0, 0),
+      "true false nil", "int float string bool seq", "#", "#[", "]#", SYN_F_NESTED_COMMENT, 0),
     B("crystal", "cr", "def end if else elsif unless while until case when class module struct macro require include extend true false nil",
       "true false nil", "Int32 Int64 Float64 String Bool Array Hash", "#", "", "", 0, 0),
     B("d", "d", KW_CXX " module import class interface struct template mixin unittest", "true false null",
@@ -675,6 +679,8 @@ static void syn_apply_flag(yamd_syntax_definition *def, const char *value, size_
     if (syn_list_has(value, len, "prop_colon", 10, 1)) def->flags |= SYN_F_PROP_COLON;
     if (syn_list_has(value, len, "php_tag", 7, 1)) def->flags |= SYN_F_PHP;
     if (syn_list_has(value, len, "hash_word", 9, 1)) def->flags |= SYN_F_HASH_WORD;
+    if (syn_list_has(value, len, "template", 8, 1)) def->flags |= SYN_F_TEMPLATE;
+    if (syn_list_has(value, len, "nested_comment", 14, 1)) def->flags |= SYN_F_NESTED_COMMENT;
 }
 
 const yamd_syntax_definition *yamd_syntax_define(const char *text, size_t len) {
@@ -1073,17 +1079,82 @@ static size_t syn_consume_number(const char *s, size_t len, size_t at) {
     return i - at;
 }
 
-/* Scans one line of markup: comments, tags, attributes, quoted values. */
-static int syn_scan_markup(const yamd_syntax_definition *def, const char *s, size_t len,
-                           yamd_syntax_state *state, yamd_syntax_tokens *out) {
+/* Scans one line of markup: comments, tags, attributes, quoted values, and
+ * the embedded JavaScript/CSS body of a <script>/<style> element. */
+static int syn_scan_code(const yamd_syntax_definition *def, const char *s, size_t start,
+                         size_t end, yamd_syntax_state *st, yamd_syntax_tokens *out);
+
+static int syn_ci_word_at(const char *s, size_t len, size_t at, const char *word) {
+    size_t n = strlen(word), i;
+    if (at + n > len) return 0;
+    for (i = 0; i < n; i++)
+        if (syn_ascii_lower((unsigned char)s[at + i]) != word[i]) return 0;
+    return 1;
+}
+
+/* Finds the `</script` / `</style` closing tag for an embedded body starting at
+ * `from`; returns its offset, or `len` when the body runs to the line end. */
+static size_t syn_embed_close_at(const char *s, size_t len, size_t from, unsigned embed) {
+    const char *name = embed == 1 ? "script" : "style";
+    size_t n = strlen(name), i;
+    for (i = from; i + 2 + n <= len; i++) {
+        if (s[i] == '<' && s[i + 1] == '/' && syn_ci_word_at(s, len, i + 2, name)) {
+            size_t k = i + 2 + n;
+            if (k >= len || s[k] == '>' || s[k] == ' ' || s[k] == '\t' || s[k] == '\r' ||
+                s[k] == '\n')
+                return i;
+        }
+    }
+    return len;
+}
+
+static void syn_embed_reset(yamd_syntax_state *st) {
+    st->block_comment = 0;
+    st->triple = 0;
+    st->quote = 0;
+    st->depth = 0;
+    st->template_depth = 0;
+    st->template_stack_n = 0;
+}
+
+static int syn_scan_markup_line(const yamd_syntax_definition *def, const char *s, size_t len,
+                                yamd_syntax_state *state, yamd_syntax_tokens *out) {
+    yamd_syntax_state st = *state;
     size_t i = 0;
     (void)def;
     while (i < len) {
-        if (state->in_tag) {
+        if (st.embed) {
+            size_t close = syn_embed_close_at(s, len, i, st.embed);
+            if (close > i) {
+                const yamd_syntax_definition *inner = yamd_syntax_lookup(
+                    st.embed == 1 ? "javascript" : "css", st.embed == 1 ? 10 : 3);
+                if (inner) {
+                    if (syn_scan_code(inner, s, i, close, &st, out) != 0) return -1;
+                } else if (syn_push(out, i, close - i, YAMD_SYNTAX_TEXT) != 0) {
+                    return -1;
+                }
+                i = close;
+            }
+            if (close < len && close == i) {
+                /* The closing tag ends the body; forget the embedded scanner's
+                 * state and let the markup path parse the tag itself. */
+                st.embed = 0;
+                syn_embed_reset(&st);
+            }
+            continue;
+        }
+        if (st.in_tag) {
             if (s[i] == '>') {
-                state->in_tag = 0;
-                state->tag_name = 0;
+                unsigned want = st.tag_embed;
+                int self_close = i > 0 && s[i - 1] == '/';
+                st.in_tag = 0;
+                st.tag_name = 0;
+                st.tag_embed = 0;
                 if (syn_push(out, i, 1, YAMD_SYNTAX_TEXT) != 0) return -1;
+                if (want && !self_close) {
+                    st.embed = want;
+                    syn_embed_reset(&st);
+                }
                 i++;
                 continue;
             }
@@ -1102,10 +1173,10 @@ static int syn_scan_markup(const yamd_syntax_definition *def, const char *s, siz
                 if (j < len) j++;
                 if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
                 i = j;
-                state->tag_name = 0;
+                st.tag_name = 0;
                 continue;
             }
-            if (state->tag_name) {
+            if (st.tag_name) {
                 size_t j = i;
                 while (j < len && s[j] != '>' && s[j] != ' ' && s[j] != '\t' && s[j] != '/' &&
                        s[j] != '"' && s[j] != '\'')
@@ -1113,7 +1184,7 @@ static int syn_scan_markup(const yamd_syntax_definition *def, const char *s, siz
                 if (j == i) j++;
                 if (syn_push(out, i, j - i, YAMD_SYNTAX_KEYWORD) != 0) return -1;
                 i = j;
-                state->tag_name = 0;
+                st.tag_name = 0;
                 continue;
             }
             {
@@ -1148,15 +1219,23 @@ static int syn_scan_markup(const yamd_syntax_definition *def, const char *s, siz
              (s[i + 1] >= 'a' && s[i + 1] <= 'z') || (s[i + 1] >= 'A' && s[i + 1] <= 'Z'))) {
             size_t j = i + 1;
             size_t a, name_start;
+            unsigned want = 0;
+            int closing = s[j] == '/';
             if (s[j] == '/' || s[j] == '!' || s[j] == '?') j++;
             name_start = j;
             a = j;
             while (j < len && s[j] != '>' && s[j] != ' ' && s[j] != '\t' && s[j] != '/') j++;
             if (j > a) {
+                size_t nlen = j - name_start;
+                if (!closing && s[i + 1] != '!' && s[i + 1] != '?') {
+                    if (nlen == 6 && syn_ci_word_at(s, len, name_start, "script")) want = 1;
+                    else if (nlen == 5 && syn_ci_word_at(s, len, name_start, "style")) want = 2;
+                }
                 if (syn_push(out, i, name_start - i, YAMD_SYNTAX_TEXT) != 0) return -1;
-                if (syn_push(out, name_start, j - name_start, YAMD_SYNTAX_KEYWORD) != 0) return -1;
-                state->in_tag = 1;
-                state->tag_name = 0;
+                if (syn_push(out, name_start, nlen, YAMD_SYNTAX_KEYWORD) != 0) return -1;
+                st.in_tag = 1;
+                st.tag_name = 0;
+                st.tag_embed = want;
                 i = j;
                 continue;
             }
@@ -1168,6 +1247,7 @@ static int syn_scan_markup(const yamd_syntax_definition *def, const char *s, siz
             i = j;
         }
     }
+    *state = st;
     return 0;
 }
 
@@ -1214,205 +1294,290 @@ static int syn_scan_markdown(const char *s, size_t len, yamd_syntax_state *state
     return 0;
 }
 
-int yamd_syntax_scan_line(const yamd_syntax_definition *def, const char *line, size_t len,
-                          yamd_syntax_state *state, yamd_syntax_tokens *out) {
-    size_t i = 0;
-    yamd_syntax_state st;
-
-    if (!out) return -1;
-    out->count = 0;
-    if (!def || !state) return 0;
-    if (!line) len = 0;
-    st = *state;
-    if (len == 0) return 0;
-
-    if (def->flags & SYN_F_MARKUP) {
-        int rc = syn_scan_markup(def, line, len, &st, out);
-        *state = st;
-        return rc;
+/* Scans template-literal text from `*pos` (either just after the opening
+ * backtick or where a previous interpolation ended). Emits STRING runs and
+ * `${` as TEXT; a closing backtick returns to the enclosing interpolation (if
+ * this template was opened inside one) or to ordinary code. */
+static int syn_scan_template_body(const char *s, size_t end, size_t *pos,
+                                  yamd_syntax_state *st, yamd_syntax_tokens *out) {
+    size_t i = *pos, j = i;
+    while (j < end) {
+        if (s[j] == '\\' && j + 1 < end) {
+            j += 2;
+            continue;
+        }
+        if (s[j] == '`') {
+            if (j + 1 > i && syn_push(out, i, j + 1 - i, YAMD_SYNTAX_STRING) != 0) return -1;
+            if (st->template_stack_n > 0) {
+                /* Back in the outer template's `${...}` expression: the
+                 * template quote stays active until that interpolation (or
+                 * the outer template) ends. */
+                st->quote = '`';
+                st->template_depth = st->template_stack[--st->template_stack_n];
+            } else {
+                st->quote = 0;
+            }
+            *pos = j + 1;
+            return 0;
+        }
+        if (s[j] == '$' && j + 1 < end && s[j + 1] == '{') {
+            if (j > i && syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
+            if (syn_push(out, j, 2, YAMD_SYNTAX_TEXT) != 0) return -1;
+            st->quote = '`';
+            st->template_depth = 1;
+            *pos = j + 2;
+            return 0;
+        }
+        j++;
     }
-    if (def->flags & SYN_F_MARKDOWN) {
-        int rc = syn_scan_markdown(line, len, &st, out, 1);
-        *state = st;
-        return rc;
-    }
+    if (end > i && syn_push(out, i, end - i, YAMD_SYNTAX_STRING) != 0) return -1;
+    st->quote = '`';
+    st->template_depth = 0;
+    *pos = end;
+    return 0;
+}
 
-    while (i < len) {
-        /* Continue a block comment across the line break. */
-        if (st.block_comment) {
+static int syn_scan_code(const yamd_syntax_definition *def, const char *s, size_t start,
+                         size_t end, yamd_syntax_state *st, yamd_syntax_tokens *out) {
+    size_t i = start;
+
+    while (i < end) {
+        /* Continue a block comment across the line break. A nested comment
+         * keeps a depth count; a plain one closes on the first end marker. */
+        if (st->block_comment) {
+            unsigned depth = st->block_comment;
+            int nested = (def->flags & SYN_F_NESTED_COMMENT) != 0;
             size_t j = i;
-            size_t close_len = 0;
             int closed = 0;
-            while (j < len) {
-                if (syn_block_ends_at(def, line, len, j, &close_len)) {
-                    j += close_len;
-                    closed = 1;
-                    break;
+            while (j < end) {
+                if (nested) {
+                    size_t open_len = syn_block_start_at(def, s, end, j);
+                    if (open_len) {
+                        depth++;
+                        j += open_len;
+                        continue;
+                    }
+                }
+                {
+                    size_t close_len = 0;
+                    if (syn_block_ends_at(def, s, end, j, &close_len)) {
+                        depth--;
+                        j += close_len;
+                        if (depth == 0) {
+                            closed = 1;
+                            break;
+                        }
+                        continue;
+                    }
                 }
                 j++;
             }
-            if (!closed) j = len;
+            if (!closed) j = end;
             if (syn_push(out, i, j - i, YAMD_SYNTAX_COMMENT) != 0) return -1;
             i = j;
-            if (closed) st.block_comment = 0;
+            st->block_comment = closed ? 0 : depth;
             continue;
         }
         /* Continue a multiline triple-quoted string. */
-        if (st.triple) {
-            const char *term = st.triple == 1 ? "\"\"\"" : "'''";
+        if (st->triple) {
+            const char *term = st->triple == 1 ? "\"\"\"" : "'''";
             size_t j = i, n = 3;
             int closed = 0;
-            while (j < len) {
-                if (j + n <= len && memcmp(line + j, term, n) == 0) {
+            while (j < end) {
+                if (j + n <= end && memcmp(s + j, term, n) == 0) {
                     j += n;
                     closed = 1;
                     break;
                 }
-                if (line[j] == '\\' && j + 1 < len) {
+                if (s[j] == '\\' && j + 1 < end) {
                     j += 2;
                     continue;
                 }
                 j++;
             }
-            if (!closed) j = len;
+            if (!closed) j = end;
             if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
             i = j;
-            if (closed) st.triple = 0;
+            if (closed) st->triple = 0;
             continue;
         }
-        /* Continue a multiline template/raw string (backtick). */
-        if (st.quote) {
-            char q = (char)st.quote;
+        /* Continue a template literal's text (outside any `${...}`). */
+        if (st->quote == '`' && (def->flags & SYN_F_TEMPLATE) && st->template_depth == 0) {
+            size_t pos = i;
+            if (syn_scan_template_body(s, end, &pos, st, out) != 0) return -1;
+            i = pos;
+            continue;
+        }
+        /* Continue a multiline raw/template string (backtick or other quote),
+         * except while inside a `${...}` interpolation, which is scanned as
+         * ordinary code. */
+        if (st->quote && !((def->flags & SYN_F_TEMPLATE) && st->quote == '`')) {
+            char q = (char)st->quote;
             size_t j = i;
             int closed = 0;
-            while (j < len) {
-                if (line[j] == '\\' && j + 1 < len) {
+            while (j < end) {
+                if (s[j] == '\\' && j + 1 < end) {
                     j += 2;
                     continue;
                 }
-                if (line[j] == q) {
+                if (s[j] == q) {
                     j++;
                     closed = 1;
                     break;
                 }
                 j++;
             }
-            if (!closed) j = len;
+            if (!closed) j = end;
             if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
             i = j;
-            if (closed) st.quote = 0;
+            if (closed) st->quote = 0;
             continue;
         }
 
         /* Block comment start. */
         {
-            size_t open_len = syn_block_start_at(def, line, len, i);
+            size_t open_len = syn_block_start_at(def, s, end, i);
             if (open_len) {
+                int nested = (def->flags & SYN_F_NESTED_COMMENT) != 0;
+                unsigned depth = 1;
                 size_t j = i + open_len;
-                size_t close_len = 0;
                 int closed = 0;
-                while (j < len) {
-                    if (syn_block_ends_at(def, line, len, j, &close_len)) {
-                        j += close_len;
-                        closed = 1;
-                        break;
+                while (j < end) {
+                    if (nested) {
+                        size_t ol = syn_block_start_at(def, s, end, j);
+                        if (ol) {
+                            depth++;
+                            j += ol;
+                            continue;
+                        }
+                    }
+                    {
+                        size_t cl = 0;
+                        if (syn_block_ends_at(def, s, end, j, &cl)) {
+                            depth--;
+                            j += cl;
+                            if (depth == 0) {
+                                closed = 1;
+                                break;
+                            }
+                            continue;
+                        }
                     }
                     j++;
                 }
-                if (!closed) j = len;
+                if (!closed) j = end;
                 if (syn_push(out, i, j - i, YAMD_SYNTAX_COMMENT) != 0) return -1;
                 i = j;
-                if (!closed) st.block_comment = 1;
+                if (!closed) st->block_comment = depth;
                 continue;
             }
         }
         /* PHP tags. */
         if ((def->flags & SYN_F_PHP) &&
-            (syn_match_at(line, len, i, "<?php") || syn_match_at(line, len, i, "<?=") ||
-             syn_match_at(line, len, i, "?>"))) {
-            size_t n = syn_match_at(line, len, i, "<?php") ? 5
-                       : syn_match_at(line, len, i, "<?=") ? 3
-                                                            : 2;
+            (syn_match_at(s, end, i, "<?php") || syn_match_at(s, end, i, "<?=") ||
+             syn_match_at(s, end, i, "?>"))) {
+            size_t n = syn_match_at(s, end, i, "<?php") ? 5
+                       : syn_match_at(s, end, i, "<?=") ? 3
+                                                         : 2;
             if (syn_push(out, i, n, YAMD_SYNTAX_KEYWORD) != 0) return -1;
             i += n;
             continue;
         }
         /* Line comment. */
         {
-            size_t lc = syn_line_comment_at(def, line, len, i);
+            size_t lc = syn_line_comment_at(def, s, end, i);
             if (lc) {
-                if (syn_push(out, i, len - i, YAMD_SYNTAX_COMMENT) != 0) return -1;
-                i = len;
+                if (syn_push(out, i, end - i, YAMD_SYNTAX_COMMENT) != 0) return -1;
+                i = end;
                 break;
             }
         }
         /* C preprocessor directive word (#include/#define). */
-        if ((def->flags & SYN_F_HASH_WORD) && line[i] == '#' && i + 1 < len &&
-            ((line[i + 1] >= 'a' && line[i + 1] <= 'z') ||
-             (line[i + 1] >= 'A' && line[i + 1] <= 'Z'))) {
+        if ((def->flags & SYN_F_HASH_WORD) && s[i] == '#' && i + 1 < end &&
+            ((s[i + 1] >= 'a' && s[i + 1] <= 'z') ||
+             (s[i + 1] >= 'A' && s[i + 1] <= 'Z'))) {
             size_t j = i + 1;
-            while (j < len && syn_is_ident_char((unsigned char)line[j])) j++;
+            while (j < end && syn_is_ident_char((unsigned char)s[j])) j++;
             if (syn_push(out, i, j - i, YAMD_SYNTAX_KEYWORD) != 0) return -1;
             i = j;
             continue;
         }
         /* Python triple quotes. */
         if ((def->flags & SYN_F_TRIPLE) &&
-            (syn_match_at(line, len, i, "\"\"\"") || syn_match_at(line, len, i, "'''"))) {
-            const char *term = line[i] == '"' ? "\"\"\"" : "'''";
-            unsigned which = line[i] == '"' ? 1u : 2u;
+            (syn_match_at(s, end, i, "\"\"\"") || syn_match_at(s, end, i, "'''"))) {
+            const char *term = s[i] == '"' ? "\"\"\"" : "'''";
+            unsigned which = s[i] == '"' ? 1u : 2u;
             size_t j = i + 3;
             int closed = 0;
-            while (j < len) {
-                if (j + 3 <= len && memcmp(line + j, term, 3) == 0) {
+            while (j < end) {
+                if (j + 3 <= end && memcmp(s + j, term, 3) == 0) {
                     j += 3;
                     closed = 1;
                     break;
                 }
-                if (line[j] == '\\' && j + 1 < len) {
+                if (s[j] == '\\' && j + 1 < end) {
                     j += 2;
                     continue;
                 }
                 j++;
             }
-            if (!closed) j = len;
+            if (!closed) j = end;
             if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
             i = j;
-            if (!closed) st.triple = which;
+            if (!closed) st->triple = which;
             continue;
         }
         /* Strings. */
-        if (line[i] == '"' || line[i] == '\'' ||
-            ((def->flags & SYN_F_BACKTICK) && line[i] == '`')) {
-            char q = line[i];
-            int multi = (q == '`' && (def->flags & SYN_F_BACKTICK));
-            size_t j = i + 1;
-            int closed = 0;
-            while (j < len) {
-                if (line[j] == '\\' && j + 1 < len) {
-                    j += 2;
-                    continue;
+        if (s[i] == '"' || s[i] == '\'' ||
+            ((def->flags & (SYN_F_BACKTICK | SYN_F_TEMPLATE)) && s[i] == '`')) {
+            char q = s[i];
+            if (q == '`' && (def->flags & SYN_F_TEMPLATE)) {
+                /* A template literal (possibly nested inside an outer
+                 * template's `${...}` expression). */
+                if (st->template_depth > 0) {
+                    if (st->template_stack_n < 4)
+                        st->template_stack[st->template_stack_n++] = st->template_depth;
+                    st->template_depth = 0;
                 }
-                if (line[j] == q) {
-                    j++;
-                    closed = 1;
-                    break;
+                if (syn_push(out, i, 1, YAMD_SYNTAX_STRING) != 0) return -1;
+                i++;
+                {
+                    size_t pos = i;
+                    if (syn_scan_template_body(s, end, &pos, st, out) != 0) return -1;
+                    i = pos;
                 }
-                j++;
+                continue;
             }
-            if (!closed) j = len;
-            if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
-            i = j;
-            if (!closed && multi) st.quote = (unsigned char)q;
-            continue;
+            {
+                int multi = (q == '`' && (def->flags & SYN_F_BACKTICK));
+                size_t j = i + 1;
+                int closed = 0;
+                while (j < end) {
+                    if (s[j] == '\\' && j + 1 < end) {
+                        j += 2;
+                        continue;
+                    }
+                    if (s[j] == q) {
+                        j++;
+                        closed = 1;
+                        break;
+                    }
+                    j++;
+                }
+                if (!closed) j = end;
+                if (syn_push(out, i, j - i, YAMD_SYNTAX_STRING) != 0) return -1;
+                i = j;
+                if (!closed && multi) st->quote = (unsigned char)q;
+                continue;
+            }
         }
         /* CSS hex colours. */
         if (def->flags & SYN_F_PROP_COLON) {
-            if (line[i] == '#' && i + 1 < len) {
+            if (s[i] == '#' && i + 1 < end) {
                 size_t j = i + 1;
-                while (j < len && ((line[j] >= '0' && line[j] <= '9') ||
-                                   (line[j] >= 'a' && line[j] <= 'f') ||
-                                   (line[j] >= 'A' && line[j] <= 'F')))
+                while (j < end && ((s[j] >= '0' && s[j] <= '9') ||
+                                   (s[j] >= 'a' && s[j] <= 'f') ||
+                                   (s[j] >= 'A' && s[j] <= 'F')))
                     j++;
                 if (j > i + 1) {
                     if (syn_push(out, i, j - i, YAMD_SYNTAX_NUMBER) != 0) return -1;
@@ -1422,22 +1587,22 @@ int yamd_syntax_scan_line(const yamd_syntax_definition *def, const char *line, s
             }
         }
         /* Numbers. */
-        if ((line[i] >= '0' && line[i] <= '9') ||
-            (line[i] == '.' && i + 1 < len && line[i + 1] >= '0' && line[i + 1] <= '9')) {
-            size_t n = syn_consume_number(line, len, i);
+        if ((s[i] >= '0' && s[i] <= '9') ||
+            (s[i] == '.' && i + 1 < end && s[i + 1] >= '0' && s[i + 1] <= '9')) {
+            size_t n = syn_consume_number(s, end, i);
             if (n == 0) n = 1;
             if (syn_push(out, i, n, YAMD_SYNTAX_NUMBER) != 0) return -1;
             i += n;
             continue;
         }
         /* Identifiers / words. */
-        if (syn_is_ident_start((unsigned char)line[i], def->flags)) {
+        if (syn_is_ident_start((unsigned char)s[i], def->flags)) {
             size_t j = i + 1;
             yamd_syntax_kind kind = YAMD_SYNTAX_TEXT;
             size_t wlen;
             const char *word;
-            while (j < len && syn_is_ident_char((unsigned char)line[j])) j++;
-            word = line + i;
+            while (j < end && syn_is_ident_char((unsigned char)s[j])) j++;
+            word = s + i;
             wlen = j - i;
             {
                 int ci = (def->flags & SYN_F_CI) != 0;
@@ -1450,8 +1615,8 @@ int yamd_syntax_scan_line(const yamd_syntax_definition *def, const char *line, s
                     kind = YAMD_SYNTAX_TYPE;
                 else if (def->flags & SYN_F_PROP_COLON) {
                     size_t k = j;
-                    while (k < len && (line[k] == ' ' || line[k] == '\t')) k++;
-                    if (k < len && line[k] == ':' && !(k + 1 < len && line[k + 1] == ':'))
+                    while (k < end && (s[k] == ' ' || s[k] == '\t')) k++;
+                    if (k < end && s[k] == ':' && !(k + 1 < end && s[k + 1] == ':'))
                         kind = YAMD_SYNTAX_TYPE;
                 }
             }
@@ -1459,27 +1624,38 @@ int yamd_syntax_scan_line(const yamd_syntax_definition *def, const char *line, s
             i = j;
             continue;
         }
-        /* Brackets maintain the nesting depth used by incremental stopping. */
-        if (line[i] == '{' || line[i] == '[' || line[i] == '(') {
-            st.depth++;
-        } else if (line[i] == '}' || line[i] == ']' || line[i] == ')') {
-            if (st.depth > 0) st.depth--;
+        /* Brackets maintain the nesting depth used by incremental stopping;
+         * inside a `${...}` interpolation a `{` deepens the expression and a
+         * `}` that closes the interpolation returns to template text. */
+        if (s[i] == '{' || s[i] == '[' || s[i] == '(') {
+            st->depth++;
+            if (s[i] == '{' && st->template_depth > 0) st->template_depth++;
+        } else if (s[i] == '}' || s[i] == ']' || s[i] == ')') {
+            if (s[i] == '}' && st->template_depth > 0) {
+                st->template_depth--;
+                if (st->template_depth == 0) {
+                    if (syn_push(out, i, 1, YAMD_SYNTAX_TEXT) != 0) return -1;
+                    i++;
+                    continue;
+                }
+            }
+            if (st->depth > 0) st->depth--;
         }
         {
             size_t j = i + 1;
             /* Merge runs of punctuation/space into one plain span. */
-            while (j < len) {
-                unsigned char c = (unsigned char)line[j];
-                if (syn_line_comment_at(def, line, len, j) ||
-                    syn_block_start_at(def, line, len, j) ||
-                    syn_match_at(line, len, j, "\"\"\"") || syn_match_at(line, len, j, "'''"))
+            while (j < end) {
+                unsigned char c = (unsigned char)s[j];
+                if (syn_line_comment_at(def, s, end, j) ||
+                    syn_block_start_at(def, s, end, j) ||
+                    syn_match_at(s, end, j, "\"\"\"") || syn_match_at(s, end, j, "'''"))
                     break;
-                if (c == '"' || c == '\'' || ((def->flags & SYN_F_BACKTICK) && c == '`'))
+                if (c == '"' || c == '\'' || ((def->flags & (SYN_F_BACKTICK | SYN_F_TEMPLATE)) && c == '`'))
                     break;
-                if ((def->flags & SYN_F_PROP_COLON) && c == '#' && j + 1 < len &&
-                    ((line[j + 1] >= '0' && line[j + 1] <= '9') ||
-                     (line[j + 1] >= 'a' && line[j + 1] <= 'f') ||
-                     (line[j + 1] >= 'A' && line[j + 1] <= 'F')))
+                if ((def->flags & SYN_F_PROP_COLON) && c == '#' && j + 1 < end &&
+                    ((s[j + 1] >= '0' && s[j + 1] <= '9') ||
+                     (s[j + 1] >= 'a' && s[j + 1] <= 'f') ||
+                     (s[j + 1] >= 'A' && s[j + 1] <= 'F')))
                     break;
                 if ((c >= '0' && c <= '9') || syn_is_ident_start(c, def->flags)) break;
                 if (c == '{' || c == '[' || c == '(' || c == '}' || c == ']' || c == ')') break;
@@ -1489,8 +1665,35 @@ int yamd_syntax_scan_line(const yamd_syntax_definition *def, const char *line, s
             i = j;
         }
     }
-    *state = st;
     return 0;
+}
+
+int yamd_syntax_scan_line(const yamd_syntax_definition *def, const char *line, size_t len,
+                          yamd_syntax_state *state, yamd_syntax_tokens *out) {
+    yamd_syntax_state st;
+
+    if (!out) return -1;
+    out->count = 0;
+    if (!def || !state) return 0;
+    if (!line) len = 0;
+    st = *state;
+    if (len == 0) return 0;
+
+    if (def->flags & SYN_F_MARKUP) {
+        int rc = syn_scan_markup_line(def, line, len, &st, out);
+        *state = st;
+        return rc;
+    }
+    if (def->flags & SYN_F_MARKDOWN) {
+        int rc = syn_scan_markdown(line, len, &st, out, 1);
+        *state = st;
+        return rc;
+    }
+    {
+        int rc = syn_scan_code(def, line, 0, len, &st, out);
+        *state = st;
+        return rc;
+    }
 }
 
 int yamd_syntax_highlight(const yamd_syntax_definition *def, const char *text, size_t len,
@@ -1558,9 +1761,15 @@ struct yamd_syntax_session {
 };
 
 static int syn_state_equal(const yamd_syntax_state *a, const yamd_syntax_state *b) {
-    return a->block_comment == b->block_comment && a->triple == b->triple &&
-           a->quote == b->quote && a->in_tag == b->in_tag && a->tag_name == b->tag_name &&
-           a->depth == b->depth;
+    int i;
+    if (a->block_comment != b->block_comment || a->triple != b->triple ||
+        a->quote != b->quote || a->in_tag != b->in_tag || a->tag_name != b->tag_name ||
+        a->depth != b->depth || a->embed != b->embed || a->tag_embed != b->tag_embed ||
+        a->template_depth != b->template_depth || a->template_stack_n != b->template_stack_n)
+        return 0;
+    for (i = 0; i < (int)a->template_stack_n; i++)
+        if (a->template_stack[i] != b->template_stack[i]) return 0;
+    return 1;
 }
 
 static void syn_session_free_lines(yamd_syntax_session *s) {

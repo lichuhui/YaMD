@@ -2959,3 +2959,19 @@ sanitizer + 两个 bench 任务）：
 - **换行必须切语法 span 且保持源码偏移**：续行若沿用整行 span 或把 src_start 当行内偏移，高亮与光标映射都会错；测试用 `def f():` 在窄列宽下验证 keyword 跨行保留与行间 src 连续。
 - **空白文档插入要替换空白**：空文档与仅含空白的文档都要整篇替换，否则新块插在空白前；测试补了 `"  \n"` 用例。
 - **变异等价要处理**：选中补全后的抑制只在重新聚焦语言输入框时清除（点击建议后焦点已离开输入框）；先前还写过“输入时清除”分支，但它与聚焦清除在测试路径下等价，属于不可测的冗余代码，已删除。
+
+## 第一百零八轮：更深词法高亮与主题文件代码配色（TC-CODE-013/014）
+
+- [x] 1. `core/syntax`：块注释嵌套（rust/swift/kotlin/scala/haskell/ocaml/fsharp/nim/scheme，用户语法 `nested_comment`）；JS/TS/Vue/Svelte 模板字符串 `${...}` 插值按代码扫描（跨行、嵌套花括号与嵌套模板，用户语法 `template`）；HTML `<script>`/`<style>` 内嵌内容分别按 JS/CSS 定义跨行着色（大小写不敏感闭合标签、行内闭合、自闭合不嵌入）。
+- [x] 2. `service/theme`：主题 CSS 子集解析器（注释、规则、`:root` 自定义属性、`var()`、hex/rgb/rgba/hsl/hsla/颜色名）把 `.cm-keyword`/`.cm-comment`/`.cm-string`/`.cm-number`/`.cm-atom`/`.cm-type`/`.md-fences` 等代码选择器映射到代码令牌；`yamd_theme_load_cascade` 按 `<name>.css` → `base.user.css` → `<name>.user.css` 叠加；`yamd_theme_dir_from_config` 派生 `<配置目录>/themes`。
+- [x] 3. `shell/doc_view`、`shell/app`：视图记录主题目录/主题名并缓存叠加结果（同主题且未标脏时每帧调用不重读文件）；`app_apply_display_settings` 计算主题目录、浅色默认 `github`/深色默认 `night`，启动、保存与深色切换后加载主题文件。
+- [x] 4. 测试：新增 TC-CODE-013（157 断言，更深词法核心与视图着色）与 TC-CODE-014（79 断言，CSS 解析/颜色/变量/选择器/级联顺序/启动与深色切换应用）；`mutate86.py` 57/57 全部捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 285 例 / 20730 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百零八轮）
+
+- **模板 `}` 归属要同时看 `quote` 与花括号深度**：`${` 之后 `quote` 仍为反引号但处于插值代码态，结束标记只在深度回到 0 时才把 `}` 作为标点输出并回到模板文本；嵌套模板关闭时必须保留外层 `quote`、恢复保存的插值深度，否则外层 `}` 会被当作模板文本，整行状态错位。
+- **状态比较必须覆盖所有新增字段**：嵌套模板栈不参与 `syn_state_equal` 时，编辑把一行从“内层模板中”改回普通模板文本后，因为 `quote`/`template_depth` 相同会提前停止重扫，下一行沿用旧 token；测试用嵌套→外层关闭的差异让该变异变红。
+- **跨行 `<script>` 的 `embed` 判定要区分“找到闭合标签”与“行尾没找到”**：初版在扫描到行尾时也执行清除，导致内嵌只在开始标签同一行生效，后续行退回标记文本；条件必须是真正找到 `</script` 才复位。
+- **主题文件只做代码配色子集**：不是 CSS 引擎；选择器取最后一个复合选择器并忽略其他类，`@media` 整块跳过且不能吞掉后续规则（测试在 `@media` 后放一条普通规则）；`theme_dirty` 避免 shell 每帧 `set_theme` 重复读盘，同时让保存偏好与深浅色切换能重载。
+- **`strstr` 断言词要在全文中唯一**：`still */` 同时出现在前面的测试行导致嵌套注释变异假绿，改为 `still */ let` 才让“继续行不识别嵌套”的变异被捕获。

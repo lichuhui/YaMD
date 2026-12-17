@@ -157,6 +157,7 @@ add_library(yamd_core STATIC
     src/service/image_svg.c
     src/service/image_webp.c
     src/service/settings.c
+    src/service/theme.c
 )
 target_include_directories(yamd_core PUBLIC src)
 yamd_set_warnings(yamd_core)
