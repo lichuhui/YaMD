@@ -185,6 +185,8 @@ void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind);
  * layout index (the parse too for strict mode) when the value changes. */
 void yamd_doc_view_set_font_size(yamd_doc_view *view, double size);
 void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on);
+void yamd_doc_view_set_code_line_numbers(yamd_doc_view *view, int on);
+void yamd_doc_view_set_code_wrap(yamd_doc_view *view, int on);
 void yamd_doc_view_set_markdown_strict(yamd_doc_view *view, int on);
 
 /* Image loading (service/image.h). The document's directory is picked up from

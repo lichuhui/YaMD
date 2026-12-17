@@ -287,6 +287,18 @@ static void pref_page(yamd_app *app, yamd_ui *ui, int page) {
     pref_frame_n(app, ui, 2);
 }
 
+/* Replaces the text of an input field with `text`. */
+static void pref_replace(yamd_app *app, yamd_ui *ui, const char *id_str, const char *text) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    pref_click(app, ui, id_str);
+    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_CTRL);
+    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_CTRL);
+    pref_frame(app, ui);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    cui_input_text(ctx, text);
+    pref_frame_n(app, ui, 2);
+}
+
 /* Types a number into a cui_number_ex field and commits it with Enter. */
 static void pref_set_number(yamd_app *app, yamd_ui *ui, const char *id_str, const char *text) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -321,6 +333,10 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_LF);
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
+    YAMD_CHECK_INT(s.code_line_numbers, 1);
+    YAMD_CHECK_INT(s.code_wrap, 0);
+    YAMD_CHECK_STR(s.code_default_language, "");
+    YAMD_CHECK_STR(s.code_last_language, "");
 
     snprintf(text, sizeof text,
              "{\n"
@@ -330,7 +346,11 @@ static void case_pref_settings_file(void) {
              "  \"show_status_bar\": false,\n"
              "  \"default_eol\": \"crlf\",\n"
              "  \"code_highlight\": false,\n"
-             "  \"markdown_strict\": true\n"
+             "  \"markdown_strict\": true,\n"
+             "  \"code_line_numbers\": false,\n"
+             "  \"code_wrap\": true,\n"
+             "  \"code_default_language\": \" python \",\n"
+             "  \"code_last_language\": \"rust\"\n"
              "}\n");
     YAMD_CHECK_INT(settings_write_text(cfg, text), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
@@ -341,6 +361,10 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
+    YAMD_CHECK_INT(s.code_line_numbers, 0);
+    YAMD_CHECK_INT(s.code_wrap, 1);
+    YAMD_CHECK_STR(s.code_default_language, "python");
+    YAMD_CHECK_STR(s.code_last_language, "rust");
 
     /* Save writes every new key; a fresh load reads the same values. */
     YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
@@ -353,6 +377,10 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(s.code_highlight, 0);
     YAMD_CHECK_INT(s.markdown_strict, 1);
+    YAMD_CHECK_INT(s.code_line_numbers, 0);
+    YAMD_CHECK_INT(s.code_wrap, 1);
+    YAMD_CHECK_STR(s.code_default_language, "python");
+    YAMD_CHECK_STR(s.code_last_language, "rust");
 
     YAMD_CHECK_INT(settings_write_text(cfg, "{ \"default_eol\": \"cr\" }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
@@ -371,6 +399,20 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(settings_write_text(cfg, "{ \"font_size\": 4 }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.font_size, YAMD_FONT_SIZE_DEFAULT);
+
+    /* Invalid code language tokens are ignored (defaults kept) without
+     * rejecting the file; whitespace is trimmed. */
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"code_default_language\": \"bad`lang\", "
+                            "\"code_last_language\": \"bad\\nlang\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.code_default_language, "");
+    YAMD_CHECK_STR(s.code_last_language, "");
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"code_default_language\": \"  js  \" }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.code_default_language, "js");
 
     yamd_test_temp_cleanup(dir);
 }
@@ -549,6 +591,9 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK(pref_rect(ui, "default-eol").w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_MARKDOWN);
     YAMD_CHECK(pref_rect_xor(ui, "Highlight code blocks", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Code line numbers", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Wrap code blocks", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "code-default-language").w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Strict mode", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_FILES);
     YAMD_CHECK(pref_rect(ui, "autosave-interval").w > 0.0f);
@@ -606,7 +651,14 @@ static void case_pref_dialog_pages(void) {
     pref_page(&app, ui, YAMD_PREF_PAGE_MARKDOWN);
     YAMD_CHECK(app.shell.preferences_code_highlight);
     YAMD_CHECK_FALSE(app.shell.preferences_markdown_strict);
+    YAMD_CHECK(app.shell.preferences_code_line_numbers);
+    YAMD_CHECK_FALSE(app.shell.preferences_code_wrap);
+    YAMD_CHECK_STR(app.shell.preferences_code_default_language, "");
     pref_click_xor(&app, ui, "Highlight code blocks", 0x5D17C002u);
+    pref_click_xor(&app, ui, "Code line numbers", 0x5D17C002u);
+    pref_click_xor(&app, ui, "Wrap code blocks", 0x5D17C002u);
+    pref_replace(&app, ui, "code-default-language", "python");
+    YAMD_CHECK_STR(app.shell.preferences_code_default_language, "python");
     pref_click_xor(&app, ui, "Strict mode", 0x5D17C002u);
     pref_page(&app, ui, YAMD_PREF_PAGE_FILES);
     YAMD_CHECK(app.shell.preferences_autosave_interval == 300.0);
@@ -623,11 +675,16 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_INT(app.settings.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(app.settings.code_highlight, 0);
     YAMD_CHECK_INT(app.settings.markdown_strict, 1);
+    YAMD_CHECK_INT(app.settings.code_line_numbers, 0);
+    YAMD_CHECK_INT(app.settings.code_wrap, 1);
+    YAMD_CHECK_STR(app.settings.code_default_language, "python");
     YAMD_CHECK_INT(app.settings.auto_save_interval, 60);
     YAMD_CHECK_INT(app.shell.dark, 1);
     YAMD_CHECK_INT(app.shell.view.theme.kind, YAMD_THEME_DARK);
     YAMD_CHECK_INT((int)app.shell.view.layout.font_size, 20);
     YAMD_CHECK_INT(app.shell.view.layout.highlight_code, 0);
+    YAMD_CHECK_INT(app.shell.view.layout.code_line_numbers, 0);
+    YAMD_CHECK_INT(app.shell.view.layout.code_wrap, 1);
     YAMD_CHECK_INT(app.shell.view.md_strict, 1);
     YAMD_CHECK_INT(app.shell.show_status_bar, 0);
     /* The old 300 s timer was dropped and re-armed for 60 s. */
@@ -647,6 +704,9 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_INT(loaded.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(loaded.code_highlight, 0);
     YAMD_CHECK_INT(loaded.markdown_strict, 1);
+    YAMD_CHECK_INT(loaded.code_line_numbers, 0);
+    YAMD_CHECK_INT(loaded.code_wrap, 1);
+    YAMD_CHECK_STR(loaded.code_default_language, "python");
     YAMD_CHECK_INT(loaded.auto_save_interval, 60);
 
     /* View > Dark mode flips the live theme and writes dark_mode to disk. */
@@ -656,9 +716,14 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
     YAMD_CHECK_INT(loaded.dark_mode, 0);
 
-    /* New tabs follow the saved default line ending. */
+    /* New tabs follow the saved default line ending, and Ctrl+Shift+K's
+     * command uses the saved default code language. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_NEW_TAB), 1);
     YAMD_CHECK_INT(app.doc.eol, YAMD_EOL_CRLF);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_CODE_BLOCK), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```python\r\n\r\n```\r\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
 
     /* Esc discards edits and closes; the saved values stay. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
@@ -703,6 +768,13 @@ static void case_pref_dialog_pages(void) {
     pref_frame_n(&app, ui, 1);
     YAMD_CHECK_STR(app.message, "Autosave interval must be between 0 and 86400 seconds");
     YAMD_CHECK_INT(app.settings.auto_save_interval, 60);
+    app.shell.preferences_autosave_interval = 60.0;
+    snprintf(app.shell.preferences_code_default_language,
+             sizeof app.shell.preferences_code_default_language, "bad`lang");
+    app.shell.preferences_save_pending = 1;
+    pref_frame_n(&app, ui, 1);
+    YAMD_CHECK_STR(app.message, "Invalid default code language");
+    YAMD_CHECK_STR(app.settings.code_default_language, "python");
 
     /* Strict mode is what the view parsed with: front matter is disabled, so
      * the leading `---` is a thematic break, not a front-matter block.

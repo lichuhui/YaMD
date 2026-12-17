@@ -939,6 +939,28 @@ void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on) {
     view->have_index = 0;
 }
 
+void yamd_doc_view_set_code_line_numbers(yamd_doc_view *view, int on) {
+    if (!view) return;
+    on = on ? 1 : 0;
+    if (view->layout.code_line_numbers == on) return;
+    view->layout.code_line_numbers = on;
+    /* The gutter changes every code row's width and the index's heights. */
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
+}
+
+void yamd_doc_view_set_code_wrap(yamd_doc_view *view, int on) {
+    if (!view) return;
+    on = on ? 1 : 0;
+    if (view->layout.code_wrap == on) return;
+    view->layout.code_wrap = on;
+    /* Wrapping splits source lines into more visual rows. */
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
+}
+
 void yamd_doc_view_set_markdown_strict(yamd_doc_view *view, int on) {
     if (!view) return;
     on = on ? 1 : 0;

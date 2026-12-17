@@ -1877,6 +1877,487 @@ static void case_code_block_controls(void) {
     yamd_test_temp_cleanup(tmp);
 }
 
+/* Layouts a fenced code block with the given code presentation options. */
+static yamd_box *code_layout_opts(const char *markdown, int highlight, int numbers, int wrap,
+                                  double width) {
+    yamd_md_options md_options;
+    yamd_layout_options options;
+    yamd_md_document *md;
+    yamd_box *box;
+    yamd_md_options_typora(&md_options);
+    md = yamd_md_parse(markdown, strlen(markdown), &md_options);
+    if (!md) return NULL;
+    yamd_layout_options_init(&options);
+    options.width = width;
+    options.highlight_code = highlight;
+    options.code_line_numbers = numbers;
+    options.code_wrap = wrap;
+    box = yamd_layout_document(md, &options);
+    yamd_md_free(md);
+    return box;
+}
+
+/* The gutter number run of a code row, or NULL when the row has none. */
+static const yamd_box *code_row_label(const yamd_box *line) {
+    const yamd_box *c = line ? line->first_child : NULL;
+    if (c && c->type == YAMD_BOX_RUN && c->src_start == 0 && c->src_end == 0 && c->text &&
+        c->text[0] >= '0' && c->text[0] <= '9')
+        return c;
+    return NULL;
+}
+
+/* The first source run of a code row (skipping the gutter label). */
+static const yamd_box *code_row_source(const yamd_box *line) {
+    const yamd_box *c = line ? line->first_child : NULL;
+    if (c && c->type == YAMD_BOX_RUN && c->src_start == 0 && c->src_end == 0 && c->text &&
+        c->text[0] >= '0' && c->text[0] <= '9')
+        c = c->next;
+    return c;
+}
+
+/* Concatenated source run text of one code row, skipping its label. */
+static void code_row_text(const yamd_box *line, char *out, size_t cap) {
+    const yamd_box *c = line ? line->first_child : NULL;
+    size_t n = 0;
+    if (c && c->type == YAMD_BOX_RUN && c->src_start == 0 && c->src_end == 0 && c->text &&
+        c->text[0] >= '0' && c->text[0] <= '9')
+        c = c->next;
+    if (cap) out[0] = '\0';
+    for (; c; c = c->next) {
+        size_t len;
+        if (c->type != YAMD_BOX_RUN || !c->text) continue;
+        len = strlen(c->text);
+        if (n + len + 1 > cap) break;
+        memcpy(out + n, c->text, len);
+        n += len;
+        out[n] = '\0';
+    }
+}
+
+/* TC-CODE-010: Ctrl+Shift+K inserts an empty fenced code block at the caret
+ * (FR-CODE-001): a blank document or blank paragraph is replaced, other blocks
+ * get blank-line separation, an existing fenced block refuses nesting, and the
+ * info string is trimmed/validated. The Format menu command and Ctrl+Shift+K
+ * use the configured default language, falling back to the last language used
+ * in a block; a read-only document refuses the command. */
+static void case_code_insert_default_language(void) {
+    char dir[512], cfg[600];
+    yamd_doc doc;
+    yamd_settings st, loaded;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+
+    /* Core insertion: placement, separator lines, caret on the empty line,
+     * language trimming and validation, refusal inside an existing fence. */
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "```\n\n```\n");
+    YAMD_CHECK_INT((int)doc.caret, 4);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "");
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, " python "), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "```python\n\n```\n");
+    YAMD_CHECK_INT((int)doc.caret, 10);
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "hello\n", 6));
+    doc.caret = doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, "bad`lang"), 0);
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, "bad\nlang"), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello\n");
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello\n\n```\n\n```\n");
+    YAMD_CHECK_INT((int)doc.caret, 11);
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, "rust"), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello\n\n```\n\n```\n");
+    yamd_doc_free(&doc);
+
+    /* A whitespace-only document is blank: the new block replaces it. */
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, "  \n", 3));
+    doc.caret = doc.anchor = 1;
+    YAMD_CHECK_INT(yamd_edit_insert_code_block(&doc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "```\n\n```\n");
+    YAMD_CHECK_INT((int)doc.caret, 4);
+    yamd_doc_free(&doc);
+
+    /* Settings defaults and round trip for the code block preferences. */
+    yamd_settings_defaults(&st);
+    YAMD_CHECK_INT(st.code_line_numbers, 1);
+    YAMD_CHECK_INT(st.code_wrap, 0);
+    YAMD_CHECK_STR(st.code_default_language, "");
+    YAMD_CHECK_STR(st.code_last_language, "");
+    st.code_line_numbers = 0;
+    st.code_wrap = 1;
+    snprintf(st.code_default_language, sizeof st.code_default_language, "python");
+    snprintf(st.code_last_language, sizeof st.code_last_language, "rust");
+    YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.code_line_numbers, 0);
+    YAMD_CHECK_INT(loaded.code_wrap, 1);
+    YAMD_CHECK_STR(loaded.code_default_language, "python");
+    YAMD_CHECK_STR(loaded.code_last_language, "rust");
+
+    /* App command: default language wins, otherwise the last language. */
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/app-config.jsonc", dir);
+    code_frames(&app, ui, 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_CODE_BLOCK), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```\n\n```\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    snprintf(app.settings.code_last_language, sizeof app.settings.code_last_language, "rust");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_CODE_BLOCK), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```rust\n\n```\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    snprintf(app.settings.code_default_language, sizeof app.settings.code_default_language,
+             "json");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_CODE_BLOCK), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```json\n\n```\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    app.doc.caret = app.doc.anchor = 0;
+    code_frames(&app, ui, 2);
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_input_key(ctx, CUI_KEY_K, true, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+        cui_input_key(ctx, CUI_KEY_K, false, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        cmd = yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_CODE_BLOCK);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+        cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+        code_frames(&app, ui, 1);
+    }
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```json\n\n```\n");
+
+    /* Read-only refuses the syntax command. */
+    app.doc.readonly_user = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_CODE_BLOCK), 0);
+    YAMD_CHECK_STR(app.message, "Read-only mode: this command is unavailable");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```json\n\n```\n");
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* A completion row inside the code-suggestions overlay. */
+static cui_rect code_suggest_rect(yamd_ui *ui, const char *name) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    char key[96];
+    cui_rect r;
+    snprintf(key, sizeof key, "###code-suggest-%s", name);
+    cui_push_id(ctx, "code-suggestions");
+    r = cui_get_rect(ctx, cui_make_id(ctx, key));
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* TC-CODE-011: language completion (FR-CODE-001/007). When the language field
+ * is focused and non-empty, case-insensitive prefix matches from the known
+ * language names appear under it; clicking one rewrites the fence and records
+ * it as the last language (persisted in config.jsonc). Unmatched or empty text
+ * shows no list; an unfocused field shows no list. */
+static void case_code_language_completion(void) {
+    const char *md = "```js\nx\n```\n";
+    char tmp[512], cfg[600];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect in, py;
+    yamd_settings loaded;
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, md, strlen(md)));
+    app.doc.caret = app.doc.anchor = 6; /* inside the js block, on `x` */
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.code_ui_editing, 1);
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 0);
+
+    in = code_ctrl_rect(ui, "code-language-input");
+    YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
+    code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
+    YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    cui_input_text(yamd_ui_ctx(ui), "py");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "py");
+    YAMD_CHECK_INT((int)app.doc.caret, 6); /* editing the field keeps the caret */
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 1);
+    YAMD_CHECK(app.shell.code_suggest_count >= 1);
+    py = code_suggest_rect(ui, "python");
+    YAMD_CHECK(py.w > 0.0f && py.h > 0.0f);
+    /* The exact spelling typed is not offered as a completion of itself. */
+    YAMD_CHECK(code_suggest_rect(ui, "py").w == 0.0f);
+
+    /* Clicking the completion applies that language in one edit, records it
+     * as the last language and persists it. */
+    code_click_at(&app, ui, py.x + py.w * 0.5f, py.y + py.h * 0.5f);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```python\nx\n```\n");
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "python");
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 0);
+    YAMD_CHECK_STR(app.settings.code_last_language, "python");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.code_last_language, "python");
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```py\nx\n```\n");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.code_ui_editing, 1);
+
+    /* Unmatched text hides the list. */
+    in = code_ctrl_rect(ui, "code-language-input");
+    YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
+    code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
+    YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    cui_input_text(yamd_ui_ctx(ui), "zzz");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "zzz");
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 0);
+
+    /* A case-insensitive prefix still offers the canonical spelling. */
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    cui_input_text(yamd_ui_ctx(ui), "Py");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "Py");
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 1);
+    py = code_suggest_rect(ui, "python");
+    YAMD_CHECK(py.w > 0.0f && py.h > 0.0f);
+
+    /* Clearing the field hides the list. */
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_BACKSPACE, 0);
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.code_ui_lang, "");
+    YAMD_CHECK_INT(app.shell.code_suggest_count, 0);
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(tmp);
+}
+
+/* TC-CODE-012: code block presentation options (FR-CODE-003/004): line
+ * numbers can be turned off (no gutter label, code starts at the inset) and
+ * long lines can wrap at the column edge into continuation rows that share the
+ * source line's syntax spans; wrapping and numbers off compose. The window
+ * loads both switches from config.jsonc and applies them to the reading view. */
+static void case_code_layout_options(void) {
+    char dir[512], cfg[600], view_md[300];
+    const char *long_code =
+        "```\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\n";
+    const char *py_code = "```python\ndef f():\n```\n";
+    yamd_box *column;
+    const yamd_box *block, *line, *run, *first, *second;
+    char row[64];
+    yamd_settings st;
+    yamd_app app;
+    yamd_ui *ui;
+    const yamd_box *vblock;
+
+    /* Numbers off: two rows, no label, code text starts at the 8 pt inset. */
+    column = code_layout_opts("```\naa\ncccc\n```\n", 0, 0, 0, 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = code_nth(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 2);
+            YAMD_CHECK_NEAR(block->h, 51.2, 0.001);
+            YAMD_CHECK_NEAR(block->w, 8.0 + 38.4, 0.001);
+            first = code_nth(block, 0);
+            second = code_nth(block, 1);
+            YAMD_CHECK(code_row_label(first) == NULL);
+            YAMD_CHECK(code_row_label(second) == NULL);
+            run = code_row_source(first);
+            YAMD_CHECK(run != NULL);
+            if (run) {
+                YAMD_CHECK_NEAR(run->x, 8.0, 0.001);
+                YAMD_CHECK_NEAR(run->w, 19.2, 0.001);
+            }
+            YAMD_CHECK_NEAR(first->w, 8.0 + 19.2, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* Wrap on, numbers on, width 100: 40 chars wrap at 6 per row (62.4 pt of
+     * room), giving 7 rows; only the first carries the number. */
+    column = code_layout_opts(long_code, 0, 1, 1, 100.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = code_nth(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 7);
+            YAMD_CHECK_NEAR(block->h, 7 * 25.6, 0.001);
+            YAMD_CHECK_NEAR(block->w, 29.6 + 6 * 9.6, 0.001);
+            YAMD_CHECK(block->w <= 100.0);
+            first = code_nth(block, 0);
+            YAMD_CHECK(code_row_label(first) != NULL);
+            run = code_row_source(first);
+            YAMD_CHECK(run != NULL);
+            if (run) {
+                YAMD_CHECK_NEAR(run->x, 29.6, 0.001);
+                YAMD_CHECK_NEAR(run->w, 57.6, 0.001);
+                YAMD_CHECK_INT((int)(run->src_end - run->src_start), 6);
+            }
+            line = code_nth(block, 1);
+            YAMD_CHECK(code_row_label(line) == NULL);
+            second = code_row_source(line);
+            YAMD_CHECK(second != NULL);
+            if (second && run) {
+                YAMD_CHECK_NEAR(second->x, 29.6, 0.001);
+                YAMD_CHECK_NEAR(second->w, 57.6, 0.001);
+                YAMD_CHECK_INT((int)(second->src_start - run->src_start), 6);
+            }
+            line = code_nth(block, 6);
+            second = code_row_source(line);
+            YAMD_CHECK(second != NULL);
+            if (second) {
+                YAMD_CHECK_NEAR(second->w, 38.4, 0.001);
+                YAMD_CHECK_INT((int)(second->src_end - second->src_start), 4);
+            }
+        }
+        yamd_box_free(column);
+    }
+
+    /* Wrap with numbers off: room is 84 pt, 8 chars per row, 5 rows. */
+    column = code_layout_opts(long_code, 0, 0, 1, 100.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = code_nth(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 5);
+            YAMD_CHECK_NEAR(block->h, 5 * 25.6, 0.001);
+            YAMD_CHECK_NEAR(block->w, 8.0 + 8 * 9.6, 0.001);
+            first = code_nth(block, 0);
+            YAMD_CHECK(code_row_label(first) == NULL);
+            run = code_row_source(first);
+            YAMD_CHECK(run != NULL);
+            if (run) YAMD_CHECK_NEAR(run->x, 8.0, 0.001);
+        }
+        yamd_box_free(column);
+    }
+
+    /* Highlighted spans are sliced across the wrapped rows: "def f():" at 70
+     * points wraps 3 characters per row; the keyword `def` stays a keyword run
+     * and the source ranges of the rows stay contiguous. */
+    column = code_layout_opts(py_code, 1, 1, 1, 70.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = code_nth(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 3);
+            first = code_nth(block, 0);
+            second = code_nth(block, 1);
+            run = code_row_source(first);
+            YAMD_CHECK(run != NULL);
+            if (run) {
+                YAMD_CHECK_STR(run->text, "def");
+                YAMD_CHECK_INT(run->syntax, YAMD_SYNTAX_KEYWORD);
+            }
+            code_row_text(first, row, sizeof row);
+            YAMD_CHECK_STR(row, "def");
+            code_row_text(second, row, sizeof row);
+            YAMD_CHECK_STR(row, " f(");
+            if (run && second) {
+                const yamd_box *r2 = code_row_source(second);
+                YAMD_CHECK(r2 != NULL);
+                if (r2) YAMD_CHECK_INT((int)(r2->src_start - run->src_start), 3);
+            }
+            code_row_text(code_nth(block, 2), row, sizeof row);
+            YAMD_CHECK_STR(row, "):");
+        }
+        yamd_box_free(column);
+    }
+
+    /* Window: config switches load and apply to the reading view. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    yamd_settings_defaults(&st);
+    st.auto_save_interval = 0;
+    st.code_line_numbers = 0;
+    st.code_wrap = 1;
+    YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+        YAMD_CHECK_INT(app.shell.view.layout.code_line_numbers, 0);
+        YAMD_CHECK_INT(app.shell.view.layout.code_wrap, 1);
+        {
+            char big[220];
+            size_t bi;
+            for (bi = 0; bi < 200; bi++) big[bi] = 'c';
+            big[200] = '\0';
+            snprintf(view_md, sizeof view_md, "```\n%s\n```\n", big);
+        }
+        YAMD_CHECK(yamd_doc_set_text(&app.doc, view_md, strlen(view_md)));
+        code_frames(&app, ui, 2);
+        vblock = code_view_block(&app.shell.view);
+        YAMD_CHECK(vblock != NULL);
+        if (vblock) {
+            YAMD_CHECK(code_count_type(vblock, YAMD_BOX_LINE) >= 2);
+            first = code_nth(vblock, 0);
+            YAMD_CHECK(code_row_label(first) == NULL);
+        }
+        /* Live setters rebuild the index: numbers on adds the label, wrap off
+         * collapses the long line back to one row, wrap on splits it again. */
+        yamd_doc_view_set_code_line_numbers(&app.shell.view, 1);
+        code_frames(&app, ui, 2);
+        vblock = code_view_block(&app.shell.view);
+        YAMD_CHECK(vblock != NULL);
+        if (vblock) {
+            first = code_nth(vblock, 0);
+            YAMD_CHECK(code_row_label(first) != NULL);
+            YAMD_CHECK(code_count_type(vblock, YAMD_BOX_LINE) >= 2);
+        }
+        yamd_doc_view_set_code_wrap(&app.shell.view, 0);
+        code_frames(&app, ui, 2);
+        vblock = code_view_block(&app.shell.view);
+        YAMD_CHECK(vblock != NULL);
+        if (vblock) {
+            YAMD_CHECK_INT((long long)code_count_type(vblock, YAMD_BOX_LINE), 1);
+            first = code_nth(vblock, 0);
+            YAMD_CHECK(code_row_label(first) != NULL);
+        }
+        yamd_doc_view_set_code_wrap(&app.shell.view, 1);
+        code_frames(&app, ui, 2);
+        vblock = code_view_block(&app.shell.view);
+        YAMD_CHECK(vblock != NULL);
+        if (vblock) YAMD_CHECK(code_count_type(vblock, YAMD_BOX_LINE) >= 2);
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    }
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -1895,7 +2376,13 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-008", "待处理编辑：高亮任务未完成时编辑不从零重扫、同帧接管会话并着色", 5,
       case_code_pending_edit },
     { "TC-CODE-009", "代码块控件：语言输入框改写围栏信息串、语法补全外的非法值拒绝、移出收起为标签、复制代码与只读", 3,
-      case_code_block_controls }
+      case_code_block_controls },
+    { "TC-CODE-010", "Ctrl+Shift+K 插入空代码块：空白替换/段落分隔/围栏拒绝、默认语言与上次语言、配置持久化、快捷键与只读", 4,
+      case_code_insert_default_language },
+    { "TC-CODE-011", "语言补全：聚焦输入框按前缀列出语言（不区分大小写）、点击应用并记录上次语言、无匹配/空串/未聚焦隐藏", 4,
+      case_code_language_completion },
+    { "TC-CODE-012", "代码块行号与自动换行：行号关闭无槽位、换行按列宽拆行且只首行编号、语法着色跨行切片、配置加载应用到视图", 4,
+      case_code_layout_options }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

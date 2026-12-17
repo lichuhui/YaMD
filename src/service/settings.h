@@ -38,6 +38,9 @@ typedef enum yamd_upload_preset {
 #define YAMD_FONT_SIZE_DEFAULT 16
 /* Largest timed autosave interval in seconds (Files page); 0 turns it off. */
 #define YAMD_AUTOSAVE_MAX 86400
+/* Longest code-block language token (FR-CODE-007); the buffer holds 64 bytes
+ * including the terminator. */
+#define YAMD_CODE_LANGUAGE_MAX 63
 
 /* Default newline style for new documents (Editor page). The values match
  * yamd_eol in core/doc.h. */
@@ -83,6 +86,15 @@ typedef struct yamd_settings {
      * keeps GFM and disables the Typora dialect additions. */
     int code_highlight;
     int markdown_strict;
+    /* Markdown: code block line numbers (default on), soft wrapping of long
+     * code lines (default off), the default language for new fenced blocks and
+     * the last language chosen in a code block's language field (FR-CODE-003/
+     * 004/007). Empty strings mean "none"; a token has no control characters
+     * or backticks. */
+    int code_line_numbers;
+    int code_wrap;
+    char code_default_language[64];
+    char code_last_language[64];
     /* Image insertion (FR-IMG-002/008). Defaults: copy into an `assets`
      * folder beside the document, write a relative path, no `./` prefix, and
      * no upload command. `image_folder` is expanded on load like cache_dir;
@@ -103,6 +115,12 @@ typedef struct yamd_settings {
 /* Defaults: remote caching on, built-in cache directory, autosave every 300
  * seconds. */
 void yamd_settings_defaults(yamd_settings *settings);
+
+/* Trims surrounding spaces/tabs of a code-block language token into `out`
+ * (cap includes the terminator), rejecting control characters and backticks.
+ * An empty token is valid (means no language). Returns 1 on success, 0 when
+ * invalid or too long. */
+int yamd_settings_clean_language(const char *raw, char *out, size_t cap);
 
 /* The per-user config.jsonc path (honours YAMD_CONFIG when set). Returns 0
  * when no path could be formed. */

@@ -74,6 +74,12 @@ typedef struct yamd_layout_options {
      * On by default. A caller that shows the text first and completes colour
      * afterwards lays out with this off, then again with it on. */
     int highlight_code;
+    /* Code block presentation (FR-003/004, Preferences > Markdown): show the
+     * line-number gutter, and wrap long code lines at the column edge instead
+     * of letting the block grow past it. Defaults: numbers on, wrap off
+     * (TC-LAY-006 pins that geometry). */
+    int code_line_numbers;
+    int code_wrap;
     /* Optional cached highlighter lookup for a fenced code block. Returns 1
      * when it made the decision for `node`: *session non-NULL is the cached
      * tokens to draw, *session NULL means highlighting is pending and the block

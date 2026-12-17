@@ -73,6 +73,8 @@ typedef enum yamd_command {
     YAMD_CMD_HEADING_4,
     YAMD_CMD_HEADING_5,
     YAMD_CMD_HEADING_6,
+    /* Empty fenced code block insertion (FR-CODE-001): Ctrl+Shift+K. */
+    YAMD_CMD_CODE_BLOCK,
     /* Table insertion (FR-TBL-001): Ctrl+T opens the size dialog and
      * inserts the table's source at the caret. */
     YAMD_CMD_TABLE,

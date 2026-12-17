@@ -122,6 +122,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     { YAMD_CMD_PARAGRAPH, "Paragraph", "Ctrl+0", YAMD_CMD_MENU_FORMAT,
       YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 4, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE,
       TEXT_CTX },
+    { YAMD_CMD_CODE_BLOCK, "Code Block", "Ctrl+Shift+K", YAMD_CMD_MENU_FORMAT,
+      YAMD_CMD_IN_MENU, 5, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_TABLE, "Table", "Ctrl+T", YAMD_CMD_MENU_FORMAT,
       YAMD_CMD_IN_MENU, 5, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_TABLE_INSERT_ROW, "Insert row below", "Ctrl+Enter", YAMD_CMD_MENU_NONE,
@@ -178,6 +180,7 @@ int yamd_cmd_modifies(yamd_command id) {
     case YAMD_CMD_HEADING_4:
     case YAMD_CMD_HEADING_5:
     case YAMD_CMD_HEADING_6:
+    case YAMD_CMD_CODE_BLOCK:
     case YAMD_CMD_TABLE:
     case YAMD_CMD_TABLE_INSERT_ROW:
     case YAMD_CMD_TABLE_DELETE_ROW:

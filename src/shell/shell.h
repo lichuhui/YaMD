@@ -418,6 +418,20 @@ typedef struct yamd_shell {
     int code_ctrl_shown;
     int code_ctrl_block;
     double code_ctrl_x, code_ctrl_y, code_ctrl_w, code_ctrl_h;
+    /* Last known geometry of the block showing the controls: reused for the
+     * frame after an edit invalidates the view's height index, so the controls
+     * (and the focused language field) do not blink out for one frame. */
+    double code_block_left, code_block_top, code_block_height;
+    /* Language completion shown under the focused language field (FR-CODE-001):
+     * prefix matches from the known language names, clicked to apply. */
+    int code_suggest_shown;
+    int code_suggest_count;
+    double code_suggest_x, code_suggest_y, code_suggest_w, code_suggest_h;
+    /* After a completion is clicked the list stays closed until the language
+     * field is focused again (otherwise picking "python" would immediately
+     * suggest its longer alias "python3"). */
+    int code_suggest_suppress;
+    int code_suggest_had_kb;
     /* Preferences dialog (File > Preferences..., Ctrl+,): the Image page's
      * working fields, copied from yamd_settings on open and applied by the
      * app after the frame when Save is pressed. */
@@ -456,6 +470,9 @@ typedef struct yamd_shell {
     int preferences_default_eol;
     bool preferences_code_highlight;
     bool preferences_markdown_strict;
+    bool preferences_code_line_numbers;
+    bool preferences_code_wrap;
+    char preferences_code_default_language[64];
     double preferences_autosave_interval;
     /* Result of the last Test upload (FR-IMG-008): shown in its own modal
      * ("Test Upload Result") with the returned address or the error text;

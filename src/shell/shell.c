@@ -8,6 +8,7 @@
 #include "core/cmd.h"
 #include "core/md.h"
 #include "core/model.h"
+#include "core/syntax.h"
 #include "core/table.h"
 #include "core/text_util.h"
 
@@ -202,6 +203,7 @@ static const struct {
     { CUI_MOD_PRIMARY, CUI_KEY_I, YAMD_CMD_ITALIC },
     { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_GRAVE, YAMD_CMD_CODE },
     { CUI_MOD_PRIMARY, CUI_KEY_K, YAMD_CMD_LINK },
+    { CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_K, YAMD_CMD_CODE_BLOCK },
 #if defined(__APPLE__)
     { CUI_MOD_PRIMARY | CUI_MOD_CTRL, CUI_KEY_I, YAMD_CMD_IMAGE },
 #else
@@ -2501,8 +2503,20 @@ static void pref_page_editor(yamd_shell *shell, cui_ctx *ctx) {
 }
 
 static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {
+    cui_input_opts io;
     (void)cui_switch_ex(ctx, "Highlight code blocks", &shell->preferences_code_highlight, NULL);
     cui_muted(ctx, "Colour fenced code blocks whose language is known.");
+    (void)cui_switch_ex(ctx, "Code line numbers", &shell->preferences_code_line_numbers, NULL);
+    (void)cui_switch_ex(ctx, "Wrap code blocks", &shell->preferences_code_wrap, NULL);
+    cui_muted(ctx, "Wrap long code lines at the column edge instead of scrolling sideways.");
+    memset(&io, 0, sizeof io);
+    io.label = "Default code language";
+    io.placeholder = "e.g. python";
+    io.hint = "Language for new code blocks (Ctrl+Shift+K); empty uses the last language chosen.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "code-default-language", shell->preferences_code_default_language,
+                       sizeof shell->preferences_code_default_language, &io);
     (void)cui_switch_ex(ctx, "Strict mode", &shell->preferences_markdown_strict, NULL);
     cui_muted(ctx,
               "GFM only: disables front matter, math, diagrams, footnotes, emoji, highlight, "
@@ -3197,6 +3211,43 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *
     shell->table_toolbar_shown = 1;
 }
 
+/* The known language names (canonical names and aliases) whose ASCII
+ * case-insensitive spelling starts with `typed`, excluding an exact match.
+ * `typed` is trimmed first; an empty token yields nothing. */
+static int code_suggestions_for(const char *typed, char out[][64], int max) {
+    char trimmed[64];
+    size_t a = 0, b, k;
+    int total, i, n = 0;
+    if (!typed || !out || max <= 0) return 0;
+    b = strlen(typed);
+    while (a < b && (typed[a] == ' ' || typed[a] == '\t')) a++;
+    while (b > a && (typed[b - 1] == ' ' || typed[b - 1] == '\t')) b--;
+    if (b == a || b - a >= sizeof trimmed) return 0;
+    memcpy(trimmed, typed + a, b - a);
+    trimmed[b - a] = '\0';
+    total = yamd_syntax_alias_count();
+    for (i = 0; i < total && n < max; i++) {
+        char name[64];
+        int len, match = 1;
+        if (!yamd_syntax_alias(i, name, sizeof name)) continue;
+        len = (int)strlen(name);
+        if (len < (int)(b - a)) continue;
+        for (k = 0; k < b - a; k++) {
+            unsigned char x = (unsigned char)name[k], y = (unsigned char)trimmed[k];
+            if (x >= 'A' && x <= 'Z') x = (unsigned char)(x - 'A' + 'a');
+            if (y >= 'A' && y <= 'Z') y = (unsigned char)(y - 'A' + 'a');
+            if (x != y) {
+                match = 0;
+                break;
+            }
+        }
+        if (!match || len == (int)(b - a)) continue;
+        snprintf(out[n], 64, "%s", name);
+        n++;
+    }
+    return n;
+}
+
 /* Code block controls (FR-CODE-001/005, docs/03 §3.9.5): a language field at
  * the top-left of the hovered/active top-level fenced code block and a Copy
  * button. The field is expanded while the caret is inside the block; when the
@@ -3215,6 +3266,9 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     int old_shown = shell->code_ctrl_shown, old_block = shell->code_ctrl_block;
     double old_x = shell->code_ctrl_x, old_y = shell->code_ctrl_y;
     double old_w = shell->code_ctrl_w, old_h = shell->code_ctrl_h;
+    int old_suggest = shell->code_suggest_shown, keep_suggest = 0;
+    double old_sx = shell->code_suggest_x, old_sy = shell->code_suggest_y;
+    double old_sw = shell->code_suggest_w, old_sh = shell->code_suggest_h;
     double al = 0.0, at = 0.0, ah = 0.0;
     double hl = 0.0, ht = 0.0, hh = 0.0;
     double gl, gt, gh, bx, by, cw, ch = 34.0;
@@ -3225,7 +3279,14 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     shell->code_ui_block = -1;
     shell->code_ui_editing = 0;
     shell->code_ui_readonly = 0;
+    shell->code_suggest_shown = 0;
+    shell->code_suggest_count = 0;
+    shell->code_suggest_x = shell->code_suggest_y = 0.0;
+    shell->code_suggest_w = shell->code_suggest_h = 0.0;
     shell->code_ctrl_shown = 0;
+    if (old_suggest && (double)mp.x >= old_sx && (double)mp.x <= old_sx + old_sw &&
+        (double)mp.y >= old_sy && (double)mp.y <= old_sy + old_sh)
+        keep_suggest = 1;
     if (!shell->render || !frame->doc || shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
     if (shell_table_modal(shell) || shell->image_picker_open ||
         shell->image_ops_folder_picker_open)
@@ -3233,7 +3294,21 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
 
     if (yamd_doc_view_block_at(&shell->view, frame->doc->caret) >= 0) {
         int bi = yamd_doc_view_block_at(&shell->view, frame->doc->caret);
-        if (yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, NULL, &ah)) active = bi;
+        if (yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, NULL, &ah)) {
+            active = bi;
+        } else if (old_shown && old_block == bi) {
+            /* The edit that just landed dropped the height index and the next
+             * paint rebuilds it after this build: keep the block active with
+             * last frame's geometry so the controls stay put. */
+            size_t rs = 0, re = 0;
+            if (yamd_doc_view_block_range(&shell->view, bi, &rs, &re) == 0 &&
+                frame->doc->caret >= rs && frame->doc->caret <= re) {
+                active = bi;
+                al = shell->code_block_left;
+                at = shell->code_block_top;
+                ah = shell->code_block_height;
+            }
+        }
     }
     /* While the pointer is on last frame's controls, keep their block even if
      * the controls extend past the block's right edge. */
@@ -3254,6 +3329,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     }
     target = active >= 0 ? active : hover;
     if (target < 0) return;
+    if (target != old_block) shell->code_suggest_suppress = 0;
     if (target == active) {
         gl = al;
         gt = at;
@@ -3369,6 +3445,66 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     cui_pop_id(ctx);
     cui_overlay_end(ctx);
 
+    {
+        char sug[8][64];
+        int sn = 0, kb = cui_wants_keyboard(ctx) ? 1 : 0;
+        if (kb && !shell->code_suggest_had_kb) shell->code_suggest_suppress = 0;
+        shell->code_suggest_had_kb = kb;
+        if (show_input && !ro && !shell->code_suggest_suppress && (kb || keep_suggest))
+            sn = code_suggestions_for(shell->code_ui_lang, sug, 8);
+        if (sn > 0) {
+            double sx = bx, sy = by + ch + 2.0, sw = cw, sh, rh = 26.0, gap = 2.0, pad = 2.0;
+            int si;
+            sh = (double)sn * (rh + gap) + pad * 2.0 - gap;
+            if (sy + sh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+                sy = by - 2.0 - sh;
+            if (sy < (double)shell->canvas_y + 2.0) sy = (double)shell->canvas_y + 2.0;
+            memset(&oo, 0, sizeof oo);
+            cui_overlay_begin(ctx, "code-suggestions", (float)sx, (float)sy, (float)sw,
+                              (float)sh, &oo);
+            cui_push_id(ctx, "code-suggestions");
+            memset(&box, 0, sizeof box);
+            box.id = "code-suggestions-box";
+            box.dir = CUI_COLUMN;
+            box.gap = 2.0f;
+            box.pad = 2.0f;
+            box.bg = CUI_COLOR_SURFACE;
+            box.border = 1.0f;
+            box.border_color = CUI_COLOR_BORDER;
+            box.radius = 6.0f;
+            box.width = CUI_FILL;
+            box.height = CUI_FILL;
+            cui_box_begin(ctx, &box);
+            for (si = 0; si < sn; si++) {
+                char label[160];
+                cui_button_opts cb;
+                snprintf(label, sizeof label, "%s###code-suggest-%s", sug[si], sug[si]);
+                memset(&cb, 0, sizeof cb);
+                cb.size = CUI_SIZE_SM;
+                cb.variant = CUI_BUTTON_GHOST;
+                cb.full_width = true;
+                cb.height = CUI_PX(rh);
+                cb.tooltip = "Use this language";
+                if (cui_button_ex(ctx, label, &cb)) {
+                    shell->code_lang_pending = 1;
+                    shell->code_lang_pending_block = target;
+                    snprintf(shell->code_lang_pending_value,
+                             sizeof shell->code_lang_pending_value, "%s", sug[si]);
+                    shell->code_suggest_suppress = 1;
+                }
+            }
+            cui_box_end(ctx);
+            cui_pop_id(ctx);
+            cui_overlay_end(ctx);
+            shell->code_suggest_shown = 1;
+            shell->code_suggest_count = sn;
+            shell->code_suggest_x = sx;
+            shell->code_suggest_y = sy;
+            shell->code_suggest_w = sw;
+            shell->code_suggest_h = sh;
+        }
+    }
+
     shell->code_ui_visible = 1;
     shell->code_ui_block = target;
     shell->code_ui_editing = show_input ? 1 : 0;
@@ -3378,7 +3514,12 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     shell->code_ctrl_x = bx;
     shell->code_ctrl_y = by;
     shell->code_ctrl_w = cw;
-    shell->code_ctrl_h = ch;
+    shell->code_ctrl_h = ch + (shell->code_suggest_shown
+                                   ? shell->code_suggest_h + 2.0
+                                   : 0.0);
+    shell->code_block_left = gl;
+    shell->code_block_top = gt;
+    shell->code_block_height = gh;
 }
 
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {

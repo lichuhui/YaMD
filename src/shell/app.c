@@ -277,6 +277,8 @@ static void app_apply_display_settings(yamd_app *app) {
     yamd_doc_view_set_theme(view, app->shell.dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
     yamd_doc_view_set_font_size(view, (double)app->settings.font_size);
     yamd_doc_view_set_code_highlight(view, app->settings.code_highlight != 0);
+    yamd_doc_view_set_code_line_numbers(view, app->settings.code_line_numbers != 0);
+    yamd_doc_view_set_code_wrap(view, app->settings.code_wrap != 0);
     yamd_doc_view_set_markdown_strict(view, app->settings.markdown_strict != 0);
 }
 
@@ -1533,7 +1535,7 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
 static int app_preferences_apply(yamd_app *app) {
     yamd_shell *sh;
     yamd_settings next;
-    char folder[1024], cmd[1024];
+    char folder[1024], cmd[1024], code_lang[64];
     const char *f, *c, *p;
     size_t start, len, n;
     int rule, preset, font_size, eol, autosave, i;
@@ -1611,6 +1613,11 @@ static int app_preferences_apply(yamd_app *app) {
         snprintf(app->message, sizeof app->message, "Invalid default line ending");
         return 0;
     }
+    if (!yamd_settings_clean_language(sh->preferences_code_default_language, code_lang,
+                                      sizeof code_lang)) {
+        snprintf(app->message, sizeof app->message, "Invalid default code language");
+        return 0;
+    }
     autosave = (int)(sh->preferences_autosave_interval + 0.5);
     if (!(sh->preferences_autosave_interval >= -0.001 &&
           sh->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX + 0.001) ||
@@ -1640,6 +1647,9 @@ static int app_preferences_apply(yamd_app *app) {
     next.default_eol = eol;
     next.code_highlight = sh->preferences_code_highlight ? 1 : 0;
     next.markdown_strict = sh->preferences_markdown_strict ? 1 : 0;
+    next.code_line_numbers = sh->preferences_code_line_numbers ? 1 : 0;
+    next.code_wrap = sh->preferences_code_wrap ? 1 : 0;
+    snprintf(next.code_default_language, sizeof next.code_default_language, "%s", code_lang);
     next.auto_save_interval = autosave;
 
     if (app->settings_path[0] && !yamd_settings_save(&next, app->settings_path)) {
@@ -3614,12 +3624,22 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     }
     if (app->shell.code_lang_pending) {
         int bi = app->shell.code_lang_pending_block;
-        char lang[128];
+        char lang[128], cleaned[64];
         snprintf(lang, sizeof lang, "%s", app->shell.code_lang_pending_value);
         app->shell.code_lang_pending = 0;
         app->shell.code_lang_pending_value[0] = '\0';
-        if (!yamd_doc_readonly(&app->doc) && yamd_edit_set_code_language(&app->doc, bi, lang))
+        if (!yamd_doc_readonly(&app->doc) && yamd_edit_set_code_language(&app->doc, bi, lang)) {
+            /* Remember the last language chosen for the next new block
+             * (FR-CODE-007); an empty token keeps the previous one. */
+            if (yamd_settings_clean_language(lang, cleaned, sizeof cleaned) && cleaned[0] &&
+                strcmp(app->settings.code_last_language, cleaned) != 0) {
+                snprintf(app->settings.code_last_language,
+                         sizeof app->settings.code_last_language, "%s", cleaned);
+                if (app->settings_path[0])
+                    (void)yamd_settings_save(&app->settings, app->settings_path);
+            }
             yamd_app_title(app);
+        }
     }
     if (app->shell.code_copy_pending) {
         app->shell.code_copy_pending = 0;
@@ -4018,6 +4038,18 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (yamd_format_heading(&app->doc, level)) yamd_app_title(app);
         return 1;
     }
+    case YAMD_CMD_CODE_BLOCK: {
+        const char *lang = app->settings.code_default_language[0]
+                               ? app->settings.code_default_language
+                               : app->settings.code_last_language;
+        if (yamd_edit_insert_code_block(&app->doc, lang)) {
+            yamd_app_title(app);
+            return 1;
+        }
+        snprintf(app->message, sizeof app->message,
+                 "Cannot insert a code block at this position");
+        return 0;
+    }
     case YAMD_CMD_TABLE:
         /* The shell owns the size dialog; confirming it inserts the table's
          * source at the caret on the next frame (FR-TBL-001). */
@@ -4135,6 +4167,11 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.preferences_default_eol = YAMD_DEFAULT_EOL_LF;
         app->shell.preferences_code_highlight = app->settings.code_highlight != 0;
         app->shell.preferences_markdown_strict = app->settings.markdown_strict != 0;
+        app->shell.preferences_code_line_numbers = app->settings.code_line_numbers != 0;
+        app->shell.preferences_code_wrap = app->settings.code_wrap != 0;
+        snprintf(app->shell.preferences_code_default_language,
+                 sizeof app->shell.preferences_code_default_language, "%s",
+                 app->settings.code_default_language);
         app->shell.preferences_autosave_interval = (double)app->settings.auto_save_interval;
         app->shell.preferences_remote_images = app->settings.remote_images != 0;
         app->shell.preferences_global_rule = app->settings.image_insert_rule;

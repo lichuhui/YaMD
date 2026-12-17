@@ -33,6 +33,10 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->default_eol = YAMD_DEFAULT_EOL_LF;
     settings->code_highlight = 1;
     settings->markdown_strict = 0;
+    settings->code_line_numbers = 1;
+    settings->code_wrap = 0;
+    settings->code_default_language[0] = '\0';
+    settings->code_last_language[0] = '\0';
     settings->image_insert_rule = YAMD_IMAGE_COPY;
     settings->image_folder[0] = '\0';
     settings->image_path_relative = 1;
@@ -40,6 +44,22 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->image_upload_command[0] = '\0';
     settings->image_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     settings->image_upload_confirmed = 0;
+}
+
+int yamd_settings_clean_language(const char *raw, char *out, size_t cap) {
+    size_t start = 0, end, i, n = 0;
+    if (!raw || !out || cap == 0) return 0;
+    end = strlen(raw);
+    while (raw[start] == ' ' || raw[start] == '\t') start++;
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t')) end--;
+    if (end - start + 1 > cap) return 0;
+    for (i = start; i < end; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c < 0x20 || c == 0x7F || c == '`') return 0;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return 1;
 }
 
 const char *yamd_upload_preset_name(int preset) {
@@ -604,6 +624,28 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.markdown_strict = value;
+        } else if (strcmp(key, "code_line_numbers") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.code_line_numbers = value;
+        } else if (strcmp(key, "code_wrap") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.code_wrap = value;
+        } else if (strcmp(key, "code_default_language") == 0 ||
+                   strcmp(key, "code_last_language") == 0) {
+            char raw[256], cleaned[64];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len &&
+                yamd_settings_clean_language(raw, cleaned, sizeof cleaned)) {
+                if (key[5] == 'd')
+                    snprintf(parsed.code_default_language, sizeof parsed.code_default_language,
+                             "%s", cleaned);
+                else
+                    snprintf(parsed.code_last_language, sizeof parsed.code_last_language, "%s",
+                             cleaned);
+            }
         } else if (strcmp(key, "image_insert_rule") == 0) {
             char raw[64];
             size_t raw_len = 0;
@@ -775,6 +817,20 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
         ok = fputs(settings->markdown_strict ? "  \"markdown_strict\": true,\n"
                                              : "  \"markdown_strict\": false,\n",
                    f) >= 0;
+    if (ok)
+        ok = fputs(settings->code_line_numbers ? "  \"code_line_numbers\": true,\n"
+                                               : "  \"code_line_numbers\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->code_wrap ? "  \"code_wrap\": true,\n"
+                                       : "  \"code_wrap\": false,\n",
+                   f) >= 0;
+    if (ok) ok = fputs("  \"code_default_language\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->code_default_language);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"code_last_language\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->code_last_language);
+    if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"image_cache_dir\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->cache_dir);
     if (ok) ok = fputs(",\n", f) >= 0;

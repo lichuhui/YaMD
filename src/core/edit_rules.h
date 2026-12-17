@@ -70,4 +70,12 @@ int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols);
  * spells that value. */
 int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *language);
 
+/* Inserts an empty fenced code block (FR-CODE-001, Ctrl+Shift+K) with the
+ * optional `language` as its info string and puts the caret on the empty
+ * content line. A blank document or blank paragraph is replaced; after any
+ * other top-level block it is added with blank-line separation. Returns 0
+ * when the caret is already inside a fenced block or the language is invalid
+ * (control characters/newlines/backticks or too long). */
+int yamd_edit_insert_code_block(yamd_doc *doc, const char *language);
+
 #endif /* YAMD_CORE_EDIT_RULES_H */

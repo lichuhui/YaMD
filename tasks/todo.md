@@ -2939,3 +2939,23 @@ sanitizer + 两个 bench 任务）：
 - **自动保存计时器重置要有可观察的旧计时器**：未修改/无路径文档每帧都会清掉 `autosave_armed`，测不到“改间隔重置”；需让文档带路径且 modified 使计时器保持武装，再断言 `next_at` 变小。
 - **多页模态的 Save 要防丢编辑**：在 Image 页“This document”范围保存时，其他页面的全局设置仍应落盘；`app_preferences_apply` 在该范围取 `preferences_global_*` 保存全局，再写文档覆盖。
 - **标签页无法从测试点击 CUI item id**：`cui_tabs_ex` 内部用 hash 生成 item id，测试通过写 shell 的 `preferences_page` 字段切页（与标签条写的是同一字段）。
+
+
+## 第一百零七轮：代码块行号/换行、默认语言、Ctrl+Shift+K 与语言补全（TC-CODE-010/011/012）
+
+- [x] 1. `service/settings`：新增 `code_line_numbers`、`code_wrap`、`code_default_language`、`code_last_language` 默认/读写/校验与 `yamd_settings_clean_language`。
+- [x] 2. `core/layout`：`yamd_layout_options` 新增行号/换行选项；代码块按列宽在字素边界拆行、续行不编号、语法 span 按段切片、源码偏移连续；默认几何保持 TC-LAY-006。
+- [x] 3. `shell/doc_view`：新增行号与换行 setter（丢弃高度索引重排）。
+- [x] 4. `core/edit_rules`：新增 `yamd_edit_insert_code_block`；`yamd_edit_set_code_language` 保持光标/锚点。
+- [x] 5. `core/cmd`、`shell/shell`：新增 `YAMD_CMD_CODE_BLOCK`（Format 菜单、Ctrl+Shift+K、只读禁用）；语言输入框聚焦时前缀补全下拉（不区分大小写、排除精确匹配、点击应用、选后抑制、编辑帧沿用上一帧块几何避免闪断）；Preferences Markdown 页新增行号/换行开关与默认语言输入。
+- [x] 6. `shell/app`：启动应用行号/换行；命令使用默认/上次语言；语言修改记录并落盘上次语言；偏好保存校验默认语言并应用。
+- [x] 7. 测试：TC-CODE-010/011/012（50/31/67 断言）、TC-PREF-001/003 扩展（59/166 断言）、TC-WYS-017 计数 42；`mutate85.py` 44 条全捕获。
+- [x] 8. 验证：MSVC/Clang/ASan 全量 283 例/20494 断言 0 失败；更新文档/记忆并提交。
+
+### 回顾（第一百零七轮）
+
+- **语言编辑会丢控件焦点**：改写围栏后视图高度索引失效，下一帧 `build_code_controls` 在画布重建索引前拿不到块盒子，控件闪断一帧导致输入框失焦、补全消失；用上一帧代码块几何在 `old_block == bi` 且光标仍在块内时兜底，控件与补全连续。
+- **补全列表要排除自身并处理更长别名**：`python` 是 `python3` 的前缀，选中 python 后列表会立刻弹 python3；选中后设抑制标志，重新聚焦语言输入框才恢复（点击建议后焦点已移到按钮）。
+- **换行必须切语法 span 且保持源码偏移**：续行若沿用整行 span 或把 src_start 当行内偏移，高亮与光标映射都会错；测试用 `def f():` 在窄列宽下验证 keyword 跨行保留与行间 src 连续。
+- **空白文档插入要替换空白**：空文档与仅含空白的文档都要整篇替换，否则新块插在空白前；测试补了 `"  \n"` 用例。
+- **变异等价要处理**：选中补全后的抑制只在重新聚焦语言输入框时清除（点击建议后焦点已离开输入框）；先前还写过“输入时清除”分支，但它与聚焦清除在测试路径下等价，属于不可测的冗余代码，已删除。

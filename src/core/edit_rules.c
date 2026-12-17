@@ -1614,13 +1614,121 @@ int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols) {
  * nothing when cleared). The block is located by its top-level index, which is
  * what the rendered view's hover controls carry; nested code blocks are not
  * addressed here. Invalid values leave the document untouched. */
+/* Trims and validates a fence info string token for a new code block. */
+static int edit_code_language_token(const char *language, char *out, size_t cap) {
+    const char *s = language ? language : "";
+    size_t start = 0, end = strlen(s), i, n = 0;
+    while (s[start] == ' ' || s[start] == '\t') start++;
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+    if (!out || cap == 0 || end - start + 1 > cap) return 0;
+    for (i = start; i < end; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7F || c == '`') return 0;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return 1;
+}
+
+/* Inserts an empty fenced code block (FR-CODE-001, Ctrl+Shift+K). Mirrors
+ * table insertion's placement rules: a blank document or blank paragraph is
+ * replaced, otherwise the block follows the caret's top-level block with
+ * blank-line separation. A caret already in a fenced block is refused so the
+ * new fence never nests inside another one. */
+int yamd_edit_insert_code_block(yamd_doc *doc, const char *language) {
+    yamd_md_options options;
+    yamd_md_document *md = NULL;
+    yamd_md_node *block = NULL;
+    const char *src;
+    const char *brk;
+    size_t bl = 0, i, out_len = 0, start, end, prefix = 0, suffix, caret;
+    size_t bs = 0, be = 0, lang_len, opening_len;
+    char lang[128];
+    char out[512];
+    int blank_doc, blank_block = 0, has_block = 0;
+
+    if (!doc) return 0;
+    if (!edit_code_language_token(language, lang, sizeof lang)) return 0;
+    lang_len = strlen(lang);
+    src = yamd_doc_text(doc);
+    brk = doc_break(doc, &bl);
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    if (src && doc->len) md = yamd_md_parse(src, doc->len, &options);
+    if (md) {
+        block = edit_block_at(md, doc->caret);
+        if (block) {
+            has_block = 1;
+            bs = block->start;
+            be = block->end > doc->len ? doc->len : block->end;
+            if (block->type == YAMD_MD_CODE_BLOCK) {
+                yamd_md_free(md);
+                return 0;
+            }
+            blank_block = block->type == YAMD_MD_PARAGRAPH;
+            for (i = bs; blank_block && i < be; i++)
+                if (src[i] != ' ' && src[i] != '\t' && src[i] != '\n' && src[i] != '\r')
+                    blank_block = 0;
+        }
+        yamd_md_free(md);
+    }
+    blank_doc = rest_is_blank(src ? src : "", 0, doc->len);
+
+    if (blank_doc) {
+        start = 0;
+        end = doc->len;
+        suffix = bl;
+    } else if (has_block && blank_block) {
+        start = bs;
+        end = be;
+        suffix = bl;
+    } else {
+        start = end = has_block ? be : doc->len;
+        if (start == 0 || src[start - 1] == '\n' || src[start - 1] == '\r') prefix = bl;
+        else prefix = 2 * bl;
+        if (start < doc->len && src[start] != '\n' && src[start] != '\r') suffix = 2 * bl;
+        else suffix = bl;
+    }
+
+    if (prefix) {
+        memcpy(out + out_len, brk, bl);
+        out_len += bl;
+        if (prefix == 2 * bl) {
+            memcpy(out + out_len, brk, bl);
+            out_len += bl;
+        }
+    }
+    memcpy(out + out_len, "```", 3);
+    out_len += 3;
+    if (lang_len) {
+        memcpy(out + out_len, lang, lang_len);
+        out_len += lang_len;
+    }
+    memcpy(out + out_len, brk, bl);
+    out_len += bl;
+    memcpy(out + out_len, brk, bl);
+    out_len += bl;
+    memcpy(out + out_len, "```", 3);
+    out_len += 3;
+    memcpy(out + out_len, brk, bl);
+    out_len += bl;
+    if (suffix == 2 * bl) {
+        memcpy(out + out_len, brk, bl);
+        out_len += bl;
+    }
+    opening_len = 3 + lang_len + bl;
+    caret = start + prefix + opening_len;
+    return replace_with(doc, start, end, out, out_len, caret);
+}
+
 int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *language) {
     yamd_md_options options;
     yamd_md_document *md;
     yamd_md_node *block;
     const char *src, *s = language ? language : "";
     size_t len = 0, start = 0, bs = 0, be = 0;
-    size_t line_end, fence_end, i, n = 0;
+    size_t line_end, fence_end, i, n = 0, old_caret, old_anchor;
     char lang[128];
     char repl[132];
     int ok;
@@ -1669,8 +1777,31 @@ int yamd_edit_set_code_language(yamd_doc *doc, int block_index, const char *lang
         yamd_md_free(md);
         return 0;
     }
+    old_caret = doc->caret;
+    old_anchor = doc->anchor;
     yamd_doc_begin_transaction(doc);
     ok = yamd_doc_replace(doc, fence_end, line_end, repl, i);
+    if (ok) {
+        /* Keep the caret where it was: editing the language field must not
+         * pull the caret (or the active block) out of the code block.
+         * Positions after the replaced span follow the length delta; positions
+         * inside it clamp to its new end. */
+        long long delta = (long long)i - (long long)(line_end - fence_end);
+        if (old_caret >= line_end)
+            doc->caret = (size_t)((long long)old_caret + delta);
+        else if (old_caret > fence_end)
+            doc->caret = fence_end + i;
+        else
+            doc->caret = old_caret;
+        if (old_anchor >= line_end)
+            doc->anchor = (size_t)((long long)old_anchor + delta);
+        else if (old_anchor > fence_end)
+            doc->anchor = fence_end + i;
+        else
+            doc->anchor = old_anchor;
+        if (doc->caret > doc->len) doc->caret = doc->len;
+        if (doc->anchor > doc->len) doc->anchor = doc->len;
+    }
     yamd_doc_end_transaction(doc);
     yamd_md_free(md);
     return ok;
