@@ -2708,10 +2708,17 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
     if (!shell->table_hover_valid || shell->table_resize_active || shell->table_drag_armed)
         return;
 
-    /* Row head: a vertical pair in the gutter left of the hovered row. */
+    /* Row head: a vertical pair in the gutter left of the hovered row. Each
+     * button is sized to half the row's height (up to the 30pt standard) so a
+     * short single-line row still contains both and the pair never spills into
+     * the adjacent rows' gutter. */
     if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block,
                                       shell->table_hover_row, 0, &l, &t, &w, &h)) {
-        double total = bh * 2.0 + gap;
+        double rbh = (h - gap) * 0.5;
+        double total;
+        if (rbh > 30.0) rbh = 30.0;
+        if (rbh < 10.0) rbh = 10.0;
+        total = rbh * 2.0 + gap;
         x = shell->table_hover_x - bw - 4.0;
         if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
         y = (double)shell->canvas_y + t + h * 0.5 - total * 0.5;
@@ -2733,11 +2740,13 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_PX(bw);
+        cb.height = CUI_PX(rbh);
         cb.tooltip = "Add row below";
         if (cui_button_ex(ctx, "+###row-add", &cb)) table_add_request(shell, doc, 0);
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_PX(bw);
+        cb.height = CUI_PX(rbh);
         cb.variant = CUI_BUTTON_DANGER;
         cb.tooltip = "Delete row";
         if (cui_button_ex(ctx, "-###row-delete", &cb))

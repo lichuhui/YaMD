@@ -727,6 +727,7 @@ typedef struct cui_button_opts {
     const char *tooltip;
     const char *shortcut;      /* shown as a hint in the tooltip, e.g. "Ctrl S" */
     cui_size width;
+    cui_size height;           /* optional fixed height, e.g. CUI_PX(18); default from size */
     cui_color color;           /* text and icon color, e.g. CUI_COLOR_ACCENT for a toggled icon */
 } cui_button_opts;
 

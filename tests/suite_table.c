@@ -1607,6 +1607,21 @@ static void case_table_head_buttons(void) {
     YAMD_CHECK(del.w > 0.0f && del.h > 0.0f);
     YAMD_CHECK(add.x + add.w <= (float)app.shell.table_hover_x + 0.5f);
     YAMD_CHECK(del.y > add.y);
+    {
+        /* The pair stays inside the hovered row's vertical band, so a short
+         * single-line row never has the buttons spilling into its neighbours. */
+        double rl = 0.0, rt = 0.0, rw = 0.0, rh = 0.0;
+        float row_top = 0.0f, row_bottom = 0.0f;
+        YAMD_CHECK(yamd_doc_view_table_cell_rect(&app.shell.view, app.shell.table_hover_block,
+                                                 app.shell.table_hover_row, 0, &rl, &rt, &rw,
+                                                 &rh));
+        row_top = app.shell.canvas_y + (float)rt;
+        row_bottom = row_top + (float)rh;
+        YAMD_CHECK(add.y >= row_top - 0.5f);
+        YAMD_CHECK(del.y + del.h <= row_bottom + 0.5f);
+        YAMD_CHECK(del.y >= add.y + add.h - 0.5f);
+        YAMD_CHECK(add.h < 30.0f);
+    }
     ch = table_head_button(ui, "table-column-head", "###col-add");
     YAMD_CHECK(ch.w > 0.0f && ch.h > 0.0f);
     YAMD_CHECK(ch.y >= (float)(app.shell.table_hover_y + app.shell.table_hover_h) - 0.5f);

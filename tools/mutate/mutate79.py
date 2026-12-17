@@ -12,7 +12,8 @@ TB = "src/core/table.c"
 DV = "src/shell/doc_view.c"
 SH = "src/shell/shell.c"
 AP = "src/shell/app.c"
-FILES = [TB, DV, SH, AP]
+CU = "third_party/cui/src/cui_widgets.c"
+FILES = [TB, DV, SH, AP, CU]
 
 MUTATIONS = [
     ('core_row_below_inserts_at_top', TB,
@@ -55,6 +56,16 @@ MUTATIONS = [
      "    if (left) *left = DOC_VIEW_PADDING + box->x + rb->x;\n",
      'TC-TBL-009',
      'the table cell rectangle ignores the column offset'),
+    ('shell_row_head_pair_overflows_row', SH,
+     "        double rbh = (h - gap) * 0.5;\n",
+     "        double rbh = 30.0;\n",
+     'TC-TBL-009',
+     'the row head pair uses full-height buttons and spills into adjacent rows'),
+    ('cui_button_height_ignored', CU,
+     "    if (o->height.kind == CUI_SIZE_FIXED && o->height.value > 0.0f) h = o->height.value;\n",
+     "    if (o->height.kind == CUI_SIZE_FIXED && o->height.value < 0.0f) h = o->height.value;\n",
+     'TC-TBL-009',
+     'the CUI button height override is ignored so the row head pair overflows its row'),
     ('shell_row_threshold_off_by_one', SH,
      "        if (kind == 0) over = rows >= 10;\n",
      "        if (kind == 0) over = rows > 10;\n",
