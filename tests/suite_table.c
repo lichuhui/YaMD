@@ -1891,6 +1891,105 @@ static void case_table_count_dialog(void) {
 }
 
 
+/* TC-TBL-011: high-DPI button hit areas. The platform backend converts
+ * physical pointer coordinates to CUI's logical points by dividing by the DPI
+ * scale, so a 2x window keeps the same 20pt-wide head buttons and their whole
+ * rectangles stay clickable. Run the hover/click flow at 1.0, 1.25, 1.5 and
+ * 2.0: logical button rectangles keep their sizes, clicks near each button's
+ * inner edges trigger add/delete, and a click in the gap between the two
+ * column head buttons does nothing. */
+static void case_table_head_hidpi(void) {
+    static const float scales[] = {1.0f, 1.25f, 1.5f, 2.0f};
+    const char *base = "| a | b |\n| --- | --- |\n| c | d |\n";
+    int si;
+
+    for (si = 0; si < (int)(sizeof scales / sizeof scales[0]); si++) {
+        float scale = scales[si];
+        yamd_ui *ui = yamd_ui_create(800, 600, scale);
+        yamd_app app;
+        cui_rect add, del;
+
+        YAMD_CHECK(ui != NULL);
+        if (!ui) return;
+        yamd_app_init(&app);
+        YAMD_CHECK(fabs((double)yamd_ui_scale(ui) - (double)scale) < 0.001);
+
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, base, strlen(base)), 1);
+        app.doc.caret = app.doc.anchor = 26;
+        table_frame_n(&app, ui, 3);
+        table_hover_cell(&app, ui, 1, 0);
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+        YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+        YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+
+        /* Logical geometry is DPI-independent: 20pt wide buttons, column head
+         * 30pt high, row head pair inside the short row band. */
+        add = table_head_button(ui, "table-row-head", "###row-add");
+        del = table_head_button(ui, "table-row-head", "###row-delete");
+        YAMD_CHECK(add.w > 19.5f && add.w < 20.5f);
+        YAMD_CHECK(del.w > 19.5f && del.w < 20.5f);
+        YAMD_CHECK(add.h > 10.0f && add.h < 30.0f);
+        YAMD_CHECK(del.h > 10.0f && del.h < 30.0f);
+        YAMD_CHECK(del.y >= add.y + add.h - 0.5f);
+        {
+            cui_rect ca = table_head_button(ui, "table-column-head", "###col-add");
+            cui_rect cd = table_head_button(ui, "table-column-head", "###col-delete");
+            YAMD_CHECK(ca.w > 19.5f && ca.w < 20.5f);
+            YAMD_CHECK(ca.h > 29.5f && ca.h < 30.5f);
+            YAMD_CHECK(cd.w > 19.5f && cd.w < 20.5f);
+            YAMD_CHECK(cd.h > 29.5f && cd.h < 30.5f);
+            YAMD_CHECK(fabs((double)(cd.x - (ca.x + ca.w))) <= 3.0);
+
+            /* Click inside the far corner of the column head add button. */
+            table_click_at(&app, ui, ca.x + ca.w - 2.0f, ca.y + ca.h - 2.0f);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                           "| a |  | b |\n| --- | --- | --- |\n| c |  | d |\n");
+            YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+            table_frame_n(&app, ui, 2);
+
+            /* A click in the gap between the two column head buttons is
+             * caught by the overlay and changes nothing. */
+            table_hover_cell(&app, ui, 1, 0);
+            ca = table_head_button(ui, "table-column-head", "###col-add");
+            cd = table_head_button(ui, "table-column-head", "###col-delete");
+            YAMD_CHECK(cd.x >= ca.x + ca.w);
+            table_click_at(&app, ui, (ca.x + ca.w + cd.x) * 0.5f, ca.y + ca.h * 0.5f);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+            table_frame_n(&app, ui, 2);
+
+            /* Click inside the opposite corner of the column delete button. */
+            table_hover_cell(&app, ui, 1, 0);
+            cd = table_head_button(ui, "table-column-head", "###col-delete");
+            table_click_at(&app, ui, cd.x + 2.0f, cd.y + 2.0f);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| b |\n| --- |\n| d |\n");
+            YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+            table_frame_n(&app, ui, 2);
+        }
+
+        /* Row head edges: `-` near its top-right, then `+` near bottom-left. */
+        table_hover_cell(&app, ui, 1, 0);
+        del = table_head_button(ui, "table-row-head", "###row-delete");
+        table_click_at(&app, ui, del.x + del.w - 2.0f, del.y + 2.0f);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n");
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+        table_frame_n(&app, ui, 2);
+
+        table_hover_cell(&app, ui, 1, 0);
+        add = table_head_button(ui, "table-row-head", "###row-add");
+        table_click_at(&app, ui, add.x + 2.0f, add.y + add.h - 2.0f);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), base);
+
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
@@ -1911,7 +2010,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-009", "行列头悬浮按钮：左侧行增删、列头增删、悬停保持、位置与工具栏不重叠、多行多列核心与形状查询", 4,
       case_table_head_buttons },
     { "TC-TBL-010", "超限插入数量：10 行后增行/6 列后增列弹数量框、默认 1 与输入 3/2、取消与 Esc、阈值边界、单步撤销", 4,
-      case_table_count_dialog }
+      case_table_count_dialog },
+    { "TC-TBL-011", "高 DPI 按钮点击区域：1.0/1.25/1.5/2.0 缩放下按钮逻辑尺寸不变、边缘点击命中、间隙不触发", 4,
+      case_table_head_hidpi }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,
