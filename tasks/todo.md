@@ -2922,3 +2922,20 @@ sanitizer + 两个 bench 任务）：
 - **Front Matter 写入用整块重建**：按行删除/追加多个键会相互移偏移；重建整个闭合 Front Matter、保留其他原始行与关闭换行，再由一次 `yamd_doc_replace` 提交，天然单步撤销。
 - **空目录是有效覆盖**：`typora-copy-images-to: ""` 表示本文档覆盖为默认 `<doc>/assets`，解析必须区分“键不存在”与“空值”，否则无法覆盖全局目录。
 - **开关/范围切换要保留双方编辑**：Preferences 的 Global/This document 各有工作字段，切换时先存离开范围再载入目标范围；只读时禁用本文档范围保存，避免前端绕过 app 拒绝。
+
+## 第一百零六轮：偏好设置其余分区（General / Appearance / Editor / Markdown / Files / Export / Spelling）
+
+- [x] 1. `service/settings`：新增 `restore_session`、`dark_mode`、`font_size`、`show_status_bar`、`default_eol`、`code_highlight`、`markdown_strict` 字段、默认值、JSONC 读写与非法值回退（字号 10–32、换行 lf/crlf/cr、自动保存 0–86400）。
+- [x] 2. `shell/doc_view`：新增 `yamd_doc_view_set_font_size`（重排）、`set_code_highlight`（清语法缓存重排）、`set_markdown_strict`（强制重解析，`doc_view_parse` 传 `options.strict`）。
+- [x] 3. `shell/shell`：Preferences 改为 8 个标签页（General/Appearance/Editor/Markdown/Files/Image/Export/Spelling），各页控件、状态栏显隐开关、页面枚举；Export/Spelling 先显示未实现说明。
+- [x] 4. `shell/app`：启动应用显示/编辑器设置；`app_preferences_apply` 读 shell 工作字段、统一校验并先保存候选设置再应用；深色菜单切换写配置；新文档默认换行符；`restore_session` 控制启动恢复；改自动保存间隔重置计时器；文档范围保存先保存全局页。
+- [x] 5. 测试：TC-PREF-001（设置读写/默认/非法回退）、TC-PREF-002（启动应用与实时效果/新文档换行/会话恢复开关）、TC-PREF-003（8 页控件、编辑保存、丢弃、状态栏显隐、深色切换持久化）；更新 TC-IMG-115/116 选择 Image 页；`mutate84.py` 36 条全捕获。
+- [x] 6. 验证：MSVC/Clang/ASan 全量 280 例/20272 断言 0 失败；更新文档/记忆并提交。
+
+### 回顾（第一百零六轮）
+
+- **新设置必须同时有“启动应用”和“保存即生效”两条路径**：只改 settings 读写会导致重启前无效；把显示/Markdown 设置集中到 `app_apply_display_settings`，启动与 Save 共用，避免两处漂移。
+- **字号/严格模式变化必须主动失效索引与解析**：`font_size` 改了不丢 `lazy` 索引则高度还是旧字号；`strict` 切换时只重置 `have_revision` 不够，`doc_view_parse` 还会因源码相同提前返回，必须同时丢弃 `source` 副本；测试要分别单独改一项，否则同一次 Save 的其他 setter 会掩盖变异。
+- **自动保存计时器重置要有可观察的旧计时器**：未修改/无路径文档每帧都会清掉 `autosave_armed`，测不到“改间隔重置”；需让文档带路径且 modified 使计时器保持武装，再断言 `next_at` 变小。
+- **多页模态的 Save 要防丢编辑**：在 Image 页“This document”范围保存时，其他页面的全局设置仍应落盘；`app_preferences_apply` 在该范围取 `preferences_global_*` 保存全局，再写文档覆盖。
+- **标签页无法从测试点击 CUI item id**：`cui_tabs_ex` 内部用 hash 生成 item id，测试通过写 shell 的 `preferences_page` 字段切页（与标签条写的是同一字段）。

@@ -64,6 +64,10 @@ typedef struct yamd_doc_view {
 
     yamd_theme theme;
     yamd_layout_options layout; /* width is overwritten on every rebuild */
+    /* Strict Markdown mode (Preferences > Markdown): parse with GFM only, no
+     * Typora dialect additions. Changing it drops the parse identity so the
+     * next sync re-parses. */
+    int md_strict;
     /* Local and cached-remote pictures: layout asks it for sizes and render
      * asks it for pixels. The view owns it and frees it before the canvas. */
     struct yamd_image_cache *images;
@@ -176,6 +180,12 @@ void yamd_doc_view_invalidate(yamd_doc_view *view);
  * file gets instead of a crash. */
 void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *fonts);
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind);
+/* Preferences > Appearance / Markdown: base body font size in points, fenced
+ * code syntax highlighting and strict Markdown mode. Each invalidates the
+ * layout index (the parse too for strict mode) when the value changes. */
+void yamd_doc_view_set_font_size(yamd_doc_view *view, double size);
+void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on);
+void yamd_doc_view_set_markdown_strict(yamd_doc_view *view, int on);
 
 /* Image loading (service/image.h). The document's directory is picked up from
  * `sync()`; these let a view fed by `set_source` point at a directory, give

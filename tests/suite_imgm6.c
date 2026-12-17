@@ -242,6 +242,13 @@ static void imgm6_pref_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
     imgm6_pref_click_xor(app, ui, id_str, 0);
 }
 
+/* Selects a Preferences page. The CUI tab strip hashes its item ids internally,
+ * so tests drive the page through the shell field the strip writes. */
+static void imgm6_pref_page(yamd_app *app, yamd_ui *ui, int page) {
+    app->shell.preferences_page = page;
+    imgm6_frame_n(app, ui, 2);
+}
+
 static void imgm6_pref_replace(yamd_app *app, yamd_ui *ui, const char *id_str,
                                const char *text) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -3001,7 +3008,8 @@ static void case_img_preferences_page(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     YAMD_CHECK(app.shell.preferences_open);
     imgm6_frame_n(&app, ui, 2);
-    YAMD_CHECK_INT(app.shell.preferences_page, 0);
+    YAMD_CHECK_INT(app.shell.preferences_page, YAMD_PREF_PAGE_GENERAL);
+    imgm6_pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
     YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
     YAMD_CHECK_STR(app.shell.preferences_folder, old_folder);
@@ -3060,6 +3068,7 @@ static void case_img_preferences_page(void) {
     /* Reopening reloads the persisted values; make the real edits and Save. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
     YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
     YAMD_CHECK_STR(app.shell.preferences_folder, old_folder);
@@ -3107,6 +3116,7 @@ static void case_img_preferences_page(void) {
     /* Esc discards edits and closes the modal. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     imgm6_pref_click_xor(&app, ui, "Remote images", 0x5D17C002u);
     YAMD_CHECK_INT(app.shell.preferences_remote_images, 0);
     imgm6_key(&app, ui, CUI_KEY_ESCAPE);
@@ -3286,6 +3296,8 @@ static void case_img_doc_overrides(void) {
     /* No overrides: opens on Global defaults, Clear button hidden. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_page, YAMD_PREF_PAGE_GENERAL);
+    imgm6_pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     YAMD_CHECK_INT(app.shell.preferences_scope, 0);
     YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_KEEP);
     YAMD_CHECK_STR(app.shell.preferences_folder, global_folder);
@@ -3355,6 +3367,7 @@ static void case_img_doc_overrides(void) {
      * scope keeps its own fields when switching. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     YAMD_CHECK_INT(app.shell.preferences_scope, 1);
     YAMD_CHECK_INT(app.shell.preferences_rule, YAMD_IMAGE_COPY);
     YAMD_CHECK_STR(app.shell.preferences_folder, folder);
@@ -3408,6 +3421,7 @@ static void case_img_doc_overrides(void) {
     app.doc.readonly_user = 1;
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     imgm6_frame_n(&app, ui, 2);
+    imgm6_pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     imgm6_pref_click(&app, ui, "scope");
     imgm6_key(&app, ui, CUI_KEY_DOWN);
     imgm6_key(&app, ui, CUI_KEY_ENTER);

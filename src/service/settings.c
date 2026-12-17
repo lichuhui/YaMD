@@ -26,6 +26,13 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->remote_images = 1;
     settings->cache_dir[0] = '\0';
     settings->auto_save_interval = 300;
+    settings->restore_session = 1;
+    settings->dark_mode = 0;
+    settings->font_size = YAMD_FONT_SIZE_DEFAULT;
+    settings->show_status_bar = 1;
+    settings->default_eol = YAMD_DEFAULT_EOL_LF;
+    settings->code_highlight = 1;
+    settings->markdown_strict = 0;
     settings->image_insert_rule = YAMD_IMAGE_COPY;
     settings->image_folder[0] = '\0';
     settings->image_path_relative = 1;
@@ -563,6 +570,40 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_int(&j, &value)) goto fail;
             parsed.auto_save_interval = value >= 0 ? value : 300;
+        } else if (strcmp(key, "restore_session") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.restore_session = value;
+        } else if (strcmp(key, "dark_mode") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.dark_mode = value;
+        } else if (strcmp(key, "font_size") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            /* Out of range falls back to the default instead of rejecting the
+             * whole file (docs/04 §4.11.2: invalid values use the default). */
+            if (value >= YAMD_FONT_SIZE_MIN && value <= YAMD_FONT_SIZE_MAX)
+                parsed.font_size = value;
+        } else if (strcmp(key, "show_status_bar") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.show_status_bar = value;
+        } else if (strcmp(key, "default_eol") == 0) {
+            char raw[16];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strcmp(raw, "lf") == 0) parsed.default_eol = YAMD_DEFAULT_EOL_LF;
+            else if (strcmp(raw, "crlf") == 0) parsed.default_eol = YAMD_DEFAULT_EOL_CRLF;
+            else if (strcmp(raw, "cr") == 0) parsed.default_eol = YAMD_DEFAULT_EOL_CR;
+        } else if (strcmp(key, "code_highlight") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.code_highlight = value;
+        } else if (strcmp(key, "markdown_strict") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.markdown_strict = value;
         } else if (strcmp(key, "image_insert_rule") == 0) {
             char raw[64];
             size_t raw_len = 0;
@@ -708,6 +749,32 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fputs("  \"remote_images\": ", f) >= 0;
     if (ok) ok = fputs(settings->remote_images ? "true,\n" : "false,\n", f) >= 0;
     if (ok) ok = fprintf(f, "  \"auto_save_interval\": %d,\n", settings->auto_save_interval) > 0;
+    if (ok)
+        ok = fputs(settings->restore_session ? "  \"restore_session\": true,\n"
+                                             : "  \"restore_session\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->dark_mode ? "  \"dark_mode\": true,\n"
+                                       : "  \"dark_mode\": false,\n",
+                   f) >= 0;
+    if (ok) ok = fprintf(f, "  \"font_size\": %d,\n", settings->font_size) > 0;
+    if (ok)
+        ok = fputs(settings->show_status_bar ? "  \"show_status_bar\": true,\n"
+                                             : "  \"show_status_bar\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fprintf(f, "  \"default_eol\": \"%s\",\n",
+                     settings->default_eol == YAMD_DEFAULT_EOL_CRLF ? "crlf"
+                     : settings->default_eol == YAMD_DEFAULT_EOL_CR ? "cr"
+                                                                   : "lf") > 0;
+    if (ok)
+        ok = fputs(settings->code_highlight ? "  \"code_highlight\": true,\n"
+                                            : "  \"code_highlight\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->markdown_strict ? "  \"markdown_strict\": true,\n"
+                                             : "  \"markdown_strict\": false,\n",
+                   f) >= 0;
     if (ok) ok = fputs("  \"image_cache_dir\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->cache_dir);
     if (ok) ok = fputs(",\n", f) >= 0;

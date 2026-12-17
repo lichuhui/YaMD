@@ -724,6 +724,7 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
         copy[len] = '\0';
     }
     yamd_md_options_typora(&md_options);
+    md_options.strict = view->md_strict ? 1 : 0;
     /* Blocks now, their inlines when a box needs them: on the 10 MB document
      * the inlines are two thirds of a parse and all but a hundredth of them are
      * for paragraphs nobody has looked at (TC-LAY-014). */
@@ -915,6 +916,46 @@ void yamd_doc_view_set_fonts(yamd_doc_view *view, const struct yamd_font_chain *
 void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind) {
     if (!view) return;
     yamd_theme_init(&view->theme, kind);
+}
+
+void yamd_doc_view_set_font_size(yamd_doc_view *view, double size) {
+    if (!view || !(size > 0.0) || view->layout.font_size == size) return;
+    view->layout.font_size = size;
+    /* Every measured height changes with the size: the index has to go. */
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
+}
+
+void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on) {
+    if (!view) return;
+    on = on ? 1 : 0;
+    if (view->layout.highlight_code == on) return;
+    view->layout.highlight_code = on;
+    /* Cached sessions are tied to the highlighting that produced them. */
+    doc_view_syntax_clear(view);
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
+}
+
+void yamd_doc_view_set_markdown_strict(yamd_doc_view *view, int on) {
+    if (!view) return;
+    on = on ? 1 : 0;
+    if (view->md_strict == on) return;
+    view->md_strict = on;
+    /* Another dialect is another tree: forget the parse identity and the kept
+     * source so the next sync parses again (doc_view_parse skips equal
+     * sources). */
+    view->have_revision = 0;
+    view->synced_edit_valid = 0;
+    free(view->source);
+    view->source = NULL;
+    view->source_len = 0;
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
+    doc_view_syntax_clear(view);
 }
 
 double yamd_doc_view_scroll_y(const yamd_doc_view *view) {

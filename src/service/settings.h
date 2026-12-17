@@ -1,9 +1,10 @@
 /* User settings (docs/04 §4.11.2): a small JSON-with-comments file in the
- * per-user configuration directory. Today it carries the two image choices
- * (whether remote pictures may be downloaded once into the local cache, and
- * where that cache lives) and the timed autosave interval. Unknown keys are
- * ignored so a newer file still opens in an older build; a missing file means
- * the defaults.
+ * per-user configuration directory. It carries the Preferences pages: general
+ * (session restore), appearance (dark theme, body font size, status bar),
+ * editor (default line ending), Markdown (code highlighting, strict mode),
+ * files (timed autosave interval) and images (insert rule, upload command,
+ * remote cache). Unknown keys are ignored so a newer file still opens in an
+ * older build; a missing file means the defaults.
  */
 #ifndef YAMD_SERVICE_SETTINGS_H
 #define YAMD_SERVICE_SETTINGS_H
@@ -31,6 +32,21 @@ typedef enum yamd_upload_preset {
     YAMD_UPLOAD_PRESET_COUNT
 } yamd_upload_preset;
 
+/* Body font size bounds in points (FR-UI-005, Appearance page). */
+#define YAMD_FONT_SIZE_MIN 10
+#define YAMD_FONT_SIZE_MAX 32
+#define YAMD_FONT_SIZE_DEFAULT 16
+/* Largest timed autosave interval in seconds (Files page); 0 turns it off. */
+#define YAMD_AUTOSAVE_MAX 86400
+
+/* Default newline style for new documents (Editor page). The values match
+ * yamd_eol in core/doc.h. */
+typedef enum yamd_default_eol {
+    YAMD_DEFAULT_EOL_LF = 0,
+    YAMD_DEFAULT_EOL_CRLF,
+    YAMD_DEFAULT_EOL_CR
+} yamd_default_eol;
+
 /* The stored config name ("custom", "picgo-core", "picgo", "upic", "ipic"),
  * the human label shown in the panel, and the default command for a preset
  * (empty for Custom and for the built-in iPic bridge). The returned strings
@@ -54,6 +70,19 @@ typedef struct yamd_settings {
      * default is 300 (five minutes). Recovery snapshots are separate and are
      * always on. */
     int auto_save_interval;
+    /* General: restore the previous session's tabs at startup (default on). */
+    int restore_session;
+    /* Appearance: dark theme, base body font size in points (10..32, default
+     * 16) and the status bar. */
+    int dark_mode;
+    int font_size;
+    int show_status_bar;
+    /* Editor: line ending for new documents (existing files keep their own). */
+    int default_eol;
+    /* Markdown: syntax-highlight fenced code blocks (default on); strict mode
+     * keeps GFM and disables the Typora dialect additions. */
+    int code_highlight;
+    int markdown_strict;
     /* Image insertion (FR-IMG-002/008). Defaults: copy into an `assets`
      * folder beside the document, write a relative path, no `./` prefix, and
      * no upload command. `image_folder` is expanded on load like cache_dir;

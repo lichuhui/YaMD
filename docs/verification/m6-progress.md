@@ -32,7 +32,9 @@
 > 图片下载接入“全部移动/复制图片”（TC-IMG-113）；第一百零三轮置入废纸篓及撤销时
 > 更新所有打开文档的图片引用（TC-IMG-114）；第一百零四轮新增 Preferences 对话框的
 > 图片页（TC-IMG-115）；第一百零五轮补齐文档级图片设置覆盖（Front Matter 优先、Preferences
-> 全局/本文档范围、单事务写入与清除，TC-IMG-116）；偏好设置其余分区仍待做；
+> 全局/本文档范围、单事务写入与清除，TC-IMG-116）；第一百零六轮补齐 Preferences
+> 其余七个分区（General/Appearance/Editor/Markdown/Files/Export/Spelling，
+> TC-PREF-001 至 003）；偏好设置的主题/键位/语言等 M10 内容仍待做；
 > 代码块语言输入框与复制按钮已落地（TC-CODE-009）；行号/自动换行/默认语言偏好、
 > 语言补全下拉、Ctrl+Shift+K 插入命令、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
@@ -982,3 +984,40 @@
 - **覆盖键与作用范围**：文档级覆盖只包含插入规则、图片目录、相对路径与 `./` 前缀，不含远程图片开关、上传工具/命令或缓存目录；仅读取文档开头闭合的简单行式 Front Matter（无 BOM/多行折叠 YAML/行尾注释剥离）；同一键重复出现时最后一个生效。插入/剪贴板/上传后替换/全部移动复制与 Image Operations 面板初始值使用有效设置，Image Operations 面板的规则下拉与 Preferences Global 范围仍写全局配置。
 - **Front Matter 写入格式**：目录值按去空白后的原文写入（不自动加引号/转义内部引号或 `#`），写入后可能被严格的 YAML 解析器按注释/转义解释；空目录写 `""`。清除覆盖在仍有其他 Front Matter 行时保留块；所有键清空且无其他行时整块及后随一个空行移除。
 - **Preferences 范围**：其余偏好分区（外观/编辑器/Markdown/文件/导出/拼写）仍未实现，Preferences 仍只有 Image 页；本文档范围只改当前活动文档，不改未打开文档或全局默认；只读文档只能查看/编辑 Global defaults，不能保存本文档覆盖。
+
+## 第一百零六轮：偏好设置其余分区（TC-PREF-001/002/003）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/settings.h/.c` | 新增设置字段与默认值：`restore_session`（默认 true）、`dark_mode`（false）、`font_size`（10–32，默认 16）、`show_status_bar`（true）、`default_eol`（`lf`/`crlf`/`cr`，默认 `lf`）、`code_highlight`（true）、`markdown_strict`（false）；JSONC 读写这些键，越界字号/未知换行名忽略并保留默认值，`save` 写出全部键。 |
+| `shell/doc_view.h/.c` | 新增 `yamd_doc_view_set_font_size`（改字号并丢弃高度索引触发重排）、`yamd_doc_view_set_code_highlight`（清语法缓存并重排）、`yamd_doc_view_set_markdown_strict`（置 `md_strict`、丢弃解析身份/保留源码并清缓存，`doc_view_parse` 将 `options.strict` 传入 Markdown 解析器）；`yamd_doc_view` 新增 `md_strict`。 |
+| `shell/shell.h/.c` | `yamd_pref_page` 枚举 8 页；Preferences 对话框按标签页分派：General（恢复上次会话开关）、Appearance（Dark mode、Body font size 数字框、Show status bar）、Editor（默认换行下拉 LF/CRLF/CR）、Markdown（Highlight code blocks、Strict mode）、Files（Autosave interval 数字框 0–86400s）、Image（原图片页）、Export/Spelling（未实现说明）；`preferences_save_page` 记录保存时页面；`shell.show_status_bar` 控制状态栏构建，`status_bar_built` 供诊断。 |
+| `shell/app.c` | 新增 `app_apply_display_settings`（主题/字号/状态栏/代码高亮/严格模式）与 `app_apply_new_doc_eol`；启动加载配置后应用显示设置；新文档（无路径启动、`--new`、`--new-window` 无文件、缺失路径新建、新建标签页）按 `default_eol` 设置换行；`restore_session` 关闭时跳过会话恢复；`app_preferences_apply` 改读 shell 全部工作字段，统一校验字号/换行/自动保存间隔/目录/命令，先写候选设置再提交并应用（自动保存间隔变化重置计时器）；Image 页文档范围保存也先保存全局页；`YAMD_CMD_TOGGLE_DARK` 写 `dark_mode` 并落盘。 |
+| `tests/suite_settings.c` | 新增 TC-PREF-001（**40 断言**：新字段默认值、JSONC 读写往返、`cr`/`lf`/`crlf`、越界字号与未知换行名回退默认）；TC-PREF-002（**37 断言**：启动应用主题/字号/状态栏隐藏/代码高亮/严格模式/CRLF 新文档、Enter 按 CRLF 插入、`restore_session` 关闭跳过会话与开启恢复）；TC-PREF-003（**142 断言**：8 页控件存在、仅改字号触发重排高度增加、Close/Esc 丢弃、Save 持久化全部字段并实时生效、自动保存计时器重新武装、深色菜单切换落盘、严格模式关闭后同字节重解析恢复 Front Matter、`set_source` 视图切严格模式重解析、越界字号/自动保存间隔被 app 拒绝）；TC-IMG-115/116 在打开对话框后选择 Image 页。 |
+| `tools/mutate/mutate84.py`（新增） | **36 条变异**：新默认值、加载/保存各字段与越界回退、视图三 setter（重排/高亮/严格重解析与丢源码）、启动应用、会话恢复开关、新文档换行、Preferences 各字段保存/校验、自动保存计时器、深色菜单持久化、文档范围全局路由、状态栏显隐、各页控件接线；全部由 TC-PREF-001/002/003 或 TC-IMG-116 断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-PREF-001（新增） | 40 | 新设置默认值、JSONC 读写、非法字号/换行名回退。 |
+| TC-PREF-002（新增） | 37 | 启动应用显示/编辑器设置、状态栏隐藏、新文档换行与 Enter、会话恢复开关。 |
+| TC-PREF-003（新增） | 142 | 8 页控件、字号重排、Close/Esc 丢弃、Save 校验与持久化、实时效果、自动保存计时器、深色切换落盘、严格模式重解析、非法值拒绝。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **280 例 / 20272 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 全量 **280 例 / 20272 断言** 0 失败；ASan 全量 **280 例 / 20272 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate84.py` **36/36 条全部由断言捕获**（0 green）；既有 `mutate74`–`mutate83` 未涉及本轮改动，保持上次全红结果。
+
+### 已知限制（更新后）
+
+- **Export 与 Spelling 页只是占位说明**：导出（M9）与拼写检查尚未实现，两个标签页显示“尚未提供”的说明文字，没有可保存的设置；没有导出目录/格式、词典/语言开关。
+- **字号只作用于阅读视图**：`font_size` 改变渲染视图的排版字号，源码视图仍使用编辑器默认字号；字号为整数 10–32 磅，不随主题缩放；只改当前窗口，不重排其他已打开窗口（单窗口模型）。
+- **严格模式范围**：`markdown_strict` 只影响阅读视图的 Markdown 解析（GFM-only，关闭 Typora 扩展）；源码视图与图片 Front Matter 读取等辅助解析仍按原逻辑；切换严格模式会整篇重解析并丢弃代码高亮缓存。
+- **自动保存间隔**：单位秒、范围 0–86400；改变后重置计时器，使新间隔立即重新计时，但不会立刻触发一次保存；恢复快照与 10 秒节奏不受影响。
+- **深色模式**：仅一个 `dark_mode` 开关，没有独立的浅色/深色主题选择或跟随系统；`View > Dark mode` 菜单与偏好设置共享同一开关并写配置。
+- **会话恢复开关**：关闭只跳过启动时的会话标签恢复（窗口几何/侧边栏也不再从会话恢复）；关闭状态下正常退出仍会用当前标签覆盖 session 文件；未保存草稿的恢复快照不受影响。
+- **状态栏与界面**：状态栏显隐立即生效；其余通用页（界面语言、更新检查）、编辑器页（自动配对、复制内容、打字机模式）等 M10 偏好项未实现。

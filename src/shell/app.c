@@ -265,6 +265,30 @@ static void app_apply_image_settings(yamd_app *app) {
                                       app->settings.cache_dir[0] ? app->settings.cache_dir : NULL);
 }
 
+/* Applies the Preferences display, editor and Markdown settings to the
+ * window: theme, body font size, status bar, code highlighting and strict
+ * mode. Called after config.jsonc loads and after Preferences Save. */
+static void app_apply_display_settings(yamd_app *app) {
+    yamd_doc_view *view;
+    if (!app) return;
+    view = &app->shell.view;
+    app->shell.dark = app->settings.dark_mode != 0;
+    app->shell.show_status_bar = app->settings.show_status_bar != 0;
+    yamd_doc_view_set_theme(view, app->shell.dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
+    yamd_doc_view_set_font_size(view, (double)app->settings.font_size);
+    yamd_doc_view_set_code_highlight(view, app->settings.code_highlight != 0);
+    yamd_doc_view_set_markdown_strict(view, app->settings.markdown_strict != 0);
+}
+
+/* The default line ending for a document with no bytes from disk yet (Editor
+ * page, default_eol). Existing files keep the style read from them. */
+static void app_apply_new_doc_eol(yamd_app *app, yamd_doc *doc) {
+    if (!app || !doc) return;
+    if (app->settings.default_eol == YAMD_DEFAULT_EOL_CRLF) doc->eol = YAMD_EOL_CRLF;
+    else if (app->settings.default_eol == YAMD_DEFAULT_EOL_CR) doc->eol = YAMD_EOL_CR;
+    else doc->eol = YAMD_EOL_LF;
+}
+
 /* Drops the active recovery snapshot (after a successful save, reload or New)
  * and forgets the schedule for the current dirty episode. */
 static void app_recovery_clear(yamd_app *app, int remove_file) {
@@ -463,12 +487,14 @@ int yamd_app_open(yamd_app *app, const char *path) {
                 snprintf(app->message, sizeof app->message, "%s", err);
                 return 0;
             }
+            app_apply_new_doc_eol(app, &nt->doc);
             snprintf(app->message, sizeof app->message, "%s", err);
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
         } else {
             app->message[0] = '\0';
         }
     } else {
+        app_apply_new_doc_eol(app, &nt->doc);
         app->message[0] = '\0';
     }
     app->tab_count = idx + 1;
@@ -1179,6 +1205,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     (void)yamd_app_load_fonts(app);
     if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
     app_apply_image_settings(app);
+    app_apply_display_settings(app);
     app_refresh_dirs(app);
     app->started = 1;
     if (mode == YAMD_START_WINDOW) {
@@ -1196,12 +1223,14 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
             }
             if (yamd_doc_set_path(&app->doc, path)) {
                 app->message[0] = '\0';
+                app_apply_new_doc_eol(app, &app->doc);
                 yamd_app_title(app);
                 return app_session_mark_clean(app);
             }
             snprintf(app->message, sizeof app->message, "%s", err);
             return 0;
         }
+        app_apply_new_doc_eol(app, &app->doc);
         yamd_app_title(app);
         return app_session_mark_clean(app);
     }
@@ -1211,11 +1240,13 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
         app->doc.file_readonly = 0;
         app->doc.readonly_user = 0;
         app->recovered = 0;
+        app_apply_new_doc_eol(app, &app->doc);
         yamd_app_title(app);
         return app_session_mark_clean(app);
     }
     if (!path) {
-        if (app->session_path[0] && yamd_session_read(app->session_path, &sess)) {
+        if (app->settings.restore_session && app->session_path[0] &&
+            yamd_session_read(app->session_path, &sess)) {
             int restored = 0;
             app_apply_session_layout(app, &sess);
             if (sess.tab_count > 0) restored = app_restore_session(app, &sess);
@@ -1223,6 +1254,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
             if (restored) return app_session_mark_clean(app);
         }
         if (app_try_recover(app, NULL)) return app_session_mark_clean(app);
+        app_apply_new_doc_eol(app, &app->doc);
         yamd_app_title(app);
         return app_session_mark_clean(app);
     }
@@ -1235,6 +1267,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
             app->doc.file_readonly = 0;
             app->doc.readonly_user = 0;
             app->message[0] = '\0';
+            app_apply_new_doc_eol(app, &app->doc);
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
             yamd_app_title(app);
             return app_session_mark_clean(app);
@@ -1491,21 +1524,38 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
     return 1;
 }
 
-/* Applies the Preferences dialog's Image page (FR-IMG-002/008). The folder
- * and upload command are trimmed/validated like the panel paths; Save writes
- * the entire settings file and applies the remote-image switch immediately. */
-static int app_preferences_apply(yamd_app *app, int remote, int rule, const char *folder_in,
-                                 int relative, int dot_prefix, int preset,
-                                 const char *command) {
-    char folder[1024];
-    const char *f = folder_in ? folder_in : "";
-    size_t start = 0, len, n;
-    const char *p;
+/* Applies the Preferences dialog (FR-PREF-001, FR-IMG-002/008): reads every
+ * page's working fields from the shell, validates them, writes the candidate
+ * settings to config.jsonc and only then commits them to the app and the live
+ * window (theme, font size, status bar, code highlighting, strict mode,
+ * remote images, autosave timer). A failed save leaves the old settings in
+ * place. */
+static int app_preferences_apply(yamd_app *app) {
+    yamd_shell *sh;
+    yamd_settings next;
+    char folder[1024], cmd[1024];
+    const char *f, *c, *p;
+    size_t start, len, n;
+    int rule, preset, font_size, eol, autosave, i;
+    int autosave_changed;
+
     if (!app) return 0;
+    sh = &app->shell;
+    /* On the Image page in document scope the active fields hold the
+     * document's overrides; the global Image values live in the global copy
+     * the scope switch kept. Other pages always write global settings. */
+    if (sh->preferences_scope == 1) {
+        rule = sh->preferences_global_rule;
+        f = sh->preferences_global_folder;
+    } else {
+        rule = sh->preferences_rule;
+        f = sh->preferences_folder;
+    }
     if (rule < YAMD_IMAGE_KEEP || rule > YAMD_IMAGE_UPLOAD) {
         snprintf(app->message, sizeof app->message, "Invalid image save rule");
         return 0;
     }
+    start = 0;
     while (f[start] == ' ' || f[start] == '\t') start++;
     for (p = f; *p; p++) {
         if (*p == '\r' || *p == '\n') {
@@ -1522,17 +1572,88 @@ static int app_preferences_apply(yamd_app *app, int remote, int rule, const char
     }
     memcpy(folder, f + start, n);
     folder[n] = '\0';
-    if (!app_upload_settings_store(app, preset, command, 0, 0)) return 0;
-    app->settings.remote_images = remote ? 1 : 0;
-    app->settings.image_insert_rule = rule;
-    snprintf(app->settings.image_folder, sizeof app->settings.image_folder, "%s", folder);
-    app->settings.image_path_relative = relative ? 1 : 0;
-    app->settings.image_path_dot_prefix = dot_prefix ? 1 : 0;
-    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
-    if (app->settings_path[0] &&
-        !yamd_settings_save(&app->settings, app->settings_path)) {
+
+    preset = sh->preferences_upload_preset;
+    if (preset < 0 || preset >= YAMD_UPLOAD_PRESET_COUNT) preset = YAMD_UPLOAD_PRESET_CUSTOM;
+    c = sh->preferences_upload_command;
+    if (preset == YAMD_UPLOAD_PRESET_IPIC) {
+        cmd[0] = '\0';
+    } else {
+        start = 0;
+        while (c[start] == ' ' || c[start] == '\t') start++;
+        for (p = c; *p; p++) {
+            if (*p == '\r' || *p == '\n') {
+                snprintf(app->message, sizeof app->message, "Invalid upload command");
+                return 0;
+            }
+        }
+        len = strlen(c);
+        while (len > start && (c[len - 1] == ' ' || c[len - 1] == '\t')) len--;
+        n = len - start;
+        if (n + 1 > sizeof cmd) {
+            snprintf(app->message, sizeof app->message, "the upload command is too long");
+            return 0;
+        }
+        memcpy(cmd, c + start, n);
+        cmd[n] = '\0';
+    }
+
+    font_size = (int)(sh->preferences_font_size + 0.5);
+    if (!(sh->preferences_font_size >= (double)YAMD_FONT_SIZE_MIN - 0.001 &&
+          sh->preferences_font_size <= (double)YAMD_FONT_SIZE_MAX + 0.001) ||
+        font_size < YAMD_FONT_SIZE_MIN || font_size > YAMD_FONT_SIZE_MAX) {
+        snprintf(app->message, sizeof app->message, "Font size must be between %d and %d",
+                 YAMD_FONT_SIZE_MIN, YAMD_FONT_SIZE_MAX);
+        return 0;
+    }
+    eol = sh->preferences_default_eol;
+    if (eol < YAMD_DEFAULT_EOL_LF || eol > YAMD_DEFAULT_EOL_CR) {
+        snprintf(app->message, sizeof app->message, "Invalid default line ending");
+        return 0;
+    }
+    autosave = (int)(sh->preferences_autosave_interval + 0.5);
+    if (!(sh->preferences_autosave_interval >= -0.001 &&
+          sh->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX + 0.001) ||
+        autosave < 0 || autosave > YAMD_AUTOSAVE_MAX) {
+        snprintf(app->message, sizeof app->message,
+                 "Autosave interval must be between 0 and %d seconds", YAMD_AUTOSAVE_MAX);
+        return 0;
+    }
+
+    next = app->settings;
+    next.remote_images = sh->preferences_remote_images ? 1 : 0;
+    next.image_insert_rule = rule;
+    snprintf(next.image_folder, sizeof next.image_folder, "%s", folder);
+    next.image_path_relative = sh->preferences_scope == 1
+                                   ? (sh->preferences_global_relative ? 1 : 0)
+                                   : (sh->preferences_relative ? 1 : 0);
+    next.image_path_dot_prefix = sh->preferences_scope == 1
+                                     ? (sh->preferences_global_dot_prefix ? 1 : 0)
+                                     : (sh->preferences_dot_prefix ? 1 : 0);
+    if (strcmp(cmd, next.image_upload_command) != 0) next.image_upload_confirmed = 0;
+    next.image_upload_preset = preset;
+    snprintf(next.image_upload_command, sizeof next.image_upload_command, "%s", cmd);
+    next.restore_session = sh->preferences_restore_session ? 1 : 0;
+    next.dark_mode = sh->preferences_dark ? 1 : 0;
+    next.font_size = font_size;
+    next.show_status_bar = sh->preferences_show_status_bar ? 1 : 0;
+    next.default_eol = eol;
+    next.code_highlight = sh->preferences_code_highlight ? 1 : 0;
+    next.markdown_strict = sh->preferences_markdown_strict ? 1 : 0;
+    next.auto_save_interval = autosave;
+
+    if (app->settings_path[0] && !yamd_settings_save(&next, app->settings_path)) {
         snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
         return 0;
+    }
+    autosave_changed = next.auto_save_interval != app->settings.auto_save_interval;
+    app->settings = next;
+    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    app_apply_display_settings(app);
+    if (autosave_changed) {
+        /* A new interval takes effect now rather than after the old timer. */
+        app->autosave_armed = 0;
+        for (i = 0; i < app->tab_count; i++) app->tabs[i].autosave_armed = 0;
     }
     snprintf(app->message, sizeof app->message, "Preferences saved");
     return 1;
@@ -3460,23 +3581,22 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         int save = app->shell.preferences_save_pending;
         int clear = app->shell.preferences_clear_pending;
         int scope = app->shell.preferences_scope;
+        int page = app->shell.preferences_save_page;
         app->shell.preferences_save_pending = 0;
         app->shell.preferences_clear_pending = 0;
         if (clear) {
             (void)app_preferences_clear_doc(app);
-        } else if (save && scope == 1) {
-            (void)app_preferences_apply_doc(app, app->shell.preferences_rule,
-                                            app->shell.preferences_folder,
-                                            app->shell.preferences_relative ? 1 : 0,
-                                            app->shell.preferences_dot_prefix ? 1 : 0);
+        } else if (save && scope == 1 && page == YAMD_PREF_PAGE_IMAGE) {
+            /* Save the global pages too so edits made there are not dropped,
+             * then write the document overrides. */
+            if (app_preferences_apply(app)) {
+                (void)app_preferences_apply_doc(app, app->shell.preferences_rule,
+                                                app->shell.preferences_folder,
+                                                app->shell.preferences_relative ? 1 : 0,
+                                                app->shell.preferences_dot_prefix ? 1 : 0);
+            }
         } else if (save) {
-            (void)app_preferences_apply(app, app->shell.preferences_remote_images ? 1 : 0,
-                                        app->shell.preferences_rule,
-                                        app->shell.preferences_folder,
-                                        app->shell.preferences_relative ? 1 : 0,
-                                        app->shell.preferences_dot_prefix ? 1 : 0,
-                                        app->shell.preferences_upload_preset,
-                                        app->shell.preferences_upload_command);
+            (void)app_preferences_apply(app);
         }
     }
     if (app->shell.outline_move_pending) {
@@ -3939,6 +4059,12 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     }
     case YAMD_CMD_TOGGLE_DARK:
         app->shell.dark = !app->shell.dark;
+        app->settings.dark_mode = app->shell.dark ? 1 : 0;
+        if (app->settings_path[0] &&
+            !yamd_settings_save(&app->settings, app->settings_path)) {
+            snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+            return 0;
+        }
         return 1;
     case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
         app->settings.remote_images = !app->settings.remote_images;
@@ -3994,7 +4120,22 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_settings_open || app->shell.upload_result_open ||
             app->shell.preferences_open)
             return 0;
-        app->shell.preferences_page = 0;
+        app->shell.preferences_page = YAMD_PREF_PAGE_GENERAL;
+        app->shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+        app->shell.preferences_restore_session = app->settings.restore_session != 0;
+        app->shell.preferences_dark = app->shell.dark != 0;
+        app->shell.preferences_font_size = (double)app->settings.font_size;
+        if (app->shell.preferences_font_size < (double)YAMD_FONT_SIZE_MIN ||
+            app->shell.preferences_font_size > (double)YAMD_FONT_SIZE_MAX)
+            app->shell.preferences_font_size = (double)YAMD_FONT_SIZE_DEFAULT;
+        app->shell.preferences_show_status_bar = app->settings.show_status_bar != 0;
+        app->shell.preferences_default_eol = app->settings.default_eol;
+        if (app->shell.preferences_default_eol < YAMD_DEFAULT_EOL_LF ||
+            app->shell.preferences_default_eol > YAMD_DEFAULT_EOL_CR)
+            app->shell.preferences_default_eol = YAMD_DEFAULT_EOL_LF;
+        app->shell.preferences_code_highlight = app->settings.code_highlight != 0;
+        app->shell.preferences_markdown_strict = app->settings.markdown_strict != 0;
+        app->shell.preferences_autosave_interval = (double)app->settings.auto_save_interval;
         app->shell.preferences_remote_images = app->settings.remote_images != 0;
         app->shell.preferences_global_rule = app->settings.image_insert_rule;
         snprintf(app->shell.preferences_global_folder,

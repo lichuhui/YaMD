@@ -56,6 +56,20 @@ typedef enum yamd_image_op {
     YAMD_IMAGE_OP_TEST_UPLOAD
 } yamd_image_op;
 
+/* Pages of the Preferences dialog (FR-PREF-001, docs/04 §4.11.2): the eight
+ * sections in configuration-file order. */
+typedef enum yamd_pref_page {
+    YAMD_PREF_PAGE_GENERAL = 0,
+    YAMD_PREF_PAGE_APPEARANCE,
+    YAMD_PREF_PAGE_EDITOR,
+    YAMD_PREF_PAGE_MARKDOWN,
+    YAMD_PREF_PAGE_FILES,
+    YAMD_PREF_PAGE_IMAGE,
+    YAMD_PREF_PAGE_EXPORT,
+    YAMD_PREF_PAGE_SPELLING,
+    YAMD_PREF_PAGE_COUNT
+} yamd_pref_page;
+
 /* What the user chose in the close-unsaved dialog (docs/03 §3.9.12): a tab
  * with unsaved changes asks whether to save before closing. */
 typedef enum yamd_close_choice {
@@ -118,6 +132,11 @@ typedef struct yamd_shell {
     yamd_doc_view view;
     int render;
     int dark;
+    /* Status bar visibility (Preferences > Appearance, FR-UI-006). On by
+     * default; the app copies the setting before the first frame. */
+    int show_status_bar;
+    /* Whether the status bar was built in the last frame (test diagnostic). */
+    int status_bar_built;
     /* What the last frame laid out, for the tests and the report. */
     float canvas_x, canvas_y, canvas_w, canvas_h;
     uint32_t canvas_id;   /* CUI id of the editing canvas, for focus/IME checks */
@@ -412,6 +431,7 @@ typedef struct yamd_shell {
     int preferences_upload_preset;
     char preferences_upload_command[1024];
     int preferences_save_pending;
+    int preferences_save_page; /* page shown when Save was pressed */
     int preferences_refocus;
     /* Image page scope (FR-IMG-002): global defaults or this document's
      * front-matter overrides. Each scope keeps its own working copy of the
@@ -426,6 +446,17 @@ typedef struct yamd_shell {
     char preferences_doc_folder[1024];
     bool preferences_doc_relative;
     bool preferences_doc_dot_prefix;
+    /* Working fields of the other Preferences pages: General, Appearance,
+     * Editor, Markdown and Files. Copied from yamd_settings when the dialog
+     * opens and applied by the app after Save. */
+    bool preferences_restore_session;
+    bool preferences_dark;
+    double preferences_font_size;
+    bool preferences_show_status_bar;
+    int preferences_default_eol;
+    bool preferences_code_highlight;
+    bool preferences_markdown_strict;
+    double preferences_autosave_interval;
     /* Result of the last Test upload (FR-IMG-008): shown in its own modal
      * ("Test Upload Result") with the returned address or the error text;
      * cancelled tests do not open it. */

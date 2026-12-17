@@ -133,6 +133,7 @@ void yamd_shell_init(yamd_shell *shell) {
      * source (docs/03 §3.1). Source mode is one command away. */
     shell->render = 1;
     shell->dark = 0;
+    shell->show_status_bar = 1;
     shell->view.overlay = paint_caret;
     shell->view.overlay_user = shell;
 }
@@ -2466,47 +2467,77 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
-/* Preferences dialog (File > Preferences..., Ctrl+,) — Image page. The
- * working fields are copied from yamd_settings when opened, so Close/Esc
- * discards edits; Save hands them to the app, which validates and persists
- * them in config.jsonc and applies the remote-image switch to the view. */
-static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+/* ---- Preferences pages (FR-PREF-001, docs/04 §4.11.2) ------------------- */
+
+static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
+    (void)cui_switch_ex(ctx, "Restore previous session", &shell->preferences_restore_session, NULL);
+    cui_muted(ctx, "Reopen the tabs from the last session when YaMD starts without a file.");
+}
+
+static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
+    cui_number_opts no;
+    (void)cui_switch_ex(ctx, "Dark mode", &shell->preferences_dark, NULL);
+    memset(&no, 0, sizeof no);
+    no.label = "Body font size";
+    no.step = 1.0;
+    no.decimals = 0;
+    no.suffix = "pt";
+    no.width = CUI_FILL;
+    (void)cui_number_ex(ctx, "font-size", &shell->preferences_font_size,
+                        (double)YAMD_FONT_SIZE_MIN, (double)YAMD_FONT_SIZE_MAX, &no);
+    cui_muted(ctx, "Body text size in points; applies to every theme.");
+    (void)cui_switch_ex(ctx, "Show status bar", &shell->preferences_show_status_bar, NULL);
+}
+
+static void pref_page_editor(yamd_shell *shell, cui_ctx *ctx) {
+    static const char *const k_eols[] = { "LF", "CRLF", "CR" };
+    cui_select_opts so;
+    memset(&so, 0, sizeof so);
+    so.label = "Default line ending";
+    so.width = CUI_FILL;
+    (void)cui_select_ex(ctx, "default-eol", k_eols, 3, &shell->preferences_default_eol, &so);
+    cui_muted(ctx,
+              "Used for new documents; files that already exist keep their own line endings.");
+}
+
+static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {
+    (void)cui_switch_ex(ctx, "Highlight code blocks", &shell->preferences_code_highlight, NULL);
+    cui_muted(ctx, "Colour fenced code blocks whose language is known.");
+    (void)cui_switch_ex(ctx, "Strict mode", &shell->preferences_markdown_strict, NULL);
+    cui_muted(ctx,
+              "GFM only: disables front matter, math, diagrams, footnotes, emoji, highlight, "
+              "sub/superscript and admonitions.");
+}
+
+static void pref_page_files(yamd_shell *shell, cui_ctx *ctx) {
+    cui_number_opts no;
+    memset(&no, 0, sizeof no);
+    no.label = "Autosave interval";
+    no.step = 5.0;
+    no.decimals = 0;
+    no.suffix = "s";
+    no.width = CUI_FILL;
+    (void)cui_number_ex(ctx, "autosave-interval", &shell->preferences_autosave_interval, 0.0,
+                        (double)YAMD_AUTOSAVE_MAX, &no);
+    cui_muted(ctx,
+              "Seconds between timed saves of modified files; 0 turns timed autosave off. "
+              "Recovery snapshots stay on.");
+}
+
+/* Image page: insertion rule, destination folder, path style, upload tool and
+ * command, with the global/document scope switch (FR-IMG-002/008). */
+static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc) {
     static const char *const k_rules[] = {
         "Keep original location", "Copy to folder", "Upload with command"
     };
     static const char *const k_scopes[] = { "Global defaults", "This document" };
-    static const char *const k_pages[] = { "Image" };
     const char *items[YAMD_UPLOAD_PRESET_COUNT];
-    cui_ctx *ctx = yamd_ui_ctx(ui);
-    cui_dialog_opts opts;
-    cui_tabs_opts to;
     cui_select_opts so;
     cui_input_opts io;
     cui_check_opts ck;
-    cui_button_opts cb;
     char hint[320];
-    int i, page, changed, old_scope, doc_scope, ro, doc_disabled;
+    int i, changed, old_scope, doc_scope, ro, doc_disabled;
 
-    if (!shell->preferences_open) return;
-    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) {
-        shell->preferences_open = false;
-        shell->preferences_refocus = 1;
-        return;
-    }
-    memset(&opts, 0, sizeof opts);
-    opts.width = 640;
-    opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Preferences", &shell->preferences_open, &opts)) return;
-    if (!shell->preferences_open) {
-        cui_dialog_end(ctx);
-        return;
-    }
-    if (shell->preferences_rule < YAMD_IMAGE_KEEP ||
-        shell->preferences_rule > YAMD_IMAGE_UPLOAD)
-        shell->preferences_rule = YAMD_IMAGE_COPY;
-    if (shell->preferences_upload_preset < 0 ||
-        shell->preferences_upload_preset >= YAMD_UPLOAD_PRESET_COUNT)
-        shell->preferences_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
         items[i] = yamd_upload_preset_label(i);
     if (shell->preferences_scope < 0 || shell->preferences_scope > 1)
@@ -2514,11 +2545,6 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     doc_scope = shell->preferences_scope == 1;
     ro = doc && yamd_doc_readonly(doc);
     doc_disabled = doc_scope && ro;
-
-    cui_push_id(ctx, "preferences");
-    page = shell->preferences_page;
-    memset(&to, 0, sizeof to);
-    if (cui_tabs_ex(ctx, "tabs", k_pages, 1, &page, &to)) shell->preferences_page = page;
 
     old_scope = shell->preferences_scope;
     memset(&so, 0, sizeof so);
@@ -2612,9 +2638,89 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     io.disabled = doc_scope || shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC;
     (void)cui_input_ex(ctx, "upload-command", shell->preferences_upload_command,
                        sizeof shell->preferences_upload_command, &io);
+}
+
+static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
+    (void)shell;
+    cui_muted(ctx,
+              "Export is not available yet. Default formats and folders will appear here when "
+              "export commands land.");
+}
+
+static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
+    (void)shell;
+    cui_muted(ctx,
+              "Spell checking is not available yet. Dictionaries and language choices will "
+              "appear here when spell checking lands.");
+}
+
+/* Preferences dialog (File > Preferences..., Ctrl+,): the eight sections of
+ * FR-PREF-001. The working fields are copied from yamd_settings when opened,
+ * so Close/Esc discards edits; Save hands them to the app, which validates and
+ * persists them in config.jsonc and applies them to the live window. */
+static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+    static const char *const k_pages[YAMD_PREF_PAGE_COUNT] = {
+        "General", "Appearance", "Editor", "Markdown", "Files", "Image", "Export", "Spelling"
+    };
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_tabs_opts to;
+    cui_button_opts cb;
+    int page, doc_scope, ro;
+
+    if (!shell->preferences_open) return;
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) {
+        shell->preferences_open = false;
+        shell->preferences_refocus = 1;
+        return;
+    }
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Preferences", &shell->preferences_open, &opts)) return;
+    if (!shell->preferences_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (shell->preferences_rule < YAMD_IMAGE_KEEP ||
+        shell->preferences_rule > YAMD_IMAGE_UPLOAD)
+        shell->preferences_rule = YAMD_IMAGE_COPY;
+    if (shell->preferences_upload_preset < 0 ||
+        shell->preferences_upload_preset >= YAMD_UPLOAD_PRESET_COUNT)
+        shell->preferences_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
+    if (shell->preferences_scope < 0 || shell->preferences_scope > 1)
+        shell->preferences_scope = 0;
+    if (!(shell->preferences_font_size >= (double)YAMD_FONT_SIZE_MIN &&
+          shell->preferences_font_size <= (double)YAMD_FONT_SIZE_MAX))
+        shell->preferences_font_size = (double)YAMD_FONT_SIZE_DEFAULT;
+    if (!(shell->preferences_autosave_interval >= 0.0 &&
+          shell->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX))
+        shell->preferences_autosave_interval = 300.0;
+    if (shell->preferences_default_eol < 0 || shell->preferences_default_eol > 2)
+        shell->preferences_default_eol = 0;
+    doc_scope = shell->preferences_scope == 1;
+    ro = doc && yamd_doc_readonly(doc);
+
+    cui_push_id(ctx, "preferences");
+    page = shell->preferences_page;
+    if (page < 0 || page >= YAMD_PREF_PAGE_COUNT) page = 0;
+    memset(&to, 0, sizeof to);
+    if (cui_tabs_ex(ctx, "tabs", k_pages, YAMD_PREF_PAGE_COUNT, &page, &to))
+        shell->preferences_page = page;
+    switch (page) {
+    case YAMD_PREF_PAGE_GENERAL: pref_page_general(shell, ctx); break;
+    case YAMD_PREF_PAGE_APPEARANCE: pref_page_appearance(shell, ctx); break;
+    case YAMD_PREF_PAGE_EDITOR: pref_page_editor(shell, ctx); break;
+    case YAMD_PREF_PAGE_MARKDOWN: pref_page_markdown(shell, ctx); break;
+    case YAMD_PREF_PAGE_FILES: pref_page_files(shell, ctx); break;
+    case YAMD_PREF_PAGE_IMAGE: pref_page_image(shell, ctx, doc); break;
+    case YAMD_PREF_PAGE_EXPORT: pref_page_export(shell, ctx); break;
+    case YAMD_PREF_PAGE_SPELLING: pref_page_spelling(shell, ctx); break;
+    default: break;
+    }
 
     cui_dialog_footer_begin(ctx);
-    if (doc_scope) {
+    if (page == YAMD_PREF_PAGE_IMAGE && doc_scope) {
         memset(&cb, 0, sizeof cb);
         cb.disabled = ro != 0;
         if (cui_button_ex(ctx, "Clear document overrides", &cb)) {
@@ -2631,9 +2737,10 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     }
     memset(&cb, 0, sizeof cb);
     cb.variant = CUI_BUTTON_PRIMARY;
-    cb.disabled = doc_disabled != 0;
+    cb.disabled = (page == YAMD_PREF_PAGE_IMAGE && doc_scope && ro) ? 1 : 0;
     if (cui_button_ex(ctx, "Save", &cb)) {
         shell->preferences_clear_pending = 0;
+        shell->preferences_save_page = page;
         shell->preferences_save_pending = 1;
         shell->preferences_open = false;
         shell->preferences_refocus = 1;
@@ -3776,7 +3883,11 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_preferences_dialog(shell, ui, frame->doc);
         build_upload_result_dialog(shell, ui);
     }
-    build_status_bar(shell, ui, frame);
+    shell->status_bar_built = 0;
+    if (shell->show_status_bar) {
+        build_status_bar(shell, ui, frame);
+        shell->status_bar_built = 1;
+    }
     if (shell->preferences_refocus && !shell_table_modal(shell)) {
         shell->preferences_refocus = 0;
         if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);

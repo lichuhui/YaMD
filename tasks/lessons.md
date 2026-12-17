@@ -897,3 +897,11 @@
 - **整块重建 Front Matter 最稳**：多键写入/删除逐条算偏移易错；扫描闭合块、保留非受管原始行、追加受管键后一次事务替换整块，撤销天然单步。
 - **空值要区分存在与缺失**：`typora-copy-images-to: ""` 是有效覆盖（目录为空→默认 assets），解析需用 `folder_set` 和空字符串表示，而不是把空值当未设置。
 - **Preferences 分范围保存要双方隔离**：Global 与 This document 各存一份工作字段，切换时保存当前范围再载入目标范围；Save 按 scope 路由到全局设置或文档 Front Matter，只读文档禁用文档范围保存。
+
+## 第一百零六轮：偏好设置其余分区
+
+- **设置字段要同时接启动与保存**：新增偏好项时把应用逻辑集中到一个 helper（`app_apply_display_settings`），启动加载配置后和 Preferences Save 后都调用它，避免“保存后生效但重启丢失”或反之。
+- **改布局参数必须让索引失效**：字号/高亮等改变要释放 `lazy` 并清 `have_index`；严格模式换方言还要丢弃解析身份和 `source` 副本，否则 `doc_view_parse` 的等字节短路会让旧语法树留着。验证时单独改一个设置项，避免同一次 Save 的其他失效掩盖变异。
+- **计时器类测试要制造保持武装的状态**：自动保存只对 modified 且有路径的文档武装；否则每帧 else 分支清零，测不出间隔变化时重置。
+- **多页偏好保存的路由**：`Save` 的语义取决于当前页与 Image 页范围；在文档范围保存时用全局副本保存全局设置，再写文档 Front Matter，保证其他页编辑不丢。
+- **CUI 内部 id 不进测试**：`cui_tabs_ex` 的 item id 是内部 hash，测试通过 shell 字段（`preferences_page`）切页；控件 rect 查询需带对话框外层哈希、内层 `preferences` 域及开关盐值 `0x5D17C002`。
