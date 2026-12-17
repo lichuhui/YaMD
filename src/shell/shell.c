@@ -2,6 +2,7 @@
 #include "service/image.h"
 #include "service/image_manage.h"
 #include "service/search.h"
+#include "service/settings.h"
 #include "service/task.h"
 #include "service/workspace.h"
 #include "core/cmd.h"
@@ -2285,6 +2286,16 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
         shell->image_op = YAMD_IMAGE_OP_UPLOAD_ALL;
         shell->image_ops_open = false;
     }
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    if (cui_button_ex(ctx, "Upload settings...", &cb)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_OPEN_UPLOAD_SETTINGS;
+        shell->image_ops_open = false;
+    }
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.disabled = readonly != 0;
     if (cui_button_ex(ctx, "Copy all images", &cb)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_COPY_ALL;
@@ -2302,6 +2313,87 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
     if (cui_button_ex(ctx, "Close", &cb)) shell->image_ops_open = false;
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
+static void shell_capture_upload_settings(yamd_shell *shell, yamd_image_op op) {
+    shell->image_op_pending = 1;
+    shell->image_op = op;
+    shell->image_op_preset = shell->upload_settings_preset;
+    snprintf(shell->image_op_command, sizeof shell->image_op_command, "%s",
+             shell->upload_settings_command);
+}
+
+/* Upload tool settings (FR-IMG-008, docs/03 §3.9.13): pick a tool preset
+ * (selecting one fills its default command line; Custom keeps what was
+ * typed), edit the command, then Save or Test upload. The protocol is always
+ * "command + image path as the last argument, URL on the first output line",
+ * and the hint shows the current preset's example. */
+static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
+    const char *items[YAMD_UPLOAD_PRESET_COUNT];
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_select_opts so;
+    cui_input_opts io;
+    cui_button_opts cb;
+    char hint[320];
+    int i, changed;
+
+    if (!shell->upload_settings_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 620;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Upload Settings", &shell->upload_settings_open, &opts)) return;
+    if (!shell->upload_settings_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (shell->upload_settings_preset < 0 ||
+        shell->upload_settings_preset >= YAMD_UPLOAD_PRESET_COUNT)
+        shell->upload_settings_preset = YAMD_UPLOAD_PRESET_CUSTOM;
+    for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
+        items[i] = yamd_upload_preset_label(i);
+
+    cui_push_id(ctx, "upload-settings");
+    memset(&so, 0, sizeof so);
+    so.label = "Upload tool";
+    so.width = CUI_FILL;
+    changed = cui_select_ex(ctx, "preset", items, YAMD_UPLOAD_PRESET_COUNT,
+                            &shell->upload_settings_preset, &so);
+    if (changed && shell->upload_settings_preset != YAMD_UPLOAD_PRESET_CUSTOM)
+        snprintf(shell->upload_settings_command, sizeof shell->upload_settings_command, "%s",
+                 yamd_upload_preset_command(shell->upload_settings_preset));
+
+    if (shell->upload_settings_preset == YAMD_UPLOAD_PRESET_CUSTOM)
+        snprintf(hint, sizeof hint,
+                 "Image path is the last argument; example: my-uploader upload");
+    else
+        snprintf(hint, sizeof hint,
+                 "Image path is the last argument; example: %s <image path>",
+                 yamd_upload_preset_command(shell->upload_settings_preset));
+    memset(&io, 0, sizeof io);
+    io.label = "Upload command";
+    io.placeholder = "picgo upload";
+    io.hint = hint;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "command", shell->upload_settings_command,
+                       sizeof shell->upload_settings_command, &io);
+
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    if (cui_button_ex(ctx, "Test upload", &cb)) {
+        shell_capture_upload_settings(shell, YAMD_IMAGE_OP_TEST_UPLOAD);
+        shell->upload_settings_open = false;
+    }
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    if (cui_button_ex(ctx, "Save", &cb))
+        shell_capture_upload_settings(shell, YAMD_IMAGE_OP_SAVE_UPLOAD);
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Close", &cb)) shell->upload_settings_open = false;
     cui_dialog_footer_end(ctx);
     cui_pop_id(ctx);
     cui_dialog_end(ctx);
@@ -2417,7 +2509,7 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->upload_confirm_open ||
-           shell->image_ops_open;
+           shell->image_ops_open || shell->upload_settings_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -3040,6 +3132,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_table_dialog(shell, ui);
         build_upload_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
+        build_upload_settings_dialog(shell, ui);
     }
     build_status_bar(shell, ui, frame);
     if (shell->cache_dir_pending) {
@@ -3048,7 +3141,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
                !shell->close_prompt_open && !shell->quick_open_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
-               !shell->upload_confirm_open && !shell->image_ops_open) {
+               !shell->upload_confirm_open && !shell->image_ops_open &&
+               !shell->upload_settings_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

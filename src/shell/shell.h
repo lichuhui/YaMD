@@ -50,7 +50,10 @@ typedef enum yamd_image_op {
     YAMD_IMAGE_OP_SET_ROOT,
     YAMD_IMAGE_OP_UPLOAD_ALL,
     YAMD_IMAGE_OP_COPY_ALL,
-    YAMD_IMAGE_OP_MOVE_ALL
+    YAMD_IMAGE_OP_MOVE_ALL,
+    YAMD_IMAGE_OP_OPEN_UPLOAD_SETTINGS,
+    YAMD_IMAGE_OP_SAVE_UPLOAD,
+    YAMD_IMAGE_OP_TEST_UPLOAD
 } yamd_image_op;
 
 /* What the user chose in the close-unsaved dialog (docs/03 §3.9.12): a tab
@@ -346,6 +349,14 @@ typedef struct yamd_shell {
     int image_op_rule;
     char image_op_root[1024];
     char image_op_folder[1024];
+    int image_op_preset;
+    char image_op_command[1024];
+    /* Upload tool settings dialog (FR-IMG-008): preset select, command input
+     * and Test upload. The panel opens it through YAMD_IMAGE_OP_OPEN_UPLOAD_SETTINGS;
+     * Save/Test capture the working preset and command for the app. */
+    bool upload_settings_open;
+    int upload_settings_preset;
+    char upload_settings_command[1024];
     /* Background upload status bar "Cancel" was clicked; the app drains it. */
     int upload_cancel_request;
     /* A toolbar or drag-reorder operation handed to the app after the frame. */

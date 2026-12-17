@@ -15,10 +15,11 @@
 > （插入/复制/相对路径、拖角缩放、重命名引用更新、上传命令与确认、
 > 损坏占位；用例编号 TC-IMG-101 至 105，因早期解码/缓存用例已占用
 > TC-IMG-001..007）；第九十轮补齐图片操作面板、全部图片移动/复制、
-> `typora-root-url` 根路径与上传后台化（TC-IMG-106 至 109）。上传预设与
-> “测试上传”、偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改
-> 输入数量、代码块语言输入框/复制按钮、更深词法与主题文件自定义代码颜色
-> 仍待做。
+> `typora-root-url` 根路径与上传后台化（TC-IMG-106 至 109）；第九十一轮补齐
+> 上传工具预设与“测试上传”（Upload Settings 对话框、PicGo-Core / PicGo / uPic
+> 默认命令、内置测试 PNG、首次确认与结果地址，TC-IMG-110）。偏好设置图片页、
+> 行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、代码块语言输入框/复制按钮、
+> 更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -438,7 +439,7 @@
 
 ### 已知限制
 
-- ~~上传命令同步执行~~ → 第九十轮改为后台任务队列、状态栏进度条与 Cancel 项（取消不中断在飞外部命令，仍无内置预设与“测试上传”，见第九十轮限制）。
+- ~~上传命令同步执行~~ → 第九十轮改为后台任务队列、状态栏进度条与 Cancel 项（取消不中断在飞外部命令）；~~仍无内置预设与“测试上传”~~ → 第九十一轮已补齐（见第九十一轮限制）。
 - **剪贴板图片读取是平台接缝**：窗口当前只通过 `yamd_app_set_clipboard_image` 接缝注入图片字节（测试注入 PNG），真实系统剪贴板的 CF_DIB/PNG 读取需要平台层实现，尚未接到真窗口（CUI 仅提供文本剪贴板）。
 - **图片规则/路径风格配置目前只通过 config.jsonc 与 `yamd_settings`**：没有偏好设置界面的“图片”页、没有文档级覆盖设置；~~`typora-root-url` 尚未作为相对路径起点接入~~ → 第九十轮已接入（仅本地文件夹根，见第九十轮限制）；插入的路径仍只支持文档相对路径/绝对路径、`./` 前缀与百分号转义，不支持 `<...>` 尖括号写法或标题属性。
 - ~~图片操作面板未做、全部移动/复制未做~~ → 第九十轮已落地；删除/置入废纸篓时的引用更新、下载网络图片、引用式图片定义与多标签 HTML 块内 `<img>` 仍未做（重命名钩子覆盖 Markdown 行内图片、行内 `<img>` 与整块 `<img>`，只更新当前打开文档不扫描未打开文件）。
@@ -511,8 +512,62 @@
 
 ### 已知限制
 
-- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮；偏好设置图片页未做，规则通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
+- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；~~没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮~~ → 第九十一轮已加 PicGo-Core / PicGo / uPic 预设与测试上传（iPic 无 CLI，只能经自定义命令包装，见第九十一轮限制）；偏好设置图片页未做，规则通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
 - **`typora-root-url` 范围**：只识别文档开头、以独立 `---` 行闭合的简单 YAML 行式 `typora-root-url: value`（不处理 UTF-8 BOM、多行折叠 YAML、行尾 `#` 注释或环境变量展开）；仅本地文件夹根：相对路径与前导 `/` 都按文档目录相对解析，Windows 盘符/UNC 根作为绝对路径；`http(s)://` 远程根尚未接入（会被当相对路径拼接）。清除键时若该块另有注释行会保留空块（只计非空白内容）。
 - **面板形态**：是模态对话框而非 Typora 的下拉子菜单/浮层；字段修改只有点击对应按钮（或输入框回车）才生效，规则下拉立即生效；目标文件夹选择器已接但只通过测试打开/关闭，未在自动化中驱动选目录回调（代码直接写回文件夹输入框）。
 - **全部移动/复制**：只处理 Markdown 行内图片、行内 `<img>` 与整块 `<img>`；引用式图片定义（`![a][ref]`）、多标签 HTML 块内 `<img>` 与未打开文档不处理；不下载远端图片（跳过）；目标文件夹已有同名文件即使字节相同也会新建 `-1` 名；移动后撤销文档不会把文件移回，文件复制/移动中途失败时已处理的文件不回滚。
 - **其他既有未做**：真实系统剪贴板图片读取（仍是 `yamd_app_set_clipboard_image` 平台接缝），偏好设置图片页与文档级规则覆盖，删除/置入废纸篓的引用更新，缩放交互无实时预览/不支持 `style="zoom:..."` 与百分比宽高，`<img>` 插入不支持尖括号写法/标题属性，图片缓存远程下载仅在开启时一次落地。
+
+## 第九十一轮：上传工具预设与测试上传（TC-IMG-110）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/settings.h/.c` | 新增 `yamd_upload_preset`（`CUSTOM`/`PICGO_CORE`/`PICGO`/`UPIC`）、`yamd_upload_preset_name`/`from_name`/`label`/`command` 与 `settings.image_upload_preset`。配置键 `image_upload_preset` 存 `"custom"`/`"picgo-core"`/`"picgo"`/`"upic"`，未知值忽略并按默认 Custom；默认命令：PicGo-Core `picgo upload`，PicGo（桌面）按平台 `PicGo.exe upload` / `/Applications/PicGo.app/Contents/MacOS/PicGo upload` / `PicGo.AppImage upload`，uPic `uPic -o url -u`（macOS 完整 `.app` 路径）；Custom 空命令。 |
+| `shell/shell.h/.c`、`shell/app.h/.c` | Image Operations 面板新增 `Upload settings...` 按钮，打开新的 `Upload Settings` 模态（`upload-settings` 作用域）：上传工具下拉（选中非 Custom 时填入该工具默认命令，Custom 保留手改命令）、命令输入框（示例提示随预设显示）、`Test upload`、`Save`、`Close`。请求经 `YAMD_IMAGE_OP_OPEN_UPLOAD_SETTINGS` / `SAVE_UPLOAD` / `TEST_UPLOAD` 在帧后处理；设置与测试不编辑文档，只读下可用。`app` 保存设置时会 trim 命令、拒绝换行/超长、Save 允许空命令而 Test 拒绝空命令；命令字符串变化重置 `image_upload_confirmed=0` 并写回 `config.jsonc`。 |
+| 测试上传（`shell/app.c`） | 内置 70 字节 1×1 PNG 常量写入配置目录 `upload-test.png`；测试上传复用后台上传队列（`job->kind=3`）：未确认时先出 `Run Upload Command` 完整命令行确认（kind 3 pending），确认后提交单文件作业，成功消息 `Test upload OK: <地址>` 并写入 `app->last_upload_url`（公开 `yamd_app_last_upload_url`），失败消息 `Test upload failed: <原因>`；每次开始测试先清空上次地址，取消/失败不再显示旧地址；状态栏进度与 Cancel 同样适用于测试作业。 |
+| `tests/suite_imgm6.c` | 新增 TC-IMG-110（144 断言）：预设名/标签/默认命令与 `from_name`、未知配置值回退 Custom；面板入口、设置对话框控件、空命令拒绝、选择 PicGo-Core 填 `picgo upload`、Save 写配置且 confirmed=false、Test 上传确认框文本含命令与 `upload-test.png`、确认后后台输出地址、测试图 70 字节 PNG 且解码为 1×1、改命令（追加 `--fast`）Save 清 confirmed、Test 再次要求确认、Cancel 不运行且清旧地址、失败显示 `Test upload failed`、已确认命令直接运行成功、切回 Custom 保留手改命令、只读可开设置对话框；TC-IMG-101 增加预设往返断言。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IMG-110 | 144 | 见上；覆盖上传工具预设与测试上传从对话框、配置、首次确认、后台执行到结果/失败/取消展示的完整链路。 |
+| TC-IMG-101（扩展） | 2 | `image_upload_preset`: `upic` 读取与保存往返。 |
+
+### 变异（`tools/mutate/mutate74.py`，27 条全部由断言捕获）
+
+| 变异 | 结果 |
+|---|---|
+| 配置忽略 `image_upload_preset` | 红（101） |
+| 保存预设置为 custom | 红（101） |
+| PicGo-Core 名称/ PicGo 名称改错 | 红（110） |
+| PicGo-Core 预设命令丢 `upload` | 红（110） |
+| 已知预设解析不存储 | 红（101） |
+| Upload settings 按钮发错操作 | 红（110） |
+| 预设选择不填命令 / Custom 清空手改命令 | 红（110） |
+| 捕获命令为空 | 红（110） |
+| Test upload 发成 Save / 对话框不关 | 红（110） |
+| Save 发成重开 / Save 不写盘 | 红（110） |
+| 空命令不拒绝 | 红（110） |
+| 改命令不重置确认 | 红（110） |
+| 测试图文件名错 / 写截断 | 红（110） |
+| 测试跳过首次确认 / pending 当成 Upload all / pending 不提交 | 红（110） |
+| 失败消息丢前缀 | 红（110） |
+| 结果地址不保存 / 成功消息错 / 成功分支走替换文档 | 红（110） |
+| 新测试不清旧地址 | 红（110） |
+| 重开设置对话框重置预设为 Custom | 红（110） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **267 例 / 19187 断言**（`YAMD_TEST_TIMING=0`，0 失败；新增 1 例 144 断言，TC-IMG-101 增 2 断言）。
+- Clang `-Werror`：`yamd_tests` 全量 **267 例 / 19187 断言** 0 失败；ASan 全量 **267 例 / 19187 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate74.py` 27 条全部由断言捕获（0 green）。首轮在无 MSVC 环境的 shell 里跑导致全部 `caught(build)`，已用显式 INCLUDE/LIB/PATH 重跑；`empty_command_not_rejected` 的 `if (0 && ...)` 触发 MSVC C4127 `/WX`，改为运行时可达的恒假条件后由断言捕获。
+
+### 已知限制
+
+- **上传工具预设只覆盖真实 CLI**：PicGo-Core（`picgo upload`）、PicGo 桌面版（平台可执行文件 + `upload`）、uPic（`-o url -u`）填默认命令，用户可在输入框改成绝对路径或追加参数；**iPic 没有命令行入口**（只有 macOS URL scheme 回调），未提供预设，只能通过自定义命令/包装脚本接入。预设命令假设可执行文件在 PATH 或标准安装路径。
+- **测试上传落盘位置**：`upload-test.png` 写在 `config.jsonc` 所在目录每次覆盖；没有独立测试结果对话框，地址通过状态栏消息与 `last_upload_url` 展示；`Save` 不关闭对话框，`Test upload` 关闭后按首次确认进入后台作业；命令格式仍为 `command + "路径"`、取输出首行，不支持 `%s` 替换或参数数组。
+- **无偏好设置页**：上传设置只在 Image Operations 面板弹窗中编辑，规则下拉仍即时写 `config.jsonc`；没有文档级覆盖。
+- 第九十轮原有限制仍有效：取消不能中断正在运行的外部命令，结果在完成后的下一帧应用。

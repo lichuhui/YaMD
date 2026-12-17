@@ -31,7 +31,55 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->image_path_relative = 1;
     settings->image_path_dot_prefix = 0;
     settings->image_upload_command[0] = '\0';
+    settings->image_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     settings->image_upload_confirmed = 0;
+}
+
+const char *yamd_upload_preset_name(int preset) {
+    switch (preset) {
+    case YAMD_UPLOAD_PRESET_PICGO_CORE: return "picgo-core";
+    case YAMD_UPLOAD_PRESET_PICGO: return "picgo";
+    case YAMD_UPLOAD_PRESET_UPIC: return "upic";
+    default: return "custom";
+    }
+}
+
+int yamd_upload_preset_from_name(const char *name) {
+    int i;
+    if (!name) return -1;
+    for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
+        if (strcmp(name, yamd_upload_preset_name(i)) == 0) return i;
+    return -1;
+}
+
+const char *yamd_upload_preset_label(int preset) {
+    switch (preset) {
+    case YAMD_UPLOAD_PRESET_PICGO_CORE: return "PicGo-Core (CLI)";
+    case YAMD_UPLOAD_PRESET_PICGO: return "PicGo (desktop app)";
+    case YAMD_UPLOAD_PRESET_UPIC: return "uPic (CLI)";
+    default: return "Custom command";
+    }
+}
+
+const char *yamd_upload_preset_command(int preset) {
+    switch (preset) {
+    case YAMD_UPLOAD_PRESET_PICGO_CORE: return "picgo upload";
+    case YAMD_UPLOAD_PRESET_PICGO:
+#if defined(_WIN32)
+        return "PicGo.exe upload";
+#elif defined(__APPLE__)
+        return "/Applications/PicGo.app/Contents/MacOS/PicGo upload";
+#else
+        return "PicGo.AppImage upload";
+#endif
+    case YAMD_UPLOAD_PRESET_UPIC:
+#if defined(__APPLE__)
+        return "/Applications/uPic.app/Contents/MacOS/uPic -o url -u";
+#else
+        return "uPic -o url -u";
+#endif
+    default: return "";
+    }
 }
 
 int yamd_settings_default_path(char *out, size_t cap) {
@@ -539,6 +587,13 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             snprintf(parsed.image_upload_command, sizeof parsed.image_upload_command, "%s", raw);
+        } else if (strcmp(key, "image_upload_preset") == 0) {
+            char raw[64];
+            size_t raw_len = 0;
+            int preset;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            preset = yamd_upload_preset_from_name(raw);
+            if (preset >= 0) parsed.image_upload_preset = preset;
         } else if (strcmp(key, "image_upload_confirmed") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -673,6 +728,12 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
                    f) >= 0;
     if (ok) ok = fputs("  \"image_upload_command\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->image_upload_command);
+    if (ok) ok = fputs(",\n  \"image_upload_preset\": ", f) >= 0;
+    if (ok) {
+        char preset[32];
+        snprintf(preset, sizeof preset, "\"%s\"", yamd_upload_preset_name(settings->image_upload_preset));
+        ok = fputs(preset, f) >= 0;
+    }
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok)
         ok = fputs(settings->image_upload_confirmed

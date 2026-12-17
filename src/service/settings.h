@@ -17,6 +17,28 @@ typedef enum yamd_image_insert_rule {
     YAMD_IMAGE_UPLOAD    /* run the upload command and link to its output */
 } yamd_image_insert_rule;
 
+/* Built-in parameter presets for image upload tools (FR-IMG-008). Every tool
+ * speaks the same custom-command protocol: the command runs with the image
+ * path appended as its last argument and its first stdout line is the URL.
+ * `Custom` stores whatever command the user typed; the others fill a default
+ * command line for that tool. */
+typedef enum yamd_upload_preset {
+    YAMD_UPLOAD_PRESET_CUSTOM = 0,
+    YAMD_UPLOAD_PRESET_PICGO_CORE,
+    YAMD_UPLOAD_PRESET_PICGO,
+    YAMD_UPLOAD_PRESET_UPIC,
+    YAMD_UPLOAD_PRESET_COUNT
+} yamd_upload_preset;
+
+/* The stored config name ("custom", "picgo-core", "picgo", "upic"), the
+ * human label shown in the panel, and the default command for a preset
+ * (empty for Custom). The returned strings are static. */
+const char *yamd_upload_preset_name(int preset);
+/* Returns the preset for a stored name, or -1 when it is not recognized. */
+int yamd_upload_preset_from_name(const char *name);
+const char *yamd_upload_preset_label(int preset);
+const char *yamd_upload_preset_command(int preset);
+
 typedef struct yamd_settings {
     /* Download remote http(s) images once into the local cache. Defaults to
      * on (the behaviour the window shipped with when remote caching was
@@ -40,6 +62,8 @@ typedef struct yamd_settings {
     int image_path_relative;
     int image_path_dot_prefix;
     char image_upload_command[1024];
+    /* The tool preset that supplied the default command (FR-IMG-008). */
+    int image_upload_preset;
     /* NFR-SEC-003: the upload command runs only after the user has confirmed
      * the complete command line once; the flag persists in config.jsonc. */
     int image_upload_confirmed;

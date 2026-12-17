@@ -772,3 +772,22 @@
 - **后台插入规则先写本地路径**：上传规则插入若等命令完成才写文档，UI 看不到图片；先
   插入本地 `![alt](local)`，后台完成后按同一路径映射替换为 URL，失败/取消则保留本地
   引用（可继续显示）。
+
+## 第九十一轮：上传工具预设与测试上传
+
+- **只预设真实存在的 CLI 入口**：iPic 只有 macOS URL scheme 回调、没有命令行程序，
+  不能硬塞进“命令 + 路径参数、stdout 首行是地址”的统一协议；预设收 PicGo-Core
+  (`picgo upload`)、PicGo 桌面版（平台可执行文件 + `upload`）、uPic (`-o url -u`)，
+  iPic 走自定义包装命令，并在界面/文档写清 PATH 假设。
+- **首次确认按命令字符串失效**：只要编辑后的命令与已保存的不同（包括追加参数），
+  就重置 `image_upload_confirmed` 并保存，再走确认框；测试开始前清空上次成功地址，
+  取消/失败不能展示旧地址。
+- **测试上传复用后台队列**：别为“测试上传”另写一套同步执行路径，直接用同一
+  `yamd_task_queue` 作业（kind 3）并走 `Run Upload Command` 首次确认；进度、Cancel、
+  完成后消息与关闭清理天然一致。
+- **内置测试资产要过真解码器**：70 字节 1×1 PNG 不仅断言存在/签名，还经图片缓存
+  `yamd_image_cache_size` 解出 1×1，才能证明内置字节没损坏。
+- **变异 runner 需要有编译器环境的进程**：在 Git Bash 直接跑 `mutate74.py` 时
+  `runner.build()` 找不到 `stddef.h`，全部变异被记成 `caught(build)` 而不是断言捕获。
+  导出 MSVC 的 `INCLUDE/LIB/PATH` 确认 baseline 能真编译；日志里出现任何
+  `caught(build)` 都按无效重跑，不能计入“全红”。

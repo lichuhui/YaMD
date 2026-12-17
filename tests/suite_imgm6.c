@@ -175,6 +175,26 @@ static void imgm6_panel_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
         imgm6_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
 }
 
+/* A control inside the Upload Settings dialog (title "Upload Settings", inner
+ * id scope "upload-settings"). */
+static cui_rect imgm6_upload_rect(yamd_ui *ui, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Upload Settings") ^ 0xD1A106u));
+    cui_push_id(ctx, "upload-settings");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static void imgm6_upload_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
+    cui_rect r = imgm6_upload_rect(ui, id_str);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
 /* The status bar's Cancel item while an upload runs (status bar id "status",
  * item id is its label). */
 static cui_rect imgm6_status_cancel_rect(yamd_ui *ui) {
@@ -300,6 +320,7 @@ static void case_img_insert(void) {
         "  \"image_relative_path\": false,\n"
         "  \"image_dot_prefix\": true,\n"
         "  \"image_upload_command\": \"up --x\",\n"
+        "  \"image_upload_preset\": \"upic\",\n"
         "  \"image_upload_confirmed\": true\n"
         "}\n";
 
@@ -467,6 +488,7 @@ static void case_img_insert(void) {
     YAMD_CHECK_INT(s.image_path_relative, 0);
     YAMD_CHECK_INT(s.image_path_dot_prefix, 1);
     YAMD_CHECK_STR(s.image_upload_command, "up --x");
+    YAMD_CHECK_INT(s.image_upload_preset, YAMD_UPLOAD_PRESET_UPIC);
     YAMD_CHECK_INT(s.image_upload_confirmed, 1);
     snprintf(cfg, sizeof cfg, "%s/out-config.jsonc", dir);
     YAMD_CHECK_INT(yamd_settings_save(&s, cfg), 1);
@@ -474,6 +496,7 @@ static void case_img_insert(void) {
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.image_insert_rule, YAMD_IMAGE_KEEP);
     YAMD_CHECK_STR(s.image_upload_command, "up --x");
+    YAMD_CHECK_INT(s.image_upload_preset, YAMD_UPLOAD_PRESET_UPIC);
     YAMD_CHECK_INT(s.image_upload_confirmed, 1);
 
     yamd_app_free(&app);
@@ -1617,6 +1640,304 @@ static void case_img_upload_background(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IMG-110: upload tool presets and Test upload (FR-IMG-008, docs/03
+ * §3.9.13). Preset names round-trip through config.jsonc and unknown values
+ * fall back to Custom; each tool supplies its own default command line. The
+ * Image Operations panel opens the Upload Settings dialog, where choosing
+ * PicGo-Core fills "picgo upload", Save persists preset + command, and Test
+ * upload writes a decodable built-in PNG, asks for the one-time command-line
+ * confirmation, runs the background upload stub and shows the returned
+ * address; editing the command drops the confirmation and asks again (a
+ * cancel discards the run); a failed run reports the tool error; a run with
+ * the confirmed command succeeds without asking; choosing Custom keeps the
+ * edited command; the dialog stays available in read-only documents. */
+static void case_img_upload_presets(void) {
+    char dir[1024], doc_path[1100], cfg[1100], bad_cfg[1100], test_path[1300];
+    char expected_msg[1300];
+    unsigned char *got = NULL;
+    size_t got_len = 0;
+    yamd_ui *ui;
+    yamd_app app;
+    yamd_settings loaded;
+    imgm6_upload probe;
+    yamd_image_cache *cache;
+    cui_rect r;
+    int done = 0, total = 0;
+    double w = 0.0, h = 0.0;
+    static const char *const kUrl = "https://img.example/upload-test.png";
+    static const char *const kTestText = "body\n";
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(bad_cfg, sizeof bad_cfg, "%s/bad.jsonc", dir);
+    YAMD_CHECK(imgm6_write_text(doc_path, kTestText));
+
+    /* Preset table and config parsing. */
+    YAMD_CHECK_STR(yamd_upload_preset_name(YAMD_UPLOAD_PRESET_CUSTOM), "custom");
+    YAMD_CHECK_STR(yamd_upload_preset_name(YAMD_UPLOAD_PRESET_PICGO_CORE), "picgo-core");
+    YAMD_CHECK_STR(yamd_upload_preset_name(YAMD_UPLOAD_PRESET_PICGO), "picgo");
+    YAMD_CHECK_STR(yamd_upload_preset_name(YAMD_UPLOAD_PRESET_UPIC), "upic");
+    YAMD_CHECK_INT(yamd_upload_preset_from_name("picgo-core"), YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_INT(yamd_upload_preset_from_name("picgo"), YAMD_UPLOAD_PRESET_PICGO);
+    YAMD_CHECK_INT(yamd_upload_preset_from_name("upic"), YAMD_UPLOAD_PRESET_UPIC);
+    YAMD_CHECK_INT(yamd_upload_preset_from_name("custom"), YAMD_UPLOAD_PRESET_CUSTOM);
+    YAMD_CHECK_INT(yamd_upload_preset_from_name("bogus"), -1);
+    YAMD_CHECK(strstr(yamd_upload_preset_label(YAMD_UPLOAD_PRESET_PICGO_CORE), "PicGo-Core") != NULL);
+    YAMD_CHECK_STR(yamd_upload_preset_command(YAMD_UPLOAD_PRESET_CUSTOM), "");
+    YAMD_CHECK_STR(yamd_upload_preset_command(YAMD_UPLOAD_PRESET_PICGO_CORE), "picgo upload");
+    YAMD_CHECK(strstr(yamd_upload_preset_command(YAMD_UPLOAD_PRESET_PICGO), "upload") != NULL);
+    YAMD_CHECK(strstr(yamd_upload_preset_command(YAMD_UPLOAD_PRESET_UPIC), "-u") != NULL);
+    YAMD_CHECK(imgm6_write_text(bad_cfg,
+                                "{\n  \"image_upload_preset\": \"bogus\",\n"
+                                "  \"image_upload_command\": \"tool upload\"\n}\n"));
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, bad_cfg), 1);
+    YAMD_CHECK_INT(loaded.image_upload_preset, YAMD_UPLOAD_PRESET_CUSTOM);
+    YAMD_CHECK_STR(loaded.image_upload_command, "tool upload");
+
+    ui = yamd_ui_create(1000, 760, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    memset(&probe, 0, sizeof probe);
+    snprintf(probe.output, sizeof probe.output, "%s", kUrl);
+    yamd_app_set_upload_runner(&app, imgm6_upload_run, &probe);
+    imgm6_frame_n(&app, ui, 2);
+
+    /* The panel gains the Upload settings... entry; opening it closes the
+     * panel and initializes preset + command from settings. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Upload settings...").w > 0.0f);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.image_ops_open);
+    YAMD_CHECK(app.shell.upload_settings_open);
+    YAMD_CHECK_INT(app.shell.upload_settings_preset, YAMD_UPLOAD_PRESET_CUSTOM);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "");
+    YAMD_CHECK(imgm6_upload_rect(ui, "preset").w > 0.0f);
+    YAMD_CHECK(imgm6_upload_rect(ui, "command").w > 0.0f);
+    YAMD_CHECK(imgm6_upload_rect(ui, "Test upload").w > 0.0f);
+    YAMD_CHECK(imgm6_upload_rect(ui, "Save").w > 0.0f);
+    YAMD_CHECK(imgm6_upload_rect(ui, "Close").w > 0.0f);
+
+    /* Test upload with an empty command refuses before writing or running. */
+    imgm6_upload_click(&app, ui, "Test upload");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
+    YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    YAMD_CHECK_INT(probe.calls, 0);
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_STR(app.message, "No upload command configured");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+
+    /* Pick PicGo-Core: the default command line fills in. Save persists it. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.upload_settings_open);
+    r = imgm6_upload_rect(ui, "preset");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_key(&app, ui, CUI_KEY_DOWN);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.upload_settings_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload");
+    YAMD_CHECK(app.shell.upload_settings_open);
+    imgm6_upload_click(&app, ui, "Save");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.upload_settings_open);
+    YAMD_CHECK_STR(app.message, "Upload settings saved");
+    YAMD_CHECK_INT(app.settings.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(app.settings.image_upload_command, "picgo upload");
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(loaded.image_upload_command, "picgo upload");
+    YAMD_CHECK_INT(loaded.image_upload_confirmed, 0);
+
+    /* Test upload: closes the settings dialog, shows the complete command
+     * line first, then runs in the background and displays the address. */
+    imgm6_upload_click(&app, ui, "Test upload");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
+    YAMD_CHECK(app.shell.upload_confirm_open);
+    YAMD_CHECK(strstr(app.shell.upload_confirm_text, "picgo upload") != NULL);
+    YAMD_CHECK(strstr(app.shell.upload_confirm_text, "upload-test.png") != NULL);
+    YAMD_CHECK_INT(probe.calls, 0);
+    r = imgm6_dialog_rect(ui, "Run Upload Command", "Upload");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    yamd_app_flush_upload(&app);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    YAMD_CHECK_INT(probe.calls, 1);
+    YAMD_CHECK_STR(probe.command, "picgo upload");
+    YAMD_CHECK(strstr(probe.path, "upload-test.png") != NULL);
+    snprintf(test_path, sizeof test_path, "%s/upload-test.png", dir);
+    YAMD_CHECK(imgm6_file_exists(test_path));
+    snprintf(expected_msg, sizeof expected_msg, "Test upload OK: %s", kUrl);
+    YAMD_CHECK_STR(app.message, expected_msg);
+    YAMD_CHECK_STR(yamd_app_last_upload_url(&app), kUrl);
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.image_upload_confirmed, 1);
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+
+    /* The built-in test image is a complete, decodable 1x1 PNG. */
+    got = imgm6_read_file(test_path, &got_len);
+    YAMD_CHECK(got != NULL && got_len == 70);
+    if (got) {
+        static const unsigned char sig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        YAMD_CHECK_MEM(got, sig, sizeof sig);
+        free(got);
+        got = NULL;
+    }
+    cache = yamd_image_cache_new();
+    YAMD_CHECK(cache != NULL);
+    if (cache) {
+        YAMD_CHECK_INT(yamd_image_cache_set_base_dir(cache, dir), 1);
+        YAMD_CHECK_INT(
+            yamd_image_cache_size(cache, "upload-test.png", strlen("upload-test.png"), &w, &h),
+            1);
+        YAMD_CHECK(w == 1.0 && h == 1.0);
+        yamd_image_cache_free(cache);
+    }
+
+    /* Editing the command drops the confirmation: Save persists the new
+     * command and confirmed=false; Test upload asks again, and Cancel runs
+     * nothing and clears the previous result address. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.upload_settings_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload");
+    r = imgm6_upload_rect(ui, "command");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_key(&app, ui, CUI_KEY_END);
+    cui_input_text(yamd_ui_ctx(ui), " --fast");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload --fast");
+    imgm6_upload_click(&app, ui, "Save");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.settings.image_upload_command, "picgo upload --fast");
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.image_upload_command, "picgo upload --fast");
+    YAMD_CHECK_INT(loaded.image_upload_confirmed, 0);
+
+    probe.calls = 0;
+    imgm6_upload_click(&app, ui, "Test upload");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
+    YAMD_CHECK(app.shell.upload_confirm_open);
+    YAMD_CHECK(strstr(app.shell.upload_confirm_text, "picgo upload --fast") != NULL);
+    YAMD_CHECK_STR(yamd_app_last_upload_url(&app), "");
+    r = imgm6_dialog_rect(ui, "Run Upload Command", "Cancel");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    YAMD_CHECK_INT(probe.calls, 0);
+    YAMD_CHECK_STR(app.message, "Upload cancelled");
+    YAMD_CHECK_STR(yamd_app_last_upload_url(&app), "");
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+
+    /* A failing command reports the tool error after the user confirms. */
+    probe.fail = 1;
+    probe.calls = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload --fast");
+    imgm6_upload_click(&app, ui, "Test upload");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.upload_confirm_open);
+    r = imgm6_dialog_rect(ui, "Run Upload Command", "Upload");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    yamd_app_flush_upload(&app);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(probe.calls, 1);
+    YAMD_CHECK_STR(probe.command, "picgo upload --fast");
+    YAMD_CHECK_STR(app.message, "Test upload failed: upload stub failed");
+    YAMD_CHECK_STR(yamd_app_last_upload_url(&app), "");
+    YAMD_CHECK_INT(app.settings.image_upload_confirmed, 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.image_upload_confirmed, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+
+    /* The command is now confirmed: the next Test upload runs directly and
+     * reports its address without another prompt. */
+    probe.fail = 0;
+    probe.calls = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_upload_click(&app, ui, "Test upload");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    yamd_app_flush_upload(&app);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(probe.calls, 1);
+    YAMD_CHECK_STR(probe.command, "picgo upload --fast");
+    YAMD_CHECK_STR(app.message, expected_msg);
+    YAMD_CHECK_STR(yamd_app_last_upload_url(&app), kUrl);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), kTestText);
+
+    /* Choosing Custom keeps the edited command; Close leaves settings as saved. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    r = imgm6_upload_rect(ui, "preset");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_key(&app, ui, CUI_KEY_UP);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.upload_settings_preset, YAMD_UPLOAD_PRESET_CUSTOM);
+    YAMD_CHECK_STR(app.shell.upload_settings_command, "picgo upload --fast");
+    imgm6_upload_click(&app, ui, "Close");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
+    YAMD_CHECK_INT(app.settings.image_upload_preset, YAMD_UPLOAD_PRESET_PICGO_CORE);
+
+    /* Read-only documents still allow configuring and testing the tool. */
+    app.doc.readonly_user = 1;
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Upload settings...").w > 0.0f);
+    imgm6_panel_click(&app, ui, "Upload settings...");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.upload_settings_open);
+    imgm6_upload_click(&app, ui, "Close");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_settings_open);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -1635,7 +1956,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-108", "全部移动复制：去重、重名避让、缺失与远端跳过、单步撤销、根路径相对目标与 ./ 前缀", 4,
       case_img_relocate_all },
     { "TC-IMG-109", "后台上传：状态栏进度与取消项、真实取消丢弃结果、上传规则先本地后替换、首次确认", 4,
-      case_img_upload_background }
+      case_img_upload_background },
+    { "TC-IMG-110", "上传预设与测试上传：工具默认命令、配置持久化、测试图上传确认与结果地址、改命令重确认、失败与取消", 3,
+      case_img_upload_presets }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

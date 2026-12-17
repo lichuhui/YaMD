@@ -67,6 +67,9 @@ typedef struct yamd_app {
     /* The user's image settings and the config.jsonc they are saved to. */
     yamd_settings settings;
     char settings_path[1024];
+    /* Address returned by the most recent successful Test upload (FR-IMG-008);
+     * empty until one succeeds and cleared when a new test starts. */
+    char last_upload_url[1024];
     /* The adapter of the last frame, borrowed: commands that need the context
      * (the clipboard) run after the frame returned, while the window is still
      * in it. NULL before the first frame. */
@@ -300,6 +303,9 @@ int yamd_app_update_image_refs(yamd_app *app, const char *old_path, const char *
 int yamd_app_upload_progress(const yamd_app *app, int *done, int *total);
 int yamd_app_cancel_upload(yamd_app *app);
 void yamd_app_flush_upload(yamd_app *app);
+/* The address returned by the last successful Test upload, or "" when none
+ * has succeeded yet (FR-IMG-008 "测试上传"). */
+const char *yamd_app_last_upload_url(const yamd_app *app);
 
 /* File tree operations (FR-FILE-012): `kind` with `target` (a folder for
  * NEW_FILE/NEW_FOLDER, the entry otherwise; NULL falls back to the active

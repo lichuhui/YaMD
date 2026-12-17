@@ -2692,3 +2692,36 @@ sanitizer + 两个 bench 任务）：
   并等待阻塞 worker 直到超时；在用例末尾补 `probe.release = 1` 后稳定由断言捕获。
 - **别用消失控件的旧矩形断言隐藏**：`cui_get_rect` 返回上一帧/最近矩形，组件不再构建
   后取不到 0 宽，应改为断言业务状态（进度 inactive、消息、文档文本），不测旧矩形消失。
+
+## 第九十一轮：上传工具预设与测试上传（FR-IMG-008 / NFR-SEC-003）
+
+- [x] 1. `service/settings`：新增 `image_upload_preset` 字段与字符串枚举
+      （custom / picgo-core / picgo / upic），`yamd_upload_preset_name/from_name/label/command`
+      提供预设显示名与各平台默认命令；JSONC 读写与未知值回退。
+- [x] 2. `shell` 上传设置对话框（`Upload Settings`）：上传工具下拉（选择即填入默认命令、
+      Custom 保留手改命令）、命令输入框与示例提示、`Save` / `Test upload` / `Close`；
+      Image Operations 面板新增 `Upload settings...` 入口；只读不影响设置与测试。
+- [x] 3. `app`：保存上传预设/命令（命令变更重置 `image_upload_confirmed`）、内置有效 PNG
+      测试图写入配置目录、测试上传走首次命令行确认与后台任务（kind 3）、完成显示
+      `Test upload OK: <地址>` 并公开 `yamd_app_last_upload_url`，失败/取消保留状态。
+- [x] 4. 测试：新增 TC-IMG-110（预设命令/配置持久化/对话框选择填命令/保存/测试上传
+      确认→后台→显示地址/改命令重新确认/失败与取消），TC-IMG-101 增加预设配置往返断言。
+- [x] 5. 验证：MSVC/Clang/ASan 全量、`mutate74.py` 变异全捕获、同步 README /
+      m6-progress / lessons / 记忆并提交。
+
+### 回顾（第九十一轮）
+
+- 验证：MSVC / Clang / ASan 全量 **267 例 / 19187 断言** 0 失败（ASan 无报告）；
+  `mutate74.py` **27 条全部由断言捕获**（0 green）；全量构建更新 `build/bin/yamd.exe`。
+- **变异 runner 必须在有 MSVC 环境的进程里跑**：在 Git Bash 直接 `python3 mutate74.py`
+  时 `runner.build()` 找不到 `stddef.h`，每条变异都被记成 `caught(build)`——这不是捕获。
+  先显式导出 `INCLUDE/LIB/PATH`，确认 baseline 真能增量编译，再把 `caught(build)` 当无效重跑。
+- **恒假条件触发 `/WX` C4127**：`if (0 && n == 0)` 被 MSVC 当常量条件拦下，改成
+  `if (require_command && n == 0 && app->upload_job)` 后仍由断言捕获。
+- **预设表只收真实 CLI**：iPic 只有 macOS URL scheme 回调、没有命令行入口，不能硬塞进
+  “命令 + 路径参数 / stdout 首行”协议；预设提供 PicGo-Core / PicGo / uPic，iPic 走自定义
+  包装命令，并在文档写明平台与 PATH 假设。
+- **安全确认按命令字符串失效**：改命令（含追加参数）必须重置 `image_upload_confirmed` 并
+  先写盘；`Test upload` 开始前清空 `last_upload_url`，用户取消/失败不会留下上次成功地址。
+- **测试图要用真解码器验证**：内置 70 字节 1×1 PNG 不只断言文件存在与签名，还经图片缓存
+  `yamd_image_cache_size` 解出 1×1，保证不是看起来像 PNG 的坏字节。
