@@ -2768,3 +2768,17 @@ sanitizer + 两个 bench 任务）：
 - **Windows 杀进程树要用 Job Object 并在启动时挂入**：必须 `CREATE_SUSPENDED` → `AssignProcessToJobObject` → `ResumeThread`，否则子进程可在挂入前先生成后代逃逸；取消/超时调用 `TerminateJobObject`，并关闭句柄触发 `KILL_ON_JOB_CLOSE`；Job 操作失败时退回 `TerminateProcess` 保证直接子进程仍被杀。
 - **进程树行为要用真实父子夹具验证**：在 shell 里嵌套 `start`/重定向/批量引号在 CreateProcess 命令行下易受空格与解析差异影响；独立夹具 `yamd_upload_tree`（父启动子，子写 started 等待 2 秒写 done）可靠且可跨测试复用。取消后必须等过“后代原本要写 done 的时间窗”再断言 done 不存在，否则只杀父进程的变异也会假绿。
 - **测试夹具也可作为子进程路径**：通过命令 `%s` 占位把图片参数塞进 `--ignore=%s`，既满足上传命令的单路径参数契约，又让夹具可忽略该参数。
+
+## 第九十五轮：Windows Job 失败与 BREAKAWAY 后代兜底
+
+- [x] 1. `service/process.c` Windows：新增 `yamd_process_set_job_object` 测试接缝；Toolhelp32 快照按父 PID 链收集后代（8 轮固定点动态数组），逆序 `OpenProcess`+`TerminateProcess` 最多 4 轮；`process_win_kill_tree` 在 Job/直接终止前后各快照扫一次。
+- [x] 2. 夹具 `--parent-breakaway` 尝试 `CREATE_BREAKAWAY_FROM_JOB` 并写 escaped 标记；TC-IMG-111 Windows 跑 Job 启用与 Job 关闭（强制快照兜底）两次，后者断言 escaped 存在且 1.5 秒后 done 仍不存在。
+- [x] 3. `mutate75.py` 用 `windows_snapshot_tree_not_killed` 替换旧变异；MSVC/Clang/ASan 269 例/19326 断言全过、变异 16/16 全捕获；更新文档/记忆提交。
+
+### 回顾（第九十五轮）
+
+- **Job 失败/越狱需要第二层进程树终止**：`process_win_kill_tree` 先按 Toolhelp32 快照（父 PID 链）逆序杀后代，再 `TerminateJobObject` + 关 Job 句柄 + 杀根，最后再扫一次防止扫描期间新生；无 Job 和 breakaway 后代都覆盖。
+- **嵌套 Job 下 Job 的 breakaway 限制未必生效**：本机夹具在 Job 只设 `KILL_ON_JOB_CLOSE` 时仍成功 `CREATE_BREAKAWAY_FROM_JOB`（`IsProcessInJob` 为真、limit flags=0x2000）；不能只靠“Job 会拒绝”的假设，快照按父 PID 链才是兜底，测试也不应断言 escaped 不存在。
+- **快照兜底要用关闭 Job 的接缝强制走到**：`yamd_process_set_job_object(0)` 让第二次取消没有 Job 可用，escaped 标记证明子进程确实脱离 Job，等待超过子进程 1.2 秒写 done 的时间窗后仍无 done，才能证明快照真的杀掉后代。
+- **避免 shell 嵌套 start 构造子进程**：批处理/标题/引号在 CreateProcess 下不可靠；扩展 `yamd_upload_tree` 夹具增加 `--parent-breakaway` 最稳。
+- **Toolhelp32 头文件顺序**：`<windows.h>` 必须在 `<tlhelp32.h>` 前包含，否则进程条目结构未定义导致大量 C2059。

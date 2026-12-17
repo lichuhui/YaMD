@@ -822,3 +822,9 @@
 - **Job Object + CREATE_SUSPENDED**：Windows 终止整棵进程树要在启动前创建 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job，`CreateProcessA` 用 `CREATE_SUSPENDED`，`AssignProcessToJobObject` 成功后再 `ResumeThread`；取消/超时 `TerminateJobObject` 并关闭 Job 句柄。失败路径仍保直接 `TerminateProcess` 兜底。
 - **只杀父进程的变异会假绿**：测试必须在取消后等待超过后代完成时间窗（如 2.6 秒）再断言后代产物不存在；仅看 flush 返回时文件不存在抓不到逃逸的后台子进程。
 - **不要用 shell 嵌套 `start` 和批处理引号构造测试子进程**：批处理/标题/参数引号在 CreateProcess 命令行下不可靠；用独立夹具可执行文件（父启动自身为子）稳定可控，也便于跨平台编译。
+
+## 第九十五轮：Windows 进程树兜底
+
+- **Job Object 不是唯一保险**：Job 创建/分配可能失败，嵌套 Job 宿主里 `CREATE_BREAKAWAY_FROM_JOB` 甚至可能在 Job 只设 `KILL_ON_JOB_CLOSE` 时成功（实测 `IsProcessInJob=1`、flags=0x2000 仍逃出）。因此取消流程要用 Toolhelp32 快照按父 PID 链收集后代、逆序 `TerminateProcess` 多次扫描，再配合 Job 终止与关句柄，前后各扫一次。
+- **别在测试里假定 Job 一定拒绝 breakaway**：应记录 escaped 标记来观察是否真的越狱，并断言越狱子进程不会写出 done；用 `yamd_process_set_job_object(0)` 关闭 Job 强制走快照兜底，第二个场景要求 escaped 存在，才能证明快照杀掉的是已脱离 Job 的后代。
+- **Toolhelp32 收集树**：`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` + `Process32First/Next` 按 `th32ParentProcessID` 扩展动态 PID 数组到固定点（最多 8 轮），终止时逆序（后代优先）并重复最多 4 轮，覆盖扫描期间新生的进程；`<windows.h>` 放在 `<tlhelp32.h>` 之前。

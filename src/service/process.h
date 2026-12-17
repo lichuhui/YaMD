@@ -46,4 +46,10 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
 int yamd_process_capture(const char *command, const char *argument, char *out, size_t out_cap,
                          char *err, size_t err_cap, int timeout_ms);
 
+/* Windows only test seam: enable/disable the per-capture Job Object so tests
+ * can exercise the process-tree snapshot fallback used when a Job cannot be
+ * created or assigned. Returns the previous setting (no-op returning 1 on
+ * POSIX). Cancellation still terminates the whole process tree either way. */
+int yamd_process_set_job_object(int enabled);
+
 #endif /* YAMD_SERVICE_PROCESS_H */

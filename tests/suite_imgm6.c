@@ -2033,6 +2033,60 @@ static int imgm6_cancel_cb(void *user) {
     return c->calls >= c->after;
 }
 
+#if defined(_WIN32)
+/* Runs the upload-rule cancel scenario against the upload_tree fixture in its
+ * breakaway mode. Scenario 1 keeps the Job enabled (breakaway may escape the
+ * Job in a nested-job host); scenario 2 disables the Job to force the
+ * snapshot fallback (the breakaway child is outside any Job). In both cases
+ * the late `done` marker must never appear because the snapshot tree sweep
+ * terminates the escaped descendant. `expect_escaped` = -1 skips the marker
+ * check, 1 requires it (breakaway actually left the Job). */
+static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *marker,
+                                  char *done_path, char *escaped_path, int expect_escaped) {
+    char cmd[1800];
+    yamd_app app;
+    double deadline, t0;
+    int done = 0, total = 0;
+    (void)dir;
+    remove(marker);
+    remove(done_path);
+    remove(escaped_path);
+    snprintf(cmd, sizeof cmd,
+             "\"%s\" --parent-breakaway \"%s\" \"%s\" \"%s\" --ignore=%%s",
+             YAMD_UPLOAD_TREE_PATH, marker, done_path, escaped_path);
+    YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
+             cmd);
+    app.settings.image_upload_confirmed = 1;
+    YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
+    deadline = yamd_clock_system() + 3.0;
+    while (!imgm6_file_exists(marker) && yamd_clock_system() < deadline) {
+    }
+    YAMD_CHECK(imgm6_file_exists(marker));
+    YAMD_CHECK(yamd_clock_system() < deadline);
+    YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
+    t0 = yamd_clock_system();
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    if (expect_escaped > 0)
+        YAMD_CHECK(imgm6_file_exists(escaped_path));
+    else if (expect_escaped == 0)
+        YAMD_CHECK_FALSE(imgm6_file_exists(escaped_path));
+    /* Wait past the child's own 1.2s delay: an unkilled descendant (Job
+     * escape that survived both Job and snapshot sweeps) writes done now. */
+    imgm6_sleep_ms(1500);
+    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+    YAMD_CHECK_STR(app.message, "Upload cancelled");
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
+    yamd_app_free(&app);
+}
+#endif
+
 /* TC-IMG-111: upload command line formatting and process control (FR-IMG-008,
  * NFR-SEC-003). `%s` substitutes the quoted path (multiple times), otherwise
  * the path is appended; an empty/missing argument leaves the command; an
@@ -2042,11 +2096,10 @@ static int imgm6_cancel_cb(void *user) {
  * and reports it as cancelled. */
 static void case_img_upload_process(void) {
     char buf[4096], out[256], err[256], dir[1024], doc_path[1100], cfg[1100], marker[1200];
-    char done_path[1200], cmd[1800];
+    char done_path[1200];
     imgm6_cancel_probe probe;
-    double t0, deadline;
-    int rc, done = 0, total = 0;
-    yamd_app app;
+    double t0;
+    int rc;
 #if defined(_WIN32)
     const char *ok_cmd = "cmd /c echo https://img.example/ok.png";
     const char *slow_cmd = "cmd /c ping -n 6 127.0.0.1 >nul";
@@ -2099,49 +2152,56 @@ static void case_img_upload_process(void) {
 
     /* The default upload runner wires the job's cancel flag into the child
      * process: once the command has started (marker exists), Cancel ends the
-     * background job before the slow command can write its "done" marker. */
+     * background job and its whole process tree before the descendant can
+     * write its late "done" marker. On Windows run twice: Job Object enabled
+     * (explicit breakaway must be refused) and Job Object disabled (fallback
+     * snapshot kill must still terminate the escaped descendant). */
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
     snprintf(marker, sizeof marker, "%s/started.txt", dir);
     snprintf(done_path, sizeof done_path, "%s/done.txt", dir);
 #if defined(_WIN32)
-    /* The fixture's parent spawns a child process that writes started, waits
-     * ~2s and writes done. Cancel must kill the whole tree: the descendant
-     * must never reach its done marker. */
-    snprintf(cmd, sizeof cmd, "\"%s\" --parent \"%s\" \"%s\" --ignore=%%s",
-             YAMD_UPLOAD_TREE_PATH, marker, done_path);
-#else
-    snprintf(cmd, sizeof cmd, "sh -c 'touch \"%s\"; sleep 5; touch \"%s\"' sh %%s", marker,
-             done_path);
-#endif
-    YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
-    yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
-    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
-    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
-             cmd);
-    app.settings.image_upload_confirmed = 1;
-    YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
-    deadline = yamd_clock_system() + 3.0;
-    while (!imgm6_file_exists(marker) && yamd_clock_system() < deadline) {
+    {
+        char escaped_path[1200];
+        snprintf(escaped_path, sizeof escaped_path, "%s/escaped.txt", dir);
+        YAMD_CHECK_INT(yamd_process_set_job_object(1), 1);
+        imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, -1);
+        YAMD_CHECK_INT(yamd_process_set_job_object(0), 1);
+        imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, 1);
+        YAMD_CHECK_INT(yamd_process_set_job_object(1), 0);
     }
-    YAMD_CHECK(imgm6_file_exists(marker));
-    YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
-    t0 = yamd_clock_system();
-    yamd_app_flush_upload(&app);
-    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
-    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
-#if defined(_WIN32)
-    /* Wait past the child's own ~2s ping: if the Job Object did not kill the
-     * descendant, it would write done now. */
-    imgm6_sleep_ms(2600);
-    YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+#else
+    {
+        char cmd[1800];
+        double deadline;
+        int done = 0, total = 0;
+        yamd_app app;
+        snprintf(cmd, sizeof cmd, "sh -c 'touch \"%s\"; sleep 5; touch \"%s\"' sh %%s", marker,
+                 done_path);
+        YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+        snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command,
+                 "%s", cmd);
+        app.settings.image_upload_confirmed = 1;
+        YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
+        deadline = yamd_clock_system() + 3.0;
+        while (!imgm6_file_exists(marker) && yamd_clock_system() < deadline) {
+        }
+        YAMD_CHECK(imgm6_file_exists(marker));
+        YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
+        t0 = yamd_clock_system();
+        yamd_app_flush_upload(&app);
+        YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+        YAMD_CHECK_FALSE(imgm6_file_exists(done_path));
+        YAMD_CHECK_STR(app.message, "Upload cancelled");
+        YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
+        yamd_app_free(&app);
+    }
 #endif
-    YAMD_CHECK_STR(app.message, "Upload cancelled");
-    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![a](pic.png)\n");
-    yamd_app_free(&app);
 
     /* The first-run preview uses the same formatter: a %s command shows the
      * quoted image path in place of the placeholder. */

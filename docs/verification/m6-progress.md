@@ -21,7 +21,8 @@
 > 上传命令限制（`%s` 占位与预览/执行同源、日志 URL 提取、独立测试结果对话框、
 > Save 关闭、默认上传命令可取消与 POSIX 超时，TC-IMG-111）；第九十三轮补齐
 > iPic 内置桥（`iPic:///upload` + localhost 回调、预设与配置、命令框禁用与预览，
-> TC-IMG-112）；第九十四轮 Windows 取消改用 Job Object 终止整棵进程树（TC-IMG-111）。
+> TC-IMG-112）；第九十四轮 Windows 取消改用 Job Object 终止整棵进程树；第九十五轮
+> 加 Toolhelp32 进程树快照兜底，覆盖 Job 失败与 BREAKAWAY 后代（TC-IMG-111）。
 > 偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改输入数量、
 > 代码块语言输入框/复制按钮、更深词法与主题文件自定义代码颜色仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
@@ -678,6 +679,29 @@
 
 ### 已知限制（更新后）
 
-- Windows 进程树终止依赖 Job Object：Job 创建/分配失败（例如宿主环境限制嵌套 Job）时退回只杀直接子进程；显式以 `CREATE_BREAKAWAY_FROM_JOB` 脱离 Job 的后代无法被约束（常规上传工具不会这样做）。
+- ~~Windows 进程树终止依赖 Job Object：Job 创建/分配失败（例如宿主环境限制嵌套 Job）时退回只杀直接子进程；显式以 `CREATE_BREAKAWAY_FROM_JOB` 脱离 Job 的后代无法被约束（常规上传工具不会这样做）。~~ → 第九十五轮新增 Toolhelp32 快照进程树兜底（Job 前后各扫一次后代），Job 不可用和已脱离 Job 的后代均由快照按父 PID 链终止；仍限制见第九十五轮。
 - 本机仍为 Windows；POSIX `fork/poll/进程组 kill` 分支未在本机实际编译运行，Linux/macOS CI 需补跑；iPic `open -g` 默认启动器未真机验证。
 - 其他第九十二/九十三轮限制保持：替身 runner 不可中断、结果在命令结束后的下一次 frame poll 应用、无偏好设置图片页、命令协议非 JSON 参数数组、iPic 回调仅首个请求且 URL 含未编码 `&`/空白会截断。
+
+## 第九十五轮：Windows Job 失败与 BREAKAWAY 后代的进程树兜底
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/process.h/.c`（Windows） | 新增测试接缝 `yamd_process_set_job_object(int enabled)`（返回旧值；POSIX no-op）。`process_win_collect_tree` 用 `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` 按 `th32ParentProcessID` 链从根 PID 收集后代（动态数组，最多 8 轮固定点，直到没有新 PID）；`process_win_kill_descendants` 对快照列表逆序（后代优先）`OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE)` + `TerminateProcess` + 等待 200ms，最多重复 4 轮以清掉扫描期间新生的后代。`process_win_kill_tree` 顺序改为：快照杀后代 → `TerminateJobObject`/关闭 Job + `TerminateProcess` 根 → 再快照杀一次后代；因此 Job 创建/分配失败时不再只杀直接子进程，显式 `CREATE_BREAKAWAY_FROM_JOB` 脱离 Job 的后代也按父 PID 链终止。Job 能创建时仍以 `KILL_ON_JOB_CLOSE` 为主，快照兜底。 |
+| `tests/fixtures/upload_tree.c` | 子进程等待改为 1.2 秒；新增 `--parent-breakaway <started> <done> <escaped>`：首次用 `CREATE_BREAKAWAY_FROM_JOB` 启动子进程，成功时写 `<escaped>` 标记，失败则回退正常启动。 |
+| `tests/suite_imgm6.c` | TC-IMG-111 的 Windows 取消场景改为两次运行：① Job 启用（嵌套 Job 宿主中 breakaway 可能成功，但快照必须杀掉越狱后代）；② `yamd_process_set_job_object(0)` 关闭 Job 强制走快照兜底，断言 `escaped` 存在证明 breakaway 成功、取消后立即与 1.5 秒后 `done` 均不存在。两次都断言 `Upload cancelled`、进度清零、文档不变。 |
+| `tools/mutate/mutate75.py` | 更新 `process_cancel_check_disabled` 锚点；把旧 `windows_job_tree_not_killed` 换成 `windows_snapshot_tree_not_killed`（从 `process_win_kill_tree` 中删去前后两次 `process_win_kill_descendants` 调用，只保留 Job/直接终止）→ TC-IMG-111 断言捕获。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **269 例 / 19326 断言**（`YAMD_TEST_TIMING=0`，0 失败；TC-IMG-111 53 断言）。
+- Clang `-Werror`：`yamd_tests` 全量 **269 例 / 19326 断言** 0 失败；ASan 全量 **269 例 / 19326 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate75.py` **16 条全部由断言捕获**（0 green）；`mutate74.py` 27 条与 `mutate76.py` 15 条不涉及本轮 Windows 路径，保持上次全红结果。
+
+### 已知限制（更新后）
+
+- **Toolhelp32 兜底依赖父 PID 链**：后代若用 `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` 伪造父进程且同时脱离 Job，快照链可能看不到；`OpenProcess` 被拒绝（不同权限/更高完整性级别进程）也无法终止。同用户常规上传工具不受影响。
+- **嵌套 Job 宿主**：本机测试显示即使 Job 仅设 `KILL_ON_JOB_CLOSE`，在宿主外层 Job 嵌套下 `CREATE_BREAKAWAY_FROM_JOB` 仍可能成功；现在由快照兜底按父 PID 终止，不依赖 Job 拒绝 breakaway。
+- 本机仍为 Windows；POSIX `fork/poll/进程组 kill` 分支未实际编译运行；iPic `open -g` 默认启动器未真机验证；替身 runner 不可中断、结果在下一次 frame poll 应用、无偏好设置图片页、命令协议非 JSON 参数数组、iPic 回调 URL 未编码 `&`/空白截断等限制保持。

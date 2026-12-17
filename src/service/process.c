@@ -7,6 +7,7 @@
 
 #if defined(_WIN32)
 #  include <windows.h>
+#  include <tlhelp32.h>
 #else
 #  include <fcntl.h>
 #  include <poll.h>
@@ -144,13 +145,108 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     return 1;
 }
 
-static void process_win_kill_tree(HANDLE *job, HANDLE process) {
+static int g_process_win_job_object = 1;
+
+int yamd_process_set_job_object(int enabled) {
+    int old = g_process_win_job_object;
+    g_process_win_job_object = enabled ? 1 : 0;
+    return old;
+}
+
+static int process_win_in_list(const DWORD *pids, size_t count, DWORD pid) {
+    size_t i;
+    for (i = 0; i < count; i++)
+        if (pids[i] == pid) return 1;
+    return 0;
+}
+
+static int process_win_add_pid(DWORD **pids, size_t *count, size_t *cap, DWORD pid) {
+    if (*count == *cap) {
+        size_t next = *cap ? *cap * 2 : 16;
+        DWORD *grown = (DWORD *)realloc(*pids, next * sizeof **pids);
+        if (!grown) return 0;
+        *pids = grown;
+        *cap = next;
+    }
+    (*pids)[(*count)++] = pid;
+    return 1;
+}
+
+/* Collects the descendant tree of `root` through parent PIDs from a
+ * Toolhelp32 snapshot (descendants survive reparenting semantics because
+ * Windows keeps the creator's PID as the parent PID, including processes
+ * that broke away from a Job). Returns a malloc'd list with root first. */
+static int process_win_collect_tree(DWORD root, DWORD **out, size_t *count_out) {
+    DWORD *pids = NULL;
+    size_t count = 0, cap = 0;
+    int pass;
+    if (!out || !count_out) return 0;
+    *out = NULL;
+    *count_out = 0;
+    if (!process_win_add_pid(&pids, &count, &cap, root)) return 0;
+    for (pass = 0; pass < 8; pass++) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        PROCESSENTRY32 pe;
+        int added = 0;
+        if (snap == INVALID_HANDLE_VALUE) break;
+        memset(&pe, 0, sizeof pe);
+        pe.dwSize = (DWORD)sizeof pe;
+        if (Process32First(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID == 0 || pe.th32ProcessID == root ||
+                    process_win_in_list(pids, count, pe.th32ProcessID))
+                    continue;
+                if (process_win_in_list(pids, count, pe.th32ParentProcessID)) {
+                    if (!process_win_add_pid(&pids, &count, &cap, pe.th32ProcessID)) break;
+                    added = 1;
+                }
+            } while (Process32Next(snap, &pe));
+        }
+        CloseHandle(snap);
+        if (!added) break;
+    }
+    *out = pids;
+    *count_out = count;
+    return 1;
+}
+
+/* Fallback tree termination through process snapshots: handles a failed Job
+ * creation/assignment and descendants outside the Job. Repeats so children
+ * spawned while the first snapshot is being killed are also caught. */
+static void process_win_kill_descendants(DWORD root) {
+    int pass;
+    for (pass = 0; pass < 4; pass++) {
+        DWORD *pids = NULL;
+        size_t count = 0, i;
+        if (!process_win_collect_tree(root, &pids, &count)) return;
+        if (count <= 1) {
+            free(pids);
+            return;
+        }
+        for (i = count; i > 1; i--) {
+            HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pids[i - 1]);
+            if (h) {
+                (void)TerminateProcess(h, 1);
+                (void)WaitForSingleObject(h, 200);
+                CloseHandle(h);
+            }
+        }
+        free(pids);
+    }
+}
+
+static void process_win_kill_tree(HANDLE *job, HANDLE process, DWORD root_pid) {
+    /* Snapshot-kill descendants first (captures any process that escaped the
+     * Job), then terminate the Job and the direct child, then sweep again for
+     * anything spawned before the root died. Works with or without a Job. */
+    process_win_kill_descendants(root_pid);
     if (*job) {
         (void)TerminateJobObject(*job, 1);
         (void)CloseHandle(*job);
         *job = NULL;
     }
     (void)TerminateProcess(process, 1);
+    process_win_kill_descendants(root_pid);
     (void)WaitForSingleObject(process, 1000);
 }
 
@@ -193,8 +289,10 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     }
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     /* A Job Object with KILL_ON_JOB_CLOSE lets Cancel/timeout terminate the
-     * whole child process tree on Windows, not only the direct shell. */
-    job = CreateJobObjectA(NULL, NULL);
+     * whole child process tree on Windows; breakaway stays disallowed because
+     * only KILL_ON_JOB_CLOSE is set. When a Job cannot be created or assigned
+     * the snapshot-based descendant sweep is the fallback. */
+    if (g_process_win_job_object) job = CreateJobObjectA(NULL, NULL);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
         memset(&info, 0, sizeof info);
@@ -234,7 +332,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     for (;;) {
         DWORD avail = 0;
         if (cancelled && cancelled(cancel_user)) {
-            process_win_kill_tree(&job, pi.hProcess);
+            process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId);
             if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
             break;
         }
@@ -274,7 +372,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
             }
             now = GetTickCount();
             if (timeout_ms > 0 && now - start_tick >= (DWORD)timeout_ms) {
-                process_win_kill_tree(&job, pi.hProcess);
+                process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId);
                 if (err && err_cap) snprintf(err, err_cap, "the upload command timed out");
                 break;
             }
@@ -525,3 +623,10 @@ int yamd_process_capture(const char *command, const char *argument, char *out, s
     return yamd_process_capture_ex(command, argument, out, out_cap, err, err_cap, timeout_ms, NULL,
                                    NULL);
 }
+
+#if !defined(_WIN32)
+int yamd_process_set_job_object(int enabled) {
+    (void)enabled;
+    return 1;
+}
+#endif
