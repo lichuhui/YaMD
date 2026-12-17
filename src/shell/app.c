@@ -20,6 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  include <windows.h>
+#endif
+
 typedef struct yamd_ws_job {
     yamd_workspace scanned;
     volatile int cancelled;
@@ -27,6 +34,11 @@ typedef struct yamd_ws_job {
 
 static void app_workspace_submit_scan(yamd_app *app);
 static void app_workspace_poll(yamd_app *app);
+static void app_upload_poll(yamd_app *app);
+static void app_upload_shutdown(yamd_app *app);
+static int app_open_image_picker(yamd_app *app);
+static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const char *root,
+                              const char *folder);
 
 /* The recovery directory and session file are both derived from the config
  * path (docs/04 §4.4.8, §4.7.3). A blank settings_path disables both; tests
@@ -169,6 +181,7 @@ void yamd_app_free(yamd_app *app) {
         app->ws_job->cancelled = 1;
         app->ws_job = NULL;
     }
+    app_upload_shutdown(app);
     if (app->tasks) {
         void *user;
         (void)yamd_task_queue_wait_idle(app->tasks);
@@ -1377,21 +1390,6 @@ static int app_default_upload_run(void *user, const char *command, const char *p
     return yamd_process_capture(command, path, out, out_cap, err, err_cap, 30000);
 }
 
-static int app_upload_run(yamd_app *app, const char *path, char *out, size_t out_cap, char *err,
-                          size_t err_cap) {
-    if (out && out_cap) out[0] = '\0';
-    if (err && err_cap) err[0] = '\0';
-    if (!app->settings.image_upload_command[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "No upload command configured");
-        return -1;
-    }
-    if (app->upload_run)
-        return app->upload_run(app->upload_run_user, app->settings.image_upload_command, path, out,
-                               out_cap, err, err_cap);
-    return app_default_upload_run(NULL, app->settings.image_upload_command, path, out, out_cap,
-                                  err, err_cap);
-}
-
 static void app_trim_upload_out(char *s) {
     char *p = s, *q;
     if (!s) return;
@@ -1461,76 +1459,365 @@ static int app_insert_md_image(yamd_app *app, const char *alt, const char *dest)
     return 1;
 }
 
-static int app_execute_upload_all(yamd_app *app) {
-    yamd_image_refs refs;
-    char doc_dir[1024];
-    char (*urls)[1024] = NULL;
-    char err[256], out[1024];
-    size_t text_len = 0;
-    const char *text = yamd_doc_text(&app->doc);
-    int i, local = 0, changed_any = 0;
+/* The base directory relative image destinations resolve against: the
+ * document's folder extended by its front matter `typora-root-url` when set
+ * (FR-IMG-006). Falls back to the working directory. */
+static void app_image_base_dir(const yamd_doc *doc, char *out, size_t cap) {
+    char root[1024];
+    const char *text = NULL;
+    size_t len = 0;
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (doc) {
+        text = yamd_doc_text(doc);
+        len = doc->len;
+    }
+    root[0] = '\0';
+    if (text && len) (void)yamd_image_root_url(text, len, root, sizeof root);
+    if (!yamd_image_base_dir(doc ? doc->path : NULL, root, out, cap)) snprintf(out, cap, ".");
+}
 
-    if (app->doc.path && app->doc.path[0]) {
-        if (!yamd_image_path_dirname(app->doc.path, doc_dir, sizeof doc_dir))
-            snprintf(doc_dir, sizeof doc_dir, ".");
-    } else {
-        snprintf(doc_dir, sizeof doc_dir, ".");
-    }
-    if (!yamd_image_collect_refs(doc_dir, text, app->doc.len, &refs)) {
-        snprintf(app->message, sizeof app->message, "cannot read the document images");
+static unsigned app_active_tab_id(const yamd_app *app) {
+    if (!app || app->tab_count <= 0 || app->active_tab < 0 ||
+        app->active_tab >= app->tab_count)
         return 0;
-    }
-    for (i = 0; i < refs.count; i++)
-        if (!refs.items[i].is_remote && refs.items[i].path[0]) local++;
-    if (local == 0) {
-        yamd_image_refs_free(&refs);
-        snprintf(app->message, sizeof app->message, "No local images to upload");
-        return 0;
-    }
-    urls = (char (*)[1024])calloc((size_t)refs.count, 1024);
-    if (!urls) {
-        yamd_image_refs_free(&refs);
-        snprintf(app->message, sizeof app->message, "out of memory");
-        return 0;
-    }
-    for (i = 0; i < refs.count; i++) {
-        if (refs.items[i].is_remote || !refs.items[i].path[0]) continue;
-        err[0] = '\0';
+    return app->tabs[app->active_tab].id;
+}
+
+/* ---- background upload jobs (FR-IMG-008, docs/03 §3.9.13) --------------- */
+
+typedef struct yamd_upload_job {
+    int kind; /* 1 upload all local images, 2 insert with the upload rule */
+    unsigned tab_id;
+    char command[1024];
+    yamd_upload_run_fn runner;
+    void *runner_user;
+    char (*paths)[1024];
+    char (*urls)[1024];
+    int total;
+    volatile int done;
+    volatile int cancel;
+    int cancelled;
+    int failed;
+    char err[256];
+} yamd_upload_job;
+
+#if defined(_WIN32)
+static int app_upload_flag_val(volatile int *flag) {
+    return (int)InterlockedCompareExchange((volatile LONG *)(void *)flag, 0, 0);
+}
+static void app_upload_flag_set(volatile int *flag) {
+    (void)InterlockedExchange((volatile LONG *)(void *)flag, 1);
+}
+static void app_upload_done_inc(volatile int *flag) {
+    (void)InterlockedIncrement((volatile LONG *)(void *)flag);
+}
+#else
+static int app_upload_flag_val(volatile int *flag) { return __atomic_load_n(flag, __ATOMIC_ACQUIRE); }
+static void app_upload_flag_set(volatile int *flag) { __atomic_store_n(flag, 1, __ATOMIC_RELEASE); }
+static void app_upload_done_inc(volatile int *flag) { (void)__atomic_add_fetch(flag, 1, __ATOMIC_RELEASE); }
+#endif
+
+static void app_upload_job_free(yamd_upload_job *job) {
+    if (!job) return;
+    free(job->paths);
+    free(job->urls);
+    free(job);
+}
+
+static int app_upload_cancelled(yamd_upload_job *job) {
+    return job && app_upload_flag_val(&job->cancel);
+}
+
+/* Worker: runs the configured command once per unique local image path, with
+ * the path as its argument, and keeps the trimmed stdout address. The cancel
+ * flag is checked before and after each command (a command in flight cannot be
+ * interrupted, but its result is discarded once cancellation was asked). */
+static void app_upload_work(void *user) {
+    yamd_upload_job *job = (yamd_upload_job *)user;
+    int i;
+    for (i = 0; i < job->total; i++) {
+        char out[1024], err[256];
+        int rc;
+        if (app_upload_cancelled(job)) {
+            job->cancelled = 1;
+            break;
+        }
         out[0] = '\0';
-        if (app_upload_run(app, refs.items[i].path, out, sizeof out, err, sizeof err) != 0) {
-            snprintf(app->message, sizeof app->message, "%s",
+        err[0] = '\0';
+        rc = job->runner(job->runner_user, job->command, job->paths[i], out, sizeof out, err,
+                         sizeof err);
+        if (app_upload_cancelled(job)) {
+            job->cancelled = 1;
+            break;
+        }
+        if (rc != 0) {
+            job->failed = 1;
+            snprintf(job->err, sizeof job->err, "%s",
                      err[0] ? err : "the upload command failed");
-            free(urls);
-            yamd_image_refs_free(&refs);
-            return 0;
+            break;
         }
         app_trim_upload_out(out);
         if (!out[0]) {
-            snprintf(app->message, sizeof app->message,
+            job->failed = 1;
+            snprintf(job->err, sizeof job->err,
                      "the upload command returned no image address");
-            free(urls);
-            yamd_image_refs_free(&refs);
-            return 0;
+            break;
         }
-        snprintf(urls[i], 1024, "%s", out);
+        snprintf(job->urls[i], 1024, "%s", out);
+        app_upload_done_inc(&job->done);
     }
-    yamd_doc_begin_transaction(&app->doc);
-    for (i = refs.count - 1; i >= 0; i--) {
-        if (refs.items[i].is_remote || !refs.items[i].path[0]) continue;
-        if (yamd_doc_replace(&app->doc, refs.items[i].start, refs.items[i].end, urls[i],
-                             strlen(urls[i])))
-            changed_any = 1;
+}
+
+/* Collects the unique existing local image paths the active document
+ * references, resolved through its base directory. Returns a malloc'd array
+ * with `count_out` entries, or NULL when there are none (or on out of memory). */
+static char (*app_collect_upload_paths(yamd_app *app, int *count_out))[1024] {
+    yamd_image_refs refs;
+    char base[1200], (*paths)[1024];
+    const char *text;
+    int i, j, count = 0;
+
+    if (count_out) *count_out = 0;
+    if (!app) return NULL;
+    text = yamd_doc_text(&app->doc);
+    app_image_base_dir(&app->doc, base, sizeof base);
+    if (!yamd_image_collect_refs(base, text, app->doc.len, &refs)) return NULL;
+    if (refs.count == 0) {
+        yamd_image_refs_free(&refs);
+        return NULL;
     }
-    yamd_doc_end_transaction(&app->doc);
-    (void)text_len;
-    if (changed_any) {
-        yamd_app_title(app);
-        snprintf(app->message, sizeof app->message, "Uploaded %d image%s", local,
-                 local == 1 ? "" : "s");
+    paths = (char (*)[1024])calloc((size_t)refs.count, 1024);
+    if (!paths) {
+        yamd_image_refs_free(&refs);
+        return NULL;
     }
-    free(urls);
+    for (i = 0; i < refs.count; i++) {
+        const yamd_image_ref *ref = &refs.items[i];
+        if (ref->is_remote || !ref->path[0]) continue;
+        for (j = 0; j < count; j++)
+            if (yamd_image_path_equal(paths[j], ref->path)) break;
+        if (j < count) continue;
+        snprintf(paths[count], 1024, "%s", ref->path);
+        count++;
+    }
     yamd_image_refs_free(&refs);
-    return changed_any;
+    if (count == 0) {
+        free(paths);
+        return NULL;
+    }
+    if (count_out) *count_out = count;
+    return paths;
+}
+
+/* Submits one background upload job. `paths` is copied. Returns 1 when the job
+ * was queued; 0 with app->message set otherwise. */
+static int app_upload_submit(yamd_app *app, int kind, char (*paths)[1024], int count,
+                             unsigned tab_id) {
+    yamd_upload_job *job;
+    int i;
+    if (!app || count <= 0) return 0;
+    if (app->upload_job) {
+        snprintf(app->message, sizeof app->message, "An upload is already running");
+        return 0;
+    }
+    job = (yamd_upload_job *)calloc(1, sizeof *job);
+    if (!job) {
+        snprintf(app->message, sizeof app->message, "out of memory");
+        return 0;
+    }
+    job->kind = kind;
+    job->tab_id = tab_id;
+    snprintf(job->command, sizeof job->command, "%s", app->settings.image_upload_command);
+    if (app->upload_run) {
+        job->runner = app->upload_run;
+        job->runner_user = app->upload_run_user;
+    } else {
+        job->runner = app_default_upload_run;
+        job->runner_user = NULL;
+    }
+    job->paths = (char (*)[1024])calloc((size_t)count, 1024);
+    job->urls = (char (*)[1024])calloc((size_t)count, 1024);
+    if (!job->paths || !job->urls) {
+        app_upload_job_free(job);
+        snprintf(app->message, sizeof app->message, "out of memory");
+        return 0;
+    }
+    for (i = 0; i < count; i++) snprintf(job->paths[i], 1024, "%s", paths[i]);
+    job->total = count;
+    if (!app->upload_tasks) app->upload_tasks = yamd_task_queue_new();
+    if (!app->upload_tasks ||
+        !yamd_task_queue_submit(app->upload_tasks, app_upload_work, job)) {
+        app_upload_job_free(job);
+        snprintf(app->message, sizeof app->message, "cannot start the upload");
+        return 0;
+    }
+    app->upload_job = job;
+    snprintf(app->message, sizeof app->message, "Uploading %d image%s...", count,
+             count == 1 ? "" : "s");
+    return 1;
+}
+
+/* Finds the document whose tab id is `tab_id` (active or background tab). */
+static yamd_doc *app_find_doc_by_tab(yamd_app *app, unsigned tab_id, int *is_active) {
+    int i;
+    if (is_active) *is_active = 0;
+    if (!app || !tab_id) return NULL;
+    for (i = 0; i < app->tab_count; i++) {
+        if (app->tabs[i].id != tab_id) continue;
+        if (i == app->active_tab) {
+            if (is_active) *is_active = 1;
+            return &app->doc;
+        }
+        return &app->tabs[i].doc;
+    }
+    return NULL;
+}
+
+/* Applies a finished upload to its document: re-collects the current image
+ * references (the document may have been edited while the command ran) and
+ * replaces every local destination whose resolved path was uploaded with the
+ * returned address, from the end backwards in one undo transaction. */
+static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
+    yamd_doc *doc;
+    yamd_image_refs refs;
+    char base[1200];
+    const char *text;
+    char (*dests)[1024] = NULL;
+    size_t *starts = NULL, *ends = NULL;
+    int is_active = 0, i, j, matches = 0, replaced = 0, ok = 1;
+
+    if (job->cancelled) {
+        snprintf(app->message, sizeof app->message, "Upload cancelled");
+        return;
+    }
+    if (job->failed) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 job->err[0] ? job->err : "the upload command failed");
+        yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
+        return;
+    }
+    doc = app_find_doc_by_tab(app, job->tab_id, &is_active);
+    if (!doc) {
+        snprintf(app->message, sizeof app->message,
+                 "The document for the upload was closed");
+        return;
+    }
+    if (yamd_doc_readonly(doc)) {
+        snprintf(app->message, sizeof app->message,
+                 "Read-only mode: this command is unavailable");
+        return;
+    }
+    text = yamd_doc_text(doc);
+    app_image_base_dir(doc, base, sizeof base);
+    if (!yamd_image_collect_refs(base, text, doc->len, &refs)) {
+        snprintf(app->message, sizeof app->message, "cannot read the document images");
+        return;
+    }
+    if (refs.count > 0) {
+        dests = (char (*)[1024])calloc((size_t)refs.count, 1024);
+        starts = (size_t *)calloc((size_t)refs.count, sizeof *starts);
+        ends = (size_t *)calloc((size_t)refs.count, sizeof *ends);
+        if (!dests || !starts || !ends) ok = 0;
+    }
+    if (ok) {
+        for (i = refs.count - 1; i >= 0; i--) {
+            const yamd_image_ref *ref = &refs.items[i];
+            int found = -1;
+            if (ref->is_remote || !ref->path[0]) continue;
+            for (j = 0; j < job->total; j++)
+                if (yamd_image_path_equal(job->paths[j], ref->path)) {
+                    found = j;
+                    break;
+                }
+            if (found < 0 || !job->urls[found][0]) continue;
+            if (strcmp(ref->url, job->urls[found]) == 0) continue;
+            starts[matches] = ref->start;
+            ends[matches] = ref->end;
+            snprintf(dests[matches], 1024, "%s", job->urls[found]);
+            matches++;
+        }
+    }
+    if (!ok) {
+        snprintf(app->message, sizeof app->message, "out of memory");
+    } else if (matches > 0) {
+        yamd_doc_begin_transaction(doc);
+        for (i = 0; i < matches; i++) {
+            if (!yamd_doc_replace(doc, starts[i], ends[i], dests[i], strlen(dests[i]))) {
+                ok = 0;
+                break;
+            }
+            replaced++;
+        }
+        yamd_doc_end_transaction(doc);
+    }
+    if (ok) {
+        if (replaced > 0 && is_active) yamd_app_title(app);
+        if (job->kind == 2)
+            snprintf(app->message, sizeof app->message, "Uploaded image");
+        else
+            snprintf(app->message, sizeof app->message, "Uploaded %d image%s", job->total,
+                     job->total == 1 ? "" : "s");
+    }
+    free(dests);
+    free(starts);
+    free(ends);
+    yamd_image_refs_free(&refs);
+}
+
+/* Drains finished background upload jobs once per frame. */
+static void app_upload_poll(yamd_app *app) {
+    void *user;
+    if (!app || !app->upload_tasks) return;
+    while (yamd_task_queue_poll(app->upload_tasks, &user)) {
+        yamd_upload_job *job = (yamd_upload_job *)user;
+        if (job == app->upload_job) {
+            app->upload_job = NULL;
+            app_upload_apply(app, job);
+        }
+        app_upload_job_free(job);
+    }
+}
+
+static void app_upload_shutdown(yamd_app *app) {
+    void *user;
+    if (!app) return;
+    if (app->upload_job) app_upload_flag_set(&app->upload_job->cancel);
+    if (app->upload_tasks) {
+        (void)yamd_task_queue_wait_idle(app->upload_tasks);
+        while (yamd_task_queue_poll(app->upload_tasks, &user))
+            app_upload_job_free((yamd_upload_job *)user);
+        yamd_task_queue_free(app->upload_tasks);
+        app->upload_tasks = NULL;
+    }
+    app->upload_job = NULL;
+}
+
+int yamd_app_upload_progress(const yamd_app *app, int *done, int *total) {
+    yamd_upload_job *job;
+    int d;
+    if (done) *done = 0;
+    if (total) *total = 0;
+    if (!app || !app->upload_job) return 0;
+    job = app->upload_job;
+    d = app_upload_flag_val(&job->done);
+    if (d > job->total) d = job->total;
+    if (d < 0) d = 0;
+    if (done) *done = d;
+    if (total) *total = job->total;
+    return 1;
+}
+
+int yamd_app_cancel_upload(yamd_app *app) {
+    if (!app || !app->upload_job) return 0;
+    app_upload_flag_set(&app->upload_job->cancel);
+    return 1;
+}
+
+void yamd_app_flush_upload(yamd_app *app) {
+    if (!app) return;
+    if (app->upload_tasks) (void)yamd_task_queue_wait_idle(app->upload_tasks);
+    app_upload_poll(app);
 }
 
 static int app_upload_pending_finish(yamd_app *app, int accepted) {
@@ -1548,34 +1835,43 @@ static int app_upload_pending_finish(yamd_app *app, int accepted) {
     }
     app->settings.image_upload_confirmed = 1;
     if (app->settings_path[0]) (void)yamd_settings_save(&app->settings, app->settings_path);
-    if (kind == 1) return app_execute_upload_all(app);
+    if (kind == 1) return yamd_app_upload_images(app);
     if (kind == 2) {
-        char out[1024], err[256];
-        err[0] = '\0';
-        out[0] = '\0';
-        if (app_upload_run(app, path, out, sizeof out, err, sizeof err) != 0) {
-            snprintf(app->message, sizeof app->message, "%s",
-                     err[0] ? err : "the upload command failed");
+        char base[1200], md_path[2048];
+        app_image_base_dir(&app->doc, base, sizeof base);
+        if (!yamd_image_markdown_path_from(base, path, &app->settings, md_path, sizeof md_path))
+            snprintf(md_path, sizeof md_path, "%s", path);
+        if (app->upload_job) {
+            snprintf(app->message, sizeof app->message, "An upload is already running");
             return 0;
         }
-        app_trim_upload_out(out);
-        if (!out[0]) {
-            snprintf(app->message, sizeof app->message,
-                     "the upload command returned no image address");
-            return 0;
+        if (!app_insert_md_image(app, alt, md_path)) return 0;
+        {
+            char (*paths)[1024] = (char (*)[1024])calloc(1, 1024);
+            int ok;
+            if (!paths) {
+                snprintf(app->message, sizeof app->message, "out of memory");
+                return 0;
+            }
+            snprintf(paths[0], 1024, "%s", path);
+            ok = app_upload_submit(app, 2, paths, 1, app_active_tab_id(app));
+            free(paths);
+            return ok;
         }
-        if (!app_insert_md_image(app, alt, out)) return 0;
-        snprintf(app->message, sizeof app->message, "Uploaded image");
-        return 1;
     }
     return 0;
 }
 
 static int app_insert_prepared(yamd_app *app, const yamd_image_prepared *prep) {
     if (app->settings.image_insert_rule == YAMD_IMAGE_UPLOAD) {
-        char out[1024], err[256];
+        char (*paths)[1024];
+        int ok;
         if (!app->settings.image_upload_command[0]) {
             snprintf(app->message, sizeof app->message, "No upload command configured");
+            return 0;
+        }
+        if (app->upload_job) {
+            snprintf(app->message, sizeof app->message, "An upload is already running");
             return 0;
         }
         if (!app->settings.image_upload_confirmed) {
@@ -1584,24 +1880,125 @@ static int app_insert_prepared(yamd_app *app, const yamd_image_prepared *prep) {
             snprintf(app->upload_pending_alt, sizeof app->upload_pending_alt, "%s", prep->alt);
             return app_open_upload_confirm(app, prep->path);
         }
-        err[0] = '\0';
-        out[0] = '\0';
-        if (app_upload_run(app, prep->path, out, sizeof out, err, sizeof err) != 0) {
-            snprintf(app->message, sizeof app->message, "%s",
-                     err[0] ? err : "the upload command failed");
+        /* Insert the local reference now; the background job replaces its
+         * destination with the command's address once it finishes. */
+        if (!app_insert_md_image(app, prep->alt, prep->md_path)) return 0;
+        paths = (char (*)[1024])calloc(1, 1024);
+        if (!paths) {
+            snprintf(app->message, sizeof app->message, "out of memory");
             return 0;
         }
-        app_trim_upload_out(out);
-        if (!out[0]) {
-            snprintf(app->message, sizeof app->message,
-                     "the upload command returned no image address");
-            return 0;
-        }
-        if (!app_insert_md_image(app, prep->alt, out)) return 0;
-        snprintf(app->message, sizeof app->message, "Uploaded image");
-        return 1;
+        snprintf(paths[0], 1024, "%s", prep->path);
+        ok = app_upload_submit(app, 2, paths, 1, app_active_tab_id(app));
+        free(paths);
+        return ok;
     }
     return app_insert_md_image(app, prep->alt, prep->md_path);
+}
+
+/* The Image command's picker: starts in the document's folder (or the open
+ * folder), with the configured filter. */
+static int app_open_image_picker(yamd_app *app) {
+    char dir[1024];
+    const char *d = NULL;
+    if (!app) return 0;
+    if (app->doc.path && app->doc.path[0] &&
+        yamd_image_path_dirname(app->doc.path, dir, sizeof dir))
+        d = dir;
+    else if (app->workspace.root[0])
+        d = app->workspace.root;
+    if (!d) d = ".";
+    snprintf(app->shell.image_picker_start, sizeof app->shell.image_picker_start, "%s", d);
+    app->shell.image_picker_open = true;
+    return 1;
+}
+
+/* Carries out a request from the Image Operations panel: everything the panel
+ * could not do itself because it edits the document, settings or starts a
+ * background job. */
+static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const char *root,
+                              const char *folder) {
+    if (!app) return 0;
+    switch (op) {
+    case YAMD_IMAGE_OP_INSERT:
+        return app_open_image_picker(app);
+    case YAMD_IMAGE_OP_SET_RULE:
+        if (rule < YAMD_IMAGE_KEEP || rule > YAMD_IMAGE_UPLOAD) return 0;
+        app->settings.image_insert_rule = rule;
+        if (app->settings_path[0] &&
+            !yamd_settings_save(&app->settings, app->settings_path)) {
+            snprintf(app->message, sizeof app->message, "cannot write %.230s",
+                     app->settings_path);
+            return 0;
+        }
+        snprintf(app->message, sizeof app->message, "Image save rule: %s",
+                 rule == YAMD_IMAGE_KEEP ? "keep original location"
+                 : rule == YAMD_IMAGE_COPY ? "copy to folder"
+                                           : "upload with command");
+        return 1;
+    case YAMD_IMAGE_OP_SET_ROOT: {
+        int changed;
+        if (yamd_doc_readonly(&app->doc)) {
+            snprintf(app->message, sizeof app->message,
+                     "Read-only mode: this command is unavailable");
+            return 0;
+        }
+        changed = yamd_image_set_root_url(&app->doc, root);
+        if (changed) {
+            yamd_app_title(app);
+            snprintf(app->message, sizeof app->message, "%s",
+                     root && root[0] ? "Image root path set" : "Image root path cleared");
+            return 1;
+        }
+        snprintf(app->message, sizeof app->message, "Image root path unchanged");
+        return 0;
+    }
+    case YAMD_IMAGE_OP_UPLOAD_ALL:
+        return yamd_app_upload_images(app);
+    case YAMD_IMAGE_OP_COPY_ALL:
+    case YAMD_IMAGE_OP_MOVE_ALL: {
+        char base[1200], target[1200], err[256];
+        yamd_image_reloc_report rep;
+        int move = op == YAMD_IMAGE_OP_MOVE_ALL;
+        if (yamd_doc_readonly(&app->doc)) {
+            snprintf(app->message, sizeof app->message,
+                     "Read-only mode: this command is unavailable");
+            return 0;
+        }
+        app_image_base_dir(&app->doc, base, sizeof base);
+        if (folder && folder[0]) {
+            snprintf(target, sizeof target, "%s", folder);
+        } else if (!yamd_image_target_folder(app->doc.path, &app->settings, target,
+                                              sizeof target)) {
+            snprintf(app->message, sizeof app->message, "the image folder path is too long");
+            return 0;
+        }
+        err[0] = '\0';
+        if (!yamd_image_relocate_all(&app->doc, app->doc.path, base, target, move,
+                                     &app->settings, &rep, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "%s",
+                     err[0] ? err : "cannot move or copy the images");
+            return 0;
+        }
+        if (rep.copied == 0 && rep.moved == 0 && rep.rewritten == 0) {
+            if (rep.skipped > 0)
+                snprintf(app->message, sizeof app->message,
+                         "Some image files were missing; nothing changed");
+            else
+                snprintf(app->message, sizeof app->message,
+                         "All images are already in the target folder");
+            return 0;
+        }
+        if (rep.rewritten > 0) yamd_app_title(app);
+        snprintf(app->message, sizeof app->message, "%s %d image%s%s",
+                 move ? "Moved" : "Copied", move ? rep.moved : rep.copied,
+                 (move ? rep.moved : rep.copied) == 1 ? "" : "s",
+                 rep.skipped > 0 ? " (missing skipped)" : "");
+        return rep.rewritten > 0 || rep.copied > 0 || rep.moved > 0;
+    }
+    default:
+        return 0;
+    }
 }
 
 void yamd_app_set_clipboard_image(yamd_app *app, yamd_clipboard_image_fn fn, void *user) {
@@ -1618,15 +2015,16 @@ void yamd_app_set_upload_runner(yamd_app *app, yamd_upload_run_fn fn, void *user
 
 int yamd_app_insert_image_file(yamd_app *app, const char *path) {
     yamd_image_prepared prep;
-    char err[256];
+    char base[1200], err[256];
     if (!app || !path) return 0;
     if (yamd_doc_readonly(&app->doc)) {
         snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
         return 0;
     }
+    app_image_base_dir(&app->doc, base, sizeof base);
     err[0] = '\0';
-    if (!yamd_image_prepare(app->doc.path, path, NULL, 0, NULL, &app->settings, &prep, err,
-                            sizeof err)) {
+    if (!yamd_image_prepare_with_base(app->doc.path, base, path, NULL, 0, NULL, &app->settings,
+                                      &prep, err, sizeof err)) {
         snprintf(app->message, sizeof app->message, "%s",
                  err[0] ? err : "cannot insert the image");
         return 0;
@@ -1637,15 +2035,16 @@ int yamd_app_insert_image_file(yamd_app *app, const char *path) {
 int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t len,
                                 const char *name_hint) {
     yamd_image_prepared prep;
-    char err[256];
+    char base[1200], err[256];
     if (!app || !data || len == 0) return 0;
     if (yamd_doc_readonly(&app->doc)) {
         snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
         return 0;
     }
+    app_image_base_dir(&app->doc, base, sizeof base);
     err[0] = '\0';
-    if (!yamd_image_prepare(app->doc.path, NULL, data, len, name_hint, &app->settings, &prep, err,
-                            sizeof err)) {
+    if (!yamd_image_prepare_with_base(app->doc.path, base, NULL, data, len, name_hint,
+                                      &app->settings, &prep, err, sizeof err)) {
         snprintf(app->message, sizeof app->message, "%s",
                  err[0] ? err : "cannot insert the image");
         return 0;
@@ -1654,10 +2053,8 @@ int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t
 }
 
 int yamd_app_upload_images(yamd_app *app) {
-    yamd_image_refs refs;
-    char doc_dir[1024], err[256];
-    const char *text;
-    int i, local = 0, first = -1;
+    char (*paths)[1024];
+    int count = 0;
     if (!app) return 0;
     if (yamd_doc_readonly(&app->doc)) {
         snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
@@ -1667,72 +2064,52 @@ int yamd_app_upload_images(yamd_app *app) {
         snprintf(app->message, sizeof app->message, "No upload command configured");
         return 0;
     }
-    if (app->doc.path && app->doc.path[0]) {
-        if (!yamd_image_path_dirname(app->doc.path, doc_dir, sizeof doc_dir))
-            snprintf(doc_dir, sizeof doc_dir, ".");
-    } else {
-        snprintf(doc_dir, sizeof doc_dir, ".");
-    }
-    text = yamd_doc_text(&app->doc);
-    if (!yamd_image_collect_refs(doc_dir, text, app->doc.len, &refs)) {
-        snprintf(app->message, sizeof app->message, "cannot read the document images");
+    if (app->upload_job) {
+        snprintf(app->message, sizeof app->message, "An upload is already running");
         return 0;
     }
-    for (i = 0; i < refs.count; i++) {
-        if (!refs.items[i].is_remote && refs.items[i].path[0]) {
-            local++;
-            if (first < 0) first = i;
-        }
-    }
-    if (local == 0) {
-        yamd_image_refs_free(&refs);
+    paths = app_collect_upload_paths(app, &count);
+    if (!paths || count == 0) {
+        free(paths);
         snprintf(app->message, sizeof app->message, "No local images to upload");
         return 0;
     }
     if (!app->settings.image_upload_confirmed) {
         app->upload_pending_kind = 1;
-        snprintf(app->upload_pending_path, sizeof app->upload_pending_path, "%s",
-                 first >= 0 ? refs.items[first].path : "");
+        snprintf(app->upload_pending_path, sizeof app->upload_pending_path, "%s", paths[0]);
         app->upload_pending_alt[0] = '\0';
-        yamd_image_refs_free(&refs);
+        free(paths);
         return app_open_upload_confirm(app, app->upload_pending_path);
     }
-    yamd_image_refs_free(&refs);
-    (void)err;
-    return app_execute_upload_all(app);
+    {
+        int ok = app_upload_submit(app, 1, paths, count, app_active_tab_id(app));
+        free(paths);
+        return ok;
+    }
 }
 
 static int app_update_image_refs_doc(yamd_doc *doc, const char *old_path, const char *new_path) {
     yamd_image_refs refs;
-    char doc_dir[1024];
+    char base[1200], dest[2048];
     const char *text;
     int i, changed = 0;
 
     if (!doc || doc->len == 0) return 0;
     text = yamd_doc_text(doc);
     if (!text) return 0;
-    if (doc->path && doc->path[0]) {
-        if (!yamd_image_path_dirname(doc->path, doc_dir, sizeof doc_dir))
-            snprintf(doc_dir, sizeof doc_dir, ".");
-    } else {
-        snprintf(doc_dir, sizeof doc_dir, ".");
-    }
-    if (!yamd_image_collect_refs(doc_dir, text, doc->len, &refs)) return 0;
+    app_image_base_dir(doc, base, sizeof base);
+    if (!yamd_image_collect_refs(base, text, doc->len, &refs)) return 0;
     yamd_doc_begin_transaction(doc);
     for (i = refs.count - 1; i >= 0; i--) {
         const yamd_image_ref *ref = &refs.items[i];
         yamd_settings style;
-        char dest[2048];
         if (ref->is_remote || !ref->path[0]) continue;
         if (!yamd_image_path_equal(ref->path, old_path)) continue;
         memset(&style, 0, sizeof style);
         style.image_path_relative = !ref->absolute;
         style.image_path_dot_prefix = ref->dot_prefix;
-        if (!doc->path || !doc->path[0] ||
-            !yamd_image_markdown_path(doc->path, new_path, &style, dest, sizeof dest)) {
-            if (!yamd_image_url_escape(new_path, dest, sizeof dest)) continue;
-        }
-        if (strlen(dest) == 0) continue;
+        if (!yamd_image_markdown_path_from(base, new_path, &style, dest, sizeof dest)) continue;
+        if (dest[0] == '\0') continue;
         if (yamd_doc_replace(doc, ref->start, ref->end, dest, strlen(dest))) changed = 1;
     }
     yamd_doc_end_transaction(doc);
@@ -2545,6 +2922,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     int i, ntabs;
 
     app_poll_external(app);
+    app_upload_poll(app);
     if (app->jump_pending) {
         if (app_try_jump_scroll(app, app->jump_offset)) app->jump_pending = 0;
     }
@@ -2580,6 +2958,12 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             (app->active_tab >= 0 && app->active_tab < app->tab_count)
                 ? app->tabs[app->active_tab].id
                 : 0;
+        {
+            int udone = 0, utotal = 0;
+            frame.upload_active = yamd_app_upload_progress(app, &udone, &utotal);
+            frame.upload_done = udone;
+            frame.upload_total = utotal;
+        }
         cmd = yamd_shell_build(&app->shell, ui, &frame);
     }
     /* The Flat checkbox lives in the outline panel; its state belongs to the
@@ -2696,6 +3080,20 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         int result = app->shell.upload_confirm_result;
         app->shell.upload_confirm_result = 0;
         (void)app_upload_pending_finish(app, result > 0);
+    }
+    if (app->shell.upload_cancel_request) {
+        app->shell.upload_cancel_request = 0;
+        (void)yamd_app_cancel_upload(app);
+    }
+    if (app->shell.image_op_pending) {
+        yamd_image_op op = app->shell.image_op;
+        int rule = app->shell.image_op_rule;
+        char op_root[1024], op_folder[1024];
+        snprintf(op_root, sizeof op_root, "%s", app->shell.image_op_root);
+        snprintf(op_folder, sizeof op_folder, "%s", app->shell.image_op_folder);
+        app->shell.image_op_pending = 0;
+        app->shell.image_op = YAMD_IMAGE_OP_NONE;
+        (void)app_image_op_apply(app, op, rule, op_root, op_folder);
     }
     if (app->shell.outline_move_pending) {
         size_t start = app->shell.outline_move_start;
@@ -3014,29 +3412,43 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_LINK:
         if (yamd_format_link(&app->doc)) yamd_app_title(app);
         return 1;
-    case YAMD_CMD_IMAGE: {
-        char dir[1024];
-        const char *d = NULL;
+    case YAMD_CMD_IMAGE:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.upload_confirm_open ||
-            app->shell.image_picker_open)
+            app->shell.image_picker_open || app->shell.image_ops_open ||
+            app->shell.image_ops_folder_picker_open)
             return 0;
-        if (app->doc.path && app->doc.path[0] &&
-            yamd_image_path_dirname(app->doc.path, dir, sizeof dir))
-            d = dir;
-        else if (app->workspace.root[0])
-            d = app->workspace.root;
-        if (!d) d = ".";
-        snprintf(app->shell.image_picker_start, sizeof app->shell.image_picker_start, "%s", d);
-        app->shell.image_picker_open = true;
+        return app_open_image_picker(app);
+    case YAMD_CMD_IMAGE_OPS: {
+        char root[1024], folder[1024];
+        const char *text;
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open || app->shell.fs_prompt_open ||
+            app->shell.table_dialog_open || app->shell.upload_confirm_open ||
+            app->shell.image_picker_open || app->shell.image_ops_open ||
+            app->shell.image_ops_folder_picker_open)
+            return 0;
+        root[0] = '\0';
+        text = yamd_doc_text(&app->doc);
+        if (text && app->doc.len)
+            (void)yamd_image_root_url(text, app->doc.len, root, sizeof root);
+        if (!yamd_image_target_folder(app->doc.path, &app->settings, folder, sizeof folder))
+            folder[0] = '\0';
+        app->shell.image_ops_open = true;
+        app->shell.image_ops_rule = app->settings.image_insert_rule;
+        snprintf(app->shell.image_ops_root, sizeof app->shell.image_ops_root, "%s", root);
+        snprintf(app->shell.image_ops_folder, sizeof app->shell.image_ops_folder, "%s", folder);
+        app->shell.image_op_pending = 0;
+        app->shell.image_op = YAMD_IMAGE_OP_NONE;
         return 1;
     }
     case YAMD_CMD_UPLOAD_IMAGES:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.upload_confirm_open ||
-            app->shell.image_picker_open)
+            app->shell.image_picker_open || app->shell.image_ops_open ||
+            app->shell.image_ops_folder_picker_open)
             return 0;
         return yamd_app_upload_images(app);
     case YAMD_CMD_PARAGRAPH:

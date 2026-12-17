@@ -14,8 +14,11 @@
 > 主题文件自定义代码颜色仍待做。第八十九轮补齐循环 11–15 的图片工作流
 > （插入/复制/相对路径、拖角缩放、重命名引用更新、上传命令与确认、
 > 损坏占位；用例编号 TC-IMG-101 至 105，因早期解码/缓存用例已占用
-> TC-IMG-001..007）；图片操作面板、全部移动/复制、`typora-root-url`、
-> 上传预设与后台上传仍待做。
+> TC-IMG-001..007）；第九十轮补齐图片操作面板、全部图片移动/复制、
+> `typora-root-url` 根路径与上传后台化（TC-IMG-106 至 109）。上传预设与
+> “测试上传”、偏好设置图片页、行/列头悬浮增删按钮、超过 6 列 10 行改
+> 输入数量、代码块语言输入框/复制按钮、更深词法与主题文件自定义代码颜色
+> 仍待做。
 > 图片解码与缓存（PNG/JPEG/WebP/AVIF/SVG/GIF/BMP/TGA、远程下载一次）
 > 已在 M3/M4 提前落地，见 m3-progress / m4-progress 的 TC-IMG-001..007。
 
@@ -435,8 +438,81 @@
 
 ### 已知限制
 
-- **上传命令目前同步执行**：UI 线程内调用（Windows 30 秒超时由 `yamd_process_capture` 终止；POSIX 的 `popen` 简化实现未施加超时），没有后台队列、进度条与取消，也没有内置 PicGo-Core/PicGo/uPic/iPic 预设或“测试上传”按钮；只支持自定义命令协议（命令 + 路径参数，取输出首行作为地址）。上传输出的地址只去首尾空白，不校验也不做 URL 转义。
+- ~~上传命令同步执行~~ → 第九十轮改为后台任务队列、状态栏进度条与 Cancel 项（取消不中断在飞外部命令，仍无内置预设与“测试上传”，见第九十轮限制）。
 - **剪贴板图片读取是平台接缝**：窗口当前只通过 `yamd_app_set_clipboard_image` 接缝注入图片字节（测试注入 PNG），真实系统剪贴板的 CF_DIB/PNG 读取需要平台层实现，尚未接到真窗口（CUI 仅提供文本剪贴板）。
-- **图片规则/路径风格配置目前只通过 config.jsonc 与 `yamd_settings`**：没有偏好设置界面的“图片”页、没有文档级覆盖设置；`typora-root-url`（FR-IMG-006）尚未作为相对路径起点接入；插入的路径只支持文档相对路径/绝对路径、`./` 前缀与百分号转义，不支持 `<...>` 尖括号写法或标题属性。
-- **图片操作面板未做**：FR-IMG-007 的“移动或复制全部图片”、删除/置入废纸篓时的引用更新、下载网络图片未做；重命名钩子覆盖打开文档里的 Markdown 行内图片、行内 `<img>` 与整块 `<img>`，不覆盖引用式图片定义（`![a][ref]`）与多标签 HTML 块内的 `<img>`，只更新当前打开文档而不扫描未打开文件。
+- **图片规则/路径风格配置目前只通过 config.jsonc 与 `yamd_settings`**：没有偏好设置界面的“图片”页、没有文档级覆盖设置；~~`typora-root-url` 尚未作为相对路径起点接入~~ → 第九十轮已接入（仅本地文件夹根，见第九十轮限制）；插入的路径仍只支持文档相对路径/绝对路径、`./` 前缀与百分号转义，不支持 `<...>` 尖括号写法或标题属性。
+- ~~图片操作面板未做、全部移动/复制未做~~ → 第九十轮已落地；删除/置入废纸篓时的引用更新、下载网络图片、引用式图片定义与多标签 HTML 块内 `<img>` 仍未做（重命名钩子覆盖 Markdown 行内图片、行内 `<img>` 与整块 `<img>`，只更新当前打开文档不扫描未打开文件）。
 - **缩放交互**：点击选中只在渲染态生效，四角手柄用主题选区色块绘制，无拖动中实时预览/光标形状；释放后按比例同时写 `width` 和 `height` 整数像素（最小 8、最大 8192），Markdown 图片会转换成 `<img>` 标签（不保留标题属性），不识别 `style="zoom:..."` 与百分比宽高；损坏占位框也可被命中选中但缩放后仍是占位。
+
+
+## 第九十轮：图片操作面板、全部移动复制、图片根路径与上传后台化（TC-IMG-106..109）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/image_manage.h/.c` | 新增 `yamd_image_root_url`（解析文档开头闭合 YAML Front Matter 的 `typora-root-url`，去首尾空白与成对引号，未闭合围栏不算 Front Matter）、`yamd_image_base_dir`（文档目录拼接相对根或前导 `/` 根，盘符/UNC 根按绝对路径）、`yamd_image_set_root_url`（单事务设置/更新/清除键；只清键保留块、无其它内容时整块删除并顺带去掉其后一个空行；CRLF 文档沿用 `\r\n`，值不接受换行）。新增 `yamd_image_markdown_path_from`（以显式基准目录生成相对目标与 `./` 前缀）、`yamd_image_target_folder`（配置文件夹或 `<文档目录>/assets`）、`yamd_image_prepare_with_base`；`yamd_image_relocate_all`（全部图片复制/移动：按归一化路径去重、目标已存在同名文件避让 `-1/-2`、缺失文件跳过并计数、远端跳过、已在目标文件夹不搬、复制成功后再删除源、单事务从后往前改写 Markdown 与 `<img>` 目标，返回 copied/moved/skipped/rewritten 报告）。 |
+| `shell/doc_view.c` | 相对图片解析基准改由 `doc_view_set_image_base` 计算：文档路径 + 当前源文本的 `typora-root-url`；在 `yamd_doc_view_sync` 的版本号短路之前以及 `doc_view_parse` 中调用，因此只改 Front Matter 根路径也会使缓存失效并重解析图片；`yamd_doc_view_set_source` 同样生效。 |
+| `core/cmd.h/.c`、`shell/shell.h/.c` | 新增命令 `YAMD_CMD_IMAGE_OPS`（Format 菜单 `Image operations...`，不归入修改类：只读可开面板但编辑按钮禁用）。新增 `Image Operations` 模态：`Insert local image...`、保存规则下拉（Keep/Copy/Upload，改动立即持久化且不关闭面板）、`Image root path (typora-root-url)` 输入 + `Set root path`、`Folder for all images` 输入 + `Browse...` 文件夹选择器、`Upload all images`、`Copy all images`、`Move all images`、`Close`；面板字段由 app 打开时预填（当前规则、根路径、默认目标目录），操作经 `image_op` 请求在帧后交 app；只读时修改类按钮 `disabled`。状态栏在保存状态位置显示 `Uploading done/total` 进度条与可点击 `Cancel` 项。 |
+| `shell/app.h/.c` | 图片路径计算统一走 `app_image_base_dir`（根路径感知）：插入文件/字节、上传收集、重命名引用更新、全部移动复制均使用基准目录。上传改为后台 `yamd_task_queue` 作业（`yamd_upload_job`：命令、运行器接缝、去重路径表、原子 done/cancel、总项数；worker 每个命令前后检查取消标志并聚合地址；`app_upload_poll` 每帧开头收割；完成时按当前文档重新收集引用、按归一化路径匹配作业地址、单事务从后往前替换；作业绑定发起时标签页 id，关闭标签则丢弃）。上传规则插入改为先写本地路径再把该引用后台替换；首次确认仍由 `Run Upload Command` 模态保护。公开 `yamd_app_upload_progress` / `yamd_app_cancel_upload` / `yamd_app_flush_upload`；`yamd_app_free` 取消并回收队列。 |
+| `tests/suite_imgm6.c`、`tests/suite_wys.c` | 新增 TC-IMG-106（76 断言）、107（63）、108（57）、109（54）；TC-IMG-104 适配后台化（40 断言）；`TC-WYS-017` 菜单遍历 39→40 条命令与面板快照。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IMG-106 | 76 | `yamd_image_root_url` 引号/空格/CRLF/未闭合/空键/非 Front Matter 边界；`yamd_image_base_dir` 相对与前导 `/` 根归一化到文档目录、无路径无根返回 0；`yamd_image_set_root_url` 空文档插入、同值返回 0、更新、撤销、清除、有其它键保留块、仅该键时整块与空行删除、无 Front Matter 插入正文前、已有块插键、CRLF、非法换行拒绝；渲染：Front Matter 根 `./assets` 下 `pic.png` 解析为 120×80 加载图（alt 为 NULL），空 alt 占位显示路径，仅把根改为 `./other` 后同一 `alt.png` 变为加载图；根下插入 `newpic.png` 复制到 `<doc>/assets` 而源码写 `newpic.png`，撤销还原文本。 |
+| TC-IMG-107 | 63 | 真实打开面板：字段初始化为当前规则 Copy、根空、默认目标 `<doc>/assets`，10 个控件矩形存在；`Insert local image...` 关闭面板并打开选择器、Esc 关闭且文档不变；点击下拉 + Up + Enter 选 Keep，`image_insert_rule` 与 config.jsonc 变 keep 且面板保持打开；点击 root 输入键入 `./pics` 后点击 `Set root path`：Front Matter 新增键、消息 root path set、单步撤销；点击 `Copy all images`：源码改写为 `assets/...`、文件复制到 `<doc>/assets`、原图保留、消息 Copied 2 images、单步撤销；`Browse...` 打开文件夹选择器、Esc 关闭、Close 关面板；只读下点击 `Insert local image...` 无效且面板不关。 |
+| TC-IMG-108 | 57 | 全部复制：重复引用（`pics/one.png` 与 `./pics/one.png`）去重、空格 `%20` 保留、`<img src>` 改写、远端与缺失跳过（skipped=1）、目标已有同名不同内容文件生成 `two-1.png` 且原文件保持 `keep`、字节一致、单步撤销源码；全部移动：copied=0/moved=3/skipped=1、原图删除、目标存在、源码核对、撤销恢复源码；根路径相对复制（`typora-root-url: ./pics`、`![x](one.png)` → `../relocated/one.png`）；`./` 前缀设置生成 `./dotted/one.png`；目标文件夹内已有图片不改写不移动（报告全 0）。 |
+| TC-IMG-109 | 54 | 阻塞上传替身：上传全部 2 张图，worker 卡在首个命令时视图帧仍运行，`upload_progress` active/0 of 2，状态栏 `Cancel` 项有矩形，文档仍是本地路径；release 后 flush 应用，进度结束、调用 2 次、文档两处变 `https://cdn.example/<name>.png`、消息 Uploaded 2 images、单步撤销；真实点击状态栏 `Cancel` 后 release+flush：调用 1 次、文档不变、消息 Upload cancelled；上传规则插入：立即写 `![new](inbox/new.png)`、后台完成替换为 `https://cdn.example/new.png`、撤销回本地；单文件在飞命令期间取消（现 API）丢弃结果保持本地路径；首次未确认时插入弹确认框、取消不插入不运行。 |
+| TC-IMG-104（适配） | 40 | 首次确认保存配置后命令在后台执行（flush 后断言）；两个引用同一文件只调用一次命令；已确认直接后台执行；确认取消不调用；失败命令后台完成后消息含 failed 且源码不变。 |
+
+### 变异（`tools/mutate/mutate73.py`，30 条全部由断言捕获；`mutate72.py` 30 条仍全红）
+
+| 变异 | 结果 |
+|---|---|
+| 引号保留在根值里 | 红（106） |
+| 行尾空格未去（改真 `im_line_trim`） | 红（106） |
+| 未闭合 `---` 当 Front Matter | 红（106） |
+| 基准目录不拼根 | 红（106） |
+| `markdown_path_from` 丢 `./` | 红（108） |
+| 目标文件夹忽略配置 | 红（101） |
+| 同值设置根仍报变更 | 红（106） |
+| 清除唯一键不移除空块 | 红（106） |
+| 全部复制不去重 | 红（108） |
+| 重名覆盖已存在文件 | 红（108） |
+| 移动不删除源文件 | 红（108） |
+| 缺失文件不跳过 | 红（108） |
+| 改写目标忽略根基准 | 红（108） |
+| 改写计数恒 0 | 红（108） |
+| `doc_view` 忽略根路径 | 红（106） |
+| `sync` 只改根不重解析 | 红（106） |
+| 面板 Insert 发错操作 | 红（107） |
+| 面板规则固定 Copy | 红（107） |
+| 面板根提交空值 | 红（107） |
+| Copy all 发成 Move | 红（107） |
+| 只读仍启用 Insert | 红（107） |
+| 状态栏 Cancel 不提交 | 红（109） |
+| app 基准忽略根 | 红（106） |
+| 插入文件不传基准 | 红（106） |
+| 上传路径不去重 | 红（104） |
+| 取消检查失效 | 红（109） |
+| 上传规则不先插本地路径 | 红（109） |
+| 上传规则绕过首次确认 | 红（109） |
+| 完成替换成空字符串 | 红（109） |
+| 进度 total 固定 1 | 红（109） |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **266 例 / 19041 断言**（`YAMD_TEST_TIMING=0`，0 失败；新增 4 例 250 断言，TC-IMG-104 39→40，命令表新增 1 条使菜单遍历同步）。
+- Clang `-Werror` 全量 266 例 / 19041 断言 0 失败；ASan 全量 266 例 / 19041 断言 0 失败、无消毒器报告。
+- `tools/mutate/mutate73.py` 30 条全部由断言捕获；`tools/mutate/mutate72.py` 仅更新 `image_command_no_picker` 模式后 30 条全部捕获。
+- 首轮变异发现 `im_fm_scan` 里重复的尾部空格循环是死守卫（行 trim 已去掉空格，删掉行为不变），已删除死循环并把变异目标改到实际起作用的 `im_line_trim`；另发现取消上传测试在绕过确认变异下因阻塞替身未释放导致 `app_free` 等待超时，已在用例末尾释放替身后重跑全部断言捕获。
+
+### 已知限制
+
+- **上传协议与预设**：仍只支持“命令 + 路径参数、取输出首行（trim 后）作为地址”的自定义命令协议；没有 PicGo-Core/PicGo/uPic/iPic 参数预设与“测试上传”按钮；偏好设置图片页未做，规则通过面板下拉即时写 `config.jsonc`。取消只设标志：worker 在命令执行前后检查，不能中断正在运行的外部进程；结果在命令完成后的下一帧 poll 应用，`yamd_app_free` 会取消并丢弃未应用结果（本地路径保留）。Windows 外部命令 30 秒超时终止，POSIX `popen` 实现无超时。
+- **`typora-root-url` 范围**：只识别文档开头、以独立 `---` 行闭合的简单 YAML 行式 `typora-root-url: value`（不处理 UTF-8 BOM、多行折叠 YAML、行尾 `#` 注释或环境变量展开）；仅本地文件夹根：相对路径与前导 `/` 都按文档目录相对解析，Windows 盘符/UNC 根作为绝对路径；`http(s)://` 远程根尚未接入（会被当相对路径拼接）。清除键时若该块另有注释行会保留空块（只计非空白内容）。
+- **面板形态**：是模态对话框而非 Typora 的下拉子菜单/浮层；字段修改只有点击对应按钮（或输入框回车）才生效，规则下拉立即生效；目标文件夹选择器已接但只通过测试打开/关闭，未在自动化中驱动选目录回调（代码直接写回文件夹输入框）。
+- **全部移动/复制**：只处理 Markdown 行内图片、行内 `<img>` 与整块 `<img>`；引用式图片定义（`![a][ref]`）、多标签 HTML 块内 `<img>` 与未打开文档不处理；不下载远端图片（跳过）；目标文件夹已有同名文件即使字节相同也会新建 `-1` 名；移动后撤销文档不会把文件移回，文件复制/移动中途失败时已处理的文件不回滚。
+- **其他既有未做**：真实系统剪贴板图片读取（仍是 `yamd_app_set_clipboard_image` 平台接缝），偏好设置图片页与文档级规则覆盖，删除/置入废纸篓的引用更新，缩放交互无实时预览/不支持 `style="zoom:..."` 与百分比宽高，`<img>` 插入不支持尖括号写法/标题属性，图片缓存远程下载仅在开启时一次落地。

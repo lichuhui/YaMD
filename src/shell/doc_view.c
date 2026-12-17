@@ -11,6 +11,7 @@
 #include "core/render.h"
 #include "core/syntax.h"
 #include "service/image.h"
+#include "service/image_manage.h"
 #include "service/task.h"
 #include "support/clock.h"
 
@@ -701,6 +702,9 @@ void yamd_doc_view_free(yamd_doc_view *view) {
  * Without a copy, `source` is NULL and the "is it the same text?" check below
  * is skipped: the shell's caller tracks the document's revision instead, and a
  * NULL source is exactly "no copy to compare against". */
+static void doc_view_set_image_base(yamd_doc_view *view, const char *doc_path,
+                                    const char *text, size_t len);
+
 static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len, int keep_copy) {
     yamd_md_options md_options;
     yamd_md_document *md;
@@ -710,6 +714,7 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
         markdown = "";
         len = 0;
     }
+    doc_view_set_image_base(view, view->doc ? view->doc->path : NULL, markdown, len);
     if (view->source && view->source_len == len && memcmp(view->source, markdown, len) == 0)
         return 0;
     if (keep_copy) {
@@ -757,38 +762,24 @@ int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t l
     return doc_view_parse(view, markdown, len, 1);
 }
 
-/* The directory relative image paths resolve against: the document's own
- * directory when it has a path, otherwise the process working directory. */
-static void doc_view_set_doc_dir(yamd_doc_view *view, const char *path) {
-    char dir[1024];
-    size_t len;
-    const char *slash;
+/* Sets the directory relative image paths resolve against: the document's own
+ * folder, extended by `typora-root-url` from its front matter when present
+ * (FR-IMG-006). An untitled document with no root resolves against the process
+ * working directory (NULL base). Returns nothing; the cache reports whether
+ * the directory actually changed so the height index is only dropped then. */
+static void doc_view_set_image_base(yamd_doc_view *view, const char *doc_path,
+                                    const char *text, size_t len) {
+    char root[1024], base[2048];
+    int changed;
 
-    if (!view->images) return;
-    if (!path || !path[0]) {
-        if (yamd_image_cache_set_base_dir(view->images, NULL) && view->lazy) {
-            yamd_lazy_free(view->lazy);
-            view->lazy = NULL;
-            view->have_index = 0;
-        }
-        return;
-    }
-    len = strlen(path);
-    if (len >= sizeof dir) len = sizeof dir - 1;
-    memcpy(dir, path, len);
-    dir[len] = '\0';
-    slash = NULL;
-    for (len = 0; dir[len]; len++) {
-        if (dir[len] == '/' || dir[len] == '\\') slash = dir + len;
-    }
-    if (!slash) {
-        dir[0] = '\0';
-    } else if (slash == dir) {
-        dir[1] = '\0';
-    } else {
-        dir[slash - dir] = '\0';
-    }
-    if (yamd_image_cache_set_base_dir(view->images, dir) && view->lazy) {
+    if (!view || !view->images) return;
+    root[0] = '\0';
+    if (text && len) (void)yamd_image_root_url(text, len, root, sizeof root);
+    if (yamd_image_base_dir(doc_path, root, base, sizeof base))
+        changed = yamd_image_cache_set_base_dir(view->images, base);
+    else
+        changed = yamd_image_cache_set_base_dir(view->images, NULL);
+    if (changed && view->lazy) {
         yamd_lazy_free(view->lazy);
         view->lazy = NULL;
         view->have_index = 0;
@@ -799,6 +790,7 @@ static void doc_view_stats(yamd_doc_view *view);
 
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     const struct yamd_doc *previous;
+    const char *current_text;
     int same_doc;
     double keep;
     int rc;
@@ -810,8 +802,11 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
     previous = view->doc;
     same_doc = previous == doc;
     view->doc = doc;
+    /* The root URL may change without changing the document path; compute the
+     * base from the current text before the revision short-circuit. */
+    current_text = yamd_doc_text(doc);
+    doc_view_set_image_base(view, doc->path, current_text, doc->len);
     if (view->have_revision && same_doc && view->source_revision == doc->revision) return 0;
-    doc_view_set_doc_dir(view, doc->path);
     if (!same_doc) {
         view->expand_have_caret = 0;
         view->expand_sig = 0;

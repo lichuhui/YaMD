@@ -2203,8 +2203,114 @@ static void build_upload_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
-static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *status) {
+/* Image Operations panel (FR-IMG-006/007/008, docs/03 §3.7): the panel
+ * collects every image action in one modal: insert a local picture, the save
+ * rule used when inserting, the document's root path, uploading all local
+ * images, and moving or copying all referenced images into a folder. Actions
+ * hand their request and field values to the app after the frame; the save
+ * rule select takes effect immediately without closing the panel. Buttons
+ * that edit the document are disabled in read-only mode. */
+static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+    static const char *const k_rules[] = {
+        "Keep original location", "Copy to folder", "Upload with command"
+    };
     cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_select_opts so;
+    cui_input_opts io;
+    cui_button_opts cb;
+    int flags, readonly = yamd_doc_readonly(doc);
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = 560;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Image Operations", &shell->image_ops_open, &opts)) return;
+    if (!shell->image_ops_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    cui_push_id(ctx, "image-ops");
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.disabled = readonly != 0;
+    if (cui_button_ex(ctx, "Insert local image...", &cb)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_INSERT;
+        shell->image_ops_open = false;
+    }
+    memset(&so, 0, sizeof so);
+    so.label = "When inserting a local image";
+    so.width = CUI_FILL;
+    if (cui_select_ex(ctx, "rule", k_rules, 3, &shell->image_ops_rule, &so)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_SET_RULE;
+        shell->image_op_rule = shell->image_ops_rule;
+    }
+    memset(&io, 0, sizeof io);
+    io.label = "Image root path (typora-root-url)";
+    io.placeholder = "./assets";
+    io.hint = "Relative image paths in this document resolve from here. Clear to remove.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    flags = cui_input_ex(ctx, "root", shell->image_ops_root, sizeof shell->image_ops_root, &io);
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.disabled = readonly != 0;
+    if (cui_button_ex(ctx, "Set root path", &cb) || ((flags & CUI_SUBMITTED) && !readonly)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_SET_ROOT;
+        snprintf(shell->image_op_root, sizeof shell->image_op_root, "%s",
+                 shell->image_ops_root);
+        shell->image_ops_open = false;
+    }
+    memset(&io, 0, sizeof io);
+    io.label = "Folder for all images";
+    io.placeholder = "assets";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "folder", shell->image_ops_folder, sizeof shell->image_ops_folder,
+                       &io);
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    if (cui_button_ex(ctx, "Browse...", &cb)) {
+        shell->image_ops_folder_picker_open = true;
+        snprintf(shell->image_ops_folder_start, sizeof shell->image_ops_folder_start, "%s",
+                 shell->image_ops_folder[0] ? shell->image_ops_folder : "");
+    }
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.disabled = readonly != 0;
+    if (cui_button_ex(ctx, "Upload all images", &cb)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_UPLOAD_ALL;
+        shell->image_ops_open = false;
+    }
+    if (cui_button_ex(ctx, "Copy all images", &cb)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_COPY_ALL;
+        snprintf(shell->image_op_folder, sizeof shell->image_op_folder, "%s",
+                 shell->image_ops_folder);
+        shell->image_ops_open = false;
+    }
+    if (cui_button_ex(ctx, "Move all images", &cb)) {
+        shell->image_op_pending = 1;
+        shell->image_op = YAMD_IMAGE_OP_MOVE_ALL;
+        snprintf(shell->image_op_folder, sizeof shell->image_op_folder, "%s",
+                 shell->image_ops_folder);
+        shell->image_ops_open = false;
+    }
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Close", &cb)) shell->image_ops_open = false;
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
+static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    const yamd_doc *doc = frame->doc;
+    const char *status = frame->status;
     char left[128];
     int line = 1, col = 1;
     /* The document's line index, not a scan from the start of the buffer: the
@@ -2220,7 +2326,26 @@ static void build_status_bar(yamd_ui *ui, const yamd_doc *doc, const char *statu
     cui_status_bar_spacer(ctx);
     cui_status_bar_text_ex(ctx, "UTF-8", NULL);
     cui_status_bar_text_ex(ctx, doc->eol == YAMD_EOL_CRLF ? "CRLF" : doc->eol == YAMD_EOL_CR ? "CR" : "LF", NULL);
-    cui_status_bar_text_ex(ctx, doc->modified ? "Unsaved" : "Saved", NULL);
+    if (frame->upload_active && frame->upload_total > 0) {
+        /* A background upload takes the saved-state slot: progress with a
+         * clickable Cancel item (docs/03 §3.4.3, FR-IMG-008). */
+        char label[64];
+        cui_status_progress_opts po;
+        cui_status_item_opts io;
+        snprintf(label, sizeof label, "Uploading %d/%d", frame->upload_done,
+                 frame->upload_total);
+        memset(&po, 0, sizeof po);
+        po.label = label;
+        po.width = 72.0f;
+        cui_status_bar_progress_ex(ctx,
+                                   (float)frame->upload_done / (float)frame->upload_total,
+                                   &po);
+        memset(&io, 0, sizeof io);
+        io.tooltip = "Cancel upload";
+        if (cui_status_bar_item_ex(ctx, "Cancel", &io)) shell->upload_cancel_request = 1;
+    } else {
+        cui_status_bar_text_ex(ctx, doc->modified ? "Unsaved" : "Saved", NULL);
+    }
     cui_status_bar_end(ctx);
 }
 
@@ -2291,7 +2416,8 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 /* Any modal that should keep the table hover toolbar and drag gestures quiet. */
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
-           shell->fs_prompt_open || shell->table_dialog_open || shell->upload_confirm_open;
+           shell->fs_prompt_open || shell->table_dialog_open || shell->upload_confirm_open ||
+           shell->image_ops_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -2896,6 +3022,16 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             shell->image_insert_pending = 1;
         }
     }
+    {
+        char picked[1024];
+        picked[0] = '\0';
+        if (cui_file_picker(ctx, "image-ops-folder-picker", &shell->image_ops_folder_picker_open,
+                            picked, sizeof picked, .title = "Choose image folder",
+                            .folders = true, .start = shell->image_ops_folder_start) &&
+            picked[0]) {
+            snprintf(shell->image_ops_folder, sizeof shell->image_ops_folder, "%s", picked);
+        }
+    }
     if (shell->conflict_open) build_conflict_dialog(shell, ui);
     else {
         build_close_dialog(shell, ui);
@@ -2903,15 +3039,16 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_fs_prompt(shell, ui);
         build_table_dialog(shell, ui);
         build_upload_confirm_dialog(shell, ui);
+        build_image_ops_dialog(shell, ui, frame->doc);
     }
-    build_status_bar(ui, frame->doc, frame->status);
+    build_status_bar(shell, ui, frame);
     if (shell->cache_dir_pending) {
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
                !shell->close_prompt_open && !shell->quick_open_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
-               !shell->upload_confirm_open) {
+               !shell->upload_confirm_open && !shell->image_ops_open) {
         chosen = take_shortcut(ui);
     }
     return chosen;

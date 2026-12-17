@@ -51,6 +51,8 @@ typedef int (*yamd_clipboard_image_fn)(void *user, unsigned char **data, size_t 
 typedef int (*yamd_upload_run_fn)(void *user, const char *command, const char *path, char *out,
                                   size_t out_cap, char *err, size_t err_cap);
 
+struct yamd_upload_job;
+
 typedef struct yamd_app {
     yamd_doc doc;
     yamd_shell shell;
@@ -161,6 +163,13 @@ typedef struct yamd_app {
     int upload_pending_kind;
     char upload_pending_path[1024];
     char upload_pending_alt[256];
+    /* Background upload jobs (FR-IMG-008, docs/03 §3.9.13): the worker queue
+     * runs each unique local image's upload command; the app polls finished
+     * jobs at the start of every frame and replaces the document's local
+     * destinations with the returned addresses. `upload_job` is the one
+     * active job (also shown in the status bar with its progress). */
+    struct yamd_task_queue *upload_tasks;
+    struct yamd_upload_job *upload_job;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -282,6 +291,15 @@ int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t
                                 const char *name_hint);
 int yamd_app_upload_images(yamd_app *app);
 int yamd_app_update_image_refs(yamd_app *app, const char *old_path, const char *new_path);
+
+/* Background upload state (FR-IMG-008): returns 1 while a job is active and
+ * fills the finished / total file counts (0 each when idle). Cancel asks the
+ * worker to stop after the command in flight returns; its result is discarded
+ * and the document stays unchanged. Flush waits for the worker and applies the
+ * result now (tests and exit). */
+int yamd_app_upload_progress(const yamd_app *app, int *done, int *total);
+int yamd_app_cancel_upload(yamd_app *app);
+void yamd_app_flush_upload(yamd_app *app);
 
 /* File tree operations (FR-FILE-012): `kind` with `target` (a folder for
  * NEW_FILE/NEW_FOLDER, the entry otherwise; NULL falls back to the active

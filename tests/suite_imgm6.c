@@ -21,6 +21,7 @@
 #include "shell/app.h"
 #include "shell/doc_view.h"
 #include "shell/ui_cui.h"
+#include "support/clock.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -33,6 +34,15 @@ static const yamd_box *imgm6_find_image(const yamd_box *box) {
     if (box->type == YAMD_BOX_IMAGE) return box;
     for (child = box->first_child; child; child = child->next) {
         hit = imgm6_find_image(child);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+static const yamd_box *imgm6_view_any_image(yamd_doc_view *view) {
+    int i, count = yamd_doc_view_block_count(view);
+    for (i = 0; i < count; i++) {
+        const yamd_box *hit = imgm6_find_image(yamd_doc_view_block_box(view, i));
         if (hit) return hit;
     }
     return NULL;
@@ -85,15 +95,20 @@ static int imgm6_write_text(const char *path, const char *text) {
     return wrote == len;
 }
 
-static unsigned char *imgm6_png(unsigned char **filtered_out, size_t *len_out) {
-    unsigned char rows[120 * 80];
+static unsigned char *imgm6_png_dim(int w, int h, unsigned char **filtered_out,
+                                    size_t *len_out) {
+    unsigned char *rows;
     size_t filtered_len = 0, len = 0;
     unsigned char *filtered, *png;
-    memset(rows, 0x80, sizeof rows);
-    filtered = png_fixture_filter(rows, 120, 80, 1, NULL, &filtered_len);
+    if (w <= 0 || h <= 0) return NULL;
+    rows = (unsigned char *)malloc((size_t)w * (size_t)h);
+    if (!rows) return NULL;
+    memset(rows, 0x80, (size_t)w * (size_t)h);
+    filtered = png_fixture_filter(rows, (unsigned)w, (unsigned)h, 1, NULL, &filtered_len);
+    free(rows);
     if (!filtered) return NULL;
-    png = png_fixture_build(120, 80, 8, 0, 0, filtered, filtered_len, 0, NULL, 0, NULL,
-                            PNG_FIXTURE_ZIP_STORED, &len);
+    png = png_fixture_build((unsigned)w, (unsigned)h, 8, 0, 0, filtered, filtered_len, 0, NULL,
+                            0, NULL, PNG_FIXTURE_ZIP_STORED, &len);
     if (!png) {
         free(filtered);
         return NULL;
@@ -102,6 +117,10 @@ static unsigned char *imgm6_png(unsigned char **filtered_out, size_t *len_out) {
     else free(filtered);
     *len_out = len;
     return png;
+}
+
+static unsigned char *imgm6_png(unsigned char **filtered_out, size_t *len_out) {
+    return imgm6_png_dim(120, 80, filtered_out, len_out);
 }
 
 static yamd_shell_command imgm6_frame(yamd_app *app, yamd_ui *ui) {
@@ -134,6 +153,45 @@ static cui_rect imgm6_dialog_rect(yamd_ui *ui, const char *title, const char *id
     r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
     cui_pop_id(ctx);
     return r;
+}
+
+/* A control inside the Image Operations dialog (title "Image Operations",
+ * inner id scope "image-ops"). */
+static cui_rect imgm6_panel_rect(yamd_ui *ui, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Image Operations") ^ 0xD1A106u));
+    cui_push_id(ctx, "image-ops");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static void imgm6_panel_click(yamd_app *app, yamd_ui *ui, const char *id_str) {
+    cui_rect r = imgm6_panel_rect(ui, id_str);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
+/* The status bar's Cancel item while an upload runs (status bar id "status",
+ * item id is its label). */
+static cui_rect imgm6_status_cancel_rect(yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id(ctx, "status");
+    r = cui_get_rect(ctx, cui_make_id(ctx, "Cancel"));
+    cui_pop_id(ctx);
+    return r;
+}
+
+static void imgm6_key(yamd_app *app, yamd_ui *ui, cui_key key) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, 0);
+    imgm6_frame(app, ui);
+    cui_input_key(ctx, key, false, 0);
+    imgm6_frame(app, ui);
 }
 
 typedef struct imgm6_clipboard {
@@ -177,6 +235,43 @@ static int imgm6_upload_run(void *user, const char *command, const char *path, c
         return -1;
     }
     if (out && out_cap) snprintf(out, out_cap, "%s", u->output);
+    return 0;
+}
+
+typedef struct imgm6_async {
+    volatile int started;
+    volatile int release;
+    volatile int calls;
+    char command[256];
+    char first_path[1024];
+} imgm6_async;
+
+static void imgm6_spin_wait(volatile int *flag) {
+    double deadline = yamd_clock_system() + 5.0;
+    while (!*flag && yamd_clock_system() < deadline) {
+    }
+}
+
+/* A blocking upload runner: the first call records the command/path and spins
+ * until the test sets release; every call answers an address named after the
+ * uploaded file. */
+static int imgm6_async_run(void *user, const char *command, const char *path, char *out,
+                           size_t out_cap, char *err, size_t err_cap) {
+    imgm6_async *a = (imgm6_async *)user;
+    const char *p = path ? path : "", *base = p;
+    a->calls++;
+    if (a->calls == 1) {
+        snprintf(a->command, sizeof a->command, "%s", command ? command : "");
+        snprintf(a->first_path, sizeof a->first_path, "%s", path ? path : "");
+    }
+    a->started = 1;
+    while (!a->release) {
+    }
+    for (; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    if (out && out_cap) snprintf(out, out_cap, "https://cdn.example/%s", base);
+    (void)err;
+    (void)err_cap;
     return 0;
 }
 
@@ -585,8 +680,8 @@ static void case_img_rename_refs(void) {
 }
 
 /* TC-IMG-104: the upload command (FR-IMG-008, loop 14). Uploading all local
- * images runs the configured command through the process seam with each
- * image's path and replaces the Markdown and <img> destinations with the
+ * images runs the configured command on the background worker with each
+ * unique image path and replaces the Markdown and <img> destinations with the
  * returned address (trimmed). The first run shows the complete command line
  * for confirmation and persists the choice; Cancel runs nothing; a failing
  * command leaves the source unchanged; a configured command runs without a
@@ -649,7 +744,10 @@ static void case_img_upload(void) {
         imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
-    YAMD_CHECK_INT(probe.calls, 2);
+    /* The command runs on the worker thread; the frame poll applies it. */
+    yamd_app_flush_upload(&app);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(probe.calls, 1); /* both references resolve to one file */
     YAMD_CHECK_STR(probe.command, "yt-upload --flag");
     YAMD_CHECK(strstr(probe.path, "pic.png") != NULL);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), uploaded);
@@ -668,16 +766,19 @@ static void case_img_upload(void) {
     YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
 
-    /* Now confirmed: the command runs directly without the modal. */
+    /* Now confirmed: the command starts in the background directly without
+     * the modal. */
     probe.calls = 0;
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UPLOAD_IMAGES), 1);
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
-    YAMD_CHECK_INT(probe.calls, 2);
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK_INT(probe.calls, 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), uploaded);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
 
-    /* Cancel: nothing runs and the source stays as it was. */
-    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    /* Cancel at the confirmation: nothing runs and the source stays. */
     app.settings.image_upload_confirmed = 0;
     probe.calls = 0;
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UPLOAD_IMAGES), 1);
@@ -692,11 +793,14 @@ static void case_img_upload(void) {
     YAMD_CHECK_INT(probe.calls, 0);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
 
-    /* A failing command leaves the document unchanged. */
+    /* A failing background command leaves the document unchanged and reports
+     * the failure once its result is polled. */
     app.settings.image_upload_confirmed = 1;
     probe.fail = 1;
     probe.calls = 0;
-    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UPLOAD_IMAGES), 0);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UPLOAD_IMAGES), 1);
+    yamd_app_flush_upload(&app);
+    imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(probe.calls, 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
     YAMD_CHECK(strstr(app.message, "failed") != NULL);
@@ -773,6 +877,746 @@ static void case_img_broken(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* TC-IMG-106: typora-root-url (FR-IMG-006). Front matter `typora-root-url`
+ * becomes the base directory for relative image destinations: parsing trims
+ * spaces and quotes, base computation joins a relative (or leading `/`) root
+ * to the document folder, setting/updating/clearing the key edits the front
+ * matter in one undo step, the rendered view resolves pictures through the
+ * root and re-resolves when the key is edited, and inserting a picture writes
+ * its destination relative to the root. */
+static void case_img_root_url(void) {
+    char dir[1024], doc_path[1100], pic_path[1200], alt_path[1200], source[1200], expected[1200];
+    char buf[1024];
+    unsigned char *png;
+    unsigned char *filtered = NULL;
+    size_t png_len = 0, pos;
+    const yamd_box *pic;
+    yamd_ui *ui;
+    yamd_app app;
+    yamd_doc tdoc;
+    const char *src_render =
+        "---\n"
+        "typora-root-url: ./assets\n"
+        "---\n"
+        "\n"
+        "![](pic.png)\n";
+    const char *src_alt = "---\ntypora-root-url: ./assets\n---\n\n![](alt.png)\n";
+    const char *src_insert = "---\ntypora-root-url: ./assets\n---\n\n";
+    static const char *const k_fm_title = "---\ntitle: demo\ntypora-root-url: ./assets\n---\n\nbody\n";
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    YAMD_CHECK(png != NULL);
+    if (!png) return;
+
+    /* Direct root parsing. */
+    YAMD_CHECK_INT(yamd_image_root_url(
+                       "---\ntitle: x\ntypora-root-url: ./assets\n---\nbody\n",
+                       strlen("---\ntitle: x\ntypora-root-url: ./assets\n---\nbody\n"), buf,
+                       sizeof buf),
+                   1);
+    YAMD_CHECK_STR(buf, "./assets");
+    YAMD_CHECK_INT(yamd_image_root_url("---\ntypora-root-url: \"./pics\"\n---\n",
+                                       strlen("---\ntypora-root-url: \"./pics\"\n---\n"), buf,
+                                       sizeof buf),
+                   1);
+    YAMD_CHECK_STR(buf, "./pics");
+    YAMD_CHECK_INT(yamd_image_root_url("---\ntitle: x\n---\n", 20, buf, sizeof buf), 0);
+    YAMD_CHECK_STR(buf, "");
+    YAMD_CHECK_INT(yamd_image_root_url("---\r\ntypora-root-url:   assets  \r\n---\r\n",
+                                       strlen("---\r\ntypora-root-url:   assets  \r\n---\r\n"),
+                                       buf, sizeof buf),
+                   1);
+    YAMD_CHECK_STR(buf, "assets");
+    YAMD_CHECK_INT(yamd_image_root_url("typora-root-url: x\n",
+                                       strlen("typora-root-url: x\n"), buf, sizeof buf),
+                   0);
+    YAMD_CHECK_INT(yamd_image_root_url("---\ntypora-root-url: x\n",
+                                       strlen("---\ntypora-root-url: x\n"), buf, sizeof buf),
+                   0);
+    YAMD_CHECK_INT(yamd_image_root_url("---\ntypora-root-url:/n---/n",
+                                       strlen("---\ntypora-root-url:/n---/n"), buf, sizeof buf),
+                   0);
+
+    /* Base directory joins the document folder and a relative or leading `/`
+     * root; no path and no root yields NULL (working directory). */
+    snprintf(doc_path, sizeof doc_path, "%s/notes.md", dir);
+    snprintf(expected, sizeof expected, "%s/assets", dir);
+    YAMD_CHECK_INT(yamd_image_base_dir(doc_path, "./assets", buf, sizeof buf), 1);
+    YAMD_CHECK(yamd_image_path_equal(buf, expected));
+    YAMD_CHECK_INT(yamd_image_base_dir(doc_path, "/assets", buf, sizeof buf), 1);
+    YAMD_CHECK(yamd_image_path_equal(buf, expected));
+    YAMD_CHECK_INT(yamd_image_base_dir(doc_path, "./", buf, sizeof buf), 1);
+    YAMD_CHECK(yamd_image_path_equal(buf, dir));
+    YAMD_CHECK_INT(yamd_image_base_dir(NULL, NULL, buf, sizeof buf), 0);
+
+    /* Setting, updating and clearing typora-root-url in front matter. */
+    yamd_doc_init(&tdoc);
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./assets"), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntypora-root-url: ./assets\n---\n");
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./assets"), 0);
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./img"), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntypora-root-url: ./img\n---\n");
+    YAMD_CHECK_INT(yamd_doc_undo(&tdoc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntypora-root-url: ./assets\n---\n");
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "");
+    YAMD_CHECK_INT(yamd_doc_set_text(&tdoc, "hello\n", 6), 1);
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./assets"), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntypora-root-url: ./assets\n---\n\nhello\n");
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "hello\n");
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, ""), 0);
+
+    /* Existing front matter keeps its other keys; clearing the key keeps the
+     * block; clearing a block whose only key it was removes the block. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&tdoc, k_fm_title, strlen(k_fm_title)), 1);
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./img"), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntitle: demo\ntypora-root-url: ./img\n---\n\nbody\n");
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntitle: demo\n---\n\nbody\n");
+    YAMD_CHECK_INT(yamd_doc_set_text(&tdoc, "---\ntitle: demo\n---\nbody\n",
+                                     strlen("---\ntitle: demo\n---\nbody\n")),
+                   1);
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./pics"), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "---\ntitle: demo\ntypora-root-url: ./pics\n---\nbody\n");
+    YAMD_CHECK_INT(yamd_doc_set_text(&tdoc, "---\ntypora-root-url: ./x\n---\n\nbody\n",
+                                     strlen("---\ntypora-root-url: ./x\n---\n\nbody\n")),
+                   1);
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, ""), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc), "body\n");
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./bad\nvalue"), 0);
+
+    /* CRLF documents keep CRLF in the inserted front matter. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&tdoc, "---\r\ntitle: x\r\n---\r\n",
+                                     strlen("---\r\ntitle: x\r\n---\r\n")),
+                   1);
+    tdoc.eol = YAMD_EOL_CRLF;
+    YAMD_CHECK_INT(yamd_image_set_root_url(&tdoc, "./a"), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&tdoc),
+                   "---\r\ntitle: x\r\ntypora-root-url: ./a\r\n---\r\n");
+    tdoc.eol = YAMD_EOL_LF;
+    yamd_doc_free(&tdoc);
+
+    /* Rendering resolves relative destinations from the root. */
+    snprintf(pic_path, sizeof pic_path, "%s/assets/pic.png", dir);
+    snprintf(alt_path, sizeof alt_path, "%s/other/alt.png", dir);
+    YAMD_CHECK(yamd_image_write_file(pic_path, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_image_write_file(alt_path, png, png_len, NULL, 0));
+    snprintf(doc_path, sizeof doc_path, "%s/root.md", dir);
+    YAMD_CHECK(imgm6_write_text(doc_path, src_render));
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(png);
+        free(filtered);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    imgm6_frame_n(&app, ui, 4);
+    pic = imgm6_view_any_image(&app.shell.view);
+    YAMD_CHECK(pic != NULL);
+    if (pic) {
+        YAMD_CHECK_NEAR(pic->w, 120.0, 0.01);
+        YAMD_CHECK_NEAR(pic->h, 80.0, 0.01);
+        YAMD_CHECK(pic->alt == NULL);
+    }
+
+    /* Editing only the root key re-resolves the same relative reference. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src_alt, strlen(src_alt)));
+    imgm6_frame_n(&app, ui, 4);
+    pic = imgm6_view_any_image(&app.shell.view);
+    YAMD_CHECK(pic != NULL);
+    if (pic) YAMD_CHECK(pic->alt != NULL && strcmp(pic->alt, "alt.png") == 0);
+    pos = (size_t)(strstr(src_alt, "./assets") - src_alt);
+    YAMD_CHECK_INT(yamd_doc_replace(&app.doc, pos, pos + 8, "./other", 7), 1);
+    imgm6_frame_n(&app, ui, 4);
+    pic = imgm6_view_any_image(&app.shell.view);
+    YAMD_CHECK(pic != NULL);
+    if (pic) {
+        YAMD_CHECK_NEAR(pic->w, 120.0, 0.01);
+        YAMD_CHECK_NEAR(pic->h, 80.0, 0.01);
+        YAMD_CHECK(pic->alt == NULL);
+    }
+
+    /* Inserting with the root set copies into <doc>/assets but writes the
+     * destination relative to the root: just the file name. */
+    snprintf(source, sizeof source, "%s/inbox/newpic.png", dir);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src_insert, strlen(src_insert)));
+    app.doc.caret = app.doc.anchor = app.doc.len;
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);
+    {
+        char want[512];
+        snprintf(want, sizeof want, "%s![newpic](newpic.png)", src_insert);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);
+    }
+    snprintf(pic_path, sizeof pic_path, "%s/assets/newpic.png", dir);
+    YAMD_CHECK(imgm6_file_exists(pic_path));
+    imgm6_frame_n(&app, ui, 4);
+    pic = imgm6_view_any_image(&app.shell.view);
+    YAMD_CHECK(pic != NULL);
+    if (pic) YAMD_CHECK_NEAR(pic->w, 120.0, 0.01);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src_insert);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(png);
+    free(filtered);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-IMG-107: the Image Operations panel (FR-IMG-001/002/006/007/008, docs/03
+ * §3.7). The real modal opens with the current save rule, root path and
+ * default target folder, shows every control; "Insert local image..." closes
+ * it and opens the image picker; the rule select saves the choice and keeps
+ * the panel; typing a root path and pressing "Set root path" writes front
+ * matter in one undo step; "Copy all images" moves referenced pictures to the
+ * target folder and rewrites the document; "Browse..." opens the folder picker
+ * (Esc closes it); "Close" closes the panel; read-only disables the editing
+ * buttons. */
+static void case_img_ops_panel(void) {
+    char dir[1024], doc_path[1100], folder[1200], target[1200], cfg[1100];
+    unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL;
+    size_t png_len = 0, png2_len = 0;
+    const char *src =
+        "---\n"
+        "title: demo\n"
+        "---\n"
+        "\n"
+        "![one](pics/one.png)\n"
+        "\n"
+        "![two](pics/two.png)\n";
+    const char *inserted =
+        "---\n"
+        "title: demo\n"
+        "typora-root-url: ./pics\n"
+        "---\n"
+        "\n"
+        "![one](pics/one.png)\n"
+        "\n"
+        "![two](pics/two.png)\n";
+    const char *copied =
+        "---\n"
+        "title: demo\n"
+        "---\n"
+        "\n"
+        "![one](assets/one.png)\n"
+        "\n"
+        "![two](assets/two.png)\n";
+    yamd_settings saved;
+    yamd_ui *ui;
+    yamd_app app;
+    cui_rect r;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    png2 = imgm6_png_dim(40, 30, &filtered2, &png2_len);
+    YAMD_CHECK(png != NULL && png2 != NULL);
+    if (!png || !png2) {
+        free(png);
+        free(png2);
+        free(filtered);
+        free(filtered2);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(doc_path, sizeof doc_path, "%s/notes.md", dir);
+    snprintf(folder, sizeof folder, "%s/pics", dir);
+    snprintf(target, sizeof target, "%s/pics/one.png", dir);
+    YAMD_CHECK(yamd_image_write_file(target, png, png_len, NULL, 0));
+    snprintf(target, sizeof target, "%s/pics/two.png", dir);
+    YAMD_CHECK(yamd_image_write_file(target, png2, png2_len, NULL, 0));
+    YAMD_CHECK(imgm6_write_text(doc_path, src));
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    ui = yamd_ui_create(1100, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(png);
+        free(png2);
+        free(filtered);
+        free(filtered2);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    imgm6_frame_n(&app, ui, 3);
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    YAMD_CHECK(app.shell.image_ops_open);
+    YAMD_CHECK_INT(app.shell.image_ops_rule, YAMD_IMAGE_COPY);
+    YAMD_CHECK_STR(app.shell.image_ops_root, "");
+    snprintf(folder, sizeof folder, "%s/assets", dir);
+    YAMD_CHECK(yamd_image_path_equal(app.shell.image_ops_folder, folder));
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Insert local image...").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "rule").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "root").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Set root path").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "folder").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Browse...").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Upload all images").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Copy all images").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Move all images").w > 0.0f);
+    YAMD_CHECK(imgm6_panel_rect(ui, "Close").w > 0.0f);
+
+    /* Insert local image: the panel closes and the image picker opens at the
+     * document folder; Escape closes the picker without editing. */
+    imgm6_panel_click(&app, ui, "Insert local image...");
+    YAMD_CHECK_FALSE(app.shell.image_ops_open);
+    YAMD_CHECK(app.shell.image_picker_open);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    imgm6_key(&app, ui, CUI_KEY_ESCAPE);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.image_picker_open);
+
+    /* The save rule select changes image_insert_rule, persists config.jsonc
+     * and leaves the panel open. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    r = imgm6_panel_rect(ui, "rule");
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_key(&app, ui, CUI_KEY_UP);
+    imgm6_key(&app, ui, CUI_KEY_ENTER);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.settings.image_insert_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK_INT(app.shell.image_ops_rule, YAMD_IMAGE_KEEP);
+    YAMD_CHECK(app.shell.image_ops_open);
+    YAMD_CHECK_INT(yamd_settings_load(&saved, cfg), 1);
+    YAMD_CHECK_INT(saved.image_insert_rule, YAMD_IMAGE_KEEP);
+
+    /* Typing the root path and pressing Set root path writes front matter. */
+    r = imgm6_panel_rect(ui, "root");
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    cui_input_text(yamd_ui_ctx(ui), "./pics");
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.image_ops_root, "./pics");
+    imgm6_panel_click(&app, ui, "Set root path");
+    YAMD_CHECK_FALSE(app.shell.image_ops_open);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), inserted);
+    YAMD_CHECK(strstr(app.message, "root path set") != NULL);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* Copy all images through the panel: destination folder is the prefilled
+     * default, one undo step restores the document and originals stay. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Copy all images");
+    YAMD_CHECK_FALSE(app.shell.image_ops_open);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), copied);
+    snprintf(target, sizeof target, "%s/assets/one.png", dir);
+    YAMD_CHECK(imgm6_file_exists(target));
+    snprintf(target, sizeof target, "%s/assets/two.png", dir);
+    YAMD_CHECK(imgm6_file_exists(target));
+    snprintf(target, sizeof target, "%s/pics/one.png", dir);
+    YAMD_CHECK(imgm6_file_exists(target));
+    YAMD_CHECK(strstr(app.message, "Copied 2 images") != NULL);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* Browse opens the folder picker; Escape closes it, Close shuts the panel. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Browse...");
+    YAMD_CHECK(app.shell.image_ops_folder_picker_open);
+    imgm6_key(&app, ui, CUI_KEY_ESCAPE);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.image_ops_folder_picker_open);
+    if (app.shell.image_ops_open) {
+        imgm6_panel_click(&app, ui, "Close");
+        YAMD_CHECK_FALSE(app.shell.image_ops_open);
+    }
+
+    /* Read-only: editing buttons are disabled and do nothing; Close works. */
+    app.doc.readonly_user = 1;
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
+    imgm6_frame_n(&app, ui, 2);
+    r = imgm6_panel_rect(ui, "Insert local image...");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    YAMD_CHECK(app.shell.image_ops_open);
+    YAMD_CHECK_FALSE(app.shell.image_picker_open);
+    YAMD_CHECK_INT(app.shell.image_op_pending, 0);
+    app.doc.readonly_user = 0;
+    imgm6_frame_n(&app, ui, 2);
+    imgm6_panel_click(&app, ui, "Close");
+    YAMD_CHECK_FALSE(app.shell.image_ops_open);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(png);
+    free(png2);
+    free(filtered);
+    free(filtered2);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-IMG-108: move or copy all images (FR-IMG-007). Duplicate references to
+ * one file upload/relocate the file once; collisions pick a free name; missing
+ * files and remote destinations stay untouched; markdown destinations and
+ * <img src> are rewritten in one undo step; spaces stay percent-escaped; a
+ * relative path root makes destinations relative to the root; an image already
+ * in the target folder is left alone. */
+static void case_img_relocate_all(void) {
+    char dir[1024], doc_path[1100], pics[1100], target[1100], source[1200], dest[1300];
+    char base[1200], root[1024], expected[1200];
+    unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL, *got = NULL;
+    size_t png_len = 0, png2_len = 0, got_len = 0;
+    yamd_doc doc;
+    yamd_settings settings;
+    yamd_image_reloc_report rep;
+    char err[256];
+    const char *src_copy =
+        "![a](pics/one.png)\n"
+        "![a2](./pics/one.png)\n"
+        "![s](pics/my%20pic.png)\n"
+        "<img src=\"pics/two.png\" alt=\"t\" width=\"30\" height=\"20\" />\n"
+        "![r](https://example.com/x.png)\n"
+        "![m](pics/missing.png)\n";
+    const char *want_copy =
+        "![a](copied/one.png)\n"
+        "![a2](copied/one.png)\n"
+        "![s](copied/my%20pic.png)\n"
+        "<img src=\"copied/two-1.png\" alt=\"t\" width=\"30\" height=\"20\" />\n"
+        "![r](https://example.com/x.png)\n"
+        "![m](pics/missing.png)\n";
+    const char *want_move =
+        "![a](moved/one.png)\n"
+        "![a2](moved/one.png)\n"
+        "![s](moved/my%20pic.png)\n"
+        "<img src=\"moved/two.png\" alt=\"t\" width=\"30\" height=\"20\" />\n"
+        "![r](https://example.com/x.png)\n"
+        "![m](pics/missing.png)\n";
+    const char *src_root = "---\ntypora-root-url: ./pics\n---\n\n![x](one.png)\n";
+    const char *src_dot = "![x](pics/one.png)\n";
+    const char *src_same = "![i](inplace/pic.png)\n";
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    png2 = imgm6_png_dim(40, 30, &filtered2, &png2_len);
+    YAMD_CHECK(png != NULL && png2 != NULL);
+    if (!png || !png2) {
+        free(png);
+        free(png2);
+        free(filtered);
+        free(filtered2);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(doc_path, sizeof doc_path, "%s/doc.md", dir);
+    snprintf(pics, sizeof pics, "%s/pics", dir);
+    snprintf(source, sizeof source, "%s/one.png", pics);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    snprintf(source, sizeof source, "%s/two.png", pics);
+    YAMD_CHECK(yamd_image_write_file(source, png2, png2_len, NULL, 0));
+    snprintf(source, sizeof source, "%s/my pic.png", pics);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+
+    yamd_settings_defaults(&settings);
+    settings.image_path_relative = 1;
+    settings.image_path_dot_prefix = 0;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_path(&doc, doc_path));
+    YAMD_CHECK(yamd_doc_set_text(&doc, src_copy, strlen(src_copy)));
+
+    /* A different file already named two.png in the target folder forces a
+     * free sibling name. */
+    snprintf(target, sizeof target, "%s/copied", dir);
+    snprintf(dest, sizeof dest, "%s/two.png", target);
+    YAMD_CHECK(yamd_image_write_file(dest, (const unsigned char *)"keep", 4, NULL, 0));
+    memset(&rep, 0, sizeof rep);
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_image_relocate_all(&doc, doc_path, dir, target, 0, &settings, &rep, err,
+                                           sizeof err),
+                   1);
+    YAMD_CHECK_INT(rep.copied, 3);
+    YAMD_CHECK_INT(rep.moved, 0);
+    YAMD_CHECK_INT(rep.skipped, 1);
+    YAMD_CHECK_INT(rep.rewritten, 4);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), want_copy);
+    snprintf(dest, sizeof dest, "%s/one.png", target);
+    YAMD_CHECK(imgm6_file_exists(dest));
+    snprintf(dest, sizeof dest, "%s/my pic.png", target);
+    YAMD_CHECK(imgm6_file_exists(dest));
+    snprintf(dest, sizeof dest, "%s/two-1.png", target);
+    YAMD_CHECK(imgm6_file_exists(dest));
+    got = imgm6_read_file(dest, &got_len);
+    YAMD_CHECK(got != NULL && got_len == png2_len);
+    if (got && got_len == png2_len) YAMD_CHECK(memcmp(got, png2, png2_len) == 0);
+    free(got);
+    got = NULL;
+    snprintf(dest, sizeof dest, "%s/two.png", target);
+    got = imgm6_read_file(dest, &got_len);
+    YAMD_CHECK(got != NULL && got_len == 4 && memcmp(got, "keep", 4) == 0);
+    free(got);
+    got = NULL;
+    /* Originals remain for copy; one undo restores the whole document. */
+    snprintf(source, sizeof source, "%s/one.png", pics);
+    YAMD_CHECK(imgm6_file_exists(source));
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), src_copy);
+
+    /* Move: copies into the target and removes the originals; missing and
+     * remote references stay untouched. */
+    snprintf(target, sizeof target, "%s/moved", dir);
+    memset(&rep, 0, sizeof rep);
+    YAMD_CHECK_INT(yamd_image_relocate_all(&doc, doc_path, dir, target, 1, &settings, &rep, err,
+                                           sizeof err),
+                   1);
+    YAMD_CHECK_INT(rep.copied, 0);
+    YAMD_CHECK_INT(rep.moved, 3);
+    YAMD_CHECK_INT(rep.skipped, 1);
+    YAMD_CHECK_INT(rep.rewritten, 4);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), want_move);
+    snprintf(source, sizeof source, "%s/one.png", pics);
+    YAMD_CHECK_FALSE(imgm6_file_exists(source));
+    snprintf(source, sizeof source, "%s/two.png", pics);
+    YAMD_CHECK_FALSE(imgm6_file_exists(source));
+    snprintf(source, sizeof source, "%s/my pic.png", pics);
+    YAMD_CHECK_FALSE(imgm6_file_exists(source));
+    snprintf(dest, sizeof dest, "%s/one.png", target);
+    YAMD_CHECK(imgm6_file_exists(dest));
+    YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), src_copy);
+
+    /* Root-relative copy: the picture resolves from ./pics and the rewritten
+     * destination is relative to that root. */
+    snprintf(source, sizeof source, "%s/one.png", pics);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_doc_set_text(&doc, src_root, strlen(src_root)));
+    root[0] = '\0';
+    YAMD_CHECK_INT(yamd_image_root_url(src_root, strlen(src_root), root, sizeof root), 1);
+    YAMD_CHECK_STR(root, "./pics");
+    YAMD_CHECK_INT(yamd_image_base_dir(doc_path, root, base, sizeof base), 1);
+    snprintf(target, sizeof target, "%s/relocated", dir);
+    memset(&rep, 0, sizeof rep);
+    YAMD_CHECK_INT(yamd_image_relocate_all(&doc, doc_path, base, target, 0, &settings, &rep, err,
+                                           sizeof err),
+                   1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc),
+                   "---\ntypora-root-url: ./pics\n---\n\n![x](../relocated/one.png)\n");
+    YAMD_CHECK_INT(rep.copied, 1);
+    YAMD_CHECK_INT(rep.rewritten, 1);
+    snprintf(dest, sizeof dest, "%s/one.png", target);
+    YAMD_CHECK(imgm6_file_exists(dest));
+
+    /* The ./ prefix setting applies to rewritten relative destinations. */
+    snprintf(source, sizeof source, "%s/one.png", pics);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_doc_set_text(&doc, src_dot, strlen(src_dot)));
+    settings.image_path_dot_prefix = 1;
+    snprintf(target, sizeof target, "%s/dotted", dir);
+    memset(&rep, 0, sizeof rep);
+    YAMD_CHECK_INT(yamd_image_relocate_all(&doc, doc_path, dir, target, 0, &settings, &rep, err,
+                                           sizeof err),
+                   1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "![x](./dotted/one.png)\n");
+    settings.image_path_dot_prefix = 0;
+
+    /* A picture already in the target folder is left where it is. */
+    snprintf(target, sizeof target, "%s/inplace", dir);
+    snprintf(source, sizeof source, "%s/pic.png", target);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_doc_set_text(&doc, src_same, strlen(src_same)));
+    memset(&rep, 0, sizeof rep);
+    YAMD_CHECK_INT(yamd_image_relocate_all(&doc, doc_path, dir, target, 1, &settings, &rep, err,
+                                           sizeof err),
+                   1);
+    YAMD_CHECK_INT(rep.copied, 0);
+    YAMD_CHECK_INT(rep.moved, 0);
+    YAMD_CHECK_INT(rep.rewritten, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), src_same);
+    YAMD_CHECK(imgm6_file_exists(source));
+    (void)expected;
+
+    yamd_doc_free(&doc);
+    free(png);
+    free(png2);
+    free(filtered);
+    free(filtered2);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-IMG-109: background upload progress and cancellation (FR-008, docs/03
+ * §3.9.13). The command runs on the worker while the UI keeps painting: the
+ * status bar shows "Uploading done/total" with a Cancel item while the document
+ * still holds local paths; once the worker finishes the frame poll replaces
+ * both destinations; clicking the status bar's Cancel discards the result and
+ * leaves the document alone; the upload insert rule writes the local path
+ * first and replaces it when the background command answers; the first-run
+ * confirmation still guards an upload-rule insert. */
+static void case_img_upload_background(void) {
+    char dir[1024], doc_path[1100], img_a[1200], img_b[1200], source[1200], cfg[1100];
+    unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL;
+    size_t png_len = 0, png2_len = 0;
+    const char *src = "![a](assets/a.png)\n\n![b](assets/b.png)\n";
+    const char *uploaded =
+        "![a](https://cdn.example/a.png)\n\n![b](https://cdn.example/b.png)\n";
+    yamd_ui *ui;
+    yamd_app app;
+    imgm6_async probe;
+    cui_rect r;
+    int done = 0, total = 0;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    png2 = imgm6_png_dim(40, 30, &filtered2, &png2_len);
+    YAMD_CHECK(png != NULL && png2 != NULL);
+    if (!png || !png2) {
+        free(png);
+        free(png2);
+        free(filtered);
+        free(filtered2);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(img_a, sizeof img_a, "%s/assets/a.png", dir);
+    snprintf(img_b, sizeof img_b, "%s/assets/b.png", dir);
+    YAMD_CHECK(yamd_image_write_file(img_a, png, png_len, NULL, 0));
+    YAMD_CHECK(yamd_image_write_file(img_b, png2, png2_len, NULL, 0));
+    snprintf(doc_path, sizeof doc_path, "%s/up.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    YAMD_CHECK(imgm6_write_text(doc_path, "x\n"));
+    ui = yamd_ui_create(1000, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(png);
+        free(png2);
+        free(filtered);
+        free(filtered2);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command,
+             "yt-bg-upload --slow");
+    app.settings.image_upload_confirmed = 1;
+    yamd_app_set_upload_runner(&app, imgm6_async_run, &probe);
+    imgm6_frame_n(&app, ui, 2);
+
+    /* Start upload-all: the worker blocks inside the first command; frames
+     * keep painting and show the progress bar with its Cancel item. */
+    memset(&probe, 0, sizeof probe);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UPLOAD_IMAGES), 1);
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 1);
+    YAMD_CHECK_INT(total, 2);
+    YAMD_CHECK_INT(done, 0);
+    imgm6_spin_wait(&probe.started);
+    imgm6_frame_n(&app, ui, 2);
+    r = imgm6_status_cancel_rect(ui);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK_STR(probe.command, "yt-bg-upload --slow");
+    YAMD_CHECK(strstr(probe.first_path, "a.png") != NULL);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 1);
+    YAMD_CHECK_INT(done, 0);
+
+    /* Let the worker finish; flush waits and applies the polled result. */
+    probe.release = 1;
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+    YAMD_CHECK_INT(probe.calls, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), uploaded);
+    YAMD_CHECK(strstr(app.message, "Uploaded 2 images") != NULL);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* Cancel through the status bar's Cancel item while the command is in
+     * flight: once the worker returns its result is discarded. */
+    memset(&probe, 0, sizeof probe);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UPLOAD_IMAGES), 1);
+    imgm6_spin_wait(&probe.started);
+    imgm6_frame_n(&app, ui, 2);
+    r = imgm6_status_cancel_rect(ui);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    probe.release = 1;
+    yamd_app_flush_upload(&app);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(probe.calls, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK(strstr(app.message, "Upload cancelled") != NULL);
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 0);
+
+    /* Upload-rule insert: the local destination appears immediately, then the
+     * background command's address replaces it. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+    app.doc.caret = app.doc.anchor = 0;
+    app.settings.image_insert_rule = YAMD_IMAGE_UPLOAD;
+    snprintf(source, sizeof source, "%s/inbox/new.png", dir);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    memset(&probe, 0, sizeof probe);
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![new](inbox/new.png)");
+    YAMD_CHECK_INT(yamd_app_upload_progress(&app, &done, &total), 1);
+    YAMD_CHECK_INT(total, 1);
+    imgm6_spin_wait(&probe.started);
+    probe.release = 1;
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![new](https://cdn.example/new.png)");
+    YAMD_CHECK(strstr(app.message, "Uploaded image") != NULL);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![new](inbox/new.png)");
+
+    /* Cancelling a single-file upload while its command runs: the result is
+     * discarded and the local destination stays. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+    app.doc.caret = app.doc.anchor = 0;
+    memset(&probe, 0, sizeof probe);
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);
+    imgm6_spin_wait(&probe.started);
+    YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
+    probe.release = 1;
+    yamd_app_flush_upload(&app);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "![new](inbox/new.png)");
+    YAMD_CHECK(strstr(app.message, "Upload cancelled") != NULL);
+    YAMD_CHECK_INT((int)probe.calls, 1);
+
+    /* First upload-rule insert still asks for the command-line confirmation;
+     * cancelling inserts nothing and runs nothing. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "", 0));
+    app.doc.caret = app.doc.anchor = 0;
+    app.settings.image_upload_confirmed = 0;
+    memset(&probe, 0, sizeof probe);
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.upload_confirm_open);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    r = imgm6_dialog_rect(ui, "Run Upload Command", "Cancel");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        imgm6_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    imgm6_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.upload_confirm_open);
+    YAMD_CHECK_INT(probe.calls, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    app.settings.image_upload_confirmed = 1;
+    probe.release = 1;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(png);
+    free(png2);
+    free(filtered);
+    free(filtered2);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -783,7 +1627,15 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-104", "上传图片：首次显示完整命令行确认并保存、替身命令输出替换本地路径、取消与失败不改源码", 5,
       case_img_upload },
     { "TC-IMG-105", "损坏图片：占位框显示路径或 alt、缓存记录失败、绘制不崩溃", 3,
-      case_img_broken }
+      case_img_broken },
+    { "TC-IMG-106", "图片根路径：typora-root-url 解析/设置/清除、渲染与编辑重解析、插入相对根路径", 4,
+      case_img_root_url },
+    { "TC-IMG-107", "图片操作面板：字段初始化与控件、插入开选择器、规则保存、设置根路径、复制全部、浏览与只读", 4,
+      case_img_ops_panel },
+    { "TC-IMG-108", "全部移动复制：去重、重名避让、缺失与远端跳过、单步撤销、根路径相对目标与 ./ 前缀", 4,
+      case_img_relocate_all },
+    { "TC-IMG-109", "后台上传：状态栏进度与取消项、真实取消丢弃结果、上传规则先本地后替换、首次确认", 4,
+      case_img_upload_background }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

@@ -455,18 +455,17 @@ int yamd_image_write_file(const char *path, const unsigned char *data, size_t le
     return 1;
 }
 
-int yamd_image_markdown_path(const char *doc_path, const char *target_path,
-                             const yamd_settings *settings, char *out, size_t cap) {
-    char doc_dir[1024], rel[2048], norm[2048], esc[2048];
+int yamd_image_markdown_path_from(const char *base_dir, const char *target_path,
+                                  const yamd_settings *settings, char *out, size_t cap) {
+    char rel[2048], norm[2048], esc[2048];
     int relative = settings ? settings->image_path_relative : 1;
     int dot = settings ? settings->image_path_dot_prefix : 0;
 
     if (!target_path || !out || cap == 0) return 0;
-    if (relative && doc_path && doc_path[0]) {
+    if (relative && base_dir && base_dir[0]) {
         char target_norm[2048];
-        if (yamd_image_path_dirname(doc_path, doc_dir, sizeof doc_dir) &&
-            im_normalize(target_path, target_norm, sizeof target_norm) &&
-            im_normalize(doc_dir, norm, sizeof norm) &&
+        if (im_normalize(target_path, target_norm, sizeof target_norm) &&
+            im_normalize(base_dir, norm, sizeof norm) &&
             yamd_image_path_relative(norm, target_norm, rel, sizeof rel)) {
             if (dot && rel[0] != '/' && strncmp(rel, "../", 3) != 0 && strcmp(rel, ".") != 0 &&
                 strncmp(rel, "./", 2) != 0) {
@@ -488,6 +487,320 @@ int yamd_image_markdown_path(const char *doc_path, const char *target_path,
     if (strlen(esc) >= cap) return 0;
     snprintf(out, cap, "%s", esc);
     return 1;
+}
+
+int yamd_image_markdown_path(const char *doc_path, const char *target_path,
+                             const yamd_settings *settings, char *out, size_t cap) {
+    char base[1024];
+    if (doc_path && doc_path[0] && yamd_image_path_dirname(doc_path, base, sizeof base))
+        return yamd_image_markdown_path_from(base, target_path, settings, out, cap);
+    return yamd_image_markdown_path_from(NULL, target_path, settings, out, cap);
+}
+
+int yamd_image_target_folder(const char *doc_path, const yamd_settings *settings, char *out,
+                             size_t cap) {
+    const char *folder = settings ? settings->image_folder : "";
+    char dir[1024];
+    int n;
+    if (!out || cap == 0) return 0;
+    if (folder && folder[0]) {
+        if (yamd_image_path_is_absolute(folder) || !doc_path || !doc_path[0]) {
+            n = snprintf(out, cap, "%s", folder);
+        } else {
+            if (!yamd_image_path_dirname(doc_path, dir, sizeof dir)) dir[0] = '.';
+            n = snprintf(out, cap, "%s/%s", dir, folder);
+        }
+    } else if (doc_path && doc_path[0]) {
+        if (!yamd_image_path_dirname(doc_path, dir, sizeof dir)) dir[0] = '.';
+        n = snprintf(out, cap, "%s/assets", dir);
+    } else {
+        n = snprintf(out, cap, "assets");
+    }
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+/* ---- typora-root-url (FR-IMG-006) --------------------------------------- */
+
+/* Next line starting at `pos`: line bytes are [pos, *line_end), and the return
+ * value is the first byte of the following line (the terminator is skipped). */
+static size_t im_line_next(const char *s, size_t len, size_t pos, size_t *line_end) {
+    size_t p = pos;
+    while (p < len && s[p] != '\n' && s[p] != '\r') p++;
+    if (line_end) *line_end = p;
+    if (p < len) {
+        if (s[p] == '\r') {
+            p++;
+            if (p < len && s[p] == '\n') p++;
+        } else {
+            p++;
+        }
+    }
+    return p;
+}
+
+static void im_line_trim(const char *s, size_t a, size_t b, size_t *out_a, size_t *out_b) {
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) b--;
+    *out_a = a;
+    *out_b = b;
+}
+
+static int im_line_is_fence(const char *s, size_t ls, size_t le, const char *mark) {
+    size_t a, b, n = strlen(mark);
+    im_line_trim(s, ls, le, &a, &b);
+    return b - a == n && memcmp(s + a, mark, n) == 0;
+}
+
+typedef struct im_fm_info {
+    int present;
+    size_t body_start; /* first byte after the opening `---` line */
+    size_t close_start;
+    size_t close_end;  /* after the closing line's terminator */
+    int has_key;
+    size_t key_line_start, key_line_end;
+    size_t key_val_start, key_val_len;
+} im_fm_info;
+
+/* Scans the YAML front matter at the start of `s[0,len)` for the root key. An
+ * opening fence without a closing fence is not front matter (the Markdown
+ * parser treats it as a thematic break), so `present` stays 0. */
+static void im_fm_scan(const char *s, size_t len, im_fm_info *fm) {
+    static const char k_key[] = "typora-root-url";
+    const size_t k_key_len = sizeof k_key - 1;
+    size_t le = 0, next, pos, ls;
+    int closed = 0;
+
+    memset(fm, 0, sizeof *fm);
+    if (!s || len < 3) return;
+    next = im_line_next(s, len, 0, &le);
+    if (!im_line_is_fence(s, 0, le, "---")) return;
+    fm->body_start = next;
+    pos = next;
+    while (pos < len) {
+        ls = pos;
+        next = im_line_next(s, len, pos, &le);
+        if (im_line_is_fence(s, ls, le, "---") || im_line_is_fence(s, ls, le, "...")) {
+            fm->close_start = ls;
+            fm->close_end = next;
+            closed = 1;
+            break;
+        }
+        if (!fm->has_key && le - ls >= k_key_len) {
+            size_t a, b, p;
+            im_line_trim(s, ls, le, &a, &b);
+            if (b - a > k_key_len && memcmp(s + a, k_key, k_key_len) == 0) {
+                p = a + k_key_len;
+                while (p < b && (s[p] == ' ' || s[p] == '\t')) p++;
+                if (p < b && s[p] == ':') {
+                    size_t vs, ve;
+                    p++;
+                    while (p < b && (s[p] == ' ' || s[p] == '\t')) p++;
+                    vs = p;
+                    ve = b;
+                    if (vs < ve && (s[vs] == '"' || s[vs] == '\'')) {
+                        char quote = s[vs++];
+                        size_t endq = vs;
+                        while (endq < ve && s[endq] != quote) endq++;
+                        if (endq < ve) ve = endq;
+                    }
+                    fm->has_key = 1;
+                    fm->key_line_start = ls;
+                    fm->key_line_end = next;
+                    fm->key_val_start = vs;
+                    fm->key_val_len = ve - vs;
+                }
+            }
+        }
+        if (next <= pos) break;
+        pos = next;
+    }
+    if (!closed) {
+        fm->present = 0;
+        fm->has_key = 0;
+        return;
+    }
+    fm->present = 1;
+}
+
+int yamd_image_root_url(const char *src, size_t len, char *out, size_t cap) {
+    im_fm_info fm;
+    if (out && cap) out[0] = '\0';
+    if (!out || cap == 0) return 0;
+    im_fm_scan(src, len, &fm);
+    if (!fm.present || !fm.has_key || fm.key_val_len == 0 || fm.key_val_len >= cap) return 0;
+    memcpy(out, src + fm.key_val_start, fm.key_val_len);
+    out[fm.key_val_len] = '\0';
+    return 1;
+}
+
+/* True for a root URL naming the local file system root directly (a drive
+ * letter or a UNC prefix). A leading single `/` is treated as document-relative
+ * like a site-root path. */
+static int im_root_is_absolute(const char *root) {
+    if (!root || !root[0]) return 0;
+    if (isalpha((unsigned char)root[0]) && root[1] == ':' &&
+        (root[2] == '/' || root[2] == '\\' || root[2] == '\0'))
+        return 1;
+    if ((root[0] == '\\' && root[1] == '\\') || (root[0] == '/' && root[1] == '/')) return 1;
+    return 0;
+}
+
+int yamd_image_base_dir(const char *doc_path, const char *root_url, char *out, size_t cap) {
+    char root[1024], dir[1024], joined[2048], norm[2048];
+    const char *rel;
+    int n;
+
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    root[0] = '\0';
+    if (root_url) {
+        size_t rl;
+        snprintf(root, sizeof root, "%s", root_url);
+        rl = strlen(root);
+        while (rl > 0 && (root[rl - 1] == ' ' || root[rl - 1] == '\t' ||
+                          root[rl - 1] == '\r' || root[rl - 1] == '\n'))
+            root[--rl] = '\0';
+    }
+    if (root[0] && im_root_is_absolute(root)) {
+        if (im_normalize(root, norm, sizeof norm)) {
+            n = snprintf(out, cap, "%s", norm);
+            if (n < 0 || (size_t)n >= cap) {
+                out[0] = '\0';
+                return 0;
+            }
+            return 1;
+        }
+    }
+    if ((!doc_path || !doc_path[0]) && !root[0]) return 0;
+    if (doc_path && doc_path[0]) {
+        if (!yamd_image_path_dirname(doc_path, dir, sizeof dir)) snprintf(dir, sizeof dir, ".");
+    } else {
+        snprintf(dir, sizeof dir, ".");
+    }
+    if (root[0]) {
+        rel = root;
+        while (*rel == '/' || *rel == '\\') rel++;
+        if (!rel[0]) {
+            n = snprintf(joined, sizeof joined, "%s", dir);
+        } else {
+            n = snprintf(joined, sizeof joined, "%s/%s", dir, rel);
+        }
+    } else {
+        n = snprintf(joined, sizeof joined, "%s", dir);
+    }
+    if (n < 0 || (size_t)n >= sizeof joined) return 0;
+    if (!im_normalize(joined, norm, sizeof norm)) {
+        n = snprintf(out, cap, "%s", joined);
+    } else {
+        n = snprintf(out, cap, "%s", norm);
+    }
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+int yamd_image_set_root_url(yamd_doc *doc, const char *value) {
+    im_fm_info fm;
+    const char *src;
+    char val[1024], line[1200], head[1400], brk[4];
+    size_t vlen = 0, blen, i, n;
+    int ln, ok;
+
+    if (!doc) return 0;
+    if (value) {
+        while (*value == ' ' || *value == '\t') value++;
+        n = strlen(value);
+        while (n > 0 && (value[n - 1] == ' ' || value[n - 1] == '\t')) n--;
+        if (n >= sizeof val) return 0;
+        for (i = 0; i < n; i++) {
+            if (value[i] == '\r' || value[i] == '\n') return 0;
+            val[i] = value[i];
+        }
+        val[n] = '\0';
+        vlen = n;
+    } else {
+        val[0] = '\0';
+    }
+    if (doc->eol == YAMD_EOL_CRLF) snprintf(brk, sizeof brk, "\r\n");
+    else if (doc->eol == YAMD_EOL_CR) snprintf(brk, sizeof brk, "\r");
+    else snprintf(brk, sizeof brk, "\n");
+    blen = strlen(brk);
+    src = yamd_doc_text(doc);
+    if (doc->len && !src) return 0;
+    im_fm_scan(src, doc->len, &fm);
+
+    if (fm.present && fm.has_key) {
+        if (vlen > 0 && fm.key_val_len == vlen &&
+            memcmp(src + fm.key_val_start, val, vlen) == 0)
+            return 0;
+        if (vlen == 0) {
+            int others = 0;
+            size_t p = fm.body_start;
+            while (p < fm.close_start) {
+                size_t le, nx;
+                int is_key_line = (p >= fm.key_line_start && p < fm.key_line_end);
+                nx = im_line_next(src, fm.close_start, p, &le);
+                if (!is_key_line) {
+                    size_t q;
+                    for (q = p; q < le; q++)
+                        if (src[q] != ' ' && src[q] != '\t' && src[q] != '\r') {
+                            others = 1;
+                            break;
+                        }
+                }
+                if (nx <= p) break;
+                p = nx;
+                if (others) break;
+            }
+            if (!others) {
+                size_t end = fm.close_end, p2 = fm.close_end, le2 = 0, nx2;
+                if (p2 < doc->len) {
+                    int blank = 1;
+                    size_t q;
+                    nx2 = im_line_next(src, doc->len, p2, &le2);
+                    for (q = p2; q < le2; q++)
+                        if (src[q] != ' ' && src[q] != '\t' && src[q] != '\r') blank = 0;
+                    if (blank && nx2 > p2) end = nx2;
+                }
+                yamd_doc_begin_transaction(doc);
+                ok = yamd_doc_replace(doc, 0, end, NULL, 0);
+                yamd_doc_end_transaction(doc);
+                return ok;
+            }
+            yamd_doc_begin_transaction(doc);
+            ok = yamd_doc_replace(doc, fm.key_line_start, fm.key_line_end, NULL, 0);
+            yamd_doc_end_transaction(doc);
+            return ok;
+        }
+        ln = snprintf(line, sizeof line, "typora-root-url: %s%s", val, brk);
+        if (ln < 0 || (size_t)ln >= sizeof line) return 0;
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, fm.key_line_start, fm.key_line_end, line, (size_t)ln);
+        yamd_doc_end_transaction(doc);
+        return ok;
+    }
+    if (vlen == 0) return 0;
+    ln = snprintf(line, sizeof line, "typora-root-url: %s%s", val, brk);
+    if (ln < 0 || (size_t)ln >= sizeof line) return 0;
+    if (fm.present) {
+        yamd_doc_begin_transaction(doc);
+        ok = yamd_doc_replace(doc, fm.close_start, fm.close_start, line, (size_t)ln);
+        yamd_doc_end_transaction(doc);
+        return ok;
+    }
+    ln = snprintf(head, sizeof head, "---%s%s---%s%s", brk, line, brk, doc->len ? brk : "");
+    if (ln < 0 || (size_t)ln >= sizeof head) return 0;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, 0, 0, head, (size_t)ln);
+    yamd_doc_end_transaction(doc);
+    (void)blen;
+    return ok;
 }
 
 static int im_path_exists(const char *path) {
@@ -535,9 +848,10 @@ static int im_base_and_ext(const char *path, const char *name_hint, char *base, 
     return 1;
 }
 
-int yamd_image_prepare(const char *doc_path, const char *source_path, const unsigned char *data,
-                       size_t len, const char *name_hint, const yamd_settings *settings,
-                       yamd_image_prepared *out, char *err, size_t err_cap) {
+int yamd_image_prepare_with_base(const char *doc_path, const char *base_dir,
+                                 const char *source_path, const unsigned char *data, size_t len,
+                                 const char *name_hint, const yamd_settings *settings,
+                                 yamd_image_prepared *out, char *err, size_t err_cap) {
     unsigned char *owned = NULL;
     const unsigned char *bytes = data;
     size_t bytes_len = len;
@@ -590,21 +904,10 @@ int yamd_image_prepare(const char *doc_path, const char *source_path, const unsi
     } else {
         char candidate[1400];
         int n;
-        if (settings->image_folder[0]) {
-            if (yamd_image_path_is_absolute(settings->image_folder) ||
-                !doc_path || !doc_path[0]) {
-                snprintf(folder, sizeof folder, "%s", settings->image_folder);
-            } else {
-                char dd[1024];
-                if (!yamd_image_path_dirname(doc_path, dd, sizeof dd)) dd[0] = '.';
-                snprintf(folder, sizeof folder, "%s/%s", dd, settings->image_folder);
-            }
-        } else if (doc_path && doc_path[0]) {
-            char dd[1024];
-            if (!yamd_image_path_dirname(doc_path, dd, sizeof dd)) dd[0] = '.';
-            snprintf(folder, sizeof folder, "%s/assets", dd);
-        } else {
-            snprintf(folder, sizeof folder, "assets");
+        if (!yamd_image_target_folder(doc_path, settings, folder, sizeof folder)) {
+            free(owned);
+            im_err(err, err_cap, "the image folder path is too long");
+            return 0;
         }
         if (!im_mkdir_p(folder)) {
             free(owned);
@@ -635,7 +938,11 @@ int yamd_image_prepare(const char *doc_path, const char *source_path, const unsi
         im_base_and_ext(out->path, NULL, alt_base, sizeof alt_base, alt_ext, sizeof alt_ext);
         snprintf(out->alt, sizeof out->alt, "%s", alt_base);
     }
-    if (yamd_image_path_is_absolute(out->path) || doc_path) {
+    if (base_dir && base_dir[0]) {
+        if (!yamd_image_markdown_path_from(base_dir, out->path, settings, out->md_path,
+                                           sizeof out->md_path))
+            snprintf(out->md_path, sizeof out->md_path, "%s", out->path);
+    } else if (yamd_image_path_is_absolute(out->path) || doc_path) {
         if (!yamd_image_markdown_path(doc_path, out->path, settings, out->md_path,
                                       sizeof out->md_path)) {
             snprintf(out->md_path, sizeof out->md_path, "%s", out->path);
@@ -644,6 +951,13 @@ int yamd_image_prepare(const char *doc_path, const char *source_path, const unsi
         snprintf(out->md_path, sizeof out->md_path, "%s", out->path);
     }
     return 1;
+}
+
+int yamd_image_prepare(const char *doc_path, const char *source_path, const unsigned char *data,
+                       size_t len, const char *name_hint, const yamd_settings *settings,
+                       yamd_image_prepared *out, char *err, size_t err_cap) {
+    return yamd_image_prepare_with_base(doc_path, NULL, source_path, data, len, name_hint,
+                                        settings, out, err, err_cap);
 }
 
 /* ---- document reference collection and rewrite --------------------------- */
@@ -933,5 +1247,214 @@ int yamd_image_resize_in_doc(struct yamd_doc *doc, size_t src_start, size_t src_
         free(replacement);
     }
     yamd_md_free(md);
+    return ok;
+}
+
+
+/* ---- move or copy all images (FR-IMG-007) -------------------------------- */
+
+typedef struct im_reloc_src {
+    char old_path[1024];
+    char new_path[1024];
+    int state; /* 0 unresolved, 1 copied, 2 moved, 3 missing, 4 already in folder */
+} im_reloc_src;
+
+static int im_dir_equal(const char *a, const char *b) {
+    char na[2048], nb[2048];
+    if (!im_normalize(a, na, sizeof na) || !im_normalize(b, nb, sizeof nb)) return 0;
+#if defined(_WIN32)
+    return _stricmp(na, nb) == 0;
+#else
+    return strcmp(na, nb) == 0;
+#endif
+}
+
+int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *base_dir,
+                            const char *target_dir, int move, const yamd_settings *settings,
+                            yamd_image_reloc_report *report, char *err, size_t err_cap) {
+    yamd_settings defaults;
+    yamd_image_refs refs;
+    im_reloc_src *srcs = NULL;
+    char doc_dir[1024], use_base[1200];
+    char (*dests)[2048] = NULL;
+    size_t *rstart = NULL, *rend = NULL;
+    int *order = NULL;
+    int src_count = 0, i, j, local = 0, repl_count = 0, ok = 1;
+
+    if (err && err_cap) err[0] = '\0';
+    if (report) memset(report, 0, sizeof *report);
+    if (!doc) {
+        im_err(err, err_cap, "no document");
+        return 0;
+    }
+    if (!settings) {
+        yamd_settings_defaults(&defaults);
+        settings = &defaults;
+    }
+    if (!target_dir || !target_dir[0]) {
+        im_err(err, err_cap, "no target folder");
+        return 0;
+    }
+    if (doc_path && doc_path[0]) {
+        if (!yamd_image_path_dirname(doc_path, doc_dir, sizeof doc_dir))
+            snprintf(doc_dir, sizeof doc_dir, ".");
+    } else {
+        snprintf(doc_dir, sizeof doc_dir, ".");
+    }
+    if (base_dir && base_dir[0])
+        snprintf(use_base, sizeof use_base, "%s", base_dir);
+    else
+        snprintf(use_base, sizeof use_base, "%s", doc_dir);
+
+    if (!yamd_image_collect_refs(use_base, yamd_doc_text(doc), doc->len, &refs)) {
+        im_err(err, err_cap, "cannot read the document images");
+        return 0;
+    }
+    if (refs.count > 0) {
+        srcs = (im_reloc_src *)calloc((size_t)refs.count, sizeof *srcs);
+        dests = calloc((size_t)refs.count, 2048);
+        rstart = (size_t *)calloc((size_t)refs.count, sizeof *rstart);
+        rend = (size_t *)calloc((size_t)refs.count, sizeof *rend);
+        order = (int *)calloc((size_t)refs.count, sizeof *order);
+        if (!srcs || !dests || !rstart || !rend || !order) {
+            im_err(err, err_cap, "out of memory");
+            ok = 0;
+            goto done;
+        }
+    }
+    for (i = 0; i < refs.count; i++) {
+        const yamd_image_ref *ref = &refs.items[i];
+        int found = -1;
+        if (ref->is_remote || !ref->path[0]) continue;
+        local++;
+        for (j = 0; j < src_count; j++)
+            if (yamd_image_path_equal(srcs[j].old_path, ref->path)) {
+                found = j;
+                break;
+            }
+        if (found >= 0) continue;
+        if (src_count >= refs.count) break;
+        snprintf(srcs[src_count].old_path, sizeof srcs[src_count].old_path, "%s", ref->path);
+        srcs[src_count].state = 0;
+        src_count++;
+    }
+    if (local > 0 && src_count > 0 && !im_mkdir_p(target_dir)) {
+        im_err(err, err_cap, "cannot create the image folder");
+        ok = 0;
+        goto done;
+    }
+    for (i = 0; i < src_count; i++) {
+        im_reloc_src *src = &srcs[i];
+        char sdir[1024], base[256], ext[16], candidate[1400];
+        int n;
+        if (!im_path_exists(src->old_path)) {
+            src->state = 3;
+            if (report) report->skipped++;
+            continue;
+        }
+        if (!yamd_image_path_dirname(src->old_path, sdir, sizeof sdir))
+            snprintf(sdir, sizeof sdir, ".");
+        if (im_dir_equal(sdir, target_dir)) {
+            src->state = 4;
+            snprintf(src->new_path, sizeof src->new_path, "%s", src->old_path);
+            continue;
+        }
+        im_base_and_ext(src->old_path, NULL, base, sizeof base, ext, sizeof ext);
+        n = snprintf(candidate, sizeof candidate, "%s/%s%s", target_dir, base, ext);
+        if (n < 0 || (size_t)n >= sizeof candidate) {
+            im_err(err, err_cap, "the image destination path is too long");
+            ok = 0;
+            goto done;
+        }
+        {
+            int suffix = 1;
+            while (im_path_exists(candidate) &&
+                   !yamd_image_path_equal(candidate, src->old_path)) {
+                n = snprintf(candidate, sizeof candidate, "%s/%s-%d%s", target_dir, base,
+                             suffix, ext);
+                if (n < 0 || (size_t)n >= sizeof candidate) {
+                    im_err(err, err_cap, "the image destination path is too long");
+                    ok = 0;
+                    goto done;
+                }
+                suffix++;
+            }
+        }
+        {
+            unsigned char *bytes = NULL;
+            size_t blen = 0;
+            if (!yamd_image_read_file(src->old_path, &bytes, &blen, err, err_cap)) {
+                ok = 0;
+                goto done;
+            }
+            if (!yamd_image_write_file(candidate, bytes, blen, err, err_cap)) {
+                free(bytes);
+                ok = 0;
+                goto done;
+            }
+            free(bytes);
+        }
+        if (move) {
+            if (remove(src->old_path) != 0) {
+                im_err(err, err_cap, "cannot remove the original image");
+                ok = 0;
+                goto done;
+            }
+            src->state = 2;
+            if (report) report->moved++;
+        } else {
+            src->state = 1;
+            if (report) report->copied++;
+        }
+        snprintf(src->new_path, sizeof src->new_path, "%s", candidate);
+    }
+    for (i = 0; i < refs.count; i++) {
+        const yamd_image_ref *ref = &refs.items[i];
+        int found = -1;
+        if (ref->is_remote || !ref->path[0]) continue;
+        for (j = 0; j < src_count; j++)
+            if (yamd_image_path_equal(srcs[j].old_path, ref->path)) {
+                found = j;
+                break;
+            }
+        if (found < 0 || srcs[found].state == 3) continue;
+        if (!yamd_image_markdown_path_from(use_base, srcs[found].new_path, settings,
+                                           dests[repl_count], sizeof dests[repl_count]))
+            continue;
+        if (strcmp(dests[repl_count], ref->url) == 0) continue;
+        rstart[repl_count] = ref->start;
+        rend[repl_count] = ref->end;
+        repl_count++;
+    }
+    if (repl_count > 0) {
+        for (i = 0; i < repl_count; i++) order[i] = i;
+        for (i = 1; i < repl_count; i++) {
+            int key = order[i];
+            j = i - 1;
+            while (j >= 0 && rstart[order[j]] < rstart[key]) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = key;
+        }
+        yamd_doc_begin_transaction(doc);
+        for (i = 0; i < repl_count; i++) {
+            int k = order[i];
+            if (!yamd_doc_replace(doc, rstart[k], rend[k], dests[k], strlen(dests[k]))) {
+                ok = 0;
+                break;
+            }
+        }
+        yamd_doc_end_transaction(doc);
+        if (ok && report) report->rewritten = repl_count;
+    }
+done:
+    free(srcs);
+    free(dests);
+    free(rstart);
+    free(rend);
+    free(order);
+    yamd_image_refs_free(&refs);
+    (void)repl_count;
     return ok;
 }

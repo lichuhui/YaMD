@@ -39,6 +39,20 @@ typedef enum yamd_table_op {
     YAMD_TABLE_OP_MOVE_COL
 } yamd_table_op;
 
+/* What the user asked for in the Image Operations panel (FR-IMG-006/007/008,
+ * docs/03 §3.7): the panel hands the request and the field values to the app
+ * after the frame; the app edits the document or settings and reports through
+ * the status bar. */
+typedef enum yamd_image_op {
+    YAMD_IMAGE_OP_NONE = 0,
+    YAMD_IMAGE_OP_INSERT,
+    YAMD_IMAGE_OP_SET_RULE,
+    YAMD_IMAGE_OP_SET_ROOT,
+    YAMD_IMAGE_OP_UPLOAD_ALL,
+    YAMD_IMAGE_OP_COPY_ALL,
+    YAMD_IMAGE_OP_MOVE_ALL
+} yamd_image_op;
+
 /* What the user chose in the close-unsaved dialog (docs/03 §3.9.12): a tab
  * with unsaved changes asks whether to save before closing. */
 typedef enum yamd_close_choice {
@@ -318,6 +332,22 @@ typedef struct yamd_shell {
     int image_resize_pending;
     size_t image_resize_pending_start, image_resize_pending_end;
     int image_resize_pending_w, image_resize_pending_h;
+    /* Image operations panel (FR-IMG-006/007/008, docs/03 §3.7): the modal
+     * dialog, its working fields, the folder picker for "move or copy all",
+     * and the request the app drains after the frame. */
+    bool image_ops_open;
+    int image_ops_rule;          /* 0 keep, 1 copy, 2 upload */
+    char image_ops_root[1024];
+    char image_ops_folder[1024];
+    bool image_ops_folder_picker_open;
+    char image_ops_folder_start[1024];
+    int image_op_pending;
+    yamd_image_op image_op;
+    int image_op_rule;
+    char image_op_root[1024];
+    char image_op_folder[1024];
+    /* Background upload status bar "Cancel" was clicked; the app drains it. */
+    int upload_cancel_request;
     /* A toolbar or drag-reorder operation handed to the app after the frame. */
     int table_op_pending;
     yamd_table_op table_op;
@@ -336,6 +366,12 @@ typedef struct yamd_shell_frame {
     const yamd_shell_sidebar *sidebar; /* NULL: no sidebar this frame */
     struct yamd_workspace *workspace; /* open folder for the file panels */
     unsigned active_tab_id;           /* stable id of the active tab, for caches */
+    /* Background upload shown in the status bar where the saved state sits
+     * (FR-IMG-008, docs/03 §3.4.3): active while a job runs, with its item
+     * progress, and a clickable Cancel item. */
+    int upload_active;
+    int upload_done;
+    int upload_total;
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);

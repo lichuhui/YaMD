@@ -2645,3 +2645,50 @@ sanitizer + 两个 bench 任务）：
   运行时可达但恒假的表达式，确保“由断言捕获”而不是构建失败计入。
 - **Clang 严格警告补齐**：新模块里自比较、未用静态函数由 Clang `-Werror` 抓出，
   MSVC `/W4` 未报，三套构建都要真跑。
+
+## 第九十轮：图片操作面板、全部移动复制、图片根路径与上传后台化（TC-IMG-106..109）
+
+- [x] 1. `service/image_manage`：Front Matter `typora-root-url` 解析（`yamd_image_root_url`）、
+      根路径基准目录计算（`yamd_image_base_dir`）、设置/清除根路径（`yamd_image_set_root_url`，
+      单事务）；Markdown 路径生成以基准目录为起点（`yamd_image_markdown_path_from`）、
+      默认目标目录（`yamd_image_target_folder`）与带基准目录的：`yamd_image_prepare_with_base`；
+      全部图片移动/复制（`yamd_image_relocate_all`：去重、重名避让、缺失跳过、远端跳过、
+      单事务改写、移动在复制成功后删源）。
+- [x] 2. `shell/doc_view`：相对图片解析基准改为文档目录拼接 `typora-root-url`；文档/Front Matter
+      编辑后重新计算并失效索引。
+- [x] 3. 图片操作面板（`YAMD_CMD_IMAGE_OPS`）：Format 菜单 `Image operations...`；对话框包含
+      插入本地图片、插入保存规则下拉、根路径输入与 Apply、上传全部、全部图片目录输入与
+      Browse、Copy all / Move all、Close；只读禁用修改类按钮；应用侧初始化面板字段并处理
+      操作（插入开选择器、规则写配置、根路径写 Front Matter、移动/复制全部、上传全部）。
+- [x] 4. 上传后台化：`yamd_task_queue` 后台任务（去重文件列表）、逐项进度、状态栏进度条与
+      Cancel 项、取消丢弃未应用结果、完成时按当前文档引用重新匹配地址并单事务替换；
+      上传规则插入先写本地路径再后台替换；公开 busy/progress/cancel/flush API。
+- [x] 5. 测试：扩展 `tests/suite_imgm6.c`：TC-IMG-106（根路径解析/设置/清除/渲染基准/插入
+      相对基准/编辑根路径重解析）、TC-IMG-107（真实面板：打开字段初始化、插入开选择器、
+      规则下拉保存、根路径 Apply、Copy all、Browse 选择器）、TC-IMG-108（全部复制与移动：
+      去重、重名、缺失跳过、远端不变、空格转义、撤销、根路径相对目标、面板驱动）、
+      TC-IMG-109（后台上传进度/状态栏进度条/Cancel 真实点击/取消不改源码/上传规则插入先本地
+      再替换）；TC-IMG-104 适配后台化；TC-WYS-017 命令 40 与面板快照。
+- [x] 6. 验证：MSVC/Clang/ASan 全量、变异 `mutate73.py` 全红并修复 `mutate72.py`、
+      更新 README/m6-progress/lessons/记忆并提交。
+
+### 回顾（第九十轮）
+
+- **面板与状态栏的 id 作用域必须与测试取值一致**：面板内 `cui_push_id("image-ops")`
+  配合对话框自身标题 hash，测试 helper 按同样两次 push 取控件矩形才稳定；状态栏
+  `Cancel` 项按 `cui_push_id("status")` + 标签 id 取到。
+- **`typora-root-url` 改动在同步里要早于版本短路**：基准目录必须在 `yamd_doc_view_sync`
+  的 revision 短路之前用当前文本重算；否则只改 Front Matter 根键时视图沿用旧基准，
+  图片不重解析。基准变化要清图片缓存与惰性索引。
+- **后台上传完成后不能按发起时的偏移替换**：命令运行期间文档可能被编辑，完成时按
+  当前文本重新收集引用、按归一化路径匹配作业结果并从后往前单事务替换；作业绑定发起
+  时的标签页 id，避免把结果写进切换后的文档。
+- **取消检查的等价变异**：worker 命令前后各检查一次取消标志（前者阻止取消后启动下一
+  项，后者保证最后一项返回即取消时丢弃结果）；两者被聚合到 `app_upload_cancelled` 后
+  一次变异即可命中；单文件在飞命令取消用例钉住后者。
+- **重复守卫会被变异暴露**：`im_line_trim` 已经去掉行尾空格，`im_fm_scan` 里再写的
+  去尾空格循环删掉行为不变（变异 GREEN）；应删死代码并把变异放到真正 trim 的行。
+- **失败路径上的阻塞替身要在用例结束前释放**：否则绕过确认的变异会让 `app_free` 取消
+  并等待阻塞 worker 直到超时；在用例末尾补 `probe.release = 1` 后稳定由断言捕获。
+- **别用消失控件的旧矩形断言隐藏**：`cui_get_rect` 返回上一帧/最近矩形，组件不再构建
+  后取不到 0 宽，应改为断言业务状态（进度 inactive、消息、文档文本），不测旧矩形消失。

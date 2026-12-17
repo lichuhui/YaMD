@@ -52,6 +52,39 @@ int yamd_image_write_file(const char *path, const unsigned char *data, size_t le
 int yamd_image_markdown_path(const char *doc_path, const char *target_path,
                              const yamd_settings *settings, char *out, size_t cap);
 
+/* Same, with an explicit base directory for relative destinations: when a
+ * document's front matter sets `typora-root-url`, relative destinations are
+ * written from that root (FR-IMG-006). */
+int yamd_image_markdown_path_from(const char *base_dir, const char *target_path,
+                                  const yamd_settings *settings, char *out, size_t cap);
+
+/* The folder a COPIED picture goes into given the document path and settings:
+ * the configured `image_folder` (resolved against the document folder when
+ * relative) or `<document folder>/assets`. Returns 1 on success. */
+int yamd_image_target_folder(const char *doc_path, const yamd_settings *settings, char *out,
+                             size_t cap);
+
+/* ---- typora-root-url (FR-IMG-006) --------------------------------------- */
+
+/* Reads `typora-root-url` from YAML front matter at the very start of
+ * `src[0,len)` (opening `---` line, closed by `---` or `...`). Whitespace and
+ * matching single/double quotes around the value are trimmed. Returns 1 when
+ * the key is present and non-empty, with the value copied to `out`. */
+int yamd_image_root_url(const char *src, size_t len, char *out, size_t cap);
+
+/* Joins the document's folder and the root URL into the base directory that
+ * relative image destinations resolve against. A relative root or a leading
+ * `/` is document-relative; a drive-letter or UNC path is used as is. An empty
+ * root gives the document folder. Returns 0 only when there is no document
+ * path and no root (the caller falls back to the working directory). */
+int yamd_image_base_dir(const char *doc_path, const char *root_url, char *out, size_t cap);
+
+/* Sets `typora-root-url` in the document's front matter in one undo
+ * transaction; a NULL/empty `value` removes the key (and the whole front
+ * matter block when nothing else remains). Returns 1 when the document
+ * changed, 0 when it already had the requested state or the value is invalid. */
+int yamd_image_set_root_url(yamd_doc *doc, const char *value);
+
 typedef struct yamd_image_prepared {
     char path[1024];    /* the local file on disk (source for keep/upload, copy for copy) */
     char md_path[1024]; /* the destination to write in Markdown (copy/keep rules) */
@@ -67,6 +100,13 @@ typedef struct yamd_image_prepared {
 int yamd_image_prepare(const char *doc_path, const char *source_path, const unsigned char *data,
                        size_t len, const char *name_hint, const yamd_settings *settings,
                        yamd_image_prepared *out, char *err, size_t err_cap);
+
+/* Like yamd_image_prepare with an explicit destination base directory for the
+ * Markdown path (the root-url-aware base; NULL keeps the document folder). */
+int yamd_image_prepare_with_base(const char *doc_path, const char *base_dir,
+                                 const char *source_path, const unsigned char *data, size_t len,
+                                 const char *name_hint, const yamd_settings *settings,
+                                 yamd_image_prepared *out, char *err, size_t err_cap);
 
 /* One local image destination found in a document. */
 typedef struct yamd_image_ref {
@@ -98,5 +138,25 @@ void yamd_image_refs_free(yamd_image_refs *refs);
  * undo transaction. Returns 1 when the document changed. */
 int yamd_image_resize_in_doc(struct yamd_doc *doc, size_t src_start, size_t src_end, int width,
                              int height);
+
+typedef struct yamd_image_reloc_report {
+    int copied;    /* files copied into the target folder */
+    int moved;     /* files moved (copied, then the source removed) */
+    int skipped;   /* referenced files that do not exist (left untouched) */
+    int rewritten; /* document destinations rewritten */
+} yamd_image_reloc_report;
+
+/* "Move or copy all images" (FR-IMG-007): relocates every existing local
+ * picture referenced by the document (Markdown images and raw <img> tags,
+ * duplicate references to one file counted once) into `target_dir`, choosing a
+ * free name when a different file is already there, and rewrites each
+ * destination relative to `base_dir` in one undo transaction. A file already
+ * in `target_dir` is not copied/moved. Remote destinations and missing files
+ * are skipped; with `move` non-zero the source is removed only after its copy
+ * is written. Returns 1 on success (report filled), 0 on failure with `err`
+ * set. */
+int yamd_image_relocate_all(yamd_doc *doc, const char *doc_path, const char *base_dir,
+                            const char *target_dir, int move, const yamd_settings *settings,
+                            yamd_image_reloc_report *report, char *err, size_t err_cap);
 
 #endif /* YAMD_SERVICE_IMAGE_MANAGE_H */

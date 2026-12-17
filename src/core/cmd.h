@@ -60,6 +60,9 @@ typedef enum yamd_command {
     /* Image insertion (FR-IMG-001, Ctrl+Shift+I), upload of local images
      * (FR-IMG-008). */
     YAMD_CMD_IMAGE,
+    /* Image operations panel (FR-IMG-006/007/008): insert, save rule, root
+     * path, upload all and move or copy all images. */
+    YAMD_CMD_IMAGE_OPS,
     YAMD_CMD_UPLOAD_IMAGES,
     YAMD_CMD_PARAGRAPH,
     YAMD_CMD_HEADING_1,

@@ -207,8 +207,8 @@ MUTATIONS = [
     (
         "image_command_no_picker",
         APP,
-        "        app->shell.image_picker_open = true;\n",
-        "        app->shell.image_picker_open = false;\n",
+        "    app->shell.image_picker_open = true;\n    return 1;\n}",
+        "    app->shell.image_picker_open = false;\n    return 1;\n}",
         "TC-IMG-101",
         "the Image command does not open its file picker",
     ),

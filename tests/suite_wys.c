@@ -3209,6 +3209,7 @@ typedef struct wys_snapshot {
     int tabs;
     int table_dialog;
     int image_picker;
+    int image_ops;
     int rc;
 } wys_snapshot;
 
@@ -3254,6 +3255,7 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->tabs = yamd_app_tab_count(app);
     s->table_dialog = app->shell.table_dialog_open ? 1 : 0;
     s->image_picker = app->shell.image_picker_open ? 1 : 0;
+    s->image_ops = app->shell.image_ops_open ? 1 : 0;
     s->rc = rc;
 }
 
@@ -3284,6 +3286,7 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->tabs, b->tabs);
     YAMD_CHECK_INT(a->table_dialog, b->table_dialog);
     YAMD_CHECK_INT(a->image_picker, b->image_picker);
+    YAMD_CHECK_INT(a->image_ops, b->image_ops);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3516,6 +3519,10 @@ static void case_menu_commands(void) {
         case YAMD_CMD_IMAGE:
             YAMD_CHECK_INT(dapp.shell.image_picker_open, 1);
             break;
+        case YAMD_CMD_IMAGE_OPS:
+            YAMD_CHECK_INT(dapp.shell.image_ops_open, 1);
+            YAMD_CHECK_INT(dapp.shell.image_op_pending, 0);
+            break;
         case YAMD_CMD_OPEN:
             YAMD_CHECK_INT(dapp.shell.open_picker_open, 1);
             break;
@@ -3589,7 +3596,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 39);
+    YAMD_CHECK_INT(tested, 40);
     YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and
