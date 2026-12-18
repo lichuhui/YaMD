@@ -4,6 +4,13 @@
 #include "core/grapheme.h"
 #include "core/utf8.h"
 
+#if defined(_MSC_VER)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  include <windows.h>
+#endif
+
 /* The reference metric in em fractions, so the cache holds values that do not
  * depend on the font size and one table serves every size. */
 #define FONT_EM_ASCII 0.5
@@ -28,6 +35,28 @@ static font_cache_entry g_font_cache[FONT_CACHE_SLOTS];
 static size_t g_font_lookups;
 static size_t g_font_misses;
 
+/* The cache is a process-wide memo, and background export jobs measure with a
+ * chain of their own while the UI thread lays out and paints. A tiny spinlock
+ * keeps the memo consistent across those threads without pulling a platform
+ * lock into the core. */
+#if defined(_MSC_VER)
+static volatile long g_font_cache_lock;
+static void font_cache_lock(void) {
+    while (InterlockedCompareExchange((volatile LONG *)&g_font_cache_lock, 1, 0) != 0) {
+    }
+}
+static void font_cache_unlock(void) {
+    (void)InterlockedExchange((volatile LONG *)&g_font_cache_lock, 0);
+}
+#else
+static volatile int g_font_cache_lock;
+static void font_cache_lock(void) {
+    while (__sync_lock_test_and_set(&g_font_cache_lock, 1)) {
+    }
+}
+static void font_cache_unlock(void) { __sync_lock_release(&g_font_cache_lock); }
+#endif
+
 static double font_em_compute(uint32_t cp, unsigned mono) {
     if (mono) return FONT_EM_MONO;
     if (cp == ' ') return FONT_EM_SPACE;
@@ -45,8 +74,14 @@ static double font_em(const yamd_font_chain *fonts, uint32_t cp, unsigned style)
     unsigned stamp = fonts ? yamd_font_chain_stamp(fonts) : 0u;
     size_t slot = (size_t)(cp ^ (mono ? 0x9e3779b9u : 0u)) % FONT_CACHE_SLOTS;
     font_cache_entry *e = &g_font_cache[slot];
+    double em;
+    font_cache_lock();
     g_font_lookups++;
-    if (e->used && e->cp == cp && e->mono == mono && e->stamp == stamp) return e->em;
+    if (e->used && e->cp == cp && e->mono == mono && e->stamp == stamp) {
+        em = e->em;
+        font_cache_unlock();
+        return em;
+    }
     g_font_misses++;
     e->cp = cp;
     e->mono = mono;
@@ -54,8 +89,10 @@ static double font_em(const yamd_font_chain *fonts, uint32_t cp, unsigned style)
     e->used = 1;
     /* One em, so the ratio does not depend on the size and one table serves
      * every size. The chain measures at 1 point, which is exactly one em. */
-    e->em = fonts ? yamd_font_chain_advance(fonts, cp, 1.0) : font_em_compute(cp, mono);
-    return e->em;
+    em = fonts ? yamd_font_chain_advance(fonts, cp, 1.0) : font_em_compute(cp, mono);
+    e->em = em;
+    font_cache_unlock();
+    return em;
 }
 
 yamd_font_metrics yamd_font_vertical(const yamd_font_chain *fonts, double font_size) {

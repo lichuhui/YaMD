@@ -1,0 +1,1878 @@
+#include "service/pdf.h"
+
+#include "core/font.h"
+#include "core/font_chain.h"
+#include "core/layout.h"
+#include "core/md.h"
+#include "core/theme.h"
+#include "core/utf8.h"
+#include "service/image.h"
+#include "service/io.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* --------------------------------------------------------------------------
+ * Small helpers
+ * -------------------------------------------------------------------------- */
+
+static void pdf_error(char *err, size_t cap, const char *fmt, ...) {
+    va_list ap;
+    if (!err || cap == 0) return;
+    va_start(ap, fmt);
+    (void)vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static int pdf_puts(yamd_md_buf *b, const char *s) { return yamd_md_buf_puts(b, s); }
+
+static int pdf_append(yamd_md_buf *b, const void *data, size_t len) {
+    return yamd_md_buf_append(b, (const char *)data, len);
+}
+
+static int pdf_printf(yamd_md_buf *b, const char *fmt, ...) {
+    char tmp[1024];
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    n = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (n < 0) return 0;
+    if ((size_t)n >= sizeof tmp) return 0;
+    return yamd_md_buf_append(b, tmp, (size_t)n);
+}
+
+static int pdf_ascii_ieq(const char *s, const char *lit) {
+    size_t i;
+    if (!s || !lit) return 0;
+    for (i = 0; s[i] && lit[i]; i++) {
+        unsigned char a = (unsigned char)s[i];
+        unsigned char b = (unsigned char)lit[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b) return 0;
+    }
+    return s[i] == '\0' && lit[i] == '\0';
+}
+
+static char *pdf_strdup(const char *s, size_t len) {
+    char *out = (char *)malloc(len + 1);
+    if (!out) return NULL;
+    if (len) memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+static char *pdf_strdup0(const char *s) {
+    if (!s) s = "";
+    return pdf_strdup(s, strlen(s));
+}
+
+/* --------------------------------------------------------------------------
+ * Options: paper and margins
+ * -------------------------------------------------------------------------- */
+
+void yamd_pdf_options_init(yamd_pdf_options *options) {
+    if (!options) return;
+    memset(options, 0, sizeof *options);
+    options->paper = "a4";
+    options->margins = "57";
+    options->bookmarks = 1;
+}
+
+int yamd_pdf_paper_size(const char *paper, double *width, double *height) {
+    static const struct {
+        const char *name;
+        double w, h;
+    } k_sizes[] = {
+        {"a3", 841.89, 1190.55},
+        {"a4", 595.28, 841.89},
+        {"a5", 419.53, 595.28},
+        {"letter", 612.0, 792.0},
+        {"legal", 612.0, 1008.0},
+    };
+    size_t i;
+    const char *p;
+
+    if (!paper || !paper[0]) paper = "a4";
+    for (i = 0; i < sizeof k_sizes / sizeof k_sizes[0]; i++) {
+        if (pdf_ascii_ieq(paper, k_sizes[i].name)) {
+            if (width) *width = k_sizes[i].w;
+            if (height) *height = k_sizes[i].h;
+            return 1;
+        }
+    }
+    /* Custom "WxH" in points. */
+    p = paper;
+    {
+        char *end = NULL;
+        double w = 0.0, h = 0.0;
+        while (*p == ' ' || *p == '\t') p++;
+        w = strtod(p, &end);
+        if (end == p || !(w > 0.0)) return 0;
+        p = end;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != 'x' && *p != 'X') return 0;
+        p++;
+        while (*p == ' ' || *p == '\t') p++;
+        h = strtod(p, &end);
+        if (end == p || !(h > 0.0)) return 0;
+        while (*end == ' ' || *end == '\t') end++;
+        if (*end != '\0') return 0;
+        if (width) *width = w;
+        if (height) *height = h;
+        return 1;
+    }
+}
+
+int yamd_pdf_parse_margins(const char *margins, double margins_out[4]) {
+    char buf[128];
+    double vals[4];
+    int count = 0, i;
+    char *p;
+    size_t len;
+
+    if (!margins_out) return 0;
+    if (!margins || !margins[0]) {
+        for (i = 0; i < 4; i++) margins_out[i] = 57.0;
+        return 1;
+    }
+    len = strlen(margins);
+    if (len >= sizeof buf) return 0;
+    memcpy(buf, margins, len + 1);
+    p = buf;
+    while (*p) {
+        char *end = NULL;
+        double v;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (count >= 4) return 0;
+        v = strtod(p, &end);
+        if (end == p || !(v >= 0.0) || v != v) return 0;
+        vals[count++] = v;
+        p = end;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p != '\0') return 0;
+    }
+    if (count == 0) {
+        for (i = 0; i < 4; i++) margins_out[i] = 57.0;
+        return 1;
+    }
+    if (count == 1) {
+        for (i = 0; i < 4; i++) margins_out[i] = vals[0];
+        return 1;
+    }
+    if (count != 4) return 0;
+    for (i = 0; i < 4; i++) margins_out[i] = vals[i];
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+ * PDF objects and buffers
+ * -------------------------------------------------------------------------- */
+
+typedef struct pdf_obj {
+    unsigned char *data;
+    size_t len;
+} pdf_obj;
+
+typedef struct pdf_doc {
+    pdf_obj *objs;
+    int count;
+    int cap;
+} pdf_doc;
+
+static int pdf_reserve(pdf_doc *doc) {
+    if (doc->count == doc->cap) {
+        int next = doc->cap ? doc->cap * 2 : 64;
+        pdf_obj *grown = (pdf_obj *)realloc(doc->objs, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        doc->objs = grown;
+        doc->cap = next;
+    }
+    doc->objs[doc->count].data = NULL;
+    doc->objs[doc->count].len = 0;
+    doc->count++;
+    return doc->count; /* ids are 1-based; index is id - 1 */
+}
+
+static int pdf_set_copy(pdf_doc *doc, int id, const void *data, size_t len) {
+    unsigned char *copy;
+    if (id <= 0 || id > doc->count) return 0;
+    copy = (unsigned char *)malloc(len ? len : 1);
+    if (!copy) return 0;
+    if (len) memcpy(copy, data, len);
+    free(doc->objs[id - 1].data);
+    doc->objs[id - 1].data = copy;
+    doc->objs[id - 1].len = len;
+    return 1;
+}
+
+static int pdf_set_str(pdf_doc *doc, int id, const char *s) {
+    return pdf_set_copy(doc, id, s, s ? strlen(s) : 0);
+}
+
+static int pdf_set_buf(pdf_doc *doc, int id, yamd_md_buf *b) {
+    if (id <= 0 || id > doc->count) return 0;
+    free(doc->objs[id - 1].data);
+    doc->objs[id - 1].data = (unsigned char *)b->data;
+    doc->objs[id - 1].len = b->len;
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+ * Document context
+ * -------------------------------------------------------------------------- */
+
+typedef struct pdf_map {
+    uint32_t gid;
+    uint32_t cp;
+    int width; /* 1000-unit glyph width for /W */
+} pdf_map;
+
+typedef struct pdf_font {
+    const yamd_face *face; /* NULL: built-in Helvetica */
+    int res_no;            /* 1-based resource number (/F1 ...) */
+    pdf_map *maps;
+    int map_count;
+    int map_cap;
+    int obj_font, obj_cid, obj_desc, obj_file, obj_tounicode;
+} pdf_font;
+
+typedef struct pdf_image {
+    char *url;
+    int width, height;
+    unsigned char *rgb;
+    int res_no; /* 0 when unavailable */
+    int obj_id;
+} pdf_image;
+
+typedef enum pdf_item_kind {
+    PDF_ITEM_FILL = 0,
+    PDF_ITEM_RUN,
+    PDF_ITEM_IMAGE
+} pdf_item_kind;
+
+typedef struct pdf_item {
+    int kind;
+    double x, y, w, h;
+    yamd_rgba color;
+    char *text;
+    size_t text_len;
+    unsigned style;
+    double size;
+    double baseline;
+    int image; /* index into ctx->image_list */
+    size_t src_start, src_end;
+} pdf_item;
+
+typedef struct pdf_flow {
+    double top;
+    double h;
+    int break_before;
+} pdf_flow;
+
+typedef struct pdf_heading {
+    char *slug;
+    char *text;
+    int level;
+    double top; /* -1 when no box was laid out for it */
+} pdf_heading;
+
+typedef struct pdf_link {
+    size_t start, end;
+    const char *url;
+} pdf_link;
+
+typedef struct pdf_page {
+    yamd_md_buf content;
+    yamd_md_buf annots;
+    int obj_page;
+    int obj_content;
+} pdf_page;
+
+typedef struct pdf_ctx {
+    const yamd_pdf_options *opt;
+    const yamd_font_chain *fonts;
+    yamd_image_cache *images;
+    yamd_md_document *md;
+    yamd_box *column;
+    yamd_theme theme;
+    pdf_doc doc;
+    double page_w, page_h;
+    double margin[4]; /* top, right, bottom, left */
+    double content_w, content_h;
+    double content_left, content_top;
+    double body_size;
+    pdf_item *items;
+    int item_count, item_cap;
+    pdf_flow *flow;
+    int flow_count, flow_cap;
+    pdf_font *font_list;
+    int font_count, font_cap;
+    pdf_image *image_list;
+    int image_count, image_cap;
+    pdf_heading *headings;
+    int heading_count, heading_cap;
+    int heading_box_index;
+    int h1_line_seen;
+    pdf_link *links;
+    int link_count, link_cap;
+    double *breaks;
+    int page_count, break_cap;
+    pdf_page *pages;
+    int obj_catalog, obj_pages, obj_info, obj_resources;
+    int outline_root;
+    int outline_count;
+    int (*cancelled)(void *user);
+    void *cancel_user;
+    char *err;
+    size_t err_cap;
+} pdf_ctx;
+
+static int pdf_is_cancelled(pdf_ctx *ctx) {
+    return ctx->cancelled && ctx->cancelled(ctx->cancel_user);
+}
+
+static void pdf_ctx_free(pdf_ctx *ctx) {
+    int i, j;
+    if (!ctx) return;
+    if (ctx->column) yamd_box_free(ctx->column);
+    if (ctx->md) yamd_md_free(ctx->md);
+    for (i = 0; i < ctx->item_count; i++) free(ctx->items[i].text);
+    free(ctx->items);
+    free(ctx->flow);
+    for (i = 0; i < ctx->font_count; i++) free(ctx->font_list[i].maps);
+    free(ctx->font_list);
+    for (i = 0; i < ctx->image_count; i++) {
+        free(ctx->image_list[i].url);
+        free(ctx->image_list[i].rgb);
+    }
+    free(ctx->image_list);
+    for (i = 0; i < ctx->heading_count; i++) {
+        free(ctx->headings[i].slug);
+        free(ctx->headings[i].text);
+    }
+    free(ctx->headings);
+    free(ctx->links);
+    free(ctx->breaks);
+    if (ctx->pages) {
+        for (i = 0; i < ctx->page_count; i++) {
+            yamd_md_buf_free(&ctx->pages[i].content);
+            yamd_md_buf_free(&ctx->pages[i].annots);
+        }
+        free(ctx->pages);
+    }
+    for (j = 0; j < ctx->doc.count; j++) free(ctx->doc.objs[j].data);
+    free(ctx->doc.objs);
+}
+
+/* --------------------------------------------------------------------------
+ * Colours
+ * -------------------------------------------------------------------------- */
+
+static yamd_rgba pdf_blend_over(yamd_rgba fg, yamd_rgba bg) {
+    yamd_rgba out;
+    if (fg.a == 255 || fg.a == 0) return fg;
+    out.r = (unsigned char)((fg.r * fg.a + bg.r * (255 - fg.a)) / 255);
+    out.g = (unsigned char)((fg.g * fg.a + bg.g * (255 - fg.a)) / 255);
+    out.b = (unsigned char)((fg.b * fg.a + bg.b * (255 - fg.a)) / 255);
+    out.a = 255;
+    return out;
+}
+
+static yamd_rgba pdf_color(const pdf_ctx *ctx, yamd_rgba c) {
+    yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_BACKGROUND);
+    return pdf_blend_over(c, bg);
+}
+
+/* --------------------------------------------------------------------------
+ * Headings: plain text, slugs, document order
+ * -------------------------------------------------------------------------- */
+
+static void pdf_heading_text(const yamd_md_node *node, yamd_md_buf *out) {
+    const yamd_md_node *child;
+    if (node->type == YAMD_MD_TEXT || node->type == YAMD_MD_CODE) {
+        if (node->literal && node->literal_len)
+            (void)pdf_append(out, node->literal, node->literal_len);
+        return;
+    }
+    if (node->type == YAMD_MD_SOFTBREAK || node->type == YAMD_MD_LINEBREAK) {
+        (void)pdf_puts(out, " ");
+        return;
+    }
+    if (node->type == YAMD_MD_FOOTNOTE_REF) return;
+    for (child = node->first_child; child; child = child->next)
+        pdf_heading_text(child, out);
+}
+
+static void pdf_anchor_base(const yamd_md_node *heading, yamd_md_buf *slug) {
+    yamd_md_buf plain;
+    size_t i;
+    yamd_md_buf_init(&plain);
+    pdf_heading_text(heading, &plain);
+    for (i = 0; i < plain.len; i++) {
+        unsigned char c = (unsigned char)plain.data[i];
+        if (c >= 0x80) {
+            (void)pdf_append(slug, &c, 1);
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            (void)pdf_append(slug, &c, 1);
+        } else if (c >= 'A' && c <= 'Z') {
+            char l = (char)(c + ('a' - 'A'));
+            (void)pdf_append(slug, &l, 1);
+        } else if (c == ' ' || c == '\t' || c == '-') {
+            if (slug->len > 0 && slug->data[slug->len - 1] != '-')
+                (void)pdf_append(slug, "-", 1);
+        }
+    }
+    while (slug->len > 0 && slug->data[slug->len - 1] == '-') slug->len--;
+    if (slug->len == 0) (void)pdf_puts(slug, "section");
+    yamd_md_buf_free(&plain);
+}
+
+static int pdf_heading_add(pdf_ctx *ctx, const yamd_md_node *node) {
+    yamd_md_buf slug, plain;
+    char *slug_copy = NULL, *text_copy = NULL;
+    int suffix = 0, i;
+
+    if (ctx->heading_count == ctx->heading_cap) {
+        int next = ctx->heading_cap ? ctx->heading_cap * 2 : 16;
+        pdf_heading *grown =
+            (pdf_heading *)realloc(ctx->headings, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->headings = grown;
+        ctx->heading_cap = next;
+    }
+    yamd_md_buf_init(&plain);
+    yamd_md_buf_init(&slug);
+    pdf_heading_text(node, &plain);
+    pdf_anchor_base(node, &slug);
+    text_copy = pdf_strdup(plain.data ? plain.data : "", plain.len);
+    yamd_md_buf_free(&plain);
+    if (!text_copy) {
+        yamd_md_buf_free(&slug);
+        return 0;
+    }
+    for (;;) {
+        char num[24];
+        size_t start = slug.len;
+        int collide = 0;
+        if (suffix > 0) {
+            int n = snprintf(num, sizeof num, "-%d", suffix);
+            if (n > 0) (void)pdf_append(&slug, num, (size_t)n);
+        }
+        slug_copy = pdf_strdup(slug.data ? slug.data : "", slug.len);
+        if (!slug_copy) {
+            yamd_md_buf_free(&slug);
+            free(text_copy);
+            return 0;
+        }
+        for (i = 0; i < ctx->heading_count; i++) {
+            if (strcmp(ctx->headings[i].slug, slug_copy) == 0) {
+                collide = 1;
+                break;
+            }
+        }
+        if (!collide) break;
+        free(slug_copy);
+        slug_copy = NULL;
+        slug.len = start;
+        suffix++;
+    }
+    yamd_md_buf_free(&slug);
+    ctx->headings[ctx->heading_count].slug = slug_copy;
+    ctx->headings[ctx->heading_count].text = text_copy;
+    ctx->headings[ctx->heading_count].level = node->level;
+    ctx->headings[ctx->heading_count].top = -1.0;
+    ctx->heading_count++;
+    return 1;
+}
+
+static int pdf_collect_headings(pdf_ctx *ctx, const yamd_md_node *node) {
+    const yamd_md_node *child;
+    for (child = node->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_HEADING) {
+            if (!pdf_heading_add(ctx, child)) return 0;
+        } else if (child->type == YAMD_MD_BLOCK_QUOTE || child->type == YAMD_MD_LIST ||
+                   child->type == YAMD_MD_ITEM) {
+            if (!pdf_collect_headings(ctx, child)) return 0;
+        }
+    }
+    return 1;
+}
+
+static const pdf_heading *pdf_find_heading(const pdf_ctx *ctx, const char *slug) {
+    int i;
+    for (i = 0; i < ctx->heading_count; i++) {
+        if (ctx->headings[i].top >= 0.0 && strcmp(ctx->headings[i].slug, slug) == 0)
+            return &ctx->headings[i];
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------
+ * Links from the Markdown tree
+ * -------------------------------------------------------------------------- */
+
+static int pdf_collect_links(pdf_ctx *ctx, const yamd_md_node *node) {
+    const yamd_md_node *child;
+    if (node->type == YAMD_MD_LINK && node->url) {
+        if (ctx->link_count == ctx->link_cap) {
+            int next = ctx->link_cap ? ctx->link_cap * 2 : 16;
+            pdf_link *grown = (pdf_link *)realloc(ctx->links, (size_t)next * sizeof *grown);
+            if (!grown) return 0;
+            ctx->links = grown;
+            ctx->link_cap = next;
+        }
+        ctx->links[ctx->link_count].start = node->start;
+        ctx->links[ctx->link_count].end = node->end;
+        ctx->links[ctx->link_count].url = node->url;
+        ctx->link_count++;
+    }
+    for (child = node->first_child; child; child = child->next) {
+        if (!pdf_collect_links(ctx, child)) return 0;
+    }
+    return 1;
+}
+
+static const char *pdf_run_link(const pdf_ctx *ctx, size_t start, size_t end) {
+    int i;
+    if (start == 0 && end == 0) return NULL;
+    for (i = 0; i < ctx->link_count; i++) {
+        if (end > ctx->links[i].start && start < ctx->links[i].end) return ctx->links[i].url;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------
+ * Flattening the box tree into ordered items
+ * -------------------------------------------------------------------------- */
+
+static int pdf_add_fill(pdf_ctx *ctx, double x, double y, double w, double h, yamd_rgba color) {
+    pdf_item *it;
+    if (!(w > 0.0) || !(h > 0.0) || color.a == 0) return 1;
+    if (ctx->item_count == ctx->item_cap) {
+        int next = ctx->item_cap ? ctx->item_cap * 2 : 256;
+        pdf_item *grown = (pdf_item *)realloc(ctx->items, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->items = grown;
+        ctx->item_cap = next;
+    }
+    it = &ctx->items[ctx->item_count++];
+    memset(it, 0, sizeof *it);
+    it->kind = PDF_ITEM_FILL;
+    it->x = x;
+    it->y = y;
+    it->w = w;
+    it->h = h;
+    it->color = pdf_color(ctx, color);
+    it->image = -1;
+    return 1;
+}
+
+static int pdf_add_run(pdf_ctx *ctx, double x, double y, double w, double h, const char *text,
+                       size_t text_len, unsigned style, double size, double baseline,
+                       yamd_rgba color, size_t src_start, size_t src_end) {
+    pdf_item *it;
+    char *copy;
+    if (!text || text_len == 0) return 1;
+    if (ctx->item_count == ctx->item_cap) {
+        int next = ctx->item_cap ? ctx->item_cap * 2 : 256;
+        pdf_item *grown = (pdf_item *)realloc(ctx->items, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->items = grown;
+        ctx->item_cap = next;
+    }
+    copy = pdf_strdup(text, text_len);
+    if (!copy) return 0;
+    it = &ctx->items[ctx->item_count++];
+    memset(it, 0, sizeof *it);
+    it->kind = PDF_ITEM_RUN;
+    it->x = x;
+    it->y = y;
+    it->w = w;
+    it->h = h;
+    it->color = pdf_color(ctx, color);
+    it->text = copy;
+    it->text_len = text_len;
+    it->style = style;
+    it->size = size;
+    it->baseline = baseline;
+    it->image = -1;
+    it->src_start = src_start;
+    it->src_end = src_end;
+    return 1;
+}
+
+static int pdf_image_index(pdf_ctx *ctx, const char *url) {
+    const unsigned char *rgba = NULL;
+    int width = 0, height = 0, i, x, y;
+    pdf_image *img;
+    yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_BACKGROUND);
+
+    if (!url || !url[0]) return -1;
+    for (i = 0; i < ctx->image_count; i++) {
+        if (strcmp(ctx->image_list[i].url, url) == 0) return i;
+    }
+    if (ctx->image_count == ctx->image_cap) {
+        int next = ctx->image_cap ? ctx->image_cap * 2 : 8;
+        pdf_image *grown = (pdf_image *)realloc(ctx->image_list, (size_t)next * sizeof *grown);
+        if (!grown) return -1;
+        ctx->image_list = grown;
+        ctx->image_cap = next;
+    }
+    img = &ctx->image_list[ctx->image_count];
+    memset(img, 0, sizeof *img);
+    img->url = pdf_strdup0(url);
+    if (!img->url) return -1;
+    if (ctx->images &&
+        yamd_image_cache_pixels(ctx->images, url, strlen(url), &rgba, &width, &height) == 0 &&
+        rgba && width > 0 && height > 0) {
+        size_t count = (size_t)width * (size_t)height;
+        img->rgb = (unsigned char *)malloc(count * 3);
+        if (img->rgb) {
+            for (y = 0; y < height; y++) {
+                for (x = 0; x < width; x++) {
+                    const unsigned char *px = rgba + ((size_t)y * (size_t)width + (size_t)x) * 4;
+                    unsigned char *out = img->rgb + ((size_t)y * (size_t)width + (size_t)x) * 3;
+                    unsigned a = px[3];
+                    out[0] = (unsigned char)((px[0] * a + bg.r * (255 - a)) / 255);
+                    out[1] = (unsigned char)((px[1] * a + bg.g * (255 - a)) / 255);
+                    out[2] = (unsigned char)((px[2] * a + bg.b * (255 - a)) / 255);
+                }
+            }
+            img->width = width;
+            img->height = height;
+            img->res_no = ctx->image_count + 1;
+        }
+    }
+    ctx->image_count++;
+    return ctx->image_count - 1;
+}
+
+static int pdf_add_image(pdf_ctx *ctx, const yamd_box *box, double ax, double ay,
+                         yamd_theme_place inner) {
+    int idx = pdf_image_index(ctx, box->text);
+    if (idx >= 0 && ctx->image_list[idx].rgb) {
+        pdf_item *it;
+        if (ctx->item_count == ctx->item_cap) {
+            int next = ctx->item_cap ? ctx->item_cap * 2 : 256;
+            pdf_item *grown = (pdf_item *)realloc(ctx->items, (size_t)next * sizeof *grown);
+            if (!grown) return 0;
+            ctx->items = grown;
+            ctx->item_cap = next;
+        }
+        it = &ctx->items[ctx->item_count++];
+        memset(it, 0, sizeof *it);
+        it->kind = PDF_ITEM_IMAGE;
+        it->x = ax;
+        it->y = ay;
+        it->w = box->w;
+        it->h = box->h;
+        it->image = idx;
+        return 1;
+    }
+    if (box->alt && box->alt[0]) {
+        double size = box->size > 0.0 ? box->size : 16.0;
+        yamd_rgba ink = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT_MUTED);
+        return pdf_add_run(ctx, ax + 6.0, ay + (box->h - size) / 2.0, box->w - 12.0, size,
+                           box->alt, strlen(box->alt), 0, size, size * 0.8, ink, 0, 0);
+    }
+    (void)inner;
+    return 1;
+}
+
+static int pdf_add_flow(pdf_ctx *ctx, double top, double h, int break_before) {
+    if (ctx->flow_count == ctx->flow_cap) {
+        int next = ctx->flow_cap ? ctx->flow_cap * 2 : 128;
+        pdf_flow *grown = (pdf_flow *)realloc(ctx->flow, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->flow = grown;
+        ctx->flow_cap = next;
+    }
+    ctx->flow[ctx->flow_count].top = top;
+    ctx->flow[ctx->flow_count].h = h;
+    ctx->flow[ctx->flow_count].break_before = break_before;
+    ctx->flow_count++;
+    return 1;
+}
+
+static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, double avail,
+                       yamd_theme_place place) {
+    switch (box->role) {
+    case YAMD_BOX_ROLE_CODE:
+    case YAMD_BOX_ROLE_TABLE_HEAD: {
+        yamd_rgba bg = yamd_theme_background(&ctx->theme, box, place);
+        return pdf_add_fill(ctx, ax, ay, avail - ax, box->h, bg);
+    }
+    case YAMD_BOX_ROLE_QUOTE: {
+        yamd_rgba bar = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BAR);
+        return pdf_add_fill(ctx, ax, ay, 4.0, box->h, bar);
+    }
+    case YAMD_BOX_ROLE_RULE: {
+        yamd_rgba rule = yamd_theme_color(&ctx->theme, YAMD_THEME_RULE);
+        return pdf_add_fill(ctx, ax, ay, box->w, box->h, rule);
+    }
+    case YAMD_BOX_ROLE_TABLE_CELL: {
+        yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TABLE_BORDER);
+        if (!pdf_add_fill(ctx, ax + box->w - 1.0, ay, 1.0, box->h, border)) return 0;
+        return pdf_add_fill(ctx, ax, ay + box->h - 1.0, box->w, 1.0, border);
+    }
+    default:
+        return 1;
+    }
+}
+
+static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
+                    yamd_theme_place place, double avail, int h1_flag) {
+    const yamd_box *child;
+    double ax = ox + box->x;
+    double ay = oy + box->y;
+    yamd_theme_place inner = yamd_theme_place_child(place, box);
+    int child_h1 = h1_flag;
+
+    if (box->type == YAMD_BOX_BLOCK && box->role == YAMD_BOX_ROLE_HEADING) {
+        int idx = ctx->heading_box_index++;
+        int level = 1;
+        if (idx < ctx->heading_count) {
+            level = ctx->headings[idx].level;
+            ctx->headings[idx].top = ay;
+        } else if (box->first_child && box->first_child->first_child &&
+                   box->first_child->first_child->size >= ctx->body_size * 1.75) {
+            level = 1;
+        } else {
+            level = 2;
+        }
+        child_h1 = (level == 1);
+        if (child_h1) ctx->h1_line_seen = 0;
+    }
+    if (box->type == YAMD_BOX_LINE) {
+        if (!pdf_add_flow(ctx, ay, box->h, child_h1 && !ctx->h1_line_seen)) return 0;
+        if (child_h1) ctx->h1_line_seen = 1;
+    } else if (box->type == YAMD_BOX_RULE) {
+        if (!pdf_add_flow(ctx, ay, box->h, 0)) return 0;
+    }
+
+    if (!pdf_surface(ctx, box, ax, ay, avail, place)) return 0;
+
+    if (box->type == YAMD_BOX_RUN) {
+        yamd_rgba bg = yamd_theme_background(&ctx->theme, box, inner);
+        yamd_rgba ink = yamd_theme_foreground(&ctx->theme, box, inner);
+        double size = box->size > 0.0 ? box->size : box->h;
+        double baseline = ay + box->baseline;
+        if (bg.a != 0) {
+            if (!pdf_add_fill(ctx, ax, ay, box->w, box->h, bg)) return 0;
+        }
+        if (box->text && box->text[0]) {
+            if (!pdf_add_run(ctx, ax, ay, box->w, box->h, box->text, strlen(box->text),
+                             box->style, size, box->baseline, ink, box->src_start,
+                             box->src_end))
+                return 0;
+        }
+        if (box->style & YAMD_FONT_STRIKE) {
+            if (!pdf_add_fill(ctx, ax, baseline - size * 0.30, box->w, 1.0, ink)) return 0;
+        }
+        if (box->style & YAMD_FONT_LINK) {
+            if (!pdf_add_fill(ctx, ax, baseline + 1.0, box->w, 1.0, ink)) return 0;
+        }
+    } else if (box->type == YAMD_BOX_IMAGE) {
+        if (!pdf_add_image(ctx, box, ax, ay, inner)) return 0;
+    } else if (box->type == YAMD_BOX_CHECKBOX) {
+        double size = box->w < box->h ? box->w : box->h;
+        if (size > 4.0) {
+            double pad = size * 0.12;
+            double x = ax + pad, y = ay + pad, s = size - 2.0 * pad;
+            yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT_MUTED);
+            if (!pdf_add_fill(ctx, x, y, s, 1.0, border)) return 0;
+            if (!pdf_add_fill(ctx, x, y + s - 1.0, s, 1.0, border)) return 0;
+            if (!pdf_add_fill(ctx, x, y, 1.0, s, border)) return 0;
+            if (!pdf_add_fill(ctx, x + s - 1.0, y, 1.0, s, border)) return 0;
+            if (box->checked) {
+                yamd_rgba mark = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT);
+                double in = s * 0.5;
+                if (!pdf_add_fill(ctx, x + (s - in) / 2.0, y + (s - in) / 2.0, in, in, mark))
+                    return 0;
+            }
+        }
+    }
+
+    for (child = box->first_child; child; child = child->next) {
+        if (!pdf_walk(ctx, child, ax, ay, inner, avail - box->x, child_h1)) return 0;
+    }
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+ * Pagination
+ * -------------------------------------------------------------------------- */
+
+static int pdf_add_break(pdf_ctx *ctx, double top) {
+    if (ctx->page_count == ctx->break_cap) {
+        int next = ctx->break_cap ? ctx->break_cap * 2 : 32;
+        double *grown = (double *)realloc(ctx->breaks, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->breaks = grown;
+        ctx->break_cap = next;
+    }
+    ctx->breaks[ctx->page_count++] = top;
+    return 1;
+}
+
+static int pdf_paginate(pdf_ctx *ctx) {
+    int i, page_has_content = 0;
+
+    ctx->break_cap = 32;
+    ctx->breaks = (double *)malloc((size_t)ctx->break_cap * sizeof *ctx->breaks);
+    if (!ctx->breaks) return 0;
+    ctx->page_count = 1;
+    ctx->breaks[0] = 0.0;
+    for (i = 0; i < ctx->flow_count; i++) {
+        const pdf_flow *f = &ctx->flow[i];
+        double top;
+        if (f->break_before && ctx->opt->page_break_before_h1 && page_has_content) {
+            if (!pdf_add_break(ctx, f->top)) return 0;
+            page_has_content = 0;
+        }
+        top = f->top - ctx->breaks[ctx->page_count - 1];
+        if (page_has_content && top + f->h > ctx->content_h + 0.01) {
+            if (!pdf_add_break(ctx, f->top)) return 0;
+            page_has_content = 0;
+            top = f->top - ctx->breaks[ctx->page_count - 1];
+        }
+        (void)top;
+        page_has_content = 1;
+        if (ctx->page_count > 100000) return 0;
+    }
+    return 1;
+}
+
+static int pdf_page_for(const pdf_ctx *ctx, double y) {
+    int p = 0;
+    while (p + 1 < ctx->page_count && y >= ctx->breaks[p + 1] - 1e-9) p++;
+    return p;
+}
+
+static double pdf_local_top(const pdf_ctx *ctx, int page, double y) {
+    return ctx->content_top + (y - ctx->breaks[page]);
+}
+
+/* --------------------------------------------------------------------------
+ * Fonts and images used by the content
+ * -------------------------------------------------------------------------- */
+
+static int pdf_font_get(pdf_ctx *ctx, const yamd_face *face) {
+    int i;
+    for (i = 0; i < ctx->font_count; i++) {
+        if (ctx->font_list[i].face == face) return i;
+    }
+    if (ctx->font_count == ctx->font_cap) {
+        int next = ctx->font_cap ? ctx->font_cap * 2 : 8;
+        pdf_font *grown = (pdf_font *)realloc(ctx->font_list, (size_t)next * sizeof *grown);
+        if (!grown) return -1;
+        ctx->font_list = grown;
+        ctx->font_cap = next;
+    }
+    memset(&ctx->font_list[ctx->font_count], 0, sizeof ctx->font_list[ctx->font_count]);
+    ctx->font_list[ctx->font_count].face = face;
+    ctx->font_list[ctx->font_count].res_no = ctx->font_count + 1;
+    ctx->font_count++;
+    return ctx->font_count - 1;
+}
+
+static int pdf_font_note(pdf_font *font, uint32_t gid, uint32_t cp, int width) {
+    int i;
+    for (i = 0; i < font->map_count; i++) {
+        if (font->maps[i].gid == gid) return 1;
+    }
+    if (font->map_count == font->map_cap) {
+        int next = font->map_cap ? font->map_cap * 2 : 32;
+        pdf_map *grown = (pdf_map *)realloc(font->maps, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        font->maps = grown;
+        font->map_cap = next;
+    }
+    font->maps[font->map_count].gid = gid;
+    font->maps[font->map_count].cp = cp;
+    font->maps[font->map_count].width = width;
+    font->map_count++;
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+ * Page content emission
+ * -------------------------------------------------------------------------- */
+
+static int pdf_emit_fill_cmd(yamd_md_buf *b, double x, double y_top, double w, double h,
+                             yamd_rgba c, double page_h) {
+    double y = page_h - (y_top + h);
+    return pdf_printf(b, "%.3f %.3f %.3f rg %.2f %.2f %.2f %.2f re f\n", c.r / 255.0,
+                      c.g / 255.0, c.b / 255.0, x, y, w, h);
+}
+
+static void pdf_put_hex4(yamd_md_buf *b, unsigned v) {
+    static const char *hex = "0123456789ABCDEF";
+    char out[4];
+    out[0] = hex[(v >> 12) & 15u];
+    out[1] = hex[(v >> 8) & 15u];
+    out[2] = hex[(v >> 4) & 15u];
+    out[3] = hex[v & 15u];
+    (void)pdf_append(b, out, 4);
+}
+
+static void pdf_put_utf16(yamd_md_buf *b, uint32_t cp) {
+    if (cp <= 0xFFFFu) {
+        pdf_put_hex4(b, (unsigned)cp);
+    } else {
+        uint32_t v = cp - 0x10000u;
+        pdf_put_hex4(b, (unsigned)(0xD800u + (v >> 10)));
+        pdf_put_hex4(b, (unsigned)(0xDC00u + (v & 0x3FFu)));
+    }
+}
+
+static void pdf_text_string(yamd_md_buf *out, const char *s) {
+    size_t i, len;
+    int ascii = 1;
+    if (!s) s = "";
+    len = strlen(s);
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c > 0x7E) {
+            ascii = 0;
+            break;
+        }
+    }
+    if (ascii) {
+        (void)pdf_puts(out, "(");
+        for (i = 0; i < len; i++) {
+            char c = s[i];
+            if (c == '(' || c == ')' || c == '\\') (void)pdf_append(out, "\\", 1);
+            (void)pdf_append(out, &c, 1);
+        }
+        (void)pdf_puts(out, ")");
+    } else {
+        size_t at = 0;
+        (void)pdf_puts(out, "<FEFF");
+        while (at < len) {
+            uint32_t cp = 0;
+            int n = yamd_utf8_decode(s, len, at, &cp);
+            if (n <= 0) {
+                cp = (unsigned char)s[at];
+                n = 1;
+            }
+            pdf_put_utf16(out, cp);
+            at += (size_t)n;
+        }
+        (void)pdf_puts(out, ">");
+    }
+}
+
+static int pdf_uri_safe(const char *url) {
+    size_t i = 0;
+    char scheme[32];
+    size_t slen = 0;
+    while (url[i] && (unsigned char)url[i] <= 0x20) i++;
+    while (url[i] && url[i] != ':' && url[i] != '/' && url[i] != '?' && url[i] != '#' &&
+           slen + 1 < sizeof scheme) {
+        scheme[slen++] = url[i++];
+    }
+    scheme[slen] = '\0';
+    if (url[i] != ':') return 1;
+    if (pdf_ascii_ieq(scheme, "javascript")) return 0;
+    if (pdf_ascii_ieq(scheme, "vbscript")) return 0;
+    if (pdf_ascii_ieq(scheme, "data")) return 0;
+    return 1;
+}
+
+static void pdf_uri_string(yamd_md_buf *out, const char *s) {
+    static const char *hex = "0123456789ABCDEF";
+    size_t i;
+    (void)pdf_puts(out, "(");
+    for (i = 0; s && s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '(' || c == ')' || c == '\\') {
+            char esc[2];
+            esc[0] = '\\';
+            esc[1] = (char)c;
+            (void)pdf_append(out, esc, 2);
+        } else if (c > 0x20 && c < 0x7F) {
+            (void)pdf_append(out, &c, 1);
+        } else {
+            char pct[3];
+            pct[0] = '%';
+            pct[1] = hex[(c >> 4) & 15u];
+            pct[2] = hex[c & 15u];
+            (void)pdf_append(out, pct, 3);
+        }
+    }
+    (void)pdf_puts(out, ")");
+}
+
+static int pdf_emit_text_op(pdf_ctx *ctx, yamd_md_buf *b, int font_idx, double size,
+                            yamd_rgba color, double x, double y_pdf, yamd_md_buf *seg,
+                            int embedded) {
+    const pdf_font *font = &ctx->font_list[font_idx];
+    if (!pdf_printf(b, "BT /F%d %.2f Tf %.3f %.3f %.3f rg 1 0 0 1 %.2f %.2f Tm ",
+                    font->res_no, size, color.r / 255.0, color.g / 255.0, color.b / 255.0, x,
+                    y_pdf))
+        return 0;
+    if (embedded) {
+        if (!pdf_puts(b, "<") || !pdf_append(b, seg->data ? seg->data : "", seg->len) ||
+            !pdf_puts(b, ">"))
+            return 0;
+    } else {
+        if (!pdf_puts(b, "(") || !pdf_append(b, seg->data ? seg->data : "", seg->len) ||
+            !pdf_puts(b, ")"))
+            return 0;
+    }
+    return pdf_puts(b, " Tj ET\n");
+}
+
+static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double x,
+                        double baseline_top) {
+    size_t at = 0;
+    double pen = x;
+    int cur_font = -1, cur_emb = 0;
+    double seg_x = x;
+    yamd_md_buf seg;
+    double y_pdf = ctx->page_h - baseline_top;
+
+    yamd_md_buf_init(&seg);
+    while (at < it->text_len) {
+        uint32_t cp = 0;
+        int n = yamd_utf8_decode(it->text, it->text_len, at, &cp);
+        const yamd_face *face = NULL;
+        uint32_t gid = 0;
+        int font_idx = -1, emb = 0;
+        if (n <= 0) {
+            cp = (unsigned char)it->text[at];
+            n = 1;
+        }
+        if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face &&
+            yamd_face_bytes_len(face) > 0 && yamd_face_has_outlines(face)) {
+            font_idx = pdf_font_get(ctx, face);
+            if (font_idx < 0) {
+                yamd_md_buf_free(&seg);
+                return 0;
+            }
+            emb = 1;
+            {
+                int upem = yamd_face_units_per_em(face);
+                int width = upem > 0 ? (int)((long long)yamd_face_advance(face, gid) * 1000 /
+                                             upem)
+                                     : 500;
+                if (width < 0) width = 0;
+                if (!pdf_font_note(&ctx->font_list[font_idx], gid, cp, width)) {
+                    yamd_md_buf_free(&seg);
+                    return 0;
+                }
+            }
+        } else {
+            font_idx = pdf_font_get(ctx, NULL);
+            if (font_idx < 0) {
+                yamd_md_buf_free(&seg);
+                return 0;
+            }
+            emb = 0;
+        }
+        if (font_idx != cur_font) {
+            if (cur_font >= 0 && seg.len > 0) {
+                if (!pdf_emit_text_op(ctx, b, cur_font, it->size, it->color, seg_x, y_pdf, &seg,
+                                      cur_emb)) {
+                    yamd_md_buf_free(&seg);
+                    return 0;
+                }
+            }
+            seg.len = 0;
+            cur_font = font_idx;
+            cur_emb = emb;
+            seg_x = pen;
+        }
+        if (emb) {
+            pdf_put_hex4(&seg, (unsigned)(gid & 0xFFFFu));
+        } else {
+            unsigned char byte = cp < 256u ? (unsigned char)cp : (unsigned char)'?';
+            if (byte == '(' || byte == ')' || byte == '\\') (void)pdf_append(&seg, "\\", 1);
+            (void)pdf_append(&seg, &byte, 1);
+        }
+        pen += yamd_font_char_advance(ctx->fonts, cp, it->style, it->size);
+        at += (size_t)n;
+    }
+    if (cur_font >= 0 && seg.len > 0) {
+        if (!pdf_emit_text_op(ctx, b, cur_font, it->size, it->color, seg_x, y_pdf, &seg,
+                              cur_emb)) {
+            yamd_md_buf_free(&seg);
+            return 0;
+        }
+    }
+    yamd_md_buf_free(&seg);
+    return 1;
+}
+
+static int pdf_add_uri_annot(pdf_ctx *ctx, int page, double x0, double y0, double x1, double y1,
+                             const char *url) {
+    yamd_md_buf *a = &ctx->pages[page].annots;
+    if (!pdf_printf(a, "<< /Type /Annot /Subtype /Link /Rect [%.2f %.2f %.2f %.2f] "
+                       "/Border [0 0 0] /A << /S /URI /URI ",
+                    x0, y0, x1, y1))
+        return 0;
+    pdf_uri_string(a, url);
+    return pdf_puts(a, " >> >>\n");
+}
+
+static int pdf_add_dest_annot(pdf_ctx *ctx, int page, double x0, double y0, double x1, double y1,
+                              int dest_page, double dest_y_pdf) {
+    yamd_md_buf *a = &ctx->pages[page].annots;
+    return pdf_printf(a,
+                      "<< /Type /Annot /Subtype /Link /Rect [%.2f %.2f %.2f %.2f] "
+                      "/Border [0 0 0] /Dest [%d 0 R /XYZ %.2f %.2f null] >>\n",
+                      x0, y0, x1, y1, ctx->pages[dest_page].obj_page, ctx->content_left,
+                      dest_y_pdf);
+}
+
+static int pdf_emit_annotations(pdf_ctx *ctx) {
+    int i;
+    for (i = 0; i < ctx->item_count; i++) {
+        const pdf_item *it = &ctx->items[i];
+        const char *url;
+        int page;
+        double local_top, x0, y0, x1, y1;
+        if (it->kind != PDF_ITEM_RUN || !(it->style & YAMD_FONT_LINK)) continue;
+        url = pdf_run_link(ctx, it->src_start, it->src_end);
+        if (!url || !url[0]) continue;
+        page = pdf_page_for(ctx, it->y);
+        local_top = pdf_local_top(ctx, page, it->y);
+        x0 = ctx->content_left + it->x;
+        x1 = x0 + it->w;
+        y1 = ctx->page_h - local_top;
+        y0 = y1 - it->h;
+        if (url[0] == '#') {
+            const pdf_heading *h = pdf_find_heading(ctx, url + 1);
+            int dp;
+            double dy;
+            if (!h) continue;
+            dp = pdf_page_for(ctx, h->top);
+            dy = ctx->page_h - pdf_local_top(ctx, dp, h->top);
+            if (!pdf_add_dest_annot(ctx, page, x0, y0, x1, y1, dp, dy)) return 0;
+        } else {
+            if (!pdf_uri_safe(url)) continue;
+            if (!pdf_add_uri_annot(ctx, page, x0, y0, x1, y1, url)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int pdf_emit_items(pdf_ctx *ctx) {
+    int i, p;
+    yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_BACKGROUND);
+    for (p = 0; p < ctx->page_count; p++) {
+        if (!pdf_emit_fill_cmd(&ctx->pages[p].content, 0.0, 0.0, ctx->page_w, ctx->page_h, bg,
+                               ctx->page_h))
+            return 0;
+    }
+    for (i = 0; i < ctx->item_count; i++) {
+        const pdf_item *it = &ctx->items[i];
+        if (it->kind == PDF_ITEM_FILL) {
+            for (p = 0; p < ctx->page_count; p++) {
+                double start = ctx->breaks[p];
+                double end = p + 1 < ctx->page_count ? ctx->breaks[p + 1] : 1e30;
+                double a = it->y > start ? it->y : start;
+                double b = it->y + it->h < end ? it->y + it->h : end;
+                if (b > a + 1e-6) {
+                    double top = ctx->content_top + (a - start);
+                    if (!pdf_emit_fill_cmd(&ctx->pages[p].content, ctx->content_left + it->x,
+                                           top, it->w, b - a, it->color, ctx->page_h))
+                        return 0;
+                }
+            }
+        } else if (it->kind == PDF_ITEM_RUN) {
+            p = pdf_page_for(ctx, it->y);
+            {
+                double top = pdf_local_top(ctx, p, it->y);
+                if (!pdf_emit_run(ctx, &ctx->pages[p].content, it, ctx->content_left + it->x,
+                                  top + it->baseline))
+                    return 0;
+            }
+        } else if (it->kind == PDF_ITEM_IMAGE) {
+            const pdf_image *img = &ctx->image_list[it->image];
+            double x, y;
+            p = pdf_page_for(ctx, it->y);
+            if (img->res_no <= 0) continue;
+            x = ctx->content_left + it->x;
+            y = ctx->page_h - (pdf_local_top(ctx, p, it->y) + it->h);
+            if (!pdf_printf(&ctx->pages[p].content,
+                            "q %.2f 0 0 %.2f %.2f %.2f cm /Im%d Do Q\n", it->w, it->h, x, y,
+                            img->res_no))
+                return 0;
+        }
+    }
+    return pdf_emit_annotations(ctx);
+}
+
+static void pdf_expand_template(const char *tpl, const char *title, int page, int pages,
+                                yamd_md_buf *out) {
+    size_t i = 0, len;
+    if (!tpl) return;
+    len = strlen(tpl);
+    while (i < len) {
+        if (strncmp(tpl + i, "{title}", 7) == 0) {
+            (void)pdf_puts(out, title ? title : "");
+            i += 7;
+        } else if (strncmp(tpl + i, "{page}", 6) == 0) {
+            (void)pdf_printf(out, "%d", page);
+            i += 6;
+        } else if (strncmp(tpl + i, "{pages}", 7) == 0) {
+            (void)pdf_printf(out, "%d", pages);
+            i += 7;
+        } else {
+            (void)pdf_append(out, tpl + i, 1);
+            i++;
+        }
+    }
+}
+
+static void pdf_put_literal_ascii(yamd_md_buf *out, const char *s) {
+    size_t i;
+    (void)pdf_puts(out, "(");
+    for (i = 0; s && s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '(' || c == ')' || c == '\\') (void)pdf_puts(out, "\\");
+        if (c < 0x20 || c > 0x7E)
+            c = '?';
+        (void)pdf_append(out, &c, 1);
+    }
+    (void)pdf_puts(out, ")");
+}
+
+static int pdf_emit_header_footer(pdf_ctx *ctx) {
+    int p, helv;
+    const char *title = ctx->opt->title && ctx->opt->title[0] ? ctx->opt->title : "Document";
+    if ((!ctx->opt->header || !ctx->opt->header[0]) &&
+        (!ctx->opt->footer || !ctx->opt->footer[0]))
+        return 1;
+    helv = pdf_font_get(ctx, NULL);
+    if (helv < 0) return 0;
+    for (p = 0; p < ctx->page_count; p++) {
+        yamd_md_buf text;
+        yamd_md_buf_init(&text);
+        if (ctx->opt->header && ctx->opt->header[0]) {
+            pdf_expand_template(ctx->opt->header, title, p + 1, ctx->page_count, &text);
+            if (text.len > 0) {
+                double baseline_top = ctx->margin[0] * 0.5 + 3.0;
+                double y = ctx->page_h - baseline_top;
+                yamd_md_buf seg;
+                yamd_md_buf_init(&seg);
+                pdf_put_literal_ascii(&seg, text.data ? text.data : "");
+                if (!pdf_printf(&ctx->pages[p].content,
+                                "BT /F%d 9.00 Tf 0.400 0.400 0.400 rg 1 0 0 1 %.2f %.2f Tm ",
+                                ctx->font_list[helv].res_no, ctx->content_left, y) ||
+                    !pdf_append(&ctx->pages[p].content, seg.data, seg.len) ||
+                    !pdf_puts(&ctx->pages[p].content, " Tj ET\n")) {
+                    yamd_md_buf_free(&seg);
+                    yamd_md_buf_free(&text);
+                    return 0;
+                }
+                yamd_md_buf_free(&seg);
+            }
+            text.len = 0;
+        }
+        if (ctx->opt->footer && ctx->opt->footer[0]) {
+            pdf_expand_template(ctx->opt->footer, title, p + 1, ctx->page_count, &text);
+            if (text.len > 0) {
+                double baseline_top = ctx->page_h - ctx->margin[2] * 0.5 + 3.0;
+                double y = ctx->page_h - baseline_top;
+                yamd_md_buf seg;
+                yamd_md_buf_init(&seg);
+                pdf_put_literal_ascii(&seg, text.data ? text.data : "");
+                if (!pdf_printf(&ctx->pages[p].content,
+                                "BT /F%d 9.00 Tf 0.400 0.400 0.400 rg 1 0 0 1 %.2f %.2f Tm ",
+                                ctx->font_list[helv].res_no, ctx->content_left, y) ||
+                    !pdf_append(&ctx->pages[p].content, seg.data, seg.len) ||
+                    !pdf_puts(&ctx->pages[p].content, " Tj ET\n")) {
+                    yamd_md_buf_free(&seg);
+                    yamd_md_buf_free(&text);
+                    return 0;
+                }
+                yamd_md_buf_free(&seg);
+            }
+        }
+        yamd_md_buf_free(&text);
+    }
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+ * Writing PDF objects
+ * -------------------------------------------------------------------------- */
+
+static int pdf_write_stream(pdf_doc *doc, int id, const void *data, size_t len,
+                            const char *extra_dict) {
+    yamd_md_buf b;
+    int ok;
+    yamd_md_buf_init(&b);
+    ok = pdf_printf(&b, "<< /Length %lu", (unsigned long)len);
+    if (ok && extra_dict && extra_dict[0]) ok = pdf_puts(&b, extra_dict);
+    if (ok) ok = pdf_puts(&b, " >>\nstream\n");
+    if (ok && len) ok = pdf_append(&b, data, len);
+    if (ok) ok = pdf_puts(&b, "\nendstream");
+    if (!ok) {
+        yamd_md_buf_free(&b);
+        return 0;
+    }
+    return pdf_set_buf(doc, id, &b);
+}
+
+static int pdf_write_fonts(pdf_ctx *ctx) {
+    int i;
+    for (i = 0; i < ctx->font_count; i++) {
+        pdf_font *f = &ctx->font_list[i];
+        if (!f->face) {
+            f->obj_font = pdf_reserve(&ctx->doc);
+            if (!f->obj_font) return 0;
+            if (!pdf_set_str(&ctx->doc, f->obj_font,
+                             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                             "/Encoding /WinAnsiEncoding >>"))
+                return 0;
+        } else {
+            yamd_md_buf b;
+            const unsigned char *bytes = yamd_face_bytes(f->face);
+            size_t blen = yamd_face_bytes_len(f->face);
+            int upem = yamd_face_units_per_em(f->face);
+            int asc, desc, cap;
+            int j;
+
+            f->obj_font = pdf_reserve(&ctx->doc);
+            f->obj_cid = pdf_reserve(&ctx->doc);
+            f->obj_desc = pdf_reserve(&ctx->doc);
+            f->obj_file = pdf_reserve(&ctx->doc);
+            f->obj_tounicode = pdf_reserve(&ctx->doc);
+            if (!f->obj_font || !f->obj_cid || !f->obj_desc || !f->obj_file || !f->obj_tounicode)
+                return 0;
+            if (upem <= 0) upem = 1000;
+            asc = (int)((long long)yamd_face_ascent(f->face) * 1000 / upem);
+            desc = (int)((long long)yamd_face_descent(f->face) * 1000 / upem);
+            if (desc < 0) desc = -desc;
+            cap = asc > 0 ? asc : 700;
+
+            yamd_md_buf_init(&b);
+            if (!pdf_printf(&b,
+                            "<< /Type /Font /Subtype /Type0 /BaseFont /YamdFont%d "
+                            "/Encoding /Identity-H /DescendantFonts [%d 0 R] "
+                            "/ToUnicode %d 0 R >>",
+                            f->res_no, f->obj_cid, f->obj_tounicode)) {
+                yamd_md_buf_free(&b);
+                return 0;
+            }
+            if (!pdf_set_buf(&ctx->doc, f->obj_font, &b)) return 0;
+
+            yamd_md_buf_init(&b);
+            if (!pdf_printf(&b,
+                            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /YamdFont%d "
+                            "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) "
+                            "/Supplement 0 >> /FontDescriptor %d 0 R /DW 1000 /W [",
+                            f->res_no, f->obj_desc)) {
+                yamd_md_buf_free(&b);
+                return 0;
+            }
+            for (j = 0; j < f->map_count; j++) {
+                if (!pdf_printf(&b, "%lu [%d] ", (unsigned long)f->maps[j].gid,
+                                f->maps[j].width)) {
+                    yamd_md_buf_free(&b);
+                    return 0;
+                }
+            }
+            if (!pdf_puts(&b, "] /CIDToGIDMap /Identity >>")) {
+                yamd_md_buf_free(&b);
+                return 0;
+            }
+            if (!pdf_set_buf(&ctx->doc, f->obj_cid, &b)) return 0;
+
+            yamd_md_buf_init(&b);
+            if (!pdf_printf(&b,
+                            "<< /Type /FontDescriptor /FontName /YamdFont%d /Flags 4 "
+                            "/FontBBox [-1000 -1000 3000 3000] /ItalicAngle 0 /Ascent %d "
+                            "/Descent -%d /CapHeight %d /StemV 80 /FontFile2 %d 0 R >>",
+                            f->res_no, asc, desc, cap, f->obj_file)) {
+                yamd_md_buf_free(&b);
+                return 0;
+            }
+            if (!pdf_set_buf(&ctx->doc, f->obj_desc, &b)) return 0;
+
+            {
+                char extra[64];
+                snprintf(extra, sizeof extra, " /Length1 %lu", (unsigned long)blen);
+                if (!pdf_write_stream(&ctx->doc, f->obj_file, bytes, blen, extra)) return 0;
+            }
+
+            yamd_md_buf_init(&b);
+            if (!pdf_puts(&b,
+                          "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+                          "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> "
+                          "def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+                          "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n")) {
+                yamd_md_buf_free(&b);
+                return 0;
+            }
+            for (j = 0; j < f->map_count; j += 100) {
+                int end = j + 100 < f->map_count ? j + 100 : f->map_count;
+                int k;
+                if (!pdf_printf(&b, "%d beginbfchar\n", end - j)) {
+                    yamd_md_buf_free(&b);
+                    return 0;
+                }
+                for (k = j; k < end; k++) {
+                    if (!pdf_puts(&b, "<")) {
+                        yamd_md_buf_free(&b);
+                        return 0;
+                    }
+                    pdf_put_hex4(&b, (unsigned)(f->maps[k].gid & 0xFFFFu));
+                    if (!pdf_puts(&b, "> <")) {
+                        yamd_md_buf_free(&b);
+                        return 0;
+                    }
+                    pdf_put_utf16(&b, f->maps[k].cp);
+                    if (!pdf_puts(&b, ">\n")) {
+                        yamd_md_buf_free(&b);
+                        return 0;
+                    }
+                }
+                if (!pdf_puts(&b, "endbfchar\n")) {
+                    yamd_md_buf_free(&b);
+                    return 0;
+                }
+            }
+            if (!pdf_puts(&b,
+                          "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")) {
+                yamd_md_buf_free(&b);
+                return 0;
+            }
+            {
+                int tu = f->obj_tounicode;
+                if (!pdf_write_stream(&ctx->doc, tu, b.data, b.len, NULL)) {
+                    yamd_md_buf_free(&b);
+                    return 0;
+                }
+                yamd_md_buf_free(&b);
+            }
+        }
+    }
+    return 1;
+}
+
+static int pdf_write_images(pdf_ctx *ctx) {
+    int i;
+    for (i = 0; i < ctx->image_count; i++) {
+        pdf_image *img = &ctx->image_list[i];
+        int id;
+        char extra[160];
+        if (!img->rgb) continue;
+        id = pdf_reserve(&ctx->doc);
+        if (!id) return 0;
+        img->obj_id = id;
+        snprintf(extra, sizeof extra,
+                 " /Type /XObject /Subtype /Image /Width %d /Height %d "
+                 "/ColorSpace /DeviceRGB /BitsPerComponent 8",
+                 img->width, img->height);
+        if (!pdf_write_stream(&ctx->doc, id, img->rgb, (size_t)img->width * (size_t)img->height * 3,
+                              extra))
+            return 0;
+    }
+    return 1;
+}
+
+static int pdf_write_outlines(pdf_ctx *ctx) {
+    int i, count = 0, first = 0, last = 0;
+    int *ids;
+    int *index;
+    int res;
+    if (!ctx->opt->bookmarks) return 1;
+    for (i = 0; i < ctx->heading_count; i++) {
+        if (ctx->headings[i].top >= 0.0) count++;
+    }
+    if (count == 0) return 1;
+    ids = (int *)calloc((size_t)count, sizeof *ids);
+    index = (int *)calloc((size_t)count, sizeof *index);
+    if (!ids || !index) {
+        free(ids);
+        free(index);
+        return 0;
+    }
+    ctx->outline_root = pdf_reserve(&ctx->doc);
+    if (!ctx->outline_root) {
+        free(ids);
+        free(index);
+        return 0;
+    }
+    for (i = 0; i < count; i++) {
+        ids[i] = pdf_reserve(&ctx->doc);
+        if (!ids[i]) {
+            free(ids);
+            free(index);
+            return 0;
+        }
+    }
+    res = 0;
+    for (i = 0; i < ctx->heading_count; i++) {
+        if (ctx->headings[i].top < 0.0) continue;
+        index[res++] = i;
+    }
+    first = ids[0];
+    last = ids[count - 1];
+    {
+        yamd_md_buf b;
+        yamd_md_buf_init(&b);
+        if (!pdf_printf(&b, "<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count %d >>", first,
+                        last, count)) {
+            yamd_md_buf_free(&b);
+            free(ids);
+            free(index);
+            return 0;
+        }
+        if (!pdf_set_buf(&ctx->doc, ctx->outline_root, &b)) {
+            free(ids);
+            free(index);
+            return 0;
+        }
+    }
+    for (i = 0; i < count; i++) {
+        const pdf_heading *h = &ctx->headings[index[i]];
+        int page = pdf_page_for(ctx, h->top);
+        double y = ctx->page_h - pdf_local_top(ctx, page, h->top);
+        yamd_md_buf b;
+        yamd_md_buf_init(&b);
+        if (!pdf_puts(&b, "<< /Title ")) goto fail;
+        pdf_text_string(&b, h->text);
+        if (!pdf_printf(&b, " /Parent %d 0 R", ctx->outline_root)) goto fail;
+        if (i > 0 && !pdf_printf(&b, " /Prev %d 0 R", ids[i - 1])) goto fail;
+        if (i + 1 < count && !pdf_printf(&b, " /Next %d 0 R", ids[i + 1])) goto fail;
+        if (!pdf_printf(&b, " /Dest [%d 0 R /XYZ %.2f %.2f null] >>",
+                        ctx->pages[page].obj_page, ctx->content_left, y))
+            goto fail;
+        if (!pdf_set_buf(&ctx->doc, ids[i], &b)) goto fail;
+        continue;
+    fail:
+        yamd_md_buf_free(&b);
+        free(ids);
+        free(index);
+        return 0;
+    }
+    ctx->outline_count = count;
+    free(ids);
+    free(index);
+    return 1;
+}
+
+static int pdf_write_document(pdf_ctx *ctx) {
+    int i;
+    yamd_md_buf b;
+
+    if (!pdf_write_fonts(ctx)) return 0;
+    if (!pdf_write_images(ctx)) return 0;
+    if (!pdf_write_outlines(ctx)) return 0;
+
+    /* Resources: all fonts and images share one dictionary. */
+    yamd_md_buf_init(&b);
+    if (!pdf_puts(&b, "<< /ProcSet [/PDF /Text /ImageC] /Font << ")) goto fail;
+    for (i = 0; i < ctx->font_count; i++) {
+        if (!pdf_printf(&b, "/F%d %d 0 R ", ctx->font_list[i].res_no,
+                        ctx->font_list[i].obj_font))
+            goto fail;
+    }
+    if (!pdf_puts(&b, ">> /XObject << ")) goto fail;
+    for (i = 0; i < ctx->image_count; i++) {
+        if (ctx->image_list[i].rgb && ctx->image_list[i].res_no > 0) {
+            if (!pdf_printf(&b, "/Im%d %d 0 R ", ctx->image_list[i].res_no,
+                            ctx->image_list[i].obj_id))
+                goto fail;
+        }
+    }
+    if (!pdf_puts(&b, ">> >>")) goto fail;
+    if (!pdf_set_buf(&ctx->doc, ctx->obj_resources, &b)) goto fail;
+
+    /* Pages tree. */
+    yamd_md_buf_init(&b);
+    if (!pdf_puts(&b, "<< /Type /Pages /Kids [")) goto fail;
+    for (i = 0; i < ctx->page_count; i++) {
+        if (!pdf_printf(&b, "%d 0 R ", ctx->pages[i].obj_page)) goto fail;
+    }
+    if (!pdf_printf(&b, "] /Count %d /MediaBox [0 0 %.2f %.2f] >>", ctx->page_count,
+                    ctx->page_w, ctx->page_h))
+        goto fail;
+    if (!pdf_set_buf(&ctx->doc, ctx->obj_pages, &b)) goto fail;
+
+    /* Page objects and their content streams. */
+    for (i = 0; i < ctx->page_count; i++) {
+        pdf_page *pg = &ctx->pages[i];
+        if (!pdf_write_stream(&ctx->doc, pg->obj_content, pg->content.data, pg->content.len,
+                              NULL))
+            return 0;
+        yamd_md_buf_init(&b);
+        if (!pdf_printf(&b,
+                        "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] "
+                        "/Resources %d 0 R /Contents %d 0 R",
+                        ctx->obj_pages, ctx->page_w, ctx->page_h, ctx->obj_resources,
+                        pg->obj_content))
+            goto fail;
+        if (pg->annots.len > 0) {
+            if (!pdf_puts(&b, " /Annots [ ")) goto fail;
+            if (!pdf_append(&b, pg->annots.data, pg->annots.len)) goto fail;
+            if (!pdf_puts(&b, "]")) goto fail;
+        }
+        if (!pdf_puts(&b, " >>")) goto fail;
+        if (!pdf_set_buf(&ctx->doc, pg->obj_page, &b)) goto fail;
+    }
+
+    /* Catalog. */
+    yamd_md_buf_init(&b);
+    if (!pdf_printf(&b, "<< /Type /Catalog /Pages %d 0 R", ctx->obj_pages)) goto fail;
+    if (ctx->outline_root > 0 &&
+        !pdf_printf(&b, " /Outlines %d 0 R /PageMode /UseOutlines", ctx->outline_root))
+        goto fail;
+    if (!pdf_puts(&b, " >>")) goto fail;
+    if (!pdf_set_buf(&ctx->doc, ctx->obj_catalog, &b)) goto fail;
+
+    /* Info dictionary. */
+    yamd_md_buf_init(&b);
+    if (!pdf_puts(&b, "<< /Title ")) goto fail;
+    pdf_text_string(&b, ctx->opt->title && ctx->opt->title[0] ? ctx->opt->title : "Document");
+    if (!pdf_puts(&b, " /Author ")) goto fail;
+    pdf_text_string(&b, ctx->opt->author ? ctx->opt->author : "");
+    if (!pdf_puts(&b, " /Subject ")) goto fail;
+    pdf_text_string(&b, ctx->opt->subject ? ctx->opt->subject : "");
+    if (!pdf_puts(&b, " /Keywords ")) goto fail;
+    pdf_text_string(&b, ctx->opt->keywords ? ctx->opt->keywords : "");
+    if (!pdf_puts(&b, " /Creator (YaMD) /Producer (YaMD) >>")) goto fail;
+    if (!pdf_set_buf(&ctx->doc, ctx->obj_info, &b)) goto fail;
+    return 1;
+
+fail:
+    yamd_md_buf_free(&b);
+    return 0;
+}
+
+static int pdf_serialize(pdf_doc *doc, unsigned char **out, size_t *out_len) {
+    yamd_md_buf b;
+    unsigned long *offsets;
+    unsigned long xref;
+    int i, ok = 1;
+
+    yamd_md_buf_init(&b);
+    offsets = (unsigned long *)calloc((size_t)doc->count + 1, sizeof *offsets);
+    if (!offsets) {
+        yamd_md_buf_free(&b);
+        return 0;
+    }
+    ok = pdf_puts(&b, "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+    for (i = 1; i <= doc->count && ok; i++) {
+        offsets[i] = (unsigned long)b.len;
+        ok = pdf_printf(&b, "%d 0 obj\n", i);
+        if (ok && doc->objs[i - 1].len)
+            ok = pdf_append(&b, doc->objs[i - 1].data, doc->objs[i - 1].len);
+        if (ok) ok = pdf_puts(&b, "\nendobj\n");
+    }
+    xref = (unsigned long)b.len;
+    if (ok) ok = pdf_printf(&b, "xref\n0 %d\n0000000000 65535 f \n", doc->count + 1);
+    for (i = 1; i <= doc->count && ok; i++) {
+        ok = pdf_printf(&b, "%010lu 00000 n \n", offsets[i]);
+    }
+    if (ok)
+        ok = pdf_printf(&b,
+                        "trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R >>\nstartxref\n%lu\n%%%%EOF\n",
+                        doc->count + 1, 1, 3, xref);
+    free(offsets);
+    if (!ok || !b.data) {
+        yamd_md_buf_free(&b);
+        return 0;
+    }
+    *out = (unsigned char *)b.data;
+    *out_len = b.len;
+    return 1;
+}
+
+int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *options,
+                    const struct yamd_font_chain *fonts, struct yamd_image_cache *images,
+                    int (*cancelled)(void *user), void *cancel_user, unsigned char **out,
+                    size_t *out_len, char *err, size_t err_cap) {
+    pdf_ctx ctx;
+    yamd_pdf_options defaults;
+    const yamd_pdf_options *opt = options;
+    yamd_md_options mopts;
+    yamd_layout_options lo;
+    int i;
+
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (err && err_cap) err[0] = '\0';
+    if (!out || !out_len) {
+        pdf_error(err, err_cap, "invalid output");
+        return 0;
+    }
+    if (!markdown && len) {
+        pdf_error(err, err_cap, "invalid markdown");
+        return 0;
+    }
+    if (!opt) {
+        yamd_pdf_options_init(&defaults);
+        opt = &defaults;
+    }
+    memset(&ctx, 0, sizeof ctx);
+    ctx.opt = opt;
+    ctx.fonts = fonts;
+    ctx.images = images;
+    ctx.cancelled = cancelled;
+    ctx.cancel_user = cancel_user;
+    ctx.err = err;
+    ctx.err_cap = err_cap;
+    if (!yamd_pdf_paper_size(opt->paper, &ctx.page_w, &ctx.page_h)) {
+        pdf_error(err, err_cap, "invalid PDF paper");
+        return 0;
+    }
+    if (!yamd_pdf_parse_margins(opt->margins, ctx.margin)) {
+        pdf_error(err, err_cap, "invalid PDF margins");
+        return 0;
+    }
+    ctx.content_left = ctx.margin[3];
+    ctx.content_top = ctx.margin[0];
+    ctx.content_w = ctx.page_w - ctx.margin[3] - ctx.margin[1];
+    ctx.content_h = ctx.page_h - ctx.margin[0] - ctx.margin[2];
+    if (!(ctx.content_w > 10.0) || !(ctx.content_h > 10.0)) {
+        pdf_error(err, err_cap, "invalid PDF margins");
+        return 0;
+    }
+    ctx.body_size = 11.0;
+    if (images && opt->base_dir) yamd_image_cache_set_base_dir(images, opt->base_dir);
+
+    if (pdf_is_cancelled(&ctx)) {
+        pdf_error(err, err_cap, "cancelled");
+        return 0;
+    }
+    yamd_md_options_typora(&mopts);
+    if (opt->strict) mopts.strict = 1;
+    ctx.md = yamd_md_parse(markdown ? markdown : "", len, &mopts);
+    if (!ctx.md) {
+        pdf_error(err, err_cap, "cannot parse markdown");
+        return 0;
+    }
+    if (yamd_md_ensure_inlines(ctx.md, NULL) != 0) {
+        pdf_error(err, err_cap, "cannot parse markdown");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (!pdf_collect_headings(&ctx, yamd_md_root_const(ctx.md)) ||
+        !pdf_collect_links(&ctx, yamd_md_root_const(ctx.md))) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    yamd_theme_init(&ctx.theme, opt->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
+
+    yamd_layout_options_init(&lo);
+    lo.width = ctx.content_w;
+    lo.font_size = ctx.body_size;
+    lo.line_height = 1.5;
+    lo.fonts = fonts;
+    lo.image_size = images ? yamd_image_cache_size : NULL;
+    lo.image_ctx = images;
+    lo.image_label_fallback = 1;
+    lo.highlight_code = 1;
+    ctx.column = yamd_layout_document(ctx.md, &lo);
+    if (!ctx.column) {
+        pdf_error(err, err_cap, "cannot lay out the document");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (pdf_is_cancelled(&ctx)) {
+        pdf_error(err, err_cap, "cancelled");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (!pdf_walk(&ctx, ctx.column, 0.0, 0.0, YAMD_PLACE_BODY, ctx.content_w, 0)) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (!pdf_paginate(&ctx)) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    ctx.pages = (pdf_page *)calloc((size_t)ctx.page_count, sizeof *ctx.pages);
+    if (!ctx.pages) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    for (i = 0; i < ctx.page_count; i++) {
+        yamd_md_buf_init(&ctx.pages[i].content);
+        yamd_md_buf_init(&ctx.pages[i].annots);
+    }
+    ctx.obj_catalog = pdf_reserve(&ctx.doc);
+    ctx.obj_pages = pdf_reserve(&ctx.doc);
+    ctx.obj_info = pdf_reserve(&ctx.doc);
+    ctx.obj_resources = pdf_reserve(&ctx.doc);
+    if (!ctx.obj_catalog || !ctx.obj_pages || !ctx.obj_info || !ctx.obj_resources) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    for (i = 0; i < ctx.page_count; i++) {
+        ctx.pages[i].obj_page = pdf_reserve(&ctx.doc);
+        ctx.pages[i].obj_content = pdf_reserve(&ctx.doc);
+        if (!ctx.pages[i].obj_page || !ctx.pages[i].obj_content) {
+            pdf_error(err, err_cap, "out of memory");
+            pdf_ctx_free(&ctx);
+            return 0;
+        }
+    }
+    if (!pdf_emit_items(&ctx) || !pdf_emit_header_footer(&ctx)) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (pdf_is_cancelled(&ctx)) {
+        pdf_error(err, err_cap, "cancelled");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (!pdf_write_document(&ctx)) {
+        if (!(err && err_cap && err[0])) pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    if (!pdf_serialize(&ctx.doc, out, out_len)) {
+        pdf_error(err, err_cap, "out of memory");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    pdf_ctx_free(&ctx);
+    return 1;
+}
+
+int yamd_export_pdf_file(const char *markdown, size_t len, const yamd_pdf_options *options,
+                         const struct yamd_font_chain *fonts, struct yamd_image_cache *images,
+                         const char *path, int (*cancelled)(void *user), void *cancel_user,
+                         char *err, size_t err_cap) {
+    unsigned char *bytes = NULL;
+    size_t blen = 0;
+    int ok;
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        pdf_error(err, err_cap, "invalid path");
+        return 0;
+    }
+    if (!yamd_export_pdf(markdown, len, options, fonts, images, cancelled, cancel_user, &bytes,
+                         &blen, err, err_cap))
+        return 0;
+    ok = yamd_export_write_file((const char *)bytes, blen, path, cancelled, cancel_user, err,
+                                err_cap);
+    free(bytes);
+    return ok;
+}

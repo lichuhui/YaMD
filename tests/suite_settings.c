@@ -346,6 +346,16 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_STR(s.export_opts.theme, "");
     YAMD_CHECK_STR(s.export_opts.head_extra, "");
     YAMD_CHECK_STR(s.export_opts.body_extra, "");
+    YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 0);
+    YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 1);
+    YAMD_CHECK_STR(s.export_opts.pdf_paper, "a4");
+    YAMD_CHECK_STR(s.export_opts.pdf_margins, "57");
+    YAMD_CHECK_STR(s.export_opts.pdf_header, "");
+    YAMD_CHECK_STR(s.export_opts.pdf_footer, "");
+    YAMD_CHECK_STR(s.export_opts.pdf_title, "");
+    YAMD_CHECK_STR(s.export_opts.pdf_author, "");
+    YAMD_CHECK_STR(s.export_opts.pdf_subject, "");
+    YAMD_CHECK_STR(s.export_opts.pdf_keywords, "");
     YAMD_CHECK_STR(s.export_dir, "");
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
@@ -380,6 +390,16 @@ static void case_pref_settings_file(void) {
              "  \"export_strict\": true,\n"
              "  \"export_head_extra\": \"<meta name=\\\"x\\\">\",\n"
              "  \"export_body_extra\": \"<footer>&amp;</footer>\",\n"
+             "  \"export_pdf_page_break_h1\": true,\n"
+             "  \"export_pdf_bookmarks\": false,\n"
+             "  \"export_pdf_paper\": \"letter\",\n"
+             "  \"export_pdf_margins\": \"10,20,30,40\",\n"
+             "  \"export_pdf_header\": \"H {title} {page}\",\n"
+             "  \"export_pdf_footer\": \"F {pages}\",\n"
+             "  \"export_pdf_title\": \"Doc Title\",\n"
+             "  \"export_pdf_author\": \"Me\",\n"
+             "  \"export_pdf_subject\": \"Subj\",\n"
+             "  \"export_pdf_keywords\": \"k1 k2\",\n"
              "  \"export_theme\": \" solar \",\n"
              "  \"export_dir\": \"exports\"\n"
              "}\n");
@@ -409,6 +429,16 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.strict, 1);
     YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
     YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+    YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 1);
+    YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 0);
+    YAMD_CHECK_STR(s.export_opts.pdf_paper, "letter");
+    YAMD_CHECK_STR(s.export_opts.pdf_margins, "10,20,30,40");
+    YAMD_CHECK_STR(s.export_opts.pdf_header, "H {title} {page}");
+    YAMD_CHECK_STR(s.export_opts.pdf_footer, "F {pages}");
+    YAMD_CHECK_STR(s.export_opts.pdf_title, "Doc Title");
+    YAMD_CHECK_STR(s.export_opts.pdf_author, "Me");
+    YAMD_CHECK_STR(s.export_opts.pdf_subject, "Subj");
+    YAMD_CHECK_STR(s.export_opts.pdf_keywords, "k1 k2");
     YAMD_CHECK_STR(s.export_opts.theme, "solar");
     {
         char exports[1200];
@@ -444,6 +474,16 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.strict, 1);
     YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
     YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+    YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 1);
+    YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 0);
+    YAMD_CHECK_STR(s.export_opts.pdf_paper, "letter");
+    YAMD_CHECK_STR(s.export_opts.pdf_margins, "10,20,30,40");
+    YAMD_CHECK_STR(s.export_opts.pdf_header, "H {title} {page}");
+    YAMD_CHECK_STR(s.export_opts.pdf_footer, "F {pages}");
+    YAMD_CHECK_STR(s.export_opts.pdf_title, "Doc Title");
+    YAMD_CHECK_STR(s.export_opts.pdf_author, "Me");
+    YAMD_CHECK_STR(s.export_opts.pdf_subject, "Subj");
+    YAMD_CHECK_STR(s.export_opts.pdf_keywords, "k1 k2");
     YAMD_CHECK_STR(s.export_opts.theme, "solar");
     {
         char exports[1200];
@@ -488,19 +528,30 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_HTML);
     YAMD_CHECK_STR(s.export_opts.head_extra, "");
 
-    /* Unsafe export theme names are ignored; a relative export folder
-     * resolves against the config directory; multi-line fragments survive
-     * the JSONC round trip. */
+    /* Unsafe export theme names and invalid PDF paper/margins are ignored; a
+     * relative export folder resolves against the config directory; multi-line
+     * fragments survive the JSONC round trip. */
     YAMD_CHECK_INT(settings_write_text(
-                       cfg, "{ \"export_theme\": \"bad/name\", \"export_dir\": \"sub\" }\n"),
+                       cfg, "{ \"export_theme\": \"bad/name\", \"export_dir\": \"sub\", "
+                            "\"export_pdf_paper\": \"bogus\", \"export_pdf_margins\": \"1,2\" }\n"),
                    1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_STR(s.export_opts.theme, "");
+    YAMD_CHECK_STR(s.export_opts.pdf_paper, "a4");
+    YAMD_CHECK_STR(s.export_opts.pdf_margins, "57");
     {
         char sub[1200];
         snprintf(sub, sizeof sub, "%s/sub", dir);
         YAMD_CHECK_STR(s.export_dir, sub);
     }
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"export_pdf_paper\": \"300x400\", "
+                            "\"export_pdf_margins\": \"12\", \"export_pdf_title\": \"T\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.export_opts.pdf_paper, "300x400");
+    YAMD_CHECK_STR(s.export_opts.pdf_margins, "12");
+    YAMD_CHECK_STR(s.export_opts.pdf_title, "T");
     {
         char multi_head[] = "<meta name=\"a\">\n<meta name=\"b\">";
         char multi_body[] = "<footer>\n  <p>x</p>\n</footer>";

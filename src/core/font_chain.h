@@ -43,6 +43,11 @@ int yamd_font_chain_add_file(yamd_font_chain *chain, const char *path);
 
 int yamd_font_chain_count(const yamd_font_chain *chain);
 
+/* The face at `index`, or NULL when out of range. Background jobs clone a
+ * chain from the view's faces so their lookups touch only their own miss
+ * counter. */
+const yamd_face *yamd_font_chain_face_at(const yamd_font_chain *chain, int index);
+
 /* The face registered under `family` (case and separators ignored), or NULL.
  * An exact match is what a document's font-family wants: fallback happens per
  * character later, not here. */

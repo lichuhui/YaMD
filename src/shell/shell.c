@@ -2733,6 +2733,70 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         io.height = 56.0f;
         (void)cui_textarea_ex(ctx, "export-body-extra", shell->export_work.body_extra,
                               sizeof shell->export_work.body_extra, &io);
+    } else if (format == YAMD_EXPORT_PDF) {
+        b = shell->export_work.pdf_page_break_h1 != 0;
+        if (cui_switch_ex(ctx, "Page break before H1", &b, NULL))
+            shell->export_work.pdf_page_break_h1 = b ? 1 : 0;
+        b = shell->export_work.pdf_bookmarks != 0;
+        if (cui_switch_ex(ctx, "Bookmarks", &b, NULL))
+            shell->export_work.pdf_bookmarks = b ? 1 : 0;
+        memset(&io, 0, sizeof io);
+        io.label = "Paper";
+        io.placeholder = "a4, letter, legal, a3, a5 or WxH";
+        io.hint = "Paper name, or a custom width x height in points.";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-paper", shell->export_work.pdf_paper,
+                           sizeof shell->export_work.pdf_paper, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Margins (pt)";
+        io.placeholder = "57 or top,right,bottom,left";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-margins", shell->export_work.pdf_margins,
+                           sizeof shell->export_work.pdf_margins, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Header";
+        io.placeholder = "{title} - {page} / {pages}";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-header", shell->export_work.pdf_header,
+                           sizeof shell->export_work.pdf_header, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Footer";
+        io.placeholder = "{page} of {pages}";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-footer", shell->export_work.pdf_footer,
+                           sizeof shell->export_work.pdf_footer, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Title";
+        io.placeholder = "Document";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-title", shell->export_work.pdf_title,
+                           sizeof shell->export_work.pdf_title, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Author";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-author", shell->export_work.pdf_author,
+                           sizeof shell->export_work.pdf_author, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Subject";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-subject", shell->export_work.pdf_subject,
+                           sizeof shell->export_work.pdf_subject, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Keywords";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-pdf-keywords", shell->export_work.pdf_keywords,
+                           sizeof shell->export_work.pdf_keywords, &io);
+        cui_muted(ctx,
+                  "Header and footer variables: {title}, {page}, {pages}. Bookmarks follow the "
+                  "headings; the PDF embeds the active font and real text.");
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -4406,12 +4470,20 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     }
     {
         char picked[1024];
+        const char *ptitle = "Export HTML";
+        const char *pfilter = "*.html;*.htm";
+        const char *plabel = "HTML";
         picked[0] = '\0';
+        if (shell->export_work.format == YAMD_EXPORT_PDF) {
+            ptitle = "Export PDF";
+            pfilter = "*.pdf";
+            plabel = "PDF";
+        }
         if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
-                            sizeof picked, .title = "Export HTML", .save = true,
+                            sizeof picked, .title = ptitle, .save = true,
                             .start = shell->export_picker_start,
                             .name = shell->export_picker_name,
-                            .filter = "*.html;*.htm", .filter_label = "HTML",
+                            .filter = pfilter, .filter_label = plabel,
                             .confirm_overwrite = true) &&
             picked[0]) {
             snprintf(shell->export_path, sizeof shell->export_path, "%s", picked);

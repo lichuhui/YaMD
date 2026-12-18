@@ -5,10 +5,16 @@
  * and the file writer is atomic. */
 #include "test.h"
 
+#include "core/font_chain.h"
+#include "core/font_file.h"
 #include "core/md.h"
+#include "font_fixture.h"
+#include "png_fixture.h"
 #include "service/file.h"
+#include "service/image.h"
 #include "service/image_manage.h"
 #include "service/io.h"
+#include "service/pdf.h"
 #include "service/theme.h"
 #include "shell/app.h"
 #include "support/clock.h"
@@ -173,13 +179,30 @@ static int io_picker_enter(yamd_app *app, yamd_ui *ui, const char *name) {
     return 1;
 }
 
-/* Types `name` into the export save picker, presses Enter and waits for the
- * background export result. */
-static int io_picker_save(yamd_app *app, yamd_ui *ui, const char *name) {
-    if (!io_picker_enter(app, ui, name)) return 0;
+/* Types `name` into the export save picker with the given title, presses
+ * Enter and waits for the background export result. */
+static int io_picker_save_title(yamd_app *app, yamd_ui *ui, const char *title,
+                                const char *name) {
+    cui_rect r = io_picker_rect(ui, "export-picker", title, "name", 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    cui_input_text(yamd_ui_ctx(ui), name);
+    io_frame_n(app, ui, 2);
+    io_key(ui, CUI_KEY_ENTER);
+    io_frame_n(app, ui, 2);
     yamd_app_flush_export(app);
     io_frame_n(app, ui, 2);
     return 1;
+}
+
+/* Types `name` into the HTML export save picker, presses Enter and waits for
+ * the background export result. */
+static int io_picker_save(yamd_app *app, yamd_ui *ui, const char *name) {
+    return io_picker_save_title(app, ui, "Export HTML", name);
 }
 
 /* Clears an input inside the Export dialog. */
@@ -254,6 +277,486 @@ static int io_export_gate_fn(void *user) {
 
 static int io_has(const char *hay, const char *needle) {
     return hay && needle && strstr(hay, needle) != NULL;
+}
+
+
+/* ---- PDF inspection helpers (TC-IO-003..006) ----------------------------- */
+
+#define IO_PDF_MAX_OBJS 256
+
+typedef struct io_pdf {
+    unsigned char *data;
+    size_t len;
+    unsigned long offsets[IO_PDF_MAX_OBJS];
+    int count;
+    unsigned long xref_off;
+} io_pdf;
+
+static size_t io_mem_find(const unsigned char *data, size_t len, const char *needle, size_t from) {
+    size_t n = strlen(needle), i;
+    if (!data || n == 0 || len < n) return (size_t)-1;
+    for (i = from; i + n <= len; i++) {
+        if (memcmp(data + i, needle, n) == 0) return i;
+    }
+    return (size_t)-1;
+}
+
+static void io_pdf_free(io_pdf *pdf) {
+    if (!pdf) return;
+    free(pdf->data);
+    pdf->data = NULL;
+    pdf->len = 0;
+    pdf->count = 0;
+}
+
+/* Parses the header, the classic xref table and the trailer offsets. */
+static int io_pdf_load(io_pdf *pdf, const unsigned char *data, size_t len) {
+    size_t pos, x;
+    int i;
+    memset(pdf, 0, sizeof *pdf);
+    if (!data || len < 20) return 0;
+    if (memcmp(data, "%PDF-1.", 7) != 0) return 0;
+    pos = io_mem_find(data, len, "startxref\n", 0);
+    if (pos == (size_t)-1) return 0;
+    pos += 10;
+    pdf->xref_off = (unsigned long)strtoul((const char *)data + pos, NULL, 10);
+    x = (size_t)pdf->xref_off;
+    if (x >= len || memcmp(data + x, "xref\n0 ", 7) != 0) return 0;
+    pdf->count = (int)strtol((const char *)data + x + 7, NULL, 10) - 1;
+    if (pdf->count <= 0 || pdf->count >= IO_PDF_MAX_OBJS) return 0;
+    pos = x + 7;
+    while (pos < len && data[pos] != '\n') pos++;
+    if (pos >= len) return 0;
+    pos++;
+    if (pos + 20 > len) return 0;
+    pos += 20; /* free entry 0 */
+    for (i = 1; i <= pdf->count; i++) {
+        char tmp[11];
+        if (pos + 20 > len) return 0;
+        memcpy(tmp, data + pos, 10);
+        tmp[10] = '\0';
+        pdf->offsets[i] = (unsigned long)strtoul(tmp, NULL, 10);
+        if (data[pos + 17] != 'n') return 0;
+        pos += 20;
+    }
+    pdf->data = (unsigned char *)malloc(len + 1);
+    if (!pdf->data) return 0;
+    memcpy(pdf->data, data, len);
+    pdf->data[len] = '\0';
+    pdf->len = len;
+    return 1;
+}
+
+/* Payload of object `id`: between "id 0 obj\n" and the next object's offset. */
+static const unsigned char *io_pdf_obj(const io_pdf *pdf, int id, size_t *out_len) {
+    size_t start, end;
+    char header[32];
+    int n;
+    if (id <= 0 || id > pdf->count) return NULL;
+    start = (size_t)pdf->offsets[id];
+    n = snprintf(header, sizeof header, "%d 0 obj\n", id);
+    if (start + (size_t)n > pdf->len) return NULL;
+    if (memcmp(pdf->data + start, header, (size_t)n) != 0) return NULL;
+    start += (size_t)n;
+    end = id < pdf->count ? (size_t)pdf->offsets[id + 1] : (size_t)pdf->xref_off;
+    if (end > pdf->len) end = pdf->len;
+    if (end > start && end - start >= 8 && memcmp(pdf->data + end - 8, "\nendobj\n", 8) == 0)
+        end -= 8;
+    if (out_len) *out_len = end - start;
+    return pdf->data + start;
+}
+
+static char *io_pdf_obj_str(const io_pdf *pdf, int id) {
+    size_t len = 0;
+    const unsigned char *p = io_pdf_obj(pdf, id, &len);
+    char *s;
+    if (!p) return NULL;
+    s = (char *)malloc(len + 1);
+    if (!s) return NULL;
+    memcpy(s, p, len);
+    s[len] = '\0';
+    return s;
+}
+
+static int io_pdf_obj_has(const io_pdf *pdf, int id, const char *needle) {
+    size_t len = 0;
+    const unsigned char *p = io_pdf_obj(pdf, id, &len);
+    if (!p) return 0;
+    return io_mem_find(p, len, needle, 0) != (size_t)-1;
+}
+
+static int io_pdf_find_obj(const io_pdf *pdf, const char *needle) {
+    int i;
+    for (i = 1; i <= pdf->count; i++) {
+        if (io_pdf_obj_has(pdf, i, needle)) return i;
+    }
+    return 0;
+}
+
+static int io_pdf_page_ids(const io_pdf *pdf, int *ids, int cap) {
+    int pages = io_pdf_find_obj(pdf, "/Type /Pages");
+    char *s;
+    char *p;
+    int n = 0;
+    if (!pages) return 0;
+    s = io_pdf_obj_str(pdf, pages);
+    if (!s) return 0;
+    p = strstr(s, "/Kids [");
+    if (!p) {
+        free(s);
+        return 0;
+    }
+    p += 7;
+    while (*p && *p != ']' && n < cap) {
+        char *end = NULL;
+        long id;
+        while (*p == ' ') p++;
+        if (*p == ']' || !*p) break;
+        id = strtol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+        while (*p == ' ') p++;
+        if (strncmp(p, "0 R", 3) != 0) break;
+        p += 3;
+        ids[n++] = (int)id;
+    }
+    free(s);
+    return n;
+}
+
+static int io_pdf_page_count(const io_pdf *pdf) {
+    int ids[64];
+    return io_pdf_page_ids(pdf, ids, 64);
+}
+
+static int io_pdf_has(const io_pdf *pdf, const char *needle) {
+    return io_mem_find(pdf->data, pdf->len, needle, 0) != (size_t)-1;
+}
+
+static int io_pdf_count(const io_pdf *pdf, const char *needle) {
+    size_t at = 0, n = strlen(needle);
+    int count = 0;
+    if (!pdf || !needle || n == 0) return 0;
+    while (at + n <= pdf->len) {
+        size_t hit = io_mem_find(pdf->data, pdf->len, needle, at);
+        if (hit == (size_t)-1) break;
+        count++;
+        at = hit + n;
+    }
+    return count;
+}
+
+/* One ToUnicode mapping entry. */
+typedef struct io_pdf_map {
+    unsigned gid;
+    char utf8[8];
+} io_pdf_map;
+
+typedef struct io_pdf_font_res {
+    int res_no;
+    int obj;
+    io_pdf_map map[64];
+    int map_count;
+    int has_map;
+} io_pdf_font_res;
+
+static int io_hexval(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void io_utf16_to_utf8(unsigned cp, char out[8], size_t *used) {
+    *used = 0;
+    if (cp < 0x80) {
+        out[(*used)++] = (char)cp;
+    } else if (cp < 0x800) {
+        out[(*used)++] = (char)(0xC0 | (cp >> 6));
+        out[(*used)++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        out[(*used)++] = (char)(0xE0 | (cp >> 12));
+        out[(*used)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[(*used)++] = (char)(0x80 | (cp & 0x3F));
+    }
+    out[*used] = '\0';
+}
+
+/* Parses the ToUnicode stream of font object `font_obj` into `res`. */
+static void io_pdf_load_cmap(const io_pdf *pdf, io_pdf_font_res *res) {
+    char *dict = io_pdf_obj_str(pdf, res->obj);
+    int tu = 0;
+    size_t len = 0;
+    const unsigned char *p;
+    size_t at = 0;
+    if (!dict) return;
+    {
+        char *q = strstr(dict, "/ToUnicode ");
+        if (q) tu = (int)strtol(q + 11, NULL, 10);
+    }
+    free(dict);
+    if (!tu) return;
+    p = io_pdf_obj(pdf, tu, &len);
+    if (!p) return;
+    res->has_map = 1;
+    while (at < len && res->map_count < 64) {
+        size_t b = io_mem_find(p, len, "beginbfchar", at);
+        size_t e;
+        if (b == (size_t)-1) break;
+        e = io_mem_find(p, len, "endbfchar", b);
+        if (e == (size_t)-1) break;
+        {
+            size_t i = b + 11;
+            while (i < e && res->map_count < 64) {
+                size_t open1, close1, open2, close2;
+                unsigned gid = 0, cp = 0;
+                int k;
+                while (i < e && p[i] != '<') i++;
+                if (i >= e) break;
+                open1 = i++;
+                close1 = io_mem_find(p + i, e - i, ">", 0);
+                if (close1 == (size_t)-1) break;
+                close1 += i;
+                for (k = 0; k < 4 && (size_t)k < close1 - open1 - 1; k++) {
+                    int h = io_hexval(p[open1 + 1 + (size_t)k]);
+                    if (h < 0) break;
+                    gid = (gid << 4) | (unsigned)h;
+                }
+                i = close1 + 1;
+                open2 = io_mem_find(p + i, e - i, "<", 0);
+                if (open2 == (size_t)-1) break;
+                open2 += i;
+                i = open2 + 1;
+                close2 = io_mem_find(p + i, e - i, ">", 0);
+                if (close2 == (size_t)-1) break;
+                close2 += i;
+                for (k = 0; k < 4 && (size_t)k < close2 - open2 - 1; k++) {
+                    int h = io_hexval(p[open2 + 1 + (size_t)k]);
+                    if (h < 0) break;
+                    cp = (cp << 4) | (unsigned)h;
+                }
+                res->map[res->map_count].gid = gid;
+                {
+                    size_t used = 0;
+                    io_utf16_to_utf8(cp, res->map[res->map_count].utf8, &used);
+                }
+                res->map_count++;
+                i = close2 + 1;
+            }
+        }
+        at = e + 9;
+    }
+}
+
+static void io_pdf_load_fonts(const io_pdf *pdf, int resources, io_pdf_font_res *fonts, int *count,
+                              int cap) {
+    char *dict = io_pdf_obj_str(pdf, resources);
+    char *p;
+    *count = 0;
+    if (!dict) return;
+    p = strstr(dict, "/Font <<");
+    if (!p) {
+        free(dict);
+        return;
+    }
+    p += 8;
+    while (*p && *p != '>' && *count < cap) {
+        while (*p && *p != '/' && *p != '>') p++;
+        if (*p != '/') break;
+        if (p[1] == 'F') {
+            char *end = NULL;
+            long res_no = strtol(p + 2, &end, 10);
+            long obj;
+            while (*end == ' ') end++;
+            obj = strtol(end, &end, 10);
+            while (*end == ' ') end++;
+            if (strncmp(end, "0 R", 3) == 0) {
+                fonts[*count].res_no = (int)res_no;
+                fonts[*count].obj = (int)obj;
+                fonts[*count].map_count = 0;
+                fonts[*count].has_map = 0;
+                io_pdf_load_cmap(pdf, &fonts[*count]);
+                (*count)++;
+                p = end + 3;
+                continue;
+            }
+        }
+        p++;
+    }
+    free(dict);
+}
+
+/* Extracts the text drawn by page `page_index`, one line per Tj operation. */
+static int io_pdf_page_text(const io_pdf *pdf, int page_index, char *out, size_t cap) {
+    int ids[64];
+    int pages = io_pdf_page_ids(pdf, ids, 64);
+    char *page_dict;
+    int content = 0, resources = 0;
+    const unsigned char *cp;
+    size_t clen = 0;
+    io_pdf_font_res fonts[16];
+    int font_count = 0;
+    size_t at = 0, used = 0;
+    int cur_font = 0;
+
+    if (page_index < 0 || page_index >= pages || cap == 0 || !out) return 0;
+    out[0] = '\0';
+    page_dict = io_pdf_obj_str(pdf, ids[page_index]);
+    if (!page_dict) return 0;
+    {
+        char *q = strstr(page_dict, "/Contents ");
+        if (q) content = (int)strtol(q + 10, NULL, 10);
+        q = strstr(page_dict, "/Resources ");
+        if (q) resources = (int)strtol(q + 11, NULL, 10);
+    }
+    free(page_dict);
+    if (!content || !resources) return 0;
+    cp = io_pdf_obj(pdf, content, &clen);
+    if (!cp) return 0;
+    {
+        size_t st = io_mem_find(cp, clen, "\nstream\n", 0);
+        if (st == (size_t)-1) return 0;
+        st += 8;
+        cp += st;
+        clen -= st;
+    }
+    io_pdf_load_fonts(pdf, resources, fonts, &font_count, 16);
+    while (at < clen) {
+        unsigned char c = cp[at];
+        if (c == '/' && at + 2 < clen && cp[at + 1] == 'F' && cp[at + 2] >= '0' &&
+            cp[at + 2] <= '9') {
+            cur_font = 0;
+            at += 2;
+            while (at < clen && cp[at] >= '0' && cp[at] <= '9') {
+                cur_font = cur_font * 10 + (cp[at] - '0');
+                at++;
+            }
+            continue;
+        }
+        if (c == '<' && !(at + 1 < clen && cp[at + 1] == '<')) {
+            size_t close = io_mem_find(cp + at + 1, clen - at - 1, ">", 0);
+            if (close == (size_t)-1) break;
+            close += at + 1;
+            {
+                size_t k = at + 1;
+                int fi, j;
+                int found_font = -1;
+                for (fi = 0; fi < font_count; fi++) {
+                    if (fonts[fi].res_no == cur_font) found_font = fi;
+                }
+                while (k + 4 <= close) {
+                    unsigned gid = 0;
+                    int h;
+                    for (j = 0; j < 4; j++) {
+                        h = io_hexval(cp[k + (size_t)j]);
+                        if (h < 0) break;
+                        gid = (gid << 4) | (unsigned)h;
+                    }
+                    k += 4;
+                    if (found_font >= 0 && fonts[found_font].has_map) {
+                        for (j = 0; j < fonts[found_font].map_count; j++) {
+                            if (fonts[found_font].map[j].gid == gid) {
+                                const char *u = fonts[found_font].map[j].utf8;
+                                size_t ul = strlen(u);
+                                if (used + ul + 1 < cap) {
+                                    memcpy(out + used, u, ul);
+                                    used += ul;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            at = close + 1;
+            {
+                size_t t = at;
+                while (t < clen && cp[t] == ' ') t++;
+                if (t + 2 <= clen && cp[t] == 'T' && cp[t + 1] == 'j') {
+                    if (used + 1 < cap) out[used++] = '\n';
+                    at = t + 2;
+                }
+            }
+            out[used] = '\0';
+            continue;
+        }
+        if (c == '(') {
+            size_t k = at + 1;
+            int closed = 0;
+            while (k < clen) {
+                if (cp[k] == '\\' && k + 1 < clen) {
+                    if (k + 3 < clen && cp[k + 1] >= '0' && cp[k + 1] <= '7') {
+                        unsigned v = (unsigned)(cp[k + 1] - '0') * 64u +
+                                     (unsigned)(cp[k + 2] - '0') * 8u +
+                                     (unsigned)(cp[k + 3] - '0');
+                        if (used + 1 < cap) out[used++] = (char)v;
+                        k += 4;
+                        continue;
+                    }
+                    if (used + 1 < cap) out[used++] = cp[k + 1];
+                    k += 2;
+                    continue;
+                }
+                if (cp[k] == ')') {
+                    closed = 1;
+                    break;
+                }
+                if (used + 1 < cap) out[used++] = cp[k];
+                k++;
+            }
+            if (closed) {
+                at = k + 1;
+                {
+                    size_t t = at;
+                    while (t < clen && cp[t] == ' ') t++;
+                    if (t + 2 <= clen && cp[t] == 'T' && cp[t + 1] == 'j') {
+                        if (used + 1 < cap) out[used++] = '\n';
+                        at = t + 2;
+                    }
+                }
+                out[used] = '\0';
+                continue;
+            }
+        }
+        at++;
+    }
+    out[used] = '\0';
+    return 1;
+}
+
+/* A tiny TrueType face for PDF text: every needed ASCII letter plus space. */
+static const font_fixture_glyph k_pdf_glyphs[] = {
+    {0, 1024, FONT_FIXTURE_EMPTY}, {' ', 256, FONT_FIXTURE_EMPTY},
+    {'A', 512, FONT_FIXTURE_BOX},  {'B', 512, FONT_FIXTURE_HOLE},
+    {'C', 512, FONT_FIXTURE_TRIANGLE}, {'D', 256, FONT_FIXTURE_BOX},
+    {'F', 512, FONT_FIXTURE_BOX},  {'H', 512, FONT_FIXTURE_BOX},
+    {'P', 512, FONT_FIXTURE_BOX},  {'e', 512, FONT_FIXTURE_BOX},
+    {'l', 256, FONT_FIXTURE_BOX},  {'o', 512, FONT_FIXTURE_BOX},
+};
+
+static yamd_face *io_pdf_make_face(void) {
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    yamd_face *face = NULL;
+    if (font_fixture_build("YaMD PDF", k_pdf_glyphs,
+                           (int)(sizeof k_pdf_glyphs / sizeof k_pdf_glyphs[0]), 0, &bytes,
+                           &len) != 0)
+        return NULL;
+    if (yamd_face_load_memory(bytes, len, &face, NULL) != 0) face = NULL;
+    free(bytes);
+    return face;
+}
+
+static int io_pdf_test_cancel(void *user) {
+    int *calls = (int *)user;
+    (*calls)++;
+    return *calls >= 1;
+}
+
+static int io_pdf_count_cancel(void *user) {
+    int *calls = (int *)user;
+    (*calls)++;
+    return *calls >= 2;
 }
 
 static int io_has_ci(const char *hay, const char *needle) {
@@ -1093,7 +1596,8 @@ static void case_export_dialog(void) {
         YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_MEDIAWIKI), "mediawiki");
         for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
             YAMD_CHECK_INT(yamd_export_format_from_name(yamd_export_format_name(i)), i);
-            YAMD_CHECK_INT(yamd_export_format_available(i), i == YAMD_EXPORT_HTML ? 1 : 0);
+            YAMD_CHECK_INT(yamd_export_format_available(i),
+                           (i == YAMD_EXPORT_HTML || i == YAMD_EXPORT_PDF) ? 1 : 0);
         }
         YAMD_CHECK_INT(yamd_export_format_from_name("bogus"), -1);
         YAMD_CHECK_INT(yamd_export_format_from_name(NULL), -1);
@@ -1211,8 +1715,8 @@ static void case_export_dialog(void) {
     YAMD_CHECK(io_export_rect(ui, "Close", 0).w > 0.0f);
 
     /* Choosing an unavailable format keeps the dialog open and Export
-     * disabled; HTML comes back. */
-    for (i = 1; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+     * disabled; HTML comes back. PDF is available and covered separately. */
+    for (i = 2; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
         YAMD_CHECK(io_export_click(&app, ui, yamd_export_format_label(i)));
         io_frame_n(&app, ui, 2);
         YAMD_CHECK_INT(app.shell.export_work.format, i);
@@ -1478,20 +1982,20 @@ static void case_export_dialog(void) {
     /* Unavailable formats are refused by the app's pending request path and
      * by the direct export helper. */
     app.shell.export_dialog_open = false;
-    app.shell.export_work.format = YAMD_EXPORT_PDF;
+    app.shell.export_work.format = YAMD_EXPORT_DOCX;
     app.shell.export_request_pending = 1;
     io_frame(&app, ui);
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
-    YAMD_CHECK_STR(app.message, "PDF export is not available yet");
+    YAMD_CHECK_STR(app.message, "Word (DOCX) export is not available yet");
     app.shell.export_work.format = -1;
     app.shell.export_request_pending = 1;
     io_frame(&app, ui);
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
     YAMD_CHECK_STR(app.message, "This export is not available yet");
     app.shell.export_work.format = YAMD_EXPORT_HTML;
-    app.settings.export_opts.format = YAMD_EXPORT_PDF;
+    app.settings.export_opts.format = YAMD_EXPORT_DOCX;
     YAMD_CHECK_INT(yamd_app_export_html(&app, out1), 0);
-    YAMD_CHECK_STR(app.message, "PDF export is not available yet");
+    YAMD_CHECK_STR(app.message, "Word (DOCX) export is not available yet");
     app.settings.export_opts.format = YAMD_EXPORT_FORMAT_COUNT;
     YAMD_CHECK_INT(yamd_app_export_html(&app, out1), 0);
     YAMD_CHECK_STR(app.message, "This export is not available yet");
@@ -1991,7 +2495,7 @@ static void case_export_front_matter(void) {
         "---\n"
         "\n"
         "Body.\n";
-    static const char *const k_pdf = "---\nyamd-export-format: pdf\n---\n\nBody.\n";
+    static const char *const k_docx = "---\nyamd-export-format: docx\n---\n\nBody.\n";
     yamd_app app;
     yamd_ui *ui;
     yamd_settings loaded;
@@ -2026,6 +2530,40 @@ static void case_export_front_matter(void) {
         YAMD_CHECK_INT(o.strict, 0);
         YAMD_CHECK_INT(yamd_export_apply_front_matter(fc, strlen(fc), &o), 0);
         YAMD_CHECK_INT(yamd_export_apply_front_matter(fd, strlen(fd), &o), 2);
+        {
+            static const char pf[] =
+                "---\n"
+                "yamd-export-paper: a5\n"
+                "yamd-export-margins: 10,20,30,40\n"
+                "yamd-export-page-break-h1: yes\n"
+                "yamd-export-bookmarks: off\n"
+                "yamd-export-header: H {page}\n"
+                "yamd-export-footer: F {pages}\n"
+                "yamd-export-title: T\n"
+                "yamd-export-author: A\n"
+                "yamd-export-subject: S\n"
+                "yamd-export-keywords: K\n"
+                "---\n";
+            static const char pb[] =
+                "---\n"
+                "yamd-export-paper: bogus\n"
+                "yamd-export-margins: 1,2\n"
+                "---\n";
+            YAMD_CHECK_INT(yamd_export_apply_front_matter(pf, strlen(pf), &o), 10);
+            YAMD_CHECK_STR(o.pdf_paper, "a5");
+            YAMD_CHECK_STR(o.pdf_margins, "10,20,30,40");
+            YAMD_CHECK_INT(o.pdf_page_break_h1, 1);
+            YAMD_CHECK_INT(o.pdf_bookmarks, 0);
+            YAMD_CHECK_STR(o.pdf_header, "H {page}");
+            YAMD_CHECK_STR(o.pdf_footer, "F {pages}");
+            YAMD_CHECK_STR(o.pdf_title, "T");
+            YAMD_CHECK_STR(o.pdf_author, "A");
+            YAMD_CHECK_STR(o.pdf_subject, "S");
+            YAMD_CHECK_STR(o.pdf_keywords, "K");
+            YAMD_CHECK_INT(yamd_export_apply_front_matter(pb, strlen(pb), &o), 0);
+            YAMD_CHECK_STR(o.pdf_paper, "a5");
+            YAMD_CHECK_STR(o.pdf_margins, "10,20,30,40");
+        }
         {
             static const char fe[] = "---\nyamd-export-format: html\n---\n";
             static const char ff[] = "---\nyamd-export-theme: a..b\n---\n";
@@ -2219,10 +2757,10 @@ static void case_export_front_matter(void) {
 
     /* Front matter asking for an unavailable format: the dialog selects it,
      * Export is disabled, and Export with last settings reports the refusal. */
-    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_pdf, strlen(k_pdf)));
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_docx, strlen(k_docx)));
     app.doc.caret = app.doc.anchor = 0;
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
-    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_PDF);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_DOCX);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK(io_export_click(&app, ui, "Export"));
     io_frame_n(&app, ui, 2);
@@ -2231,12 +2769,917 @@ static void case_export_front_matter(void) {
     YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
-    YAMD_CHECK_STR(app.message, "PDF export is not available yet");
+    YAMD_CHECK_STR(app.message, "Word (DOCX) export is not available yet");
     {
         FILE *f = fopen(direct, "rb");
         YAMD_CHECK(f != NULL);
         if (f) fclose(f);
     }
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-IO-003: PDF structure (FR-IO-001, docs/06 §6.5.10). The generated file
+ * has a valid header, a classic cross-reference table whose offsets point at
+ * every object, a catalog, pages tree, page objects with the chosen MediaBox
+ * and content streams; text is in an embedded TrueType Type0 font with
+ * Identity-H and a ToUnicode map. Paper and margin parsing, custom paper
+ * sizes, error reporting, atomic file output and cancellation are covered. */
+static void case_pdf_structure(void) {
+    char dir[1024], path[1100], err[256];
+    yamd_face *face;
+    yamd_font_chain *chain;
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    yamd_pdf_options opts;
+    io_pdf pdf;
+    int i, calls = 0;
+    static const char *const k_doc = "# ABC\n\nPDF Hello\n";
+
+    /* Option and parser defaults. */
+    yamd_pdf_options_init(&opts);
+    YAMD_CHECK_STR(opts.paper, "a4");
+    YAMD_CHECK_STR(opts.margins, "57");
+    YAMD_CHECK_INT(opts.page_break_before_h1, 0);
+    YAMD_CHECK_INT(opts.bookmarks, 1);
+    YAMD_CHECK_INT(opts.dark, 0);
+    YAMD_CHECK_INT(opts.strict, 0);
+    YAMD_CHECK(opts.header == NULL);
+    yamd_pdf_options_init(NULL);
+    {
+        double w = 0.0, h = 0.0, m[4];
+        YAMD_CHECK_INT(yamd_pdf_paper_size(NULL, &w, &h), 1);
+        YAMD_CHECK(w > 595.0 && w < 596.0);
+        YAMD_CHECK(h > 841.0 && h < 843.0);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("A4", &w, &h), 1);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("letter", &w, &h), 1);
+        YAMD_CHECK_INT((int)w, 612);
+        YAMD_CHECK_INT((int)h, 792);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("legal", &w, &h), 1);
+        YAMD_CHECK_INT((int)h, 1008);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("a3", &w, &h), 1);
+        YAMD_CHECK(w > 841.0 && w < 842.0);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("a5", &w, &h), 1);
+        YAMD_CHECK(w > 419.0 && w < 420.0);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("300x400", &w, &h), 1);
+        YAMD_CHECK_INT((int)w, 300);
+        YAMD_CHECK_INT((int)h, 400);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("300 X 400", &w, &h), 1);
+        YAMD_CHECK_INT((int)w, 300);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("bogus", &w, &h), 0);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("300x", &w, &h), 0);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("0x100", &w, &h), 0);
+        YAMD_CHECK_INT(yamd_pdf_paper_size("100x200x", &w, &h), 0);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins(NULL, m), 1);
+        YAMD_CHECK_INT((int)m[0], 57);
+        YAMD_CHECK_INT((int)m[3], 57);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("", m), 1);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("10", m), 1);
+        YAMD_CHECK_INT((int)m[0], 10);
+        YAMD_CHECK_INT((int)m[1], 10);
+        YAMD_CHECK_INT((int)m[2], 10);
+        YAMD_CHECK_INT((int)m[3], 10);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("1, 2, 3, 4", m), 1);
+        YAMD_CHECK_INT((int)m[0], 1);
+        YAMD_CHECK_INT((int)m[1], 2);
+        YAMD_CHECK_INT((int)m[2], 3);
+        YAMD_CHECK_INT((int)m[3], 4);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("1,2", m), 0);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("-1", m), 0);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("1,2,3,4,5", m), 0);
+        YAMD_CHECK_INT(yamd_pdf_parse_margins("abc", m), 0);
+    }
+
+    face = io_pdf_make_face();
+    YAMD_CHECK(face != NULL);
+    chain = yamd_font_chain_new();
+    YAMD_CHECK(chain != NULL);
+    if (!face || !chain) {
+        yamd_face_free(face);
+        yamd_font_chain_free(chain);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+
+    yamd_pdf_options_init(&opts);
+    YAMD_CHECK_INT(yamd_export_pdf(k_doc, strlen(k_doc), &opts, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    YAMD_CHECK_STR(err, "");
+    YAMD_CHECK(out_len > 1000);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        int catalog = io_pdf_find_obj(&pdf, "/Type /Catalog");
+        int pages = io_pdf_find_obj(&pdf, "/Type /Pages");
+        int type0 = io_pdf_find_obj(&pdf, "/Subtype /Type0");
+        int cid = io_pdf_find_obj(&pdf, "/Subtype /CIDFontType2");
+        int desc = io_pdf_find_obj(&pdf, "/Type /FontDescriptor");
+        int file = io_pdf_find_obj(&pdf, "/Length1 ");
+        int tu = io_pdf_find_obj(&pdf, "beginbfchar");
+        int content = io_pdf_find_obj(&pdf, " Tj ET");
+        YAMD_CHECK_INT(io_pdf_page_count(&pdf), 1);
+        YAMD_CHECK(catalog > 0);
+        YAMD_CHECK(pages > 0);
+        YAMD_CHECK(type0 > 0);
+        YAMD_CHECK(cid > 0);
+        YAMD_CHECK(desc > 0);
+        YAMD_CHECK(file > 0);
+        YAMD_CHECK(tu > 0);
+        YAMD_CHECK(content > 0);
+        if (pages) {
+            YAMD_CHECK(io_pdf_obj_has(&pdf, pages, "/Count 1"));
+            YAMD_CHECK(io_pdf_obj_has(&pdf, pages, "/MediaBox [0 0 595.28 841.89]"));
+        }
+        if (type0) {
+            YAMD_CHECK(io_pdf_obj_has(&pdf, type0, "/Encoding /Identity-H"));
+            YAMD_CHECK(io_pdf_obj_has(&pdf, type0, "/DescendantFonts"));
+        }
+        if (cid) YAMD_CHECK(io_pdf_obj_has(&pdf, cid, "/CIDToGIDMap /Identity >>"));
+        if (file) YAMD_CHECK(io_pdf_obj_has(&pdf, file, "stream"));
+        if (tu) YAMD_CHECK(io_pdf_obj_has(&pdf, tu, "beginbfchar"));
+        YAMD_CHECK(io_pdf_has(&pdf, "trailer\n<< /Size "));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Root 1 0 R /Info 3 0 R"));
+        YAMD_CHECK(io_pdf_has(&pdf, "%%EOF\n"));
+        /* Every xref offset resolves to its own "id 0 obj" header. */
+        for (i = 1; i <= pdf.count; i++) {
+            size_t len = 0;
+            YAMD_CHECK(io_pdf_obj(&pdf, i, &len) != NULL);
+            YAMD_CHECK(len > 0);
+        }
+        /* Metadata defaults to "Document" and the creator strings. */
+        YAMD_CHECK(io_pdf_has(&pdf, "/Title (Document)"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Creator (YaMD) /Producer (YaMD)"));
+        io_pdf_free(&pdf);
+    }
+    free(out);
+
+    /* Letter paper with asymmetric margins and a custom size. */
+    {
+        static const char *const k_small = "ABC";
+        yamd_pdf_options_init(&opts);
+        opts.paper = "letter";
+        opts.margins = "10,20,30,40";
+        opts.title = "My PDF";
+        opts.author = "Me";
+        opts.subject = "Subj";
+        opts.keywords = "k1 k2";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_small, strlen(k_small), &opts, NULL, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            int pages = io_pdf_find_obj(&pdf, "/Type /Pages");
+            int info = io_pdf_find_obj(&pdf, "/Author (Me)");
+            YAMD_CHECK(pages > 0);
+            if (pages) {
+                YAMD_CHECK(io_pdf_obj_has(&pdf, pages, "/MediaBox [0 0 612.00 792.00]"));
+            }
+            YAMD_CHECK(info > 0);
+            YAMD_CHECK(io_pdf_has(&pdf, "/Title (My PDF)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Subject (Subj)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Keywords (k1 k2)"));
+            /* Helvetica fallback is used when no font chain is supplied. */
+            YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Helvetica"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/WinAnsiEncoding"));
+            YAMD_CHECK(io_pdf_has(&pdf, "1 0 0 1 40.00 "));
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    {
+        yamd_pdf_options_init(&opts);
+        opts.dark = 1;
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf("ABC", 3, &opts, NULL, NULL, NULL, NULL, &out, &out_len,
+                                       err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK(io_pdf_has(&pdf, "0.051 0.067 0.090 rg 0.00 0.00 595.28 841.89 re f"));
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    {
+        yamd_pdf_options_init(&opts);
+        opts.paper = "300x400";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf("ABC", 3, &opts, NULL, NULL, NULL, NULL, &out, &out_len,
+                                       err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            int pages = io_pdf_find_obj(&pdf, "/Type /Pages");
+            if (pages) YAMD_CHECK(io_pdf_obj_has(&pdf, pages, "/MediaBox [0 0 300.00 400.00]"));
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+
+    /* Invalid options and arguments. */
+    out = NULL;
+    out_len = 0;
+    yamd_pdf_options_init(&opts);
+    opts.paper = "bogus";
+    YAMD_CHECK_INT(yamd_export_pdf("x", 1, &opts, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid PDF paper");
+    YAMD_CHECK(out == NULL);
+    yamd_pdf_options_init(&opts);
+    opts.margins = "bad";
+    YAMD_CHECK_INT(yamd_export_pdf("x", 1, &opts, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid PDF margins");
+    opts.margins = "100,100,500,500";
+    YAMD_CHECK_INT(yamd_export_pdf("x", 1, &opts, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid PDF margins");
+    YAMD_CHECK_INT(yamd_export_pdf("x", 1, NULL, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   1);
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_export_pdf(NULL, 0, NULL, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_INT(io_pdf_page_count(&pdf), 1);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_export_pdf(NULL, 3, NULL, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_pdf("x", 1, NULL, NULL, NULL, NULL, NULL, NULL, &out_len, err,
+                                   sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_pdf("x", 1, NULL, NULL, NULL, NULL, NULL, &out, NULL, err,
+                                   sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    /* Mid-export cancellation is polled after layout. */
+    out = NULL;
+    out_len = 0;
+    YAMD_CHECK_INT(yamd_export_pdf(k_doc, strlen(k_doc), NULL, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    free(out);
+    out = NULL;
+    {
+        int c2 = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_doc, strlen(k_doc), NULL, chain, NULL,
+                                       io_pdf_count_cancel, &c2, &out, &out_len, err, sizeof err),
+                       0);
+        YAMD_CHECK_STR(err, "cancelled");
+        YAMD_CHECK_INT(c2, 2);
+    }
+    (void)calls;
+
+    /* File export is atomic; a cancelled write leaves no file. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/out.pdf", dir);
+    YAMD_CHECK_INT(yamd_export_pdf_file(k_doc, strlen(k_doc), NULL, chain, NULL, path, NULL,
+                                        NULL, err, sizeof err),
+                   1);
+    {
+        char *disk = io_read_bytes(path, &out_len);
+        YAMD_CHECK(disk != NULL);
+        if (disk) {
+            YAMD_CHECK(memcmp(disk, "%PDF-1.7", 8) == 0);
+            free(disk);
+        }
+    }
+    {
+        char cancel_path[1100];
+        snprintf(cancel_path, sizeof cancel_path, "%s/cancel.pdf", dir);
+        calls = 0;
+        YAMD_CHECK_INT(yamd_export_pdf_file(k_doc, strlen(k_doc), NULL, chain, NULL, cancel_path,
+                                            io_pdf_test_cancel, &calls, err, sizeof err),
+                       0);
+        YAMD_CHECK_STR(err, "cancelled");
+        {
+            FILE *f = fopen(cancel_path, "rb");
+            YAMD_CHECK(f == NULL);
+            if (f) fclose(f);
+        }
+    }
+    YAMD_CHECK_INT(yamd_export_pdf_file(k_doc, strlen(k_doc), NULL, chain, NULL,
+                                        "/no_such_dir/x.pdf", NULL, NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+    YAMD_CHECK_INT(yamd_export_pdf_file(k_doc, strlen(k_doc), NULL, chain, NULL, "", NULL, NULL,
+                                        err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid path");
+    yamd_test_temp_cleanup(dir);
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+}
+
+/* Counts non-overlapping occurrences of `needle` in `hay`. */
+static int io_count_substr(const char *hay, const char *needle) {
+    int count = 0;
+    size_t n = strlen(needle);
+    const char *p = hay;
+    while ((p = strstr(p, needle)) != NULL) {
+        count++;
+        p += n;
+    }
+    return count;
+}
+
+/* TC-IO-004: PDF text extraction. The embedded TrueType face is referenced by
+ * glyph ids (Identity-H) and mapped back to Unicode through ToUnicode; the
+ * extracted text matches the source lines exactly, with headings, emphasis and
+ * paragraphs. Without a font chain the built-in Helvetica path still carries
+ * ASCII text. */
+static void case_pdf_text(void) {
+    static const char *const k_doc = "# ABC\n\nPDF Hello\n\nABC D\n\n**ABC**\n";
+    yamd_face *face = io_pdf_make_face();
+    yamd_font_chain *chain = yamd_font_chain_new();
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    char err[256], text[1024];
+    io_pdf pdf;
+    YAMD_CHECK(face != NULL);
+    YAMD_CHECK(chain != NULL);
+    if (!face || !chain) {
+        yamd_face_free(face);
+        yamd_font_chain_free(chain);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+    YAMD_CHECK_INT(yamd_export_pdf(k_doc, strlen(k_doc), NULL, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK(io_pdf_has(&pdf, "<0002> <0041>"));
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK_STR(text, "ABC\nPDF Hello\nABC D\nABC\n");
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, -1, text, sizeof text), 0);
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 1, text, sizeof text), 0);
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, NULL, 10), 0);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    out = NULL;
+    out_len = 0;
+    YAMD_CHECK_INT(yamd_export_pdf("PDF Hello\n", 10, NULL, NULL, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK_STR(text, "PDF Hello\n");
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+}
+
+/* TC-IO-005: pagination. A document longer than one page spills lines onto
+ * following pages in order; header/footer templates expand {title}, {page} and
+ * {pages}; the level-1 heading page break option moves each h1 (and what
+ * follows) onto a new page while h2 and body text stay in flow. */
+static void case_pdf_pagination(void) {
+    char err[256], *doc, *p;
+    size_t doc_len = 0;
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    yamd_pdf_options opts;
+    io_pdf pdf;
+    char text[2048], all[8192];
+    int i, pages, total = 0;
+    yamd_face *face = io_pdf_make_face();
+    yamd_font_chain *chain = yamd_font_chain_new();
+    YAMD_CHECK(face != NULL);
+    YAMD_CHECK(chain != NULL);
+    if (!face || !chain) {
+        yamd_face_free(face);
+        yamd_font_chain_free(chain);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+
+    doc = (char *)malloc(20 * 8 + 1);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) {
+        yamd_font_chain_free(chain);
+        yamd_face_free(face);
+        return;
+    }
+    p = doc;
+    for (i = 0; i < 20; i++) {
+        memcpy(p, "ABC D\n\n", 7);
+        p += 7;
+    }
+    *p = '\0';
+    doc_len = (size_t)(p - doc);
+
+    yamd_pdf_options_init(&opts);
+    opts.paper = "200x160";
+    opts.margins = "10";
+    YAMD_CHECK_INT(yamd_export_pdf(doc, doc_len, &opts, chain, NULL, NULL, NULL, &out, &out_len,
+                                   err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    all[0] = '\0';
+    if (pdf.data) {
+        pages = io_pdf_page_count(&pdf);
+        YAMD_CHECK(pages >= 3);
+        for (i = 0; i < pages && i < 20; i++) {
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, i, text, sizeof text), 1);
+            YAMD_CHECK(text[0] != '\0');
+            YAMD_CHECK(strstr(text, "ABC D") != NULL);
+            if (strlen(all) + strlen(text) + 1 < sizeof all) strcat(all, text);
+        }
+        YAMD_CHECK_INT(io_count_substr(all, "ABC D"), 20);
+        YAMD_CHECK(io_count_substr(text, "ABC D") < 20);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    free(doc);
+
+    /* Header and footer templates, on a two-page document. */
+    {
+        static const char *const k_md =
+            "# ABC\n\nPDF Hello\n\nABC D\n\nABC D\n\nABC D\n\nABC D\n\n"
+            "ABC D\n\nABC D\n\nABC D\n\n# Hello\n\nABC D\n";
+        yamd_pdf_options_init(&opts);
+        opts.paper = "200x120";
+        opts.margins = "10";
+        opts.header = "H {title} {page}/{pages}";
+        opts.footer = "F {page} of {pages}";
+        opts.title = "Doc";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_md, strlen(k_md), &opts, chain, NULL, NULL, NULL, &out,
+                                       &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            pages = io_pdf_page_count(&pdf);
+            YAMD_CHECK(pages >= 2);
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            {
+                char expect[64];
+                snprintf(expect, sizeof expect, "H Doc 1/%d", pages);
+                YAMD_CHECK(strstr(text, expect) != NULL);
+                YAMD_CHECK(strstr(text, "F 1 of ") != NULL);
+            }
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 1, text, sizeof text), 1);
+            {
+                char expect[64];
+                snprintf(expect, sizeof expect, "H Doc 2/%d", pages);
+                YAMD_CHECK(strstr(text, expect) != NULL);
+                YAMD_CHECK(strstr(text, "F 2 of ") != NULL);
+            }
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+
+    /* Level-1 heading page break: off keeps one page; on starts a new page
+     * before the second h1. */
+    {
+        static const char *const k_md =
+            "# ABC\n\nPDF\n\n## Hello\n\nABC\n\n# eell\n\nABC\n";
+        int pages_off, pages_on;
+        yamd_pdf_options_init(&opts);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_md, strlen(k_md), &opts, chain, NULL, NULL, NULL, &out,
+                                       &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        pages_off = pdf.data ? io_pdf_page_count(&pdf) : 0;
+        if (pdf.data) io_pdf_free(&pdf);
+        free(out);
+        YAMD_CHECK_INT(pages_off, 1);
+
+        yamd_pdf_options_init(&opts);
+        opts.page_break_before_h1 = 1;
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_md, strlen(k_md), &opts, chain, NULL, NULL, NULL, &out,
+                                       &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        pages_on = pdf.data ? io_pdf_page_count(&pdf) : 0;
+        YAMD_CHECK_INT(pages_on, 2);
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "ABC") != NULL);
+            YAMD_CHECK(strstr(text, "PDF") != NULL);
+            YAMD_CHECK(strstr(text, "Hello") != NULL);
+            YAMD_CHECK(strstr(text, "eell") == NULL);
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 1, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "eell") != NULL);
+            YAMD_CHECK(strstr(text, "ABC") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    (void)total;
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+}
+
+/* TC-006: pictures, links and bookmarks in PDF. A local PNG becomes an image
+ * XObject drawn by the page; a missing image falls back to its alt text;
+ * external links become URI annotations and internal anchors become
+ * destinations at the heading; unsafe schemes are dropped; bookmarks list the
+ * headings with titles and destinations. */
+static void case_pdf_extras(void) {
+    char dir[1024], pic[1100], err[256], text[2048];
+    unsigned char pixels[4 * 4 * 3];
+    unsigned char *filtered = NULL, *png = NULL;
+    size_t filtered_len = 0, png_len = 0;
+    yamd_image_cache *cache;
+    yamd_face *face = io_pdf_make_face();
+    yamd_font_chain *chain = yamd_font_chain_new();
+    yamd_pdf_options opts;
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    io_pdf pdf;
+    static const char *const k_md =
+        "# ABC\n\n"
+        "[PDF](https://example.com) [ABC](#abc) [PDF](javascript:alert(1)) "
+        "[PDF](vbscript:msgbox(1)) [PDF](data:text/html,x)\n\n"
+        "![pic](pic.png)\n\n"
+        "![pic2](pic.png)\n\n"
+        "![eell](missing.png)\n\n"
+        "## Hello\n";
+    int i, count = 0;
+
+    YAMD_CHECK(face != NULL);
+    YAMD_CHECK(chain != NULL);
+    if (!face || !chain) {
+        yamd_face_free(face);
+        yamd_font_chain_free(chain);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    for (i = 0; i < 4 * 4; i++) {
+        pixels[i * 3] = 200;
+        pixels[i * 3 + 1] = 50;
+        pixels[i * 3 + 2] = 10;
+    }
+    filtered = png_fixture_filter(pixels, 4 * 3, 4, 3, NULL, &filtered_len);
+    YAMD_CHECK(filtered != NULL);
+    if (filtered) {
+        png = png_fixture_build(4, 4, 8, 2, 0, filtered, filtered_len, 0, NULL, 0, NULL,
+                                PNG_FIXTURE_ZIP_STORED, &png_len);
+        free(filtered);
+    }
+    YAMD_CHECK(png != NULL);
+    snprintf(pic, sizeof pic, "%s/pic.png", dir);
+    if (png) YAMD_CHECK_INT(io_write_bytes(pic, png, png_len), 1);
+    free(png);
+    cache = yamd_image_cache_new();
+    YAMD_CHECK(cache != NULL);
+    if (!cache) {
+        yamd_test_temp_cleanup(dir);
+        yamd_font_chain_free(chain);
+        yamd_face_free(face);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_image_cache_set_base_dir(cache, dir), 1);
+
+    yamd_pdf_options_init(&opts);
+    opts.title = "My PDF";
+    opts.author = "Me";
+    opts.subject = "Subj";
+    opts.keywords = "k1 k2";
+    opts.base_dir = dir;
+    YAMD_CHECK_INT(yamd_export_pdf(k_md, strlen(k_md), &opts, chain, cache, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        int image_obj = io_pdf_find_obj(&pdf, "/Subtype /Image");
+        int link_obj = io_pdf_find_obj(&pdf, "/Subtype /Link");
+        int outline_obj = io_pdf_find_obj(&pdf, "/Type /Outlines");
+        YAMD_CHECK(image_obj > 0);
+        YAMD_CHECK(link_obj > 0);
+        YAMD_CHECK(outline_obj > 0);
+        if (image_obj) {
+            YAMD_CHECK(io_pdf_obj_has(&pdf, image_obj, "/Width 4"));
+            YAMD_CHECK(io_pdf_obj_has(&pdf, image_obj, "/Height 4"));
+            YAMD_CHECK(io_pdf_obj_has(&pdf, image_obj, "/ColorSpace /DeviceRGB"));
+        }
+        YAMD_CHECK(io_pdf_has(&pdf, "/Im1 Do"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/URI (https://example.com)"));
+        YAMD_CHECK_FALSE(io_pdf_has(&pdf, "javascript:"));
+        YAMD_CHECK_FALSE(io_pdf_has(&pdf, "vbscript:"));
+        YAMD_CHECK_FALSE(io_pdf_has(&pdf, "data:text"));
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "/Subtype /Link"), 2);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "/Dest ["), 3);
+        YAMD_CHECK(io_pdf_has(&pdf, "/Dest ["));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Outlines "));
+        YAMD_CHECK(io_pdf_has(&pdf, "/PageMode /UseOutlines"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Title (ABC)"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Title (Hello)"));
+        if (outline_obj) YAMD_CHECK(io_pdf_obj_has(&pdf, outline_obj, "/Count 2"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Title (My PDF)"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Author (Me)"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Subject (Subj)"));
+        YAMD_CHECK(io_pdf_has(&pdf, "/Keywords (k1 k2)"));
+        /* The missing picture becomes alt text on the page. */
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK(strstr(text, "Hello") != NULL);
+        YAMD_CHECK(strstr(text, "eell") != NULL);
+        /* Exactly one image object was written. */
+        for (i = 1; i <= pdf.count; i++) {
+            if (io_pdf_obj_has(&pdf, i, "/Subtype /Image")) count++;
+        }
+        YAMD_CHECK_INT(count, 1);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+
+    /* Bookmarks off: no outline dictionary. */
+    yamd_pdf_options_init(&opts);
+    opts.bookmarks = 0;
+    opts.base_dir = dir;
+    out = NULL;
+    out_len = 0;
+    YAMD_CHECK_INT(yamd_export_pdf(k_md, strlen(k_md), &opts, chain, cache, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_FALSE(io_pdf_has(&pdf, "/Type /Outlines"));
+        YAMD_CHECK_FALSE(io_pdf_has(&pdf, "/PageMode /UseOutlines"));
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    yamd_image_cache_free(cache);
+    yamd_test_temp_cleanup(dir);
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+}
+
+/* TC-IO-019: PDF export through the Export dialog. Selecting PDF shows its
+ * options (paper, margins, page break before H1, bookmarks, header/footer
+ * templates, metadata); Export opens the PDF save picker and writes a real
+ * PDF with those options; the settings are remembered in config.jsonc;
+ * Export with last settings writes the sibling .pdf directly; invalid options
+ * are reported by the worker without writing; front matter PDF overrides
+ * reach the dialog and the exported file. */
+static void case_export_pdf_dialog(void) {
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_pdf[1300], direct[1300], bad[1300];
+    char fm_pdf[1300];
+    static const char *const k_note = "# PDF Title\n\nHello PDF\n\n# Second\n\nMore PDF\n";
+    static const char *const k_fm =
+        "---\n"
+        "yamd-export-format: pdf\n"
+        "yamd-export-paper: a5\n"
+        "yamd-export-margins: 10\n"
+        "yamd-export-page-break-h1: true\n"
+        "yamd-export-bookmarks: false\n"
+        "yamd-export-header: H {page}\n"
+        "yamd-export-footer: F {page}\n"
+        "yamd-export-title: FM Title\n"
+        "yamd-export-author: FM Author\n"
+        "yamd-export-subject: FM Subject\n"
+        "yamd-export-keywords: FM Keys\n"
+        "---\n"
+        "\n"
+        "# FM Head\n"
+        "\n"
+        "PDF\n";
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    io_pdf pdf;
+    char text[1024];
+    char *disk;
+    size_t disk_len = 0;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_pdf, sizeof out_pdf, "%s/out.pdf", docs);
+    snprintf(direct, sizeof direct, "%s/note.pdf", docs);
+    snprintf(bad, sizeof bad, "%s/bad.pdf", docs);
+    snprintf(fm_pdf, sizeof fm_pdf, "%s/fm.pdf", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+
+    /* Dialog: PDF is available, its controls are laid out, defaults shown. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "PDF"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_PDF);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-paper", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-margins", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-header", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-footer", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-title", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-author", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-subject", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-pdf-keywords", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Page break before H1", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Bookmarks", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_work.pdf_paper, "a4");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_margins, "57");
+    YAMD_CHECK_INT(app.shell.export_work.pdf_bookmarks, 1);
+    YAMD_CHECK_INT(app.shell.export_work.pdf_page_break_h1, 0);
+
+    /* Edit every option; switches toggle independently. */
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-paper", "letter"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-margins", "20"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-header", "H {title} {page}/{pages}"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-footer", "F {page}/{pages}"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-title", "My PDF"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-author", "Me"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-subject", "Subj"));
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-keywords", "k1 k2"));
+    YAMD_CHECK(io_export_toggle(&app, ui, "Page break before H1"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.pdf_page_break_h1, 1);
+    YAMD_CHECK_INT(app.shell.export_work.pdf_bookmarks, 1);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Bookmarks"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.pdf_bookmarks, 0);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Bookmarks"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.pdf_bookmarks, 1);
+
+    /* Export opens the PDF picker with note.pdf; the written file reflects
+     * every option and the document is untouched. */
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export PDF", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.pdf");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export PDF", "out.pdf"));
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "Exported out.pdf");
+    disk = io_read_bytes(out_pdf, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK_INT(io_pdf_load(&pdf, (unsigned char *)disk, disk_len), 1);
+        if (pdf.data) {
+            int pages = io_pdf_page_count(&pdf);
+            int outlines = io_pdf_find_obj(&pdf, "/Type /Outlines");
+            YAMD_CHECK_INT(pages, 2);
+            YAMD_CHECK(outlines > 0);
+            YAMD_CHECK(io_pdf_has(&pdf, "/MediaBox [0 0 612.00 792.00]"));
+            YAMD_CHECK(io_pdf_has(&pdf, "1 0 0 1 20.00 "));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Title (My PDF)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Author (Me)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Subject (Subj)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Keywords (k1 k2)"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "PDF Title") != NULL);
+            YAMD_CHECK(strstr(text, "Hello PDF") != NULL);
+            YAMD_CHECK(strstr(text, "H My PDF 1/2") != NULL);
+            YAMD_CHECK(strstr(text, "F 1/2") != NULL);
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 1, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "Second") != NULL);
+            YAMD_CHECK(strstr(text, "H My PDF 2/2") != NULL);
+            YAMD_CHECK(strstr(text, "F 2/2") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(disk);
+    }
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_note);
+    YAMD_CHECK_STR(app.doc.path, note);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_PDF);
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_paper, "letter");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_margins, "20");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_header, "H {title} {page}/{pages}");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_footer, "F {page}/{pages}");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_title, "My PDF");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_author, "Me");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_subject, "Subj");
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_keywords, "k1 k2");
+    YAMD_CHECK_INT(app.settings.export_opts.pdf_page_break_h1, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.pdf_bookmarks, 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_PDF);
+    YAMD_CHECK_STR(loaded.export_opts.pdf_paper, "letter");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_margins, "20");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_header, "H {title} {page}/{pages}");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_footer, "F {page}/{pages}");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_title, "My PDF");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_author, "Me");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_subject, "Subj");
+    YAMD_CHECK_STR(loaded.export_opts.pdf_keywords, "k1 k2");
+    YAMD_CHECK_INT(loaded.export_opts.pdf_page_break_h1, 1);
+    YAMD_CHECK_INT(loaded.export_opts.pdf_bookmarks, 1);
+
+    /* Export with last settings writes the sibling note.pdf directly. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.pdf");
+    {
+        char *d = io_read_bytes(direct, &disk_len);
+        YAMD_CHECK(d != NULL);
+        if (d) {
+            YAMD_CHECK(memcmp(d, "%PDF-1.7", 8) == 0);
+            free(d);
+        }
+    }
+
+    /* Invalid PDF options fail on the worker and write nothing. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_input(&app, ui, "export-pdf-paper", "bogus"));
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export PDF", "bad.pdf"));
+    YAMD_CHECK_STR(app.message, "invalid PDF paper");
+    {
+        FILE *f = fopen(bad, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_paper, "letter");
+
+    /* Front matter PDF overrides reach the dialog and the exported file. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_fm, strlen(k_fm)));
+    app.doc.caret = app.doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_PDF);
+    YAMD_CHECK_STR(app.shell.export_work.pdf_paper, "a5");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_margins, "10");
+    YAMD_CHECK_INT(app.shell.export_work.pdf_page_break_h1, 1);
+    YAMD_CHECK_INT(app.shell.export_work.pdf_bookmarks, 0);
+    YAMD_CHECK_STR(app.shell.export_work.pdf_header, "H {page}");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_footer, "F {page}");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_title, "FM Title");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_author, "FM Author");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_subject, "FM Subject");
+    YAMD_CHECK_STR(app.shell.export_work.pdf_keywords, "FM Keys");
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export PDF", "fm.pdf"));
+    YAMD_CHECK_STR(app.message, "Exported fm.pdf");
+    disk = io_read_bytes(fm_pdf, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK_INT(io_pdf_load(&pdf, (unsigned char *)disk, disk_len), 1);
+        if (pdf.data) {
+            YAMD_CHECK(io_pdf_has(&pdf, "/MediaBox [0 0 419.53 595.28]"));
+            YAMD_CHECK(io_pdf_has(&pdf, "1 0 0 1 10.00 "));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Title (FM Title)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Author (FM Author)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Subject (FM Subject)"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/Keywords (FM Keys)"));
+            YAMD_CHECK_FALSE(io_pdf_has(&pdf, "/Type /Outlines"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "FM Head") != NULL);
+            YAMD_CHECK(strstr(text, "H 1") != NULL);
+            YAMD_CHECK(strstr(text, "F 1") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(disk);
+    }
+    YAMD_CHECK_STR(app.settings.export_opts.pdf_title, "FM Title");
 
     app.doc.modified = 0;
     yamd_app_free(&app);
@@ -2258,7 +3701,17 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-017", "默认导出目录与按上次设置直接导出：Preferences Export 页预填/丢弃/保存/非法拒绝、选择器起始目录、直接写目标文件、已存在回退覆盖确认、未命名文档", 3,
       case_export_dir_pref },
     { "TC-IO-018", "Front Matter 导出设置：格式/主题/开关/附加片段覆盖对话框默认与导出结果、非法值忽略、按上次设置与直接导出应用且不写回配置、不可用格式拒绝", 3,
-      case_export_front_matter }
+      case_export_front_matter },
+    { "TC-IO-003", "PDF 结构：头部/xref/对象偏移/trailer、纸张与页边距、自定义尺寸、元数据、Type0 嵌入字体与 ToUnicode、原子写文件与取消", 1,
+      case_pdf_structure },
+    { "TC-IO-004", "PDF 文本：嵌入 TrueType 字体的 ToUnicode 反解文字与原文一致，无字体链时 Helvetica ASCII 文本", 1,
+      case_pdf_text },
+    { "TC-IO-005", "PDF 分页：长文档按行分页、页眉页脚变量（标题/页码/总页数）、一级标题前分页选项与 h2 不分页", 1,
+      case_pdf_pagination },
+    { "TC-IO-006", "PDF 附加内容：本地 PNG 作为图片 XObject、缺失图片回退替代文字、外链 URI 与内部锚点注释、危险协议丢弃、书签大纲与元数据", 1,
+      case_pdf_extras },
+    { "TC-IO-019", "PDF 导出对话框：PDF 选项控件与默认值、纸张/边距/分页/书签/页眉页脚/元数据、PDF 选择器与导出文件、上次设置直接导出、非法选项失败与 Front Matter 覆盖", 3,
+      case_export_pdf_dialog }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

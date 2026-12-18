@@ -10,6 +10,7 @@
 #include "service/image_manage.h"
 #include "service/io.h"
 #include "service/ipic.h"
+#include "service/pdf.h"
 #include "service/keymap.h"
 #include "service/process.h"
 #include "service/session.h"
@@ -2351,6 +2352,12 @@ typedef struct yamd_export_job {
     char themes_dir[1024];
     char theme_name[64];
     int remember; /* a successful export becomes the saved last export */
+    /* A private chain over the view's faces for this worker: lookups bump only
+     * this chain's miss counter while the UI thread keeps painting. */
+    yamd_font_chain *font_chain;
+    int dark;
+    int remote_images;
+    char cache_dir[1024];
     yamd_export_gate_fn gate;
     void *gate_user;
     volatile int progress; /* 0..100 */
@@ -2362,6 +2369,7 @@ typedef struct yamd_export_job {
 
 static void app_export_job_free(yamd_export_job *job) {
     if (!job) return;
+    yamd_font_chain_free(job->font_chain);
     free(job->text);
     free(job);
 }
@@ -2379,9 +2387,10 @@ static void app_export_progress_set(yamd_export_job *job, int value) {
 #endif
 }
 
-/* Worker: renders the HTML document from the snapshot (theme CSS read from
- * the cascade on this thread), polls the cancel flag and the test gate, then
- * writes atomically; a cancel before the replace leaves the target alone. */
+/* Worker: renders the document from the snapshot (theme CSS read from the
+ * cascade on this thread for HTML; layout, fonts and images for PDF), polls
+ * the cancel flag and the test gate, then writes atomically; a cancel before
+ * the replace leaves the target alone. */
 static void app_export_work(void *user) {
     yamd_export_job *job = (yamd_export_job *)user;
     yamd_html_export_options ho;
@@ -2390,6 +2399,79 @@ static void app_export_work(void *user) {
     char err[256];
 
     err[0] = '\0';
+    if (job->opts.format == YAMD_EXPORT_PDF) {
+        yamd_pdf_options po;
+        yamd_image_cache *cache = NULL;
+        unsigned char *pdf = NULL;
+        size_t pdf_len = 0;
+        int ok;
+        yamd_pdf_options_init(&po);
+        po.paper = job->opts.pdf_paper;
+        po.margins = job->opts.pdf_margins;
+        po.page_break_before_h1 = job->opts.pdf_page_break_h1 ? 1 : 0;
+        po.bookmarks = job->opts.pdf_bookmarks ? 1 : 0;
+        po.header = job->opts.pdf_header[0] ? job->opts.pdf_header : NULL;
+        po.footer = job->opts.pdf_footer[0] ? job->opts.pdf_footer : NULL;
+        po.title = job->opts.pdf_title[0] ? job->opts.pdf_title : job->title;
+        po.author = job->opts.pdf_author[0] ? job->opts.pdf_author : NULL;
+        po.subject = job->opts.pdf_subject[0] ? job->opts.pdf_subject : NULL;
+        po.keywords = job->opts.pdf_keywords[0] ? job->opts.pdf_keywords : NULL;
+        po.dark = job->dark;
+        po.strict = job->opts.strict ? 1 : 0;
+        po.base_dir = job->base_dir[0] ? job->base_dir : NULL;
+        cache = yamd_image_cache_new();
+        if (cache) {
+            if (job->base_dir[0]) (void)yamd_image_cache_set_base_dir(cache, job->base_dir);
+            if (job->cache_dir[0]) yamd_image_cache_set_cache_dir(cache, job->cache_dir);
+            yamd_image_cache_set_remote(cache, job->remote_images);
+        }
+        app_export_progress_set(job, 20);
+        ok = yamd_export_pdf(job->text ? job->text : "", job->text_len, &po, job->font_chain,
+                             cache, app_export_cancel_check, job, &pdf, &pdf_len, err,
+                             sizeof err);
+        yamd_image_cache_free(cache);
+        if (!ok) {
+            free(pdf);
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 60);
+        if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
+            free(pdf);
+            job->cancelled = 1;
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 70);
+        if (!yamd_export_write_file((const char *)pdf, pdf_len, job->path,
+                                    app_export_cancel_check, job, err, sizeof err)) {
+            free(pdf);
+            if (app_export_cancel_check(job)) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        free(pdf);
+        job->ok = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
+    if (job->opts.format != YAMD_EXPORT_HTML) {
+        job->ok = 0;
+        snprintf(job->err, sizeof job->err, "export format is not available");
+        app_export_progress_set(job, 100);
+        return;
+    }
     app_export_progress_set(job, 5);
     yamd_html_export_options_init(&ho);
     ho.title = job->title;
@@ -2479,6 +2561,19 @@ static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
     if (app->settings_path[0])
         (void)yamd_theme_dir_from_config(app->settings_path, job->themes_dir,
                                          sizeof job->themes_dir);
+    if (app->view_fonts) {
+        int k, n = yamd_font_chain_count(app->view_fonts);
+        job->font_chain = yamd_font_chain_new();
+        if (job->font_chain) {
+            for (k = 0; k < n; k++) {
+                const yamd_face *face = yamd_font_chain_face_at(app->view_fonts, k);
+                if (face) (void)yamd_font_chain_add(job->font_chain, face);
+            }
+        }
+    }
+    job->dark = app->shell.dark ? 1 : 0;
+    job->remote_images = app->settings.remote_images ? 1 : 0;
+    snprintf(job->cache_dir, sizeof job->cache_dir, "%s", app->settings.cache_dir);
     if (o->theme[0]) {
         snprintf(job->theme_name, sizeof job->theme_name, "%s", o->theme);
     } else {
@@ -4283,9 +4378,9 @@ int yamd_app_export_html(yamd_app *app, const char *path) {
 }
 
 /* Opens the export save picker with a default name derived from the document
- * name and the working format's extension. The picker always uses the HTML
- * filter because HTML is the only implemented format; it starts in the
- * configured export folder when set, else the document folder. */
+ * name and the working format's extension. The shell picks the title and file
+ * filter for HTML or PDF; the picker starts in the configured export folder
+ * when set, else the document folder. */
 static int app_open_export_picker(yamd_app *app) {
     char dir[1024], name[256];
     const char *d = NULL;

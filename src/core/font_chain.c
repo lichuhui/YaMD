@@ -55,6 +55,11 @@ int yamd_font_chain_add_file(yamd_font_chain *chain, const char *path) {
 
 int yamd_font_chain_count(const yamd_font_chain *chain) { return chain ? chain->count : 0; }
 
+const yamd_face *yamd_font_chain_face_at(const yamd_font_chain *chain, int index) {
+    if (!chain || index < 0 || index >= chain->count) return NULL;
+    return chain->faces[index];
+}
+
 unsigned yamd_font_chain_stamp(const yamd_font_chain *chain) { return chain ? chain->stamp : 0u; }
 
 const yamd_face *yamd_font_chain_family(const yamd_font_chain *chain, const char *family) {

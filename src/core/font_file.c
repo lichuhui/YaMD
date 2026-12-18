@@ -688,6 +688,12 @@ static void face_clear(yamd_face *face) {
 
 void yamd_face_free(yamd_face *face) { face_clear(face); }
 
+const unsigned char *yamd_face_bytes(const yamd_face *face) {
+    return face ? face->data : NULL;
+}
+
+size_t yamd_face_bytes_len(const yamd_face *face) { return face ? face->len : 0; }
+
 static int face_require(yamd_face *face, uint32_t tag, const face_table **out) {
     const face_table *t = face_find(face, tag);
     if (!t) {

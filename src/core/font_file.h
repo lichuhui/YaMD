@@ -76,6 +76,12 @@ int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *sta
 
 void yamd_face_free(yamd_face *face);
 
+/* The original font file bytes the face was loaded from, borrowed for the
+ * lifetime of the face. PDF export embeds the file as FontFile2; the pointer
+ * is NULL and the length 0 only for an invalid face. */
+const unsigned char *yamd_face_bytes(const yamd_face *face);
+size_t yamd_face_bytes_len(const yamd_face *face);
+
 /* Em square in font units - the divisor that turns a font unit into a point. */
 int yamd_face_units_per_em(const yamd_face *face);
 

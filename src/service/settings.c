@@ -1,5 +1,7 @@
 #include "service/settings.h"
 
+#include "service/pdf.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -780,6 +782,74 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.body_extra)
                 snprintf(parsed.export_opts.body_extra,
                          sizeof parsed.export_opts.body_extra, "%s", raw);
+        } else if (strcmp(key, "export_pdf_paper") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            double w = 0.0, h = 0.0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_paper &&
+                yamd_pdf_paper_size(raw, &w, &h))
+                snprintf(parsed.export_opts.pdf_paper, sizeof parsed.export_opts.pdf_paper, "%s",
+                         raw);
+        } else if (strcmp(key, "export_pdf_margins") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            double m[4];
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_margins &&
+                yamd_pdf_parse_margins(raw, m))
+                snprintf(parsed.export_opts.pdf_margins,
+                         sizeof parsed.export_opts.pdf_margins, "%s", raw);
+        } else if (strcmp(key, "export_pdf_page_break_h1") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.export_opts.pdf_page_break_h1 = value;
+        } else if (strcmp(key, "export_pdf_bookmarks") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.export_opts.pdf_bookmarks = value;
+        } else if (strcmp(key, "export_pdf_header") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_header)
+                snprintf(parsed.export_opts.pdf_header, sizeof parsed.export_opts.pdf_header,
+                         "%s", raw);
+        } else if (strcmp(key, "export_pdf_footer") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_footer)
+                snprintf(parsed.export_opts.pdf_footer, sizeof parsed.export_opts.pdf_footer,
+                         "%s", raw);
+        } else if (strcmp(key, "export_pdf_title") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_title)
+                snprintf(parsed.export_opts.pdf_title, sizeof parsed.export_opts.pdf_title, "%s",
+                         raw);
+        } else if (strcmp(key, "export_pdf_author") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_author)
+                snprintf(parsed.export_opts.pdf_author, sizeof parsed.export_opts.pdf_author,
+                         "%s", raw);
+        } else if (strcmp(key, "export_pdf_subject") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_subject)
+                snprintf(parsed.export_opts.pdf_subject, sizeof parsed.export_opts.pdf_subject,
+                         "%s", raw);
+        } else if (strcmp(key, "export_pdf_keywords") == 0) {
+            char raw[4096];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_keywords)
+                snprintf(parsed.export_opts.pdf_keywords, sizeof parsed.export_opts.pdf_keywords,
+                         "%s", raw);
         } else if (strcmp(key, "export_theme") == 0) {
             char raw[256], cleaned[64];
             size_t raw_len = 0;
@@ -1030,6 +1100,40 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"export_body_extra\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->export_opts.body_extra);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok)
+        ok = fputs(settings->export_opts.pdf_page_break_h1
+                       ? "  \"export_pdf_page_break_h1\": true,\n"
+                       : "  \"export_pdf_page_break_h1\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->export_opts.pdf_bookmarks
+                       ? "  \"export_pdf_bookmarks\": true,\n"
+                       : "  \"export_pdf_bookmarks\": false,\n",
+                   f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_paper\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_paper);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_margins\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_margins);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_header\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_header);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_footer\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_footer);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_title\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_title);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_author\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_author);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_subject\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_subject);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_pdf_keywords\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.pdf_keywords);
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"export_theme\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->export_opts.theme);

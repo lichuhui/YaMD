@@ -1372,3 +1372,45 @@
 - **后台导出细节**：进度为阶段值（5/30/50/70/100）而非细粒度；取消后不删除已存在的旧目标（写前取消不触碰目标）；导出运行期间不支持同时发起第二个导出；选择器过滤器仍固定 HTML；主题 CSS 为 themes 目录文件原文，非法主题名在开始导出时拒绝。
 - **Front Matter**：只读取文档起始闭合块；键值按单行 `key: value`（去掉外层引号），不支持多行 YAML 值；对话框导出成功后会把对话框中的有效值（含 Front Matter 覆盖）记为上次设置，而“按上次设置导出”与同步导出不会把 Front Matter 写回配置；严格模式导出跳过起始 Front Matter 块。
 - **导出目录**：保存时按输入原样存储（相对路径与 `~`/环境变量在下次加载时展开）；本次会话内相对路径不立即相对配置目录解析。
+
+## 第一百一十七轮：M9 PDF 导出（FR-IO-001，TC-IO-003/004/005/006/019）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/font_file.h/.c`、`core/font_chain.h/.c`、`core/font.c` | 新增 `yamd_face_bytes`/`yamd_face_bytes_len` 暴露原始字体字节供 FontFile2 嵌入；新增 `yamd_font_chain_face_at` 供后台导出任务克隆链；字体全局缓存加轻量自旋锁，后台导出布局与 UI 绘制并发测量时缓存条目保持一致。 |
+| `service/pdf.h/.c`（新增） | 自研 PDF 1.7 导出服务：`yamd_pdf_options`（纸张 a3/a4/a5/letter/legal 或 `WxH`、`top,right,bottom,left` 页边距、一级标题前分页、书签、页眉/页脚模板 `{title}`/`{page}`/`{pages}`、Title/Author/Subject/Keywords 元数据、深色主题、严格模式、图片基准目录）；`yamd_pdf_paper_size`/`yamd_pdf_parse_margins` 解析与校验；文档用现有 Markdown 解析与布局内核按内容宽度排版（11pt、1.5 行高、可选字体链与图片缓存），遍历盒树生成填充、文本、图片、复选框、链接下划线等绘制条目；按行盒/分隔线分页，跨页填充矩形按页切片；内容流按页输出背景填充、文本（嵌入 TrueType Type0/Identity-H + ToUnicode，未覆盖字符回退 Helvetica/WinAnsi）、图片 XObject（RGBA 按页面背景合成 RGB 后原样嵌入）、表头/代码块/引用条/表格边框/删除线等表面；标题收集生成锚点 slug 与扁平书签大纲，外链生成 URI 注释（拒绝 javascript:/vbscript:/data:），内部 `#锚点` 生成页面目标；页眉页脚用 Helvetica 9pt；对象分配与经典 xref/trailer 序列化，`yamd_export_pdf` 返回字节、`yamd_export_pdf_file` 走原子写盘并支持取消回调（解析前、布局后、写盘前、替换前）。 |
+| `service/io.h/.c` | 格式表 PDF 标记可用；`yamd_export_options` 新增 `pdf_page_break_h1`/`pdf_bookmarks`/`pdf_paper`/`pdf_margins`/`pdf_header`/`pdf_footer`/`pdf_title`/`pdf_author`/`pdf_subject`/`pdf_keywords` 与默认值（a4、57、书签开）；Front Matter 新增 `yamd-export-paper`/`margins`/`page-break-h1`/`bookmarks`/`header`/`footer`/`title`/`author`/`subject`/`keywords` 覆盖（纸张与边距校验后应用，非法忽略）。 |
+| `service/settings.c` | JSONC 新增 `export_pdf_paper`/`export_pdf_margins`/`export_pdf_page_break_h1`/`export_pdf_bookmarks`/`export_pdf_header`/`export_pdf_footer`/`export_pdf_title`/`export_pdf_author`/`export_pdf_subject`/`export_pdf_keywords` 读写；非法纸张/边距忽略并保留默认值。 |
+| `shell/shell.c` | 导出对话框 PDF 格式页：`Page break before H1`/`Bookmarks` 开关、`Paper`/`Margins (pt)`/`Header`/`Footer`/`Title`/`Author`/`Subject`/`Keywords` 输入框与说明；保存选择器按当前格式切换标题与过滤（PDF：`Export PDF`、`*.pdf`、`PDF`）。 |
+| `shell/app.c` | 后台导出任务支持 PDF：克隆视图字体链、按设置创建独立图片缓存（文档目录、缓存目录、远程图片开关），把对话框选项转发为 `yamd_pdf_options` 后调用 `yamd_export_pdf`，错误/取消/写盘复用现有进度与门控流程；PDF 失败保留具体原因，成功后按原有规则记忆 `settings.export_opts` 并写 config.jsonc；同步导出与按上次设置直接导出沿用同一 worker。 |
+| `tests/suite_io.c`、`tests/suite_settings.c` | 新增 TC-IO-003（**151 断言**）：PDF 结构解析（头、xref、对象偏移、trailer、Catalog/Pages/Page/MediaBox）、纸张/边距/自定义尺寸解析与错误、元数据、嵌入字体 Type0/CIDFontType2/FontFile2/ToUnicode、背景填充、深色主题、原子写文件与取消。新增 TC-IO-004（**15 断言**）：嵌入 TrueType 的 ToUnicode 反解文本与原文逐行一致（含标题/段落/加粗）、固定字形映射 `<0002> <0041>`、无字体链 Helvetica ASCII 文本。新增 TC-IO-005（**44 断言**）：小纸张长文档自动分页与文本完整性、页眉页脚变量、一级标题前分页与 h2 不分页。新增 TC-IO-006（**42 断言**）：本地 PNG 图片 XObject（去重、尺寸/色彩空间）、缺失图片替代文字、外链 URI 与内部锚点注释计数、javascript/vbscript/data 协议丢弃、书签大纲与元数据、关闭书签无大纲。新增 TC-IO-019（**134 断言**）：PDF 对话框全部控件与默认值、纸张/边距/分页/书签/页眉页脚/元数据输入、PDF 选择器与导出文件内容、上次设置直接写 `note.pdf`、非法纸张异步报错不写文件、Front Matter PDF 覆盖（a5/边距/页眉页脚/元数据/无书签）。TC-IO-018 扩至 **136 断言**（PDF Front Matter 直接读取与非法忽略）；TC-PREF-001 扩至 **202 断言**（PDF 配置键默认、往返、非法忽略、自定义尺寸）；TC-IO-016 调整为 319 断言（PDF 可用后不可用格式循环从 Image 开始）。 |
+| `tools/mutate/mutate95.py`（新增） | **115 条变异**：纸张/边距解析与默认值、自定义尺寸、标题锚点小写、链接匹配、危险协议、图片去重/编号/替代文字、H1 分页与溢出、页面归属、字体嵌入与资源编号、字形十六进制、ToUnicode 映射、注释键与模板变量、书签守卫/标题/计数、页面注释、Catalog/Info/Pages/Resources、xref/trailer/版本、取消检查、深色主题、左边距与错误消息、格式可用性与默认值、Front Matter 各 PDF 键校验/复制/开关、设置各 PDF 键解析/写回、对话框分支/控件/开关/选择器标题、worker PDF 分支/各选项/错误消息/空写入/扩展名。全部由 TC-IO-003/004/005/006/018/019 与 TC-PREF-001 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-003（新增） | 151 | PDF 结构合法、xref/对象偏移、纸张与页边距、自定义尺寸、元数据、嵌入字体与 ToUnicode、深色背景、文件写入与取消。 |
+| TC-IO-004（新增） | 15 | PDF 文本提取与原文一致、固定字形映射、Helvetica 回退。 |
+| TC-IO-005（新增） | 44 | 自动分页、页眉页脚变量、一级标题前分页与 h2 不分页。 |
+| TC-IO-006（新增） | 42 | 图片 XObject、缺失图片替代文字、外链/内链注释、危险协议丢弃、书签与元数据。 |
+| TC-IO-019（新增） | 134 | PDF 导出对话框控件、选择器与导出内容、上次设置直接导出、非法选项失败、Front Matter PDF 覆盖。 |
+| TC-IO-018（扩展） | 136 | Front Matter PDF 键直接读取与非法值忽略。 |
+| TC-PREF-001（扩展） | 202 | `export_pdf_*` 配置键默认值、JSONC 往返、非法纸张/边距忽略。 |
+| TC-IO-016（更新） | 319 | PDF 变为可用格式，不可用格式循环从 Image 开始。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **303 例 / 24083 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **303 例 / 24083 断言** 0 失败；ASan 全量 **303 例 / 24083 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate95.py` **115/115 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **字体与样式**：PDF 嵌入完整 TrueType 字体文件（不做子集化，字体较大），仅支持 `glyf` 轮廓；CFF/OTF 与无轮廓字体回退 Helvetica；粗体/斜体不切换字重/倾斜（仅保留颜色与下划线/删除线）；无字体链或字体未覆盖的字符按 Helvetica WinAnsi 输出（非 ASCII 变 `?`）；页眉页脚固定 Helvetica 9pt，非 ASCII 标题在页眉页脚中会变 `?`。
+- **内容流与图片**：内容流、字体与图片均未压缩（图片以合成背景后的 RGB 原始字节写入 XObject），PDF 体积偏大；图片按盒尺寸拉伸绘制（最近邻语义由 PDF 阅读器决定）；SVG/远程图片依赖图片缓存开关与可用性，缺失时回退替代文字；表格/代码块背景与边框跨页时按填充矩形切片，复杂块内部分页可能不理想。
+- **链接与书签**：仅 Markdown 链接节点生成 URI/内部锚点注释；内部锚点只匹配标题 slug，找不到目标则省略注释；书签为扁平大纲（不嵌套层级）；不处理页内脚注链接、图片链接与 PDF 命名目标。
+- **主题与选项**：PDF 使用内置浅色/深色主题颜色（按当前模式），对话框 Theme 输入（主题 CSS 文件名）仍只作用于 HTML 导出；纸张/边距通过文本解析（`WxH` 与逗号分隔），不支持横向/双面/装订线等更细选项；每页背景与内容为单层绘制，无 PDF/A、加密、签名或压缩。
+- **范围**：图片导出、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 导出、导入（DOCX/LaTeX/OPML/ePub/HTML）与外部命令（FR-IO-003..007）仍未实现；FR-IO-010 导出菜单自定义未做；NFR-PERF-037..041 性能门禁尚未测量。

@@ -3,6 +3,7 @@
 #include "core/md.h"
 #include "service/file.h"
 #include "service/image_manage.h"
+#include "service/pdf.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -18,7 +19,7 @@ typedef struct io_format_info {
 
 static const io_format_info k_io_formats[YAMD_EXPORT_FORMAT_COUNT] = {
     {"html", "HTML", "html", 1},
-    {"pdf", "PDF", "pdf", 0},
+    {"pdf", "PDF", "pdf", 1},
     {"image", "Image", "png", 0},
     {"docx", "Word (DOCX)", "docx", 0},
     {"odt", "OpenDocument (ODT)", "odt", 0},
@@ -40,6 +41,9 @@ void yamd_export_options_defaults(yamd_export_options *options) {
     options->outline = 0;
     options->embed_images = 0;
     options->strict = 0;
+    options->pdf_bookmarks = 1;
+    snprintf(options->pdf_paper, sizeof options->pdf_paper, "%s", "a4");
+    snprintf(options->pdf_margins, sizeof options->pdf_margins, "%s", "57");
 }
 
 const char *yamd_export_format_name(int format) {
@@ -511,6 +515,67 @@ int yamd_export_apply_front_matter(const char *markdown, size_t len,
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-body-extra", val, sizeof val)) {
         if (strlen(val) <= YAMD_EXPORT_EXTRA_MAX) {
             snprintf(options->body_extra, sizeof options->body_extra, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-paper", val, sizeof val)) {
+        double w = 0.0, h = 0.0;
+        if (yamd_pdf_paper_size(val, &w, &h) && strlen(val) < sizeof options->pdf_paper) {
+            snprintf(options->pdf_paper, sizeof options->pdf_paper, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-margins", val, sizeof val)) {
+        double m[4];
+        if (yamd_pdf_parse_margins(val, m) && strlen(val) < sizeof options->pdf_margins) {
+            snprintf(options->pdf_margins, sizeof options->pdf_margins, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-page-break-h1", val,
+                                  sizeof val) &&
+        io_bool_word(val, &b)) {
+        options->pdf_page_break_h1 = b;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-bookmarks", val, sizeof val) &&
+        io_bool_word(val, &b)) {
+        options->pdf_bookmarks = b;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-header", val, sizeof val)) {
+        if (strlen(val) < sizeof options->pdf_header) {
+            snprintf(options->pdf_header, sizeof options->pdf_header, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-footer", val, sizeof val)) {
+        if (strlen(val) < sizeof options->pdf_footer) {
+            snprintf(options->pdf_footer, sizeof options->pdf_footer, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-title", val, sizeof val)) {
+        if (strlen(val) < sizeof options->pdf_title) {
+            snprintf(options->pdf_title, sizeof options->pdf_title, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-author", val, sizeof val)) {
+        if (strlen(val) < sizeof options->pdf_author) {
+            snprintf(options->pdf_author, sizeof options->pdf_author, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-subject", val, sizeof val)) {
+        if (strlen(val) < sizeof options->pdf_subject) {
+            snprintf(options->pdf_subject, sizeof options->pdf_subject, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-keywords", val, sizeof val)) {
+        if (strlen(val) < sizeof options->pdf_keywords) {
+            snprintf(options->pdf_keywords, sizeof options->pdf_keywords, "%s", val);
             applied++;
         }
     }

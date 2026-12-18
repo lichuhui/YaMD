@@ -45,6 +45,19 @@ typedef struct yamd_export_options {
     char theme[64];
     char head_extra[YAMD_EXPORT_EXTRA_MAX + 1];
     char body_extra[YAMD_EXPORT_EXTRA_MAX + 1];
+    /* PDF options (FR-IO-001): paper name or WxH, margins "t,r,b,l" in points,
+     * a page break before each level-1 heading, bookmarks from headings,
+     * header/footer templates ({title}, {page}, {pages}) and metadata. */
+    int pdf_page_break_h1;
+    int pdf_bookmarks;
+    char pdf_paper[16];
+    char pdf_margins[64];
+    char pdf_header[128];
+    char pdf_footer[128];
+    char pdf_title[128];
+    char pdf_author[128];
+    char pdf_subject[128];
+    char pdf_keywords[128];
 } yamd_export_options;
 
 /* Defaults: HTML, theme CSS on (FR-IO-008), outline/embed/strict off, empty
@@ -60,7 +73,7 @@ const char *yamd_export_format_label(int format);
 const char *yamd_export_format_extension(int format);
 /* The format for a stored name, or -1 when it is not recognized. */
 int yamd_export_format_from_name(const char *name);
-/* 1 when this build can export the format (HTML only for now). */
+/* 1 when this build can export the format (HTML and PDF so far). */
 int yamd_export_format_available(int format);
 
 typedef struct yamd_html_export_options {
@@ -113,9 +126,12 @@ int yamd_export_html_file(const char *markdown, size_t len,
  * on top of `options`. Recognized keys: yamd-export-format (a format name),
  * yamd-export-theme (theme file name), yamd-export-include-theme,
  * yamd-export-outline, yamd-export-embed-images, yamd-export-strict (boolean
- * words), yamd-export-head-extra and yamd-export-body-extra (raw fragments).
- * Absent or invalid values leave the option unchanged. Returns the number of
- * keys applied. */
+ * words), yamd-export-head-extra and yamd-export-body-extra (raw fragments),
+ * and for PDF: yamd-export-paper, yamd-export-margins,
+ * yamd-export-page-break-h1, yamd-export-bookmarks, yamd-export-header,
+ * yamd-export-footer, yamd-export-title, yamd-export-author,
+ * yamd-export-subject and yamd-export-keywords. Absent or invalid values
+ * leave the option unchanged. Returns the number of keys applied. */
 int yamd_export_apply_front_matter(const char *markdown, size_t len,
                                    yamd_export_options *options);
 
