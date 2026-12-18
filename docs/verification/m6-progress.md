@@ -1697,3 +1697,37 @@
 - **激活条与编号**：嵌套深度现仅受内存限制，但同一参与者仍按 LIFO 栈匹配 `deactivate`，非嵌套重叠区间未建模；`autonumber` 只支持裸指令与 `autonumber off`（无起始值/步长参数，也不给 Note 等其它元素编号）。
 - **图片导出**：新增 JPEG（基线 4:2:0、质量 1–100 有损），仍无 WebP/AVIF；PNG 质量仍是压缩努力（无损）；整数宽/字号与 16384 高度上限、代码布局不跟随代码偏好仍在。
 - **HTML SVG 与其余**：SVG 不嵌入字体、无 MathML，非导出渲染器仍输出 div 源码；M9 其余格式/导入/外部命令/性能门禁与 M10/M8 待办未变。
+
+
+## 第一百二十六轮：LaTeX 导出与时序图 autonumber 起始值/步长（TC-IO-016/023，TC-LAY-005）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/export_latex.h/.c`（新增） | `yamd_export_latex(markdown, len, strict, &out, &out_len, err, cap)` 与 `yamd_export_latex_file`：解析 Markdown 后输出独立 LaTeX 文档（`article`、`inputenc`/`fontenc`/`hyperref`/`graphicx`/`amsmath`/`ulem`/`soul`）；特殊字符转义 `\\ { } $ & # ^ _ % ~`；行内 EMPh/STRONG/DEL/HIGHLIGHT/SUB/SUP/CODE/LINK/IMAGE/MATH/FOOTNOTE_REF 与换行；块级标题（section/subsection/subsubsection/paragraph/subparagraph）、段落、引用与提示框、无序/有序列表（`\setcounter{enumi..iv}` 处理起始值、任务框标记）、代码块与图表源码 `verbatim`、行内/块公式、对齐表格（列对齐与表头 `\hline`）、分隔线、TOC、原始 HTML 行注释；严格模式跳过 Front Matter 并关闭 Typora 扩展；`_file` 走临时文件+原子替换。 |
+| `core/diag.c` | `autonumber` 指令扩展为 `autonumber <start> [step]`：裸指令重置为 1/1，`autonumber off` 关闭，带参数时解析起始值与可选步长（拒绝 step 0 与越界值，非法行忽略）；`add_message` 按步长递增编号。 |
+| `service/io.c/.h` | 格式表 `latex` 标为可用（`available=1`）。 |
+| `shell/shell.c`、`shell/app.c` | 导出对话框 LaTeX 选项页显示说明；保存选择器 `Export LaTeX` / `*.tex` / `LaTeX`；后台 worker 新增 LaTeX 分支（调用导出、取消/门控、原子写盘、成功/失败消息、记忆格式）。 |
+| `tests/suite_io.c`、`tests/suite_layout.c` | 新增 TC-IO-023（**80 断言**）：完整 LaTeX 输出内容（转义、行内格式、脚注、标题、引用/提示、列表起始计数、代码块、公式、图表源码、表格对齐/表头线、分隔线、TOC、HTML 注释、严格模式）、非法参数/文件路径、对话框 LaTeX 选择/选择器标题与 `.tex` 默认名/导出/配置记忆/按上次设置直写。TC-LAY-005 扩至 **224 断言**：`autonumber 10 5` 编号 10/15、`autonumber 3` 编号 3/4、`autonumber 5 0` 保持无编号。TC-IO-016 格式可用性断言加入 LaTeX。 |
+| `tools/mutate/mutate104.py`（新增） | **42 条变异**：autonumber 裸指令步长/起点、起始值/步长参数、step 0 校验、步长递增、第二参数解析 7；LaTeX 转义 6、行内格式 10、标题/表格/列表/提示/引用/verbatim/公式/TOC/HTML 注释/严格模式/文档壳/结尾 20；格式可用性、选择器与 worker 接线 3。全部由 TC-LAY-005、TC-IO-016、TC-IO-023 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-023（新增） | 80 | LaTeX 文档生成、转义与全部块/行内类型、严格模式、对话框/选择器/后台写盘/记忆。 |
+| TC-LAY-005（扩展） | 224 | `autonumber <start> [step]` 编号与非法参数。 |
+| TC-IO-016（扩展） | 317 | LaTeX 格式可用性。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **308 例 / 24921 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **308 例 / 24921 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate104.py` **42/42 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **LaTeX 导出**：不调用 LaTeX 编译验证；图片仅输出 `\includegraphics` 路径不内嵌文件；代码块无语言高亮（统一 `verbatim`）；公式原样输出 TeX，图表输出源码 `verbatim` 而非转换为 TikZ；不生成标题/作者元数据；脚注每次引用重复内联；原始 HTML 仅注释保留；表格无列宽/跨行单元格；嵌套列表超过 4 层不设置起始计数。
+- **其余 M9**：DOCX/ODT/RTF/ePub/MediaWiki 仍不可用；导入、外部命令、FR-IO-010、性能门禁未做。
+- **既有**：PDF 切片硬切、Symbol 子集与参考度量、图片无 WebP/AVIF、HTML SVG 无嵌字体/MathML、M10/M8 待办未变；`autonumber` 已支持起始/步长，但仍不给 Note 等元素编号。

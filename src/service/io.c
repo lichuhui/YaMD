@@ -26,7 +26,7 @@ static const io_format_info k_io_formats[YAMD_EXPORT_FORMAT_COUNT] = {
     {"odt", "OpenDocument (ODT)", "odt", 0},
     {"rtf", "RTF", "rtf", 0},
     {"epub", "ePub", "epub", 0},
-    {"latex", "LaTeX", "tex", 0},
+    {"latex", "LaTeX", "tex", 1},
     {"mediawiki", "MediaWiki", "mediawiki", 0},
 };
 

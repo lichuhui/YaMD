@@ -12,6 +12,7 @@
 #include "core/png.h"
 #include "font_fixture.h"
 #include "png_fixture.h"
+#include "service/export_latex.h"
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_export.h"
@@ -1685,7 +1686,7 @@ static void case_export_dialog(void) {
             YAMD_CHECK_INT(yamd_export_format_from_name(yamd_export_format_name(i)), i);
             YAMD_CHECK_INT(yamd_export_format_available(i),
                            (i == YAMD_EXPORT_HTML || i == YAMD_EXPORT_PDF ||
-                            i == YAMD_EXPORT_IMAGE)
+                            i == YAMD_EXPORT_IMAGE || i == YAMD_EXPORT_LATEX)
                                ? 1
                                : 0);
         }
@@ -5899,6 +5900,217 @@ static void case_html_visual_svg(void) {
     }
 }
 
+/* TC-IO-023: LaTeX export (FR-IO-004). The Markdown tree becomes a
+ * standalone article document with escaping, headings, lists, quotes,
+ * admonitions, code/math/diagram verbatim blocks, tables, links/images,
+ * footnotes, TOC, raw HTML comments and strict mode; the Export dialog and
+ * worker write a .tex file, remember the format and support direct export. */
+static void case_export_latex(void) {
+    static const char *const k_doc =
+        "---\n"
+        "title: Ignored\n"
+        "---\n"
+        "\n"
+        "[TOC]\n"
+        "\n"
+        "# Main Title\n"
+        "\n"
+        "Text 50% & #tag {a} with *em* **bold** ~~del~~ ==mark== H~2~O and x^2^.\n"
+        "Code `a_b$c#d~e^f\\g` and [link](https://example.com/a_b) ![alt](img/pic.png) "
+        "$E=mc^2$.\n"
+        "Line one\\\nLine two.[^n]\n"
+        "\n"
+        "## Sub Heading\n"
+        "\n"
+        "> Quoted *text*\n"
+        "\n"
+        "> [!NOTE]\n"
+        "> Note body\n"
+        "\n"
+        "- item one\n"
+        "- item two\n"
+        "\n"
+        "3. third\n"
+        "4. fourth\n"
+        "\n"
+        "```c\n"
+        "int x = 1; // % & _\n"
+        "```\n"
+        "\n"
+        "$$\n"
+        "a^2 + b^2 = c^2\n"
+        "$$\n"
+        "\n"
+        "```mermaid\n"
+        "graph TD\n"
+        "A --> B\n"
+        "```\n"
+        "\n"
+        "| Left | Center | Right |\n"
+        "| :--- | :---: | ---: |\n"
+        "| A | B | C |\n"
+        "\n"
+        "---\n"
+        "\n"
+        "<div>raw & html</div>\n"
+        "\n"
+        "[^n]: Footnote body *here*\n";
+    static const char *const k_strict =
+        "---\ntitle: Hidden\n---\n\n# Hi\n\n==mark== and $x$\n";
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_tex[1300], direct_tex[1300];
+    char dlg_tex[1300];
+    char err[256], *out = NULL, *strict_out = NULL;
+    size_t out_len = 0, strict_len = 0;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    char *disk;
+    size_t disk_len = 0;
+
+    YAMD_CHECK_INT(yamd_export_latex(NULL, 3, 0, &out, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_latex("x", 1, 0, NULL, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_latex("x", 1, 0, &out, NULL, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    YAMD_CHECK_INT(yamd_export_latex(k_doc, strlen(k_doc), 0, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "\\documentclass{article}\n"));
+        YAMD_CHECK(io_has(out, "\\usepackage{hyperref}\n"));
+        YAMD_CHECK(io_has(out, "\\usepackage{graphicx}\n"));
+        YAMD_CHECK(io_has(out, "\\usepackage{amsmath}\n"));
+        YAMD_CHECK(io_has(out, "\\usepackage[normalem]{ulem}\n"));
+        YAMD_CHECK(io_has(out, "\\usepackage{soul}\n"));
+        YAMD_CHECK(io_has(out, "\\begin{document}\n\n"));
+        YAMD_CHECK(io_has(out, "\\end{document}\n"));
+        YAMD_CHECK_FALSE(io_has(out, "title: Ignored"));
+        YAMD_CHECK(io_has(out, "\\tableofcontents\n\n"));
+        YAMD_CHECK(io_has(out, "\\section{Main Title}\n\n"));
+        YAMD_CHECK(io_has(out, "\\subsection{Sub Heading}\n\n"));
+        YAMD_CHECK(io_has(out, "Text 50\\% \\& \\#tag \\{a\\} with \\emph{em} \\textbf{bold} "
+                              "\\sout{del} \\hl{mark} H\\textsubscript{2}O and "
+                              "x\\textsuperscript{2}."));
+        YAMD_CHECK(io_has(out, "\\texttt{a\\_b\\$c\\#d\\textasciitilde{}e"
+                              "\\textasciicircum{}f\\textbackslash{}g}"));
+        YAMD_CHECK(io_has(out, "\\href{https://example.com/a\\_b}{link}"));
+        YAMD_CHECK(io_has(out, "\\includegraphics[width=\\linewidth]{img/pic.png}"));
+        YAMD_CHECK(io_has(out, "$E=mc^2$"));
+        YAMD_CHECK(io_has(out, "Line one\\\\\nLine two.\\footnote{Footnote body \\emph{here}}"));
+        YAMD_CHECK(io_has(out, "\\begin{quote}\nQuoted \\emph{text}\n"));
+        YAMD_CHECK(io_has(out, "\\begin{quote}\n\\textbf{Note:}\nNote body\n"));
+        YAMD_CHECK(io_has(out, "\\begin{itemize}\n\\item item one\n\\item item two\n"
+                              "\\end{itemize}\n\n"));
+        YAMD_CHECK(io_has(out, "\\begin{enumerate}\n\\setcounter{enumi}{2}\n"
+                              "\\item third\n\\item fourth\n\\end{enumerate}\n\n"));
+        YAMD_CHECK(io_has(out, "\\begin{verbatim}\nint x = 1; // % & _\n\\end{verbatim}\n\n"));
+        YAMD_CHECK(io_has(out, "\\[\na^2 + b^2 = c^2\n\\]\n\n"));
+        YAMD_CHECK(io_has(out, "\\begin{verbatim}\ngraph TD\nA --> B\n\\end{verbatim}\n\n"));
+        YAMD_CHECK(io_has(out, "\\begin{tabular}{lcr}\n\\hline\nLeft & Center & Right \\\\\n"
+                              "\\hline\nA & B & C \\\\\n\\end{tabular}\n\n"));
+        YAMD_CHECK(io_has(out, "\\noindent\\rule{\\linewidth}{0.4pt}\n\n"));
+        YAMD_CHECK(io_has(out, "% <div>raw & html</div>\n\n"));
+        YAMD_CHECK_FALSE(io_has(out, "Footnote body \\emph{here}\n"));
+        YAMD_CHECK_INT(io_count_substr(out, "\\begin{quote}"), 2);
+        YAMD_CHECK_INT(io_count_substr(out, "\\footnote{"), 1);
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_export_latex(k_strict, strlen(k_strict), 1, &strict_out, &strict_len,
+                                     err, sizeof err),
+                   1);
+    YAMD_CHECK(strict_out != NULL);
+    if (strict_out) {
+        YAMD_CHECK_FALSE(io_has(strict_out, "Hidden"));
+        YAMD_CHECK_FALSE(io_has(strict_out, "\\hl{"));
+        YAMD_CHECK(io_has(strict_out, "==mark== and \\$x\\$"));
+        free(strict_out);
+        strict_out = NULL;
+    }
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_tex, sizeof out_tex, "%s/out.tex", docs);
+    snprintf(direct_tex, sizeof direct_tex, "%s/note.tex", docs);
+    snprintf(dlg_tex, sizeof dlg_tex, "%s/dlg.tex", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_note[] = "# Dialog Title\n\nBody *em*.\n";
+        YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(yamd_export_latex_file(k_doc, strlen(k_doc), 0, out_tex, err, sizeof err), 1);
+    disk = io_read_bytes(out_tex, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(disk_len > 200);
+        YAMD_CHECK(io_has(disk, "\\documentclass{article}"));
+        YAMD_CHECK(io_has(disk, "\\section{Main Title}"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(yamd_export_latex_file(k_doc, strlen(k_doc), 0, "", err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid path");
+    YAMD_CHECK_INT(yamd_export_latex_file(k_doc, strlen(k_doc), 0, "/no_such_dir/x.tex", err,
+                                          sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "LaTeX"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_LATEX);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export LaTeX", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.tex");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export LaTeX", "dlg.tex"));
+    YAMD_CHECK_STR(app.message, "Exported dlg.tex");
+    disk = io_read_bytes(dlg_tex, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_has(disk, "\\section{Dialog Title}"));
+        YAMD_CHECK(io_has(disk, "Body \\emph{em}."));
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_LATEX);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_LATEX);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.tex");
+    disk = io_read_bytes(direct_tex, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_has(disk, "\\section{Dialog Title}"));
+        free(disk);
+    }
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -5931,7 +6143,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-021", "PDF 公式与图表：公式文本与分式线、流程图节点/边框/标签与箭头、时序图参与者/生命线/消息、非法公式回退代码块、深色主题颜色", 1,
       case_pdf_math_diagrams },
     { "TC-IO-022", "HTML 导出公式与图表：内联 SVG（公式文本/分式线、流程图节点与箭头、时序图生命线与消息）、精确主题色与字体栈、边标签与自消息、非法公式回退源码、标签转义", 1,
-      case_html_visual_svg }
+      case_html_visual_svg },
+    { "TC-IO-023", "LaTeX 导出：标题/段落/转义/强调/代码/链接图片/公式/脚注/引用/提示/列表/代码块/图表/表格/分隔线/HTML 注释/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
+      case_export_latex }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

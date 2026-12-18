@@ -1055,3 +1055,12 @@ ight]`。
 - **autonumber 只改布局标签**：解析期给消息记 `number`，dump 追加 ` number=N`，布局把文本前缀成 `N. `；渲染器/PDF/SVG 自动一致。PDF 测试字体夹具只有字母，数字/点号回退 Helvetica 导致 Tj 分段，断言 `1.`/`2.` 而非 `1. ABCD`。
 - **JPEG 复用已有 TurboJPEG**：`tjCompress2` 直接编码 RGBA（4:2:0、质量 1–100），无需自研有损编码器；格式贯穿 `yamd_export_options.image_format`、配置 `export_image_format`、Front Matter `yamd-export-image-format`、对话框下拉、保存选择器与 `app_export_extension`。测试用低/高质量大小差、JPEG 签名/解码尺寸与背景容差验证真实质量。
 - **Symbol 测试字符要核对码点**：`Ω`(U+03A9) 与 `Ω`(U+2126) 外观相同但映射项不同；`sym_ohm` 首轮 green 暴露测试用了希腊 Omega，改为 U+2126 后才捕获。
+
+
+## 第一百二十六轮：LaTeX 导出与时序图 autonumber 起始值/步长（TC-IO-016/023，TC-LAY-005）
+
+- **LaTeX 导出直接遍历 Markdown AST**：转义集中在一个函数（`\\ { } $ & # ^ _ % ~`）；脚注通过递归查找 `FOOTNOTE_DEF` 内联展开；列表用 `list_depth` 选 `enumi..iv`；表格按首行单元格对齐生成列格式；原始 HTML 逐行加 `% `。测试断言精确片段而非只查 `documentclass`。
+- **严格模式解析器自带关闭扩展**：设置 `mopts.strict=1` 后解析器自动关闭高亮/上下标/公式/图表等，再跳过 Front Matter；测试断言 `==mark==`、`\$x\$` 保留且 `\hl{` 不出现。
+- **autonumber 起始/步长解析**：`autonumber <start> [step]` 用 `strtol` 解析可选整数，step 0 与越界忽略整行，`autonumber off` 优先匹配；测试覆盖 10/15、3/4 与非法 5/0。
+- **对话框测试输出文件名避开已存在文件**：服务测试先写 `out.tex` 后对话框保存同名文件会触发覆盖确认，导出不执行；改用独立 `dlg.tex`。
+- **Clang 比 MSVC 严格**：未使用的静态函数在 MSVC 不报错但 Clang `-Wunused-function` 失败，必须删掉死代码。

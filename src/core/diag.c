@@ -66,6 +66,7 @@ struct yamd_diag {
     int active_cap;
     int autonumber;
     int autonumber_next;
+    int autonumber_step;
 };
 
 static void compute_layers(yamd_diag *diag);
@@ -251,8 +252,12 @@ static int add_message(yamd_diag *diag, int from, int to, const char *text, size
     diag->messages[diag->message_count].from = from;
     diag->messages[diag->message_count].to = to;
     diag->messages[diag->message_count].text = diag_strndup(text, text_len);
-    diag->messages[diag->message_count].number =
-        diag->autonumber ? diag->autonumber_next++ : 0;
+    if (diag->autonumber) {
+        diag->messages[diag->message_count].number = diag->autonumber_next;
+        diag->autonumber_next += diag->autonumber_step > 0 ? diag->autonumber_step : 1;
+    } else {
+        diag->messages[diag->message_count].number = 0;
+    }
     diag->message_count++;
     return 1;
 }
@@ -391,8 +396,32 @@ static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
         if (rest == len) {
             diag->autonumber = 1;
             diag->autonumber_next = 1;
+            diag->autonumber_step = 1;
         } else if (rest + 3 == len && ci_prefix(s + rest, 3, "off")) {
             diag->autonumber = 0;
+        } else {
+            char buf[64];
+            size_t n = len - rest;
+            char *end = NULL, *e2 = NULL;
+            long start, step = 1;
+            if (n >= sizeof buf) return;
+            memcpy(buf, s + rest, n);
+            buf[n] = '\0';
+            start = strtol(buf, &end, 10);
+            if (end == buf) return;
+            while (*end == ' ' || *end == '\t') end++;
+            if (*end) {
+                step = strtol(end, &e2, 10);
+                if (e2 == end) return;
+                while (*e2 == ' ' || *e2 == '\t') e2++;
+                if (*e2) return;
+            }
+            if (start < -1000000000L || start > 1000000000L || step < -1000000000L ||
+                step > 1000000000L || step == 0)
+                return;
+            diag->autonumber = 1;
+            diag->autonumber_next = (int)start;
+            diag->autonumber_step = (int)step;
         }
         return;
     }

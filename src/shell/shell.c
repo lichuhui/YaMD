@@ -2852,6 +2852,10 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_muted(ctx,
                   "The image is width pixels wide with a 24 px margin. PNG quality 1-100 selects "
                   "compression effort and stays lossless; JPEG quality 1-100 is lossy.");
+    } else if (format == YAMD_EXPORT_LATEX) {
+        cui_muted(ctx,
+                  "LaTeX export writes a standalone .tex document with headings, lists, tables, "
+                  "code blocks, math, links, images and footnotes.");
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -4543,6 +4547,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 pfilter = "*.png";
                 plabel = "PNG";
             }
+        } else if (shell->export_work.format == YAMD_EXPORT_LATEX) {
+            ptitle = "Export LaTeX";
+            pfilter = "*.tex";
+            plabel = "LaTeX";
         }
         if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
                             sizeof picked, .title = ptitle, .save = true,

@@ -5,6 +5,7 @@
 #include "core/table.h"
 #include "core/utf8.h"
 #include "core/version.h"
+#include "service/export_latex.h"
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_export.h"
@@ -2544,6 +2545,49 @@ static void app_export_work(void *user) {
             return;
         }
         free(img);
+        job->ok = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
+    if (job->opts.format == YAMD_EXPORT_LATEX) {
+        char *tex = NULL;
+        size_t tex_len = 0;
+        int ok;
+        app_export_progress_set(job, 20);
+        ok = yamd_export_latex(job->text ? job->text : "", job->text_len,
+                               job->opts.strict ? 1 : 0, &tex, &tex_len, err, sizeof err);
+        if (!ok) {
+            free(tex);
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 60);
+        if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
+            free(tex);
+            job->cancelled = 1;
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 70);
+        if (!yamd_export_write_file(tex, tex_len, job->path, app_export_cancel_check, job, err,
+                                    sizeof err)) {
+            free(tex);
+            if (app_export_cancel_check(job)) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        free(tex);
         job->ok = 1;
         app_export_progress_set(job, 100);
         return;

@@ -847,6 +847,82 @@ static void case_layout_blocks(void) {
             yamd_box_free(column);
         }
     }
+    /* `autonumber <start> <step>` selects the first number and increment;
+     * a single number keeps step 1, and invalid arguments leave numbering off. */
+    {
+        static const char k_step[] =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "autonumber 10 5\nA->>B: ABCD\nA->>B: ABCD\n```\n";
+        yamd_diag *diag = yamd_diag_parse(k_step + 11, strlen(k_step) - 11 - 4, 0);
+        char *dump;
+        YAMD_CHECK(diag != NULL);
+        if (diag) {
+            dump = yamd_diag_dump(diag);
+            YAMD_CHECK(dump != NULL);
+            if (dump) {
+                YAMD_CHECK(strstr(dump, "message A->B \"ABCD\" number=10") != NULL);
+                YAMD_CHECK(strstr(dump, "message A->B \"ABCD\" number=15") != NULL);
+                YAMD_CHECK(strstr(dump, "number=11") == NULL);
+                free(dump);
+            }
+            yamd_diag_free(diag);
+        }
+        column = layout_text(k_step, 400.0);
+        YAMD_CHECK(column != NULL);
+        if (column) {
+            const yamd_box *ch;
+            const char *texts[2] = { NULL, NULL };
+            int n = 0;
+            block = nth_child(column, 0);
+            YAMD_CHECK(block != NULL);
+            if (block) {
+                for (ch = block->first_child ? block->first_child->first_child : NULL; ch;
+                     ch = ch->next) {
+                    if (ch->type != YAMD_BOX_DIAGRAM_MESSAGE) continue;
+                    if (n < 2) texts[n++] = ch->text;
+                }
+                YAMD_CHECK_INT(n, 2);
+                if (n == 2) {
+                    YAMD_CHECK_STR(texts[0], "10. ABCD");
+                    YAMD_CHECK_STR(texts[1], "15. ABCD");
+                }
+            }
+            yamd_box_free(column);
+        }
+        {
+            static const char k_one[] =
+                "```mermaid\nsequenceDiagram\nparticipant A as ABC\nautonumber 3\n"
+                "A->>A: ABCD\nA->>A: ABCD\n```\n";
+            yamd_diag *one = yamd_diag_parse(k_one + 11, strlen(k_one) - 11 - 4, 0);
+            YAMD_CHECK(one != NULL);
+            if (one) {
+                dump = yamd_diag_dump(one);
+                YAMD_CHECK(dump != NULL);
+                if (dump) {
+                    YAMD_CHECK(strstr(dump, "number=3") != NULL);
+                    YAMD_CHECK(strstr(dump, "number=4") != NULL);
+                    free(dump);
+                }
+                yamd_diag_free(one);
+            }
+        }
+        {
+            static const char k_bad[] =
+                "```mermaid\nsequenceDiagram\nparticipant A as ABC\nautonumber 5 0\n"
+                "A->>A: ABCD\n```\n";
+            yamd_diag *bad = yamd_diag_parse(k_bad + 11, strlen(k_bad) - 11 - 4, 0);
+            YAMD_CHECK(bad != NULL);
+            if (bad) {
+                dump = yamd_diag_dump(bad);
+                YAMD_CHECK(dump != NULL);
+                if (dump) {
+                    YAMD_CHECK(strstr(dump, "number=") == NULL);
+                    free(dump);
+                }
+                yamd_diag_free(bad);
+            }
+        }
+    }
     /* Flow edge labels keep the label in the edge box text (the ids stay in
      * alt), and a self message reserves room to the right of its actor. */
     column = layout_text("```mermaid\ngraph TD\nA[ABC] -->|ABCD| B[ABCD]\n```\n", 400.0);

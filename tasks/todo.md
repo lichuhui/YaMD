@@ -3246,3 +3246,20 @@ sanitizer + 两个 bench 任务）：
 - **激活栈动态化与编号**：`diag_active` 链表栈天然支持任意嵌套层级，同时保留 LIFO 的层级/区间语义；`autonumber` 在解析期给消息记录 `number`，布局只在消息文本前加前缀，屏幕/PDF/SVG 渲染器无需改动即可一致显示；PDF 测试因测试字体无数字/点号，数字走 Helvetica 分段，断言 `1.`/`2.` 而非整串。
 - **JPEG 复用已有 TurboJPEG**：项目已为解码链接 libjpeg-turbo，编码直接用 `tjCompress2`（RGBA、4:2:0、质量 1–100），避免自研有损编码器；图片导出格式贯穿选项/配置/Front Matter/对话框/保存选择器/worker，默认路径与选择器扩展名由 `app_export_extension` 统一决定。测试用低/高质量文件大小差异与解码尺寸/背景容差覆盖真实有损质量。
 - **Symbol 测试字符要选对码点**：`Ω`(U+03A9) 与 `Ω`(U+2126) 外观相同但映射表项不同；变异 `sym_ohm` 首轮 green 暴露测试用了希腊 Omega，改为 U+2126 后才由断言捕获。
+
+
+## 第一百二十六轮：LaTeX 导出与时序图 autonumber 起始值/步长（TC-IO-016/023，TC-LAY-005）
+
+- [x] 1. 新增 `service/export_latex.h/.c`：Markdown→独立 LaTeX 文档（转义、行内格式、脚注、标题、列表、引用/提示、代码/图表 verbatim、公式、表格、分隔线、TOC、HTML 注释、严格模式、原子写盘）。
+- [x] 2. `core/diag.c`：`autonumber <start> [step]` 参数解析与按步长递增，拒绝 step 0。
+- [x] 3. `service/io`、`shell/shell`、`shell/app`：LaTeX 格式可用、对话框说明、`Export LaTeX`/`*.tex` 选择器、后台 worker 分支与记忆。
+- [x] 4. 测试：新增 TC-IO-023 80；TC-LAY-005 224、TC-IO-016 317；`mutate104.py` 42 条全捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 308 例 / 24921 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十六轮）
+
+- **LaTeX 导出复用 Markdown AST**：直接遍历 `yamd_md_node` 输出，转义集中在一个函数；脚注通过递归查找 `FOOTNOTE_DEF` 内联展开；列表用 `list_depth` 选择 `enumi..iv`；表格按首行单元格对齐生成列格式；原始 HTML 逐行加 `% ` 注释。测试逐项断言精确片段，避免只测“包含 documentclass”。
+- **严格模式跳过 Front Matter 并关闭 Typora 扩展**：`mopts.strict=1` 让解析器自动关闭高亮/上下标/公式/图表等，输出中 `==mark==` 与 `\$x\$` 保持字面，`\hl{` 不出现。
+- **autonumber 参数解析**：`autonumber <start> [step]` 使用 `strtol` 解析两个可选整数，step 0 与越界忽略整行；`autonumber off` 优先匹配；测试覆盖 10/15、3/4 与非法 5/0。
+- **对话框测试输出文件名要避开已存在文件**：TC-IO-023 先用服务写 `out.tex` 再让对话框保存同名文件会触发覆盖确认，改为独立 `dlg.tex`；否则导出未执行且消息为空。
+- **Clang `-Werror` 抓未使用静态函数**：`latex_escape_cstr` 在 MSVC 不报但 Clang `-Wunused-function` 失败，删除未用辅助函数。
