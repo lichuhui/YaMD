@@ -8,6 +8,7 @@
 #include "core/md.h"
 #include "service/file.h"
 #include "service/io.h"
+#include "shell/app.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +52,55 @@ static char *io_read_bytes(const char *path, size_t *len) {
     buf[got] = '\0';
     if (len) *len = got;
     return buf;
+}
+
+static void io_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static void io_frame_n(yamd_app *app, yamd_ui *ui, int n) {
+    int i;
+    for (i = 0; i < n; i++) io_frame(app, ui);
+}
+
+static void io_key(yamd_ui *ui, cui_key key) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, 0);
+    cui_input_key(ctx, key, false, 0);
+}
+
+static void io_key_mods(yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, mods);
+    cui_input_key(ctx, key, false, mods);
+}
+
+static void io_release_mods(yamd_ui *ui) {
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_NONE, false, 0);
+}
+
+static void io_click_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, x, y);
+    io_frame_n(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    io_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    io_frame_n(app, ui, 2);
+}
+
+static cui_rect io_picker_rect(yamd_ui *ui, const char *picker, const char *title,
+                               const char *id_str, unsigned xor_mask) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id(ctx, picker);
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, title) ^ 0xD1A106u));
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str) ^ (cui_id)xor_mask);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
 }
 
 static int io_has(const char *hay, const char *needle) {
@@ -604,11 +654,203 @@ static void case_html_escape(void) {
     free(out);
 }
 
+/* TC-IO-015: File > Export menu command. The command row is in the File menu
+ * (label Export..., name export, always available), opens the HTML save
+ * picker with a sibling .html default name, Esc cancels without writing, the
+ * chosen file receives the exported HTML without touching the document, an
+ * existing target asks for Replace first, export works in read-only mode, and
+ * an untitled document defaults to Untitled.html. */
+static void case_export_command(void) {
+    char dir[1024], note[1100], cfg[1100], out[1100], bad[1100];
+    static const char *const k_note = "# Exported Title\n\nHello **world**.\n";
+    const yamd_cmd_entry *entry;
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect r;
+    char *html;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(note, sizeof note, "%s/note.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out, sizeof out, "%s/out.html", dir);
+    snprintf(bad, sizeof bad, "%s/no_such_dir/out.html", dir);
+    YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+
+    entry = yamd_cmd_find(YAMD_CMD_EXPORT);
+    YAMD_CHECK(entry != NULL);
+    if (entry) {
+        YAMD_CHECK_STR(entry->label, "Export...");
+        YAMD_CHECK_INT(entry->menu, YAMD_CMD_MENU_FILE);
+        YAMD_CHECK(entry->place & YAMD_CMD_IN_MENU);
+        YAMD_CHECK_INT(entry->avail, YAMD_CMD_AVAIL_ALWAYS);
+    }
+    YAMD_CHECK_STR(yamd_cmd_name(YAMD_CMD_EXPORT), "export");
+    YAMD_CHECK_INT(yamd_cmd_from_name("export"), YAMD_CMD_EXPORT);
+
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+
+    /* Command opens the picker with the sibling HTML name; nothing is edited. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_start, dir);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_note);
+    YAMD_CHECK_STR(app.doc.path, note);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    /* A second Export while the picker is open is refused. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 0);
+    YAMD_CHECK(app.shell.export_picker_open);
+    io_frame_n(&app, ui, 3);
+    r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK_FALSE(io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0).w > 0.0f);
+    /* Esc cancels: the dialog closes and no file is created. */
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_picker_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    {
+        FILE *f = fopen(out, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+
+    /* Choose out.html in the real picker: the app writes the HTML export. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(&app, ui);
+    io_release_mods(ui);
+    cui_input_text(yamd_ui_ctx(ui), "out.html");
+    io_frame_n(&app, ui, 2);
+    io_key(ui, CUI_KEY_ENTER);
+    io_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_FALSE(app.shell.export_pending != 0);
+    YAMD_CHECK_STR(app.message, "Exported out.html");
+    html = io_read_bytes(out, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "<!DOCTYPE html>"));
+        YAMD_CHECK(io_has(html, "<title>note</title>"));
+        YAMD_CHECK(io_has(html, "<h1 id=\"exported-title\">Exported Title</h1>"));
+        YAMD_CHECK(io_has(html, "<strong>world</strong>"));
+    }
+    free(html);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_note);
+    YAMD_CHECK_STR(app.doc.path, note);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    {
+        char *orig = io_read_bytes(note, NULL);
+        YAMD_CHECK(orig != NULL);
+        if (orig) YAMD_CHECK_STR(orig, k_note);
+        free(orig);
+    }
+
+    /* Overwriting an existing file asks first: the file is untouched until
+     * Replace is pressed. */
+    YAMD_CHECK_INT(io_write_bytes(out, "OLD", 3), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+    io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(&app, ui);
+    io_release_mods(ui);
+    cui_input_text(yamd_ui_ctx(ui), "out.html");
+    io_frame_n(&app, ui, 2);
+    io_key(ui, CUI_KEY_ENTER);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    {
+        char *still = io_read_bytes(out, NULL);
+        YAMD_CHECK(still != NULL);
+        if (still) YAMD_CHECK_STR(still, "OLD");
+        free(still);
+    }
+    r = io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 4);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    html = io_read_bytes(out, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) YAMD_CHECK(io_has(html, "<title>note</title>"));
+    free(html);
+
+    /* Read-only documents can still be exported (the command does not edit). */
+    app.doc.readonly_user = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK(app.shell.export_picker_open);
+    io_frame_n(&app, ui, 2);
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_picker_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    app.doc.readonly_user = 0;
+
+    /* Direct export errors leave the document alone and report the reason. */
+    YAMD_CHECK_INT(yamd_app_export_html(&app, bad), 0);
+    YAMD_CHECK(app.message[0] != '\0');
+    YAMD_CHECK_INT(yamd_app_export_html(&app, ""), 0);
+    YAMD_CHECK_STR(app.message, "no file name given");
+    YAMD_CHECK_INT(yamd_app_export_html(&app, NULL), 0);
+    YAMD_CHECK_STR(app.message, "no file name given");
+    YAMD_CHECK_INT(yamd_app_export_html(NULL, out), 0);
+
+    /* Untitled document: default file name is Untitled.html. */
+    YAMD_CHECK(yamd_doc_set_path(&app.doc, NULL));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "Untitled.html");
+    io_frame_n(&app, ui, 2);
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_picker_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_INT(yamd_app_export_html(&app, out), 1);
+    {
+        char *untitled = io_read_bytes(out, NULL);
+        YAMD_CHECK(untitled != NULL);
+        if (untitled) YAMD_CHECK(io_has(untitled, "<title>Untitled</title>"));
+        free(untitled);
+    }
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
     { "TC-IO-002", "HTML 导出安全：文本与原始 HTML 转义、脚本不进入输出、危险链接/图片协议置 #、标题与大纲转义", 1,
-      case_html_escape }
+      case_html_escape },
+    { "TC-IO-015", "File > Export 菜单命令：Export... 行、HTML 保存选择器、Esc 取消、覆盖确认、只读可导出、未命名默认 Untitled.html 与写入结果", 3,
+      case_export_command }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

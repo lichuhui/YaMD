@@ -29,6 +29,7 @@ typedef enum yamd_command {
     YAMD_CMD_QUICK_OPEN,
     YAMD_CMD_SAVE,
     YAMD_CMD_SAVE_AS,
+    YAMD_CMD_EXPORT,
     YAMD_CMD_REOPEN_CLOSED,
     YAMD_CMD_EXIT,
     YAMD_CMD_UNDO,

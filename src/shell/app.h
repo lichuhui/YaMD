@@ -211,6 +211,11 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
  * on success, 0 with `app->message` set. */
 int yamd_app_save_as(yamd_app *app, const char *path);
 
+/* Exports the active document as HTML to `path` (FR-IO-002, File > Export).
+ * Uses the document base name without extension as the HTML title and the
+ * default HTML export options; the document itself is left untouched. */
+int yamd_app_export_html(yamd_app *app, const char *path);
+
 /* The window title: the file's base name plus the modified mark. */
 const char *yamd_app_title(yamd_app *app);
 

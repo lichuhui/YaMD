@@ -3163,7 +3163,7 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
            shell->upload_confirm_open || shell->image_ops_open ||
            shell->upload_settings_open || shell->upload_result_open ||
-           shell->preferences_open;
+           shell->preferences_open || shell->export_picker_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -4251,6 +4251,20 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     {
         char picked[1024];
         picked[0] = '\0';
+        if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
+                            sizeof picked, .title = "Export HTML", .save = true,
+                            .start = shell->export_picker_start,
+                            .name = shell->export_picker_name,
+                            .filter = "*.html;*.htm", .filter_label = "HTML",
+                            .confirm_overwrite = true) &&
+            picked[0]) {
+            snprintf(shell->export_path, sizeof shell->export_path, "%s", picked);
+            shell->export_pending = 1;
+        }
+    }
+    {
+        char picked[1024];
+        picked[0] = '\0';
         if (cui_file_picker(ctx, "image-picker", &shell->image_picker_open, picked,
                             sizeof picked, .title = "Insert Image",
                             .start = shell->image_picker_start,
@@ -4302,7 +4316,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->table_count_dialog_open && !shell->upload_confirm_open &&
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
-               !shell->preferences_open) {
+               !shell->preferences_open && !shell->export_picker_open) {
         chosen = take_shortcut(ui, shell);
     }
     return chosen;

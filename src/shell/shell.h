@@ -257,6 +257,13 @@ typedef struct yamd_shell {
     char save_as_picker_name[256];
     int save_as_pending;
     char save_as_path[1024];
+    /* Export HTML dialog (FR-IO-002, docs/03 §3.9.11): CUI's save picker
+     * with an HTML filter; the chosen path is handed to the app to write. */
+    bool export_picker_open;
+    char export_picker_start[1024];
+    char export_picker_name[256];
+    int export_pending;
+    char export_path[1024];
     /* Background jobs on the shell's own worker queue: search and the
      * quick-open file index. `*_job` is the latest job context; older ones
      * are cancelled and dropped when their completion arrives. */

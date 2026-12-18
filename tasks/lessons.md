@@ -961,3 +961,10 @@
 - **`yamd_fs_set` 只影响 `file.c` 内部 `g_active`**：服务层写文件若调用 `yamd_fs_disk()` 会绕过测试注入的真实替身；新增 `yamd_fs_active()` 并让导出与图片读取统一使用，注入测试才能验证写失败/替换失败与 `discard` 调用。
 - **不要留下不可观测的收尾重置**：渲染器每次入口都会按参数重置 `g_export`/回调全局，末尾清零是死代码，变异永远无法被杀死；删掉它并移除对应变异，保持变异集合全部可捕获。
 - **导出与参考渲染共用代码时验证无泄漏**：导出调用后再用同一解析树调普通 `yamd_md_render_html` 断言原始 `<b>` 仍原样输出，防止导出模式影响既有 CommonMark 参考输出。
+
+## 第一百一十四轮：File > Export 菜单命令（TC-IO-015）
+
+- **菜单命令要接真实行为**：只加菜单行而不接线会在 TC-WYS-017 的菜单遍历里显得“两边都不做事”；本轮 Export... 打开 CUI 保存选择器（`export-picker`，HTML 过滤器、保存模式、覆盖确认），选中后置 `export_pending`，app 帧循环调用 `yamd_app_export_html` 用现有 HTML 导出服务原子写盘。
+- **新增菜单命令要更新菜单遍历快照与计数**：TC-WYS-017 遍历所有 `YAMD_CMD_IN_MENU` 行；`wys_snapshot` 加入 `export_picker_open` 并在 `wys_compare_snapshots` 比较，`tested` 42 → 43，否则直接/菜单路径的差异不可见。
+- **默认文件名规则会让部分变异等价**：`Untitled.md` 与 `Untitled.txt` 经“去掉扩展名再加 `.html`”后都得到 `Untitled.html`，必须用会改变最终名字的变异（如小写 `untitled.md`）或直接变异去扩展名条件；多个函数共用 `base = ... "Untitled"` 行时，变异模式要带相邻语句保证唯一。
+- **覆盖确认与只读导出**：`cui_file_picker` 的 `confirm_overwrite = true` 需要测试先验证“第一次 Enter 后文件仍是旧内容且选择器仍在”，再点击 Replace；导出不修改文档，因此 `YAMD_CMD_EXPORT` 不能列入 `yamd_cmd_modifies`，测试用只读文档打开选择器验证。

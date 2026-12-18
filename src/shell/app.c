@@ -8,6 +8,7 @@
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_manage.h"
+#include "service/io.h"
 #include "service/ipic.h"
 #include "service/keymap.h"
 #include "service/process.h"
@@ -3594,6 +3595,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.save_as_path[0] = '\0';
         if (path[0]) (void)yamd_app_save_as(app, path);
     }
+    if (app->shell.export_pending) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s", app->shell.export_path);
+        app->shell.export_pending = 0;
+        app->shell.export_path[0] = '\0';
+        if (path[0]) (void)yamd_app_export_html(app, path);
+    }
     if (app->shell.fs_request_pending) {
         int kind = app->shell.fs_request_kind;
         char target[1024], name[256];
@@ -3825,6 +3833,37 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     return cmd;
 }
 
+/* Export HTML (FR-IO-002, File > Export): writes the active document through
+ * the HTML export service with the document base name as title. The document
+ * itself, its path and its modified flag are untouched. */
+int yamd_app_export_html(yamd_app *app, const char *path) {
+    yamd_html_export_options opts;
+    const char *text;
+    const char *base;
+    char title[256], err[256];
+    char *dot;
+
+    if (!app || !path || !path[0]) {
+        if (app) snprintf(app->message, sizeof app->message, "no file name given");
+        return 0;
+    }
+    yamd_html_export_options_init(&opts);
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+    snprintf(title, sizeof title, "%s", base);
+    dot = strrchr(title, '.');
+    if (dot && dot != title) *dot = '\0';
+    opts.title = title;
+    text = yamd_doc_text(&app->doc);
+    if (!yamd_export_html_file(text ? text : "", text ? app->doc.len : 0, &opts, path, err,
+                               sizeof err)) {
+        snprintf(app->message, sizeof app->message, "%s", err);
+        yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+        return 0;
+    }
+    snprintf(app->message, sizeof app->message, "Exported %s", yamd_file_base_name(path));
+    return 1;
+}
+
 /* Save As (FR-FILE-001): write to a new path and move the document there.
  * A clean save; the old file and its recovery snapshot are left/removed as
  * appropriate, and the title, identity and workspace root follow the path. */
@@ -3893,6 +3932,38 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                      sizeof app->shell.save_as_picker_name, "%s", name);
             app->shell.save_as_picker_open = true;
         }
+        return 1;
+    }
+    case YAMD_CMD_EXPORT: {
+        char dir[1024], name[256];
+        const char *d = NULL;
+        const char *base;
+        char *dot;
+
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open || app->shell.preferences_open ||
+            app->shell.export_picker_open)
+            return 0;
+        dir[0] = '\0';
+        if (app->doc.path && app->doc.path[0]) {
+            if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir))
+                d = dir;
+        } else if (app->workspace.root[0]) {
+            snprintf(dir, sizeof dir, "%s", app->workspace.root);
+            d = dir;
+        }
+        if (!d) d = ".";
+        base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled.md";
+        snprintf(name, sizeof name, "%s", base);
+        dot = strrchr(name, '.');
+        if (dot && dot != name) *dot = '\0';
+        if (strlen(name) + 6 > sizeof name) return 0;
+        strncat(name, ".html", sizeof name - strlen(name) - 1);
+        snprintf(app->shell.export_picker_start, sizeof app->shell.export_picker_start, "%s",
+                 d);
+        snprintf(app->shell.export_picker_name, sizeof app->shell.export_picker_name, "%s",
+                 name);
+        app->shell.export_picker_open = true;
         return 1;
     }
     case YAMD_CMD_REOPEN_CLOSED: {

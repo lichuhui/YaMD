@@ -3053,3 +3053,18 @@ sanitizer + 两个 bench 任务）：
 - **文件写入要走活动文件系统接口**：`yamd_fs_set` 只替换 `file.c` 内部的 `g_active`，`yamd_fs_disk()` 永远返回真实磁盘；导出服务改调新增的 `yamd_fs_active()` 后测试才能注入替身验证临时写失败/替换失败丢弃临时文件。
 - **入口统一设置的全局状态不需要收尾清零**：渲染器每次进入 `md_render_html_impl` 都会按 `export_opts` 重新设置 `g_export`/回调指针，函数末尾的清零无法被任何调用观测到，属于死代码，已删除；对应变异也移除，避免制造不可杀的等价变异。
 - **测试图片按格式给出独立字节与 base64 期望**：PNG/JPEG/GIF/WebP/BMP/AVIF 各用最小签名样本，能分别杀死对应嗅探分支变异；未知字节与非图片/SVG 回退原 URL 覆盖回调失败路径。
+
+## 第一百一十四轮：File > Export 菜单命令（TC-IO-015，FR-IO-002）
+
+- [x] 1. `core/cmd`：新增 `YAMD_CMD_EXPORT` 与 File 菜单 `Export...` 行、稳定名 `export`，非修改命令（只读可用）。
+- [x] 2. `shell`：新增 `export-picker` 保存选择器（`Export HTML`、`*.html;*.htm`、覆盖确认）与待处理路径/状态字段，纳入模态与快捷键守卫。
+- [x] 3. `app`：`YAMD_CMD_EXPORT` 计算默认目录与 `<文档基名>.html`（未命名 `Untitled.html`）打开选择器；帧循环处理 `export_pending` 调用 `yamd_app_export_html` 写 HTML，成功/失败消息与日志，不修改文档。
+- [x] 4. 测试：新增 TC-IO-015（65 断言）覆盖真实选择器导出、Esc、覆盖确认、只读、未命名与错误路径；TC-WYS-017 菜单遍历覆盖 Export 行（42 → 43）；`mutate92.py` 30 条全部捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 294 例 / 22934 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百一十四轮）
+
+- **导出命令走保存选择器而不是死菜单项**：`Export...` 作为始终可用的 File 菜单命令打开 HTML 保存选择器，默认文件名从当前文档基名去扩展名加 `.html` 得出（未命名 `Untitled.html`），选择后通过 `export_pending` 交给 app 的 `yamd_app_export_html` 写盘，文档路径/修改状态保持不变，只读模式也可导出。
+- **覆盖确认交给 CUI 保存选择器**：`confirm_overwrite = true` 让第一次 Enter 只把按钮变成 Replace、文件保持原样，点击 Replace 后才覆盖；测试先写 `OLD` 验证未确认前不改文件。
+- **菜单遍历测试要同步快照字段**：新增命令会进入 TC-WYS-017 的菜单遍历，`wys_snapshot` 必须包含 `export_picker_open` 并比较，否则菜单路径与直接路径的差异会被漏掉；菜单项计数 42 → 43。
+- **默认名变异要避免等价**：把未命名基名从 `Untitled.md` 改成 `Untitled.txt` 在“去扩展名再加 `.html`”规则下仍得到 `Untitled.html`，属于等价变异；改成小写 `untitled.md` 才可区分；同名模式 `base = ... "Untitled"` 在 app.c 出现多处，变异需带 `yamd_html_export_options_init(&opts);` 上下文保证唯一。

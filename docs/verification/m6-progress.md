@@ -1265,3 +1265,34 @@
 
 - **范围**：本轮完成 M9 循环 1–2（TC-IO-001/002）；PDF、图片导出、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 导出、导入、外部命令、导出取消与性能门禁尚未实现；尚无 File > Export 菜单命令、导出对话框与 Preferences Export 页设置（仍为占位说明），主题 CSS 需由调用方传入。
 - **HTML 导出**：使用核心 Markdown 参考渲染器（Typora 方言/严格模式），原始 HTML 一律转义为文本而非白名单保留（原始 `<img>`/`<video>` 等不会渲染）；`head_extra`/`body_extra` 与 `css` 按调用方提供的原文写入（可信主题/调用方内容，不做二次转义）；大纲仅由标题组成（嵌套 `<ul>`），不含文档标题或侧栏交互；图片内嵌只嗅探六种栅格格式，SVG 保留相对路径；`data:` 图片白名单不校验 base64 内容合法性；`base_dir` 拼接使用 `/` 且不做路径逃逸限制；HTML 导出在主线程同步执行，未接入后台任务队列/取消/进度与 NFR-PERF-037 性能测量。
+
+## 第一百一十四轮：File > Export 菜单命令（TC-IO-015，FR-IO-002）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/cmd.h/.c` | 新增 `YAMD_CMD_EXPORT`：File 菜单 `Export...` 行（group 1，紧随 Save As，菜单栏可用、始终可用）；稳定命令名 `export`；不属于修改命令（只读模式可用）。 |
+| `shell/shell.h/.c` | 新增导出文件选择器状态 `export_picker_open/start/name/pending/path`；在 `yamd_shell_build` 中调用 CUI 保存选择器（id `export-picker`，标题 `Export HTML`，保存模式、HTML 过滤器 `*.html;*.htm`、覆盖确认），选中后记录路径并置 `export_pending`；导出选择器纳入表格模态与快捷键抑制守卫。 |
+| `shell/app.c/.h` | `YAMD_CMD_EXPORT` 计算默认目录（文档工作区根/工作区根/`.`）与默认文件名（当前文档基名去扩展名加 `.html`，未命名文档为 `Untitled.html`），打开选择器；已有对话框或导出选择器已打开时拒绝再次打开。帧循环处理 `export_pending` 调用新增 `yamd_app_export_html`：以文档基名（去扩展名）为 `<title>`、当前文本为内容调用 `yamd_export_html_file`，成功消息 `Exported <文件名>`，失败消息记录日志且不修改文档路径/修改标志；只读文档可导出。 |
+| `tests/suite_io.c`、`tests/suite_wys.c` | 新增 TC-IO-015（**65 断言**）：命令表行/名称/菜单/可用性；真实窗口打开选择器默认目录与 `note.html`；重复打开被拒；Esc 取消不写文件；通过真实选择器输入 `out.html` 导出并校验 HTML 内容/标题/正文、消息、文档未被改动；覆盖已有文件先要求 Replace 且确认前不改文件；只读可导出；直接导出错误路径/空路径/NULL 参数消息；未命名文档默认 `Untitled.html` 且导出标题 `Untitled`。TC-WYS-017 菜单遍历覆盖新增 Export 行（快照加入 `export_picker`，菜单项计数 42 → 43）。 |
+| `tools/mutate/mutate92.py`（新增） | **30 条变异**：菜单行标签/菜单归属/不在菜单/可用条件、命令名、误判为修改命令；选择器标题/id/保存标志/覆盖确认/起始目录/路径丢弃/未置 pending；命令不打开选择器/重复打开守卫/默认目录/未命名基名/去扩展名/扩展名/长度守卫/待处理路径丢失/未清 pending/忽略待处理；导出错误消息/标题基名/标题去扩展名/选项标题/空内容/失败消息/成功消息。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-015（新增） | 65 | File > Export 命令、HTML 保存选择器默认名/取消/覆盖确认、只读导出、未命名默认名、导出内容与错误路径。 |
+| TC-WYS-017（扩展） | 1875（3 例合计） | 菜单栏遍历新增 Export 行并比较直接/菜单入口快照（含导出选择器状态）。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **294 例 / 22934 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **294 例 / 22934 断言** 0 失败；ASan 全量 **294 例 / 22934 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate92.py` **30/30 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **直接导出 HTML**：本轮 File > Export 直接打开 HTML 保存选择器并导出，尚无 docs/03 §3.9.11 的多格式导出对话框（左侧格式/右侧选项/按上次设置导出）；因此暂时没有主题 CSS、大纲、图片内嵌等选项入口，统一使用默认 HTML 导出选项（无内嵌样式、不内嵌图片、无大纲）。
+- **默认文件名**：仅去掉最后一个扩展名并追加 `.html`（隐藏文件保留原名加 `.html`）；没有单独的导出目录偏好或上次设置记忆；覆盖确认依赖 CUI 保存选择器（先按进入 Replace 再确认）。
+- **范围**：PDF、图片导出、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki、导入与外部命令仍未实现；导出仍为主线程同步执行，未接入后台任务队列/取消/进度与 NFR-PERF-037 性能门禁。
