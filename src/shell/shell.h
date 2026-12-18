@@ -8,6 +8,7 @@
 #include "core/cmd.h"
 #include "core/doc.h"
 #include "service/fileops.h"
+#include "service/io.h"
 #include "service/keymap.h"
 #include "shell/doc_view.h"
 #include "shell/editor_view.h"
@@ -257,8 +258,16 @@ typedef struct yamd_shell {
     char save_as_picker_name[256];
     int save_as_pending;
     char save_as_path[1024];
-    /* Export HTML dialog (FR-IO-002, docs/03 §3.9.11): CUI's save picker
-     * with an HTML filter; the chosen path is handed to the app to write. */
+    /* Export dialog (FR-IO-002/008, docs/03 §3.9.11): formats on the left,
+     * the selected format's options on the right. `export_work` is a working
+     * copy of the saved last export, loaded when the dialog opens; Export
+     * hands the working selections to the app (1), Export with last settings
+     * asks for the saved ones (2). The app then opens the save picker. */
+    bool export_dialog_open;
+    yamd_export_options export_work;
+    int export_request_pending;
+    /* Export save picker (FR-IO-002): CUI's save picker with an HTML filter;
+     * the chosen path is handed to the app to write. */
     bool export_picker_open;
     char export_picker_start[1024];
     char export_picker_name[256];

@@ -967,6 +967,64 @@ int yamd_theme_load_cascade(yamd_theme *theme, const char *themes_dir,
     return total;
 }
 
+int yamd_theme_read_cascade(const char *themes_dir, const char *theme_name, char **out,
+                            size_t *out_len) {
+    char path[1400];
+    char *acc = NULL;
+    size_t acc_len = 0, acc_cap = 0;
+    int found = 0, i;
+
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!out || !out_len || !themes_dir || !themes_dir[0]) return 0;
+    if (!css_safe_theme_name(theme_name)) return 0;
+    for (i = 0; i < 3; i++) {
+        char *buf = NULL;
+        size_t len = 0;
+        if (i == 1)
+            snprintf(path, sizeof path, "%s/base.user.css", themes_dir);
+        else if (i == 0)
+            snprintf(path, sizeof path, "%s/%s.css", themes_dir, theme_name);
+        else
+            snprintf(path, sizeof path, "%s/%s.user.css", themes_dir, theme_name);
+        if (css_read_file(path, &buf, &len) != 0) continue;
+        found = 1;
+        if (acc_len + len + 2 > acc_cap) {
+            size_t want = acc_len + len + 2;
+            size_t cap = acc_cap ? acc_cap : 256;
+            char *grown;
+            while (cap < want) cap *= 2;
+            grown = (char *)realloc(acc, cap);
+            if (!grown) {
+                free(buf);
+                free(acc);
+                *out = NULL;
+                *out_len = 0;
+                return 0;
+            }
+            acc = grown;
+            acc_cap = cap;
+        }
+        if (acc_len > 0) acc[acc_len++] = '\n';
+        if (len > 0) memcpy(acc + acc_len, buf, len);
+        acc_len += len;
+        acc[acc_len] = '\0';
+        free(buf);
+    }
+    if (!found) {
+        free(acc);
+        return 0;
+    }
+    if (!acc) {
+        acc = (char *)malloc(1);
+        if (!acc) return 0;
+        acc[0] = '\0';
+    }
+    *out = acc;
+    *out_len = acc_len;
+    return 1;
+}
+
 int yamd_theme_dir_from_config(const char *config_path, char *out, size_t cap) {
     const char *slash = NULL, *p;
     size_t n;

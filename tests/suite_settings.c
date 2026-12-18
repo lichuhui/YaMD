@@ -338,6 +338,13 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.auto_pair_markdown, 1);
     YAMD_CHECK_INT(s.smart_quotes, 0);
     YAMD_CHECK_INT(s.smart_dashes, 0);
+    YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(s.export_opts.include_theme, 1);
+    YAMD_CHECK_INT(s.export_opts.outline, 0);
+    YAMD_CHECK_INT(s.export_opts.embed_images, 0);
+    YAMD_CHECK_INT(s.export_opts.strict, 0);
+    YAMD_CHECK_STR(s.export_opts.head_extra, "");
+    YAMD_CHECK_STR(s.export_opts.body_extra, "");
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
     YAMD_CHECK_INT(s.code_line_numbers, 1);
@@ -363,7 +370,14 @@ static void case_pref_settings_file(void) {
              "  \"code_line_numbers\": false,\n"
              "  \"code_wrap\": true,\n"
              "  \"code_default_language\": \" python \",\n"
-             "  \"code_last_language\": \"rust\"\n"
+             "  \"code_last_language\": \"rust\",\n"
+             "  \"export_format\": \"html\",\n"
+             "  \"export_include_theme\": false,\n"
+             "  \"export_outline\": true,\n"
+             "  \"export_embed_images\": true,\n"
+             "  \"export_strict\": true,\n"
+             "  \"export_head_extra\": \"<meta name=\\\"x\\\">\",\n"
+             "  \"export_body_extra\": \"<footer>&amp;</footer>\"\n"
              "}\n");
     YAMD_CHECK_INT(settings_write_text(cfg, text), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
@@ -384,6 +398,13 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.code_wrap, 1);
     YAMD_CHECK_STR(s.code_default_language, "python");
     YAMD_CHECK_STR(s.code_last_language, "rust");
+    YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(s.export_opts.include_theme, 0);
+    YAMD_CHECK_INT(s.export_opts.outline, 1);
+    YAMD_CHECK_INT(s.export_opts.embed_images, 1);
+    YAMD_CHECK_INT(s.export_opts.strict, 1);
+    YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
+    YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
 
     /* Save writes every new key; a fresh load reads the same values. */
     YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
@@ -406,6 +427,43 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.code_wrap, 1);
     YAMD_CHECK_STR(s.code_default_language, "python");
     YAMD_CHECK_STR(s.code_last_language, "rust");
+    YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(s.export_opts.include_theme, 0);
+    YAMD_CHECK_INT(s.export_opts.outline, 1);
+    YAMD_CHECK_INT(s.export_opts.embed_images, 1);
+    YAMD_CHECK_INT(s.export_opts.strict, 1);
+    YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
+    YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+
+    /* Export option switches are independent; an unknown format keeps the
+     * default and over-long extra fragments are ignored without rejecting
+     * the file. */
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"export_outline\": true, \"export_strict\": false, "
+                            "\"export_include_theme\": false, \"export_embed_images\": true }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.export_opts.outline, 1);
+    YAMD_CHECK_INT(s.export_opts.strict, 0);
+    YAMD_CHECK_INT(s.export_opts.include_theme, 0);
+    YAMD_CHECK_INT(s.export_opts.embed_images, 1);
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"export_format\": \"pdf\", "
+                            "\"export_head_extra\": \"kept\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_PDF);
+    YAMD_CHECK_STR(s.export_opts.head_extra, "kept");
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"export_format\": \"bogus\", "
+                            "\"export_head_extra\": \"01234567890123456789012345678901234567890123456789"
+                            "01234567890123456789012345678901234567890123456789012345678901234567890123456789"
+                            "01234567890123456789012345678901234567890123456789012345678901234567890123456789"
+                            "01234567890123456789012345678901234567890123456789012345678901234567890123456789\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_STR(s.export_opts.head_extra, "");
 
     /* The two auto-pair switches are independent. */
     YAMD_CHECK_INT(settings_write_text(

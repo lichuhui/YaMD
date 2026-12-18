@@ -54,6 +54,15 @@ int yamd_theme_load_cascade(yamd_theme *theme, const char *themes_dir,
  * success. */
 int yamd_theme_dir_from_config(const char *config_path, char *out, size_t cap);
 
+/* Reads the cascade files for `theme_name` inside `themes_dir` (`<name>.css`,
+ * `base.user.css`, `<name>.user.css`) and concatenates the ones that exist,
+ * separated by newlines, into a malloc'd NUL-terminated buffer (`*out`, length
+ * in `*out_len`). Used by HTML export to embed the active theme's CSS. The
+ * name must be a plain file base name. Returns 1 when at least one file was
+ * read, 0 otherwise (no files, invalid name or arguments; *out is NULL). */
+int yamd_theme_read_cascade(const char *themes_dir, const char *theme_name, char **out,
+                            size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -8,6 +8,63 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct io_format_info {
+    const char *name;
+    const char *label;
+    const char *extension;
+    int available;
+} io_format_info;
+
+static const io_format_info k_io_formats[YAMD_EXPORT_FORMAT_COUNT] = {
+    {"html", "HTML", "html", 1},
+    {"pdf", "PDF", "pdf", 0},
+    {"image", "Image", "png", 0},
+    {"docx", "Word (DOCX)", "docx", 0},
+    {"odt", "OpenDocument (ODT)", "odt", 0},
+    {"rtf", "RTF", "rtf", 0},
+    {"epub", "ePub", "epub", 0},
+    {"latex", "LaTeX", "tex", 0},
+    {"mediawiki", "MediaWiki", "mediawiki", 0},
+};
+
+static int io_format_valid(int format) {
+    return format >= 0 && format < YAMD_EXPORT_FORMAT_COUNT;
+}
+
+void yamd_export_options_defaults(yamd_export_options *options) {
+    if (!options) return;
+    memset(options, 0, sizeof *options);
+    options->format = YAMD_EXPORT_HTML;
+    options->include_theme = 1;
+    options->outline = 0;
+    options->embed_images = 0;
+    options->strict = 0;
+}
+
+const char *yamd_export_format_name(int format) {
+    return io_format_valid(format) ? k_io_formats[format].name : NULL;
+}
+
+const char *yamd_export_format_label(int format) {
+    return io_format_valid(format) ? k_io_formats[format].label : NULL;
+}
+
+const char *yamd_export_format_extension(int format) {
+    return io_format_valid(format) ? k_io_formats[format].extension : NULL;
+}
+
+int yamd_export_format_from_name(const char *name) {
+    int i;
+    if (!name) return -1;
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++)
+        if (strcmp(name, k_io_formats[i].name) == 0) return i;
+    return -1;
+}
+
+int yamd_export_format_available(int format) {
+    return io_format_valid(format) ? k_io_formats[format].available : 0;
+}
+
 static void io_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;

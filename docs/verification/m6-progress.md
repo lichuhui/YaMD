@@ -1296,3 +1296,40 @@
 - **直接导出 HTML**：本轮 File > Export 直接打开 HTML 保存选择器并导出，尚无 docs/03 §3.9.11 的多格式导出对话框（左侧格式/右侧选项/按上次设置导出）；因此暂时没有主题 CSS、大纲、图片内嵌等选项入口，统一使用默认 HTML 导出选项（无内嵌样式、不内嵌图片、无大纲）。
 - **默认文件名**：仅去掉最后一个扩展名并追加 `.html`（隐藏文件保留原名加 `.html`）；没有单独的导出目录偏好或上次设置记忆；覆盖确认依赖 CUI 保存选择器（先按进入 Replace 再确认）。
 - **范围**：PDF、图片导出、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki、导入与外部命令仍未实现；导出仍为主线程同步执行，未接入后台任务队列/取消/进度与 NFR-PERF-037 性能门禁。
+
+## 第一百一十五轮：多格式导出对话框（TC-IO-016，FR-IO-002/008，docs/03 §3.9.11）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/io.h/.c` | 新增导出格式枚举 `yamd_export_format`（HTML、PDF、Image、Word (DOCX)、OpenDocument (ODT)、RTF、ePub、LaTeX、MediaWiki，共 9 项）、格式信息表（存储名/标签/默认扩展名/是否可用，仅 HTML 可用）与查询函数 `yamd_export_format_name/label/extension/from_name/available`；新增用户级导出选项 `yamd_export_options`（format、include_theme、outline、embed_images、strict、head_extra[256]、body_extra[256]）与默认值（HTML、主题 CSS 开启、其余关闭、附加为空）。 |
+| `service/theme.h/.c` | 新增 `yamd_theme_read_cascade(themes_dir, theme_name, &out, &len)`：按 `<name>.css` → `base.user.css` → `<name>.user.css` 顺序读取存在的级联文件，以换行分隔拼接到 malloc 缓冲区，供 HTML 导出嵌入当前主题 CSS；主题名按纯文件名校验，缺失文件跳过，一个文件都没有时返回 0。 |
+| `service/settings.h/.c` | `yamd_settings` 新增 `export_opts`（上次成功导出的格式与选项）；JSONC 新增键 `export_format`、`export_include_theme`、`export_outline`、`export_embed_images`、`export_strict`、`export_head_extra`、`export_body_extra`；未知格式名保持默认 HTML，过长的附加内容被忽略但不拒绝整个文件，读写做 JSON 转义。 |
+| `shell/shell.h/.c` | 新增 `export_dialog_open`、`export_work`（工作副本）与 `export_request_pending`（1 = Export，2 = Export with last settings）；新增 `build_export_dialog`：左列为 9 个格式按钮（当前格式高亮），右列为 HTML 选项（Include theme styles / Outline sidebar / Embed local images / Strict GFM 四个开关与 Extra `<head>`/`<body>` 两个输入框），不可用格式显示 “<格式> export is not available yet…” 并禁用 Export；底部 Close / Export with last settings / Export。同帧内切换格式即刷新右列与 Export 禁用状态。对话框纳入表格模态与快捷键抑制守卫；Preferences Export 页占位文案更新为指向 File > Export 对话框。 |
+| `shell/app.c/.h` | `YAMD_CMD_EXPORT` 改为复制上次导出设置（非法格式回退 HTML）并打开导出对话框；帧循环处理 `export_request_pending`：模式 2 先用 `settings.export_opts` 覆盖工作副本，模式 1 保留对话框编辑，再打开 HTML 保存选择器（默认名按工作格式扩展名生成、默认目录沿用文档目录/工作区根/`.`）；`export_pending` 调用 `app_export_html_with(..., &shell.export_work, 1)`：按选项生成 `<title>`、主题 CSS（按当前浅/深模式选主题名）、大纲、内嵌图片（base_dir 为文档目录）、严格模式与 head/body 附加，原子写盘成功后把选项写入 `settings.export_opts` 并保存 config.jsonc，失败不记忆；`yamd_app_export_html` 改为使用已保存的上次设置；不可用格式在请求路径与导出函数两处均拒绝并给出带格式名的消息。 |
+| `tests/suite_io.c`、`tests/suite_settings.c`、`tests/suite_wys.c` | 新增 TC-IO-016（**290 断言**）：格式表/默认值/越界与查询；主题级联读取（顺序、换行分隔、深色主题、缺失主题仅 base.user、危险名/空名拒绝）；真实窗口对话框控件、9 个格式切换与不可用格式禁用 Export、HTML 选项开关与输入、导出后文件内容（主题 CSS 三段顺序、大纲、内嵌 PNG data URI、严格模式去掉提示块、head/body 附加位置）与 config.jsonc 记忆、重新打开预填、按上次设置导出忽略编辑、取消保存选择器不改设置、深色模式选 night.css、关闭主题样式去掉 `<style>`、Close 按钮与非法格式回退、重启恢复、不可用/非法格式在请求路径与直接导出被拒。TC-IO-015 更新为“命令 → 对话框 → Export → 选择器”流程（**85 断言**）。TC-PREF-001 扩至 **150 断言**（导出键默认值、往返、独立开关、未知格式与过长附加回退）。TC-WYS-017 快照加入 `export_dialog` 并改为检查导出对话框打开与工作副本默认值（1935 断言）。 |
+| `tools/mutate/mutate93.py`（新增） | **90 条变异**：格式表与选项默认值/查询；主题级联顺序/路径/安全名/失败标志/分隔符/拷贝/长度；设置默认值/读键/写键/格式回退/附加长度与字段；对话框标题/作用域/构建调用/格式点击/同帧刷新/选项门控/四个开关/两个输入/Export 禁用/三种按钮请求模式与关闭；app 命令守卫/复制设置/格式回退/打开对话框/请求清除与模式/打开选择器/选项来源/记忆标志；导出文档格式守卫/消息/各选项转发/base_dir/主题门控与主题名/CSS 赋值/标题/错误消息/记忆/写配置/成功消息；选择器不可用守卫/消息/扩展名/未命名/去扩展名/起始目录/打开标志。全部由 TC-IO-015/016 与 TC-PREF-001 断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-016（新增） | 290 | 多格式导出对话框：格式列表与不可用格式、HTML 选项到导出文件、主题 CSS 级联、上次设置记忆与重启、按上次设置导出、取消不改设置、不可用格式拒绝。 |
+| TC-IO-015（更新） | 85 | 命令打开导出对话框、Export 按钮进入选择器、Esc 取消、覆盖确认、只读导出、未命名默认名。 |
+| TC-PREF-001（扩展） | 150 | `export_format`/`export_include_theme`/`export_outline`/`export_embed_images`/`export_strict`/`export_head_extra`/`export_body_extra` 默认值、JSONC 往返、非法与过长回退。 |
+| TC-WYS-017（更新） | 1935（3 例合计） | 菜单栏遍历覆盖 Export 行并比较直接/菜单入口快照（含导出对话框状态与工作副本默认值）。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **295 例 / 23339 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **295 例 / 23339 断言** 0 失败；ASan 全量 **295 例 / 23339 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate93.py` **90/90 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **格式范围**：对话框列出 9 种格式，但只有 HTML 可导出；PDF、图片、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 选中时显示未实现说明并禁用 Export（FR-IO-001/003/004 的生成器与导入、外部命令尚未实现）。
+- **导出执行**：仍为主线程同步写盘，未接入 docs/03 §3.9.11 要求的后台生成、状态栏进度与取消；“按上次设置导出”仍打开保存选择器选路径，而不是复用上次输出路径。
+- **选项范围**：HTML 选项为二元开关与单行附加片段；没有按格式另选主题（主题名只能通过偏好设置浅/深主题与 themes 目录文件控制）、没有导出目录偏好、没有多行 head/body 编辑器，也没有导出菜单自定义（FR-IO-010）与从 Front Matter 读取导出设置（FR-IO-011）；head/body 附加按原文写入（调用方/用户自担）。
+- **主题 CSS**：导出嵌入的是 themes 目录下当前主题名的 CSS 级联文件原文，不是应用内颜色表；主题目录不存在或没有文件时不生成 `<style>`；`base.user.css` 对不存在的主题名也会生效（与界面主题级联一致）。
+- **保存选择器**：选择器标题/过滤器固定为 HTML（`*.html;*.htm`），默认文件扩展名取当前格式（HTML 为 `.html`）；覆盖确认仍由 CUI 保存选择器提供。

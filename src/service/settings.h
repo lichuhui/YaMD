@@ -9,6 +9,8 @@
 #ifndef YAMD_SERVICE_SETTINGS_H
 #define YAMD_SERVICE_SETTINGS_H
 
+#include "service/io.h"
+
 #include <stddef.h>
 
 /* What happens to a local picture when it is inserted (FR-IMG-002/008). */
@@ -126,6 +128,10 @@ typedef struct yamd_settings {
     /* NFR-SEC-003: the upload command runs only after the user has confirmed
      * the complete command line once; the flag persists in config.jsonc. */
     int image_upload_confirmed;
+    /* Export (FR-IO-002/008): the format and options of the last successful
+     * export. The Export dialog starts from them and "Export with last
+     * settings" reuses them; see service/io.h for the fields. */
+    yamd_export_options export_opts;
 } yamd_settings;
 
 /* Defaults: remote caching on, built-in cache directory, autosave every 300

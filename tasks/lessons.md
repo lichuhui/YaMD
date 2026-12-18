@@ -968,3 +968,11 @@
 - **新增菜单命令要更新菜单遍历快照与计数**：TC-WYS-017 遍历所有 `YAMD_CMD_IN_MENU` 行；`wys_snapshot` 加入 `export_picker_open` 并在 `wys_compare_snapshots` 比较，`tested` 42 → 43，否则直接/菜单路径的差异不可见。
 - **默认文件名规则会让部分变异等价**：`Untitled.md` 与 `Untitled.txt` 经“去掉扩展名再加 `.html`”后都得到 `Untitled.html`，必须用会改变最终名字的变异（如小写 `untitled.md`）或直接变异去扩展名条件；多个函数共用 `base = ... "Untitled"` 行时，变异模式要带相邻语句保证唯一。
 - **覆盖确认与只读导出**：`cui_file_picker` 的 `confirm_overwrite = true` 需要测试先验证“第一次 Enter 后文件仍是旧内容且选择器仍在”，再点击 Replace；导出不修改文档，因此 `YAMD_CMD_EXPORT` 不能列入 `yamd_cmd_modifies`，测试用只读文档打开选择器验证。
+
+## 第一百一十五轮：多格式导出对话框（TC-IO-016）
+
+- **对话框工作副本 + 请求模式**：shell 持有 `export_work` 与 `export_request_pending`（1 用工作副本、2 用上次设置），app 帧后按模式打开选择器；`Export with last settings` 用 `settings.export_opts` 覆盖 `export_work`，导出函数只读一个来源。上次设置只在成功写盘后更新并保存 config.jsonc，取消选择器不改设置；不可用格式在请求路径与导出函数两处都拒绝。
+- **CUI 单选控件 id 混入选项哈希，测试定位用按钮列表**：`cui_radio_ex` 的 id 是 `hash(label^salt, option)`，测试拿不到；格式列表改用 `cui_button_ex`（标签即 id，`selected` 高亮，全部可点），既能逐个点击 9 个格式，又用 `disabled` 验证不可用格式不能导出。格式切换后同帧重算 `format/available`，右列与 Export 禁用状态不慢一帧。
+- **配置解析缓冲要大于目标字段**：`sj_string` 在字符串超出缓冲时直接返回失败并导致整个配置文件加载失败；`export_head_extra`/`export_body_extra` 用 2048 字节缓冲解析后再检查 `raw_len < 目标大小` 忽略过长值，`export_format` 同理。测试要同时覆盖超长值、未知枚举与转义往返。
+- **主题 CSS 级联包含 `base.user.css`**：`yamd_theme_read_cascade` 对不存在的主题名仍会读到 `base.user.css` 并返回 1；测试“缺失主题”应断言只有 base 内容而非返回 0，深色模式断言 `night-theme` 与 `base-user` 都在且顺序正确。
+- **变异条目的捕获方式要可复现**：越界读守卫的变异可能因垃圾数据巧合而变绿（测试没查 `name(COUNT)`），补断言并把变异改成确定性行为；删除变量使用导致 `/WX` 编译失败的变异虽然算 caught(build)，最好改成仍使用变量但值错误，让断言真正捕获。

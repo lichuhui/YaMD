@@ -2631,6 +2631,127 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Export dialog (FR-IO-002/008, docs/03 §3.9.11): the formats on the left,
+ * the selected format's options on the right. Only HTML export is implemented:
+ * other formats are listed, show a "not available yet" note and keep the
+ * Export button disabled. "Export with last settings" ignores the working
+ * selections and asks the app to reuse the last successful export. */
+static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_box row, left, right;
+    cui_button_opts cb;
+    cui_input_opts io;
+    bool b;
+    int format, i, available;
+
+    if (!shell->export_dialog_open) return;
+    format = shell->export_work.format;
+    if (format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) format = YAMD_EXPORT_HTML;
+    shell->export_work.format = format;
+    available = yamd_export_format_available(format);
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, "Export", &shell->export_dialog_open, &opts)) return;
+    if (!shell->export_dialog_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    cui_push_id(ctx, "export");
+    memset(&row, 0, sizeof row);
+    row.id = "export-layout";
+    row.dir = CUI_ROW;
+    row.width = CUI_FILL;
+    row.gap = 16;
+    row.align = CUI_ALIGN_START;
+    cui_box_begin(ctx, &row);
+    memset(&left, 0, sizeof left);
+    left.id = "export-formats";
+    left.dir = CUI_COLUMN;
+    left.width = CUI_PX(170);
+    left.gap = 4;
+    cui_box_begin(ctx, &left);
+    cui_muted(ctx, "Format");
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.width = CUI_FILL;
+        cb.selected = i == format;
+        if (cui_button_ex(ctx, yamd_export_format_label(i), &cb))
+            shell->export_work.format = i;
+    }
+    /* A format click in the loop takes effect in the same frame for the
+     * options pane and the Export button. */
+    format = shell->export_work.format;
+    if (format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) format = YAMD_EXPORT_HTML;
+    available = yamd_export_format_available(format);
+    cui_box_end(ctx);
+    memset(&right, 0, sizeof right);
+    right.id = "export-options";
+    right.dir = CUI_COLUMN;
+    right.width = CUI_FILL;
+    right.gap = 8;
+    cui_box_begin(ctx, &right);
+    if (format == YAMD_EXPORT_HTML) {
+        b = shell->export_work.include_theme != 0;
+        if (cui_switch_ex(ctx, "Include theme styles", &b, NULL))
+            shell->export_work.include_theme = b ? 1 : 0;
+        b = shell->export_work.outline != 0;
+        if (cui_switch_ex(ctx, "Outline sidebar", &b, NULL))
+            shell->export_work.outline = b ? 1 : 0;
+        b = shell->export_work.embed_images != 0;
+        if (cui_switch_ex(ctx, "Embed local images", &b, NULL))
+            shell->export_work.embed_images = b ? 1 : 0;
+        b = shell->export_work.strict != 0;
+        if (cui_switch_ex(ctx, "Strict GFM", &b, NULL))
+            shell->export_work.strict = b ? 1 : 0;
+        cui_muted(ctx,
+                  "Theme styles embed the active theme's CSS files. Embedded images become "
+                  "data URIs and keep their relative URL when missing.");
+        memset(&io, 0, sizeof io);
+        io.label = "Extra <head> content";
+        io.placeholder = "<meta name=\"author\" content=\"...\">";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-head-extra", shell->export_work.head_extra,
+                           sizeof shell->export_work.head_extra, &io);
+        memset(&io, 0, sizeof io);
+        io.label = "Extra <body> content";
+        io.placeholder = "<footer>...</footer>";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-body-extra", shell->export_work.body_extra,
+                           sizeof shell->export_work.body_extra, &io);
+    } else {
+        char note[160];
+        snprintf(note, sizeof note,
+                 "%s export is not available yet. Choose HTML to export in this build.",
+                 yamd_export_format_label(format));
+        cui_muted(ctx, note);
+    }
+    cui_box_end(ctx);
+    cui_box_end(ctx);
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Close", &cb)) shell->export_dialog_open = false;
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Export with last settings", &cb)) {
+        shell->export_request_pending = 2;
+        shell->export_dialog_open = false;
+    }
+    memset(&cb, 0, sizeof cb);
+    cb.variant = CUI_BUTTON_PRIMARY;
+    cb.disabled = !available;
+    if (cui_button_ex(ctx, "Export", &cb)) {
+        shell->export_request_pending = 1;
+        shell->export_dialog_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
 /* ---- Preferences pages (FR-PREF-001, docs/04 §4.11.2) ------------------- */
 
 static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
@@ -2846,8 +2967,9 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
 static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
     (void)shell;
     cui_muted(ctx,
-              "Export is not available yet. Default formats and folders will appear here when "
-              "export commands land.");
+              "Choose the format and options for each export in the File > Export dialog. "
+              "Export with last settings reuses the last successful export; default folders "
+              "and per-format defaults will appear here later.");
 }
 
 static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
@@ -3163,7 +3285,8 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
            shell->upload_confirm_open || shell->image_ops_open ||
            shell->upload_settings_open || shell->upload_result_open ||
-           shell->preferences_open || shell->export_picker_open;
+           shell->preferences_open || shell->export_dialog_open ||
+           shell->export_picker_open;
 }
 
 /* Finds the rendered table under the pointer and remembers the table, the
@@ -4297,6 +4420,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_upload_settings_dialog(shell, ui);
         build_preferences_dialog(shell, ui, frame->doc);
         build_upload_result_dialog(shell, ui);
+        build_export_dialog(shell, ui);
     }
     shell->status_bar_built = 0;
     if (shell->show_status_bar) {
@@ -4316,7 +4440,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->table_count_dialog_open && !shell->upload_confirm_open &&
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
-               !shell->preferences_open && !shell->export_picker_open) {
+               !shell->preferences_open && !shell->export_dialog_open &&
+               !shell->export_picker_open) {
         chosen = take_shortcut(ui, shell);
     }
     return chosen;

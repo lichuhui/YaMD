@@ -8,6 +8,57 @@
 
 #include <stddef.h>
 
+/* Export formats offered by the Export dialog (FR-IO-001..005, docs/03
+ * §3.9.11). Only HTML export is implemented so far; the other formats are
+ * listed by the dialog as not available yet and report the same when asked
+ * to export. */
+typedef enum yamd_export_format {
+    YAMD_EXPORT_HTML = 0,
+    YAMD_EXPORT_PDF,
+    YAMD_EXPORT_IMAGE,
+    YAMD_EXPORT_DOCX,
+    YAMD_EXPORT_ODT,
+    YAMD_EXPORT_RTF,
+    YAMD_EXPORT_EPUB,
+    YAMD_EXPORT_LATEX,
+    YAMD_EXPORT_MEDIAWIKI,
+    YAMD_EXPORT_FORMAT_COUNT
+} yamd_export_format;
+
+/* Longest extra head/body fragment the export dialog accepts. */
+#define YAMD_EXPORT_EXTRA_MAX 255
+
+/* The format and options of one export, as chosen in the Export dialog and
+ * remembered as the settings of the last successful export ("Export with
+ * last settings", FR-IO-002/008). HTML uses every option: the active theme's
+ * CSS, an outline sidebar, embedded local images and strict GFM parsing, plus
+ * raw fragments added inside <head> and <body>. */
+typedef struct yamd_export_options {
+    int format;        /* yamd_export_format */
+    int include_theme; /* HTML: embed the active theme's CSS files */
+    int outline;       /* HTML: outline sidebar before the body */
+    int embed_images;  /* HTML: inline local images as data: URIs */
+    int strict;        /* HTML: parse with strict GFM (FR-WYS-020) */
+    char head_extra[YAMD_EXPORT_EXTRA_MAX + 1];
+    char body_extra[YAMD_EXPORT_EXTRA_MAX + 1];
+} yamd_export_options;
+
+/* Defaults: HTML, theme CSS on (FR-IO-008), outline/embed/strict off, empty
+ * extra fragments. */
+void yamd_export_options_defaults(yamd_export_options *options);
+
+/* The stored name ("html", "pdf", ...), the dialog label ("HTML", "PDF",
+ * ...) and the default file extension ("html", "pdf", ...) of a format.
+ * name/extension return NULL and label returns NULL for an out-of-range
+ * format. */
+const char *yamd_export_format_name(int format);
+const char *yamd_export_format_label(int format);
+const char *yamd_export_format_extension(int format);
+/* The format for a stored name, or -1 when it is not recognized. */
+int yamd_export_format_from_name(const char *name);
+/* 1 when this build can export the format (HTML only for now). */
+int yamd_export_format_available(int format);
+
 typedef struct yamd_html_export_options {
     /* Text for <title>; NULL or empty uses "Document". Escaped as HTML. */
     const char *title;

@@ -50,6 +50,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->image_upload_command[0] = '\0';
     settings->image_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     settings->image_upload_confirmed = 0;
+    yamd_export_options_defaults(&settings->export_opts);
 }
 
 int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap) {
@@ -741,6 +742,43 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.image_upload_confirmed = value;
+        } else if (strcmp(key, "export_format") == 0) {
+            char raw[2048];
+            size_t raw_len = 0;
+            int format;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            format = yamd_export_format_from_name(raw);
+            if (format >= 0) parsed.export_opts.format = format;
+        } else if (strcmp(key, "export_include_theme") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.export_opts.include_theme = value;
+        } else if (strcmp(key, "export_outline") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.export_opts.outline = value;
+        } else if (strcmp(key, "export_embed_images") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.export_opts.embed_images = value;
+        } else if (strcmp(key, "export_strict") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.export_opts.strict = value;
+        } else if (strcmp(key, "export_head_extra") == 0) {
+            char raw[2048];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.head_extra)
+                snprintf(parsed.export_opts.head_extra,
+                         sizeof parsed.export_opts.head_extra, "%s", raw);
+        } else if (strcmp(key, "export_body_extra") == 0) {
+            char raw[2048];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.body_extra)
+                snprintf(parsed.export_opts.body_extra,
+                         sizeof parsed.export_opts.body_extra, "%s", raw);
         } else {
             if (!sj_skip_value(&j)) goto fail;
         }
@@ -942,10 +980,38 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok)
         ok = fputs(settings->image_upload_confirmed
-                       ? "  \"image_upload_confirmed\": true\n"
-                       : "  \"image_upload_confirmed\": false\n",
+                       ? "  \"image_upload_confirmed\": true,\n"
+                       : "  \"image_upload_confirmed\": false,\n",
                    f) >= 0;
-    if (ok) ok = fputs("}\n", f) >= 0;
+    if (ok) {
+        int format = settings->export_opts.format;
+        if (format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) format = YAMD_EXPORT_HTML;
+        ok = fprintf(f, "  \"export_format\": \"%s\",\n", yamd_export_format_name(format)) > 0;
+    }
+    if (ok)
+        ok = fputs(settings->export_opts.include_theme
+                       ? "  \"export_include_theme\": true,\n"
+                       : "  \"export_include_theme\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->export_opts.outline ? "  \"export_outline\": true,\n"
+                                                 : "  \"export_outline\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->export_opts.embed_images
+                       ? "  \"export_embed_images\": true,\n"
+                       : "  \"export_embed_images\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->export_opts.strict ? "  \"export_strict\": true,\n"
+                                                : "  \"export_strict\": false,\n",
+                   f) >= 0;
+    if (ok) ok = fputs("  \"export_head_extra\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.head_extra);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_body_extra\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.body_extra);
+    if (ok) ok = fputs("\n}\n", f) >= 0;
     if (ok) {
         if (fclose(f) != 0) ok = 0;
     } else {

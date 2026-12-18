@@ -8,11 +8,20 @@
 #include "core/md.h"
 #include "service/file.h"
 #include "service/io.h"
+#include "service/theme.h"
 #include "shell/app.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  include <direct.h>
+#  define io_mkdir_one(path) _mkdir(path)
+#else
+#  include <sys/stat.h>
+#  define io_mkdir_one(path) mkdir((path), 0700)
+#endif
 
 static int io_write_bytes(const char *path, const void *data, size_t len) {
     FILE *f = fopen(path, "wb");
@@ -101,6 +110,64 @@ static cui_rect io_picker_rect(yamd_ui *ui, const char *picker, const char *titl
     cui_pop_id(ctx);
     cui_pop_id(ctx);
     return r;
+}
+
+/* Locates a control inside the Export dialog (title "Export", scope "export"):
+ * buttons by label (xor 0), switches by label with CUI's switch salt, inputs by
+ * their explicit id string. */
+static cui_rect io_export_rect(yamd_ui *ui, const char *id_str, unsigned xor_salt) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Export") ^ 0xD1A106u));
+    cui_push_id(ctx, "export");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str) ^ (cui_id)xor_salt);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static int io_export_click(yamd_app *app, yamd_ui *ui, const char *label) {
+    cui_rect r = io_export_rect(ui, label, 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    return 1;
+}
+
+static int io_export_toggle(yamd_app *app, yamd_ui *ui, const char *label) {
+    cui_rect r = io_export_rect(ui, label, 0x5D17C002u);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    return 1;
+}
+
+static int io_export_input(yamd_app *app, yamd_ui *ui, const char *id_str, const char *text) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r = io_export_rect(ui, id_str, 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    cui_input_text(ctx, text);
+    io_frame_n(app, ui, 2);
+    return 1;
+}
+
+/* Types `name` into the export save picker's name field and presses Enter. */
+static int io_picker_save(yamd_app *app, yamd_ui *ui, const char *name) {
+    cui_rect r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    cui_input_text(yamd_ui_ctx(ui), name);
+    io_frame_n(app, ui, 2);
+    io_key(ui, CUI_KEY_ENTER);
+    io_frame_n(app, ui, 4);
+    return 1;
 }
 
 static int io_has(const char *hay, const char *needle) {
@@ -655,18 +722,18 @@ static void case_html_escape(void) {
 }
 
 /* TC-IO-015: File > Export menu command. The command row is in the File menu
- * (label Export..., name export, always available), opens the HTML save
- * picker with a sibling .html default name, Esc cancels without writing, the
- * chosen file receives the exported HTML without touching the document, an
- * existing target asks for Replace first, export works in read-only mode, and
- * an untitled document defaults to Untitled.html. */
+ * (label Export..., name export, always available) and opens the Export
+ * dialog; the dialog's Export button opens the HTML save picker with a sibling
+ * .html default name, Esc cancels either dialog without writing, the chosen
+ * file receives the exported HTML without touching the document, an existing
+ * target asks for Replace first, export works in read-only mode, and an
+ * untitled document defaults to Untitled.html. */
 static void case_export_command(void) {
     char dir[1024], note[1100], cfg[1100], out[1100], bad[1100];
     static const char *const k_note = "# Exported Title\n\nHello **world**.\n";
     const yamd_cmd_entry *entry;
     yamd_app app;
     yamd_ui *ui;
-    cui_rect r;
     char *html;
 
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
@@ -698,22 +765,45 @@ static void case_export_command(void) {
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
-    /* Command opens the picker with the sibling HTML name; nothing is edited. */
+    /* Command opens the Export dialog with the saved options; nothing is
+     * edited and the picker is not opened yet. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
-    YAMD_CHECK(app.shell.export_picker_open);
-    YAMD_CHECK_STR(app.shell.export_picker_start, dir);
-    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    YAMD_CHECK(app.shell.export_dialog_open);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(app.shell.export_work.include_theme, 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 0);
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "");
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_note);
     YAMD_CHECK_STR(app.doc.path, note);
     YAMD_CHECK_INT(app.doc.modified, 0);
-    /* A second Export while the picker is open is refused. */
+    /* A second Export while the dialog is open is refused. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 0);
-    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(app.shell.export_dialog_open);
     io_frame_n(&app, ui, 3);
-    r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
-    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Export", 0).w > 0.0f);
+    /* Esc closes the dialog without opening the picker or writing a file. */
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_dialog_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+
+    /* Export in the dialog opens the save picker with the sibling HTML name. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_start, dir);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export HTML", "name", 0).w > 0.0f);
     YAMD_CHECK_FALSE(io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0).w > 0.0f);
-    /* Esc cancels: the dialog closes and no file is created. */
+    /* Esc cancels the picker: it closes and no file is created. */
     io_key(ui, CUI_KEY_ESCAPE);
     io_frame_n(&app, ui, 2);
     if (app.shell.export_picker_open) {
@@ -730,17 +820,10 @@ static void case_export_command(void) {
     /* Choose out.html in the real picker: the app writes the HTML export. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     io_frame_n(&app, ui, 3);
-    r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
-    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
-    io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-    io_frame_n(&app, ui, 1);
-    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
-    io_frame(&app, ui);
-    io_release_mods(ui);
-    cui_input_text(yamd_ui_ctx(ui), "out.html");
-    io_frame_n(&app, ui, 2);
-    io_key(ui, CUI_KEY_ENTER);
-    io_frame_n(&app, ui, 4);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_save(&app, ui, "out.html"));
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
     YAMD_CHECK_FALSE(app.shell.export_pending != 0);
     YAMD_CHECK_STR(app.message, "Exported out.html");
@@ -768,16 +851,22 @@ static void case_export_command(void) {
     YAMD_CHECK_INT(io_write_bytes(out, "OLD", 3), 1);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     io_frame_n(&app, ui, 3);
-    r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
-    io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-    io_frame_n(&app, ui, 1);
-    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
-    io_frame(&app, ui);
-    io_release_mods(ui);
-    cui_input_text(yamd_ui_ctx(ui), "out.html");
-    io_frame_n(&app, ui, 2);
-    io_key(ui, CUI_KEY_ENTER);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
     io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    {
+        cui_rect r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+        YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        io_frame_n(&app, ui, 1);
+        io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+        io_frame(&app, ui);
+        io_release_mods(ui);
+        cui_input_text(yamd_ui_ctx(ui), "out.html");
+        io_frame_n(&app, ui, 2);
+        io_key(ui, CUI_KEY_ENTER);
+        io_frame_n(&app, ui, 3);
+    }
     YAMD_CHECK(app.shell.export_picker_open);
     {
         char *still = io_read_bytes(out, NULL);
@@ -785,10 +874,12 @@ static void case_export_command(void) {
         if (still) YAMD_CHECK_STR(still, "OLD");
         free(still);
     }
-    r = io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0);
-    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
-    io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-    io_frame_n(&app, ui, 4);
+    {
+        cui_rect r = io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0);
+        YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        io_frame_n(&app, ui, 4);
+    }
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
     html = io_read_bytes(out, NULL);
     YAMD_CHECK(html != NULL);
@@ -798,8 +889,11 @@ static void case_export_command(void) {
     /* Read-only documents can still be exported (the command does not edit). */
     app.doc.readonly_user = 1;
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK(app.shell.export_dialog_open);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
     YAMD_CHECK(app.shell.export_picker_open);
-    io_frame_n(&app, ui, 2);
     io_key(ui, CUI_KEY_ESCAPE);
     io_frame_n(&app, ui, 2);
     if (app.shell.export_picker_open) {
@@ -821,9 +915,11 @@ static void case_export_command(void) {
     /* Untitled document: default file name is Untitled.html. */
     YAMD_CHECK(yamd_doc_set_path(&app.doc, NULL));
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
     YAMD_CHECK(app.shell.export_picker_open);
     YAMD_CHECK_STR(app.shell.export_picker_name, "Untitled.html");
-    io_frame_n(&app, ui, 2);
     io_key(ui, CUI_KEY_ESCAPE);
     io_frame_n(&app, ui, 2);
     if (app.shell.export_picker_open) {
@@ -844,13 +940,428 @@ static void case_export_command(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IO-016: the multi-format Export dialog (FR-IO-002/008, docs/03 §3.9.11).
+ * Left side lists every export format; only HTML is available, other formats
+ * show a note and disable Export. HTML options (theme CSS, outline, embedded
+ * images, strict GFM, extra head/body) reach the exported file; the active
+ * theme's cascade files follow light/dark mode; the last successful export is
+ * saved to config.jsonc and restored by the dialog and after a restart;
+ * "Export with last settings" ignores the dialog's edits; cancelling the
+ * picker does not remember the options; unavailable formats are refused by
+ * the app. */
+static void case_export_dialog(void) {
+    char dir[1024], themes[1100], note[1100], cfg[1100], pic[1100];
+    char out1[1100], out2[1100], out3[1100], out4[1100];
+    static const char *const k_doc =
+        "# Doc Heading\n"
+        "\n"
+        "![pic](pic.png)\n"
+        "\n"
+        "> [!NOTE]\n"
+        "> Callout body.\n";
+    static const unsigned char k_png[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                                          0x00, 0x01, 0x02};
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    char *html;
+    int i;
+
+    /* Format table and option defaults. */
+    {
+        yamd_export_options o;
+        yamd_export_options_defaults(&o);
+        YAMD_CHECK_INT(o.format, YAMD_EXPORT_HTML);
+        YAMD_CHECK_INT(o.include_theme, 1);
+        YAMD_CHECK_INT(o.outline, 0);
+        YAMD_CHECK_INT(o.embed_images, 0);
+        YAMD_CHECK_INT(o.strict, 0);
+        YAMD_CHECK_STR(o.head_extra, "");
+        YAMD_CHECK_STR(o.body_extra, "");
+        yamd_export_options_defaults(NULL);
+        YAMD_CHECK_INT(YAMD_EXPORT_FORMAT_COUNT, 9);
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_HTML), "html");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_HTML), "HTML");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_HTML), "html");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_PDF), "pdf");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_PDF), "PDF");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_PDF), "pdf");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_IMAGE), "image");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_IMAGE), "Image");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_IMAGE), "png");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_DOCX), "docx");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_DOCX), "Word (DOCX)");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_DOCX), "docx");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_ODT), "odt");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_ODT), "OpenDocument (ODT)");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_ODT), "odt");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_RTF), "rtf");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_RTF), "RTF");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_RTF), "rtf");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_EPUB), "epub");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_EPUB), "ePub");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_EPUB), "epub");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_LATEX), "latex");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_LATEX), "LaTeX");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_LATEX), "tex");
+        YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_MEDIAWIKI), "mediawiki");
+        YAMD_CHECK_STR(yamd_export_format_label(YAMD_EXPORT_MEDIAWIKI), "MediaWiki");
+        YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_MEDIAWIKI), "mediawiki");
+        for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+            YAMD_CHECK_INT(yamd_export_format_from_name(yamd_export_format_name(i)), i);
+            YAMD_CHECK_INT(yamd_export_format_available(i), i == YAMD_EXPORT_HTML ? 1 : 0);
+        }
+        YAMD_CHECK_INT(yamd_export_format_from_name("bogus"), -1);
+        YAMD_CHECK_INT(yamd_export_format_from_name(NULL), -1);
+        YAMD_CHECK(yamd_export_format_name(-1) == NULL);
+        YAMD_CHECK(yamd_export_format_name(YAMD_EXPORT_FORMAT_COUNT) == NULL);
+        YAMD_CHECK(yamd_export_format_label(YAMD_EXPORT_FORMAT_COUNT) == NULL);
+        YAMD_CHECK(yamd_export_format_extension(-1) == NULL);
+        YAMD_CHECK(yamd_export_format_extension(YAMD_EXPORT_FORMAT_COUNT) == NULL);
+        YAMD_CHECK_INT(yamd_export_format_available(-1), 0);
+        YAMD_CHECK_INT(yamd_export_format_available(YAMD_EXPORT_FORMAT_COUNT), 0);
+    }
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(themes, sizeof themes, "%s/themes", dir);
+    snprintf(note, sizeof note, "%s/note.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(pic, sizeof pic, "%s/pic.png", dir);
+    snprintf(out1, sizeof out1, "%s/out1.html", dir);
+    snprintf(out2, sizeof out2, "%s/out2.html", dir);
+    snprintf(out3, sizeof out3, "%s/out3.html", dir);
+    snprintf(out4, sizeof out4, "%s/out4.html", dir);
+    YAMD_CHECK_INT(io_mkdir_one(themes), 0);
+    {
+        char path[1200];
+        static const char k_github[] = "body { color: #112233; } /* github-theme */\n";
+        static const char k_base[] = "p { margin: 0; } /* base-user */\n";
+        static const char k_github_user[] = "h1 { color: #445566; } /* github-user */\n";
+        static const char k_night[] = "body { color: #eeeeee; } /* night-theme */\n";
+        snprintf(path, sizeof path, "%s/github.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_github, strlen(k_github)), 1);
+        snprintf(path, sizeof path, "%s/base.user.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_base, strlen(k_base)), 1);
+        snprintf(path, sizeof path, "%s/github.user.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_github_user, strlen(k_github_user)), 1);
+        snprintf(path, sizeof path, "%s/night.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_night, strlen(k_night)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(pic, k_png, sizeof k_png), 1);
+    YAMD_CHECK_INT(io_write_bytes(note, k_doc, strlen(k_doc)), 1);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+
+    /* Theme cascade reader: existing files in order, missing/unsafe names
+     * refused. */
+    {
+        char *css = NULL;
+        size_t css_len = 0;
+        YAMD_CHECK_INT(yamd_theme_read_cascade(NULL, "github", &css, &css_len), 0);
+        YAMD_CHECK(css == NULL);
+        YAMD_CHECK_INT(yamd_theme_read_cascade(dir, "github", &css, &css_len), 0);
+        YAMD_CHECK_INT(yamd_theme_read_cascade(themes, "github", &css, &css_len), 1);
+        YAMD_CHECK(css != NULL);
+        if (css) {
+            YAMD_CHECK(io_has(css, "github-theme"));
+            YAMD_CHECK(io_has(css, "base-user"));
+            YAMD_CHECK(io_has(css, "github-user"));
+            YAMD_CHECK(io_before(css, "github-theme", "base-user"));
+            YAMD_CHECK(io_before(css, "base-user", "github-user"));
+            YAMD_CHECK(io_has(css, "*/\n\np { margin"));
+            YAMD_CHECK_INT(css_len, strlen(css));
+        }
+        free(css);
+        css = NULL;
+        css_len = 0;
+        /* A theme with no CSS file still gets base.user.css, which applies
+         * to every theme; no theme-specific file is read. */
+        YAMD_CHECK_INT(yamd_theme_read_cascade(themes, "missing", &css, &css_len), 1);
+        YAMD_CHECK(css != NULL);
+        if (css) {
+            YAMD_CHECK(io_has(css, "base-user"));
+            YAMD_CHECK_FALSE(io_has(css, "github-theme"));
+        }
+        free(css);
+        css = NULL;
+        css_len = 0;
+        YAMD_CHECK_INT(yamd_theme_read_cascade(themes, "bad/name", &css, &css_len), 0);
+        YAMD_CHECK_INT(yamd_theme_read_cascade(themes, "", &css, &css_len), 0);
+        YAMD_CHECK_INT(yamd_theme_read_cascade(themes, "night", &css, &css_len), 1);
+        if (css) {
+            YAMD_CHECK(io_has(css, "night-theme"));
+            YAMD_CHECK_FALSE(io_has(css, "github-theme"));
+        }
+        free(css);
+    }
+
+    ui = yamd_ui_create(1000, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(app.settings.export_opts.include_theme, 1);
+    io_frame_n(&app, ui, 3);
+
+    /* Dialog layout: every format on the left, HTML options and the three
+     * footer buttons on the right. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        YAMD_CHECK(io_export_rect(ui, yamd_export_format_label(i), 0).w > 0.0f);
+    }
+    YAMD_CHECK(io_export_rect(ui, "Include theme styles", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Outline sidebar", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Embed local images", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Strict GFM", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-head-extra", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-body-extra", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Export", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Export with last settings", 0).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "Close", 0).w > 0.0f);
+
+    /* Choosing an unavailable format keeps the dialog open and Export
+     * disabled; HTML comes back. */
+    for (i = 1; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        YAMD_CHECK(io_export_click(&app, ui, yamd_export_format_label(i)));
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.export_work.format, i);
+        YAMD_CHECK(io_export_click(&app, ui, "Export"));
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.export_dialog_open);
+        YAMD_CHECK_FALSE(app.shell.export_picker_open);
+        YAMD_CHECK_INT(app.shell.export_request_pending, 0);
+    }
+    YAMD_CHECK(io_export_click(&app, ui, "HTML"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+
+    /* HTML options toggle independently and reach the working copy; the
+     * extra fragments are typed into the dialog's inputs. */
+    YAMD_CHECK(io_export_toggle(&app, ui, "Outline sidebar"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK_INT(app.shell.export_work.include_theme, 1);
+    YAMD_CHECK_INT(app.shell.export_work.embed_images, 0);
+    YAMD_CHECK_INT(app.shell.export_work.strict, 0);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Embed local images"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.embed_images, 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Strict GFM"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.strict, 1);
+    YAMD_CHECK(io_export_input(&app, ui, "export-head-extra", "<meta name=\"x\" content=\"1\">"));
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "<meta name=\"x\" content=\"1\">");
+    YAMD_CHECK(io_export_input(&app, ui, "export-body-extra", "<footer>end</footer>"));
+    YAMD_CHECK_STR(app.shell.export_work.body_extra, "<footer>end</footer>");
+
+    /* Export -> picker -> out1.html: every HTML option is reflected in the
+     * file and remembered in config.jsonc. */
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    YAMD_CHECK(io_picker_save(&app, ui, "out1.html"));
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "Exported out1.html");
+    html = io_read_bytes(out1, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "<title>note</title>"));
+        YAMD_CHECK(io_has(html, "<style>"));
+        YAMD_CHECK(io_has(html, "github-theme"));
+        YAMD_CHECK(io_has(html, "base-user"));
+        YAMD_CHECK(io_has(html, "github-user"));
+        YAMD_CHECK(io_before(html, "github-theme", "base-user"));
+        YAMD_CHECK(io_before(html, "base-user", "github-user"));
+        YAMD_CHECK(io_has(html, "<nav class=\"outline\">"));
+        YAMD_CHECK(io_has(html, "<a href=\"#doc-heading\">Doc Heading</a>"));
+        YAMD_CHECK(io_has(html, "src=\"data:image/png;base64,iVBORw0KGgoAAQI=\""));
+        YAMD_CHECK_FALSE(io_has(html, "admonition"));
+        YAMD_CHECK(io_has(html, "<blockquote>"));
+        YAMD_CHECK(io_has(html, "<meta name=\"x\" content=\"1\">"));
+        YAMD_CHECK(io_before(html, "<meta name=\"x\" content=\"1\">", "</head>"));
+        YAMD_CHECK(io_has(html, "<footer>end</footer>"));
+        YAMD_CHECK(io_before(html, "<footer>end</footer>", "</body>"));
+    }
+    free(html);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_doc);
+    YAMD_CHECK_STR(app.doc.path, note);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(app.settings.export_opts.include_theme, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.embed_images, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.strict, 1);
+    YAMD_CHECK_STR(app.settings.export_opts.head_extra, "<meta name=\"x\" content=\"1\">");
+    YAMD_CHECK_STR(app.settings.export_opts.body_extra, "<footer>end</footer>");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(loaded.export_opts.include_theme, 1);
+    YAMD_CHECK_INT(loaded.export_opts.outline, 1);
+    YAMD_CHECK_INT(loaded.export_opts.embed_images, 1);
+    YAMD_CHECK_INT(loaded.export_opts.strict, 1);
+    YAMD_CHECK_STR(loaded.export_opts.head_extra, "<meta name=\"x\" content=\"1\">");
+    YAMD_CHECK_STR(loaded.export_opts.body_extra, "<footer>end</footer>");
+
+    /* Reopen: the dialog starts from the saved last export. Editing a switch
+     * then pressing "Export with last settings" ignores the edit and exports
+     * with the saved settings. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK_INT(app.shell.export_work.embed_images, 1);
+    YAMD_CHECK_INT(app.shell.export_work.strict, 1);
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "<meta name=\"x\" content=\"1\">");
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Outline sidebar"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 0);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK(io_picker_save(&app, ui, "out2.html"));
+    html = io_read_bytes(out2, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "<nav class=\"outline\">"));
+        YAMD_CHECK(io_has(html, "<footer>end</footer>"));
+    }
+    free(html);
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 1);
+
+    /* Cancelling the picker does not remember the edited options. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Outline sidebar"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 0);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_picker_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.outline, 1);
+
+    /* Dark mode selects the dark theme's CSS files for the export. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TOGGLE_DARK), 1);
+    YAMD_CHECK_INT(app.shell.dark, 1);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save(&app, ui, "out3.html"));
+    html = io_read_bytes(out3, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "night-theme"));
+        YAMD_CHECK_FALSE(io_has(html, "github-theme"));
+        YAMD_CHECK(io_has(html, "base-user"));
+        YAMD_CHECK(io_before(html, "night-theme", "base-user"));
+    }
+    free(html);
+
+    /* Turning theme styles off omits the style block and is remembered. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_toggle(&app, ui, "Include theme styles"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.include_theme, 0);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save(&app, ui, "out4.html"));
+    html = io_read_bytes(out4, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK_FALSE(io_has(html, "<style>"));
+        YAMD_CHECK_FALSE(io_has(html, "night-theme"));
+    }
+    free(html);
+    YAMD_CHECK_INT(app.settings.export_opts.include_theme, 0);
+
+    /* Close button closes the dialog without opening the picker; a saved
+     * invalid format falls back to HTML when the dialog opens. */
+    app.settings.export_opts.format = 99;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Close"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    app.settings.export_opts.format = YAMD_EXPORT_HTML;
+
+    /* Restart: the saved last export loads from config.jsonc. */
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(app.settings.export_opts.include_theme, 0);
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.embed_images, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.strict, 1);
+    YAMD_CHECK_STR(app.settings.export_opts.head_extra, "<meta name=\"x\" content=\"1\">");
+    YAMD_CHECK_STR(app.settings.export_opts.body_extra, "<footer>end</footer>");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.include_theme, 0);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "<meta name=\"x\" content=\"1\">");
+    io_frame_n(&app, ui, 3);
+
+    /* Unavailable formats are refused by the app's pending request path and
+     * by the direct export helper. */
+    app.shell.export_dialog_open = false;
+    app.shell.export_work.format = YAMD_EXPORT_PDF;
+    app.shell.export_request_pending = 1;
+    io_frame(&app, ui);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "PDF export is not available yet");
+    app.shell.export_work.format = -1;
+    app.shell.export_request_pending = 1;
+    io_frame(&app, ui);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "This export is not available yet");
+    app.shell.export_work.format = YAMD_EXPORT_HTML;
+    app.settings.export_opts.format = YAMD_EXPORT_PDF;
+    YAMD_CHECK_INT(yamd_app_export_html(&app, out1), 0);
+    YAMD_CHECK_STR(app.message, "PDF export is not available yet");
+    app.settings.export_opts.format = YAMD_EXPORT_FORMAT_COUNT;
+    YAMD_CHECK_INT(yamd_app_export_html(&app, out1), 0);
+    YAMD_CHECK_STR(app.message, "This export is not available yet");
+    app.settings.export_opts.format = YAMD_EXPORT_HTML;
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
     { "TC-IO-002", "HTML 导出安全：文本与原始 HTML 转义、脚本不进入输出、危险链接/图片协议置 #、标题与大纲转义", 1,
       case_html_escape },
-    { "TC-IO-015", "File > Export 菜单命令：Export... 行、HTML 保存选择器、Esc 取消、覆盖确认、只读可导出、未命名默认 Untitled.html 与写入结果", 3,
-      case_export_command }
+    { "TC-IO-015", "File > Export 菜单命令：Export... 行、导出对话框、HTML 保存选择器、Esc 取消、覆盖确认、只读可导出、未命名默认 Untitled.html 与写入结果", 3,
+      case_export_command },
+    { "TC-IO-016", "多格式导出对话框：格式列表与不可用格式禁用导出、HTML 选项（主题 CSS/大纲/内嵌图片/严格模式/head 与 body 附加）、上次设置记忆与重启、按上次设置导出、取消不改设置、浅深主题选择", 3,
+      case_export_dialog }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

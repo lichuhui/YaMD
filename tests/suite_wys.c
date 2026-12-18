@@ -3204,6 +3204,7 @@ typedef struct wys_snapshot {
     int quick_open;
     int open_picker;
     int save_as_picker;
+    int export_dialog;
     int export_picker;
     int closed_count;
     int spawn_count;
@@ -3251,6 +3252,7 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->quick_open = app->shell.quick_open_open ? 1 : 0;
     s->open_picker = app->shell.open_picker_open ? 1 : 0;
     s->save_as_picker = app->shell.save_as_picker_open ? 1 : 0;
+    s->export_dialog = app->shell.export_dialog_open ? 1 : 0;
     s->export_picker = app->shell.export_picker_open ? 1 : 0;
     s->closed_count = app->closed_count;
     s->spawn_count = wys_spawn_calls;
@@ -3283,6 +3285,7 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->quick_open, b->quick_open);
     YAMD_CHECK_INT(a->open_picker, b->open_picker);
     YAMD_CHECK_INT(a->save_as_picker, b->save_as_picker);
+    YAMD_CHECK_INT(a->export_dialog, b->export_dialog);
     YAMD_CHECK_INT(a->export_picker, b->export_picker);
     YAMD_CHECK_INT(a->closed_count, b->closed_count);
     YAMD_CHECK_INT(a->spawn_count, b->spawn_count);
@@ -3539,8 +3542,10 @@ static void case_menu_commands(void) {
             YAMD_CHECK_INT(dapp.shell.save_as_picker_open, 1);
             break;
         case YAMD_CMD_EXPORT:
-            YAMD_CHECK_INT(dapp.shell.export_picker_open, 1);
-            YAMD_CHECK_STR(dapp.shell.export_picker_name, "Untitled.html");
+            YAMD_CHECK_INT(dapp.shell.export_dialog_open, 1);
+            YAMD_CHECK_INT(dapp.shell.export_picker_open, 0);
+            YAMD_CHECK_INT(dapp.shell.export_work.format, YAMD_EXPORT_HTML);
+            YAMD_CHECK_STR(dapp.shell.export_work.head_extra, "");
             break;
         case YAMD_CMD_REOPEN_CLOSED:
             YAMD_CHECK_INT(rc_direct, 0);

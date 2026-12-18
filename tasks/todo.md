@@ -3068,3 +3068,20 @@ sanitizer + 两个 bench 任务）：
 - **覆盖确认交给 CUI 保存选择器**：`confirm_overwrite = true` 让第一次 Enter 只把按钮变成 Replace、文件保持原样，点击 Replace 后才覆盖；测试先写 `OLD` 验证未确认前不改文件。
 - **菜单遍历测试要同步快照字段**：新增命令会进入 TC-WYS-017 的菜单遍历，`wys_snapshot` 必须包含 `export_picker_open` 并比较，否则菜单路径与直接路径的差异会被漏掉；菜单项计数 42 → 43。
 - **默认名变异要避免等价**：把未命名基名从 `Untitled.md` 改成 `Untitled.txt` 在“去扩展名再加 `.html`”规则下仍得到 `Untitled.html`，属于等价变异；改成小写 `untitled.md` 才可区分；同名模式 `base = ... "Untitled"` 在 app.c 出现多处，变异需带 `yamd_html_export_options_init(&opts);` 上下文保证唯一。
+
+## 第一百一十五轮：多格式导出对话框（TC-IO-016，FR-IO-002/008）
+
+- [x] 1. `service/io`：新增导出格式枚举/信息表/查询函数（9 种格式、仅 HTML 可用）与 `yamd_export_options` 默认值。
+- [x] 2. `service/theme`：新增 `yamd_theme_read_cascade` 按主题级联顺序拼接 CSS 文本；`service/settings` 新增 `export_opts` 与 7 个 JSONC 键读写。
+- [x] 3. `shell`：新增导出对话框（左侧格式列表、右侧 HTML 选项与附加输入、不可用格式说明与 Export 禁用、Close/Export with last settings/Export），纳入模态守卫；更新 Preferences Export 页说明。
+- [x] 4. `app`：`YAMD_CMD_EXPORT` 打开对话框；请求模式 1 用工作副本、模式 2 用上次设置打开选择器；导出按选项生成（主题 CSS/大纲/内嵌图片/严格模式/附加），成功后记忆并写 config.jsonc，不可用格式在请求与导出两处拒绝。
+- [x] 5. 测试：新增 TC-IO-016（290 断言）、更新 TC-IO-015（85 断言）、扩展 TC-PREF-001（150 断言）、更新 TC-WYS-017 快照与检查；`mutate93.py` 90 条全部捕获。
+- [x] 6. 验证：MSVC/Clang/ASan 全量 295 例 / 23339 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百一十五轮）
+
+- **对话框与 app 之间用请求模式解耦**：shell 只维护工作副本 `export_work` 与 `export_request_pending`（1 = 用工作副本、2 = 用上次设置），app 在帧后统一打开选择器；`Export with last settings` 通过把 `settings.export_opts` 覆盖回工作副本实现，导出路径只读 `export_work`，避免两套参数来源。上次设置只在写盘成功后更新并写入 config.jsonc，取消选择器不会改设置。
+- **选项到文件逐项走 `app_export_document`**：`yamd_export_options` 在 io 层定义，settings/shell/app 共用同一结构；主题 CSS 由 `yamd_theme_read_cascade` 按浅/深模式选主题名拼接，内嵌图片的 `base_dir` 取文档目录；严格模式通过提示块是否被降级为普通引用验证，内嵌图片通过 PNG data URI 验证。
+- **格式列表用按钮而不是单选控件**：CUI 单选控件的 id 混入选项哈希，测试无法稳定定位；格式按钮用标签 id，既可高亮当前格式，又能在真实窗口测试中逐个点击全部 9 个格式并验证不可用格式禁用 Export。切换格式后在同帧重算 `format/available`，右列与 Export 禁用状态不会慢一帧。
+- **过长字符串不能让整个配置加载失败**：初版 `export_head_extra` 用 257 字节解析缓冲，超长值使 `sj_string` 失败进而拒绝整个 config.jsonc；改为 2048 字节缓冲解析后再按目标字段长度判断忽略，`export_format` 同样处理，TC-PREF-001 用超长值与未知格式覆盖。
+- **变异要避开“等价/编译失败”**：`yamd_export_format_name` 守卫变异为允许越界下标读会读到非空垃圾值，因测试未查 `name(COUNT)` 而变绿；补上 `name(COUNT)`/`extension(COUNT)` 断言并把变异改为确定性错误。两条错误消息变异因删掉 `label` 使用导致 MSVC `/WX` 编译失败，改为 `label ? "This" : "This"` 保持编译后再由断言捕获。
