@@ -3939,6 +3939,42 @@ static void case_export_pdf_dialog(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* Counts pixels of one theme token in a default 640px image export. */
+static int io_image_token_pixels(const char *markdown, yamd_font_chain *chain, int token,
+                                 int *out_count) {
+    yamd_image_export_options opts;
+    yamd_theme light;
+    yamd_rgba color;
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    char err[256];
+    yamd_png_error perr = YAMD_PNG_OK;
+    yamd_image *img;
+    int x, y, count = 0;
+    if (!out_count) return 0;
+    *out_count = 0;
+    yamd_image_export_options_init(&opts);
+    if (!yamd_export_image(markdown, strlen(markdown), &opts, chain, NULL, NULL, NULL, &out,
+                           &out_len, err, sizeof err))
+        return 0;
+    img = yamd_png_decode(out, out_len, &perr);
+    free(out);
+    if (!img) return 0;
+    yamd_theme_init(&light, YAMD_THEME_LIGHT);
+    color = yamd_theme_color(&light, (yamd_theme_token)token);
+    for (y = 0; y < (int)img->height; y++) {
+        for (x = 0; x < (int)img->width; x++) {
+            if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == color.r &&
+                yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == color.g &&
+                yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == color.b)
+                count++;
+        }
+    }
+    yamd_image_free(img);
+    *out_count = count;
+    return 1;
+}
+
 /* TC-IO-007: image export (FR-IO-003, docs/06 §6.5.10). A document rendered
  * through the layout/theme/render pipeline becomes a PNG: the default width is
  * 640 px, the pixel snapshot matches the reading view at the same width and
@@ -4514,6 +4550,36 @@ static void case_image_export(void) {
         }
     }
 
+    /* Edge labels and self-message loops add visible ink in the image export. */
+    {
+        static const char *const k_flow_plain = "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n";
+        static const char *const k_flow_label =
+            "```mermaid\ngraph TD\nA[ABC] -->|ABCD| B[ABCD]\n```\n";
+        static const char *const k_seq_plain =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n```\n";
+        static const char *const k_seq_self =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "A->>A: ABCD\n```\n";
+        int plain_text = 0, label_text = 0, plain_edge = 0, self_edge = 0, self_text = 0;
+        int plain_seq_text = 0;
+        YAMD_CHECK_INT(io_image_token_pixels(k_flow_plain, chain, YAMD_THEME_TEXT, &plain_text), 1);
+        YAMD_CHECK_INT(io_image_token_pixels(k_flow_label, chain, YAMD_THEME_TEXT, &label_text), 1);
+        YAMD_CHECK(label_text > plain_text + 20);
+        YAMD_CHECK_INT(io_image_token_pixels(k_seq_plain, chain, YAMD_THEME_TEXT_MUTED,
+                                             &plain_edge),
+                       1);
+        YAMD_CHECK_INT(io_image_token_pixels(k_seq_plain, chain, YAMD_THEME_TEXT,
+                                             &plain_seq_text),
+                       1);
+        YAMD_CHECK_INT(io_image_token_pixels(k_seq_self, chain, YAMD_THEME_TEXT_MUTED,
+                                             &self_edge),
+                       1);
+        YAMD_CHECK_INT(io_image_token_pixels(k_seq_self, chain, YAMD_THEME_TEXT, &self_text), 1);
+        YAMD_CHECK(self_edge > plain_edge + 50);
+        YAMD_CHECK(self_edge > 180);
+        YAMD_CHECK(self_text > plain_seq_text + 220);
+    }
+
     /* A malformed formula falls back to its source as a code block. */
     {
         static const char *const k_bad_math = "$$\n\\frac{A}{B\n$$\n\nABC\n";
@@ -5067,8 +5133,9 @@ static void case_pdf_math_diagrams(void) {
     out = NULL;
     out_len = 0;
 
-    /* A sequence diagram taller than the page is scaled to the content height,
-     * so every label stays on the page (no negative text y). */
+    /* A sequence diagram taller than the page splits across two pages at its
+     * natural size: lifelines cross the break (so each is clipped into two
+     * strokes) and every label stays on a page (no negative text y). */
     {
         static const char k_head[] =
             "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n";
@@ -5094,17 +5161,55 @@ static void case_pdf_math_diagrams(void) {
                            1);
             YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
             if (pdf.data) {
-                YAMD_CHECK_INT(io_pdf_page_count(&pdf), 1);
-                YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 92);
+                YAMD_CHECK_INT(io_pdf_page_count(&pdf), 2);
+                YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 94);
                 YAMD_CHECK_INT(io_pdf_min_text_y(&pdf, &min_y), 1);
                 YAMD_CHECK(min_y > 0.0);
                 YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "ABCD") != NULL);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 1, text, sizeof text), 1);
                 YAMD_CHECK(strstr(text, "ABCD") != NULL);
                 io_pdf_free(&pdf);
             }
             free(out);
             free(doc);
         }
+    }
+    out = NULL;
+    out_len = 0;
+
+    /* Flow edge labels and self messages are drawn as text and loop strokes. */
+    {
+        static const char *const k_label = "```mermaid\ngraph TD\nA[ABC] -->|ABCD| B[ABCD]\n```\n";
+        static const char *const k_self =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "A->>A: ABCD\n```\n";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_label, strlen(k_label), NULL, chain, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK_STR(text, "ABCD\nABC\nABCD\n");
+            YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 3);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_self, strlen(k_self), NULL, chain, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "ABCD") != NULL);
+            YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 7);
+            io_pdf_free(&pdf);
+        }
+        free(out);
     }
     out = NULL;
     out_len = 0;
@@ -5144,9 +5249,9 @@ static void case_pdf_math_diagrams(void) {
 static void case_html_visual_svg(void) {
     static const char *const k_doc =
         "$$\n\\frac{A}{B}\n$$\n\n"
-        "```mermaid\ngraph TD\nA[ABC&] --> B[ABCD]\n```\n\n"
+        "```mermaid\ngraph TD\nA[ABC&] -->|LBL| B[ABCD]\n```\n\n"
         "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
-        "A->>B: ABCD\n```\n\n"
+        "A->>B: ABCD\nA->>A: ABC\n```\n\n"
         "$$\n\\frac{C}{D\n$$\n";
     yamd_html_export_options opts;
     char *out = NULL;
@@ -5163,32 +5268,65 @@ static void case_html_visual_svg(void) {
         YAMD_CHECK(io_has(out, "<div class=\"math\"><svg xmlns=\"http://www.w3.org/2000/svg\" "
                                "class=\"math\""));
         YAMD_CHECK(io_has(out, "viewBox=\"0 0 "));
+        YAMD_CHECK(io_has(out, "font-family=\"Cambria Math, STIX Two Math, Latin Modern Math, "
+                               "serif\""));
         YAMD_CHECK(io_has(out, "style=\"max-width:100%;height:auto\">"));
-        YAMD_CHECK(io_has(out, "fill-opacity=\"0.35\""));
+        YAMD_CHECK(io_has(out, "fill=\"#d0d7de\""));
         YAMD_CHECK(io_has(out, ">A</text>"));
         YAMD_CHECK(io_has(out, ">B</text>"));
         YAMD_CHECK(io_has(out, "<div class=\"diagram mermaid\"><svg "
                                "xmlns=\"http://www.w3.org/2000/svg\" class=\"diagram\""));
+        YAMD_CHECK(io_has(out, "font-family=\"system-ui, -apple-system, Segoe UI, sans-serif\""));
         YAMD_CHECK(io_has(out, ">ABC&amp;</text>"));
         YAMD_CHECK(io_has(out, ">ABCD</text>"));
-        YAMD_CHECK(io_has(out, "stroke-opacity=\"0.6\""));
-        YAMD_CHECK(io_has(out, "fill-opacity=\"0.08\""));
+        YAMD_CHECK(io_has(out, ">LBL</text>"));
         YAMD_CHECK_INT(io_count_substr(out, "<svg xmlns=\"http://www.w3.org/2000/svg\" "
                                              "class=\"math\""),
                        1);
         YAMD_CHECK_INT(io_count_substr(out, "<svg xmlns=\"http://www.w3.org/2000/svg\" "
                                              "class=\"diagram\""),
                        2);
-        YAMD_CHECK_INT(io_count_substr(out, "<line "), 8);
-        YAMD_CHECK_INT(io_count_substr(out, "stroke-opacity=\"0.6\""), 8);
-        YAMD_CHECK_INT(io_count_substr(out, "fill-opacity=\"0.08\""), 4);
-        YAMD_CHECK_INT(io_count_substr(out, "stroke-opacity=\"0.25\""), 4);
-        YAMD_CHECK_INT(io_count_substr(out, "text-anchor=\"middle\""), 5);
+        YAMD_CHECK_INT(io_count_substr(out, "<line "), 13);
+        YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#57606a\""), 13);
+        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#eff1f3\""), 4);
+        YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#d0d7de\""), 4);
+        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#d0d7de\""), 1);
+        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#24292f\""), 9);
+        YAMD_CHECK_INT(io_count_substr(out, "text-anchor=\"middle\""), 7);
+        YAMD_CHECK_FALSE(io_has(out, "currentColor"));
+        YAMD_CHECK_FALSE(io_has(out, "fill-opacity"));
+        YAMD_CHECK_FALSE(io_has(out, "stroke-opacity"));
         YAMD_CHECK_FALSE(io_has(out, "graph TD"));
         YAMD_CHECK_FALSE(io_has(out, "participant A"));
         YAMD_CHECK(io_has(out, "\\frac{C}{D"));
         YAMD_CHECK_INT(io_count_substr(out, "\\frac{A}{B"), 0);
         free(out);
+    }
+    /* A dark theme palette reaches the SVG colours; theme-file cascade tokens
+     * come through the same pointer. */
+    {
+        static const char *const k_dark_doc =
+            "$$\n\\frac{A}{B}\n$$\n\n```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n";
+        yamd_theme dark;
+        yamd_html_export_options dopts;
+        char *dout = NULL;
+        size_t dlen = 0;
+        yamd_theme_init(&dark, YAMD_THEME_DARK);
+        yamd_html_export_options_init(&dopts);
+        dopts.theme = &dark;
+        YAMD_CHECK_INT(yamd_export_html(k_dark_doc, strlen(k_dark_doc), &dopts, &dout, &dlen,
+                                        err, sizeof err),
+                       1);
+        YAMD_CHECK(dout != NULL);
+        if (dout) {
+            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#c9d1d9\""), 4);
+            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#30363d\""), 1);
+            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#2a303a\""), 2);
+            YAMD_CHECK_INT(io_count_substr(dout, "stroke=\"#30363d\""), 2);
+            YAMD_CHECK_INT(io_count_substr(dout, "stroke=\"#8b949e\""), 3);
+            YAMD_CHECK_FALSE(io_has(dout, "#24292f"));
+            free(dout);
+        }
     }
     /* The editor's own HTML renderer (not export) keeps its source-level div
      * output: the SVG path is export-only. */
@@ -5247,7 +5385,7 @@ static const yamd_test_case k_cases[] = {
       case_export_image_dialog },
     { "TC-IO-021", "PDF 公式与图表：公式文本与分式线、流程图节点/边框/标签与箭头、时序图参与者/生命线/消息、非法公式回退代码块、深色主题颜色", 1,
       case_pdf_math_diagrams },
-    { "TC-IO-022", "HTML 导出公式与图表：内联 SVG（公式文本/分式线、流程图节点与箭头、时序图生命线与消息）、currentColor 主题适配、非法公式回退源码、标签转义", 1,
+    { "TC-IO-022", "HTML 导出公式与图表：内联 SVG（公式文本/分式线、流程图节点与箭头、时序图生命线与消息）、精确主题色与字体栈、边标签与自消息、非法公式回退源码、标签转义", 1,
       case_html_visual_svg }
 };
 

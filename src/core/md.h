@@ -306,10 +306,15 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out);
  * never lets document content become executable (NFR-SEC-004): raw HTML blocks
  * and inline tags are escaped as text and unsafe URL schemes on links/images
  * are replaced with "#". */
+struct yamd_theme;
+
 typedef struct yamd_md_html_export_options {
     /* Emit a <nav class="outline"> before the body with nested links to every
      * heading. Headings always receive id attributes in export mode. */
     int outline;
+    /* Theme palette for formula/diagram SVG colours; NULL uses the built-in
+     * light theme. */
+    const struct yamd_theme *theme;
     /* Optional image URL rewrite (used to inline local images as data URIs).
      * Called with the raw markdown image URL; return 1 when a replacement was
      * appended to `out` (unescaped raw URL), 0 to keep the original. */

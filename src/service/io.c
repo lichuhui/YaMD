@@ -320,6 +320,7 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
     memset(&ropts, 0, sizeof ropts);
     if (options) {
         ropts.outline = options->outline ? 1 : 0;
+        ropts.theme = options->theme;
         if (options->embed_images) {
             ictx.base_dir = options->base_dir;
             ropts.image_url = io_image_data_uri;

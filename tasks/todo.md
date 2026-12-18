@@ -3185,3 +3185,18 @@ sanitizer + 两个 bench 任务）：
 - **PDF 测试要能区分“溢出但仍在页 0”**：未缩放时高时序图的文本 run 仍被分配到第 0 页，仅看页数或文本提取发现不了；新增 `io_pdf_min_text_y` 扫描 `1 0 0 1 x y Tm` 断言最小 y 为正，30 条消息（自然高度约 1254pt）在 11pt 正文比例下仍超过内容高度 727.89pt，才能杀死移除高度上限的变异。
 - **HTML SVG 复用 M7 盒树与渲染器几何**：`visual_svg` 直接遍历数学/图表盒树，节点查找、箭头裁剪、两翼角度、居中标签与屏幕/PDF 一致；使用 `currentColor` 和透明度避免写死主题色，标签做 XML 转义；导出模式走 SVG，非导出渲染器保持 div，避免改变编辑器预览与 CommonMark 行为。
 - **回退源码要用不同内容断言**：合法公式与非法公式若都用 `\frac{A}{B`，调用条件翻转时合法公式输出源码、非法公式丢失源码，总数仍为 1 导致变异假绿；改用不同的非法公式 `\frac{C}{D` 并断言合法源码计数为 0，才同时验证“合法出 SVG、非法留源码”。
+
+## 第一百二十二轮：PDF 超高视觉块分页、HTML SVG 精确主题色与图表边标签/自消息（TC-LAY-005，TC-IO-007/021/022）
+
+- [x] 1. `service/pdf.c`：视觉块按内容高度追加切片流条目并跨页裁剪描边，PDF 不再缩小超高图表；恢复 `PDF_ITEM_LINE` 逐页裁剪（水平/斜线段）。
+- [x] 2. `core/visual_svg`、`core/md_html`、`service/io`、`shell/app`：SVG 改用 `yamd_theme` 令牌精确 RGB 与字体栈；导出选项/服务/worker 传递浅深主题及主题文件级联调色板。
+- [x] 3. `core/diag`/`core/render`/`service/pdf`/`core/visual_svg`：流程图边标签、时序图自消息回环在布局/屏幕/PDF/SVG 四处一致。
+- [x] 4. 测试：TC-LAY-005 168、TC-IO-007 171、TC-IO-021 77、TC-IO-022 44；`mutate100.py` 46 条全捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 307 例 / 24611 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十二轮）
+
+- **超高视觉块改为切片分页**：`pdf_walk` 先加块自身流条目（放不下时先整块换页），再按 `content_h` 整数倍加 `h=0.02` 的切片流条目触发页边界分页；`PDF_ITEM_LINE` 恢复逐页裁剪，生命线跨页拆成两段，TC-IO-021 用 30 条消息断言 2 页、94 条描边、文本 y 为正。切片高度必须略大于 0，否则 `top + h > content_h + 0.01` 在整倍数处不成立。
+- **HTML SVG 精确色值与主题传递**：`yamd_svg_render_*` 接受 `const yamd_theme *`，颜色直接输出 `#rrggbb`；`yamd_md_html_export_options`/`yamd_html_export_options` 增加 `theme` 指针，`md_html`、`io.c` 与后台 HTML worker（浅/深 + 主题目录级联）逐层传递；TC-IO-022 同时断言浅色与深色精确色值计数及无 `currentColor`/透明度。
+- **边标签与自消息四处一致**：`diag` 边盒 `text` 存边标签、`alt` 存端点 id，自消息盒放到参与者右侧并预留宽度；`render.c`/`pdf.c`/`visual_svg.c` 都按节点/参与者几何绘制回环（两条线段 + 返回箭头）与标签；TC-LAY-005 断言盒元数据，TC-IO-007 用图像像素增量（边标签 +227 文字像素、自消息连线 188 像素）覆盖渲染器，TC-IO-021/022 覆盖 PDF/SVG。
+- **自消息几何的跨渲染器坐标**：屏幕/PDF 用绝对坐标（`ax + a->x + a->w`），SVG 用画布局部坐标（`a->x + a->w`），回环长度 24、下落 12、返回箭头 3 条线；测试分别按各自坐标系断言描边数与文本。

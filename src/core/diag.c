@@ -561,14 +561,15 @@ static yamd_box *layout_flow(yamd_diag *diag) {
         if (y + node->h > height) height = y + node->h;
     }
     for (i = 0; i < diag->edge_count; i++) {
-        char label[256];
+        char ids[256];
         yamd_box *edge;
         int from = diag->edges[i].from;
         int to = diag->edges[i].to;
-        snprintf(label, sizeof label, "%s->%s", diag->nodes[from].id, diag->nodes[to].id);
-        edge = diagram_box(YAMD_BOX_DIAGRAM_EDGE, label, 0.0, 0.0);
+        snprintf(ids, sizeof ids, "%s->%s", diag->nodes[from].id, diag->nodes[to].id);
+        edge = diagram_box(YAMD_BOX_DIAGRAM_EDGE, diag->edges[i].label, 0.0, 0.0);
         if (!edge) continue;
-        diagram_set_alt(edge, label);
+        diagram_set_alt(edge, ids);
+        edge->size = 12.0;
         edge->x = (diag->nodes[from].layer * 180.0 + diag->nodes[to].layer * 180.0) / 2.0;
         edge->y = (diag->nodes[from].layer * 90.0 + diag->nodes[to].layer * 90.0) / 2.0;
         yamd_box_append(canvas, edge);
@@ -604,6 +605,12 @@ static yamd_box *layout_sequence(yamd_diag *diag) {
         int to = diag->messages[i].to;
         double x = (from < to ? from : to) * 160.0 + 40.0;
         double w = (from > to ? from - to : to - from) * 160.0;
+        if (from == to) {
+            /* A self message loops to the right of its actor; the label sits
+             * beside the loop so the canvas reserves that width. */
+            x = (double)from * 160.0 + 120.0 + 28.0;
+            w = 120.0;
+        }
         snprintf(label, sizeof label, "%s->%s", diag->actors[from].id, diag->actors[to].id);
         msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, diag->messages[i].text, w, 24.0);
         if (!msg) continue;

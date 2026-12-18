@@ -10,16 +10,19 @@
 
 #include "core/display.h"
 #include "core/md.h"
+#include "core/theme.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Appends an <svg class="math"> for a laid-out math root box. */
-void yamd_svg_render_math(const yamd_box *root, yamd_md_buf *out);
+/* Appends an <svg class="math"> for a laid-out math root box. `theme` supplies
+ * the exact token colours; NULL uses the built-in light theme. */
+void yamd_svg_render_math(const yamd_box *root, yamd_md_buf *out, const yamd_theme *theme);
 
 /* Appends an <svg class="diagram"> for a laid-out diagram canvas box. */
-void yamd_svg_render_diagram(const yamd_box *canvas, yamd_md_buf *out);
+void yamd_svg_render_diagram(const yamd_box *canvas, yamd_md_buf *out,
+                             const yamd_theme *theme);
 
 #ifdef __cplusplus
 }

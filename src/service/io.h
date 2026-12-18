@@ -81,9 +81,13 @@ int yamd_export_format_from_name(const char *name);
 /* 1 when this build can export the format (HTML, PDF and Image so far). */
 int yamd_export_format_available(int format);
 
+struct yamd_theme;
+
 typedef struct yamd_html_export_options {
     /* Text for <title>; NULL or empty uses "Document". Escaped as HTML. */
     const char *title;
+    /* Theme palette for formula/diagram SVG colours; NULL uses built-in light. */
+    const struct yamd_theme *theme;
     /* CSS text embedded in a <style> block; NULL or empty omits the block. */
     const char *css;
     /* Include a <nav class="outline"> before the body with nested heading links. */

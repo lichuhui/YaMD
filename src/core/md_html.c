@@ -6,6 +6,7 @@
 
 #include "core/diag.h"
 #include "core/math.h"
+#include "core/theme.h"
 #include "core/visual_svg.h"
 
 #include <stdio.h>
@@ -17,6 +18,7 @@ static int g_tagfilter;
 static int g_export;
 static int (*g_image_url)(void *user, const char *url, size_t len, yamd_md_buf *out);
 static void *g_image_user;
+static const yamd_theme *g_svg_theme;
 static const yamd_md_node **g_headings;
 static size_t g_heading_count;
 static char **g_anchors;
@@ -824,7 +826,7 @@ static int md_export_math_svg(const yamd_md_node *node, yamd_md_buf *out) {
         yamd_box_free(root);
         return 0;
     }
-    yamd_svg_render_math(root, out);
+    yamd_svg_render_math(root, out, g_svg_theme);
     yamd_box_free(root);
     return 1;
 }
@@ -842,7 +844,7 @@ static int md_export_diagram_svg(const yamd_md_node *node, yamd_md_buf *out) {
         yamd_box_free(root);
         return 0;
     }
-    yamd_svg_render_diagram(root, out);
+    yamd_svg_render_diagram(root, out, g_svg_theme);
     yamd_box_free(root);
     return 1;
 }
@@ -1081,6 +1083,7 @@ static void md_render_html_impl(const yamd_md_document *doc, yamd_md_buf *out,
     g_export = export_opts != NULL;
     g_image_url = export_opts ? export_opts->image_url : NULL;
     g_image_user = export_opts ? export_opts->image_user : NULL;
+    g_svg_theme = export_opts ? export_opts->theme : NULL;
     md_collect_headings(doc->root, &headings, &heading_count, &heading_cap);
     memset(&seen, 0, sizeof seen);
     yamd_md_buf_init(&anchor_store);

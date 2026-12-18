@@ -702,6 +702,43 @@ static void case_layout_blocks(void) {
         }
         yamd_box_free(column);
     }
+    /* Flow edge labels keep the label in the edge box text (the ids stay in
+     * alt), and a self message reserves room to the right of its actor. */
+    column = layout_text("```mermaid\ngraph TD\nA[ABC] -->|ABCD| B[ABCD]\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *edge;
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            edge = find_type_box(block, YAMD_BOX_DIAGRAM_EDGE);
+            YAMD_CHECK(edge != NULL);
+            if (edge) {
+                YAMD_CHECK_STR(edge->text, "ABCD");
+                YAMD_CHECK_STR(edge->alt, "A->B");
+                YAMD_CHECK_NEAR(edge->size, 12.0, 0.001);
+            }
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("```mermaid\nsequenceDiagram\nparticipant A as ABC\nA->>A: ABCD\n```\n",
+                         400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *msg;
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            msg = find_type_box(block, YAMD_BOX_DIAGRAM_MESSAGE);
+            YAMD_CHECK(msg != NULL);
+            if (msg) {
+                YAMD_CHECK_NEAR(msg->x, 148.0, 0.001);
+                YAMD_CHECK_NEAR(msg->w, 120.0, 0.001);
+                YAMD_CHECK(block->first_child && block->first_child->w > 280.0);
+            }
+        }
+        yamd_box_free(column);
+    }
     /* max_visual_height shrinks a tall visual block to fit the page and never
      * enlarges a block that already fits. */
     {

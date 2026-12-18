@@ -860,11 +860,23 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
             x1 = ax + a->x + a->w / 2.0;
             x2 = ax + b->x + b->w / 2.0;
             y = ay + c->y + c->h - 5.0;
+            size = c->size > 0.0 ? c->size : 14.0;
+            if (a == b) {
+                double x0 = ax + a->x + a->w;
+                double loop = 24.0;
+                double y2 = y + 12.0;
+                if (!pdf_add_line(ctx, x0, y, x0 + loop, y, edge, 1.0)) return 0;
+                if (!pdf_add_line(ctx, x0 + loop, y, x0 + loop, y2, edge, 1.0)) return 0;
+                if (!pdf_diagram_arrow(ctx, x0 + loop, y2, x0, y2, edge)) return 0;
+                if (!pdf_diagram_text_centered(ctx, c->text, ax + c->x, ay + c->y, c->w,
+                                               c->h - 6.0, size, ink))
+                    return 0;
+                continue;
+            }
             if (fabs(x2 - x1) > 1e-6) {
                 if (!pdf_diagram_arrow(ctx, x1, y, x2, y, edge)) return 0;
             }
             mid = (x1 + x2) / 2.0;
-            size = c->size > 0.0 ? c->size : 14.0;
             if (!pdf_diagram_text_centered(ctx, c->text, mid - 80.0, ay + c->y, 160.0,
                                            c->h - 6.0, size, ink))
                 return 0;
@@ -904,6 +916,21 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
             }
             if (r > len) r = 0.0;
             if (!pdf_diagram_arrow(ctx, x1, y1, x2 - ux * r, y2 - uy * r, edge)) return 0;
+            if (c->text && c->text[0]) {
+                double mx = (x1 + x2 - ux * r) / 2.0;
+                double my = (y1 + y2 - uy * r) / 2.0;
+                double lsize = c->size > 0.0 ? c->size : 12.0;
+                if (fabs(uy) >= fabs(ux)) {
+                    if (!pdf_diagram_text_centered(ctx, c->text, mx + 4.0, my - lsize * 0.5,
+                                                   120.0, lsize, lsize, ink))
+                        return 0;
+                } else {
+                    if (!pdf_diagram_text_centered(ctx, c->text, mx - 60.0,
+                                                   my - lsize * 0.5 - 8.0, 120.0, lsize, lsize,
+                                                   ink))
+                        return 0;
+                }
+            }
         }
     }
     for (c = canvas->first_child; c; c = c->next) {
@@ -953,8 +980,17 @@ static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
     } else if (box->type == YAMD_BOX_BLOCK && box->role == YAMD_BOX_ROLE_NONE) {
         /* A formula or diagram block: its root child is not a line box, so the
          * block itself is the flow entry that keeps pagination from running
-         * through it. */
+         * through it. A block taller than one page gets extra slice entries at
+         * content-height intervals so it splits across pages at natural size
+         * instead of shrinking or spilling off the bottom. */
+        double limit = ctx->content_h;
         if (!pdf_add_flow(ctx, ay, box->h, 0)) return 0;
+        if (limit > 1.0 && box->h > limit + 0.01) {
+            double k;
+            for (k = 1.0; k * limit < box->h - 0.01; k += 1.0) {
+                if (!pdf_add_flow(ctx, ay + k * limit, 0.02, 0)) return 0;
+            }
+        }
     }
 
     if (!pdf_surface(ctx, box, ax, ay, avail, place)) return 0;
@@ -1453,15 +1489,38 @@ static int pdf_emit_items(pdf_ctx *ctx) {
                             img->res_no))
                 return 0;
         } else if (it->kind == PDF_ITEM_LINE) {
-            /* A diagram block is one flow entry, so every stroke of it belongs
-             * to the single page its block starts on. */
-            p = pdf_page_for(ctx, it->y);
-            if (!pdf_emit_line_cmd(&ctx->pages[p].content, ctx->content_left + it->x,
-                                   ctx->content_top + (it->y - ctx->breaks[p]),
-                                   ctx->content_left + it->x2,
-                                   ctx->content_top + (it->y2 - ctx->breaks[p]), it->thick,
-                                   it->color, ctx->page_h))
-                return 0;
+            /* A tall diagram is split across pages by slice flow entries, so a
+             * stroke may cross a page break; clip the segment to each page. */
+            for (p = 0; p < ctx->page_count; p++) {
+                double start = ctx->breaks[p];
+                double end = p + 1 < ctx->page_count ? ctx->breaks[p + 1] : 1e30;
+                double t0 = 0.0, t1 = 1.0;
+                double sx0, sy0, sx1, sy1;
+                if (fabs(it->y2 - it->y) < 1e-9) {
+                    if (it->y < start - 1e-9 || it->y >= end - 1e-9) continue;
+                } else {
+                    double ta = (start - it->y) / (it->y2 - it->y);
+                    double tb = (end - it->y) / (it->y2 - it->y);
+                    double tmp;
+                    if (ta > tb) {
+                        tmp = ta;
+                        ta = tb;
+                        tb = tmp;
+                    }
+                    if (ta > t0) t0 = ta;
+                    if (tb < t1) t1 = tb;
+                    if (t1 <= t0 + 1e-9) continue;
+                }
+                sx0 = it->x + (it->x2 - it->x) * t0;
+                sy0 = it->y + (it->y2 - it->y) * t0;
+                sx1 = it->x + (it->x2 - it->x) * t1;
+                sy1 = it->y + (it->y2 - it->y) * t1;
+                if (!pdf_emit_line_cmd(&ctx->pages[p].content, ctx->content_left + sx0,
+                                       ctx->content_top + (sy0 - start), ctx->content_left + sx1,
+                                       ctx->content_top + (sy1 - start), it->thick, it->color,
+                                       ctx->page_h))
+                    return 0;
+            }
         }
     }
     return pdf_emit_annotations(ctx);
@@ -2045,10 +2104,9 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     lo.image_label_fallback = 1;
     lo.highlight_code = 1;
     /* Formula and diagram blocks are laid out and drawn by the PDF walker
-     * (text, fraction rules, diagram boxes, arrows and labels). A block taller
-     * than the page is scaled to the content height so it stays on one page. */
+     * (text, fraction rules, diagram boxes, arrows and labels). Tall visual
+     * blocks split across pages in pdf_walk rather than being scaled down. */
     lo.math_diagrams = 1;
-    lo.max_visual_height = ctx.content_h;
     ctx.column = yamd_layout_document(ctx.md, &lo);
     if (!ctx.column) {
         pdf_error(err, err_cap, "cannot lay out the document");

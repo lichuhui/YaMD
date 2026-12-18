@@ -2559,24 +2559,33 @@ static void app_export_work(void *user) {
     ho.strict = job->opts.strict ? 1 : 0;
     ho.head_extra = job->opts.head_extra[0] ? job->opts.head_extra : NULL;
     ho.body_extra = job->opts.body_extra[0] ? job->opts.body_extra : NULL;
-    if (job->opts.embed_images && job->base_dir[0]) ho.base_dir = job->base_dir;
-    if (job->opts.include_theme && job->themes_dir[0] &&
-        yamd_theme_read_cascade(job->themes_dir, job->theme_name, &css, &css_len))
-        ho.css = css;
-    app_export_progress_set(job, 30);
-    if (app_export_cancel_check(job)) {
-        job->cancelled = 1;
-        free(css);
-        app_export_progress_set(job, 100);
-        return;
-    }
-    if (!yamd_export_html(job->text ? job->text : "", job->text_len, &ho, &html, &html_len,
-                          err, sizeof err)) {
-        free(css);
-        job->ok = 0;
-        snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
-        app_export_progress_set(job, 100);
-        return;
+    {
+        yamd_theme html_theme;
+        yamd_theme_init(&html_theme, job->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
+        if (job->themes_dir[0]) {
+            const char *tname = job->theme_name[0] ? job->theme_name : NULL;
+            (void)yamd_theme_load_cascade(&html_theme, job->themes_dir, tname);
+        }
+        ho.theme = &html_theme;
+        if (job->opts.embed_images && job->base_dir[0]) ho.base_dir = job->base_dir;
+        if (job->opts.include_theme && job->themes_dir[0] &&
+            yamd_theme_read_cascade(job->themes_dir, job->theme_name, &css, &css_len))
+            ho.css = css;
+        app_export_progress_set(job, 30);
+        if (app_export_cancel_check(job)) {
+            job->cancelled = 1;
+            free(css);
+            app_export_progress_set(job, 100);
+            return;
+        }
+        if (!yamd_export_html(job->text ? job->text : "", job->text_len, &ho, &html, &html_len,
+                              err, sizeof err)) {
+            free(css);
+            job->ok = 0;
+            snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            app_export_progress_set(job, 100);
+            return;
+        }
     }
     free(css);
     app_export_progress_set(job, 50);

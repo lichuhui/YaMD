@@ -439,9 +439,20 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
             x1 = ax + a->x + a->w / 2.0;
             x2 = ax + b->x + b->w / 2.0;
             y = ay + c->y + c->h - 5.0;
+            size = c->size > 0.0 ? c->size : 14.0;
+            if (a == b) {
+                double x0 = ax + a->x + a->w;
+                double loop = 24.0;
+                double y2 = y + 12.0;
+                ren_line_px(ctx, x0, y, x0 + loop, y, edge, 1);
+                ren_line_px(ctx, x0 + loop, y, x0 + loop, y2, edge, 1);
+                ren_arrow(ctx, x0 + loop, y2, x0, y2, edge);
+                ren_text_centered(ctx, c->text, ax + c->x, ay + c->y, c->w, c->h - 6.0, size,
+                                  ink);
+                continue;
+            }
             if (fabs(x2 - x1) > 1e-6) ren_arrow(ctx, x1, y, x2, y, edge);
             mid = (x1 + x2) / 2.0;
-            size = c->size > 0.0 ? c->size : 14.0;
             ren_text_centered(ctx, c->text, mid - 80.0, ay + c->y, 160.0, c->h - 6.0, size, ink);
         }
     } else {
@@ -478,6 +489,17 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
             }
             if (r > len) r = 0.0;
             ren_arrow(ctx, x1, y1, x2 - ux * r, y2 - uy * r, edge);
+            if (c->text && c->text[0]) {
+                double mx = (x1 + x2 - ux * r) / 2.0;
+                double my = (y1 + y2 - uy * r) / 2.0;
+                double lsize = c->size > 0.0 ? c->size : 12.0;
+                if (fabs(uy) >= fabs(ux))
+                    ren_text_centered(ctx, c->text, mx + 4.0, my - lsize * 0.5, 120.0, lsize,
+                                      lsize, ink);
+                else
+                    ren_text_centered(ctx, c->text, mx - 60.0, my - lsize * 0.5 - 8.0, 120.0,
+                                      lsize, lsize, ink);
+            }
         }
     }
     /* Nodes and actors on top of the lines. */
