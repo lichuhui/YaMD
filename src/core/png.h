@@ -66,4 +66,14 @@ void yamd_image_free(yamd_image *image);
  * arithmetic and get it wrong in the same direction as the decoder. */
 unsigned char yamd_image_at(const yamd_image *image, uint32_t x, uint32_t y, int channel);
 
+/* Encodes straight RGBA8 pixels (width * height * 4 bytes, row major, top row
+ * first) as a PNG file: 8-bit RGBA, filter 0, a zlib stream with either stored
+ * blocks (`quality` <= 50, fast) or one fixed-Huffman block with greedy LZ77
+ * matches (`quality` > 50, smaller). The pixels are always lossless, so
+ * quality only trades encoding effort for file size. Returns 0 on success with
+ * a malloc'd buffer in `*out` and its length in `*out_len`, -1 on invalid
+ * arguments or allocation failure. Used by image export (FR-IO-003). */
+int yamd_png_encode(const unsigned char *pixels, uint32_t width, uint32_t height, int quality,
+                    unsigned char **out, size_t *out_len);
+
 #endif /* YAMD_CORE_PNG_H */

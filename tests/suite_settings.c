@@ -6,6 +6,7 @@
 #include "core/md.h"
 #include "service/image.h"
 #include "service/keymap.h"
+#include "service/session.h"
 #include "service/settings.h"
 #include "shell/app.h"
 
@@ -346,6 +347,9 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_STR(s.export_opts.theme, "");
     YAMD_CHECK_STR(s.export_opts.head_extra, "");
     YAMD_CHECK_STR(s.export_opts.body_extra, "");
+    YAMD_CHECK_INT(s.export_opts.image_width, 640);
+    YAMD_CHECK_INT(s.export_opts.image_font_size, 16);
+    YAMD_CHECK_INT(s.export_opts.image_quality, 90);
     YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 0);
     YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 1);
     YAMD_CHECK_STR(s.export_opts.pdf_paper, "a4");
@@ -390,6 +394,9 @@ static void case_pref_settings_file(void) {
              "  \"export_strict\": true,\n"
              "  \"export_head_extra\": \"<meta name=\\\"x\\\">\",\n"
              "  \"export_body_extra\": \"<footer>&amp;</footer>\",\n"
+             "  \"export_image_width\": 480,\n"
+             "  \"export_image_font_size\": 12,\n"
+             "  \"export_image_quality\": 35,\n"
              "  \"export_pdf_page_break_h1\": true,\n"
              "  \"export_pdf_bookmarks\": false,\n"
              "  \"export_pdf_paper\": \"letter\",\n"
@@ -429,6 +436,9 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.strict, 1);
     YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
     YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+    YAMD_CHECK_INT(s.export_opts.image_width, 480);
+    YAMD_CHECK_INT(s.export_opts.image_font_size, 12);
+    YAMD_CHECK_INT(s.export_opts.image_quality, 35);
     YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 1);
     YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 0);
     YAMD_CHECK_STR(s.export_opts.pdf_paper, "letter");
@@ -474,6 +484,9 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.strict, 1);
     YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
     YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+    YAMD_CHECK_INT(s.export_opts.image_width, 480);
+    YAMD_CHECK_INT(s.export_opts.image_font_size, 12);
+    YAMD_CHECK_INT(s.export_opts.image_quality, 35);
     YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 1);
     YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 0);
     YAMD_CHECK_STR(s.export_opts.pdf_paper, "letter");
@@ -544,6 +557,14 @@ static void case_pref_settings_file(void) {
         snprintf(sub, sizeof sub, "%s/sub", dir);
         YAMD_CHECK_STR(s.export_dir, sub);
     }
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"export_image_width\": 10, \"export_image_font_size\": 999, "
+                            "\"export_image_quality\": 0 }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.export_opts.image_width, 640);
+    YAMD_CHECK_INT(s.export_opts.image_font_size, 16);
+    YAMD_CHECK_INT(s.export_opts.image_quality, 90);
     YAMD_CHECK_INT(settings_write_text(
                        cfg, "{ \"export_pdf_paper\": \"300x400\", "
                             "\"export_pdf_margins\": \"12\", \"export_pdf_title\": \"T\" }\n"),
@@ -756,8 +777,17 @@ static void case_pref_app_startup(void) {
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK(app.doc.path == NULL);
-    app.started = 0; /* do not overwrite the saved session on exit */
+    /* Exiting with restore_session off must not overwrite the saved session. */
     yamd_app_free(&app);
+    {
+        char sesspath[1300];
+        yamd_session preserved;
+        YAMD_CHECK_INT(yamd_session_path_from_config(scfg, sesspath, sizeof sesspath), 1);
+        YAMD_CHECK_INT(yamd_session_read(sesspath, &preserved), 1);
+        YAMD_CHECK_INT(preserved.tab_count, 1);
+        if (preserved.tab_count == 1) YAMD_CHECK_STR(preserved.tabs[0].path, doc_path);
+        yamd_session_free(&preserved);
+    }
 
     yamd_ui_destroy(ui);
     yamd_test_temp_cleanup(dir);

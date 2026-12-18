@@ -159,6 +159,13 @@ int yamd_settings_clean_language(const char *raw, char *out, size_t cap);
  * when no path could be formed. */
 int yamd_settings_default_path(char *out, size_t cap);
 
+/* Resolves a user-entered export folder the way loading config.jsonc does:
+ * trims nothing (callers trim first), expands `~`, %VAR% and $VAR and resolves
+ * a relative path against the directory of `config_path`. An empty value
+ * produces an empty string. Returns 1 on success. */
+int yamd_settings_resolve_export_dir(const char *raw, const char *config_path, char *out,
+                                     size_t cap);
+
 /* Reads `path`. Returns 1 when the file was parsed or did not exist (the
  * defaults are then in effect); 0 when the file exists but is malformed, in
  * which case the defaults also remain. */

@@ -1,0 +1,69 @@
+/* Image export (FR-IO-003, docs/06 §6.5.10 TC-IO-007).
+ *
+ * The document is laid out and painted through the same layout, theme and
+ * renderer the reading view uses, into one tall RGBA canvas, then encoded as
+ * PNG. Width is the output image width in pixels (default 640), font size the
+ * body text size in points (default 16), quality 1..100 selects PNG
+ * compression effort (the pixels are always lossless), and the theme follows
+ * the active light/dark mode plus an optional theme file from the themes
+ * folder. No external tool is involved.
+ */
+#ifndef YAMD_SERVICE_IMAGE_EXPORT_H
+#define YAMD_SERVICE_IMAGE_EXPORT_H
+
+#include <stddef.h>
+
+struct yamd_font_chain;
+struct yamd_image_cache;
+
+#define YAMD_IMAGE_EXPORT_WIDTH_DEFAULT 640
+#define YAMD_IMAGE_EXPORT_WIDTH_MIN 96
+#define YAMD_IMAGE_EXPORT_WIDTH_MAX 8192
+#define YAMD_IMAGE_EXPORT_FONT_DEFAULT 16
+#define YAMD_IMAGE_EXPORT_FONT_MIN 6
+#define YAMD_IMAGE_EXPORT_FONT_MAX 96
+#define YAMD_IMAGE_EXPORT_QUALITY_DEFAULT 90
+#define YAMD_IMAGE_EXPORT_QUALITY_MIN 1
+#define YAMD_IMAGE_EXPORT_QUALITY_MAX 100
+#define YAMD_IMAGE_EXPORT_MAX_HEIGHT 16384
+/* Left/right margin in pixels, the same 24-point margin the reading view
+ * uses, so an export at the view's width and height paints the same pixels. */
+#define YAMD_IMAGE_EXPORT_PADDING 24
+
+typedef struct yamd_image_export_options {
+    int width;       /* output width in pixels */
+    int font_size;   /* body font size in points */
+    int quality;     /* 1..100 PNG compression effort */
+    int dark;        /* use the dark theme's colours */
+    int strict;      /* parse with strict GFM (FR-WYS-020) */
+    const char *base_dir;   /* directory for relative image paths */
+    const char *themes_dir; /* optional themes folder */
+    const char *theme_name; /* optional theme name in themes_dir */
+} yamd_image_export_options;
+
+/* Width 640, font size 16, quality 90, light theme, no strict mode, no theme
+ * folder. */
+void yamd_image_export_options_init(yamd_image_export_options *options);
+
+/* Renders `markdown` as a PNG into a malloc'd buffer (`*out`, length in
+ * `*out_len`). `fonts` may be NULL (surfaces and rules only, no glyphs);
+ * `images` may be NULL (no pictures). `cancelled` is polled between stages; a
+ * non-zero answer fails with "cancelled". Returns 1 on success, 0 on failure
+ * with a message in `err`. */
+int yamd_export_image(const char *markdown, size_t len,
+                      const yamd_image_export_options *options,
+                      const struct yamd_font_chain *fonts, struct yamd_image_cache *images,
+                      int (*cancelled)(void *user), void *cancel_user, unsigned char **out,
+                      size_t *out_len, char *err, size_t err_cap);
+
+/* Renders and writes `path` through the file service's temporary-file + atomic
+ * replace path (NFR-STAB-013), polling `cancelled` before writing and before
+ * replacing. Returns 1 on success, 0 on failure with a message in `err`. */
+int yamd_export_image_file(const char *markdown, size_t len,
+                           const yamd_image_export_options *options,
+                           const struct yamd_font_chain *fonts,
+                           struct yamd_image_cache *images, const char *path,
+                           int (*cancelled)(void *user), void *cancel_user, char *err,
+                           size_t err_cap);
+
+#endif /* YAMD_SERVICE_IMAGE_EXPORT_H */

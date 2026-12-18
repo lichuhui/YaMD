@@ -1,5 +1,6 @@
 #include "shell/shell.h"
 #include "service/image.h"
+#include "service/image_export.h"
 #include "service/image_manage.h"
 #include "service/search.h"
 #include "service/settings.h"
@@ -2632,10 +2633,11 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
 }
 
 /* Export dialog (FR-IO-002/008, docs/03 §3.9.11): the formats on the left,
- * the selected format's options on the right. Only HTML export is implemented:
- * other formats are listed, show a "not available yet" note and keep the
- * Export button disabled. "Export with last settings" ignores the working
- * selections and asks the app to reuse the last successful export. */
+ * the selected format's options on the right. HTML, PDF and Image export are
+ * implemented; the other formats are listed, show a "not available yet" note
+ * and keep the Export button disabled. "Export with last settings" ignores
+ * the working selections and asks the app to reuse the last successful
+ * export. */
 static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -2797,6 +2799,50 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_muted(ctx,
                   "Header and footer variables: {title}, {page}, {pages}. Bookmarks follow the "
                   "headings; the PDF embeds the active font and real text.");
+    } else if (format == YAMD_EXPORT_IMAGE) {
+        cui_number_opts no;
+        double v;
+        memset(&no, 0, sizeof no);
+        no.label = "Width";
+        no.step = 10.0;
+        no.decimals = 0;
+        no.suffix = "px";
+        no.width = CUI_FILL;
+        v = (double)shell->export_work.image_width;
+        if (cui_number_ex(ctx, "export-image-width", &v, (double)YAMD_IMAGE_EXPORT_WIDTH_MIN,
+                          (double)YAMD_IMAGE_EXPORT_WIDTH_MAX, &no))
+            shell->export_work.image_width = (int)(v + 0.5);
+        memset(&no, 0, sizeof no);
+        no.label = "Font size";
+        no.step = 1.0;
+        no.decimals = 0;
+        no.suffix = "pt";
+        no.width = CUI_FILL;
+        v = (double)shell->export_work.image_font_size;
+        if (cui_number_ex(ctx, "export-image-font-size", &v, (double)YAMD_IMAGE_EXPORT_FONT_MIN,
+                          (double)YAMD_IMAGE_EXPORT_FONT_MAX, &no))
+            shell->export_work.image_font_size = (int)(v + 0.5);
+        memset(&no, 0, sizeof no);
+        no.label = "Quality";
+        no.step = 5.0;
+        no.decimals = 0;
+        no.width = CUI_FILL;
+        v = (double)shell->export_work.image_quality;
+        if (cui_number_ex(ctx, "export-image-quality", &v,
+                          (double)YAMD_IMAGE_EXPORT_QUALITY_MIN,
+                          (double)YAMD_IMAGE_EXPORT_QUALITY_MAX, &no))
+            shell->export_work.image_quality = (int)(v + 0.5);
+        memset(&io, 0, sizeof io);
+        io.label = "Theme";
+        io.placeholder = "Current theme";
+        io.hint = "Theme name from the themes folder for this export; empty uses the active theme.";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-theme", shell->export_work.theme,
+                           sizeof shell->export_work.theme, &io);
+        cui_muted(ctx,
+                  "The PNG is width pixels wide with a 24 px margin. Quality 1-100 selects PNG "
+                  "compression effort; the pixels stay lossless.");
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -4478,6 +4524,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             ptitle = "Export PDF";
             pfilter = "*.pdf";
             plabel = "PDF";
+        } else if (shell->export_work.format == YAMD_EXPORT_IMAGE) {
+            ptitle = "Export Image";
+            pfilter = "*.png";
+            plabel = "PNG";
         }
         if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
                             sizeof picked, .title = ptitle, .save = true,

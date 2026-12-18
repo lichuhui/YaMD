@@ -2,6 +2,7 @@
 
 #include "core/md.h"
 #include "service/file.h"
+#include "service/image_export.h"
 #include "service/image_manage.h"
 #include "service/pdf.h"
 
@@ -20,7 +21,7 @@ typedef struct io_format_info {
 static const io_format_info k_io_formats[YAMD_EXPORT_FORMAT_COUNT] = {
     {"html", "HTML", "html", 1},
     {"pdf", "PDF", "pdf", 1},
-    {"image", "Image", "png", 0},
+    {"image", "Image", "png", 1},
     {"docx", "Word (DOCX)", "docx", 0},
     {"odt", "OpenDocument (ODT)", "odt", 0},
     {"rtf", "RTF", "rtf", 0},
@@ -42,6 +43,9 @@ void yamd_export_options_defaults(yamd_export_options *options) {
     options->embed_images = 0;
     options->strict = 0;
     options->pdf_bookmarks = 1;
+    options->image_width = YAMD_IMAGE_EXPORT_WIDTH_DEFAULT;
+    options->image_font_size = YAMD_IMAGE_EXPORT_FONT_DEFAULT;
+    options->image_quality = YAMD_IMAGE_EXPORT_QUALITY_DEFAULT;
     snprintf(options->pdf_paper, sizeof options->pdf_paper, "%s", "a4");
     snprintf(options->pdf_margins, sizeof options->pdf_margins, "%s", "57");
 }
@@ -255,10 +259,7 @@ static int io_line_is(const char *s, size_t len, const char *lit) {
     return len == n && memcmp(s, lit, n) == 0;
 }
 
-/* Length of a closed YAML front matter block at the very start of `s`, or 0
- * when there is none (or it is not closed). Strict GFM does not know front
- * matter, so strict export skips this block the way the Typora dialect does. */
-static size_t io_skip_front_matter(const char *s, size_t len) {
+size_t yamd_export_skip_front_matter(const char *s, size_t len) {
     size_t pos = 0, end = 0;
     if (!s || len < 3) return 0;
     while (end < len && s[end] != '\n') end++;
@@ -305,7 +306,7 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
     if (options && options->strict) {
         size_t skip;
         mopts.strict = 1;
-        skip = io_skip_front_matter(src, src_len);
+        skip = yamd_export_skip_front_matter(src, src_len);
         if (skip > 0) {
             src += skip;
             src_len -= skip;
@@ -456,10 +457,24 @@ static int io_theme_name_valid(const char *s) {
     return 1;
 }
 
+static int io_parse_int_range(const char *s, int lo, int hi, int *out) {
+    char *end = NULL;
+    long v;
+    if (!s || !out) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return 0;
+    v = strtol(s, &end, 10);
+    if (end == s) return 0;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || v < lo || v > hi) return 0;
+    *out = (int)v;
+    return 1;
+}
+
 int yamd_export_apply_front_matter(const char *markdown, size_t len,
                                    yamd_export_options *options) {
     char val[YAMD_EXPORT_EXTRA_MAX + 2];
-    int applied = 0, b;
+    int applied = 0, b, ival;
 
     if (!markdown || !len || !options) return 0;
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-format", val, sizeof val)) {
@@ -578,6 +593,26 @@ int yamd_export_apply_front_matter(const char *markdown, size_t len,
             snprintf(options->pdf_keywords, sizeof options->pdf_keywords, "%s", val);
             applied++;
         }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-image-width", val,
+                                  sizeof val) &&
+        io_parse_int_range(val, YAMD_IMAGE_EXPORT_WIDTH_MIN, YAMD_IMAGE_EXPORT_WIDTH_MAX,
+                           &ival)) {
+        options->image_width = ival;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-image-font-size", val,
+                                  sizeof val) &&
+        io_parse_int_range(val, YAMD_IMAGE_EXPORT_FONT_MIN, YAMD_IMAGE_EXPORT_FONT_MAX, &ival)) {
+        options->image_font_size = ival;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-image-quality", val,
+                                  sizeof val) &&
+        io_parse_int_range(val, YAMD_IMAGE_EXPORT_QUALITY_MIN, YAMD_IMAGE_EXPORT_QUALITY_MAX,
+                           &ival)) {
+        options->image_quality = ival;
+        applied++;
     }
     return applied;
 }

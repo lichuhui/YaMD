@@ -157,6 +157,7 @@ add_library(yamd_core STATIC
     src/service/image_svg.c
     src/service/image_webp.c
     src/service/io.c
+    src/service/image_export.c
     src/service/pdf.c
     src/service/keymap.c
     src/service/settings.c

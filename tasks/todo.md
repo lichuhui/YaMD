@@ -3119,3 +3119,23 @@ sanitizer + 两个 bench 任务）：
 - **图片资源编号要在创建时分配**：最初在写出对象阶段才给图片分配 `/ImN`，但页面内容在此之前已生成并因 `res_no == 0` 跳过图片；改为在图片成功解码入列表时分配资源号，写出阶段只负责对象。测试用重复引用验证去重后仍只有 1 个 Image 对象。
 - **严格模式与取消/并发**：PDF worker 克隆视图字体链（各自 misses 计数）并创建独立图片缓存；字体全局缓存加自旋锁；`yamd_export_pdf` 在解析前、布局后、写盘前与替换前检查取消。测试用固定字形映射 `<0002> <0041>` 杀死字形十六进制变异，用内部链接/注释计数杀死锚点与注释键变异。
 - **变异脚本先检查唯一性与可编译性**：`if (0)`/删除变量会导致 MSVC `/WX` 编译失败或常量条件警告，全部改为仍使用变量但语义错误的表达式；`pdf_hex_high_nibble` 因内容与 ToUnicode 同步变形且小 gid 高字节为 0 等价，改为低位半字节并加固定映射断言；`page_for` 阈值在 run 顶部偏移下不可观测，改为页数上限变异。
+
+## 第一百一十八轮：M9 图片导出与导出/PDF 限制（FR-IO-003，TC-IO-007/020）
+
+- [x] 1. `core/png.h/.c`：新增自研 PNG 编码器 `yamd_png_encode`（RGBA8、CRC32/Adler32、存储块与固定 Huffman + LZ77 无损压缩、质量映射）。
+- [x] 2. `service/image_export.h/.c`（新增）：`yamd_image_export_options` 与默认/范围校验、整篇布局与渲染到画布（24px 边距、图片缓存、主题级联、深色、严格模式跳过 Front Matter）、四阶段取消与原子写盘。
+- [x] 3. `service/io`/`settings`：Image 格式可用；`export_image_width/font_size/quality` 默认值、JSONC 读写与范围校验、Front Matter 图片键；公开 `yamd_export_skip_front_matter`；新增 `yamd_settings_resolve_export_dir`。
+- [x] 4. `shell`/`app`：Image 导出对话框（Width/Font size/Quality/Theme）与 PNG 选择器；worker 图片分支（选项/主题/深色/严格/缓存/进度/取消/门控/写盘/记忆）；PDF 主题转发；相对导出目录保存立即展开；关闭会话恢复退出不覆盖 session。
+- [x] 5. `service/pdf`：主题文件级联、合成粗体（Tr 2）与斜体（Tm 0.21）、严格模式跳过 Front Matter。
+- [x] 6. 测试：新增 TC-IO-007（133 断言）与 TC-IO-020（93 断言），扩展 TC-IO-003/004/017/018/019、TC-PREF-001/002，更新 TC-IO-016；`mutate96.py` 104 条全部捕获。
+- [x] 7. 验证：MSVC/Clang/ASan 全量 305 例 / 24361 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百一十八轮）
+
+- **图片导出复用布局/渲染内核而不是另写绘制**：`service/image_export` 用与阅读视图相同的 `yamd_layout_options`（宽 = 图像宽 - 2×24px 边距、行高 1.6、默认字号/图片回退/高亮）和 `yamd_render_block`（列盒放在 x=24）绘制整篇，因此同宽同高下与 `yamd_doc_view` 画布逐像素一致（测试含本地 PNG 图片）；图像高度取 `ceil(column->h)`，`YAMD_IMAGE_EXPORT_PADDING` 与阅读视图的 24 点边距共用同一数值。
+- **PNG 编码器要自证解码往返**：固定 Huffman 码按 canonical code 位反转后以 LSB-first 写出，长度/距离码表与额外位、Adler32、CRC32、stored 块长度补码都必须按 PNG/zlib 规范；测试用项目自己的 Wuffs 解码器对 1×1、640px 文档、质量 10/100 输出逐像素比对，并断言高质量文件更小（质量 100 变异为走存储块会被抓到）。
+- **取消检查用“第 4 次才取消”的回调覆盖每个阶段**：单独取消第 2 次无法区分阶段 2/3（后续阶段同样会取消）；让回调在第 4 次返回 true，删掉任一阶段检查都会使总调用不足 4 次而导出成功，从而 4 条阶段变异全部可杀。另外变异条件要把 `opt->width < 0` 放前面短路，不能仍调用回调。
+- **冗余的基准目录设置会让变异等价**：worker 与 `yamd_export_image` 同时给图片缓存设置 base_dir 时，删任一处另一处仍生效；删掉 worker 里重复的一行，让服务层成为唯一来源，`app_image_base_dir` 与缓存创建变异才都能被红色图片像素断言捕获。
+- **PDF 主题/粗斜体/严格模式**：PDF 选项增加 `themes_dir`/`theme_name` 后复用 `yamd_theme_load_cascade`；粗体用 `Tr 2` 填充加描边保持文本单次提取，斜体用文本矩阵 `1 0 0.21 1`；普通文本的 Tm 保持 `1 0 0 1` 不破坏旧断言；严格模式与 HTML/图片共用公开的 `yamd_export_skip_front_matter`，并用 `==ABC==` 高亮背景填充的有无验证 strict 标志。
+- **会话恢复关闭时退出不能覆盖旧 session**：`yamd_app_save_session` 与 `app_session_tick` 在 `restore_session` 关闭时直接返回；TC-PREF-002 去掉原先 `app.started=0` 的测试规避并断言旧会话文件仍含原文档路径。
+- **相对导出目录立即展开**：`yamd_settings_resolve_export_dir` 在偏好保存时按配置目录解析相对路径/环境变量，写入配置与当前会话 `settings.export_dir` 一致；测试断言保存后当场可用且重新加载相同。

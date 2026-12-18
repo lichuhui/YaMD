@@ -9,9 +9,9 @@
 #include <stddef.h>
 
 /* Export formats offered by the Export dialog (FR-IO-001..005, docs/03
- * §3.9.11). Only HTML export is implemented so far; the other formats are
- * listed by the dialog as not available yet and report the same when asked
- * to export. */
+ * §3.9.11). HTML, PDF and Image export are implemented; the other formats
+ * are listed by the dialog as not available yet and report the same when
+ * asked to export. */
 typedef enum yamd_export_format {
     YAMD_EXPORT_HTML = 0,
     YAMD_EXPORT_PDF,
@@ -58,6 +58,11 @@ typedef struct yamd_export_options {
     char pdf_author[128];
     char pdf_subject[128];
     char pdf_keywords[128];
+    /* Image options (FR-IO-003): output width in pixels, body font size in
+     * points, and PNG compression quality 1..100 (always lossless). */
+    int image_width;
+    int image_font_size;
+    int image_quality;
 } yamd_export_options;
 
 /* Defaults: HTML, theme CSS on (FR-IO-008), outline/embed/strict off, empty
@@ -73,7 +78,7 @@ const char *yamd_export_format_label(int format);
 const char *yamd_export_format_extension(int format);
 /* The format for a stored name, or -1 when it is not recognized. */
 int yamd_export_format_from_name(const char *name);
-/* 1 when this build can export the format (HTML and PDF so far). */
+/* 1 when this build can export the format (HTML, PDF and Image so far). */
 int yamd_export_format_available(int format);
 
 typedef struct yamd_html_export_options {
@@ -122,6 +127,11 @@ int yamd_export_html_file(const char *markdown, size_t len,
                           const yamd_html_export_options *options, const char *path,
                           char *err, size_t err_cap);
 
+/* Length of a closed YAML front matter block at the very start of `s`, or 0
+ * when there is none. Strict GFM does not know front matter, so strict
+ * exports skip this block the way the Typora dialect does. */
+size_t yamd_export_skip_front_matter(const char *s, size_t len);
+
 /* Applies document-level export overrides from YAML front matter (FR-IO-011)
  * on top of `options`. Recognized keys: yamd-export-format (a format name),
  * yamd-export-theme (theme file name), yamd-export-include-theme,
@@ -130,8 +140,10 @@ int yamd_export_html_file(const char *markdown, size_t len,
  * and for PDF: yamd-export-paper, yamd-export-margins,
  * yamd-export-page-break-h1, yamd-export-bookmarks, yamd-export-header,
  * yamd-export-footer, yamd-export-title, yamd-export-author,
- * yamd-export-subject and yamd-export-keywords. Absent or invalid values
- * leave the option unchanged. Returns the number of keys applied. */
+ * yamd-export-subject and yamd-export-keywords, and for images:
+ * yamd-export-image-width, yamd-export-image-font-size and
+ * yamd-export-image-quality. Absent or invalid values leave the option
+ * unchanged. Returns the number of keys applied. */
 int yamd_export_apply_front_matter(const char *markdown, size_t len,
                                    yamd_export_options *options);
 

@@ -292,3 +292,359 @@ unsigned char yamd_image_at(const yamd_image *image, uint32_t x, uint32_t y, int
     if (channel < 0 || channel > 3) return 0;
     return image->pixels[((size_t)y * image->width + x) * 4 + (size_t)channel];
 }
+
+/* --------------------------------------------------------------------------
+ * PNG encoding (FR-IO-003, TC-IO-007)
+ *
+ * The decoder above is the contract for what a valid file is, so the encoder
+ * writes the simplest thing that contract accepts: 8-bit RGBA, filter 0, one
+ * zlib stream. Quality selects the deflate framing only - stored blocks at
+ * 50 or below, one fixed-Huffman block with greedy LZ77 above - so every
+ * output decodes to exactly the input pixels.
+ * -------------------------------------------------------------------------- */
+
+typedef struct png_out {
+    unsigned char *data;
+    size_t len;
+    size_t cap;
+    int fail;
+} png_out;
+
+static void png_out_init(png_out *b) {
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    b->fail = 0;
+}
+
+static void png_out_free(png_out *b) {
+    free(b->data);
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    b->fail = 0;
+}
+
+static int png_out_reserve(png_out *b, size_t extra) {
+    if (b->fail) return 0;
+    if (extra > SIZE_MAX - b->len) {
+        b->fail = 1;
+        return 0;
+    }
+    if (b->len + extra > b->cap) {
+        size_t cap = b->cap ? b->cap : 256;
+        unsigned char *grown;
+        while (cap < b->len + extra) {
+            if (cap > SIZE_MAX / 2) {
+                cap = b->len + extra;
+                break;
+            }
+            cap *= 2;
+        }
+        grown = (unsigned char *)realloc(b->data, cap);
+        if (!grown) {
+            b->fail = 1;
+            return 0;
+        }
+        b->data = grown;
+        b->cap = cap;
+    }
+    return 1;
+}
+
+static void png_out_u8(png_out *b, unsigned v) {
+    if (png_out_reserve(b, 1)) b->data[b->len++] = (unsigned char)(v & 0xFFu);
+}
+
+static void png_out_be32(png_out *b, uint32_t v) {
+    if (!png_out_reserve(b, 4)) return;
+    b->data[b->len++] = (unsigned char)((v >> 24) & 0xFFu);
+    b->data[b->len++] = (unsigned char)((v >> 16) & 0xFFu);
+    b->data[b->len++] = (unsigned char)((v >> 8) & 0xFFu);
+    b->data[b->len++] = (unsigned char)(v & 0xFFu);
+}
+
+static void png_out_bytes(png_out *b, const void *p, size_t n) {
+    if (!n || !p) return;
+    if (!png_out_reserve(b, n)) return;
+    memcpy(b->data + b->len, p, n);
+    b->len += n;
+}
+
+static uint32_t png_crc_update(uint32_t c, const unsigned char *p, size_t n) {
+    size_t i;
+    int k;
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (uint32_t)(-(int)(c & 1u)));
+    }
+    return c;
+}
+
+static uint32_t png_adler32(const unsigned char *p, size_t n) {
+    uint32_t a = 1, b = 0;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        a = (a + p[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+static void png_chunk(png_out *out, const char *type, const unsigned char *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    png_out_be32(out, (uint32_t)len);
+    png_out_bytes(out, type, 4);
+    if (len) png_out_bytes(out, data, len);
+    crc = png_crc_update(crc, (const unsigned char *)type, 4);
+    if (len) crc = png_crc_update(crc, data, len);
+    png_out_be32(out, crc ^ 0xFFFFFFFFu);
+}
+
+/* zlib stream of stored (uncompressed) deflate blocks. */
+static void png_zlib_stored(const unsigned char *raw, size_t len, png_out *out) {
+    size_t pos = 0;
+    uint32_t adler = png_adler32(raw, len);
+    png_out_u8(out, 0x78);
+    png_out_u8(out, 0x01);
+    do {
+        size_t chunk = len - pos;
+        unsigned nlen;
+        if (chunk > 65535) chunk = 65535;
+        nlen = (unsigned)(~chunk) & 0xFFFFu;
+        png_out_u8(out, pos + chunk == len ? 1u : 0u);
+        png_out_u8(out, (unsigned)(chunk & 0xFFu));
+        png_out_u8(out, (unsigned)((chunk >> 8) & 0xFFu));
+        png_out_u8(out, nlen & 0xFFu);
+        png_out_u8(out, (nlen >> 8) & 0xFFu);
+        png_out_bytes(out, raw + pos, chunk);
+        pos += chunk;
+    } while (pos < len);
+    png_out_be32(out, adler);
+}
+
+typedef struct png_bits {
+    png_out *out;
+    uint32_t buf;
+    int count;
+} png_bits;
+
+static void png_bits_put(png_bits *w, unsigned value, int nbits) {
+    if (nbits <= 0) return;
+    w->buf |= (uint32_t)(value & ((1u << nbits) - 1u)) << w->count;
+    w->count += nbits;
+    while (w->count >= 8) {
+        png_out_u8(w->out, w->buf & 0xFFu);
+        w->buf >>= 8;
+        w->count -= 8;
+    }
+}
+
+static void png_bits_flush(png_bits *w) {
+    if (w->count > 0) {
+        png_out_u8(w->out, w->buf & 0xFFu);
+        w->buf = 0;
+        w->count = 0;
+    }
+}
+
+/* Deflate transmits a Huffman code most-significant bit first, while the bit
+ * writer above packs the least-significant bit of its value first; reversing
+ * the canonical code turns one convention into the other. */
+static unsigned png_rev_bits(unsigned code, int len) {
+    unsigned r = 0;
+    while (len-- > 0) {
+        r = (r << 1) | (code & 1u);
+        code >>= 1;
+    }
+    return r;
+}
+
+static void png_put_fixed(png_bits *w, int sym) {
+    unsigned code;
+    int len;
+    if (sym <= 143) {
+        code = 0x30u + (unsigned)sym;
+        len = 8;
+    } else if (sym <= 255) {
+        code = 0x190u + (unsigned)(sym - 144);
+        len = 9;
+    } else if (sym <= 279) {
+        code = (unsigned)(sym - 256);
+        len = 7;
+    } else {
+        code = 0xC0u + (unsigned)(sym - 280);
+        len = 8;
+    }
+    png_bits_put(w, png_rev_bits(code, len), len);
+}
+
+static const int k_png_len_base[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11, 13,
+                                       15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+                                       67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const int k_png_len_extra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+                                        1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+                                        4, 4, 4, 4, 5, 5, 5, 5, 0};
+static const int k_png_dist_base[30] = {1,     2,     3,     4,     5,     7,     9,
+                                        13,    17,    25,    33,    49,    65,    97,
+                                        129,   193,   257,   385,   513,   769,   1025,
+                                        1537,  2049,  3073,  4097,  6145,  8193,  12289,
+                                        16385, 24577};
+static const int k_png_dist_extra[30] = {0, 0, 0, 0, 1, 1, 2,  2,  3,  3,  4,  4,  5,  5,  6,
+                                         6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+#define PNG_ENC_WINDOW 32768
+#define PNG_ENC_HASH 32768
+
+static unsigned png_hash3(const unsigned char *p) {
+    return (((unsigned)p[0] << 10) ^ ((unsigned)p[1] << 5) ^ (unsigned)p[2]) &
+           (PNG_ENC_HASH - 1u);
+}
+
+/* zlib stream of one fixed-Huffman block with greedy LZ77 matches. */
+static int png_zlib_fixed(const unsigned char *raw, size_t len, int quality, png_out *out) {
+    int *head = (int *)malloc(PNG_ENC_HASH * sizeof *head);
+    int *prev = (int *)malloc(PNG_ENC_WINDOW * sizeof *prev);
+    png_bits w;
+    size_t pos = 0;
+    int chain_limit = 16 + quality;
+    uint32_t adler = png_adler32(raw, len);
+
+    if (!head || !prev) {
+        free(head);
+        free(prev);
+        return 0;
+    }
+    memset(head, 0xFF, PNG_ENC_HASH * sizeof *head);
+    memset(prev, 0xFF, PNG_ENC_WINDOW * sizeof *prev);
+    png_out_u8(out, 0x78);
+    png_out_u8(out, 0x9C);
+    w.out = out;
+    w.buf = 0;
+    w.count = 0;
+    /* BFINAL=1, BTYPE=01 (fixed Huffman): bits 1, 1, 0 in stream order. */
+    png_bits_put(&w, 3u, 3);
+    while (pos < len) {
+        int best_len = 0;
+        int best_dist = 0;
+        if (pos + 2 < len) {
+            unsigned h = png_hash3(raw + pos);
+            int cand = head[h];
+            int chain = chain_limit;
+            size_t max_len = len - pos;
+            if (max_len > 258) max_len = 258;
+            while (cand >= 0 && pos - (size_t)cand <= PNG_ENC_WINDOW && chain-- > 0) {
+                size_t dist = pos - (size_t)cand;
+                if (raw[(size_t)cand + (size_t)best_len] == raw[pos + (size_t)best_len]) {
+                    size_t m = 0;
+                    while (m < max_len && raw[(size_t)cand + m] == raw[pos + m]) m++;
+                    if ((int)m > best_len) {
+                        best_len = (int)m;
+                        best_dist = (int)dist;
+                        if (m == max_len) break;
+                    }
+                }
+                cand = prev[(size_t)cand & (PNG_ENC_WINDOW - 1u)];
+            }
+        }
+        if (best_len >= 3) {
+            int i = 28;
+            int j = 29;
+            int k;
+            while (i > 0 && best_len < k_png_len_base[i]) i--;
+            png_put_fixed(&w, 257 + i);
+            png_bits_put(&w, (unsigned)(best_len - k_png_len_base[i]), k_png_len_extra[i]);
+            while (j > 0 && best_dist < k_png_dist_base[j]) j--;
+            png_bits_put(&w, png_rev_bits((unsigned)j, 5), 5);
+            png_bits_put(&w, (unsigned)(best_dist - k_png_dist_base[j]), k_png_dist_extra[j]);
+            for (k = 0; k < best_len; k++) {
+                size_t at = pos + (size_t)k;
+                if (at + 2 < len) {
+                    unsigned h = png_hash3(raw + at);
+                    prev[at & (PNG_ENC_WINDOW - 1u)] = head[h];
+                    head[h] = (int)at;
+                }
+            }
+            pos += (size_t)best_len;
+        } else {
+            png_put_fixed(&w, raw[pos]);
+            if (pos + 2 < len) {
+                unsigned h = png_hash3(raw + pos);
+                prev[pos & (PNG_ENC_WINDOW - 1u)] = head[h];
+                head[h] = (int)pos;
+            }
+            pos++;
+        }
+    }
+    png_put_fixed(&w, 256);
+    png_bits_flush(&w);
+    png_out_be32(out, adler);
+    free(head);
+    free(prev);
+    return !out->fail;
+}
+
+int yamd_png_encode(const unsigned char *pixels, uint32_t width, uint32_t height, int quality,
+                    unsigned char **out, size_t *out_len) {
+    static const unsigned char k_sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    size_t rowbytes, raw_len, y;
+    unsigned char *raw;
+    png_out z, file;
+    unsigned char ihdr[13];
+    int ok;
+
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!pixels || !out || !out_len || width == 0 || height == 0) return -1;
+    if ((uint64_t)width > (uint64_t)(SIZE_MAX / 4u - 1u)) return -1;
+    rowbytes = (size_t)width * 4u;
+    if ((uint64_t)height > (uint64_t)(SIZE_MAX / (rowbytes + 1u))) return -1;
+    raw_len = (size_t)height * (rowbytes + 1u);
+    raw = (unsigned char *)malloc(raw_len);
+    if (!raw) return -1;
+    for (y = 0; y < (size_t)height; y++) {
+        unsigned char *dst = raw + y * (rowbytes + 1u);
+        dst[0] = 0; /* filter: none */
+        memcpy(dst + 1, pixels + y * rowbytes, rowbytes);
+    }
+    if (quality < 0) quality = 0;
+    if (quality > 100) quality = 100;
+    png_out_init(&z);
+    if (quality > 50)
+        ok = png_zlib_fixed(raw, raw_len, quality, &z);
+    else {
+        png_zlib_stored(raw, raw_len, &z);
+        ok = !z.fail;
+    }
+    free(raw);
+    if (!ok || z.fail) {
+        png_out_free(&z);
+        return -1;
+    }
+    png_out_init(&file);
+    png_out_bytes(&file, k_sig, sizeof k_sig);
+    ihdr[0] = (unsigned char)((width >> 24) & 0xFFu);
+    ihdr[1] = (unsigned char)((width >> 16) & 0xFFu);
+    ihdr[2] = (unsigned char)((width >> 8) & 0xFFu);
+    ihdr[3] = (unsigned char)(width & 0xFFu);
+    ihdr[4] = (unsigned char)((height >> 24) & 0xFFu);
+    ihdr[5] = (unsigned char)((height >> 16) & 0xFFu);
+    ihdr[6] = (unsigned char)((height >> 8) & 0xFFu);
+    ihdr[7] = (unsigned char)(height & 0xFFu);
+    ihdr[8] = 8;  /* bit depth */
+    ihdr[9] = 6;  /* colour type: RGBA */
+    ihdr[10] = 0; /* compression */
+    ihdr[11] = 0; /* filter method */
+    ihdr[12] = 0; /* interlace */
+    png_chunk(&file, "IHDR", ihdr, sizeof ihdr);
+    png_chunk(&file, "IDAT", z.data, z.len);
+    png_chunk(&file, "IEND", NULL, 0);
+    png_out_free(&z);
+    if (file.fail) {
+        png_out_free(&file);
+        return -1;
+    }
+    *out = file.data;
+    *out_len = file.len;
+    return 0;
+}

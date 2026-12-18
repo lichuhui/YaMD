@@ -7,6 +7,7 @@
 #include "core/version.h"
 #include "service/file.h"
 #include "service/image.h"
+#include "service/image_export.h"
 #include "service/image_manage.h"
 #include "service/io.h"
 #include "service/ipic.h"
@@ -805,6 +806,7 @@ static void app_session_tick(yamd_app *app) {
     char err[256];
 
     if (!app || !app->started || !app->session_path[0]) return;
+    if (!app->settings.restore_session) return;
     if (app->session_writer &&
         yamd_session_writer_take_error(app->session_writer, err, sizeof err))
         yamd_log_write(YAMD_LOG_WARN, "session write: %s", err);
@@ -1111,6 +1113,9 @@ int yamd_app_save_session(yamd_app *app) {
 
     if (!app) return 0;
     if (!app->session_path[0]) return 1;
+    /* Session restore off means the session file is neither read nor written:
+     * exiting must not overwrite a session saved earlier. */
+    if (!app->settings.restore_session) return 1;
     if (app->session_writer) (void)yamd_session_writer_flush(app->session_writer);
     if (!app_session_build(app, &sess)) return 0;
     ok = yamd_session_write(app->session_path, &sess, err, sizeof err);
@@ -1681,6 +1686,17 @@ static int app_preferences_apply(yamd_app *app) {
         }
         memcpy(export_dir, ed + es, elen - es);
         export_dir[elen - es] = '\0';
+        /* Expand now so a relative folder works in this session, not only
+         * after the next load of config.jsonc. */
+        if (export_dir[0] && app->settings_path[0]) {
+            char resolved[1024];
+            if (!yamd_settings_resolve_export_dir(export_dir, app->settings_path, resolved,
+                                                  sizeof resolved)) {
+                snprintf(app->message, sizeof app->message, "Invalid export folder");
+                return 0;
+            }
+            snprintf(export_dir, sizeof export_dir, "%s", resolved);
+        }
     }
     autosave = (int)(sh->preferences_autosave_interval + 0.5);
     if (!(sh->preferences_autosave_interval >= -0.001 &&
@@ -2419,6 +2435,8 @@ static void app_export_work(void *user) {
         po.dark = job->dark;
         po.strict = job->opts.strict ? 1 : 0;
         po.base_dir = job->base_dir[0] ? job->base_dir : NULL;
+        po.themes_dir = job->themes_dir[0] ? job->themes_dir : NULL;
+        po.theme_name = job->theme_name[0] ? job->theme_name : NULL;
         cache = yamd_image_cache_new();
         if (cache) {
             if (job->base_dir[0]) (void)yamd_image_cache_set_base_dir(cache, job->base_dir);
@@ -2462,6 +2480,67 @@ static void app_export_work(void *user) {
             return;
         }
         free(pdf);
+        job->ok = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
+    if (job->opts.format == YAMD_EXPORT_IMAGE) {
+        yamd_image_export_options io;
+        yamd_image_cache *cache = NULL;
+        unsigned char *img = NULL;
+        size_t img_len = 0;
+        int ok;
+        yamd_image_export_options_init(&io);
+        io.width = job->opts.image_width;
+        io.font_size = job->opts.image_font_size;
+        io.quality = job->opts.image_quality;
+        io.dark = job->dark;
+        io.strict = job->opts.strict ? 1 : 0;
+        io.base_dir = job->base_dir[0] ? job->base_dir : NULL;
+        io.themes_dir = job->themes_dir[0] ? job->themes_dir : NULL;
+        io.theme_name = job->theme_name[0] ? job->theme_name : NULL;
+        cache = yamd_image_cache_new();
+        if (cache) {
+            if (job->cache_dir[0]) yamd_image_cache_set_cache_dir(cache, job->cache_dir);
+            yamd_image_cache_set_remote(cache, job->remote_images);
+        }
+        app_export_progress_set(job, 20);
+        ok = yamd_export_image(job->text ? job->text : "", job->text_len, &io, job->font_chain,
+                               cache, app_export_cancel_check, job, &img, &img_len, err,
+                               sizeof err);
+        yamd_image_cache_free(cache);
+        if (!ok) {
+            free(img);
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 60);
+        if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
+            free(img);
+            job->cancelled = 1;
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 70);
+        if (!yamd_export_write_file((const char *)img, img_len, job->path,
+                                    app_export_cancel_check, job, err, sizeof err)) {
+            free(img);
+            if (app_export_cancel_check(job)) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        free(img);
         job->ok = 1;
         app_export_progress_set(job, 100);
         return;

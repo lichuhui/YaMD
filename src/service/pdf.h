@@ -46,6 +46,10 @@ typedef struct yamd_pdf_options {
     /* Directory used to resolve relative image paths (the cache's own base
      * directory is kept when this is NULL). */
     const char *base_dir;
+    /* Optional theme file cascade (FR-IO-008): themes folder and theme name;
+     * NULL/empty keeps the built-in light/dark colours. */
+    const char *themes_dir;
+    const char *theme_name;
 } yamd_pdf_options;
 
 /* Zeroes the struct, then sets paper "a4", margins "57", bookmarks on and the

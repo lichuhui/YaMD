@@ -8,6 +8,7 @@
 #include "core/utf8.h"
 #include "service/image.h"
 #include "service/io.h"
+#include "service/theme.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -1018,12 +1019,28 @@ static void pdf_uri_string(yamd_md_buf *out, const char *s) {
 
 static int pdf_emit_text_op(pdf_ctx *ctx, yamd_md_buf *b, int font_idx, double size,
                             yamd_rgba color, double x, double y_pdf, yamd_md_buf *seg,
-                            int embedded) {
+                            int embedded, unsigned style) {
     const pdf_font *font = &ctx->font_list[font_idx];
-    if (!pdf_printf(b, "BT /F%d %.2f Tf %.3f %.3f %.3f rg 1 0 0 1 %.2f %.2f Tm ",
-                    font->res_no, size, color.r / 255.0, color.g / 255.0, color.b / 255.0, x,
-                    y_pdf))
-        return 0;
+    int bold = (style & YAMD_FONT_BOLD) != 0;
+    int italic = (style & YAMD_FONT_ITALIC) != 0;
+    /* Synthetic bold is fill-and-stroke text (Tr 2) with a thin outline, which
+     * keeps the extracted text single; italic shears the text matrix like the
+     * screen renderer's synthetic oblique. */
+    if (bold) {
+        if (!pdf_printf(b, "q %.2f w 0 J BT /F%d %.2f Tf %.3f %.3f %.3f rg 2 Tr ",
+                        size * 0.05, font->res_no, size, color.r / 255.0, color.g / 255.0,
+                        color.b / 255.0))
+            return 0;
+    } else {
+        if (!pdf_printf(b, "BT /F%d %.2f Tf %.3f %.3f %.3f rg ", font->res_no, size,
+                        color.r / 255.0, color.g / 255.0, color.b / 255.0))
+            return 0;
+    }
+    if (italic) {
+        if (!pdf_printf(b, "1 0 0.21 1 %.2f %.2f Tm ", x, y_pdf)) return 0;
+    } else {
+        if (!pdf_printf(b, "1 0 0 1 %.2f %.2f Tm ", x, y_pdf)) return 0;
+    }
     if (embedded) {
         if (!pdf_puts(b, "<") || !pdf_append(b, seg->data ? seg->data : "", seg->len) ||
             !pdf_puts(b, ">"))
@@ -1033,7 +1050,7 @@ static int pdf_emit_text_op(pdf_ctx *ctx, yamd_md_buf *b, int font_idx, double s
             !pdf_puts(b, ")"))
             return 0;
     }
-    return pdf_puts(b, " Tj ET\n");
+    return pdf_puts(b, bold ? " Tj ET Q\n" : " Tj ET\n");
 }
 
 static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double x,
@@ -1086,7 +1103,7 @@ static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double
         if (font_idx != cur_font) {
             if (cur_font >= 0 && seg.len > 0) {
                 if (!pdf_emit_text_op(ctx, b, cur_font, it->size, it->color, seg_x, y_pdf, &seg,
-                                      cur_emb)) {
+                                      cur_emb, it->style)) {
                     yamd_md_buf_free(&seg);
                     return 0;
                 }
@@ -1108,7 +1125,7 @@ static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double
     }
     if (cur_font >= 0 && seg.len > 0) {
         if (!pdf_emit_text_op(ctx, b, cur_font, it->size, it->color, seg_x, y_pdf, &seg,
-                              cur_emb)) {
+                              cur_emb, it->style)) {
             yamd_md_buf_free(&seg);
             return 0;
         }
@@ -1755,7 +1772,14 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
         return 0;
     }
     yamd_md_options_typora(&mopts);
-    if (opt->strict) mopts.strict = 1;
+    if (opt->strict) {
+        size_t skip = yamd_export_skip_front_matter(markdown, len);
+        mopts.strict = 1;
+        if (skip > 0) {
+            markdown += skip;
+            len -= skip;
+        }
+    }
     ctx.md = yamd_md_parse(markdown ? markdown : "", len, &mopts);
     if (!ctx.md) {
         pdf_error(err, err_cap, "cannot parse markdown");
@@ -1773,6 +1797,10 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
         return 0;
     }
     yamd_theme_init(&ctx.theme, opt->dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
+    if (opt->themes_dir && opt->themes_dir[0]) {
+        const char *tname = opt->theme_name && opt->theme_name[0] ? opt->theme_name : NULL;
+        (void)yamd_theme_load_cascade(&ctx.theme, opt->themes_dir, tname);
+    }
 
     yamd_layout_options_init(&lo);
     lo.width = ctx.content_w;

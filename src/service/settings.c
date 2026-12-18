@@ -1,5 +1,6 @@
 #include "service/settings.h"
 
+#include "service/image_export.h"
 #include "service/pdf.h"
 
 #include <ctype.h>
@@ -576,6 +577,21 @@ static unsigned char *settings_read_file(const char *path, size_t *len_out) {
     return data;
 }
 
+int yamd_settings_resolve_export_dir(const char *raw, const char *config_path, char *out,
+                                     size_t cap) {
+    char base_dir[1024];
+    if (!raw || !out || cap == 0) return 0;
+    if (!raw[0]) {
+        out[0] = '\0';
+        return 1;
+    }
+    base_dir[0] = '\0';
+    if (config_path && config_path[0] &&
+        !settings_dirname(config_path, base_dir, sizeof base_dir))
+        base_dir[0] = '\0';
+    return settings_expand_path(raw, base_dir, out, cap);
+}
+
 int yamd_settings_load(yamd_settings *settings, const char *path) {
     yamd_settings parsed;
     unsigned char *data;
@@ -782,6 +798,22 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.body_extra)
                 snprintf(parsed.export_opts.body_extra,
                          sizeof parsed.export_opts.body_extra, "%s", raw);
+        } else if (strcmp(key, "export_image_width") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            if (value >= YAMD_IMAGE_EXPORT_WIDTH_MIN && value <= YAMD_IMAGE_EXPORT_WIDTH_MAX)
+                parsed.export_opts.image_width = value;
+        } else if (strcmp(key, "export_image_font_size") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            if (value >= YAMD_IMAGE_EXPORT_FONT_MIN && value <= YAMD_IMAGE_EXPORT_FONT_MAX)
+                parsed.export_opts.image_font_size = value;
+        } else if (strcmp(key, "export_image_quality") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            if (value >= YAMD_IMAGE_EXPORT_QUALITY_MIN &&
+                value <= YAMD_IMAGE_EXPORT_QUALITY_MAX)
+                parsed.export_opts.image_quality = value;
         } else if (strcmp(key, "export_pdf_paper") == 0) {
             char raw[4096];
             size_t raw_len = 0;
@@ -1101,6 +1133,15 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fputs("  \"export_body_extra\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->export_opts.body_extra);
     if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok)
+        ok = fprintf(f, "  \"export_image_width\": %d,\n",
+                     settings->export_opts.image_width) > 0;
+    if (ok)
+        ok = fprintf(f, "  \"export_image_font_size\": %d,\n",
+                     settings->export_opts.image_font_size) > 0;
+    if (ok)
+        ok = fprintf(f, "  \"export_image_quality\": %d,\n",
+                     settings->export_opts.image_quality) > 0;
     if (ok)
         ok = fputs(settings->export_opts.pdf_page_break_h1
                        ? "  \"export_pdf_page_break_h1\": true,\n"

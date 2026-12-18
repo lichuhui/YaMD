@@ -1414,3 +1414,44 @@
 - **链接与书签**：仅 Markdown 链接节点生成 URI/内部锚点注释；内部锚点只匹配标题 slug，找不到目标则省略注释；书签为扁平大纲（不嵌套层级）；不处理页内脚注链接、图片链接与 PDF 命名目标。
 - **主题与选项**：PDF 使用内置浅色/深色主题颜色（按当前模式），对话框 Theme 输入（主题 CSS 文件名）仍只作用于 HTML 导出；纸张/边距通过文本解析（`WxH` 与逗号分隔），不支持横向/双面/装订线等更细选项；每页背景与内容为单层绘制，无 PDF/A、加密、签名或压缩。
 - **范围**：图片导出、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 导出、导入（DOCX/LaTeX/OPML/ePub/HTML）与外部命令（FR-IO-003..007）仍未实现；FR-IO-010 导出菜单自定义未做；NFR-PERF-037..041 性能门禁尚未测量。
+
+## 第一百一十八轮：M9 图片导出与导出/PDF 限制（FR-IO-003，TC-IO-007/020，TC-IO-003/004/016/017/018/019，TC-PREF-001/002）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/png.h/.c` | 新增 `yamd_png_encode(pixels, width, height, quality, &out, &len)`：自研 PNG 编码器（8-bit RGBA、IHDR/IDAT/IEND、CRC32/Adler32、filter 0）；`quality <= 50` 用 zlib 存储块，`quality > 50` 用单个固定 Huffman 块 + 贪心 LZ77（32 KiB 窗口、hash 链）；像素始终无损，质量只影响压缩量与文件大小。 |
+| `service/image_export.h/.c`（新增） | `yamd_image_export_options`（width 默认 640、font_size 默认 16、quality 默认 90、dark、strict、base_dir、themes_dir、theme_name）与默认初始化；范围校验（宽 96..8192、字号 6..96、质量 1..100、最大高度 16384）与明确错误消息；用 Markdown 解析、布局内核（内容宽 = 图像宽 - 2×24px 边距、行高 1.6、图片缓存与替代文字回退）与渲染器整篇绘制到 RGBA 画布（页背景、块表面、文本、图片、复选框、表格边框），再编码 PNG；支持主题文件级联、深色主题、严格模式跳过 Front Matter、本地/缓存图片；解析前/布局后/渲染后/编码后四阶段取消检查；`yamd_export_image_file` 走原子写盘。 |
+| `service/io.h/.c` | 格式表 Image 标记可用（扩展名 `png`）；`yamd_export_options` 新增 `image_width`/`image_font_size`/`image_quality` 默认值（640/16/90）；Front Matter 新增 `yamd-export-image-width`/`-font-size`/`-quality` 整数范围校验与覆盖；把严格模式跳过 Front Matter 的辅助函数公开为 `yamd_export_skip_front_matter`（HTML/PDF/图片导出共用）。 |
+| `service/settings.h/.c` | JSONC 新增 `export_image_width`/`export_image_font_size`/`export_image_quality` 读写（越界忽略并保留默认）；新增 `yamd_settings_resolve_export_dir(raw, config_path, out, cap)`，供保存偏好时立即按配置目录展开 `~`/环境变量/相对路径。 |
+| `shell/shell.c` | 导出对话框 Image 页：Width（px，96..8192）、Font size（pt，6..96）、Quality（1..100）三个 `cui_number_ex` 与 Theme 输入及说明；保存选择器按格式切换标题/过滤（Image：`Export Image`、`*.png`、`PNG`）。 |
+| `shell/app.c` | 后台导出 worker 新增图片分支：转发宽/字号/质量/深色/严格/base_dir/主题目录与主题名，创建独立图片缓存（缓存目录、远程开关），调 `yamd_export_image`，进度 20/60/70/100、取消、门控、原子写盘与失败原因复用 PDF/HTML 流程；PDF 分支转发主题目录与主题名；偏好保存时相对导出目录立即解析；`restore_session` 关闭时退出保存与周期性 session tick 都不再写 session 文件（保留旧会话）。 |
+| `service/pdf.h/.c` | `yamd_pdf_options` 新增 `themes_dir`/`theme_name` 并加载主题文件级联；文本绘制支持合成粗体（`Tr 2` 填充+描边，文本仍单次提取）与合成斜体（文本矩阵 `1 0 0.21 1`）；严格模式解析前跳过 Front Matter。 |
+| `tests/suite_io.c`、`tests/suite_settings.c` | 新增 TC-IO-007（**133 断言**）：PNG 编码器 1×1 往返与非法参数、导出选项默认/非法宽/字号/质量/输出/路径、640px 背景与内容像素、宽度与字号改变尺寸（同宽 12pt < 16pt）、质量 10/100 解码像素一致且高质量文件更小、深色背景与代码背景、主题文件 CSS 自定义代码背景、严格模式跳过 Front Matter 与禁用高亮、与阅读视图同宽高逐像素一致（含本地 PNG 图片与红色像素）、超高文档报错、四阶段取消与原子写文件/取消不留文件。新增 TC-IO-020（**93 断言**）：Image 对话框控件与默认值、宽度/字号/质量/主题输入、深色主题与自定义主题导出 PNG（尺寸/背景/代码背景/图片像素/文件大小）、记忆 config.jsonc、按上次设置直接写 `note.png`、更大字号增加高度、Front Matter 格式/宽度/字号/质量/主题/严格覆盖且高亮背景不出现。TC-IO-003 扩至 **160 断言**（合成粗斜体内容流与主题级联代码背景）；TC-IO-004 扩至 **25 断言**（严格跳过 Front Matter 与高亮标记关闭）；TC-IO-019 扩至 **137 断言**（Front Matter 主题名到 PDF worker 级联）；TC-IO-017 扩至 **90 断言**（相对导出目录保存即展开并持久化）；TC-IO-018 扩至 **144 断言**（图片 Front Matter 键范围校验）；TC-PREF-001 扩至 **216 断言**（图片配置键默认/往返/非法忽略）；TC-PREF-002 扩至 **41 断言**（关闭会话恢复退出不覆盖 session 文件）；TC-IO-016 调整不可用格式循环跳过 Image。 |
+| `tools/mutate/mutate96.py`（新增） | **104 条变异**：PNG 编码器签名/IHDR/过滤/存储块/固定 Huffman/码表/位反转/LZ77 长度距离/Adler/CRC/扫描线/零尺寸守卫；图片导出默认值/范围校验/四阶段取消/严格模式与跳过 Front Matter/深色/主题级联与主题名/内容宽/布局字号宽度与图片/高度取整与上限/渲染位置宽度图片像素与页背景/输出长度/取消消息/质量转发/文件长度；io 格式可用性/图片默认值/Front Matter 三个键与范围/严格跳过 Front Matter 识别；settings 图片键范围与保存/相对目录解析；shell Image 控件值/id/选择器标题；app worker 图片各选项/主题目录与主题名/缓存/截断写盘、PDF 主题转发、会话退出守卫、相对导出目录保存；pdf 主题级联与主题名/粗斜体/严格跳过与标志。全部由 TC-IO-003/004/007/016/017/018/019/020 与 TC-PREF-001/002 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-007（新增） | 133 | 图片导出 PNG 编码、默认与非法选项、宽度/字号/质量、深色与主题文件、严格模式、与屏幕像素一致（含图片）、取消与原子写文件。 |
+| TC-IO-020（新增） | 93 | Image 导出对话框控件、选择器与 PNG 文件、主题与深色、记忆配置、按上次设置直接导出、Front Matter 覆盖。 |
+| TC-IO-003/004（扩展） | 160 / 25 | PDF 主题文件级联、合成粗斜体、严格模式跳过 Front Matter 与关闭高亮。 |
+| TC-IO-019（扩展） | 137 | PDF Front Matter 主题名经 worker 级联到导出文件。 |
+| TC-IO-017（扩展） | 90 | 相对导出目录保存时立即按配置目录展开并持久化。 |
+| TC-IO-018（扩展） | 144 | 图片 Front Matter 键读取、范围校验与非法忽略。 |
+| TC-PREF-001/002（扩展） | 216 / 41 | `export_image_*` 配置键默认/往返/非法忽略；关闭会话恢复退出不覆盖 session。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **305 例 / 24361 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **305 例 / 24361 断言** 0 失败；ASan 全量 **305 例 / 24361 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate96.py` **104/104 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **图片导出**：只生成 PNG（无 JPEG/WebP/SVG 输出与分页/多页图），质量 1..100 仅控制 PNG 压缩努力（始终无损），宽/字号为整数范围（96..8192 / 6..96），最大高度 16384 px 超出报错；导出使用默认代码布局选项（行号开、不折行、代码高亮开），不跟随偏好里的代码行号/换行/高亮设置；不输出数学/图表公式（布局未覆盖块按空处理）；与阅读视图像素一致的前提是相同宽度/字号/主题/字体链与图片可用。
+- **PDF 限制**：字体仍完整嵌入无子集化、仅 `glyf`；合成粗体用描边、斜体用矩阵倾斜，不切换真实字重/字形；未覆盖字符与页眉页脚非 ASCII 仍回退 Helvetica 输出 `?`；内容流/字体/图片仍未压缩；书签仍扁平、内部锚点仅标题 slug；图片按盒尺寸拉伸。主题文件级联现在对 PDF 生效（代码/背景颜色令牌），但主题 CSS 只含颜色子集。
+- **导出流程**：进度仍为阶段值（图片 20/60/70/100）；同时只允许一个导出；选择器过滤器按格式切换 HTML/PDF/PNG；Front Matter 仍为单行键值；保存相对导出目录会立即展开为绝对路径写入配置；严格模式导出跳过 Front Matter 的规则现已统一到 HTML/PDF/图片。
+- **范围**：DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 导出、导入（DOCX/LaTeX/OPML/ePub/HTML）与外部命令（FR-IO-004..007）仍未实现；FR-IO-010 导出菜单自定义未做；NFR-PERF-037..041 性能门禁尚未测量；M10 偏好设置主题选择/语言/拼写等与完整 CSS 版式子集、M8 Emoji 补全与渲染时智能标点、键位 `+` 键等限制仍在。
