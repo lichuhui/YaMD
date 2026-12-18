@@ -3330,7 +3330,7 @@ static void case_pdf_text(void) {
         }
         free(out);
     }
-    /* PDF keeps math and diagram blocks unlaid for now (no blank space). */
+    /* Math blocks now occupy real space and paginate like any other block. */
     {
         static const char k_math_blk[] = "$$\n\\frac{A}{B}\n$$\n\n";
         size_t blk_len = sizeof k_math_blk - 1;
@@ -3340,6 +3340,7 @@ static void case_pdf_text(void) {
         yamd_pdf_options o;
         YAMD_CHECK(doc != NULL);
         if (doc) {
+            int pages;
             for (k = 0; k < 40; k++) {
                 memcpy(doc + at, k_math_blk, blk_len);
                 at += blk_len;
@@ -3354,9 +3355,10 @@ static void case_pdf_text(void) {
                            1);
             YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
             if (pdf.data) {
-                YAMD_CHECK_INT(io_pdf_page_count(&pdf), 1);
-                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
-                YAMD_CHECK_STR(text, "PDF Hello\n");
+                pages = io_pdf_page_count(&pdf);
+                YAMD_CHECK(pages > 1);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, pages - 1, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "PDF Hello") != NULL);
                 io_pdf_free(&pdf);
             }
             free(out);
@@ -4891,6 +4893,180 @@ static void case_export_image_dialog(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IO-021: formulas and diagrams in PDF export (FR-IO-001, M7 layout).
+ * A display formula contributes its text runs and fraction rule fills; a flow
+ * chart contributes node boxes, borders, labels and arrow strokes; a sequence
+ * diagram contributes actors, lifelines, message arrows and labels; blocks
+ * paginate as whole flow entries; a malformed formula falls back to a code
+ * block. Dark theme colours reach the PDF fills and strokes. */
+static void case_pdf_math_diagrams(void) {
+    char err[256], text[2048];
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    io_pdf pdf;
+    yamd_face *face = io_pdf_make_face();
+    yamd_font_chain *chain = yamd_font_chain_new();
+    static const char *const k_math = "$$\n\\frac{A}{B}\n$$\n\nPDF Hello\n";
+    static const char *const k_flow =
+        "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n\nPDF Hello\n";
+    static const char *const k_seq =
+        "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+        "A->>B: ABCD\n```\n\nPDF Hello\n";
+    static const char *const k_bad = "$$\n\\frac{A}{B\n$$\n\nPDF Hello\n";
+
+    YAMD_CHECK(face != NULL);
+    YAMD_CHECK(chain != NULL);
+    if (!face || !chain) {
+        yamd_face_free(face);
+        yamd_font_chain_free(chain);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+
+    /* Formula: numerator and denominator text plus the fraction rule fill. */
+    YAMD_CHECK_INT(yamd_export_pdf(k_math, strlen(k_math), NULL, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK_STR(text, "A\nB\nPDF Hello\n");
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.816 0.843 0.871 rg"), 1);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.141 0.161 0.184 rg"), 3);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 0);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* Flow chart: node labels, box fills/borders and three strokes per arrow. */
+    YAMD_CHECK_INT(yamd_export_pdf(k_flow, strlen(k_flow), NULL, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK(strstr(text, "ABC") != NULL);
+        YAMD_CHECK(strstr(text, "ABCD") != NULL);
+        YAMD_CHECK(strstr(text, "PDF Hello") != NULL);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 3);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "q 1.00 w 0.341 0.376 0.416 RG"), 3);
+        YAMD_CHECK(io_pdf_has(&pdf, "290.76 772.51 m 290.76 725.01 l"));
+        YAMD_CHECK(io_pdf_has(&pdf, "290.76 725.01 m 294.37 731.01 l"));
+        YAMD_CHECK(io_pdf_has(&pdf, "290.76 725.01 m 287.16 731.01 l"));
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.937 0.945 0.953 rg"), 2);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.816 0.843 0.871 rg"), 8);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.141 0.161 0.184 rg"), 3);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* Sequence diagram: two lifelines plus one message arrow (3 strokes). */
+    YAMD_CHECK_INT(yamd_export_pdf(k_seq, strlen(k_seq), NULL, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK(strstr(text, "ABC") != NULL);
+        YAMD_CHECK(strstr(text, "ABCD") != NULL);
+        YAMD_CHECK(strstr(text, "PDF Hello") != NULL);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 5);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "q 1.00 w 0.341 0.376 0.416 RG"), 5);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.937 0.945 0.953 rg"), 2);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.816 0.843 0.871 rg"), 8);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.141 0.161 0.184 rg"), 4);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* A malformed formula falls back to its source code block. */
+    YAMD_CHECK_INT(yamd_export_pdf(k_bad, strlen(k_bad), NULL, chain, NULL, NULL, NULL, &out,
+                                   &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+    if (pdf.data) {
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK(strstr(text, "PDF Hello") != NULL);
+        YAMD_CHECK(io_pdf_has(&pdf, "0.965 0.973 0.980 rg"));
+        YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 0);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    out = NULL;
+    out_len = 0;
+
+    /* A diagram block is one flow entry: when it does not fit under the
+     * preceding paragraphs it starts on the next page instead of running off
+     * the bottom of page 0. */
+    {
+        char *doc = (char *)malloc(23 * 5 + 64);
+        size_t at = 0;
+        int k;
+        yamd_pdf_options o;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            for (k = 0; k < 23; k++) {
+                memcpy(doc + at, "ABC\n\n", 5);
+                at += 5;
+            }
+            memcpy(doc + at, k_flow, strlen(k_flow));
+            at += strlen(k_flow);
+            yamd_pdf_options_init(&o);
+            out = NULL;
+            out_len = 0;
+            YAMD_CHECK_INT(yamd_export_pdf(doc, at, &o, chain, NULL, NULL, NULL, &out, &out_len,
+                                           err, sizeof err),
+                           1);
+            YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+            if (pdf.data) {
+                YAMD_CHECK_INT(io_pdf_page_count(&pdf), 2);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "ABC") != NULL);
+                YAMD_CHECK(strstr(text, "ABCD") == NULL);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 1, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "ABCD") != NULL);
+                io_pdf_free(&pdf);
+            }
+            free(out);
+            free(doc);
+        }
+    }
+    out = NULL;
+    out_len = 0;
+
+    /* Dark theme reaches formula rules and diagram boxes/strokes. */
+    {
+        static const char *const k_both =
+            "$$\n\\frac{A}{B}\n$$\n\n```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n";
+        yamd_pdf_options o;
+        yamd_pdf_options_init(&o);
+        o.dark = 1;
+        YAMD_CHECK_INT(yamd_export_pdf(k_both, strlen(k_both), &o, chain, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.188 0.212 0.239 rg"), 9); /* rule + borders */
+            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.165 0.188 0.227 rg"), 2);  /* node fills */
+            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.545 0.580 0.620 RG"), 3);  /* edge strokes */
+            YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 3);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    out = NULL;
+    out_len = 0;
+
+    yamd_font_chain_free(chain);
+    yamd_face_free(face);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -4919,7 +5095,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-007", "图片导出：默认 640px PNG 与屏幕像素一致（含本地图片）、宽度/字号/质量/深色/主题文件/严格模式、非法选项、取消与原子写文件", 4,
       case_image_export },
     { "TC-IO-020", "图片导出对话框：Image 选项控件与默认值、PNG 选择器与导出文件、主题与深色、上次设置直接导出、Front Matter 覆盖", 3,
-      case_export_image_dialog }
+      case_export_image_dialog },
+    { "TC-IO-021", "PDF 公式与图表：公式文本与分式线、流程图节点/边框/标签与箭头、时序图参与者/生命线/消息、非法公式回退代码块、深色主题颜色", 1,
+      case_pdf_math_diagrams }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

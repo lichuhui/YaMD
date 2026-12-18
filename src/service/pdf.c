@@ -10,6 +10,7 @@
 #include "service/io.h"
 #include "service/theme.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -260,12 +261,14 @@ typedef struct pdf_image {
 typedef enum pdf_item_kind {
     PDF_ITEM_FILL = 0,
     PDF_ITEM_RUN,
-    PDF_ITEM_IMAGE
+    PDF_ITEM_IMAGE,
+    PDF_ITEM_LINE
 } pdf_item_kind;
 
 typedef struct pdf_item {
     int kind;
     double x, y, w, h;
+    double x2, y2, thick; /* PDF_ITEM_LINE: end point and stroke width */
     yamd_rgba color;
     char *text;
     size_t text_len;
@@ -580,6 +583,30 @@ static int pdf_add_fill(pdf_ctx *ctx, double x, double y, double w, double h, ya
     return 1;
 }
 
+static int pdf_add_line(pdf_ctx *ctx, double x0, double y0, double x1, double y1,
+                        yamd_rgba color, double thick) {
+    pdf_item *it;
+    if (color.a == 0) return 1;
+    if (ctx->item_count == ctx->item_cap) {
+        int next = ctx->item_cap ? ctx->item_cap * 2 : 256;
+        pdf_item *grown = (pdf_item *)realloc(ctx->items, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->items = grown;
+        ctx->item_cap = next;
+    }
+    it = &ctx->items[ctx->item_count++];
+    memset(it, 0, sizeof *it);
+    it->kind = PDF_ITEM_LINE;
+    it->x = x0;
+    it->y = y0;
+    it->x2 = x1;
+    it->y2 = y1;
+    it->thick = thick > 0.0 ? thick : 1.0;
+    it->color = pdf_color(ctx, color);
+    it->image = -1;
+    return 1;
+}
+
 static int pdf_add_run(pdf_ctx *ctx, double x, double y, double w, double h, const char *text,
                        size_t text_len, unsigned style, double size, double baseline,
                        yamd_rgba color, size_t src_start, size_t src_end) {
@@ -733,6 +760,168 @@ static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, 
     }
 }
 
+/* ---- formula and diagram drawing (mirrors core/render.c) ----------------- */
+
+static int pdf_diagram_arrow(pdf_ctx *ctx, double x0, double y0, double x1, double y1,
+                             yamd_rgba color) {
+    double dx = x1 - x0, dy = y1 - y0;
+    double len = sqrt(dx * dx + dy * dy);
+    double ux, uy;
+    double head = 6.0;
+    if (len < 1e-6) return 1;
+    ux = dx / len;
+    uy = dy / len;
+    if (!pdf_add_line(ctx, x0, y0, x1, y1, color, 1.0)) return 0;
+    if (!pdf_add_line(ctx, x1, y1, x1 - ux * head + uy * head * 0.6,
+                      y1 - uy * head - ux * head * 0.6, color, 1.0))
+        return 0;
+    return pdf_add_line(ctx, x1, y1, x1 - ux * head - uy * head * 0.6,
+                        y1 - uy * head + ux * head * 0.6, color, 1.0);
+}
+
+static double pdf_text_width(pdf_ctx *ctx, const char *text, double size) {
+    if (!text || !text[0]) return 0.0;
+    if (ctx->fonts) return yamd_font_chain_advance_utf8(ctx->fonts, text, strlen(text), size);
+    return yamd_box_text_width(text) * size / YAMD_BOX_FONT_SIZE;
+}
+
+static int pdf_diagram_text_centered(pdf_ctx *ctx, const char *text, double x, double y,
+                                     double w, double h, double size, yamd_rgba ink) {
+    double tw = pdf_text_width(ctx, text, size);
+    double ascent = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, size) : size * 0.8;
+    double descent = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, size) : size * 0.2;
+    double tx = x + (w - tw) / 2.0;
+    double ty = y + (h - (ascent + descent)) / 2.0 + ascent;
+    if (!text || !text[0]) return 1;
+    if (tx < x + 2.0) tx = x + 2.0;
+    return pdf_add_run(ctx, tx, ty - size, tw, size, text, strlen(text), 0, size, size, ink, 0,
+                       0);
+}
+
+static const yamd_box *pdf_diagram_find(const yamd_box *canvas, yamd_box_type type,
+                                        const char *id, size_t idlen) {
+    const yamd_box *c;
+    for (c = canvas->first_child; c; c = c->next) {
+        if (c->type != type || !c->alt) continue;
+        if (strlen(c->alt) == idlen && memcmp(c->alt, id, idlen) == 0) return c;
+    }
+    return NULL;
+}
+
+static void pdf_diagram_split_ids(const char *text, const char **a, size_t *alen, const char **b,
+                                  size_t *blen) {
+    const char *sep = text ? strstr(text, "->") : NULL;
+    if (!sep) {
+        *a = text ? text : "";
+        *alen = text ? strlen(text) : 0;
+        *b = *a;
+        *blen = 0;
+        return;
+    }
+    *a = text;
+    *alen = (size_t)(sep - text);
+    *b = sep + 2;
+    *blen = strlen(sep + 2);
+}
+
+static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, double ay,
+                           yamd_theme_place place) {
+    const yamd_box *c;
+    yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TABLE_BORDER);
+    yamd_rgba fill = yamd_theme_color(&ctx->theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
+    yamd_rgba ink = yamd_theme_foreground(&ctx->theme, canvas, place);
+    yamd_rgba edge = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT_MUTED);
+    int sequence = 0;
+
+    for (c = canvas->first_child; c; c = c->next) {
+        if (c->type == YAMD_BOX_DIAGRAM_MESSAGE || c->type == YAMD_BOX_DIAGRAM_ACTOR)
+            sequence = 1;
+    }
+    if (sequence) {
+        for (c = canvas->first_child; c; c = c->next) {
+            if (c->type != YAMD_BOX_DIAGRAM_ACTOR) continue;
+            {
+                double cx = ax + c->x + c->w / 2.0;
+                if (!pdf_add_line(ctx, cx, ay + c->y + c->h, cx, ay + canvas->h - 4.0, edge,
+                                  1.0))
+                    return 0;
+            }
+        }
+        for (c = canvas->first_child; c; c = c->next) {
+            const yamd_box *a, *b;
+            const char *aid, *bid;
+            size_t alen, blen;
+            double x1, x2, y, mid, size;
+            if (c->type != YAMD_BOX_DIAGRAM_MESSAGE) continue;
+            pdf_diagram_split_ids(c->alt ? c->alt : "", &aid, &alen, &bid, &blen);
+            a = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_ACTOR, aid, alen);
+            b = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_ACTOR, bid, blen);
+            if (!a || !b) continue;
+            x1 = ax + a->x + a->w / 2.0;
+            x2 = ax + b->x + b->w / 2.0;
+            y = ay + c->y + c->h - 5.0;
+            if (fabs(x2 - x1) > 1e-6) {
+                if (!pdf_diagram_arrow(ctx, x1, y, x2, y, edge)) return 0;
+            }
+            mid = (x1 + x2) / 2.0;
+            size = c->size > 0.0 ? c->size : 14.0;
+            if (!pdf_diagram_text_centered(ctx, c->text, mid - 80.0, ay + c->y, 160.0,
+                                           c->h - 6.0, size, ink))
+                return 0;
+        }
+    } else {
+        for (c = canvas->first_child; c; c = c->next) {
+            const yamd_box *from, *to;
+            const char *fid, *tid;
+            size_t flen, tlen;
+            double x1, y1, x2, y2, dx, dy, len, ux, uy, r, hw, hh;
+            if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
+            pdf_diagram_split_ids(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid,
+                                  &tlen);
+            from = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, fid, flen);
+            to = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, tid, tlen);
+            if (!from || !to) continue;
+            x1 = ax + from->x + from->w / 2.0;
+            y1 = ay + from->y + from->h / 2.0;
+            x2 = ax + to->x + to->w / 2.0;
+            y2 = ay + to->y + to->h / 2.0;
+            dx = x2 - x1;
+            dy = y2 - y1;
+            len = sqrt(dx * dx + dy * dy);
+            if (len < 1e-6) continue;
+            ux = dx / len;
+            uy = dy / len;
+            hw = to->w / 2.0 + 2.0;
+            hh = to->h / 2.0 + 2.0;
+            r = 1.0e9;
+            if (fabs(ux) > 1e-9) {
+                double v = hw / fabs(ux);
+                if (v < r) r = v;
+            }
+            if (fabs(uy) > 1e-9) {
+                double v = hh / fabs(uy);
+                if (v < r) r = v;
+            }
+            if (r > len) r = 0.0;
+            if (!pdf_diagram_arrow(ctx, x1, y1, x2 - ux * r, y2 - uy * r, edge)) return 0;
+        }
+    }
+    for (c = canvas->first_child; c; c = c->next) {
+        double x, y, size;
+        if (c->type != YAMD_BOX_DIAGRAM_NODE && c->type != YAMD_BOX_DIAGRAM_ACTOR) continue;
+        x = ax + c->x;
+        y = ay + c->y;
+        if (!pdf_add_fill(ctx, x, y, c->w, c->h, fill)) return 0;
+        if (!pdf_add_fill(ctx, x, y, c->w, 1.0, border)) return 0;
+        if (!pdf_add_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border)) return 0;
+        if (!pdf_add_fill(ctx, x, y, 1.0, c->h, border)) return 0;
+        if (!pdf_add_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border)) return 0;
+        size = c->size > 0.0 ? c->size : 14.0;
+        if (!pdf_diagram_text_centered(ctx, c->text, x, y, c->w, c->h, size, ink)) return 0;
+    }
+    return 1;
+}
+
 static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
                     yamd_theme_place place, double avail, int h1_flag) {
     const yamd_box *child;
@@ -759,11 +948,38 @@ static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
     if (box->type == YAMD_BOX_LINE) {
         if (!pdf_add_flow(ctx, ay, box->h, child_h1 && !ctx->h1_line_seen)) return 0;
         if (child_h1) ctx->h1_line_seen = 1;
-    } else if (box->type == YAMD_BOX_RULE) {
+    } else if (box->type == YAMD_BOX_RULE && box->role == YAMD_BOX_ROLE_RULE) {
+        if (!pdf_add_flow(ctx, ay, box->h, 0)) return 0;
+    } else if (box->type == YAMD_BOX_BLOCK && box->role == YAMD_BOX_ROLE_NONE) {
+        /* A formula or diagram block: its root child is not a line box, so the
+         * block itself is the flow entry that keeps pagination from running
+         * through it. */
         if (!pdf_add_flow(ctx, ay, box->h, 0)) return 0;
     }
 
     if (!pdf_surface(ctx, box, ax, ay, avail, place)) return 0;
+
+    if (box->type == YAMD_BOX_CANVAS) {
+        if (!pdf_add_diagram(ctx, box, ax, ay, inner)) return 0;
+        return 1;
+    }
+    if (box->type == YAMD_BOX_TEXT) {
+        double size = box->size > 0.0 ? box->size : (box->h > 0.0 ? box->h : YAMD_BOX_FONT_SIZE);
+        if (box->text && box->text[0]) {
+            yamd_rgba ink = yamd_theme_foreground(&ctx->theme, box, inner);
+            if (!pdf_add_run(ctx, ax, ay, box->w, box->h, box->text, strlen(box->text), 0, size,
+                             box->baseline, ink, 0, 0))
+                return 0;
+        }
+        return 1;
+    }
+    if (box->type == YAMD_BOX_RULE && box->role == YAMD_BOX_ROLE_NONE) {
+        /* A fraction bar inside a formula; horizontal rules are block surfaces
+         * and were already painted by pdf_surface. */
+        yamd_rgba rule = yamd_theme_color(&ctx->theme, YAMD_THEME_RULE);
+        if (!pdf_add_fill(ctx, ax, ay, box->w, box->h, rule)) return 0;
+        return 1;
+    }
 
     if (box->type == YAMD_BOX_RUN) {
         yamd_rgba bg = yamd_theme_background(&ctx->theme, box, inner);
@@ -917,6 +1133,13 @@ static int pdf_emit_fill_cmd(yamd_md_buf *b, double x, double y_top, double w, d
     double y = page_h - (y_top + h);
     return pdf_printf(b, "%.3f %.3f %.3f rg %.2f %.2f %.2f %.2f re f\n", c.r / 255.0,
                       c.g / 255.0, c.b / 255.0, x, y, w, h);
+}
+
+static int pdf_emit_line_cmd(yamd_md_buf *b, double x0, double top0, double x1, double top1,
+                             double thick, yamd_rgba c, double page_h) {
+    return pdf_printf(b, "q %.2f w %.3f %.3f %.3f RG %.2f %.2f m %.2f %.2f l S Q\n", thick,
+                      c.r / 255.0, c.g / 255.0, c.b / 255.0, x0, page_h - top0, x1,
+                      page_h - top1);
 }
 
 static void pdf_put_hex4(yamd_md_buf *b, unsigned v) {
@@ -1228,6 +1451,16 @@ static int pdf_emit_items(pdf_ctx *ctx) {
             if (!pdf_printf(&ctx->pages[p].content,
                             "q %.2f 0 0 %.2f %.2f %.2f cm /Im%d Do Q\n", it->w, it->h, x, y,
                             img->res_no))
+                return 0;
+        } else if (it->kind == PDF_ITEM_LINE) {
+            /* A diagram block is one flow entry, so every stroke of it belongs
+             * to the single page its block starts on. */
+            p = pdf_page_for(ctx, it->y);
+            if (!pdf_emit_line_cmd(&ctx->pages[p].content, ctx->content_left + it->x,
+                                   ctx->content_top + (it->y - ctx->breaks[p]),
+                                   ctx->content_left + it->x2,
+                                   ctx->content_top + (it->y2 - ctx->breaks[p]), it->thick,
+                                   it->color, ctx->page_h))
                 return 0;
         }
     }
@@ -1811,10 +2044,9 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     lo.image_ctx = images;
     lo.image_label_fallback = 1;
     lo.highlight_code = 1;
-    /* The PDF walker draws text runs, pictures and rules only; formula and
-     * diagram blocks stay unlaid there (no box, no blank space) until they
-     * have PDF drawing. */
-    lo.math_diagrams = 0;
+    /* Formula and diagram blocks are laid out and drawn by the PDF walker
+     * (text, fraction rules, diagram boxes, arrows and labels). */
+    lo.math_diagrams = 1;
     ctx.column = yamd_layout_document(ctx.md, &lo);
     if (!ctx.column) {
         pdf_error(err, err_cap, "cannot lay out the document");
