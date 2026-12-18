@@ -7,6 +7,7 @@
  */
 #include "test.h"
 
+#include "core/diag.h"
 #include "core/display.h"
 #include "core/font.h"
 #include "core/font_chain.h"
@@ -761,6 +762,90 @@ static void case_layout_blocks(void) {
             YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_DIAGRAM_ACTIVATION), 2);
         }
         yamd_box_free(column);
+    }
+    /* Deep nesting is not capped at eight levels: every activate/deactivate
+     * pair produces a bar, shifted right by 8pt per level. */
+    {
+        char deep[2048];
+        size_t at = 0;
+        int lvl;
+        at += (size_t)snprintf(deep + at, sizeof deep - at,
+                               "```mermaid\nsequenceDiagram\nparticipant A as ABC\n"
+                               "participant B as ABCD\n");
+        for (lvl = 0; lvl < 10; lvl++) {
+            at += (size_t)snprintf(deep + at, sizeof deep - at,
+                                   "activate A\nA->>B: ABCD\n");
+        }
+        for (lvl = 0; lvl < 10; lvl++)
+            at += (size_t)snprintf(deep + at, sizeof deep - at, "deactivate A\n");
+        at += (size_t)snprintf(deep + at, sizeof deep - at, "```\n");
+        column = layout_text(deep, 400.0);
+        YAMD_CHECK(column != NULL);
+        if (column) {
+            const yamd_box *deepest = NULL, *ch;
+            block = nth_child(column, 0);
+            YAMD_CHECK(block != NULL);
+            if (block) {
+                YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_DIAGRAM_ACTIVATION), 10);
+                for (ch = block->first_child ? block->first_child->first_child : NULL; ch;
+                     ch = ch->next) {
+                    if (ch->type != YAMD_BOX_DIAGRAM_ACTIVATION) continue;
+                    if (ch->x > 127.0) deepest = ch;
+                }
+                YAMD_CHECK(deepest != NULL);
+                if (deepest) {
+                    YAMD_CHECK_STR(deepest->alt, "A");
+                    YAMD_CHECK_NEAR(deepest->x, 128.0, 0.001);
+                    YAMD_CHECK_NEAR(deepest->y, 402.0, 0.001);
+                    YAMD_CHECK_NEAR(deepest->h, 40.0, 0.001);
+                }
+            }
+            yamd_box_free(column);
+        }
+    }
+    /* `autonumber` prefixes message labels with a running number until
+     * `autonumber off`, and the dump records the number per message. */
+    {
+        static const char k_num[] =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "autonumber\nA->>B: ABCD\nA->>B: ABCD\nautonumber off\nA->>B: ABCD\n```\n";
+        yamd_diag *diag = yamd_diag_parse(k_num + 11, strlen(k_num) - 11 - 4, 0);
+        char *dump;
+        YAMD_CHECK(diag != NULL);
+        if (diag) {
+            dump = yamd_diag_dump(diag);
+            YAMD_CHECK(dump != NULL);
+            if (dump) {
+                YAMD_CHECK(strstr(dump, "message A->B \"ABCD\" number=1") != NULL);
+                YAMD_CHECK(strstr(dump, "message A->B \"ABCD\" number=2") != NULL);
+                YAMD_CHECK(strstr(dump, "message A->B \"ABCD\" number=3") == NULL);
+                free(dump);
+            }
+            yamd_diag_free(diag);
+        }
+        column = layout_text(k_num, 400.0);
+        YAMD_CHECK(column != NULL);
+        if (column) {
+            const yamd_box *ch;
+            const char *texts[3] = { NULL, NULL, NULL };
+            int n = 0;
+            block = nth_child(column, 0);
+            YAMD_CHECK(block != NULL);
+            if (block) {
+                for (ch = block->first_child ? block->first_child->first_child : NULL; ch;
+                     ch = ch->next) {
+                    if (ch->type != YAMD_BOX_DIAGRAM_MESSAGE) continue;
+                    if (n < 3) texts[n++] = ch->text;
+                }
+                YAMD_CHECK_INT(n, 3);
+                if (n == 3) {
+                    YAMD_CHECK_STR(texts[0], "1. ABCD");
+                    YAMD_CHECK_STR(texts[1], "2. ABCD");
+                    YAMD_CHECK_STR(texts[2], "ABCD");
+                }
+            }
+            yamd_box_free(column);
+        }
     }
     /* Flow edge labels keep the label in the edge box text (the ids stay in
      * alt), and a self message reserves room to the right of its actor. */

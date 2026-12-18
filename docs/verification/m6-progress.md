@@ -1656,3 +1656,44 @@
 - **PDF 曲线与字形**：曲线图元按块起始页输出，未按页边界裁剪跨页曲线；Symbol 映射仍为有限子集（约 100 字符），其他非 ASCII 仍为 `?`；公式仍用 M7 参考度量；PDF 描边为直线段无抗锯齿；切片分页可能截断跨页图形。
 - **激活条**：嵌套最多 8 层，超过 8 层的 `activate` 被忽略；同一参与者的重叠（非嵌套）区间未建模。
 - **HTML SVG 与其余**：SVG 不嵌入字体、无 MathML；图片导出仍仅 PNG；M9 其余格式、导入、外部命令、性能门禁与 M10/M8 待办未变。
+
+
+## 第一百二十五轮：PDF 跨页曲线裁剪、动态激活嵌套、时序图编号与 JPEG 图片导出（TC-LAY-005，TC-IO-004/007/016/018/020/021/022，TC-PREF-001）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/pdf.c` | 新增 `pdf_emit_curve_item`：单页内曲线保持原控制点直出；跨页曲线把 y(t)-页边界化为三次多项式，按导数临界点切分单调区间并二分求根（根数组按跨越页数动态分配），再用 de Casteljau 在每个交点分段，按段中点所在页以局部坐标输出 `m ... c S Q`。`pdf_symbol_code` 新增 6 项：U+2126 `Ω`(0x57)、U+22C5 `⋅`(0xD7)、U+27E8/U+27E9 `⟨⟩`(0xE1/0xF1)、U+2329/U+232A `〈〉`(0xE1/0xF1)。 |
+| `core/diag.c` | 激活条从固定 8 层表改为每参与者 `diag_active` 链表栈，`push_activation` 动态记录层级、`pop_activation` 弹栈生成区间（解析结束逐层闭合，释放剩余栈）；新增 `autonumber` / `autonumber off` 指令，消息记录 `number`（从 1 递增），`yamd_diag_dump` 输出 ` number=N`，布局消息文本加前缀 `N. `（空消息为 `N.`）。 |
+| `service/image_jpeg.h/.c` | 新增 `yamd_jpeg_encode`：用 TurboJPEG 将 RGBA8 编码为基线 JPEG（4:2:0、质量 1..100），参数/尺寸校验与 `tjCompress2` 错误处理，返回 malloc 缓冲区。 |
+| `service/image_export.h/.c` | 新增 `yamd_image_format`（PNG/JPEG）、`yamd_image_format_name`（`png`/`jpeg`）、`yamd_image_format_extension`（`png`/`jpg`）、`yamd_image_format_from_name`（接受 `png`/`jpeg`/`jpg`，不区分大小写）；`yamd_image_export_options.format` 默认 PNG，非法格式报 `invalid image format`，JPEG 走新编码器，质量对 JPEG 为真实有损质量。 |
+| `service/io.h/.c`、`service/settings.c` | `yamd_export_options` 新增 `image_format` 默认 PNG；Front Matter 新增 `yamd-export-image-format`；config.jsonc 新增 `export_image_format` 读写（未知值忽略）。 |
+| `shell/shell.c`、`shell/app.c` | 导出对话框 Image 页新增 Format 下拉（PNG/JPEG，保持工作副本不重置）；JPEG 保存选择器标题 `Export JPEG`、过滤 `*.jpg;*.jpeg`、标签 JPEG；app 校验格式、worker 传递 `image_format`、默认路径/选择器使用 `.jpg`。 |
+| `tests/suite_layout.c`、`tests/suite_io.c`、`tests/suite_settings.c` | TC-LAY-005 扩至 **207 断言**：10 层嵌套激活条数量/最深层 x=128,y=402,h=40；`autonumber` dump 与布局消息文本 `1. ABCD`/`2. ABCD`/`ABCD`。TC-IO-004 扩至 **77 断言**：`⟨⟩⋅Ω〈〉` 的 Symbol 字节计数与 `W`/`0xD7`。TC-IO-007 扩至 **218 断言**：JPEG 格式名/扩展名/解析、非法格式拒绝、JPEG 签名/解码尺寸/背景容差、质量 20 比 95 小、编码器非法参数。TC-IO-016 扩至 **317 断言**：默认 `image_format=PNG`。TC-IO-018 扩至 **146 断言**：Front Matter 图片格式覆盖与非法值忽略。TC-IO-020 扩至 **127 断言**：Format 控件/默认值、切 JPEG 后选择器 `Export JPEG`/`note.jpg`、导出 `out.jpg` 可解码、配置记忆与按上次设置直写 `note.jpg`。TC-PREF-001 扩至 **219 断言**：`export_image_format` JSONC 往返与非法值回退。TC-IO-021 扩至 **113 断言**：26 节点高流程图跨 3 页，曲线为 3 条 `c S Q` 且每页 1 条，三段精确坐标（首尾保持原端点、页界为内容上下边）；`autonumber` PDF 文本 `1.`/`2.` 且无 `3.`。TC-IO-022 扩至 **58 断言**：SVG 消息标签 `1. ABCD`/`2. ABCD` 与关闭后 `ABCD`。 |
+| `tools/mutate/mutate103.py`（新增） | **38 条变异**：新 Symbol 映射 4；PDF 曲线快速路径/根跳过/二分/两次分段/页归属/仅首边界/页基坐标 8；动态激活层级/8 层上限/弹栈 3；autonumber 开关/起点/递增/dump/布局前缀/标点 7；JPEG 初始化/格式名/扩展名/解析/校验/分派/质量/长度 8；默认格式/Front Matter/配置读写 4；对话框选择/选择器/worker/扩展名 4。全部由对应用例断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-LAY-005（扩展） | 207 | 10 层嵌套激活条、`autonumber` dump 与消息编号布局。 |
+| TC-IO-004（扩展） | 77 | `⟨⟩⋅Ω〈〉` Symbol 映射。 |
+| TC-IO-007（扩展） | 218 | JPEG 格式 API、编码/解码、质量差异与非法参数。 |
+| TC-IO-020（扩展） | 127 | JPEG 对话框选择、保存选择器、导出与配置记忆。 |
+| TC-IO-021（扩展） | 113 | 跨 3 页曲线裁剪精确坐标、autonumber PDF 文本。 |
+| TC-IO-022（扩展） | 58 | autonumber SVG 标签。 |
+| TC-IO-016/018、TC-PREF-001（扩展） | 317 / 146 / 219 | 图片格式默认值、Front Matter 与配置往返。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **307 例 / 24830 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **307 例 / 24830 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate103.py` **38/38 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **PDF 曲线与字形**：跨页曲线按页边界裁剪已实现，但切片分页仍可能在页边界硬切节点/文字；Symbol 映射仍为有限子集（约 106 字符），其他非 ASCII 仍为 `?`；公式仍用 M7 参考度量；PDF 描边无抗锯齿。
+- **激活条与编号**：嵌套深度现仅受内存限制，但同一参与者仍按 LIFO 栈匹配 `deactivate`，非嵌套重叠区间未建模；`autonumber` 只支持裸指令与 `autonumber off`（无起始值/步长参数，也不给 Note 等其它元素编号）。
+- **图片导出**：新增 JPEG（基线 4:2:0、质量 1–100 有损），仍无 WebP/AVIF；PNG 质量仍是压缩努力（无损）；整数宽/字号与 16384 高度上限、代码布局不跟随代码偏好仍在。
+- **HTML SVG 与其余**：SVG 不嵌入字体、无 MathML，非导出渲染器仍输出 div 源码；M9 其余格式/导入/外部命令/性能门禁与 M10/M8 待办未变。

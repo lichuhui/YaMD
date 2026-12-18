@@ -46,6 +46,7 @@ void yamd_export_options_defaults(yamd_export_options *options) {
     options->image_width = YAMD_IMAGE_EXPORT_WIDTH_DEFAULT;
     options->image_font_size = YAMD_IMAGE_EXPORT_FONT_DEFAULT;
     options->image_quality = YAMD_IMAGE_EXPORT_QUALITY_DEFAULT;
+    options->image_format = YAMD_IMAGE_FORMAT_PNG;
     snprintf(options->pdf_paper, sizeof options->pdf_paper, "%s", "a4");
     snprintf(options->pdf_margins, sizeof options->pdf_margins, "%s", "57");
 }
@@ -614,6 +615,14 @@ int yamd_export_apply_front_matter(const char *markdown, size_t len,
                            &ival)) {
         options->image_quality = ival;
         applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-image-format", val,
+                                  sizeof val)) {
+        int f = yamd_image_format_from_name(val);
+        if (f >= 0) {
+            options->image_format = f;
+            applied++;
+        }
     }
     return applied;
 }

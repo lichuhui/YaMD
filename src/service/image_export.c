@@ -8,6 +8,7 @@
 #include "core/render.h"
 #include "core/theme.h"
 #include "service/image.h"
+#include "service/image_jpeg.h"
 #include "service/io.h"
 #include "service/theme.h"
 
@@ -31,6 +32,42 @@ void yamd_image_export_options_init(yamd_image_export_options *options) {
     options->width = YAMD_IMAGE_EXPORT_WIDTH_DEFAULT;
     options->font_size = YAMD_IMAGE_EXPORT_FONT_DEFAULT;
     options->quality = YAMD_IMAGE_EXPORT_QUALITY_DEFAULT;
+    options->format = YAMD_IMAGE_FORMAT_PNG;
+}
+
+const char *yamd_image_format_name(int format) {
+    if (format == YAMD_IMAGE_FORMAT_PNG) return "png";
+    if (format == YAMD_IMAGE_FORMAT_JPEG) return "jpeg";
+    return NULL;
+}
+
+const char *yamd_image_format_extension(int format) {
+    if (format == YAMD_IMAGE_FORMAT_PNG) return "png";
+    if (format == YAMD_IMAGE_FORMAT_JPEG) return "jpg";
+    return NULL;
+}
+
+int yamd_image_format_from_name(const char *name) {
+    static const char *const k_names[] = { "png", "jpeg", "jpg" };
+    static const int k_formats[] = { YAMD_IMAGE_FORMAT_PNG, YAMD_IMAGE_FORMAT_JPEG,
+                                     YAMD_IMAGE_FORMAT_JPEG };
+    int k;
+    if (!name) return -1;
+    for (k = 0; k < 3; k++) {
+        const char *a = name, *b = k_names[k];
+        int ok = 1;
+        while (*a && *b) {
+            unsigned char ca = (unsigned char)*a++;
+            unsigned char cb = (unsigned char)*b++;
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+            if (ca != cb) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok && *a == '\0' && *b == '\0') return k_formats[k];
+    }
+    return -1;
 }
 
 static int img_cancelled(int (*cancelled)(void *user), void *user) {
@@ -52,8 +89,8 @@ int yamd_export_image(const char *markdown, size_t len,
     yamd_glyph_cache *glyphs = NULL;
     yamd_md_document *md = NULL;
     yamd_box *column = NULL;
-    unsigned char *png = NULL;
-    size_t png_len = 0;
+    unsigned char *encoded = NULL;
+    size_t encoded_len = 0;
     double content_w;
     int width, height, ok = 0;
 
@@ -84,6 +121,10 @@ int yamd_export_image(const char *markdown, size_t len,
     if (opt->quality < YAMD_IMAGE_EXPORT_QUALITY_MIN ||
         opt->quality > YAMD_IMAGE_EXPORT_QUALITY_MAX) {
         img_error(err, err_cap, "invalid image quality");
+        return 0;
+    }
+    if (opt->format != YAMD_IMAGE_FORMAT_PNG && opt->format != YAMD_IMAGE_FORMAT_JPEG) {
+        img_error(err, err_cap, "invalid image format");
         return 0;
     }
     if (img_cancelled(cancelled, cancel_user)) {
@@ -178,25 +219,31 @@ int yamd_export_image(const char *markdown, size_t len,
         img_error(err, err_cap, "cancelled");
         goto done;
     }
-    if (yamd_png_encode(canvas.pixels, (uint32_t)width, (uint32_t)height, opt->quality, &png,
-                        &png_len) != 0) {
+    if (opt->format == YAMD_IMAGE_FORMAT_JPEG) {
+        if (yamd_jpeg_encode(canvas.pixels, (uint32_t)width, (uint32_t)height, opt->quality,
+                             &encoded, &encoded_len) != 0) {
+            img_error(err, err_cap, "cannot encode image");
+            goto done;
+        }
+    } else if (yamd_png_encode(canvas.pixels, (uint32_t)width, (uint32_t)height, opt->quality,
+                               &encoded, &encoded_len) != 0) {
         img_error(err, err_cap, "out of memory");
         goto done;
     }
     if (img_cancelled(cancelled, cancel_user)) {
         img_error(err, err_cap, "cancelled");
-        free(png);
-        png = NULL;
-        png_len = 0;
+        free(encoded);
+        encoded = NULL;
+        encoded_len = 0;
         goto done;
     }
-    *out = png;
-    *out_len = png_len;
-    png = NULL;
+    *out = encoded;
+    *out_len = encoded_len;
+    encoded = NULL;
     ok = 1;
 
 done:
-    free(png);
+    free(encoded);
     yamd_glyph_cache_free(glyphs);
     yamd_canvas_free(&canvas);
     yamd_box_free(column);

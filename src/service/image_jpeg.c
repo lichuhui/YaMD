@@ -2,6 +2,7 @@
 
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <turbojpeg.h>
 
@@ -76,4 +77,38 @@ yamd_image *yamd_jpeg_decode(const unsigned char *bytes, size_t len) {
     image->height = (uint32_t)h;
     tjDestroy(handle);
     return image;
+}
+
+int yamd_jpeg_encode(const unsigned char *pixels, uint32_t width, uint32_t height, int quality,
+                     unsigned char **out, size_t *out_len) {
+    tjhandle handle;
+    unsigned char *jpeg = NULL;
+    unsigned long jsize = 0;
+    int rc;
+
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!pixels || !out || !out_len || quality < 1 || quality > 100) return -1;
+    if (width == 0 || height == 0 || width > (uint32_t)INT_MAX ||
+        height > (uint32_t)INT_MAX)
+        return -1;
+    if (!jpeg_dims_ok((int)width, (int)height)) return -1;
+    handle = tjInitCompress();
+    if (!handle) return -1;
+    rc = tjCompress2(handle, pixels, (int)width, (int)width * 4, (int)height, TJPF_RGBA,
+                     &jpeg, &jsize, TJSAMP_420, quality, 0);
+    tjDestroy(handle);
+    if (rc != 0 || !jpeg || jsize == 0) {
+        if (jpeg) tjFree(jpeg);
+        return -1;
+    }
+    *out = (unsigned char *)malloc((size_t)jsize);
+    if (!*out) {
+        tjFree(jpeg);
+        return -1;
+    }
+    memcpy(*out, jpeg, (size_t)jsize);
+    *out_len = (size_t)jsize;
+    tjFree(jpeg);
+    return 0;
 }

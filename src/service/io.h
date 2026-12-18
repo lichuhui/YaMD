@@ -8,6 +8,8 @@
 
 #include <stddef.h>
 
+#include "service/image_export.h"
+
 /* Export formats offered by the Export dialog (FR-IO-001..005, docs/03
  * §3.9.11). HTML, PDF and Image export are implemented; the other formats
  * are listed by the dialog as not available yet and report the same when
@@ -58,11 +60,13 @@ typedef struct yamd_export_options {
     char pdf_author[128];
     char pdf_subject[128];
     char pdf_keywords[128];
-    /* Image options (FR-IO-003): output width in pixels, body font size in
-     * points, and PNG compression quality 1..100 (always lossless). */
+    /* Image options (FR-IO-003): output format (PNG or JPEG), width in
+     * pixels, body font size in points, and quality 1..100 (PNG compression
+     * effort, always lossless; JPEG quality, lossy). */
     int image_width;
     int image_font_size;
     int image_quality;
+    int image_format; /* yamd_image_format */
 } yamd_export_options;
 
 /* Defaults: HTML, theme CSS on (FR-IO-008), outline/embed/strict off, empty
@@ -145,9 +149,10 @@ size_t yamd_export_skip_front_matter(const char *s, size_t len);
  * yamd-export-page-break-h1, yamd-export-bookmarks, yamd-export-header,
  * yamd-export-footer, yamd-export-title, yamd-export-author,
  * yamd-export-subject and yamd-export-keywords, and for images:
- * yamd-export-image-width, yamd-export-image-font-size and
- * yamd-export-image-quality. Absent or invalid values leave the option
- * unchanged. Returns the number of keys applied. */
+ * yamd-export-image-format (png/jpeg), yamd-export-image-width,
+ * yamd-export-image-font-size and yamd-export-image-quality. Absent or
+ * invalid values leave the option unchanged. Returns the number of keys
+ * applied. */
 int yamd_export_apply_front_matter(const char *markdown, size_t len,
                                    yamd_export_options *options);
 

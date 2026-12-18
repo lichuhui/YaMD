@@ -397,6 +397,7 @@ static void case_pref_settings_file(void) {
              "  \"export_image_width\": 480,\n"
              "  \"export_image_font_size\": 12,\n"
              "  \"export_image_quality\": 35,\n"
+             "  \"export_image_format\": \"jpeg\",\n"
              "  \"export_pdf_page_break_h1\": true,\n"
              "  \"export_pdf_bookmarks\": false,\n"
              "  \"export_pdf_paper\": \"letter\",\n"
@@ -439,6 +440,7 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.image_width, 480);
     YAMD_CHECK_INT(s.export_opts.image_font_size, 12);
     YAMD_CHECK_INT(s.export_opts.image_quality, 35);
+    YAMD_CHECK_INT(s.export_opts.image_format, YAMD_IMAGE_FORMAT_JPEG);
     YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 1);
     YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 0);
     YAMD_CHECK_STR(s.export_opts.pdf_paper, "letter");
@@ -487,6 +489,7 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.image_width, 480);
     YAMD_CHECK_INT(s.export_opts.image_font_size, 12);
     YAMD_CHECK_INT(s.export_opts.image_quality, 35);
+    YAMD_CHECK_INT(s.export_opts.image_format, YAMD_IMAGE_FORMAT_JPEG);
     YAMD_CHECK_INT(s.export_opts.pdf_page_break_h1, 1);
     YAMD_CHECK_INT(s.export_opts.pdf_bookmarks, 0);
     YAMD_CHECK_STR(s.export_opts.pdf_paper, "letter");
@@ -559,12 +562,14 @@ static void case_pref_settings_file(void) {
     }
     YAMD_CHECK_INT(settings_write_text(
                        cfg, "{ \"export_image_width\": 10, \"export_image_font_size\": 999, "
-                            "\"export_image_quality\": 0 }\n"),
+                            "\"export_image_quality\": 0, "
+                            "\"export_image_format\": \"bogus\" }\n"),
                    1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.export_opts.image_width, 640);
     YAMD_CHECK_INT(s.export_opts.image_font_size, 16);
     YAMD_CHECK_INT(s.export_opts.image_quality, 90);
+    YAMD_CHECK_INT(s.export_opts.image_format, YAMD_IMAGE_FORMAT_PNG);
     YAMD_CHECK_INT(settings_write_text(
                        cfg, "{ \"export_pdf_paper\": \"300x400\", "
                             "\"export_pdf_margins\": \"12\", \"export_pdf_title\": \"T\" }\n"),

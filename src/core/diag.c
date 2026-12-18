@@ -26,6 +26,7 @@ typedef struct diag_message {
     int from;
     int to;
     char *text;
+    int number; /* 1-based autonumber, 0 when numbering is off */
 } diag_message;
 
 typedef struct diag_activation {
@@ -35,7 +36,13 @@ typedef struct diag_activation {
     int level;
 } diag_activation;
 
-#define DIAG_ACT_DEPTH 8
+/* One open `activate` for an actor. A linked stack per actor replaces the
+ * former fixed 8-level table, so nesting is limited only by memory. */
+typedef struct diag_active {
+    int start;
+    int level;
+    struct diag_active *prev;
+} diag_active;
 
 struct yamd_diag {
     yamd_diag_kind kind;
@@ -55,9 +62,10 @@ struct yamd_diag {
     diag_activation *activations;
     int activation_count;
     int activation_cap;
-    int *active_start;
-    int *active_depth;
+    diag_active **active_top;
     int active_cap;
+    int autonumber;
+    int autonumber_next;
 };
 
 static void compute_layers(yamd_diag *diag);
@@ -193,26 +201,41 @@ static int add_activation(yamd_diag *diag, int actor, int start, int end, int le
     return 1;
 }
 
-static int ensure_active_start(yamd_diag *diag) {
+static int ensure_active_top(yamd_diag *diag) {
     int i;
     int next = diag->actor_count + 4;
     if (diag->active_cap >= next) return 1;
     {
-        int *grown = (int *)realloc(diag->active_start,
-                                    (size_t)next * DIAG_ACT_DEPTH * sizeof *grown);
-        int *depths = (int *)realloc(diag->active_depth, (size_t)next * sizeof *depths);
-        if (!grown || !depths) {
-            if (grown) diag->active_start = grown;
-            if (depths) diag->active_depth = depths;
-            return 0;
-        }
-        for (i = diag->active_cap * DIAG_ACT_DEPTH; i < next * DIAG_ACT_DEPTH; i++)
-            grown[i] = -1;
-        for (i = diag->active_cap; i < next; i++) depths[i] = 0;
-        diag->active_start = grown;
-        diag->active_depth = depths;
+        diag_active **grown =
+            (diag_active **)realloc(diag->active_top, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        for (i = diag->active_cap; i < next; i++) grown[i] = NULL;
+        diag->active_top = grown;
         diag->active_cap = next;
     }
+    return 1;
+}
+
+static int push_activation(yamd_diag *diag, int actor, int start) {
+    diag_active *node;
+    if (!ensure_active_top(diag) || actor < 0 || actor >= diag->active_cap) return 0;
+    node = (diag_active *)malloc(sizeof *node);
+    if (!node) return 0;
+    node->start = start;
+    node->level = diag->active_top[actor] ? diag->active_top[actor]->level + 1 : 0;
+    node->prev = diag->active_top[actor];
+    diag->active_top[actor] = node;
+    return 1;
+}
+
+static int pop_activation(yamd_diag *diag, int actor, int end) {
+    diag_active *node;
+    if (!diag->active_top || actor < 0 || actor >= diag->active_cap) return 0;
+    node = diag->active_top[actor];
+    if (!node) return 0;
+    diag->active_top[actor] = node->prev;
+    (void)add_activation(diag, actor, node->start, end, node->level);
+    free(node);
     return 1;
 }
 
@@ -228,6 +251,8 @@ static int add_message(yamd_diag *diag, int from, int to, const char *text, size
     diag->messages[diag->message_count].from = from;
     diag->messages[diag->message_count].to = to;
     diag->messages[diag->message_count].text = diag_strndup(text, text_len);
+    diag->messages[diag->message_count].number =
+        diag->autonumber ? diag->autonumber_next++ : 0;
     diag->message_count++;
     return 1;
 }
@@ -360,6 +385,17 @@ static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
                   label_start ? label_end - label_start : b - a);
         return;
     }
+    if (ci_prefix(s + pos, len - pos, "autonumber")) {
+        size_t rest = pos + 10;
+        while (rest < len && (s[rest] == ' ' || s[rest] == '\t')) rest++;
+        if (rest == len) {
+            diag->autonumber = 1;
+            diag->autonumber_next = 1;
+        } else if (rest + 3 == len && ci_prefix(s + rest, 3, "off")) {
+            diag->autonumber = 0;
+        }
+        return;
+    }
     if (ci_prefix(s + pos, len - pos, "activate ") ||
         ci_prefix(s + pos, len - pos, "deactivate ")) {
         int activate = ci_prefix(s + pos, len - pos, "activate ");
@@ -369,20 +405,10 @@ static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
         while (b < len && s[b] != ' ' && s[b] != '\t') b++;
         if (b == a) return;
         actor = add_actor(diag, s + a, b - a, s + a, b - a);
-        if (!ensure_active_start(diag)) return;
-        if (activate) {
-            int depth = diag->active_depth[actor];
-            if (depth < DIAG_ACT_DEPTH) {
-                diag->active_start[actor * DIAG_ACT_DEPTH + depth] = diag->message_count;
-                diag->active_depth[actor] = depth + 1;
-            }
-        } else if (diag->active_depth[actor] > 0) {
-            int depth = diag->active_depth[actor] - 1;
-            diag->active_depth[actor] = depth;
-            (void)add_activation(diag, actor,
-                                 diag->active_start[actor * DIAG_ACT_DEPTH + depth],
-                                 diag->message_count, depth);
-        }
+        if (activate)
+            (void)push_activation(diag, actor, diag->message_count);
+        else
+            (void)pop_activation(diag, actor, diag->message_count);
         return;
     }
     {
@@ -454,15 +480,10 @@ yamd_diag *yamd_diag_parse(const char *source, size_t len, int hint) {
         else parse_flow_line(diag, source + start, end - start);
     }
     if (diag->kind == YAMD_DIAG_FLOW) compute_layers(diag);
-    if (diag->kind == YAMD_DIAG_SEQUENCE && diag->active_start && diag->active_depth) {
+    if (diag->kind == YAMD_DIAG_SEQUENCE && diag->active_top) {
         int ai;
         for (ai = 0; ai < diag->actor_count && ai < diag->active_cap; ai++) {
-            while (diag->active_depth[ai] > 0) {
-                int depth = diag->active_depth[ai] - 1;
-                diag->active_depth[ai] = depth;
-                (void)add_activation(diag, ai,
-                                     diag->active_start[ai * DIAG_ACT_DEPTH + depth],
-                                     diag->message_count, depth);
+            while (pop_activation(diag, ai, diag->message_count)) {
             }
         }
     }
@@ -483,8 +504,18 @@ void yamd_diag_free(yamd_diag *diag) {
     }
     for (i = 0; i < diag->message_count; i++) free(diag->messages[i].text);
     free(diag->activations);
-    free(diag->active_start);
-    free(diag->active_depth);
+    if (diag->active_top) {
+        int ai;
+        for (ai = 0; ai < diag->active_cap; ai++) {
+            diag_active *node = diag->active_top[ai];
+            while (node) {
+                diag_active *prev = node->prev;
+                free(node);
+                node = prev;
+            }
+        }
+        free(diag->active_top);
+    }
     free(diag->nodes);
     free(diag->edges);
     free(diag->actors);
@@ -545,9 +576,11 @@ char *yamd_diag_dump(const yamd_diag *diag) {
         buf_printf(&buf, "actor %s \"%s\"\n", diag->actors[i].id, diag->actors[i].label);
     }
     for (i = 0; i < diag->message_count; i++) {
-        buf_printf(&buf, "message %s->%s \"%s\"\n",
-                   diag->actors[diag->messages[i].from].id,
+        buf_printf(&buf, "message %s->%s \"%s\"", diag->actors[diag->messages[i].from].id,
                    diag->actors[diag->messages[i].to].id, diag->messages[i].text);
+        if (diag->messages[i].number > 0)
+            buf_printf(&buf, " number=%d", diag->messages[i].number);
+        buf_append(&buf, "\n");
     }
     for (i = 0; i < diag->activation_count; i++) {
         buf_printf(&buf, "activation %s %d %d %d\n",
@@ -713,7 +746,17 @@ static yamd_box *layout_sequence(yamd_diag *diag) {
             w = 120.0;
         }
         snprintf(label, sizeof label, "%s->%s", diag->actors[from].id, diag->actors[to].id);
-        msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, diag->messages[i].text, w, 24.0);
+        if (diag->messages[i].number > 0) {
+            char numbered[512];
+            if (diag->messages[i].text && diag->messages[i].text[0])
+                snprintf(numbered, sizeof numbered, "%d. %s", diag->messages[i].number,
+                         diag->messages[i].text);
+            else
+                snprintf(numbered, sizeof numbered, "%d.", diag->messages[i].number);
+            msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, numbered, w, 24.0);
+        } else {
+            msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, diag->messages[i].text, w, 24.0);
+        }
         if (!msg) continue;
         diagram_set_alt(msg, label);
         msg->x = x;

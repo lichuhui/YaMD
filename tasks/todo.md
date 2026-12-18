@@ -3230,3 +3230,19 @@ sanitizer + 两个 bench 任务）：
 - **嵌套激活用深度栈**：`active_start[actor*8+depth]` + `active_depth` 支持嵌套，弹栈时记录 level 并按 `level*8` 偏移激活条；TC-LAY-005 断言内外层 x/y/h。
 - **曲线测试要测形状而非仅计数**：曲线与直线像素数接近，TC-IO-007 增加最右边缘外扩 >10px（曲线右弓）与精确下限 235；PDF/SVG 用 `c S Q`/`<path Q>` 计数与精确 `<text x=... y=...>` 坐标，才能捕获控制点/标签位置/箭头翼变异。
 - **竖边标签偏移收紧**：原 `lx+64` 会让标签超出 120 宽画布被 SVG viewBox 裁剪，改为中心 `lx+20`（盒左 `lx-40`），既避免裁剪又让曲线中点坐标可精确断言。
+
+
+## 第一百二十五轮：PDF 跨页曲线裁剪、动态激活嵌套、时序图编号与 JPEG 图片导出（TC-LAY-005，TC-IO-004/007/016/018/020/021/022，TC-PREF-001）
+
+- [x] 1. `service/pdf.c`：`pdf_emit_curve_item` 按页边界求根（导数临界点+二分）并用 de Casteljau 分段逐页输出曲线；Symbol 映射补 `Ω/⋅/⟨⟩/〈〉` 6 项。
+- [x] 2. `core/diag.c`：激活条改为每参与者动态链表栈（取消 8 层上限）；新增 `autonumber`/`autonumber off`，消息编号写入 dump 与布局标签。
+- [x] 3. `service/image_jpeg`、`service/image_export`、`service/io`、`service/settings`、`shell/shell`、`shell/app`：新增 JPEG 图片导出、格式 API、对话框 PNG/JPEG 选择、JPEG 选择器与 `.jpg` 默认路径、配置键与 Front Matter。
+- [x] 4. 测试：TC-LAY-005 207、TC-IO-004 77、TC-IO-007 218、TC-IO-016 317、TC-IO-018 146、TC-IO-020 127、TC-IO-021 113、TC-IO-022 58、TC-PREF-001 219；`mutate103.py` 38 条全捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 307 例 / 24830 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十五轮）
+
+- **跨页曲线裁剪按 y 边界分段**：先把 y(t)-boundary 展开为三次多项式，用导数临界点切分单调区间后二分求根；根数组按跨越页数动态分配（避免固定上限）。每个参数段用 de Casteljau 在 ta/tb 两次切分，段中点 y 决定所在页，控制点与端点减去该页 break 得到局部坐标。测试用 26 节点高流程图断言 3 页各 1 条 `c S Q` 与三段精确坐标，能同时抓住不裁剪、漏根、分段参数错、页归属错与页基坐标错。
+- **激活栈动态化与编号**：`diag_active` 链表栈天然支持任意嵌套层级，同时保留 LIFO 的层级/区间语义；`autonumber` 在解析期给消息记录 `number`，布局只在消息文本前加前缀，屏幕/PDF/SVG 渲染器无需改动即可一致显示；PDF 测试因测试字体无数字/点号，数字走 Helvetica 分段，断言 `1.`/`2.` 而非整串。
+- **JPEG 复用已有 TurboJPEG**：项目已为解码链接 libjpeg-turbo，编码直接用 `tjCompress2`（RGBA、4:2:0、质量 1–100），避免自研有损编码器；图片导出格式贯穿选项/配置/Front Matter/对话框/保存选择器/worker，默认路径与选择器扩展名由 `app_export_extension` 统一决定。测试用低/高质量文件大小差异与解码尺寸/背景容差覆盖真实有损质量。
+- **Symbol 测试字符要选对码点**：`Ω`(U+03A9) 与 `Ω`(U+2126) 外观相同但映射表项不同；变异 `sym_ohm` 首轮 green 暴露测试用了希腊 Omega，改为 U+2126 后才由断言捕获。

@@ -1285,6 +1285,205 @@ static int pdf_emit_curve_cmd(yamd_md_buf *b, double x0, double top0, double c1x
                       page_h - c1top, c2x, page_h - c2top, x1, page_h - top1);
 }
 
+/* ---- Curve splitting across page breaks -------------------------------- */
+
+typedef struct pdf_pt {
+    double x, y;
+} pdf_pt;
+
+static double pdf_cubic_y(double y0, double y1, double y2, double y3, double t) {
+    double u = 1.0 - t;
+    return u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3;
+}
+
+static void pdf_cubic_split(const pdf_pt p[4], double t, pdf_pt left[4], pdf_pt right[4]) {
+    pdf_pt a[3], b[2], c;
+    int i;
+    for (i = 0; i < 3; i++) {
+        a[i].x = p[i].x + (p[i + 1].x - p[i].x) * t;
+        a[i].y = p[i].y + (p[i + 1].y - p[i].y) * t;
+    }
+    for (i = 0; i < 2; i++) {
+        b[i].x = a[i].x + (a[i + 1].x - a[i].x) * t;
+        b[i].y = a[i].y + (a[i + 1].y - a[i].y) * t;
+    }
+    c.x = b[0].x + (b[1].x - b[0].x) * t;
+    c.y = b[0].y + (b[1].y - b[0].y) * t;
+    left[0] = p[0];
+    left[1] = a[0];
+    left[2] = b[0];
+    left[3] = c;
+    right[0] = c;
+    right[1] = b[1];
+    right[2] = a[2];
+    right[3] = p[3];
+}
+
+static double pdf_poly_eval(double a, double b, double c, double d, double t) {
+    return ((a * t + b) * t + c) * t + d;
+}
+
+static void pdf_root_add(double *roots, int *count, int cap, double t) {
+    int i;
+    if (t <= 1e-7 || t >= 1.0 - 1e-7) return;
+    for (i = 0; i < *count; i++) {
+        if (fabs(roots[i] - t) < 1e-6) return;
+    }
+    if (*count < cap) roots[(*count)++] = t;
+}
+
+/* Parameters t in (0,1) where the cubic's y crosses `target`. The cubic is
+ * split at its derivative roots first so each interval is monotonic; roots
+ * are then found by bisection. */
+static int pdf_curve_roots_y(double y0, double y1, double y2, double y3, double target,
+                             double *roots, int cap) {
+    double a = y3 - 3.0 * y2 + 3.0 * y1 - y0;
+    double b = 3.0 * y0 - 6.0 * y1 + 3.0 * y2;
+    double c = 3.0 * (y1 - y0);
+    double d = y0;
+    double crit[2], pts[4];
+    int ncrit = 0, npts = 0, i, count = 0;
+    double da = 3.0 * a, db = 2.0 * b, dc = c;
+    if (fabs(da) < 1e-12) {
+        if (fabs(db) > 1e-12) {
+            double t = -dc / db;
+            if (t > 1e-7 && t < 1.0 - 1e-7) crit[ncrit++] = t;
+        }
+    } else {
+        double disc = db * db - 4.0 * da * dc;
+        if (disc >= 0.0) {
+            double sq = sqrt(disc);
+            double t1 = (-db - sq) / (2.0 * da);
+            double t2 = (-db + sq) / (2.0 * da);
+            if (t2 < t1) {
+                double tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > 1e-7 && t1 < 1.0 - 1e-7) crit[ncrit++] = t1;
+            if (t2 > 1e-7 && t2 < 1.0 - 1e-7 && (ncrit == 0 || t2 > crit[0] + 1e-7))
+                crit[ncrit++] = t2;
+        }
+    }
+    pts[npts++] = 0.0;
+    for (i = 0; i < ncrit; i++) pts[npts++] = crit[i];
+    pts[npts++] = 1.0;
+    for (i = 0; i + 1 < npts; i++) {
+        double u = pts[i], v = pts[i + 1];
+        double fu = pdf_poly_eval(a, b, c, d, u) - target;
+        double fv = pdf_poly_eval(a, b, c, d, v) - target;
+        if (fabs(fu) < 1e-9) pdf_root_add(roots, &count, cap, u);
+        if (fabs(fv) < 1e-9) pdf_root_add(roots, &count, cap, v);
+        if (fu * fv < 0.0) {
+            double lo = u, hi = v;
+            int k;
+            for (k = 0; k < 64; k++) {
+                double mid = (lo + hi) * 0.5;
+                double fm = pdf_poly_eval(a, b, c, d, mid) - target;
+                if ((fu < 0.0) == (fm < 0.0)) {
+                    lo = mid;
+                    fu = fm;
+                } else {
+                    hi = mid;
+                }
+            }
+            pdf_root_add(roots, &count, cap, (lo + hi) * 0.5);
+        }
+    }
+    return count;
+}
+
+static int pdf_emit_curve_on_page(pdf_ctx *ctx, const pdf_item *it, int page,
+                                  const pdf_pt p[4]) {
+    double base = ctx->breaks[page];
+    return pdf_emit_curve_cmd(&ctx->pages[page].content, ctx->content_left + p[0].x,
+                              ctx->content_top + (p[0].y - base),
+                              ctx->content_left + p[1].x,
+                              ctx->content_top + (p[1].y - base),
+                              ctx->content_left + p[2].x,
+                              ctx->content_top + (p[2].y - base),
+                              ctx->content_left + p[3].x,
+                              ctx->content_top + (p[3].y - base), it->thick, it->color,
+                              ctx->page_h);
+}
+
+/* Emits one cubic curve item. When the curve fits on its starting page the
+ * original control points are written unchanged; otherwise it is split at
+ * every page boundary crossing and each piece is placed on its own page. */
+static int pdf_emit_curve_item(pdf_ctx *ctx, const pdf_item *it) {
+    pdf_pt orig[4];
+    double miny, maxy, *roots = NULL;
+    int nroots = 0, cap, k, first, last;
+    orig[0].x = it->x;
+    orig[0].y = it->y;
+    orig[1].x = it->c1x;
+    orig[1].y = it->c1y;
+    orig[2].x = it->c2x;
+    orig[2].y = it->c2y;
+    orig[3].x = it->x2;
+    orig[3].y = it->y2;
+    miny = maxy = orig[0].y;
+    for (k = 1; k < 4; k++) {
+        if (orig[k].y < miny) miny = orig[k].y;
+        if (orig[k].y > maxy) maxy = orig[k].y;
+    }
+    first = pdf_page_for(ctx, it->y);
+    {
+        double start = ctx->breaks[first];
+        double end = first + 1 < ctx->page_count ? ctx->breaks[first + 1] : 1e30;
+        if (miny >= start - 1e-9 && maxy < end - 1e-9)
+            return pdf_emit_curve_on_page(ctx, it, first, orig);
+    }
+    last = pdf_page_for(ctx, maxy);
+    if (last < first) last = first;
+    cap = 3 * (last - first + 2);
+    roots = (double *)malloc((size_t)cap * sizeof *roots);
+    if (!roots) return 0;
+    for (k = first + 1; k <= last && k < ctx->page_count; k++) {
+        double target = ctx->breaks[k];
+        if (target <= miny + 1e-9 || target >= maxy - 1e-9) continue;
+        nroots += pdf_curve_roots_y(orig[0].y, orig[1].y, orig[2].y, orig[3].y, target,
+                                    roots + nroots, cap - nroots);
+    }
+    for (k = 1; k < nroots; k++) {
+        double v = roots[k];
+        int j = k - 1;
+        while (j >= 0 && roots[j] > v) {
+            roots[j + 1] = roots[j];
+            j--;
+        }
+        roots[j + 1] = v;
+    }
+    {
+        double ta = 0.0;
+        for (k = 0; k <= nroots; k++) {
+            double tb = k < nroots ? roots[k] : 1.0;
+            double mid;
+            pdf_pt left[4], right[4], sub[4], drop[4];
+            if (tb > ta + 1e-9) {
+                int page;
+                mid = pdf_cubic_y(orig[0].y, orig[1].y, orig[2].y, orig[3].y,
+                                  (ta + tb) * 0.5);
+                page = pdf_page_for(ctx, mid);
+                pdf_cubic_split(orig, tb, left, right);
+                if (ta > 1e-9) {
+                    pdf_cubic_split(left, ta / tb, drop, sub);
+                } else {
+                    int m;
+                    for (m = 0; m < 4; m++) sub[m] = left[m];
+                }
+                if (!pdf_emit_curve_on_page(ctx, it, page, sub)) {
+                    free(roots);
+                    return 0;
+                }
+            }
+            ta = tb;
+        }
+    }
+    free(roots);
+    return 1;
+}
+
 static void pdf_put_hex4(yamd_md_buf *b, unsigned v) {
     static const char *hex = "0123456789ABCDEF";
     char out[4];
@@ -1450,6 +1649,8 @@ static int pdf_symbol_code(uint32_t cp, unsigned char *out) {
         {0x2234, 0x5C}, {0x2200, 0x22}, {0x2203, 0x24}, {0x2205, 0xC6}, {0x00AC, 0xD8},
         {0x2227, 0xD9}, {0x2228, 0xDA}, {0x2032, 0xA2}, {0x2033, 0xB2}, {0x00B0, 0xB0},
         {0x22A5, 0x5E}, {0x2295, 0xC5}, {0x2297, 0xC4},
+        {0x2126, 0x57}, {0x22C5, 0xD7}, {0x27E8, 0xE1}, {0x27E9, 0xF1},
+        {0x2329, 0xE1}, {0x232A, 0xF1},
     };
     size_t i;
     for (i = 0; i < sizeof k_map / sizeof k_map[0]; i++) {
@@ -1680,17 +1881,7 @@ static int pdf_emit_items(pdf_ctx *ctx) {
                     return 0;
             }
         } else if (it->kind == PDF_ITEM_CURVE) {
-            p = pdf_page_for(ctx, it->y);
-            if (!pdf_emit_curve_cmd(&ctx->pages[p].content, ctx->content_left + it->x,
-                                    ctx->content_top + (it->y - ctx->breaks[p]),
-                                    ctx->content_left + it->c1x,
-                                    ctx->content_top + (it->c1y - ctx->breaks[p]),
-                                    ctx->content_left + it->c2x,
-                                    ctx->content_top + (it->c2y - ctx->breaks[p]),
-                                    ctx->content_left + it->x2,
-                                    ctx->content_top + (it->y2 - ctx->breaks[p]), it->thick,
-                                    it->color, ctx->page_h))
-                return 0;
+            if (!pdf_emit_curve_item(ctx, it)) return 0;
         }
     }
     return pdf_emit_annotations(ctx);

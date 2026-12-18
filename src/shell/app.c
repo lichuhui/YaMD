@@ -50,7 +50,9 @@ static int app_export_start(yamd_app *app, const char *path, const yamd_export_o
                             int remember);
 static void app_export_effective(yamd_app *app, const yamd_export_options *base,
                                  yamd_export_options *out);
-static int app_export_default_path(yamd_app *app, int format, char *out, size_t cap);
+static int app_export_default_path(yamd_app *app, const yamd_export_options *o, char *out,
+                                   size_t cap);
+static const char *app_export_extension(const yamd_export_options *o);
 static int app_path_exists(const char *path);
 static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const char *root,
                               const char *folder, int upload_preset,
@@ -2494,6 +2496,7 @@ static void app_export_work(void *user) {
         io.width = job->opts.image_width;
         io.font_size = job->opts.image_font_size;
         io.quality = job->opts.image_quality;
+        io.format = job->opts.image_format;
         io.dark = job->dark;
         io.strict = job->opts.strict ? 1 : 0;
         io.base_dir = job->base_dir[0] ? job->base_dir : NULL;
@@ -2686,6 +2689,11 @@ static int app_export_validate(yamd_app *app, const yamd_export_options *o) {
     }
     if (o->theme[0] && !yamd_settings_clean_theme_name(o->theme, cleaned, sizeof cleaned)) {
         snprintf(app->message, sizeof app->message, "Invalid export theme name");
+        return 0;
+    }
+    if (o->format == YAMD_EXPORT_IMAGE && o->image_format != YAMD_IMAGE_FORMAT_PNG &&
+        o->image_format != YAMD_IMAGE_FORMAT_JPEG) {
+        snprintf(app->message, sizeof app->message, "Invalid image format");
         return 0;
     }
     return 1;
@@ -4110,7 +4118,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
             if (app_export_validate(app, &app->shell.export_work)) {
                 char path[1200];
-                if (app_export_default_path(app, app->shell.export_work.format, path,
+                if (app_export_default_path(app, &app->shell.export_work, path,
                                             sizeof path) &&
                     !app_path_exists(path)) {
                     (void)app_export_start(app, path, &app->shell.export_work, 0);
@@ -4399,7 +4407,14 @@ static int app_path_exists(const char *path) {
 /* Default output path for Export with last settings: <export_dir or document
  * folder>/<base>.<ext>. Returns 0 when the document has no folder and no
  * export folder is configured (the caller then opens the save picker). */
-static int app_export_default_path(yamd_app *app, int format, char *out, size_t cap) {
+static const char *app_export_extension(const yamd_export_options *o) {
+    if (!o) return NULL;
+    if (o->format == YAMD_EXPORT_IMAGE) return yamd_image_format_extension(o->image_format);
+    return yamd_export_format_extension(o->format);
+}
+
+static int app_export_default_path(yamd_app *app, const yamd_export_options *o, char *out,
+                                   size_t cap) {
     char dir[1024], name[256];
     const char *base, *ext, *d = NULL;
     char *dot;
@@ -4407,7 +4422,7 @@ static int app_export_default_path(yamd_app *app, int format, char *out, size_t 
 
     if (!out || cap == 0) return 0;
     out[0] = '\0';
-    ext = yamd_export_format_extension(format);
+    ext = app_export_extension(o);
     if (!ext) return 0;
     if (app->settings.export_dir[0]) {
         d = app->settings.export_dir;
@@ -4498,7 +4513,7 @@ static int app_open_export_picker(yamd_app *app) {
     snprintf(name, sizeof name, "%s", base);
     dot = strrchr(name, '.');
     if (dot && dot != name) *dot = '\0';
-    ext = yamd_export_format_extension(format);
+    ext = app_export_extension(&app->shell.export_work);
     if (!ext || strlen(name) + 1 + strlen(ext) + 1 > sizeof name) return 0;
     strncat(name, ".", sizeof name - strlen(name) - 1);
     strncat(name, ext, sizeof name - strlen(name) - 1);

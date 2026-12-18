@@ -814,6 +814,13 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (value >= YAMD_IMAGE_EXPORT_QUALITY_MIN &&
                 value <= YAMD_IMAGE_EXPORT_QUALITY_MAX)
                 parsed.export_opts.image_quality = value;
+        } else if (strcmp(key, "export_image_format") == 0) {
+            char raw[32];
+            size_t raw_len = 0;
+            int format;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            format = yamd_image_format_from_name(raw);
+            if (format >= 0) parsed.export_opts.image_format = format;
         } else if (strcmp(key, "export_pdf_paper") == 0) {
             char raw[4096];
             size_t raw_len = 0;
@@ -1142,6 +1149,12 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok)
         ok = fprintf(f, "  \"export_image_quality\": %d,\n",
                      settings->export_opts.image_quality) > 0;
+    if (ok) {
+        int format = settings->export_opts.image_format;
+        const char *name = yamd_image_format_name(format);
+        if (!name) name = "png";
+        ok = fprintf(f, "  \"export_image_format\": \"%s\",\n", name) > 0;
+    }
     if (ok)
         ok = fputs(settings->export_opts.pdf_page_break_h1
                        ? "  \"export_pdf_page_break_h1\": true,\n"

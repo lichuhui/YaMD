@@ -15,6 +15,7 @@
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_export.h"
+#include "service/image_jpeg.h"
 #include "service/image_manage.h"
 #include "service/io.h"
 #include "service/pdf.h"
@@ -471,6 +472,50 @@ static int io_pdf_count(const io_pdf *pdf, const char *needle) {
     if (!pdf || !needle || n == 0) return 0;
     while (at + n <= pdf->len) {
         size_t hit = io_mem_find(pdf->data, pdf->len, needle, at);
+        if (hit == (size_t)-1) break;
+        count++;
+        at = hit + n;
+    }
+    return count;
+}
+
+/* Content stream of one page, borrowed from `pdf`. */
+static int io_pdf_page_content(const io_pdf *pdf, int page_index, const char **out,
+                               size_t *out_len) {
+    int ids[64];
+    int pages = io_pdf_page_ids(pdf, ids, 64);
+    char *dict;
+    int content = 0;
+    const unsigned char *cp;
+    size_t clen = 0, st;
+    if (!pdf || !out || !out_len || page_index < 0 || page_index >= pages) return 0;
+    dict = io_pdf_obj_str(pdf, ids[page_index]);
+    if (!dict) return 0;
+    {
+        char *q = strstr(dict, "/Contents ");
+        if (q) content = (int)strtol(q + 10, NULL, 10);
+    }
+    free(dict);
+    if (!content) return 0;
+    cp = io_pdf_obj(pdf, content, &clen);
+    if (!cp) return 0;
+    st = io_mem_find(cp, clen, "\nstream\n", 0);
+    if (st == (size_t)-1) return 0;
+    st += 8;
+    *out = (const char *)(cp + st);
+    *out_len = clen - st;
+    return 1;
+}
+
+static int io_pdf_page_count_str(const io_pdf *pdf, int page_index, const char *needle) {
+    const char *p = NULL;
+    size_t len = 0, at = 0, n;
+    int count = 0;
+    if (!needle || !io_pdf_page_content(pdf, page_index, &p, &len)) return 0;
+    n = strlen(needle);
+    if (n == 0) return 0;
+    while (at + n <= len) {
+        size_t hit = io_mem_find((const unsigned char *)p, len, needle, at);
         if (hit == (size_t)-1) break;
         count++;
         at = hit + n;
@@ -1606,6 +1651,7 @@ static void case_export_dialog(void) {
         YAMD_CHECK_INT(o.image_width, 640);
         YAMD_CHECK_INT(o.image_font_size, 16);
         YAMD_CHECK_INT(o.image_quality, 90);
+        YAMD_CHECK_INT(o.image_format, YAMD_IMAGE_FORMAT_PNG);
         yamd_export_options_defaults(NULL);
         YAMD_CHECK_INT(YAMD_EXPORT_FORMAT_COUNT, 9);
         YAMD_CHECK_STR(yamd_export_format_name(YAMD_EXPORT_HTML), "html");
@@ -2666,21 +2712,25 @@ static void case_export_front_matter(void) {
                 "yamd-export-image-width: 320\n"
                 "yamd-export-image-font-size: 14\n"
                 "yamd-export-image-quality: 40\n"
+                "yamd-export-image-format: jpeg\n"
                 "---\n";
             static const char pib[] =
                 "---\n"
                 "yamd-export-image-width: 10\n"
                 "yamd-export-image-font-size: 999\n"
                 "yamd-export-image-quality: 0\n"
+                "yamd-export-image-format: bogus\n"
                 "---\n";
-            YAMD_CHECK_INT(yamd_export_apply_front_matter(pi, strlen(pi), &o), 3);
+            YAMD_CHECK_INT(yamd_export_apply_front_matter(pi, strlen(pi), &o), 4);
             YAMD_CHECK_INT(o.image_width, 320);
             YAMD_CHECK_INT(o.image_font_size, 14);
             YAMD_CHECK_INT(o.image_quality, 40);
+            YAMD_CHECK_INT(o.image_format, YAMD_IMAGE_FORMAT_JPEG);
             YAMD_CHECK_INT(yamd_export_apply_front_matter(pib, strlen(pib), &o), 0);
             YAMD_CHECK_INT(o.image_width, 320);
             YAMD_CHECK_INT(o.image_font_size, 14);
             YAMD_CHECK_INT(o.image_quality, 40);
+            YAMD_CHECK_INT(o.image_format, YAMD_IMAGE_FORMAT_JPEG);
         }
         {
             static const char fe[] = "---\nyamd-export-format: html\n---\n";
@@ -3335,6 +3385,7 @@ static void case_pdf_text(void) {
         static const char *const k_sym = "α + β → ∑\n";
         static const char *const k_ops = "≤ ≥ ≠ ∞\n";
         static const char *const k_more = "ϑ ⇑ −\n";
+        static const char *const k_angles = "⟨⟩⋅Ω〈〉\n";
         static const char *const k_unknown = "中\n";
         yamd_pdf_options o;
         yamd_pdf_options_init(&o);
@@ -3384,6 +3435,22 @@ static void case_pdf_text(void) {
             YAMD_CHECK(strchr(text, 'J') != NULL);
             YAMD_CHECK(strstr(text, "\xDD") != NULL);
             YAMD_CHECK(strchr(text, '-') != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_angles, strlen(k_angles), &o, NULL, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Symbol"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK_INT(io_count_substr(text, "\xE1"), 2);
+            YAMD_CHECK_INT(io_count_substr(text, "\xF1"), 2);
+            YAMD_CHECK(strstr(text, "\xD7") != NULL);
+            YAMD_CHECK(strchr(text, 'W') != NULL);
             io_pdf_free(&pdf);
         }
         free(out);
@@ -4806,6 +4873,73 @@ static void case_image_export(void) {
         }
     }
 
+    /* JPEG export: same layout/pixels through a lossy baseline encoder, with
+     * quality controlling size; format helpers and invalid-format rejection. */
+    {
+        yamd_image_export_options jo;
+        unsigned char *jlow = NULL, *jhigh = NULL;
+        size_t llen = 0, hlen = 0;
+        yamd_image *jimg;
+        yamd_theme light;
+        yamd_rgba page;
+        static const unsigned char k_px[4] = {1, 2, 3, 255};
+        yamd_image_export_options_init(&jo);
+        YAMD_CHECK_INT(jo.format, YAMD_IMAGE_FORMAT_PNG);
+        YAMD_CHECK_STR(yamd_image_format_name(YAMD_IMAGE_FORMAT_PNG), "png");
+        YAMD_CHECK_STR(yamd_image_format_extension(YAMD_IMAGE_FORMAT_PNG), "png");
+        YAMD_CHECK_STR(yamd_image_format_name(YAMD_IMAGE_FORMAT_JPEG), "jpeg");
+        YAMD_CHECK_STR(yamd_image_format_extension(YAMD_IMAGE_FORMAT_JPEG), "jpg");
+        YAMD_CHECK_INT(yamd_image_format_from_name("JPEG"), YAMD_IMAGE_FORMAT_JPEG);
+        YAMD_CHECK_INT(yamd_image_format_from_name("jpg"), YAMD_IMAGE_FORMAT_JPEG);
+        YAMD_CHECK_INT(yamd_image_format_from_name("png"), YAMD_IMAGE_FORMAT_PNG);
+        YAMD_CHECK_INT(yamd_image_format_from_name("bogus"), -1);
+        YAMD_CHECK_INT(yamd_image_format_from_name(NULL), -1);
+        YAMD_CHECK(yamd_image_format_name(7) == NULL);
+        YAMD_CHECK(yamd_image_format_extension(-1) == NULL);
+        jo.format = 7;
+        YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &jo, chain, NULL, NULL, NULL,
+                                         &out, &out_len, err, sizeof err),
+                       0);
+        YAMD_CHECK_STR(err, "invalid image format");
+        YAMD_CHECK(out == NULL);
+        jo.format = YAMD_IMAGE_FORMAT_JPEG;
+        jo.quality = 20;
+        YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &jo, chain, NULL, NULL, NULL,
+                                         &jlow, &llen, err, sizeof err),
+                       1);
+        YAMD_CHECK(jlow != NULL && llen > 100);
+        if (jlow) {
+            YAMD_CHECK_INT((unsigned char)jlow[0], 0xFF);
+            YAMD_CHECK_INT((unsigned char)jlow[1], 0xD8);
+            YAMD_CHECK_INT((unsigned char)jlow[llen - 2], 0xFF);
+            YAMD_CHECK_INT((unsigned char)jlow[llen - 1], 0xD9);
+        }
+        jimg = jlow ? yamd_jpeg_decode(jlow, llen) : NULL;
+        YAMD_CHECK(jimg != NULL);
+        if (jimg) {
+            yamd_theme_init(&light, YAMD_THEME_LIGHT);
+            page = yamd_theme_color(&light, YAMD_THEME_BACKGROUND);
+            YAMD_CHECK_INT((int)jimg->width, 640);
+            YAMD_CHECK_INT((int)jimg->height, default_h);
+            YAMD_CHECK(abs((int)yamd_image_at(jimg, 0, 0, 0) - (int)page.r) <= 12);
+            YAMD_CHECK(abs((int)yamd_image_at(jimg, 0, 0, 1) - (int)page.g) <= 12);
+            YAMD_CHECK(abs((int)yamd_image_at(jimg, 0, 0, 2) - (int)page.b) <= 12);
+            yamd_image_free(jimg);
+        }
+        jo.quality = 95;
+        YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &jo, chain, NULL, NULL, NULL,
+                                         &jhigh, &hlen, err, sizeof err),
+                       1);
+        YAMD_CHECK(jhigh != NULL && hlen > llen);
+        YAMD_CHECK_INT(yamd_jpeg_encode(NULL, 1, 1, 90, &out, &out_len), -1);
+        YAMD_CHECK_INT(yamd_jpeg_encode(k_px, 0, 1, 90, &out, &out_len), -1);
+        YAMD_CHECK_INT(yamd_jpeg_encode(k_px, 1, 1, 0, &out, &out_len), -1);
+        YAMD_CHECK_INT(yamd_jpeg_encode(k_px, 1, 1, 101, &out, &out_len), -1);
+        YAMD_CHECK_INT(yamd_jpeg_encode(k_px, 1, 1, 90, NULL, &out_len), -1);
+        free(jlow);
+        free(jhigh);
+    }
+
     /* Cancellation is polled at every stage; the file path is atomic. */
     {
         int calls = 0;
@@ -4897,6 +5031,7 @@ static void io_export_number(yamd_app *app, yamd_ui *ui, const char *id_str, con
 static void case_export_image_dialog(void) {
     char dir[1024], docs[1100], note[1200], cfg[1100], themes[1100], css[1200], out_png[1300];
     char direct[1300], fm_png[1300], big_png[1300], pic_path[1200];
+    char out_jpg[1300], direct_jpg[1300];
     static const char *const k_note =
         "# Image Title\n\nABC\n\n![A](pic.png)\n\n$$\nA^B + \\frac{A}{B}\n$$\n\n"
         "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n\n```\nABC ABC\n```\n";
@@ -4932,6 +5067,8 @@ static void case_export_image_dialog(void) {
     snprintf(direct, sizeof direct, "%s/note.png", docs);
     snprintf(fm_png, sizeof fm_png, "%s/fm.png", docs);
     snprintf(big_png, sizeof big_png, "%s/big.png", docs);
+    snprintf(out_jpg, sizeof out_jpg, "%s/out.jpg", docs);
+    snprintf(direct_jpg, sizeof direct_jpg, "%s/note.jpg", docs);
     snprintf(pic_path, sizeof pic_path, "%s/pic.png", docs);
     YAMD_CHECK_INT(io_mkdir_one(docs), 0);
     YAMD_CHECK_INT(io_mkdir_one(themes), 0);
@@ -4970,10 +5107,12 @@ static void case_export_image_dialog(void) {
     YAMD_CHECK(io_export_click(&app, ui, "Image"));
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_IMAGE);
+    YAMD_CHECK(io_export_rect(ui, "export-image-format", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "export-image-width", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "export-image-font-size", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "export-image-quality", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "export-theme", 0).w > 0.0f);
+    YAMD_CHECK_INT(app.shell.export_work.image_format, YAMD_IMAGE_FORMAT_PNG);
     YAMD_CHECK_INT(app.shell.export_work.image_width, 640);
     YAMD_CHECK_INT(app.shell.export_work.image_font_size, 16);
     YAMD_CHECK_INT(app.shell.export_work.image_quality, 90);
@@ -5059,12 +5198,14 @@ static void case_export_image_dialog(void) {
     YAMD_CHECK_INT(app.settings.export_opts.image_width, 320);
     YAMD_CHECK_INT(app.settings.export_opts.image_font_size, 14);
     YAMD_CHECK_INT(app.settings.export_opts.image_quality, 40);
+    YAMD_CHECK_INT(app.settings.export_opts.image_format, YAMD_IMAGE_FORMAT_PNG);
     YAMD_CHECK_STR(app.settings.export_opts.theme, "custom");
     YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
     YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_IMAGE);
     YAMD_CHECK_INT(loaded.export_opts.image_width, 320);
     YAMD_CHECK_INT(loaded.export_opts.image_font_size, 14);
     YAMD_CHECK_INT(loaded.export_opts.image_quality, 40);
+    YAMD_CHECK_INT(loaded.export_opts.image_format, YAMD_IMAGE_FORMAT_PNG);
     YAMD_CHECK_STR(loaded.export_opts.theme, "custom");
 
     /* Export with last settings writes the sibling note.png directly. */
@@ -5154,7 +5295,68 @@ static void case_export_image_dialog(void) {
     YAMD_CHECK_INT(app.settings.export_opts.image_width, 480);
     YAMD_CHECK_INT(app.settings.export_opts.image_font_size, 12);
     YAMD_CHECK_INT(app.settings.export_opts.image_quality, 30);
+    YAMD_CHECK_INT(app.settings.export_opts.image_format, YAMD_IMAGE_FORMAT_PNG);
     YAMD_CHECK_INT(app.settings.export_opts.strict, 1);
+
+    /* Switch the dialog format select to JPEG: the picker title/filter and
+     * default extension follow the format, the bytes are baseline JPEG, and
+     * the remembered format reaches config.jsonc and direct export. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    {
+        cui_rect fr = io_export_rect(ui, "export-image-format", 0);
+        YAMD_CHECK(fr.w > 0.0f && fr.h > 0.0f);
+        io_click_at(&app, ui, fr.x + fr.w * 0.5f, fr.y + fr.h * 0.5f);
+        io_key(ui, CUI_KEY_DOWN);
+        io_frame_n(&app, ui, 2);
+        io_key(ui, CUI_KEY_ENTER);
+        io_frame_n(&app, ui, 2);
+    }
+    YAMD_CHECK_INT(app.shell.export_work.image_format, YAMD_IMAGE_FORMAT_JPEG);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export JPEG", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.jpg");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export JPEG", "out.jpg"));
+    YAMD_CHECK_STR(app.message, "Exported out.jpg");
+    disk = io_read_bytes(out_jpg, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(disk_len > 100);
+        YAMD_CHECK_INT((unsigned char)disk[0], 0xFF);
+        YAMD_CHECK_INT((unsigned char)disk[1], 0xD8);
+        img = yamd_jpeg_decode((const unsigned char *)disk, disk_len);
+        YAMD_CHECK(img != NULL);
+        if (img) {
+            YAMD_CHECK_INT((int)img->width, 480);
+            YAMD_CHECK(img->height > 0);
+            yamd_image_free(img);
+        }
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.image_format, YAMD_IMAGE_FORMAT_JPEG);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.image_format, YAMD_IMAGE_FORMAT_JPEG);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.jpg");
+    disk = io_read_bytes(direct_jpg, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        img = yamd_jpeg_decode((const unsigned char *)disk, disk_len);
+        YAMD_CHECK(img != NULL);
+        if (img) {
+            YAMD_CHECK_INT((int)img->width, 480);
+            yamd_image_free(img);
+        }
+        free(disk);
+    }
 
     app.doc.modified = 0;
     yamd_app_free(&app);
@@ -5439,6 +5641,78 @@ static void case_pdf_math_diagrams(void) {
     out = NULL;
     out_len = 0;
 
+    /* A tall flow chart's skip-layer curve crosses page breaks and is split
+     * into one clipped segment per page instead of being drawn on page 0. */
+    {
+        char *doc = (char *)malloc(26 * 24 + 128);
+        size_t at = 0;
+        int k, pages;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            memcpy(doc + at, "```mermaid\ngraph TD\n", 20);
+            at += 20;
+            for (k = 0; k < 25; k++)
+                at += (size_t)snprintf(doc + at, 26 * 24 + 128 - at, "N%d --> N%d\n", k, k + 1);
+            at += (size_t)snprintf(doc + at, 26 * 24 + 128 - at, "N0 --> N25\n```\n");
+            out = NULL;
+            out_len = 0;
+            YAMD_CHECK_INT(yamd_export_pdf(doc, at, NULL, chain, NULL, NULL, NULL, &out,
+                                           &out_len, err, sizeof err),
+                           1);
+            YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+            if (pdf.data) {
+                pages = io_pdf_page_count(&pdf);
+                YAMD_CHECK(pages >= 3);
+                YAMD_CHECK_INT(io_pdf_count(&pdf, " c S Q"), 3);
+                for (k = 0; k < pages; k++)
+                    YAMD_CHECK_INT(io_pdf_page_count_str(&pdf, k, " c S Q"), 1);
+                /* Each piece starts/ends on its page boundary and keeps the
+                 * original curve endpoints on the first and last page. */
+                YAMD_CHECK(io_pdf_has(&pdf, "290.76 772.51 m 305.71 534.01 313.67 295.51 "
+                                            "314.66 57.00 c S Q"));
+                YAMD_CHECK(io_pdf_has(&pdf, "314.66 784.89 m 315.67 542.26 309.45 299.63 "
+                                            "296.02 57.00 c S Q"));
+                YAMD_CHECK(io_pdf_has(&pdf, "296.02 784.89 m 294.38 755.19 292.63 725.49 "
+                                            "290.76 695.79 c S Q"));
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "N0") != NULL);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, pages - 1, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "N25") != NULL);
+                io_pdf_free(&pdf);
+            }
+            free(out);
+            free(doc);
+        }
+    }
+    out = NULL;
+    out_len = 0;
+
+    /* Autonumber prefixes each message label with its running number. */
+    {
+        static const char *const k_num =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "autonumber\nA->>B: ABCD\nA->>B: ABCD\nautonumber off\nA->>B: ABCD\n```\n";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_num, strlen(k_num), NULL, chain, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            /* Digits fall back to Helvetica (the test face has only letters),
+             * so the Tj stream splits the number from the embedded label. */
+            YAMD_CHECK(strstr(text, "1.") != NULL);
+            YAMD_CHECK(strstr(text, "2.") != NULL);
+            YAMD_CHECK(strstr(text, "3.") == NULL);
+            YAMD_CHECK(strstr(text, "ABCD") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    out = NULL;
+    out_len = 0;
+
     /* Dark theme reaches formula rules and diagram boxes/strokes. */
     {
         static const char *const k_both =
@@ -5575,6 +5849,28 @@ static void case_html_visual_svg(void) {
             YAMD_CHECK(io_has(cout, "<text x=\"94.00\" y=\"101.60\" font-size=\"12.00\" "
                                    "text-anchor=\"middle\" fill=\"#24292f\">LBL</text>"));
             free(cout);
+        }
+    }
+    /* Autonumbered sequence messages carry the running number in their SVG
+     * label, while `autonumber off` leaves later messages unnumbered. */
+    {
+        static const char *const k_num =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "autonumber\nA->>B: ABCD\nA->>B: ABCD\nautonumber off\nA->>B: ABCD\n```\n";
+        yamd_html_export_options nopts;
+        char *nout = NULL;
+        size_t nlen = 0;
+        yamd_html_export_options_init(&nopts);
+        YAMD_CHECK_INT(yamd_export_html(k_num, strlen(k_num), &nopts, &nout, &nlen, err,
+                                        sizeof err),
+                       1);
+        YAMD_CHECK(nout != NULL);
+        if (nout) {
+            YAMD_CHECK(io_has(nout, ">1. ABCD</text>"));
+            YAMD_CHECK(io_has(nout, ">2. ABCD</text>"));
+            YAMD_CHECK_FALSE(io_has(nout, ">3. ABCD</text>"));
+            YAMD_CHECK(io_has(nout, ">ABCD</text>"));
+            free(nout);
         }
     }
     /* The editor's own HTML renderer (not export) keeps its source-level div

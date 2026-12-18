@@ -2800,8 +2800,17 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                   "Header and footer variables: {title}, {page}, {pages}. Bookmarks follow the "
                   "headings; the PDF embeds the active font and real text.");
     } else if (format == YAMD_EXPORT_IMAGE) {
+        static const char *const k_image_formats[] = { "PNG", "JPEG" };
+        cui_select_opts so;
         cui_number_opts no;
         double v;
+        if (shell->export_work.image_format != YAMD_IMAGE_FORMAT_JPEG)
+            shell->export_work.image_format = YAMD_IMAGE_FORMAT_PNG;
+        memset(&so, 0, sizeof so);
+        so.label = "Format";
+        so.width = CUI_FILL;
+        (void)cui_select_ex(ctx, "export-image-format", k_image_formats, 2,
+                            &shell->export_work.image_format, &so);
         memset(&no, 0, sizeof no);
         no.label = "Width";
         no.step = 10.0;
@@ -2841,8 +2850,8 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         (void)cui_input_ex(ctx, "export-theme", shell->export_work.theme,
                            sizeof shell->export_work.theme, &io);
         cui_muted(ctx,
-                  "The PNG is width pixels wide with a 24 px margin. Quality 1-100 selects PNG "
-                  "compression effort; the pixels stay lossless.");
+                  "The image is width pixels wide with a 24 px margin. PNG quality 1-100 selects "
+                  "compression effort and stays lossless; JPEG quality 1-100 is lossy.");
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -4525,9 +4534,15 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             pfilter = "*.pdf";
             plabel = "PDF";
         } else if (shell->export_work.format == YAMD_EXPORT_IMAGE) {
-            ptitle = "Export Image";
-            pfilter = "*.png";
-            plabel = "PNG";
+            if (shell->export_work.image_format == YAMD_IMAGE_FORMAT_JPEG) {
+                ptitle = "Export JPEG";
+                pfilter = "*.jpg;*.jpeg";
+                plabel = "JPEG";
+            } else {
+                ptitle = "Export Image";
+                pfilter = "*.png";
+                plabel = "PNG";
+            }
         }
         if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
                             sizeof picked, .title = ptitle, .save = true,

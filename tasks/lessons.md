@@ -1046,3 +1046,12 @@ ight]`。
 - **曲线测试需要形状断言**：曲线与直线像素数量接近，仅比像素增量无法区分；TC-IO-007 用最右边缘外扩（曲线右弓 +24px）和精确下限，PDF 断言 ` c S Q` 数量与直线描边数（两直边 3×2 + 曲线两翼 2 = 8），SVG 断言 `<path Q>` 与精确标签坐标 `<text x="94.00" y="101.60">`。
 - **激活嵌套用参与者×深度栈**：`active_start[actor*8+depth]` 压栈、`active_depth` 计数，deactivate 弹栈并生成带 `level` 的区间；布局 x 加 `level*8`。dump 输出 `activation id start end level`。
 - **竖边标签位置会超出画布**：原 `lx+64` 中心在 120 宽画布右外侧，SVG 被 viewBox 裁剪；统一改为中心 `lx+20`（盒左 `lx-40`，宽 120），三渲染器同步修改并更新像素阈值。
+
+
+## 第一百二十五轮：PDF 跨页曲线裁剪、动态激活嵌套、时序图编号与 JPEG 图片导出（TC-LAY-005，TC-IO-004/007/016/018/020/021/022，TC-PREF-001）
+
+- **跨页曲线裁剪按 y 边界分段**：`y(t)-boundary` 展开为三次多项式，先求导数临界点切分单调区间再二分求根；根数组按跨越页数动态分配，避免固定上限。分段用 de Casteljau 在 `tb` 与 `ta/tb` 两次切分，段中点 y 决定页归属，控制点减去该页 `breaks[p]`。测试要断言每页曲线数与精确坐标，否则“切成 3 段但全画在页 0”或“分段参数错”仍会绿。
+- **激活栈动态化**：每参与者 `diag_active` 链表栈替代固定 8 层表，层级在压栈时按栈顶 +1 计算，弹栈生成区间；`yamd_diag_free` 也要释放残留节点。测试用 10 层嵌套断言 10 条激活条与最深层 `x=56+9*8=128`、`y=402`、`h=40`。
+- **autonumber 只改布局标签**：解析期给消息记 `number`，dump 追加 ` number=N`，布局把文本前缀成 `N. `；渲染器/PDF/SVG 自动一致。PDF 测试字体夹具只有字母，数字/点号回退 Helvetica 导致 Tj 分段，断言 `1.`/`2.` 而非 `1. ABCD`。
+- **JPEG 复用已有 TurboJPEG**：`tjCompress2` 直接编码 RGBA（4:2:0、质量 1–100），无需自研有损编码器；格式贯穿 `yamd_export_options.image_format`、配置 `export_image_format`、Front Matter `yamd-export-image-format`、对话框下拉、保存选择器与 `app_export_extension`。测试用低/高质量大小差、JPEG 签名/解码尺寸与背景容差验证真实质量。
+- **Symbol 测试字符要核对码点**：`Ω`(U+03A9) 与 `Ω`(U+2126) 外观相同但映射项不同；`sym_ohm` 首轮 green 暴露测试用了希腊 Omega，改为 U+2126 后才捕获。

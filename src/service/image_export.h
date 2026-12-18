@@ -2,11 +2,11 @@
  *
  * The document is laid out and painted through the same layout, theme and
  * renderer the reading view uses, into one tall RGBA canvas, then encoded as
- * PNG. Width is the output image width in pixels (default 640), font size the
- * body text size in points (default 16), quality 1..100 selects PNG
- * compression effort (the pixels are always lossless), and the theme follows
- * the active light/dark mode plus an optional theme file from the themes
- * folder. No external tool is involved.
+ * PNG or baseline JPEG. Width is the output image width in pixels (default
+ * 640), font size the body text size in points (default 16), quality 1..100
+ * selects PNG compression effort (lossless pixels) or JPEG quality (lossy),
+ * and the theme follows the active light/dark mode plus an optional theme
+ * file from the themes folder. No external tool is involved.
  */
 #ifndef YAMD_SERVICE_IMAGE_EXPORT_H
 #define YAMD_SERVICE_IMAGE_EXPORT_H
@@ -30,10 +30,16 @@ struct yamd_image_cache;
  * uses, so an export at the view's width and height paints the same pixels. */
 #define YAMD_IMAGE_EXPORT_PADDING 24
 
+typedef enum yamd_image_format {
+    YAMD_IMAGE_FORMAT_PNG = 0,
+    YAMD_IMAGE_FORMAT_JPEG = 1
+} yamd_image_format;
+
 typedef struct yamd_image_export_options {
     int width;       /* output width in pixels */
     int font_size;   /* body font size in points */
-    int quality;     /* 1..100 PNG compression effort */
+    int quality;     /* 1..100 PNG compression effort or JPEG quality */
+    int format;      /* yamd_image_format: PNG (default) or JPEG */
     int dark;        /* use the dark theme's colours */
     int strict;      /* parse with strict GFM (FR-WYS-020) */
     const char *base_dir;   /* directory for relative image paths */
@@ -41,11 +47,18 @@ typedef struct yamd_image_export_options {
     const char *theme_name; /* optional theme name in themes_dir */
 } yamd_image_export_options;
 
-/* Width 640, font size 16, quality 90, light theme, no strict mode, no theme
- * folder. */
+/* Width 640, font size 16, quality 90, PNG, light theme, no strict mode, no
+ * theme folder. */
 void yamd_image_export_options_init(yamd_image_export_options *options);
 
-/* Renders `markdown` as a PNG into a malloc'd buffer (`*out`, length in
+/* Image format names for config/front matter ("png", "jpeg") and the default
+ * extension ("png", "jpg"). from_name also accepts "jpg" and returns -1 for
+ * an unknown name. */
+const char *yamd_image_format_name(int format);
+const char *yamd_image_format_extension(int format);
+int yamd_image_format_from_name(const char *name);
+
+/* Renders `markdown` as PNG or JPEG into a malloc'd buffer (`*out`, length in
  * `*out_len`). `fonts` may be NULL (surfaces and rules only, no glyphs);
  * `images` may be NULL (no pictures). `cancelled` is polled between stages; a
  * non-zero answer fails with "cancelled". Returns 1 on success, 0 on failure
