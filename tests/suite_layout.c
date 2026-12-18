@@ -702,6 +702,31 @@ static void case_layout_blocks(void) {
         }
         yamd_box_free(column);
     }
+    /* Sequence activation spans become narrow boxes on the actor lifeline. */
+    column = layout_text("```mermaid\nsequenceDiagram\nparticipant A as ABC\n"
+                         "participant B as ABCD\nactivate A\nA->>B: ABCD\n"
+                         "deactivate A\n```\n",
+                         400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *bar;
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            bar = find_type_box(block, YAMD_BOX_DIAGRAM_ACTIVATION);
+            YAMD_CHECK(bar != NULL);
+            if (bar) {
+                YAMD_CHECK_STR(bar->alt, "A");
+                YAMD_CHECK_NEAR(bar->x, 56.0, 0.001);
+                YAMD_CHECK_NEAR(bar->y, 42.0, 0.001);
+                YAMD_CHECK_NEAR(bar->w, 8.0, 0.001);
+                YAMD_CHECK_NEAR(bar->h, 40.0, 0.001);
+                YAMD_CHECK_STR(bar->text, "");
+            }
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_DIAGRAM_ACTIVATION), 1);
+        }
+        yamd_box_free(column);
+    }
     /* Flow edge labels keep the label in the edge box text (the ids stay in
      * alt), and a self message reserves room to the right of its actor. */
     column = layout_text("```mermaid\ngraph TD\nA[ABC] -->|ABCD| B[ABCD]\n```\n", 400.0);

@@ -1032,3 +1032,10 @@ ight]`。
 - **SVG 颜色从主题令牌来而不是 CSS 透明度**：给 `yamd_md_html_export_options` 与 `yamd_html_export_options` 增加 `theme` 指针，`md_html`/`io.c`/后台 HTML worker 逐层传浅深或主题文件级联后的 `yamd_theme`；`visual_svg` 输出 `#rrggbb` 精确色值并保留 NULL 回退内置浅色。测试同时断言浅色/深色精确色值计数且 `currentColor`、`fill-opacity`、`stroke-opacity` 不出现。
 - **边标签要保留端点 id**：diag 边盒原本 `text`/`alt` 都是 `from->to`，把 `text` 改为边标签、`alt` 保持 id 后，渲染器用 `alt ? alt : text` 查端点仍正确；自消息在布局期把消息盒放参与者右侧并给宽度，画布宽度才能包住回环与标签。
 - **图像像素测试要设足够紧的阈值**：自消息回环总增量约 188 像素，若阈值只写 `> plain+50`，删掉一段 24 像素的线段仍会通过；改为 `self_edge > 180`（删任一段线都会低于 180）并比较自消息文字相对无消息文档的增量（+220），才能捕获单条线段/标签缺失。边标签文字增量约 227 像素，阈值 +20 足够捕获整段标签缺失。
+
+## 第一百二十三轮：PDF 数学字形 Symbol 回退与时序图激活条（TC-IO-004，TC-LAY-005，TC-IO-007/021/022）
+
+- **Symbol 与 Helvetica 共用 `face == NULL` 要用标记区分**：`pdf_font` 增加 `symbol` 位，`pdf_font_get` 查找跳过 Symbol 条目、`pdf_font_get_symbol` 单独复用；字体对象分别写 `/BaseFont /Symbol`（无 `/Encoding`）与 Helvetica WinAnsi。字符回退顺序：字体链有轮廓 → 嵌入 Type0；否则 `pdf_symbol_code` 命中 → Symbol 字节；否则 Helvetica（cp<256）或 `?`。
+- **Symbol 编码测试要断言原始字节与对象**：`io_pdf_page_text` 对 Helvetica/Symbol 的 `(...)` 只按字节复制，测试用 `strchr(text,'a')`（α→0x61）、`strstr(text,"\xAE")`（→）等原始字节与 `/BaseFont /Symbol` 对象存在，并验证未知字符不建 Symbol 且保留 `?`、嵌入字体混排仍保留 Type0。
+- **激活条用消息序号区间**：`activate` 记录 `active_start = message_count`，`deactivate` 生成 `[start, message_count)`，解析结束闭合未关闭区间；布局按首尾消息 y 计算 `top=50+start*40-8`、`bottom=50+(end-1)*40+32`，空区间 24pt；`alt` 存参与者 id，盒类型 `YAMD_BOX_DIAGRAM_ACTIVATION`。
+- **像素基线要同高度**：比较激活条填充/边框像素时必须用“同一条消息但无 activate”的文档作基线，否则无消息文档画布高 20 与有消息 94 的差异会掩盖激活条缺失。变异里避免 `if (0 && ...)`（MSVC C4127/C4189 导致 build failed），改为 `&& symbol_byte == 0xFF` 这类运行期恒假条件。

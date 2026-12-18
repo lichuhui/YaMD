@@ -100,6 +100,7 @@ const char *yamd_box_type_name(yamd_box_type type) {
     case YAMD_BOX_DIAGRAM_EDGE: return "diagram_edge";
     case YAMD_BOX_DIAGRAM_ACTOR: return "diagram_actor";
     case YAMD_BOX_DIAGRAM_MESSAGE: return "diagram_message";
+    case YAMD_BOX_DIAGRAM_ACTIVATION: return "diagram_activation";
     case YAMD_BOX_COLUMN: return "column";
     case YAMD_BOX_BLOCK: return "block";
     case YAMD_BOX_LINE: return "line";

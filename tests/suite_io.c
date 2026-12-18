@@ -3328,6 +3328,84 @@ static void case_pdf_text(void) {
         }
         free(out);
     }
+    /* Common math/Greek characters missing from the font fall back to the
+     * built-in Symbol font instead of a question mark; unknown characters still
+     * become '?'. */
+    {
+        static const char *const k_sym = "α + β → ∑\n";
+        static const char *const k_ops = "≤ ≥ ≠ ∞\n";
+        static const char *const k_unknown = "中\n";
+        yamd_pdf_options o;
+        yamd_pdf_options_init(&o);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_sym, strlen(k_sym), &o, NULL, NULL, NULL, NULL, &out,
+                                       &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Symbol"));
+            YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Helvetica"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strchr(text, 'a') != NULL);
+            YAMD_CHECK(strchr(text, 'b') != NULL);
+            YAMD_CHECK(strstr(text, "\xAE") != NULL);
+            YAMD_CHECK(strstr(text, "\xE5") != NULL);
+            YAMD_CHECK(strchr(text, '?') == NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_ops, strlen(k_ops), &o, NULL, NULL, NULL, NULL, &out,
+                                       &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Symbol"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "\xA3") != NULL);
+            YAMD_CHECK(strstr(text, "\xB3") != NULL);
+            YAMD_CHECK(strstr(text, "\xB9") != NULL);
+            YAMD_CHECK(strstr(text, "\xA5") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_unknown, strlen(k_unknown), &o, NULL, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_FALSE(io_pdf_has(&pdf, "/BaseFont /Symbol"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strchr(text, '?') != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+        out = NULL;
+        out_len = 0;
+        {
+            static const char *const k_mixed = "A α B\n";
+            YAMD_CHECK_INT(yamd_export_pdf(k_mixed, strlen(k_mixed), &o, chain, NULL, NULL, NULL,
+                                           &out, &out_len, err, sizeof err),
+                           1);
+            YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+            if (pdf.data) {
+                YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Symbol"));
+                YAMD_CHECK(io_pdf_has(&pdf, "/Subtype /Type0"));
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "A") != NULL);
+                YAMD_CHECK(strstr(text, "B") != NULL);
+                YAMD_CHECK(strchr(text, 'a') != NULL);
+                io_pdf_free(&pdf);
+            }
+            free(out);
+            out = NULL;
+            out_len = 0;
+        }
+    }
     /* Strict mode also disables Typora highlight marks. */
     {
         static const char *const k_mark = "==ABC==\n";
@@ -4578,6 +4656,29 @@ static void case_image_export(void) {
         YAMD_CHECK(self_edge > plain_edge + 50);
         YAMD_CHECK(self_edge > 180);
         YAMD_CHECK(self_text > plain_seq_text + 220);
+        {
+            static const char *const k_seq_msg =
+                "```mermaid\nsequenceDiagram\nparticipant A as ABC\n"
+                "participant B as ABCD\nA->>B: ABCD\n```\n";
+            static const char *const k_seq_act =
+                "```mermaid\nsequenceDiagram\nparticipant A as ABC\n"
+                "participant B as ABCD\nactivate A\nA->>B: ABCD\ndeactivate A\n```\n";
+            int plain_fill = 0, act_fill = 0, plain_border = 0, act_border = 0;
+            YAMD_CHECK_INT(io_image_token_pixels(k_seq_msg, chain,
+                                                 YAMD_THEME_INLINE_CODE_BACKGROUND, &plain_fill),
+                           1);
+            YAMD_CHECK_INT(io_image_token_pixels(k_seq_act, chain,
+                                                 YAMD_THEME_INLINE_CODE_BACKGROUND, &act_fill),
+                           1);
+            YAMD_CHECK_INT(io_image_token_pixels(k_seq_msg, chain, YAMD_THEME_TABLE_BORDER,
+                                                 &plain_border),
+                           1);
+            YAMD_CHECK_INT(io_image_token_pixels(k_seq_act, chain, YAMD_THEME_TABLE_BORDER,
+                                                 &act_border),
+                           1);
+            YAMD_CHECK(act_fill > plain_fill + 150);
+            YAMD_CHECK(act_border > plain_border + 60);
+        }
     }
 
     /* A malformed formula falls back to its source as a code block. */
@@ -5214,6 +5315,30 @@ static void case_pdf_math_diagrams(void) {
     out = NULL;
     out_len = 0;
 
+    /* Sequence activation bars are filled and bordered like node boxes. */
+    {
+        static const char *const k_act =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "activate A\nA->>B: ABCD\ndeactivate A\n```\n";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_act, strlen(k_act), NULL, chain, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.937 0.945 0.953 rg"), 3);
+            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.816 0.843 0.871 rg"), 12);
+            YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 5);
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "ABCD") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    out = NULL;
+    out_len = 0;
+
     /* Dark theme reaches formula rules and diagram boxes/strokes. */
     {
         static const char *const k_both =
@@ -5251,7 +5376,7 @@ static void case_html_visual_svg(void) {
         "$$\n\\frac{A}{B}\n$$\n\n"
         "```mermaid\ngraph TD\nA[ABC&] -->|LBL| B[ABCD]\n```\n\n"
         "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
-        "A->>B: ABCD\nA->>A: ABC\n```\n\n"
+        "activate A\nA->>B: ABCD\ndeactivate A\nA->>A: ABC\n```\n\n"
         "$$\n\\frac{C}{D\n$$\n";
     yamd_html_export_options opts;
     char *out = NULL;
@@ -5288,8 +5413,8 @@ static void case_html_visual_svg(void) {
                        2);
         YAMD_CHECK_INT(io_count_substr(out, "<line "), 13);
         YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#57606a\""), 13);
-        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#eff1f3\""), 4);
-        YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#d0d7de\""), 4);
+        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#eff1f3\""), 5);
+        YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#d0d7de\""), 5);
         YAMD_CHECK_INT(io_count_substr(out, "fill=\"#d0d7de\""), 1);
         YAMD_CHECK_INT(io_count_substr(out, "fill=\"#24292f\""), 9);
         YAMD_CHECK_INT(io_count_substr(out, "text-anchor=\"middle\""), 7);

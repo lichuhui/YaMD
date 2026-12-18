@@ -24,6 +24,7 @@ typedef enum yamd_box_type {
     YAMD_BOX_DIAGRAM_EDGE,
     YAMD_BOX_DIAGRAM_ACTOR,
     YAMD_BOX_DIAGRAM_MESSAGE,
+    YAMD_BOX_DIAGRAM_ACTIVATION,
     /* Document layout (core/layout.h): a vertical stack of blocks, one block,
      * one line box, and one styled text run inside a line. */
     YAMD_BOX_COLUMN,

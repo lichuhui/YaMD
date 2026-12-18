@@ -3200,3 +3200,18 @@ sanitizer + 两个 bench 任务）：
 - **HTML SVG 精确色值与主题传递**：`yamd_svg_render_*` 接受 `const yamd_theme *`，颜色直接输出 `#rrggbb`；`yamd_md_html_export_options`/`yamd_html_export_options` 增加 `theme` 指针，`md_html`、`io.c` 与后台 HTML worker（浅/深 + 主题目录级联）逐层传递；TC-IO-022 同时断言浅色与深色精确色值计数及无 `currentColor`/透明度。
 - **边标签与自消息四处一致**：`diag` 边盒 `text` 存边标签、`alt` 存端点 id，自消息盒放到参与者右侧并预留宽度；`render.c`/`pdf.c`/`visual_svg.c` 都按节点/参与者几何绘制回环（两条线段 + 返回箭头）与标签；TC-LAY-005 断言盒元数据，TC-IO-007 用图像像素增量（边标签 +227 文字像素、自消息连线 188 像素）覆盖渲染器，TC-IO-021/022 覆盖 PDF/SVG。
 - **自消息几何的跨渲染器坐标**：屏幕/PDF 用绝对坐标（`ax + a->x + a->w`），SVG 用画布局部坐标（`a->x + a->w`），回环长度 24、下落 12、返回箭头 3 条线；测试分别按各自坐标系断言描边数与文本。
+
+## 第一百二十三轮：PDF 数学字形 Symbol 回退与时序图激活条（TC-IO-004，TC-LAY-005，TC-IO-007/021/022）
+
+- [x] 1. `service/pdf.c`：内置 Type1 Symbol 字体对象与 `pdf_symbol_code` 约 90 字符映射，缺失数学/希腊字形优先回退 Symbol，未映射仍 `?`；Helvetica 查找跳过 Symbol 条目。
+- [x] 2. `core/display`/`core/diag`：新增 `YAMD_BOX_DIAGRAM_ACTIVATION`；解析 `activate`/`deactivate` 激活区间（结束自动关闭），布局生成 8pt 激活条盒并扩展画布高度。
+- [x] 3. `core/render`/`service/pdf`/`core/visual_svg`：时序图绘制激活条（填充 + 四边框 / SVG rect）。
+- [x] 4. 测试：TC-LAY-005 178、TC-IO-004 62、TC-IO-007 177、TC-IO-021 84、TC-IO-022 44；`mutate101.py` 21 条全捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 307 例 / 24665 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十三轮）
+
+- **PDF 缺失字形回退内置 Symbol 字体**：`pdf_font_get` 需跳过 `symbol` 标记，否则 `face == NULL` 会把 Helvetica 和 Symbol 当成同一字体；`pdf_symbol_code` 在字体链查不到字形或字体无轮廓时把 Unicode 映射到 Adobe Symbol 编码，未映射字符保留 `?`。测试用 `α + β → ∑`、`≤ ≥ ≠ ∞`、未知中文与嵌入字体混排覆盖，并断言 Symbol 对象与编码字节。
+- **激活条从解析到四渲染器**：`diag` 按 `message_count` 记录激活起止，解析结束自动闭合；布局生成 8pt 宽、覆盖首尾消息的盒（空区间 24pt）；屏幕/PDF 画填充 + 四边框，SVG 画同色 rect。激活条在生命线之后、消息之前绘制，保证消息箭头与标签在条之上。
+- **像素测试的基线要控制画布高度**：无消息时序图画布高 20，带消息为 94，直接比较会把画布变大误当成激活条像素；改用同一条消息但无 `activate` 的文档作基线，才能让跳过激活条的渲染器变异变红。边框阈值 60 捕获左边框缺失（96−40=56），但右边框缺失同理也低于 60。
+- **变异中的 `if (0 && ...)` 会触发 MSVC C4127/C4189**：把“永不选择 Symbol”的变异改为 `if (pdf_symbol_code(cp, &symbol_byte) && symbol_byte == 0xFF)`，既保留调用与变量使用又让映射字符走错分支，避免 build failed 假捕获。

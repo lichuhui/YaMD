@@ -427,6 +427,17 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
             }
         }
         for (c = canvas->first_child; c; c = c->next) {
+            double x, y;
+            if (c->type != YAMD_BOX_DIAGRAM_ACTIVATION) continue;
+            x = ax + c->x;
+            y = ay + c->y;
+            ren_fill(ctx, x, y, c->w, c->h, fill);
+            ren_fill(ctx, x, y, c->w, 1.0, border);
+            ren_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border);
+            ren_fill(ctx, x, y, 1.0, c->h, border);
+            ren_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border);
+        }
+        for (c = canvas->first_child; c; c = c->next) {
             const yamd_box *a, *b;
             const char *aid, *bid;
             size_t alen, blen;

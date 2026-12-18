@@ -186,6 +186,15 @@ static void svg_diagram_walk(yamd_md_buf *out, const yamd_box *canvas, yamd_rgba
             svg_line(out, c->x + c->w / 2.0, c->y + c->h, c->x + c->w / 2.0, canvas->h - 4.0, edge);
         }
         for (c = canvas->first_child; c; c = c->next) {
+            char fcol[8], bcol[8];
+            if (c->type != YAMD_BOX_DIAGRAM_ACTIVATION) continue;
+            svg_hex(fcol, sizeof fcol, fill);
+            svg_hex(bcol, sizeof bcol, border);
+            svg_printf(out,
+                       "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1\"/>",
+                       c->x, c->y, c->w, c->h, fcol, bcol);
+        }
+        for (c = canvas->first_child; c; c = c->next) {
             const yamd_box *a, *b;
             const char *aid, *bid;
             size_t alen, blen;

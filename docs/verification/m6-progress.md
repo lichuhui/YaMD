@@ -1587,3 +1587,38 @@
 - **PDF 图表**：切片分页按内容高度硬切，图形（如跨页节点或文字）可能被页边界截断；公式仍用 M7 参考度量，缺字形回退 Helvetica 或 `?`；图表无曲线路由/激活条；PDF 描边为直线段无抗锯齿。
 - **HTML SVG**：使用主题令牌精确色值与字体栈，但仍不嵌入字体，数学符号依赖查看器字体；无 MathML；非导出渲染器仍为 div 源码。
 - **其余范围**：图片导出仍仅 PNG；M9 其余格式（DOCX/ODT/RTF/ePub/LaTeX/MediaWiki）、导入、外部命令、FR-IO-010、性能门禁与 M10/M8 待办未变。
+
+## 第一百二十三轮：PDF 数学字形 Symbol 回退与时序图激活条（TC-IO-004，TC-LAY-005，TC-IO-007/021/022）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/pdf.c` | `pdf_font` 新增 `symbol` 标记与 `pdf_font_get_symbol`；内置 Type1 `/BaseFont /Symbol` 字体对象；`pdf_symbol_code` 把约 90 个常见数学/希腊字符（希腊大小写、±×÷≤≥≠≈∞→←↑↓↔⇒⇐⇔∑∏√∂∈∉∩∪⊂⊃⊆⊇∇∠·∝≡∼∫∴∀∃∅¬∧∨′″°⊥⊕⊗）映射到 Adobe Symbol 编码；嵌入字体链或 Helvetica 缺失的字符优先走 Symbol 字体，未映射字符仍回退 `?`；Helvetica 查找跳过 Symbol 条目。 |
+| `core/display.h/.c` | 新增盒类型 `YAMD_BOX_DIAGRAM_ACTIVATION`（名称 `diagram_activation`）。 |
+| `core/diag.c` | 时序图解析 `activate <id>`/`deactivate <id>`，按消息序号记录激活区间（解析结束自动关闭未 deactivate 的区间），`yamd_diag_dump` 输出 `activation <id> <start> <end>`；`layout_sequence` 为每个区间生成 8pt 宽激活条盒（居中于参与者生命线，覆盖首尾消息，空区间 24pt 高，`alt` 存参与者 id），并扩展画布高度。 |
+| `core/render.c`、`service/pdf.c`、`core/visual_svg.c` | 时序图在生命线之后、消息之前绘制激活条：屏幕/PDF 为填充色块 + 四边 1pt 边框（PDF 5 个填充项），SVG 为同色 `<rect>`；主题令牌与节点框一致。 |
+| `tests/suite_layout.c`、`tests/suite_io.c` | TC-LAY-005 扩至 **178 断言**：激活条盒位置/尺寸/alt/空文本与数量。TC-IO-004 扩至 **62 断言**：无字体链时 `α + β → ∑` 与 `≤ ≥ ≠ ∞` 走 Symbol 字体（`/BaseFont /Symbol` 与编码字节存在、无 `?`）、未知中文字符仍 `?` 且不建 Symbol 字体、嵌入字体链时 `A α B` 保留 Type0 与 Symbol 回退。TC-IO-007 扩至 **177 断言**：激活条相对同消息无激活文档增加填充 >150 像素与边框 >60 像素。TC-IO-021 扩至 **84 断言**：激活条 PDF 填充 3 项（2 参与者 + 1 激活条）、边框 12 项、5 条描边。TC-IO-022 扩至 **44 断言**：SVG 激活条 `<rect>` 计入填充/边框色值计数。 |
+| `tools/mutate/mutate101.py`（新增） | **21 条变异**：Symbol 标记/字体对象/α 映射/箭头映射/≤ 映射/未知字符返回/选择分支/字节写入/Helvetica 查找守卫；diag 激活解析/起点/区间几何/x 居中；渲染器激活跳过/填充/左边框；PDF 激活跳过/填充/左边框；SVG 激活跳过/填充色。全部由 TC-LAY-005、TC-IO-004/007/021/022 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-LAY-005（扩展） | 178 | 激活条盒几何与元数据。 |
+| TC-IO-004（扩展） | 62 | PDF Symbol 回退映射、未知字符 `?`、嵌入字体与 Symbol 混排。 |
+| TC-IO-007（扩展） | 177 | 图片导出激活条填充/边框像素增量。 |
+| TC-IO-021（扩展） | 84 | PDF 激活条填充/边框计数与描边。 |
+| TC-IO-022（扩展） | 44 | HTML SVG 激活条矩形与精确主题色。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **307 例 / 24665 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **307 例 / 24665 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate101.py` **21/21 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **PDF 字形与图表**：Symbol 映射只覆盖约 90 个常见数学/希腊字符，其他非 ASCII 仍为 `?`；公式仍用 M7 参考度量；图表无曲线路由；PDF 描边为直线段无抗锯齿；切片分页可能截断跨页图形。
+- **时序图激活条**：只支持顺序 `activate`/`deactivate` 区间，同一参与者嵌套/重叠激活会合并为外层区间；激活条不随消息层级缩进。
+- **HTML SVG 与其余**：SVG 不嵌入字体、无 MathML；图片导出仍仅 PNG；M9 其余格式、导入、外部命令、性能门禁与 M10/M8 待办未变。
