@@ -472,7 +472,18 @@ static yamd_box *diagram_box(yamd_box_type type, const char *text, double w, dou
     box->w = w;
     box->h = h;
     box->baseline = h * 0.75;
+    box->size = 14.0;
     return box;
+}
+
+static void diagram_set_alt(yamd_box *box, const char *text) {
+    size_t len;
+    if (!box || !text) return;
+    len = strlen(text);
+    free(box->alt);
+    box->alt = (char *)malloc(len + 1);
+    if (!box->alt) return;
+    memcpy(box->alt, text, len + 1);
 }
 
 /* Longest-path layering, relaxed edge by edge. The pass count is capped at the
@@ -529,12 +540,13 @@ static yamd_box *layout_flow(yamd_diag *diag) {
         layer_index[i] = layer_count[layer]++;
     }
     for (i = 0; i < diag->node_count; i++) {
-        char label[256];
         yamd_box *node;
         double x, y;
-        snprintf(label, sizeof label, "%s: %s", diag->nodes[i].id, diag->nodes[i].label);
-        node = diagram_box(YAMD_BOX_DIAGRAM_NODE, label, 100.0, 36.0);
+        node = diagram_box(YAMD_BOX_DIAGRAM_NODE,
+                           diag->nodes[i].label[0] ? diag->nodes[i].label : diag->nodes[i].id,
+                           100.0, 36.0);
         if (!node) continue;
+        diagram_set_alt(node, diag->nodes[i].id);
         if (diag->left_to_right) {
             x = diag->nodes[i].layer * 180.0;
             y = layer_index[i] * 80.0;
@@ -556,6 +568,7 @@ static yamd_box *layout_flow(yamd_diag *diag) {
         snprintf(label, sizeof label, "%s->%s", diag->nodes[from].id, diag->nodes[to].id);
         edge = diagram_box(YAMD_BOX_DIAGRAM_EDGE, label, 0.0, 0.0);
         if (!edge) continue;
+        diagram_set_alt(edge, label);
         edge->x = (diag->nodes[from].layer * 180.0 + diag->nodes[to].layer * 180.0) / 2.0;
         edge->y = (diag->nodes[from].layer * 90.0 + diag->nodes[to].layer * 90.0) / 2.0;
         yamd_box_append(canvas, edge);
@@ -573,8 +586,12 @@ static yamd_box *layout_sequence(yamd_diag *diag) {
     double width = 0.0, height = 0.0;
     if (!canvas) return NULL;
     for (i = 0; i < diag->actor_count; i++) {
-        yamd_box *actor = diagram_box(YAMD_BOX_DIAGRAM_ACTOR, diag->actors[i].label, 120.0, 28.0);
+        yamd_box *actor = diagram_box(YAMD_BOX_DIAGRAM_ACTOR,
+                                      diag->actors[i].label[0] ? diag->actors[i].label
+                                                               : diag->actors[i].id,
+                                      120.0, 28.0);
         if (!actor) continue;
+        diagram_set_alt(actor, diag->actors[i].id);
         actor->x = i * 160.0;
         actor->y = 0.0;
         yamd_box_append(canvas, actor);
@@ -587,10 +604,10 @@ static yamd_box *layout_sequence(yamd_diag *diag) {
         int to = diag->messages[i].to;
         double x = (from < to ? from : to) * 160.0 + 40.0;
         double w = (from > to ? from - to : to - from) * 160.0;
-        snprintf(label, sizeof label, "%s->%s: %s", diag->actors[from].id, diag->actors[to].id,
-                 diag->messages[i].text);
-        msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, label, w, 24.0);
+        snprintf(label, sizeof label, "%s->%s", diag->actors[from].id, diag->actors[to].id);
+        msg = diagram_box(YAMD_BOX_DIAGRAM_MESSAGE, diag->messages[i].text, w, 24.0);
         if (!msg) continue;
+        diagram_set_alt(msg, label);
         msg->x = x;
         msg->y = 50.0 + i * 40.0;
         yamd_box_append(canvas, msg);

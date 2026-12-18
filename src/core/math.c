@@ -455,20 +455,33 @@ static yamd_math_node *parse_atom(math_parser *p) {
             content = parse_row(p, 1);
             skip_ws(p);
             if (starts_with(p, "\\right")) {
+                char right = ')';
                 p->pos += 6;
                 skip_ws(p);
-                if (p->pos < p->len) p->pos++;
+                if (p->pos < p->len) {
+                    if (p->s[p->pos] == '\\' && p->pos + 1 < p->len) {
+                        right = p->s[p->pos + 1];
+                        p->pos += 2;
+                    } else {
+                        right = p->s[p->pos++];
+                    }
+                }
+                {
+                    char pair[2];
+                    pair[0] = delim[0];
+                    pair[1] = right;
+                    node = node_new(YAMD_MATH_DELIM);
+                    if (!node) {
+                        yamd_math_free(content);
+                        return NULL;
+                    }
+                    node->text = math_strndup(pair, 2);
+                }
             } else {
                 fail(p, command_start, "unclosed \\left");
                 yamd_math_free(content);
                 return NULL;
             }
-            node = node_new(YAMD_MATH_DELIM);
-            if (!node) {
-                yamd_math_free(content);
-                return NULL;
-            }
-            node->text = math_strndup(delim, 1);
             node_append(node, content);
             return node;
         }
@@ -652,9 +665,11 @@ char *yamd_math_dump(const yamd_math_node *node) {
 }
 
 static void scale_box(yamd_box *box, double scale) {
+    double base = box->size > 0.0 ? box->size : YAMD_BOX_FONT_SIZE;
     box->w *= scale;
     box->h *= scale;
     box->baseline *= scale;
+    box->size = base * scale;
 }
 
 static yamd_box *layout_node(const yamd_math_node *node, double scale);
@@ -843,14 +858,17 @@ static yamd_box *layout_bigop(const yamd_math_node *node, double scale) {
 static yamd_box *layout_delim(const yamd_math_node *node, double scale) {
     yamd_box *box = yamd_box_new(YAMD_BOX_DELIM);
     yamd_box *content = node->first_child ? layout_node(node->first_child, scale) : NULL;
-    yamd_box *left = yamd_box_text(node->text ? node->text : "(");
-    yamd_box *right = yamd_box_text(node->text ? node->text : ")");
+    char left_ch[2] = {node->text && node->text[0] ? node->text[0] : '(', 0};
+    char right_ch[2] = {node->text && node->text[1] ? node->text[1] : ')', 0};
+    yamd_box *left = yamd_box_text(left_ch);
+    yamd_box *right = yamd_box_text(right_ch);
     double h = content ? content->h + 4.0 : YAMD_BOX_FONT_SIZE;
     if (!box) return NULL;
     if (left) {
         left->w = 8.0 * scale;
         left->h = h;
         left->baseline = content ? content->baseline + 2.0 : h * 0.75;
+        left->size = YAMD_BOX_FONT_SIZE * scale;
         left->x = 0.0;
         left->y = 0.0;
         yamd_box_append(box, left);
@@ -864,6 +882,7 @@ static yamd_box *layout_delim(const yamd_math_node *node, double scale) {
         right->w = 8.0 * scale;
         right->h = h;
         right->baseline = content ? content->baseline + 2.0 : h * 0.75;
+        right->size = YAMD_BOX_FONT_SIZE * scale;
         right->x = (left ? left->w : 0.0) + (content ? content->w : 0.0);
         right->y = 0.0;
         yamd_box_append(box, right);

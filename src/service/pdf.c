@@ -1811,6 +1811,10 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     lo.image_ctx = images;
     lo.image_label_fallback = 1;
     lo.highlight_code = 1;
+    /* The PDF walker draws text runs, pictures and rules only; formula and
+     * diagram blocks stay unlaid there (no box, no blank space) until they
+     * have PDF drawing. */
+    lo.math_diagrams = 0;
     ctx.column = yamd_layout_document(ctx.md, &lo);
     if (!ctx.column) {
         pdf_error(err, err_cap, "cannot lay out the document");

@@ -1,6 +1,8 @@
 #include "core/layout.h"
 #include "core/syntax.h"
 #include "core/image_md.h"
+#include "core/math.h"
+#include "core/diag.h"
 
 #include "core/font.h"
 #include "core/grapheme.h"
@@ -26,6 +28,7 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->highlight_code = 1;
     options->code_line_numbers = 1;
     options->code_wrap = 0;
+    options->math_diagrams = 1;
     options->code_session = NULL;
     options->code_session_ctx = NULL;
 }
@@ -1372,6 +1375,83 @@ static yamd_box *lay_list(const yamd_md_node *node, double width, const lay_cont
     return box;
 }
 
+/* Scales a whole visual box tree (math or diagram) uniformly: positions are
+ * relative to the parent, so every coordinate and the text size scale with it. */
+static void lay_scale_visual(yamd_box *box, double scale) {
+    yamd_box *child;
+    if (!box || scale == 1.0) return;
+    box->x *= scale;
+    box->y *= scale;
+    box->w *= scale;
+    box->h *= scale;
+    box->baseline *= scale;
+    if (box->size > 0.0) box->size *= scale;
+    for (child = box->first_child; child; child = child->next) lay_scale_visual(child, scale);
+}
+
+/* Wraps a visual box tree in a centered block: the available width is the
+ * block's width, the tree is scaled by the body size and, when still wider
+ * than the column, shrunk to fit. An unparseable formula or diagram falls
+ * back to its source as a code block so the reader still sees something and
+ * the following blocks are never laid out on top of it. */
+static yamd_box *lay_visual_block(yamd_box *root, const yamd_md_node *node, double width,
+                                  const lay_context *ctx) {
+    yamd_box *block;
+    double base = ctx->options->font_size;
+    double scale = base / YAMD_BOX_FONT_SIZE;
+    if (!root->first_child) {
+        yamd_box_free(root);
+        return lay_code_block(node, ctx);
+    }
+    if (root->w > width && root->w > 0.0 && width > 0.0) {
+        double fit = width / root->w;
+        if (fit < scale) scale = fit;
+    }
+    lay_scale_visual(root, scale);
+    block = yamd_box_new(YAMD_BOX_BLOCK);
+    if (!block) {
+        yamd_box_free(root);
+        return NULL;
+    }
+    block->role = YAMD_BOX_ROLE_NONE;
+    block->w = width;
+    block->h = root->h;
+    block->baseline = root->baseline;
+    root->x = width > root->w ? (width - root->w) / 2.0 : 0.0;
+    root->y = 0.0;
+    yamd_box_append(block, root);
+    lay_space(block, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+    return block;
+}
+
+static yamd_box *lay_math_block(const yamd_md_node *node, double width, const lay_context *ctx) {
+    const char *src = node->literal ? node->literal : "";
+    size_t len = node->literal ? node->literal_len : 0;
+    yamd_math_error error;
+    yamd_math_node *parsed;
+    yamd_box *root;
+    memset(&error, 0, sizeof error);
+    parsed = yamd_math_parse(src, len, &error);
+    if (!parsed) return lay_code_block(node, ctx);
+    root = yamd_math_layout(parsed);
+    yamd_math_free(parsed);
+    if (!root) return NULL;
+    return lay_visual_block(root, node, width, ctx);
+}
+
+static yamd_box *lay_diagram_block(const yamd_md_node *node, double width,
+                                   const lay_context *ctx) {
+    const char *src = node->literal ? node->literal : "";
+    size_t len = node->literal ? node->literal_len : 0;
+    yamd_diag *diag = yamd_diag_parse(src, len, 0);
+    yamd_box *root;
+    if (!diag) return lay_code_block(node, ctx);
+    root = yamd_diag_layout(diag);
+    yamd_diag_free(diag);
+    if (!root) return NULL;
+    return lay_visual_block(root, node, width, ctx);
+}
+
 /* Lays out one child node. Returns 0 with a box, 1 when the type is not laid
  * out yet, and -1 when an allocation failed; NULL alone would not say which. */
 static int lay_one_block(const yamd_md_node *node, double width, const lay_context *ctx,
@@ -1453,6 +1533,14 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
         break;
     case YAMD_MD_TABLE:
         box = lay_table(node, width, ctx);
+        break;
+    case YAMD_MD_MATH_BLOCK:
+        if (!ctx->options->math_diagrams) return 1;
+        box = lay_math_block(node, width, ctx);
+        break;
+    case YAMD_MD_DIAGRAM_BLOCK:
+        if (!ctx->options->math_diagrams) return 1;
+        box = lay_diagram_block(node, width, ctx);
         break;
     default:
         return 1; /* not laid out yet; see the note in core/layout.h */

@@ -80,6 +80,11 @@ typedef struct yamd_layout_options {
      * (TC-LAY-006 pins that geometry). */
     int code_line_numbers;
     int code_wrap;
+    /* Lay out display math and diagram blocks through the M7 kernels (default
+     * on). PDF export turns this off because its walker has no formula or
+     * diagram drawing yet, keeping the previous "no box, no height" behavior
+     * there rather than reserving blank space. */
+    int math_diagrams;
     /* Optional cached highlighter lookup for a fenced code block. Returns 1
      * when it made the decision for `node`: *session non-NULL is the cached
      * tokens to draw, *session NULL means highlighting is pending and the block

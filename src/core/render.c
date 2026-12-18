@@ -7,6 +7,7 @@
 #include "core/raster.h"
 #include "core/utf8.h"
 
+#include <math.h>
 #include <string.h>
 
 /* The quote's left bar. Four points: wide enough to read as a rule at 100% and
@@ -304,6 +305,197 @@ static void ren_block_surface(render_ctx *ctx, const yamd_box *box, double ax, d
     }
 }
 
+/* ---- math and diagram visuals (M7 kernels, image export and screen) ------ */
+
+/* One pixel-thick line in document coordinates, stepping in device pixels so
+ * the result does not depend on the scale beyond the pixel grid. */
+static void ren_line_px(render_ctx *ctx, double x0, double y0, double x1, double y1,
+                        yamd_rgba color, int thick) {
+    double ax = x0 * ctx->scale;
+    double ay = (y0 - ctx->origin_y) * ctx->scale;
+    double bx = x1 * ctx->scale;
+    double by = (y1 - ctx->origin_y) * ctx->scale;
+    double dx = bx - ax, dy = by - ay;
+    double adx = fabs(dx), ady = fabs(dy);
+    int steps = (int)ceil(adx > ady ? adx : ady);
+    int i;
+    if (steps < 1) steps = 1;
+    for (i = 0; i <= steps; i++) {
+        double t = (double)i / (double)steps;
+        int px = (int)floor(ax + dx * t + 0.5);
+        int py = (int)floor(ay + dy * t + 0.5);
+        yamd_canvas_fill(ctx->canvas, (double)px, (double)py, (double)thick, (double)thick,
+                         color);
+    }
+}
+
+static void ren_arrow(render_ctx *ctx, double x0, double y0, double x1, double y1,
+                      yamd_rgba color) {
+    double dx = x1 - x0, dy = y1 - y0;
+    double len = sqrt(dx * dx + dy * dy);
+    double ux, uy;
+    double head = 6.0;
+    if (len < 1e-6) return;
+    ux = dx / len;
+    uy = dy / len;
+    ren_line_px(ctx, x0, y0, x1, y1, color, 1);
+    ren_line_px(ctx, x1, y1, x1 - ux * head + uy * head * 0.6,
+                y1 - uy * head - ux * head * 0.6, color, 1);
+    ren_line_px(ctx, x1, y1, x1 - ux * head - uy * head * 0.6,
+                y1 - uy * head + ux * head * 0.6, color, 1);
+}
+
+static void ren_text_at(render_ctx *ctx, const char *text, double x, double baseline, double size,
+                        yamd_rgba ink) {
+    yamd_box run;
+    if (!text || !text[0] || !ctx->options->draw_text) return;
+    memset(&run, 0, sizeof run);
+    run.type = YAMD_BOX_RUN;
+    run.text = (char *)text;
+    run.size = size;
+    run.h = size;
+    (void)ren_draw_glyphs(ctx, &run, x, baseline, size, ink);
+}
+
+static double ren_text_width(render_ctx *ctx, const char *text, double size) {
+    if (!text || !text[0]) return 0.0;
+    if (ctx->fonts) return yamd_font_chain_advance_utf8(ctx->fonts, text, strlen(text), size);
+    return yamd_box_text_width(text) * size / YAMD_BOX_FONT_SIZE;
+}
+
+/* Centers text inside a box (x, y, w, h) in document coordinates. */
+static void ren_text_centered(render_ctx *ctx, const char *text, double x, double y, double w,
+                              double h, double size, yamd_rgba ink) {
+    double tw = ren_text_width(ctx, text, size);
+    double ascent = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, size) : size * 0.8;
+    double descent = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, size) : size * 0.2;
+    double tx = x + (w - tw) / 2.0;
+    double ty = y + (h - (ascent + descent)) / 2.0 + ascent;
+    if (tx < x + 2.0) tx = x + 2.0;
+    ren_text_at(ctx, text, tx, ty, size, ink);
+}
+
+static const yamd_box *ren_diagram_find(const yamd_box *canvas, yamd_box_type type,
+                                        const char *id, size_t idlen) {
+    const yamd_box *c;
+    for (c = canvas->first_child; c; c = c->next) {
+        if (c->type != type || !c->alt) continue;
+        if (strlen(c->alt) == idlen && memcmp(c->alt, id, idlen) == 0) return c;
+    }
+    return NULL;
+}
+
+static void ren_split_ids(const char *text, const char **a, size_t *alen, const char **b,
+                          size_t *blen) {
+    const char *sep = text ? strstr(text, "->") : NULL;
+    if (!sep) {
+        *a = text ? text : "";
+        *alen = text ? strlen(text) : 0;
+        *b = *a;
+        *blen = 0;
+        return;
+    }
+    *a = text;
+    *alen = (size_t)(sep - text);
+    *b = sep + 2;
+    *blen = strlen(sep + 2);
+}
+
+/* Draws a diagram canvas: boxes and actors with their labels, edges and
+ * message arrows between them. Edges are drawn from the node boxes' own
+ * geometry, so a moved node moves its arrows with it. */
+static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, double ay,
+                        yamd_theme_place place) {
+    const yamd_box *c;
+    yamd_rgba border = yamd_theme_color(ctx->theme, YAMD_THEME_TABLE_BORDER);
+    yamd_rgba fill = yamd_theme_color(ctx->theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
+    yamd_rgba ink = yamd_theme_foreground(ctx->theme, canvas, place);
+    yamd_rgba edge = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
+    int sequence = 0;
+
+    for (c = canvas->first_child; c; c = c->next) {
+        if (c->type == YAMD_BOX_DIAGRAM_MESSAGE || c->type == YAMD_BOX_DIAGRAM_ACTOR)
+            sequence = 1;
+    }
+    if (sequence) {
+        /* Lifelines under the messages and actors. */
+        for (c = canvas->first_child; c; c = c->next) {
+            if (c->type != YAMD_BOX_DIAGRAM_ACTOR) continue;
+            {
+                double cx = ax + c->x + c->w / 2.0;
+                ren_line_px(ctx, cx, ay + c->y + c->h, cx, ay + canvas->h - 4.0, edge, 1);
+            }
+        }
+        for (c = canvas->first_child; c; c = c->next) {
+            const yamd_box *a, *b;
+            const char *aid, *bid;
+            size_t alen, blen;
+            double x1, x2, y, mid, size;
+            if (c->type != YAMD_BOX_DIAGRAM_MESSAGE) continue;
+            ren_split_ids(c->alt ? c->alt : "", &aid, &alen, &bid, &blen);
+            a = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_ACTOR, aid, alen);
+            b = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_ACTOR, bid, blen);
+            if (!a || !b) continue;
+            x1 = ax + a->x + a->w / 2.0;
+            x2 = ax + b->x + b->w / 2.0;
+            y = ay + c->y + c->h - 5.0;
+            if (fabs(x2 - x1) > 1e-6) ren_arrow(ctx, x1, y, x2, y, edge);
+            mid = (x1 + x2) / 2.0;
+            size = c->size > 0.0 ? c->size : 14.0;
+            ren_text_centered(ctx, c->text, mid - 80.0, ay + c->y, 160.0, c->h - 6.0, size, ink);
+        }
+    } else {
+        for (c = canvas->first_child; c; c = c->next) {
+            const yamd_box *from, *to;
+            const char *fid, *tid;
+            size_t flen, tlen;
+            double x1, y1, x2, y2, dx, dy, len, ux, uy, r, hw, hh;
+            if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
+            ren_split_ids(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid, &tlen);
+            from = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, fid, flen);
+            to = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, tid, tlen);
+            if (!from || !to) continue;
+            x1 = ax + from->x + from->w / 2.0;
+            y1 = ay + from->y + from->h / 2.0;
+            x2 = ax + to->x + to->w / 2.0;
+            y2 = ay + to->y + to->h / 2.0;
+            dx = x2 - x1;
+            dy = y2 - y1;
+            len = sqrt(dx * dx + dy * dy);
+            if (len < 1e-6) continue;
+            ux = dx / len;
+            uy = dy / len;
+            hw = to->w / 2.0 + 2.0;
+            hh = to->h / 2.0 + 2.0;
+            r = 1.0e9;
+            if (fabs(ux) > 1e-9) {
+                double v = hw / fabs(ux);
+                if (v < r) r = v;
+            }
+            if (fabs(uy) > 1e-9) {
+                double v = hh / fabs(uy);
+                if (v < r) r = v;
+            }
+            if (r > len) r = 0.0;
+            ren_arrow(ctx, x1, y1, x2 - ux * r, y2 - uy * r, edge);
+        }
+    }
+    /* Nodes and actors on top of the lines. */
+    for (c = canvas->first_child; c; c = c->next) {
+        double x, y, size;
+        if (c->type != YAMD_BOX_DIAGRAM_NODE && c->type != YAMD_BOX_DIAGRAM_ACTOR) continue;
+        x = ax + c->x;
+        y = ay + c->y;
+        ren_fill(ctx, x, y, c->w, c->h, fill);
+        ren_fill(ctx, x, y, c->w, 1.0, border);
+        ren_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border);
+        ren_fill(ctx, x, y, 1.0, c->h, border);
+        ren_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border);
+        size = c->size > 0.0 ? c->size : 14.0;
+        ren_text_centered(ctx, c->text, x, y, c->w, c->h, size, ink);
+    }
+}
+
 static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
                      yamd_theme_place place, double avail) {
     const yamd_box *child;
@@ -318,6 +510,23 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
 
     ren_block_surface(ctx, box, ax, ay, avail, place);
 
+    if (box->type == YAMD_BOX_CANVAS) {
+        ren_diagram(ctx, box, ax, ay, inner);
+        return;
+    }
+    if (box->type == YAMD_BOX_TEXT) {
+        double size = box->size > 0.0 ? box->size : (box->h > 0.0 ? box->h : YAMD_BOX_FONT_SIZE);
+        if (box->text && ctx->options->draw_text) {
+            yamd_rgba ink = yamd_theme_foreground(ctx->theme, box, inner);
+            (void)ren_draw_glyphs(ctx, box, ax, ay + box->baseline, size, ink);
+        }
+        return;
+    }
+    if (box->type == YAMD_BOX_RULE) {
+        yamd_rgba rule = yamd_theme_color(ctx->theme, YAMD_THEME_RULE);
+        ren_fill(ctx, ax, ay, box->w, box->h, rule);
+        return;
+    }
     if (box->type == YAMD_BOX_RUN) {
         yamd_rgba surface = yamd_theme_background(ctx->theme, box, inner);
         if (surface.a != 0) ren_fill(ctx, ax, ay, box->w, box->h, surface);

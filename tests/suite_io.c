@@ -3330,6 +3330,39 @@ static void case_pdf_text(void) {
         }
         free(out);
     }
+    /* PDF keeps math and diagram blocks unlaid for now (no blank space). */
+    {
+        static const char k_math_blk[] = "$$\n\\frac{A}{B}\n$$\n\n";
+        size_t blk_len = sizeof k_math_blk - 1;
+        size_t total = 40 * blk_len + 10;
+        char *doc = (char *)malloc(total);
+        size_t at = 0, k;
+        yamd_pdf_options o;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            for (k = 0; k < 40; k++) {
+                memcpy(doc + at, k_math_blk, blk_len);
+                at += blk_len;
+            }
+            memcpy(doc + at, "PDF Hello\n", 10);
+            at += 10;
+            yamd_pdf_options_init(&o);
+            out = NULL;
+            out_len = 0;
+            YAMD_CHECK_INT(yamd_export_pdf(doc, at, &o, NULL, NULL, NULL, NULL, &out, &out_len,
+                                           err, sizeof err),
+                           1);
+            YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+            if (pdf.data) {
+                YAMD_CHECK_INT(io_pdf_page_count(&pdf), 1);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+                YAMD_CHECK_STR(text, "PDF Hello\n");
+                io_pdf_free(&pdf);
+            }
+            free(out);
+            free(doc);
+        }
+    }
     yamd_font_chain_free(chain);
     yamd_face_free(face);
 }
@@ -3895,7 +3928,11 @@ static void case_image_export(void) {
     static const char *const k_doc =
         "# ABC\n\nABC **ABC** *ABC* `ABC`\n\n```\nABC ABC ABC\n```\n\n> ABC\n\n"
         "| A | B |\n|---|---|\n| A | B |\n\n---\n\nABC\n";
-    static const char *const k_doc_img = "# ABC\n\nABC\n\n![A](pic.png)\n\n```\nABC\n```\n";
+    static const char *const k_doc_img =
+        "# ABC\n\nABC\n\n![A](pic.png)\n\n$$\nA^B + \\frac{A}{B}\n$$\n\n"
+        "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n\n"
+        "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+        "A->>B: ABCD\n```\n\n```\nABC\n```\n";
     static const char *const k_code = "```\nABC ABC ABC\n```\n";
     static const char *const k_fm = "---\ntitle: x\n---\n\nABC\n";
     static const char *const k_body = "ABC\n";
@@ -4283,7 +4320,9 @@ static void case_image_export(void) {
         const yamd_canvas *canvas;
         yamd_image_cache *cache;
         double total;
-        int mismatch = 0, red = 0;
+        int mismatch = 0, red = 0, rules = 0, borders = 0, fills = 0, edges = 0;
+        yamd_theme light;
+        yamd_rgba rule_color, border_color, fill_color, edge_color;
         int x, y;
 
         snprintf(pic_path, sizeof pic_path, "%s/pic.png", dir);
@@ -4333,8 +4372,39 @@ static void case_image_export(void) {
                 }
             }
         }
+            yamd_theme_init(&light, YAMD_THEME_LIGHT);
+            rule_color = yamd_theme_color(&light, YAMD_THEME_RULE);
+            border_color = yamd_theme_color(&light, YAMD_THEME_TABLE_BORDER);
+            fill_color = yamd_theme_color(&light, YAMD_THEME_INLINE_CODE_BACKGROUND);
+        edge_color = yamd_theme_color(&light, YAMD_THEME_TEXT_MUTED);
+        if (img) {
+            for (y = 0; y < (int)img->height; y++) {
+                for (x = 0; x < (int)img->width; x++) {
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == rule_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == rule_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == rule_color.b)
+                        rules++;
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == border_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == border_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == border_color.b)
+                        borders++;
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == fill_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == fill_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == fill_color.b)
+                        fills++;
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == edge_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == edge_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == edge_color.b)
+                        edges++;
+                }
+            }
+        }
         YAMD_CHECK_INT(mismatch, 0);
         YAMD_CHECK(red > 0);
+        YAMD_CHECK(rules > 0);
+        YAMD_CHECK(borders > 0);
+        YAMD_CHECK(fills > 0);
+        YAMD_CHECK(edges > 0);
         yamd_image_free(img);
         img = NULL;
         free(out);
@@ -4343,6 +4413,108 @@ static void case_image_export(void) {
         yamd_image_cache_free(cache);
         yamd_doc_view_free(&view);
         yamd_ui_destroy(ui);
+    }
+
+    /* Formula text/rules and flow/sequence diagram labels, boxes and arrows
+     * each paint with the theme's own tokens. */
+    {
+        static const struct {
+            const char *markdown;
+            int min_text, min_rule, min_border, min_fill, min_edge;
+        } k_visuals[] = {
+            {"$$\nA^B + \\frac{A}{B}\n$$\n", 1, 1, 1, 0, 0},
+            {"```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n", 1, 0, 500, 100, 50},
+            {"```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+             "A->>B: ABCD\n```\n",
+             1, 0, 500, 100, 250},
+        };
+        size_t v;
+        for (v = 0; v < sizeof k_visuals / sizeof k_visuals[0]; v++) {
+            yamd_theme light;
+            yamd_rgba text_color, rule_color, border_color, fill_color, edge_color;
+            int x, y, text_px = 0, rule_px = 0, border_px = 0, fill_px = 0, edge_px = 0;
+            yamd_theme_init(&light, YAMD_THEME_LIGHT);
+            text_color = yamd_theme_color(&light, YAMD_THEME_TEXT);
+            rule_color = yamd_theme_color(&light, YAMD_THEME_RULE);
+            border_color = yamd_theme_color(&light, YAMD_THEME_TABLE_BORDER);
+            fill_color = yamd_theme_color(&light, YAMD_THEME_INLINE_CODE_BACKGROUND);
+            edge_color = yamd_theme_color(&light, YAMD_THEME_TEXT_MUTED);
+            yamd_image_export_options_init(&opts);
+            YAMD_CHECK_INT(yamd_export_image(k_visuals[v].markdown,
+                                             strlen(k_visuals[v].markdown), &opts, chain, NULL,
+                                             NULL, NULL, &out, &out_len, err, sizeof err),
+                           1);
+            img = yamd_png_decode(out, out_len, &perr);
+            YAMD_CHECK(img != NULL);
+            if (img) {
+                for (y = 0; y < (int)img->height; y++) {
+                    for (x = 0; x < (int)img->width; x++) {
+                        if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == text_color.r &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == text_color.g &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == text_color.b)
+                            text_px++;
+                        if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == rule_color.r &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == rule_color.g &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == rule_color.b)
+                            rule_px++;
+                        if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == border_color.r &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == border_color.g &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == border_color.b)
+                            border_px++;
+                        if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == fill_color.r &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == fill_color.g &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == fill_color.b)
+                            fill_px++;
+                        if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == edge_color.r &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == edge_color.g &&
+                            yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == edge_color.b)
+                            edge_px++;
+                    }
+                }
+                YAMD_CHECK(text_px >= k_visuals[v].min_text);
+                YAMD_CHECK(rule_px >= k_visuals[v].min_rule);
+                YAMD_CHECK(border_px >= k_visuals[v].min_border);
+                YAMD_CHECK(fill_px >= k_visuals[v].min_fill);
+                YAMD_CHECK(edge_px >= k_visuals[v].min_edge);
+                yamd_image_free(img);
+            }
+            img = NULL;
+            free(out);
+            out = NULL;
+            out_len = 0;
+        }
+    }
+
+    /* A malformed formula falls back to its source as a code block. */
+    {
+        static const char *const k_bad_math = "$$\n\\frac{A}{B\n$$\n\nABC\n";
+        yamd_theme light;
+        yamd_rgba code_bg;
+        int x, y, code_pixels = 0;
+        yamd_image_export_options_init(&opts);
+        YAMD_CHECK_INT(yamd_export_image(k_bad_math, strlen(k_bad_math), &opts, chain, NULL,
+                                         NULL, NULL, &out, &out_len, err, sizeof err),
+                       1);
+        img = yamd_png_decode(out, out_len, &perr);
+        YAMD_CHECK(img != NULL);
+        if (img) {
+            yamd_theme_init(&light, YAMD_THEME_LIGHT);
+            code_bg = yamd_theme_color(&light, YAMD_THEME_CODE_BACKGROUND);
+            for (y = 0; y < (int)img->height; y++) {
+                for (x = 0; x < (int)img->width; x++) {
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == code_bg.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == code_bg.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == code_bg.b)
+                        code_pixels++;
+                }
+            }
+            YAMD_CHECK(code_pixels > 100);
+            yamd_image_free(img);
+        }
+        img = NULL;
+        free(out);
+        out = NULL;
+        out_len = 0;
     }
 
     /* A document taller than the cap is refused before allocating pixels. */
@@ -4455,7 +4627,8 @@ static void case_export_image_dialog(void) {
     char dir[1024], docs[1100], note[1200], cfg[1100], themes[1100], css[1200], out_png[1300];
     char direct[1300], fm_png[1300], big_png[1300], pic_path[1200];
     static const char *const k_note =
-        "# Image Title\n\nABC\n\n![A](pic.png)\n\n```\nABC ABC\n```\n";
+        "# Image Title\n\nABC\n\n![A](pic.png)\n\n$$\nA^B + \\frac{A}{B}\n$$\n\n"
+        "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n\n```\nABC ABC\n```\n";
     static const char *const k_fm =
         "---\n"
         "yamd-export-format: image\n"
@@ -4558,10 +4731,13 @@ static void case_export_image_dialog(void) {
     YAMD_CHECK(disk_len > 50000);
     if (disk) {
         yamd_theme dark;
-        yamd_rgba page;
-        int x, y, custom = 0, red = 0;
+        yamd_rgba page, rule_color, fill_color, edge_color;
+        int x, y, custom = 0, red = 0, rules = 0, fills = 0, edges = 0;
         yamd_theme_init(&dark, YAMD_THEME_DARK);
         page = yamd_theme_color(&dark, YAMD_THEME_BACKGROUND);
+        rule_color = yamd_theme_color(&dark, YAMD_THEME_RULE);
+        fill_color = yamd_theme_color(&dark, YAMD_THEME_INLINE_CODE_BACKGROUND);
+        edge_color = yamd_theme_color(&dark, YAMD_THEME_TEXT_MUTED);
         img = yamd_png_decode((const unsigned char *)disk, disk_len, &perr);
         YAMD_CHECK(img != NULL);
         if (img) {
@@ -4581,10 +4757,25 @@ static void case_export_image_dialog(void) {
                         yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == 0 &&
                         yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == 0)
                         red++;
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == rule_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == rule_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == rule_color.b)
+                        rules++;
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == fill_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == fill_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == fill_color.b)
+                        fills++;
+                    if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == edge_color.r &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == edge_color.g &&
+                        yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == edge_color.b)
+                        edges++;
                 }
             }
             YAMD_CHECK(custom > 50);
             YAMD_CHECK(red > 0);
+            YAMD_CHECK(rules > 0);
+            YAMD_CHECK(fills > 0);
+            YAMD_CHECK(edges > 0);
             yamd_image_free(img);
         }
         free(disk);

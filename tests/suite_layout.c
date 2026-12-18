@@ -53,6 +53,17 @@ static const yamd_box *nth_child(const yamd_box *box, size_t index) {
     return child;
 }
 
+static const yamd_box *find_type_box(const yamd_box *box, yamd_box_type type) {
+    const yamd_box *child;
+    if (!box) return NULL;
+    if (box->type == type) return box;
+    for (child = box->first_child; child; child = child->next) {
+        const yamd_box *found = find_type_box(child, type);
+        if (found) return found;
+    }
+    return NULL;
+}
+
 static size_t count_type(const yamd_box *box, yamd_box_type type) {
     const yamd_box *child;
     size_t n = 0;
@@ -449,7 +460,8 @@ static void case_layout_break_all(void) {
 static void case_layout_blocks(void) {
     const char *markdown = "para one\n\n# Title\n\n> quoted\n\n- alpha\n- beta\n\n***\n\nlast\n";
     yamd_box *column = layout_text(markdown, 400.0);
-    const yamd_box *para, *heading, *quote, *list, *rule, *last;
+    const yamd_box *para, *heading, *quote, *list, *rule, *last, *block;
+    double formula_h = 0.0;
 
     YAMD_CHECK(column != NULL);
     if (!column) return;
@@ -625,7 +637,7 @@ static void case_layout_blocks(void) {
     /* A block type that has no layout yet contributes no box and no height.
      * Half a block would be worse than none: the height index and scroll
      * anchoring would believe it. */
-    column = layout_text("$$\nx\n$$\n\nafter\n", 400.0);
+    column = layout_text("[TOC]\n\nafter\n", 400.0);
     YAMD_CHECK(column != NULL);
     if (column) {
         YAMD_CHECK_INT((long long)count_type(column, YAMD_BOX_BLOCK), 1);
@@ -633,10 +645,167 @@ static void case_layout_blocks(void) {
         yamd_box_free(column);
     }
     /* This fixture has to keep naming a type that is still unlaid, which is why
-     * it has moved twice: TC-LAY-006 gave the code block a box, TC-LAY-007 gave
-     * the table one. A display math block is the honest stand-in until M7's
-     * layout is wired in, and then this check has to move again rather than be
-     * deleted. */
+     * it has moved again: TC-LAY-006 gave the code block a box, TC-LAY-007 gave
+     * the table one, and this round gave display math and diagrams theirs. A
+     * [TOC] block is the honest stand-in now; when it gets a box this check has
+     * to move again rather than be deleted. */
+
+    /* Display math and diagrams are laid out through the M7 kernels: the
+     * formula has script, fraction and text boxes; the flowchart has nodes and
+     * edges; both fit the column and center inside it. */
+    column = layout_text("$$\nA^B + \\frac{A}{B}\n$$\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT(block->role, YAMD_BOX_ROLE_NONE);
+            YAMD_CHECK(block->h > 20.0);
+            YAMD_CHECK(count_type(block, YAMD_BOX_SCRIPT) >= 1);
+            YAMD_CHECK(count_type(block, YAMD_BOX_FRAC) >= 1);
+            YAMD_CHECK(count_type(block, YAMD_BOX_TEXT) >= 1);
+            YAMD_CHECK_NEAR(block->w, 400.0, 0.001);
+            formula_h = block->h;
+            {
+                const yamd_box *frac = find_type_box(block, YAMD_BOX_FRAC);
+                const yamd_box *frac_text = frac ? find_type_box(frac, YAMD_BOX_TEXT) : NULL;
+                YAMD_CHECK(frac_text != NULL);
+                if (frac_text)
+                    YAMD_CHECK(frac_text->size > 0.0 && frac_text->size < 16.0);
+            }
+            if (block->first_child) {
+                YAMD_CHECK_NEAR(block->h, block->first_child->h, 0.001);
+                YAMD_CHECK(block->first_child->x > 0.0);
+                YAMD_CHECK_NEAR(block->first_child->x * 2.0 + block->first_child->w, 400.0,
+                                0.01);
+            }
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT(block->role, YAMD_BOX_ROLE_NONE);
+            YAMD_CHECK(block->h > 20.0);
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_DIAGRAM_NODE), 2);
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_DIAGRAM_EDGE), 1);
+            YAMD_CHECK_NEAR(block->w, 400.0, 0.001);
+            if (block->first_child) {
+                YAMD_CHECK_NEAR(block->h, block->first_child->h, 0.001);
+                YAMD_CHECK(block->first_child->x > 0.0);
+                YAMD_CHECK_NEAR(block->first_child->x * 2.0 + block->first_child->w, 400.0,
+                                0.01);
+            }
+        }
+        yamd_box_free(column);
+    }
+    /* Turning the math/diagram layout off keeps the old "no box, no height"
+     * behavior (PDF uses this because its walker cannot draw them yet). */
+    {
+        yamd_md_options md_options;
+        yamd_layout_options options;
+        yamd_md_document *md_doc;
+        static const char k_off_src[] = "$$\nA^B\n$$\n\n```mermaid\ngraph TD\nA-->B\n```\n";
+        yamd_md_options_typora(&md_options);
+        yamd_layout_options_init(&options);
+        options.width = 400.0;
+        options.math_diagrams = 0;
+        md_doc = yamd_md_parse(k_off_src, strlen(k_off_src), &md_options);
+        YAMD_CHECK(md_doc != NULL);
+        if (md_doc) {
+            yamd_box *off = yamd_layout_document(md_doc, &options);
+            YAMD_CHECK(off != NULL);
+            if (off) {
+                YAMD_CHECK_INT((long long)count_type(off, YAMD_BOX_BLOCK), 0);
+                YAMD_CHECK_NEAR(off->h, 0.0, 0.001);
+                yamd_box_free(off);
+            }
+            yamd_md_free(md_doc);
+        }
+    }
+    /* A wide formula or diagram shrinks to the available width. */
+    column = layout_text("$$\nA^B + \\frac{A}{B}\n$$\n", 20.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block && block->first_child) {
+            const yamd_box *text_box = find_type_box(block, YAMD_BOX_TEXT);
+            YAMD_CHECK(block->first_child->w <= 20.0 + 0.001);
+            YAMD_CHECK(block->h < formula_h);
+            YAMD_CHECK(text_box != NULL);
+            if (text_box) YAMD_CHECK(text_box->size > 0.0 && text_box->size < 16.0);
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("$$\n\\left[\\frac{A}{B}\\right]\n$$\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            char *snap = yamd_box_snapshot(block);
+            YAMD_CHECK(snap != NULL);
+            if (snap) {
+                YAMD_CHECK(strstr(snap, "\"[\"") != NULL);
+                YAMD_CHECK(strstr(snap, "\"]\"") != NULL);
+                free(snap);
+            }
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("$$\n\\frac{\\left[\\frac{A}{B}\\right]}{B}\n$$\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            const yamd_box *delim = find_type_box(block, YAMD_BOX_DELIM);
+            YAMD_CHECK(delim != NULL);
+            if (delim && delim->first_child && delim->first_child->next) {
+                const yamd_box *l = delim->first_child;
+                const yamd_box *r = l->next->next;
+                YAMD_CHECK(l->size > 0.0 && l->size < 16.0);
+                YAMD_CHECK(r != NULL && r->size > 0.0 && r->size < 16.0);
+            }
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("```mermaid\ngraph TD\nA[ABC] --> B[ABCD] --> C[ABC]\n```\n", 40.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block && block->first_child) YAMD_CHECK(block->first_child->w <= 40.0 + 0.001);
+        yamd_box_free(column);
+    }
+    /* A malformed formula or a diagram with no nodes falls back to its source
+     * as a code block instead of disappearing or overlapping what follows. */
+    column = layout_text("$$\n\\frac{A}{B\n$$\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT(block->role, YAMD_BOX_ROLE_CODE);
+            YAMD_CHECK(block->h > 20.0);
+        }
+        yamd_box_free(column);
+    }
+    column = layout_text("```mermaid\n\n```\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            YAMD_CHECK_INT(block->role, YAMD_BOX_ROLE_CODE);
+            YAMD_CHECK(block->h > 20.0);
+        }
+        yamd_box_free(column);
+    }
 
     /* The whole tree, as the snapshot every later change to the geometry has to
      * agree with. */
@@ -1364,13 +1533,12 @@ static void case_layout_lazy(void) {
         yamd_md_free(doc);
     }
 
-    /* A block type with no layout yet: a formula block gets no box and keeps its
-     * estimate, and the paragraphs around it are laid out regardless. TC-LAY-008
-     * and 012 give it a box; until then this is the documented gap, and the case
-     * pins what the gap looks like rather than leaving it to chance. */
+    /* A block type with no layout yet: a [TOC] block gets no box and keeps its
+     * estimate, and the paragraphs around it are laid out regardless. Display
+     * math and diagrams now get boxes, so the gap is pinned with [TOC]. */
     {
         yamd_lazy_doc *with_math =
-            lazy_text(&doc, "before\n\n$$\nx\n$$\n\nafter\n", 400.0, viewport);
+            lazy_text(&doc, "before\n\n[TOC]\n\nafter\n", 400.0, viewport);
         YAMD_CHECK(with_math != NULL);
         if (with_math) {
             YAMD_CHECK_INT(yamd_lazy_block_count(with_math), 3);
