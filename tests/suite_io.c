@@ -3334,6 +3334,7 @@ static void case_pdf_text(void) {
     {
         static const char *const k_sym = "α + β → ∑\n";
         static const char *const k_ops = "≤ ≥ ≠ ∞\n";
+        static const char *const k_more = "ϑ ⇑ −\n";
         static const char *const k_unknown = "中\n";
         yamd_pdf_options o;
         yamd_pdf_options_init(&o);
@@ -3368,6 +3369,21 @@ static void case_pdf_text(void) {
             YAMD_CHECK(strstr(text, "\xB3") != NULL);
             YAMD_CHECK(strstr(text, "\xB9") != NULL);
             YAMD_CHECK(strstr(text, "\xA5") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_more, strlen(k_more), &o, NULL, NULL, NULL, NULL, &out,
+                                       &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK(io_pdf_has(&pdf, "/BaseFont /Symbol"));
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strchr(text, 'J') != NULL);
+            YAMD_CHECK(strstr(text, "\xDD") != NULL);
+            YAMD_CHECK(strchr(text, '-') != NULL);
             io_pdf_free(&pdf);
         }
         free(out);
@@ -4053,6 +4069,42 @@ static int io_image_token_pixels(const char *markdown, yamd_font_chain *chain, i
     return 1;
 }
 
+/* Rightmost x of pixels of one theme token in a default 640px image export. */
+static int io_image_token_max_x(const char *markdown, yamd_font_chain *chain, int token,
+                                int *out_max_x) {
+    yamd_image_export_options opts;
+    yamd_theme light;
+    yamd_rgba color;
+    unsigned char *out = NULL;
+    size_t out_len = 0;
+    char err[256];
+    yamd_png_error perr = YAMD_PNG_OK;
+    yamd_image *img;
+    int x, y, max_x = -1;
+    if (!out_max_x) return 0;
+    *out_max_x = -1;
+    yamd_image_export_options_init(&opts);
+    if (!yamd_export_image(markdown, strlen(markdown), &opts, chain, NULL, NULL, NULL, &out,
+                           &out_len, err, sizeof err))
+        return 0;
+    img = yamd_png_decode(out, out_len, &perr);
+    free(out);
+    if (!img) return 0;
+    yamd_theme_init(&light, YAMD_THEME_LIGHT);
+    color = yamd_theme_color(&light, (yamd_theme_token)token);
+    for (y = 0; y < (int)img->height; y++) {
+        for (x = 0; x < (int)img->width; x++) {
+            if (yamd_image_at(img, (uint32_t)x, (uint32_t)y, 0) == color.r &&
+                yamd_image_at(img, (uint32_t)x, (uint32_t)y, 1) == color.g &&
+                yamd_image_at(img, (uint32_t)x, (uint32_t)y, 2) == color.b && x > max_x)
+                max_x = x;
+        }
+    }
+    yamd_image_free(img);
+    *out_max_x = max_x;
+    return 1;
+}
+
 /* TC-IO-007: image export (FR-IO-003, docs/06 §6.5.10). A document rendered
  * through the layout/theme/render pipeline becomes a PNG: the default width is
  * 640 px, the pixel snapshot matches the reading view at the same width and
@@ -4678,6 +4730,29 @@ static void case_image_export(void) {
                            1);
             YAMD_CHECK(act_fill > plain_fill + 150);
             YAMD_CHECK(act_border > plain_border + 60);
+        }
+        {
+            static const char *const k_skip_base =
+                "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\nB --> C[ABC]\n```\n";
+            static const char *const k_skip_curve =
+                "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\nB --> C[ABC]\n"
+                "A --> C[ABCD]\n```\n";
+            int base_edge = 0, curve_edge = 0, base_max = 0, curve_max = 0;
+            YAMD_CHECK_INT(io_image_token_pixels(k_skip_base, chain, YAMD_THEME_TEXT_MUTED,
+                                                 &base_edge),
+                           1);
+            YAMD_CHECK_INT(io_image_token_pixels(k_skip_curve, chain, YAMD_THEME_TEXT_MUTED,
+                                                 &curve_edge),
+                           1);
+            YAMD_CHECK_INT(io_image_token_max_x(k_skip_base, chain, YAMD_THEME_TEXT_MUTED,
+                                                &base_max),
+                           1);
+            YAMD_CHECK_INT(io_image_token_max_x(k_skip_curve, chain, YAMD_THEME_TEXT_MUTED,
+                                                &curve_max),
+                           1);
+            YAMD_CHECK(curve_edge > base_edge + 100);
+            YAMD_CHECK(curve_edge >= 235);
+            YAMD_CHECK(curve_max > base_max + 10);
         }
     }
 
@@ -5339,6 +5414,31 @@ static void case_pdf_math_diagrams(void) {
     out = NULL;
     out_len = 0;
 
+    /* A flow edge skipping a layer is drawn as a curve plus two arrowhead
+     * strokes instead of a straight three-stroke arrow. */
+    {
+        static const char *const k_curve =
+            "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\nB --> C[ABC]\n"
+            "A -->|ABCD| C[ABCD]\n```\n";
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(k_curve, strlen(k_curve), NULL, chain, NULL, NULL, NULL,
+                                       &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            YAMD_CHECK_INT(io_pdf_count(&pdf, " c S Q"), 1);
+            YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 8);
+            YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+            YAMD_CHECK(strstr(text, "ABCD") != NULL);
+            YAMD_CHECK(strstr(text, "ABC") != NULL);
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
+    out = NULL;
+    out_len = 0;
+
     /* Dark theme reaches formula rules and diagram boxes/strokes. */
     {
         static const char *const k_both =
@@ -5451,6 +5551,30 @@ static void case_html_visual_svg(void) {
             YAMD_CHECK_INT(io_count_substr(dout, "stroke=\"#8b949e\""), 3);
             YAMD_CHECK_FALSE(io_has(dout, "#24292f"));
             free(dout);
+        }
+    }
+    /* A skip-layer edge is an SVG path with two arrowhead lines. */
+    {
+        static const char *const k_curve =
+            "```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\nB --> C[ABC]\n"
+            "A -->|LBL| C[ABCD]\n```\n";
+        yamd_html_export_options copts;
+        char *cout = NULL;
+        size_t clen = 0;
+        yamd_html_export_options_init(&copts);
+        YAMD_CHECK_INT(yamd_export_html(k_curve, strlen(k_curve), &copts, &cout, &clen, err,
+                                        sizeof err),
+                       1);
+        YAMD_CHECK(cout != NULL);
+        if (cout) {
+            YAMD_CHECK_INT(io_count_substr(cout, "<path d=\"M "), 1);
+            YAMD_CHECK(io_has(cout, "Q "));
+            YAMD_CHECK(io_has(cout, "fill=\"none\""));
+            YAMD_CHECK(io_has(cout, "stroke=\"#57606a\""));
+            YAMD_CHECK_INT(io_count_substr(cout, "<line "), 8);
+            YAMD_CHECK(io_has(cout, "<text x=\"94.00\" y=\"101.60\" font-size=\"12.00\" "
+                                   "text-anchor=\"middle\" fill=\"#24292f\">LBL</text>"));
+            free(cout);
         }
     }
     /* The editor's own HTML renderer (not export) keeps its source-level div

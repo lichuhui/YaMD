@@ -228,6 +228,8 @@ static void svg_diagram_walk(yamd_md_buf *out, const yamd_box *canvas, yamd_rgba
             const char *fid, *tid;
             size_t flen, tlen;
             double x1, y1, x2, y2, dx, dy, len, ux, uy, r, hw, hh;
+            double ex, ey, cx, cy, lx, ly;
+            int curved;
             if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
             svg_diagram_split(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid,
                               &tlen);
@@ -256,15 +258,47 @@ static void svg_diagram_walk(yamd_md_buf *out, const yamd_box *canvas, yamd_rgba
                 if (v < r) r = v;
             }
             if (r > len) r = 0.0;
-            svg_arrow(out, x1, y1, x2 - ux * r, y2 - uy * r, edge);
+            ex = x2 - ux * r;
+            ey = y2 - uy * r;
+            curved = (fabs(dy) >= fabs(dx)) ? (dy > 110.0 || dy <= 0.0)
+                                            : (fabs(dx) > 200.0 || dx <= 0.0);
+            lx = (x1 + ex) / 2.0;
+            ly = (y1 + ey) / 2.0;
+            if (curved) {
+                char col[8];
+                double tx, ty, tl;
+                cx = (x1 + ex) / 2.0;
+                cy = (y1 + ey) / 2.0;
+                if (fabs(dy) >= fabs(dx))
+                    cx += 48.0;
+                else
+                    cy += 48.0;
+                svg_hex(col, sizeof col, edge);
+                svg_printf(out,
+                           "<path d=\"M %.2f %.2f Q %.2f %.2f %.2f %.2f\" fill=\"none\" stroke=\"%s\" stroke-width=\"1\"/>",
+                           x1, y1, cx, cy, ex, ey, col);
+                tx = ex - cx;
+                ty = ey - cy;
+                tl = sqrt(tx * tx + ty * ty);
+                if (tl > 1e-6) {
+                    tx /= tl;
+                    ty /= tl;
+                    svg_line(out, ex, ey, ex - tx * 6.0 + ty * 3.6, ey - ty * 6.0 - tx * 3.6,
+                             edge);
+                    svg_line(out, ex, ey, ex - tx * 6.0 - ty * 3.6, ey - ty * 6.0 + tx * 3.6,
+                             edge);
+                }
+                lx = 0.25 * x1 + 0.5 * cx + 0.25 * ex;
+                ly = 0.25 * y1 + 0.5 * cy + 0.25 * ey;
+            } else {
+                svg_arrow(out, x1, y1, ex, ey, edge);
+            }
             if (c->text && c->text[0]) {
-                double mx = (x1 + x2 - ux * r) / 2.0;
-                double my = (y1 + y2 - uy * r) / 2.0;
                 double lsize = c->size > 0.0 ? c->size : 12.0;
                 if (fabs(uy) >= fabs(ux))
-                    svg_text_center_at(out, c->text, mx + 64.0, my, lsize, ink);
+                    svg_text_center_at(out, c->text, lx + 20.0, ly, lsize, ink);
                 else
-                    svg_text_center_at(out, c->text, mx, my - 8.0, lsize, ink);
+                    svg_text_center_at(out, c->text, lx, ly - 8.0, lsize, ink);
             }
         }
     }

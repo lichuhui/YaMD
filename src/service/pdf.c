@@ -263,13 +263,15 @@ typedef enum pdf_item_kind {
     PDF_ITEM_FILL = 0,
     PDF_ITEM_RUN,
     PDF_ITEM_IMAGE,
-    PDF_ITEM_LINE
+    PDF_ITEM_LINE,
+    PDF_ITEM_CURVE
 } pdf_item_kind;
 
 typedef struct pdf_item {
     int kind;
     double x, y, w, h;
     double x2, y2, thick; /* PDF_ITEM_LINE: end point and stroke width */
+    double c1x, c1y, c2x, c2y; /* PDF_ITEM_CURVE: cubic control points */
     yamd_rgba color;
     char *text;
     size_t text_len;
@@ -608,6 +610,35 @@ static int pdf_add_line(pdf_ctx *ctx, double x0, double y0, double x1, double y1
     return 1;
 }
 
+static int pdf_add_curve(pdf_ctx *ctx, double x0, double y0, double c1x, double c1y,
+                         double c2x, double c2y, double x1, double y1, yamd_rgba color,
+                         double thick) {
+    pdf_item *it;
+    if (color.a == 0) return 1;
+    if (ctx->item_count == ctx->item_cap) {
+        int next = ctx->item_cap ? ctx->item_cap * 2 : 256;
+        pdf_item *grown = (pdf_item *)realloc(ctx->items, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->items = grown;
+        ctx->item_cap = next;
+    }
+    it = &ctx->items[ctx->item_count++];
+    memset(it, 0, sizeof *it);
+    it->kind = PDF_ITEM_CURVE;
+    it->x = x0;
+    it->y = y0;
+    it->x2 = x1;
+    it->y2 = y1;
+    it->c1x = c1x;
+    it->c1y = c1y;
+    it->c2x = c2x;
+    it->c2y = c2y;
+    it->thick = thick > 0.0 ? thick : 1.0;
+    it->color = pdf_color(ctx, color);
+    it->image = -1;
+    return 1;
+}
+
 static int pdf_add_run(pdf_ctx *ctx, double x, double y, double w, double h, const char *text,
                        size_t text_len, unsigned style, double size, double baseline,
                        yamd_rgba color, size_t src_start, size_t src_end) {
@@ -899,6 +930,8 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
             const char *fid, *tid;
             size_t flen, tlen;
             double x1, y1, x2, y2, dx, dy, len, ux, uy, r, hw, hh;
+            double ex, ey, cx, cy, lx, ly;
+            int curved;
             if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
             pdf_diagram_split_ids(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid,
                                   &tlen);
@@ -927,18 +960,52 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
                 if (v < r) r = v;
             }
             if (r > len) r = 0.0;
-            if (!pdf_diagram_arrow(ctx, x1, y1, x2 - ux * r, y2 - uy * r, edge)) return 0;
+            ex = x2 - ux * r;
+            ey = y2 - uy * r;
+            curved = (fabs(dy) >= fabs(dx)) ? (dy > 110.0 || dy <= 0.0)
+                                            : (fabs(dx) > 200.0 || dx <= 0.0);
+            lx = (x1 + ex) / 2.0;
+            ly = (y1 + ey) / 2.0;
+            if (curved) {
+                double c1x, c1y, c2x, c2y, tx, ty, tl;
+                cx = (x1 + ex) / 2.0;
+                cy = (y1 + ey) / 2.0;
+                if (fabs(dy) >= fabs(dx))
+                    cx += 48.0;
+                else
+                    cy += 48.0;
+                c1x = x1 + 2.0 / 3.0 * (cx - x1);
+                c1y = y1 + 2.0 / 3.0 * (cy - y1);
+                c2x = ex + 2.0 / 3.0 * (cx - ex);
+                c2y = ey + 2.0 / 3.0 * (cy - ey);
+                if (!pdf_add_curve(ctx, x1, y1, c1x, c1y, c2x, c2y, ex, ey, edge, 1.0)) return 0;
+                tx = ex - cx;
+                ty = ey - cy;
+                tl = sqrt(tx * tx + ty * ty);
+                if (tl > 1e-6) {
+                    tx /= tl;
+                    ty /= tl;
+                    if (!pdf_add_line(ctx, ex, ey, ex - tx * 6.0 + ty * 3.6,
+                                      ey - ty * 6.0 - tx * 3.6, edge, 1.0))
+                        return 0;
+                    if (!pdf_add_line(ctx, ex, ey, ex - tx * 6.0 - ty * 3.6,
+                                      ey - ty * 6.0 + tx * 3.6, edge, 1.0))
+                        return 0;
+                }
+                lx = 0.25 * x1 + 0.5 * cx + 0.25 * ex;
+                ly = 0.25 * y1 + 0.5 * cy + 0.25 * ey;
+            } else {
+                if (!pdf_diagram_arrow(ctx, x1, y1, ex, ey, edge)) return 0;
+            }
             if (c->text && c->text[0]) {
-                double mx = (x1 + x2 - ux * r) / 2.0;
-                double my = (y1 + y2 - uy * r) / 2.0;
                 double lsize = c->size > 0.0 ? c->size : 12.0;
                 if (fabs(uy) >= fabs(ux)) {
-                    if (!pdf_diagram_text_centered(ctx, c->text, mx + 4.0, my - lsize * 0.5,
+                    if (!pdf_diagram_text_centered(ctx, c->text, lx - 40.0, ly - lsize * 0.5,
                                                    120.0, lsize, lsize, ink))
                         return 0;
                 } else {
-                    if (!pdf_diagram_text_centered(ctx, c->text, mx - 60.0,
-                                                   my - lsize * 0.5 - 8.0, 120.0, lsize, lsize,
+                    if (!pdf_diagram_text_centered(ctx, c->text, lx - 60.0,
+                                                   ly - lsize * 0.5 - 8.0, 120.0, lsize, lsize,
                                                    ink))
                         return 0;
                 }
@@ -1209,6 +1276,15 @@ static int pdf_emit_line_cmd(yamd_md_buf *b, double x0, double top0, double x1, 
                       page_h - top1);
 }
 
+static int pdf_emit_curve_cmd(yamd_md_buf *b, double x0, double top0, double c1x, double c1top,
+                              double c2x, double c2top, double x1, double top1, double thick,
+                              yamd_rgba c, double page_h) {
+    return pdf_printf(b,
+                      "q %.2f w %.3f %.3f %.3f RG %.2f %.2f m %.2f %.2f %.2f %.2f %.2f %.2f c S Q\n",
+                      thick, c.r / 255.0, c.g / 255.0, c.b / 255.0, x0, page_h - top0, c1x,
+                      page_h - c1top, c2x, page_h - c2top, x1, page_h - top1);
+}
+
 static void pdf_put_hex4(yamd_md_buf *b, unsigned v) {
     static const char *hex = "0123456789ABCDEF";
     char out[4];
@@ -1361,6 +1437,9 @@ static int pdf_symbol_code(uint32_t cp, unsigned char *out) {
         {0x03BB, 0x6C}, {0x03BC, 0x6D}, {0x03BD, 0x6E}, {0x03BF, 0x6F}, {0x03C0, 0x70},
         {0x03B8, 0x71}, {0x03C1, 0x72}, {0x03C3, 0x73}, {0x03C4, 0x74}, {0x03C5, 0x75},
         {0x03C9, 0x77}, {0x03BE, 0x78}, {0x03C8, 0x79}, {0x03B6, 0x7A},
+        {0x03D1, 0x4A}, {0x03C2, 0x56}, {0x03D5, 0x6A}, {0x03D6, 0x76}, {0x03D2, 0xA1},
+        {0x2212, 0x2D}, {0x2135, 0xC0}, {0x2111, 0xC1}, {0x211C, 0xC2}, {0x2118, 0xC3},
+        {0x21D1, 0xDD}, {0x21D3, 0xDF},
         {0x00B1, 0xB1}, {0x00D7, 0xB4}, {0x00F7, 0xB8}, {0x2264, 0xA3}, {0x2265, 0xB3},
         {0x2260, 0xB9}, {0x2248, 0xBB}, {0x221E, 0xA5}, {0x2192, 0xAE}, {0x2190, 0xAC},
         {0x2191, 0xAD}, {0x2193, 0xAF}, {0x2194, 0xAB}, {0x21D2, 0xDE}, {0x21D0, 0xDC},
@@ -1600,6 +1679,18 @@ static int pdf_emit_items(pdf_ctx *ctx) {
                                        ctx->page_h))
                     return 0;
             }
+        } else if (it->kind == PDF_ITEM_CURVE) {
+            p = pdf_page_for(ctx, it->y);
+            if (!pdf_emit_curve_cmd(&ctx->pages[p].content, ctx->content_left + it->x,
+                                    ctx->content_top + (it->y - ctx->breaks[p]),
+                                    ctx->content_left + it->c1x,
+                                    ctx->content_top + (it->c1y - ctx->breaks[p]),
+                                    ctx->content_left + it->c2x,
+                                    ctx->content_top + (it->c2y - ctx->breaks[p]),
+                                    ctx->content_left + it->x2,
+                                    ctx->content_top + (it->y2 - ctx->breaks[p]), it->thick,
+                                    it->color, ctx->page_h))
+                return 0;
         }
     }
     return pdf_emit_annotations(ctx);

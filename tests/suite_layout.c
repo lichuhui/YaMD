@@ -727,6 +727,41 @@ static void case_layout_blocks(void) {
         }
         yamd_box_free(column);
     }
+    /* Nested activate/deactivate creates a second bar offset to the right of
+     * the outer one, with its own message span. */
+    column = layout_text("```mermaid\nsequenceDiagram\nparticipant A as ABC\n"
+                         "participant B as ABCD\nactivate A\nA->>B: ABCD\nactivate A\n"
+                         "A->>B: ABCD\ndeactivate A\ndeactivate A\n```\n",
+                         400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        const yamd_box *outer = NULL, *inner = NULL, *ch;
+        block = nth_child(column, 0);
+        YAMD_CHECK(block != NULL);
+        if (block) {
+            for (ch = block->first_child ? block->first_child->first_child : NULL; ch;
+                 ch = ch->next) {
+                if (ch->type != YAMD_BOX_DIAGRAM_ACTIVATION) continue;
+                if (ch->x < 60.0)
+                    outer = ch;
+                else
+                    inner = ch;
+            }
+            YAMD_CHECK(outer != NULL && inner != NULL);
+            if (outer) {
+                YAMD_CHECK_NEAR(outer->x, 56.0, 0.001);
+                YAMD_CHECK_NEAR(outer->y, 42.0, 0.001);
+                YAMD_CHECK_NEAR(outer->h, 80.0, 0.001);
+            }
+            if (inner) {
+                YAMD_CHECK_NEAR(inner->x, 64.0, 0.001);
+                YAMD_CHECK_NEAR(inner->y, 82.0, 0.001);
+                YAMD_CHECK_NEAR(inner->h, 40.0, 0.001);
+            }
+            YAMD_CHECK_INT((long long)count_type(block, YAMD_BOX_DIAGRAM_ACTIVATION), 2);
+        }
+        yamd_box_free(column);
+    }
     /* Flow edge labels keep the label in the edge box text (the ids stay in
      * alt), and a self message reserves room to the right of its actor. */
     column = layout_text("```mermaid\ngraph TD\nA[ABC] -->|ABCD| B[ABCD]\n```\n", 400.0);

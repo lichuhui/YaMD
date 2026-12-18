@@ -472,6 +472,8 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
             const char *fid, *tid;
             size_t flen, tlen;
             double x1, y1, x2, y2, dx, dy, len, ux, uy, r, hw, hh;
+            double ex, ey, cx, cy, lx, ly;
+            int curved;
             if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
             ren_split_ids(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid, &tlen);
             from = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, fid, flen);
@@ -499,16 +501,53 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
                 if (v < r) r = v;
             }
             if (r > len) r = 0.0;
-            ren_arrow(ctx, x1, y1, x2 - ux * r, y2 - uy * r, edge);
+            ex = x2 - ux * r;
+            ey = y2 - uy * r;
+            curved = (fabs(dy) >= fabs(dx)) ? (dy > 110.0 || dy <= 0.0)
+                                            : (fabs(dx) > 200.0 || dx <= 0.0);
+            lx = (x1 + ex) / 2.0;
+            ly = (y1 + ey) / 2.0;
+            if (curved) {
+                int si;
+                double prevx = 0.0, prevy = 0.0;
+                cx = (x1 + ex) / 2.0;
+                cy = (y1 + ey) / 2.0;
+                if (fabs(dy) >= fabs(dx))
+                    cx += 48.0;
+                else
+                    cy += 48.0;
+                for (si = 0; si <= 16; si++) {
+                    double t = (double)si / 16.0, u = 1.0 - t;
+                    double px = u * u * x1 + 2.0 * u * t * cx + t * t * ex;
+                    double py = u * u * y1 + 2.0 * u * t * cy + t * t * ey;
+                    if (si > 0) ren_line_px(ctx, prevx, prevy, px, py, edge, 1);
+                    prevx = px;
+                    prevy = py;
+                }
+                {
+                    double tx = ex - cx, ty = ey - cy;
+                    double tl = sqrt(tx * tx + ty * ty);
+                    if (tl > 1e-6) {
+                        tx /= tl;
+                        ty /= tl;
+                        ren_line_px(ctx, ex, ey, ex - tx * 6.0 + ty * 3.6,
+                                    ey - ty * 6.0 - tx * 3.6, edge, 1);
+                        ren_line_px(ctx, ex, ey, ex - tx * 6.0 - ty * 3.6,
+                                    ey - ty * 6.0 + tx * 3.6, edge, 1);
+                    }
+                }
+                lx = 0.25 * x1 + 0.5 * cx + 0.25 * ex;
+                ly = 0.25 * y1 + 0.5 * cy + 0.25 * ey;
+            } else {
+                ren_arrow(ctx, x1, y1, ex, ey, edge);
+            }
             if (c->text && c->text[0]) {
-                double mx = (x1 + x2 - ux * r) / 2.0;
-                double my = (y1 + y2 - uy * r) / 2.0;
                 double lsize = c->size > 0.0 ? c->size : 12.0;
                 if (fabs(uy) >= fabs(ux))
-                    ren_text_centered(ctx, c->text, mx + 4.0, my - lsize * 0.5, 120.0, lsize,
+                    ren_text_centered(ctx, c->text, lx - 40.0, ly - lsize * 0.5, 120.0, lsize,
                                       lsize, ink);
                 else
-                    ren_text_centered(ctx, c->text, mx - 60.0, my - lsize * 0.5 - 8.0, 120.0,
+                    ren_text_centered(ctx, c->text, lx - 60.0, ly - lsize * 0.5 - 8.0, 120.0,
                                       lsize, lsize, ink);
             }
         }

@@ -1039,3 +1039,10 @@ ight]`。
 - **Symbol 编码测试要断言原始字节与对象**：`io_pdf_page_text` 对 Helvetica/Symbol 的 `(...)` 只按字节复制，测试用 `strchr(text,'a')`（α→0x61）、`strstr(text,"\xAE")`（→）等原始字节与 `/BaseFont /Symbol` 对象存在，并验证未知字符不建 Symbol 且保留 `?`、嵌入字体混排仍保留 Type0。
 - **激活条用消息序号区间**：`activate` 记录 `active_start = message_count`，`deactivate` 生成 `[start, message_count)`，解析结束闭合未关闭区间；布局按首尾消息 y 计算 `top=50+start*40-8`、`bottom=50+(end-1)*40+32`，空区间 24pt；`alt` 存参与者 id，盒类型 `YAMD_BOX_DIAGRAM_ACTIVATION`。
 - **像素基线要同高度**：比较激活条填充/边框像素时必须用“同一条消息但无 activate”的文档作基线，否则无消息文档画布高 20 与有消息 94 的差异会掩盖激活条缺失。变异里避免 `if (0 && ...)`（MSVC C4127/C4189 导致 build failed），改为 `&& symbol_byte == 0xFF` 这类运行期恒假条件。
+
+## 第一百二十四轮：Symbol 映射扩充、嵌套激活条与曲线边路由（TC-LAY-005，TC-IO-004/007/021/022）
+
+- **曲线边判定用层距几何**：TD 相邻层 dy=90、LR 相邻 dx=180；超过阈值（110/200）或回退（<=0）即画二次贝塞尔，控制点中点偏移 48。PDF 把二次转三次：`C1=P0+2/3(C-P0)`、`C2=P2+2/3(C-P2)`；SVG 直接用 `Q`；渲染器采样 16 段 + 切线箭头。
+- **曲线测试需要形状断言**：曲线与直线像素数量接近，仅比像素增量无法区分；TC-IO-007 用最右边缘外扩（曲线右弓 +24px）和精确下限，PDF 断言 ` c S Q` 数量与直线描边数（两直边 3×2 + 曲线两翼 2 = 8），SVG 断言 `<path Q>` 与精确标签坐标 `<text x="94.00" y="101.60">`。
+- **激活嵌套用参与者×深度栈**：`active_start[actor*8+depth]` 压栈、`active_depth` 计数，deactivate 弹栈并生成带 `level` 的区间；布局 x 加 `level*8`。dump 输出 `activation id start end level`。
+- **竖边标签位置会超出画布**：原 `lx+64` 中心在 120 宽画布右外侧，SVG 被 viewBox 裁剪；统一改为中心 `lx+20`（盒左 `lx-40`，宽 120），三渲染器同步修改并更新像素阈值。

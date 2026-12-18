@@ -32,7 +32,10 @@ typedef struct diag_activation {
     int actor;
     int start;
     int end;
+    int level;
 } diag_activation;
+
+#define DIAG_ACT_DEPTH 8
 
 struct yamd_diag {
     yamd_diag_kind kind;
@@ -53,6 +56,7 @@ struct yamd_diag {
     int activation_count;
     int activation_cap;
     int *active_start;
+    int *active_depth;
     int active_cap;
 };
 
@@ -172,7 +176,7 @@ static int add_actor(yamd_diag *diag, const char *id, size_t id_len, const char 
     return diag->actor_count++;
 }
 
-static int add_activation(yamd_diag *diag, int actor, int start, int end) {
+static int add_activation(yamd_diag *diag, int actor, int start, int end, int level) {
     if (diag->activation_count == diag->activation_cap) {
         int next = diag->activation_cap ? diag->activation_cap * 2 : 8;
         diag_activation *grown =
@@ -184,19 +188,29 @@ static int add_activation(yamd_diag *diag, int actor, int start, int end) {
     diag->activations[diag->activation_count].actor = actor;
     diag->activations[diag->activation_count].start = start;
     diag->activations[diag->activation_count].end = end;
+    diag->activations[diag->activation_count].level = level;
     diag->activation_count++;
     return 1;
 }
 
 static int ensure_active_start(yamd_diag *diag) {
     int i;
-    if (diag->active_cap >= diag->actor_count) return 1;
+    int next = diag->actor_count + 4;
+    if (diag->active_cap >= next) return 1;
     {
-        int next = diag->actor_count + 4;
-        int *grown = (int *)realloc(diag->active_start, (size_t)next * sizeof *grown);
-        if (!grown) return 0;
-        for (i = diag->active_cap; i < next; i++) grown[i] = -1;
+        int *grown = (int *)realloc(diag->active_start,
+                                    (size_t)next * DIAG_ACT_DEPTH * sizeof *grown);
+        int *depths = (int *)realloc(diag->active_depth, (size_t)next * sizeof *depths);
+        if (!grown || !depths) {
+            if (grown) diag->active_start = grown;
+            if (depths) diag->active_depth = depths;
+            return 0;
+        }
+        for (i = diag->active_cap * DIAG_ACT_DEPTH; i < next * DIAG_ACT_DEPTH; i++)
+            grown[i] = -1;
+        for (i = diag->active_cap; i < next; i++) depths[i] = 0;
         diag->active_start = grown;
+        diag->active_depth = depths;
         diag->active_cap = next;
     }
     return 1;
@@ -357,10 +371,17 @@ static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
         actor = add_actor(diag, s + a, b - a, s + a, b - a);
         if (!ensure_active_start(diag)) return;
         if (activate) {
-            if (diag->active_start[actor] < 0) diag->active_start[actor] = diag->message_count;
-        } else if (diag->active_start[actor] >= 0) {
-            (void)add_activation(diag, actor, diag->active_start[actor], diag->message_count);
-            diag->active_start[actor] = -1;
+            int depth = diag->active_depth[actor];
+            if (depth < DIAG_ACT_DEPTH) {
+                diag->active_start[actor * DIAG_ACT_DEPTH + depth] = diag->message_count;
+                diag->active_depth[actor] = depth + 1;
+            }
+        } else if (diag->active_depth[actor] > 0) {
+            int depth = diag->active_depth[actor] - 1;
+            diag->active_depth[actor] = depth;
+            (void)add_activation(diag, actor,
+                                 diag->active_start[actor * DIAG_ACT_DEPTH + depth],
+                                 diag->message_count, depth);
         }
         return;
     }
@@ -433,11 +454,16 @@ yamd_diag *yamd_diag_parse(const char *source, size_t len, int hint) {
         else parse_flow_line(diag, source + start, end - start);
     }
     if (diag->kind == YAMD_DIAG_FLOW) compute_layers(diag);
-    if (diag->kind == YAMD_DIAG_SEQUENCE && diag->active_start) {
+    if (diag->kind == YAMD_DIAG_SEQUENCE && diag->active_start && diag->active_depth) {
         int ai;
         for (ai = 0; ai < diag->actor_count && ai < diag->active_cap; ai++) {
-            if (diag->active_start[ai] >= 0)
-                (void)add_activation(diag, ai, diag->active_start[ai], diag->message_count);
+            while (diag->active_depth[ai] > 0) {
+                int depth = diag->active_depth[ai] - 1;
+                diag->active_depth[ai] = depth;
+                (void)add_activation(diag, ai,
+                                     diag->active_start[ai * DIAG_ACT_DEPTH + depth],
+                                     diag->message_count, depth);
+            }
         }
     }
     return diag;
@@ -458,6 +484,7 @@ void yamd_diag_free(yamd_diag *diag) {
     for (i = 0; i < diag->message_count; i++) free(diag->messages[i].text);
     free(diag->activations);
     free(diag->active_start);
+    free(diag->active_depth);
     free(diag->nodes);
     free(diag->edges);
     free(diag->actors);
@@ -523,9 +550,10 @@ char *yamd_diag_dump(const yamd_diag *diag) {
                    diag->actors[diag->messages[i].to].id, diag->messages[i].text);
     }
     for (i = 0; i < diag->activation_count; i++) {
-        buf_printf(&buf, "activation %s %d %d\n",
+        buf_printf(&buf, "activation %s %d %d %d\n",
                    diag->actors[diag->activations[i].actor].id,
-                   diag->activations[i].start, diag->activations[i].end);
+                   diag->activations[i].start, diag->activations[i].end,
+                   diag->activations[i].level);
     }
     return buf.data;
 }
@@ -713,7 +741,7 @@ static yamd_box *layout_sequence(yamd_diag *diag) {
         bar = diagram_box(YAMD_BOX_DIAGRAM_ACTIVATION, "", 8.0, bottom - top);
         if (!bar) continue;
         diagram_set_alt(bar, diag->actors[actor].id);
-        bar->x = (double)actor * 160.0 + 60.0 - 4.0;
+        bar->x = (double)actor * 160.0 + 60.0 - 4.0 + (double)diag->activations[i].level * 8.0;
         bar->y = top;
         yamd_box_append(canvas, bar);
         if (bottom > height) height = bottom;
