@@ -302,6 +302,28 @@ int yamd_md_buf_puts(yamd_md_buf *buf, const char *text);
  * compare against (docs/06 §6.5.3, TC-MD-001/002). */
 void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out);
 
+/* Export-time rendering options (docs/06 §6.5.10, FR-IO-002). Export output
+ * never lets document content become executable (NFR-SEC-004): raw HTML blocks
+ * and inline tags are escaped as text and unsafe URL schemes on links/images
+ * are replaced with "#". */
+typedef struct yamd_md_html_export_options {
+    /* Emit a <nav class="outline"> before the body with nested links to every
+     * heading. Headings always receive id attributes in export mode. */
+    int outline;
+    /* Optional image URL rewrite (used to inline local images as data URIs).
+     * Called with the raw markdown image URL; return 1 when a replacement was
+     * appended to `out` (unescaped raw URL), 0 to keep the original. */
+    int (*image_url)(void *user, const char *url, size_t len, yamd_md_buf *out);
+    void *image_user;
+} yamd_md_html_export_options;
+
+/* Renders the tree as safe HTML for export: raw HTML is escaped, unsafe
+ * link/image schemes (javascript:, vbscript:, and data: except safe raster
+ * image data URLs on images) become "#", headings get ids and `options->outline`
+ * adds the outline navigation. */
+void yamd_md_render_html_export(const yamd_md_document *doc, yamd_md_buf *out,
+                                const yamd_md_html_export_options *options);
+
 /* A compact tree dump for failing tests: one node per line, with type, source
  * range and, for leaves, the literal. */
 void yamd_md_dump(const yamd_md_document *doc, yamd_md_buf *out);

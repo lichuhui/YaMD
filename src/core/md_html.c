@@ -9,6 +9,10 @@
 #include <string.h>
 
 static int g_tagfilter;
+/* Export mode: raw HTML is escaped and URL schemes are checked. */
+static int g_export;
+static int (*g_image_url)(void *user, const char *url, size_t len, yamd_md_buf *out);
+static void *g_image_user;
 static const yamd_md_node **g_headings;
 static size_t g_heading_count;
 static char **g_anchors;
@@ -80,6 +84,10 @@ static int md_tagfilter_at(const char *s, size_t len, size_t i) {
 
 static void md_render_raw_html(const char *s, size_t len, yamd_md_buf *out) {
     size_t i;
+    if (g_export) {
+        md_buf_put_escaped_html(out, s, len);
+        return;
+    }
     for (i = 0; i < len; i++) {
         if (md_tagfilter_at(s, len, i)) {
             yamd_md_buf_puts(out, "&lt;");
@@ -282,6 +290,66 @@ static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_la
     if (run < len) md_buf_put_escaped_html(out, s + run, len - run);
 }
 
+static int md_ascii_ieq(const char *s, size_t len, const char *lower) {
+    size_t i, n = strlen(lower);
+    if (len != n) return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        if (c != (unsigned char)lower[i]) return 0;
+    }
+    return 1;
+}
+
+/* A URL is safe for export unless it names an executable scheme. data: is
+ * allowed only for raster image data URLs on <img> (never SVG, never links).
+ * Leading control/space bytes are skipped the way browsers do before looking
+ * for a scheme; anything without a scheme before / ? # is relative. */
+static int md_url_safe(const char *s, size_t len, int image) {
+    size_t i = 0, start, colon, p, mstart, mlen;
+    static const char *const ok_types[] = {"png", "jpeg", "jpg", "gif", "webp", "bmp", "avif"};
+    size_t k;
+
+    while (i < len && (unsigned char)s[i] <= 0x20) i++;
+    start = i;
+    while (i < len) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ':') break;
+        if (c == '/' || c == '?' || c == '#') return 1;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '+' || c == '-' || c == '.'))
+            return 1;
+        i++;
+    }
+    if (i >= len) return 1;
+    colon = i;
+    if (md_ascii_ieq(s + start, colon - start, "javascript")) return 0;
+    if (md_ascii_ieq(s + start, colon - start, "vbscript")) return 0;
+    if (md_ascii_ieq(s + start, colon - start, "data")) {
+        if (!image) return 0;
+        p = colon + 1;
+        while (p < len && (unsigned char)s[p] <= 0x20) p++;
+        if (p + 6 > len || !md_ascii_ieq(s + p, 6, "image/")) return 0;
+        p += 6;
+        mstart = p;
+        while (p < len && s[p] != ';' && s[p] != ',' && (unsigned char)s[p] > 0x20) p++;
+        mlen = p - mstart;
+        for (k = 0; k < sizeof ok_types / sizeof ok_types[0]; k++) {
+            if (md_ascii_ieq(s + mstart, mlen, ok_types[k])) return 1;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static void md_put_url(yamd_md_buf *out, const char *s, size_t len, int image) {
+    if (g_export && !md_url_safe(s, len, image)) {
+        yamd_md_buf_puts(out, "#");
+        return;
+    }
+    md_buf_put_escaped_url(out, s, len);
+}
+
 static void md_render_inlines(const yamd_md_node *node, yamd_md_buf *out);
 static void md_render_block(const yamd_md_node *node, yamd_md_buf *out);
 
@@ -342,8 +410,8 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             yamd_md_buf_puts(out, "</a></sup>");
         } else if (child->type == YAMD_MD_LINK) {
             yamd_md_buf_puts(out, "<a href=\"");
-            md_buf_put_escaped_url(out, child->url ? child->url : "",
-                                   child->url ? strlen(child->url) : 0);
+            md_put_url(out, child->url ? child->url : "",
+                       child->url ? strlen(child->url) : 0, 0);
             md_buf_putc(out, '"');
             if (child->title) {
                 yamd_md_buf_puts(out, " title=\"");
@@ -354,9 +422,21 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             md_render_inlines(child, out);
             yamd_md_buf_puts(out, "</a>");
         } else if (child->type == YAMD_MD_IMAGE) {
+            const char *img_url = child->url ? child->url : "";
+            size_t img_len = child->url ? strlen(child->url) : 0;
             yamd_md_buf_puts(out, "<img src=\"");
-            md_buf_put_escaped_url(out, child->url ? child->url : "",
-                                   child->url ? strlen(child->url) : 0);
+            if (g_export && g_image_url) {
+                yamd_md_buf rewritten;
+                yamd_md_buf_init(&rewritten);
+                if (g_image_url(g_image_user, img_url, img_len, &rewritten)) {
+                    md_put_url(out, rewritten.data ? rewritten.data : "", rewritten.len, 1);
+                } else {
+                    md_put_url(out, img_url, img_len, 1);
+                }
+                yamd_md_buf_free(&rewritten);
+            } else {
+                md_put_url(out, img_url, img_len, 1);
+            }
             yamd_md_buf_puts(out, "\" alt=\"");
             {
                 yamd_md_buf alt;
@@ -938,7 +1018,8 @@ static void md_render_footnotes(const yamd_md_document *doc, yamd_md_buf *out) {
     md_buf_putc(out, 10);
 }
 
-void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
+static void md_render_html_impl(const yamd_md_document *doc, yamd_md_buf *out,
+                                const yamd_md_html_export_options *export_opts) {
     const yamd_md_node *child;
     const yamd_md_node **headings = NULL;
     size_t heading_count = 0, heading_cap = 0;
@@ -949,10 +1030,13 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     if (!doc || !doc->root) return;
     yamd_md_settle((yamd_md_document *)doc);
     g_tagfilter = doc->options.tagfilter;
+    g_export = export_opts != NULL;
+    g_image_url = export_opts ? export_opts->image_url : NULL;
+    g_image_user = export_opts ? export_opts->image_user : NULL;
     md_collect_headings(doc->root, &headings, &heading_count, &heading_cap);
     memset(&seen, 0, sizeof seen);
     yamd_md_buf_init(&anchor_store);
-    if (doc->options.toc && heading_count > 0) {
+    if ((doc->options.toc || export_opts) && heading_count > 0) {
         anchors = md_build_anchors(headings, heading_count, &seen, &anchor_store);
     }
     g_headings = headings;
@@ -972,6 +1056,12 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     if (g_eq_mode != YAMD_MD_MATH_NUMBER_NONE) {
         md_number_formulas(doc->root, g_eq_mode);
         md_eq_sort_labels();
+    }
+    if (export_opts && export_opts->outline && heading_count > 0) {
+        size_t index = 0;
+        yamd_md_buf_puts(out, "<nav class=\"outline\">\n");
+        md_render_toc_level(out, &index, g_headings[0]->level);
+        yamd_md_buf_puts(out, "</nav>\n");
     }
     for (child = doc->root->first_child; child; child = child->next) {
         md_render_block(child, out);
@@ -999,4 +1089,18 @@ void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
     g_anchors = NULL;
     g_anchor_count = 0;
     g_heading_cursor = 0;
+}
+
+void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {
+    md_render_html_impl(doc, out, NULL);
+}
+
+void yamd_md_render_html_export(const yamd_md_document *doc, yamd_md_buf *out,
+                                const yamd_md_html_export_options *options) {
+    yamd_md_html_export_options defaults;
+    if (!options) {
+        memset(&defaults, 0, sizeof defaults);
+        options = &defaults;
+    }
+    md_render_html_impl(doc, out, options);
 }

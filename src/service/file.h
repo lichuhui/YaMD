@@ -47,6 +47,10 @@ yamd_fs *yamd_fs_disk_mutable(void);
 /* Installs a replacement, returning the previous one. NULL restores the disk. */
 const yamd_fs *yamd_fs_set(const yamd_fs *fs);
 
+/* The active file system (the installed replacement, or the disk). Services
+ * that write their own files use this so tests can inject a stand-in. */
+const yamd_fs *yamd_fs_active(void);
+
 /* Reads a file into the document. A UTF-8 BOM is stripped and recorded; UTF-8
  * is tried first, then GB18030, Big5 and Shift_JIS (the order is the best a
  * detector without the user's choice can do). The newline style is recorded. */

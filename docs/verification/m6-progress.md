@@ -1235,3 +1235,33 @@
 - **引号规则**：只按光标前一个码点判断开合，不做后文语法或语言分析（如英文缩写、嵌套引号配对）；在代码区/公式区之外不做链接地址、标签属性等上下文区分；`pair_quotes` 跟随 `auto_pair_brackets`（自动配对关闭时智能引号只插入单个弯引号，不跳过闭合弯引号）；被自动配对插入的弯引号对是一次替换事务，不与其他输入合并撤销。
 - **破折号与省略号**：逐键即时转换，`--` 立刻变短破折号，输入第三个 `-` 时再把短破折号替换为长破折号；已有的 `--`/`---`/`...` 文本只在继续输入时触发，不做全文转换；`....` 与已转成的省略号/破折号不重复转换；转义反斜杠保留在源文本中；`smart_dashes` 同时控制破折号与省略号，没有单独省略号开关。
 - **开关**：`smart_quotes`/`smart_dashes` 默认关闭，Preferences Editor 页可分别开启并写入 `config.jsonc`，仅对新输入生效、不回溯修改已有文本。
+
+## 第一百一十三轮：M9 HTML 导出（TC-IO-001/002，FR-IO-002，NFR-SEC-004）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/md.h`、`core/md_html.c` | 新增 `yamd_md_render_html_export(doc, out, options)` 与 `yamd_md_html_export_options`（`outline`、`image_url` 回调）；导出模式下原始 HTML 块/行内标签按文本转义；链接与图片 URL 做协议检查（忽略大小写与开头控制/空白，拒绝 `javascript:`/`vbscript:`，`data:` 仅允许图片上的 PNG/JPEG/JPG/GIF/WebP/BMP/AVIF 栅格 data URL，链接与 SVG data URL 置 `#`）；导出模式始终生成标题锚点 id，`outline` 在正文前输出 `<nav class="outline">` 嵌套列表；图片 URL 可经回调改写（返回 1 用改写值，0 保留原值），普通参考渲染器行为不变。 |
+| `service/io.h/.c`（新增） | `yamd_html_export_options`（`title`/`css`/`outline`/`head_extra`/`body_extra`/`embed_images`/`base_dir`/`strict`）与默认初始化；`yamd_export_html` 解析 Markdown（默认 Typora 方言，`strict` 走严格 GFM）并生成完整 HTML 文档（DOCTYPE、utf-8/viewport、转义 title、可选 `<style>`、head 附加、正文、body 附加）；`embed_images` 回调把本地相对/绝对路径（支持百分号解码与 `base_dir` 拼接）按文件内容嗅探 MIME 并 base64 编码为 data URI，缺失/远端/非图片/SVG 保留原 URL；`yamd_export_html_file` 通过活动文件系统临时文件+原子替换写盘，替换失败丢弃临时文件并报错。 |
+| `service/file.h/.c` | 新增 `yamd_fs_active()` 暴露当前活动文件系统，供导出写入使用，测试可注入替身。 |
+| `tests/suite_io.c`（新增，注册到 `yamd_tests`） | TC-IO-001（**126 断言**）：全块类型文档（Front Matter 跳过、标题、段落行内、引用、提示块、无序/有序/任务列表、围栏代码、表格对齐、分隔线、公式块、图表块、脚注）与文档壳/样式/大纲/head/body 附加/顺序；最小选项、空 CSS、严格模式与严格模式标题 id、空文档、NULL markdown、参数错误；图片内嵌（PNG/JPEG/GIF/WebP/BMP/AVIF、`%20` 文件名、缺失/远端/非图片/SVG 回退、关闭内嵌保留相对路径）；内存与文件输出一致、覆盖旧文件、不可写目录失败、注入文件系统写失败/替换失败丢弃临时文件与成功路径；导出后普通渲染器不泄漏。TC-IO-002（**37 断言**）：标题/正文/大纲转义、原始 HTML 块与行内标签转义且 `<script` 不出现、`javascript:`/`vbscript:`/`data:`（含大小写与 data:image 链接）置 `#`、安全链接（http/相对/锚点/mailto/纯相对）保留、安全 data:image 图片保留、SVG data 图片置 `#`、标题与大纲文本转义。 |
+| `tools/mutate/mutate91.py`（新增） | **54 条变异**：原始 HTML 导出转义、协议大小写、javascript/vbscript/data 链接、data 图片 MIME 白名单与 SVG、相对/无斜杠 URL、URL 安全判断取反、图片回调跳过/回退清空/安全标志、导出标题锚点构建、大纲开关/类名/标题转义、导出入口忽略选项；标题默认/转义、五种 HTML 转义字符、charset/viewport、样式空串/非空、head/body 附加互换、块换行、严格模式、NULL 空 markdown、内嵌开关/基准目录、大纲转发、选项初始化；base64 首字符/步进/两字节尾/一字节尾、PNG/JPEG/GIF/WebP/BMP/AVIF 嗅探与未知字节；百分号解码开关/半字节；原子写入临时写条件/替换条件/丢弃临时文件/活动文件系统注入。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-001（新增） | 126 | HTML 导出全部块类型、文档壳、主题 CSS、大纲、附加内容、严格模式、图片内嵌/相对路径与原子文件写入。 |
+| TC-IO-002（新增） | 37 | 导出安全：文本与原始 HTML 转义、脚本不进入输出、危险链接/图片协议置 `#`、标题与大纲转义。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **293 例 / 22775 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **293 例 / 22775 断言** 0 失败；ASan 全量 **293 例 / 22775 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate91.py` **54/54 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **范围**：本轮完成 M9 循环 1–2（TC-IO-001/002）；PDF、图片导出、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 导出、导入、外部命令、导出取消与性能门禁尚未实现；尚无 File > Export 菜单命令、导出对话框与 Preferences Export 页设置（仍为占位说明），主题 CSS 需由调用方传入。
+- **HTML 导出**：使用核心 Markdown 参考渲染器（Typora 方言/严格模式），原始 HTML 一律转义为文本而非白名单保留（原始 `<img>`/`<video>` 等不会渲染）；`head_extra`/`body_extra` 与 `css` 按调用方提供的原文写入（可信主题/调用方内容，不做二次转义）；大纲仅由标题组成（嵌套 `<ul>`），不含文档标题或侧栏交互；图片内嵌只嗅探六种栅格格式，SVG 保留相对路径；`data:` 图片白名单不校验 base64 内容合法性；`base_dir` 拼接使用 `/` 且不做路径逃逸限制；HTML 导出在主线程同步执行，未接入后台任务队列/取消/进度与 NFR-PERF-037 性能测量。

@@ -166,6 +166,8 @@ const yamd_fs *yamd_fs_set(const yamd_fs *fs) {
     return prev;
 }
 
+const yamd_fs *yamd_fs_active(void) { return g_active; }
+
 /* ---- open and save ---- */
 
 static const char *result_text(yamd_fs_result r) {

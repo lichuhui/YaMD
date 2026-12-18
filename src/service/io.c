@@ -1,0 +1,292 @@
+#include "service/io.h"
+
+#include "core/md.h"
+#include "service/file.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void io_error(char *err, size_t cap, const char *fmt, ...) {
+    va_list ap;
+    if (!err || cap == 0) return;
+    va_start(ap, fmt);
+    (void)vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static int io_put_escaped(yamd_md_buf *out, const char *s) {
+    size_t i;
+    for (i = 0; s[i]; i++) {
+        const char *rep = NULL;
+        switch (s[i]) {
+        case '&': rep = "&amp;"; break;
+        case '<': rep = "&lt;"; break;
+        case '>': rep = "&gt;"; break;
+        case '"': rep = "&quot;"; break;
+        case '\'': rep = "&#39;"; break;
+        default: break;
+        }
+        if (rep) {
+            if (!yamd_md_buf_puts(out, rep)) return 0;
+        } else if (!yamd_md_buf_append(out, s + i, 1)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static const char io_b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static int io_base64(const unsigned char *data, size_t len, yamd_md_buf *out) {
+    size_t i = 0;
+    while (i + 3 <= len) {
+        unsigned int v = ((unsigned int)data[i] << 16) | ((unsigned int)data[i + 1] << 8) |
+                         (unsigned int)data[i + 2];
+        char quad[4];
+        quad[0] = io_b64[(v >> 18) & 63u];
+        quad[1] = io_b64[(v >> 12) & 63u];
+        quad[2] = io_b64[(v >> 6) & 63u];
+        quad[3] = io_b64[v & 63u];
+        if (!yamd_md_buf_append(out, quad, 4)) return 0;
+        i += 3;
+    }
+    if (i < len) {
+        unsigned int v = (unsigned int)data[i] << 16;
+        char quad[4];
+        quad[0] = io_b64[(v >> 18) & 63u];
+        if (i + 1 < len) {
+            v |= (unsigned int)data[i + 1] << 8;
+            quad[1] = io_b64[(v >> 12) & 63u];
+            quad[2] = io_b64[(v >> 6) & 63u];
+            quad[3] = '=';
+        } else {
+            quad[1] = io_b64[(v >> 12) & 63u];
+            quad[2] = '=';
+            quad[3] = '=';
+        }
+        if (!yamd_md_buf_append(out, quad, 4)) return 0;
+    }
+    return 1;
+}
+
+static const char *io_sniff_mime(const unsigned char *d, size_t n) {
+    if (n >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G' && d[4] == 0x0D &&
+        d[5] == 0x0A && d[6] == 0x1A && d[7] == 0x0A)
+        return "image/png";
+    if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return "image/jpeg";
+    if (n >= 6 && (memcmp(d, "GIF87a", 6) == 0 || memcmp(d, "GIF89a", 6) == 0)) return "image/gif";
+    if (n >= 12 && memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WEBP", 4) == 0) return "image/webp";
+    if (n >= 2 && d[0] == 'B' && d[1] == 'M') return "image/bmp";
+    if (n >= 12 && memcmp(d + 4, "ftyp", 4) == 0 &&
+        (memcmp(d + 8, "avif", 4) == 0 || memcmp(d + 8, "avis", 4) == 0))
+        return "image/avif";
+    return NULL;
+}
+
+static int io_hex(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int io_percent_decode(const char *s, size_t len, char *out, size_t cap) {
+    size_t i = 0, o = 0;
+    while (i < len) {
+        if (s[i] == '%' && i + 2 < len && io_hex((unsigned char)s[i + 1]) >= 0 &&
+            io_hex((unsigned char)s[i + 2]) >= 0) {
+            if (o + 1 >= cap) return 0;
+            out[o++] = (char)((io_hex((unsigned char)s[i + 1]) << 4) |
+                              io_hex((unsigned char)s[i + 2]));
+            i += 3;
+        } else {
+            if (o + 1 >= cap) return 0;
+            out[o++] = s[i++];
+        }
+    }
+    out[o] = '\0';
+    return 1;
+}
+
+/* A local path has no URL scheme; a one-letter prefix followed by ':' is a
+ * Windows drive and still counts as local. */
+static int io_url_is_local(const char *s, size_t len) {
+    size_t i = 0;
+    while (i < len && (unsigned char)s[i] <= 0x20) i++;
+    if (i >= len || s[i] == '#') return 0;
+    if (len - i >= 2 && s[i] == '/' && s[i + 1] == '/') return 0;
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ':') {
+            if (i == 1 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')))
+                return 1;
+            return 0;
+        }
+        if (c == '/' || c == '\\' || c == '?' || c == '#') return 1;
+    }
+    return 1;
+}
+
+typedef struct io_image_ctx {
+    const char *base_dir;
+} io_image_ctx;
+
+static int io_image_data_uri(void *user, const char *url, size_t len, yamd_md_buf *out) {
+    io_image_ctx *ctx = (io_image_ctx *)user;
+    char decoded[1024], full[2048];
+    const yamd_fs *fs;
+    char *data = NULL;
+    size_t n = 0, dlen;
+    const char *mime;
+
+    if (!ctx || !url || len == 0 || !io_url_is_local(url, len)) return 0;
+    if (!io_percent_decode(url, len, decoded, sizeof decoded)) return 0;
+    dlen = strlen(decoded);
+    if (ctx->base_dir && ctx->base_dir[0] && decoded[0] != '/' && decoded[0] != '\\' &&
+        !(decoded[0] && decoded[1] == ':')) {
+        size_t blen = strlen(ctx->base_dir);
+        if (blen + 1 + dlen + 1 > sizeof full) return 0;
+        memcpy(full, ctx->base_dir, blen);
+        if (blen && full[blen - 1] != '/' && full[blen - 1] != '\\') full[blen++] = '/';
+        memcpy(full + blen, decoded, dlen + 1);
+    } else {
+        if (dlen + 1 > sizeof full) return 0;
+        memcpy(full, decoded, dlen + 1);
+    }
+    fs = yamd_fs_active();
+    if (!fs || !fs->read_file || fs->read_file(fs->user, full, &data, &n) != YAMD_FS_OK) return 0;
+    mime = io_sniff_mime((const unsigned char *)data, n);
+    if (!mime) {
+        free(data);
+        return 0;
+    }
+    if (!yamd_md_buf_puts(out, "data:") || !yamd_md_buf_puts(out, mime) ||
+        !yamd_md_buf_puts(out, ";base64,") ||
+        !io_base64((const unsigned char *)data, n, out)) {
+        free(data);
+        return 0;
+    }
+    free(data);
+    return 1;
+}
+
+static int io_put_block(yamd_md_buf *out, const char *text) {
+    size_t len;
+    if (!text || !text[0]) return 1;
+    len = strlen(text);
+    if (!yamd_md_buf_puts(out, text)) return 0;
+    if (text[len - 1] != '\n' && !yamd_md_buf_puts(out, "\n")) return 0;
+    return 1;
+}
+
+void yamd_html_export_options_init(yamd_html_export_options *options) {
+    if (!options) return;
+    memset(options, 0, sizeof *options);
+}
+
+int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_options *options,
+                     char **out, size_t *out_len, char *err, size_t err_cap) {
+    yamd_md_options mopts;
+    yamd_md_document *md;
+    yamd_md_buf buf, body;
+    yamd_md_html_export_options ropts;
+    io_image_ctx ictx;
+    const char *title, *css;
+    int ok = 1;
+
+    if (err && err_cap) err[0] = '\0';
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!out || !out_len) {
+        io_error(err, err_cap, "invalid output");
+        return 0;
+    }
+    if (!markdown && len) {
+        io_error(err, err_cap, "invalid markdown");
+        return 0;
+    }
+    yamd_md_options_typora(&mopts);
+    if (options && options->strict) mopts.strict = 1;
+    md = yamd_md_parse(markdown ? markdown : "", len, &mopts);
+    if (!md) {
+        io_error(err, err_cap, "cannot parse markdown");
+        return 0;
+    }
+    memset(&ropts, 0, sizeof ropts);
+    if (options) {
+        ropts.outline = options->outline ? 1 : 0;
+        if (options->embed_images) {
+            ictx.base_dir = options->base_dir;
+            ropts.image_url = io_image_data_uri;
+            ropts.image_user = &ictx;
+        }
+    }
+    yamd_md_buf_init(&body);
+    yamd_md_render_html_export(md, &body, &ropts);
+    yamd_md_free(md);
+
+    title = options && options->title && options->title[0] ? options->title : "Document";
+    css = options ? options->css : NULL;
+    yamd_md_buf_init(&buf);
+    ok = yamd_md_buf_puts(&buf,
+                          "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+                          "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+                          "<title>") &&
+         io_put_escaped(&buf, title) && yamd_md_buf_puts(&buf, "</title>\n");
+    if (ok && css && css[0]) {
+        ok = yamd_md_buf_puts(&buf, "<style>\n") && io_put_block(&buf, css) &&
+             yamd_md_buf_puts(&buf, "</style>\n");
+    }
+    if (ok && options) ok = io_put_block(&buf, options->head_extra);
+    if (ok) ok = yamd_md_buf_puts(&buf, "</head>\n<body>\n");
+    if (ok && body.len) ok = yamd_md_buf_append(&buf, body.data ? body.data : "", body.len);
+    if (ok && options) ok = io_put_block(&buf, options->body_extra);
+    if (ok) ok = yamd_md_buf_puts(&buf, "</body>\n</html>\n");
+    yamd_md_buf_free(&body);
+    if (!ok || !buf.data) {
+        yamd_md_buf_free(&buf);
+        io_error(err, err_cap, "out of memory");
+        return 0;
+    }
+    *out = buf.data;
+    *out_len = buf.len;
+    return 1;
+}
+
+int yamd_export_html_file(const char *markdown, size_t len,
+                          const yamd_html_export_options *options, const char *path,
+                          char *err, size_t err_cap) {
+    char *html = NULL;
+    size_t hlen = 0;
+    const yamd_fs *fs;
+    char tmp[1200];
+    yamd_fs_result r;
+
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        io_error(err, err_cap, "invalid path");
+        return 0;
+    }
+    if (!yamd_export_html(markdown, len, options, &html, &hlen, err, err_cap)) return 0;
+    fs = yamd_fs_active();
+    if (!fs || !fs->write_temp || !fs->replace) {
+        free(html);
+        io_error(err, err_cap, "file system unavailable");
+        return 0;
+    }
+    r = fs->write_temp(fs->user, path, html, hlen, tmp, sizeof tmp);
+    free(html);
+    if (r != YAMD_FS_OK) {
+        io_error(err, err_cap, "cannot write %s", path);
+        return 0;
+    }
+    r = fs->replace(fs->user, tmp, path);
+    if (r != YAMD_FS_OK) {
+        if (fs->discard) fs->discard(fs->user, tmp);
+        io_error(err, err_cap, "cannot replace %s", path);
+        return 0;
+    }
+    return 1;
+}
