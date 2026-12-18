@@ -2045,8 +2045,10 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     lo.image_label_fallback = 1;
     lo.highlight_code = 1;
     /* Formula and diagram blocks are laid out and drawn by the PDF walker
-     * (text, fraction rules, diagram boxes, arrows and labels). */
+     * (text, fraction rules, diagram boxes, arrows and labels). A block taller
+     * than the page is scaled to the content height so it stays on one page. */
     lo.math_diagrams = 1;
+    lo.max_visual_height = ctx.content_h;
     ctx.column = yamd_layout_document(ctx.md, &lo);
     if (!ctx.column) {
         pdf_error(err, err_cap, "cannot lay out the document");

@@ -85,6 +85,10 @@ typedef struct yamd_layout_options {
      * diagram drawing yet, keeping the previous "no box, no height" behavior
      * there rather than reserving blank space. */
     int math_diagrams;
+    /* Shrink a visual block that would be taller than this (points); 0 means no
+     * height limit. PDF sets it to the content height so a tall diagram or
+     * formula is scaled to fit one page instead of spilling past the bottom. */
+    double max_visual_height;
     /* Optional cached highlighter lookup for a fenced code block. Returns 1
      * when it made the decision for `node`: *session non-NULL is the cached
      * tokens to draw, *session NULL means highlighting is pending and the block

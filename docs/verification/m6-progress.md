@@ -1520,3 +1520,35 @@
 
 - **PDF 公式与图表**：图表块作为一个分页条目，整体高于单页时不会缩放或拆页，超出页面部分会落到页外（渲染器与 PDF 都不裁切）；公式仍用 M7 参考度量，缺字形按 Helvetica 回退或 `?`；图表只有节点/边/参与者/生命线/消息箭头与标签，无曲线路由、边标签、激活条；PDF 描边为直线段，箭头为三条线段，无抗锯齿与虚线样式。
 - **其余范围**：HTML 导出公式/图表仍走 Markdown 渲染器的 `div` 输出；图片导出仍仅 PNG；M9 其余格式（DOCX/ODT/RTF/ePub/LaTeX/MediaWiki）、导入、外部命令、FR-IO-010、性能门禁与 M10/M8 待办未变。
+
+## 第一百二十一轮：PDF 超高图表缩放与 HTML 公式/图表内联 SVG（TC-LAY-005，TC-IO-021，TC-IO-022）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/layout.h/.c` | `yamd_layout_options` 新增 `max_visual_height`（默认 0 表示不限）；`lay_visual_block` 在宽度适配后再按 `max_visual_height / root->h` 缩小，取与字号比例、列宽适配中更小者，不放大已适合的块；PDF 布局设 `lo.max_visual_height = ctx.content_h`，超高公式/图表缩放到一页内容高度内。 |
+| `core/visual_svg.h/.c`（新增） | `yamd_svg_render_math(root, out)` / `yamd_svg_render_diagram(canvas, out)`：从已布局的数学/图表盒树生成内联 SVG（`viewBox`、`max-width:100%;height:auto`）；数学绘制 TEXT（按盒字号与基线）与 RULE（`fill-opacity=0.35`）；流程图绘制节点框（`fill-opacity=0.08`/`stroke-opacity=0.25`）、居中标签、按目标盒裁剪的带两翼箭头；时序图绘制参与者生命线、消息箭头与标签；全部使用 `currentColor` 与透明度，由导出页面 CSS 决定深浅色；标签文本做 XML 转义。 |
+| `core/md_html.c` | 导出模式（`g_export`）下公式块与图表块优先调用 `md_export_math_svg`/`md_export_diagram_svg`，保留外层 `<div class="math">`/`<div class="diagram mermaid">` 包装（公式编号仍输出）；解析失败或空布局返回 0 时保持原有转义源码回退；非导出渲染器（编辑器 HTML 预览）仍输出 div 源码。 |
+| `tests/suite_layout.c`、`tests/suite_io.c` | TC-LAY-005 扩至 **156 断言**：`max_visual_height` 默认 0、超高时序图缩到 60pt 且文字字号变小、宽度仍受列宽约束、限制大于自然高度时不放大。TC-IO-021 扩至 **65 断言**：30 条消息的高时序图（自然高度约 1254pt）缩放后保持 1 页、92 条描边、所有文本矩阵 y 为正（`io_pdf_min_text_y`）。新增 TC-IO-022（**30 断言**）：HTML 导出公式为 `<svg class="math">`（A/B 文本、分式线填充透明度）、流程图/时序图为 `<svg class="diagram">`（标签转义 `ABC&amp;`、8 条线、节点/边框透明度、居中标签计数）、合法源码不泄漏、非法公式回退 `\frac{C}{D` 源码、非导出渲染器仍输出 div 且无 SVG。 |
+| `tools/mutate/mutate99.py`（新增） | **33 条变异**：布局高度上限默认/条件/比例/生效、PDF 高度上限；SVG 转义（&、文本）、居中锚点、数学文本/分式线跳过、公式/图表 SVG 类名、描边透明度、箭头主杆与两翼、节点填充/边框透明度、节点文本、时序图判定、生命线、消息箭头/文本、id 查找、端点拆分、流程箭头、节点框；`md_html` 导出专用守卫、SVG 调用翻转、解析失败回退。全部由 TC-LAY-005、TC-IO-021、TC-IO-022 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-LAY-005（扩展） | 156 | 视觉块高度上限默认、缩放与文字同步缩小、不放大。 |
+| TC-IO-021（扩展） | 65 | 超高时序图缩放后保持单页、描边完整、文本 y 不越界。 |
+| TC-IO-022（新增） | 30 | HTML 导出公式/图表内联 SVG、主题适配、转义、回退源码、非导出保持 div。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **307 例 / 24563 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **307 例 / 24563 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate99.py` **33/33 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **PDF 超高块**：缩放只按页内容高度整体缩小，不拆页；极端高的图表会缩得很小（文字同步缩小但不会重新排字）；公式仍用 M7 参考度量，缺字形回退 Helvetica 或 `?`；图表无曲线路由、边标签、激活条；PDF 描边为直线段无抗锯齿。
+- **HTML SVG**：图表/公式 SVG 用 `currentColor` 与透明度而非主题精确色值（公式线、节点边框/填充为近似透明度）；SVG 文本由浏览器字体渲染，不嵌入字体，数学符号依赖查看器字体覆盖；无 MathML/可选中公式源码；非导出渲染器仍为 div 源码。
+- **其余范围**：图片导出仍仅 PNG；M9 其余格式（DOCX/ODT/RTF/ePub/LaTeX/MediaWiki）、导入、外部命令、FR-IO-010、性能门禁与 M10/M8 待办未变。

@@ -438,6 +438,33 @@ static int io_pdf_has(const io_pdf *pdf, const char *needle) {
     return io_mem_find(pdf->data, pdf->len, needle, 0) != (size_t)-1;
 }
 
+/* Minimum text-matrix y among normal text runs in the PDF, for page-bounds
+ * checks. Returns 0 when no normal text matrix is found. */
+static int io_pdf_min_text_y(const io_pdf *pdf, double *out_min) {
+    size_t at = 0;
+    int found = 0;
+    double min_y = 1.0e30;
+    if (!pdf || !out_min) return 0;
+    while (at + 8 <= pdf->len) {
+        size_t hit = io_mem_find(pdf->data, pdf->len, "1 0 0 1 ", at);
+        char buf[128];
+        size_t n;
+        double x = 0.0, y = 0.0;
+        if (hit == (size_t)-1) break;
+        n = pdf->len - hit;
+        if (n > sizeof buf - 1) n = sizeof buf - 1;
+        memcpy(buf, pdf->data + hit, n);
+        buf[n] = '\0';
+        if (sscanf(buf, "1 0 0 1 %lf %lf Tm", &x, &y) == 2) {
+            if (y < min_y) min_y = y;
+            found = 1;
+        }
+        at = hit + 8;
+    }
+    if (found) *out_min = min_y;
+    return found;
+}
+
 static int io_pdf_count(const io_pdf *pdf, const char *needle) {
     size_t at = 0, n = strlen(needle);
     int count = 0;
@@ -5040,6 +5067,48 @@ static void case_pdf_math_diagrams(void) {
     out = NULL;
     out_len = 0;
 
+    /* A sequence diagram taller than the page is scaled to the content height,
+     * so every label stays on the page (no negative text y). */
+    {
+        static const char k_head[] =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n";
+        static const char k_msg[] = "A->>B: ABCD\n";
+        char *doc = (char *)malloc(sizeof k_head + 31 * sizeof k_msg + 8);
+        size_t at = 0;
+        int k;
+        double min_y = 0.0;
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            memcpy(doc + at, k_head, sizeof k_head - 1);
+            at += sizeof k_head - 1;
+            for (k = 0; k < 30; k++) {
+                memcpy(doc + at, k_msg, sizeof k_msg - 1);
+                at += sizeof k_msg - 1;
+            }
+            memcpy(doc + at, "```\n", 4);
+            at += 4;
+            out = NULL;
+            out_len = 0;
+            YAMD_CHECK_INT(yamd_export_pdf(doc, at, NULL, chain, NULL, NULL, NULL, &out, &out_len,
+                                           err, sizeof err),
+                           1);
+            YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+            if (pdf.data) {
+                YAMD_CHECK_INT(io_pdf_page_count(&pdf), 1);
+                YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 92);
+                YAMD_CHECK_INT(io_pdf_min_text_y(&pdf, &min_y), 1);
+                YAMD_CHECK(min_y > 0.0);
+                YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+                YAMD_CHECK(strstr(text, "ABCD") != NULL);
+                io_pdf_free(&pdf);
+            }
+            free(out);
+            free(doc);
+        }
+    }
+    out = NULL;
+    out_len = 0;
+
     /* Dark theme reaches formula rules and diagram boxes/strokes. */
     {
         static const char *const k_both =
@@ -5065,6 +5134,86 @@ static void case_pdf_math_diagrams(void) {
 
     yamd_font_chain_free(chain);
     yamd_face_free(face);
+}
+
+/* TC-IO-022: HTML export draws formulas and diagrams as inline SVG from the
+ * math/diagram layout kernels instead of dumping their source text. The SVG
+ * uses currentColor/opacity so the page CSS keeps light/dark control; a
+ * malformed formula still falls back to its escaped source; labels are XML
+ * escaped. */
+static void case_html_visual_svg(void) {
+    static const char *const k_doc =
+        "$$\n\\frac{A}{B}\n$$\n\n"
+        "```mermaid\ngraph TD\nA[ABC&] --> B[ABCD]\n```\n\n"
+        "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+        "A->>B: ABCD\n```\n\n"
+        "$$\n\\frac{C}{D\n$$\n";
+    yamd_html_export_options opts;
+    char *out = NULL;
+    size_t out_len = 0;
+    char err[256];
+
+    yamd_html_export_options_init(&opts);
+    YAMD_CHECK_INT(yamd_export_html(k_doc, strlen(k_doc), &opts, &out, &out_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK_STR(err, "");
+        YAMD_CHECK(io_has(out, "<div class=\"math\"><svg xmlns=\"http://www.w3.org/2000/svg\" "
+                               "class=\"math\""));
+        YAMD_CHECK(io_has(out, "viewBox=\"0 0 "));
+        YAMD_CHECK(io_has(out, "style=\"max-width:100%;height:auto\">"));
+        YAMD_CHECK(io_has(out, "fill-opacity=\"0.35\""));
+        YAMD_CHECK(io_has(out, ">A</text>"));
+        YAMD_CHECK(io_has(out, ">B</text>"));
+        YAMD_CHECK(io_has(out, "<div class=\"diagram mermaid\"><svg "
+                               "xmlns=\"http://www.w3.org/2000/svg\" class=\"diagram\""));
+        YAMD_CHECK(io_has(out, ">ABC&amp;</text>"));
+        YAMD_CHECK(io_has(out, ">ABCD</text>"));
+        YAMD_CHECK(io_has(out, "stroke-opacity=\"0.6\""));
+        YAMD_CHECK(io_has(out, "fill-opacity=\"0.08\""));
+        YAMD_CHECK_INT(io_count_substr(out, "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                                             "class=\"math\""),
+                       1);
+        YAMD_CHECK_INT(io_count_substr(out, "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                                             "class=\"diagram\""),
+                       2);
+        YAMD_CHECK_INT(io_count_substr(out, "<line "), 8);
+        YAMD_CHECK_INT(io_count_substr(out, "stroke-opacity=\"0.6\""), 8);
+        YAMD_CHECK_INT(io_count_substr(out, "fill-opacity=\"0.08\""), 4);
+        YAMD_CHECK_INT(io_count_substr(out, "stroke-opacity=\"0.25\""), 4);
+        YAMD_CHECK_INT(io_count_substr(out, "text-anchor=\"middle\""), 5);
+        YAMD_CHECK_FALSE(io_has(out, "graph TD"));
+        YAMD_CHECK_FALSE(io_has(out, "participant A"));
+        YAMD_CHECK(io_has(out, "\\frac{C}{D"));
+        YAMD_CHECK_INT(io_count_substr(out, "\\frac{A}{B"), 0);
+        free(out);
+    }
+    /* The editor's own HTML renderer (not export) keeps its source-level div
+     * output: the SVG path is export-only. */
+    {
+        static const char *const k_small =
+            "$$\nx^2\n$$\n\n```mermaid\ngraph TD\nA-->B\n```\n";
+        yamd_md_options mopts;
+        yamd_md_document *md;
+        yamd_md_buf buf;
+        yamd_md_options_typora(&mopts);
+        md = yamd_md_parse(k_small, strlen(k_small), &mopts);
+        YAMD_CHECK(md != NULL);
+        if (md) {
+            yamd_md_buf_init(&buf);
+            yamd_md_render_html(md, &buf);
+            YAMD_CHECK(buf.data != NULL);
+            if (buf.data) {
+                YAMD_CHECK(io_has(buf.data, "<div class=\"math\">"));
+                YAMD_CHECK(io_has(buf.data, "<div class=\"diagram mermaid\">"));
+                YAMD_CHECK_FALSE(io_has(buf.data, "<svg"));
+            }
+            yamd_md_buf_free(&buf);
+            yamd_md_free(md);
+        }
+    }
 }
 
 static const yamd_test_case k_cases[] = {
@@ -5097,7 +5246,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-020", "图片导出对话框：Image 选项控件与默认值、PNG 选择器与导出文件、主题与深色、上次设置直接导出、Front Matter 覆盖", 3,
       case_export_image_dialog },
     { "TC-IO-021", "PDF 公式与图表：公式文本与分式线、流程图节点/边框/标签与箭头、时序图参与者/生命线/消息、非法公式回退代码块、深色主题颜色", 1,
-      case_pdf_math_diagrams }
+      case_pdf_math_diagrams },
+    { "TC-IO-022", "HTML 导出公式与图表：内联 SVG（公式文本/分式线、流程图节点与箭头、时序图生命线与消息）、currentColor 主题适配、非法公式回退源码、标签转义", 1,
+      case_html_visual_svg }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

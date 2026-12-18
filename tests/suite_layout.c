@@ -702,6 +702,66 @@ static void case_layout_blocks(void) {
         }
         yamd_box_free(column);
     }
+    /* max_visual_height shrinks a tall visual block to fit the page and never
+     * enlarges a block that already fits. */
+    {
+        static const char k_tall[] =
+            "```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
+            "A->>B: ABCD\nA->>B: ABCD\nA->>B: ABCD\nA->>B: ABCD\nA->>B: ABCD\n```\n";
+        yamd_md_options md_options;
+        yamd_layout_options options;
+        yamd_md_document *md_doc;
+        yamd_box *natural, *shrunk, *unchanged;
+        double natural_h = 0.0, natural_size = 0.0;
+        yamd_md_options_typora(&md_options);
+        yamd_layout_options_init(&options);
+        YAMD_CHECK_NEAR(options.max_visual_height, 0.0, 0.001);
+        options.width = 400.0;
+        md_doc = yamd_md_parse(k_tall, strlen(k_tall), &md_options);
+        YAMD_CHECK(md_doc != NULL);
+        if (md_doc) {
+            natural = yamd_layout_document(md_doc, &options);
+            YAMD_CHECK(natural != NULL);
+            if (natural) {
+                block = nth_child(natural, 0);
+                YAMD_CHECK(block != NULL);
+                if (block) {
+                    const yamd_box *actor = find_type_box(block, YAMD_BOX_DIAGRAM_ACTOR);
+                    natural_h = block->h;
+                    YAMD_CHECK(natural_h > 200.0);
+                    if (actor) natural_size = actor->size;
+                    YAMD_CHECK(natural_size > 0.0);
+                }
+                yamd_box_free(natural);
+            }
+            options.max_visual_height = 60.0;
+            shrunk = yamd_layout_document(md_doc, &options);
+            YAMD_CHECK(shrunk != NULL);
+            if (shrunk) {
+                block = nth_child(shrunk, 0);
+                YAMD_CHECK(block != NULL);
+                if (block) {
+                    const yamd_box *actor = find_type_box(block, YAMD_BOX_DIAGRAM_ACTOR);
+                    YAMD_CHECK(block->h <= 60.0 + 0.001);
+                    YAMD_CHECK(block->h > 50.0);
+                    if (block->first_child) YAMD_CHECK(block->first_child->w <= 400.0 + 0.001);
+                    YAMD_CHECK(actor != NULL);
+                    if (actor) YAMD_CHECK(actor->size > 0.0 && actor->size < natural_size);
+                }
+                yamd_box_free(shrunk);
+            }
+            options.max_visual_height = natural_h + 100.0;
+            unchanged = yamd_layout_document(md_doc, &options);
+            YAMD_CHECK(unchanged != NULL);
+            if (unchanged) {
+                block = nth_child(unchanged, 0);
+                YAMD_CHECK(block != NULL);
+                if (block) YAMD_CHECK_NEAR(block->h, natural_h, 0.001);
+                yamd_box_free(unchanged);
+            }
+            yamd_md_free(md_doc);
+        }
+    }
     /* Turning the math/diagram layout off keeps the old "no box, no height"
      * behavior (PDF uses this because its walker cannot draw them yet). */
     {

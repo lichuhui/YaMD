@@ -29,6 +29,7 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->code_line_numbers = 1;
     options->code_wrap = 0;
     options->math_diagrams = 1;
+    options->max_visual_height = 0.0;
     options->code_session = NULL;
     options->code_session_ctx = NULL;
 }
@@ -1405,6 +1406,10 @@ static yamd_box *lay_visual_block(yamd_box *root, const yamd_md_node *node, doub
     }
     if (root->w > width && root->w > 0.0 && width > 0.0) {
         double fit = width / root->w;
+        if (fit < scale) scale = fit;
+    }
+    if (ctx->options->max_visual_height > 0.0 && root->h > ctx->options->max_visual_height) {
+        double fit = ctx->options->max_visual_height / root->h;
         if (fit < scale) scale = fit;
     }
     lay_scale_visual(root, scale);

@@ -136,6 +136,7 @@ add_library(yamd_core STATIC
     src/core/render.c
     src/core/math.c
     src/core/diag.c
+    src/core/visual_svg.c
     src/support/arena.c
     src/support/clock.c
     src/support/log.c

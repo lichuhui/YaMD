@@ -4,6 +4,10 @@
  */
 #include "core/md_internal.h"
 
+#include "core/diag.h"
+#include "core/math.h"
+#include "core/visual_svg.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -801,6 +805,48 @@ static void md_render_toc(yamd_md_buf *out) {
     md_render_toc_level(out, &index, g_headings[0]->level);
 }
 
+/* Export mode draws formulas and diagrams as inline SVG from the same math
+ * and diagram layout kernels the reading view uses. Returns 0 when the block
+ * does not parse or lays out empty, in which case the caller keeps the source
+ * fallback. */
+static int md_export_math_svg(const yamd_md_node *node, yamd_md_buf *out) {
+    yamd_math_error error;
+    yamd_math_node *parsed;
+    yamd_box *root;
+    if (!g_export || !node) return 0;
+    memset(&error, 0, sizeof error);
+    parsed = yamd_math_parse(node->literal ? node->literal : "", node->literal_len, &error);
+    if (!parsed) return 0;
+    root = yamd_math_layout(parsed);
+    yamd_math_free(parsed);
+    if (!root) return 0;
+    if (!root->first_child) {
+        yamd_box_free(root);
+        return 0;
+    }
+    yamd_svg_render_math(root, out);
+    yamd_box_free(root);
+    return 1;
+}
+
+static int md_export_diagram_svg(const yamd_md_node *node, yamd_md_buf *out) {
+    yamd_diag *diag;
+    yamd_box *root;
+    if (!g_export || !node) return 0;
+    diag = yamd_diag_parse(node->literal ? node->literal : "", node->literal_len, 0);
+    if (!diag) return 0;
+    root = yamd_diag_layout(diag);
+    yamd_diag_free(diag);
+    if (!root) return 0;
+    if (!root->first_child) {
+        yamd_box_free(root);
+        return 0;
+    }
+    yamd_svg_render_diagram(root, out);
+    yamd_box_free(root);
+    return 1;
+}
+
 static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
     switch (node->type) {
     case YAMD_MD_PARAGRAPH:
@@ -831,7 +877,8 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         yamd_md_buf_puts(out, "<div class=\"diagram ");
         md_render_info_language(node->info, node->info_len, out);
         yamd_md_buf_puts(out, "\">");
-        md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
+        if (!md_export_diagram_svg(node, out))
+            md_buf_put_escaped_html(out, node->literal ? node->literal : "", node->literal_len);
         yamd_md_buf_puts(out, "</div>");
         md_buf_putc(out, 10);
         break;
@@ -864,7 +911,8 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
             md_buf_putc(out, '"');
         }
         md_buf_putc(out, '>');
-        md_put_tex(out, node->literal ? node->literal : "", node->literal_len, 1);
+        if (!md_export_math_svg(node, out))
+            md_put_tex(out, node->literal ? node->literal : "", node->literal_len, 1);
         if (number) {
             yamd_md_buf_puts(out, "<span class=\"eqno\">(");
             md_buf_put_uint(out, number);
