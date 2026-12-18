@@ -52,6 +52,13 @@ typedef int (*yamd_upload_run_fn)(void *user, const char *command, const char *p
                                   size_t out_cap, char *err, size_t err_cap);
 
 struct yamd_upload_job;
+struct yamd_export_job;
+
+/* Seam for the background export worker's cancel hook (TC-IO-013). The worker
+ * calls it after rendering the document and before writing; a non-zero answer
+ * cancels the export without touching the target file. Tests use it to hold
+ * an export mid-flight and to cancel deterministically. */
+typedef int (*yamd_export_gate_fn)(void *user);
 
 typedef struct yamd_app {
     yamd_doc doc;
@@ -173,6 +180,14 @@ typedef struct yamd_app {
      * active job (also shown in the status bar with its progress). */
     struct yamd_task_queue *upload_tasks;
     struct yamd_upload_job *upload_job;
+    /* Background export jobs (FR-IO-002, docs/03 §3.9.11): the worker renders
+     * the HTML document from a text snapshot and writes it atomically while
+     * the UI shows progress and a Cancel export item; `export_job` is the one
+     * active job. The gate seam runs on the worker after rendering. */
+    struct yamd_task_queue *export_tasks;
+    struct yamd_export_job *export_job;
+    yamd_export_gate_fn export_gate;
+    void *export_gate_user;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -212,9 +227,23 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
 int yamd_app_save_as(yamd_app *app, const char *path);
 
 /* Exports the active document as HTML to `path` (FR-IO-002, File > Export)
- * using the saved last-export options. Uses the document base name without
- * extension as the HTML title; the document itself is left untouched. */
+ * synchronously, using the saved last-export options with any front matter
+ * overrides (FR-IO-011). Uses the document base name without extension as the
+ * HTML title; the document itself is left untouched. */
 int yamd_app_export_html(yamd_app *app, const char *path);
+
+/* Background export status (docs/03 §3.9.11): returns 1 while a job runs and
+ * fills the progress (0..100) and the target file's base name when the
+ * pointers are non-NULL; 0 when idle. */
+int yamd_app_export_progress(const yamd_app *app, int *progress, const char **name);
+/* Asks the running export to stop; the worker aborts before writing and
+ * leaves the target untouched. Returns 1 when a job was running. */
+int yamd_app_cancel_export(yamd_app *app);
+/* Waits for the running export to finish and applies its result (used by
+ * tests and shutdown paths). */
+void yamd_app_flush_export(yamd_app *app);
+/* Installs the test gate called by the export worker after rendering. */
+void yamd_app_set_export_gate(yamd_app *app, yamd_export_gate_fn fn, void *user);
 
 /* The window title: the file's base name plus the modified mark. */
 const char *yamd_app_title(yamd_app *app);

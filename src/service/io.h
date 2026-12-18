@@ -25,8 +25,9 @@ typedef enum yamd_export_format {
     YAMD_EXPORT_FORMAT_COUNT
 } yamd_export_format;
 
-/* Longest extra head/body fragment the export dialog accepts. */
-#define YAMD_EXPORT_EXTRA_MAX 255
+/* Longest extra head/body fragment the export dialog accepts (multi-line
+ * text areas; the buffer holds one more byte for the terminator). */
+#define YAMD_EXPORT_EXTRA_MAX 2047
 
 /* The format and options of one export, as chosen in the Export dialog and
  * remembered as the settings of the last successful export ("Export with
@@ -39,6 +40,9 @@ typedef struct yamd_export_options {
     int outline;       /* HTML: outline sidebar before the body */
     int embed_images;  /* HTML: inline local images as data: URIs */
     int strict;        /* HTML: parse with strict GFM (FR-WYS-020) */
+    /* Theme file name from the themes folder for this export (FR-IO-008);
+     * empty follows the active light/dark theme. */
+    char theme[64];
     char head_extra[YAMD_EXPORT_EXTRA_MAX + 1];
     char body_extra[YAMD_EXPORT_EXTRA_MAX + 1];
 } yamd_export_options;
@@ -88,11 +92,31 @@ void yamd_html_export_options_init(yamd_html_export_options *options);
 int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_options *options,
                      char **out, size_t *out_len, char *err, size_t err_cap);
 
+/* Writes already-rendered HTML bytes to `path` through the file service's
+ * temporary-file + atomic replace path, leaving no partial target on failure
+ * (NFR-STAB-013). `cancelled` (optional) is polled before writing and before
+ * replacing; a non-zero answer discards the temporary file and fails with a
+ * "cancelled" message. Returns 1 on success, 0 on failure with a message in
+ * `err`. */
+int yamd_export_write_file(const char *html, size_t len, const char *path,
+                           int (*cancelled)(void *user), void *cancel_user, char *err,
+                           size_t err_cap);
+
 /* Exports to `path` through the file service's temporary-file + atomic replace
  * path, leaving no partial target on failure (NFR-STAB-013). Returns 1 on
  * success, 0 on failure with a message in `err`. */
 int yamd_export_html_file(const char *markdown, size_t len,
                           const yamd_html_export_options *options, const char *path,
                           char *err, size_t err_cap);
+
+/* Applies document-level export overrides from YAML front matter (FR-IO-011)
+ * on top of `options`. Recognized keys: yamd-export-format (a format name),
+ * yamd-export-theme (theme file name), yamd-export-include-theme,
+ * yamd-export-outline, yamd-export-embed-images, yamd-export-strict (boolean
+ * words), yamd-export-head-extra and yamd-export-body-extra (raw fragments).
+ * Absent or invalid values leave the option unchanged. Returns the number of
+ * keys applied. */
+int yamd_export_apply_front_matter(const char *markdown, size_t len,
+                                   yamd_export_options *options);
 
 #endif /* YAMD_SERVICE_IO_H */

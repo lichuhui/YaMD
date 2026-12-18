@@ -7,9 +7,11 @@
 
 #include "core/md.h"
 #include "service/file.h"
+#include "service/image_manage.h"
 #include "service/io.h"
 #include "service/theme.h"
 #include "shell/app.h"
+#include "support/clock.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -154,8 +156,9 @@ static int io_export_input(yamd_app *app, yamd_ui *ui, const char *id_str, const
     return 1;
 }
 
-/* Types `name` into the export save picker's name field and presses Enter. */
-static int io_picker_save(yamd_app *app, yamd_ui *ui, const char *name) {
+/* Types `name` into the export save picker's name field and presses Enter
+ * without waiting for the background export to finish. */
+static int io_picker_enter(yamd_app *app, yamd_ui *ui, const char *name) {
     cui_rect r = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
     if (r.w <= 0.0f || r.h <= 0.0f) return 0;
     io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -166,8 +169,87 @@ static int io_picker_save(yamd_app *app, yamd_ui *ui, const char *name) {
     cui_input_text(yamd_ui_ctx(ui), name);
     io_frame_n(app, ui, 2);
     io_key(ui, CUI_KEY_ENTER);
-    io_frame_n(app, ui, 4);
+    io_frame_n(app, ui, 2);
     return 1;
+}
+
+/* Types `name` into the export save picker, presses Enter and waits for the
+ * background export result. */
+static int io_picker_save(yamd_app *app, yamd_ui *ui, const char *name) {
+    if (!io_picker_enter(app, ui, name)) return 0;
+    yamd_app_flush_export(app);
+    io_frame_n(app, ui, 2);
+    return 1;
+}
+
+/* Clears an input inside the Export dialog. */
+static int io_export_clear_input(yamd_app *app, yamd_ui *ui, const char *id_str) {
+    cui_rect r = io_export_rect(ui, id_str, 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    io_key(ui, CUI_KEY_BACKSPACE);
+    io_frame_n(app, ui, 2);
+    return 1;
+}
+
+/* A control inside the Preferences dialog (title "Preferences", scope
+ * "preferences"). */
+static cui_rect io_pref_rect(yamd_ui *ui, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Preferences") ^ 0xD1A106u));
+    cui_push_id(ctx, "preferences");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* The status bar's named item (e.g. "Cancel export") while a job runs. */
+static cui_rect io_status_item_rect(yamd_ui *ui, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id(ctx, "status");
+    r = cui_get_rect(ctx, cui_make_id(ctx, label));
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* A blocking export gate: the worker sets `started` and spins until the test
+ * sets `release` (or returns cancel when `cancel` is set). */
+typedef struct io_export_gate {
+    volatile int started;
+    volatile int release;
+    volatile int cancel;
+    volatile int calls;
+} io_export_gate;
+
+static void io_spin_wait(volatile int *flag) {
+    double deadline = yamd_clock_system() + 5.0;
+    while (!*flag && yamd_clock_system() < deadline) {
+    }
+}
+
+/* A cancel callback that lets the first poll pass and cancels the second
+ * (after the temporary file was written). */
+static int io_cancel_second(void *user) {
+    int *calls = (int *)user;
+    (*calls)++;
+    return *calls >= 2;
+}
+
+static int io_export_gate_fn(void *user) {
+    io_export_gate *g = (io_export_gate *)user;
+    g->calls++;
+    g->started = 1;
+    if (g->cancel) return 1;
+    while (!g->release) {
+    }
+    return 0;
 }
 
 static int io_has(const char *hay, const char *needle) {
@@ -878,7 +960,9 @@ static void case_export_command(void) {
         cui_rect r = io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0);
         YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
         io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-        io_frame_n(&app, ui, 4);
+        io_frame_n(&app, ui, 3);
+        yamd_app_flush_export(&app);
+        io_frame_n(&app, ui, 2);
     }
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
     html = io_read_bytes(out, NULL);
@@ -951,7 +1035,7 @@ static void case_export_command(void) {
  * the app. */
 static void case_export_dialog(void) {
     char dir[1024], themes[1100], note[1100], cfg[1100], pic[1100];
-    char out1[1100], out2[1100], out3[1100], out4[1100];
+    char out1[1100], out3[1100], out4[1100], out5[1100], out_bad[1100];
     static const char *const k_doc =
         "# Doc Heading\n"
         "\n"
@@ -1028,9 +1112,10 @@ static void case_export_dialog(void) {
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
     snprintf(pic, sizeof pic, "%s/pic.png", dir);
     snprintf(out1, sizeof out1, "%s/out1.html", dir);
-    snprintf(out2, sizeof out2, "%s/out2.html", dir);
     snprintf(out3, sizeof out3, "%s/out3.html", dir);
     snprintf(out4, sizeof out4, "%s/out4.html", dir);
+    snprintf(out5, sizeof out5, "%s/out5.html", dir);
+    snprintf(out_bad, sizeof out_bad, "%s/out_bad.html", dir);
     YAMD_CHECK_INT(io_mkdir_one(themes), 0);
     {
         char path[1200];
@@ -1118,6 +1203,7 @@ static void case_export_dialog(void) {
     YAMD_CHECK(io_export_rect(ui, "Outline sidebar", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "Embed local images", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "Strict GFM", 0x5D17C002u).w > 0.0f);
+    YAMD_CHECK(io_export_rect(ui, "export-theme", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "export-head-extra", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "export-body-extra", 0).w > 0.0f);
     YAMD_CHECK(io_export_rect(ui, "Export", 0).w > 0.0f);
@@ -1225,10 +1311,18 @@ static void case_export_dialog(void) {
     YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_FALSE(app.shell.export_dialog_open);
-    YAMD_CHECK(app.shell.export_picker_open);
+    /* Export with last settings writes straight to the document folder as
+     * <base>.html: no picker, no extra dialog. */
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
     YAMD_CHECK_INT(app.shell.export_work.outline, 1);
-    YAMD_CHECK(io_picker_save(&app, ui, "out2.html"));
-    html = io_read_bytes(out2, NULL);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.html");
+    {
+        char direct[1200];
+        snprintf(direct, sizeof direct, "%s/note.html", dir);
+        html = io_read_bytes(direct, NULL);
+    }
     YAMD_CHECK(html != NULL);
     if (html) {
         YAMD_CHECK(io_has(html, "<nav class=\"outline\">"));
@@ -1325,6 +1419,62 @@ static void case_export_dialog(void) {
     YAMD_CHECK_STR(app.shell.export_work.head_extra, "<meta name=\"x\" content=\"1\">");
     io_frame_n(&app, ui, 3);
 
+    /* Per-format theme override and multi-line head fragment: the dialog
+     * input wins over the active (dark) theme, and a newline typed in the
+     * text area becomes part of the fragment. */
+    YAMD_CHECK(io_export_rect(ui, "export-theme", 0).w > 0.0f);
+    YAMD_CHECK(io_export_input(&app, ui, "export-theme", "github"));
+    YAMD_CHECK_STR(app.shell.export_work.theme, "github");
+    YAMD_CHECK(io_export_toggle(&app, ui, "Include theme styles"));
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.export_work.include_theme, 1);
+    YAMD_CHECK(io_export_clear_input(&app, ui, "export-head-extra"));
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "");
+    YAMD_CHECK(io_export_input(&app, ui, "export-head-extra", "<meta name=\"a\">"));
+    io_key(ui, CUI_KEY_ENTER);
+    io_frame_n(&app, ui, 2);
+    cui_input_text(yamd_ui_ctx(ui), "<meta name=\"b\">");
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "<meta name=\"a\">\n<meta name=\"b\">");
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_save(&app, ui, "out5.html"));
+    html = io_read_bytes(out5, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "github-theme"));
+        YAMD_CHECK_FALSE(io_has(html, "night-theme"));
+        YAMD_CHECK(io_has(html, "<meta name=\"a\">\n<meta name=\"b\">"));
+    }
+    free(html);
+    YAMD_CHECK_STR(app.settings.export_opts.theme, "github");
+    YAMD_CHECK_INT(app.settings.export_opts.include_theme, 1);
+    YAMD_CHECK_STR(app.settings.export_opts.head_extra, "<meta name=\"a\">\n<meta name=\"b\">");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_opts.theme, "github");
+    YAMD_CHECK_STR(loaded.export_opts.head_extra, "<meta name=\"a\">\n<meta name=\"b\">");
+    /* Clearing the theme input goes back to the active theme. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_STR(app.shell.export_work.theme, "github");
+    YAMD_CHECK(io_export_clear_input(&app, ui, "export-theme"));
+    YAMD_CHECK_STR(app.shell.export_work.theme, "");
+    /* An unsafe theme name is refused after the picker, without writing. */
+    YAMD_CHECK(io_export_input(&app, ui, "export-theme", "bad/name"));
+    YAMD_CHECK_STR(app.shell.export_work.theme, "bad/name");
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_save(&app, ui, "out_bad.html"));
+    YAMD_CHECK_STR(app.message, "Invalid export theme name");
+    {
+        FILE *f = fopen(out_bad, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+
     /* Unavailable formats are refused by the app's pending request path and
      * by the direct export helper. */
     app.shell.export_dialog_open = false;
@@ -1353,6 +1503,747 @@ static void case_export_dialog(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* TC-IO-013: background export with progress and cancel (FR-IO-002, docs/03
+ * §3.9.11, NFR-STAB-013). The dialog's export runs on a worker while frames
+ * keep painting: the status bar shows "Exporting <name>" with a Cancel export
+ * item, a second Export is refused while one runs, and releasing the gate
+ * writes the file and reports "Exported <name>". Clicking Cancel export (or a
+ * gate that cancels) leaves an existing target untouched and reports "Export
+ * cancelled"; a failing target reports the write error asynchronously. */
+static void case_export_background(void) {
+    char dir[1024], note[1100], cfg[1100], out1[1100], out2[1100];
+    static const char *const k_note = "# Async Title\n\nHello **worker**.\n";
+    yamd_app app;
+    yamd_ui *ui;
+    io_export_gate gate;
+    cui_rect r;
+    char *html;
+    int prog = -1;
+    const char *name = NULL;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(note, sizeof note, "%s/note.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out1, sizeof out1, "%s/out1.html", dir);
+    snprintf(out2, sizeof out2, "%s/out2.html", dir);
+    YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    yamd_app_set_export_gate(&app, io_export_gate_fn, &gate);
+
+    /* Idle: no progress and nothing to cancel. */
+    YAMD_CHECK_INT(yamd_app_export_progress(&app, &prog, &name), 0);
+    YAMD_CHECK_INT(yamd_app_cancel_export(&app), 0);
+
+    /* Start an export from the dialog; the worker stops at the gate. */
+    memset(&gate, 0, sizeof gate);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_enter(&app, ui, "out1.html"));
+    io_spin_wait(&gate.started);
+    YAMD_CHECK_INT(gate.calls, 1);
+    YAMD_CHECK_INT(yamd_app_export_progress(&app, &prog, &name), 1);
+    YAMD_CHECK(prog >= 50 && prog < 100);
+    YAMD_CHECK_STR(name, "out1.html");
+    YAMD_CHECK(strstr(app.message, "Exporting") != NULL);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 0);
+    YAMD_CHECK(strstr(app.message, "already running") != NULL);
+    io_frame_n(&app, ui, 2);
+    r = io_status_item_rect(ui, "Cancel export");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    {
+        FILE *f = fopen(out1, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+    /* Release: the worker writes, the frame poll applies the result. */
+    gate.release = 1;
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_export_progress(&app, &prog, &name), 0);
+    YAMD_CHECK_STR(app.message, "Exported out1.html");
+    html = io_read_bytes(out1, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "<title>note</title>"));
+        YAMD_CHECK(io_has(html, "<strong>worker</strong>"));
+    }
+    free(html);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_note);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* Cancel through the status bar's Cancel export item while the worker
+     * waits at the gate: no target file is left behind. */
+    memset(&gate, 0, sizeof gate);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_enter(&app, ui, "out2.html"));
+    io_spin_wait(&gate.started);
+    io_frame_n(&app, ui, 2);
+    r = io_status_item_rect(ui, "Cancel export");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    gate.release = 1;
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_export_progress(&app, &prog, &name), 0);
+    YAMD_CHECK_STR(app.message, "Export cancelled");
+    {
+        FILE *f = fopen(out2, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+
+    /* The direct cancel API also stops the worker without writing. */
+    memset(&gate, 0, sizeof gate);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_enter(&app, ui, "out2.html"));
+    io_spin_wait(&gate.started);
+    YAMD_CHECK_INT(yamd_app_cancel_export(&app), 1);
+    gate.release = 1;
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Export cancelled");
+    {
+        FILE *f = fopen(out2, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+
+    /* A gate returning non-zero cancels without writing. */
+    memset(&gate, 0, sizeof gate);
+    gate.cancel = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_enter(&app, ui, "out2.html"));
+    io_spin_wait(&gate.started);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_export_progress(&app, &prog, &name), 0);
+    YAMD_CHECK_STR(app.message, "Export cancelled");
+    {
+        FILE *f = fopen(out2, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+
+    /* A failing target reports the write error asynchronously and leaves no
+     * file behind (Export with last settings to a missing export folder). */
+    memset(&gate, 0, sizeof gate);
+    gate.release = 1;
+    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%s/no_such_dir", dir);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_export_progress(&app, &prog, &name), 0);
+    YAMD_CHECK(app.message[0] != '\0');
+    YAMD_CHECK(strstr(app.message, "Exported") == NULL);
+    YAMD_CHECK(strstr(app.message, "cannot write") != NULL ||
+               strstr(app.message, "cannot replace") != NULL);
+    app.settings.export_dir[0] = '\0';
+
+    /* The atomic writer polls cancel before writing and again before the
+     * replace: a cancel after the temporary file exists discards it and
+     * leaves the target absent. */
+    {
+        char cancel_path[1200], cerr[256];
+        int calls = 0;
+        snprintf(cancel_path, sizeof cancel_path, "%s/cancel.html", dir);
+        YAMD_CHECK_INT(yamd_export_write_file("<p>x</p>", 8, cancel_path, io_cancel_second,
+                                              &calls, cerr, sizeof cerr),
+                       0);
+        YAMD_CHECK_INT(calls, 2);
+        YAMD_CHECK_STR(cerr, "cancelled");
+        {
+            FILE *f = fopen(cancel_path, "rb");
+            YAMD_CHECK(f == NULL);
+            if (f) fclose(f);
+        }
+    }
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-IO-017: default export folder (Preferences Export page) and Export with
+ * last settings writing without a picker. The Export page input prefills,
+ * Close discards, Save trims and persists config.jsonc, an invalid folder is
+ * rejected; the save picker starts in the export folder; Export with last
+ * settings writes <folder>/<base>.html directly (document folder untouched),
+ * falls back to the save picker when the target exists so Replace is
+ * confirmed, and untitled documents open the picker unless an export folder
+ * is set. */
+static void case_export_dir_pref(void) {
+    char dir[1024], docs[1100], outdir[1100], note[1200], cfg[1100], out[1300];
+    char doc_out[1300], untitled[1300];
+    static const char *const k_note = "# Dir Title\n\nBody text.\n";
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    cui_rect r;
+    char *html;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(outdir, sizeof outdir, "%s/outdir", dir);
+    snprintf(note, sizeof note, "%s/note.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out, sizeof out, "%s/note.html", outdir);
+    snprintf(doc_out, sizeof doc_out, "%s/note.html", docs);
+    snprintf(untitled, sizeof untitled, "%s/Untitled.html", outdir);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    YAMD_CHECK_INT(io_mkdir_one(outdir), 0);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+
+    /* Preferences Export page: prefilled empty, Close discards edits. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    io_frame_n(&app, ui, 2);
+    app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+    io_frame_n(&app, ui, 2);
+    r = io_pref_rect(ui, "export-dir");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK_STR(app.shell.preferences_export_dir, "");
+    YAMD_CHECK_STR(app.settings.export_dir, "");
+    if (r.w > 0.0f && r.h > 0.0f) {
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        io_frame_n(&app, ui, 1);
+        io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+        io_frame(&app, ui);
+        io_release_mods(ui);
+        cui_input_text(yamd_ui_ctx(ui), outdir);
+        io_frame_n(&app, ui, 2);
+    }
+    YAMD_CHECK_STR(app.shell.preferences_export_dir, outdir);
+    r = io_pref_rect(ui, "Close");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.settings.export_dir, "");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_dir, "");
+
+    /* Reopen, type a padded folder and Save: trimmed, stored and persisted. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    io_frame_n(&app, ui, 2);
+    app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+    io_frame_n(&app, ui, 2);
+    r = io_pref_rect(ui, "export-dir");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f) {
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        io_frame_n(&app, ui, 1);
+        io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+        io_frame(&app, ui);
+        io_release_mods(ui);
+        cui_input_text(yamd_ui_ctx(ui), "  ");
+        cui_input_text(yamd_ui_ctx(ui), outdir);
+        cui_input_text(yamd_ui_ctx(ui), "  ");
+        io_frame_n(&app, ui, 2);
+    }
+    YAMD_CHECK(strstr(app.shell.preferences_export_dir, outdir) != NULL);
+    r = io_pref_rect(ui, "Save");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Preferences saved");
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.settings.export_dir, outdir);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_dir, outdir);
+
+    /* A newline in the folder is rejected and leaves the saved value alone. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    io_frame_n(&app, ui, 2);
+    app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.preferences_export_dir, outdir);
+    snprintf(app.shell.preferences_export_dir, sizeof app.shell.preferences_export_dir,
+             "bad\npath");
+    r = io_pref_rect(ui, "Save");
+    if (r.w > 0.0f && r.h > 0.0f)
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Invalid export folder");
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.settings.export_dir, outdir);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_dir, outdir);
+
+    /* The save picker starts in the configured export folder. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_start, outdir);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_picker_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+
+    /* Export with last settings writes straight to the export folder without
+     * a picker; the document folder stays untouched. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.html");
+    html = io_read_bytes(out, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "<title>note</title>"));
+        YAMD_CHECK(io_has(html, "<h1 id=\"dir-title\">Dir Title</h1>"));
+    }
+    free(html);
+    {
+        FILE *f = fopen(doc_out, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+    }
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_note);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+
+    /* Existing target: Export with last settings falls back to the save
+     * picker so Replace is confirmed; the old file stays until Replace. */
+    YAMD_CHECK_INT(io_write_bytes(out, "OLD", 3), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_start, outdir);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    {
+        cui_rect nr = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+        YAMD_CHECK(nr.w > 0.0f && nr.h > 0.0f);
+        io_click_at(&app, ui, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f);
+        io_frame_n(&app, ui, 1);
+        io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+        io_frame(&app, ui);
+        io_release_mods(ui);
+        cui_input_text(yamd_ui_ctx(ui), "note.html");
+        io_frame_n(&app, ui, 2);
+        io_key(ui, CUI_KEY_ENTER);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK(app.shell.export_picker_open);
+    {
+        char *still = io_read_bytes(out, NULL);
+        YAMD_CHECK(still != NULL);
+        if (still) YAMD_CHECK_STR(still, "OLD");
+        free(still);
+    }
+    r = io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 3);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "Exported note.html");
+    html = io_read_bytes(out, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) YAMD_CHECK(io_has(html, "<title>note</title>"));
+    free(html);
+
+    /* Untitled document with no export folder and no workspace opens the
+     * picker; with a workspace root it writes <root>/Untitled.html, and with
+     * an export folder <export folder>/Untitled.html, both without a picker. */
+    YAMD_CHECK(yamd_doc_set_path(&app.doc, NULL));
+    app.settings.export_dir[0] = '\0';
+    app.workspace.root[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "Untitled.html");
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame_n(&app, ui, 2);
+    if (app.shell.export_picker_open) {
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    snprintf(app.workspace.root, sizeof app.workspace.root, "%s", docs);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported Untitled.html");
+    {
+        char ws_untitled[1300];
+        snprintf(ws_untitled, sizeof ws_untitled, "%s/Untitled.html", docs);
+        html = io_read_bytes(ws_untitled, NULL);
+    }
+    YAMD_CHECK(html != NULL);
+    if (html) YAMD_CHECK(io_has(html, "<title>Untitled</title>"));
+    free(html);
+    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%s", outdir);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported Untitled.html");
+    html = io_read_bytes(untitled, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) YAMD_CHECK(io_has(html, "<title>Untitled</title>"));
+    free(html);
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-018: document-level export settings from front matter (FR-IO-011). The
+ * reader applies valid keys over the saved settings (format, theme, switches,
+ * extra fragments), ignores invalid or unknown values and text outside the
+ * front matter; the dialog opens with those values, exporting uses them, and
+ * Export with last settings / the direct helper apply them without writing
+ * them back to config.jsonc. An unavailable format from front matter keeps
+ * Export disabled and is refused. */
+static void case_export_front_matter(void) {
+    char dir[1024], themes[1100], docs[1100], note[1200], cfg[1100], out_fm[1200];
+    char out_pub[1200], direct[1300], path[1200];
+    static const char *const k_doc =
+        "---\n"
+        "yamd-export-format: html\n"
+        "yamd-export-theme: night\n"
+        "yamd-export-include-theme: true\n"
+        "yamd-export-outline: true\n"
+        "yamd-export-embed-images: false\n"
+        "yamd-export-strict: true\n"
+        "yamd-export-head-extra: \"<meta name=\"fm\" content=\"1\">\"\n"
+        "yamd-export-body-extra: <footer>fm</footer>\n"
+        "---\n"
+        "\n"
+        "# Front Matter\n"
+        "\n"
+        "> [!NOTE]\n"
+        "> Callout body.\n";
+    static const char *const k_bad =
+        "---\n"
+        "yamd-export-format: bogus\n"
+        "yamd-export-theme: bad/name\n"
+        "yamd-export-outline: maybe\n"
+        "yamd-export-strict: no\n"
+        "yamd-export-embed-images: yes\n"
+        "---\n"
+        "\n"
+        "Body.\n";
+    static const char *const k_pdf = "---\nyamd-export-format: pdf\n---\n\nBody.\n";
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    yamd_export_options o;
+    cui_rect r;
+    char *html;
+
+    /* Direct reader: only closed front matter at the very start counts;
+     * boolean words, quotes and invalid values behave as documented. */
+    yamd_export_options_defaults(&o);
+    {
+        char fv[64];
+        static const char fmtext[] = "---\na: 1\n---\n";
+        YAMD_CHECK_INT(yamd_doc_front_matter_get(fmtext, strlen(fmtext), "b", fv, sizeof fv), 0);
+        YAMD_CHECK_STR(fv, "");
+        YAMD_CHECK_INT(yamd_doc_front_matter_get(fmtext, strlen(fmtext), "a", fv, sizeof fv), 1);
+        YAMD_CHECK_STR(fv, "1");
+        YAMD_CHECK_INT(yamd_doc_front_matter_get("no front matter", 15, "a", fv, sizeof fv), 0);
+    }
+    YAMD_CHECK_INT(yamd_export_apply_front_matter(NULL, 5, &o), 0);
+    {
+        static const char fa[] = "body\nyamd-export-outline: true\n";
+        static const char fb[] = "---\nyamd-export-outline: yes\nyamd-export-strict: off\n---\n";
+        static const char fc[] = "---\nyamd-export-outline: true\n";
+        static const char fd[] =
+            "---\nyamd-export-theme: \" solar \"\nyamd-export-head-extra: <b>x</b>\n---\n";
+        YAMD_CHECK_INT(yamd_export_apply_front_matter(fa, strlen(fa), &o), 0);
+        YAMD_CHECK_INT(o.outline, 0);
+        o.strict = 1;
+        YAMD_CHECK_INT(yamd_export_apply_front_matter(fb, strlen(fb), &o), 2);
+        YAMD_CHECK_INT(o.outline, 1);
+        YAMD_CHECK_INT(o.strict, 0);
+        YAMD_CHECK_INT(yamd_export_apply_front_matter(fc, strlen(fc), &o), 0);
+        YAMD_CHECK_INT(yamd_export_apply_front_matter(fd, strlen(fd), &o), 2);
+        {
+            static const char fe[] = "---\nyamd-export-format: html\n---\n";
+            static const char ff[] = "---\nyamd-export-theme: a..b\n---\n";
+            YAMD_CHECK_INT(yamd_export_apply_front_matter(fe, strlen(fe), &o), 1);
+            YAMD_CHECK_INT(yamd_export_apply_front_matter(ff, strlen(ff), &o), 0);
+        }
+    }
+    YAMD_CHECK_STR(o.theme, "solar");
+    YAMD_CHECK_STR(o.head_extra, "<b>x</b>");
+    YAMD_CHECK_INT(yamd_export_apply_front_matter(k_bad, strlen(k_bad), &o), 2);
+    YAMD_CHECK_INT(o.embed_images, 1);
+    YAMD_CHECK_INT(o.strict, 0);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(themes, sizeof themes, "%s/themes", dir);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_fm, sizeof out_fm, "%s/out_fm.html", docs);
+    snprintf(out_pub, sizeof out_pub, "%s/out_pub.html", dir);
+    snprintf(direct, sizeof direct, "%s/note.html", docs);
+    YAMD_CHECK_INT(io_mkdir_one(themes), 0);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_gh[] = "/* github-theme */\n";
+        static const char k_base[] = "/* base-user */\n";
+        static const char k_night[] = "/* night-theme */\n";
+        snprintf(path, sizeof path, "%s/github.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_gh, strlen(k_gh)), 1);
+        snprintf(path, sizeof path, "%s/base.user.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_base, strlen(k_base)), 1);
+        snprintf(path, sizeof path, "%s/night.css", themes);
+        YAMD_CHECK_INT(io_write_bytes(path, k_night, strlen(k_night)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(note, k_doc, strlen(k_doc)), 1);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+
+    ui = yamd_ui_create(1000, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+
+    /* The dialog opens with the front matter values over the saved defaults. */
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 0);
+    YAMD_CHECK_STR(app.settings.export_opts.theme, "");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_STR(app.shell.export_work.theme, "night");
+    YAMD_CHECK_INT(app.shell.export_work.include_theme, 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK_INT(app.shell.export_work.embed_images, 0);
+    YAMD_CHECK_INT(app.shell.export_work.strict, 1);
+    YAMD_CHECK_STR(app.shell.export_work.head_extra, "<meta name=\"fm\" content=\"1\">");
+    YAMD_CHECK_STR(app.shell.export_work.body_extra, "<footer>fm</footer>");
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_save(&app, ui, "out_fm.html"));
+    YAMD_CHECK_STR(app.message, "Exported out_fm.html");
+    html = io_read_bytes(out_fm, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "night-theme"));
+        YAMD_CHECK_FALSE(io_has(html, "github-theme"));
+        YAMD_CHECK(io_has(html, "base-user"));
+        YAMD_CHECK(io_has(html, "<nav class=\"outline\">"));
+        YAMD_CHECK(io_has(html, "<a href=\"#front-matter\">Front Matter</a>"));
+        YAMD_CHECK_FALSE(io_has(html, "admonition"));
+        YAMD_CHECK(io_has(html, "<blockquote>"));
+        YAMD_CHECK(io_has(html, "<meta name=\"fm\" content=\"1\">"));
+        YAMD_CHECK(io_before(html, "<meta name=\"fm\" content=\"1\">", "</head>"));
+        YAMD_CHECK(io_has(html, "<footer>fm</footer>"));
+        YAMD_CHECK(io_before(html, "<footer>fm</footer>", "</body>"));
+    }
+    free(html);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), k_doc);
+    YAMD_CHECK_INT(app.doc.modified, 0);
+    /* The dialog export remembers what was exported. */
+    YAMD_CHECK_STR(app.settings.export_opts.theme, "night");
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 1);
+    YAMD_CHECK_INT(app.settings.export_opts.strict, 1);
+
+    /* Reset the saved last export to defaults: Export with last settings and
+     * the direct helper still apply the front matter, and do not write the
+     * front matter values back to config.jsonc. */
+    yamd_export_options_defaults(&app.settings.export_opts);
+    YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.outline, 1);
+    YAMD_CHECK_STR(app.shell.export_work.theme, "night");
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.html");
+    html = io_read_bytes(direct, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "night-theme"));
+        YAMD_CHECK(io_has(html, "<nav class=\"outline\">"));
+        YAMD_CHECK_FALSE(io_has(html, "admonition"));
+        YAMD_CHECK(io_has(html, "<footer>fm</footer>"));
+    }
+    free(html);
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 0);
+    YAMD_CHECK_STR(app.settings.export_opts.theme, "");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.outline, 0);
+    YAMD_CHECK_STR(loaded.export_opts.theme, "");
+    YAMD_CHECK_INT(yamd_app_export_html(&app, out_pub), 1);
+    html = io_read_bytes(out_pub, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) {
+        YAMD_CHECK(io_has(html, "night-theme"));
+        YAMD_CHECK(io_has(html, "<nav class=\"outline\">"));
+        YAMD_CHECK(io_has(html, "<footer>fm</footer>"));
+    }
+    free(html);
+    YAMD_CHECK_STR(app.settings.export_opts.theme, "");
+
+    /* Existing direct target: Export with last settings falls back to the
+     * picker; Replace exports with the front matter overrides but still does
+     * not write them back to config.jsonc. */
+    YAMD_CHECK_INT(io_write_bytes(direct, "OLD", 3), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.html");
+    {
+        cui_rect nr = io_picker_rect(ui, "export-picker", "Export HTML", "name", 0);
+        YAMD_CHECK(nr.w > 0.0f && nr.h > 0.0f);
+        io_click_at(&app, ui, nr.x + nr.w * 0.5f, nr.y + nr.h * 0.5f);
+        io_frame_n(&app, ui, 1);
+        io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+        io_frame(&app, ui);
+        io_release_mods(ui);
+        cui_input_text(yamd_ui_ctx(ui), "note.html");
+        io_frame_n(&app, ui, 2);
+        io_key(ui, CUI_KEY_ENTER);
+        io_frame_n(&app, ui, 3);
+    }
+    YAMD_CHECK(app.shell.export_picker_open);
+    {
+        char *still = io_read_bytes(direct, NULL);
+        YAMD_CHECK(still != NULL);
+        if (still) YAMD_CHECK_STR(still, "OLD");
+        free(still);
+    }
+    r = io_picker_rect(ui, "export-picker", "Export HTML", "Replace", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 3);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "Exported note.html");
+    YAMD_CHECK_INT(app.settings.export_opts.outline, 0);
+    YAMD_CHECK_STR(app.settings.export_opts.theme, "");
+    html = io_read_bytes(direct, NULL);
+    YAMD_CHECK(html != NULL);
+    if (html) YAMD_CHECK(io_has(html, "night-theme"));
+    free(html);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.outline, 0);
+    YAMD_CHECK_STR(loaded.export_opts.theme, "");
+
+    /* Invalid values are ignored; valid ones still apply. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_bad, strlen(k_bad)));
+    app.doc.caret = app.doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+    YAMD_CHECK_STR(app.shell.export_work.theme, "");
+    YAMD_CHECK_INT(app.shell.export_work.outline, 0);
+    YAMD_CHECK_INT(app.shell.export_work.strict, 0);
+    YAMD_CHECK_INT(app.shell.export_work.embed_images, 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Close"));
+    io_frame_n(&app, ui, 2);
+
+    /* Front matter asking for an unavailable format: the dialog selects it,
+     * Export is disabled, and Export with last settings reports the refusal. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_pdf, strlen(k_pdf)));
+    app.doc.caret = app.doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_PDF);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.export_dialog_open);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "PDF export is not available yet");
+    {
+        FILE *f = fopen(direct, "rb");
+        YAMD_CHECK(f != NULL);
+        if (f) fclose(f);
+    }
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -1360,8 +2251,14 @@ static const yamd_test_case k_cases[] = {
       case_html_escape },
     { "TC-IO-015", "File > Export 菜单命令：Export... 行、导出对话框、HTML 保存选择器、Esc 取消、覆盖确认、只读可导出、未命名默认 Untitled.html 与写入结果", 3,
       case_export_command },
-    { "TC-IO-016", "多格式导出对话框：格式列表与不可用格式禁用导出、HTML 选项（主题 CSS/大纲/内嵌图片/严格模式/head 与 body 附加）、上次设置记忆与重启、按上次设置导出、取消不改设置、浅深主题选择", 3,
-      case_export_dialog }
+    { "TC-IO-016", "多格式导出对话框：格式列表与不可用格式禁用导出、HTML 选项（主题 CSS/大纲/内嵌图片/严格模式/多行 head 与 body 附加/按格式主题）、上次设置记忆与重启、按上次设置直接导出、取消不改设置、浅深主题选择", 3,
+      case_export_dialog },
+    { "TC-IO-013", "后台导出进度与取消：状态栏进度与 Cancel export、运行中拒绝再次导出、门控取消与状态栏取消不留残缺目标、失败异步报错", 3,
+      case_export_background },
+    { "TC-IO-017", "默认导出目录与按上次设置直接导出：Preferences Export 页预填/丢弃/保存/非法拒绝、选择器起始目录、直接写目标文件、已存在回退覆盖确认、未命名文档", 3,
+      case_export_dir_pref },
+    { "TC-IO-018", "Front Matter 导出设置：格式/主题/开关/附加片段覆盖对话框默认与导出结果、非法值忽略、按上次设置与直接导出应用且不写回配置、不可用格式拒绝", 3,
+      case_export_front_matter }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

@@ -67,6 +67,14 @@ int yamd_image_target_folder(const char *doc_path, const yamd_settings *settings
 
 /* ---- typora-root-url (FR-IMG-006) --------------------------------------- */
 
+/* Reads `key` from a closed YAML front matter block at the very start of
+ * `src[0,len)` (opening `---` line, closed by `---` or `...`). Surrounding
+ * whitespace and matching quotes around the value are trimmed. Returns 1 when
+ * the key is present and its value fits `out`, 0 otherwise (`out` is then an
+ * empty string). Shared by the image and export front matter readers. */
+int yamd_doc_front_matter_get(const char *src, size_t len, const char *key, char *out,
+                              size_t cap);
+
 /* Reads `typora-root-url` from YAML front matter at the very start of
  * `src[0,len)` (opening `---` line, closed by `---` or `...`). Whitespace and
  * matching single/double quotes around the value are trimmed. Returns 1 when

@@ -1333,3 +1333,42 @@
 - **选项范围**：HTML 选项为二元开关与单行附加片段；没有按格式另选主题（主题名只能通过偏好设置浅/深主题与 themes 目录文件控制）、没有导出目录偏好、没有多行 head/body 编辑器，也没有导出菜单自定义（FR-IO-010）与从 Front Matter 读取导出设置（FR-IO-011）；head/body 附加按原文写入（调用方/用户自担）。
 - **主题 CSS**：导出嵌入的是 themes 目录下当前主题名的 CSS 级联文件原文，不是应用内颜色表；主题目录不存在或没有文件时不生成 `<style>`；`base.user.css` 对不存在的主题名也会生效（与界面主题级联一致）。
 - **保存选择器**：选择器标题/过滤器固定为 HTML（`*.html;*.htm`），默认文件扩展名取当前格式（HTML 为 `.html`）；覆盖确认仍由 CUI 保存选择器提供。
+
+## 第一百一十六轮：导出流程限制（TC-IO-013/017/018，FR-IO-002/008/011，NFR-STAB-013）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/io.h/.c` | `YAMD_EXPORT_EXTRA_MAX` 扩至 2047（多行附加）；`yamd_export_options` 新增 `theme[64]`（空 = 当前浅/深主题，非空为 themes 目录主题名）；新增 `yamd_export_write_file(html, len, path, cancelled, user, err)`：临时文件+原子替换，写前与替换前各轮询取消，取消时丢弃临时文件并报 `cancelled`，`yamd_export_html_file` 复用；严格模式导出在解析前跳过起始闭合 Front Matter 块（`io_skip_front_matter`），避免 Front Matter 作为正文渲染；新增 `yamd_export_apply_front_matter`：解析 `yamd-export-format`/`-theme`/`-include-theme`/`-outline`/`-embed-images`/`-strict`/`-head-extra`/`-body-extra`，主题名去空白并校验纯文件名，布尔词 true/yes/on/1 与 false/no/off/0，非法值忽略并返回应用数量。 |
+| `service/image_manage.h/.c` | 新增通用 `yamd_doc_front_matter_get(src, len, key, out, cap)`（复用已有闭合 Front Matter 与键值解析），供导出 Front Matter 读取。 |
+| `service/settings.h/.c` | 新增 `export_dir[1024]`（默认空，加载时按 `~`/环境变量/配置目录展开）与 JSONC 键 `export_dir`；新增 `export_theme` 键（空清除，否则校验主题名）。 |
+| `shell/shell.h/.c` | 状态栏在导出运行时显示 `Exporting <name>` 进度条与 `Cancel export` 项（`export_cancel_request` 由 app 消费）；导出对话框新增 `export-theme` 输入，head/body 附加改为多行 `cui_textarea_ex`（高度 56）；Preferences Export 页实现 `export-dir` 输入（`preferences_export_dir`）。 |
+| `shell/app.h/.c` | 新增后台导出任务（独立 `yamd_task_queue`，`yamd_export_job` 保存文本快照/选项/标题/基准目录/主题名/进度/取消标志）：worker 渲染（读主题级联）→ 进度 30/50/70/100 → 取消检查与测试门控 `yamd_app_set_export_gate` → `yamd_export_write_file`；帧轮询 `app_export_poll` 应用结果（`Exported <name>`、`Export cancelled`、失败消息并记日志），成功且 `remember` 时把选项写入 `settings.export_opts` 与 config.jsonc；新增 `yamd_app_export_progress`/`yamd_app_cancel_export`/`yamd_app_flush_export`；运行中拒绝再次导出；`yamd_app_export_html` 保持同步并应用 Front Matter；`YAMD_CMD_EXPORT` 打开对话框时应用 Front Matter 并拒绝运行中重复打开；`Export with last settings` 应用 Front Matter、计算默认路径（`export_dir` → 文档目录 → 工作区根），目标不存在时直接后台导出（不记忆 Front Matter 覆盖），目标存在或无默认目录时回退保存选择器（`export_remember=0`）以确认覆盖；保存选择器起始目录优先 `export_dir`；Preferences 打开预填/保存校验并写入 `export_dir`（去空白、拒绝换行、过长）。 |
+| `tests/suite_io.c`、`tests/suite_settings.c` | 新增 TC-IO-013（**57 断言**）：空闲进度/取消、后台导出状态栏进度与 Cancel export、运行中拒绝再次导出、释放门控写盘与消息、状态栏取消不留文件、直接取消 API、门控返回取消、失败路径异步报错、原子写第二次取消丢弃临时文件。新增 TC-IO-017（**83 断言**）：Preferences Export 页预填/Close 丢弃/保存去空白并写配置/非法换行拒绝、选择器起始导出目录、按上次设置直接写导出目录且文档目录不变、已存在目标回退 Replace 确认且确认前保持 OLD、未命名文档无目录开选择器/有工作区根或导出目录直接写。新增 TC-IO-018（**122 断言**）：Front Matter 读取器（缺失键/布尔词/引号/非法值/`..` 主题名/前后空格）、对话框与导出应用全部键、非法值忽略、按上次设置与同步导出应用且不写回配置、已存在目标回退不写回、不可用格式拒绝、严格模式不渲染 Front Matter。TC-IO-015 更新异步等待（**85 断言**）；TC-IO-016 扩展多行文本域、主题输入覆盖与清空、非法主题名拒绝（**325 断言**）；TC-PREF-001 扩至 **165 断言**（export_theme/export_dir 默认/往返/相对展开/非法忽略/多行片段）；TC-PREF-003 扩至 **190 断言**（Export 页 export-dir 输入）。 |
+| `tools/mutate/mutate94.py`（新增） | **88 条变异**：严格导出跳过 Front Matter 与边界；原子写两次取消与消息；Front Matter 格式/主题去空白与校验/布尔词/各开关/附加字段；通用读取器缺失键；设置 export_dir 加载/主题清洗与校验/保存；对话框主题输入 id 与字段/文本域/状态栏导出分支与取消/偏好输入 id；worker 文本长度/标题/基准目录/主题目录/主题覆盖/深浅主题/各导出选项/主题门控/CSS/门控条件/进度/取消标志；格式与主题校验及消息/运行消息/取消消息/记忆标志与选项/写配置/轮询清理与应用/取消 API 空闲/进度名称；命令运行中守卫/有效选项/格式回退；请求模式 2 有效选项/已存在回退/直接与回退记忆标志/模式 1 记忆/待处理记忆参数/取消请求消费；有效选项 Front Matter/默认路径各分支与扩展名/路径存在性/同步导出有效选项与渲染/选择器导出目录与未命名名与打开；偏好导出目录非法/去空白/预填。全部由 TC-IO-013/015/016/017/018 与 TC-PREF-001 断言捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-013（新增） | 57 | 后台导出进度、状态栏 Cancel export、运行中拒绝再次导出、取消不留残缺目标、失败异步报错。 |
+| TC-IO-017（新增） | 83 | 默认导出目录偏好与按上次设置直接导出、已存在目标回退覆盖确认、未命名文档。 |
+| TC-IO-018（新增） | 122 | Front Matter 导出设置读取、应用、非法忽略、不写回配置与不可用格式拒绝。 |
+| TC-IO-016（扩展） | 325 | 多行 head/body 文本域、按格式主题覆盖与清空、非法主题名拒绝。 |
+| TC-IO-015（更新） | 85 | 异步导出等待与覆盖确认流程。 |
+| TC-PREF-001/003（扩展） | 165 / 190 | export_theme/export_dir 配置键、相对目录展开、非法忽略、多行片段往返与 Export 页控件。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **298 例 / 23652 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量 **298 例 / 23652 断言** 0 失败；ASan 全量 **298 例 / 23652 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate94.py` **88/88 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **格式生成器与导入**：PDF、图片、DOCX/ODT/RTF/ePub/LaTeX/MediaWiki 仍只有格式列表与未实现提示；导入（FR-IO-006）与外部命令导入导出（FR-IO-007）未实现；TC-IO-003..012 与 NFR-PERF-037..041 未做。后台导出任务已就绪，后续格式生成器可直接接入 worker 与取消检查。
+- **导出菜单自定义（FR-IO-010）**：导出项重命名/排序/移除/加快捷键与菜单中的“按上次设置导出”命令未实现（当前入口为对话框按钮）。
+- **后台导出细节**：进度为阶段值（5/30/50/70/100）而非细粒度；取消后不删除已存在的旧目标（写前取消不触碰目标）；导出运行期间不支持同时发起第二个导出；选择器过滤器仍固定 HTML；主题 CSS 为 themes 目录文件原文，非法主题名在开始导出时拒绝。
+- **Front Matter**：只读取文档起始闭合块；键值按单行 `key: value`（去掉外层引号），不支持多行 YAML 值；对话框导出成功后会把对话框中的有效值（含 Front Matter 覆盖）记为上次设置，而“按上次设置导出”与同步导出不会把 Front Matter 写回配置；严格模式导出跳过起始 Front Matter 块。
+- **导出目录**：保存时按输入原样存储（相对路径与 `~`/环境变量在下次加载时展开）；本次会话内相对路径不立即相对配置目录解析。

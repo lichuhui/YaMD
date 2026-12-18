@@ -2710,19 +2710,29 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                   "Theme styles embed the active theme's CSS files. Embedded images become "
                   "data URIs and keep their relative URL when missing.");
         memset(&io, 0, sizeof io);
+        io.label = "Theme";
+        io.placeholder = "Current theme";
+        io.hint = "Theme name from the themes folder for this export; empty uses the active theme.";
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, "export-theme", shell->export_work.theme,
+                           sizeof shell->export_work.theme, &io);
+        memset(&io, 0, sizeof io);
         io.label = "Extra <head> content";
         io.placeholder = "<meta name=\"author\" content=\"...\">";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
-        (void)cui_input_ex(ctx, "export-head-extra", shell->export_work.head_extra,
-                           sizeof shell->export_work.head_extra, &io);
+        io.height = 56.0f;
+        (void)cui_textarea_ex(ctx, "export-head-extra", shell->export_work.head_extra,
+                              sizeof shell->export_work.head_extra, &io);
         memset(&io, 0, sizeof io);
         io.label = "Extra <body> content";
         io.placeholder = "<footer>...</footer>";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
-        (void)cui_input_ex(ctx, "export-body-extra", shell->export_work.body_extra,
-                           sizeof shell->export_work.body_extra, &io);
+        io.height = 56.0f;
+        (void)cui_textarea_ex(ctx, "export-body-extra", shell->export_work.body_extra,
+                              sizeof shell->export_work.body_extra, &io);
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -2965,11 +2975,19 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
 }
 
 static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
-    (void)shell;
+    cui_input_opts io;
+    memset(&io, 0, sizeof io);
+    io.label = "Default export folder";
+    io.placeholder = "Beside the document";
+    io.hint = "Export with last settings writes here directly; empty uses the document folder. "
+              "~ and %VAR% are expanded.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "export-dir", shell->preferences_export_dir,
+                       sizeof shell->preferences_export_dir, &io);
     cui_muted(ctx,
-              "Choose the format and options for each export in the File > Export dialog. "
-              "Export with last settings reuses the last successful export; default folders "
-              "and per-format defaults will appear here later.");
+              "Each export's format and options are remembered after a successful export and "
+              "can also be set in the document's front matter.");
 }
 
 static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
@@ -3192,7 +3210,22 @@ static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     cui_status_bar_spacer(ctx);
     cui_status_bar_text_ex(ctx, "UTF-8", NULL);
     cui_status_bar_text_ex(ctx, doc->eol == YAMD_EOL_CRLF ? "CRLF" : doc->eol == YAMD_EOL_CR ? "CR" : "LF", NULL);
-    if (frame->upload_active && frame->upload_total > 0) {
+    if (frame->export_active) {
+        /* A background export takes the saved-state slot: progress with a
+         * clickable Cancel export item (docs/03 §3.9.11, FR-IO-002). */
+        char label[128];
+        cui_status_progress_opts po;
+        cui_status_item_opts io;
+        snprintf(label, sizeof label, "Exporting %s",
+                 frame->export_name && frame->export_name[0] ? frame->export_name : "");
+        memset(&po, 0, sizeof po);
+        po.label = label;
+        po.width = 96.0f;
+        cui_status_bar_progress_ex(ctx, (float)frame->export_progress / 100.0f, &po);
+        memset(&io, 0, sizeof io);
+        io.tooltip = "Cancel export";
+        if (cui_status_bar_item_ex(ctx, "Cancel export", &io)) shell->export_cancel_request = 1;
+    } else if (frame->upload_active && frame->upload_total > 0) {
         /* A background upload takes the saved-state slot: progress with a
          * clickable Cancel item (docs/03 §3.4.3, FR-IMG-008). */
         char label[64];

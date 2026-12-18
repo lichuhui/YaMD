@@ -132,6 +132,11 @@ typedef struct yamd_settings {
      * export. The Export dialog starts from them and "Export with last
      * settings" reuses them; see service/io.h for the fields. */
     yamd_export_options export_opts;
+    /* Default export folder (Preferences Export page). Empty means beside the
+     * document. Expanded like cache_dir on load (`~`, %VAR%, $VAR; relative
+     * against the configuration directory). "Export with last settings" writes
+     * here directly and the save picker starts here. */
+    char export_dir[1024];
 } yamd_settings;
 
 /* Defaults: remote caching on, built-in cache directory, autosave every 300

@@ -343,8 +343,10 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.outline, 0);
     YAMD_CHECK_INT(s.export_opts.embed_images, 0);
     YAMD_CHECK_INT(s.export_opts.strict, 0);
+    YAMD_CHECK_STR(s.export_opts.theme, "");
     YAMD_CHECK_STR(s.export_opts.head_extra, "");
     YAMD_CHECK_STR(s.export_opts.body_extra, "");
+    YAMD_CHECK_STR(s.export_dir, "");
     YAMD_CHECK_INT(s.code_highlight, 1);
     YAMD_CHECK_INT(s.markdown_strict, 0);
     YAMD_CHECK_INT(s.code_line_numbers, 1);
@@ -377,7 +379,9 @@ static void case_pref_settings_file(void) {
              "  \"export_embed_images\": true,\n"
              "  \"export_strict\": true,\n"
              "  \"export_head_extra\": \"<meta name=\\\"x\\\">\",\n"
-             "  \"export_body_extra\": \"<footer>&amp;</footer>\"\n"
+             "  \"export_body_extra\": \"<footer>&amp;</footer>\",\n"
+             "  \"export_theme\": \" solar \",\n"
+             "  \"export_dir\": \"exports\"\n"
              "}\n");
     YAMD_CHECK_INT(settings_write_text(cfg, text), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
@@ -405,6 +409,12 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.strict, 1);
     YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
     YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+    YAMD_CHECK_STR(s.export_opts.theme, "solar");
+    {
+        char exports[1200];
+        snprintf(exports, sizeof exports, "%s/exports", dir);
+        YAMD_CHECK_STR(s.export_dir, exports);
+    }
 
     /* Save writes every new key; a fresh load reads the same values. */
     YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
@@ -434,6 +444,12 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.export_opts.strict, 1);
     YAMD_CHECK_STR(s.export_opts.head_extra, "<meta name=\"x\">");
     YAMD_CHECK_STR(s.export_opts.body_extra, "<footer>&amp;</footer>");
+    YAMD_CHECK_STR(s.export_opts.theme, "solar");
+    {
+        char exports[1200];
+        snprintf(exports, sizeof exports, "%s/exports", dir);
+        YAMD_CHECK_STR(s.export_dir, exports);
+    }
 
     /* Export option switches are independent; an unknown format keeps the
      * default and over-long extra fragments are ignored without rejecting
@@ -454,16 +470,50 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_PDF);
     YAMD_CHECK_STR(s.export_opts.head_extra, "kept");
-    YAMD_CHECK_INT(settings_write_text(
-                       cfg, "{ \"export_format\": \"bogus\", "
-                            "\"export_head_extra\": \"01234567890123456789012345678901234567890123456789"
-                            "01234567890123456789012345678901234567890123456789012345678901234567890123456789"
-                            "01234567890123456789012345678901234567890123456789012345678901234567890123456789"
-                            "01234567890123456789012345678901234567890123456789012345678901234567890123456789\" }\n"),
-                   1);
+    {
+        char longcfg[4096];
+        size_t at = 0, k;
+        static const char prefix[] =
+            "{ \"export_format\": \"bogus\", \"export_head_extra\": \"";
+        memcpy(longcfg + at, prefix, sizeof prefix - 1);
+        at += sizeof prefix - 1;
+        for (k = 0; k < YAMD_EXPORT_EXTRA_MAX + 20 && at + 8 < sizeof longcfg; k++)
+            longcfg[at++] = 'x';
+        memcpy(longcfg + at, "\" }\n", 5);
+        at += 4;
+        longcfg[at] = '\0';
+        YAMD_CHECK_INT(settings_write_text(cfg, longcfg), 1);
+    }
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.export_opts.format, YAMD_EXPORT_HTML);
     YAMD_CHECK_STR(s.export_opts.head_extra, "");
+
+    /* Unsafe export theme names are ignored; a relative export folder
+     * resolves against the config directory; multi-line fragments survive
+     * the JSONC round trip. */
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"export_theme\": \"bad/name\", \"export_dir\": \"sub\" }\n"),
+                   1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.export_opts.theme, "");
+    {
+        char sub[1200];
+        snprintf(sub, sizeof sub, "%s/sub", dir);
+        YAMD_CHECK_STR(s.export_dir, sub);
+    }
+    {
+        char multi_head[] = "<meta name=\"a\">\n<meta name=\"b\">";
+        char multi_body[] = "<footer>\n  <p>x</p>\n</footer>";
+        yamd_settings_defaults(&s);
+        snprintf(s.export_opts.head_extra, sizeof s.export_opts.head_extra, "%s", multi_head);
+        snprintf(s.export_opts.body_extra, sizeof s.export_opts.body_extra, "%s", multi_body);
+        YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
+        yamd_settings_defaults(&s);
+        YAMD_CHECK_INT(yamd_settings_load(&s, cfg2), 1);
+        YAMD_CHECK_STR(s.export_opts.head_extra, multi_head);
+        YAMD_CHECK_STR(s.export_opts.body_extra, multi_body);
+        YAMD_CHECK_INT(s.export_opts.include_theme, 1);
+    }
 
     /* The two auto-pair switches are independent. */
     YAMD_CHECK_INT(settings_write_text(
@@ -753,6 +803,7 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK(pref_rect(ui, "scope").w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Remote images", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_EXPORT);
+    YAMD_CHECK(pref_rect(ui, "export-dir").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "Close").w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_SPELLING);
     YAMD_CHECK(pref_rect(ui, "Save").w > 0.0f);

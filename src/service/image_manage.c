@@ -901,6 +901,17 @@ static int im_fm_get_value(const im_fm_block_info *fm, const char *s, const char
     return 1;
 }
 
+int yamd_doc_front_matter_get(const char *src, size_t len, const char *key, char *out,
+                              size_t cap) {
+    im_fm_block_info fm;
+    int found = 0;
+    if (out && cap) out[0] = '\0';
+    if (!src || !key || !out || cap == 0) return 0;
+    if (!im_fm_block_scan(src, len, &fm)) return 0;
+    (void)im_fm_get_value(&fm, src, key, out, cap, &found);
+    return found;
+}
+
 static int im_ci_eq(const char *s, size_t len, const char *lit) {
     size_t n = strlen(lit), i;
     if (len != n) return 0;

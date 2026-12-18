@@ -3085,3 +3085,20 @@ sanitizer + 两个 bench 任务）：
 - **格式列表用按钮而不是单选控件**：CUI 单选控件的 id 混入选项哈希，测试无法稳定定位；格式按钮用标签 id，既可高亮当前格式，又能在真实窗口测试中逐个点击全部 9 个格式并验证不可用格式禁用 Export。切换格式后在同帧重算 `format/available`，右列与 Export 禁用状态不会慢一帧。
 - **过长字符串不能让整个配置加载失败**：初版 `export_head_extra` 用 257 字节解析缓冲，超长值使 `sj_string` 失败进而拒绝整个 config.jsonc；改为 2048 字节缓冲解析后再按目标字段长度判断忽略，`export_format` 同样处理，TC-PREF-001 用超长值与未知格式覆盖。
 - **变异要避开“等价/编译失败”**：`yamd_export_format_name` 守卫变异为允许越界下标读会读到非空垃圾值，因测试未查 `name(COUNT)` 而变绿；补上 `name(COUNT)`/`extension(COUNT)` 断言并把变异改为确定性错误。两条错误消息变异因删掉 `label` 使用导致 MSVC `/WX` 编译失败，改为 `label ? "This" : "This"` 保持编译后再由断言捕获。
+
+## 第一百一十六轮：导出流程限制（TC-IO-013/017/018）
+
+- [x] 1. `service/io`：多行附加上限 2047、`theme` 选项、`yamd_export_write_file` 两次取消检查与临时文件丢弃、严格导出跳过 Front Matter、`yamd_export_apply_front_matter`；`service/image_manage` 暴露通用 Front Matter 键读取。
+- [x] 2. `service/settings`：新增 `export_dir`（路径展开）与 `export_theme` 配置键读写。
+- [x] 3. `shell`：状态栏导出进度与 Cancel export、对话框主题输入与多行文本域、Preferences Export 页默认导出目录输入。
+- [x] 4. `app`：后台导出任务（快照/渲染/门控/取消/原子写/进度/结果应用/记忆）、运行中拒绝再次导出、按上次设置直接写默认目录与已存在回退选择器、Front Matter 有效选项与不写回规则、偏好导出目录预填/校验/保存。
+- [x] 5. 测试：新增 TC-IO-013（57）、TC-IO-017（83）、TC-IO-018（122），扩展 TC-IO-016（325）、TC-PREF-001（165）、TC-PREF-003（190），更新 TC-IO-015（85）；`mutate94.py` 88 条全部捕获。
+- [x] 6. 验证：MSVC/Clang/ASan 全量 298 例 / 23652 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百一十六轮）
+
+- **后台导出复用任务队列与状态栏模式**：独立 `export_tasks` 队列 + `yamd_export_job` 文本快照；worker 只读快照并在写前/替换前检查取消；UI 帧轮询应用结果并写回状态消息与上次设置；状态栏在导出运行期间占用保存状态槽显示进度与 `Cancel export`（与上传分支互斥显示）。测试用门控接缝在渲染后阻塞 worker，确定性地验证进度、状态栏取消、直接取消 API 与门控取消。
+- **“按上次设置导出”直接写默认目录**：`export_dir` → 文档目录 → 工作区根 → 无则选择器；目标不存在直接后台导出且不记忆 Front Matter 覆盖（`remember=0`），目标存在回退保存选择器确认 Replace；模式 1 对话框导出仍记忆对话框选项。测试覆盖普通文档、已存在目标、未命名无目录/有工作区根/有导出目录。
+- **Front Matter 与严格模式的交互**：严格 GFM 不认识 Front Matter，会把导出设置块渲染成 setext 标题；导出在 strict 模式下先跳过起始闭合 Front Matter 块。Front Matter 覆盖在打开对话框与模式 2/同步导出时应用，但模式 2 与同步导出不写回 config.jsonc，避免文档级设置污染全局上次设置。
+- **测试断言要直接问被测性质**：状态栏取消测试最初在点击后直接调用 `yamd_app_cancel_export`，掩盖了状态栏点击未生效的变异；移除直接调用并新增直接取消 API 子测试后两条变异都可捕获。超长配置测试改用 `YAMD_EXPORT_EXTRA_MAX + 20` 构造字符串并增大解析缓冲，避免测试字符串本身让配置加载失败。
+- **变异保持可编译与确定性**：避免 `if (0 && ...)` 触发 MSVC `/WX` 常量条件警告、避免删除变量使用导致未使用警告，改为语义错误但仍使用变量的表达式；前置条件测试用 `strlen` 代替手算长度（曾因少算 2 字节使 `a..b` 断言未走到被测代码）。

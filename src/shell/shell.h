@@ -266,6 +266,9 @@ typedef struct yamd_shell {
     bool export_dialog_open;
     yamd_export_options export_work;
     int export_request_pending;
+    /* 1 when the picker was opened by Export in the dialog (remember the
+     * result as the last export), 0 for Export with last settings. */
+    int export_remember;
     /* Export save picker (FR-IO-002): CUI's save picker with an HTML filter;
      * the chosen path is handed to the app to write. */
     bool export_picker_open;
@@ -459,6 +462,7 @@ typedef struct yamd_shell {
     bool preferences_remote_images;
     int preferences_rule;
     char preferences_folder[1024];
+    char preferences_export_dir[1024];
     bool preferences_relative;
     bool preferences_dot_prefix;
     int preferences_upload_preset;
@@ -519,6 +523,9 @@ typedef struct yamd_shell {
     char upload_result_text[2048];
     /* Background upload status bar "Cancel" was clicked; the app drains it. */
     int upload_cancel_request;
+    /* Background export status bar "Cancel export" was clicked; the app
+     * drains it. */
+    int export_cancel_request;
     /* A toolbar or drag-reorder operation handed to the app after the frame. */
     int table_op_pending;
     yamd_table_op table_op;
@@ -543,6 +550,12 @@ typedef struct yamd_shell_frame {
     int upload_active;
     int upload_done;
     int upload_total;
+    /* Background export (FR-IO-002, docs/03 §3.9.11): active while a job
+     * runs, its progress 0..100 and the target file's base name for the
+     * status bar, with a clickable Cancel export item. */
+    int export_active;
+    int export_progress;
+    const char *export_name;
 } yamd_shell_frame;
 
 void yamd_shell_init(yamd_shell *shell);

@@ -2,6 +2,7 @@
 
 #include "core/md.h"
 #include "service/file.h"
+#include "service/image_manage.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -243,6 +244,34 @@ void yamd_html_export_options_init(yamd_html_export_options *options) {
     memset(options, 0, sizeof *options);
 }
 
+/* True when a line (without its newline; a trailing CR ignored) is `lit`. */
+static int io_line_is(const char *s, size_t len, const char *lit) {
+    size_t n = strlen(lit);
+    if (len > 0 && s[len - 1] == '\r') len--;
+    return len == n && memcmp(s, lit, n) == 0;
+}
+
+/* Length of a closed YAML front matter block at the very start of `s`, or 0
+ * when there is none (or it is not closed). Strict GFM does not know front
+ * matter, so strict export skips this block the way the Typora dialect does. */
+static size_t io_skip_front_matter(const char *s, size_t len) {
+    size_t pos = 0, end = 0;
+    if (!s || len < 3) return 0;
+    while (end < len && s[end] != '\n') end++;
+    if (!io_line_is(s, end, "---")) return 0;
+    pos = end < len ? end + 1 : len;
+    while (pos < len) {
+        size_t start = pos;
+        end = pos;
+        while (end < len && s[end] != '\n') end++;
+        if (io_line_is(s + start, end - start, "---") ||
+            io_line_is(s + start, end - start, "..."))
+            return end < len ? end + 1 : len;
+        pos = end < len ? end + 1 : len;
+    }
+    return 0;
+}
+
 int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_options *options,
                      char **out, size_t *out_len, char *err, size_t err_cap) {
     yamd_md_options mopts;
@@ -251,6 +280,8 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
     yamd_md_html_export_options ropts;
     io_image_ctx ictx;
     const char *title, *css;
+    const char *src;
+    size_t src_len;
     int ok = 1;
 
     if (err && err_cap) err[0] = '\0';
@@ -265,8 +296,18 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
         return 0;
     }
     yamd_md_options_typora(&mopts);
-    if (options && options->strict) mopts.strict = 1;
-    md = yamd_md_parse(markdown ? markdown : "", len, &mopts);
+    src = markdown ? markdown : "";
+    src_len = len;
+    if (options && options->strict) {
+        size_t skip;
+        mopts.strict = 1;
+        skip = io_skip_front_matter(src, src_len);
+        if (skip > 0) {
+            src += skip;
+            src_len -= skip;
+        }
+    }
+    md = yamd_md_parse(src, src_len, &mopts);
     if (!md) {
         io_error(err, err_cap, "cannot parse markdown");
         return 0;
@@ -312,11 +353,9 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
     return 1;
 }
 
-int yamd_export_html_file(const char *markdown, size_t len,
-                          const yamd_html_export_options *options, const char *path,
-                          char *err, size_t err_cap) {
-    char *html = NULL;
-    size_t hlen = 0;
+int yamd_export_write_file(const char *html, size_t len, const char *path,
+                           int (*cancelled)(void *user), void *cancel_user, char *err,
+                           size_t err_cap) {
     const yamd_fs *fs;
     char tmp[1200];
     yamd_fs_result r;
@@ -326,17 +365,23 @@ int yamd_export_html_file(const char *markdown, size_t len,
         io_error(err, err_cap, "invalid path");
         return 0;
     }
-    if (!yamd_export_html(markdown, len, options, &html, &hlen, err, err_cap)) return 0;
+    if (cancelled && cancelled(cancel_user)) {
+        io_error(err, err_cap, "cancelled");
+        return 0;
+    }
     fs = yamd_fs_active();
     if (!fs || !fs->write_temp || !fs->replace) {
-        free(html);
         io_error(err, err_cap, "file system unavailable");
         return 0;
     }
-    r = fs->write_temp(fs->user, path, html, hlen, tmp, sizeof tmp);
-    free(html);
+    r = fs->write_temp(fs->user, path, html ? html : "", len, tmp, sizeof tmp);
     if (r != YAMD_FS_OK) {
         io_error(err, err_cap, "cannot write %s", path);
+        return 0;
+    }
+    if (cancelled && cancelled(cancel_user)) {
+        if (fs->discard) fs->discard(fs->user, tmp);
+        io_error(err, err_cap, "cancelled");
         return 0;
     }
     r = fs->replace(fs->user, tmp, path);
@@ -346,4 +391,128 @@ int yamd_export_html_file(const char *markdown, size_t len,
         return 0;
     }
     return 1;
+}
+
+int yamd_export_html_file(const char *markdown, size_t len,
+                          const yamd_html_export_options *options, const char *path,
+                          char *err, size_t err_cap) {
+    char *html = NULL;
+    size_t hlen = 0;
+    int ok;
+
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        io_error(err, err_cap, "invalid path");
+        return 0;
+    }
+    if (!yamd_export_html(markdown, len, options, &html, &hlen, err, err_cap)) return 0;
+    ok = yamd_export_write_file(html, hlen, path, NULL, NULL, err, err_cap);
+    free(html);
+    return ok;
+}
+
+static int io_ci_equal(const char *s, const char *lit) {
+    size_t i;
+    if (!s || !lit) return 0;
+    for (i = 0; s[i] && lit[i]; i++) {
+        unsigned char a = (unsigned char)s[i], b = (unsigned char)lit[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b) return 0;
+    }
+    return s[i] == '\0' && lit[i] == '\0';
+}
+
+static int io_bool_word(const char *v, int *out) {
+    if (io_ci_equal(v, "true") || io_ci_equal(v, "yes") || io_ci_equal(v, "on") ||
+        io_ci_equal(v, "1")) {
+        *out = 1;
+        return 1;
+    }
+    if (io_ci_equal(v, "false") || io_ci_equal(v, "no") || io_ci_equal(v, "off") ||
+        io_ci_equal(v, "0")) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* A plain file base name for the themes folder: 1..63 bytes, no separators,
+ * ':' or "..". */
+static int io_theme_name_valid(const char *s) {
+    size_t n, i;
+    if (!s || !s[0]) return 0;
+    n = strlen(s);
+    if (n >= 64) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\' || c == ':') return 0;
+    }
+    if (strstr(s, "..")) return 0;
+    return 1;
+}
+
+int yamd_export_apply_front_matter(const char *markdown, size_t len,
+                                   yamd_export_options *options) {
+    char val[YAMD_EXPORT_EXTRA_MAX + 2];
+    int applied = 0, b;
+
+    if (!markdown || !len || !options) return 0;
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-format", val, sizeof val)) {
+        int f = yamd_export_format_from_name(val);
+        if (f >= 0) {
+            options->format = f;
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-theme", val, sizeof val)) {
+        char trimmed[64];
+        size_t a = 0, end = strlen(val), n;
+        while (a < end && (val[a] == ' ' || val[a] == '\t')) a++;
+        while (end > a && (val[end - 1] == ' ' || val[end - 1] == '\t')) end--;
+        n = end - a;
+        if (n > 0 && n < sizeof trimmed) {
+            memcpy(trimmed, val + a, n);
+            trimmed[n] = '\0';
+            if (io_theme_name_valid(trimmed)) {
+                snprintf(options->theme, sizeof options->theme, "%s", trimmed);
+                applied++;
+            }
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-include-theme", val,
+                                  sizeof val) &&
+        io_bool_word(val, &b)) {
+        options->include_theme = b;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-outline", val, sizeof val) &&
+        io_bool_word(val, &b)) {
+        options->outline = b;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-embed-images", val,
+                                  sizeof val) &&
+        io_bool_word(val, &b)) {
+        options->embed_images = b;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-strict", val, sizeof val) &&
+        io_bool_word(val, &b)) {
+        options->strict = b;
+        applied++;
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-head-extra", val, sizeof val)) {
+        if (strlen(val) <= YAMD_EXPORT_EXTRA_MAX) {
+            snprintf(options->head_extra, sizeof options->head_extra, "%s", val);
+            applied++;
+        }
+    }
+    if (yamd_doc_front_matter_get(markdown, len, "yamd-export-body-extra", val, sizeof val)) {
+        if (strlen(val) <= YAMD_EXPORT_EXTRA_MAX) {
+            snprintf(options->body_extra, sizeof options->body_extra, "%s", val);
+            applied++;
+        }
+    }
+    return applied;
 }

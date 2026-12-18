@@ -40,10 +40,16 @@ static void app_workspace_submit_scan(yamd_app *app);
 static void app_workspace_poll(yamd_app *app);
 static void app_upload_poll(yamd_app *app);
 static void app_upload_shutdown(yamd_app *app);
+static void app_export_poll(yamd_app *app);
+static void app_export_shutdown(yamd_app *app);
 static int app_open_image_picker(yamd_app *app);
 static int app_open_export_picker(yamd_app *app);
-static int app_export_html_with(yamd_app *app, const char *path, const yamd_export_options *o,
-                                int remember);
+static int app_export_start(yamd_app *app, const char *path, const yamd_export_options *o,
+                            int remember);
+static void app_export_effective(yamd_app *app, const yamd_export_options *base,
+                                 yamd_export_options *out);
+static int app_export_default_path(yamd_app *app, int format, char *out, size_t cap);
+static int app_path_exists(const char *path);
 static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const char *root,
                               const char *folder, int upload_preset,
                               const char *upload_command);
@@ -191,6 +197,7 @@ void yamd_app_free(yamd_app *app) {
         app->ws_job = NULL;
     }
     app_upload_shutdown(app);
+    app_export_shutdown(app);
     if (app->tasks) {
         void *user;
         (void)yamd_task_queue_wait_idle(app->tasks);
@@ -1562,6 +1569,7 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_shell *sh;
     yamd_settings next;
     char folder[1024], cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
+    char export_dir[1024];
     const char *f, *c, *p;
     size_t start, len, n;
     int rule, preset, font_size, eol, autosave, i;
@@ -1654,6 +1662,25 @@ static int app_preferences_apply(yamd_app *app) {
         snprintf(app->message, sizeof app->message, "Invalid dark theme name");
         return 0;
     }
+    {
+        const char *ed = sh->preferences_export_dir;
+        size_t es = 0, elen;
+        while (ed[es] == ' ' || ed[es] == '\t') es++;
+        for (p = ed; *p; p++) {
+            if (*p == '\r' || *p == '\n') {
+                snprintf(app->message, sizeof app->message, "Invalid export folder");
+                return 0;
+            }
+        }
+        elen = strlen(ed);
+        while (elen > es && (ed[elen - 1] == ' ' || ed[elen - 1] == '\t')) elen--;
+        if (elen - es + 1 > sizeof export_dir) {
+            snprintf(app->message, sizeof app->message, "The export folder path is too long");
+            return 0;
+        }
+        memcpy(export_dir, ed + es, elen - es);
+        export_dir[elen - es] = '\0';
+    }
     autosave = (int)(sh->preferences_autosave_interval + 0.5);
     if (!(sh->preferences_autosave_interval >= -0.001 &&
           sh->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX + 0.001) ||
@@ -1692,6 +1719,7 @@ static int app_preferences_apply(yamd_app *app) {
     next.code_line_numbers = sh->preferences_code_line_numbers ? 1 : 0;
     next.code_wrap = sh->preferences_code_wrap ? 1 : 0;
     snprintf(next.code_default_language, sizeof next.code_default_language, "%s", code_lang);
+    snprintf(next.export_dir, sizeof next.export_dir, "%s", export_dir);
     next.auto_save_interval = autosave;
 
     if (app->settings_path[0] && !yamd_settings_save(&next, app->settings_path)) {
@@ -2308,6 +2336,289 @@ void yamd_app_flush_upload(yamd_app *app) {
 
 const char *yamd_app_last_upload_url(const yamd_app *app) {
     return app ? app->last_upload_url : "";
+}
+
+/* ---- background export jobs (FR-IO-002, docs/03 §3.9.11) ---------------- */
+
+typedef struct yamd_export_job {
+    char *text; /* document snapshot the worker renders; owned */
+    size_t text_len;
+    char path[1024];
+    char name[256];
+    yamd_export_options opts;
+    char title[256];
+    char base_dir[1024];
+    char themes_dir[1024];
+    char theme_name[64];
+    int remember; /* a successful export becomes the saved last export */
+    yamd_export_gate_fn gate;
+    void *gate_user;
+    volatile int progress; /* 0..100 */
+    volatile int cancel;
+    int ok;
+    int cancelled;
+    char err[256];
+} yamd_export_job;
+
+static void app_export_job_free(yamd_export_job *job) {
+    if (!job) return;
+    free(job->text);
+    free(job);
+}
+
+static int app_export_cancel_check(void *user) {
+    yamd_export_job *job = (yamd_export_job *)user;
+    return job && app_upload_flag_val(&job->cancel);
+}
+
+static void app_export_progress_set(yamd_export_job *job, int value) {
+#if defined(_WIN32)
+    (void)InterlockedExchange((volatile LONG *)(void *)&job->progress, (LONG)value);
+#else
+    __atomic_store_n(&job->progress, value, __ATOMIC_RELEASE);
+#endif
+}
+
+/* Worker: renders the HTML document from the snapshot (theme CSS read from
+ * the cascade on this thread), polls the cancel flag and the test gate, then
+ * writes atomically; a cancel before the replace leaves the target alone. */
+static void app_export_work(void *user) {
+    yamd_export_job *job = (yamd_export_job *)user;
+    yamd_html_export_options ho;
+    char *css = NULL, *html = NULL;
+    size_t css_len = 0, html_len = 0;
+    char err[256];
+
+    err[0] = '\0';
+    app_export_progress_set(job, 5);
+    yamd_html_export_options_init(&ho);
+    ho.title = job->title;
+    ho.outline = job->opts.outline ? 1 : 0;
+    ho.embed_images = job->opts.embed_images ? 1 : 0;
+    ho.strict = job->opts.strict ? 1 : 0;
+    ho.head_extra = job->opts.head_extra[0] ? job->opts.head_extra : NULL;
+    ho.body_extra = job->opts.body_extra[0] ? job->opts.body_extra : NULL;
+    if (job->opts.embed_images && job->base_dir[0]) ho.base_dir = job->base_dir;
+    if (job->opts.include_theme && job->themes_dir[0] &&
+        yamd_theme_read_cascade(job->themes_dir, job->theme_name, &css, &css_len))
+        ho.css = css;
+    app_export_progress_set(job, 30);
+    if (app_export_cancel_check(job)) {
+        job->cancelled = 1;
+        free(css);
+        app_export_progress_set(job, 100);
+        return;
+    }
+    if (!yamd_export_html(job->text ? job->text : "", job->text_len, &ho, &html, &html_len,
+                          err, sizeof err)) {
+        free(css);
+        job->ok = 0;
+        snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+        app_export_progress_set(job, 100);
+        return;
+    }
+    free(css);
+    app_export_progress_set(job, 50);
+    if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
+        free(html);
+        job->cancelled = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
+    app_export_progress_set(job, 70);
+    if (!yamd_export_write_file(html, html_len, job->path, app_export_cancel_check, job, err,
+                                sizeof err)) {
+        free(html);
+        if (app_export_cancel_check(job)) {
+            job->cancelled = 1;
+        } else {
+            job->ok = 0;
+            snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+        }
+        app_export_progress_set(job, 100);
+        return;
+    }
+    free(html);
+    job->ok = 1;
+    app_export_progress_set(job, 100);
+}
+
+/* Builds a job from the active document's text snapshot and export options.
+ * Returns NULL on out of memory. */
+static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
+                                           const yamd_export_options *o, int remember) {
+    yamd_export_job *job;
+    const char *text, *base;
+    char *dot;
+    size_t len;
+
+    if (!app || !path || !path[0] || !o) return NULL;
+    job = (yamd_export_job *)calloc(1, sizeof *job);
+    if (!job) return NULL;
+    text = yamd_doc_text(&app->doc);
+    len = text ? app->doc.len : 0;
+    job->text = (char *)malloc(len + 1);
+    if (!job->text) {
+        free(job);
+        return NULL;
+    }
+    if (len) memcpy(job->text, text, len);
+    job->text[len] = '\0';
+    job->text_len = len;
+    snprintf(job->path, sizeof job->path, "%s", path);
+    snprintf(job->name, sizeof job->name, "%s", yamd_file_base_name(path));
+    job->opts = *o;
+    job->remember = remember ? 1 : 0;
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+    snprintf(job->title, sizeof job->title, "%s", base);
+    dot = strrchr(job->title, '.');
+    if (dot && dot != job->title) *dot = '\0';
+    if (app->doc.path && app->doc.path[0])
+        (void)yamd_workspace_root_from_document(app->doc.path, job->base_dir,
+                                               sizeof job->base_dir);
+    if (app->settings_path[0])
+        (void)yamd_theme_dir_from_config(app->settings_path, job->themes_dir,
+                                         sizeof job->themes_dir);
+    if (o->theme[0]) {
+        snprintf(job->theme_name, sizeof job->theme_name, "%s", o->theme);
+    } else {
+        const char *name = app->shell.dark ? app->settings.dark_theme : app->settings.light_theme;
+        if (!name[0])
+            name = yamd_theme_default_name(app->shell.dark ? YAMD_THEME_DARK
+                                                           : YAMD_THEME_LIGHT);
+        snprintf(job->theme_name, sizeof job->theme_name, "%s", name);
+    }
+    return job;
+}
+
+/* Validates the format and theme name before an export starts; sets
+ * app->message on failure. */
+static int app_export_validate(yamd_app *app, const yamd_export_options *o) {
+    char cleaned[64];
+    if (!yamd_export_format_available(o->format)) {
+        const char *label = yamd_export_format_label(o->format);
+        snprintf(app->message, sizeof app->message, "%s export is not available yet",
+                 label ? label : "This");
+        return 0;
+    }
+    if (o->theme[0] && !yamd_settings_clean_theme_name(o->theme, cleaned, sizeof cleaned)) {
+        snprintf(app->message, sizeof app->message, "Invalid export theme name");
+        return 0;
+    }
+    return 1;
+}
+
+/* Queues a background export of the active document. Returns 1 when the job
+ * was queued; 0 with app->message set otherwise. */
+static int app_export_start(yamd_app *app, const char *path, const yamd_export_options *o,
+                            int remember) {
+    yamd_export_job *job;
+
+    if (!app || !path || !path[0] || !o) return 0;
+    if (app->export_job) {
+        snprintf(app->message, sizeof app->message, "An export is already running");
+        return 0;
+    }
+    if (!app_export_validate(app, o)) return 0;
+    job = app_export_job_new(app, path, o, remember);
+    if (!job) {
+        snprintf(app->message, sizeof app->message, "out of memory");
+        return 0;
+    }
+    job->gate = app->export_gate;
+    job->gate_user = app->export_gate_user;
+    if (!app->export_tasks) app->export_tasks = yamd_task_queue_new();
+    if (!app->export_tasks ||
+        !yamd_task_queue_submit(app->export_tasks, app_export_work, job)) {
+        app_export_job_free(job);
+        snprintf(app->message, sizeof app->message, "cannot start the export");
+        return 0;
+    }
+    app->export_job = job;
+    snprintf(app->message, sizeof app->message, "Exporting %s...", job->name);
+    return 1;
+}
+
+/* Applies a finished export job to the app: status message, error log, and
+ * on success the remembered last-export settings (config.jsonc). */
+static void app_export_apply(yamd_app *app, yamd_export_job *job) {
+    if (job->cancelled) {
+        snprintf(app->message, sizeof app->message, "Export cancelled");
+        return;
+    }
+    if (!job->ok) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 job->err[0] ? job->err : "Export failed");
+        yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
+        return;
+    }
+    snprintf(app->message, sizeof app->message, "Exported %s", job->name);
+    if (job->remember) {
+        app->settings.export_opts = job->opts;
+        if (app->settings_path[0] && !yamd_settings_save(&app->settings, app->settings_path))
+            yamd_log_write(YAMD_LOG_WARN, "cannot write %s", app->settings_path);
+    }
+}
+
+/* Drains finished background export jobs once per frame. */
+static void app_export_poll(yamd_app *app) {
+    void *user;
+    if (!app || !app->export_tasks) return;
+    while (yamd_task_queue_poll(app->export_tasks, &user)) {
+        yamd_export_job *job = (yamd_export_job *)user;
+        if (job == app->export_job) {
+            app->export_job = NULL;
+            app_export_apply(app, job);
+        }
+        app_export_job_free(job);
+    }
+}
+
+static void app_export_shutdown(yamd_app *app) {
+    void *user;
+    if (!app) return;
+    if (app->export_job) app_upload_flag_set(&app->export_job->cancel);
+    if (app->export_tasks) {
+        (void)yamd_task_queue_wait_idle(app->export_tasks);
+        while (yamd_task_queue_poll(app->export_tasks, &user))
+            app_export_job_free((yamd_export_job *)user);
+        yamd_task_queue_free(app->export_tasks);
+        app->export_tasks = NULL;
+    }
+    app->export_job = NULL;
+}
+
+int yamd_app_export_progress(const yamd_app *app, int *progress, const char **name) {
+    yamd_export_job *job;
+    int p;
+    if (progress) *progress = 0;
+    if (name) *name = NULL;
+    if (!app || !app->export_job) return 0;
+    job = app->export_job;
+    p = app_upload_flag_val(&job->progress);
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    if (progress) *progress = p;
+    if (name) *name = job->name;
+    return 1;
+}
+
+int yamd_app_cancel_export(yamd_app *app) {
+    if (!app || !app->export_job) return 0;
+    app_upload_flag_set(&app->export_job->cancel);
+    return 1;
+}
+
+void yamd_app_flush_export(yamd_app *app) {
+    if (!app) return;
+    if (app->export_tasks) (void)yamd_task_queue_wait_idle(app->export_tasks);
+    app_export_poll(app);
+}
+
+void yamd_app_set_export_gate(yamd_app *app, yamd_export_gate_fn fn, void *user) {
+    if (!app) return;
+    app->export_gate = fn;
+    app->export_gate_user = user;
 }
 
 static int app_upload_pending_finish(yamd_app *app, int accepted) {
@@ -3481,6 +3792,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
 
     app_poll_external(app);
     app_upload_poll(app);
+    app_export_poll(app);
     if (app->jump_pending) {
         if (app_try_jump_scroll(app, app->jump_offset)) app->jump_pending = 0;
     }
@@ -3521,6 +3833,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             frame.upload_active = yamd_app_upload_progress(app, &udone, &utotal);
             frame.upload_done = udone;
             frame.upload_total = utotal;
+        }
+        {
+            int eprogress = 0;
+            const char *ename = NULL;
+            frame.export_active = yamd_app_export_progress(app, &eprogress, &ename);
+            frame.export_progress = eprogress;
+            frame.export_name = ename;
         }
         cmd = yamd_shell_build(&app->shell, ui, &frame);
     }
@@ -3601,9 +3920,26 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     if (app->shell.export_request_pending) {
         int mode = app->shell.export_request_pending;
         app->shell.export_request_pending = 0;
-        /* Export with last settings ignores the dialog's working selections. */
-        if (mode == 2) app->shell.export_work = app->settings.export_opts;
-        (void)app_open_export_picker(app);
+        if (mode == 2) {
+            /* Export with last settings ignores the dialog's edits, applies
+             * the document's front matter, and writes straight to the default
+             * export folder when the target does not exist yet. */
+            app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
+            if (app_export_validate(app, &app->shell.export_work)) {
+                char path[1200];
+                if (app_export_default_path(app, app->shell.export_work.format, path,
+                                            sizeof path) &&
+                    !app_path_exists(path)) {
+                    (void)app_export_start(app, path, &app->shell.export_work, 0);
+                } else {
+                    app->shell.export_remember = 0;
+                    (void)app_open_export_picker(app);
+                }
+            }
+        } else {
+            app->shell.export_remember = 1;
+            (void)app_open_export_picker(app);
+        }
     }
     if (app->shell.export_pending) {
         char path[1024];
@@ -3611,7 +3947,8 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.export_pending = 0;
         app->shell.export_path[0] = '\0';
         if (path[0])
-            (void)app_export_html_with(app, path, &app->shell.export_work, 1);
+            (void)app_export_start(app, path, &app->shell.export_work,
+                                   app->shell.export_remember);
     }
     if (app->shell.fs_request_pending) {
         int kind = app->shell.fs_request_kind;
@@ -3657,6 +3994,10 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     if (app->shell.upload_cancel_request) {
         app->shell.upload_cancel_request = 0;
         (void)yamd_app_cancel_upload(app);
+    }
+    if (app->shell.export_cancel_request) {
+        app->shell.export_cancel_request = 0;
+        (void)yamd_app_cancel_export(app);
     }
     if (app->shell.image_op_pending) {
         yamd_image_op op = app->shell.image_op;
@@ -3844,90 +4185,107 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     return cmd;
 }
 
-/* Builds and writes the HTML export for `app` with `o`. `err` receives the
- * failure reason. Only HTML is implemented; other formats report that they
- * are not available yet. The document itself is untouched. */
-static int app_export_document(yamd_app *app, const char *path, const yamd_export_options *o,
-                               char *err, size_t err_cap) {
-    yamd_html_export_options opts;
+/* Copies `base` and applies the document's front matter export overrides
+ * (FR-IO-011), keeping the format in range. */
+static void app_export_effective(yamd_app *app, const yamd_export_options *base,
+                                 yamd_export_options *out) {
     const char *text;
-    const char *base;
-    char title[256], themes_dir[1024], base_dir[1024];
-    char *css = NULL;
-    size_t css_len = 0;
-    char *dot;
-    int ok;
-
-    if (o->format != YAMD_EXPORT_HTML) {
-        const char *label = yamd_export_format_label(o->format);
-        snprintf(err, err_cap, "%s export is not available yet", label ? label : "This");
-        return 0;
-    }
-    yamd_html_export_options_init(&opts);
-    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
-    snprintf(title, sizeof title, "%s", base);
-    dot = strrchr(title, '.');
-    if (dot && dot != title) *dot = '\0';
-    opts.title = title;
-    opts.outline = o->outline ? 1 : 0;
-    opts.embed_images = o->embed_images ? 1 : 0;
-    opts.strict = o->strict ? 1 : 0;
-    opts.head_extra = o->head_extra[0] ? o->head_extra : NULL;
-    opts.body_extra = o->body_extra[0] ? o->body_extra : NULL;
-    if (o->embed_images && app->doc.path && app->doc.path[0] &&
-        yamd_workspace_root_from_document(app->doc.path, base_dir, sizeof base_dir))
-        opts.base_dir = base_dir;
-    if (o->include_theme && app->settings_path[0] &&
-        yamd_theme_dir_from_config(app->settings_path, themes_dir, sizeof themes_dir)) {
-        const char *name = app->shell.dark ? app->settings.dark_theme : app->settings.light_theme;
-        if (!name[0])
-            name = yamd_theme_default_name(app->shell.dark ? YAMD_THEME_DARK
-                                                           : YAMD_THEME_LIGHT);
-        if (yamd_theme_read_cascade(themes_dir, name, &css, &css_len)) opts.css = css;
-    }
+    *out = *base;
     text = yamd_doc_text(&app->doc);
-    ok = yamd_export_html_file(text ? text : "", text ? app->doc.len : 0, &opts, path, err,
-                               err_cap);
-    free(css);
-    return ok;
+    (void)yamd_export_apply_front_matter(text ? text : "", text ? app->doc.len : 0, out);
 }
 
-/* Writes the active document as HTML with `o`. With `remember` on, a
- * successful export becomes the saved last export (config.jsonc) used by
- * "Export with last settings". The document, its path and modified flag stay
- * untouched. */
-static int app_export_html_with(yamd_app *app, const char *path, const yamd_export_options *o,
-                                int remember) {
-    char err[256];
+static int app_path_exists(const char *path) {
+    const yamd_fs *fs = yamd_fs_active();
+    if (!path || !path[0]) return 0;
+    if (fs && fs->stat_file) {
+        uint64_t size = 0;
+        int64_t mtime = 0;
+        return fs->stat_file(fs->user, path, &size, &mtime) == YAMD_FS_OK;
+    }
+    if (fs && fs->read_file) {
+        char *data = NULL;
+        size_t len = 0;
+        int found = fs->read_file(fs->user, path, &data, &len) == YAMD_FS_OK;
+        free(data);
+        return found;
+    }
+    return 0;
+}
+
+/* Default output path for Export with last settings: <export_dir or document
+ * folder>/<base>.<ext>. Returns 0 when the document has no folder and no
+ * export folder is configured (the caller then opens the save picker). */
+static int app_export_default_path(yamd_app *app, int format, char *out, size_t cap) {
+    char dir[1024], name[256];
+    const char *base, *ext, *d = NULL;
+    char *dot;
+    size_t dlen, nlen;
+
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    ext = yamd_export_format_extension(format);
+    if (!ext) return 0;
+    if (app->settings.export_dir[0]) {
+        d = app->settings.export_dir;
+    } else if (app->doc.path && app->doc.path[0]) {
+        if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir)) d = dir;
+    } else if (app->workspace.root[0]) {
+        d = app->workspace.root;
+    }
+    if (!d || !d[0]) return 0;
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled.md";
+    snprintf(name, sizeof name, "%s", base);
+    dot = strrchr(name, '.');
+    if (dot && dot != name) *dot = '\0';
+    if (strlen(name) + 1 + strlen(ext) + 1 > sizeof name) return 0;
+    strncat(name, ".", sizeof name - strlen(name) - 1);
+    strncat(name, ext, sizeof name - strlen(name) - 1);
+    dlen = strlen(d);
+    nlen = strlen(name);
+    if (dlen + (d[dlen - 1] == '/' || d[dlen - 1] == '\\' ? 0 : 1) + nlen + 1 > cap) return 0;
+    memcpy(out, d, dlen);
+    if (d[dlen - 1] != '/' && d[dlen - 1] != '\\') out[dlen++] = '/';
+    memcpy(out + dlen, name, nlen + 1);
+    return 1;
+}
+
+/* Export HTML (FR-IO-002, File > Export): writes the active document through
+ * the HTML export service with the saved last-export options (front matter
+ * overrides applied). Synchronous; the dialog's exports run on a worker. */
+int yamd_app_export_html(yamd_app *app, const char *path) {
+    yamd_export_options eff;
+    yamd_export_job *job;
+    int ok;
 
     if (!app || !path || !path[0]) {
         if (app) snprintf(app->message, sizeof app->message, "no file name given");
         return 0;
     }
-    if (!app_export_document(app, path, o, err, sizeof err)) {
-        snprintf(app->message, sizeof app->message, "%s", err);
-        yamd_log_write(YAMD_LOG_ERROR, "%s", err);
+    app_export_effective(app, &app->settings.export_opts, &eff);
+    if (!app_export_validate(app, &eff)) return 0;
+    job = app_export_job_new(app, path, &eff, 0);
+    if (!job) {
+        snprintf(app->message, sizeof app->message, "out of memory");
         return 0;
     }
-    snprintf(app->message, sizeof app->message, "Exported %s", yamd_file_base_name(path));
-    if (remember) {
-        app->settings.export_opts = *o;
-        if (app->settings_path[0] && !yamd_settings_save(&app->settings, app->settings_path))
-            yamd_log_write(YAMD_LOG_WARN, "cannot write %s", app->settings_path);
+    app_export_work(job);
+    ok = job->ok;
+    if (ok) {
+        snprintf(app->message, sizeof app->message, "Exported %s", job->name);
+    } else {
+        snprintf(app->message, sizeof app->message, "%s",
+                 job->err[0] ? job->err : "Export failed");
+        yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
     }
-    return 1;
-}
-
-/* Export HTML (FR-IO-002, File > Export): writes the active document through
- * the HTML export service with the saved last-export options. */
-int yamd_app_export_html(yamd_app *app, const char *path) {
-    if (!app) return 0;
-    return app_export_html_with(app, path, &app->settings.export_opts, 0);
+    app_export_job_free(job);
+    return ok;
 }
 
 /* Opens the export save picker with a default name derived from the document
  * name and the working format's extension. The picker always uses the HTML
- * filter because HTML is the only implemented format. */
+ * filter because HTML is the only implemented format; it starts in the
+ * configured export folder when set, else the document folder. */
 static int app_open_export_picker(yamd_app *app) {
     char dir[1024], name[256];
     const char *d = NULL;
@@ -3943,7 +4301,10 @@ static int app_open_export_picker(yamd_app *app) {
         return 0;
     }
     dir[0] = '\0';
-    if (app->doc.path && app->doc.path[0]) {
+    if (app->settings.export_dir[0]) {
+        snprintf(dir, sizeof dir, "%s", app->settings.export_dir);
+        d = dir;
+    } else if (app->doc.path && app->doc.path[0]) {
         if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir)) d = dir;
     } else if (app->workspace.root[0]) {
         snprintf(dir, sizeof dir, "%s", app->workspace.root);
@@ -4039,7 +4400,11 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.quick_open_open || app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open)
             return 0;
-        app->shell.export_work = app->settings.export_opts;
+        if (app->export_job) {
+            snprintf(app->message, sizeof app->message, "An export is already running");
+            return 0;
+        }
+        app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
         if (app->shell.export_work.format < 0 ||
             app->shell.export_work.format >= YAMD_EXPORT_FORMAT_COUNT)
             app->shell.export_work.format = YAMD_EXPORT_HTML;
@@ -4440,6 +4805,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         snprintf(app->shell.preferences_upload_command,
                  sizeof app->shell.preferences_upload_command, "%s",
                  app->settings.image_upload_command);
+        snprintf(app->shell.preferences_export_dir, sizeof app->shell.preferences_export_dir,
+                 "%s", app->settings.export_dir);
         app->shell.preferences_save_pending = 0;
         app->shell.preferences_clear_pending = 0;
         app->shell.preferences_open = true;

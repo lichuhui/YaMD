@@ -51,6 +51,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->image_upload_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     settings->image_upload_confirmed = 0;
     yamd_export_options_defaults(&settings->export_opts);
+    settings->export_dir[0] = '\0';
 }
 
 int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap) {
@@ -766,19 +767,37 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (!sj_bool(&j, &value)) goto fail;
             parsed.export_opts.strict = value;
         } else if (strcmp(key, "export_head_extra") == 0) {
-            char raw[2048];
+            char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.head_extra)
                 snprintf(parsed.export_opts.head_extra,
                          sizeof parsed.export_opts.head_extra, "%s", raw);
         } else if (strcmp(key, "export_body_extra") == 0) {
-            char raw[2048];
+            char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.body_extra)
                 snprintf(parsed.export_opts.body_extra,
                          sizeof parsed.export_opts.body_extra, "%s", raw);
+        } else if (strcmp(key, "export_theme") == 0) {
+            char raw[256], cleaned[64];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (raw_len == 0) {
+                parsed.export_opts.theme[0] = '\0';
+            } else if (strlen(raw) == raw_len &&
+                       yamd_settings_clean_theme_name(raw, cleaned, sizeof cleaned)) {
+                snprintf(parsed.export_opts.theme, sizeof parsed.export_opts.theme, "%s",
+                         cleaned);
+            }
+        } else if (strcmp(key, "export_dir") == 0) {
+            char raw[2048];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (raw_len > 0 && !settings_expand_path(raw, base_dir, parsed.export_dir,
+                                                     sizeof parsed.export_dir))
+                goto fail;
         } else {
             if (!sj_skip_value(&j)) goto fail;
         }
@@ -1011,6 +1030,12 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"export_body_extra\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->export_opts.body_extra);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_theme\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_opts.theme);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok) ok = fputs("  \"export_dir\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->export_dir);
     if (ok) ok = fputs("\n}\n", f) >= 0;
     if (ok) {
         if (fclose(f) != 0) ok = 0;
