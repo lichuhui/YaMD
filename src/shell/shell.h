@@ -276,6 +276,10 @@ typedef struct yamd_shell {
     char export_picker_name[256];
     int export_pending;
     char export_path[1024];
+    /* 1 while the export picker and pending request belong to the external
+     * command export (FR-IO-007): the picker asks for the command's output
+     * file and the app runs the configured template instead of a format. */
+    int export_external;
     /* Background jobs on the shell's own worker queue: search and the
      * quick-open file index. `*_job` is the latest job context; older ones
      * are cancelled and dropped when their completion arrives. */
@@ -386,6 +390,12 @@ typedef struct yamd_shell {
     bool upload_confirm_open;
     char upload_confirm_text[2048];
     int upload_confirm_result;
+    /* External command confirmation (FR-IO-007, NFR-SEC-003): shows the
+     * complete formatted command line before the first run of a configured
+     * command; `external_confirm_result` is 1 on accept, -1 on cancel. */
+    bool external_confirm_open;
+    char external_confirm_text[4096];
+    int external_confirm_result;
     /* Image selection and corner resize (FR-005): clicking a rendered picture
      * selects it and draws handles; pressing a corner and dragging produces a
      * new pixel size, handed to the app after the release frame. */
@@ -463,6 +473,7 @@ typedef struct yamd_shell {
     int preferences_rule;
     char preferences_folder[1024];
     char preferences_export_dir[1024];
+    char preferences_export_command[1024];
     bool preferences_relative;
     bool preferences_dot_prefix;
     int preferences_upload_preset;

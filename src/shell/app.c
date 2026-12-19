@@ -7,6 +7,7 @@
 #include "core/version.h"
 #include "service/export_docx.h"
 #include "service/export_epub.h"
+#include "service/export_external.h"
 #include "service/export_latex.h"
 #include "service/export_mediawiki.h"
 #include "service/export_odt.h"
@@ -55,6 +56,8 @@ static int app_open_image_picker(yamd_app *app);
 static int app_open_export_picker(yamd_app *app);
 static int app_export_start(yamd_app *app, const char *path, const yamd_export_options *o,
                             int remember);
+static int app_external_start(yamd_app *app, const char *path);
+static void app_external_confirm_finish(yamd_app *app, int accepted);
 static void app_export_effective(yamd_app *app, const yamd_export_options *base,
                                  yamd_export_options *out);
 static int app_export_default_path(yamd_app *app, const yamd_export_options *o, char *out,
@@ -1639,7 +1642,7 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
 static int app_preferences_apply(yamd_app *app) {
     yamd_shell *sh;
     yamd_settings next;
-    char folder[1024], cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
+    char folder[1024], cmd[1024], ext_cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
     char export_dir[1024];
     const char *f, *c, *p;
     size_t start, len, n;
@@ -1703,6 +1706,28 @@ static int app_preferences_apply(yamd_app *app) {
         }
         memcpy(cmd, c + start, n);
         cmd[n] = '\0';
+    }
+
+    /* External command template (FR-IO-007): trimmed single line, may be
+     * empty to disable the feature. Control line breaks are rejected. */
+    {
+        const char *ec = sh->preferences_export_command;
+        size_t es = 0, elen;
+        while (ec[es] == ' ' || ec[es] == '\t') es++;
+        for (p = ec; *p; p++) {
+            if (*p == '\r' || *p == '\n') {
+                snprintf(app->message, sizeof app->message, "Invalid external command");
+                return 0;
+            }
+        }
+        elen = strlen(ec);
+        while (elen > es && (ec[elen - 1] == ' ' || ec[elen - 1] == '\t')) elen--;
+        if (elen - es + 1 > sizeof ext_cmd) {
+            snprintf(app->message, sizeof app->message, "the external command is too long");
+            return 0;
+        }
+        memcpy(ext_cmd, ec + es, elen - es);
+        ext_cmd[elen - es] = '\0';
     }
 
     font_size = (int)(sh->preferences_font_size + 0.5);
@@ -1802,6 +1827,8 @@ static int app_preferences_apply(yamd_app *app) {
     next.code_wrap = sh->preferences_code_wrap ? 1 : 0;
     snprintf(next.code_default_language, sizeof next.code_default_language, "%s", code_lang);
     snprintf(next.export_dir, sizeof next.export_dir, "%s", export_dir);
+    if (strcmp(ext_cmd, next.export_command) != 0) next.export_command_confirmed = 0;
+    snprintf(next.export_command, sizeof next.export_command, "%s", ext_cmd);
     next.auto_save_interval = autosave;
 
     if (app->settings_path[0] && !yamd_settings_save(&next, app->settings_path)) {
@@ -2441,6 +2468,15 @@ typedef struct yamd_export_job {
     char cache_dir[1024];
     yamd_export_gate_fn gate;
     void *gate_user;
+    /* External command export (FR-IO-007): command template, document folder
+     * and the temporary files already shown in the confirmed command line. */
+    int external;
+    char ext_command[1024];
+    char ext_doc_dir[1024];
+    char ext_input[1200];
+    char ext_output_temp[1200];
+    yamd_external_run_fn ext_run;
+    void *ext_run_user;
     volatile int progress; /* 0..100 */
     volatile int cancel;
     int ok;
@@ -2480,6 +2516,30 @@ static void app_export_work(void *user) {
     char err[256];
 
     err[0] = '\0';
+    if (job->external) {
+        app_export_progress_set(job, 10);
+        if (app_export_cancel_check(job)) {
+            job->cancelled = 1;
+            return;
+        }
+        if (!yamd_external_export(job->text, job->text_len, job->ext_command, job->ext_doc_dir,
+                                  job->path, job->ext_input, job->ext_output_temp,
+                                  YAMD_EXTERNAL_TIMEOUT_MS, app_export_cancel_check, job,
+                                  job->ext_run, job->ext_run_user, err, sizeof err)) {
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
+                job->cancelled = 1;
+                app_export_progress_set(job, 100);
+                return;
+            }
+            snprintf(job->err, sizeof job->err, "%s",
+                     err[0] ? err : "the external command failed");
+            app_export_progress_set(job, 100);
+            return;
+        }
+        job->ok = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
     if (job->opts.format == YAMD_EXPORT_PDF) {
         yamd_pdf_options po;
         yamd_image_cache *cache = NULL;
@@ -2907,6 +2967,22 @@ static int app_export_validate(yamd_app *app, const yamd_export_options *o) {
     return 1;
 }
 
+/* Hands a prepared job to the export worker queue. Frees the job on failure. */
+static int app_export_submit_job(yamd_app *app, yamd_export_job *job) {
+    job->gate = app->export_gate;
+    job->gate_user = app->export_gate_user;
+    if (!app->export_tasks) app->export_tasks = yamd_task_queue_new();
+    if (!app->export_tasks ||
+        !yamd_task_queue_submit(app->export_tasks, app_export_work, job)) {
+        app_export_job_free(job);
+        snprintf(app->message, sizeof app->message, "cannot start the export");
+        return 0;
+    }
+    app->export_job = job;
+    snprintf(app->message, sizeof app->message, "Exporting %s...", job->name);
+    return 1;
+}
+
 /* Queues a background export of the active document. Returns 1 when the job
  * was queued; 0 with app->message set otherwise. */
 static int app_export_start(yamd_app *app, const char *path, const yamd_export_options *o,
@@ -2924,18 +3000,97 @@ static int app_export_start(yamd_app *app, const char *path, const yamd_export_o
         snprintf(app->message, sizeof app->message, "out of memory");
         return 0;
     }
-    job->gate = app->export_gate;
-    job->gate_user = app->export_gate_user;
-    if (!app->export_tasks) app->export_tasks = yamd_task_queue_new();
-    if (!app->export_tasks ||
-        !yamd_task_queue_submit(app->export_tasks, app_export_work, job)) {
-        app_export_job_free(job);
-        snprintf(app->message, sizeof app->message, "cannot start the export");
+    return app_export_submit_job(app, job);
+}
+
+/* Validates the configured external command template and sets app->message
+ * when it cannot run (FR-IO-007). */
+static int app_external_command_ok(yamd_app *app) {
+    const char *c = app->settings.export_command;
+    const char *p;
+    if (!c[0]) {
+        snprintf(app->message, sizeof app->message, "No external command configured");
         return 0;
     }
-    app->export_job = job;
-    snprintf(app->message, sizeof app->message, "Exporting %s...", job->name);
+    for (p = c; *p; p++) {
+        if (*p == '\r' || *p == '\n') {
+            snprintf(app->message, sizeof app->message, "Invalid external command");
+            return 0;
+        }
+    }
     return 1;
+}
+
+/* Prepares an external command export (FR-IO-007): snapshots the document,
+ * fixes the temporary input/output paths so the confirmation preview and the
+ * executed line match, and either shows the first-run confirmation or queues
+ * the job. Returns 1 when the request was accepted. */
+static int app_external_start(yamd_app *app, const char *path) {
+    yamd_export_job *job;
+    char preview[4096];
+
+    if (!app || !path || !path[0]) return 0;
+    if (app->export_job || app->external_pending_job) {
+        snprintf(app->message, sizeof app->message, "An export is already running");
+        return 0;
+    }
+    if (!app_external_command_ok(app)) return 0;
+    job = app_export_job_new(app, path, &app->settings.export_opts, 0);
+    if (!job) {
+        snprintf(app->message, sizeof app->message, "out of memory");
+        return 0;
+    }
+    job->external = 1;
+    snprintf(job->ext_command, sizeof job->ext_command, "%s", app->settings.export_command);
+    job->ext_run = app->external_run;
+    job->ext_run_user = app->external_run_user;
+    job->ext_doc_dir[0] = '\0';
+    if (app->doc.path && app->doc.path[0]) {
+        if (!yamd_image_path_dirname(app->doc.path, job->ext_doc_dir, sizeof job->ext_doc_dir))
+            job->ext_doc_dir[0] = '\0';
+    } else if (!yamd_image_path_dirname(path, job->ext_doc_dir, sizeof job->ext_doc_dir)) {
+        job->ext_doc_dir[0] = '\0';
+    }
+    if (!job->ext_doc_dir[0]) snprintf(job->ext_doc_dir, sizeof job->ext_doc_dir, ".");
+    if (!yamd_external_temp_paths(path, job->ext_input, sizeof job->ext_input,
+                                  job->ext_output_temp, sizeof job->ext_output_temp)) {
+        app_export_job_free(job);
+        snprintf(app->message, sizeof app->message, "The output path is too long");
+        return 0;
+    }
+    if (!yamd_process_format_external(job->ext_command, job->ext_input, job->ext_output_temp,
+                                      job->ext_doc_dir, preview, sizeof preview)) {
+        app_export_job_free(job);
+        snprintf(app->message, sizeof app->message, "The external command line is too long");
+        return 0;
+    }
+    if (!app->settings.export_command_confirmed) {
+        app->external_pending_job = job;
+        app->shell.external_confirm_open = true;
+        app->shell.external_confirm_result = 0;
+        snprintf(app->shell.external_confirm_text, sizeof app->shell.external_confirm_text, "%s",
+                 preview);
+        return 1;
+    }
+    return app_export_submit_job(app, job);
+}
+
+/* Applies the first-run confirmation result (NFR-SEC-003). Accepting records
+ * the confirmation in config.jsonc and queues the prepared job; cancelling
+ * drops it without running anything. */
+static void app_external_confirm_finish(yamd_app *app, int accepted) {
+    yamd_export_job *job = app->external_pending_job;
+    if (!job) return;
+    app->external_pending_job = NULL;
+    if (!accepted) {
+        app_export_job_free(job);
+        snprintf(app->message, sizeof app->message, "External command cancelled");
+        return;
+    }
+    app->settings.export_command_confirmed = 1;
+    if (app->settings_path[0] && !yamd_settings_save(&app->settings, app->settings_path))
+        yamd_log_write(YAMD_LOG_WARN, "cannot write %s", app->settings_path);
+    (void)app_export_submit_job(app, job);
 }
 
 /* Applies a finished export job to the app: status message, error log, and
@@ -2985,6 +3140,10 @@ static void app_export_shutdown(yamd_app *app) {
         app->export_tasks = NULL;
     }
     app->export_job = NULL;
+    if (app->external_pending_job) {
+        app_export_job_free(app->external_pending_job);
+        app->external_pending_job = NULL;
+    }
 }
 
 int yamd_app_export_progress(const yamd_app *app, int *progress, const char **name) {
@@ -3259,6 +3418,12 @@ void yamd_app_set_upload_runner(yamd_app *app, yamd_upload_run_fn fn, void *user
     if (!app) return;
     app->upload_run = fn;
     app->upload_run_user = fn ? user : NULL;
+}
+
+void yamd_app_set_external_runner(yamd_app *app, yamd_external_run_fn fn, void *user) {
+    if (!app) return;
+    app->external_run = fn;
+    app->external_run_user = fn ? user : NULL;
 }
 
 int yamd_app_insert_image_file(yamd_app *app, const char *path) {
@@ -4335,6 +4500,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
                     (void)app_open_export_picker(app);
                 }
             }
+        } else if (mode == 3) {
+            /* External command (FR-IO-007): the picker asks for the command's
+             * output file; the app validates the configured template first. */
+            if (app_external_command_ok(app)) {
+                app->shell.export_external = 1;
+                if (!app_open_export_picker(app)) app->shell.export_external = 0;
+            }
         } else {
             app->shell.export_remember = 1;
             (void)app_open_export_picker(app);
@@ -4342,12 +4514,18 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     }
     if (app->shell.export_pending) {
         char path[1024];
+        int external = app->shell.export_external;
         snprintf(path, sizeof path, "%s", app->shell.export_path);
         app->shell.export_pending = 0;
         app->shell.export_path[0] = '\0';
-        if (path[0])
-            (void)app_export_start(app, path, &app->shell.export_work,
-                                   app->shell.export_remember);
+        app->shell.export_external = 0;
+        if (path[0]) {
+            if (external)
+                (void)app_external_start(app, path);
+            else
+                (void)app_export_start(app, path, &app->shell.export_work,
+                                       app->shell.export_remember);
+        }
     }
     if (app->shell.fs_request_pending) {
         int kind = app->shell.fs_request_kind;
@@ -4389,6 +4567,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         int result = app->shell.upload_confirm_result;
         app->shell.upload_confirm_result = 0;
         (void)app_upload_pending_finish(app, result > 0);
+    }
+    if (app->shell.external_confirm_result != 0) {
+        int result = app->shell.external_confirm_result;
+        app->shell.external_confirm_result = 0;
+        app_external_confirm_finish(app, result > 0);
     }
     if (app->shell.upload_cancel_request) {
         app->shell.upload_cancel_request = 0;
@@ -4721,7 +4904,7 @@ static int app_open_export_picker(yamd_app *app) {
     snprintf(name, sizeof name, "%s", base);
     dot = strrchr(name, '.');
     if (dot && dot != name) *dot = '\0';
-    ext = app_export_extension(&app->shell.export_work);
+    ext = app->shell.export_external ? "out" : app_export_extension(&app->shell.export_work);
     if (!ext || strlen(name) + 1 + strlen(ext) + 1 > sizeof name) return 0;
     strncat(name, ".", sizeof name - strlen(name) - 1);
     strncat(name, ext, sizeof name - strlen(name) - 1);
@@ -4969,7 +5152,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.preferences_open)
@@ -4982,7 +5165,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.preferences_open)
@@ -5006,7 +5189,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.preferences_open)
@@ -5132,7 +5315,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open || app->shell.image_picker_open ||
+            app->shell.upload_confirm_open || app->shell.external_confirm_open || app->shell.image_picker_open ||
             app->shell.image_ops_open || app->shell.image_ops_folder_picker_open ||
             app->shell.upload_settings_open || app->shell.upload_result_open ||
             app->shell.preferences_open)
@@ -5213,6 +5396,9 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                  app->settings.image_upload_command);
         snprintf(app->shell.preferences_export_dir, sizeof app->shell.preferences_export_dir,
                  "%s", app->settings.export_dir);
+        snprintf(app->shell.preferences_export_command,
+                 sizeof app->shell.preferences_export_command, "%s",
+                 app->settings.export_command);
         app->shell.preferences_save_pending = 0;
         app->shell.preferences_clear_pending = 0;
         app->shell.preferences_open = true;

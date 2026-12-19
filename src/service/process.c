@@ -78,6 +78,29 @@ int yamd_process_format_command(const char *command, const char *argument, char 
     return 1;
 }
 
+int yamd_process_format_external(const char *command, const char *input, const char *output,
+                                 const char *dir, char *out, size_t cap) {
+    size_t used = 0;
+    const char *p = command ? command : "";
+    if (!out || cap == 0 || !command || !command[0]) return 0;
+    out[0] = '\0';
+    while (*p) {
+        if (strncmp(p, "{input}", 7) == 0) {
+            if (!input || !process_append_quoted(out, cap, &used, input)) return 0;
+            p += 7;
+        } else if (strncmp(p, "{output}", 8) == 0) {
+            if (!output || !process_append_quoted(out, cap, &used, output)) return 0;
+            p += 8;
+        } else if (strncmp(p, "{dir}", 5) == 0) {
+            if (!dir || !process_append_quoted(out, cap, &used, dir)) return 0;
+            p += 5;
+        } else if (!process_append(out, cap, &used, p++, 1)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 #if defined(_WIN32)
 
 int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
@@ -546,10 +569,9 @@ static void process_win_kill_tree(HANDLE *job, HANDLE process, DWORD root_pid,
     (void)WaitForSingleObject(process, 1000);
 }
 
-int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
-                            char *err, size_t err_cap, int timeout_ms,
-                            yamd_process_cancel_fn cancelled, void *cancel_user) {
-    char cmdline[4096];
+static int process_capture_line(const char *cmdline, const char *label, char *out,
+                                size_t out_cap, char *err, size_t err_cap, int timeout_ms,
+                                yamd_process_cancel_fn cancelled, void *cancel_user) {
     SECURITY_ATTRIBUTES sa;
     HANDLE rd = NULL, wr = NULL, job = NULL;
     STARTUPINFOA si;
@@ -565,14 +587,6 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
 
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
-    if (!command || !command[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "no upload command configured");
-        return -1;
-    }
-    if (!yamd_process_format_command(command, argument, cmdline, sizeof cmdline)) {
-        if (err && err_cap) snprintf(err, err_cap, "the upload command is too long");
-        return -1;
-    }
     mutable_cmdline = (char *)malloc(strlen(cmdline) + 1);
     if (!mutable_cmdline) {
         if (err && err_cap) snprintf(err, err_cap, "out of memory");
@@ -616,7 +630,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     if (!CreateProcessA(NULL, mutable_cmdline, NULL, NULL, TRUE,
                         CREATE_NO_WINDOW | CREATE_SUSPENDED, env_block, NULL, &si, &pi)) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot start the upload command (error %lu)",
+            snprintf(err, err_cap, "cannot start the %s command (error %lu)", label,
                      (unsigned long)GetLastError());
         if (job) CloseHandle(job);
         free(env_block);
@@ -640,7 +654,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
         if (cancelled && cancelled(cancel_user)) {
             process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId, wtag, wtag_len);
             cleaned = 1;
-            if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
+            if (err && err_cap) snprintf(err, err_cap, "the %s command was cancelled", label);
             break;
         }
         if (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
@@ -681,7 +695,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
             if (timeout_ms > 0 && now - start_tick >= (DWORD)timeout_ms) {
                 process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId, wtag, wtag_len);
                 cleaned = 1;
-                if (err && err_cap) snprintf(err, err_cap, "the upload command timed out");
+                if (err && err_cap) snprintf(err, err_cap, "the %s command timed out", label);
                 break;
             }
         }
@@ -690,10 +704,10 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
         if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code == 0)
             ok = 1;
         else if (err && err_cap)
-            snprintf(err, err_cap, "the upload command failed (exit code %lu)",
+            snprintf(err, err_cap, "the %s command failed (exit code %lu)", label,
                      (unsigned long)exit_code);
     } else if (!(err && err_cap && err[0])) {
-        if (err && err_cap) snprintf(err, err_cap, "the upload command failed");
+        if (err && err_cap) snprintf(err, err_cap, "the %s command failed", label);
     }
     if (out && out_cap) {
         out[used] = '\0';
@@ -801,10 +815,9 @@ static void process_copy_out(char *out, size_t out_cap, size_t *used, const char
     *used += n;
 }
 
-int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
-                            char *err, size_t err_cap, int timeout_ms,
-                            yamd_process_cancel_fn cancelled, void *cancel_user) {
-    char cmd[4096];
+static int process_capture_line(const char *cmdline, const char *label, char *out,
+                                size_t out_cap, char *err, size_t err_cap, int timeout_ms,
+                                yamd_process_cancel_fn cancelled, void *cancel_user) {
     int fds[2];
     pid_t pid;
     size_t used = 0;
@@ -813,21 +826,14 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
 
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
-    if (!command || !command[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "no upload command configured");
-        return -1;
-    }
-    if (!yamd_process_format_command(command, argument, cmd, sizeof cmd)) {
-        if (err && err_cap) snprintf(err, err_cap, "the upload command is too long");
-        return -1;
-    }
     if (pipe(fds) != 0) {
         if (err && err_cap) snprintf(err, err_cap, "cannot create the command pipe");
         return -1;
     }
     pid = fork();
     if (pid < 0) {
-        if (err && err_cap) snprintf(err, err_cap, "cannot start the upload command: %s", strerror(errno));
+        if (err && err_cap)
+            snprintf(err, err_cap, "cannot start the %s command: %s", label, strerror(errno));
         close(fds[0]);
         close(fds[1]);
         return -1;
@@ -837,7 +843,7 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
         close(fds[0]);
         if (dup2(fds[1], STDOUT_FILENO) < 0 || dup2(fds[1], STDERR_FILENO) < 0) _exit(127);
         if (fds[1] > STDERR_FILENO) close(fds[1]);
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        execl("/bin/sh", "sh", "-c", cmdline, (char *)NULL);
         _exit(127);
     }
     (void)setpgid(pid, pid);
@@ -908,13 +914,13 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     close(fds[0]);
     if (finished) {
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0) ok = 1;
-        else if (err && err_cap) snprintf(err, err_cap, "the upload command failed");
+        else if (err && err_cap) snprintf(err, err_cap, "the %s command failed", label);
     } else if (was_cancelled) {
-        if (err && err_cap) snprintf(err, err_cap, "the upload command was cancelled");
+        if (err && err_cap) snprintf(err, err_cap, "the %s command was cancelled", label);
     } else if (timed_out) {
-        if (err && err_cap) snprintf(err, err_cap, "the upload command timed out");
+        if (err && err_cap) snprintf(err, err_cap, "the %s command timed out", label);
     } else if (err && err_cap && !err[0]) {
-        snprintf(err, err_cap, "the upload command failed");
+        snprintf(err, err_cap, "the %s command failed", label);
     }
     if (out && out_cap) {
         out[used] = '\0';
@@ -926,6 +932,37 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
 }
 
 #endif
+
+int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
+                            char *err, size_t err_cap, int timeout_ms,
+                            yamd_process_cancel_fn cancelled, void *cancel_user) {
+    char cmdline[4096];
+    if (out && out_cap) out[0] = '\0';
+    if (err && err_cap) err[0] = '\0';
+    if (!command || !command[0]) {
+        if (err && err_cap) snprintf(err, err_cap, "no upload command configured");
+        return -1;
+    }
+    if (!yamd_process_format_command(command, argument, cmdline, sizeof cmdline)) {
+        if (err && err_cap) snprintf(err, err_cap, "the upload command is too long");
+        return -1;
+    }
+    return process_capture_line(cmdline, "upload", out, out_cap, err, err_cap, timeout_ms,
+                                cancelled, cancel_user);
+}
+
+int yamd_process_run_line(const char *cmdline, char *out, size_t out_cap, char *err,
+                          size_t err_cap, int timeout_ms, yamd_process_cancel_fn cancelled,
+                          void *cancel_user) {
+    if (out && out_cap) out[0] = '\0';
+    if (err && err_cap) err[0] = '\0';
+    if (!cmdline || !cmdline[0]) {
+        if (err && err_cap) snprintf(err, err_cap, "no external command configured");
+        return -1;
+    }
+    return process_capture_line(cmdline, "external", out, out_cap, err, err_cap, timeout_ms,
+                                cancelled, cancel_user);
+}
 
 int yamd_process_capture(const char *command, const char *argument, char *out, size_t out_cap,
                          char *err, size_t err_cap, int timeout_ms) {

@@ -8,6 +8,7 @@
 #include "core/doc.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
+#include "service/export_external.h"
 #include "service/fileops.h"
 #include "service/session.h"
 #include "service/settings.h"
@@ -188,6 +189,12 @@ typedef struct yamd_app {
     struct yamd_export_job *export_job;
     yamd_export_gate_fn export_gate;
     void *export_gate_user;
+    /* External command export (FR-IO-007, NFR-SEC-003): the prepared job
+     * waits here while the first-run confirmation dialog is open; the runner
+     * seam replaces the real process in tests. */
+    struct yamd_export_job *external_pending_job;
+    yamd_external_run_fn external_run;
+    void *external_run_user;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -323,6 +330,9 @@ void yamd_app_set_reveal_launcher(yamd_app *app, yamd_reveal_fn fn, void *user);
  * success (0 on failure with app->message set). */
 void yamd_app_set_clipboard_image(yamd_app *app, yamd_clipboard_image_fn fn, void *user);
 void yamd_app_set_upload_runner(yamd_app *app, yamd_upload_run_fn fn, void *user);
+/* Replaces the process runner used by the external command export (FR-IO-007)
+ * for tests; NULL restores the real process runner. */
+void yamd_app_set_external_runner(yamd_app *app, yamd_external_run_fn fn, void *user);
 int yamd_app_insert_image_file(yamd_app *app, const char *path);
 int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t len,
                                 const char *name_hint);

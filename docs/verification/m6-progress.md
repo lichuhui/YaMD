@@ -1846,3 +1846,35 @@
 - **DOCX**：仅 WordprocessingML 结构子集，不读取内嵌 DrawingML/图片（仅 INCLUDEPICTURE 字段）、页眉页脚、批注、文本框、OMML 公式；样式名仅识别 Heading1-6/Title/Quote/Code/等宽字体，编号仅依据 numbering.xml 的 bullet/其他与 startOverride；表格无合并单元格/列宽；修订删除文本忽略、插入按普通内容展开。
 - **ePub**：仅按 spine 读取 XHTML，不含 nav/TOC、CSS、封面、媒体资源与 DRM（加密 ZIP 拒绝）；章节内脚注/导航锚点按普通链接文本保留；相对资源不重写。
 - **其余 M9**：外部命令（FR-IO-007）、导入其余格式（reStructuredText/Org/MediaWiki/DokuWiki/Textile，1.x）、FR-IO-010 自定义导出菜单（矩阵归 M10）、NFR-PERF-037..041 性能门禁/TC-IO-014 未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。
+
+## 第一百三十轮：外部命令导出（FR-IO-007，TC-IO-012）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/process.h/.c`（扩展） | 新增 `yamd_process_format_external`：把 `{input}`/`{output}`/`{dir}` 替换为按平台 shell 引用的路径，未知花括号与普通文本原样保留，空模板/缺路径/超长返回 0；新增 `yamd_process_run_line` 执行已格式化命令行（不再做 `%s` 替换），复用超时/取消/进程树终止并输出 `external` 错误标签；`yamd_process_capture_ex` 与共享内部 `process_capture_line` 复用，上传命令消息不变。 |
+| `service/export_external.h/.c`（新增） | `yamd_external_temp_paths` 在目标旁生成唯一输入/输出临时路径；`yamd_external_export` 写 Markdown 快照、格式化并运行命令（支持注入 runner 替身）、检查退出码与输出文件、取消/失败清理临时文件且保留原目标，成功后经活动文件系统原子替换目标；`{dir}` 缺省 `.`；超时 `YAMD_EXTERNAL_TIMEOUT_MS` 120 秒；错误含 `cancelled`、`the external command did not produce an output file`、`cannot replace …`。 |
+| `service/settings.h/.c`（扩展） | 配置键 `export_command` 与 `export_command_confirmed` 的默认值/读取/写出。 |
+| `shell/shell.h`、`shell/shell.c` | Export 对话框页脚新增 `External command` 按钮；外部输出选择器标题 `External Command Output`/全文件过滤；`Run External Command` 确认对话框显示完整命令行（Cancel/Run/Esc），模态屏蔽表格工具栏、悬停与快捷键；Preferences Export 页新增 External command 输入与占位符提示。 |
+| `shell/app.h`、`shell/app.c` | Preferences 校验并裁剪模板（拒绝换行/超长）、命令变更重置确认、写回 config.jsonc；Export 对话框模式 3 打开选择器（默认 `<基名>.out`，起始导出目录或文档目录），选中后准备快照、文档目录、临时路径与预览命令行：未确认时挂起任务并弹出确认，确认后写 `export_command_confirmed=true` 入后台导出队列，后续直接运行；外部任务复用进度/取消/错误日志与消息 `Exported <file>`；新增 `yamd_app_set_external_runner` 测试接缝。 |
+| `tests/fixtures/external_tool.c`（新增）、`tests/CMakeLists.txt` | 外部命令替身：解析 `--in/--out/--dir`（未知参数或拆分参数直接失败以验证引号）、`--fail N`、`--no-output`、`--sleep ms`，输出含输入内容与目录的确定性文件；注册为 `yamd_external_tool` 目标并以 `YAMD_EXTERNAL_TOOL_PATH` 暴露给测试。 |
+| `tests/suite_io.c` | 新增 TC-IO-012（**194 断言**）：模板格式化/平台引号/缺路径/超长/未知花括号、唯一临时路径、真实命令成功采用输出/失败保留旧目标/缺输出拒收陈旧临时文件/超时终止/取消、配置键存取、Preferences 配置与换行拒绝及首尾空格裁剪、导出对话框按钮与选择器默认名/起始目录、首次确认完整命令行（含未展开占位符检查）与取消不运行、确认持久化与后续免确认、变更命令重置确认、runner 替身参数与输出采用、取消分支消息、未配置/非法模板提示、`{dir}` 在独立导出目录下仍为文档目录。 |
+| `tools/mutate/mutate108.py`（新增） | **62 条变异**：模板格式化与进程 9、外部命令服务 18、设置 5、shell UI 6、app 偏好/流程/worker 24；全部由 TC-IO-012 捕获（0 构建捕获、0 green）。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-012（新增） | 194 | 配置并运行外部命令：占位符参数与引号、输入/输出文件、结果采用、失败/超时/取消不留残缺、首次确认与持久化。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **320 例 / 25911 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **320 例 / 25911 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate108.py` **62/62 条断言捕获**（0 green；首轮 3 条占位符长度变异实际仍匹配前缀、1 条 `{dir}` 回退因输出与文档同目录不可区分，分别改为指针前移变异与独立导出目录用例后全红；常量条件变异在 `/W4 /WX` 下触发 C4127 构建失败，改为行为变异）。
+
+### 已知限制
+
+- **范围**：外部命令仅覆盖导出方向（Markdown 快照 → 外部输出文件），不提供外部命令导入、把选区交给外部程序或命令列表；仅一个模板（无命名多命令），只识别 `{input}`/`{output}`/`{dir}` 三个变量，不展开环境变量、不支持 `%s` 形式；输出格式/扩展名完全由命令决定，默认名 `<基名>.out`；超时固定 120 秒；取消/失败依赖临时文件清理并保留原目标；模板与确认标志可在 config.jsonc 手写，换行模板在运行时被拒。
+- **其余 M9**：导入其余格式（reStructuredText/Org/MediaWiki/DokuWiki/Textile，1.x）、FR-IO-010 自定义导出菜单（矩阵归 M10）、NFR-PERF-037..041 性能门禁/TC-IO-014 未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。

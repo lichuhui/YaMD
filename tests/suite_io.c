@@ -16,6 +16,7 @@
 #include "png_fixture.h"
 #include "service/export_docx.h"
 #include "service/export_epub.h"
+#include "service/export_external.h"
 #include "service/import.h"
 #include "service/import_docx.h"
 #include "service/import_epub.h"
@@ -199,6 +200,25 @@ static int io_picker_enter(yamd_app *app, yamd_ui *ui, const char *name) {
     return 1;
 }
 
+/* Types `name` into the named export picker and presses Enter, without
+ * waiting for any background job (the external command first shows its
+ * confirmation dialog). */
+static int io_picker_type_title(yamd_app *app, yamd_ui *ui, const char *title,
+                                const char *name) {
+    cui_rect r = io_picker_rect(ui, "export-picker", title, "name", 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    cui_input_text(yamd_ui_ctx(ui), name);
+    io_frame_n(app, ui, 2);
+    io_key(ui, CUI_KEY_ENTER);
+    io_frame_n(app, ui, 2);
+    return 1;
+}
+
 /* Types `name` into the export save picker with the given title, presses
  * Enter and waits for the background export result. */
 static int io_picker_save_title(yamd_app *app, yamd_ui *ui, const char *title,
@@ -250,6 +270,38 @@ static cui_rect io_pref_rect(yamd_ui *ui, const char *id_str) {
     cui_pop_id(ctx);
     cui_pop_id(ctx);
     return r;
+}
+
+/* A button (by label) inside a modal dialog identified by its title. */
+static cui_rect io_dialog_rect(yamd_ui *ui, const char *title, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, title) ^ 0xD1A106u));
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    return r;
+}
+
+static int io_file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static cui_rect io_pref_rect(yamd_ui *ui, const char *id_str);
+static int io_pref_input(yamd_app *app, yamd_ui *ui, const char *id_str, const char *text) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r = io_pref_rect(ui, id_str);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    cui_input_text(ctx, text);
+    io_frame_n(app, ui, 2);
+    return 1;
 }
 
 /* The status bar's named item (e.g. "Cancel export") while a job runs. */
@@ -8327,6 +8379,537 @@ static void case_import_files_app(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+typedef struct io_ext_cancel_probe {
+    int calls;
+    int after;
+} io_ext_cancel_probe;
+
+static int io_ext_cancel_cb(void *user) {
+    io_ext_cancel_probe *p = (io_ext_cancel_probe *)user;
+    p->calls++;
+    return p->calls >= p->after;
+}
+
+typedef struct io_ext_stub_probe {
+    int calls;
+    int return_cancelled;
+    char cmdline[4096];
+    char input[1400];
+    char output[1400];
+    char dir[1200];
+} io_ext_stub_probe;
+
+static int io_ext_stub_run(void *user, const char *cmdline, const char *input_path,
+                           const char *output_path, const char *dir, int timeout_ms,
+                           yamd_process_cancel_fn cancelled, void *cancel_user, char *err,
+                           size_t err_cap) {
+    io_ext_stub_probe *p = (io_ext_stub_probe *)user;
+    size_t len = 0;
+    char *data;
+    FILE *f;
+    (void)timeout_ms;
+    (void)cancelled;
+    (void)cancel_user;
+    p->calls++;
+    snprintf(p->cmdline, sizeof p->cmdline, "%s", cmdline);
+    snprintf(p->input, sizeof p->input, "%s", input_path);
+    snprintf(p->output, sizeof p->output, "%s", output_path);
+    snprintf(p->dir, sizeof p->dir, "%s", dir);
+    if (p->return_cancelled) {
+        if (err && err_cap) snprintf(err, err_cap, "the external command was cancelled");
+        return -1;
+    }
+    data = io_read_bytes(input_path, &len);
+    if (!data) {
+        if (err && err_cap) snprintf(err, err_cap, "cannot read the input file");
+        return -1;
+    }
+    f = fopen(output_path, "wb");
+    if (!f) {
+        free(data);
+        if (err && err_cap) snprintf(err, err_cap, "cannot write the output file");
+        return -1;
+    }
+    fputs("STUB:", f);
+    if (len) fwrite(data, 1, len, f);
+    fclose(f);
+    free(data);
+    return 0;
+}
+
+/* TC-IO-012: configured external command export (FR-IO-007, NFR-SEC-003,
+ * docs/04 §4.11.3). Template placeholders expand to quoted {input}, {output}
+ * and {dir}; a real command receives the right arguments and its output file
+ * replaces the target; failure, missing output, timeout and cancellation leave
+ * the target untouched and clean temporary files; the command is configured in
+ * Preferences Export, the first run shows the complete command line and only
+ * runs after confirmation (persisted), later runs skip it, and the runner seam
+ * receives the exact paths. */
+static void case_external_command(void) {
+    char dir[1024], work[1200], docs[1200], doc_path[1300], cfg[1200];
+    char out1[1400], out_nodir[1400], out_fail[1400], out_none[1400], out_sleep[1400];
+    char out_cancel[1400];
+    char in_tmp[1400], out_tmp[1400], in2[1400], out2[1400];
+    char in3[1400], out3[1400], in4[1400], out4[1400], in5[1400], out5[1400];
+    char in6[1400], out6[1400];
+    char tmpl[2048], tmpl_fail[2200], tmpl_noout[2200], tmpl_sleep[2200], tmpl_stub[2048];
+    char padded[2300];
+    char buf[4096], err[256];
+    static const char *const k_md = "# Note\n\nHello **ext**.\n";
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    io_ext_cancel_probe cancel_probe;
+    io_ext_stub_probe stub;
+    char *text;
+    double t0;
+    cui_rect r;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(work, sizeof work, "%s/ext work", dir);
+    snprintf(docs, sizeof docs, "%s/ext docs", dir);
+    snprintf(doc_path, sizeof doc_path, "%s/my note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    YAMD_CHECK_INT(io_mkdir_one(work), 0);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    YAMD_CHECK_INT(io_write_bytes(doc_path, k_md, strlen(k_md)), 1);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    snprintf(out1, sizeof out1, "%s/out 1.txt", work);
+    snprintf(out_nodir, sizeof out_nodir, "%s/out nodir.txt", work);
+    snprintf(out_fail, sizeof out_fail, "%s/out fail.txt", work);
+    snprintf(out_none, sizeof out_none, "%s/out none.txt", work);
+    snprintf(out_sleep, sizeof out_sleep, "%s/out sleep.txt", work);
+    snprintf(out_cancel, sizeof out_cancel, "%s/out cancel.txt", work);
+
+#if defined(_WIN32)
+    snprintf(tmpl, sizeof tmpl, "\"%s\" --in {input} --out {output} --dir {dir}",
+             YAMD_EXTERNAL_TOOL_PATH);
+#else
+    snprintf(tmpl, sizeof tmpl, "'%s' --in {input} --out {output} --dir {dir}",
+             YAMD_EXTERNAL_TOOL_PATH);
+#endif
+    snprintf(tmpl_fail, sizeof tmpl_fail, "%s --fail 7", tmpl);
+    snprintf(tmpl_noout, sizeof tmpl_noout, "%s --no-output", tmpl);
+    snprintf(tmpl_sleep, sizeof tmpl_sleep, "%s --sleep 3000", tmpl);
+    snprintf(tmpl_stub, sizeof tmpl_stub, "stub-tool --in {input} --out {output} --dir {dir}");
+
+    /* Template formatter: placeholders quoted for the shell, literals kept,
+     * repeated placeholders and unknown braces, missing path/overlong refused. */
+    YAMD_CHECK_INT(yamd_process_format_external("tool {input} {output} {dir} {dir} {x}",
+                                                "a b", "o'c", "d e", buf, sizeof buf),
+                   1);
+#if defined(_WIN32)
+    YAMD_CHECK_STR(buf, "tool \"a b\" \"o'c\" \"d e\" \"d e\" {x}");
+#else
+    YAMD_CHECK_STR(buf, "tool 'a b' 'o'\\''c' 'd e' 'd e' {x}");
+#endif
+    YAMD_CHECK_INT(yamd_process_format_external("tool {input} {missing}", "a b", "out", "d",
+                                                buf, sizeof buf),
+                   1);
+#if defined(_WIN32)
+    YAMD_CHECK_STR(buf, "tool \"a b\" {missing}");
+#else
+    YAMD_CHECK_STR(buf, "tool 'a b' {missing}");
+#endif
+    YAMD_CHECK_INT(yamd_process_format_external("tool {input}", "too-long-path", "o", "d", buf, 8),
+                   0);
+    YAMD_CHECK_INT(yamd_process_format_external("", "i", "o", "d", buf, sizeof buf), 0);
+    YAMD_CHECK_INT(yamd_process_format_external(NULL, "i", "o", "d", buf, sizeof buf), 0);
+    YAMD_CHECK_INT(yamd_process_format_external("{input} {output}", NULL, "o", "d", buf,
+                                                sizeof buf),
+                   0);
+    YAMD_CHECK_INT(yamd_process_format_external("{output}", "i", NULL, "d", buf, sizeof buf), 0);
+    YAMD_CHECK_INT(yamd_process_format_external("{dir}", "i", "o", NULL, buf, sizeof buf), 0);
+
+    /* Unique temporary paths beside the target. */
+    YAMD_CHECK_INT(yamd_external_temp_paths(out1, in_tmp, sizeof in_tmp, out_tmp,
+                                            sizeof out_tmp),
+                   1);
+    YAMD_CHECK(strstr(in_tmp, out1) == in_tmp);
+    YAMD_CHECK(strcmp(in_tmp, out_tmp) != 0);
+    {
+        char short_in[8], short_out[8];
+        YAMD_CHECK_INT(yamd_external_temp_paths(out1, short_in, sizeof short_in, short_out,
+                                                sizeof short_out),
+                       0);
+    }
+
+    /* A real command receives the right arguments, its output is adopted and
+     * the temporary files are cleaned up. */
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl, docs, out1, in_tmp, out_tmp,
+                                        YAMD_EXTERNAL_TIMEOUT_MS, NULL, NULL, NULL, NULL, err,
+                                        sizeof err),
+                   1);
+    YAMD_CHECK_STR(err, "");
+    text = io_read_bytes(out1, NULL);
+    YAMD_CHECK(text != NULL);
+    if (text) {
+        YAMD_CHECK(strstr(text, "EXT-BEGIN") != NULL);
+        YAMD_CHECK(strstr(text, k_md) != NULL);
+        YAMD_CHECK(strstr(text, "\nEXT-DIR=") != NULL);
+        YAMD_CHECK(strstr(text, "ext docs") != NULL);
+        YAMD_CHECK(strstr(text, "EXT-END") != NULL);
+        free(text);
+    }
+    YAMD_CHECK_FALSE(io_file_exists(in_tmp));
+    YAMD_CHECK_FALSE(io_file_exists(out_tmp));
+
+    /* A missing document folder falls back to ".". */
+    YAMD_CHECK_INT(yamd_external_temp_paths(out_nodir, in6, sizeof in6, out6, sizeof out6), 1);
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl, NULL, out_nodir, in6, out6,
+                                        10000, NULL, NULL, NULL, NULL, err, sizeof err),
+                   1);
+    text = io_read_bytes(out_nodir, NULL);
+    YAMD_CHECK(text != NULL && strstr(text, "\nEXT-DIR=.\n") != NULL);
+    free(text);
+    YAMD_CHECK_FALSE(io_file_exists(in6));
+    YAMD_CHECK_FALSE(io_file_exists(out6));
+
+    /* Empty command or paths are refused with readable errors. */
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), "", docs, out1, in_tmp, out_tmp, 1000,
+                                        NULL, NULL, NULL, NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "No external command configured");
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl, docs, "", in_tmp, out_tmp, 1000,
+                                        NULL, NULL, NULL, NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid path");
+
+    /* A failing command leaves an existing target untouched (even when it
+     * wrote a partial file) and removes the temporary files. */
+    YAMD_CHECK_INT(io_write_bytes(out_fail, "OLD TARGET", 10), 1);
+    YAMD_CHECK_INT(yamd_external_temp_paths(out_fail, in2, sizeof in2, out2, sizeof out2), 1);
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl_fail, docs, out_fail, in2, out2,
+                                        10000, NULL, NULL, NULL, NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "the external command failed (exit code 7)");
+    text = io_read_bytes(out_fail, NULL);
+    YAMD_CHECK(text != NULL && strcmp(text, "OLD TARGET") == 0);
+    free(text);
+    YAMD_CHECK_FALSE(io_file_exists(in2));
+    YAMD_CHECK_FALSE(io_file_exists(out2));
+
+    /* Success without an output file fails and a stale temporary file is
+     * never adopted. */
+    YAMD_CHECK_INT(yamd_external_temp_paths(out_none, in3, sizeof in3, out3, sizeof out3), 1);
+    YAMD_CHECK_INT(io_write_bytes(out3, "STALE", 5), 1);
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl_noout, docs, out_none, in3, out3,
+                                        10000, NULL, NULL, NULL, NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "the external command did not produce an output file");
+    YAMD_CHECK_FALSE(io_file_exists(out_none));
+    YAMD_CHECK_FALSE(io_file_exists(in3));
+    YAMD_CHECK_FALSE(io_file_exists(out3));
+
+    /* A command exceeding the timeout is terminated and reported. */
+    YAMD_CHECK_INT(yamd_external_temp_paths(out_sleep, in4, sizeof in4, out4, sizeof out4), 1);
+    t0 = yamd_clock_system();
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl_sleep, docs, out_sleep, in4, out4,
+                                        120, NULL, NULL, NULL, NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "the external command timed out");
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+    YAMD_CHECK_FALSE(io_file_exists(out_sleep));
+    YAMD_CHECK_FALSE(io_file_exists(in4));
+    YAMD_CHECK_FALSE(io_file_exists(out4));
+
+    /* Cancellation terminates the child early and discards the output. */
+    YAMD_CHECK_INT(yamd_external_temp_paths(out_cancel, in5, sizeof in5, out5, sizeof out5), 1);
+    cancel_probe.calls = 0;
+    cancel_probe.after = 3;
+    t0 = yamd_clock_system();
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_external_export(k_md, strlen(k_md), tmpl_sleep, docs, out_cancel, in5,
+                                        out5, 10000, io_ext_cancel_cb, &cancel_probe, NULL, NULL,
+                                        err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "cancelled");
+    YAMD_CHECK(yamd_clock_system() - t0 < 2.0);
+    YAMD_CHECK(cancel_probe.calls >= 3);
+    YAMD_CHECK_FALSE(io_file_exists(out_cancel));
+    YAMD_CHECK_FALSE(io_file_exists(in5));
+    YAMD_CHECK_FALSE(io_file_exists(out5));
+
+    /* Settings keys persist the template and confirmation flag. */
+    {
+        yamd_settings s;
+        char text_cfg[2048];
+        yamd_settings_defaults(&s);
+        YAMD_CHECK_STR(s.export_command, "");
+        YAMD_CHECK_INT(s.export_command_confirmed, 0);
+        snprintf(s.export_command, sizeof s.export_command, "%s", tmpl);
+        s.export_command_confirmed = 1;
+        YAMD_CHECK_INT(yamd_settings_save(&s, cfg), 1);
+        text_cfg[0] = '\0';
+        text = io_read_bytes(cfg, NULL);
+        YAMD_CHECK(text != NULL);
+        if (text) {
+            snprintf(text_cfg, sizeof text_cfg, "%s", text);
+            free(text);
+        }
+        YAMD_CHECK(strstr(text_cfg, "\"export_command\"") != NULL);
+        YAMD_CHECK(strstr(text_cfg, "\"export_command_confirmed\": true") != NULL);
+        YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+        YAMD_CHECK_STR(loaded.export_command, tmpl);
+        YAMD_CHECK_INT(loaded.export_command_confirmed, 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+
+    /* App flow. */
+    ui = yamd_ui_create(1000, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    io_frame_n(&app, ui, 3);
+
+    /* Preferences Export page: configure the template, reject a newline,
+     * trim surrounding spaces and keep the confirmation flag off. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    io_frame_n(&app, ui, 2);
+    app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.preferences_export_command, "");
+    snprintf(padded, sizeof padded, "  %s  ", tmpl);
+    YAMD_CHECK(io_pref_input(&app, ui, "export-command", padded));
+    YAMD_CHECK_STR(app.shell.preferences_export_command, padded);
+    r = io_pref_rect(ui, "Save");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f) io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Preferences saved");
+    YAMD_CHECK_STR(app.settings.export_command, tmpl);
+    YAMD_CHECK_INT(app.settings.export_command_confirmed, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_command, tmpl);
+    YAMD_CHECK_INT(loaded.export_command_confirmed, 0);
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    io_frame_n(&app, ui, 2);
+    app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+    io_frame_n(&app, ui, 2);
+    snprintf(app.shell.preferences_export_command,
+             sizeof app.shell.preferences_export_command, "bad\nline");
+    r = io_pref_rect(ui, "Save");
+    if (r.w > 0.0f && r.h > 0.0f) io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Invalid external command");
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.settings.export_command, tmpl);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_command, tmpl);
+
+    /* Export dialog: with a separate export folder configured, the External
+     * command button opens the output picker there with <stem>.out, while the
+     * command's {dir} still names the document folder. */
+    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%s", work);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "External command"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK_INT(app.shell.export_external, 1);
+    YAMD_CHECK_STR(app.shell.export_picker_start, work);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "my note.out");
+    r = io_picker_rect(ui, "export-picker", "External Command Output", "name", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK(io_picker_type_title(&app, ui, "External Command Output", "ext result.txt"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK(app.shell.external_confirm_open);
+    YAMD_CHECK_INT(app.shell.export_external, 0);
+    YAMD_CHECK(app.export_job == NULL);
+    YAMD_CHECK(app.external_pending_job != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "--in") != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "--out") != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "--dir") != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "yamd_external_tool") != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "{input}") == NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "{output}") == NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "{dir}") == NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "ext result.txt.yamd-in-") != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "ext result.txt.yamd-out-") != NULL);
+    YAMD_CHECK(strstr(app.shell.external_confirm_text, "ext docs") != NULL);
+    {
+        char target[1300];
+        snprintf(target, sizeof target, "%s/ext result.txt", work);
+        YAMD_CHECK_FALSE(io_file_exists(target));
+    }
+
+    /* Cancel: nothing runs, no confirmation is saved, no target appears. */
+    r = io_dialog_rect(ui, "Run External Command", "Cancel");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f) io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.external_confirm_open);
+    YAMD_CHECK_STR(app.message, "External command cancelled");
+    YAMD_CHECK(app.external_pending_job == NULL);
+    YAMD_CHECK_INT(app.settings.export_command_confirmed, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_command_confirmed, 0);
+
+    /* Run: the full command line is confirmed, persisted, the command runs
+     * and its output file is adopted at the chosen path. */
+    {
+        char target[1300];
+        snprintf(target, sizeof target, "%s/ext result.txt", work);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_export_click(&app, ui, "External command"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_picker_type_title(&app, ui, "External Command Output", "ext result.txt"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(app.shell.external_confirm_open);
+        r = io_dialog_rect(ui, "Run External Command", "Run");
+        YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+        if (r.w > 0.0f && r.h > 0.0f) io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_FALSE(app.shell.external_confirm_open);
+        yamd_app_flush_export(&app);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.message, "Exported ext result.txt");
+        YAMD_CHECK_INT(app.settings.export_command_confirmed, 1);
+        YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+        YAMD_CHECK_INT(loaded.export_command_confirmed, 1);
+        YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_HTML);
+        text = io_read_bytes(target, NULL);
+        YAMD_CHECK(text != NULL);
+        if (text) {
+            YAMD_CHECK(strstr(text, "EXT-BEGIN") != NULL);
+            YAMD_CHECK(strstr(text, "# Note") != NULL);
+            YAMD_CHECK(strstr(text, "Hello **ext**.") != NULL);
+            YAMD_CHECK(strstr(text, "ext docs") != NULL);
+            YAMD_CHECK(strstr(text, "EXT-END") != NULL);
+            free(text);
+        }
+        /* A second run is already confirmed: no dialog appears. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_export_click(&app, ui, "External command"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_picker_type_title(&app, ui, "External Command Output", "ext result2.txt"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_FALSE(app.shell.external_confirm_open);
+        YAMD_CHECK(app.external_pending_job == NULL);
+        yamd_app_flush_export(&app);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.message, "Exported ext result2.txt");
+        snprintf(target, sizeof target, "%s/ext result2.txt", work);
+        text = io_read_bytes(target, NULL);
+        YAMD_CHECK(text != NULL && strstr(text, "EXT-END") != NULL);
+        free(text);
+    }
+
+    /* Editing the command in Preferences again clears the saved confirmation
+     * so the next run asks for the new complete command line. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    io_frame_n(&app, ui, 2);
+    app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.preferences_export_command, tmpl);
+    YAMD_CHECK(io_pref_input(&app, ui, "export-command", "other-tool {input}"));
+    r = io_pref_rect(ui, "Save");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f) io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Preferences saved");
+    YAMD_CHECK_STR(app.settings.export_command, "other-tool {input}");
+    YAMD_CHECK_INT(app.settings.export_command_confirmed, 0);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.export_command, "other-tool {input}");
+    YAMD_CHECK_INT(loaded.export_command_confirmed, 0);
+
+    /* Runner seam: exact command line and paths reach the runner; the stub's
+     * output is adopted and taking the cancelled branch reports cancellation. */
+    snprintf(app.settings.export_command, sizeof app.settings.export_command, "%s", tmpl_stub);
+    app.settings.export_command_confirmed = 1;
+    memset(&stub, 0, sizeof stub);
+    yamd_app_set_external_runner(&app, io_ext_stub_run, &stub);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "External command"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_type_title(&app, ui, "External Command Output", "stub result.bin"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.external_confirm_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(stub.calls, 1);
+    YAMD_CHECK_STR(stub.dir, docs);
+    YAMD_CHECK(strstr(stub.cmdline, "stub-tool --in ") != NULL);
+    YAMD_CHECK(strstr(stub.cmdline, "--out ") != NULL);
+    YAMD_CHECK(strstr(stub.cmdline, "--dir ") != NULL);
+    YAMD_CHECK(strstr(stub.cmdline, "stub result.bin.yamd-in-") != NULL);
+    YAMD_CHECK(strstr(stub.cmdline, "stub result.bin.yamd-out-") != NULL);
+    YAMD_CHECK(strstr(stub.input, "stub result.bin.yamd-in-") != NULL);
+    YAMD_CHECK(strstr(stub.output, "stub result.bin.yamd-out-") != NULL);
+    YAMD_CHECK_FALSE(io_file_exists(stub.input));
+    YAMD_CHECK_FALSE(io_file_exists(stub.output));
+    {
+        char target[1300];
+        snprintf(target, sizeof target, "%s/stub result.bin", work);
+        text = io_read_bytes(target, NULL);
+        YAMD_CHECK(text != NULL && strcmp(text, "STUB:# Note\n\nHello **ext**.\n") == 0);
+        free(text);
+    }
+    stub.return_cancelled = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "External command"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_type_title(&app, ui, "External Command Output", "stub cancel.bin"));
+    io_frame_n(&app, ui, 3);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(stub.calls, 2);
+    YAMD_CHECK_STR(app.message, "Export cancelled");
+    {
+        char target[1300];
+        snprintf(target, sizeof target, "%s/stub cancel.bin", work);
+        YAMD_CHECK_FALSE(io_file_exists(target));
+    }
+    yamd_app_set_external_runner(&app, NULL, NULL);
+
+    /* A stored template containing a line break (e.g. from config.jsonc) is
+     * refused before any picker opens. */
+    snprintf(app.settings.export_command, sizeof app.settings.export_command, "bad\nline");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "External command"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_STR(app.message, "Invalid external command");
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_INT(app.shell.export_external, 0);
+
+    /* No template configured: the button reports it instead of opening a
+     * picker. */
+    app.settings.export_command[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "External command"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_STR(app.message, "No external command configured");
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_INT(app.shell.export_external, 0);
+
+    app.doc.modified = 0;
+    if (app.tab_count > 0) app.tabs[0].doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -8336,6 +8919,8 @@ static const yamd_test_case k_cases[] = {
       case_export_command },
     { "TC-IO-016", "多格式导出对话框：九种格式全部可用、HTML 选项（主题 CSS/大纲/内嵌图片/严格模式/多行 head 与 body 附加/按格式主题）、上次设置记忆与重启、按上次设置直接导出、取消不改设置、浅深主题选择", 3,
       case_export_dialog },
+    { "TC-IO-012", "外部命令导出：命令模板 {input}/{output}/{dir} 引用与引号、真实命令参数与输出文件采用、失败/缺输出/超时/取消不留残缺、Preferences 配置与换行拒绝、首次确认与记忆、后续免确认、运行器替身与未配置提示", 5,
+      case_external_command },
     { "TC-IO-013", "后台导出进度与取消：状态栏进度与 Cancel export、运行中拒绝再次导出、门控取消与状态栏取消不留残缺目标、失败异步报错", 3,
       case_export_background },
     { "TC-IO-017", "默认导出目录与按上次设置直接导出：Preferences Export 页预填/丢弃/保存/非法拒绝、选择器起始目录、直接写目标文件、已存在回退覆盖确认、未命名文档", 3,

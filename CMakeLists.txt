@@ -163,6 +163,7 @@ add_library(yamd_core STATIC
     src/service/image_export.c
     src/service/export_docx.c
     src/service/export_epub.c
+    src/service/export_external.c
     src/service/export_latex.c
     src/service/export_mediawiki.c
     src/service/export_odt.c

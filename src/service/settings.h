@@ -137,6 +137,13 @@ typedef struct yamd_settings {
      * against the configuration directory). "Export with last settings" writes
      * here directly and the save picker starts here. */
     char export_dir[1024];
+    /* Export (FR-IO-007, docs/04 §4.11.3): command template for the external
+     * command export; `{input}`, `{output}` and `{dir}` stand for the quoted
+     * Markdown snapshot, output file and document folder. Empty disables the
+     * feature. NFR-SEC-003: the command runs only after the complete command
+     * line has been confirmed once; the flag persists in config.jsonc. */
+    char export_command[1024];
+    int export_command_confirmed;
 } yamd_settings;
 
 /* Defaults: remote caching on, built-in cache directory, autosave every 300

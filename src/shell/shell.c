@@ -2429,6 +2429,48 @@ static void build_upload_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* External command confirmation (FR-IO-007, NFR-SEC-003): shows the complete
+ * formatted command line before the first run of a configured external
+ * command. Run accepts, Cancel closes; the app drains external_confirm_result
+ * after the frame. */
+static void build_external_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+
+    if (!shell->external_confirm_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    opts.description = shell->external_confirm_text;
+    if (!cui_dialog_begin(ctx, "Run External Command", &shell->external_confirm_open, &opts))
+        return;
+    if (!shell->external_confirm_open) {
+        shell->external_confirm_result = -1;
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) shell->external_confirm_open = false;
+    if (!shell->external_confirm_open) {
+        shell->external_confirm_result = -1;
+        cui_dialog_end(ctx);
+        return;
+    }
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "Cancel", &cb)) {
+        shell->external_confirm_result = -1;
+        shell->external_confirm_open = false;
+    }
+    cb.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, "Run", &cb)) {
+        shell->external_confirm_result = 1;
+        shell->external_confirm_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_dialog_end(ctx);
+}
+
 /* Image Operations panel (FR-IMG-006/007/008, docs/03 §3.7): the panel
  * collects every image action in one modal: insert a local picture, the save
  * rule used when inserting, the document's root path, uploading all local
@@ -2888,6 +2930,11 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     memset(&cb, 0, sizeof cb);
     if (cui_button_ex(ctx, "Close", &cb)) shell->export_dialog_open = false;
     memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, "External command", &cb)) {
+        shell->export_request_pending = 3;
+        shell->export_dialog_open = false;
+    }
+    memset(&cb, 0, sizeof cb);
     if (cui_button_ex(ctx, "Export with last settings", &cb)) {
         shell->export_request_pending = 2;
         shell->export_dialog_open = false;
@@ -3127,6 +3174,16 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "export-dir", shell->preferences_export_dir,
                        sizeof shell->preferences_export_dir, &io);
+    memset(&io, 0, sizeof io);
+    io.label = "External command";
+    io.placeholder = "pandoc {input} -o {output}";
+    io.hint = "{input} is a temporary Markdown copy, {output} the chosen target and {dir} the "
+              "document folder; each placeholder becomes the quoted path. The first run shows "
+              "the complete command line for confirmation before anything executes.";
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "export-command", shell->preferences_export_command,
+                       sizeof shell->preferences_export_command, &io);
     cui_muted(ctx,
               "Each export's format and options are remembered after a successful export and "
               "can also be set in the document's front matter.");
@@ -3458,7 +3515,8 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
-           shell->upload_confirm_open || shell->image_ops_open ||
+           shell->upload_confirm_open || shell->external_confirm_open ||
+           shell->image_ops_open ||
            shell->upload_settings_open || shell->upload_result_open ||
            shell->preferences_open || shell->export_dialog_open ||
            shell->export_picker_open;
@@ -4553,7 +4611,11 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         const char *pfilter = "*.html;*.htm";
         const char *plabel = "HTML";
         picked[0] = '\0';
-        if (shell->export_work.format == YAMD_EXPORT_PDF) {
+        if (shell->export_external) {
+            ptitle = "External Command Output";
+            pfilter = "*.*";
+            plabel = "All files";
+        } else if (shell->export_work.format == YAMD_EXPORT_PDF) {
             ptitle = "Export PDF";
             pfilter = "*.pdf";
             plabel = "PDF";
@@ -4634,6 +4696,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_table_dialog(shell, ui);
         build_table_count_dialog(shell, ui);
         build_upload_confirm_dialog(shell, ui);
+        build_external_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
         build_upload_settings_dialog(shell, ui);
         build_preferences_dialog(shell, ui, frame->doc);
@@ -4656,6 +4719,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->close_prompt_open && !shell->quick_open_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
                !shell->table_count_dialog_open && !shell->upload_confirm_open &&
+               !shell->external_confirm_open &&
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
                !shell->preferences_open && !shell->export_dialog_open &&

@@ -25,6 +25,15 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap);
  * Returns 1 on success, 0 when the line does not fit. */
 int yamd_process_format_command(const char *command, const char *argument, char *out, size_t cap);
 
+/* Formats a configured external command template (FR-IO-007): every
+ * `{input}`, `{output}` and `{dir}` placeholder is replaced by the matching
+ * path quoted for the platform shell; other text is copied unchanged. The
+ * preview shown before the first run and the executed line use this same
+ * formatter. Returns 1 on success, 0 when a path is missing, the template is
+ * empty or the line does not fit. */
+int yamd_process_format_external(const char *command, const char *input, const char *output,
+                                 const char *dir, char *out, size_t cap);
+
 /* Called while a capture waits: return non-zero to terminate the child. */
 typedef int (*yamd_process_cancel_fn)(void *user);
 
@@ -35,6 +44,15 @@ typedef int (*yamd_process_cancel_fn)(void *user);
 int yamd_process_capture_ex(const char *command, const char *argument, char *out, size_t out_cap,
                             char *err, size_t err_cap, int timeout_ms,
                             yamd_process_cancel_fn cancelled, void *cancel_user);
+
+/* Runs an already formatted command line (no `%s` or argument substitution)
+ * with the same capture, timeout and cancellation rules as the upload command;
+ * error messages name it the external command (FR-IO-007). `out` receives the
+ * first stdout/stderr bytes (may be NULL to discard). Returns 0 when the
+ * command exited with code 0, non-zero otherwise with `err` set. */
+int yamd_process_run_line(const char *cmdline, char *out, size_t out_cap, char *err,
+                          size_t err_cap, int timeout_ms, yamd_process_cancel_fn cancelled,
+                          void *cancel_user);
 
 /* Runs a user-configured external command with one file path as its argument,
  * capturing the first bytes of stdout (used by the image upload command,

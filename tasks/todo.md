@@ -3318,3 +3318,19 @@ sanitizer + 两个 bench 任务）：
 - **OPML/HTML 变异分工**：初轮 6 条 green 中 2 条是断言过松（`> Quote` 匹配 `>> Quote`、`# Title` 匹配 `## Title`）收紧为换行锚定/前缀；1 条是冗余死分支（HTML 渲染器对 script 的安全兜底使解析器跳过变异不可观测），删除死分支；1 条变异目标用例归属错误改指 TC-IO-029；1 条变异跳过长度不足改为 `i += 17`；1 条 startOverride 变异改用 `st+1` 保留 st 使用避免编译失败。
 - **ASan 抓测试夹具长度**：OPML 空输入测试把 27 字节字面量硬编码成长度 28，MSVC 未报而 ASan 越界读；改为 `strlen`。测试中的字符串长度一律用 `strlen`/`sizeof - 1`。
 - **导入文档不保留源路径**：导入结果是无路径且 `modified=1` 的未命名文档，保存必须另存为，避免把 `.docx/.epub/.html` 原地覆盖成 Markdown。
+
+## 第一百三十轮：外部命令导出（FR-IO-007，TC-IO-012）
+
+- [x] 1. `service/process`：`yamd_process_format_external`（`{input}/{output}/{dir}` 平台引号替换）与 `yamd_process_run_line`（复用 capture/超时/取消/进程树，标签 external）。
+- [x] 2. 新增 `service/export_external`：唯一临时路径、输入快照、runner 替身、输出存在/退出码检查、原子替换目标、取消/失败清理、120 秒超时。
+- [x] 3. 配置 `export_command`/`export_command_confirmed` 读写；Preferences Export 页模板输入、裁剪/拒绝换行/变更重置确认。
+- [x] 4. Export 对话框 `External command` 按钮、`External Command Output` 选择器、`Run External Command` 首次确认对话框与持久化、后续免确认、后台任务接入。
+- [x] 5. 测试：`yamd_external_tool` 替身与 TC-IO-012（194 断言）；全量 320 例 / 25911 断言；`mutate108.py` 62/62。
+- [x] 6. 验证：MSVC/Clang/ASan 全量通过；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百三十轮）
+
+- 变异“缩短 strncmp 长度”保留前缀匹配语义（比较仍成立、指针仍前进原长度），3 条占位符长度变异全绿；改为移动 `p += N` 的指针前移量后红。
+- `{dir}` 派生测试最初输出与文档同在 docs，翻转文档目录分支后输出目录仍等于 docs，变异绿；把 `export_dir` 指向另一目录后确认行/输出 `EXT-DIR` 仍断言文档目录，变异捕获。
+- `/W4 /WX` 下 `if (0 && ...)` 触发 C4127 构建失败计入捕获但不证明测试区分力；改翻转条件/改参数后 0 构建捕获。
+- 反向验证临时路径失败用例复用输出缓冲区会被 `snprintf` 截断覆盖，后续写输入文件失败；用独立短缓冲后通过。
