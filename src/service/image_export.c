@@ -74,30 +74,67 @@ static int img_cancelled(int (*cancelled)(void *user), void *user) {
     return cancelled && cancelled(user);
 }
 
-int yamd_export_image(const char *markdown, size_t len,
-                      const yamd_image_export_options *options,
-                      const struct yamd_font_chain *fonts, struct yamd_image_cache *images,
-                      int (*cancelled)(void *user), void *cancel_user, unsigned char **out,
-                      size_t *out_len, char *err, size_t err_cap) {
+void yamd_image_pages_free(yamd_image_page *pages, int page_count) {
+    int i;
+    if (!pages) return;
+    for (i = 0; i < page_count; i++) free(pages[i].data);
+    free(pages);
+}
+
+int yamd_image_page_path(const char *path, int index, int count, char *out, size_t cap) {
+    const char *base, *dot, *ext;
+    size_t dir_len, stem_len, need;
+    int written;
+
+    if (!path || !path[0] || !out || cap == 0 || index < 0 || count < 1 || index >= count)
+        return 0;
+    dir_len = strlen(path);
+    if (count == 1) {
+        if (dir_len + 1 > cap) return 0;
+        memcpy(out, path, dir_len + 1);
+        return 1;
+    }
+    base = path;
+    {
+        const char *slash = strrchr(path, '/');
+        const char *bslash = strrchr(path, '\\');
+        if (slash) base = slash + 1;
+        if (bslash && bslash + 1 > base) base = bslash + 1;
+    }
+    dot = strrchr(base, '.');
+    ext = dot ? dot : "";
+    stem_len = dot ? (size_t)(dot - base) : strlen(base);
+    need = (size_t)(base - path) + stem_len + 1 + 10 + 1 + strlen(ext) + 1;
+    if (need > cap) return 0;
+    written = snprintf(out, cap, "%.*s%.*s-%d%s", (int)(base - path), path, (int)stem_len, base,
+                       index + 1, ext);
+    return written >= 0 && (size_t)written < cap;
+}
+
+int yamd_export_image_pages(const char *markdown, size_t len,
+                            const yamd_image_export_options *options,
+                            const struct yamd_font_chain *fonts,
+                            struct yamd_image_cache *images,
+                            int (*cancelled)(void *user), void *cancel_user,
+                            yamd_image_page **pages_out, int *page_count_out, char *err,
+                            size_t err_cap) {
     yamd_image_export_options defaults;
     const yamd_image_export_options *opt = options;
     yamd_md_options mopts;
     yamd_layout_options lo;
     yamd_theme theme;
-    yamd_canvas canvas;
     yamd_render_options ropts;
     yamd_glyph_cache *glyphs = NULL;
     yamd_md_document *md = NULL;
     yamd_box *column = NULL;
-    unsigned char *encoded = NULL;
-    size_t encoded_len = 0;
-    double content_w;
-    int width, height, ok = 0;
+    yamd_image_page *pages = NULL;
+    double content_w, h;
+    int width, height, max_h, page_count, page_index, ok = 0;
 
-    if (out) *out = NULL;
-    if (out_len) *out_len = 0;
+    if (pages_out) *pages_out = NULL;
+    if (page_count_out) *page_count_out = 0;
     if (err && err_cap) err[0] = '\0';
-    if (!out || !out_len) {
+    if (!pages_out || !page_count_out) {
         img_error(err, err_cap, "invalid output");
         return 0;
     }
@@ -127,6 +164,13 @@ int yamd_export_image(const char *markdown, size_t len,
         img_error(err, err_cap, "invalid image format");
         return 0;
     }
+    if (opt->max_height != 0 &&
+        (opt->max_height < YAMD_IMAGE_EXPORT_MAX_HEIGHT_MIN ||
+         opt->max_height > YAMD_IMAGE_EXPORT_MAX_HEIGHT)) {
+        img_error(err, err_cap, "invalid image max height");
+        return 0;
+    }
+    max_h = opt->max_height ? opt->max_height : YAMD_IMAGE_EXPORT_MAX_HEIGHT;
     if (img_cancelled(cancelled, cancel_user)) {
         img_error(err, err_cap, "cancelled");
         return 0;
@@ -193,74 +237,120 @@ int yamd_export_image(const char *markdown, size_t len,
         yamd_md_free(md);
         return 0;
     }
-    {
-        double h = column->h;
-        if (!(h >= 0.0)) h = 0.0;
-        if (h > (double)YAMD_IMAGE_EXPORT_MAX_HEIGHT) {
-            img_error(err, err_cap, "image is too tall");
-            yamd_box_free(column);
-            yamd_md_free(md);
-            return 0;
-        }
-        height = (int)ceil(h);
-        if (height < 1) height = 1;
-    }
-    if (yamd_canvas_init(&canvas, width, height) != 0) {
+    h = column->h;
+    if (!(h >= 0.0)) h = 0.0;
+    height = (int)ceil(h);
+    if (height < 1) height = 1;
+    page_count = (height + max_h - 1) / max_h;
+    if (page_count < 1) page_count = 1;
+    pages = (yamd_image_page *)calloc((size_t)page_count, sizeof *pages);
+    if (!pages) {
         img_error(err, err_cap, "out of memory");
         yamd_box_free(column);
         yamd_md_free(md);
         return 0;
     }
-    yamd_render_options_init(&ropts);
-    ropts.scale = 1.0;
-    ropts.width = content_w;
-    ropts.origin_y = 0.0;
-    ropts.viewport = 0.0;
-    ropts.draw_text = 1;
-    ropts.image_pixels = images ? yamd_image_cache_pixels : NULL;
-    ropts.image_ctx = images;
     glyphs = yamd_glyph_cache_new(0);
-    ropts.glyph_cache = glyphs;
-    if (yamd_render_fill_page(&theme, &canvas) != 0 ||
-        yamd_render_block(&theme, column, (double)YAMD_IMAGE_EXPORT_PADDING, 0.0, fonts, &ropts,
-                          &canvas) != 0) {
-        img_error(err, err_cap, "cannot render the document");
-        goto done;
-    }
-    if (img_cancelled(cancelled, cancel_user)) {
-        img_error(err, err_cap, "cancelled");
-        goto done;
-    }
-    if (opt->format == YAMD_IMAGE_FORMAT_JPEG) {
-        if (yamd_jpeg_encode(canvas.pixels, (uint32_t)width, (uint32_t)height, opt->quality,
-                             &encoded, &encoded_len) != 0) {
-            img_error(err, err_cap, "cannot encode image");
+    for (page_index = 0; page_index < page_count; page_index++) {
+        int top = page_index * max_h;
+        int ph = height - top;
+        yamd_canvas canvas;
+        unsigned char *encoded = NULL;
+        size_t encoded_len = 0;
+
+        if (ph > max_h) ph = max_h;
+        if (img_cancelled(cancelled, cancel_user)) {
+            img_error(err, err_cap, "cancelled");
             goto done;
         }
-    } else if (yamd_png_encode(canvas.pixels, (uint32_t)width, (uint32_t)height, opt->quality,
-                               &encoded, &encoded_len) != 0) {
-        img_error(err, err_cap, "out of memory");
-        goto done;
+        if (yamd_canvas_init(&canvas, width, ph) != 0) {
+            img_error(err, err_cap, "out of memory");
+            goto done;
+        }
+        yamd_render_options_init(&ropts);
+        ropts.scale = 1.0;
+        ropts.width = content_w;
+        ropts.origin_y = (double)top;
+        ropts.viewport = page_count > 1 ? (double)ph : 0.0;
+        ropts.draw_text = 1;
+        ropts.image_pixels = images ? yamd_image_cache_pixels : NULL;
+        ropts.image_ctx = images;
+        ropts.glyph_cache = glyphs;
+        if (yamd_render_fill_page(&theme, &canvas) != 0 ||
+            yamd_render_block(&theme, column, (double)YAMD_IMAGE_EXPORT_PADDING, 0.0, fonts,
+                              &ropts, &canvas) != 0) {
+            yamd_canvas_free(&canvas);
+            img_error(err, err_cap, "cannot render the document");
+            goto done;
+        }
+        if (img_cancelled(cancelled, cancel_user)) {
+            yamd_canvas_free(&canvas);
+            img_error(err, err_cap, "cancelled");
+            goto done;
+        }
+        if (opt->format == YAMD_IMAGE_FORMAT_JPEG) {
+            if (yamd_jpeg_encode(canvas.pixels, (uint32_t)width, (uint32_t)ph, opt->quality,
+                                 &encoded, &encoded_len) != 0) {
+                yamd_canvas_free(&canvas);
+                img_error(err, err_cap, "cannot encode image");
+                goto done;
+            }
+        } else if (yamd_png_encode(canvas.pixels, (uint32_t)width, (uint32_t)ph, opt->quality,
+                                   &encoded, &encoded_len) != 0) {
+            yamd_canvas_free(&canvas);
+            img_error(err, err_cap, "out of memory");
+            goto done;
+        }
+        yamd_canvas_free(&canvas);
+        if (img_cancelled(cancelled, cancel_user)) {
+            free(encoded);
+            img_error(err, err_cap, "cancelled");
+            goto done;
+        }
+        pages[page_index].data = encoded;
+        pages[page_index].len = encoded_len;
     }
-    if (img_cancelled(cancelled, cancel_user)) {
-        img_error(err, err_cap, "cancelled");
-        free(encoded);
-        encoded = NULL;
-        encoded_len = 0;
-        goto done;
-    }
-    *out = encoded;
-    *out_len = encoded_len;
-    encoded = NULL;
+    *pages_out = pages;
+    *page_count_out = page_count;
+    pages = NULL;
     ok = 1;
 
 done:
-    free(encoded);
+    if (pages) yamd_image_pages_free(pages, page_count);
     yamd_glyph_cache_free(glyphs);
-    yamd_canvas_free(&canvas);
     yamd_box_free(column);
     yamd_md_free(md);
     return ok;
+}
+
+int yamd_export_image(const char *markdown, size_t len,
+                      const yamd_image_export_options *options,
+                      const struct yamd_font_chain *fonts, struct yamd_image_cache *images,
+                      int (*cancelled)(void *user), void *cancel_user, unsigned char **out,
+                      size_t *out_len, char *err, size_t err_cap) {
+    yamd_image_page *pages = NULL;
+    int page_count = 0;
+
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (err && err_cap) err[0] = '\0';
+    if (!out || !out_len) {
+        img_error(err, err_cap, "invalid output");
+        return 0;
+    }
+    if (!yamd_export_image_pages(markdown, len, options, fonts, images, cancelled, cancel_user,
+                                 &pages, &page_count, err, err_cap))
+        return 0;
+    if (page_count != 1) {
+        yamd_image_pages_free(pages, page_count);
+        img_error(err, err_cap, "image is too tall");
+        return 0;
+    }
+    *out = pages[0].data;
+    *out_len = pages[0].len;
+    pages[0].data = NULL;
+    yamd_image_pages_free(pages, page_count);
+    return 1;
 }
 
 int yamd_export_image_file(const char *markdown, size_t len,

@@ -131,6 +131,7 @@ add_library(yamd_core STATIC
     src/core/raster.c
     src/core/inflate.c
     src/core/png.c
+    src/core/zlib.c
     src/core/zip.c
     src/core/theme.c
     src/core/canvas.c

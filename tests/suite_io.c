@@ -362,6 +362,12 @@ typedef struct io_pdf {
     unsigned long offsets[IO_PDF_MAX_OBJS];
     int count;
     unsigned long xref_off;
+    /* Per-object payloads with FlateDecode streams inflated so the helpers
+     * can inspect the logical operators whatever the on-disk filter is. */
+    unsigned char *objs[IO_PDF_MAX_OBJS];
+    size_t obj_lens[IO_PDF_MAX_OBJS];
+    unsigned char *logical;
+    size_t logical_len;
 } io_pdf;
 
 static size_t io_mem_find(const unsigned char *data, size_t len, const char *needle, size_t from) {
@@ -374,11 +380,63 @@ static size_t io_mem_find(const unsigned char *data, size_t len, const char *nee
 }
 
 static void io_pdf_free(io_pdf *pdf) {
+    int i;
     if (!pdf) return;
+    for (i = 0; i < IO_PDF_MAX_OBJS; i++) free(pdf->objs[i]);
+    free(pdf->logical);
+    pdf->logical = NULL;
+    pdf->logical_len = 0;
     free(pdf->data);
     pdf->data = NULL;
     pdf->len = 0;
     pdf->count = 0;
+}
+
+/* Copies one object payload, inflating a /Filter /FlateDecode stream in
+ * place when present (the stream payload is replaced by its decoded bytes;
+ * the surrounding dictionary and endstream stay). */
+static int io_pdf_decode_obj(const unsigned char *raw, size_t len, unsigned char **out,
+                             size_t *out_len) {
+    size_t sp, fl, lp, data_st, n = 0, tail, total, i;
+    unsigned char *dec = NULL;
+    size_t dec_len = 0;
+    *out = NULL;
+    *out_len = 0;
+    sp = io_mem_find(raw, len, "\nstream\n", 0);
+    if (sp != (size_t)-1) {
+        fl = io_mem_find(raw, sp, "/Filter /FlateDecode", 0);
+        lp = io_mem_find(raw, sp, "/Length ", 0);
+        if (fl != (size_t)-1 && lp != (size_t)-1) {
+            size_t p = lp + 8;
+            while (p < sp && raw[p] >= '0' && raw[p] <= '9') {
+                n = n * 10 + (size_t)(raw[p] - '0');
+                p++;
+            }
+            data_st = sp + 8;
+            if (n >= 6 && data_st + n <= len && raw[data_st] == 0x78 &&
+                yamd_inflate_raw(raw + data_st + 2, n - 2, &dec, &dec_len)) {
+                tail = len - (data_st + n);
+                total = data_st + dec_len + tail;
+                *out = (unsigned char *)malloc(total + 1);
+                if (*out) {
+                    memcpy(*out, raw, data_st);
+                    memcpy(*out + data_st, dec, dec_len);
+                    memcpy(*out + data_st + dec_len, raw + data_st + n, tail);
+                    (*out)[total] = '\0';
+                    *out_len = total;
+                }
+                free(dec);
+                return *out != NULL;
+            }
+            free(dec);
+        }
+    }
+    *out = (unsigned char *)malloc(len + 1);
+    if (!*out) return 0;
+    for (i = 0; i < len; i++) (*out)[i] = raw[i];
+    (*out)[len] = '\0';
+    *out_len = len;
+    return 1;
 }
 
 /* Parses the header, the classic xref table and the trailer offsets. */
@@ -416,26 +474,67 @@ static int io_pdf_load(io_pdf *pdf, const unsigned char *data, size_t len) {
     memcpy(pdf->data, data, len);
     pdf->data[len] = '\0';
     pdf->len = len;
+    {
+        size_t total = len;
+        for (i = 1; i <= pdf->count; i++) {
+            size_t start = (size_t)pdf->offsets[i], end;
+            char header[32];
+            int hn = snprintf(header, sizeof header, "%d 0 obj\n", i);
+            if (start + (size_t)hn > len) {
+                io_pdf_free(pdf);
+                return 0;
+            }
+            start += (size_t)hn;
+            end = i < pdf->count ? (size_t)pdf->offsets[i + 1] : (size_t)pdf->xref_off;
+            if (end > len) end = len;
+            if (end > start && end - start >= 8 &&
+                memcmp(pdf->data + end - 8, "\nendobj\n", 8) == 0)
+                end -= 8;
+            if (end < start ||
+                !io_pdf_decode_obj(pdf->data + start, end - start, &pdf->objs[i],
+                                   &pdf->obj_lens[i])) {
+                io_pdf_free(pdf);
+                return 0;
+            }
+            total = total - (end - start) + pdf->obj_lens[i];
+        }
+        pdf->logical = (unsigned char *)malloc(total + 1);
+        if (!pdf->logical) {
+            io_pdf_free(pdf);
+            return 0;
+        }
+        {
+            size_t at = 0, prev = 0;
+            for (i = 1; i <= pdf->count; i++) {
+                size_t start = (size_t)pdf->offsets[i], end;
+                char header[32];
+                int hn = snprintf(header, sizeof header, "%d 0 obj\n", i);
+                start += (size_t)hn;
+                end = i < pdf->count ? (size_t)pdf->offsets[i + 1] : (size_t)pdf->xref_off;
+                if (end > len) end = len;
+                if (end > start && end - start >= 8 &&
+                    memcmp(pdf->data + end - 8, "\nendobj\n", 8) == 0)
+                    end -= 8;
+                memcpy(pdf->logical + at, pdf->data + prev, start - prev);
+                at += start - prev;
+                memcpy(pdf->logical + at, pdf->objs[i], pdf->obj_lens[i]);
+                at += pdf->obj_lens[i];
+                prev = end;
+            }
+            memcpy(pdf->logical + at, pdf->data + prev, len - prev);
+            at += len - prev;
+            pdf->logical[at] = '\0';
+            pdf->logical_len = at;
+        }
+    }
     return 1;
 }
 
 /* Payload of object `id`: between "id 0 obj\n" and the next object's offset. */
 static const unsigned char *io_pdf_obj(const io_pdf *pdf, int id, size_t *out_len) {
-    size_t start, end;
-    char header[32];
-    int n;
-    if (id <= 0 || id > pdf->count) return NULL;
-    start = (size_t)pdf->offsets[id];
-    n = snprintf(header, sizeof header, "%d 0 obj\n", id);
-    if (start + (size_t)n > pdf->len) return NULL;
-    if (memcmp(pdf->data + start, header, (size_t)n) != 0) return NULL;
-    start += (size_t)n;
-    end = id < pdf->count ? (size_t)pdf->offsets[id + 1] : (size_t)pdf->xref_off;
-    if (end > pdf->len) end = pdf->len;
-    if (end > start && end - start >= 8 && memcmp(pdf->data + end - 8, "\nendobj\n", 8) == 0)
-        end -= 8;
-    if (out_len) *out_len = end - start;
-    return pdf->data + start;
+    if (id <= 0 || id > pdf->count || !pdf->objs[id]) return NULL;
+    if (out_len) *out_len = pdf->obj_lens[id];
+    return pdf->objs[id];
 }
 
 static char *io_pdf_obj_str(const io_pdf *pdf, int id) {
@@ -502,7 +601,7 @@ static int io_pdf_page_count(const io_pdf *pdf) {
 }
 
 static int io_pdf_has(const io_pdf *pdf, const char *needle) {
-    return io_mem_find(pdf->data, pdf->len, needle, 0) != (size_t)-1;
+    return io_mem_find(pdf->logical, pdf->logical_len, needle, 0) != (size_t)-1;
 }
 
 /* Minimum text-matrix y among normal text runs in the PDF, for page-bounds
@@ -512,15 +611,15 @@ static int io_pdf_min_text_y(const io_pdf *pdf, double *out_min) {
     int found = 0;
     double min_y = 1.0e30;
     if (!pdf || !out_min) return 0;
-    while (at + 8 <= pdf->len) {
-        size_t hit = io_mem_find(pdf->data, pdf->len, "1 0 0 1 ", at);
+    while (at + 8 <= pdf->logical_len) {
+        size_t hit = io_mem_find(pdf->logical, pdf->logical_len, "1 0 0 1 ", at);
         char buf[128];
         size_t n;
         double x = 0.0, y = 0.0;
         if (hit == (size_t)-1) break;
-        n = pdf->len - hit;
+        n = pdf->logical_len - hit;
         if (n > sizeof buf - 1) n = sizeof buf - 1;
-        memcpy(buf, pdf->data + hit, n);
+        memcpy(buf, pdf->logical + hit, n);
         buf[n] = '\0';
         if (sscanf(buf, "1 0 0 1 %lf %lf Tm", &x, &y) == 2) {
             if (y < min_y) min_y = y;
@@ -536,8 +635,8 @@ static int io_pdf_count(const io_pdf *pdf, const char *needle) {
     size_t at = 0, n = strlen(needle);
     int count = 0;
     if (!pdf || !needle || n == 0) return 0;
-    while (at + n <= pdf->len) {
-        size_t hit = io_mem_find(pdf->data, pdf->len, needle, at);
+    while (at + n <= pdf->logical_len) {
+        size_t hit = io_mem_find(pdf->logical, pdf->logical_len, needle, at);
         if (hit == (size_t)-1) break;
         count++;
         at = hit + n;
@@ -9447,6 +9546,280 @@ static void case_image_selection_export(void) {
 }
 
 
+
+/* TC-041: PDF page content streams above the compress threshold are written
+ * with /Filter /FlateDecode when that shrinks them; the test helper inflates
+ * them back so page text/operators stay inspectable and valid, and the raw
+ * stream no longer carries the plain text. */
+static void case_pdf_compression(void) {
+    char *md = NULL;
+    size_t md_len = 0, out_len = 0, cap = 64000;
+    int i, off = 0;
+    unsigned char *out = NULL;
+    char err[256], text[4096];
+    yamd_pdf_options po;
+    io_pdf pdf;
+
+    md = (char *)malloc(cap);
+    YAMD_CHECK(md != NULL);
+    if (!md) return;
+    off += snprintf(md + off, cap - (size_t)off, "# Compressed stream\n\n");
+    for (i = 0; i < 180; i++)
+        off += snprintf(md + off, cap - (size_t)off,
+                        "Compression line %03d: repeated text for the zlib stream check.\n\n", i);
+    md_len = (size_t)off;
+    yamd_pdf_options_init(&po);
+    po.title = "Compressed";
+    YAMD_CHECK_INT(yamd_export_pdf(md, md_len, &po, NULL, NULL, NULL, NULL, &out, &out_len, err,
+                                   sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL && out_len > 0);
+    if (out) {
+        YAMD_CHECK(memcmp(out, "%PDF-1.7", 8) == 0);
+        YAMD_CHECK(io_mem_find(out, out_len, "/Filter /FlateDecode", 0) != (size_t)-1);
+        YAMD_CHECK(io_mem_find(out, out_len, "Compression line 000", 0) == (size_t)-1);
+        YAMD_CHECK(io_mem_find(out, out_len, " Tj ET", 0) == (size_t)-1);
+        YAMD_CHECK(out_len < md_len * 12);
+        YAMD_CHECK_INT(io_pdf_load(&pdf, out, out_len), 1);
+        YAMD_CHECK_INT(io_pdf_has(&pdf, "Compression line 000"), 1);
+        YAMD_CHECK_INT(io_pdf_has(&pdf, "Compression line 179"), 1);
+        YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
+        YAMD_CHECK(strstr(text, "Compression line 000") != NULL);
+        YAMD_CHECK_INT(io_pdf_page_count(&pdf) > 1, 1);
+        io_pdf_free(&pdf);
+    }
+    free(out);
+    free(md);
+}
+
+/* TC-042: tall image export splits into vertical slices instead of failing;
+ * explicit max_height is validated, stacks of decoded slices equal the full
+ * render row for row, single images stay byte-identical, page paths are
+ * numbered, and the app writes <stem>-1.png/<stem>-2.png for a tall document. */
+static void case_image_slices(void) {
+    static const char k_doc[] =
+        "# Slice Test\n\n"
+        "Alpha line one.\nBeta line two.\nGamma line three.\n\n"
+        "Delta line four.\nEpsilon line five.\nZeta line six.\n\n"
+        "Eta line seven.\nTheta line eight.\nIota line nine.\n\n"
+        "Kappa line ten.\nLambda line eleven.\nMu line twelve.\n\n"
+        "Nu line thirteen.\nXi line fourteen.\nOmicron line fifteen.\n\n"
+        "Pi line sixteen.\nRho line seventeen.\nSigma line eighteen.\n\n"
+        "```\ncode line one\ncode line two\ncode line three\ncode line four\n"
+        "code line five\ncode line six\ncode line seven\ncode line eight\n```\n";
+    static const char k_small[] = "# Small\n\nHello world.\n";
+    yamd_image_export_options o;
+    yamd_image_page *pages = NULL;
+    int count = 0, slice, total_h = 0, i;
+    unsigned char *single = NULL, *base = NULL;
+    size_t single_len = 0, base_len = 0;
+    char err[256], pathbuf[256];
+    yamd_png_error perr = YAMD_PNG_OK;
+    yamd_image *full = NULL;
+
+    /* Invalid max height values are rejected. */
+    yamd_image_export_options_init(&o);
+    o.max_height = YAMD_IMAGE_EXPORT_MAX_HEIGHT_MIN - 1;
+    YAMD_CHECK_INT(yamd_export_image_pages(k_small, strlen(k_small), &o, NULL, NULL, NULL, NULL,
+                                           &pages, &count, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid image max height");
+    YAMD_CHECK(pages == NULL && count == 0);
+    o.max_height = YAMD_IMAGE_EXPORT_MAX_HEIGHT + 1;
+    YAMD_CHECK_INT(yamd_export_image_pages(k_small, strlen(k_small), &o, NULL, NULL, NULL, NULL,
+                                           &pages, &count, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid image max height");
+    YAMD_CHECK_INT(yamd_export_image_pages(k_small, strlen(k_small), NULL, NULL, NULL, NULL, NULL,
+                                           NULL, &count, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    /* A single-page export matches yamd_export_image byte for byte. */
+    yamd_image_export_options_init(&o);
+    YAMD_CHECK_INT(yamd_export_image_pages(k_small, strlen(k_small), &o, NULL, NULL, NULL, NULL,
+                                           &pages, &count, err, sizeof err),
+                   1);
+    YAMD_CHECK(pages != NULL && count == 1);
+    YAMD_CHECK_INT(yamd_export_image(k_small, strlen(k_small), &o, NULL, NULL, NULL, NULL, &single,
+                                     &single_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(pages && single && pages[0].len == single_len &&
+               memcmp(pages[0].data, single, single_len) == 0);
+    YAMD_CHECK_INT(yamd_image_page_path("out.png", 0, 1, pathbuf, sizeof pathbuf), 1);
+    YAMD_CHECK_STR(pathbuf, "out.png");
+    YAMD_CHECK_INT(yamd_image_page_path("out.png", 0, 2, pathbuf, sizeof pathbuf), 1);
+    YAMD_CHECK_STR(pathbuf, "out-1.png");
+    YAMD_CHECK_INT(yamd_image_page_path("out.png", 1, 2, pathbuf, sizeof pathbuf), 1);
+    YAMD_CHECK_STR(pathbuf, "out-2.png");
+    YAMD_CHECK_INT(yamd_image_page_path("C://docs//note", 2, 3, pathbuf, sizeof pathbuf), 1);
+    YAMD_CHECK_STR(pathbuf, "C://docs//note-3");
+    YAMD_CHECK_INT(yamd_image_page_path("a.b/c.d", 0, 2, pathbuf, sizeof pathbuf), 1);
+    YAMD_CHECK_STR(pathbuf, "a.b/c-1.d");
+    YAMD_CHECK_INT(yamd_image_page_path("out.png", 2, 2, pathbuf, sizeof pathbuf), 0);
+    YAMD_CHECK_INT(yamd_image_page_path("out.png", 0, 2, pathbuf, 4), 0);
+    yamd_image_pages_free(pages, count);
+    pages = NULL;
+    free(single);
+    single = NULL;
+
+    /* Full render gives the reference height and pixels. */
+    yamd_image_export_options_init(&o);
+    o.width = 320;
+    o.font_size = 14;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &o, NULL, NULL, NULL, NULL, &base,
+                                     &base_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(base != NULL);
+    if (!base) return;
+    full = yamd_png_decode(base, base_len, &perr);
+    YAMD_CHECK(full != NULL);
+    if (full) {
+        total_h = (int)full->height;
+        YAMD_CHECK_INT((int)full->width, 320);
+    }
+    slice = total_h / 2;
+    if (slice < YAMD_IMAGE_EXPORT_MAX_HEIGHT_MIN) slice = YAMD_IMAGE_EXPORT_MAX_HEIGHT_MIN;
+    if (slice > 160) slice = 160;
+    YAMD_CHECK(total_h > slice);
+    o.max_height = slice;
+    YAMD_CHECK_INT(yamd_export_image_pages(k_doc, strlen(k_doc), &o, NULL, NULL, NULL, NULL,
+                                           &pages, &count, err, sizeof err),
+                   1);
+    YAMD_CHECK(pages != NULL && count == (total_h + slice - 1) / slice && count >= 2);
+    if (pages && full && count >= 2) {
+        int yoff = 0;
+        for (i = 0; i < count; i++) {
+            yamd_image *img = yamd_png_decode(pages[i].data, pages[i].len, &perr);
+            int expect_h = (i == count - 1) ? total_h - i * slice : slice;
+            YAMD_CHECK(img != NULL);
+            if (!img) continue;
+            YAMD_CHECK_INT((int)img->width, 320);
+            YAMD_CHECK_INT((int)img->height, expect_h);
+            YAMD_CHECK(yoff + (int)img->height <= total_h);
+            if (yoff + (int)img->height <= total_h) {
+                int r, same = 1;
+                for (r = 0; r < (int)img->height; r++) {
+                    if (memcmp(img->pixels + (size_t)r * 320u * 4u,
+                               full->pixels + (size_t)(yoff + r) * 320u * 4u, 320u * 4u) != 0) {
+                        same = 0;
+                        break;
+                    }
+                }
+                YAMD_CHECK(same);
+            }
+            yoff += (int)img->height;
+            yamd_image_free(img);
+        }
+        YAMD_CHECK_INT(yoff, total_h);
+    }
+    yamd_image_pages_free(pages, count);
+    pages = NULL;
+
+    /* Single-buffer entry refuses a multi-slice result. */
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &o, NULL, NULL, NULL, NULL, &single,
+                                     &single_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "image is too tall");
+    YAMD_CHECK(single == NULL);
+
+    /* JPEG slices share the same partition and encode each slice. */
+    o.format = YAMD_IMAGE_FORMAT_JPEG;
+    YAMD_CHECK_INT(yamd_export_image_pages(k_doc, strlen(k_doc), &o, NULL, NULL, NULL, NULL,
+                                           &pages, &count, err, sizeof err),
+                   1);
+    YAMD_CHECK(pages != NULL && count == (total_h + slice - 1) / slice && count >= 2);
+    if (pages) {
+        for (i = 0; i < count; i++) {
+            YAMD_CHECK(pages[i].len > 100 && pages[i].data[0] == 0xFF &&
+                       pages[i].data[1] == 0xD8 && pages[i].data[2] == 0xFF);
+        }
+    }
+    yamd_image_pages_free(pages, count);
+    pages = NULL;
+    free(base);
+    base = NULL;
+    if (full) yamd_image_free(full);
+    full = NULL;
+
+    /* App integration: a code block tall enough to exceed the default 16384
+     * height renders two numbered PNG files and reports the extra slice. */
+    {
+        char dir[1024], cfg[1100], note[1200], out1[1300], out2[1300], out3[1300];
+        yamd_app app;
+        yamd_ui *ui;
+        FILE *f;
+        char *disk;
+        size_t disk_len = 0;
+        yamd_image *img;
+
+        YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+        snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+        snprintf(note, sizeof note, "%s/tall.md", dir);
+        snprintf(out1, sizeof out1, "%s/tall-1.png", dir);
+        snprintf(out2, sizeof out2, "%s/tall-2.png", dir);
+        snprintf(out3, sizeof out3, "%s/tall-3.png", dir);
+        YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+        f = fopen(note, "wb");
+        YAMD_CHECK(f != NULL);
+        if (f) {
+            fputs("```\n", f);
+            for (i = 0; i < 900; i++) fprintf(f, "line %03d\n", i);
+            fputs("```\n", f);
+            fclose(f);
+        }
+        ui = yamd_ui_create(1000, 860, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (!ui) {
+            yamd_test_temp_cleanup(dir);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_export_click(&app, ui, "Image"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_export_click(&app, ui, "Export"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_picker_save_title(&app, ui, "Export Image", "tall.png"));
+        YAMD_CHECK_STR(app.message, "Exported tall-1.png (+1 more)");
+        YAMD_CHECK(io_file_exists(out1));
+        YAMD_CHECK(io_file_exists(out2));
+        YAMD_CHECK_FALSE(io_file_exists(out3));
+        {
+            char base_path[1300];
+            snprintf(base_path, sizeof base_path, "%s/tall.png", dir);
+            YAMD_CHECK_FALSE(io_file_exists(base_path));
+        }
+        disk = io_read_bytes(out1, &disk_len);
+        img = disk ? yamd_png_decode((const unsigned char *)disk, disk_len, &perr) : NULL;
+        YAMD_CHECK(img != NULL);
+        if (img) {
+            YAMD_CHECK_INT((int)img->width, 640);
+            YAMD_CHECK_INT((int)img->height, YAMD_IMAGE_EXPORT_MAX_HEIGHT);
+            yamd_image_free(img);
+        }
+        free(disk);
+        disk = io_read_bytes(out2, &disk_len);
+        img = disk ? yamd_png_decode((const unsigned char *)disk, disk_len, &perr) : NULL;
+        YAMD_CHECK(img != NULL);
+        if (img) {
+            YAMD_CHECK_INT((int)img->width, 640);
+            YAMD_CHECK((int)img->height > 0 && (int)img->height < YAMD_IMAGE_EXPORT_MAX_HEIGHT);
+            yamd_image_free(img);
+        }
+        free(disk);
+        app.doc.modified = 0;
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(dir);
+    }
+}
+
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -9517,7 +9890,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-039", "Textile 导入：带属性标题、行内强调/cite/上下标/代码/链接图片、脚注引用与定义、嵌套列表、表头表格、bc/bq/notextile 与分隔线", 1,
       case_import_textile },
     { "TC-IO-040", "图片导出选区范围：应用选区非空时后台导出仅渲染选区行范围（宽度保持、高度小于整篇），整篇导出仍可用", 4,
-      case_image_selection_export }
+      case_image_selection_export },
+    { "TC-IO-041", "PDF 内容流压缩：大页面内容流 FlateDecode 压缩、测试助手解压仍可检索文本与操作符、原始流不含明文、显著减小输出", 1,
+      case_pdf_compression },
+    { "TC-IO-042", "图片分片导出：max_height 校验、单页与单图逐字节一致、多片逐行拼回整图相等（PNG/JPEG）、页路径编号、应用长文档写 tall-1/tall-2 并报数量", 4,
+      case_image_slices }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

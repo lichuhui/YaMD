@@ -26,6 +26,9 @@ struct yamd_image_cache;
 #define YAMD_IMAGE_EXPORT_QUALITY_MIN 1
 #define YAMD_IMAGE_EXPORT_QUALITY_MAX 100
 #define YAMD_IMAGE_EXPORT_MAX_HEIGHT 16384
+/* Smallest explicit slice height accepted in options.max_height (below that
+ * a glyph line cannot be meaningfully split; 0 keeps the default cap). */
+#define YAMD_IMAGE_EXPORT_MAX_HEIGHT_MIN 64
 /* Left/right margin in pixels, the same 24-point margin the reading view
  * uses, so an export at the view's width and height paints the same pixels. */
 #define YAMD_IMAGE_EXPORT_PADDING 24
@@ -53,7 +56,20 @@ typedef struct yamd_image_export_options {
      * the end or an empty/reversed range fail with "invalid image range". */
     size_t range_start;
     size_t range_end;
+    /* Maximum height in pixels of one output image, or 0 for the default
+     * YAMD_IMAGE_EXPORT_MAX_HEIGHT. A taller document is split into vertical
+     * slices of at most this many pixels (each slice painted from the same
+     * layout, pixel rows top to bottom) instead of failing "image is too
+     * tall". Valid values are 0 or MIN..MAX; anything else fails
+     * "invalid image max height". */
+    int max_height;
 } yamd_image_export_options;
+
+/* One encoded image of a possibly multi-slice export. `data` is malloc'd. */
+typedef struct yamd_image_page {
+    unsigned char *data;
+    size_t len;
+} yamd_image_page;
 
 /* Width 640, font size 16, quality 90, PNG, light theme, no strict mode, no
  * theme folder. */
@@ -76,6 +92,28 @@ int yamd_export_image(const char *markdown, size_t len,
                       const struct yamd_font_chain *fonts, struct yamd_image_cache *images,
                       int (*cancelled)(void *user), void *cancel_user, unsigned char **out,
                       size_t *out_len, char *err, size_t err_cap);
+
+/* Renders `markdown` into one or more images, splitting the height into
+ * slices of at most options.max_height pixels (or the default cap). On
+ * success writes a malloc'd array of pages to `*pages` and its length to
+ * `*page_count` (>= 1); free with yamd_image_pages_free. Because every slice
+ * is painted from the same layout, stacking the decoded slices top to bottom
+ * reproduces a single full-height render row for row. Returns 1 on success,
+ * 0 on failure with a message in `err`. */
+int yamd_export_image_pages(const char *markdown, size_t len,
+                            const yamd_image_export_options *options,
+                            const struct yamd_font_chain *fonts,
+                            struct yamd_image_cache *images,
+                            int (*cancelled)(void *user), void *cancel_user,
+                            yamd_image_page **pages, int *page_count, char *err,
+                            size_t err_cap);
+void yamd_image_pages_free(yamd_image_page *pages, int page_count);
+
+/* Builds the output path for slice `index` (0-based) of `count` images whose
+ * picker target is `path`: a single slice writes exactly `path`; multiple
+ * slices insert "-<index+1>" before the last extension of the file name
+ * (out.png -> out-1.png, out -> out-1). Returns 1 when it fits in `out`. */
+int yamd_image_page_path(const char *path, int index, int count, char *out, size_t cap);
 
 /* Renders and writes `path` through the file service's temporary-file + atomic
  * replace path (NFR-STAB-013), polling `cancelled` before writing and before

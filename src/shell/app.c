@@ -2615,9 +2615,8 @@ static void app_export_work(void *user) {
     if (job->opts.format == YAMD_EXPORT_IMAGE) {
         yamd_image_export_options io;
         yamd_image_cache *cache = NULL;
-        unsigned char *img = NULL;
-        size_t img_len = 0;
-        int ok;
+        yamd_image_page *pages = NULL;
+        int page_count = 0, ok, pi, written = 0;
         yamd_image_export_options_init(&io);
         io.width = job->opts.image_width;
         io.font_size = job->opts.image_font_size;
@@ -2636,12 +2635,12 @@ static void app_export_work(void *user) {
             yamd_image_cache_set_remote(cache, job->remote_images);
         }
         app_export_progress_set(job, 20);
-        ok = yamd_export_image(job->text ? job->text : "", job->text_len, &io, job->font_chain,
-                               cache, app_export_cancel_check, job, &img, &img_len, err,
-                               sizeof err);
+        ok = yamd_export_image_pages(job->text ? job->text : "", job->text_len, &io,
+                                     job->font_chain, cache, app_export_cancel_check, job,
+                                     &pages, &page_count, err, sizeof err);
         yamd_image_cache_free(cache);
         if (!ok) {
-            free(img);
+            yamd_image_pages_free(pages, page_count);
             if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
                 job->cancelled = 1;
             } else {
@@ -2653,16 +2652,34 @@ static void app_export_work(void *user) {
         }
         app_export_progress_set(job, 60);
         if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
-            free(img);
+            yamd_image_pages_free(pages, page_count);
             job->cancelled = 1;
             app_export_progress_set(job, 100);
             return;
         }
         app_export_progress_set(job, 70);
-        if (!yamd_export_write_file((const char *)img, img_len, job->path,
-                                    app_export_cancel_check, job, err, sizeof err)) {
-            free(img);
-            if (app_export_cancel_check(job)) {
+        for (pi = 0; pi < page_count; pi++) {
+            char dest[1400];
+            if (!yamd_image_page_path(job->path, pi, page_count, dest, sizeof dest)) {
+                snprintf(err, sizeof err, "export path is too long");
+                ok = 0;
+                break;
+            }
+            if (!yamd_export_write_file((const char *)pages[pi].data, pages[pi].len, dest,
+                                        app_export_cancel_check, job, err, sizeof err)) {
+                ok = 0;
+                break;
+            }
+            written++;
+        }
+        if (!ok) {
+            int k;
+            for (k = 0; k < written; k++) {
+                char dp[1400];
+                if (yamd_image_page_path(job->path, k, page_count, dp, sizeof dp)) remove(dp);
+            }
+            yamd_image_pages_free(pages, page_count);
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
@@ -2671,7 +2688,14 @@ static void app_export_work(void *user) {
             app_export_progress_set(job, 100);
             return;
         }
-        free(img);
+        if (page_count > 1) {
+            char first[1400];
+            if (yamd_image_page_path(job->path, 0, page_count, first, sizeof first)) {
+                const char *b = yamd_file_base_name(first);
+                snprintf(job->name, sizeof job->name, "%s (+%d more)", b, page_count - 1);
+            }
+        }
+        yamd_image_pages_free(pages, page_count);
         job->ok = 1;
         app_export_progress_set(job, 100);
         return;

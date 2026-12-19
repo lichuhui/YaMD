@@ -5,6 +5,7 @@
 #include "core/layout.h"
 #include "core/md.h"
 #include "core/theme.h"
+#include "core/zlib.h"
 #include "core/utf8.h"
 #include "service/image.h"
 #include "service/io.h"
@@ -15,6 +16,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Page content streams at or above this size are zlib/FlateDecode compressed
+ * when that actually shrinks them; tiny streams keep their raw bytes. */
+#define PDF_CONTENT_COMPRESS_MIN 256u
+#define PDF_CONTENT_COMPRESS_EFFORT 2
 
 /* --------------------------------------------------------------------------
  * Small helpers
@@ -2455,12 +2461,39 @@ static int pdf_write_document(pdf_ctx *ctx) {
         goto fail;
     if (!pdf_set_buf(&ctx->doc, ctx->obj_pages, &b)) goto fail;
 
-    /* Page objects and their content streams. */
+    /* Page objects and their content streams. Content streams dominate the
+     * file and are mostly repetitive operators, so large ones go through
+     * zlib/FlateDecode; small streams stay raw (compression would cost more
+     * than it saves). */
     for (i = 0; i < ctx->page_count; i++) {
         pdf_page *pg = &ctx->pages[i];
-        if (!pdf_write_stream(&ctx->doc, pg->obj_content, pg->content.data, pg->content.len,
-                              NULL))
+        const void *stream = pg->content.data;
+        size_t stream_len = pg->content.len;
+        const char *filter = NULL;
+        unsigned char *packed = NULL;
+        size_t packed_len = 0;
+        if (pdf_is_cancelled(ctx)) {
+            free(packed);
+            if (ctx->err && ctx->err_cap) pdf_error(ctx->err, ctx->err_cap, "cancelled");
             return 0;
+        }
+        if (stream_len >= PDF_CONTENT_COMPRESS_MIN &&
+            yamd_zlib_compress((const unsigned char *)pg->content.data, stream_len,
+                               PDF_CONTENT_COMPRESS_EFFORT, &packed, &packed_len) == 0) {
+            if (packed_len + 16 < stream_len) {
+                stream = packed;
+                stream_len = packed_len;
+                filter = " /Filter /FlateDecode";
+            } else {
+                free(packed);
+                packed = NULL;
+            }
+        }
+        if (!pdf_write_stream(&ctx->doc, pg->obj_content, stream, stream_len, filter)) {
+            free(packed);
+            return 0;
+        }
+        free(packed);
         yamd_md_buf_init(&b);
         if (!pdf_printf(&b,
                         "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] "

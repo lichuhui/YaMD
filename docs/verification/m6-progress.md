@@ -1974,3 +1974,49 @@
 - **PDF 优化**：PDF 内容流未压缩（D-L 输出约 99 MB），字体/页共享结构未进一步压缩；定点格式化对负零/平局舍入与 printf 的边界差异未单独建用例（当前只用非负坐标/颜色/字号）；字形缓存为 1024 项直接映射，冲突只影响速度不影响正确性。
 - **性能门禁**：TC-014 的绝对阈值依赖本机与系统字体，CI 共享机通过 `YAMD_TEST_TIMING=0`/消毒器关闭计时判定；导出仍为整篇一次性后台任务（取消在阶段间轮询），未实现按块流式导出；AC-M9-3 各格式人工在参考软件中打开抽检仍未由自动化覆盖。
 - **M9 剩余**：FR-IO-010 自定义导出菜单（矩阵归 M10，尚未做）；既有 PDF 切片硬切/字体映射、图片 WebP/AVIF、HTML SVG 字体/MathML、M10/M8 待办未变。
+
+## 第一百三十三轮：PDF 内容流压缩与长图分片导出（TC-IO-041/042）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/zlib.h/.c`（新增） | 共享 zlib（RFC 1950/1951）写入器 `yamd_zlib_compress(raw, len, effort, &out, &out_len)`：effort 0 写 stored 块，1..100 写单 fixed-Huffman 块 + 贪心 LZ77（哈希链长 `16 + effort`），带 Adler-32；从 `core/png.c` 抽出，PNG 编码与 PDF 内容流共用。 |
+| `core/png.c`（重构） | `yamd_png_encode` 改调 `yamd_zlib_compress`（quality > 50 用 `effort = quality`，否则 0），删除本地重复的 zlib/deflate 代码与不再使用的 `png_out_u8`；PNG 字节输出与旧实现一致。 |
+| `service/pdf.c` | 页内容流长度 ≥ `PDF_CONTENT_COMPRESS_MIN`（256 字节）且 `packed_len + 16 < raw_len` 时以 `effort = 2` 压缩并写 `/Filter /FlateDecode`；压缩未显著变小或失败则保留原文；写页前轮询取消并置 `cancelled`。 |
+| `tests/suite_io.c`（PDF 助手） | `io_pdf_load` 把每个 `/Filter /FlateDecode` 对象流解压回逐对象负载，并构造 `logical` 逻辑文档（保留头部、对象字典、`endobj`、xref/trailer/EOF）；`io_pdf_obj/page_content/page_text/has/count/min_text_y/find_obj` 透明读取解压后的操作符与文本。 |
+| `service/image_export.h/.c` | 选项新增 `max_height`（0 为默认 16384；有效值 64..16384，否则 `invalid image max height`）；新增 `yamd_image_page`、`yamd_export_image_pages`（按像素行分片：每片独立画布、`origin_y = 片顶`、多片时 `viewport = 片高`，PNG/JPEG 逐片编码，可取消并清理）、`yamd_image_pages_free`、`yamd_image_page_path`（单片写原路径；多片 `<stem>-<index+1><ext>`，保留目录与最后一个扩展名）；`yamd_export_image` 调分片接口，多片时仍报 `image is too tall`，单片输出逐字节不变；`yamd_export_image_file` 保持单图语义。 |
+| `shell/app.c` | 图片导出 worker 改用 `yamd_export_image_pages`，逐片 `yamd_export_write_file` 原子写盘；单片消息不变，多片把 `job->name` 记为 `<首片名> (+N more)`；写入失败/取消删除本次已写分片；其余格式分支不变。 |
+| `tests/suite_io.c` | 新增 **TC-IO-041（14 断言）**：大页内容流含 `/Filter /FlateDecode`、原始 PDF 不再含明文文本与 ` Tj ET`、输出显著小于输入上界、测试助手解压后可检索首尾行且文本反解正确；**TC-IO-042（80 断言）**：`max_height` 非法值/空输出拒绝、单片与 `yamd_export_image` 逐字节相同、页路径命名与容量、多片（PNG）逐行拼回与整图逐字节相同（含跨片行/代码块背景）、单片接口对多片报 `image is too tall`、JPEG 分片魔数校验、应用导出 900 行代码块生成 `tall-1.png`（高 16384）/`tall-2.png`（更矮）且不写 `tall.png`、消息 `Exported tall-1.png (+1 more)`。 |
+| `tools/mutate/mutate111.py`（新增） | **39 条变异**：zlib 头/块类型/字面量/长度/距离/Adler/effort 分发 13、PNG 质量分派 1、PDF 阈值/过滤器/压缩采用/指针/长度/写出 6、图片分片校验/页数/顶端/高度/编码/单图包装/输出重置/路径 12、应用 worker 分片写出/循环/命名/数据/消息 7；全部由 TC-IO-007/041/042 捕获（39/39，0 green，0 构建失败）。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-041（新增） | 14 | PDF 内容流 FlateDecode 压缩、原始流无明文、解压后文本可反解、显著减小输出。 |
+| TC-IO-042（新增） | 80 | 图片分片导出：选项校验、单页逐字节一致、多片逐行拼回整图相等（PNG/JPEG）、页路径命名、应用长文档多文件写出与消息。 |
+
+### 实测（MSVC，`yamd_export_bench`，默认选项，SimHei）
+
+| 指标 | 修改前 | 修改后 |
+|---|---|---|
+| D-M PDF 输出 | 18,692,260 B | 11,340,093 B（约 −39.3%） |
+| D-L PDF 输出 | 99,212,123 B | 25,713,566 B（约 −74.1%） |
+| D-M PDF 中位耗时 | 565 ms | 680–810 ms（effort 2，单次测得） |
+| D-L PDF 中位耗时 | 5.67 s | 7.44 s（effort 2，单次测得） |
+
+- 压缩降低文件体积但增加编码时间（D-L 增加约 1.7 s）；在宿主机繁忙时全部格式都会按比例变慢（复测一轮 D-L 所有格式约为空闲时的 1.8–2.3 倍，TC-IO-014 计时判定依赖主机负载，`YAMD_TEST_TIMING=0` 或消毒器下仍关闭阈值比较并保留结构与输出签名校验）。
+- 复现：`yamd_dataset --kind D-M --seed 1 --out dm.md`（或 `D-L`），`yamd_export_bench dm.md 3 C:/Windows/Fonts/simhei.ttf 262089 264192`；`yamd_tests --filter TC-IO-014`。
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **329 例 / 26196 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 全量 **329 例 / 26196 断言** 0 失败；ASan 全量 **329 例 / 26196 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate111.py` **39/39 捕获**（0 green、0 构建失败）；首轮 `img_origin_y` 为绿，原因是 TC-IO-042 只用段落且 `fonts = NULL`，没有绘制任何前景填充，分片偏移不可观测；在 fixture 中加入围栏代码块（主题代码背景填充）后，跨片渲染位置变化可由逐行拼回比较捕获。
+
+### 已知限制
+
+- **PDF 压缩**：只实现 fixed-Huffman + 贪心 LZ77（无动态 Huffman/最优解析/预置字典），effort 2 换取速度；小于 256 字节或未明显变小的内容流保持原文；D-L PDF 仍约 25.7 MB（页文本为十六进制字形编号，未做流级对象去重或图像重压缩）；压缩增加约 1.7 s/D-L。
+- **图片分片**：按像素行切分，可把一行文字或代码行切到相邻两张图的两半，不按块边界避让；分片文件彼此独立、无拼接元数据或 HTML 容器；应用对话框未暴露自定义 `max_height`（固定 16384），多文件命名固定 `<stem>-N<ext>`；应用侧测试只覆盖 PNG，JPEG 分片只校验魔数未解码像素。
+- **既有与剩余**：选区/可见范围导出仍按整行扩张而非像素级裁剪，且无独立“仅导出当前可见范围”菜单项；AC-M9-3 参考软件人工抽检仍未自动化；FR-IO-010 自定义导出菜单归 M10 尚未做；既有 PDF 切片硬切/字体映射、图片 WebP/AVIF、HTML SVG 字体/MathML、M10/M8 待办未变。

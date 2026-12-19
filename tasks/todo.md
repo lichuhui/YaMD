@@ -3371,3 +3371,20 @@ sanitizer + 两个 bench 任务）：
 - **NFR-PERF-039 的边界**：整篇 D-M/D-L 图片超过单图 16384px 上限，按规范“D-L 仅选区/可见范围”实现选区范围切片（按行扩张）并由应用导出任务捕获文档选区；整篇图片仍报 `image is too tall`，在已知限制中明说。
 - **绿变异要区分“测试不测”与“变异无效”**：PDF 无配对 `Q`、粗体 `Tr 0`、小 fixture 用不到的字形高位、有字体链时的 mono 缓存键、字形缓存使 `pdf_font_note` 重复登记路径不可达、advance 只影响未断言的坐标、跨页填充未触发——删除/改为影响输出的变异，保留 21 条全部红。
 - **测试目标归属**：图片范围语义放在快速的 TC-IO-040，不放进 10 MB 实测的 TC-IO-014，否则每条变异都要跑 ~30 s；TC-IO-014 在无计时判定时也只跑 1 次以保证 ASan/全量时长。
+
+## 第一百三十三轮：PDF 内容流压缩与长图分片导出（TC-IO-041/042）
+
+- [x] 1. 抽出共享 `core/zlib`（`yamd_zlib_compress`：stored 或 fixed-Huffman+贪心 LZ77、Adler-32），`core/png` 改用共享实现并保持输出一致。
+- [x] 2. PDF 页内容流 ≥256 字节且压缩后显著变小时写 `/Filter /FlateDecode`（effort 2），压缩前后轮询取消；测试 PDF 助手透明解压对象流与逻辑文档。
+- [x] 3. 图片导出新增 `max_height`（0/64..16384）、`yamd_export_image_pages`（origin_y=片顶、逐片 PNG/JPEG）、`yamd_image_page_path`；`yamd_export_image` 保持单图语义与 `image is too tall`。
+- [x] 4. 应用图片导出 worker 改用分片接口逐片原子写盘，多片消息 `(+N more)`，失败/取消清理已写分片。
+- [x] 5. 测试：新增 TC-IO-041（14）/TC-IO-042（80），全量 329 例 / 26196 断言；`mutate111.py` 39/39。
+- [x] 6. 验证 MSVC/Clang/ASan 全量通过；基准复测并更新 README、m6-progress、todo、lessons、记忆后提交。
+
+### 回顾（第一百三十三轮）
+
+- **测试没有区分力时先补 fixture**：首轮 `img_origin_y` 变异为绿，因为 TC-IO-042 的无字体文档只有段落、没有任何前景填充，分片偏移不影响背景；加围栏代码块（代码背景填色）后跨片位置错误会被逐行拼回比较捕获。
+- **压缩要同时照顾体积与耗时**：原 D-L PDF 内容流约 99 MB 且未压缩；共享 zlib fixed-Huffman + LZ77 将 D-L PDF 降到 25.7 MB，但 effort 6→2 才把 D-L 耗时从约 7.7 s 压到约 7.4 s（空闲机）；宿主机繁忙时全部格式按比例变慢，计时门禁仍受负载影响。
+- **测试助手透明解压比逐用例改写更稳**：在 `io_pdf_load` 一次性把 FlateDecode 对象流解压回逻辑负载与逻辑文档，既保留所有既有 PDF 断言，又能直接检验压缩后的字节可被真实 zlib 解码器还原出文本。
+- **Clang 警告来自清理后的死代码**：抽出 zlib 后 `png_out_u8` 只被搬走的函数使用，MSVC 不报、Clang `-Werror` 报未使用静态函数，删除即可。
+- **解压测试 helpers 的对象模型要完整**：仅拼接对象负载会漏掉 `%PDF`/`%%EOF`/trailer 等整文件断言，改为把解压后的对象负载原位嵌回原文（含头部、对象字典、endobj/xref/trailer）才保持既有 160 断言全过。
