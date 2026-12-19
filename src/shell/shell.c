@@ -3658,10 +3658,66 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->export_picker_open;
 }
 
+/* Sizes and gaps of the table hover controls (FR-TBL-003/004): the row head
+ * is a vertical add/delete pair in the left gutter, the column head a
+ * horizontal pair at the column's head, and the toolbar a single row above
+ * (or below) the table. Each is a small floating card: surface fill, hairline
+ * border, rounded corners and a soft shadow, holding ghost buttons so only
+ * the icons and labels carry colour. */
+#define TABLE_HEAD_BTN 20.0    /* square add/delete button, logical points */
+#define TABLE_HEAD_PAD 1.0
+#define TABLE_HEAD_GAP 2.0
+#define TABLE_HEAD_OFFSET 2.0  /* card edge to the table edge */
+#define TABLE_HEAD_SHORT (TABLE_HEAD_BTN + 2.0 * TABLE_HEAD_PAD)
+#define TABLE_HEAD_LONG (2.0 * TABLE_HEAD_BTN + TABLE_HEAD_GAP + 2.0 * TABLE_HEAD_PAD)
+#define TABLE_TOOLBAR_H 30.0
+#define TABLE_TOOLBAR_W 640.0  /* fits the eight labelled actions and separators */
+#define TABLE_TOOLBAR_BTN_H 24.0
+#define TABLE_TOOLBAR_OFFSET 4.0
+#define TABLE_HOVER_BRIDGE 8.0 /* keeps the controls while crossing the gaps */
+
+/* The bounding box of the hovered table and its visible controls. Any pointer
+ * moving from the table onto a control travels only through this rectangle,
+ * so the controls stay put across the gaps between the table and the cards
+ * (and across the cards' inner padding) instead of vanishing before the
+ * pointer arrives. Moving away from the table leaves the box and hides them
+ * at once. */
+static int table_hover_bridge(const yamd_shell *shell, double mx, double my) {
+    double x0 = shell->table_hover_x, y0 = shell->table_hover_y;
+    double x1 = x0 + shell->table_hover_w, y1 = y0 + shell->table_hover_h;
+    if (shell->table_toolbar_shown) {
+        if (shell->table_toolbar_x < x0) x0 = shell->table_toolbar_x;
+        if (shell->table_toolbar_y < y0) y0 = shell->table_toolbar_y;
+        if (shell->table_toolbar_x + shell->table_toolbar_w > x1)
+            x1 = shell->table_toolbar_x + shell->table_toolbar_w;
+        if (shell->table_toolbar_y + shell->table_toolbar_h > y1)
+            y1 = shell->table_toolbar_y + shell->table_toolbar_h;
+    }
+    if (shell->table_row_head_shown) {
+        if (shell->table_row_head_x < x0) x0 = shell->table_row_head_x;
+        if (shell->table_row_head_y < y0) y0 = shell->table_row_head_y;
+        if (shell->table_row_head_x + shell->table_row_head_w > x1)
+            x1 = shell->table_row_head_x + shell->table_row_head_w;
+        if (shell->table_row_head_y + shell->table_row_head_h > y1)
+            y1 = shell->table_row_head_y + shell->table_row_head_h;
+    }
+    if (shell->table_column_head_shown) {
+        if (shell->table_column_head_x < x0) x0 = shell->table_column_head_x;
+        if (shell->table_column_head_y < y0) y0 = shell->table_column_head_y;
+        if (shell->table_column_head_x + shell->table_column_head_w > x1)
+            x1 = shell->table_column_head_x + shell->table_column_head_w;
+        if (shell->table_column_head_y + shell->table_column_head_h > y1)
+            y1 = shell->table_column_head_y + shell->table_column_head_h;
+    }
+    return mx >= x0 - TABLE_HOVER_BRIDGE && mx <= x1 + TABLE_HOVER_BRIDGE &&
+           my >= y0 - TABLE_HOVER_BRIDGE && my <= y1 + TABLE_HOVER_BRIDGE;
+}
+
 /* Finds the rendered table under the pointer and remembers the table, the
- * data row and the column under it (FR-TBL-003/006). While the pointer sits on
- * last frame's toolbar the remembered table stays put so its buttons still
- * know their target cell. */
+ * data row and the column under it (FR-TBL-003/006). While the pointer is on
+ * or on its way from the table to the toolbar / row and column head cards
+ * (the bridge box above) the remembered table stays put so their buttons
+ * still know their target cell. */
 static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *ctx) {
     cui_vec2 mp = cui_mouse_pos(ctx);
     double lx, ly, doc_y, left, top, w, h;
@@ -3672,40 +3728,35 @@ static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *
         shell->table_hover_valid = 0;
         return;
     }
-    if (shell->table_hover_valid &&
-        ((shell->table_toolbar_shown && (double)mp.x >= shell->table_toolbar_x &&
-          (double)mp.x <= shell->table_toolbar_x + shell->table_toolbar_w &&
-          (double)mp.y >= shell->table_toolbar_y &&
-          (double)mp.y <= shell->table_toolbar_y + shell->table_toolbar_h) ||
-         (shell->table_row_head_shown && (double)mp.x >= shell->table_row_head_x &&
-          (double)mp.x <= shell->table_row_head_x + shell->table_row_head_w &&
-          (double)mp.y >= shell->table_row_head_y &&
-          (double)mp.y <= shell->table_row_head_y + shell->table_row_head_h) ||
-         (shell->table_column_head_shown && (double)mp.x >= shell->table_column_head_x &&
-          (double)mp.x <= shell->table_column_head_x + shell->table_column_head_w &&
-          (double)mp.y >= shell->table_column_head_y &&
-          (double)mp.y <= shell->table_column_head_y + shell->table_column_head_h)))
+    /* A cell under the pointer always wins, so moving across the table keeps
+     * updating the target row and column. Only when the pointer is off the
+     * cells does the bridge box keep the last target while it travels over to
+     * the controls. */
+    if (shell->canvas_w > 0.0f && shell->canvas_h > 0.0f) {
+        lx = (double)mp.x - (double)shell->canvas_x;
+        ly = (double)mp.y - (double)shell->canvas_y;
+        if (lx >= 0.0 && ly >= 0.0 && lx <= (double)shell->canvas_w &&
+            ly <= (double)shell->canvas_h) {
+            doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
+            if (yamd_doc_view_table_hit(&shell->view, lx, doc_y, &bi, &row, &col, &left, &top,
+                                         &w, &h) &&
+                yamd_doc_view_block_range(&shell->view, bi, &bs, &be) == 0) {
+                shell->table_hover_valid = 1;
+                shell->table_hover_block = bi;
+                shell->table_hover_start = bs;
+                shell->table_hover_row = row;
+                shell->table_hover_col = col;
+                shell->table_hover_x = (double)shell->canvas_x + left;
+                shell->table_hover_y = (double)shell->canvas_y + top;
+                shell->table_hover_w = w;
+                shell->table_hover_h = h;
+                return;
+            }
+        }
+    }
+    if (shell->table_hover_valid && table_hover_bridge(shell, (double)mp.x, (double)mp.y))
         return;
     shell->table_hover_valid = 0;
-    if (shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
-    lx = (double)mp.x - (double)shell->canvas_x;
-    ly = (double)mp.y - (double)shell->canvas_y;
-    if (lx < 0.0 || ly < 0.0 || lx > (double)shell->canvas_w || ly > (double)shell->canvas_h)
-        return;
-    doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
-    if (!yamd_doc_view_table_hit(&shell->view, lx, doc_y, &bi, &row, &col, &left, &top, &w, &h))
-        return;
-    if (yamd_doc_view_block_range(&shell->view, bi, &bs, &be) != 0) return;
-    shell->table_hover_valid = 1;
-    shell->table_hover_block = bi;
-    shell->table_hover_start = bs;
-    shell->table_hover_row = row;
-    shell->table_hover_col = col;
-    shell->table_hover_x = (double)shell->canvas_x + left;
-    shell->table_hover_y = (double)shell->canvas_y + top;
-    shell->table_hover_w = w;
-    shell->table_hover_h = h;
-    (void)be;
 }
 
 static void table_toolbar_request(yamd_shell *shell, yamd_table_op op, int a) {
@@ -3741,18 +3792,47 @@ static void table_add_request(yamd_shell *shell, const yamd_doc *doc, int kind) 
     shell->table_count_col = shell->table_hover_col;
 }
 
+static void table_head_card(cui_box *box, const char *id, cui_dir dir) {
+    memset(box, 0, sizeof *box);
+    box->id = id;
+    box->dir = dir;
+    box->gap = (float)TABLE_HEAD_GAP;
+    box->pad = (float)TABLE_HEAD_PAD;
+    box->bg = CUI_COLOR_SURFACE;
+    box->border = 1.0f;
+    box->border_color = CUI_COLOR_BORDER;
+    box->radius = 10.0f;
+    box->elevation = CUI_ELEVATION_RESTING;
+    box->width = CUI_FILL;
+    box->height = CUI_FILL;
+    box->align = CUI_ALIGN_CENTER;
+}
+
+static void table_head_button_opts(cui_button_opts *cb, const char *tooltip, int danger) {
+    memset(cb, 0, sizeof *cb);
+    cb->size = CUI_SIZE_SM;
+    cb->width = CUI_PX(TABLE_HEAD_BTN);
+    cb->height = CUI_PX(TABLE_HEAD_BTN);
+    cb->variant = CUI_BUTTON_GHOST;
+    cb->tooltip = tooltip;
+    if (danger) cb->color = CUI_COLOR_DANGER;
+}
+
 /* Row/column head add/delete buttons (FR-TBL-004, docs/03 §3.9.3). While a
- * table cell is hovered a compact pair sits in the left page gutter beside the
- * hovered row, and another pair sits above the hovered column's header cell
- * (below the table when there is no room above, with the toolbar moved to
- * make room). They act on the hovered row/column; the toolbar's row/column
+ * table cell is hovered a small vertical card of two square icon buttons sits
+ * in the left page gutter beside the hovered row, and a horizontal card sits
+ * above the hovered column's header cell (below the table when there is no
+ * room above, with the toolbar moved to make room). Both use the same card:
+ * a neutral surface with a red minus icon for delete rather than a solid
+ * danger fill, and both buttons share one size so neither turns into a tall
+ * capsule. They act on the hovered row/column; the toolbar's row/column
  * buttons stay available too. */
 static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
     cui_box box;
     cui_button_opts cb;
-    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, x, y, bw = 20.0, bh = 30.0, gap = 2.0;
+    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, x, y;
     cui_rect r1, r2;
 
     shell->table_row_head_shown = 0;
@@ -3760,48 +3840,28 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
     if (!shell->table_hover_valid || shell->table_resize_active || shell->table_drag_armed)
         return;
 
-    /* Row head: a vertical pair in the gutter left of the hovered row. Each
-     * button is sized to half the row's height (up to the 30pt standard) so a
-     * short single-line row still contains both and the pair never spills into
-     * the adjacent rows' gutter. */
+    /* Row card: vertical pair in the gutter left of the hovered row, centred
+     * on the row's band. The gutter is a page margin, so the card may extend
+     * a few points past a short single-line row without covering the table. */
     if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block,
                                       shell->table_hover_row, 0, &l, &t, &w, &h)) {
-        double rbh = (h - gap) * 0.5;
-        double total;
-        if (rbh > 30.0) rbh = 30.0;
-        if (rbh < 10.0) rbh = 10.0;
-        total = rbh * 2.0 + gap;
-        x = shell->table_hover_x - bw - 4.0;
+        double cw = TABLE_HEAD_SHORT, ch = TABLE_HEAD_LONG;
+        x = shell->table_hover_x - cw - TABLE_HEAD_OFFSET;
         if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
-        y = (double)shell->canvas_y + t + h * 0.5 - total * 0.5;
+        y = (double)shell->canvas_y + t + h * 0.5 - ch * 0.5;
         if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
-        if (y + total > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-            y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - total;
+        if (y + ch > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+            y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - ch;
+        if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
         memset(&oo, 0, sizeof oo);
-        cui_overlay_begin(ctx, "table-row-head", (float)x, (float)y, (float)bw, (float)total,
-                          &oo);
-        memset(&box, 0, sizeof box);
-        box.id = "table-row-head-box";
-        box.dir = CUI_COLUMN;
-        box.gap = (float)gap;
-        box.width = CUI_FILL;
-        box.height = CUI_FILL;
-        box.align = CUI_ALIGN_CENTER;
+        cui_overlay_begin(ctx, "table-row-head", (float)x, (float)y, (float)cw, (float)ch, &oo);
+        table_head_card(&box, "table-row-head-box", CUI_COLUMN);
         cui_box_begin(ctx, &box);
         cui_push_id(ctx, "table-row-head");
-        memset(&cb, 0, sizeof cb);
-        cb.size = CUI_SIZE_SM;
-        cb.width = CUI_PX(bw);
-        cb.height = CUI_PX(rbh);
-        cb.tooltip = "Add row below";
+        table_head_button_opts(&cb, "Add row below", 0);
         if (cui_icon_button_id_ex(ctx, "###row-add", CUI_ICON_PLUS, &cb))
             table_add_request(shell, doc, 0);
-        memset(&cb, 0, sizeof cb);
-        cb.size = CUI_SIZE_SM;
-        cb.width = CUI_PX(bw);
-        cb.height = CUI_PX(rbh);
-        cb.variant = CUI_BUTTON_DANGER;
-        cb.tooltip = "Delete row";
+        table_head_button_opts(&cb, "Delete row", 1);
         if (cui_icon_button_id_ex(ctx, "###row-delete", CUI_ICON_MINUS, &cb))
             table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
         r1 = cui_get_rect(ctx, cui_make_id(ctx, "###row-add"));
@@ -3809,57 +3869,44 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         cui_pop_id(ctx);
         cui_box_end(ctx);
         cui_overlay_end(ctx);
-        shell->table_row_head_x = r1.x < r2.x ? r1.x : r2.x;
-        shell->table_row_head_y = r1.y < r2.y ? r1.y : r2.y;
-        shell->table_row_head_w = (r1.x + r1.w > r2.x + r2.w ? r1.x + r1.w : r2.x + r2.w) -
-                                  shell->table_row_head_x;
-        shell->table_row_head_h = (r1.y + r1.h > r2.y + r2.h ? r1.y + r1.h : r2.y + r2.h) -
-                                  shell->table_row_head_y;
+        shell->table_row_head_x = x;
+        shell->table_row_head_y = y;
+        shell->table_row_head_w = cw;
+        shell->table_row_head_h = ch;
         shell->table_row_head_shown = r1.w > 0.0f && r2.w > 0.0f;
     }
 
-    /* Column head: a horizontal pair above the hovered column (below the
-     * table when the table reaches the top of the viewport). */
+    /* Column card: horizontal pair above the hovered column's head, or below
+     * the table when there is no room above for both this card and the
+     * toolbar. */
     if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block, 0,
                                       shell->table_hover_col, &l, &t, &w, &h)) {
-        double total = bw * 2.0 + gap;
-        x = (double)shell->canvas_x + l + w * 0.5 - total * 0.5;
+        double cw = TABLE_HEAD_LONG, ch = TABLE_HEAD_SHORT;
+        x = (double)shell->canvas_x + l + w * 0.5 - cw * 0.5;
         if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
-        if (x + total > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
-            x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - total;
-        /* Above the column when the toolbar and these buttons both fit above
-         * the table; otherwise below the table (with the toolbar following
-         * them), so the toolbar is never pushed out of the viewport. */
-        if (shell->table_hover_y - bh - 4.0 - 30.0 - 4.0 >= (double)shell->canvas_y + 2.0) {
-            y = shell->table_hover_y - bh - 4.0;
+        if (x + cw > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
+            x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - cw;
+        if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
+        if (shell->table_hover_y - ch - TABLE_HEAD_OFFSET - TABLE_TOOLBAR_H -
+                TABLE_TOOLBAR_OFFSET >=
+            (double)shell->canvas_y + 2.0) {
+            y = shell->table_hover_y - ch - TABLE_HEAD_OFFSET;
         } else {
-            y = shell->table_hover_y + shell->table_hover_h + 4.0;
-            if (y + bh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-                y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - bh;
+            y = shell->table_hover_y + shell->table_hover_h + TABLE_HEAD_OFFSET;
+            if (y + ch > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+                y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - ch;
+            if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
         }
         memset(&oo, 0, sizeof oo);
-        cui_overlay_begin(ctx, "table-column-head", (float)x, (float)y, (float)total, (float)bh,
+        cui_overlay_begin(ctx, "table-column-head", (float)x, (float)y, (float)cw, (float)ch,
                           &oo);
-        memset(&box, 0, sizeof box);
-        box.id = "table-column-head-box";
-        box.dir = CUI_ROW;
-        box.gap = (float)gap;
-        box.width = CUI_FILL;
-        box.height = CUI_FILL;
-        box.align = CUI_ALIGN_CENTER;
+        table_head_card(&box, "table-column-head-box", CUI_ROW);
         cui_box_begin(ctx, &box);
         cui_push_id(ctx, "table-column-head");
-        memset(&cb, 0, sizeof cb);
-        cb.size = CUI_SIZE_SM;
-        cb.width = CUI_PX(bw);
-        cb.tooltip = "Add column right";
+        table_head_button_opts(&cb, "Add column right", 0);
         if (cui_icon_button_id_ex(ctx, "###col-add", CUI_ICON_PLUS, &cb))
             table_add_request(shell, doc, 1);
-        memset(&cb, 0, sizeof cb);
-        cb.size = CUI_SIZE_SM;
-        cb.width = CUI_PX(bw);
-        cb.variant = CUI_BUTTON_DANGER;
-        cb.tooltip = "Delete column";
+        table_head_button_opts(&cb, "Delete column", 1);
         if (cui_icon_button_id_ex(ctx, "###col-delete", CUI_ICON_MINUS, &cb))
             table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
         r1 = cui_get_rect(ctx, cui_make_id(ctx, "###col-add"));
@@ -3867,51 +3914,77 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         cui_pop_id(ctx);
         cui_box_end(ctx);
         cui_overlay_end(ctx);
-        shell->table_column_head_x = r1.x < r2.x ? r1.x : r2.x;
-        shell->table_column_head_y = r1.y < r2.y ? r1.y : r2.y;
-        shell->table_column_head_w =
-            (r1.x + r1.w > r2.x + r2.w ? r1.x + r1.w : r2.x + r2.w) - shell->table_column_head_x;
-        shell->table_column_head_h =
-            (r1.y + r1.h > r2.y + r2.h ? r1.y + r1.h : r2.y + r2.h) - shell->table_column_head_y;
+        shell->table_column_head_x = x;
+        shell->table_column_head_y = y;
+        shell->table_column_head_w = cw;
+        shell->table_column_head_h = ch;
         shell->table_column_head_shown = r1.w > 0.0f && r2.w > 0.0f;
     }
 }
 
+static int table_toolbar_action(cui_ctx *ctx, const char *id, const char *tooltip, int danger) {
+    cui_button_opts cb;
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.height = CUI_PX(TABLE_TOOLBAR_BTN_H);
+    cb.variant = CUI_BUTTON_GHOST;
+    cb.tooltip = tooltip;
+    if (danger) cb.color = CUI_COLOR_DANGER;
+    return cui_button_ex(ctx, id, &cb) ? 1 : 0;
+}
+
+static void table_toolbar_divider(cui_ctx *ctx) {
+    cui_box sep;
+    memset(&sep, 0, sizeof sep);
+    sep.width = CUI_PX(1.0f);
+    sep.height = CUI_PX(16.0f);
+    sep.bg = CUI_COLOR_BORDER;
+    sep.radius = 0.5f;
+    cui_box_begin(ctx, &sep);
+    cui_box_end(ctx);
+}
+
 /* The floating toolbar above a hovered table (FR-TBL-003, docs/03 §3.9.3):
  * left/center/right alignment for the hovered column, row and column
- * insertion/deletion for the hovered cell, and Delete table. */
+ * insertion/deletion for the hovered cell, and Delete table. The eight
+ * actions sit as ghost buttons inside one bordered surface card, split into
+ * groups by hairline dividers; Delete table is red text rather than a solid
+ * danger block. The card is a compact 640pt centred over the table, tall
+ * enough to hold its 24pt buttons (the overlay rectangle and the card agree,
+ * so a pointer on any part of a button stays on the toolbar). */
 static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
     cui_box box;
-    cui_button_opts cb;
-    double x, y, w, h;
+    double x, y, w, h, max_w;
 
     shell->table_toolbar_shown = 0;
     if (!shell->table_hover_valid || shell->table_resize_active || shell->table_drag_armed)
         return;
-    w = shell->table_hover_w;
-    if (w < 340.0) w = 340.0;
-    x = shell->table_hover_x;
-    if (x + w > (double)shell->canvas_x + (double)shell->canvas_w)
-        x = (double)shell->canvas_x + (double)shell->canvas_w - w;
-    if (x < (double)shell->canvas_x) x = (double)shell->canvas_x;
-    h = 26.0;
+    max_w = (double)shell->canvas_w - 4.0;
+    if (max_w < 200.0) max_w = 200.0;
+    w = TABLE_TOOLBAR_W;
+    if (w > max_w) w = max_w;
+    x = shell->table_hover_x + (shell->table_hover_w - w) * 0.5;
+    if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
+    if (x + w > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
+        x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - w;
+    if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
+    h = TABLE_TOOLBAR_H;
     /* Above the table when there is room; otherwise just below it, so the
      * toolbar never covers the header row's drag strip or a right click on
-     * the first rows. When the column head pair is shown above the table the
-     * toolbar stacks above that pair; below the table it follows the pair. */
+     * the first rows. When the column head card is shown above the table the
+     * toolbar stacks above that card; below the table it follows the card. */
     if (shell->table_column_head_shown && shell->table_column_head_y < shell->table_hover_y) {
-        /* Column head pair above the table: stack the toolbar above it. */
-        y = shell->table_column_head_y - h - 4.0;
+        y = shell->table_column_head_y - h - TABLE_TOOLBAR_OFFSET;
         if (y < (double)shell->canvas_y + 2.0)
-            y = shell->table_hover_y + shell->table_hover_h + 4.0;
+            y = shell->table_hover_y + shell->table_hover_h + TABLE_TOOLBAR_OFFSET;
     } else {
-        y = shell->table_hover_y - h - 4.0;
+        y = shell->table_hover_y - h - TABLE_TOOLBAR_OFFSET;
         if (y < (double)shell->canvas_y + 2.0) {
-            y = shell->table_hover_y + shell->table_hover_h + 4.0;
+            y = shell->table_hover_y + shell->table_hover_h + TABLE_TOOLBAR_OFFSET;
             if (shell->table_column_head_shown)
-                y = shell->table_column_head_y + shell->table_column_head_h + 4.0;
+                y = shell->table_column_head_y + shell->table_column_head_h + TABLE_TOOLBAR_OFFSET;
         }
     }
     if (y + h > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
@@ -3923,35 +3996,35 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *
     memset(&box, 0, sizeof box);
     box.id = "table-toolbar-box";
     box.dir = CUI_ROW;
-    box.gap = 4.0f;
+    box.gap = 2.0f;
     box.pad = 3.0f;
     box.bg = CUI_COLOR_SURFACE;
     box.border = 1.0f;
     box.border_color = CUI_COLOR_BORDER;
-    box.radius = 6.0f;
+    box.radius = 10.0f;
+    box.elevation = CUI_ELEVATION_RAISED;
     box.width = CUI_FILL;
     box.height = CUI_FILL;
     box.align = CUI_ALIGN_CENTER;
     cui_box_begin(ctx, &box);
     cui_push_id(ctx, "table-toolbar");
-    memset(&cb, 0, sizeof cb);
-    cb.size = CUI_SIZE_SM;
-    if (cui_button_ex(ctx, "Left", &cb))
+    if (table_toolbar_action(ctx, "Left", "Align column left", 0))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_LEFT, 1);
-    if (cui_button_ex(ctx, "Center", &cb))
+    if (table_toolbar_action(ctx, "Center", "Align column center", 0))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_CENTER, 2);
-    if (cui_button_ex(ctx, "Right", &cb))
+    if (table_toolbar_action(ctx, "Right", "Align column right", 0))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_RIGHT, 3);
-    if (cui_button_ex(ctx, "Add row", &cb)) table_add_request(shell, doc, 0);
-    if (cui_button_ex(ctx, "Delete row", &cb))
+    table_toolbar_divider(ctx);
+    if (table_toolbar_action(ctx, "Add row", "Add row below", 0)) table_add_request(shell, doc, 0);
+    if (table_toolbar_action(ctx, "Delete row", "Delete row", 1))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
-    if (cui_button_ex(ctx, "Add column", &cb)) table_add_request(shell, doc, 1);
-    if (cui_button_ex(ctx, "Delete column", &cb))
+    table_toolbar_divider(ctx);
+    if (table_toolbar_action(ctx, "Add column", "Add column right", 0))
+        table_add_request(shell, doc, 1);
+    if (table_toolbar_action(ctx, "Delete column", "Delete column", 1))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
-    memset(&cb, 0, sizeof cb);
-    cb.size = CUI_SIZE_SM;
-    cb.variant = CUI_BUTTON_DANGER;
-    if (cui_button_ex(ctx, "Delete table", &cb))
+    table_toolbar_divider(ctx);
+    if (table_toolbar_action(ctx, "Delete table", "Delete table", 1))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_TABLE, 0);
     cui_pop_id(ctx);
     cui_box_end(ctx);

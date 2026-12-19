@@ -16,6 +16,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static yamd_shell_command table_frame(yamd_app *app, yamd_ui *ui) {
@@ -1608,19 +1609,27 @@ static void case_table_head_buttons(void) {
     YAMD_CHECK(add.x + add.w <= (float)app.shell.table_hover_x + 0.5f);
     YAMD_CHECK(del.y > add.y);
     {
-        /* The pair stays inside the hovered row's vertical band, so a short
-         * single-line row never has the buttons spilling into its neighbours. */
+        /* The pair is a compact floating card centred on the hovered row,
+         * wholly in the left gutter (never over the table's drag strip), with
+         * equal square buttons and only a small overhang past a short
+         * single-line row's text band. */
         double rl = 0.0, rt = 0.0, rw = 0.0, rh = 0.0;
-        float row_top = 0.0f, row_bottom = 0.0f;
+        double row_top, row_bottom, pair_mid, row_mid;
         YAMD_CHECK(yamd_doc_view_table_cell_rect(&app.shell.view, app.shell.table_hover_block,
                                                  app.shell.table_hover_row, 0, &rl, &rt, &rw,
                                                  &rh));
-        row_top = app.shell.canvas_y + (float)rt;
-        row_bottom = row_top + (float)rh;
-        YAMD_CHECK(add.y >= row_top - 0.5f);
-        YAMD_CHECK(del.y + del.h <= row_bottom + 0.5f);
+        row_top = (double)app.shell.canvas_y + rt;
+        row_bottom = row_top + rh;
+        pair_mid = ((double)add.y + (double)del.y + (double)del.h) * 0.5;
+        row_mid = (row_top + row_bottom) * 0.5;
+        YAMD_CHECK(fabs(pair_mid - row_mid) <= 1.0);
+        YAMD_CHECK((double)add.y >= row_top - 8.5);
+        YAMD_CHECK((double)del.y + (double)del.h <= row_bottom + 8.5);
         YAMD_CHECK(del.y >= add.y + add.h - 0.5f);
-        YAMD_CHECK(add.h < 30.0f);
+        YAMD_CHECK(add.w > 19.5f && add.w < 20.5f);
+        YAMD_CHECK(add.h > 19.5f && add.h < 20.5f);
+        YAMD_CHECK(del.w > 19.5f && del.w < 20.5f);
+        YAMD_CHECK(del.h > 19.5f && del.h < 20.5f);
     }
     ch = table_head_button(ui, "table-column-head", "###col-add");
     YAMD_CHECK(ch.w > 0.0f && ch.h > 0.0f);
@@ -1922,22 +1931,22 @@ static void case_table_head_hidpi(void) {
         YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
         YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
 
-        /* Logical geometry is DPI-independent: 20pt wide buttons, column head
-         * 30pt high, row head pair inside the short row band. */
+        /* Logical geometry is DPI-independent: 20pt square buttons in both
+         * the row card and the column card. */
         add = table_head_button(ui, "table-row-head", "###row-add");
         del = table_head_button(ui, "table-row-head", "###row-delete");
         YAMD_CHECK(add.w > 19.5f && add.w < 20.5f);
         YAMD_CHECK(del.w > 19.5f && del.w < 20.5f);
-        YAMD_CHECK(add.h > 10.0f && add.h < 30.0f);
-        YAMD_CHECK(del.h > 10.0f && del.h < 30.0f);
+        YAMD_CHECK(add.h > 19.5f && add.h < 20.5f);
+        YAMD_CHECK(del.h > 19.5f && del.h < 20.5f);
         YAMD_CHECK(del.y >= add.y + add.h - 0.5f);
         {
             cui_rect ca = table_head_button(ui, "table-column-head", "###col-add");
             cui_rect cd = table_head_button(ui, "table-column-head", "###col-delete");
             YAMD_CHECK(ca.w > 19.5f && ca.w < 20.5f);
-            YAMD_CHECK(ca.h > 29.5f && ca.h < 30.5f);
+            YAMD_CHECK(ca.h > 19.5f && ca.h < 20.5f);
             YAMD_CHECK(cd.w > 19.5f && cd.w < 20.5f);
-            YAMD_CHECK(cd.h > 29.5f && cd.h < 30.5f);
+            YAMD_CHECK(cd.h > 19.5f && cd.h < 20.5f);
             YAMD_CHECK(fabs((double)(cd.x - (ca.x + ca.w))) <= 3.0);
 
             /* Click inside the far corner of the column head add button. */
@@ -1990,6 +1999,289 @@ static void case_table_head_hidpi(void) {
     }
 }
 
+/* ---- hover bridge and floating control styling (TC-TBL-012) ---- */
+
+static unsigned int table_pixel(const unsigned char *rgba, int width, int x, int y) {
+    const unsigned char *p = rgba + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) |
+           ((unsigned int)p[3] << 24);
+}
+
+static int table_pixel_red(unsigned int px) {
+    int r = (int)(px & 255u), g = (int)((px >> 8) & 255u), b = (int)((px >> 16) & 255u);
+    /* includes the anti-aliased edge of a red glyph blended into a light card */
+    return r > 150 && r - g > 55 && r - b > 55;
+}
+
+/* Counts strongly red pixels in a window rectangle (the red icon or label of
+ * a ghost danger button, which must be a small part of the button). */
+static int table_red_pixels(const unsigned char *rgba, int width, cui_rect r) {
+    int x, y, n = 0;
+    int x0 = (int)r.x, y0 = (int)r.y, x1 = (int)(r.x + r.w + 0.5f), y1 = (int)(r.y + r.h + 0.5f);
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+            if (table_pixel_red(table_pixel(rgba, width, x, y))) n++;
+    return n;
+}
+
+/* Moves the pointer in one-point steps from (x0,y0) to (x1,y1), advancing one
+ * frame per step (as a real pointer crossing the gap would), and counts the
+ * steps on which the hovered table or one of its three controls was lost. */
+static int table_glide_lost(yamd_app *app, yamd_ui *ui, float x0, float y0, float x1, float y1) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float adx = dx < 0.0f ? -dx : dx, ady = dy < 0.0f ? -dy : dy;
+    int steps = (int)ceilf(adx > ady ? adx : ady);
+    int i, lost = 0;
+    if (steps < 1) steps = 1;
+    for (i = 1; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        cui_input_mouse_move(yamd_ui_ctx(ui), x0 + dx * t, y0 + dy * t);
+        table_frame(app, ui);
+        if (app->shell.table_hover_valid != 1 || app->shell.table_toolbar_shown != 1 ||
+            app->shell.table_row_head_shown != 1 || app->shell.table_column_head_shown != 1)
+            lost++;
+    }
+    return lost;
+}
+
+/* TC-TBL-012: table hover controls (FR-TBL-003/004): the cards stay up while
+ * the pointer glides in one-point steps from a cell across the gaps to the
+ * row head, column head and toolbar buttons (the target cell never changes on
+ * the way), moving away hides them at once, all controls sit inside their
+ * floating cards with equal square head buttons, and the delete actions are
+ * ghost buttons with a red icon/label rather than solid red blocks. */
+static void case_table_hover_controls(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
+    const char *pushed =
+        "one\n\ntwo\n\nthree\n\nfour\n\nfive\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+    static const char *const labels[8] = { "Left",     "Center",       "Right",
+                                           "Add row",  "Delete row",   "Add column",
+                                           "Delete column", "Delete table" };
+    unsigned char *fb;
+    cui_rect btns[8], add, del, ca, cd;
+    float cx = 0.0f, cy = 0.0f, tl = 0.0f, tt = 0.0f;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    fb = (unsigned char *)malloc(800u * 600u * 4u);
+    YAMD_CHECK(fb != NULL);
+    if (!fb) {
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        return;
+    }
+
+    /* 1. Table at the top: the row card is in the left gutter, the column
+     * card and toolbar sit below the table. Glide from the hovered cell to
+     * every head/toolbar button through the gaps; no frame may lose them. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 26;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    YAMD_CHECK(table_cell_center(&app, 1, 0, &cx, &cy));
+
+    add = table_head_button(ui, "table-row-head", "###row-add");
+    del = table_head_button(ui, "table-row-head", "###row-delete");
+    ca = table_head_button(ui, "table-column-head", "###col-add");
+    cd = table_head_button(ui, "table-column-head", "###col-delete");
+    YAMD_CHECK(add.w > 0.0f && add.h > 0.0f && del.w > 0.0f && del.h > 0.0f);
+    YAMD_CHECK(ca.w > 0.0f && ca.h > 0.0f && cd.w > 0.0f && cd.h > 0.0f);
+
+    /* Equal square buttons in both cards, laid out along the card's axis. */
+    YAMD_CHECK(fabsf(add.w - del.w) < 0.5f && fabsf(add.h - del.h) < 0.5f);
+    YAMD_CHECK(fabsf(add.w - add.h) < 0.5f);
+    YAMD_CHECK(fabsf(ca.w - add.w) < 0.5f && fabsf(ca.h - add.h) < 0.5f);
+    YAMD_CHECK(del.y >= add.y + add.h - 0.5f);
+    YAMD_CHECK(cd.x >= ca.x + ca.w - 0.5f);
+    /* Cards wrap their buttons with a small inset and stay off the table. */
+    YAMD_CHECK((float)app.shell.table_row_head_x <= add.x + 0.5f);
+    YAMD_CHECK(add.x + add.w <= (float)app.shell.table_row_head_x +
+                                      (float)app.shell.table_row_head_w + 0.5f);
+    YAMD_CHECK((float)app.shell.table_row_head_y <= add.y + 0.5f);
+    YAMD_CHECK(del.y + del.h <= (float)app.shell.table_row_head_y +
+                                    (float)app.shell.table_row_head_h + 0.5f);
+    YAMD_CHECK(add.x + add.w <= (float)app.shell.table_hover_x + 0.5f);
+    YAMD_CHECK((float)app.shell.table_column_head_x <= ca.x + 0.5f);
+    YAMD_CHECK(cd.x + cd.w <= (float)app.shell.table_column_head_x +
+                                  (float)app.shell.table_column_head_w + 0.5f);
+    YAMD_CHECK((float)app.shell.table_column_head_y <= ca.y + 0.5f);
+    YAMD_CHECK(ca.y + ca.h <= (float)app.shell.table_column_head_y +
+                                  (float)app.shell.table_column_head_h + 0.5f);
+
+    /* Every toolbar button lives inside the toolbar card with room to spare;
+     * the overlay rectangle reported for hover retention is the same card. */
+    YAMD_CHECK(app.shell.table_toolbar_h >= 24.0f + 2.0f);
+    for (i = 0; i < 8; i++) {
+        btns[i] = table_toolbar_button(ui, labels[i]);
+        YAMD_CHECK(btns[i].w > 0.0f && btns[i].h > 0.0f);
+        YAMD_CHECK(btns[i].h <= (float)app.shell.table_toolbar_h - 2.0f);
+        YAMD_CHECK(btns[i].x >= app.shell.table_toolbar_x - 0.5f);
+        YAMD_CHECK(btns[i].y >= app.shell.table_toolbar_y - 0.5f);
+        YAMD_CHECK(btns[i].x + btns[i].w <=
+                   app.shell.table_toolbar_x + app.shell.table_toolbar_w + 0.5f);
+        YAMD_CHECK(btns[i].y + btns[i].h <=
+                   app.shell.table_toolbar_y + app.shell.table_toolbar_h + 0.5f);
+    }
+    /* The compact card hugs its content and is centred over the wider table. */
+    YAMD_CHECK(app.shell.table_toolbar_w < app.shell.table_hover_w);
+    YAMD_CHECK(fabs((app.shell.table_toolbar_x + app.shell.table_toolbar_w * 0.5) -
+                    (app.shell.table_hover_x + app.shell.table_hover_w * 0.5)) <= 1.0);
+
+    /* Glide from the cell to the row head add button, back, then to the
+     * column head delete button, back, then to a toolbar button. */
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, cx, cy, add.x + add.w * 0.5f,
+                                    add.y + add.h * 0.5f),
+                   0);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    add = table_head_button(ui, "table-row-head", "###row-add");
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, add.x + add.w * 0.5f, add.y + add.h * 0.5f, cx,
+                                    cy),
+                   0);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    cd = table_head_button(ui, "table-column-head", "###col-delete");
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, cx, cy, cd.x + cd.w * 0.5f,
+                                    cd.y + cd.h * 0.5f),
+                   0);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 0);
+    cd = table_head_button(ui, "table-column-head", "###col-delete");
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, cd.x + cd.w * 0.5f, cd.y + cd.h * 0.5f, cx,
+                                    cy),
+                   0);
+    btns[6] = table_toolbar_button(ui, "Delete column");
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, cx, cy, btns[6].x + btns[6].w * 0.5f,
+                                    btns[6].y + btns[6].h * 0.5f),
+                   0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    btns[6] = table_toolbar_button(ui, "Delete column");
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, btns[6].x + btns[6].w * 0.5f,
+                                    btns[6].y + btns[6].h * 0.5f, cx, cy),
+                   0);
+
+    /* 2. Styling at rest: render the frame with the pointer back on the cell
+     * (no button hovered). A ghost delete button shows the same card/surface
+     * background as its add sibling; only its glyph is red, not a solid red
+     * pill or block. */
+    table_hover_cell(&app, ui, 1, 0);
+    memset(fb, 0, 800u * 600u * 4u);
+    yamd_ui_render(ui, fb, 800, 600);
+    add = table_head_button(ui, "table-row-head", "###row-add");
+    del = table_head_button(ui, "table-row-head", "###row-delete");
+    {
+        unsigned int a_bg = table_pixel(fb, 800, (int)(add.x + 5.0f), (int)(add.y + 5.0f));
+        unsigned int d_bg = table_pixel(fb, 800, (int)(del.x + 5.0f), (int)(del.y + 5.0f));
+        unsigned int l_bg = table_pixel(fb, 800, (int)(btns[0].x + 4.0f),
+                                        (int)(btns[0].y + 3.0f));
+        unsigned int t_bg = table_pixel(fb, 800, (int)(btns[7].x + 4.0f),
+                                        (int)(btns[7].y + 3.0f));
+        unsigned int card_bg = table_pixel(fb, 800,
+                                           (int)((btns[0].x + btns[0].w + btns[1].x) * 0.5f),
+                                           (int)(btns[0].y + btns[0].h * 0.5f));
+        YAMD_CHECK(!table_pixel_red(a_bg));
+        YAMD_CHECK(!table_pixel_red(d_bg));
+        YAMD_CHECK(a_bg == d_bg);
+        YAMD_CHECK(!table_pixel_red(l_bg));
+        YAMD_CHECK(!table_pixel_red(t_bg));
+        YAMD_CHECK(l_bg == t_bg);
+        /* Toolbar buttons are ghosts on the card surface, not filled chips. */
+        YAMD_CHECK(l_bg == card_bg);
+        /* Only the delete controls carry red, and only in a small glyph/label
+         * area rather than a solid red block. */
+        YAMD_CHECK_INT(table_red_pixels(fb, 800, add), 0);
+        YAMD_CHECK_INT(table_red_pixels(fb, 800, ca), 0);
+        YAMD_CHECK_INT(table_red_pixels(fb, 800, btns[0]), 0);
+        YAMD_CHECK_INT(table_red_pixels(fb, 800, btns[1]), 0);
+        YAMD_CHECK_INT(table_red_pixels(fb, 800, btns[2]), 0);
+        YAMD_CHECK(table_red_pixels(fb, 800, del) > 0);
+        YAMD_CHECK(table_red_pixels(fb, 800, cd) > 0);
+        YAMD_CHECK(table_red_pixels(fb, 800, btns[4]) > 0);
+        YAMD_CHECK(table_red_pixels(fb, 800, btns[6]) > 0);
+        YAMD_CHECK(table_red_pixels(fb, 800, btns[7]) > 0);
+        YAMD_CHECK(table_red_pixels(fb, 800, btns[7]) <
+                   (int)(btns[7].w * btns[7].h * 0.35f));
+    }
+
+    /* 3. Moving away from the table and its cards hides them at once. */
+    cui_input_mouse_move(yamd_ui_ctx(ui), app.shell.canvas_x + 30.0f,
+                         app.shell.canvas_y + app.shell.canvas_h - 10.0f);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+
+    /* 4. With paragraphs above the table the toolbar sits above the column
+     * card, which sits above the table; gliding from the cell up to the
+     * toolbar's Delete table button through both gaps never loses it. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, pushed, strlen(pushed)), 1);
+    app.doc.caret = app.doc.anchor = 62;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+    YAMD_CHECK(table_cell_center(&app, 1, 0, &cx, &cy));
+    YAMD_CHECK(table_window_rect(&app, &tl, &tt, NULL, NULL));
+    YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5);
+    YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <=
+               app.shell.table_column_head_y + 0.5);
+    YAMD_CHECK(app.shell.table_column_head_y + app.shell.table_column_head_h <= (double)tt + 0.5);
+    btns[7] = table_toolbar_button(ui, "Delete table");
+    YAMD_CHECK(btns[7].w > 0.0f && btns[7].h > 0.0f);
+    YAMD_CHECK_INT(table_glide_lost(&app, ui, cx, cy, btns[7].x + btns[7].w * 0.5f,
+                                    btns[7].y + btns[7].h * 0.5f),
+                   0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    /* Crossing cells on the diagonal updates the target; what matters is a
+     * live cell target and every control still up. */
+    YAMD_CHECK(app.shell.table_hover_row >= 0 && app.shell.table_hover_row <= 1);
+    YAMD_CHECK(app.shell.table_hover_col >= 0 && app.shell.table_hover_col <= 1);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+    /* And the arrived-at Delete table button actually receives the click. */
+    table_click_at(&app, ui, btns[7].x + btns[7].w * 0.5f, btns[7].y + btns[7].h * 0.5f);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "| a |") == NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "five") != NULL);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), pushed);
+
+    /* 5. An eight-column table: hover the rightmost cell and glide to its
+     * column head delete button near the right edge; the bridge box must span
+     * the table's full width, not only the toolbar's span. */
+    {
+        char wide[2048];
+        float wcx = 0.0f, wcy = 0.0f;
+        cui_rect wdel;
+        table_generate(wide, sizeof wide, 3, 8);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, wide, strlen(wide)), 1);
+        app.doc.caret = app.doc.anchor = 26;
+        table_frame_n(&app, ui, 3);
+        table_hover_cell(&app, ui, 1, 7);
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+        YAMD_CHECK_INT(app.shell.table_hover_col, 7);
+        YAMD_CHECK(table_cell_center(&app, 1, 7, &wcx, &wcy));
+        wdel = table_head_button(ui, "table-column-head", "###col-delete");
+        YAMD_CHECK(wdel.w > 0.0f && wdel.h > 0.0f);
+        YAMD_CHECK_INT(table_glide_lost(&app, ui, wcx, wcy, wdel.x + wdel.w * 0.5f,
+                                        wdel.y + wdel.h * 0.5f),
+                       0);
+        YAMD_CHECK_INT(app.shell.table_hover_col, 7);
+    }
+
+    free(fb);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
@@ -2012,7 +2304,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-010", "超限插入数量：10 行后增行/6 列后增列弹数量框、默认 1 与输入 3/2、取消与 Esc、阈值边界、单步撤销", 4,
       case_table_count_dialog },
     { "TC-TBL-011", "高 DPI 按钮点击区域：1.0/1.25/1.5/2.0 缩放下按钮逻辑尺寸不变、边缘点击命中、间隙不触发", 4,
-      case_table_head_hidpi }
+      case_table_head_hidpi },
+    { "TC-TBL-012", "表格悬停控件：逐点滑过间隙到行列头/工具栏不消失离开即隐藏、20pt 方形按钮装在浮动卡片内、工具栏按钮不溢出、删除为幽灵红字而非实心红块", 4,
+      case_table_hover_controls }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,
