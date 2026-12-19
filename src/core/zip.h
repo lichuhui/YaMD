@@ -29,4 +29,28 @@ int yamd_zip_finish(yamd_zip *zip, unsigned char **out, size_t *out_len);
 /* Frees the archive and any entries added to it. */
 void yamd_zip_free(yamd_zip *zip);
 
+/* ---- ZIP reader (FR-IO-006: DOCX and ePub import) ----------------------
+ *
+ * Reads the central directory of an existing archive and extracts entries
+ * stored either uncompressed (method 0) or deflated (method 8, raw DEFLATE
+ * through core/inflate). The archive bytes are borrowed and must stay alive
+ * while the reader is used. Encrypted or ZIP64 archives are rejected. */
+typedef struct yamd_zip_reader yamd_zip_reader;
+
+/* Opens an archive; returns NULL when the EOCD/central directory is invalid,
+ * truncated, encrypted, ZIP64 or out of memory. */
+yamd_zip_reader *yamd_zip_reader_open(const unsigned char *data, size_t len);
+void yamd_zip_reader_close(yamd_zip_reader *reader);
+int yamd_zip_reader_count(const yamd_zip_reader *reader);
+const char *yamd_zip_reader_name(const yamd_zip_reader *reader, int index);
+/* Extracts entry `index` into a malloc'd NUL-terminated buffer (`*out`,
+ * length in `*out_len`). Verifies the local header, uncompressed size and
+ * CRC32. Returns 1 on success, 0 on failure. */
+int yamd_zip_reader_extract(const yamd_zip_reader *reader, int index, unsigned char **out,
+                            size_t *out_len);
+/* Extracts the entry named `name`; returns 0 when no such entry exists or
+ * extraction fails. */
+int yamd_zip_reader_read(const yamd_zip_reader *reader, const char *name, unsigned char **out,
+                         size_t *out_len);
+
 #endif /* YAMD_CORE_ZIP_H */

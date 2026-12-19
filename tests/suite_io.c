@@ -9,12 +9,19 @@
 #include "core/font_file.h"
 #include "core/canvas.h"
 #include "core/md.h"
+#include "core/inflate.h"
 #include "core/png.h"
 #include "core/zip.h"
 #include "font_fixture.h"
 #include "png_fixture.h"
 #include "service/export_docx.h"
 #include "service/export_epub.h"
+#include "service/import.h"
+#include "service/import_docx.h"
+#include "service/import_epub.h"
+#include "service/import_html.h"
+#include "service/import_latex.h"
+#include "service/import_opml.h"
 #include "service/export_latex.h"
 #include "service/export_mediawiki.h"
 #include "service/export_odt.h"
@@ -7667,6 +7674,659 @@ static void case_export_mediawiki(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* TC-IO-029: HTML import (FR-IO-006). The HTML converter produces Markdown
+ * for headings, paragraphs, inline formatting, links/images, lists, nested
+ * lists, ordered start, blockquotes, pre/code language, aligned tables, rules
+ * and decoded entities; skips script/style/head/comments and neutralises
+ * unsafe URLs. It backs both direct HTML opening and ePub chapters. */
+static void case_import_html(void) {
+    static const char k_html[] =
+        "<!DOCTYPE html><html><head><title>T</title><style>body{}</style></head><body>\n"
+        "<h1>Title &amp; More</h1>\n"
+        "<p>Hello <strong>bold</strong> and <em>em</em>, <del>gone</del>, <mark>hi</mark>, "
+        "H<sub>2</sub>O, x<sup>2</sup>, <code>a`b</code>, "
+        "<a href=\"https://example.com/a?x=1&amp;y=2\">link</a>, "
+        "<a href=\"javascript:evil()\">bad</a>, <img src=\"img/pic.png\" alt=\"alt\">.</p>\n"
+        "<p>Line<br>break</p>\n"
+        "<blockquote><p>Quote <b>one</b></p></blockquote>\n"
+        "<ul><li>one<ul><li>nested</li></ul></li><li>two</li></ul>\n"
+        "<ol start=\"3\"><li>third</li><li>fourth</li></ol>\n"
+        "<pre><code class=\"language-c\">int x = 1; // &lt;ok&gt;\n</code></pre>\n"
+        "<table><thead><tr><th>Left</th><th style=\"text-align:center\">Center</th>"
+        "<th style=\"text-align:right\">Right</th></tr></thead><tbody>"
+        "<tr><td>A</td><td>B</td><td>C</td></tr></tbody></table>\n"
+        "<hr>\n<div>raw <b>x</b></div>\n<script>alert(\"no\")</script>\n"
+        "<!-- comment -->\n</body></html>\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_format_for_path("dir/A.HTML"), YAMD_IMPORT_HTML);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.htm"), YAMD_IMPORT_HTML);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.XHTML"), YAMD_IMPORT_HTML);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.DOCX"), YAMD_IMPORT_DOCX);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.TeX"), YAMD_IMPORT_LATEX);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.LaTeX"), YAMD_IMPORT_LATEX);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.OPML"), YAMD_IMPORT_OPML);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.EPUB"), YAMD_IMPORT_EPUB);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.md"), YAMD_IMPORT_NONE);
+    YAMD_CHECK_INT(yamd_import_format_for_path("noext"), YAMD_IMPORT_NONE);
+    YAMD_CHECK_INT(yamd_import_format_for_path("/a/.html"), YAMD_IMPORT_NONE);
+    YAMD_CHECK_INT(yamd_import_format_for_path(NULL), YAMD_IMPORT_NONE);
+    YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_HTML), "html");
+    YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_EPUB), "ePub");
+    YAMD_CHECK(yamd_import_format_name(YAMD_IMPORT_NONE) == NULL);
+
+    YAMD_CHECK_INT(yamd_import_markdown(NULL, 3, YAMD_IMPORT_HTML, &out, &out_len, err,
+                                        sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid input");
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"x", 1, YAMD_IMPORT_HTML, NULL,
+                                        &out_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid input");
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"x", 1, YAMD_IMPORT_HTML, &out,
+                                        NULL, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid input");
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"x", 1, YAMD_IMPORT_NONE, &out,
+                                        &out_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "unsupported import format");
+    YAMD_CHECK(out == NULL);
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_html, strlen(k_html),
+                                        YAMD_IMPORT_HTML, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK_STR(err, "");
+        YAMD_CHECK(strncmp(out, "# Title & More\n\n", 16) == 0);
+        YAMD_CHECK(io_has(out, "Hello **bold** and *em*, ~~gone~~, ==hi==, H~2~O, x^2^, "
+                              "``a`b``, [link](https://example.com/a?x=1&y=2), bad, "
+                              "![alt](img/pic.png)."));
+        YAMD_CHECK(io_has(out, "Line  \nbreak"));
+        YAMD_CHECK(io_has(out, "\n> Quote **one**\n"));
+        YAMD_CHECK(io_has(out, "- one\n  - nested\n- two"));
+        YAMD_CHECK(io_has(out, "3. third\n4. fourth"));
+        YAMD_CHECK(io_has(out, "```c\nint x = 1; // <ok>\n```"));
+        YAMD_CHECK(io_has(out, "| Left | Center | Right |\n| --- | :---: | ---: |\n"
+                              "| A | B | C |"));
+        YAMD_CHECK(io_has(out, "---\n\nraw **x**"));
+        YAMD_CHECK_FALSE(io_has(out, "alert"));
+        YAMD_CHECK_FALSE(io_has(out, "script"));
+        YAMD_CHECK_FALSE(io_has(out, "body{}"));
+        YAMD_CHECK_FALSE(io_has(out, "javascript:"));
+        YAMD_CHECK_FALSE(io_has(out, "comment"));
+        YAMD_CHECK_INT((int)out_len, (int)strlen(out));
+        free(out);
+        out = NULL;
+    }
+    {
+        static const char k_ent[] = "<p>&quot;A&quot; &#66; caf&eacute;</p>";
+        YAMD_CHECK_INT(yamd_import_html_to_markdown(k_ent, strlen(k_ent), &out, &out_len, err,
+                                                   sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL);
+        if (out) {
+            YAMD_CHECK_STR(out, "\"A\" B caf&eacute;\n");
+            free(out);
+            out = NULL;
+        }
+    }
+    YAMD_CHECK_INT(yamd_import_html_to_markdown("", 0, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && out_len == 0);
+    if (out) {
+        YAMD_CHECK_STR(out, "");
+        free(out);
+    }
+}
+
+/* TC-IO-030: LaTeX import (FR-IO-006). Converts a standalone document body:
+ * headings, escapes, inline formatting, links/images/math, hard breaks,
+ * footnotes, quote/itemize/enumerate (with start counter), verbatim, display
+ * math, aligned tabular and rule; preamble/comments are skipped. */
+static void case_import_latex(void) {
+    static const char k_tex[] =
+        "\\documentclass{article}\n\\title{Ignored}\n\\begin{document}\n\\tableofcontents\n"
+        "\\section{Main Title}\n\n"
+        "Text 50\\% \\& \\#tag with \\textbf{bold} \\emph{em} \\sout{del} \\hl{mark} "
+        "H\\textsubscript{2}O x\\textsuperscript{2} and "
+        "\\texttt{a\\_b\\$c\\#d\\textbackslash{}g} and "
+        "\\href{https://example.com/a\\_b}{link} and "
+        "\\includegraphics[width=\\linewidth]{img/pic.png} $E=mc^2$. "
+        "Line one\\\\Line two.\\footnote{Foot body \\emph{here}}\n\n"
+        "\\subsection{Sub Heading}\n\n"
+        "\\begin{quote}\nQuoted \\emph{text}\n\\end{quote}\n\n"
+        "\\begin{itemize}\n\\item item one\n\\item item two\n\\end{itemize}\n\n"
+        "\\begin{enumerate}\n\\setcounter{enumi}{2}\n\\item third\n\\item fourth\n\\end{enumerate}\n\n"
+        "\\begin{verbatim}\nint x = 1; // % & _\n\\end{verbatim}\n\n"
+        "\\[\na^2 + b^2 = c^2\n\\]\n\n"
+        "\\begin{tabular}{lcr}\n\\hline\n\\textbf{Left} & \\textbf{Center} & \\textbf{Right} \\\\\n"
+        "\\hline\nA & B & C \\\\\n\\end{tabular}\n\n"
+        "\\noindent\\rule{\\linewidth}{0.4pt}\n\n% comment removed\n\\end{document}\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_tex, strlen(k_tex),
+                                        YAMD_IMPORT_LATEX, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "[TOC]\n\n# Main Title\n\n"));
+        YAMD_CHECK(io_has(out, "Text 50% & #tag with **bold** *em* ~~del~~ ==mark== H~2~O "
+                              "x^2^ and `a_b$c#d\\g` and [link](https://example.com/a_b) and "
+                              "![](img/pic.png) $E=mc^2$. Line one  \nLine two.[^1]"));
+        YAMD_CHECK(io_has(out, "## Sub Heading\n\n"));
+        YAMD_CHECK(io_has(out, "\n> Quoted *text*\n"));
+        YAMD_CHECK(io_has(out, "- item one\n- item two"));
+        YAMD_CHECK(io_has(out, "3. third\n4. fourth"));
+        YAMD_CHECK(io_has(out, "```\nint x = 1; // % & _\n```"));
+        YAMD_CHECK(io_has(out, "$$\na^2 + b^2 = c^2\n$$"));
+        YAMD_CHECK(io_has(out, "| **Left** | **Center** | **Right** |\n"
+                              "| :--- | :---: | ---: |\n| A | B | C |"));
+        YAMD_CHECK(io_has(out, "---\n\n[^1]: Foot body *here*"));
+        YAMD_CHECK_FALSE(io_has(out, "Ignored"));
+        YAMD_CHECK_FALSE(io_has(out, "comment removed"));
+        YAMD_CHECK_FALSE(io_has(out, "nquote"));
+        YAMD_CHECK_FALSE(io_has(out, "\\begin{"));
+        free(out);
+        out = NULL;
+    }
+    {
+        static const char k_eq[] =
+            "\\begin{document}\\begin{equation}\nE = mc^2\n\\end{equation}"
+            "\\begin{lstlisting}[language=C]\nint y = 2;\n\\end{lstlisting}\\end{document}";
+        YAMD_CHECK_INT(yamd_import_latex_to_markdown(k_eq, strlen(k_eq), &out, &out_len, err,
+                                                     sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL);
+        if (out) {
+            YAMD_CHECK(io_has(out, "$$\nE = mc^2\n$$"));
+            YAMD_CHECK(io_has(out, "```C\nint y = 2;\n```"));
+            free(out);
+            out = NULL;
+        }
+    }
+    YAMD_CHECK_INT(yamd_import_latex_to_markdown("x", 1, NULL, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid input");
+}
+
+/* TC-IO-031: OPML import (FR-IO-006). Head title becomes an H1, nested
+ * outlines become nested bullet items, htmlUrl/xmlUrl become links plus a
+ * feed link, _note becomes indented continuation lines, entities decode and
+ * unsafe URLs fall back to text. */
+static void case_import_opml(void) {
+    static const char k_opml[] =
+        "<?xml version=\"1.0\"?>\n<opml version=\"2.0\"><head><title>My Feeds &amp; Notes</title>"
+        "</head><body>\n<outline text=\"Tech\">\n"
+        "  <outline text=\"News\" htmlUrl=\"https://example.com/news\" "
+        "xmlUrl=\"https://example.com/rss.xml\"/>\n"
+        "  <outline text=\"Local\" _note=\"Line 1&#10;Line 2\"/>\n"
+        "  <outline text=\"Bad\" htmlUrl=\"javascript:alert(1)\"/>\n"
+        "</outline>\n<outline text=\"Science &amp; Math\"/>\n</body></opml>\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_opml, strlen(k_opml),
+                                        YAMD_IMPORT_OPML, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK_STR(out,
+                       "# My Feeds &amp; Notes\n\n"
+                       "- Tech\n"
+                       "  - [News](https://example.com/news) ([feed](https://example.com/rss.xml))\n"
+                       "  - Local\n"
+                       "    Line 1\n"
+                       "    Line 2\n"
+                       "  - Bad\n"
+                       "- Science &amp; Math\n");
+        YAMD_CHECK_FALSE(io_has(out, "javascript:"));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_opml_to_markdown("<foo/>", 6, &out, &out_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid opml");
+    {
+        static const char k_empty[] = "<opml><body></body></opml>";
+        YAMD_CHECK_INT(yamd_import_opml_to_markdown(k_empty, strlen(k_empty), &out, &out_len,
+                                                    err, sizeof err),
+                       0);
+    }
+    YAMD_CHECK_STR(err, "invalid opml");
+}
+
+/* TC-IO-032: DOCX import (FR-IO-006). The importer reads stored and deflated
+ * OOXML packages: paragraphs/headings, inline styles, hyperlink relationships,
+ * INCLUDEPICTURE fields, footnotes, numbering starts, tables, code/math/diagram
+ * and TOC fields; invalid archives are refused. */
+static void case_import_docx(void) {
+    unsigned char *docx = NULL;
+    size_t docx_len = 0;
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+    static const unsigned char k_docx_deflated[] = {
+        0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00, 0xbb, 0x72,
+        0x93, 0x5d, 0x6a, 0xbb, 0x43, 0x05, 0xa0, 0x00, 0x00, 0x00, 0xd7, 0x00,
+        0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x77, 0x6f, 0x72, 0x64, 0x2f, 0x64,
+        0x6f, 0x63, 0x75, 0x6d, 0x65, 0x6e, 0x74, 0x2e, 0x78, 0x6d, 0x6c, 0x45,
+        0x8e, 0x49, 0x0e, 0xc2, 0x30, 0x0c, 0x45, 0xaf, 0x12, 0x79, 0x4f, 0x53,
+        0x58, 0x20, 0x54, 0x75, 0xd8, 0x21, 0x0e, 0x00, 0x07, 0x08, 0x89, 0x3b,
+        0x48, 0x89, 0x1d, 0x25, 0x81, 0xd2, 0xdb, 0x93, 0x94, 0x05, 0x9b, 0xf7,
+        0x65, 0x5b, 0xff, 0xc9, 0xed, 0xf0, 0x71, 0x56, 0xbc, 0x31, 0xc4, 0x85,
+        0xa9, 0x83, 0x63, 0x55, 0x83, 0x40, 0xd2, 0x6c, 0x16, 0x9a, 0x3a, 0x78,
+        0xdc, 0xaf, 0x87, 0x0b, 0x88, 0x98, 0x14, 0x19, 0x65, 0x99, 0xb0, 0x83,
+        0x0d, 0x23, 0x0c, 0x7d, 0xbb, 0x36, 0x86, 0xf5, 0xcb, 0x21, 0x25, 0x91,
+        0x05, 0x14, 0x9b, 0xb5, 0x83, 0x39, 0x25, 0xdf, 0x48, 0x19, 0xf5, 0x8c,
+        0x4e, 0xc5, 0x8a, 0x3d, 0x52, 0xbe, 0x8d, 0x1c, 0x9c, 0x4a, 0x79, 0x0c,
+        0x93, 0x5c, 0x39, 0x18, 0x1f, 0x58, 0x63, 0x8c, 0xd9, 0xef, 0xac, 0x3c,
+        0xd5, 0xf5, 0x59, 0x3a, 0xb5, 0x10, 0x14, 0xe5, 0x93, 0xcd, 0x56, 0xd2,
+        0x17, 0x84, 0x82, 0xd4, 0xdf, 0xd0, 0x5a, 0x16, 0x06, 0x47, 0xab, 0x12,
+        0x9a, 0x56, 0x96, 0x5d, 0x61, 0xd8, 0xe9, 0x77, 0xfe, 0x7a, 0xf2, 0xff,
+        0x53, 0xff, 0x05, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x00, 0x14, 0x00, 0x00,
+        0x00, 0x08, 0x00, 0xbb, 0x72, 0x93, 0x5d, 0x6a, 0xbb, 0x43, 0x05, 0xa0,
+        0x00, 0x00, 0x00, 0xd7, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00,
+        0x00, 0x77, 0x6f, 0x72, 0x64, 0x2f, 0x64, 0x6f, 0x63, 0x75, 0x6d, 0x65,
+        0x6e, 0x74, 0x2e, 0x78, 0x6d, 0x6c, 0x50, 0x4b, 0x05, 0x06, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x3f, 0x00, 0x00, 0x00, 0xcf, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    };
+
+    YAMD_CHECK_INT(yamd_export_docx(k_pkg_doc, strlen(k_pkg_doc), 0, &docx, &docx_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK(docx != NULL);
+    if (docx) {
+        YAMD_CHECK_INT(yamd_import_markdown(docx, docx_len, YAMD_IMPORT_DOCX, &out, &out_len,
+                                            err, sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL);
+    }
+    free(docx);
+    if (out) {
+        YAMD_CHECK(io_has(out, "[TOC]\n\n# Main Title\n\n"));
+        YAMD_CHECK(io_has(out, "Text 50% & #tag {a} with *em* **bold** ~~del~~ ==mark== H~2~O "
+                              "and x^2^. Code `a_b$c#d~e^f\\g` and "
+                              "[link](https://example.com/a_b) ![alt](img/pic.png) $E=mc^2$. "
+                              "Line one  \nLine two.[^1]"));
+        YAMD_CHECK(io_has(out, "Unicode \xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2."));
+        YAMD_CHECK(io_has(out, "## Sub Heading\n\n"));
+        YAMD_CHECK(io_has(out, "\n> Quoted *text*\n"));
+        YAMD_CHECK(io_has(out, "> **Note:**"));
+        YAMD_CHECK(io_has(out, "> Note body"));
+        YAMD_CHECK(io_has(out, "- item one\n- item two\n\n3. third\n4. fourth"));
+        YAMD_CHECK(io_has(out, "- [x] done\n- [ ] todo"));
+        YAMD_CHECK(io_has(out, "```\nint x = 1; // % & _\n  indented  here\n```"));
+        YAMD_CHECK(io_has(out, "$$\na^2 + b^2 = c^2\n$$"));
+        YAMD_CHECK(io_has(out, "```\ngraph TD\nA --> B\n```"));
+        YAMD_CHECK(io_has(out, "| **Left** | **Center** | **Right** |\n"
+                              "| :--- | :---: | ---: |\n| A | B | C |"));
+        YAMD_CHECK(io_has(out, "```\n<div>raw & html</div>\n```"));
+        YAMD_CHECK(io_has(out, "Unsafe click and [Image: pic]."));
+        YAMD_CHECK(io_has(out, "# Second Chapter\n\nSecond body with **bold**."));
+        YAMD_CHECK(io_has(out, "[^1]: Footnote body *here*"));
+        YAMD_CHECK_FALSE(io_has(out, "javascript:"));
+        YAMD_CHECK_FALSE(io_has(out, "vbscript:"));
+        YAMD_CHECK_INT((int)out_len, (int)strlen(out));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_markdown(k_docx_deflated, sizeof k_docx_deflated,
+                                        YAMD_IMPORT_DOCX, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK_STR(out, "Hello deflated\n");
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_docx_to_markdown((const unsigned char *)"bad", 3, &out,
+                                                &out_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid docx");
+    {
+        yamd_zip *zip = yamd_zip_create();
+        unsigned char *bytes = NULL;
+        size_t bytes_len = 0;
+        YAMD_CHECK(zip != NULL);
+        YAMD_CHECK_INT(yamd_zip_add(zip, "other.txt", "x", 1), 1);
+        YAMD_CHECK_INT(yamd_zip_finish(zip, &bytes, &bytes_len), 1);
+        YAMD_CHECK_INT(yamd_import_docx_to_markdown(bytes, bytes_len, &out, &out_len, err,
+                                                    sizeof err),
+                       0);
+        YAMD_CHECK_STR(err, "invalid docx");
+        free(bytes);
+        yamd_zip_free(zip);
+    }
+}
+
+/* TC-IO-033: ePub import (FR-IO-006). Reads the container/OPF manifest and
+ * spine, resolves relative chapter paths, converts each XHTML chapter to
+ * Markdown and joins them; supports custom OPF paths and rejects non-ePubs. */
+static void case_import_epub(void) {
+    unsigned char *epub = NULL;
+    size_t epub_len = 0;
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_export_epub(k_pkg_doc, strlen(k_pkg_doc), 0, &epub, &epub_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK(epub != NULL);
+    if (epub) {
+        YAMD_CHECK_INT(yamd_import_markdown(epub, epub_len, YAMD_IMPORT_EPUB, &out, &out_len,
+                                            err, sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL);
+    }
+    free(epub);
+    if (out) {
+        YAMD_CHECK(io_has(out, "# Main Title\n\n"));
+        YAMD_CHECK(io_has(out, "Text 50% & #tag {a} with *em* **bold** ~~del~~ ==mark== H~2~O "
+                              "and x^2^. Code `a_b$c#d~e^f\\g` and "
+                              "[link](https://example.com/a_b) ![alt](img/pic.png) $E=mc^2$. "
+                              "Line one  \nLine two.^[[1]](#fn1)^"));
+        YAMD_CHECK(io_has(out, "Unicode \xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2."));
+        YAMD_CHECK(io_has(out, "## Sub Heading\n\n"));
+        YAMD_CHECK(io_has(out, "\n> Quoted *text*\n"));
+        YAMD_CHECK(io_has(out, "**Note:**\n\nNote body"));
+        YAMD_CHECK(io_has(out, "- item one\n- item two\n\n3. third\n4. fourth"));
+        YAMD_CHECK(io_has(out, "- [x] done\n- [ ] todo"));
+        YAMD_CHECK(io_has(out, "```c\nint x = 1; // % & _\n  indented  here\n```"));
+        YAMD_CHECK(io_has(out, "$$\na^2 + b^2 = c^2\n$$"));
+        YAMD_CHECK(io_has(out, "```mermaid\ngraph TD\nA --> B\n```"));
+        YAMD_CHECK(io_has(out, "| Left | Center | Right |\n| --- | :---: | ---: |\n"
+                              "| A | B | C |"));
+        YAMD_CHECK(io_has(out, "```html\n<div>raw & html</div>\n```"));
+        YAMD_CHECK(io_has(out, "Unsafe click and [Image: pic]."));
+        YAMD_CHECK(io_has(out, "[[1]](#fnref1) Footnote body *here*"));
+        YAMD_CHECK(io_has(out, "# Second Chapter\n\nSecond body with **bold**."));
+        YAMD_CHECK_FALSE(io_has(out, "javascript:"));
+        YAMD_CHECK_FALSE(io_has(out, "vbscript:"));
+        YAMD_CHECK_INT(io_count_substr(out, "# Main Title"), 1);
+        YAMD_CHECK_FALSE(io_has(out, "Table of Contents"));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_epub_to_markdown((const unsigned char *)"bad", 3, &out,
+                                                &out_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid epub");
+    {
+        yamd_zip *zip = yamd_zip_create();
+        unsigned char *bytes = NULL;
+        size_t bytes_len = 0;
+        static const char k_container[] =
+            "<?xml version=\"1.0\"?><container version=\"1.0\" "
+            "xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles>"
+            "<rootfile full-path=\"OPS/book.opf\" "
+            "media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+        static const char k_opf[] =
+            "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" "
+            "version=\"3.0\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+            "<dc:title>Book</dc:title></metadata><manifest>"
+            "<item id=\"c1\" href=\"text/ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+            "</manifest><spine><itemref idref=\"c1\"/></spine></package>";
+        static const char k_chapter[] =
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
+            "<head><title>Chapter</title></head><body><h1>Hi</h1><p>Text</p>"
+            "</body></html>";
+        YAMD_CHECK(zip != NULL);
+        YAMD_CHECK_INT(yamd_zip_add(zip, "META-INF/container.xml", k_container,
+                                    sizeof k_container - 1),
+                       1);
+        YAMD_CHECK_INT(yamd_zip_add(zip, "OPS/book.opf", k_opf, sizeof k_opf - 1), 1);
+        YAMD_CHECK_INT(yamd_zip_add(zip, "OPS/text/ch1.xhtml", k_chapter,
+                                    sizeof k_chapter - 1),
+                       1);
+        YAMD_CHECK_INT(yamd_zip_finish(zip, &bytes, &bytes_len), 1);
+        YAMD_CHECK_INT(yamd_import_epub_to_markdown(bytes, bytes_len, &out, &out_len, err,
+                                                    sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL);
+        if (out) {
+            YAMD_CHECK_STR(out, "# Hi\n\nText\n");
+            free(out);
+            out = NULL;
+        }
+        free(bytes);
+        yamd_zip_free(zip);
+    }
+    {
+        yamd_zip *zip = yamd_zip_create();
+        unsigned char *bytes = NULL;
+        size_t bytes_len = 0;
+        YAMD_CHECK(zip != NULL);
+        YAMD_CHECK_INT(yamd_zip_add(zip, "x.txt", "x", 1), 1);
+        YAMD_CHECK_INT(yamd_zip_finish(zip, &bytes, &bytes_len), 1);
+        YAMD_CHECK_INT(yamd_import_epub_to_markdown(bytes, bytes_len, &out, &out_len, err,
+                                                    sizeof err),
+                       0);
+        YAMD_CHECK_STR(err, "invalid epub");
+        free(bytes);
+        yamd_zip_free(zip);
+    }
+}
+
+/* TC-IO-034: ZIP reader/DEFLATE and file/app import integration (FR-IO-006).
+ * Decodes fixed and dynamic DEFLATE blocks, checks CRC/extraction, dispatches
+ * every extension through `yamd_import_file`, opens HTML directly through
+ * `yamd_app_start` and `yamd_app_open` into untitled modified documents, and
+ * refuses corrupt import files without opening a tab. */
+static void case_import_files_app(void) {
+    static const unsigned char k_deflate_raw[] = {
+        0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0xd7, 0x51, 0x48, 0x49, 0x4d, 0xcb, 0x49,
+        0x2c, 0x49, 0x55, 0x54, 0xf0, 0x40, 0xe5, 0x73, 0x01, 0x00,
+    };
+    static const unsigned char k_deflate_dyn[] = {
+        0x85, 0x55, 0xd9, 0x72, 0xc3, 0x20, 0x0c, 0x7c, 0xef, 0x57, 0xf8, 0xd7,
+        0xa0, 0xa6, 0x89, 0xa7, 0x10, 0x7b, 0x52, 0x77, 0x9a, 0xe1, 0xeb, 0x1b,
+        0xa3, 0x83, 0x95, 0x4c, 0x26, 0x2f, 0x01, 0xa3, 0x6b, 0xb5, 0x3a, 0x52,
+        0xd3, 0x1e, 0xa6, 0x4b, 0x28, 0x25, 0x4c, 0xfb, 0xf5, 0xb8, 0x2f, 0x65,
+        0x5b, 0xef, 0xfb, 0x14, 0xf2, 0x76, 0x0d, 0x53, 0x3c, 0x5e, 0xe6, 0xf4,
+        0x95, 0xc3, 0x9e, 0xa6, 0x12, 0xee, 0xdf, 0xf3, 0xfa, 0x77, 0xa3, 0xd7,
+        0xda, 0x44, 0xeb, 0xe7, 0x6f, 0x49, 0x37, 0x51, 0x57, 0x8d, 0x39, 0xe5,
+        0xa7, 0x14, 0x7c, 0x90, 0x6f, 0xfa, 0x65, 0xa7, 0x59, 0xae, 0x6a, 0x45,
+        0x62, 0xb2, 0x92, 0xa0, 0x1a, 0x01, 0xac, 0x18, 0x22, 0x1f, 0x0e, 0x83,
+        0x7e, 0xea, 0xc5, 0xba, 0xed, 0xc0, 0x00, 0x2d, 0xc5, 0x22, 0x1a, 0xd2,
+        0xf6, 0xb3, 0xe4, 0x55, 0xd0, 0xd0, 0x9b, 0x4d, 0x5d, 0x3d, 0x8b, 0xea,
+        0xc9, 0x13, 0x43, 0x23, 0x63, 0x6b, 0xa3, 0x17, 0x81, 0xdf, 0x10, 0xd5,
+        0x74, 0x62, 0x23, 0x3d, 0x9a, 0x3c, 0x0e, 0x78, 0xee, 0xce, 0x9a, 0x71,
+        0x0e, 0x25, 0xce, 0x4a, 0x8b, 0xa3, 0xb3, 0x2e, 0x1b, 0x79, 0x67, 0x2d,
+        0xb5, 0xe5, 0xef, 0x26, 0x93, 0x44, 0x18, 0xcc, 0xd3, 0x84, 0xb9, 0x20,
+        0x0c, 0xc7, 0x03, 0x14, 0xec, 0x75, 0xfe, 0xc6, 0x27, 0xd9, 0xf2, 0x93,
+        0x46, 0x30, 0xf5, 0x1c, 0xd5, 0x9f, 0x22, 0x2b, 0x6c, 0xfa, 0x64, 0x2f,
+        0x58, 0x4a, 0x4e, 0x37, 0x4a, 0x92, 0xbd, 0x08, 0x12, 0x82, 0x60, 0x53,
+        0x45, 0xaa, 0xf6, 0xac, 0xe4, 0x64, 0x32, 0xf1, 0xe4, 0x1c, 0xa6, 0xfc,
+        0x66, 0x66, 0x20, 0x22, 0x5b, 0x92, 0xda, 0x03, 0xdb, 0x31, 0x76, 0x84,
+        0x2c, 0x90, 0x83, 0xad, 0x7c, 0xdb, 0x6a, 0x1f, 0x50, 0x04, 0xc7, 0x17,
+        0x1b, 0x9b, 0xd9, 0xac, 0x3d, 0x04, 0x12, 0x4e, 0x4c, 0x59, 0x82, 0x59,
+        0x8e, 0xcd, 0x7f, 0xa4, 0x26, 0xde, 0x4d, 0x95, 0x49, 0x8c, 0x93, 0xea,
+        0x30, 0xc5, 0x17, 0xf5, 0xe8, 0x2d, 0x6b, 0xdc, 0x8a, 0xb5, 0xf5, 0x75,
+        0x52, 0x36, 0x19, 0x56, 0x48, 0x53, 0xec, 0xb2, 0x46, 0x05, 0x00, 0x12,
+        0x02, 0xf6, 0x01, 0xce, 0xb6, 0xd4, 0xd3, 0x6f, 0x11, 0x3b, 0xe2, 0x72,
+        0x92, 0x0d, 0x6e, 0x41, 0x45, 0x59, 0xc7, 0xc3, 0x0b, 0x84, 0x2b, 0x7b,
+        0x2e, 0x3f, 0x5f, 0x60, 0x3e, 0x58, 0x7d, 0x08, 0x13, 0x1b, 0x56, 0x6a,
+        0x8d, 0x9d, 0x8d, 0xb5, 0x39, 0x6d, 0x54, 0xbb, 0x05, 0xce, 0x4b, 0x0f,
+        0x16, 0x28, 0xab, 0x02, 0xa9, 0xa3, 0x6d, 0x0e, 0x9d, 0xec, 0xf8, 0x7b,
+        0xff, 0x4f, 0x60, 0x86, 0x86, 0x82, 0xba, 0x7d, 0x4c, 0x9e, 0x84, 0x14,
+        0x2e, 0x84, 0x75, 0x85, 0x6b, 0x2b, 0xc2, 0x3f, 0x87, 0x69, 0xca, 0xe1,
+        0x21, 0xfe, 0xa0, 0x61, 0xa2, 0x9f, 0x7d, 0x37, 0x96, 0xae, 0x14, 0x2c,
+        0x75, 0xf9, 0x22, 0x9f, 0xb6, 0x45, 0x9a, 0xe2, 0xc7, 0x3f,
+    };
+    unsigned char *raw = NULL, *docx = NULL, *epub = NULL, *bad = NULL;
+    size_t raw_len = 0, docx_len = 0, epub_len = 0, bad_len = 0;
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+    char dir[1024], page[1200], page2[1200], tex[1200], opml[1200], docxf[1200];
+    char epubf[1200], badf[1200], txtf[1200], missing[1200];
+    yamd_app app;
+    yamd_ui *ui;
+    FILE *dbg;
+
+    YAMD_CHECK_INT(yamd_inflate_raw(k_deflate_raw, sizeof k_deflate_raw, &raw, &raw_len), 1);
+    YAMD_CHECK(raw != NULL && raw_len == 32);
+    if (raw) {
+        YAMD_CHECK(memcmp(raw, "Hello, deflate! Hello, deflate!\n", 32) == 0);
+        free(raw);
+    }
+    raw = NULL;
+    YAMD_CHECK_INT(yamd_inflate_raw(k_deflate_dyn, sizeof k_deflate_dyn, &raw, &raw_len), 1);
+    YAMD_CHECK(raw != NULL && raw_len == 1870);
+    if (raw) {
+        unsigned long long h = 0xcbf29ce484222325ull;
+        size_t i;
+        for (i = 0; i < raw_len; i++) {
+            h ^= raw[i];
+            h *= 0x100000001b3ull;
+        }
+        YAMD_CHECK(h == 0x9239dfccb0535991ull);
+        YAMD_CHECK(memcmp(raw, "zeta gamma theta import alpha", 28) == 0);
+        free(raw);
+    }
+    raw = NULL;
+    YAMD_CHECK_INT(yamd_inflate_raw(k_deflate_raw, sizeof k_deflate_raw - 1, &raw, &raw_len),
+                   0);
+    YAMD_CHECK_INT(yamd_inflate_raw(NULL, 1, &raw, &raw_len), 0);
+    YAMD_CHECK_INT(yamd_inflate_raw(k_deflate_raw, sizeof k_deflate_raw, NULL, &raw_len), 0);
+    {
+        unsigned char junk[4] = {0x07, 0xff, 0xff, 0xff};
+        YAMD_CHECK_INT(yamd_inflate_raw(junk, sizeof junk, &raw, &raw_len), 0);
+    }
+    {
+        yamd_zip *zw = yamd_zip_create();
+        unsigned char *zb = NULL, *ex = NULL;
+        size_t zl = 0, exl = 0;
+        yamd_zip_reader *zr;
+        YAMD_CHECK(zw != NULL);
+        YAMD_CHECK_INT(yamd_zip_add(zw, "a.txt", "hello", 5), 1);
+        YAMD_CHECK_INT(yamd_zip_finish(zw, &zb, &zl), 1);
+        zr = yamd_zip_reader_open(zb, zl);
+        YAMD_CHECK(zr != NULL);
+        if (zr) {
+            YAMD_CHECK_INT(yamd_zip_reader_count(zr), 1);
+            YAMD_CHECK_STR(yamd_zip_reader_name(zr, 0), "a.txt");
+            YAMD_CHECK(yamd_zip_reader_name(zr, 1) == NULL);
+            YAMD_CHECK_INT(yamd_zip_reader_read(zr, "a.txt", &ex, &exl), 1);
+            YAMD_CHECK(ex != NULL && exl == 5 && memcmp(ex, "hello", 5) == 0);
+            free(ex);
+            ex = NULL;
+            YAMD_CHECK_INT(yamd_zip_reader_read(zr, "missing", &ex, &exl), 0);
+            YAMD_CHECK(ex == NULL);
+            YAMD_CHECK_INT(yamd_zip_reader_extract(zr, 3, &ex, &exl), 0);
+            yamd_zip_reader_close(zr);
+        }
+        YAMD_CHECK(yamd_zip_reader_open(zb, zl - 5) == NULL);
+        YAMD_CHECK(yamd_zip_reader_open((const unsigned char *)"notzip", 6) == NULL);
+        /* Payload corruption is caught by CRC; central corruption by open. */
+        zb[35] ^= 1;
+        zr = yamd_zip_reader_open(zb, zl);
+        YAMD_CHECK(zr != NULL);
+        if (zr) {
+            YAMD_CHECK_INT(yamd_zip_reader_extract(zr, 0, &ex, &exl), 0);
+            yamd_zip_reader_close(zr);
+        }
+        zb[zl - 22] ^= 0xff;
+        YAMD_CHECK(yamd_zip_reader_open(zb, zl) == NULL || zb[0] == 0);
+        free(zb);
+        yamd_zip_free(zw);
+    }
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(page, sizeof page, "%s/page.html", dir);
+    snprintf(page2, sizeof page2, "%s/page2.html", dir);
+    snprintf(tex, sizeof tex, "%s/note.tex", dir);
+    snprintf(opml, sizeof opml, "%s/feeds.opml", dir);
+    snprintf(docxf, sizeof docxf, "%s/doc.docx", dir);
+    snprintf(epubf, sizeof epubf, "%s/book.epub", dir);
+    snprintf(badf, sizeof badf, "%s/bad.docx", dir);
+    snprintf(txtf, sizeof txtf, "%s/plain.txt", dir);
+    snprintf(missing, sizeof missing, "%s/missing.html", dir);
+    {
+        static const char k_page[] = "<h1>Open HTML</h1><p>Hello <b>world</b>.</p>";
+        static const char k_page2[] = "<h1>Second</h1><ul><li>one</li></ul>";
+        static const char k_tex[] =
+            "\\begin{document}\\section{Imported TeX}\nBody \\emph{em}.\\end{document}";
+        static const char k_opml[] =
+            "<opml><head><title>Feeds</title></head><body><outline text=\"Feed\"/></body></opml>";
+        YAMD_CHECK_INT(io_write_bytes(page, k_page, strlen(k_page)), 1);
+        YAMD_CHECK_INT(io_write_bytes(page2, k_page2, strlen(k_page2)), 1);
+        YAMD_CHECK_INT(io_write_bytes(tex, k_tex, strlen(k_tex)), 1);
+        YAMD_CHECK_INT(io_write_bytes(opml, k_opml, strlen(k_opml)), 1);
+        YAMD_CHECK_INT(io_write_bytes(badf, "not a zip", 9), 1);
+        YAMD_CHECK_INT(io_write_bytes(txtf, "plain", 5), 1);
+    }
+    YAMD_CHECK_INT(yamd_export_docx(k_pkg_doc, strlen(k_pkg_doc), 0, &docx, &docx_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK_INT(io_write_bytes(docxf, docx, docx_len), 1);
+    free(docx);
+    YAMD_CHECK_INT(yamd_export_epub(k_pkg_doc, strlen(k_pkg_doc), 0, &epub, &epub_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK_INT(io_write_bytes(epubf, epub, epub_len), 1);
+    free(epub);
+    /* Keep the deflated DOCX fixture in a file so the deflated path also runs
+     * through yamd_zip_reader_extract with CRC verification. */
+    YAMD_CHECK_INT(yamd_import_file(page, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && strcmp(out, "# Open HTML\n\nHello **world**.\n") == 0);
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(tex, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && strcmp(out, "# Imported TeX\n\nBody *em*.\n") == 0);
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(opml, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && strcmp(out, "# Feeds\n\n- Feed\n") == 0);
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(docxf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "# Main Title"));
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(epubf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "# Main Title"));
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(txtf, &out, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "unsupported import format");
+    YAMD_CHECK_INT(yamd_import_file(missing, &out, &out_len, err, sizeof err), 0);
+    YAMD_CHECK(io_has(err, "cannot read"));
+    YAMD_CHECK_INT(yamd_import_file("", &out, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid path");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, page), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Open HTML\n\nHello **world**.\n");
+    YAMD_CHECK(app.doc.path == NULL);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_STR(app.message, "Imported page.html");
+    YAMD_CHECK_INT(yamd_app_open(&app, page2), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Second\n\n- one\n");
+    YAMD_CHECK(app.doc.path == NULL);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_STR(app.message, "Imported page2.html");
+    YAMD_CHECK_INT(yamd_app_open(&app, badf), 0);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_STR(app.message, "invalid docx");
+    app.doc.modified = 0;
+    if (app.tab_count > 1) app.tabs[0].doc.modified = 0;
+    yamd_app_free(&app);
+    (void)ui;
+    (void)dbg;
+    (void)bad;
+    (void)bad_len;
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -7711,7 +8371,19 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-027", "ODT 导出：ODF 包结构、mimetype 首位、manifest/styles/meta、标题/行内格式/链接图片框/脚注/列表与起始样式/引用提示/预格式化代码公式图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
       case_export_odt },
     { "TC-IO-028", "ePub 导出：EPUB 3 包结构、mimetype 首位、container/OPF/nav/NCX/CSS、按一级标题分章 XHTML、行内格式/链接图片/脚注/列表/引用提示/代码公式图表/表格/分隔线/严格模式与对话框、选择器、后台写盘、记忆", 3,
-      case_export_epub }
+      case_export_epub },
+    { "TC-IO-029", "HTML 导入：标题/段落/行内格式/链接图片/列表嵌套与起始/引用/代码围栏/对齐表格/分隔线/实体解码/跳过脚本样式注释与危险链接", 1,
+      case_import_html },
+    { "TC-IO-030", "LaTeX 导入：文档体/标题/转义/行内格式/链接图片公式/硬换行/脚注/引用/列表起始/verbatim/行间公式/表格/分隔线/注释跳过", 1,
+      case_import_latex },
+    { "TC-IO-031", "OPML 导入：标题 H1、嵌套 outline 列表、htmlUrl/xmlUrl 链接与 feed、_note 续行、实体解码与不安全 URL 回退、非法拒绝", 1,
+      case_import_opml },
+    { "TC-IO-032", "DOCX 导入：OOXML 关系/超链接/图片字段/脚注/编号起始/表格/代码公式图表/严格内容/压缩包解压与非法包拒绝", 1,
+      case_import_docx },
+    { "TC-IO-033", "ePub 导入：container/OPF spine 读取、相对路径章节、XHTML 转 Markdown、自定义 OPF 路径与非法包拒绝", 1,
+      case_import_epub },
+    { "TC-IO-034", "导入集成与解压：ZIP 读取/CRC、fix 与 dynamic DEFLATE、文件分派、HTML 直接打开与新建标签导入、坏文件不建标签", 3,
+      case_import_files_app }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

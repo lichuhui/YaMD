@@ -15,6 +15,7 @@
 #include "service/image.h"
 #include "service/image_export.h"
 #include "service/image_manage.h"
+#include "service/import.h"
 #include "service/io.h"
 #include "service/ipic.h"
 #include "service/pdf.h"
@@ -489,6 +490,27 @@ static int app_same_path(const char *a, const char *b) {
     return *a == 0 && *b == 0;
 }
 
+/* Converts a supported import file into Markdown in `doc` (FR-IO-006). The
+ * imported document has content but no path, so a later Save cannot overwrite
+ * the source format; it needs Save As. Returns 1 on success, 0 on failure with
+ * a message in `err`. */
+static int app_import_into_doc(yamd_doc *doc, const char *path, char *err, size_t cap) {
+    char *md = NULL;
+    size_t len = 0;
+    if (!yamd_import_file(path, &md, &len, err, cap)) return 0;
+    if (!yamd_doc_set_text(doc, md ? md : "", len)) {
+        free(md);
+        snprintf(err, cap, "cannot import %s", path);
+        return 0;
+    }
+    free(md);
+    (void)yamd_doc_set_path(doc, NULL);
+    doc->modified = 1;
+    doc->file_readonly = 0;
+    doc->readonly_user = 0;
+    return 1;
+}
+
 int yamd_app_open(yamd_app *app, const char *path) {
     char err[256];
     int i, idx;
@@ -511,6 +533,19 @@ int yamd_app_open(yamd_app *app, const char *path) {
     app_tab_slot_reset(nt);
     nt->id = ++app->next_tab_id;
     nt->recovery_key[0] = '\0';
+    if (path && path[0] && yamd_import_format_for_path(path) != YAMD_IMPORT_NONE) {
+        if (!app_import_into_doc(&nt->doc, path, err, sizeof err)) {
+            app_tab_slot_reset(nt);
+            snprintf(app->message, sizeof app->message, "%s", err);
+            yamd_log_write(YAMD_LOG_WARN, "%s", err);
+            return 0;
+        }
+        app->tab_count = idx + 1;
+        (void)yamd_app_select_tab(app, idx);
+        snprintf(app->message, sizeof app->message, "Imported %s",
+                 yamd_file_base_name(path));
+        return 1;
+    }
     if (path && path[0]) {
         if (!yamd_file_open(&nt->doc, path, err, sizeof err)) {
             /* A path that does not exist starts a new document there: docs/06
@@ -1265,6 +1300,17 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
         app->doc.file_readonly = 0;
         app->doc.readonly_user = 0;
         app->recovered = 0;
+        if (path && path[0] && yamd_import_format_for_path(path) != YAMD_IMPORT_NONE) {
+            if (!app_import_into_doc(&app->doc, path, err, sizeof err)) {
+                snprintf(app->message, sizeof app->message, "%s", err);
+                yamd_log_write(YAMD_LOG_WARN, "%s", err);
+                return 0;
+            }
+            snprintf(app->message, sizeof app->message, "Imported %s",
+                     yamd_file_base_name(path));
+            yamd_app_title(app);
+            return app_session_mark_clean(app);
+        }
         if (path && path[0]) {
             if (yamd_file_open(&app->doc, path, err, sizeof err)) {
                 yamd_app_title(app);
@@ -1309,6 +1355,17 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     }
     if (mode != YAMD_START_REOPEN && app_try_recover(app, path))
         return app_session_mark_clean(app);
+    if (yamd_import_format_for_path(path) != YAMD_IMPORT_NONE) {
+        if (!app_import_into_doc(&app->doc, path, err, sizeof err)) {
+            snprintf(app->message, sizeof app->message, "%s", err);
+            yamd_log_write(YAMD_LOG_WARN, "%s", err);
+            return 0;
+        }
+        snprintf(app->message, sizeof app->message, "Imported %s",
+                 yamd_file_base_name(path));
+        yamd_app_title(app);
+        return app_session_mark_clean(app);
+    }
     if (!yamd_file_open(&app->doc, path, err, sizeof err)) {
         /* A path that does not exist starts a new document there: docs/06
          * TC-FILE-015. The path is kept so that Save writes it. */

@@ -1805,3 +1805,44 @@
 - **ODT**：图片用 `draw:frame` 链接外部路径，不嵌入 `Pictures/` 与清单；`styles.xml` 固定 A4 页面与内置样式；列表样式固定 10 级；自定义起始只设置当前深度层；表格列宽固定 2.16in、无跨行跨列；公式/图表为预格式化文本；meta 标题固定 `Document`；未用 LibreOffice 实际打开验证。
 - **ePub**：图片仅 `src` 引用，未嵌入包目录/清单，相对图片可能缺失；无 `epubcheck` 验证；书名取首个标题、标识符固定 `urn:yamd:document`、语言固定 `en`、修改时间固定为常量；章节只按一级标题分章，导航/NCX 平铺（层级仅以 class 标记），无封面/Media Overlays/页码列表；`[TOC]` 标记不写入正文；公式/图表为文本/代码块，脚注为章末 `aside`；样式表为最小集合。
 - **其余 M9**：导入（DOCX/LaTeX/OPML/ePub/HTML）、外部命令、FR-IO-010 导出菜单自定义、NFR-PERF-037..041 性能门禁仍未做；既有 PDF 切片/字体映射、图片 WebP/AVIF、HTML SVG 字体/MathML、M10/M8 待办未变。
+
+
+## 第一百二十九轮：内置导入（HTML/LaTeX/OPML/DOCX/ePub）与 ZIP/DEFLATE 读取（TC-IO-029..034）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/inflate.h/.c`（新增） | 原生 raw DEFLATE 解码：存储块、固定 Huffman、动态 Huffman（code-length 码表/重复 16/17/18）、长度/距离表与重叠回拷；输出上限 256 MB、输入位访问边界检查、错误/截断返回 0。 |
+| `core/zip.h/.c`（扩展） | 新增 `yamd_zip_reader_open/close/count/name/extract/read`：EOCD 扫描与 CD 边界校验、拒绝加密/ZIP64、本地头签名/方法/名称/CRC 校验、stored 与 deflate 解压、CRC32 验证、NUL 结尾返回；修复中央目录 flags 用 32 位读取导致 deflate 包被拒的 bug。 |
+| `service/import.h/.c`（新增） | 公共导入入口：`yamd_import_format_for_path`（`.html/.htm/.xhtml/.docx/.tex/.latex/.opml/.epub`，大小写不敏感）、`yamd_import_format_name/label`、`yamd_import_markdown` 分派、`yamd_import_file` 经活动文件系统读取并分派。 |
+| `service/import_html.h/.c`（新增） | 容错 HTML/XHTML 解析树 + HTML 实体与数字实体解码；跳过 head/script/style/title/svg/template/noscript 与注释/PI；Markdown 输出：标题/段落/换行/强制换行、strong/em/del/mark/sub/sup/code（含 `class="math"` 数学与 `a` 内反引号围栏）/链接/图片（拒绝危险协议）、ul/ol（含 start、嵌套）、blockquote、pre/code 语言围栏、div.math 块公式、对齐表格、hr、未知标签递归；`<code class="math">` 与 `div.math` 还原为 `$...$`/`$$...$$`。 |
+| `service/import_latex.h/.c`（新增） | 跳过导言与注释（verbatim/lstlisting 内保留 `%`）；`\begin{document}` 提取；标题/转义 `\% \& \# \_ \$ \{ \} \textbackslash{}` 等、文本格式、`\href/\url/\includegraphics`、`\footnote` 收集定义、quote/列表中转与起始计数、verbatim/lstlisting 语言围栏、行内/行间/环境公式、tabular 对齐表格（跳过空行）、`\rule` 分隔线与 TOC。 |
+| `service/import_opml.h/.c`（新增） | 解析 `<title>` 为 H1；outline 属性 text/_note/htmlUrl/xmlUrl 实体解码；嵌套深度缩进列表、htmlUrl/xmlUrl 链接与 feed 后缀、_note 续行、Markdown/HTML 转义、危险 URL 回退文本、无 `<opml`/空 outline 报 `invalid opml`。 |
+| `service/import_docx.h/.c`（新增） | 轻量 XML DOM（本地名小写、实体解码、CDATA/注释/PI 跳过、深度/节点上限）；关系映射、编号 abstractNum/num/lvlOverride startOverride、脚注表；段落样式 Heading1-6/Title/Quote/Code，行内 rPr 粗斜/删除/高亮/上下标/等宽/Cambria Math，超链接关系、INCLUDEPICTURE 字段、脚注引用、TOC 域；列表计数与种类切换空行、代码段落合并围栏（保留前导空格）、居中 Cambria Math 块公式、GFM 表格对齐；非法包/缺失 document.xml 报 `invalid docx`。 |
+| `service/import_epub.h/.c`（新增） | 读取 `META-INF/container.xml` rootfile → OPF manifest/spine；百分比解码与 `.`/`..` 路径规范化；按 spine 顺序读取 XHTML 章节并复用 HTML 导入、章节间空行；无 spine 时回退全部 html/xml manifest 项；无章节时回退标题 H1；非法包报 `invalid epub`。 |
+| `shell/app.c`、`shell/shell.c` | `app_import_into_doc` 将导入结果写入未命名且 `modified=1` 的文档（`path=NULL`，防止保存覆盖源格式）；`yamd_app_open` 新标签、`yamd_app_start_mode` 启动路径与默认路径均支持导入格式，消息 `Imported <file>`；导入失败不建标签并显示错误；Open 选择器过滤包含全部导入扩展名。 |
+| `tests/suite_io.c` | 新增 TC-IO-029（**48 断言** HTML）、TC-IO-030（**22** LaTeX）、TC-IO-031（**8** OPML）、TC-IO-032（**34** DOCX，含 deflated 夹具）、TC-IO-033（**39** ePub，含自定义 OPF 路径夹具）、TC-IO-034（**70** inflate fixed/dynamic、ZIP reader/CRC/非法包、文件分派、HTML 启动/新标签导入、坏文件不建标签）。 |
+| `tools/mutate/mutate107.py`（新增） | **92 条变异**：DEFLATE 10、ZIP reader 12、分发/文件 7、HTML 19、LaTeX 18、OPML 7、DOCX 16、ePub 5、app 5；全部由 TC-IO-029..034 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-029..034（新增） | 48 / 22 / 8 / 34 / 39 / 70 | 五种格式转换、ZIP/DEFLATE 解码、文件分派、HTML 直接打开与新标签导入、错误处理。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **319 例 / 25717 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **319 例 / 25717 断言** 0 失败、无消毒器报告（ASan 曾发现测试中 OPML 空输入硬编码长度 28 越过 27 字节字面量，改为 `strlen` 后通过）。
+- `tools/mutate/mutate107.py` **92/92 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **ZIP/DEFLATE**：读取仅支持单卷非加密 stored/deflate，不支持 ZIP64、多卷、加密/密码、bzip2/lzma；解压输出硬上限 256 MB；未做字典压缩流。
+- **HTML**：仅语义子集转换，丢弃 head/script/style/svg/template/noscript/注释与 CSS/class（`math`、代码语言、表格对齐、`ol start` 除外）；未知标签递归内容；不重建 emoji/脚注语义，ePub 的脚注/noteref 以链接与正文文本保留；畸形 HTML 容错有限。
+- **LaTeX**：仅 article 常用子集，不展开自定义宏、`\input/\include`、宏包；references/citations 等未知命令仅保留花括号内文本；表格仅简单 tabular（无 multirow/multicolumn/单元格内块）；列表起始仅识别 `enum*` `\setcounter`；公式原样保留 TeX；脚注定义单行化。
+- **OPML**：仅 title/outline 的 text/_note/htmlUrl/xmlUrl，其他属性忽略；_note 作为缩进续行纯文本。
+- **DOCX**：仅 WordprocessingML 结构子集，不读取内嵌 DrawingML/图片（仅 INCLUDEPICTURE 字段）、页眉页脚、批注、文本框、OMML 公式；样式名仅识别 Heading1-6/Title/Quote/Code/等宽字体，编号仅依据 numbering.xml 的 bullet/其他与 startOverride；表格无合并单元格/列宽；修订删除文本忽略、插入按普通内容展开。
+- **ePub**：仅按 spine 读取 XHTML，不含 nav/TOC、CSS、封面、媒体资源与 DRM（加密 ZIP 拒绝）；章节内脚注/导航锚点按普通链接文本保留；相对资源不重写。
+- **其余 M9**：外部命令（FR-IO-007）、导入其余格式（reStructuredText/Org/MediaWiki/DokuWiki/Textile，1.x）、FR-IO-010 自定义导出菜单（矩阵归 M10）、NFR-PERF-037..041 性能门禁/TC-IO-014 未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。

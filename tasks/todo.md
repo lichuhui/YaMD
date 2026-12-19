@@ -3301,3 +3301,20 @@ sanitizer + 两个 bench 任务）：
 - **ODT 空格与样式**：预格式化块仅在首尾或连续多个空格时输出 `<text:s/>`/`<text:s text:c="N"/>`，单空格保留可读文本；`styles.xml` 静态字符串在 Clang 触发 `-Woverlength-strings`（>4095），拆成 4 个独立常量后先拼接再作为单条目写入 ZIP（`yamd_zip_add` 拒绝重复名）。拆块重排时漏掉了根元素结束标签 `</office:document-styles>`，精确字符串断言仍全绿，靠外部 XML 解析发现并补回。
 - **全部格式可用会改写旧测试前提**：TC-IO-016/018 原先依赖 DOCX/ODT/ePub 不可用来测试拒绝路径；启用后改为越界格式 `-1`/`FORMAT_COUNT` 验证拒绝，Front Matter 选择 DOCX 验证对话框进入 DOCX 模式。
 - **变异绿要分辨测试松还是变异无效**：`docx_table_align` 首轮绿因断言只查 `<w:jc center/right>` 各自存在而未绑定单元格文本，改为 `Center`/`Right` 绑定后捕获；`docx_quote_border` 首轮绿因变异 `q*100` 仍使 `q>0` 为真，改为 `-q` 真正关闭边框/缩进后捕获。
+
+
+## 第一百二十九轮：内置导入（HTML/LaTeX/OPML/DOCX/ePub）与 ZIP/DEFLATE 读取（TC-IO-029..034）
+
+- [x] 1. 新增 `core/inflate`：raw DEFLATE 存储/固定/动态 Huffman 与重叠回拷解码。
+- [x] 2. 扩展 `core/zip` 读取接口：EOCD/CD/本地头/CRC/ZIP64与加密拒绝、stored/deflate 提取；修复中央 flags 位宽。
+- [x] 3. 新增 `service/import` 分发与文件读取、`import_html`、`import_latex`、`import_opml`、`import_docx`、`import_epub`。
+- [x] 4. 接入 `shell/app` 打开与启动路径：导入格式生成无路径、modified 未命名文档，消息 `Imported <file>`，Open 过滤器加入导入扩展名。
+- [x] 5. 测试：新增 TC-IO-029..034（48/22/8/34/39/70 断言），全量 319 例 / 25717 断言；`mutate107.py` 92 条全捕获。
+- [x] 6. 验证：MSVC/Clang/ASan 全量通过；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十九轮）
+
+- **ZIP 读取位宽陷阱**：中央目录 flags 是 16 位（+8），误用 32 位会把 method 拼进 flags 导致 deflated 条目本地头校验永远失败；测试用 Python zipfile 生成固定与动态 Huffman 夹具同时覆盖 inflate 与 ZIP 解压。
+- **OPML/HTML 变异分工**：初轮 6 条 green 中 2 条是断言过松（`> Quote` 匹配 `>> Quote`、`# Title` 匹配 `## Title`）收紧为换行锚定/前缀；1 条是冗余死分支（HTML 渲染器对 script 的安全兜底使解析器跳过变异不可观测），删除死分支；1 条变异目标用例归属错误改指 TC-IO-029；1 条变异跳过长度不足改为 `i += 17`；1 条 startOverride 变异改用 `st+1` 保留 st 使用避免编译失败。
+- **ASan 抓测试夹具长度**：OPML 空输入测试把 27 字节字面量硬编码成长度 28，MSVC 未报而 ASan 越界读；改为 `strlen`。测试中的字符串长度一律用 `strlen`/`sizeof - 1`。
+- **导入文档不保留源路径**：导入结果是无路径且 `modified=1` 的未命名文档，保存必须另存为，避免把 `.docx/.epub/.html` 原地覆盖成 Markdown。

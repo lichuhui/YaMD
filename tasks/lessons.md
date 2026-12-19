@@ -1084,3 +1084,12 @@ ight]`。
 - **字符串断言不能代替良构检查**：ODT `styles.xml` 拆分常量重排时漏掉根结束标签 `</office:document-styles>`，所有字符串断言仍绿而 XML 解析失败；每次 XML 生成改动后都必须用 XML 解析器过一遍每个部件。
 - **格式全可用改写旧用例前提**：旧测试依赖 DOCX/ODT/ePub 不可用来测拒绝路径；全部启用后应改为越界格式验证校验分支，Front Matter 选择 DOCX 则改为验证对话框进入对应格式。
 - **变异绿先分辨测试松还是变异无效**：`docx_table_align` 断言只查对齐值存在未绑定单元格文本，变异交换 center/right 仍绿，改为把 `w:jc`、`<w:t>` 文字绑定后捕获；`docx_quote_border` 用 `q*100` 仍真，改成 `-q` 真正关闭边框/缩进。
+
+
+## 第一百二十九轮：内置导入与 ZIP/DEFLATE 读取（TC-IO-029..034）
+
+- **ZIP 中央目录字段位宽**：flags 是偏移 +8 的 16 位字段，不是 32 位；误用 32 位会把 method 拼进 flags，使 deflated 条目的本地头校验失败。用 Python zipfile 生成 stored/deflate（固定 Huffman 与动态 Huffman）夹具同时测 inflate 与 reader。
+- **测试字符串长度不硬编码**：向按长度解析的接口传字符串字面量时用 `strlen`/`sizeof - 1`；OPML 空输入硬编码 28 越过 27 字节字面量，MSVC 侥幸通过而 ASan 立即报 global-buffer-overflow。
+- **断言要锚定行/前缀**：`io_has(out, "> Quote")` 会匹配 `>> Quote`，`io_has(out, "# Title")` 会匹配 `## Title`；块引用和标题断言加前导换行/前缀比较，否则修饰符变异全绿。
+- **删除冗余守卫避免不可观测分支**：HTML 解析器已跳过 script/style，渲染器里的安全兜底分支使“解析器不跳过 script”的变异不可观测；删除死分支后同一变异由测试捕获。
+- **导入保持未命名修改文档**：`app_import_into_doc` 清空路径并设 `modified=1`，防止保存覆盖 `.docx/.epub/.html` 源文件；Open 过滤器加入导入扩展名，HTML 直接通过启动/打开路径转换。
