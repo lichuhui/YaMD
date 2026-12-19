@@ -116,6 +116,12 @@ static int cache_rehash(yamd_glyph_cache *cache, int capacity) {
         *find_slot(slots, capacity, old->face, old->gid, old->px, old->pad) = *old;
     }
     free(cache->slots);
+    /* Every glyph memo hands out `&entry->bitmap` inside the old slots array;
+     * after a rehash that address is freed even though the bitmap pixels moved
+     * with the entry. Dropping the memos keeps a reused glyph from painting
+     * through a dangling pointer (a large document crosses the first growth
+     * after 384 glyphs). */
+    cache->generation++;
     cache->slots = slots;
     cache->capacity = capacity;
     return 0;

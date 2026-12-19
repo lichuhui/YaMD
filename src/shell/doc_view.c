@@ -2438,6 +2438,18 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     } else {
         yamd_ui_image_update(ui, view->image, pw, ph, view->canvas.pixels);
     }
-    yamd_ui_image_paint(ui, view->image, x, y, w, h);
+    /* Paint one texture pixel per screen pixel. CUI maps this logical rect
+     * through the same display scale, so snapping its origin to whole device
+     * pixels and deriving its size from pw/ph keeps the rectangle exactly
+     * texture-sized: a fractional origin or size makes the bilinear sampler
+     * blend every glyph with its neighbour, which reads as blurry text on
+     * scaled displays (and on fractional canvas rects at 100%). */
+    {
+        float sx = (float)scale;
+        float px0 = floorf(x * sx + 0.5f);
+        float py0 = floorf(y * sx + 0.5f);
+        yamd_ui_image_paint(ui, view->image, px0 / sx, py0 / sx, (float)pw / sx,
+                            (float)ph / sx);
+    }
     return 0;
 }

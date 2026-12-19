@@ -2100,3 +2100,41 @@
 - **导出菜单**：格式项命令使用全局保存的导出选项（同一组 `export_opts`，仅强制 format），不按格式分别记忆选项；自定义标签只影响 Export 菜单与导出对话框列表，Preferences Shortcuts 页仍显示命令表内置名；隐藏项的快捷键仍会返回命令但 `yamd_app_command` 拒绝并提示 `Export item is hidden`（不会导出）；`export-last`/格式项需要 Front Matter 的合法值，非法值按既有规则回退；Preferences Export 页九行列表在 140px 滚动区内需滚动查看全部行。
 - **AC-M9-3**：自动化只覆盖独立结构/解析与可用参考工具；Word/LibreOffice/Calibre/XeLaTeX/MediaWiki 的目视抽检仍需在装有对应软件的机器完成并签字；`yamd_export_samples` 使用默认导出选项（PDF 嵌入系统 SimHei 导致 9.7 MB；图片 900px 宽；HTML 使用内置示例 CSS），不代表所有选项组合；PDF 9.7 MB 为嵌入完整中文字体所致；PNG 中上下标字形受系统字体覆盖限制（夹具行内 `H~2~O`/`x^2^` 在图片导出中显示为替代字形）。
 - **既有**：PDF 切片硬切/字体映射、图片 WebP/AVIF、HTML SVG 嵌字体/MathML、M10/M8 其余待办（主题选择、语言、拼写、渲染时智能标点、Emoji 补全等）未变。
+
+## 第一百三十六轮：高 DPI 文本发虚与字形缓存扩容闪退（TC-VIEW-005/006）
+
+### 问题与根因
+
+- **文字发虚**：`yamd_doc_view_paint` 把按设备像素渲染好的文档画布纹理按逻辑矩形 `(x,y,w,h)` 交给 CUI；CUI 用 `ui->scale` 把矩形映射到物理像素后做双线性采样。高 DPI（用户为 200%，另覆盖 125%/150%）或画布矩形/尺寸含小数时，物理矩形起点或尺寸与纹理像素尺寸不重合（纹理尺寸是 `round(w*scale)×round(h*scale)`，而四边形宽度是 `w*scale`），每个像素都取相邻纹素的加权平均，整页文字和色块边缘发虚。新测试在修复前发现 100%/125%/150%/200% 下分别有 554/64/756/1110 个像素与视图画布不一致。
+- **突然自动关闭**：`core/glyph_cache` 的快捷 memo 保存 `yamd_glyph_slot`，其中 `bitmap` 指向槽表数组内的 `entry->bitmap`。`cache_rehash` 扩容时只把 entry 复制到新槽表并释放旧槽表，`generation` 只在 `cache_clear` 增加，未在 rehash 增加；memo 命中后继续返回指向已释放旧槽表的指针。README.md 这类含 384 个以上（字形, 字号）组合的大文档在打开/滚动触发首次扩容后再画前面出现过的字形即读取已释放内存（ASan：`yamd_canvas_glyph_sheared` heap-use-after-free，free 自 `cache_rehash`），发布构建中表现为随机/突然退出。
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `shell/doc_view.c` | 绘制文档画布纹理前把逻辑矩形对齐设备像素：`px0 = floor(x*scale+0.5)`、`py0 = floor(y*scale+0.5)`，以 `px0/scale, py0/scale, pw/scale, ph/scale` 调用 `yamd_ui_image_paint`（`pw=floor(w*scale+0.5)` 等），使 CUI 映射出的物理矩形与纹理 1:1，双线性采样落在纹素中心。 |
+| `core/glyph_cache.c` | `cache_rehash` 释放旧槽表时 `cache->generation++`，与 `cache_clear` 一样让全部直接映射 memo 失效；下一次查询在原槽表/新表重新定位并返回新 `&entry->bitmap`。 |
+| `tests/suite_view.c` | 新增 **TC-VIEW-005（32 断言）**：1.0/1.25/1.5/2.0 缩放，矩形位置与宽高均带小数（7.3, 5.6, 300.5, 200.25），读回 UI 帧缓冲逐像素与视图画布比对（同时断言画布尺寸取整）；修复前 4 个缩放全部失败，修复后 0 差异。新增 **TC-VIEW-006（405 断言）**：用合成字体面按不同 (字形, 字号) 填到跨过 512 槽表 3/4 扩容（并避开初始字形的 memo 槽，保证 memo 仍存在），扩容后重查原字形必须返回新表位图地址（与旧地址不同）、像素/原点不变且不增加 miss；回退失效行或扩容丢条目均失败。 |
+| `tools/mutate/mutate114.py`（新增） | **9 条变异**：画布对齐（x/y 截断、保留小数、不取整起点的两种写法、宽/高沿用逻辑值）6、字形缓存（去掉 rehash generation、扩容丢条目、memo generation 条件反转）3；全部由 TC-VIEW-005/006 捕获（9/9，0 green、0 构建失败）。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-VIEW-005（新增） | 32 | 100%/125%/150%/200% 且矩形位置、宽高带小数时窗口像素与文档画布逐像素一致。 |
+| TC-VIEW-006（新增） | 405 | 字形缓存跨扩容后重查早先字形返回新槽有效位图、像素与原点一致、扩容保留条目且无额外 outline miss。 |
+
+### 验证
+
+- ASan 复现：修复前 `build-asan/bin/yamd_open_bench README.md 1 1080 720` 报 `heap-use-after-free`（`yamd_canvas_glyph_sheared` ← `ren_draw_glyphs`，freed by `cache_rehash`）；修复后同一命令通过（`ready_min_ms` 约 583 ms，ASan 下无报告）。
+- MSVC 全量构建 0 警告；`yamd_tests` **334 例 / 27512 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `--target yamd_tests` **334 例 / 27512 断言** 0 失败。
+- ASan `--target yamd_tests` 全量 **334 例 / 27512 断言** 0 失败（见下方验证记录更新），无消毒器报告。
+- `tools/mutate/mutate114.py` **9/9 捕获**（修正 2 条因删除变量触发 C4189 的构建失败变异为保留小数坐标的行为变异）。
+- 实际运行验证：`yamd.exe --new-window README.md --trace` 独立进程运行 35 秒未退出（约 2900 帧，帧耗时 <1.3 ms）；`yamd_open_bench README.md`（含跳到文末再回顶部）在 ASan 下通过；高 DPI 对齐由像素级测试覆盖。
+
+### 已知限制
+
+- 文档画布对齐以整设备像素为边界：逻辑矩形与非整数物理尺寸最多产生不足 0.5 设备像素的位置取整差异（画布内部文本仍以 `w×h` 逻辑宽度排版，CUI 采样 1:1 显示纹理像素，不重排）；鼠标命中/滚动仍使用原逻辑矩形，未修改 CUI 坐标。
+- 字形缓存仍保留 512 项直接映射 memo（冲突只影响速度），字形栅格仍为无 hinting 灰度覆盖（边缘抗锯齿）、无 ClearType 子像素渲染；200% 下字体笔画比系统 ClearType 略软属于现有自研栅格器的能力范围，本轮修复的是整页纹理被双线性重采样造成的系统性发虚。
+- 真实窗口交互（拖动窗口跨不同比例显示器）未做截图验收；本轮以软件渲染帧缓冲逐像素断言覆盖 4 档缩放。

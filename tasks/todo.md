@@ -3425,3 +3425,20 @@ sanitizer + 两个 bench 任务）：
 - **配置与页面的工作副本要证明不是默认值**：偏好打开若用默认菜单初始化（而不是复制已保存设置），原测试因默认值相同而全绿；补“已保存 pdf,html、隐藏 Image、标签 My PDF 时打开偏好”的断言后捕获。
 - **变异初轮 6 绿 5 构建失败**：顺序字符串容量变异仍因测试 cap=4 连 `+17` 也拒绝而等价（改忽略检查）；`shell_menu_order` 只在可见项与枚举顺序一致时重排故等价（用 pdf,html 全部可见）；`if (0 && ...)` 触发 MSVC C4127 构建失败（改成非恒定条件）；`shell_menu_first_item_skip` 跳过表格第 0 行（NEW）不在 Export 菜单内，属等价，改为省略 Export with last settings。
 - **AC-M9-3 只能自动验证到结构层**：本机没有 Word/LibreOffice/Calibre/TeX/MediaWiki，脚本对缺失工具输出 SKIP 并列人工清单，不把 SKIP 记通过；独立校验按产品实际契约断言（DOCX 的 INCLUDEPICTURE 字段而非嵌入 media、ODT 的 `text:note`/`draw:image` href、MediaWiki 图片名保持大小写、PDF 无字体时不要求 ToUnicode），Edge headless 渲染 HTML 与画面目视 PNG/JPEG 通过。
+
+## 第一百三十六轮：高 DPI 文本发虚与字形缓存扩容闪退（TC-VIEW-005/006）
+
+- [x] 1. 修复 `shell/doc_view.c` 文档纹理绘制：逻辑矩形按设备像素取整并改用纹理像素尺寸映射（`px0/scale, py0/scale, pw/scale, ph/scale`），使 CUI 双线性采样 1:1 对齐。
+- [x] 2. 修复 `core/glyph_cache.c`：`cache_rehash` 递增 `generation` 使直接映射 memo 失效，避免扩容后返回指向旧槽表的 `&entry->bitmap`。
+- [x] 3. 测试：新增 TC-VIEW-005（32：1.0/1.25/1.5/2.0 + 小数位置/尺寸逐像素对齐）与 TC-VIEW-006（405：跨 3/4 扩容后重查早先字形、新地址、像素/原点、保留条目与 miss）；修复前 4 档缩放全部产生像素差异、去 generation 行/丢条目/反转 memo 条件均失败。
+- [x] 4. 变异：`tools/mutate/mutate114.py` 9 条全捕获（2 条构建失败改为行为变异）。
+- [x] 5. 验证：ASan `yamd_open_bench README.md` 修复前 UAF、修复后通过；MSVC/Clang/ASan 全量 334 例 / 27512 断言；真实进程 35s 稳定；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百三十六轮）
+
+- **先回到真实窗口尺寸与 DPI**：本机 `GetDpiForSystem()=192`（200%）；用户的 2× 截图里 16pt 正文墨迹高约 30 px。纹理按 `round(w*scale)` 生成却按 `w*scale` 铺开，起点/尺寸的亚像素差让 GL/SW 双线性把整页每个像素混合邻纹素；不是字形大小或字体选择问题。
+- **像素级回归测试直接比较 UI 帧缓冲与视图画布**：在 4 个缩放、小数起点/宽高下逐像素比对，修复前分别有 554/64/756/1110 个不一致像素；修复后 0。这样能同时抓住只取整起点、只对齐宽度、保留小数等的变异。
+- **UAF 来自“memo 指针指向槽数组内部”**：`yamd_glyph_slot.bitmap = &entry->bitmap`，slot 本身在旧表中；`cache_rehash` 释放旧表却只在 `cache_clear` 递增 generation。README 打开/跳转触发 384 以上字形组合扩容即触发，ASan 栈直接指向 `cache_rehash` free 与 `yamd_canvas_glyph_sheared` read。
+- **确定性捕获不能靠碰撞概率**：首版 TC-VIEW-006 随机哈希槽恰好覆盖了第一个字形的 memo，去 generation 的变异仍绿；改为按同一 hash 过滤插入项避开首字形 memo 槽，并断言地址改变、像素不变、miss 不增加，才能在发布构建下稳定打红。
+- **变异中删变量触发 C4189 构建失败不算测试捕获**：两条“忽略 px0/py0”变异因变量未使用被 /WX 拦下，改成 `x*sx+0.5` 保留变量但保留小数坐标的行为变异后 9/9 全红。
+- **取证要兼顾应用与工具**：`yamd_open_bench` 的 jump-to-end 会渲染全文字形缓存，可在 ASan 下复现 README 扩容 UAF；单纯 8 秒空闲运行不复现，必须跑覆盖缓存扩容路径的用例。

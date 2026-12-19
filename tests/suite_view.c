@@ -15,10 +15,15 @@
 #include "test.h"
 
 #include "core/doc.h"
+#include "core/font_chain.h"
+#include "core/font_file.h"
+#include "core/glyph_cache.h"
 #include "core/layout.h"
 #include "core/md.h"
+#include "core/raster.h"
 #include "core/render.h"
 #include "core/theme.h"
+#include "font_fixture.h"
 #include "png_fixture.h"
 #include "service/image.h"
 #include "shell/app.h"
@@ -734,13 +739,184 @@ static void case_view_images(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* TC-VIEW-005: 文档画布纹理以设备像素 1:1 贴到窗口。缩放 100%/125%/150% 且
+ * 画布矩形起点和尺寸带小数时，窗口读回的每个像素都必须与视图画布的对应
+ * 像素完全相同；若贴图矩形未对齐设备像素，线性采样会把文字与色块边缘
+ * 混成相邻像素（字发虚）。 */
+static void case_view_pixel_aligned(void) {
+    static const float k_scales[] = { 1.0f, 1.25f, 1.5f, 2.0f };
+    int si;
+
+    for (si = 0; si < 4; si++) {
+        float scale = k_scales[si];
+        yamd_ui *ui = yamd_ui_create(400, 300, scale);
+        yamd_doc_view view;
+        const yamd_canvas *cv;
+        unsigned char *fb;
+        int fw, fh, px0, py0, x, y, mismatch = 0, first_x = -1, first_y = -1;
+        float rx = 7.3f, ry = 5.6f, rw = 300.5f, rh = 200.25f;
+
+        YAMD_CHECK(ui != NULL);
+        if (!ui) continue;
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, k_doc, sizeof k_doc - 1), 0);
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, rx, ry, rw, rh), 0);
+        yamd_ui_end(ui);
+        cv = yamd_doc_view_canvas(&view);
+        YAMD_CHECK(cv != NULL);
+        if (!cv) {
+            yamd_doc_view_free(&view);
+            yamd_ui_destroy(ui);
+            continue;
+        }
+        YAMD_CHECK_INT(cv->width, (int)floor((double)rw * scale + 0.5));
+        YAMD_CHECK_INT(cv->height, (int)floor((double)rh * scale + 0.5));
+        fw = (int)floor(400.0 * scale + 0.5);
+        fh = (int)floor(300.0 * scale + 0.5);
+        fb = (unsigned char *)malloc((size_t)fw * (size_t)fh * 4u);
+        YAMD_CHECK(fb != NULL);
+        if (!fb) {
+            yamd_doc_view_free(&view);
+            yamd_ui_destroy(ui);
+            continue;
+        }
+        memset(fb, 0, (size_t)fw * (size_t)fh * 4u);
+        yamd_ui_render(ui, fb, fw, fh);
+        px0 = (int)floorf(rx * scale + 0.5f);
+        py0 = (int)floorf(ry * scale + 0.5f);
+        for (y = 0; y < cv->height; y++) {
+            for (x = 0; x < cv->width; x++) {
+                yamd_rgba want = yamd_canvas_at(cv, x, y);
+                yamd_rgba got = frame_pixel(fb, fw, px0 + x, py0 + y);
+                if (!same_rgba(want, got)) {
+                    if (mismatch == 0) {
+                        first_x = x;
+                        first_y = y;
+                    }
+                    mismatch++;
+                }
+            }
+        }
+        if (mismatch) yamd_test_note("scale %.2f: %d pixels differ from the canvas (first %d,%d)", scale, mismatch, first_x, first_y);
+        YAMD_CHECK_INT(mismatch, 0);
+        free(fb);
+        yamd_doc_view_free(&view);
+        yamd_ui_destroy(ui);
+    }
+}
+
+/* Same mix as glyph_cache.c's glyph_hash: picks cache entries whose glyph
+ * memo lands in a different direct-mapped slot, so the first glyph's memo is
+ * still present when its table is rehashed. */
+static uint64_t test_glyph_memo_slot(const yamd_face *face, uint32_t gid, double px, int pad) {
+    uint64_t bits = 0;
+    uint64_t h = (uint64_t)(uintptr_t)face;
+    memcpy(&bits, &px, sizeof bits);
+    h ^= bits + 0x9E3779B97F4A7C15ull;
+    h ^= (uint64_t)gid * 0xC2B2AE3D27D4EB4Full;
+    h ^= (uint64_t)(unsigned)pad * 0x165667B19E3779F9ull;
+    h ^= h >> 29;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 32;
+    return h & 511u;
+}
+
+/* TC-VIEW-006: 字形缓存的槽表扩容后，之前查过的字形仍要返回新槽里的
+ * 位图。缓存表从 512 槽扩到 1024 槽时旧槽数组被释放；若快捷 memo 仍保存
+ * 指向旧数组的 `&entry->bitmap`，重画前面出现过的字形就读已释放内存
+ * （README 这类超过 384 个字形/字号组合的文档打开或滚动时随机闪退）。
+ * 修复后重查同一字形的位图地址必须属于新表，且像素不变。 */
+static void case_glyph_cache_rehash(void) {
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    yamd_face *face = NULL;
+    yamd_face_status status = YAMD_FACE_OK;
+    yamd_glyph_cache *cache;
+    yamd_glyph_slot first, again, other;
+    unsigned first_pixel;
+    int misses_before;
+
+    YAMD_CHECK_INT(font_fixture_build("YamdTest", font_fixture_latin_glyphs,
+                                      font_fixture_latin_count, 0, &bytes, &len),
+                   0);
+    YAMD_CHECK(bytes != NULL);
+    if (!bytes) return;
+    YAMD_CHECK_INT(yamd_face_load_memory(bytes, len, &face, &status), 0);
+    YAMD_CHECK(face != NULL);
+    if (!face) {
+        free(bytes);
+        return;
+    }
+    cache = yamd_glyph_cache_new(0);
+    YAMD_CHECK(cache != NULL);
+    if (!cache) {
+        yamd_face_free(face);
+        free(bytes);
+        return;
+    }
+    memset(&first, 0, sizeof first);
+    YAMD_CHECK_INT(yamd_glyph_cache_get(cache, face, 1, 16.0, 1, &first), 0);
+    YAMD_CHECK(first.bitmap != NULL);
+    first_pixel = first.bitmap ? yamd_bitmap_at(first.bitmap, 4, 4) : 0;
+    YAMD_CHECK_INT(first_pixel, 255);
+    YAMD_CHECK_INT(yamd_glyph_cache_entries(cache), 1);
+
+    /* Enough distinct (glyph, pixel size) pairs to cross the 3/4 load of the
+     * 512-slot table and force a rehash while staying inside the byte
+     * budget, so the table itself is rebuilt and the old array freed. The
+     * added glyphs deliberately hash to other memo slots so the first glyph's
+     * memo is still there to be (wrongly) served after the rehash. */
+    {
+        uint64_t first_memo = test_glyph_memo_slot(face, 1, 16.0, 1);
+        int added = 0, step = 0;
+        while (added < 386 && step < 20000) {
+            double px = 16.0 + 0.01 * (double)(step / 3 + 1);
+            uint32_t gid = (uint32_t)(1 + step % 3);
+            step++;
+            if (test_glyph_memo_slot(face, gid, px, 1) == first_memo) continue;
+            memset(&other, 0, sizeof other);
+            YAMD_CHECK_INT(yamd_glyph_cache_get(cache, face, gid, px, 1, &other), 0);
+            added++;
+        }
+        YAMD_CHECK(added >= 386);
+    }
+    YAMD_CHECK(yamd_glyph_cache_entries(cache) > 384);
+    /* The rehash moved the entries rather than dropping them: the lookup
+     * of an existing glyph stays a hit. */
+    misses_before = yamd_glyph_cache_misses(cache);
+    memset(&again, 0, sizeof again);
+    YAMD_CHECK_INT(yamd_glyph_cache_get(cache, face, 1, 16.0, 1, &again), 0);
+    YAMD_CHECK(again.bitmap != NULL);
+    YAMD_CHECK_INT(yamd_glyph_cache_misses(cache), misses_before);
+    if (again.bitmap) {
+        /* The memo before the fix returned the old slot address. After the
+         * rehash the entry lives in a newly allocated array, so the address
+         * must differ; its pixels and origin are unchanged. */
+        YAMD_CHECK(again.bitmap != first.bitmap);
+        YAMD_CHECK(again.bitmap->pixels != NULL);
+        YAMD_CHECK_INT(yamd_bitmap_at(again.bitmap, 4, 4), first_pixel);
+        YAMD_CHECK_NEAR(again.origin_x, first.origin_x, 1e-9);
+        YAMD_CHECK_NEAR(again.origin_y, first.origin_y, 1e-9);
+    }
+
+    yamd_glyph_cache_free(cache);
+    yamd_face_free(face);
+    free(bytes);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
     { "TC-VIEW-003", "阅读视图：居中容器的块落在中间，未知尺寸图片保留 alt 占位", 4,
       case_view_center_label },
     { "TC-VIEW-004", "阅读视图图片：本地相对路径真像素、远程只下一次后按本地缓存复用、应用默认启用", 4,
-      case_view_images }
+      case_view_images },
+    { "TC-VIEW-005", "阅读视图高 DPI 像素对齐：100%/125%/150%/200% 且矩形位置与尺寸带小数时窗口像素与视图画布逐像素一致（无线性采样发虚）", 4,
+      case_view_pixel_aligned },
+    { "TC-VIEW-006", "字形缓存扩容：跨过 512 槽表的 3/4 扩容后重查早先字形返回新槽位图与相同像素、原有点/原点不变", 4,
+      case_glyph_cache_rehash }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,
