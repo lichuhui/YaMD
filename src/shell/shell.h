@@ -269,6 +269,11 @@ typedef struct yamd_shell {
     /* 1 when the picker was opened by Export in the dialog (remember the
      * result as the last export), 0 for Export with last settings. */
     int export_remember;
+    /* 1 while the Export dialog was opened by File > Export visible range...
+     * (NFR-PERF-039): the next job snapshot is the source range of the blocks
+     * currently visible. Consumed by the job or cleared when the dialog closes
+     * without requesting an export. */
+    int export_visible;
     /* Export save picker (FR-IO-002): CUI's save picker with an HTML filter;
      * the chosen path is handed to the app to write. */
     bool export_picker_open;

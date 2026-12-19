@@ -30,6 +30,9 @@ typedef enum yamd_command {
     YAMD_CMD_SAVE,
     YAMD_CMD_SAVE_AS,
     YAMD_CMD_EXPORT,
+    /* File > Export visible range...: exports only the top-level blocks
+     * currently visible in the reading view (NFR-PERF-039). */
+    YAMD_CMD_EXPORT_VISIBLE,
     YAMD_CMD_REOPEN_CLOSED,
     YAMD_CMD_EXIT,
     YAMD_CMD_UNDO,

@@ -1169,6 +1169,54 @@ int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *star
     return 0;
 }
 
+int yamd_doc_view_visible_range(const yamd_doc_view *view, size_t *start, size_t *end) {
+    int count, lo, hi, first, last, i, have = 0;
+    double band_top, band_bottom;
+    size_t s = 0, e = 0;
+
+    if (!view || !view->md || !view->lazy) return 0;
+    count = yamd_lazy_block_count(view->lazy);
+    if (count <= 0) return 0;
+    band_top = view->scroll_y;
+    band_bottom = band_top + (view->viewport > 0.0 ? view->viewport : 0.0);
+    if (!(band_bottom > band_top)) return 0;
+    /* First block whose bottom is below the viewport top. */
+    lo = 0;
+    hi = count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        double top = yamd_lazy_block_top(view->lazy, mid);
+        double h = yamd_lazy_block_height(view->lazy, mid);
+        if (top + h <= band_top)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    first = lo;
+    /* One past the last block whose top is above the viewport bottom. */
+    lo = first;
+    hi = count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (yamd_lazy_block_top(view->lazy, mid) < band_bottom)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    last = lo;
+    for (i = first; i < last; i++) {
+        size_t bs = 0, be = 0;
+        if (!yamd_md_block_at(view->md, i, &bs, &be)) continue;
+        if (!have || bs < s) s = bs;
+        if (!have || be > e) e = be;
+        have = 1;
+    }
+    if (!have || e <= s) return 0;
+    if (start) *start = s;
+    if (end) *end = e;
+    return 1;
+}
+
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset) {
     int lo = 0, hi, blocks;
 

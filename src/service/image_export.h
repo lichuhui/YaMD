@@ -29,6 +29,9 @@ struct yamd_image_cache;
 /* Smallest explicit slice height accepted in options.max_height (below that
  * a glyph line cannot be meaningfully split; 0 keeps the default cap). */
 #define YAMD_IMAGE_EXPORT_MAX_HEIGHT_MIN 64
+/* Pixels of breathing room added around the selected glyphs when
+ * crop_selection crops an image; the rectangle is clamped to the image. */
+#define YAMD_IMAGE_EXPORT_SELECTION_PADDING 4
 /* Left/right margin in pixels, the same 24-point margin the reading view
  * uses, so an export at the view's width and height paints the same pixels. */
 #define YAMD_IMAGE_EXPORT_PADDING 24
@@ -63,6 +66,16 @@ typedef struct yamd_image_export_options {
      * tall". Valid values are 0 or MIN..MAX; anything else fails
      * "invalid image max height". */
     int max_height;
+    /* With a non-empty range_start/range_end, nonzero crops the rendered
+     * image to the pixel bounding box of the selected source range (glyph
+     * runs for the exact selected clusters, plus image/checkbox boxes fully or
+     * partly inside the range) expanded by YAMD_IMAGE_EXPORT_SELECTION_PADDING
+     * and clamped to the line-expanded slice. The output width is then the
+     * crop width, not options.width; the range still parses as whole lines so
+     * Markdown stays valid. Zero keeps the full-width line-expanded slice.
+     * A range that covers no drawn content falls back to that uncropped
+     * slice; without a range this flag is ignored. */
+    int crop_selection;
 } yamd_image_export_options;
 
 /* One encoded image of a possibly multi-slice export. `data` is malloc'd. */

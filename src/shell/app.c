@@ -2466,6 +2466,7 @@ typedef struct yamd_export_job {
     /* Image exports render the selected source range when there is one
      * (FR-IO-003 / NFR-PERF-039); 0/0 exports the whole document. */
     size_t range_start, range_end;
+    int crop_selection; /* image selection: crop output to selected pixels */
     int dark;
     int remote_images;
     char cache_dir[1024];
@@ -2626,6 +2627,7 @@ static void app_export_work(void *user) {
         io.strict = job->opts.strict ? 1 : 0;
         io.range_start = job->range_start;
         io.range_end = job->range_end;
+        io.crop_selection = job->crop_selection;
         io.base_dir = job->base_dir[0] ? job->base_dir : NULL;
         io.themes_dir = job->themes_dir[0] ? job->themes_dir : NULL;
         io.theme_name = job->theme_name[0] ? job->theme_name : NULL;
@@ -2923,24 +2925,43 @@ static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
     size_t len;
 
     if (!app || !path || !path[0] || !o) return NULL;
-    job = (yamd_export_job *)calloc(1, sizeof *job);
-    if (!job) return NULL;
-    text = yamd_doc_text(&app->doc);
-    len = text ? app->doc.len : 0;
-    job->text = (char *)malloc(len + 1);
-    if (!job->text) {
-        free(job);
-        return NULL;
-    }
-    if (len) memcpy(job->text, text, len);
-    job->text[len] = '\0';
-    job->text_len = len;
-    snprintf(job->path, sizeof job->path, "%s", path);
-    snprintf(job->name, sizeof job->name, "%s", yamd_file_base_name(path));
-    if (o->format == YAMD_EXPORT_IMAGE && app->shell.view.sel_end > app->shell.view.sel_start &&
-        app->shell.view.sel_end <= len) {
-        job->range_start = app->shell.view.sel_start;
-        job->range_end = app->shell.view.sel_end;
+    {
+        int visible = app->shell.export_visible;
+        size_t copy_start = 0, copy_len;
+        if (visible) app->shell.export_visible = 0;
+        job = (yamd_export_job *)calloc(1, sizeof *job);
+        if (!job) return NULL;
+        text = yamd_doc_text(&app->doc);
+        len = text ? app->doc.len : 0;
+        copy_len = len;
+        if (visible) {
+            size_t vs = 0, ve = 0;
+            if (!yamd_doc_view_visible_range(&app->shell.view, &vs, &ve) || vs >= ve ||
+                ve > len) {
+                snprintf(app->message, sizeof app->message, "No visible range to export");
+                free(job);
+                return NULL;
+            }
+            copy_start = vs;
+            copy_len = ve - vs;
+        }
+        job->text = (char *)malloc(copy_len + 1);
+        if (!job->text) {
+            free(job);
+            return NULL;
+        }
+        if (copy_len) memcpy(job->text, text + copy_start, copy_len);
+        job->text[copy_len] = '\0';
+        job->text_len = copy_len;
+        snprintf(job->path, sizeof job->path, "%s", path);
+        snprintf(job->name, sizeof job->name, "%s", yamd_file_base_name(path));
+        if (!visible && o->format == YAMD_EXPORT_IMAGE &&
+            app->shell.view.sel_end > app->shell.view.sel_start &&
+            app->shell.view.sel_end <= len) {
+            job->range_start = app->shell.view.sel_start;
+            job->range_end = app->shell.view.sel_end;
+            job->crop_selection = 1;
+        }
     }
     job->opts = *o;
     job->remember = remember ? 1 : 0;
@@ -3031,7 +3052,7 @@ static int app_export_start(yamd_app *app, const char *path, const yamd_export_o
     if (!app_export_validate(app, o)) return 0;
     job = app_export_job_new(app, path, o, remember);
     if (!job) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        if (!app->message[0]) snprintf(app->message, sizeof app->message, "out of memory");
         return 0;
     }
     return app_export_submit_job(app, job);
@@ -3071,7 +3092,7 @@ static int app_external_start(yamd_app *app, const char *path) {
     if (!app_external_command_ok(app)) return 0;
     job = app_export_job_new(app, path, &app->settings.export_opts, 0);
     if (!job) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        if (!app->message[0]) snprintf(app->message, sizeof app->message, "out of memory");
         return 0;
     }
     job->external = 1;
@@ -4889,7 +4910,7 @@ int yamd_app_export_html(yamd_app *app, const char *path) {
     if (!app_export_validate(app, &eff)) return 0;
     job = app_export_job_new(app, path, &eff, 0);
     if (!job) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        if (!app->message[0]) snprintf(app->message, sizeof app->message, "out of memory");
         return 0;
     }
     app_export_work(job);
@@ -5018,7 +5039,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         }
         return 1;
     }
-    case YAMD_CMD_EXPORT: {
+    case YAMD_CMD_EXPORT:
+    case YAMD_CMD_EXPORT_VISIBLE: {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open)
@@ -5031,6 +5053,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.export_work.format < 0 ||
             app->shell.export_work.format >= YAMD_EXPORT_FORMAT_COUNT)
             app->shell.export_work.format = YAMD_EXPORT_HTML;
+        app->shell.export_visible = cmd == YAMD_CMD_EXPORT_VISIBLE ? 1 : 0;
         app->shell.export_dialog_open = true;
         return 1;
     }

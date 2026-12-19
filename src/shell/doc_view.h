@@ -300,6 +300,13 @@ const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);
  * range. */
 int yamd_doc_view_block_range(const yamd_doc_view *view, int index, size_t *start, size_t *end);
 
+/* Source range [start, end) spanned by the top-level blocks intersecting the
+ * current viewport band [scroll_y, scroll_y + viewport). Returns 1 with both
+ * filled, 0 before the index exists or when no visible block has a range. Used
+ * by "Export visible range" (FR-IO-002 / NFR-PERF-039) so the viewport, not
+ * the whole document, decides what is exported. */
+int yamd_doc_view_visible_range(const yamd_doc_view *view, size_t *start, size_t *end);
+
 /* The index of the top-level block holding a source offset. Blocks tile the
  * source, so this is a binary search on their ranges - not a walk, which on a
  * 10 MB document is 118,000 steps for one caret. Returns -1 when there are no

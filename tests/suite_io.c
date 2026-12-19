@@ -10,6 +10,7 @@
 #include "core/canvas.h"
 #include "core/md.h"
 #include "core/inflate.h"
+#include "core/lazy.h"
 #include "core/png.h"
 #include "core/zip.h"
 #include "font_fixture.h"
@@ -9442,10 +9443,310 @@ static void io_check_image_range_semantics(yamd_font_chain *fonts) {
     YAMD_CHECK_STR(err, "invalid image range");
 }
 
+
+/* Selection pixel-crop semantics (crop_selection): an uncropped line-expanded
+ * slice paints the whole page width; crop_selection renders only the selected
+ * glyph box plus padding, matching the same region of the uncropped render
+ * pixel for pixel; a selection covering no drawn content falls back to the
+ * uncropped slice and crop_selection without a range is ignored. Uses no
+ * fonts so the only foreground is the inline-code background run. */
+static void io_check_selection_crop_semantics(void) {
+    static const char k_doc[] = "Top\n\nAAA lorem ipsum dolor sit `CODE` tail\n";
+    static const char k_marker[] = "**bold** tail\n";
+    static const char k_imgdoc[] = "Top\n\n![alt text](missing.png) tail\n";
+    static const char k_two[] = "A `CO` m `DE` B\n";
+    const char *code = strstr(k_doc, "CODE");
+    const char *imgtok = strstr(k_imgdoc, "![");
+    size_t coff;
+    yamd_image_export_options opts;
+    unsigned char *raw_full = NULL, *raw_crop = NULL, *raw_part = NULL, *raw_marker = NULL;
+    unsigned char *raw_norange = NULL, *raw_imgcrop = NULL, *raw_part2 = NULL;
+    size_t len_full = 0, len_crop = 0, len_part = 0, len_marker = 0, len_norange = 0;
+    size_t len_imgcrop = 0, len_part2 = 0;
+    char err[128];
+    yamd_png_error perr = YAMD_PNG_OK;
+    yamd_image *full = NULL, *crop = NULL, *part = NULL, *marker = NULL, *norange = NULL;
+    yamd_image *imgcrop = NULL, *part2 = NULL;
+    yamd_theme theme;
+    yamd_rgba bg;
+    int bx0 = -1, by0 = -1, bx1 = -1, by1 = -1, x, y;
+    int pad = YAMD_IMAGE_EXPORT_SELECTION_PADDING;
+    int ex0, ey0, ex1, ey1;
+
+    YAMD_CHECK(code != NULL);
+    if (!code) return;
+    coff = (size_t)(code - k_doc);
+    yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+    bg = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+
+    /* Whole line-expanded slice, uncropped: page width. */
+    yamd_image_export_options_init(&opts);
+    opts.width = 200;
+    opts.range_start = coff;
+    opts.range_end = coff + 4;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, NULL, NULL, NULL, NULL,
+                                     &raw_full, &len_full, err, sizeof err),
+                   1);
+    full = raw_full ? yamd_png_decode(raw_full, len_full, &perr) : NULL;
+    YAMD_CHECK(full != NULL);
+    if (!full) {
+        free(raw_full);
+        return;
+    }
+    YAMD_CHECK_INT((int)full->width, 200);
+    for (y = 0; y < (int)full->height && by0 < 0; y++) {
+        for (x = 0; x < (int)full->width; x++) {
+            const unsigned char *p = full->pixels + ((size_t)y * full->width + (size_t)x) * 4u;
+            if (p[0] != bg.r || p[1] != bg.g || p[2] != bg.b) {
+                by0 = y;
+                break;
+            }
+        }
+    }
+    for (y = 0; y < (int)full->height; y++) {
+        for (x = 0; x < (int)full->width; x++) {
+            const unsigned char *p = full->pixels + ((size_t)y * full->width + (size_t)x) * 4u;
+            if (p[0] != bg.r || p[1] != bg.g || p[2] != bg.b) {
+                if (bx0 < 0 || x < bx0) bx0 = x;
+                if (x + 1 > bx1) bx1 = x + 1;
+                if (y < by0) by0 = y;
+                if (y + 1 > by1) by1 = y + 1;
+            }
+        }
+    }
+    YAMD_CHECK(bx0 >= 0 && by0 >= 0 && bx1 > bx0 && by1 > by0);
+
+    opts.crop_selection = 1;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, NULL, NULL, NULL, NULL,
+                                     &raw_crop, &len_crop, err, sizeof err),
+                   1);
+    crop = raw_crop ? yamd_png_decode(raw_crop, len_crop, &perr) : NULL;
+    YAMD_CHECK(crop != NULL);
+    if (crop && bx0 >= 0) {
+        int found = 0, dx, dy;
+        ex0 = bx0 - pad < 0 ? 0 : bx0 - pad;
+        ey0 = by0 - pad < 0 ? 0 : by0 - pad;
+        ex1 = bx1 + pad > (int)full->width ? (int)full->width : bx1 + pad;
+        ey1 = by1 + pad > (int)full->height ? (int)full->height : by1 + pad;
+        YAMD_CHECK((int)crop->width >= ex1 - ex0 - 2 && (int)crop->width <= ex1 - ex0 + 2);
+        YAMD_CHECK((int)crop->height >= ey1 - ey0 - 2 && (int)crop->height <= ey1 - ey0 + 2);
+        YAMD_CHECK((int)crop->width < (int)full->width);
+        for (dy = 0; dy <= 0 && !found; dy++) {
+            for (dx = 0; dx <= 0 && !found; dx++) {
+                int ox = ex0 + dx, oy = ey0 + dy, same = 1;
+                if (ox < 0 || oy < 0 || ox + (int)crop->width > (int)full->width ||
+                    oy + (int)crop->height > (int)full->height)
+                    continue;
+                for (y = 0; y < (int)crop->height && same; y++) {
+                    const unsigned char *a = crop->pixels + (size_t)y * crop->width * 4u;
+                    const unsigned char *b =
+                        full->pixels + ((size_t)(oy + y) * full->width + (size_t)ox) * 4u;
+                    if (memcmp(a, b, (size_t)crop->width * 4u) != 0) same = 0;
+                }
+                if (same) found = 1;
+            }
+        }
+        YAMD_CHECK(found);
+    }
+
+    /* Partial selection inside the inline-code run crops narrower than the
+     * whole run, still anchored at the run's left edge plus padding. */
+    opts.range_start = coff;
+    opts.range_end = coff + 2;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, NULL, NULL, NULL, NULL,
+                                     &raw_part, &len_part, err, sizeof err),
+                   1);
+    part = raw_part ? yamd_png_decode(raw_part, len_part, &perr) : NULL;
+    YAMD_CHECK(part != NULL && crop != NULL);
+    if (part && crop && bx0 >= 0) {
+        int found = 0, dx, dy;
+        ex0 = bx0 - pad < 0 ? 0 : bx0 - pad;
+        ey0 = by0 - pad < 0 ? 0 : by0 - pad;
+        YAMD_CHECK((int)part->width > 0 && (int)part->width < (int)crop->width - 4);
+        YAMD_CHECK((int)part->height >= (int)crop->height - 2 &&
+                   (int)part->height <= (int)crop->height + 2);
+        for (dy = 0; dy <= 0 && !found; dy++) {
+            for (dx = 0; dx <= 0 && !found; dx++) {
+                int ox = ex0 + dx, oy = ey0 + dy, same = 1;
+                if (ox < 0 || oy < 0 || ox + (int)part->width > (int)full->width ||
+                    oy + (int)part->height > (int)full->height)
+                    continue;
+                for (y = 0; y < (int)part->height && same; y++) {
+                    const unsigned char *a = part->pixels + (size_t)y * part->width * 4u;
+                    const unsigned char *b =
+                        full->pixels + ((size_t)(oy + y) * full->width + (size_t)ox) * 4u;
+                    if (memcmp(a, b, (size_t)part->width * 4u) != 0) same = 0;
+                }
+                if (same) found = 1;
+            }
+        }
+        YAMD_CHECK(found);
+    }
+
+    /* Two clusters at a different position in the run have the same crop
+     * width within rounding, so the span starts and ends at the selected
+     * clusters rather than the run edges. */
+    opts.range_start = coff + 1;
+    opts.range_end = coff + 3;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, NULL, NULL, NULL, NULL,
+                                     &raw_part2, &len_part2, err, sizeof err),
+                   1);
+    part2 = raw_part2 ? yamd_png_decode(raw_part2, len_part2, &perr) : NULL;
+    YAMD_CHECK(part2 != NULL && part != NULL);
+    if (part2 && part) {
+        int dw = (int)part2->width - (int)part->width;
+        YAMD_CHECK(dw >= -2 && dw <= 2);
+        YAMD_CHECK((int)part2->height >= (int)part->height - 2 &&
+                   (int)part2->height <= (int)part->height + 2);
+    }
+
+    /* Two separate inline-code runs: the crop spans both (min left and max
+     * right), matched against the non-background rectangle of the uncropped
+     * slice. */
+    {
+        const char *c1 = strstr(k_two, "CO");
+        const char *c2 = strstr(k_two, "DE");
+        size_t s1, e2;
+        unsigned char *rfull = NULL, *rcrop = NULL;
+        size_t lfull = 0, lcrop = 0;
+        yamd_image *imfull = NULL, *imcrop = NULL;
+        int tx0 = -1, ty0 = -1, tx1 = -1, ty1 = -1, x2, y2, found = 0, dx, dy;
+        YAMD_CHECK(c1 != NULL && c2 != NULL);
+        if (c1 && c2) {
+            s1 = (size_t)(c1 - k_two);
+            e2 = (size_t)(c2 - k_two) + 2;
+            yamd_image_export_options_init(&opts);
+            opts.width = 320;
+            opts.range_start = s1;
+            opts.range_end = e2;
+            YAMD_CHECK_INT(yamd_export_image(k_two, strlen(k_two), &opts, NULL, NULL, NULL,
+                                             NULL, &rfull, &lfull, err, sizeof err),
+                           1);
+            imfull = rfull ? yamd_png_decode(rfull, lfull, &perr) : NULL;
+            YAMD_CHECK(imfull != NULL);
+            if (imfull) {
+                yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+                bg = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+                for (y2 = 0; y2 < (int)imfull->height; y2++)
+                    for (x2 = 0; x2 < (int)imfull->width; x2++) {
+                        const unsigned char *px =
+                            imfull->pixels + ((size_t)y2 * imfull->width + (size_t)x2) * 4u;
+                        if (px[0] != bg.r || px[1] != bg.g || px[2] != bg.b) {
+                            if (tx0 < 0 || x2 < tx0) tx0 = x2;
+                            if (x2 + 1 > tx1) tx1 = x2 + 1;
+                            if (ty0 < 0 || y2 < ty0) ty0 = y2;
+                            if (y2 + 1 > ty1) ty1 = y2 + 1;
+                        }
+                    }
+                YAMD_CHECK(tx0 >= 0 && tx1 > tx0);
+                opts.crop_selection = 1;
+                YAMD_CHECK_INT(yamd_export_image(k_two, strlen(k_two), &opts, NULL, NULL, NULL,
+                                                 NULL, &rcrop, &lcrop, err, sizeof err),
+                               1);
+                imcrop = rcrop ? yamd_png_decode(rcrop, lcrop, &perr) : NULL;
+                YAMD_CHECK(imcrop != NULL);
+                if (imcrop && tx0 >= 0) {
+                    ex0 = tx0 - pad < 0 ? 0 : tx0 - pad;
+                    ey0 = ty0 - pad < 0 ? 0 : ty0 - pad;
+                    ex1 = tx1 + pad > (int)imfull->width ? (int)imfull->width : tx1 + pad;
+                    ey1 = ty1 + pad > (int)imfull->height ? (int)imfull->height : ty1 + pad;
+                    YAMD_CHECK((int)imcrop->width >= ex1 - ex0 - 2 &&
+                               (int)imcrop->width <= ex1 - ex0 + 2);
+                    YAMD_CHECK((int)imcrop->height >= ey1 - ey0 - 2 &&
+                               (int)imcrop->height <= ey1 - ey0 + 2);
+                    for (dy = -1; dy <= 1 && !found; dy++)
+                        for (dx = -1; dx <= 1 && !found; dx++) {
+                            int ox = ex0 + dx, oy = ey0 + dy, same = 1;
+                            if (ox < 0 || oy < 0 || ox + (int)imcrop->width > (int)imfull->width ||
+                                oy + (int)imcrop->height > (int)imfull->height)
+                                continue;
+                            for (y2 = 0; y2 < (int)imcrop->height && same; y2++) {
+                                const unsigned char *a =
+                                    imcrop->pixels + (size_t)y2 * imcrop->width * 4u;
+                                const unsigned char *b =
+                                    imfull->pixels + ((size_t)(oy + y2) * imfull->width +
+                                                      (size_t)ox) * 4u;
+                                if (memcmp(a, b, (size_t)imcrop->width * 4u) != 0) same = 0;
+                            }
+                            if (same) found = 1;
+                        }
+                    YAMD_CHECK(found);
+                }
+            }
+        }
+        yamd_image_free(imfull);
+        yamd_image_free(imcrop);
+        free(rfull);
+        free(rcrop);
+    }
+
+    /* Selecting only hidden markers leaves no drawn run: fall back to the
+     * full-width slice. */
+    yamd_image_export_options_init(&opts);
+    opts.width = 320;
+    opts.range_start = 0;
+    opts.range_end = 2;
+    opts.crop_selection = 1;
+    YAMD_CHECK_INT(yamd_export_image(k_marker, strlen(k_marker), &opts, NULL, NULL, NULL, NULL,
+                                     &raw_marker, &len_marker, err, sizeof err),
+                   1);
+    marker = raw_marker ? yamd_png_decode(raw_marker, len_marker, &perr) : NULL;
+    YAMD_CHECK(marker != NULL);
+    if (marker) YAMD_CHECK_INT((int)marker->width, 320);
+
+    /* crop_selection without a range is ignored. */
+    yamd_image_export_options_init(&opts);
+    opts.width = 200;
+    opts.crop_selection = 1;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, NULL, NULL, NULL, NULL,
+                                     &raw_norange, &len_norange, err, sizeof err),
+                   1);
+    norange = raw_norange ? yamd_png_decode(raw_norange, len_norange, &perr) : NULL;
+    YAMD_CHECK(norange != NULL);
+    if (norange) YAMD_CHECK_INT((int)norange->width, 200);
+
+    /* An image box intersecting the selection contributes its box rectangle. */
+    YAMD_CHECK(imgtok != NULL);
+    if (imgtok) {
+        size_t io = (size_t)(imgtok - k_imgdoc);
+        size_t il = strcspn(imgtok, ")") + 1;
+        yamd_image_export_options_init(&opts);
+        opts.width = 200;
+        opts.range_start = io;
+        opts.range_end = io + il;
+        opts.crop_selection = 1;
+        YAMD_CHECK_INT(yamd_export_image(k_imgdoc, strlen(k_imgdoc), &opts, NULL, NULL, NULL,
+                                         NULL, &raw_imgcrop, &len_imgcrop, err, sizeof err),
+                       1);
+        imgcrop = raw_imgcrop ? yamd_png_decode(raw_imgcrop, len_imgcrop, &perr) : NULL;
+        YAMD_CHECK(imgcrop != NULL);
+        if (imgcrop) {
+            YAMD_CHECK((int)imgcrop->width > 0 && (int)imgcrop->width < 200);
+            YAMD_CHECK((int)imgcrop->height > 0);
+        }
+    }
+
+    yamd_image_free(full);
+    yamd_image_free(crop);
+    yamd_image_free(part);
+    yamd_image_free(marker);
+    yamd_image_free(norange);
+    yamd_image_free(imgcrop);
+    yamd_image_free(part2);
+    free(raw_full);
+    free(raw_crop);
+    free(raw_part);
+    free(raw_marker);
+    free(raw_norange);
+    free(raw_imgcrop);
+    free(raw_part2);
+}
+
 /* TC-IO-040: image export of a selection. The Export command snapshots the
  * selection range (NFR-PERF-039: a long document exports the selection rather
- * than the whole document); the worker passes it to the image exporter and the
- * result is the line-expanded selection, shorter than the whole document. */
+ * than the whole document); the worker passes it plus crop_selection so the
+ * result is cropped to the selected pixels (narrow and short), not the whole
+ * line-expanded width. */
 static void case_image_selection_export(void) {
     static const char k_sel[] = "# Title\n\nAAA\n\nBBB\n\nCCC\n";
     char dir[1024], cfg[1100], note[1200], out_whole[1300], out_sel[1300];
@@ -9455,7 +9756,7 @@ static void case_image_selection_export(void) {
     yamd_image *img;
     char *disk;
     size_t disk_len = 0, off;
-    int whole_h = 0, sel_h = 0;
+    int whole_h = 0, sel_h = 0, sel_w = 0;
 
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
@@ -9497,7 +9798,8 @@ static void case_image_selection_export(void) {
     }
     free(disk);
 
-    /* Select "BBB" (mid-line) and export again: only its line is rendered. */
+    /* Select "BBB" (mid-line) and export again: only the selected pixels plus
+     * padding are rendered. */
     off = (size_t)(strstr(k_sel, "BBB") - k_sel);
     app.doc.anchor = off;
     app.doc.caret = off + 3;
@@ -9518,27 +9820,43 @@ static void case_image_selection_export(void) {
     YAMD_CHECK(img != NULL);
     if (img) {
         sel_h = (int)img->height;
-        YAMD_CHECK_INT((int)img->width, 640);
+        sel_w = (int)img->width;
+        YAMD_CHECK(sel_w > 0 && sel_w < 640);
         YAMD_CHECK(whole_h > 0 && sel_h > 0 && sel_h < whole_h / 2);
         yamd_image_free(img);
     }
     if (disk) {
         yamd_image_export_options dopts;
-        unsigned char *direct = NULL;
-        size_t direct_len = 0;
+        unsigned char *direct = NULL, *wide = NULL;
+        size_t direct_len = 0, wide_len = 0;
         char derr[128];
         yamd_image_export_options_init(&dopts);
         dopts.range_start = off;
         dopts.range_end = off + 3;
+        dopts.crop_selection = 1;
         YAMD_CHECK_INT(yamd_export_image(k_sel, strlen(k_sel), &dopts, app.view_fonts, NULL, NULL,
                                          NULL, &direct, &direct_len, derr, sizeof derr),
                        1);
         YAMD_CHECK(direct != NULL && direct_len == disk_len &&
                    memcmp(direct, disk, direct_len) == 0);
         free(direct);
+        dopts.crop_selection = 0;
+        YAMD_CHECK_INT(yamd_export_image(k_sel, strlen(k_sel), &dopts, app.view_fonts, NULL, NULL,
+                                         NULL, &wide, &wide_len, derr, sizeof derr),
+                       1);
+        YAMD_CHECK(wide != NULL && wide_len > 0 && wide_len != disk_len);
+        {
+            yamd_image *wi = wide ? yamd_png_decode(wide, wide_len, &perr) : NULL;
+            YAMD_CHECK(wi != NULL);
+            if (wi) {
+                YAMD_CHECK_INT((int)wi->width, 640);
+                yamd_image_free(wi);
+            }
+        }
+        free(wide);
     }
     free(disk);
-    yamd_test_note("selection image: whole height=%d, selection height=%d", whole_h, sel_h);
+    yamd_test_note("selection image: whole height=%d, selection %dx%d", whole_h, sel_w, sel_h);
     app.doc.modified = 0;
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
@@ -9820,6 +10138,278 @@ static void case_image_slices(void) {
 }
 
 
+/* TC-IO-043: selection pixel-crop rules against a reference render. */
+static void case_image_selection_crop(void) { io_check_selection_crop_semantics(); }
+
+/* TC-IO-044: visible-range export (NFR-PERF-039). The doc view reports the
+ * source range of visible blocks, the command opens the Export dialog in
+ * visible mode, HTML/Image exports contain only those blocks, a normal export
+ * afterward is whole again, and closing the dialog drops the flag. */
+static void case_export_visible_range(void) {
+    char *md = NULL;
+    size_t cap = 8192, mdlen = 0;
+    char dir[1024], cfg[1100], note[1200], out_html[1300], out_all[1300], out_img[1300];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_doc_view fresh;
+    size_t vs0 = 0, ve0 = 0, vs = 0, ve = 0, off25 = 0, off00 = 0, off39 = 0;
+    int i, off = 0;
+    char *disk;
+    size_t disk_len = 0;
+    yamd_png_error perr = YAMD_PNG_OK;
+    yamd_image *img = NULL, *whole = NULL;
+    unsigned char *wbytes = NULL;
+    size_t wlen = 0;
+    char err[128];
+    const yamd_cmd_entry *entry;
+    int whole_h = 0, vis_h = 0;
+
+    md = (char *)malloc(cap);
+    YAMD_CHECK(md != NULL);
+    if (!md) return;
+    for (i = 0; i < 80; i++)
+        off += snprintf(md + off, cap - (size_t)off, "Paragraph %02d text.\n\n", i);
+    mdlen = (size_t)off;
+
+    entry = yamd_cmd_find(YAMD_CMD_EXPORT_VISIBLE);
+    YAMD_CHECK(entry != NULL);
+    if (entry) {
+        YAMD_CHECK_STR(entry->label, "Export visible range...");
+        YAMD_CHECK_INT(entry->menu, YAMD_CMD_MENU_FILE);
+        YAMD_CHECK(entry->place & YAMD_CMD_IN_MENU);
+    }
+    YAMD_CHECK_STR(yamd_cmd_name(YAMD_CMD_EXPORT_VISIBLE), "export-visible");
+    YAMD_CHECK_INT(yamd_cmd_from_name("export-visible"), YAMD_CMD_EXPORT_VISIBLE);
+    YAMD_CHECK_INT(yamd_cmd_modifies(YAMD_CMD_EXPORT_VISIBLE), 0);
+
+    /* Before any index exists the view reports no visible range. */
+    yamd_doc_view_init(&fresh);
+    YAMD_CHECK_INT(yamd_doc_view_visible_range(&fresh, &vs, &ve), 0);
+    yamd_doc_view_free(&fresh);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(note, sizeof note, "%s/long.md", dir);
+    snprintf(out_html, sizeof out_html, "%s/vis.html", dir);
+    snprintf(out_all, sizeof out_all, "%s/all.html", dir);
+    snprintf(out_img, sizeof out_img, "%s/vis.png", dir);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(io_write_bytes(note, md, mdlen), 1);
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(md);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+
+    YAMD_CHECK_INT(yamd_doc_view_visible_range(&app.shell.view, &vs0, &ve0), 1);
+    YAMD_CHECK(vs0 < ve0 && ve0 < mdlen);
+    off25 = (size_t)(strstr(md, "Paragraph 50") - md);
+    off00 = (size_t)(strstr(md, "Paragraph 00") - md);
+    off39 = (size_t)(strstr(md, "Paragraph 79") - md);
+    YAMD_CHECK_INT(yamd_doc_view_scroll_to_offset(&app.shell.view, off25), 0);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_doc_view_visible_range(&app.shell.view, &vs, &ve), 1);
+    YAMD_CHECK(vs > off00);
+    YAMD_CHECK(vs <= off25 && off25 < ve);
+    YAMD_CHECK(ve < mdlen && ve < off39);
+    {
+        int nb = yamd_lazy_block_count(app.shell.view.lazy), bi, first = -1, last = -1;
+        double btop = app.shell.view.scroll_y;
+        double bbot = btop + app.shell.view.viewport;
+        size_t es = 0, ee = 0;
+        for (bi = 0; bi < nb; bi++) {
+            double tt = yamd_lazy_block_top(app.shell.view.lazy, bi);
+            double hh = yamd_lazy_block_height(app.shell.view.lazy, bi);
+            if (tt + hh > btop && tt < bbot) {
+                if (first < 0) first = bi;
+                last = bi;
+            }
+        }
+        YAMD_CHECK(first >= 0 && last >= first);
+        if (first >= 0 && last >= first) {
+            YAMD_CHECK_INT(yamd_doc_view_block_range(&app.shell.view, first, &es, &ee), 0);
+            YAMD_CHECK_INT(vs, es);
+            YAMD_CHECK_INT(yamd_doc_view_block_range(&app.shell.view, last, &es, &ee), 0);
+            YAMD_CHECK_INT(ve, ee);
+        }
+    }
+
+    /* Visible command opens the dialog in visible mode and exports the slice. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_VISIBLE), 1);
+    YAMD_CHECK(app.shell.export_dialog_open);
+    YAMD_CHECK_INT(app.shell.export_visible, 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export HTML", "vis.html"));
+    YAMD_CHECK_STR(app.message, "Exported vis.html");
+    YAMD_CHECK_INT(app.shell.export_visible, 0);
+    disk = io_read_bytes(out_html, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        const char *lastp = NULL;
+        char lastline[32];
+        const char *qp;
+        size_t ql;
+        YAMD_CHECK(strstr(disk, "Paragraph 50") != NULL);
+        YAMD_CHECK(strstr(disk, "Paragraph 00") == NULL);
+        YAMD_CHECK(strstr(disk, "Paragraph 79") == NULL);
+        for (qp = md + vs; qp + 10 <= md + ve; qp++)
+            if (memcmp(qp, "Paragraph ", 10) == 0) lastp = qp;
+        YAMD_CHECK(lastp != NULL);
+        if (lastp) {
+            ql = strcspn(lastp, "\n");
+            if (ql > sizeof lastline - 1) ql = sizeof lastline - 1;
+            memcpy(lastline, lastp, ql);
+            lastline[ql] = '\0';
+            YAMD_CHECK(strstr(disk, lastline) != NULL);
+        }
+        free(disk);
+        disk = NULL;
+    }
+
+    /* A normal Export afterwards is the whole document again. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.export_visible, 0);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export HTML", "all.html"));
+    YAMD_CHECK_STR(app.message, "Exported all.html");
+    disk = io_read_bytes(out_all, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(strstr(disk, "Paragraph 00") != NULL);
+        YAMD_CHECK(strstr(disk, "Paragraph 79") != NULL);
+        free(disk);
+        disk = NULL;
+    }
+
+    /* Visible range as an image: only the visible slice height, not the doc.
+     * A non-empty selection must not crop a visible-range export. */
+    YAMD_CHECK_INT(yamd_doc_view_visible_range(&app.shell.view, &vs, &ve), 1);
+    app.doc.anchor = vs + 2;
+    app.doc.caret = vs + 12;
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(app.shell.view.sel_end > app.shell.view.sel_start, 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_VISIBLE), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Image"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export Image", "vis.png"));
+    YAMD_CHECK_STR(app.message, "Exported vis.png");
+    disk = io_read_bytes(out_img, &disk_len);
+    img = disk ? yamd_png_decode((const unsigned char *)disk, disk_len, &perr) : NULL;
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        vis_h = (int)img->height;
+        YAMD_CHECK_INT((int)img->width, 640);
+        YAMD_CHECK(vis_h > 200);
+        yamd_image_free(img);
+        img = NULL;
+    }
+    app.doc.anchor = app.doc.caret = 0;
+    free(disk);
+    disk = NULL;
+    {
+        yamd_image_export_options wo;
+        yamd_image_export_options_init(&wo);
+        YAMD_CHECK_INT(yamd_export_image(md, mdlen, &wo, app.view_fonts, NULL, NULL, NULL,
+                                         &wbytes, &wlen, err, sizeof err),
+                       1);
+        whole = wbytes ? yamd_png_decode(wbytes, wlen, &perr) : NULL;
+        YAMD_CHECK(whole != NULL);
+        if (whole) {
+            whole_h = (int)whole->height;
+            YAMD_CHECK(whole_h > vis_h && vis_h > 0);
+            YAMD_CHECK_INT((int)whole->width, 640);
+            yamd_image_free(whole);
+        }
+        free(wbytes);
+    }
+
+    /* Esc closes the visible dialog and clears the flag on that frame. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_VISIBLE), 1);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_visible, 1);
+    io_key(ui, CUI_KEY_ESCAPE);
+    io_frame(&app, ui);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    YAMD_CHECK_INT(app.shell.export_visible, 0);
+    io_frame_n(&app, ui, 2);
+
+    /* Close button clears the flag on the click frame itself, before the
+     * next frame's closed-dialog cleanup could run. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_VISIBLE), 1);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_visible, 1);
+    {
+        cui_rect r = io_export_rect(ui, "Close", 0);
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+        if (r.w > 0.0f) {
+            cui_input_mouse_move(ctx, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+            io_frame_n(&app, ui, 2);
+            cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+            io_frame(&app, ui);
+            cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+            io_frame(&app, ui);
+            YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+            YAMD_CHECK_INT(app.shell.export_visible, 0);
+        }
+    }
+    io_frame_n(&app, ui, 2);
+
+    /* A closed dialog with visible still armed (no export pending) is cleaned
+     * up on the next frame when the dialog builder runs. */
+    app.shell.export_visible = 1;
+    app.shell.export_dialog_open = false;
+    io_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.export_visible, 0);
+
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+
+    /* An empty document has no visible range: the export fails readably and
+     * creates no target. */
+    {
+        char empty[1200], outnone[1300];
+        yamd_app eapp;
+        snprintf(empty, sizeof empty, "%s/empty.md", dir);
+        snprintf(outnone, sizeof outnone, "%s/empty.html", dir);
+        YAMD_CHECK_INT(io_write_bytes(empty, "", 0), 1);
+        yamd_app_init(&eapp);
+        snprintf(eapp.settings_path, sizeof eapp.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&eapp, empty), 1);
+        io_frame_n(&eapp, ui, 2);
+        YAMD_CHECK_INT(yamd_doc_view_visible_range(&eapp.shell.view, &vs, &ve), 0);
+        YAMD_CHECK_INT(yamd_app_command(&eapp, YAMD_CMD_EXPORT_VISIBLE), 1);
+        io_frame_n(&eapp, ui, 2);
+        if (io_export_click(&eapp, ui, "Export")) {
+            io_frame_n(&eapp, ui, 2);
+            YAMD_CHECK(io_picker_enter(&eapp, ui, "empty.html"));
+            io_frame_n(&eapp, ui, 2);
+            YAMD_CHECK_STR(eapp.message, "No visible range to export");
+        }
+        YAMD_CHECK_FALSE(io_file_exists(outnone));
+        eapp.doc.modified = 0;
+        yamd_app_free(&eapp);
+    }
+
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+    free(md);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -9889,12 +10479,16 @@ static const yamd_test_case k_cases[] = {
       case_import_dokuwiki },
     { "TC-IO-039", "Textile 导入：带属性标题、行内强调/cite/上下标/代码/链接图片、脚注引用与定义、嵌套列表、表头表格、bc/bq/notextile 与分隔线", 1,
       case_import_textile },
-    { "TC-IO-040", "图片导出选区范围：应用选区非空时后台导出仅渲染选区行范围（宽度保持、高度小于整篇），整篇导出仍可用", 4,
+    { "TC-IO-040", "图片导出选区范围：选区按整行解析并像素级裁剪到选区边界（输出宽度缩小、高度小于整篇），应用自动裁剪，未裁剪模式仍宽 640，整篇导出仍可用", 4,
       case_image_selection_export },
     { "TC-IO-041", "PDF 内容流压缩：大页面内容流 FlateDecode 压缩、测试助手解压仍可检索文本与操作符、原始流不含明文、显著减小输出", 1,
       case_pdf_compression },
     { "TC-IO-042", "图片分片导出：max_height 校验、单页与单图逐字节一致、多片逐行拼回整图相等（PNG/JPEG）、页路径编号、应用长文档写 tall-1/tall-2 并报数量", 4,
-      case_image_slices }
+      case_image_slices },
+    { "TC-IO-043", "选区像素级裁剪：裁剪到选中字形包围盒加内边距并与未裁剪整行渲染对应区域逐像素一致、部分选区更窄、隐藏标记回退整行、无范围忽略裁剪", 1,
+      case_image_selection_crop },
+    { "TC-IO-044", "可见范围导出：视图可见块源范围随滚动变化、File > Export visible range 命令与对话框标志、HTML/图片仅含可见块、后续普通导出恢复整篇、Esc/Close 清除标志", 4,
+      case_export_visible_range }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

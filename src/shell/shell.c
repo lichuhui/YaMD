@@ -2688,7 +2688,12 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     bool b;
     int format, i, available;
 
-    if (!shell->export_dialog_open) return;
+    if (!shell->export_dialog_open) {
+        if (shell->export_visible && !shell->export_request_pending && !shell->export_pending &&
+            !shell->export_picker_open)
+            shell->export_visible = 0;
+        return;
+    }
     format = shell->export_work.format;
     if (format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) format = YAMD_EXPORT_HTML;
     shell->export_work.format = format;
@@ -2698,6 +2703,8 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     opts.no_close_button = true;
     if (!cui_dialog_begin(ctx, "Export", &shell->export_dialog_open, &opts)) return;
     if (!shell->export_dialog_open) {
+        if (!shell->export_request_pending && !shell->export_pending && !shell->export_picker_open)
+            shell->export_visible = 0;
         cui_dialog_end(ctx);
         return;
     }
@@ -2736,6 +2743,8 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     right.width = CUI_FILL;
     right.gap = 8;
     cui_box_begin(ctx, &right);
+    if (shell->export_visible)
+        cui_muted(ctx, "Visible range only: the export covers the blocks currently on screen.");
     if (format == YAMD_EXPORT_HTML) {
         b = shell->export_work.include_theme != 0;
         if (cui_switch_ex(ctx, "Include theme styles", &b, NULL))
@@ -2928,7 +2937,10 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_box_end(ctx);
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Close", &cb)) shell->export_dialog_open = false;
+    if (cui_button_ex(ctx, "Close", &cb)) {
+        shell->export_dialog_open = false;
+        shell->export_visible = 0;
+    }
     memset(&cb, 0, sizeof cb);
     if (cui_button_ex(ctx, "External command", &cb)) {
         shell->export_request_pending = 3;

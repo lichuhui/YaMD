@@ -35,6 +35,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_EXPORT, "Export...", NULL, YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_VISIBLE, "Export visible range...", NULL, YAMD_CMD_MENU_FILE,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_PREFERENCES, "Preferences...", "Ctrl+,", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_EXIT, "Exit", NULL, YAMD_CMD_MENU_FILE,
@@ -208,6 +210,7 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_SAVE: return "save";
     case YAMD_CMD_SAVE_AS: return "save-as";
     case YAMD_CMD_EXPORT: return "export";
+    case YAMD_CMD_EXPORT_VISIBLE: return "export-visible";
     case YAMD_CMD_REOPEN_CLOSED: return "reopen-closed";
     case YAMD_CMD_EXIT: return "exit";
     case YAMD_CMD_UNDO: return "undo";
