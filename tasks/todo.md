@@ -3334,3 +3334,22 @@ sanitizer + 两个 bench 任务）：
 - `{dir}` 派生测试最初输出与文档同在 docs，翻转文档目录分支后输出目录仍等于 docs，变异绿；把 `export_dir` 指向另一目录后确认行/输出 `EXT-DIR` 仍断言文档目录，变异捕获。
 - `/W4 /WX` 下 `if (0 && ...)` 触发 C4127 构建失败计入捕获但不证明测试区分力；改翻转条件/改参数后 0 构建捕获。
 - 反向验证临时路径失败用例复用输出缓冲区会被 `snprintf` 截断覆盖，后续写输入文件失败；用独立短缓冲后通过。
+
+## 第一百三十一轮：内置导入（reStructuredText/Org/MediaWiki/DokuWiki/Textile，TC-IO-035..039）
+
+- [x] 1. 新增 `service/import_common`：实体解码、Markdown 转义、行内代码围栏、安全 URL 链接/图片、块与代码围栏辅助。
+- [x] 2. 新增 `import_rst`：上下划线标题、目标/引用/角色、脚注、嵌套列表、code-block/math/note/image 指令、字面块与分隔线。
+- [x] 3. 新增 `import_org`：星号标题、抽屉与元数据、行内格式/链接图片/上下标、脚注、任务与有序列表、BEGIN 块、表格与规则。
+- [x] 4. 新增 `import_mediawiki`：注释模板剥离、标题、引用强调、标签/公式/代码、内外链图片、命名 ref 复用、wikitable 对齐、pre/blockquote 与 TOC。
+- [x] 5. 新增 `import_dokuwiki` 与 `import_textile`：标题/行内格式/标签/媒体/脚注/列表/表格/块与分隔线。
+- [x] 6. 扩展 `import.c/h` 扩展名、名称、标签与分发，`shell` Open 过滤器与 `CMakeLists.txt`；移除 RST 冗余命名引用分支，MediaWiki 表头加粗改用 `cell->header` 并删除死字段。
+- [x] 7. 测试：新增 TC-IO-035（22）/036（18）/037（19）/038（16）/039（14）；扩充 TC-IO-029（66）与 TC-IO-034（92）；全量 325 例 / 26040 断言；`mutate109.py` 169/169。
+- [x] 8. 验证：MSVC/Clang/ASan 全量通过；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百三十一轮）
+
+- 前缀/行锚定断言：`io_has(out, "# Main & Title")` 被 `## Main & Title` 命中，`io_has(out, "---\n\n")` 被 `----\n\n` 的第二个连字符起命中；改用 `strncmp(out, ..., 16)` 前缀与 `\n\n---\n\n`。
+- 覆盖不到的分支：`&#8212;` 多字节数字实体才走 UTF-8 三字节编码（`&mdash;` 查命名表）；`` `named`_ `` 才覆盖目标引用查找；`ID: abc` 与 `<br>` 后继文本补断言堵住抽屉/换行变异。
+- 死字段/冗余路径：MediaWiki `mw_cell.header` 被赋值却没用于加粗（emit 用 `i == 0`），`header_row_seen` 从未读取；改用 `cell->header` 并删除死字段。RST 命名引用块与原始扫描分支对 `named_` 双路径等价，删除冗余命名块，保留扫描分支并覆盖反引号引用。
+- 变异等价与构建失败不算捕获：`target_len >= 6` 对 `file:img/pic.png` 仍成立，改为 `target_st += 4`；`org_end_block` 直接换常量导致 `end_prefix` 未使用 C4100 构建失败，改为 `b - a - 1` 缩短匹配长度后行为失败。
+- 格式断言归属：扩展名/名称/标签断言位于 TC-IO-029（`case_import_html`）而非 TC-IO-034，变异初轮 9 条绿因选错验证用例；改目标用例为 TC-IO-029。

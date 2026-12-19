@@ -7761,12 +7761,30 @@ static void case_import_html(void) {
     YAMD_CHECK_INT(yamd_import_format_for_path("x.LaTeX"), YAMD_IMPORT_LATEX);
     YAMD_CHECK_INT(yamd_import_format_for_path("x.OPML"), YAMD_IMPORT_OPML);
     YAMD_CHECK_INT(yamd_import_format_for_path("x.EPUB"), YAMD_IMPORT_EPUB);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.RST"), YAMD_IMPORT_RST);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.rest"), YAMD_IMPORT_RST);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.ORG"), YAMD_IMPORT_ORG);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.MediaWiki"), YAMD_IMPORT_MEDIAWIKI);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.WIKI"), YAMD_IMPORT_MEDIAWIKI);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.DokuWiki"), YAMD_IMPORT_DOKUWIKI);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.doku"), YAMD_IMPORT_DOKUWIKI);
+    YAMD_CHECK_INT(yamd_import_format_for_path("x.TEXTILE"), YAMD_IMPORT_TEXTILE);
     YAMD_CHECK_INT(yamd_import_format_for_path("x.md"), YAMD_IMPORT_NONE);
     YAMD_CHECK_INT(yamd_import_format_for_path("noext"), YAMD_IMPORT_NONE);
     YAMD_CHECK_INT(yamd_import_format_for_path("/a/.html"), YAMD_IMPORT_NONE);
     YAMD_CHECK_INT(yamd_import_format_for_path(NULL), YAMD_IMPORT_NONE);
     YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_HTML), "html");
     YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_EPUB), "ePub");
+    YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_RST), "rst");
+    YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_RST), "reStructuredText");
+    YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_ORG), "org");
+    YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_ORG), "Org");
+    YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_MEDIAWIKI), "mediawiki");
+    YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_MEDIAWIKI), "MediaWiki");
+    YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_DOKUWIKI), "dokuwiki");
+    YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_DOKUWIKI), "DokuWiki");
+    YAMD_CHECK_STR(yamd_import_format_name(YAMD_IMPORT_TEXTILE), "textile");
+    YAMD_CHECK_STR(yamd_import_format_label(YAMD_IMPORT_TEXTILE), "Textile");
     YAMD_CHECK(yamd_import_format_name(YAMD_IMPORT_NONE) == NULL);
 
     YAMD_CHECK_INT(yamd_import_markdown(NULL, 3, YAMD_IMPORT_HTML, &out, &out_len, err,
@@ -8217,6 +8235,7 @@ static void case_import_files_app(void) {
     size_t out_len = 0;
     char dir[1024], page[1200], page2[1200], tex[1200], opml[1200], docxf[1200];
     char epubf[1200], badf[1200], txtf[1200], missing[1200];
+    char rstf[1200], orgf[1200], mwf[1200], dkf[1200], txf[1200];
     yamd_app app;
     yamd_ui *ui;
     FILE *dbg;
@@ -8299,6 +8318,11 @@ static void case_import_files_app(void) {
     snprintf(badf, sizeof badf, "%s/bad.docx", dir);
     snprintf(txtf, sizeof txtf, "%s/plain.txt", dir);
     snprintf(missing, sizeof missing, "%s/missing.html", dir);
+    snprintf(rstf, sizeof rstf, "%s/doc.rst", dir);
+    snprintf(orgf, sizeof orgf, "%s/notes.ORG", dir);
+    snprintf(mwf, sizeof mwf, "%s/wiki.mediawiki", dir);
+    snprintf(dkf, sizeof dkf, "%s/page.dokuwiki", dir);
+    snprintf(txf, sizeof txf, "%s/style.textile", dir);
     {
         static const char k_page[] = "<h1>Open HTML</h1><p>Hello <b>world</b>.</p>";
         static const char k_page2[] = "<h1>Second</h1><ul><li>one</li></ul>";
@@ -8306,6 +8330,16 @@ static void case_import_files_app(void) {
             "\\begin{document}\\section{Imported TeX}\nBody \\emph{em}.\\end{document}";
         static const char k_opml[] =
             "<opml><head><title>Feeds</title></head><body><outline text=\"Feed\"/></body></opml>";
+        static const char k_rst[] = "Title\n=====\n\nHello from RST.\n";
+        static const char k_org[] = "* Title\nHello from Org.\n";
+        static const char k_mw[] = "== Title ==\nHello from wiki.\n";
+        static const char k_dk[] = "====== Title ======\nHello from Doku.\n";
+        static const char k_tx[] = "h1. Title\n\nHello from Textile.\n";
+        YAMD_CHECK_INT(io_write_bytes(rstf, k_rst, strlen(k_rst)), 1);
+        YAMD_CHECK_INT(io_write_bytes(orgf, k_org, strlen(k_org)), 1);
+        YAMD_CHECK_INT(io_write_bytes(mwf, k_mw, strlen(k_mw)), 1);
+        YAMD_CHECK_INT(io_write_bytes(dkf, k_dk, strlen(k_dk)), 1);
+        YAMD_CHECK_INT(io_write_bytes(txf, k_tx, strlen(k_tx)), 1);
         YAMD_CHECK_INT(io_write_bytes(page, k_page, strlen(k_page)), 1);
         YAMD_CHECK_INT(io_write_bytes(page2, k_page2, strlen(k_page2)), 1);
         YAMD_CHECK_INT(io_write_bytes(tex, k_tex, strlen(k_tex)), 1);
@@ -8345,6 +8379,26 @@ static void case_import_files_app(void) {
     YAMD_CHECK(out != NULL && io_has(out, "# Main Title"));
     free(out);
     out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(rstf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "# Title\n\nHello from RST."));
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(orgf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "# Title\n\nHello from Org."));
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(mwf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "## Title\n\nHello from wiki."));
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(dkf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "# Title\n\nHello from Doku."));
+    free(out);
+    out = NULL;
+    YAMD_CHECK_INT(yamd_import_file(txf, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && io_has(out, "# Title\n\nHello from Textile."));
+    free(out);
+    out = NULL;
     YAMD_CHECK_INT(yamd_import_file(txtf, &out, &out_len, err, sizeof err), 0);
     YAMD_CHECK_STR(err, "unsupported import format");
     YAMD_CHECK_INT(yamd_import_file(missing, &out, &out_len, err, sizeof err), 0);
@@ -8366,11 +8420,21 @@ static void case_import_files_app(void) {
     YAMD_CHECK(app.doc.path == NULL);
     YAMD_CHECK_INT(app.doc.modified, 1);
     YAMD_CHECK_STR(app.message, "Imported page2.html");
+    YAMD_CHECK_INT(yamd_app_open(&app, orgf), 1);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    YAMD_CHECK(io_has(yamd_doc_text(&app.doc), "Hello from Org."));
+    YAMD_CHECK(app.doc.path == NULL);
+    YAMD_CHECK_INT(app.doc.modified, 1);
+    YAMD_CHECK_STR(app.message, "Imported notes.ORG");
     YAMD_CHECK_INT(yamd_app_open(&app, badf), 0);
-    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
     YAMD_CHECK_STR(app.message, "invalid docx");
     app.doc.modified = 0;
-    if (app.tab_count > 1) app.tabs[0].doc.modified = 0;
+    {
+        int ti;
+        for (ti = 0; ti < app.tab_count; ti++) app.tabs[ti].doc.modified = 0;
+    }
     yamd_app_free(&app);
     (void)ui;
     (void)dbg;
@@ -8910,6 +8974,297 @@ static void case_external_command(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* TC-IO-035: reStructuredText import (FR-IO-005/006 1.x). Headings (overline and
+ * underline), inline emphasis/roles/links/targets/footnotes, lists with
+ * nesting, directives (code-block, math, note, image), literal blocks, rules
+ * and comments; entities/escapes and unsafe links. */
+static void case_import_rst(void) {
+    static const char k_rst[] =
+        "==================\nMain &amp; Title\n==================\n\n"
+        "Section Two\n-----------\n\n"
+        "A paragraph with **bold**, *italic*, ``code *x*``, :math:`a^2`, "
+        ":code:`z`, H\\ :sub:`2`\\ O, x\\ :sup:`2`, and `a link <https://example.com/a_b>`_ "
+        "plus `named`_ and named_ and [1]_ and :sup:`3`.\n\n"
+        ".. _named: https://example.org/named\n\n"
+        "- bullet one\n- bullet two\n  - nested one\n\n"
+        "1. first\n2. second\n\n"
+        ".. code-block:: python\n\n"
+        "   def f(x):\n       return x + 1\n\n"
+        ".. note::\n   Note body with *em*.\n\n"
+        ".. image:: img/pic.png\n   :alt: A picture\n\n"
+        "A literal::\n\n"
+        "    int a = 1 < 2;\n\n"
+        ".. math::\n\n"
+        "   E = mc^2\n\n"
+        "----\n\n"
+        ".. [1] Footnote **body**.\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_rst, strlen(k_rst),
+                                        YAMD_IMPORT_RST, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(strncmp(out, "# Main & Title\n\n", 16) == 0);
+        YAMD_CHECK(io_has(out, "## Section Two\n\n"));
+        YAMD_CHECK(io_has(out, "A paragraph with **bold**, *italic*, `code *x*`, $a^2$, "
+                              "`z`, H ~2~ O, x ^2^, and [a link](https://example.com/a_b) "
+                              "plus [named](https://example.org/named) and "
+                              "[named](https://example.org/named) and [^1] and ^3^."));
+        YAMD_CHECK(io_has(out, "- bullet one\n- bullet two\n  - nested one\n"));
+        YAMD_CHECK(io_has(out, "1. first\n2. second"));
+        YAMD_CHECK(io_has(out, "```python\ndef f(x):\n    return x + 1\n```"));
+        YAMD_CHECK(io_has(out, "> [!NOTE]\n> Note body with *em*.\n\n"));
+        YAMD_CHECK(io_has(out, "![A picture](img/pic.png)\n\n"));
+        YAMD_CHECK(io_has(out, "A literal:\n\n```\nint a = 1 < 2;\n```"));
+        YAMD_CHECK(io_has(out, "$$\nE = mc^2\n$$\n"));
+        YAMD_CHECK(io_has(out, "---\n\n"));
+        YAMD_CHECK(io_has(out, "[^1]: Footnote **body**."));
+        YAMD_CHECK_FALSE(io_has(out, ".. _named"));
+        YAMD_CHECK_FALSE(io_has(out, ".. code-block"));
+        YAMD_CHECK_INT((int)out_len, (int)strlen(out));
+        free(out);
+        out = NULL;
+    }
+    {
+        static const char k_ent[] =
+            "A &amp; B &#66; &#x43; &mdash; &#8212; ``a`b`` and **x**.\n";
+        YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_ent, strlen(k_ent),
+                                            YAMD_IMPORT_RST, &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL);
+        if (out) {
+            YAMD_CHECK(io_has(out, "A & B B C \xE2\x80\x94 \xE2\x80\x94 ``a`b`` and **x**."));
+            free(out);
+            out = NULL;
+        }
+    }
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"", 0, YAMD_IMPORT_RST, &out,
+                                        &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL && out_len == 0);
+    free(out);
+}
+
+/* TC-IO-036: Org-mode import (FR-IO-005/006 1.x). Headings, drawers/metadata,
+ * inline emphasis/code/links/images/sub-sup, footnotes, nested and task lists,
+ * ordered lists, src/quote/comment blocks, tables and rules. */
+static void case_import_org(void) {
+    static const char k_org[] =
+        "#+TITLE: Ignored Title\n#+OPTIONS: toc:nil\n\n"
+        "* Main Title\n:PROPERTIES:\n:ID: abc\n:END:\n"
+        "Paragraph with *bold*, /italic/, _under_, +strike+, =code *x*=, ~tilde~,\n"
+        "[[https://example.com/a_b][link text]], [[file:img/pic.png]], [[img/pic2.png]],\n"
+        "a^{2} and b_{1}, [fn:1] and line\\\\\nbreak.\n\n"
+        "** Sub & Heading\n\n"
+        "- item one\n- item two\n  - nested one\n- [ ] todo\n- [X] done\n\n"
+        "1. first\n2. second\n\n"
+        "#+BEGIN_SRC python\ndef f(x):\n    return x * 2\n#+END_SRC\n\n"
+        "#+BEGIN_QUOTE\nQuoted *text*\n#+END_QUOTE\n\n"
+        "#+BEGIN_COMMENT\nhidden comment\n#+END_COMMENT\n\n"
+        "| Name | Value |\n|------+-------|\n| a | 1 |\n| b | 2 |\n\n"
+        "-----\n\n"
+        "[fn:1] Footnote /body/.\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_org, strlen(k_org),
+                                        YAMD_IMPORT_ORG, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "# Main Title\n\n"));
+        YAMD_CHECK(io_has(out, "Paragraph with **bold**, *italic*, <u>under</u>, ~~strike~~, "
+                              "`code *x*`, `tilde`, [link text](https://example.com/a_b), "
+                              "![](img/pic.png), ![](img/pic2.png), a^2^ and b~1~, [^1] and "
+                              "line  \nbreak."));
+        YAMD_CHECK(io_has(out, "## Sub & Heading\n\n"));
+        YAMD_CHECK(io_has(out, "- item one\n- item two\n  - nested one\n- [ ] todo\n- [x] done\n"));
+        YAMD_CHECK(io_has(out, "1. first\n2. second\n"));
+        YAMD_CHECK(io_has(out, "```python\ndef f(x):\n    return x * 2\n```"));
+        YAMD_CHECK(io_has(out, "> Quoted **text**\n"));
+        YAMD_CHECK(io_has(out, "| **Name** | **Value** |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n"));
+        YAMD_CHECK(io_has(out, "---\n\n"));
+        YAMD_CHECK(io_has(out, "[^1]: Footnote *body*."));
+        YAMD_CHECK_FALSE(io_has(out, "Ignored Title"));
+        YAMD_CHECK_FALSE(io_has(out, "hidden comment"));
+        YAMD_CHECK_FALSE(io_has(out, ":PROPERTIES:"));
+        YAMD_CHECK_FALSE(io_has(out, "ID: abc"));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"", 0, YAMD_IMPORT_ORG, &out,
+                                        &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL && out_len == 0);
+    free(out);
+}
+
+/* TC-IO-037: MediaWiki wikitext import (FR-IO-005/006 1.x). Comment/template
+ * stripping, headings, quote emphasis, inline tags/math/code, wiki and
+ * external links, images, named refs, nested lists, wikitable alignment,
+ * pre/code/blockquote blocks, magic TOC and skipped categories. */
+static void case_import_mediawiki(void) {
+    static const char k_mw[] =
+        "<!-- hidden comment -->\n{{Infobox|name=x}}\n"
+        "= Main & Title =\n"
+        "Text with '''bold''', ''italic'', '''''both''''', <s>gone</s>, <u>under</u>, "
+        "H<sub>2</sub>O, x<sup>2</sup>, <code>a*b</code>, <math>E=mc^2</math>, and "
+        "[[Page Name|label]] and [[File:img/pic.png|alt text]] and "
+        "[https://example.com/a_b ext link] and [https://plain.example] and "
+        "a<ref name=\"r1\">Ref ''body''</ref> reuse<ref name=\"r1\" /> and done.\n"
+        "<!-- comment collapsed -->\n\n"
+        "== Section Two ==\n\n"
+        "* one\n* two\n** nested\n# ordered\n\n"
+        "----\n\n"
+        "{| class=\"wikitable\"\n|-\n"
+        "! style=\"text-align:center\" | Name\n! align=\"right\" | Value\n|-\n"
+        "| A\n| 1\n|-\n| B\n| 2\n|}\n\n"
+        " Leading pre code\n line two\n\n"
+        "<pre>\nint x = 1; // & <\n</pre>\n\n"
+        "<blockquote>\nQuoted '''text'''\n</blockquote>\n\n"
+        "__TOC__\n[[Category:Hidden]]\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_mw, strlen(k_mw),
+                                        YAMD_IMPORT_MEDIAWIKI, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "# Main & Title\n"));
+        YAMD_CHECK(io_has(out, "Text with **bold**, *italic*, ***both***, ~~gone~~, "
+                              "<u>under</u>, H~2~O, x^2^, `a*b`, $E=mc^2$, and "
+                              "[label](<Page Name>) and ![alt text](img/pic.png) and "
+                              "[ext link](https://example.com/a_b) and "
+                              "[https://plain.example](https://plain.example) and "
+                              "a[^1] reuse[^1] and done."));
+        YAMD_CHECK(io_has(out, "## Section Two\n\n"));
+        YAMD_CHECK(io_has(out, "- one\n- two\n  - nested\n1. ordered\n"));
+        YAMD_CHECK(io_has(out, "---\n\n"));
+        YAMD_CHECK(io_has(out, "| **Name** | **Value** |\n| :---: | ---: |\n| A | 1 |\n"
+                              "| B | 2 |\n"));
+        YAMD_CHECK(io_has(out, "```\nLeading pre code\nline two\n```"));
+        YAMD_CHECK(io_has(out, "```\nint x = 1; // & <\n```"));
+        YAMD_CHECK(io_has(out, "> Quoted **text**\n"));
+        YAMD_CHECK(io_has(out, "[TOC]\n"));
+        YAMD_CHECK(io_has(out, "[^1]: Ref *body*\n"));
+        YAMD_CHECK_FALSE(io_has(out, "hidden comment"));
+        YAMD_CHECK_FALSE(io_has(out, "Infobox"));
+        YAMD_CHECK_FALSE(io_has(out, "Category"));
+        YAMD_CHECK_FALSE(io_has(out, "comment collapsed"));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"", 0, YAMD_IMPORT_MEDIAWIKI, &out,
+                                        &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL && out_len == 0);
+    free(out);
+}
+
+/* TC-IO-038: DokuWiki import (FR-IO-005/006 1.x). Headings, inline
+ * emphasis/code/links/media/footnotes/tags, nested lists, code/html blocks,
+ * blockquotes, tables and rules. */
+static void case_import_dokuwiki(void) {
+    static const char k_dk[] =
+        "====== Main & Title ======\n\n"
+        "Text with **bold**, //italic//, __under__, ''mono'', ~~gone~~, ^sup^, "
+        ",,sub,, ((Note **body**)), [[https://example.com/a_b|ext link]], "
+        "[[internal:page]], {{img/pic.png|pic alt}}, "
+        "{{javascript:alert(1)|badpic}}, "
+        "[[javascript:alert(1)|bad]], and <code>a*b</code> and "
+        "<nowiki>**raw**</nowiki> and <del>old</del> and <br>next.\n\n"
+        "===== Section Two =====\n\n"
+        "  * item one\n    * nested\n  - ordered\n\n"
+        "<code python>\ndef f(x):\n    return x * 2\n</code>\n\n"
+        "> Quoted //text//\n> second line\n\n"
+        "^ Name ^ Value ^\n| A ^ 1 |\n| B ^ 2 |\n\n"
+        "----\n\n"
+        "<html>\n<p>hidden</p>\n</html>\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_dk, strlen(k_dk),
+                                        YAMD_IMPORT_DOKUWIKI, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "# Main & Title\n\n"));
+        YAMD_CHECK(io_has(out, "Text with **bold**, *italic*, <u>under</u>, `mono`, ~~gone~~, "
+                              "^sup^, ~sub~ [^1], [ext link](https://example.com/a_b), "
+                              "[internal:page](internal:page), ![pic alt](img/pic.png), badpic, bad, "
+                              "and `a*b` and \\*\\*raw\\*\\* and ~~old~~ and"));
+        YAMD_CHECK(io_has(out, "~~old~~ and   \nnext."));
+        YAMD_CHECK(io_has(out, "## Section Two\n\n"));
+        YAMD_CHECK(io_has(out, "- item one\n  - nested\n1. ordered\n"));
+        YAMD_CHECK(io_has(out, "```python\ndef f(x):\n    return x * 2\n```"));
+        YAMD_CHECK(io_has(out, "> Quoted *text*\n> second line\n"));
+        YAMD_CHECK(io_has(out, "| **Name** | **Value** |\n| --- | --- |\n| A | 1 |\n| B | 2 |"));
+        YAMD_CHECK(io_has(out, "---\n\n"));
+        YAMD_CHECK(io_has(out, "[^1]: Note **body**"));
+        YAMD_CHECK_FALSE(io_has(out, "javascript:"));
+        YAMD_CHECK_FALSE(io_has(out, "hidden"));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"", 0, YAMD_IMPORT_DOKUWIKI, &out,
+                                        &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL && out_len == 0);
+    free(out);
+}
+
+/* TC-IO-039: Textile import (FR-IO-005/006 1.x). Headings with attributes,
+ * inline emphasis/cite/ties/code/links/images, footnote refs and definitions,
+ * nested lists, header-cell tables, bc/pre blocks, bq, notextile and rules. */
+static void case_import_textile(void) {
+    static const char k_tx[] =
+        "h1. Main & Title\n\n"
+        "h2(class). Section *Two*\n\n"
+        "A paragraph with *bold*, _italic_, ??citation??, -strike-, +under+, ^sup^, "
+        "~sub~, @code *x*@, \"a link\":https://example.com/a_b, "
+        "!img/pic.png(alt text)!, and [1].\n\n"
+        "* item one\n** nested\n# ordered\n## nested ordered\n\n"
+        "|_. Name |_. Value |\n| A | 1 |\n\n"
+        "bc. int x = 1 < 2;\nline two\n\n"
+        "bq. Quoted _text_\n\n"
+        "notextile. Raw **text**\n\n"
+        "----\n\n"
+        "fn1. Footnote *body*.\n";
+    char err[128], *out = NULL;
+    size_t out_len = 0;
+
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_tx, strlen(k_tx),
+                                        YAMD_IMPORT_TEXTILE, &out, &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "# Main & Title\n\n"));
+        YAMD_CHECK(io_has(out, "## Section **Two**\n"));
+        YAMD_CHECK(io_has(out, "A paragraph with **bold**, *italic*, <cite>citation</cite>, "
+                              "~~strike~~, <u>under</u>, ^sup^, ~sub~, `code *x*`, "
+                              "[a link](https://example.com/a_b), ![alt text](img/pic.png), "
+                              "and [^1]."));
+        YAMD_CHECK(io_has(out, "- item one\n  - nested\n1. ordered\n  1. nested ordered\n"));
+        YAMD_CHECK(io_has(out, "| Name | Value |\n| --- | --- |\n| A | 1 |\n"));
+        YAMD_CHECK(io_has(out, "```\nint x = 1 < 2;\nline two\n```"));
+        YAMD_CHECK(io_has(out, "> Quoted *text*\n"));
+        YAMD_CHECK(io_has(out, "Raw \\*\\*text\\*\\*\n"));
+        YAMD_CHECK(io_has(out, "\n\n---\n\n"));
+        YAMD_CHECK(io_has(out, "[^1]: Footnote **body**."));
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"", 0, YAMD_IMPORT_TEXTILE, &out,
+                                        &out_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL && out_len == 0);
+    free(out);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -8968,7 +9323,17 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-033", "ePub 导入：container/OPF spine 读取、相对路径章节、XHTML 转 Markdown、自定义 OPF 路径与非法包拒绝", 1,
       case_import_epub },
     { "TC-IO-034", "导入集成与解压：ZIP 读取/CRC、fix 与 dynamic DEFLATE、文件分派、HTML 直接打开与新建标签导入、坏文件不建标签", 3,
-      case_import_files_app }
+      case_import_files_app },
+    { "TC-IO-035", "reStructuredText 导入：上/下划线标题、行内强调/角色/链接/目标/脚注、嵌套列表、指令（code-block/math/note/image）、字面块、分隔线与注释", 1,
+      case_import_rst },
+    { "TC-IO-036", "Org 导入：标题/抽屉与元数据、行内强调/代码/链接图片/上下标、脚注、嵌套与任务列表、有序列表、src/quote/comment 块、表格与分隔线", 1,
+      case_import_org },
+    { "TC-IO-037", "MediaWiki 导入：注释模板剥离、标题、引用强调、行内标签/公式/代码、内链外链图片、命名引用、嵌套列表、wikitable 对齐、pre/blockquote 块、TOC 与分类跳过", 1,
+      case_import_mediawiki },
+    { "TC-IO-038", "DokuWiki 导入：标题、行内强调/代码/链接媒体/脚注/标签、嵌套列表、code/html 块、引用、表格与分隔线", 1,
+      case_import_dokuwiki },
+    { "TC-IO-039", "Textile 导入：带属性标题、行内强调/cite/上下标/代码/链接图片、脚注引用与定义、嵌套列表、表头表格、bc/bq/notextile 与分隔线", 1,
+      case_import_textile }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

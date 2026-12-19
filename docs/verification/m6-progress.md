@@ -1878,3 +1878,48 @@
 
 - **范围**：外部命令仅覆盖导出方向（Markdown 快照 → 外部输出文件），不提供外部命令导入、把选区交给外部程序或命令列表；仅一个模板（无命名多命令），只识别 `{input}`/`{output}`/`{dir}` 三个变量，不展开环境变量、不支持 `%s` 形式；输出格式/扩展名完全由命令决定，默认名 `<基名>.out`；超时固定 120 秒；取消/失败依赖临时文件清理并保留原目标；模板与确认标志可在 config.jsonc 手写，换行模板在运行时被拒。
 - **其余 M9**：导入其余格式（reStructuredText/Org/MediaWiki/DokuWiki/Textile，1.x）、FR-IO-010 自定义导出菜单（矩阵归 M10）、NFR-PERF-037..041 性能门禁/TC-IO-014 未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。
+
+## 第一百三十一轮：内置导入（reStructuredText/Org/MediaWiki/DokuWiki/Textile，1.x）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/import_common.h/.c`（新增） | 共享导入辅助：`yamd_import_error`、`yamd_import_line`（LF/CRLF）、`yamd_import_plain`（数字十进制/十六进制实体与 20 个命名实体解码）、`yamd_import_text`（Markdown 特殊字符转义）、`yamd_import_code_span`（按内容最大反引号串动态加长围栏并处理首尾空格/反引号填充）、`yamd_import_link`/`yamd_import_image`（`yamd_export_url_safe` 拒绝 javascript/vbscript/data，空/危险 URL 回退标签文本；含空格/括号 URL 用 `<...>` 包裹）、`yamd_import_finish_block`、`yamd_import_code_block`（语言清洗、动态围栏、补尾换行）。 |
+| `service/import_rst.c`（新增） | reStructuredText：上/下划线标题（`= - ~ ^ " '` 六级）；`.. _name: url` 目标收集与 `` `label <url>`_ `` / `` `name`_ `` / `name_` 引用；`**`/`*` 强调；`:math:`/`:code:`/`:literal:`/`:sub:`/`:sup:`/`:strong:`/`:emphasis:` 角色；```` ``...`` ```` 字面、`` `...` `` 解释文本；`[name]_`/`.. [name]` 脚注；嵌套与有序列表（`#`/数字）；`code-block::`/`code::`、`math::`、`image::`/`figure::`（`:alt:`）、note/warning/tip/important/caution/attention/danger/error/hint 与 `admonition::`、未知指令跳过缩进体；缩进引用、`::` 字面块、分隔线、注释/目标/元数据跳过；实体解码。 |
+| `service/import_org.c`（新增） | Org-mode：`*..******` 标题；`#+` 元数据/注释、`:PROPERTIES:`/`:LOGBOOK:` 抽屉跳过与 `:END:` 终止（上限 4096 行）；`#+BEGIN_SRC lang`/`EXAMPLE`/`VERSE`/`QUOTE`/`CENTER`/`COMMENT`/未知块收集与跳过；行内 `*` 粗体 `/` 斜体 `_` 下划线 `+` 删除线 `=`/`~` verbatim、`^`/`_` 上下标（`^{}`/`_{}`）、`[[url][desc]]`/`[[file:...]]`/裸图片路径、`[fn:name]` 引用与 `[fn:name]` 定义；嵌套/有序/`[ ]`·`[X]` 任务列表；表格（分隔行跳过、首行加粗）；`-----` 分隔线、行尾 `\\` 硬换行。 |
+| `service/import_mediawiki.c`（新增） | MediaWiki wikitext：预处理剥离 `<!-- -->`（保留换行）与平衡 `{{...}}` 模板；`=..=` 标题；`''`/`'''`/`'''''` 强调；HTML 标签 b/strong/i/em/s/del/u/sub/sup/code/tt/math/nowiki/pre/ref/br（自闭合跳过，`<ref name=.../>` 复用）；`[[page|label]]`、`[[File:/Image:/文件:|alt]]`、Category 链接跳过；`[url label]` 与 `[url]`；命名/匿名 ref 与脚注定义；`* # ; :` 列表；`{| ... |}` wikitable（`|-`、`|+`、`!` 表头/`|` 单元格、属性 `|` 分离与 center/right/left 对齐）；缩进预格式化块；多行 `<pre>/<source>/<syntaxhighlight>/<blockquote>`；`__TOC__` 与魔术字跳过；分隔线；表头加粗改由单元格 `header` 标志驱动。 |
+| `service/import_dokuwiki.c`（新增） | DokuWiki：`=`..`======` 标题；`**` 粗体、`//` 斜体、`__` 下划线、`''` 等宽、`~~` 删除线、`^` 上标、`,,` 下标；`[[url|label]]`/`[[page]]`、`{{img|alt}}` 媒体；`((footnote))` 脚注；`<code>/<tt>/<nowiki>/<del>/<s>/<u>/<sub>/<sup>/<b>/<strong>/<i>/<em>/<br>` 标签；`<code lang>`/`<file>` 块与 `<html>/<php>` 跳过；缩进栈嵌套列表与 `-` 有序列表；`|`/`^` 表格（首行加粗、对齐）；`>` 引用块；`----` 分隔线；反斜杠转义。 |
+| `service/import_textile.c`（新增） | Textile：`h1..h6.` 标题与 `(.class)`/`{...}`/`[...]` 属性跳过；`p.`、`bq.`、`bc.`/`pre.`、`notextile.`、`fn<label>.` 块签名；行内 `*粗*`、`_斜_`、`??cite??`、`-删除-`、`+下划线+`、`^上标^`、`~下标~`、`@代码@`；`"label":url` 链接、`!url(alt)!` 图片、`[1]`/`[fn1]` 脚注引用；`*`/`#` 前缀嵌套列表（按深度缩进）；`|_. header |` 表头表格；`bq.` 续行块、`>` 引用块；`----` 分隔线；notextile 内容转义保留。 |
+| `service/import.h/.c`（扩展） | 格式枚举新增 `YAMD_IMPORT_RST/ORG/MEDIAWIKI/DOKUWIKI/TEXTILE`；`yamd_import_format_for_path` 增加 `.rst/.rest/.org/.mediawiki/.wiki/.dokuwiki/.doku/.textile`（ASCII 不区分大小写）；`yamd_import_format_name/label` 返回 `rst`/`org`/`mediawiki`/`dokuwiki`/`textile` 与 `reStructuredText`/`Org`/`MediaWiki`/`DokuWiki`/`Textile`；`yamd_import_markdown` 分发到五个转换器。 |
+| `shell/shell.c`、`CMakeLists.txt` | Open 选择器过滤器补充五格式扩展名；构建加入 `import_common.c` 与五个转换器源文件。 |
+| `tests/suite_io.c` | 新增 **TC-IO-035（22 断言，RST）**、**TC-IO-036（18，Org）**、**TC-IO-037（19，MediaWiki）**、**TC-IO-038（16，DokuWiki）**、**TC-IO-039（14，Textile）**；TC-IO-029 扩充格式探测/名称/标签（48→66）；TC-IO-034 扩充文件分派与新标签导入（70→92）；断言锚定标题前缀、`ID: abc` 不泄漏、`<br>` 后继文本、`&#8212;` 多字节数字实体、`` `named`_ `` 目标引用与 Textile 分隔线 `\n\n---\n\n`。 |
+| `tools/mutate/mutate109.py`（新增） | **169 条变异**：共享辅助 18、格式探测/名称/标签/分发 16、RST 28、Org 27、MediaWiki 29、DokuWiki 26、Textile 25；全部由对应 TC 用例捕获（0 绿；`org_end_block` 首轮因替换后参数未使用触发 C4100 构建失败，改为缩短 end_prefix 匹配长度后单独复跑捕获，最终 0 构建捕获）。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-035（新增） | 22 | RST：上/下划线标题、强调/角色/链接/目标/脚注、嵌套与有序列表、code-block/math/note/image 指令、字面块、分隔线、注释与实体（`&#8212;` 多字节数字实体）。 |
+| TC-IO-036（新增） | 18 | Org：标题/抽屉与元数据、行内强调/代码/链接图片/上下标、脚注、嵌套与任务列表、有序列表、src/quote/comment 块、表格与分隔线。 |
+| TC-IO-037（新增） | 19 | MediaWiki：注释模板剥离、标题、引用强调、行内标签/公式/代码、内链外链图片、命名引用复用、嵌套列表、wikitable 对齐、pre/blockquote 块、TOC 与分类跳过。 |
+| TC-IO-038（新增） | 16 | DokuWiki：标题、行内强调/代码/链接媒体/脚注/标签、嵌套列表、code/html 块、引用、表格与分隔线。 |
+| TC-IO-039（新增） | 14 | Textile：带属性标题、行内强调/cite/上下标/代码/链接图片、脚注引用与定义、嵌套列表、表头表格、bc/bq/notextile 与分隔线。 |
+| TC-IO-029（扩充） | 66 | 五新格式扩展名/名称/标签映射断言。 |
+| TC-IO-034（扩充） | 92 | 五新格式文件分派与 Org 新标签导入。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **325 例 / 26040 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **325 例 / 26040 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate109.py` **169/169 条断言捕获**（0 green；首轮 16 条绿：9 条格式/名称断言归属用例写错（实际在 TC-IO-029）、3 条断言过松（`# Main` 匹配 `## Main`、`---\n\n` 匹配 `----`、`ID: abc` 未断言）、1 条未覆盖多字节数字实体、1 条变异等价（`target_len>=6` 仍成立）、1 条只测到冗余分支后的弱断言、1 条死字段（`mw_cell.header` 未用于加粗）；逐项修正后二轮全红；`org_end_block` 改为 `b - a - 1` 保持参数使用并单独验证捕获）。
+
+### 已知限制
+
+- **共享层**：命名实体仅 20 个常用 HTML 实体（不查完整 HTML5 表）；无 URI 规范化或协议补全；行内解析为单遍有限嵌套，不支持复杂嵌套强调；代码围栏不解析语言属性；无输入字节上限/嵌套深度上限（沿用调用方内存分配）。
+- **RST**：仅常用指令子集（无 table/list-table、replace/include/raw 等）；`:role:` 仅 math/code/literal/sub/sup/strong/emphasis，未知角色回退普通文本；不支持多行指令选项（除 image `:alt:`）与字段列表/定义列表；不解析嵌套目标/匿名目标；引用块与字面块按缩进近似。
+- **Org**：`#+NAME`/`#+CAPTION` 等关键字全部跳过；块仅 SRC/EXAMPLE/VERSE/QUOTE/CENTER/COMMENT；无 `#+BEGIN_EXPORT` 原样输出、无 org-babel 执行；只处理星号标题与单行段落，不处理脚注内联定义的多行内容；表格无跨列/合并/公式列；列表仅缩进归层。
+- **MediaWiki**：模板整段删除而非展开，解析器函数/魔术字只识别少量；不加载 wiki 页面/文件页面；表格不支持嵌套表、`rowspan`/`colspan`；HTML 标签属性只识别表格对齐；`<gallery>`、`<timeline>` 等不处理；分类/跨语言链接丢弃；外部链接不补协议类。
+- **DokuWiki**：不解析插件/包含语法（`{{page}}` 当普通媒体/文本）、无命名空间链接解析；表格无对齐/合并；`<file>` 块与 `<code>` 同处理无下载链接；脚注仅内联 `(())`；标题不生成锚点。
+- **Textile**：块属性 `() {} []` 只跳过不应用（无 class/style/id/align）；表头仅 `_.`，无列对齐/跨列；不支持脚注续行复杂格式；链接 URL 终止于空白/`)`/`]`/`,`，不含括号平衡；不处理 `==` 等笔记标记；不解析 HTML 实体扩展。
+- **其余 M9**：FR-IO-010 自定义导出菜单（矩阵归 M10）、NFR-PERF-037..041 性能门禁/TC-IO-014 未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。

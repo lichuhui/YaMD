@@ -4582,7 +4582,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                             sizeof picked, .title = "Open",
                             .start = shell->open_picker_start,
                             .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd;*.html;*.htm;"
-                                      "*.xhtml;*.docx;*.tex;*.latex;*.opml;*.epub",
+                                      "*.xhtml;*.docx;*.tex;*.latex;*.opml;*.epub;*.rst;"
+                                      "*.rest;*.org;*.mediawiki;*.wiki;*.dokuwiki;*.doku;"
+                                      "*.textile",
                             .filter_label = "Markdown / Import", .all_files_toggle = true) &&
             picked[0]) {
             snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", picked);

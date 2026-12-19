@@ -169,6 +169,12 @@ add_library(yamd_core STATIC
     src/service/export_odt.c
     src/service/export_util.c
     src/service/import.c
+    src/service/import_common.c
+    src/service/import_dokuwiki.c
+    src/service/import_mediawiki.c
+    src/service/import_org.c
+    src/service/import_rst.c
+    src/service/import_textile.c
     src/service/import_docx.c
     src/service/import_epub.c
     src/service/import_html.c

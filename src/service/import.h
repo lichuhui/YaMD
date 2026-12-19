@@ -1,8 +1,9 @@
 /* Built-in document import (FR-IO-006, docs/06 §6.5.10).
  *
- * Converts DOCX, LaTeX, OPML, ePub and HTML/XHTML files to Markdown in memory
- * without external tools. HTML files can also be opened directly through the
- * app's open path, and the other formats import into a new untitled Markdown
+ * Converts DOCX, LaTeX, OPML, ePub, reStructuredText, Org, MediaWiki,
+ * DokuWiki, Textile and HTML/XHTML files to Markdown in memory without
+ * external tools. HTML files can also be opened directly through the app's
+ * open path, and the other formats import into a new untitled Markdown
  * document. `yamd_import_markdown` handles bytes plus an explicit format;
  * `yamd_import_file` reads through the active file system and dispatches on
  * the file extension. */
@@ -17,12 +18,18 @@ typedef enum yamd_import_format {
     YAMD_IMPORT_DOCX,
     YAMD_IMPORT_LATEX,
     YAMD_IMPORT_OPML,
-    YAMD_IMPORT_EPUB
+    YAMD_IMPORT_EPUB,
+    YAMD_IMPORT_RST,
+    YAMD_IMPORT_ORG,
+    YAMD_IMPORT_MEDIAWIKI,
+    YAMD_IMPORT_DOKUWIKI,
+    YAMD_IMPORT_TEXTILE
 } yamd_import_format;
 
 /* Detects the supported import format from the path's extension (`.html`,
- * `.htm`, `.xhtml`, `.docx`, `.tex`, `.latex`, `.opml`, `.epub`, ASCII
- * case-insensitive). Returns YAMD_IMPORT_NONE for other paths. */
+ * `.htm`, `.xhtml`, `.docx`, `.tex`, `.latex`, `.opml`, `.epub`, `.rst`,
+ * `.rest`, `.org`, `.mediawiki`, `.wiki`, `.dokuwiki`, `.doku`, `.textile`,
+ * ASCII case-insensitive). Returns YAMD_IMPORT_NONE for other paths. */
 yamd_import_format yamd_import_format_for_path(const char *path);
 
 /* Returns the file extension filter (semicolon-separated globs) and label for
