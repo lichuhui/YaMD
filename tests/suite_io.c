@@ -9265,6 +9265,188 @@ static void case_import_textile(void) {
     free(out);
 }
 
+
+/* TC-IO-040 helper: image export's optional source range is line-expanded,
+ * matched byte-for-byte by exporting the line as a whole document, and rejects
+ * an empty/reversed range or one past the source end. */
+static void io_check_image_range_semantics(yamd_font_chain *fonts) {
+    static const char k_doc[] = "Intro &amp; one\n\nAlpha **beta**\nGamma\n\nOmega\n";
+    const char *line = strstr(k_doc, "Alpha");
+    size_t line_len, rs, re;
+    char err[128];
+    yamd_image_export_options opts;
+    unsigned char *whole = NULL, *ranged = NULL;
+    size_t whole_len = 0, ranged_len = 0;
+
+    YAMD_CHECK(line != NULL);
+    if (!line) return;
+    line_len = (size_t)(strchr(line, '\n') - line) + 1;
+    rs = (size_t)(line - k_doc) + 3; /* inside "Alpha" */
+    re = rs + 2;
+    yamd_image_export_options_init(&opts);
+    YAMD_CHECK_INT(yamd_export_image(line, line_len, &opts, fonts, NULL, NULL, NULL, &whole,
+                                     &whole_len, err, sizeof err),
+                   1);
+    opts.range_start = rs;
+    opts.range_end = re;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, fonts, NULL, NULL, NULL,
+                                     &ranged, &ranged_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(whole != NULL && ranged != NULL && whole_len > 0 && whole_len == ranged_len &&
+               memcmp(whole, ranged, whole_len) == 0);
+    free(whole);
+    free(ranged);
+    whole = NULL;
+    ranged = NULL;
+
+    /* A range starting at byte 0 ends inside the first line: same first line. */
+    {
+        const char *first_nl = strchr(k_doc, '\n');
+        size_t first_len = first_nl ? (size_t)(first_nl - k_doc) + 1 : strlen(k_doc);
+        yamd_image_export_options_init(&opts);
+        YAMD_CHECK_INT(yamd_export_image(k_doc, first_len, &opts, fonts, NULL, NULL, NULL,
+                                         &whole, &whole_len, err, sizeof err),
+                       1);
+        yamd_image_export_options_init(&opts);
+        opts.range_start = 0;
+        opts.range_end = first_len > 1 ? first_len - 1 : 1;
+        YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, fonts, NULL, NULL, NULL,
+                                         &ranged, &ranged_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(whole != NULL && ranged != NULL && whole_len == ranged_len &&
+                   memcmp(whole, ranged, whole_len) == 0);
+        free(whole);
+        free(ranged);
+    }
+
+    yamd_image_export_options_init(&opts);
+    opts.range_start = 0;
+    opts.range_end = strlen(k_doc) + 1;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, fonts, NULL, NULL, NULL,
+                                     &ranged, &ranged_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid image range");
+    YAMD_CHECK(ranged == NULL);
+    yamd_image_export_options_init(&opts);
+    opts.range_start = 5;
+    opts.range_end = 5;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, fonts, NULL, NULL, NULL,
+                                     &ranged, &ranged_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid image range");
+    yamd_image_export_options_init(&opts);
+    opts.range_start = 5;
+    opts.range_end = 0;
+    YAMD_CHECK_INT(yamd_export_image(k_doc, strlen(k_doc), &opts, fonts, NULL, NULL, NULL,
+                                     &ranged, &ranged_len, err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid image range");
+}
+
+/* TC-IO-040: image export of a selection. The Export command snapshots the
+ * selection range (NFR-PERF-039: a long document exports the selection rather
+ * than the whole document); the worker passes it to the image exporter and the
+ * result is the line-expanded selection, shorter than the whole document. */
+static void case_image_selection_export(void) {
+    static const char k_sel[] = "# Title\n\nAAA\n\nBBB\n\nCCC\n";
+    char dir[1024], cfg[1100], note[1200], out_whole[1300], out_sel[1300];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_png_error perr = YAMD_PNG_OK;
+    yamd_image *img;
+    char *disk;
+    size_t disk_len = 0, off;
+    int whole_h = 0, sel_h = 0;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(note, sizeof note, "%s/note.md", dir);
+    snprintf(out_whole, sizeof out_whole, "%s/whole.png", dir);
+    snprintf(out_sel, sizeof out_sel, "%s/sel.png", dir);
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(io_write_bytes(note, k_sel, strlen(k_sel)), 1);
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    io_check_image_range_semantics(app.view_fonts);
+
+    /* Whole document first. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Image"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export Image", "whole.png"));
+    YAMD_CHECK_STR(app.message, "Exported whole.png");
+    disk = io_read_bytes(out_whole, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    img = disk ? yamd_png_decode((const unsigned char *)disk, disk_len, &perr) : NULL;
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        whole_h = (int)img->height;
+        YAMD_CHECK_INT((int)img->width, 640);
+        yamd_image_free(img);
+    }
+    free(disk);
+
+    /* Select "BBB" (mid-line) and export again: only its line is rendered. */
+    off = (size_t)(strstr(k_sel, "BBB") - k_sel);
+    app.doc.anchor = off;
+    app.doc.caret = off + 3;
+    io_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT((int)app.shell.view.sel_start, (int)off);
+    YAMD_CHECK_INT((int)app.shell.view.sel_end, (int)(off + 3));
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Image"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export Image", "sel.png"));
+    YAMD_CHECK_STR(app.message, "Exported sel.png");
+    disk = io_read_bytes(out_sel, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    img = disk ? yamd_png_decode((const unsigned char *)disk, disk_len, &perr) : NULL;
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        sel_h = (int)img->height;
+        YAMD_CHECK_INT((int)img->width, 640);
+        YAMD_CHECK(whole_h > 0 && sel_h > 0 && sel_h < whole_h / 2);
+        yamd_image_free(img);
+    }
+    if (disk) {
+        yamd_image_export_options dopts;
+        unsigned char *direct = NULL;
+        size_t direct_len = 0;
+        char derr[128];
+        yamd_image_export_options_init(&dopts);
+        dopts.range_start = off;
+        dopts.range_end = off + 3;
+        YAMD_CHECK_INT(yamd_export_image(k_sel, strlen(k_sel), &dopts, app.view_fonts, NULL, NULL,
+                                         NULL, &direct, &direct_len, derr, sizeof derr),
+                       1);
+        YAMD_CHECK(direct != NULL && direct_len == disk_len &&
+                   memcmp(direct, disk, direct_len) == 0);
+        free(direct);
+    }
+    free(disk);
+    yamd_test_note("selection image: whole height=%d, selection height=%d", whole_h, sel_h);
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -9333,7 +9515,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-038", "DokuWiki 导入：标题、行内强调/代码/链接媒体/脚注/标签、嵌套列表、code/html 块、引用、表格与分隔线", 1,
       case_import_dokuwiki },
     { "TC-IO-039", "Textile 导入：带属性标题、行内强调/cite/上下标/代码/链接图片、脚注引用与定义、嵌套列表、表头表格、bc/bq/notextile 与分隔线", 1,
-      case_import_textile }
+      case_import_textile },
+    { "TC-IO-040", "图片导出选区范围：应用选区非空时后台导出仅渲染选区行范围（宽度保持、高度小于整篇），整篇导出仍可用", 4,
+      case_image_selection_export }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

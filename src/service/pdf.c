@@ -34,6 +34,60 @@ static int pdf_append(yamd_md_buf *b, const void *data, size_t len) {
     return yamd_md_buf_append(b, (const char *)data, len);
 }
 
+/* Fixed-point formatting for the hot page-content emitters. The content
+ * stream has hundreds of thousands of operators; formatting each through
+ * printf dominated the export time. The helpers append into a caller's stack
+ * buffer, which is then added to the page stream in one call. */
+static int pdf_b_puts(char *buf, size_t cap, size_t *n, const char *s) {
+    size_t len = strlen(s);
+    if (*n + len > cap) return 0;
+    memcpy(buf + *n, s, len);
+    *n += len;
+    return 1;
+}
+
+static int pdf_b_u64(char *buf, size_t cap, size_t *n, unsigned long long v) {
+    char digits[24];
+    int k = 0;
+    do {
+        digits[k++] = (char)('0' + (int)(v % 10ull));
+        v /= 10ull;
+    } while (v != 0);
+    while (k > 0) {
+        if (*n + 1 > cap) return 0;
+        buf[(*n)++] = digits[--k];
+    }
+    return 1;
+}
+
+static int pdf_b_fixed(char *buf, size_t cap, size_t *n, double v, int decimals) {
+    unsigned long long scale = 1, q, ip, fp;
+    int k;
+    if (!(v == v)) v = 0.0;
+    if (v < 0.0) {
+        if (!pdf_b_puts(buf, cap, n, "-")) return 0;
+        v = -v;
+    }
+    for (k = 0; k < decimals; k++) scale *= 10ull;
+    if (v > 1.0e15) v = 1.0e15;
+    q = (unsigned long long)(v * (double)scale + 0.5);
+    ip = q / scale;
+    fp = q % scale;
+    if (!pdf_b_u64(buf, cap, n, ip)) return 0;
+    if (decimals > 0) {
+        char frac[8];
+        if (!pdf_b_puts(buf, cap, n, ".")) return 0;
+        for (k = decimals - 1; k >= 0; k--) {
+            frac[k] = (char)('0' + (int)(fp % 10ull));
+            fp /= 10ull;
+        }
+        if (*n + (size_t)decimals > cap) return 0;
+        memcpy(buf + *n, frac, (size_t)decimals);
+        *n += (size_t)decimals;
+    }
+    return 1;
+}
+
 static int pdf_printf(yamd_md_buf *b, const char *fmt, ...) {
     char tmp[1024];
     va_list ap;
@@ -248,6 +302,8 @@ typedef struct pdf_font {
     pdf_map *maps;
     int map_count;
     int map_cap;
+    unsigned char *glyph_seen; /* indexed by glyph id, sized at font creation */
+    int glyph_seen_count;
     int obj_font, obj_cid, obj_desc, obj_file, obj_tounicode;
 } pdf_font;
 
@@ -307,6 +363,22 @@ typedef struct pdf_page {
     int obj_content;
 } pdf_page;
 
+/* One character's glyph resolution, cached for the page emission pass. The
+ * dataset documents repeat a small alphabet across tens of thousands of runs;
+ * without the cache each character paid a chain lookup, a font lookup and a
+ * spinlocked advance query. */
+#define PDF_GLYPH_CACHE_SIZE 1024u
+typedef struct pdf_glyph_cache {
+    uint32_t cp;
+    unsigned mono;
+    int used;
+    int font_idx;
+    int emb;
+    double advance_em;
+    unsigned char out[4];
+    unsigned char out_len;
+} pdf_glyph_cache;
+
 typedef struct pdf_ctx {
     const yamd_pdf_options *opt;
     const yamd_font_chain *fonts;
@@ -340,6 +412,7 @@ typedef struct pdf_ctx {
     int obj_catalog, obj_pages, obj_info, obj_resources;
     int outline_root;
     int outline_count;
+    pdf_glyph_cache *glyph_cache;
     int (*cancelled)(void *user);
     void *cancel_user;
     char *err;
@@ -358,7 +431,11 @@ static void pdf_ctx_free(pdf_ctx *ctx) {
     for (i = 0; i < ctx->item_count; i++) free(ctx->items[i].text);
     free(ctx->items);
     free(ctx->flow);
-    for (i = 0; i < ctx->font_count; i++) free(ctx->font_list[i].maps);
+    free(ctx->glyph_cache);
+    for (i = 0; i < ctx->font_count; i++) {
+        free(ctx->font_list[i].maps);
+        free(ctx->font_list[i].glyph_seen);
+    }
     free(ctx->font_list);
     for (i = 0; i < ctx->image_count; i++) {
         free(ctx->image_list[i].url);
@@ -1188,9 +1265,18 @@ static int pdf_paginate(pdf_ctx *ctx) {
 }
 
 static int pdf_page_for(const pdf_ctx *ctx, double y) {
-    int p = 0;
-    while (p + 1 < ctx->page_count && y >= ctx->breaks[p + 1] - 1e-9) p++;
-    return p;
+    int lo = 0, hi = ctx->page_count;
+    /* Largest page index whose start is at or above y (clamped to the last
+     * page). Binary search: this runs once per item and once per fill's first
+     * page, and scanning every page made D-L emission quadratic in pages. */
+    while (lo + 1 < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (y >= ctx->breaks[mid] - 1e-9)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return lo < ctx->page_count ? lo : ctx->page_count - 1;
 }
 
 static double pdf_local_top(const pdf_ctx *ctx, int page, double y) {
@@ -1216,6 +1302,14 @@ static int pdf_font_get(pdf_ctx *ctx, const yamd_face *face) {
     memset(&ctx->font_list[ctx->font_count], 0, sizeof ctx->font_list[ctx->font_count]);
     ctx->font_list[ctx->font_count].face = face;
     ctx->font_list[ctx->font_count].res_no = ctx->font_count + 1;
+    if (face) {
+        int glyphs = yamd_face_glyph_count(face);
+        if (glyphs > 0) {
+            ctx->font_list[ctx->font_count].glyph_seen = (unsigned char *)calloc((size_t)glyphs, 1);
+            if (!ctx->font_list[ctx->font_count].glyph_seen) return -1;
+            ctx->font_list[ctx->font_count].glyph_seen_count = glyphs;
+        }
+    }
     ctx->font_count++;
     return ctx->font_count - 1;
 }
@@ -1240,9 +1334,9 @@ static int pdf_font_get_symbol(pdf_ctx *ctx) {
 }
 
 static int pdf_font_note(pdf_font *font, uint32_t gid, uint32_t cp, int width) {
-    int i;
-    for (i = 0; i < font->map_count; i++) {
-        if (font->maps[i].gid == gid) return 1;
+    if (font->glyph_seen && gid < (uint32_t)font->glyph_seen_count) {
+        if (font->glyph_seen[gid]) return 1;
+        font->glyph_seen[gid] = 1;
     }
     if (font->map_count == font->map_cap) {
         int next = font->map_cap ? font->map_cap * 2 : 32;
@@ -1265,8 +1359,20 @@ static int pdf_font_note(pdf_font *font, uint32_t gid, uint32_t cp, int width) {
 static int pdf_emit_fill_cmd(yamd_md_buf *b, double x, double y_top, double w, double h,
                              yamd_rgba c, double page_h) {
     double y = page_h - (y_top + h);
-    return pdf_printf(b, "%.3f %.3f %.3f rg %.2f %.2f %.2f %.2f re f\n", c.r / 255.0,
-                      c.g / 255.0, c.b / 255.0, x, y, w, h);
+    char tmp[128];
+    size_t n = 0;
+    if (!pdf_b_fixed(tmp, sizeof tmp, &n, c.r / 255.0, 3) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+        !pdf_b_fixed(tmp, sizeof tmp, &n, c.g / 255.0, 3) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+        !pdf_b_fixed(tmp, sizeof tmp, &n, c.b / 255.0, 3) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " rg ") || !pdf_b_fixed(tmp, sizeof tmp, &n, x, 2) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " ") || !pdf_b_fixed(tmp, sizeof tmp, &n, y, 2) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " ") || !pdf_b_fixed(tmp, sizeof tmp, &n, w, 2) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " ") || !pdf_b_fixed(tmp, sizeof tmp, &n, h, 2) ||
+        !pdf_b_puts(tmp, sizeof tmp, &n, " re f\n"))
+        return 0;
+    return yamd_md_buf_append(b, tmp, n);
 }
 
 static int pdf_emit_line_cmd(yamd_md_buf *b, double x0, double top0, double x1, double top1,
@@ -1588,34 +1694,61 @@ static int pdf_emit_text_op(pdf_ctx *ctx, yamd_md_buf *b, int font_idx, double s
     const pdf_font *font = &ctx->font_list[font_idx];
     int bold = (style & YAMD_FONT_BOLD) != 0;
     int italic = (style & YAMD_FONT_ITALIC) != 0;
+    char tmp[192];
+    size_t n = 0;
     /* Synthetic bold is fill-and-stroke text (Tr 2) with a thin outline, which
      * keeps the extracted text single; italic shears the text matrix like the
-     * screen renderer's synthetic oblique. */
+     * screen renderer's synthetic oblique. Built into a stack buffer and
+     * appended in one go: this runs once per text run. */
     if (bold) {
-        if (!pdf_printf(b, "q %.2f w 0 J BT /F%d %.2f Tf %.3f %.3f %.3f rg 2 Tr ",
-                        size * 0.05, font->res_no, size, color.r / 255.0, color.g / 255.0,
-                        color.b / 255.0))
+        if (!pdf_b_puts(tmp, sizeof tmp, &n, "q ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, size * 0.05, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " w 0 J BT /F") ||
+            !pdf_b_u64(tmp, sizeof tmp, &n, (unsigned long long)font->res_no) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, size, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " Tf ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, color.r / 255.0, 3) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, color.g / 255.0, 3) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, color.b / 255.0, 3) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " rg 2 Tr "))
             return 0;
     } else {
-        if (!pdf_printf(b, "BT /F%d %.2f Tf %.3f %.3f %.3f rg ", font->res_no, size,
-                        color.r / 255.0, color.g / 255.0, color.b / 255.0))
+        if (!pdf_b_puts(tmp, sizeof tmp, &n, "BT /F") ||
+            !pdf_b_u64(tmp, sizeof tmp, &n, (unsigned long long)font->res_no) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, size, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " Tf ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, color.r / 255.0, 3) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, color.g / 255.0, 3) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, color.b / 255.0, 3) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " rg "))
             return 0;
     }
     if (italic) {
-        if (!pdf_printf(b, "1 0 0.21 1 %.2f %.2f Tm ", x, y_pdf)) return 0;
-    } else {
-        if (!pdf_printf(b, "1 0 0 1 %.2f %.2f Tm ", x, y_pdf)) return 0;
-    }
-    if (embedded) {
-        if (!pdf_puts(b, "<") || !pdf_append(b, seg->data ? seg->data : "", seg->len) ||
-            !pdf_puts(b, ">"))
+        if (!pdf_b_puts(tmp, sizeof tmp, &n, "1 0 0.21 1 ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, x, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, y_pdf, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " Tm "))
             return 0;
     } else {
-        if (!pdf_puts(b, "(") || !pdf_append(b, seg->data ? seg->data : "", seg->len) ||
-            !pdf_puts(b, ")"))
+        if (!pdf_b_puts(tmp, sizeof tmp, &n, "1 0 0 1 ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, x, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " ") ||
+            !pdf_b_fixed(tmp, sizeof tmp, &n, y_pdf, 2) ||
+            !pdf_b_puts(tmp, sizeof tmp, &n, " Tm "))
             return 0;
     }
-    return pdf_puts(b, bold ? " Tj ET Q\n" : " Tj ET\n");
+    if (!pdf_b_puts(tmp, sizeof tmp, &n, embedded ? "<" : "(")) return 0;
+    if (!yamd_md_buf_append(b, tmp, n)) return 0;
+    if (!pdf_append(b, seg->data ? seg->data : "", seg->len)) return 0;
+    return pdf_puts(b, embedded ? (bold ? "> Tj ET Q\n" : "> Tj ET\n")
+                                : (bold ? ") Tj ET Q\n" : ") Tj ET\n"));
 }
 
 /* Adobe Symbol encoding for common math and Greek characters that a document
@@ -1662,6 +1795,64 @@ static int pdf_symbol_code(uint32_t cp, unsigned char *out) {
     return 0;
 }
 
+static const pdf_glyph_cache *pdf_glyph_lookup(pdf_ctx *ctx, uint32_t cp, unsigned style) {
+    unsigned mono = ctx->fonts ? 0u : ((style & YAMD_FONT_MONO) ? 1u : 0u);
+    unsigned slot = (cp * 2654435761u) & (PDF_GLYPH_CACHE_SIZE - 1u);
+    pdf_glyph_cache *e = &ctx->glyph_cache[slot];
+    if (e->used && e->cp == cp && e->mono == mono) return e;
+    {
+        const yamd_face *face = NULL;
+        uint32_t gid = 0;
+        int font_idx = -1, emb = 0;
+        double advance_em;
+        unsigned char out[4];
+        unsigned char out_len = 0;
+        if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face &&
+            yamd_face_bytes_len(face) > 0 && yamd_face_has_outlines(face)) {
+            int upem;
+            font_idx = pdf_font_get(ctx, face);
+            if (font_idx < 0) return NULL;
+            emb = 1;
+            upem = yamd_face_units_per_em(face);
+            {
+                int width = upem > 0 ? (int)((long long)yamd_face_advance(face, gid) * 1000 / upem)
+                                     : 500;
+                if (width < 0) width = 0;
+                if (!pdf_font_note(&ctx->font_list[font_idx], gid, cp, width)) return NULL;
+            }
+            advance_em = yamd_font_char_advance(ctx->fonts, cp, style, 1.0);
+            out[0] = (unsigned char)"0123456789ABCDEF"[(gid >> 12) & 15u];
+            out[1] = (unsigned char)"0123456789ABCDEF"[(gid >> 8) & 15u];
+            out[2] = (unsigned char)"0123456789ABCDEF"[(gid >> 4) & 15u];
+            out[3] = (unsigned char)"0123456789ABCDEF"[gid & 15u];
+            out_len = 4;
+        } else {
+            unsigned char symbol_byte = 0, byte;
+            if (pdf_symbol_code(cp, &symbol_byte))
+                font_idx = pdf_font_get_symbol(ctx);
+            else
+                font_idx = pdf_font_get(ctx, NULL);
+            if (font_idx < 0) return NULL;
+            emb = 0;
+            advance_em = yamd_font_char_advance(ctx->fonts, cp, style, 1.0);
+            byte = pdf_symbol_code(cp, &symbol_byte)
+                       ? symbol_byte
+                       : (cp < 256u ? (unsigned char)cp : (unsigned char)'?');
+            if (byte == '(' || byte == ')' || byte == '\\') out[out_len++] = '\\';
+            out[out_len++] = byte;
+        }
+        e->cp = cp;
+        e->mono = mono;
+        e->used = 1;
+        e->font_idx = font_idx;
+        e->emb = emb;
+        e->advance_em = advance_em;
+        memcpy(e->out, out, out_len);
+        e->out_len = out_len;
+    }
+    return e;
+}
+
 static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double x,
                         double baseline_top) {
     size_t at = 0;
@@ -1669,52 +1860,32 @@ static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double
     int cur_font = -1, cur_emb = 0;
     double seg_x = x;
     yamd_md_buf seg;
+    char chunk[1024];
+    size_t chunk_len = 0;
     double y_pdf = ctx->page_h - baseline_top;
 
     yamd_md_buf_init(&seg);
     while (at < it->text_len) {
         uint32_t cp = 0;
         int n = yamd_utf8_decode(it->text, it->text_len, at, &cp);
-        const yamd_face *face = NULL;
-        uint32_t gid = 0;
-        int font_idx = -1, emb = 0;
+        const pdf_glyph_cache *e;
         if (n <= 0) {
             cp = (unsigned char)it->text[at];
             n = 1;
         }
-        if (ctx->fonts && yamd_font_chain_lookup(ctx->fonts, cp, &face, &gid) == 0 && face &&
-            yamd_face_bytes_len(face) > 0 && yamd_face_has_outlines(face)) {
-            font_idx = pdf_font_get(ctx, face);
-            if (font_idx < 0) {
-                yamd_md_buf_free(&seg);
-                return 0;
-            }
-            emb = 1;
-            {
-                int upem = yamd_face_units_per_em(face);
-                int width = upem > 0 ? (int)((long long)yamd_face_advance(face, gid) * 1000 /
-                                             upem)
-                                     : 500;
-                if (width < 0) width = 0;
-                if (!pdf_font_note(&ctx->font_list[font_idx], gid, cp, width)) {
+        e = pdf_glyph_lookup(ctx, cp, it->style);
+        if (!e) {
+            yamd_md_buf_free(&seg);
+            return 0;
+        }
+        if (e->font_idx != cur_font) {
+            if (cur_font >= 0 && (seg.len > 0 || chunk_len > 0)) {
+                if (chunk_len > 0 &&
+                    !yamd_md_buf_append(&seg, chunk, chunk_len)) {
                     yamd_md_buf_free(&seg);
                     return 0;
                 }
-            }
-        } else {
-            unsigned char symbol_byte = 0;
-            if (pdf_symbol_code(cp, &symbol_byte))
-                font_idx = pdf_font_get_symbol(ctx);
-            else
-                font_idx = pdf_font_get(ctx, NULL);
-            if (font_idx < 0) {
-                yamd_md_buf_free(&seg);
-                return 0;
-            }
-            emb = 0;
-        }
-        if (font_idx != cur_font) {
-            if (cur_font >= 0 && seg.len > 0) {
+                chunk_len = 0;
                 if (!pdf_emit_text_op(ctx, b, cur_font, it->size, it->color, seg_x, y_pdf, &seg,
                                       cur_emb, it->style)) {
                     yamd_md_buf_free(&seg);
@@ -1722,26 +1893,27 @@ static int pdf_emit_run(pdf_ctx *ctx, yamd_md_buf *b, const pdf_item *it, double
                 }
             }
             seg.len = 0;
-            cur_font = font_idx;
-            cur_emb = emb;
+            cur_font = e->font_idx;
+            cur_emb = e->emb;
             seg_x = pen;
         }
-        if (emb) {
-            pdf_put_hex4(&seg, (unsigned)(gid & 0xFFFFu));
-        } else {
-            unsigned char symbol_byte = 0;
-            unsigned char byte;
-            if (pdf_symbol_code(cp, &symbol_byte))
-                byte = symbol_byte;
-            else
-                byte = cp < 256u ? (unsigned char)cp : (unsigned char)'?';
-            if (byte == '(' || byte == ')' || byte == '\\') (void)pdf_append(&seg, "\\", 1);
-            (void)pdf_append(&seg, &byte, 1);
+        if (chunk_len + e->out_len > sizeof chunk) {
+            if (!yamd_md_buf_append(&seg, chunk, chunk_len)) {
+                yamd_md_buf_free(&seg);
+                return 0;
+            }
+            chunk_len = 0;
         }
-        pen += yamd_font_char_advance(ctx->fonts, cp, it->style, it->size);
+        memcpy(chunk + chunk_len, e->out, e->out_len);
+        chunk_len += e->out_len;
+        pen += e->advance_em * it->size;
         at += (size_t)n;
     }
-    if (cur_font >= 0 && seg.len > 0) {
+    if (cur_font >= 0 && (seg.len > 0 || chunk_len > 0)) {
+        if (chunk_len > 0 && !yamd_md_buf_append(&seg, chunk, chunk_len)) {
+            yamd_md_buf_free(&seg);
+            return 0;
+        }
         if (!pdf_emit_text_op(ctx, b, cur_font, it->size, it->color, seg_x, y_pdf, &seg,
                               cur_emb, it->style)) {
             yamd_md_buf_free(&seg);
@@ -1816,7 +1988,8 @@ static int pdf_emit_items(pdf_ctx *ctx) {
     for (i = 0; i < ctx->item_count; i++) {
         const pdf_item *it = &ctx->items[i];
         if (it->kind == PDF_ITEM_FILL) {
-            for (p = 0; p < ctx->page_count; p++) {
+            int last = pdf_page_for(ctx, it->y + it->h - 1e-9);
+            for (p = pdf_page_for(ctx, it->y); p <= last && p < ctx->page_count; p++) {
                 double start = ctx->breaks[p];
                 double end = p + 1 < ctx->page_count ? ctx->breaks[p + 1] : 1e30;
                 double a = it->y > start ? it->y : start;
@@ -1850,7 +2023,10 @@ static int pdf_emit_items(pdf_ctx *ctx) {
         } else if (it->kind == PDF_ITEM_LINE) {
             /* A tall diagram is split across pages by slice flow entries, so a
              * stroke may cross a page break; clip the segment to each page. */
-            for (p = 0; p < ctx->page_count; p++) {
+            double lo_y = it->y < it->y2 ? it->y : it->y2;
+            double hi_y = it->y > it->y2 ? it->y : it->y2;
+            int last = pdf_page_for(ctx, hi_y);
+            for (p = pdf_page_for(ctx, lo_y); p <= last && p < ctx->page_count; p++) {
                 double start = ctx->breaks[p];
                 double end = p + 1 < ctx->page_count ? ctx->breaks[p + 1] : 1e30;
                 double t0 = 0.0, t1 = 1.0;
@@ -2395,6 +2571,11 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
         opt = &defaults;
     }
     memset(&ctx, 0, sizeof ctx);
+    ctx.glyph_cache = (pdf_glyph_cache *)calloc(PDF_GLYPH_CACHE_SIZE, sizeof(pdf_glyph_cache));
+    if (!ctx.glyph_cache) {
+        pdf_error(err, err_cap, "out of memory");
+        return 0;
+    }
     ctx.opt = opt;
     ctx.fonts = fonts;
     ctx.images = images;

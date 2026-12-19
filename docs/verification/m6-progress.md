@@ -1923,3 +1923,54 @@
 - **DokuWiki**：不解析插件/包含语法（`{{page}}` 当普通媒体/文本）、无命名空间链接解析；表格无对齐/合并；`<file>` 块与 `<code>` 同处理无下载链接；脚注仅内联 `(())`；标题不生成锚点。
 - **Textile**：块属性 `() {} []` 只跳过不应用（无 class/style/id/align）；表头仅 `_.`，无列对齐/跨列；不支持脚注续行复杂格式；链接 URL 终止于空白/`)`/`]`/`,`，不含括号平衡；不处理 `==` 等笔记标记；不解析 HTML 实体扩展。
 - **其余 M9**：FR-IO-010 自定义导出菜单（矩阵归 M10）、NFR-PERF-037..041 性能门禁/TC-IO-014 未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。
+
+## 第一百三十二轮：导出性能门禁（TC-IO-014 / NFR-PERF-037..041）与图片选区导出（TC-IO-040）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/pdf.c`（优化） | 1）每个 `pdf_font` 增加按 glyph id 索引的 `glyph_seen` 位图（`pdf_font_get` 按 `yamd_face_glyph_count` 分配、`pdf_ctx_free` 释放），`pdf_font_note` 的首次字形登记由线性扫描 `maps` 改为 O(1)；2）新增每导出 `pdf_glyph_cache`（1024 项直接映射，键 `cp` + 仅无字体链时的 mono 标志，缓存字体槽、嵌入标志、编码字节与每 em 步进），`pdf_emit_run` 一次解析字形并分块写入，保持与逐字符调用相同的字体/ToUnicode/定位结果；3）热路径 `pdf_emit_fill_cmd`/`pdf_emit_text_op` 改用栈缓冲定点格式化 `pdf_b_puts/pdf_b_u64/pdf_b_fixed` 后单次追加，替代每文本 run 的多次 `printf`；4）`pdf_page_for` 改为二分查找，`PDF_ITEM_FILL` 与 `PDF_ITEM_LINE` 仅遍历跨越的页范围，消除按页数线性扫描造成的 D-L 二次复杂度。 |
+| `service/image_export.h/.c`（扩展） | `yamd_image_export_options` 新增 `size_t range_start, range_end`（0/0 整篇）；非空范围校验 `rs < re && re <= len`，失败报 `invalid image range`；范围起点回退到行首、终点扩到行尾换行，再只对切片解析/布局/渲染，严格模式与 Front Matter 跳过作用于切片；保留 16384px 最大高度与原有默认值。 |
+| `shell/app.c` | 导出任务新增 `range_start/range_end`；`app_export_job_new` 在格式为 Image 且当前选区非空（`sel_start < sel_end <= len`）时捕获当前文档选区；worker 把范围传给 `yamd_image_export`，无选区时仍导出整篇。 |
+| `tools/bench/export.c`（新增）、`CMakeLists.txt` | 新增 `yamd_export_bench <file.md> [runs] [font.ttf|-] [range_start range_end]`：按默认导出选项经公开服务入口加 `yamd_export_write_file` 原子写盘测量 HTML/PDF/PNG/JPEG/DOCX/ODT/RTF/ePub 的渲染与总耗时（中位/P95/最大，JSON 行），系统字体候选与应用一致，空图片缓存以输入目录为基目录；给定范围时 PNG/JPEG 渲染区间，其余格式仍测量整篇；每次删除临时输出。 |
+| `tests/suite_perf.c` | 新增 **TC-IO-014（22 断言；开启计时判定 38 断言）**：从 `yamd_dataset` 生成 D-M/D-L（seed 1）；每个格式跑 3 次取中位数，校验输出签名/最小长度（PNG/JPEG 为固定选区范围 `[262089,264192)`，并在 D-M 与 D-L 之间比较哈希与长度以证明仅渲染切片），在 `PERF_TIMED && perf_timing_enabled()` 时按 NFR-PERF-037..041 判定；`YAMD_TEST_TIMING=0` 或消毒器下只跑 1 次并只保留结构校验。 |
+| `tests/suite_io.c` | 新增 **TC-IO-040（40 断言）**：图片范围语义（行首/行尾扩张、与按整行导出逐字节一致、从 0 起范围、空/反向/越界/缺 end 报 `invalid image range`）及应用选区导出（先整篇导出，再用文档选区选中 `BBB` 经 Export 对话框导出 PNG，宽度 640、选区高度小于整篇一半、文件与直接 API 同范围输出逐字节相同）。 |
+| `tools/mutate/mutate110.py`（新增） | **21 条变异**：PDF 定点格式化/文本定界/斜体/字形编码/分块/页查找/跨页线段 10、图片范围校验与切片 6、应用选区捕获与 worker 传递 5；全部由 TC-IO-003/004/005/021/040 捕获（0 绿、0 构建失败）。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-014（新增） | 22 / 计时 38 | D-M 与 D-L 的 HTML/PDF/图片范围（PNG·JPEG）/DOCX/ODT/RTF/ePub 输出合法性与 NFR-PERF-037..041 耗时门禁，D-M/D-L 同一范围图片哈希一致。 |
+| TC-IO-040（新增） | 40 | 图片范围切片行扩张/错误校验/逐字节等价，应用选区经后台导出仅输出选区。 |
+
+### 实测（MSVC，`yamd_export_bench`，默认选项，SimHei，3 次中位总耗时）
+
+| 格式 | D-M 实测 | D-M 门槛 | D-L 实测 | D-L 门槛 |
+|---|---|---|---|---|
+| HTML | 141.9 ms | ≤ 200 ms | 1085.5 ms | ≤ 2 s |
+| PDF | 564.7 ms | ≤ 1 s | 5668.1 ms | ≤ 10 s |
+| PNG（选区范围） | 57.3 ms | ≤ 500 ms | 56.7 ms | 仅选区/当前可见范围（≤ 500 ms） |
+| JPEG（选区范围） | 27.3 ms | ≤ 500 ms | 23.8 ms | 仅选区/当前可见范围（≤ 500 ms） |
+| DOCX | 147.6 ms | ≤ 500 ms | 1198.7 ms | ≤ 5 s |
+| ODT | 114.9 ms | ≤ 500 ms | 2246.4 ms | ≤ 5 s |
+| RTF | 135.4 ms | ≤ 500 ms | 1301.5 ms | ≤ 5 s |
+| ePub | 105.1 ms | ≤ 700 ms | 1150.7 ms | ≤ 7 s |
+
+- 优化前 D-L PDF 中位 **12.0 s**（超出 10 s），D-L 发射阶段约 7 s 随页数线性扫描；字形登记线性扫描 + 每字符缓存查询 + 每页扫描修复后 D-L PDF 降至 **5.7 s**，整篇 D-L PDF 仍约 99 MB 输出流。
+- 整篇 D-M/D-L 图片导出仍因单图 16384px 高度上限报 `image is too tall`；图片门禁按选区/屏幕级范围测量（应用选区自动传入；范围按整行扩张，非像素级裁剪，无独立“仅可见范围”命令）。
+- 复现命令：`yamd_dataset --kind D-M --seed 1 --out dm.md`（或 `D-L`），`yamd_export_bench dm.md 3 C:/Windows/Fonts/simhei.ttf 262089 264192`；`yamd_tests --filter TC-IO-014`（计时判定启用时 38 断言）。
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **327 例 / 26102 断言**（`YAMD_TEST_TIMING=0`，0 失败）；`TC-IO-014` 开启计时判定 **38 断言 0 失败**。
+- Clang `-Werror` 全量 **327 例 / 26102 断言** 0 失败；ASan 全量 **327 例 / 26102 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate110.py` **21/21 捕获**（0 green）；开发中曾发现 7 条绿变异（未匹配的 `Q` 运算符、粗体 `Tr` 模式、小 fixture 字形 id 高位、移除 mono 键、重复字体登记无法经字形缓存到达、advance 只移动坐标而测试不检查坐标、跨页填充分支未被测试输入触发）与 1 条构建失败（改后 `hi_y` 未使用触发 C4189），已删除不可观测/等价变异并改为影响输出或裁剪范围的语义变异；最终 0 构建失败。
+
+### 已知限制
+
+- **图片导出**：单张图片仍受 16384px 高度上限约束，整篇 D-M/D-L 报 `image is too tall`；选区导出按行扩张（可能包含选区内外的整行），不支持像素级选区、多页/分片图片；选区捕获只在有非空文档选区时生效，无显式“导出当前可见范围”菜单项；应用选区测试只验证 PNG 默认选项。
+- **PDF 优化**：PDF 内容流未压缩（D-L 输出约 99 MB），字体/页共享结构未进一步压缩；定点格式化对负零/平局舍入与 printf 的边界差异未单独建用例（当前只用非负坐标/颜色/字号）；字形缓存为 1024 项直接映射，冲突只影响速度不影响正确性。
+- **性能门禁**：TC-014 的绝对阈值依赖本机与系统字体，CI 共享机通过 `YAMD_TEST_TIMING=0`/消毒器关闭计时判定；导出仍为整篇一次性后台任务（取消在阶段间轮询），未实现按块流式导出；AC-M9-3 各格式人工在参考软件中打开抽检仍未由自动化覆盖。
+- **M9 剩余**：FR-IO-010 自定义导出菜单（矩阵归 M10，尚未做）；既有 PDF 切片硬切/字体映射、图片 WebP/AVIF、HTML SVG 字体/MathML、M10/M8 待办未变。

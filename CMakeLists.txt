@@ -318,6 +318,10 @@ add_executable(yamd_save_bench tools/bench/save.c)
 target_link_libraries(yamd_save_bench PRIVATE yamd_shell)
 yamd_set_warnings(yamd_save_bench)
 
+add_executable(yamd_export_bench tools/bench/export.c)
+target_link_libraries(yamd_export_bench PRIVATE yamd_core)
+yamd_set_warnings(yamd_export_bench)
+
 # The M0 technical verification program (docs/06 §6.5.1, V1 to V10). It is a
 # tool, not part of the product: it answers questions with measurements.
 add_executable(yamd_verify tools/verify/verify.c)

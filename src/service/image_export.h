@@ -45,6 +45,14 @@ typedef struct yamd_image_export_options {
     const char *base_dir;   /* directory for relative image paths */
     const char *themes_dir; /* optional themes folder */
     const char *theme_name; /* optional theme name in themes_dir */
+    /* Optional source byte range to render instead of the whole document
+     * (NFR-PERF-039: exporting a selection or the visible range of a long
+     * document). 0/0 renders everything. A non-empty range is expanded to
+     * whole lines (start back to the line start, end forward past its line's
+     * newline) so a block cut in half is still valid Markdown; offsets past
+     * the end or an empty/reversed range fail with "invalid image range". */
+    size_t range_start;
+    size_t range_end;
 } yamd_image_export_options;
 
 /* Width 640, font size 16, quality 90, PNG, light theme, no strict mode, no

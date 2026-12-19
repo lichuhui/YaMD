@@ -37,6 +37,14 @@
 #include "core/font_chain.h"
 #include "core/font_file.h"
 #include "core/theme.h"
+#include "service/export_docx.h"
+#include "service/export_epub.h"
+#include "service/export_odt.h"
+#include "service/export_rtf.h"
+#include "service/image.h"
+#include "service/image_export.h"
+#include "service/io.h"
+#include "service/pdf.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
 #include "shell/ui_cui.h"
@@ -615,11 +623,306 @@ static void case_scroll_frame_time(void) {
     check_frame_time();
 }
 
+
+/* ---- TC-IO-014: export time (docs/05 §5.3.7 NFR-PERF-037..041) ----------
+ *
+ * The same datasets the open/scroll cases use: D-M (1 MB) and D-L (10 MB),
+ * seed 1. Each row runs the public export entry point and the same atomic
+ * write the Export command uses (`yamd_export_write_file`), and keeps the
+ * median of three runs. The option set is the one a fresh Export dialog has:
+ * light theme, no outline/embed/theme CSS, PDF A4/57pt margins/bookmarks,
+ * image 640px/16pt/quality 90 PNG and JPEG, strict off. System font when the
+ * app finds one; an empty image cache rooted at the dataset folder.
+ *
+ * PNG and JPEG render the NFR-PERF-039 bounded range (a screen-sized
+ * selection/visible range at source bytes [262089, 264192), line-expanded)
+ * instead of the whole document: a single 640px-wide image of a 1MB or 10MB
+ * document is taller than the 16384px image cap. The range is earlier than
+ * D-M's end, so both datasets share those bytes; the two image outputs must
+ * hash equal, which proves the range path renders only its slice. The other
+ * six formats export the whole document.
+ *
+ * Timing verdicts are withheld under sanitizers and YAMD_TEST_TIMING=0, as
+ * for TC-LAY-013/014; every structural check still runs.
+ */
+#define IO_PERF_RUNS 3
+#define IO_PERF_RANGE_START 262089u
+#define IO_PERF_RANGE_END 264192u
+
+static unsigned long long io_perf_hash(const unsigned char *data, size_t len) {
+    unsigned long long h = 1469598103934665603ull;
+    size_t i;
+    for (i = 0; i < len; i++) {
+        h ^= (unsigned long long)data[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static int io_perf_signature_ok(int format, const unsigned char *data, size_t len,
+                                size_t input_len) {
+    static const unsigned char k_png[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (!data || len == 0) return 0;
+    if (format == 2) {
+        if (len <= 10000 || memcmp(data, k_png, 8) != 0) return 0;
+        return 1;
+    }
+    if (format == 3) {
+        if (len <= 10000 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF) return 0;
+        return 1;
+    }
+    if (len <= input_len / 4) return 0;
+    if (format == 0) return len >= 15 && memcmp(data, "<!DOCTYPE html>", 15) == 0;
+    if (format == 1) return len >= 8 && memcmp(data, "%PDF-1.7", 8) == 0;
+    if (format == 4 || format == 5 || format == 7)
+        return len >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4;
+    if (format == 6) return len >= 6 && memcmp(data, "{\\rtf1", 6) == 0;
+    return 0;
+}
+
+static int io_perf_once(int format, const char *text, size_t len, yamd_font_chain *fonts,
+                        yamd_image_cache *images, const char *dir, size_t range_start,
+                        size_t range_end, double *ms, unsigned long long *hash_out,
+                        size_t *out_len, char *err, size_t err_cap) {
+    static const char *const k_ext[] = {"html", "pdf", "png", "jpg",
+                                        "docx", "odt", "rtf", "epub"};
+    char path[1200];
+    unsigned char *out = NULL;
+    size_t out_len_local = 0;
+    int ok = 0;
+    double t0, t2;
+
+    err[0] = '\0';
+    *hash_out = 0;
+    *out_len = 0;
+    snprintf(path, sizeof path, "%s/export.%s", dir, k_ext[format]);
+    t0 = yamd_clock_system();
+    if (format == 0) {
+        yamd_html_export_options ho;
+        char *html = NULL;
+        yamd_html_export_options_init(&ho);
+        ho.title = "Document";
+        ok = yamd_export_html(text, len, &ho, &html, &out_len_local, err, err_cap);
+        out = (unsigned char *)html;
+    } else if (format == 1) {
+        yamd_pdf_options po;
+        yamd_pdf_options_init(&po);
+        po.title = "Document";
+        ok = yamd_export_pdf(text, len, &po, fonts, images, NULL, NULL, &out, &out_len_local,
+                             err, err_cap);
+    } else if (format == 2 || format == 3) {
+        yamd_image_export_options io;
+        yamd_image_export_options_init(&io);
+        io.format = format == 2 ? YAMD_IMAGE_FORMAT_PNG : YAMD_IMAGE_FORMAT_JPEG;
+        io.range_start = range_start;
+        io.range_end = range_end;
+        ok = yamd_export_image(text, len, &io, fonts, images, NULL, NULL, &out, &out_len_local,
+                               err, err_cap);
+    } else if (format == 4 || format == 5) {
+        if (format == 4)
+            ok = yamd_export_docx(text, len, 0, &out, &out_len_local, err, err_cap);
+        else
+            ok = yamd_export_odt(text, len, 0, &out, &out_len_local, err, err_cap);
+    } else if (format == 6) {
+        char *rtf = NULL;
+        ok = yamd_export_rtf(text, len, 0, &rtf, &out_len_local, err, err_cap);
+        out = (unsigned char *)rtf;
+    } else if (format == 7) {
+        ok = yamd_export_epub(text, len, 0, &out, &out_len_local, err, err_cap);
+    }
+    if (!ok) {
+        free(out);
+        return 0;
+    }
+    if (!yamd_export_write_file((const char *)out, out_len_local, path, NULL, NULL, err,
+                                err_cap)) {
+        free(out);
+        return 0;
+    }
+    t2 = yamd_clock_system();
+    *ms = (t2 - t0) * 1000.0;
+    *out_len = out_len_local;
+    if (format == 2 || format == 3) *hash_out = io_perf_hash(out, out_len_local);
+    if (!io_perf_signature_ok(format, out, out_len_local, len)) {
+        snprintf(err, err_cap, "unexpected output shape (%lu bytes)", (unsigned long)out_len_local);
+        free(out);
+        return 0;
+    }
+    free(out);
+    return 1;
+}
+
+/* With the clock verdict withheld (sanitizers or YAMD_TEST_TIMING=0) one
+ * export per format already proves the output shape and the D-M/D-L image
+ * range hash equality; repeating the 10 MB work three times would only make
+ * the structural run slower. */
+static int io_perf_run_count(void) {
+#if PERF_TIMED
+    if (perf_timing_enabled()) return IO_PERF_RUNS;
+#endif
+    return 1;
+}
+
+static int io_perf_measure(int format, const char *name, const char *text, size_t len,
+                           yamd_font_chain *fonts, yamd_image_cache *images, const char *dir,
+                           size_t range_start, size_t range_end, double *median_ms,
+                           unsigned long long *hash_out, size_t *len_out) {
+    double samples[IO_PERF_RUNS];
+    char err[256];
+    int r, runs = io_perf_run_count();
+    *hash_out = 0;
+    *len_out = 0;
+    for (r = 0; r < runs; r++) {
+        unsigned long long hash = 0;
+        size_t out_len = 0;
+        if (!io_perf_once(format, text, len, fonts, images, dir, range_start, range_end,
+                          &samples[r], &hash, &out_len, err, sizeof err)) {
+            yamd_test_note("%s export failed: %s", name, err[0] ? err : "unknown error");
+            return 0;
+        }
+        if (r > 0 && (format == 2 || format == 3) &&
+            (hash != *hash_out || out_len != *len_out)) {
+            yamd_test_note("%s output is not deterministic across runs", name);
+            return 0;
+        }
+        *hash_out = hash;
+        *len_out = out_len;
+    }
+    *median_ms = pick_median(samples, runs);
+    return 1;
+}
+
+static void check_export_dataset(const char *kind, yamd_font_chain *fonts,
+                                 unsigned long long image_hash[2], size_t image_len[2],
+                                 int *image_seen) {
+    static const struct {
+        int format;
+        const char *name;
+    } k_formats[] = {
+        {0, "HTML"}, {1, "PDF"}, {2, "PNG"}, {3, "JPEG"},
+        {4, "DOCX"}, {5, "ODT"}, {6, "RTF"}, {7, "ePub"},
+    };
+    const double k_dm_budget[] = {200.0, 1000.0, 500.0, 500.0, 500.0, 500.0, 500.0, 700.0};
+    const double k_dl_budget[] = {2000.0, 10000.0, 500.0, 500.0, 5000.0, 5000.0, 5000.0, 7000.0};
+    char dir[512], path[600], *text = NULL;
+    size_t len = 0, i;
+    FILE *f;
+    long n;
+    const char *argv[8];
+    int rc;
+    yamd_image_cache *images = NULL;
+
+    if (yamd_test_temp_dir(dir, sizeof dir) != 0) {
+        yamd_test_fail(__FILE__, __LINE__, "yamd_test_temp_dir", "no temporary directory");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/%s.md", dir, kind);
+    argv[0] = YAMD_DATASET_PATH;
+    argv[1] = "--kind";
+    argv[2] = kind;
+    argv[3] = "--seed";
+    argv[4] = "1";
+    argv[5] = "--out";
+    argv[6] = path;
+    argv[7] = NULL;
+    rc = yamd_test_run_process(argv, NULL, 0);
+    YAMD_CHECK_INT(rc, 0);
+    if (rc != 0) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    f = fopen(path, "rb");
+    if (!f) {
+        yamd_test_fail(__FILE__, __LINE__, "fopen", "cannot read generated dataset");
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        yamd_test_fail(__FILE__, __LINE__, "dataset size", "cannot size generated dataset");
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    text = (char *)malloc((size_t)n + 1);
+    if (!text || fread(text, 1, (size_t)n, f) != (size_t)n) {
+        free(text);
+        fclose(f);
+        yamd_test_fail(__FILE__, __LINE__, "dataset read", "cannot read generated dataset");
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    fclose(f);
+    text[n] = '\0';
+    len = (size_t)n;
+
+    if (!fonts) yamd_test_note("no system font: %s export timings have no glyphs", kind);
+    images = yamd_image_cache_new();
+    if (images) yamd_image_cache_set_base_dir(images, dir);
+
+    for (i = 0; i < sizeof k_formats / sizeof k_formats[0]; i++) {
+        int fmt = k_formats[i].format;
+        int is_image = fmt == 2 || fmt == 3;
+        double median = 0.0, budget = kind[2] == 'L' ? k_dl_budget[i] : k_dm_budget[i];
+        unsigned long long hash = 0;
+        size_t out_len = 0;
+        int ok;
+        ok = io_perf_measure(fmt, k_formats[i].name, text, len, fonts, images, dir,
+                             is_image ? IO_PERF_RANGE_START : 0,
+                             is_image ? IO_PERF_RANGE_END : 0, &median, &hash, &out_len);
+        YAMD_CHECK(ok);
+        if (!ok) continue;
+        if (is_image) {
+            if (*image_seen) {
+                YAMD_CHECK_INT((long long)hash, (long long)image_hash[fmt - 2]);
+                YAMD_CHECK_INT((long long)out_len, (long long)image_len[fmt - 2]);
+            } else {
+                image_hash[fmt - 2] = hash;
+                image_len[fmt - 2] = out_len;
+            }
+        }
+        yamd_test_note("%s %s: median %.1f ms (budget %.0f), out=%lu bytes%s", kind,
+                       k_formats[i].name, median, budget, (unsigned long)out_len,
+                       is_image ? " [range]" : "");
+#if PERF_TIMED
+        if (perf_timing_enabled()) {
+            YAMD_CHECK(median <= budget);
+        } else {
+            yamd_test_note("shared-runner timing: the export times above are measured, not judged");
+        }
+#else
+        yamd_test_note("sanitizer build: the export times above are measured, not judged");
+        (void)budget;
+#endif
+    }
+    if (kind[2] == 'M') *image_seen = 1;
+    yamd_image_cache_free(images);
+    free(text);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_export_performance(void) {
+    yamd_app font_app;
+    yamd_font_chain *fonts = NULL;
+    unsigned long long image_hash[2] = {0, 0};
+    size_t image_len[2] = {0, 0};
+    int image_seen = 0;
+
+    yamd_app_init(&font_app);
+    font_app.settings_path[0] = '\0';
+    (void)yamd_app_start(&font_app, NULL);
+    fonts = font_app.view_fonts;
+    check_export_dataset("D-M", fonts, image_hash, image_len, &image_seen);
+    check_export_dataset("D-L", fonts, image_hash, image_len, &image_seen);
+    yamd_app_free(&font_app);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-013", "滚动帧时间：同一偏移重画不再读字形轮廓，D-L 滚动 P99 不超过 16.7 毫秒", 6,
       case_scroll_frame_time },
     { "TC-LAY-014", "打开性能：D-M 首屏 100 毫秒、D-L 首屏 300 毫秒，全文就绪 1.5 秒", 6,
-      case_open_performance }
+      case_open_performance },
+    { "TC-IO-014", "导出耗时：D-M 与 D-L 的 HTML/PDF/图片范围/DOCX/ODT/RTF/ePub 达到 NFR-PERF-037 至 041", 6,
+      case_export_performance }
 };
 
 const yamd_test_suite yamd_suite_perf = { "perf", k_cases,

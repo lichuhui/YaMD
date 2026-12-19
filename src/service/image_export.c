@@ -131,6 +131,18 @@ int yamd_export_image(const char *markdown, size_t len,
         img_error(err, err_cap, "cancelled");
         return 0;
     }
+    if (opt->range_start != 0 || opt->range_end != 0) {
+        size_t rs = opt->range_start, re = opt->range_end;
+        if (rs >= re || re > len) {
+            img_error(err, err_cap, "invalid image range");
+            return 0;
+        }
+        while (rs > 0 && markdown[rs - 1] != '\n') rs--;
+        while (re < len && markdown[re] != '\n') re++;
+        if (re < len) re++;
+        markdown += rs;
+        len = re - rs;
+    }
 
     if (images && opt->base_dir) yamd_image_cache_set_base_dir(images, opt->base_dir);
     yamd_md_options_typora(&mopts);

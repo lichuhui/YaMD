@@ -2463,6 +2463,9 @@ typedef struct yamd_export_job {
     /* A private chain over the view's faces for this worker: lookups bump only
      * this chain's miss counter while the UI thread keeps painting. */
     yamd_font_chain *font_chain;
+    /* Image exports render the selected source range when there is one
+     * (FR-IO-003 / NFR-PERF-039); 0/0 exports the whole document. */
+    size_t range_start, range_end;
     int dark;
     int remote_images;
     char cache_dir[1024];
@@ -2622,6 +2625,8 @@ static void app_export_work(void *user) {
         io.format = job->opts.image_format;
         io.dark = job->dark;
         io.strict = job->opts.strict ? 1 : 0;
+        io.range_start = job->range_start;
+        io.range_end = job->range_end;
         io.base_dir = job->base_dir[0] ? job->base_dir : NULL;
         io.themes_dir = job->themes_dir[0] ? job->themes_dir : NULL;
         io.theme_name = job->theme_name[0] ? job->theme_name : NULL;
@@ -2908,6 +2913,11 @@ static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
     job->text_len = len;
     snprintf(job->path, sizeof job->path, "%s", path);
     snprintf(job->name, sizeof job->name, "%s", yamd_file_base_name(path));
+    if (o->format == YAMD_EXPORT_IMAGE && app->shell.view.sel_end > app->shell.view.sel_start &&
+        app->shell.view.sel_end <= len) {
+        job->range_start = app->shell.view.sel_start;
+        job->range_end = app->shell.view.sel_end;
+    }
     job->opts = *o;
     job->remember = remember ? 1 : 0;
     base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
