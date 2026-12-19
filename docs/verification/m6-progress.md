@@ -1765,3 +1765,43 @@
 - **RTF 导出**：图片仅输出 `INCLUDEPICTURE` 字段引用路径不内嵌二进制；代码/图表统一等宽文本，无语法高亮/图表转换；公式以等宽 TeX 源码输出；HTML 块以等宽文本保留；表格等宽固定 3000 twips/列，无合并单元格/列宽自适应；不生成页面设置/页眉页脚/元数据；不调用 Word/LibreOffice 验证显示效果。
 - **MediaWiki 导出**：依赖 MediaWiki 的 `<math>`/`<ref>`/`<pre class="mermaid">` 等扩展与皮肤；图片仅引用路径无上传；原始 HTML 仅以 `<pre>` 转义保留；代码块仅 `class="language-…"` 不保证高亮；表格无合并单元格/列宽；无模板/分类/命名空间处理。
 - **其余 M9**：DOCX/ODT/ePub 仍不可用；导入、外部命令、FR-IO-010、性能门禁未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。
+
+
+## 第一百二十八轮：ZIP 写入、共享导出辅助与 DOCX/ODT/ePub 导出（TC-IO-016/018/026/027/028）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `core/zip.h/.c`（新增） | 存储型 ZIP 写入器：`yamd_zip_create/add/finish/free`；UTF-8 名称标志 `0x0800`、本地头/中央目录/EOCD、固定 DOS 日期、CRC32；拒绝空名、重复名、NULL 数据配非零长度、超过 65535 项或 4 GiB 的限制；导出缓冲 NUL 结尾。 |
+| `service/export_util.h/.c`（新增） | 共享 `yamd_export_xml_escape`（文本/属性两档）、`yamd_export_url_safe`（跳过前导空白后拒绝 `javascript:`/`vbscript:`/`data:`，大小写不敏感）、`yamd_export_plain_text`（标题/图片 alt/书名提取）。 |
+| `service/export_docx.h/.c`（新增） | `yamd_export_docx`/`_file`：WordprocessingML 包共 9 部分（`[Content_Types].xml`、`_rels/.rels`、`word/document.xml`、`styles.xml`、`numbering.xml`、`footnotes.xml`、`word/_rels/document.xml.rels`、`docProps/core.xml`、`app.xml`）；头部样式 Heading1–6、段落/引用边框缩进、提示框标题、代码/公式/图表块、分隔线、TOC 域、表格（`tblHeader`、网格列宽、对齐与表头加粗）、列表编号（bullet/decimal 9 级、numId 与 `lvlOverride/startOverride`）、任务标记；行内强调/粗体/删除/高亮/上下标/等宽代码/Cambria Math 数学/换行；超链接外部关系（首个 rId4）与 `INCLUDEPICTURE` 字段；脚注部件（separator/continuationSeparator、引用与内容内联）；严格模式；`_file` 临时文件+原子替换。 |
+| `service/export_odt.h/.c`（新增） | `yamd_export_odt`/`_file`：ODF 1.2 包 5 部分（`mimetype` 首位无压缩、`META-INF/manifest.xml`、`content.xml`、分四段拼接的 `styles.xml`、`meta.xml`）；`text:h` 标题、`text:p` 段落/引用、行内样式（Emphasis/Strong/Strike/Highlight/Subscript/Superscript/CodeInline/MathInline）、`text:a` 链接、`draw:frame` 图片框与 `svg:title`、`text:note` 脚注、列表（ListBullet/ListNumber 与起始值自定义自动 `L<N>` 样式）、提示框、预格式化代码/公式/图表（显式 `<text:s>` 保留连续/首尾空格）、对齐表格与表头行、分隔线、`text:table-of-content`；严格模式与原子写盘。 |
+| `service/export_epub.h/.c`（新增） | `yamd_export_epub`/`_file`：EPUB 3 包 8 部分（`mimetype` 首位无压缩、`META-INF/container.xml`、`OEBPS/content.opf`、`nav.xhtml`、`toc.ncx`、`style.css`、按一级标题分章的 `chapterN.xhtml`）；章节标题取首个 H1、书名取首个标题、标题锚点 `sec-N` 与扁平 nav/NCX 条目；XHTML 行内格式/链接/图片/脚注引用与章末 `aside` 回链/列表（有序起始 `<ol start>`）/引用/提示框/代码公式图表/表格（居中右对齐内联样式）/分隔线/严格模式；`[TOC]` 标记不重复输出（nav.xhtml 即目录）。 |
+| `service/io.c/.h`、`shell/shell.c`、`shell/app.c` | 格式表 `docx`/`odt`/`epub` 标为可用（九种全部可用）；导出对话框三格式说明；保存选择器 `Export DOCX`/`*.docx`、`Export ODT`/`*.odt`、`Export ePub`/`*.epub`；后台 worker 新增包导出分支（三格式分派、取消/门控、原子写盘、成功/失败消息、记忆格式）。 |
+| `tests/suite_io.c` | 新增 ZIP 解析校验辅助（EOCD/中央目录/本地头/CRC/方法/标志/名称/大小/偏移、损坏拒绝）与三格式用例。TC-IO-026（**181 断言**）：ZIP 直接参数/重复名/空名验证、DOCX 全部部件与内容、严格模式、原子写盘、对话框/选择器/记忆/按上次设置直写。TC-IO-027（**136 断言**）：ODT 全部部件与内容、自动列表样式、脚注、表格、严格模式、对话框与写盘。TC-IO-028（**134 断言**）：ePub 全部部件、分章、导航/NCX、脚注、表格、严格模式、对话框与写盘。TC-IO-016（**279 断言**）与 TC-IO-018（**143 断言**）因九种格式全部可用而改为验证越界格式拒绝与 Front Matter 选择 DOCX。 |
+| `tools/mutate/mutate106.py`（新增） | **125 条变异**：ZIP 写入 14、共享辅助 5、DOCX 27、ODT 28、ePub 40、接线 11；全部由 TC-IO-026/027/028 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-026（新增） | 181 | ZIP 参数、DOCX 包结构与正文/脚注/编号/表格/严格模式、对话框/写盘/记忆。 |
+| TC-IO-027（新增） | 136 | ODT 包结构、mimetype 首位、样式/自动列表/脚注/表格、对话框/写盘/记忆。 |
+| TC-IO-028（新增） | 134 | ePub 包结构、mimetype 首位、分章/导航/NCX/脚注/表格、对话框/写盘/记忆。 |
+| TC-IO-016、TC-IO-018（调整） | 279 / 143 | 九种格式全部可用下的对话框、越界格式拒绝与 Front Matter 格式选择。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **313 例 / 25496 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **313 例 / 25496 断言** 0 失败、无消毒器报告。
+- 外部校验三格式示例包：Python `zipfile.testzip()` 无错误、全部 XML/XHTML/OPF/NCX 部件可被 XML 解析器解析、`unzip -t` 无错误。
+- `tools/mutate/mutate106.py` **125/125 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **ZIP 写入器**：仅存储（method 0）不压缩，因此 DOCX/ODT/ePub 体积大于 deflate；不支持 ZIP64（单文件/包 >4 GiB 或 >65535 条目）、数据描述符、加密与时间戳（固定 1980-01-01），未做 ZIP 溢出/极端大小测试。
+- **DOCX**：图片仅输出 `INCLUDEPICTURE` 字段引用路径，不嵌入媒体部件；不生成页眉页脚/页面尺寸自定义/文档属性编辑；公式为 Cambria Math 文本而非 OMML，图表为代码文本；表格每列固定 3000 twips、无合并单元格/列宽自适应；脚注为单段内联；未用 Microsoft Word 实际打开验证。
+- **ODT**：图片用 `draw:frame` 链接外部路径，不嵌入 `Pictures/` 与清单；`styles.xml` 固定 A4 页面与内置样式；列表样式固定 10 级；自定义起始只设置当前深度层；表格列宽固定 2.16in、无跨行跨列；公式/图表为预格式化文本；meta 标题固定 `Document`；未用 LibreOffice 实际打开验证。
+- **ePub**：图片仅 `src` 引用，未嵌入包目录/清单，相对图片可能缺失；无 `epubcheck` 验证；书名取首个标题、标识符固定 `urn:yamd:document`、语言固定 `en`、修改时间固定为常量；章节只按一级标题分章，导航/NCX 平铺（层级仅以 class 标记），无封面/Media Overlays/页码列表；`[TOC]` 标记不写入正文；公式/图表为文本/代码块，脚注为章末 `aside`；样式表为最小集合。
+- **其余 M9**：导入（DOCX/LaTeX/OPML/ePub/HTML）、外部命令、FR-IO-010 导出菜单自定义、NFR-PERF-037..041 性能门禁仍未做；既有 PDF 切片/字体映射、图片 WebP/AVIF、HTML SVG 字体/MathML、M10/M8 待办未变。

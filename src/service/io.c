@@ -22,10 +22,10 @@ static const io_format_info k_io_formats[YAMD_EXPORT_FORMAT_COUNT] = {
     {"html", "HTML", "html", 1},
     {"pdf", "PDF", "pdf", 1},
     {"image", "Image", "png", 1},
-    {"docx", "Word (DOCX)", "docx", 0},
-    {"odt", "OpenDocument (ODT)", "odt", 0},
+    {"docx", "Word (DOCX)", "docx", 1},
+    {"odt", "OpenDocument (ODT)", "odt", 1},
     {"rtf", "RTF", "rtf", 1},
-    {"epub", "ePub", "epub", 0},
+    {"epub", "ePub", "epub", 1},
     {"latex", "LaTeX", "tex", 1},
     {"mediawiki", "MediaWiki", "mediawiki", 1},
 };

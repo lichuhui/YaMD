@@ -2633,11 +2633,10 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
 }
 
 /* Export dialog (FR-IO-002/008, docs/03 §3.9.11): the formats on the left,
- * the selected format's options on the right. HTML, PDF and Image export are
- * implemented; the other formats are listed, show a "not available yet" note
- * and keep the Export button disabled. "Export with last settings" ignores
- * the working selections and asks the app to reuse the last successful
- * export. */
+ * the selected format's options on the right. All nine formats are
+ * implemented, each with its own note/options; out-of-range formats keep the
+ * Export button disabled. "Export with last settings" ignores the working
+ * selections and asks the app to reuse the last successful export. */
 static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -2864,6 +2863,18 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_muted(ctx,
                   "MediaWiki export writes wiki markup with headings, lists, tables, code blocks, "
                   "links, images, math and footnotes.");
+    } else if (format == YAMD_EXPORT_DOCX) {
+        cui_muted(ctx,
+                  "Word (DOCX) export writes a WordprocessingML package with styles, numbering, "
+                  "footnotes, tables, links, images and math.");
+    } else if (format == YAMD_EXPORT_ODT) {
+        cui_muted(ctx,
+                  "OpenDocument (ODT) export writes an ODF text package with styles, lists, "
+                  "tables, links, images, math and footnotes.");
+    } else if (format == YAMD_EXPORT_EPUB) {
+        cui_muted(ctx,
+                  "ePub export writes an EPUB 3 package with chapters split at level-1 headings, "
+                  "a navigation document, NCX, styles, links, images and footnotes.");
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -4567,6 +4578,18 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             ptitle = "Export MediaWiki";
             pfilter = "*.mediawiki";
             plabel = "MediaWiki";
+        } else if (shell->export_work.format == YAMD_EXPORT_DOCX) {
+            ptitle = "Export DOCX";
+            pfilter = "*.docx";
+            plabel = "DOCX";
+        } else if (shell->export_work.format == YAMD_EXPORT_ODT) {
+            ptitle = "Export ODT";
+            pfilter = "*.odt";
+            plabel = "ODT";
+        } else if (shell->export_work.format == YAMD_EXPORT_EPUB) {
+            ptitle = "Export ePub";
+            pfilter = "*.epub";
+            plabel = "ePub";
         }
         if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
                             sizeof picked, .title = ptitle, .save = true,

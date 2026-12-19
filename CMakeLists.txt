@@ -130,6 +130,7 @@ add_library(yamd_core STATIC
     src/core/lazy.c
     src/core/raster.c
     src/core/png.c
+    src/core/zip.c
     src/core/theme.c
     src/core/canvas.c
     src/core/glyph_cache.c
@@ -159,8 +160,12 @@ add_library(yamd_core STATIC
     src/service/image_webp.c
     src/service/io.c
     src/service/image_export.c
+    src/service/export_docx.c
+    src/service/export_epub.c
     src/service/export_latex.c
     src/service/export_mediawiki.c
+    src/service/export_odt.c
+    src/service/export_util.c
     src/service/export_rtf.c
     src/service/pdf.c
     src/service/keymap.c

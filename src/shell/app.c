@@ -5,8 +5,11 @@
 #include "core/table.h"
 #include "core/utf8.h"
 #include "core/version.h"
+#include "service/export_docx.h"
+#include "service/export_epub.h"
 #include "service/export_latex.h"
 #include "service/export_mediawiki.h"
+#include "service/export_odt.h"
 #include "service/export_rtf.h"
 #include "service/file.h"
 #include "service/image.h"
@@ -2547,6 +2550,60 @@ static void app_export_work(void *user) {
             return;
         }
         free(img);
+        job->ok = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
+    if (job->opts.format == YAMD_EXPORT_DOCX || job->opts.format == YAMD_EXPORT_ODT ||
+        job->opts.format == YAMD_EXPORT_EPUB) {
+        unsigned char *bytes = NULL;
+        size_t bytes_len = 0;
+        int ok;
+        app_export_progress_set(job, 20);
+        if (job->opts.format == YAMD_EXPORT_DOCX)
+            ok = yamd_export_docx(job->text ? job->text : "", job->text_len,
+                                  job->opts.strict ? 1 : 0, &bytes, &bytes_len, err,
+                                  sizeof err);
+        else if (job->opts.format == YAMD_EXPORT_ODT)
+            ok = yamd_export_odt(job->text ? job->text : "", job->text_len,
+                                 job->opts.strict ? 1 : 0, &bytes, &bytes_len, err,
+                                 sizeof err);
+        else
+            ok = yamd_export_epub(job->text ? job->text : "", job->text_len,
+                                  job->opts.strict ? 1 : 0, &bytes, &bytes_len, err,
+                                  sizeof err);
+        if (!ok) {
+            free(bytes);
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 60);
+        if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
+            free(bytes);
+            job->cancelled = 1;
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 70);
+        if (!yamd_export_write_file((const char *)bytes, bytes_len, job->path,
+                                    app_export_cancel_check, job, err, sizeof err)) {
+            free(bytes);
+            if (app_export_cancel_check(job)) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        free(bytes);
         job->ok = 1;
         app_export_progress_set(job, 100);
         return;

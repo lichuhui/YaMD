@@ -10,10 +10,14 @@
 #include "core/canvas.h"
 #include "core/md.h"
 #include "core/png.h"
+#include "core/zip.h"
 #include "font_fixture.h"
 #include "png_fixture.h"
+#include "service/export_docx.h"
+#include "service/export_epub.h"
 #include "service/export_latex.h"
 #include "service/export_mediawiki.h"
+#include "service/export_odt.h"
 #include "service/export_rtf.h"
 #include "service/file.h"
 #include "service/image.h"
@@ -1614,8 +1618,7 @@ static void case_export_command(void) {
 }
 
 /* TC-IO-016: the multi-format Export dialog (FR-IO-002/008, docs/03 §3.9.11).
- * Left side lists every export format; only HTML is available, other formats
- * show a note and disable Export. HTML options (theme CSS, outline, embedded
+ * Left side lists every export format (all available). HTML options (theme CSS, outline, embedded
  * images, strict GFM, extra head/body) reach the exported file; the active
  * theme's cascade files follow light/dark mode; the last successful export is
  * saved to config.jsonc and restored by the dialog and after a restart;
@@ -1686,12 +1689,7 @@ static void case_export_dialog(void) {
         YAMD_CHECK_STR(yamd_export_format_extension(YAMD_EXPORT_MEDIAWIKI), "mediawiki");
         for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
             YAMD_CHECK_INT(yamd_export_format_from_name(yamd_export_format_name(i)), i);
-            YAMD_CHECK_INT(yamd_export_format_available(i),
-                           (i == YAMD_EXPORT_HTML || i == YAMD_EXPORT_PDF ||
-                            i == YAMD_EXPORT_IMAGE || i == YAMD_EXPORT_LATEX ||
-                            i == YAMD_EXPORT_RTF || i == YAMD_EXPORT_MEDIAWIKI)
-                               ? 1
-                               : 0);
+            YAMD_CHECK_INT(yamd_export_format_available(i), 1);
         }
         YAMD_CHECK_INT(yamd_export_format_from_name("bogus"), -1);
         YAMD_CHECK_INT(yamd_export_format_from_name(NULL), -1);
@@ -2075,23 +2073,20 @@ static void case_export_dialog(void) {
     }
     YAMD_CHECK_FALSE(app.shell.export_dialog_open);
 
-    /* Unavailable formats are refused by the app's pending request path and
-     * by the direct export helper. */
+    /* Out-of-range formats are refused by the app's pending request path and
+     * by the direct export helper (all nine listed formats are available). */
     app.shell.export_dialog_open = false;
-    app.shell.export_work.format = YAMD_EXPORT_DOCX;
-    app.shell.export_request_pending = 1;
-    io_frame(&app, ui);
-    YAMD_CHECK_FALSE(app.shell.export_picker_open);
-    YAMD_CHECK_STR(app.message, "Word (DOCX) export is not available yet");
     app.shell.export_work.format = -1;
     app.shell.export_request_pending = 1;
     io_frame(&app, ui);
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
     YAMD_CHECK_STR(app.message, "This export is not available yet");
+    app.shell.export_work.format = YAMD_EXPORT_FORMAT_COUNT;
+    app.shell.export_request_pending = 1;
+    io_frame(&app, ui);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    YAMD_CHECK_STR(app.message, "This export is not available yet");
     app.shell.export_work.format = YAMD_EXPORT_HTML;
-    app.settings.export_opts.format = YAMD_EXPORT_DOCX;
-    YAMD_CHECK_INT(yamd_app_export_html(&app, out1), 0);
-    YAMD_CHECK_STR(app.message, "Word (DOCX) export is not available yet");
     app.settings.export_opts.format = YAMD_EXPORT_FORMAT_COUNT;
     YAMD_CHECK_INT(yamd_app_export_html(&app, out1), 0);
     YAMD_CHECK_STR(app.message, "This export is not available yet");
@@ -2610,8 +2605,8 @@ static void case_export_dir_pref(void) {
  * extra fragments), ignores invalid or unknown values and text outside the
  * front matter; the dialog opens with those values, exporting uses them, and
  * Export with last settings / the direct helper apply them without writing
- * them back to config.jsonc. An unavailable format from front matter keeps
- * Export disabled and is refused. */
+ * them back to config.jsonc. Front matter selecting DOCX opens the dialog in
+ * that format. */
 static void case_export_front_matter(void) {
     char dir[1024], themes[1100], docs[1100], note[1200], cfg[1100], out_fm[1200];
     char out_pub[1200], direct[1300], path[1200];
@@ -2927,21 +2922,17 @@ static void case_export_front_matter(void) {
     YAMD_CHECK(io_export_click(&app, ui, "Close"));
     io_frame_n(&app, ui, 2);
 
-    /* Front matter asking for an unavailable format: the dialog selects it,
-     * Export is disabled, and Export with last settings reports the refusal. */
+    /* Front matter selecting DOCX: the dialog opens with that format and
+     * Close leaves without writing anything. */
     YAMD_CHECK(yamd_doc_set_text(&app.doc, k_docx, strlen(k_docx)));
     app.doc.caret = app.doc.anchor = 0;
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_DOCX);
     io_frame_n(&app, ui, 3);
-    YAMD_CHECK(io_export_click(&app, ui, "Export"));
-    io_frame_n(&app, ui, 2);
     YAMD_CHECK(app.shell.export_dialog_open);
-    YAMD_CHECK_FALSE(app.shell.export_picker_open);
-    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
-    io_frame_n(&app, ui, 3);
-    YAMD_CHECK_FALSE(app.shell.export_picker_open);
-    YAMD_CHECK_STR(app.message, "Word (DOCX) export is not available yet");
+    YAMD_CHECK(io_export_click(&app, ui, "Close"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.export_dialog_open);
     {
         FILE *f = fopen(direct, "rb");
         YAMD_CHECK(f != NULL);
@@ -5903,6 +5894,231 @@ static void case_html_visual_svg(void) {
     }
 }
 
+/* ---- ZIP package inspection helpers (TC-IO-026..028) ------------------- */
+
+#define IO_ZIP_MAX_ENTRIES 64
+
+typedef struct io_zip_entry {
+    char name[160];
+    unsigned int flags;
+    unsigned int method;
+    unsigned long crc;
+    unsigned long size;
+    const unsigned char *data;
+} io_zip_entry;
+
+typedef struct io_zip {
+    int count;
+    io_zip_entry entries[IO_ZIP_MAX_ENTRIES];
+} io_zip;
+
+static unsigned io_zip_u16(const unsigned char *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8);
+}
+
+static unsigned long io_zip_u32(const unsigned char *p) {
+    return (unsigned long)p[0] | ((unsigned long)p[1] << 8) |
+           ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
+}
+
+static unsigned long io_zip_crc32(const unsigned char *data, size_t len) {
+    unsigned long crc = 0xfffffffful;
+    size_t i;
+    for (i = 0; i < len; i++) {
+        int k;
+        crc ^= data[i];
+        for (k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320ul & (0ul - (crc & 1ul)));
+    }
+    return crc ^ 0xfffffffful;
+}
+
+static int io_zip_load(io_zip *z, const unsigned char *data, size_t len) {
+    size_t eocd = (size_t)-1, cd_off, cd_size, pos, scan;
+    unsigned entries, i;
+    if (!z || !data) return 0;
+    memset(z, 0, sizeof *z);
+    if (len < 22) return 0;
+    for (scan = len - 22 + 1; scan-- > 0;) {
+        if (data[scan] == 0x50 && data[scan + 1] == 0x4b && data[scan + 2] == 0x05 &&
+            data[scan + 3] == 0x06) {
+            eocd = scan;
+            break;
+        }
+    }
+    if (eocd == (size_t)-1) return 0;
+    if (io_zip_u16(data + eocd + 4) != 0 || io_zip_u16(data + eocd + 6) != 0) return 0;
+    entries = io_zip_u16(data + eocd + 8);
+    if (entries != io_zip_u16(data + eocd + 10)) return 0;
+    entries = io_zip_u16(data + eocd + 10);
+    cd_size = io_zip_u32(data + eocd + 12);
+    cd_off = io_zip_u32(data + eocd + 16);
+    if (io_zip_u16(data + eocd + 20) != len - eocd - 22) return 0;
+    if (entries == 0 || entries > IO_ZIP_MAX_ENTRIES) return 0;
+    if (cd_off + cd_size != eocd) return 0;
+    z->count = (int)entries;
+    pos = cd_off;
+    for (i = 0; i < entries; i++) {
+        io_zip_entry *e = &z->entries[i];
+        size_t need, name_len, extra_len, comment_len, local_off, data_off;
+        if (pos + 46 > cd_off + cd_size) return 0;
+        if (data[pos] != 0x50 || data[pos + 1] != 0x4b || data[pos + 2] != 0x01 ||
+            data[pos + 3] != 0x02)
+            return 0;
+        e->flags = io_zip_u16(data + pos + 8);
+        e->method = io_zip_u16(data + pos + 10);
+        e->crc = io_zip_u32(data + pos + 16);
+        need = io_zip_u32(data + pos + 20);
+        name_len = io_zip_u16(data + pos + 28);
+        extra_len = io_zip_u16(data + pos + 30);
+        comment_len = io_zip_u16(data + pos + 32);
+        local_off = io_zip_u32(data + pos + 42);
+        if (e->method != 0 || need != io_zip_u32(data + pos + 24) || name_len == 0 ||
+            name_len >= sizeof e->name)
+            return 0;
+        if (pos + 46 + name_len + extra_len + comment_len > cd_off + cd_size) return 0;
+        memcpy(e->name, data + pos + 46, name_len);
+        e->name[name_len] = '\0';
+        if (local_off + 30 > len) return 0;
+        if (data[local_off] != 0x50 || data[local_off + 1] != 0x4b ||
+            data[local_off + 2] != 0x03 || data[local_off + 3] != 0x04)
+            return 0;
+        if (io_zip_u16(data + local_off + 6) != e->flags ||
+            io_zip_u16(data + local_off + 8) != e->method ||
+            io_zip_u32(data + local_off + 14) != e->crc ||
+            io_zip_u32(data + local_off + 18) != need ||
+            io_zip_u32(data + local_off + 22) != need ||
+            io_zip_u16(data + local_off + 26) != name_len)
+            return 0;
+        data_off = local_off + 30 + io_zip_u16(data + local_off + 26) +
+                   io_zip_u16(data + local_off + 28);
+        if (data_off > len || need > len - data_off) return 0;
+        if (memcmp(data + local_off + 30, e->name, name_len) != 0) return 0;
+        e->size = (unsigned long)need;
+        e->data = data + data_off;
+        if (io_zip_crc32(e->data, e->size) != e->crc) return 0;
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    if (pos != cd_off + cd_size) return 0;
+    return 1;
+}
+
+static const io_zip_entry *io_zip_find(const io_zip *z, const char *name) {
+    int i;
+    if (!z || !name) return NULL;
+    for (i = 0; i < z->count; i++) {
+        if (strcmp(z->entries[i].name, name) == 0) return &z->entries[i];
+    }
+    return NULL;
+}
+
+static int io_bytes_has(const unsigned char *data, size_t len, const char *needle) {
+    size_t n = strlen(needle), i;
+    if (!data || !needle || n == 0 || len < n) return 0;
+    for (i = 0; i + n <= len; i++) {
+        if (memcmp(data + i, needle, n) == 0) return 1;
+    }
+    return 0;
+}
+
+static int io_bytes_count(const unsigned char *data, size_t len, const char *needle) {
+    size_t n = strlen(needle), i;
+    int count = 0;
+    if (!data || !needle || n == 0 || len < n) return 0;
+    for (i = 0; i + n <= len; i++) {
+        if (memcmp(data + i, needle, n) == 0) count++;
+    }
+    return count;
+}
+
+static int io_zip_has(const io_zip *z, const char *entry, const char *needle) {
+    const io_zip_entry *e = io_zip_find(z, entry);
+    return e && io_bytes_has(e->data, e->size, needle);
+}
+
+static int io_zip_count(const io_zip *z, const char *entry, const char *needle) {
+    const io_zip_entry *e = io_zip_find(z, entry);
+    return e ? io_bytes_count(e->data, e->size, needle) : 0;
+}
+
+static int io_zip_corrupt_rejected(const unsigned char *data, size_t len) {
+    io_zip z;
+    unsigned char *bad;
+    int ok = 1;
+    YAMD_CHECK_FALSE(io_zip_load(&z, data, len - 5));
+    bad = (unsigned char *)malloc(len);
+    if (!bad) return 0;
+    memcpy(bad, data, len);
+    bad[len / 2] ^= 0xff;
+    YAMD_CHECK_FALSE(io_zip_load(&z, bad, len));
+    free(bad);
+    return ok;
+}
+
+static const char k_pkg_doc[] =
+    "---\n"
+    "title: Ignored\n"
+    "---\n"
+    "\n"
+    "[TOC]\n"
+    "\n"
+    "# Main Title\n"
+    "\n"
+    "Text 50% & #tag {a} with *em* **bold** ~~del~~ ==mark== H~2~O and x^2^.\n"
+    "Code `a_b$c#d~e^f\\g` and [link](https://example.com/a_b) ![alt](img/pic.png) "
+    "$E=mc^2$.\n"
+    "Line one\\\nLine two.[^n]\n"
+    "\n"
+    "Unicode \xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2.\n"
+    "\n"
+    "## Sub Heading\n"
+    "\n"
+    "> Quoted *text*\n"
+    "\n"
+    "> [!NOTE]\n"
+    "> Note body\n"
+    "\n"
+    "- item one\n"
+    "- item two\n"
+    "\n"
+    "3. third\n"
+    "4. fourth\n"
+    "\n"
+    "- [x] done\n"
+    "- [ ] todo\n"
+    "\n"
+    "```c\n"
+    "int x = 1; // % & _\n"
+    "  indented  here\n"
+    "```\n"
+    "\n"
+    "$$\n"
+    "a^2 + b^2 = c^2\n"
+    "$$\n"
+    "\n"
+    "```mermaid\n"
+    "graph TD\n"
+    "A --> B\n"
+    "```\n"
+    "\n"
+    "| Left | Center | Right |\n"
+    "| :--- | :---: | ---: |\n"
+    "| A | B | C |\n"
+    "\n"
+    "---\n"
+    "\n"
+    "<div>raw & html</div>\n"
+    "\n"
+    "Unsafe [click](javascript:alert(1)) and ![pic](vbscript:evil).\n"
+    "\n"
+    "# Second Chapter\n"
+    "\n"
+    "Second body with **bold**.\n"
+    "\n"
+    "[^n]: Footnote body *here*\n";
+
+static const char k_pkg_strict[] =
+    "---\ntitle: Hidden\n---\n\n# Hi\n\n==mark== and $x$ and [bad](javascript:x)\n";
+
 /* TC-IO-023: LaTeX export (FR-IO-004). The Markdown tree becomes a
  * standalone article document with escaping, headings, lists, quotes,
  * admonitions, code/math/diagram verbatim blocks, tables, links/images,
@@ -6112,6 +6328,921 @@ static void case_export_latex(void) {
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
     yamd_test_temp_cleanup(dir);
+}
+
+/* TC-026: DOCX export (FR-IO-004). The Markdown document becomes a
+ * WordprocessingML package with Content_Types, package/document rels,
+ * document.xml, styles, numbering, footnotes and docProps; covers headings,
+ * inline formatting, links, image fields, footnotes, lists with start values,
+ * quotes/admonitions, code/math/diagram blocks, tables, thematic breaks, TOC,
+ * strict mode and atomic writing; the dialog and worker write .docx files. */
+static void case_export_docx(void) {
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_docx[1300], direct_docx[1300];
+    char dlg_docx[1300], err[256], *disk;
+    size_t disk_len = 0;
+    unsigned char *bytes = NULL, *strict_bytes = NULL;
+    size_t bytes_len = 0, strict_len = 0;
+    io_zip z;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+
+    YAMD_CHECK_INT(yamd_export_docx(NULL, 3, 0, &bytes, &bytes_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_docx("x", 1, 0, NULL, &bytes_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_docx("x", 1, 0, &bytes, NULL, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    {
+        yamd_zip *raw = yamd_zip_create();
+        unsigned char *raw_bytes = NULL;
+        size_t raw_len = 0;
+        YAMD_CHECK(raw != NULL);
+        YAMD_CHECK_INT(yamd_zip_add(NULL, "a", "x", 1), 0);
+        YAMD_CHECK_INT(yamd_zip_add(raw, "", "x", 1), 0);
+        YAMD_CHECK_INT(yamd_zip_add(raw, "a.txt", NULL, 1), 0);
+        YAMD_CHECK_INT(yamd_zip_add(raw, "a.txt", "A", 1), 1);
+        YAMD_CHECK_INT(yamd_zip_add(raw, "a.txt", "B", 1), 0);
+        YAMD_CHECK_INT(yamd_zip_finish(raw, NULL, &raw_len), 0);
+        YAMD_CHECK_INT(yamd_zip_finish(raw, &raw_bytes, &raw_len), 1);
+        YAMD_CHECK(raw_bytes != NULL && raw_len > 100);
+        if (raw_bytes && io_zip_load(&z, raw_bytes, raw_len)) {
+            YAMD_CHECK_INT(z.count, 1);
+            YAMD_CHECK_STR(z.entries[0].name, "a.txt");
+            YAMD_CHECK(z.entries[0].size == 1 && z.entries[0].data[0] == 'A');
+        } else {
+            YAMD_CHECK(0);
+        }
+        free(raw_bytes);
+        yamd_zip_free(raw);
+        yamd_zip_free(NULL);
+    }
+
+    YAMD_CHECK_INT(yamd_export_docx(k_pkg_doc, strlen(k_pkg_doc), 0, &bytes, &bytes_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK(bytes != NULL && bytes_len > 1000);
+    if (bytes && io_zip_load(&z, bytes, bytes_len)) {
+        const io_zip_entry *e;
+        YAMD_CHECK_INT(z.count, 9);
+        YAMD_CHECK_STR(z.entries[0].name, "[Content_Types].xml");
+        YAMD_CHECK_INT(z.entries[0].method, 0);
+        YAMD_CHECK_INT(z.entries[0].flags, 0x0800);
+        YAMD_CHECK(io_zip_find(&z, "_rels/.rels") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "word/document.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "word/styles.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "word/numbering.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "word/footnotes.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "word/_rels/document.xml.rels") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "docProps/core.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "docProps/app.xml") != NULL);
+
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "Extension=\"rels\""));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "Extension=\"xml\""));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "/word/document.xml"));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "wordprocessingml.document.main+xml"));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "/word/styles.xml"));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "/word/numbering.xml"));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "/word/footnotes.xml"));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "/docProps/core.xml"));
+        YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "/docProps/app.xml"));
+        YAMD_CHECK(io_zip_has(&z, "_rels/.rels", "relationships/officeDocument"));
+        YAMD_CHECK(io_zip_has(&z, "_rels/.rels", "Target=\"word/document.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "_rels/.rels", "Target=\"docProps/core.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "_rels/.rels", "Target=\"docProps/app.xml\""));
+
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:body>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:sectPr>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "title: Ignored"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "Footnote body"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "Table of Contents"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "w:fldCharType=\"begin\""));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "w:fldCharType=\"separate\""));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "w:fldCharType=\"end\""));
+        YAMD_CHECK_INT(io_zip_count(&z, "word/document.xml", "w:val=\"Heading1\""), 2);
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "w:val=\"Heading2\""));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "Text 50% &amp; #tag {a} with "));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">em</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">bold</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:rPr><w:strike/></w:rPr><w:t xml:space=\"preserve\">del</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:highlight w:val=\"yellow\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:vertAlign w:val=\"subscript\"/></w:rPr><w:t xml:space=\"preserve\">2</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:vertAlign w:val=\"superscript\"/></w:rPr><w:t xml:space=\"preserve\">2</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "a_b$c#d~e^f\\g</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "w:ascii=\"Cambria Math\""));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "E=mc^2</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:br/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:footnoteReference w:id=\"1\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:hyperlink r:id=\"rId4\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/>"
+                              "</w:rPr><w:t xml:space=\"preserve\">link</w:t></w:r></w:hyperlink>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "INCLUDEPICTURE \"img/pic.png\" \\d "));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:t xml:space=\"preserve\">alt</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "\xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2."));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:pStyle w:val=\"Quote\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:left w:val=\"single\""));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:b/></w:rPr><w:t xml:space=\"preserve\">Note:</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "Note body"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"3\"/></w:numPr>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:t xml:space=\"preserve\">[x] </w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:t xml:space=\"preserve\">[ ] </w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:pStyle w:val=\"Code\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "int x = 1; // % &amp; _</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:jc w:val=\"center\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:pPr><w:pStyle w:val=\"Normal\"/><w:jc w:val=\"center\"/></w:pPr>"
+                              "<w:r><w:rPr><w:rFonts w:ascii=\"Cambria Math\" "
+                              "w:hAnsi=\"Cambria Math\"/></w:rPr><w:t xml:space=\"preserve\">"
+                              "a^2 + b^2 = c^2</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "graph TD</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "A --&gt; B</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/>"));
+        YAMD_CHECK_INT(io_zip_count(&z, "word/document.xml", "<w:gridCol w:w=\"3000\"/>"), 3);
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "<w:tblHeader/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:pStyle w:val=\"TableText\"/><w:jc w:val=\"center\"/></w:pPr>"
+                              "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">Center</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr>"
+                              "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">Right</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:pStyle w:val=\"TableText\"/><w:jc w:val=\"left\"/></w:pPr>"
+                              "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">Left</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr><w:p>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" "
+                              "w:space=\"1\" w:color=\"auto\"/></w:pBdr>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "&lt;div&gt;raw &amp; html&lt;/div&gt;</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "Second Chapter"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">bold</w:t>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "javascript:"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "vbscript:"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "click"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "[Image: pic]"));
+
+        YAMD_CHECK(io_zip_has(&z, "word/styles.xml", "w:styleId=\"Heading1\""));
+        YAMD_CHECK(io_zip_has(&z, "word/styles.xml", "w:styleId=\"Code\""));
+        YAMD_CHECK(io_zip_has(&z, "word/styles.xml", "w:styleId=\"Hyperlink\""));
+        YAMD_CHECK(io_zip_has(&z, "word/styles.xml", "w:styleId=\"FootnoteReference\""));
+        YAMD_CHECK(io_zip_has(&z, "word/styles.xml", "w:styleId=\"TableGrid\""));
+        YAMD_CHECK(io_zip_has(&z, "word/numbering.xml", "w:abstractNumId=\"0\""));
+        YAMD_CHECK(io_zip_has(&z, "word/numbering.xml", "w:val=\"bullet\""));
+        YAMD_CHECK(io_zip_has(&z, "word/numbering.xml", "w:val=\"decimal\""));
+        YAMD_CHECK(io_zip_has(&z, "word/numbering.xml", "w:val=\"%1.\""));
+        YAMD_CHECK(io_zip_has(&z, "word/numbering.xml",
+                              "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/>"
+                              "<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"3\"/>"
+                              "</w:lvlOverride></w:num>"));
+        YAMD_CHECK(io_zip_has(&z, "word/footnotes.xml",
+                              "<w:footnote w:type=\"separator\" w:id=\"-1\">"));
+        YAMD_CHECK(io_zip_has(&z, "word/footnotes.xml", "<w:continuationSeparator/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/footnotes.xml", "<w:footnote w:id=\"1\">"));
+        YAMD_CHECK(io_zip_has(&z, "word/footnotes.xml", "<w:footnoteRef/>"));
+        YAMD_CHECK(io_zip_has(&z, "word/footnotes.xml",
+                              "Footnote body </w:t></w:r><w:r><w:rPr><w:i/></w:rPr>"));
+        YAMD_CHECK(io_zip_has(&z, "word/footnotes.xml",
+                              "<w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">here</w:t>"));
+        YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels",
+                              "Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels", "Target=\"numbering.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels", "Target=\"footnotes.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels",
+                              "Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://example.com/a_b\" TargetMode=\"External\""));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/_rels/document.xml.rels", "javascript:"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/_rels/document.xml.rels", "vbscript:"));
+        YAMD_CHECK_INT(io_zip_count(&z, "word/_rels/document.xml.rels", "<Relationship "), 4);
+        YAMD_CHECK(io_zip_has(&z, "docProps/core.xml", "<dc:title>Document</dc:title>"));
+        YAMD_CHECK(io_zip_has(&z, "docProps/core.xml", "<dc:creator>YaMD</dc:creator>"));
+        YAMD_CHECK(io_zip_has(&z, "docProps/app.xml", "<Application>YaMD</Application>"));
+        e = io_zip_find(&z, "word/document.xml");
+        YAMD_CHECK(e != NULL && e->size > 500);
+    } else {
+        YAMD_CHECK(0);
+    }
+    YAMD_CHECK(io_zip_corrupt_rejected(bytes, bytes_len));
+
+    YAMD_CHECK_INT(yamd_export_docx(k_pkg_strict, strlen(k_pkg_strict), 1, &strict_bytes,
+                                    &strict_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(strict_bytes != NULL);
+    if (strict_bytes && io_zip_load(&z, strict_bytes, strict_len)) {
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "Hidden"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "<w:highlight"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "javascript:"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "word/document.xml", "Cambria Math"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "==mark== and $x$ and "));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "w:val=\"Heading1\""));
+    } else {
+        YAMD_CHECK(0);
+    }
+    free(strict_bytes);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_docx, sizeof out_docx, "%s/out.docx", docs);
+    snprintf(direct_docx, sizeof direct_docx, "%s/note.docx", docs);
+    snprintf(dlg_docx, sizeof dlg_docx, "%s/dlg.docx", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_note[] = "# Dialog Title\n\nBody *em*.\n";
+        YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(yamd_export_docx_file(k_pkg_doc, strlen(k_pkg_doc), 0, out_docx, err,
+                                         sizeof err),
+                   1);
+    disk = io_read_bytes(out_docx, &disk_len);
+    YAMD_CHECK(disk != NULL && disk_len > 1000);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "Main Title"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "Second Chapter"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(yamd_export_docx_file(k_pkg_doc, strlen(k_pkg_doc), 0, "", err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid path");
+    YAMD_CHECK_INT(yamd_export_docx_file(k_pkg_doc, strlen(k_pkg_doc), 0,
+                                         "/no_such_dir/x.docx", err, sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(bytes);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Word (DOCX)"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_DOCX);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export DOCX", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.docx");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export DOCX", "dlg.docx"));
+    YAMD_CHECK_STR(app.message, "Exported dlg.docx");
+    disk = io_read_bytes(dlg_docx, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:pStyle w:val=\"Heading1\"/></w:pPr>"
+                              "<w:r><w:t xml:space=\"preserve\">Dialog Title</w:t></w:r>"));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml",
+                              "<w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">em</w:t>"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_DOCX);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_DOCX);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.docx");
+    disk = io_read_bytes(direct_docx, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "word/document.xml", "Dialog Title"));
+        free(disk);
+    }
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+    free(bytes);
+}
+
+/* TC-027: ODT export (FR-IO-004). The Markdown document becomes an ODF 1.2
+ * text package with `mimetype` first, manifest, content, styles and meta;
+ * covers headings, inline formatting, links, image frames, footnotes, lists
+ * with custom start styles, quotes/admonitions, preformatted code/math/diagram
+ * blocks, tables, thematic breaks, TOC, strict mode and atomic writing; the
+ * dialog and worker write .odt files. */
+static void case_export_odt(void) {
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_odt[1300], direct_odt[1300];
+    char dlg_odt[1300], err[256], *disk;
+    size_t disk_len = 0;
+    unsigned char *bytes = NULL, *strict_bytes = NULL;
+    size_t bytes_len = 0, strict_len = 0;
+    io_zip z;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+
+    YAMD_CHECK_INT(yamd_export_odt(NULL, 3, 0, &bytes, &bytes_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_odt("x", 1, 0, NULL, &bytes_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_odt("x", 1, 0, &bytes, NULL, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    YAMD_CHECK_INT(yamd_export_odt(k_pkg_doc, strlen(k_pkg_doc), 0, &bytes, &bytes_len, err,
+                                   sizeof err),
+                   1);
+    YAMD_CHECK(bytes != NULL && bytes_len > 1000);
+    if (bytes && io_zip_load(&z, bytes, bytes_len)) {
+        const io_zip_entry *mime;
+        YAMD_CHECK_INT(z.count, 5);
+        YAMD_CHECK_STR(z.entries[0].name, "mimetype");
+        YAMD_CHECK_INT(z.entries[0].method, 0);
+        YAMD_CHECK_INT(z.entries[0].flags, 0x0800);
+        mime = &z.entries[0];
+        YAMD_CHECK_INT((int)mime->size, (int)strlen("application/vnd.oasis.opendocument.text"));
+        YAMD_CHECK(mime->size == strlen("application/vnd.oasis.opendocument.text") &&
+                   memcmp(mime->data, "application/vnd.oasis.opendocument.text",
+                          mime->size) == 0);
+        YAMD_CHECK(io_zip_find(&z, "META-INF/manifest.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "content.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "styles.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "meta.xml") != NULL);
+
+        YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml", "manifest:full-path=\"/\""));
+        YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml",
+                              "manifest:media-type=\"application/vnd.oasis.opendocument.text\""));
+        YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml", "manifest:full-path=\"content.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml", "manifest:full-path=\"styles.xml\""));
+        YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml", "manifest:full-path=\"meta.xml\""));
+
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "<office:automatic-styles>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "<office:body><office:text>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "title: Ignored"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:h text:style-name=\"Heading1\" text:outline-level=\"1\">Main Title</text:h>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:h text:style-name=\"Heading2\" text:outline-level=\"2\">Sub Heading</text:h>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:h text:style-name=\"Heading1\" text:outline-level=\"1\">Second Chapter</text:h>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "Text 50% &amp; #tag {a} with "));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:span text:style-name=\"Emphasis\">em</text:span>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:span text:style-name=\"Strong\">bold</text:span>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:span text:style-name=\"Strike\">del</text:span>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:span text:style-name=\"Highlight\">mark</text:span>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "H<text:span text:style-name=\"Subscript\">2</text:span>O and "
+                              "x<text:span text:style-name=\"Superscript\">2</text:span>."));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:span text:style-name=\"CodeInline\">a_b$c#d~e^f\\g</text:span>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:span text:style-name=\"MathInline\">E=mc^2</text:span>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:a xlink:type=\"simple\" xlink:href=\"https://example.com/a_b\">link</text:a>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<draw:frame draw:name=\"Image1\" text:anchor-type=\"as-char\" "
+                              "svg:width=\"4in\" svg:height=\"3in\"><svg:title>alt</svg:title>"
+                              "<draw:image xlink:href=\"img/pic.png\" xlink:type=\"simple\" "
+                              "xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "<text:line-break/>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:note text:id=\"ftn1\" text:note-class=\"footnote\">"
+                              "<text:note-citation>1</text:note-citation><text:note-body>"
+                              "<text:p text:style-name=\"Text_20_body\">Footnote body "
+                              "<text:span text:style-name=\"Emphasis\">here</text:span>"
+                              "</text:p></text:note-body></text:note>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "\xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2."));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Quotations\">Quoted "
+                              "<text:span text:style-name=\"Emphasis\">text</text:span></text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Quotations\"><text:span "
+                              "text:style-name=\"Strong\">Note:</text:span></text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Quotations\">Note body</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "<text:list text:style-name=\"ListBullet\">"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:list-item><text:p text:style-name=\"Text_20_body\">item one</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:list text:style-name=\"L1\"><text:list-item>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:list-level-style-number text:level=\"1\" style:num-format=\"1\" "
+                              "style:num-suffix=\".\" text:start-value=\"3\">"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Text_20_body\">[x] done</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Text_20_body\">[ ] todo</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Preformatted_20_Text\">int x = 1; "
+                              "// % &amp; _</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Preformatted_20_Text\">"
+                              "<text:s text:c=\"2\"/>indented<text:s text:c=\"2\"/>here"
+                              "</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"MathBlock\">a^2 + b^2 = c^2</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "graph TD"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "A --&gt; B"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<table:table table:name=\"Table1\" table:style-name=\"Table1\">"
+                              "<table:table-column table:style-name=\"TableColumn\" "
+                              "table:number-columns-repeated=\"3\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<table:table-header-rows><table:table-row><table:table-cell "
+                              "table:style-name=\"TableCell\" office:value-type=\"string\">"
+                              "<text:p text:style-name=\"TableLeft\"><text:span "
+                              "text:style-name=\"Strong\">Left</text:span></text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"TableCenter\"><text:span "
+                              "text:style-name=\"Strong\">Center</text:span></text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"TableRight\"><text:span "
+                              "text:style-name=\"Strong\">Right</text:span></text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"TableCenter\">B</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"TableRight\">C</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "</table:table-header-rows>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Horizontal_20_Line\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "Preformatted_20_Text\">&lt;div&gt;raw &amp; html&lt;/div&gt;</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:table-of-content text:name=\"Table of Contents\">"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "text:outline-level=\"3\""));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "Table of Contents</text:p>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "javascript:"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "vbscript:"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "Unsafe click and [Image: pic]."));
+
+        YAMD_CHECK(io_zip_has(&z, "styles.xml",
+                              "<office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"Heading1\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"Quotations\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"Preformatted_20_Text\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"CodeInline\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"Table1\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"TableCell\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"ListBullet\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"ListNumber\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml",
+                              "text:bullet-char=\"\xe2\x80\xa2\""));
+        YAMD_CHECK(io_zip_has(&z, "styles.xml", "style:name=\"pm1\""));
+        YAMD_CHECK(io_zip_has(&z, "meta.xml",
+                              "<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\""));
+        YAMD_CHECK(io_zip_has(&z, "meta.xml", "<meta:generator>YaMD</meta:generator>"));
+        YAMD_CHECK(io_zip_has(&z, "meta.xml", "<dc:title>Document</dc:title>"));
+    } else {
+        YAMD_CHECK(0);
+    }
+    YAMD_CHECK(io_zip_corrupt_rejected(bytes, bytes_len));
+
+    YAMD_CHECK_INT(yamd_export_odt(k_pkg_strict, strlen(k_pkg_strict), 1, &strict_bytes,
+                                   &strict_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(strict_bytes != NULL);
+    if (strict_bytes && io_zip_load(&z, strict_bytes, strict_len)) {
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "Hidden"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "text:style-name=\"Highlight\""));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "text:style-name=\"MathInline\""));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "javascript:"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:p text:style-name=\"Text_20_body\">==mark== and $x$ and bad</text:p>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:h text:style-name=\"Heading1\" text:outline-level=\"1\">Hi</text:h>"));
+    } else {
+        YAMD_CHECK(0);
+    }
+    free(strict_bytes);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_odt, sizeof out_odt, "%s/out.odt", docs);
+    snprintf(direct_odt, sizeof direct_odt, "%s/note.odt", docs);
+    snprintf(dlg_odt, sizeof dlg_odt, "%s/dlg.odt", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_note[] = "# Dialog Title\n\nBody *em*.\n";
+        YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(yamd_export_odt_file(k_pkg_doc, strlen(k_pkg_doc), 0, out_odt, err,
+                                        sizeof err),
+                   1);
+    disk = io_read_bytes(out_odt, &disk_len);
+    YAMD_CHECK(disk != NULL && disk_len > 1000);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "Main Title"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "Second Chapter"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(yamd_export_odt_file(k_pkg_doc, strlen(k_pkg_doc), 0, "", err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid path");
+    YAMD_CHECK_INT(yamd_export_odt_file(k_pkg_doc, strlen(k_pkg_doc), 0,
+                                        "/no_such_dir/x.odt", err, sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(bytes);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "OpenDocument (ODT)"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_ODT);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export ODT", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.odt");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export ODT", "dlg.odt"));
+    YAMD_CHECK_STR(app.message, "Exported dlg.odt");
+    disk = io_read_bytes(dlg_odt, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "<text:h text:style-name=\"Heading1\" text:outline-level=\"1\">Dialog Title</text:h>"));
+        YAMD_CHECK(io_zip_has(&z, "content.xml",
+                              "Body <text:span text:style-name=\"Emphasis\">em</text:span>.</text:p>"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_ODT);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_ODT);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.odt");
+    disk = io_read_bytes(direct_odt, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "content.xml", "Dialog Title"));
+        free(disk);
+    }
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+    free(bytes);
+}
+
+/* TC-028: ePub export (FR-IO-004). The Markdown document becomes an EPUB 3
+ * package with `mimetype` first, container.xml, content.opf, nav.xhtml,
+ * toc.ncx, style.css and chapter XHTML split at level-1 headings; covers
+ * inline formatting, links, images, footnotes, lists with start values,
+ * quotes/admonitions, code/math/diagram blocks, tables, thematic breaks,
+ * strict mode and atomic writing; the dialog and worker write .epub files. */
+static void case_export_epub(void) {
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_epub[1300], direct_epub[1300];
+    char dlg_epub[1300], err[256], *disk;
+    size_t disk_len = 0;
+    unsigned char *bytes = NULL, *strict_bytes = NULL;
+    size_t bytes_len = 0, strict_len = 0;
+    io_zip z;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+
+    YAMD_CHECK_INT(yamd_export_epub(NULL, 3, 0, &bytes, &bytes_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_epub("x", 1, 0, NULL, &bytes_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_epub("x", 1, 0, &bytes, NULL, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    YAMD_CHECK_INT(yamd_export_epub(k_pkg_doc, strlen(k_pkg_doc), 0, &bytes, &bytes_len, err,
+                                    sizeof err),
+                   1);
+    YAMD_CHECK(bytes != NULL && bytes_len > 1000);
+    if (bytes && io_zip_load(&z, bytes, bytes_len)) {
+        const io_zip_entry *mime;
+        YAMD_CHECK_INT(z.count, 8);
+        YAMD_CHECK_STR(z.entries[0].name, "mimetype");
+        YAMD_CHECK_INT(z.entries[0].method, 0);
+        YAMD_CHECK_INT(z.entries[0].flags, 0x0800);
+        mime = &z.entries[0];
+        YAMD_CHECK(mime->size == 20 && memcmp(mime->data, "application/epub+zip", 20) == 0);
+        YAMD_CHECK(io_zip_find(&z, "META-INF/container.xml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/content.opf") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/nav.xhtml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/toc.ncx") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/style.css") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/chapter1.xhtml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/chapter2.xhtml") != NULL);
+        YAMD_CHECK(io_zip_find(&z, "OEBPS/chapter3.xhtml") == NULL);
+
+        YAMD_CHECK(io_zip_has(&z, "META-INF/container.xml",
+                              "<rootfile full-path=\"OEBPS/content.opf\" "
+                              "media-type=\"application/oebps-package+xml\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" "
+                              "unique-identifier=\"pub-id\" xml:lang=\"en\">"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<dc:identifier id=\"pub-id\">urn:yamd:document</dc:identifier>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "<dc:title>Main Title</dc:title>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "<dc:language>en</dc:language>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<meta property=\"dcterms:modified\">2025-01-01T00:00:00Z</meta>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<item id=\"nav\" href=\"nav.xhtml\" "
+                              "media-type=\"application/xhtml+xml\" properties=\"nav\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<item id=\"ncx\" href=\"toc.ncx\" "
+                              "media-type=\"application/x-dtbncx+xml\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<item id=\"style\" href=\"style.css\" media-type=\"text/css\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<item id=\"chapter1\" href=\"chapter1.xhtml\" "
+                              "media-type=\"application/xhtml+xml\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<item id=\"chapter2\" href=\"chapter2.xhtml\" "
+                              "media-type=\"application/xhtml+xml\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf",
+                              "<spine toc=\"ncx\">\n<itemref idref=\"chapter1\"/>\n"
+                              "<itemref idref=\"chapter2\"/>\n</spine>"));
+
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+                              "xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"en\" lang=\"en\">"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<head><meta charset=\"utf-8\"/><title>Main Title</title>"
+                              "<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<h1 id=\"sec-1\">Main Title</h1>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<h2 id=\"sec-2\">Sub Heading</h2>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "Second Chapter"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "title: Ignored"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "id=\"toc\""));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "Text 50% &amp; #tag {a} with <em>em</em> <strong>bold</strong> "
+                              "<del>del</del> <mark>mark</mark> H<sub>2</sub>O and "
+                              "x<sup>2</sup>."));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "Code <code>a_b$c#d~e^f\\g</code> and "
+                              "<a href=\"https://example.com/a_b\">link</a> "
+                              "<img src=\"img/pic.png\" alt=\"alt\"/> "
+                              "<code class=\"math\">E=mc^2</code>."));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "Line one<br/>Line two."));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<sup><a id=\"fnref1\" href=\"#fn1\" epub:type=\"noteref\">[1]</a></sup>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "\xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2."));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<blockquote>\n<p>Quoted <em>text</em></p>\n</blockquote>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<aside class=\"admonition note\">\n<p><strong>Note:</strong></p>\n"
+                              "<p>Note body</p>\n</aside>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<ul>\n<li>item one</li>\n<li>item two</li>\n</ul>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<ol start=\"3\">\n<li>third</li>\n<li>fourth</li>\n</ol>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<li>[x] done</li>\n<li>[ ] todo</li>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<pre class=\"language-c\"><code>int x = 1; // % &amp; _\n"
+                              "  indented  here\n</code></pre>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<div class=\"math\">a^2 + b^2 = c^2</div>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<pre class=\"mermaid\">graph TD\nA --&gt; B\n</pre>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<table>\n<thead>\n<tr><th>Left</th><th style=\"text-align:center\">Center</th>"
+                              "<th style=\"text-align:right\">Right</th></tr>\n</thead>\n<tbody>\n"
+                              "<tr><td>A</td><td style=\"text-align:center\">B</td>"
+                              "<td style=\"text-align:right\">C</td></tr>\n</tbody>\n</table>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "<hr/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<pre class=\"html\">&lt;div&gt;raw &amp; html&lt;/div&gt;\n</pre>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "<p>Unsafe click and [Image: pic].</p>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "javascript:"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "vbscript:"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<section class=\"footnotes\">\n<aside id=\"fn1\" "
+                              "epub:type=\"footnote\"><p><a href=\"#fnref1\">[1]</a> "
+                              "Footnote body <em>here</em></p></aside>\n</section>"));
+        YAMD_CHECK_INT(io_zip_count(&z, "OEBPS/chapter1.xhtml", "<aside id=\"fn"), 1);
+
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter2.xhtml",
+                              "<title>Second Chapter</title>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter2.xhtml",
+                              "<h1 id=\"sec-3\">Second Chapter</h1>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter2.xhtml",
+                              "<p>Second body with <strong>bold</strong>.</p>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter2.xhtml", "footnotes"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter2.xhtml", "Main Title"));
+
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/nav.xhtml",
+                              "<nav epub:type=\"toc\" id=\"toc\">"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/nav.xhtml",
+                              "<li class=\"toc-level-1\"><a href=\"chapter1.xhtml#sec-1\">"
+                              "Main Title</a></li>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/nav.xhtml",
+                              "<li class=\"toc-level-2\"><a href=\"chapter1.xhtml#sec-2\">"
+                              "Sub Heading</a></li>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/nav.xhtml",
+                              "<li class=\"toc-level-1\"><a href=\"chapter2.xhtml#sec-3\">"
+                              "Second Chapter</a></li>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/toc.ncx",
+                              "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/toc.ncx",
+                              "<navPoint id=\"navPoint-1\" playOrder=\"1\"><navLabel>"
+                              "<text>Main Title</text></navLabel><content src=\"chapter1.xhtml#sec-1\"/>"
+                              "</navPoint>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/toc.ncx",
+                              "<navPoint id=\"navPoint-2\" playOrder=\"2\"><navLabel>"
+                              "<text>Sub Heading</text></navLabel><content src=\"chapter1.xhtml#sec-2\"/>"
+                              "</navPoint>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/toc.ncx",
+                              "<navPoint id=\"navPoint-3\" playOrder=\"3\"><navLabel>"
+                              "<text>Second Chapter</text></navLabel><content src=\"chapter2.xhtml#sec-3\"/>"
+                              "</navPoint>"));
+        YAMD_CHECK_INT(io_zip_count(&z, "OEBPS/toc.ncx", "<navPoint "), 3);
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/style.css", "blockquote, aside.admonition"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/style.css", ".footnotes"));
+    } else {
+        YAMD_CHECK(0);
+    }
+    YAMD_CHECK(io_zip_corrupt_rejected(bytes, bytes_len));
+
+    YAMD_CHECK_INT(yamd_export_epub(k_pkg_strict, strlen(k_pkg_strict), 1, &strict_bytes,
+                                    &strict_len, err, sizeof err),
+                   1);
+    YAMD_CHECK(strict_bytes != NULL);
+    if (strict_bytes && io_zip_load(&z, strict_bytes, strict_len)) {
+        YAMD_CHECK_INT(z.count, 7);
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "<dc:title>Hi</dc:title>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "<itemref idref=\"chapter1\"/>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "<itemref idref=\"chapter2\"/>") == 0);
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<title>Hi</title><link rel=\"stylesheet\""));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "<h1 id=\"sec-1\">Hi</h1>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<p>==mark== and $x$ and bad</p>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "Hidden"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "<mark>"));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "class=\"math\""));
+        YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "javascript:"));
+    } else {
+        YAMD_CHECK(0);
+    }
+    free(strict_bytes);
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_epub, sizeof out_epub, "%s/out.epub", docs);
+    snprintf(direct_epub, sizeof direct_epub, "%s/note.epub", docs);
+    snprintf(dlg_epub, sizeof dlg_epub, "%s/dlg.epub", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_note[] = "# Dialog Title\n\nBody *em*.\n";
+        YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(yamd_export_epub_file(k_pkg_doc, strlen(k_pkg_doc), 0, out_epub, err,
+                                         sizeof err),
+                   1);
+    disk = io_read_bytes(out_epub, &disk_len);
+    YAMD_CHECK(disk != NULL && disk_len > 1000);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "Main Title"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter2.xhtml", "Second Chapter"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(yamd_export_epub_file(k_pkg_doc, strlen(k_pkg_doc), 0, "", err, sizeof err),
+                   0);
+    YAMD_CHECK_STR(err, "invalid path");
+    YAMD_CHECK_INT(yamd_export_epub_file(k_pkg_doc, strlen(k_pkg_doc), 0,
+                                         "/no_such_dir/x.epub", err, sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        free(bytes);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "ePub"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_EPUB);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export ePub", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.epub");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export ePub", "dlg.epub"));
+    YAMD_CHECK_STR(app.message, "Exported dlg.epub");
+    disk = io_read_bytes(dlg_epub, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "<dc:title>Dialog Title</dc:title>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "<title>Dialog Title</title>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<h1 id=\"sec-1\">Dialog Title</h1>"));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml",
+                              "<p>Body <em>em</em>.</p>"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_EPUB);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_EPUB);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.epub");
+    disk = io_read_bytes(direct_epub, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_zip_load(&z, (const unsigned char *)disk, disk_len));
+        YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "Dialog Title"));
+        free(disk);
+    }
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+    free(bytes);
 }
 
 /* TC-IO-024: RTF export (FR-IO-004). The Markdown tree becomes an RTF 1.x
@@ -6543,7 +7674,7 @@ static const yamd_test_case k_cases[] = {
       case_html_escape },
     { "TC-IO-015", "File > Export 菜单命令：Export... 行、导出对话框、HTML 保存选择器、Esc 取消、覆盖确认、只读可导出、未命名默认 Untitled.html 与写入结果", 3,
       case_export_command },
-    { "TC-IO-016", "多格式导出对话框：格式列表与不可用格式禁用导出、HTML 选项（主题 CSS/大纲/内嵌图片/严格模式/多行 head 与 body 附加/按格式主题）、上次设置记忆与重启、按上次设置直接导出、取消不改设置、浅深主题选择", 3,
+    { "TC-IO-016", "多格式导出对话框：九种格式全部可用、HTML 选项（主题 CSS/大纲/内嵌图片/严格模式/多行 head 与 body 附加/按格式主题）、上次设置记忆与重启、按上次设置直接导出、取消不改设置、浅深主题选择", 3,
       case_export_dialog },
     { "TC-IO-013", "后台导出进度与取消：状态栏进度与 Cancel export、运行中拒绝再次导出、门控取消与状态栏取消不留残缺目标、失败异步报错", 3,
       case_export_background },
@@ -6574,7 +7705,13 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-024", "RTF 导出：字体/颜色表、Unicode 转义、段落/标题/行内格式/字段链接图片/脚注/列表/引用提示/代码与图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
       case_export_rtf },
     { "TC-IO-025", "MediaWiki 导出：维基标记与 HTML 转义、标题/行内格式/链接文件/公式/脚注/列表/引用提示/代码与图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
-      case_export_mediawiki }
+      case_export_mediawiki },
+    { "TC-IO-026", "DOCX 导出：OOXML 包结构、WordprocessingML 标题/行内格式/链接字段/图片字段/脚注/列表与编号/引用提示/代码公式图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
+      case_export_docx },
+    { "TC-IO-027", "ODT 导出：ODF 包结构、mimetype 首位、manifest/styles/meta、标题/行内格式/链接图片框/脚注/列表与起始样式/引用提示/预格式化代码公式图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
+      case_export_odt },
+    { "TC-IO-028", "ePub 导出：EPUB 3 包结构、mimetype 首位、container/OPF/nav/NCX/CSS、按一级标题分章 XHTML、行内格式/链接图片/脚注/列表/引用提示/代码公式图表/表格/分隔线/严格模式与对话框、选择器、后台写盘、记忆", 3,
+      case_export_epub }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

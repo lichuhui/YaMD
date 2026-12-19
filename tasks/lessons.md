@@ -1073,3 +1073,14 @@ ight]`。
 - **MediaWiki 结构**：HTML 转义 `& < >`；有序起始不为 1 用 `<ol start="N">`，其余列表用 `*`/`#` 前缀；wikitable 用 `{| class="wikitable"`、`|-`、`!`/`|` 与 `align="..."`。
 - **格式可用性改变测试断言数**：启用格式会减少不可用格式循环项，TC-IO-016 断言数随实际运行记录。
 - **Clang 抓未使用静态函数**：`rtf_put_int` 在 MSVC 不报但 Clang `-Wunused-function` 失败，删掉。
+
+
+## 第一百二十八轮：ZIP 写入、共享导出辅助与 DOCX/ODT/ePub 导出（TC-IO-016/018/026/027/028）
+
+- **容器格式先写 ZIP 核心**：`core/zip` 存储型写入器统一处理 UTF-8 标志、本地头/中央目录/EOCD、CRC32 和重复名拒绝；ODF/ePub 的 `mimetype` 必须首位无压缩。ODT 为绕过 Clang `-Woverlength-strings` 把 `styles.xml` 拆成 4 个常量后，必须先在内存拼接再作为单个条目写入，否则重复名被 ZIP 拒绝导致 `cannot create package`。
+- **AST 行内叶子与脚注定义形态**：`SUB`/`SUP` 是带 `literal` 的叶子，不是容器，导出时直接输出 literal；`FOOTNOTE_DEF` 的子节点是内联节点而非段落，DOCX/ODT/ePub 都直接对 def 调内联渲染（DOCX 加 `footnoteRef`，ODT `text:note-body`，ePub 章末 `aside`）。
+- **XML 输出的真正验收是良构**：`docx_pPr` 内部已输出闭合标签，调用方再补 `</w:pPr>` 会产生重复闭合；精确字符串断言未必覆盖，需解包后用 `zipfile.testzip()`、XML 解析器与 `unzip -t` 验证所有部件。
+- **ODT 预格式化空格**：首尾或连续多个空格用 `<text:s/>`/`<text:s text:c="N"/>`，单空格保留文本，既保真又可读；测试要包含连续空格与首行缩进。
+- **字符串断言不能代替良构检查**：ODT `styles.xml` 拆分常量重排时漏掉根结束标签 `</office:document-styles>`，所有字符串断言仍绿而 XML 解析失败；每次 XML 生成改动后都必须用 XML 解析器过一遍每个部件。
+- **格式全可用改写旧用例前提**：旧测试依赖 DOCX/ODT/ePub 不可用来测拒绝路径；全部启用后应改为越界格式验证校验分支，Front Matter 选择 DOCX 则改为验证对话框进入对应格式。
+- **变异绿先分辨测试松还是变异无效**：`docx_table_align` 断言只查对齐值存在未绑定单元格文本，变异交换 center/right 仍绿，改为把 `w:jc`、`<w:t>` 文字绑定后捕获；`docx_quote_border` 用 `q*100` 仍真，改成 `-q` 真正关闭边框/缩进。

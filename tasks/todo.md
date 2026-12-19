@@ -3280,3 +3280,24 @@ sanitizer + 两个 bench 任务）：
 - **MediaWiki 列表与表格**：有序起始不为 1 时输出 HTML `<ol start="N">`，其余用 `*`/`#` 前缀；表格输出 `{| class="wikitable"`、`|-`、`!`/`|` 单元格与 `align="..."`。
 - **格式可用性改变会改变对话框测试断言数**：启用新格式后不可用格式循环项减少，TC-IO-016 断言数随之变化，文档按实际运行结果记录。
 - **Clang 再次抓未使用静态函数**：`export_rtf.c` 的 `rtf_put_int` 在 MSVC 未报错但 Clang `-Wunused-function` 失败，删除。
+
+
+## 第一百二十八轮：ZIP 写入、共享导出辅助与 DOCX/ODT/ePub 导出（TC-IO-016/018/026/027/028）
+
+- [x] 1. 新增 `core/zip.h/.c`：存储型 ZIP 写入器（UTF-8、本地头/中央目录/EOCD、CRC32、重复名/空名/参数与上限校验）并加入构建。
+- [x] 2. 新增 `service/export_util.h/.c`：XML 转义、危险 URL 协议过滤与纯文本提取。
+- [x] 3. 新增 `service/export_docx.h/.c`：OOXML 9 部件、标题/行内格式/链接/图片字段/脚注/列表编号/表格/代码公式图表/分隔线/TOC/严格模式/原子写盘。
+- [x] 4. 新增 `service/export_odt.h/.c`：ODF 1.2 5 部件（mimetype 首位无压缩）、样式/自动列表/脚注/预格式化/表格/严格模式/原子写盘。
+- [x] 5. 新增 `service/export_epub.h/.c`：EPUB 3 包、按一级标题分章 XHTML、OPF/nav/NCX/CSS、行内/脚注/列表/表格/严格模式/原子写盘。
+- [x] 6. 接线：`io` 九种格式全部可用，`shell` 对话框说明与三格式选择器，`app` worker 包导出分支。
+- [x] 7. 测试：新增 TC-IO-026 181、TC-IO-027 136、TC-IO-028 134；调整 TC-IO-016 279、TC-IO-018 143；`mutate106.py` 125 条全捕获。
+- [x] 8. 验证：MSVC/Clang/ASan 全量 313 例 / 25496 断言 0 失败；外部 zipfile/XML/unzip 校验；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十八轮）
+
+- **容器格式先写 ZIP 核心**：`core/zip` 只做存储与结构，ODF/ePub 的 `mimetype` 必须首位且不压缩，DOCX 不要求；`yamd_zip_add` 拒绝重复名让 ODT `styles.xml` 分块常量必须在写入前合并为一个缓冲，测试立即暴露“cannot create package”。ZIP 校验辅助同时检查中央目录偏移/大小、每个本地头签名/方法/CRC/长度与数据 CRC，保证不是只看文件头。
+- **AST 行内叶子与脚注定义形态**：`SUB`/`SUP` 是带 `literal` 的叶子而非容器，三个导出器最初递归 children 导致上下标空白；`FOOTNOTE_DEF` 的子节点是内联节点集合而非段落，DOCX/ODT/ePub 改为直接对 def 调内联渲染（DOCX 单段 + `footnoteRef`，ODT `text:note-body` 单段，ePub 章末 `aside` 单段）。
+- **XML 生成后必须验证良构**：三个导出器都只拼接字符串，测试除精确片段外，还用 Python `zipfile`/XML 解析与 `unzip -t` 检查全部部件；发现 DOCX 早期 `docx_pPr` 已输出闭合标签导致重复 `</w:pPr>`，通过实际解包检查修正并加入对话断言。
+- **ODT 空格与样式**：预格式化块仅在首尾或连续多个空格时输出 `<text:s/>`/`<text:s text:c="N"/>`，单空格保留可读文本；`styles.xml` 静态字符串在 Clang 触发 `-Woverlength-strings`（>4095），拆成 4 个独立常量后先拼接再作为单条目写入 ZIP（`yamd_zip_add` 拒绝重复名）。拆块重排时漏掉了根元素结束标签 `</office:document-styles>`，精确字符串断言仍全绿，靠外部 XML 解析发现并补回。
+- **全部格式可用会改写旧测试前提**：TC-IO-016/018 原先依赖 DOCX/ODT/ePub 不可用来测试拒绝路径；启用后改为越界格式 `-1`/`FORMAT_COUNT` 验证拒绝，Front Matter 选择 DOCX 验证对话框进入 DOCX 模式。
+- **变异绿要分辨测试松还是变异无效**：`docx_table_align` 首轮绿因断言只查 `<w:jc center/right>` 各自存在而未绑定单元格文本，改为 `Center`/`Right` 绑定后捕获；`docx_quote_border` 首轮绿因变异 `q*100` 仍使 `q>0` 为真，改为 `-q` 真正关闭边框/缩进后捕获。
