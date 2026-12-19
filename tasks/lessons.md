@@ -1064,3 +1064,12 @@ ight]`。
 - **autonumber 起始/步长解析**：`autonumber <start> [step]` 用 `strtol` 解析可选整数，step 0 与越界忽略整行，`autonumber off` 优先匹配；测试覆盖 10/15、3/4 与非法 5/0。
 - **对话框测试输出文件名避开已存在文件**：服务测试先写 `out.tex` 后对话框保存同名文件会触发覆盖确认，导出不执行；改用独立 `dlg.tex`。
 - **Clang 比 MSVC 严格**：未使用的静态函数在 MSVC 不报错但 Clang `-Wunused-function` 失败，必须删掉死代码。
+
+
+## 第一百二十七轮：RTF 与 MediaWiki 导出（TC-IO-016/024/025）
+
+- **RTF 转义与 Unicode**：仅 `\ { }` 需要转义；UTF-8 解码后 BMP 输出 `\uN?`，超过 0x7FFF 转有符号 16 位，辅助平面转 UTF-16 代理对；测试覆盖中文/é/面才能捕获符号处理变异。
+- **RTF 格式组隔离**：段落/标题/列表项用 `{\pard...\par}` 组闭合，防止格式泄漏；表格 `\trowd\cellx` + 每格 `\pard\intbl` 对齐，固定列宽。
+- **MediaWiki 结构**：HTML 转义 `& < >`；有序起始不为 1 用 `<ol start="N">`，其余列表用 `*`/`#` 前缀；wikitable 用 `{| class="wikitable"`、`|-`、`!`/`|` 与 `align="..."`。
+- **格式可用性改变测试断言数**：启用格式会减少不可用格式循环项，TC-IO-016 断言数随实际运行记录。
+- **Clang 抓未使用静态函数**：`rtf_put_int` 在 MSVC 不报但 Clang `-Wunused-function` 失败，删掉。

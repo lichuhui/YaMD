@@ -3263,3 +3263,20 @@ sanitizer + 两个 bench 任务）：
 - **autonumber 参数解析**：`autonumber <start> [step]` 使用 `strtol` 解析两个可选整数，step 0 与越界忽略整行；`autonumber off` 优先匹配；测试覆盖 10/15、3/4 与非法 5/0。
 - **对话框测试输出文件名要避开已存在文件**：TC-IO-023 先用服务写 `out.tex` 再让对话框保存同名文件会触发覆盖确认，改为独立 `dlg.tex`；否则导出未执行且消息为空。
 - **Clang `-Werror` 抓未使用静态函数**：`latex_escape_cstr` 在 MSVC 不报但 Clang `-Wunused-function` 失败，删除未用辅助函数。
+
+
+## 第一百二十七轮：RTF 与 MediaWiki 导出（TC-IO-016/024/025）
+
+- [x] 1. 新增 `service/export_rtf.h/.c`：RTF 1.x 文档生成（字体/颜色表、Unicode 转义、行内与块级结构、字段链接图片、脚注、列表/表格/引用/提示、代码公式图表、TOC、严格模式、原子写盘）。
+- [x] 2. 新增 `service/export_mediawiki.h/.c`：MediaWiki 维基标记生成（HTML 转义、行内与块级标记、外链/图片/math/ref、列表、wikitable、代码/图表 `<pre>`、TOC、严格模式、原子写盘）。
+- [x] 3. `service/io`、`shell/shell`、`shell/app`：启用 RTF/MediaWiki 格式、对话框说明、`Export RTF`/`Export MediaWiki` 选择器、后台文本导出分支与记忆。
+- [x] 4. 测试：新增 TC-IO-024 83、TC-IO-025 76，TC-IO-016 299；`mutate105.py` 66 条全捕获。
+- [x] 5. 验证：MSVC/Clang/ASan 全量 310 例 / 25068 断言 0 失败；更新 README、m6-progress、todo、lessons、记忆并提交。
+
+### 回顾（第一百二十七轮）
+
+- **RTF 文本转义与 Unicode**：只有 `\ { }` 需要反斜杠转义；UTF-8 解码后 BMP 输出 `\uN?`，超过 0x7FFF 转有符号 16 位（如 U+9762 → -26782），辅助平面转 UTF-16 代理对；测试同时覆盖中文、é、面，才能杀死符号处理变异。
+- **RTF 结构用组隔离格式**：段落/标题/列表项用 `{\pard...\par}` 组闭合，避免 `\b`/`\fs` 泄漏到后续段落；表格按 RTF 行语法输出 `\trowd\cellx...` 与每格 `\pard\intbl\align`，固定 3000 twips 列宽。
+- **MediaWiki 列表与表格**：有序起始不为 1 时输出 HTML `<ol start="N">`，其余用 `*`/`#` 前缀；表格输出 `{| class="wikitable"`、`|-`、`!`/`|` 单元格与 `align="..."`。
+- **格式可用性改变会改变对话框测试断言数**：启用新格式后不可用格式循环项减少，TC-IO-016 断言数随之变化，文档按实际运行结果记录。
+- **Clang 再次抓未使用静态函数**：`export_rtf.c` 的 `rtf_put_int` 在 MSVC 未报错但 Clang `-Wunused-function` 失败，删除。

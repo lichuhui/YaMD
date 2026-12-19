@@ -1731,3 +1731,37 @@
 - **LaTeX 导出**：不调用 LaTeX 编译验证；图片仅输出 `\includegraphics` 路径不内嵌文件；代码块无语言高亮（统一 `verbatim`）；公式原样输出 TeX，图表输出源码 `verbatim` 而非转换为 TikZ；不生成标题/作者元数据；脚注每次引用重复内联；原始 HTML 仅注释保留；表格无列宽/跨行单元格；嵌套列表超过 4 层不设置起始计数。
 - **其余 M9**：DOCX/ODT/RTF/ePub/MediaWiki 仍不可用；导入、外部命令、FR-IO-010、性能门禁未做。
 - **既有**：PDF 切片硬切、Symbol 子集与参考度量、图片无 WebP/AVIF、HTML SVG 无嵌字体/MathML、M10/M8 待办未变；`autonumber` 已支持起始/步长，但仍不给 Note 等元素编号。
+
+
+## 第一百二十七轮：RTF 与 MediaWiki 导出（TC-IO-016/024/025）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/export_rtf.h/.c`（新增） | `yamd_export_rtf`/`_file`：解析 Markdown 后输出 RTF 1.x 文档（`ansicpg1252`、字体表 Helvetica/Courier New、颜色表黑/黄/灰、`\uN?` Unicode 转义含 >0x7FFF 有符号值与 UTF-16 代理对）；段落/标题（`fs40..22` 与 `\b`）、行内强调/粗体/删除/高亮/上下标/等宽代码/链接 HYPERLINK 字段/图片 INCLUDEPICTURE 字段/脚注、列表（`\li`/`\fi-180`、`\bullet\tab` 与递增编号）、引用/提示框缩进、代码/公式/图表/HTML 预格式化块、`\trowd\cellx` 等宽表格与列对齐/表头加粗、分隔线、TOC 字段、严格模式跳过 Front Matter 并关闭 Typora 扩展；`_file` 走临时文件+原子替换。 |
+| `service/export_mediawiki.h/.c`（新增） | `yamd_export_mediawiki`/`_file`：解析后输出 MediaWiki 维基标记（HTML 转义 `& < >`、`=..=` 标题、`''`/`'''`/`<s>`/`<mark>`/`<sub>`/`<sup>`/`<code>`/`<br />`、`<math>`、`[url text]` 外链、`[[File:url|alt]]` 图片、`<ref>` 脚注、`*`/`#` 列表与 `<ol start>`、`<blockquote>` 引用/提示、`<pre class="language-…">` 代码、`<pre class="mermaid">` 图表、`<math display="block">` 公式、`<pre>` HTML 块、`{| class="wikitable" ... |}` 表格（对齐与表头 `!`）、`----` 分隔线、`__TOC__`、严格模式与原子写盘。 |
+| `service/io.c/.h` | 格式表 `rtf` 与 `mediawiki` 标为可用（`available=1`）；注释更新为 HTML/PDF/Image/RTF/LaTeX/MediaWiki 已实现，DOCX/ODT/ePub 仍不可用。 |
+| `shell/shell.c`、`shell/app.c` | 导出对话框为 RTF/MediaWiki 显示说明；保存选择器 `Export RTF`/`*.rtf`/`RTF` 与 `Export MediaWiki`/`*.mediawiki`/`MediaWiki`；后台 worker 新增 RTF/MediaWiki 分支（导出、取消/门控、原子写盘、成功/失败消息、记忆格式）。 |
+| `tests/suite_io.c` | 新增 TC-IO-024（**83 断言**）：RTF 文档壳/字体色表、转义、Unicode（中文/é/面）、全部行内与块级结构、表格、严格模式、非法参数/文件路径、对话框选择/选择器/导出/记忆/按上次设置直写。新增 TC-IO-025（**76 断言**）：MediaWiki 转义与全部行内/块级标记、列表、表格、严格模式、非法参数/文件路径、对话框与后台写盘。TC-IO-016 格式可用性断言加入 RTF 与 MediaWiki（当前 **299 断言**，因不可用格式循环项减少）。 |
+| `tools/mutate/mutate105.py`（新增） | **66 条变异**：RTF 文档壳/转义/Unicode/行内格式/标题/分隔线/预格式化尾部换行/表格/列表/引用/提示/TOC/严格模式/结尾 31；MediaWiki 转义/行内/标题/分隔线/代码/公式/图表/表格/列表/引用/提示/TOC/严格模式 28；格式可用性、选择器与 worker 接线 7。全部由 TC-IO-016/024/025 捕获。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-024（新增） | 83 | RTF 文档生成与对话框/选择器/后台写盘/记忆。 |
+| TC-IO-025（新增） | 76 | MediaWiki 维基标记与对话框/选择器/后台写盘/记忆。 |
+| TC-IO-016（扩展） | 299 | RTF/MediaWiki 格式可用性。 |
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **310 例 / 25068 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `-Werror` 测试目标全量与 ASan 全量 **310 例 / 25068 断言** 0 失败、无消毒器报告。
+- `tools/mutate/mutate105.py` **66/66 条断言捕获**（0 green）。
+
+### 已知限制
+
+- **RTF 导出**：图片仅输出 `INCLUDEPICTURE` 字段引用路径不内嵌二进制；代码/图表统一等宽文本，无语法高亮/图表转换；公式以等宽 TeX 源码输出；HTML 块以等宽文本保留；表格等宽固定 3000 twips/列，无合并单元格/列宽自适应；不生成页面设置/页眉页脚/元数据；不调用 Word/LibreOffice 验证显示效果。
+- **MediaWiki 导出**：依赖 MediaWiki 的 `<math>`/`<ref>`/`<pre class="mermaid">` 等扩展与皮肤；图片仅引用路径无上传；原始 HTML 仅以 `<pre>` 转义保留；代码块仅 `class="language-…"` 不保证高亮；表格无合并单元格/列宽；无模板/分类/命名空间处理。
+- **其余 M9**：DOCX/ODT/ePub 仍不可用；导入、外部命令、FR-IO-010、性能门禁未做；既有 PDF/图片/HTML SVG/M10/M8 待办未变。

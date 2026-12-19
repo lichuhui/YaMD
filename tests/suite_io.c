@@ -13,6 +13,8 @@
 #include "font_fixture.h"
 #include "png_fixture.h"
 #include "service/export_latex.h"
+#include "service/export_mediawiki.h"
+#include "service/export_rtf.h"
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_export.h"
@@ -1686,7 +1688,8 @@ static void case_export_dialog(void) {
             YAMD_CHECK_INT(yamd_export_format_from_name(yamd_export_format_name(i)), i);
             YAMD_CHECK_INT(yamd_export_format_available(i),
                            (i == YAMD_EXPORT_HTML || i == YAMD_EXPORT_PDF ||
-                            i == YAMD_EXPORT_IMAGE || i == YAMD_EXPORT_LATEX)
+                            i == YAMD_EXPORT_IMAGE || i == YAMD_EXPORT_LATEX ||
+                            i == YAMD_EXPORT_RTF || i == YAMD_EXPORT_MEDIAWIKI)
                                ? 1
                                : 0);
         }
@@ -6111,6 +6114,428 @@ static void case_export_latex(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IO-024: RTF export (FR-IO-004). The Markdown tree becomes an RTF 1.x
+ * document with a font/colour table, Unicode \u escapes, paragraphs,
+ * headings, inline formatting, fields for links/images, footnotes, lists,
+ * quotes/admonitions, preformatted code/math/diagram/HTML blocks, tables,
+ * thematic breaks, TOC, strict mode and atomic file writing; the Export
+ * dialog and worker write a .rtf file and remember the format. */
+static void case_export_rtf(void) {
+    static const char *const k_doc =
+        "---\n"
+        "title: Ignored\n"
+        "---\n"
+        "\n"
+        "[TOC]\n"
+        "\n"
+        "# Main Title\n"
+        "\n"
+        "Text 50% & #tag {a} with *em* **bold** ~~del~~ ==mark== H~2~O and x^2^.\n"
+        "Code `a_b$c#d~e^f\\g` and [link](https://example.com/a_b) ![alt](img/pic.png) "
+        "$E=mc^2$.\n"
+        "Line one\\\nLine two.[^n]\n"
+        "\n"
+        "Unicode \xe4\xb8\xad\xe6\x96\x87 caf\xc3\xa9 \xe9\x9d\xa2.\n"
+        "\n"
+        "## Sub Heading\n"
+        "\n"
+        "> Quoted *text*\n"
+        "\n"
+        "> [!NOTE]\n"
+        "> Note body\n"
+        "\n"
+        "- item one\n"
+        "- item two\n"
+        "\n"
+        "3. third\n"
+        "4. fourth\n"
+        "\n"
+        "```c\n"
+        "int x = 1; // % & _\n"
+        "```\n"
+        "\n"
+        "$$\n"
+        "a^2 + b^2 = c^2\n"
+        "$$\n"
+        "\n"
+        "```mermaid\n"
+        "graph TD\n"
+        "A --> B\n"
+        "```\n"
+        "\n"
+        "| Left | Center | Right |\n"
+        "| :--- | :---: | ---: |\n"
+        "| A | B | C |\n"
+        "\n"
+        "---\n"
+        "\n"
+        "<div>raw & html</div>\n"
+        "\n"
+        "[^n]: Footnote body *here*\n";
+    static const char *const k_strict =
+        "---\ntitle: Hidden\n---\n\n# Hi\n\n==mark== and $x$\n";
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_rtf[1300], direct_rtf[1300];
+    char dlg_rtf[1300], err[256], *out = NULL, *strict_out = NULL;
+    size_t out_len = 0, strict_len = 0;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    char *disk;
+    size_t disk_len = 0;
+
+    YAMD_CHECK_INT(yamd_export_rtf(NULL, 3, 0, &out, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_rtf("x", 1, 0, NULL, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_rtf("x", 1, 0, &out, NULL, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    YAMD_CHECK_INT(yamd_export_rtf(k_doc, strlen(k_doc), 0, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK(io_has(out, "{\\rtf1\\ansi\\ansicpg1252\\deff0\n"));
+        YAMD_CHECK(io_has(out, "{\\fonttbl{\\f0\\fswiss Helvetica;}{\\f1\\fmodern Courier New;}}\n"));
+        YAMD_CHECK(io_has(out, "{\\colortbl;\\red0\\green0\\blue0;\\red255\\green255\\blue0;"
+                              "\\red128\\green128\\blue128;}\n"));
+        YAMD_CHECK(io_has(out, "\\viewkind4\\uc1\\pard\\f0\\fs22\n"));
+        YAMD_CHECK(io_has(out, "{\\field{\\*\\fldinst{TOC \\\\o \"1-3\"}}"));
+        YAMD_CHECK(io_has(out, "Table of Contents"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs40\\b Main Title\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs32\\b Sub Heading\\par}"));
+        YAMD_CHECK(io_has(out, "Text 50% & #tag \\{a\\} with {\\i em} {\\b bold} {\\strike del} "
+                              "{\\highlight2 mark} H{\\sub 2}O and x{\\super 2}."));
+        YAMD_CHECK(io_has(out, "{\\f1 a_b$c#d~e^f\\\\g}"));
+        YAMD_CHECK(io_has(out, "{\\field{\\*\\fldinst{HYPERLINK \"https://example.com/a_b\"}}"
+                              "{\\fldrslt link}}"));
+        YAMD_CHECK(io_has(out, "{\\field{\\*\\fldinst{INCLUDEPICTURE \"img/pic.png\"}}"
+                              "{\\fldrslt alt}}"));
+        YAMD_CHECK(io_has(out, "{\\f1 E=mc^2}"));
+        YAMD_CHECK(io_has(out, "Line one\\line Line two.{\\footnote Footnote body {\\i here}}"));
+        YAMD_CHECK(io_has(out, "\\u20013?\\u25991? caf\\u233? \\u-26782?."));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22\\li720 Quoted {\\i text}\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22\\li720 {\\b Note:}\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22\\li720 Note body\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22\\li360\\fi-180 \\bullet\\tab item one\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22\\li360\\fi-180 3.\\tab third\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22\\li360\\fi-180 4.\\tab fourth\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f1\\fs20 int x = 1; // % & _\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f1\\fs22 a^2 + b^2 = c^2\\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f1\\fs20 graph TD\\line A --> B\\par}"));
+        YAMD_CHECK(io_has(out, "\\trowd\\cellx3000\\cellx6000\\cellx9000\n"));
+        YAMD_CHECK(io_has(out, "\\pard\\intbl\\ql {\\b Left}\\cell \\pard\\intbl\\qc "
+                              "{\\b Center}\\cell \\pard\\intbl\\qr {\\b Right}\\cell \\row"));
+        YAMD_CHECK(io_has(out, "\\pard\\intbl\\ql A\\cell \\pard\\intbl\\qc B\\cell "
+                              "\\pard\\intbl\\qr C\\cell \\row"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f0\\fs22 \\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\brdrb\\brdrs\\brdrw10 \\par}"));
+        YAMD_CHECK(io_has(out, "{\\pard\\f1\\fs20 <div>raw & html</div>\\par}"));
+        YAMD_CHECK_FALSE(io_has(out, "title: Ignored"));
+        YAMD_CHECK(out_len > 300);
+        YAMD_CHECK_INT(out[out_len - 2], '}');
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_export_rtf(k_strict, strlen(k_strict), 1, &strict_out, &strict_len, err,
+                                   sizeof err),
+                   1);
+    YAMD_CHECK(strict_out != NULL);
+    if (strict_out) {
+        YAMD_CHECK_FALSE(io_has(strict_out, "Hidden"));
+        YAMD_CHECK_FALSE(io_has(strict_out, "\\highlight2"));
+        YAMD_CHECK(io_has(strict_out, "==mark== and $x$"));
+        free(strict_out);
+        strict_out = NULL;
+    }
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_rtf, sizeof out_rtf, "%s/out.rtf", docs);
+    snprintf(direct_rtf, sizeof direct_rtf, "%s/note.rtf", docs);
+    snprintf(dlg_rtf, sizeof dlg_rtf, "%s/dlg.rtf", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_note[] = "# Dialog Title\n\nBody *em*.\n";
+        YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(yamd_export_rtf_file(k_doc, strlen(k_doc), 0, out_rtf, err, sizeof err), 1);
+    disk = io_read_bytes(out_rtf, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(disk_len > 200);
+        YAMD_CHECK(io_has(disk, "{\\rtf1\\ansi"));
+        YAMD_CHECK(io_has(disk, "Main Title"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(yamd_export_rtf_file(k_doc, strlen(k_doc), 0, "", err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid path");
+    YAMD_CHECK_INT(yamd_export_rtf_file(k_doc, strlen(k_doc), 0, "/no_such_dir/x.rtf", err,
+                                        sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "RTF"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_RTF);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export RTF", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.rtf");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export RTF", "dlg.rtf"));
+    YAMD_CHECK_STR(app.message, "Exported dlg.rtf");
+    disk = io_read_bytes(dlg_rtf, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_has(disk, "{\\rtf1\\ansi"));
+        YAMD_CHECK(io_has(disk, "{\\pard\\f0\\fs40\\b Dialog Title\\par}"));
+        YAMD_CHECK(io_has(disk, "Body {\\i em}."));
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_RTF);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_RTF);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.rtf");
+    disk = io_read_bytes(direct_rtf, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_has(disk, "Dialog Title"));
+        free(disk);
+    }
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-IO-025: MediaWiki export (FR-IO-004). The Markdown tree becomes wiki
+ * markup with HTML-escaped text, headings, inline formats, links/files/math,
+ * footnotes, lists, quotes/admonitions, preformatted code/mermaid/HTML,
+ * tables, thematic breaks, TOC, strict mode and atomic file writing; the
+ * Export dialog and worker write a .mediawiki file and remember the format. */
+static void case_export_mediawiki(void) {
+    static const char *const k_doc =
+        "---\n"
+        "title: Ignored\n"
+        "---\n"
+        "\n"
+        "[TOC]\n"
+        "\n"
+        "# Main Title\n"
+        "\n"
+        "Text 50% & #tag {a} with *em* **bold** ~~del~~ ==mark== H~2~O and x^2^.\n"
+        "Code `a_b$c#d~e^f\\g` and [link](https://example.com/a_b) ![alt](img/pic.png) "
+        "$E=mc^2$.\n"
+        "Line one\\\nLine two.[^n]\n"
+        "\n"
+        "HTML inline <span>x</span>.\n"
+        "\n"
+        "## Sub Heading\n"
+        "\n"
+        "> Quoted *text*\n"
+        "\n"
+        "> [!NOTE]\n"
+        "> Note body\n"
+        "\n"
+        "- item one\n"
+        "- item two\n"
+        "\n"
+        "3. third\n"
+        "4. fourth\n"
+        "\n"
+        "```c\n"
+        "int x = 1; // % & _\n"
+        "```\n"
+        "\n"
+        "$$\n"
+        "a^2 + b^2 = c^2\n"
+        "$$\n"
+        "\n"
+        "```mermaid\n"
+        "graph TD\n"
+        "A --> B\n"
+        "```\n"
+        "\n"
+        "| Left | Center | Right |\n"
+        "| :--- | :---: | ---: |\n"
+        "| A | B | C |\n"
+        "\n"
+        "---\n"
+        "\n"
+        "<div>raw & html</div>\n"
+        "\n"
+        "[^n]: Footnote body *here*\n";
+    static const char *const k_strict =
+        "---\ntitle: Hidden\n---\n\n# Hi\n\n==mark== and $x$\n";
+    char dir[1024], docs[1100], note[1200], cfg[1100], out_mw[1300], direct_mw[1300];
+    char dlg_mw[1300], err[256], *out = NULL, *strict_out = NULL;
+    size_t out_len = 0, strict_len = 0;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    char *disk;
+    size_t disk_len = 0;
+
+    YAMD_CHECK_INT(yamd_export_mediawiki(NULL, 3, 0, &out, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid markdown");
+    YAMD_CHECK_INT(yamd_export_mediawiki("x", 1, 0, NULL, &out_len, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+    YAMD_CHECK_INT(yamd_export_mediawiki("x", 1, 0, &out, NULL, err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid output");
+
+    YAMD_CHECK_INT(yamd_export_mediawiki(k_doc, strlen(k_doc), 0, &out, &out_len, err,
+                                         sizeof err),
+                   1);
+    YAMD_CHECK(out != NULL);
+    if (out) {
+        YAMD_CHECK_FALSE(io_has(out, "title: Ignored"));
+        YAMD_CHECK(io_has(out, "__TOC__\n\n"));
+        YAMD_CHECK(io_has(out, "= Main Title =\n\n"));
+        YAMD_CHECK(io_has(out, "== Sub Heading ==\n\n"));
+        YAMD_CHECK(io_has(out, "Text 50% &amp; #tag {a} with ''em'' '''bold''' <s>del</s> "
+                              "<mark>mark</mark> H<sub>2</sub>O and x<sup>2</sup>."));
+        YAMD_CHECK(io_has(out, "Code <code>a_b$c#d~e^f\\g</code>"));
+        YAMD_CHECK(io_has(out, "[https://example.com/a_b link]"));
+        YAMD_CHECK(io_has(out, "[[File:img/pic.png|alt]]"));
+        YAMD_CHECK(io_has(out, "<math>E=mc^2</math>"));
+        YAMD_CHECK(io_has(out, "Line one<br />\nLine two.<ref>Footnote body ''here''</ref>"));
+        YAMD_CHECK(io_has(out, "HTML inline &lt;span&gt;x&lt;/span&gt;."));
+        YAMD_CHECK(io_has(out, "<blockquote>\nQuoted ''text''\n\n</blockquote>"));
+        YAMD_CHECK(io_has(out, "<blockquote>\n'''Note:'''\nNote body\n\n</blockquote>"));
+        YAMD_CHECK(io_has(out, "* item one\n* item two\n\n"));
+        YAMD_CHECK(io_has(out, "<ol start=\"3\">\n<li>third</li>\n<li>fourth</li>\n</ol>\n\n"));
+        YAMD_CHECK(io_has(out, "<pre class=\"language-c\">int x = 1; // % &amp; _"));
+        YAMD_CHECK(io_has(out, "<math display=\"block\">a^2 + b^2 = c^2"));
+        YAMD_CHECK(io_has(out, "</math>\n\n"));
+        YAMD_CHECK(io_has(out, "<pre class=\"mermaid\">graph TD\nA --&gt; B"));
+        YAMD_CHECK(io_has(out, "{| class=\"wikitable\"\n|-\n"));
+        YAMD_CHECK(io_has(out, "! align=\"left\" | Left\n! align=\"center\" | Center\n"
+                              "! align=\"right\" | Right\n"));
+        YAMD_CHECK(io_has(out, "| align=\"left\" | A\n| align=\"center\" | B\n"
+                              "| align=\"right\" | C\n|}\n\n"));
+        YAMD_CHECK(io_has(out, "----\n\n"));
+        YAMD_CHECK(io_has(out, "<pre>&lt;div&gt;raw &amp; html&lt;/div&gt;"));
+        YAMD_CHECK_INT(io_count_substr(out, "Footnote body"), 1);
+        YAMD_CHECK_INT(io_count_substr(out, "<ref>"), 1);
+        free(out);
+        out = NULL;
+    }
+    YAMD_CHECK_INT(yamd_export_mediawiki(k_strict, strlen(k_strict), 1, &strict_out, &strict_len,
+                                         err, sizeof err),
+                   1);
+    YAMD_CHECK(strict_out != NULL);
+    if (strict_out) {
+        YAMD_CHECK_FALSE(io_has(strict_out, "Hidden"));
+        YAMD_CHECK_FALSE(io_has(strict_out, "<mark>"));
+        YAMD_CHECK_FALSE(io_has(strict_out, "<math>"));
+        YAMD_CHECK(io_has(strict_out, "==mark== and $x$"));
+        free(strict_out);
+        strict_out = NULL;
+    }
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(docs, sizeof docs, "%s/docs", dir);
+    snprintf(note, sizeof note, "%s/note.md", docs);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(out_mw, sizeof out_mw, "%s/out.mediawiki", docs);
+    snprintf(direct_mw, sizeof direct_mw, "%s/note.mediawiki", docs);
+    snprintf(dlg_mw, sizeof dlg_mw, "%s/dlg.mediawiki", docs);
+    YAMD_CHECK_INT(io_mkdir_one(docs), 0);
+    {
+        static const char k_note[] = "# Dialog Title\n\nBody *em*.\n";
+        YAMD_CHECK_INT(io_write_bytes(note, k_note, strlen(k_note)), 1);
+    }
+    YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+    YAMD_CHECK_INT(yamd_export_mediawiki_file(k_doc, strlen(k_doc), 0, out_mw, err, sizeof err),
+                   1);
+    disk = io_read_bytes(out_mw, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(disk_len > 200);
+        YAMD_CHECK(io_has(disk, "= Main Title ="));
+        YAMD_CHECK(io_has(disk, "[[File:img/pic.png|alt]]"));
+        free(disk);
+    }
+    YAMD_CHECK_INT(yamd_export_mediawiki_file(k_doc, strlen(k_doc), 0, "", err, sizeof err), 0);
+    YAMD_CHECK_STR(err, "invalid path");
+    YAMD_CHECK_INT(yamd_export_mediawiki_file(k_doc, strlen(k_doc), 0, "/no_such_dir/x.mediawiki",
+                                              err, sizeof err),
+                   0);
+    YAMD_CHECK(err[0] != '\0');
+
+    ui = yamd_ui_create(1000, 860, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "MediaWiki"));
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_MEDIAWIKI);
+    YAMD_CHECK(io_export_click(&app, ui, "Export"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.export_picker_open);
+    YAMD_CHECK(io_picker_rect(ui, "export-picker", "Export MediaWiki", "name", 0).w > 0.0f);
+    YAMD_CHECK_STR(app.shell.export_picker_name, "note.mediawiki");
+    YAMD_CHECK(io_picker_save_title(&app, ui, "Export MediaWiki", "dlg.mediawiki"));
+    YAMD_CHECK_STR(app.message, "Exported dlg.mediawiki");
+    disk = io_read_bytes(dlg_mw, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_has(disk, "= Dialog Title ="));
+        YAMD_CHECK(io_has(disk, "Body ''em''."));
+        free(disk);
+    }
+    YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_MEDIAWIKI);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_opts.format, YAMD_EXPORT_MEDIAWIKI);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
+    io_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.export_picker_open);
+    yamd_app_flush_export(&app);
+    io_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.message, "Exported note.mediawiki");
+    disk = io_read_bytes(direct_mw, &disk_len);
+    YAMD_CHECK(disk != NULL);
+    if (disk) {
+        YAMD_CHECK(io_has(disk, "Dialog Title"));
+        free(disk);
+    }
+    app.doc.modified = 0;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -6145,7 +6570,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-022", "HTML 导出公式与图表：内联 SVG（公式文本/分式线、流程图节点与箭头、时序图生命线与消息）、精确主题色与字体栈、边标签与自消息、非法公式回退源码、标签转义", 1,
       case_html_visual_svg },
     { "TC-IO-023", "LaTeX 导出：标题/段落/转义/强调/代码/链接图片/公式/脚注/引用/提示/列表/代码块/图表/表格/分隔线/HTML 注释/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
-      case_export_latex }
+      case_export_latex },
+    { "TC-IO-024", "RTF 导出：字体/颜色表、Unicode 转义、段落/标题/行内格式/字段链接图片/脚注/列表/引用提示/代码与图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
+      case_export_rtf },
+    { "TC-IO-025", "MediaWiki 导出：维基标记与 HTML 转义、标题/行内格式/链接文件/公式/脚注/列表/引用提示/代码与图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
+      case_export_mediawiki }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

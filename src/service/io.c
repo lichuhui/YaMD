@@ -24,10 +24,10 @@ static const io_format_info k_io_formats[YAMD_EXPORT_FORMAT_COUNT] = {
     {"image", "Image", "png", 1},
     {"docx", "Word (DOCX)", "docx", 0},
     {"odt", "OpenDocument (ODT)", "odt", 0},
-    {"rtf", "RTF", "rtf", 0},
+    {"rtf", "RTF", "rtf", 1},
     {"epub", "ePub", "epub", 0},
     {"latex", "LaTeX", "tex", 1},
-    {"mediawiki", "MediaWiki", "mediawiki", 0},
+    {"mediawiki", "MediaWiki", "mediawiki", 1},
 };
 
 static int io_format_valid(int format) {

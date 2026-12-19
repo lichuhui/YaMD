@@ -11,9 +11,9 @@
 #include "service/image_export.h"
 
 /* Export formats offered by the Export dialog (FR-IO-001..005, docs/03
- * §3.9.11). HTML, PDF, Image and LaTeX export are implemented; the other
- * formats are listed by the dialog as not available yet and report the same
- * when asked to export. */
+ * §3.9.11). HTML, PDF, Image, RTF, LaTeX and MediaWiki export are
+ * implemented; DOCX/ODT/ePub are listed by the dialog as not available yet
+ * and report the same when asked to export. */
 typedef enum yamd_export_format {
     YAMD_EXPORT_HTML = 0,
     YAMD_EXPORT_PDF,
@@ -82,7 +82,8 @@ const char *yamd_export_format_label(int format);
 const char *yamd_export_format_extension(int format);
 /* The format for a stored name, or -1 when it is not recognized. */
 int yamd_export_format_from_name(const char *name);
-/* 1 when this build can export the format (HTML, PDF, Image and LaTeX). */
+/* 1 when this build can export the format (HTML, PDF, Image, RTF, LaTeX,
+ * MediaWiki). */
 int yamd_export_format_available(int format);
 
 struct yamd_theme;

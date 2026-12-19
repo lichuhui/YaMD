@@ -6,6 +6,8 @@
 #include "core/utf8.h"
 #include "core/version.h"
 #include "service/export_latex.h"
+#include "service/export_mediawiki.h"
+#include "service/export_rtf.h"
 #include "service/file.h"
 #include "service/image.h"
 #include "service/image_export.h"
@@ -2588,6 +2590,54 @@ static void app_export_work(void *user) {
             return;
         }
         free(tex);
+        job->ok = 1;
+        app_export_progress_set(job, 100);
+        return;
+    }
+    if (job->opts.format == YAMD_EXPORT_RTF || job->opts.format == YAMD_EXPORT_MEDIAWIKI) {
+        char *text = NULL;
+        size_t text_len = 0;
+        int ok;
+        app_export_progress_set(job, 20);
+        if (job->opts.format == YAMD_EXPORT_RTF)
+            ok = yamd_export_rtf(job->text ? job->text : "", job->text_len,
+                                 job->opts.strict ? 1 : 0, &text, &text_len, err, sizeof err);
+        else
+            ok = yamd_export_mediawiki(job->text ? job->text : "", job->text_len,
+                                       job->opts.strict ? 1 : 0, &text, &text_len, err,
+                                       sizeof err);
+        if (!ok) {
+            free(text);
+            if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 60);
+        if (app_export_cancel_check(job) || (job->gate && job->gate(job->gate_user))) {
+            free(text);
+            job->cancelled = 1;
+            app_export_progress_set(job, 100);
+            return;
+        }
+        app_export_progress_set(job, 70);
+        if (!yamd_export_write_file(text, text_len, job->path, app_export_cancel_check, job, err,
+                                    sizeof err)) {
+            free(text);
+            if (app_export_cancel_check(job)) {
+                job->cancelled = 1;
+            } else {
+                job->ok = 0;
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            }
+            app_export_progress_set(job, 100);
+            return;
+        }
+        free(text);
         job->ok = 1;
         app_export_progress_set(job, 100);
         return;

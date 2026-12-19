@@ -2856,6 +2856,14 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_muted(ctx,
                   "LaTeX export writes a standalone .tex document with headings, lists, tables, "
                   "code blocks, math, links, images and footnotes.");
+    } else if (format == YAMD_EXPORT_RTF) {
+        cui_muted(ctx,
+                  "RTF export writes a formatted document with headings, lists, tables, code "
+                  "blocks, links, images, math and footnotes.");
+    } else if (format == YAMD_EXPORT_MEDIAWIKI) {
+        cui_muted(ctx,
+                  "MediaWiki export writes wiki markup with headings, lists, tables, code blocks, "
+                  "links, images, math and footnotes.");
     } else {
         char note[160];
         snprintf(note, sizeof note,
@@ -4551,6 +4559,14 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
             ptitle = "Export LaTeX";
             pfilter = "*.tex";
             plabel = "LaTeX";
+        } else if (shell->export_work.format == YAMD_EXPORT_RTF) {
+            ptitle = "Export RTF";
+            pfilter = "*.rtf";
+            plabel = "RTF";
+        } else if (shell->export_work.format == YAMD_EXPORT_MEDIAWIKI) {
+            ptitle = "Export MediaWiki";
+            pfilter = "*.mediawiki";
+            plabel = "MediaWiki";
         }
         if (cui_file_picker(ctx, "export-picker", &shell->export_picker_open, picked,
                             sizeof picked, .title = ptitle, .save = true,
