@@ -57,6 +57,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->export_dir[0] = '\0';
     settings->export_command[0] = '\0';
     settings->export_command_confirmed = 0;
+    yamd_export_menu_init(&settings->export_menu);
 }
 
 int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap) {
@@ -919,6 +920,23 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.export_command_confirmed = value;
+        } else if (strcmp(key, "export_menu_order") == 0) {
+            char raw[512];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len)
+                yamd_export_menu_set_order(&parsed.export_menu, raw);
+        } else if (strncmp(key, "export_menu_label_", 18) == 0) {
+            char raw[256], cleaned[YAMD_EXPORT_MENU_LABEL_MAX + 1];
+            size_t raw_len = 0;
+            int fmt = yamd_export_format_from_name(key + 18);
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (fmt >= 0 && strlen(raw) == raw_len &&
+                yamd_export_menu_clean_label(raw, cleaned, sizeof cleaned)) {
+                /* Invalid labels fall back to the built-in label rather than
+                 * rejecting the whole configuration file. */
+                yamd_export_menu_set_label(&parsed.export_menu, fmt, cleaned);
+            }
         } else {
             if (!sj_skip_value(&j)) goto fail;
         }
@@ -1208,6 +1226,19 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = settings_put_escaped(f, settings->export_dir);
     if (ok) ok = fputs(",\n  \"export_command\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->export_command);
+    if (ok) {
+        char order[256];
+        ok = yamd_export_menu_order_string(&settings->export_menu, order, sizeof order) &&
+             fputs(",\n  \"export_menu_order\": ", f) >= 0 && settings_put_escaped(f, order);
+    }
+    if (ok) {
+        int fi;
+        for (fi = 0; fi < YAMD_EXPORT_FORMAT_COUNT && ok; fi++) {
+            ok = fprintf(f, ",\n  \"export_menu_label_%s\": ",
+                         yamd_export_format_name(fi)) > 0 &&
+                 settings_put_escaped(f, settings->export_menu.label[fi]);
+        }
+    }
     if (ok)
         ok = fputs(settings->export_command_confirmed
                        ? ",\n  \"export_command_confirmed\": true\n"

@@ -327,6 +327,16 @@ const yamd_keymap *yamd_shell_keymap(const yamd_shell *shell) {
     return shell ? &shell->keymap : NULL;
 }
 
+void yamd_shell_set_export_menu(yamd_shell *shell, const yamd_export_menu *menu) {
+    if (!shell) return;
+    if (menu) {
+        shell->export_menu = *menu;
+    } else {
+        yamd_export_menu_init(&shell->export_menu);
+    }
+    yamd_export_menu_normalize(&shell->export_menu);
+}
+
 void yamd_shell_init(yamd_shell *shell) {
     memset(shell, 0, sizeof *shell);
     shell->tab_select_request = -1;
@@ -345,6 +355,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->code_ctrl_block = -1;
     yamd_keymap_init(&shell->keymap);
     shell->preferences_keymap = shell->keymap;
+    yamd_export_menu_init(&shell->export_menu);
+    yamd_export_menu_init(&shell->preferences_export_menu);
     shell_refresh_shortcut_labels(shell);
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
@@ -435,9 +447,14 @@ static int has_clipboard(const yamd_ui *ui) {
     return text && text[0] != '\0';
 }
 
-static int cmd_disabled(const yamd_ui *ui, const yamd_doc *doc, const yamd_cmd_entry *entry) {
+static int cmd_disabled(const yamd_shell *shell, const yamd_ui *ui, const yamd_doc *doc,
+                        const yamd_cmd_entry *entry) {
     if (yamd_doc_readonly(doc) && yamd_cmd_modifies(entry->id)) return 1;
     switch (entry->avail) {
+    case YAMD_CMD_AVAIL_EXPORT_ITEM: {
+        int format = yamd_cmd_export_format(entry->id);
+        return !shell || format < 0 || !yamd_export_menu_is_shown(&shell->export_menu, format);
+    }
     case YAMD_CMD_AVAIL_ALWAYS: return 0;
     case YAMD_CMD_AVAIL_PATH: return doc->path == NULL;
     case YAMD_CMD_AVAIL_SELECTION: return !yamd_doc_has_selection(doc);
@@ -483,11 +500,15 @@ static const char *shell_cmd_shortcut_text(yamd_shell *shell, const yamd_cmd_ent
 static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
                           const yamd_doc *doc, const yamd_cmd_entry *entry) {
     cui_menu_item_opts opts;
+    const char *label = entry->label;
+    int format = yamd_cmd_export_format(entry->id);
+    if (format >= 0 && shell) label = yamd_export_menu_label(&shell->export_menu, format);
+    if (!label) label = entry->label;
     memset(&opts, 0, sizeof opts);
     opts.shortcut = shell_cmd_shortcut_text(shell, entry);
-    opts.disabled = cmd_disabled(ui, doc, entry) != 0;
+    opts.disabled = cmd_disabled(shell, ui, doc, entry) != 0;
     opts.checked = cmd_checked(shell, doc, entry) != 0;
-    return cui_menu_item_ex(ctx, entry->label, &opts) ? 1 : 0;
+    return cui_menu_item_ex(ctx, label, &opts) ? 1 : 0;
 }
 
 /* The menu bar from docs/03 §3.7, generated from the command table (docs/04
@@ -502,6 +523,7 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
         { YAMD_CMD_MENU_EDIT, "Edit" },
         { YAMD_CMD_MENU_VIEW, "View" },
         { YAMD_CMD_MENU_FORMAT, "Format" },
+        { YAMD_CMD_MENU_EXPORT, "Export" },
         { YAMD_CMD_MENU_HELP, "Help" }
     };
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -512,12 +534,43 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
     for (m = 0; m < sizeof k_menus / sizeof k_menus[0]; m++) {
         int last_group = 0;
         if (!cui_menu_bar_menu_begin(ctx, k_menus[m].label, NULL)) continue;
-        for (i = 0; i < yamd_cmd_table_count; i++) {
-            const yamd_cmd_entry *entry = &yamd_cmd_table[i];
-            if (!(entry->place & YAMD_CMD_IN_MENU) || entry->menu != k_menus[m].menu) continue;
-            if (last_group != 0 && entry->group != last_group) cui_menu_separator(ctx);
-            last_group = entry->group;
-            if (build_cmd_item(ctx, shell, ui, doc, entry)) chosen = entry->id;
+        if (k_menus[m].menu == YAMD_CMD_MENU_EXPORT) {
+            /* Fixed rows first (Export with last settings), then the format
+             * items in the custom export menu's order, skipping removed ones
+             * (FR-IO-010). */
+            int any = 0, k;
+            for (i = 0; i < yamd_cmd_table_count; i++) {
+                const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+                if (!(entry->place & YAMD_CMD_IN_MENU) || entry->menu != YAMD_CMD_MENU_EXPORT ||
+                    yamd_cmd_export_format(entry->id) >= 0)
+                    continue;
+                if (any && entry->group != last_group) cui_menu_separator(ctx);
+                any = 1;
+                last_group = entry->group;
+                if (build_cmd_item(ctx, shell, ui, doc, entry)) chosen = entry->id;
+            }
+            for (k = 0; k < YAMD_EXPORT_FORMAT_COUNT; k++) {
+                int ef = shell->export_menu.order[k];
+                const yamd_cmd_entry *entry;
+                if (ef < 0 || ef >= YAMD_EXPORT_FORMAT_COUNT ||
+                    !yamd_export_menu_is_shown(&shell->export_menu, ef))
+                    continue;
+                entry = yamd_cmd_find(yamd_cmd_for_export_format(ef));
+                if (!entry) continue;
+                if (any && entry->group != last_group) cui_menu_separator(ctx);
+                any = 1;
+                last_group = entry->group;
+                if (build_cmd_item(ctx, shell, ui, doc, entry)) chosen = entry->id;
+            }
+        } else {
+            for (i = 0; i < yamd_cmd_table_count; i++) {
+                const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+                if (!(entry->place & YAMD_CMD_IN_MENU) || entry->menu != k_menus[m].menu)
+                    continue;
+                if (last_group != 0 && entry->group != last_group) cui_menu_separator(ctx);
+                last_group = entry->group;
+                if (build_cmd_item(ctx, shell, ui, doc, entry)) chosen = entry->id;
+            }
         }
         cui_menu_bar_menu_end(ctx);
     }
@@ -2724,12 +2777,16 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_box_begin(ctx, &left);
     cui_muted(ctx, "Format");
     for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        int fi = shell->export_menu.order[i];
+        if (fi < 0 || fi >= YAMD_EXPORT_FORMAT_COUNT ||
+            !yamd_export_menu_is_shown(&shell->export_menu, fi))
+            continue;
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_FILL;
-        cb.selected = i == format;
-        if (cui_button_ex(ctx, yamd_export_format_label(i), &cb))
-            shell->export_work.format = i;
+        cb.selected = fi == format;
+        if (cui_button_ex(ctx, yamd_export_menu_label(&shell->export_menu, fi), &cb))
+            shell->export_work.format = fi;
     }
     /* A format click in the loop takes effect in the same frame for the
      * options pane and the Export button. */
@@ -3199,6 +3256,73 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
     cui_muted(ctx,
               "Each export's format and options are remembered after a successful export and "
               "can also be set in the document's front matter.");
+    /* Custom export menu (FR-IO-010): every format stays listed so a removed
+     * item can be shown again; changing a row edits the working copy only and
+     * Save persists it. Shortcuts live on the Shortcuts page. */
+    cui_muted(ctx,
+              "Export menu: show, rename and reorder items; shortcuts are set on the "
+              "Shortcuts page. Empty labels use the built-in name.");
+    {
+        cui_scroll_opts so;
+        int i, move_fmt = -1, move_delta = 0;
+        memset(&so, 0, sizeof so);
+        so.id = "export-menu-scroll";
+        so.width = CUI_FILL;
+        so.height = CUI_PX(140);
+        so.gap = 4;
+        cui_scroll_begin(ctx, &so);
+        for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+            int fi = shell->preferences_export_menu.order[i];
+            cui_box row;
+            cui_button_opts bo;
+            cui_input_opts lo;
+            bool show;
+            int changed;
+            if (fi < 0 || fi >= YAMD_EXPORT_FORMAT_COUNT) continue;
+            memset(&row, 0, sizeof row);
+            row.dir = CUI_ROW;
+            row.width = CUI_FILL;
+            row.align = CUI_ALIGN_CENTER;
+            row.gap = 6;
+            cui_push_id_int(ctx, fi);
+            cui_box_begin(ctx, &row);
+            show = shell->preferences_export_menu.shown[fi] != 0;
+            if (cui_checkbox_ex(ctx, "Show", &show, NULL))
+                shell->preferences_export_menu.shown[fi] = show ? 1 : 0;
+            memset(&lo, 0, sizeof lo);
+            lo.label = yamd_export_format_label(fi);
+            lo.placeholder = yamd_export_format_label(fi);
+            lo.size = CUI_SIZE_SM;
+            lo.width = CUI_FILL;
+            changed = cui_input_ex(ctx, "label", shell->preferences_export_menu.label[fi],
+                                   sizeof shell->preferences_export_menu.label[fi], &lo);
+            (void)changed;
+            memset(&bo, 0, sizeof bo);
+            bo.size = CUI_SIZE_SM;
+            bo.disabled = i == 0;
+            if (cui_button_ex(ctx, "Up", &bo) && move_fmt < 0) {
+                move_fmt = fi;
+                move_delta = -1;
+            }
+            memset(&bo, 0, sizeof bo);
+            bo.size = CUI_SIZE_SM;
+            bo.disabled = i == YAMD_EXPORT_FORMAT_COUNT - 1;
+            if (cui_button_ex(ctx, "Down", &bo) && move_fmt < 0) {
+                move_fmt = fi;
+                move_delta = 1;
+            }
+            cui_box_end(ctx);
+            cui_pop_id(ctx);
+        }
+        cui_scroll_end(ctx);
+        /* Applying the move only after all rows were laid out keeps their
+         * scoped ids unique within the frame; editing the order while the
+         * loop reads it would draw the same row twice and could re-fire the
+         * click on the duplicate. */
+        if (move_fmt >= 0)
+            (void)yamd_export_menu_move(&shell->preferences_export_menu, move_fmt,
+                                        move_delta);
+    }
 }
 
 static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
@@ -4746,7 +4870,6 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
 int yamd_shell_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
                                const yamd_doc *doc, yamd_command cmd) {
     const yamd_cmd_entry *entry = yamd_cmd_find(cmd);
-    (void)shell;
     if (!entry || !doc) return 0;
-    return !cmd_disabled(ui, doc, entry);
+    return !cmd_disabled(shell, ui, doc, entry);
 }

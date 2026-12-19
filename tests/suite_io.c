@@ -10410,6 +10410,532 @@ static void case_export_visible_range(void) {
     free(md);
 }
 
+
+/* ---- TC-IO-045: custom export menu (FR-IO-010) ------------------------- */
+
+static yamd_shell_command io_frame_cmd(yamd_app *app, yamd_ui *ui) {
+    yamd_shell_command cmd;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    return cmd;
+}
+
+/* A control inside one export-menu row on the Preferences Export page. */
+static cui_rect io_export_menu_rect(yamd_ui *ui, int fmt, const char *id_str,
+                                    unsigned xor_salt) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Preferences") ^ 0xD1A106u));
+    cui_push_id(ctx, "preferences");
+    cui_push_id_int(ctx, fmt);
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str) ^ (cui_id)xor_salt);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static int io_export_menu_click(yamd_app *app, yamd_ui *ui, int fmt, const char *id_str,
+                                unsigned xor_salt) {
+    cui_rect r = io_export_menu_rect(ui, fmt, id_str, xor_salt);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    return 1;
+}
+
+static int io_export_menu_input(yamd_app *app, yamd_ui *ui, int fmt, const char *text) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r = io_export_menu_rect(ui, fmt, "label", 0);
+    if (r.w <= 0.0f || r.h <= 0.0f) return 0;
+    io_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    io_frame_n(app, ui, 1);
+    io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+    io_frame(app, ui);
+    io_release_mods(ui);
+    cui_input_text(ctx, text);
+    io_frame_n(app, ui, 2);
+    return 1;
+}
+
+/* Drives the menu bar to `item_index` of `menu` (separators are not items). */
+static yamd_shell_command io_menu_pick(yamd_app *app, yamd_ui *ui, yamd_cmd_menu menu,
+                                       int item_index) {
+    int m = (int)menu - 1, i;
+    io_key(ui, CUI_KEY_F10);
+    (void)io_frame_cmd(app, ui);
+    for (i = 0; i < m; i++) {
+        io_key(ui, CUI_KEY_RIGHT);
+        (void)io_frame_cmd(app, ui);
+    }
+    io_key(ui, CUI_KEY_DOWN);
+    (void)io_frame_cmd(app, ui);
+    for (i = 0; i < item_index; i++) {
+        io_key(ui, CUI_KEY_DOWN);
+        (void)io_frame_cmd(app, ui);
+    }
+    io_key(ui, CUI_KEY_ENTER);
+    return io_frame_cmd(app, ui);
+}
+
+static void case_export_menu(void) {
+    char dir[1024], cfg[1100], kb[1100], note[1100], outdir[1100], fwd_out[1100];
+    char config_text[2048], order[256], sub[600];
+    yamd_export_menu menu;
+    yamd_settings settings, loaded;
+    yamd_keymap km;
+    yamd_hotkey hk;
+    int i;
+
+    /* 1. Menu model: defaults, labels, order and visibility edits. */
+    yamd_export_menu_init(&menu);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        YAMD_CHECK_INT(menu.order[i], i);
+        YAMD_CHECK_INT(menu.shown[i], 1);
+        YAMD_CHECK_STR(yamd_export_menu_label(&menu, i), yamd_export_format_label(i));
+        YAMD_CHECK(yamd_export_menu_is_shown(&menu, i));
+    }
+    YAMD_CHECK(yamd_export_menu_label(&menu, -1) == NULL);
+    YAMD_CHECK(yamd_export_menu_label(&menu, YAMD_EXPORT_FORMAT_COUNT) == NULL);
+    YAMD_CHECK(!yamd_export_menu_is_shown(&menu, -1));
+    YAMD_CHECK_INT(yamd_export_menu_clean_label("  My PDF  ", sub, sizeof sub), 1);
+    YAMD_CHECK_STR(sub, "My PDF");
+    YAMD_CHECK_INT(yamd_export_menu_clean_label("   ", sub, sizeof sub), 1);
+    YAMD_CHECK_STR(sub, "");
+    YAMD_CHECK_INT(yamd_export_menu_clean_label("a\nb", sub, sizeof sub), 0);
+    YAMD_CHECK_INT(yamd_export_menu_clean_label("a\tb", sub, sizeof sub), 0);
+    YAMD_CHECK_INT(yamd_export_menu_clean_label("01234567890123456789012345678901234567890123456789012345678901234",
+                                                sub, 64), 0);
+    YAMD_CHECK_INT(yamd_export_menu_clean_label("012345678901234567890123456789012345678901234567890123456789012",
+                                                sub, 64), 1);
+    YAMD_CHECK_STR(sub, "012345678901234567890123456789012345678901234567890123456789012");
+    YAMD_CHECK_INT(yamd_export_menu_set_label(&menu, YAMD_EXPORT_PDF, "  PDF Doc  "), 1);
+    YAMD_CHECK_STR(yamd_export_menu_label(&menu, YAMD_EXPORT_PDF), "PDF Doc");
+    YAMD_CHECK_INT(yamd_export_menu_set_label(&menu, YAMD_EXPORT_PDF, "bad\nlabel"), 0);
+    YAMD_CHECK_STR(yamd_export_menu_label(&menu, YAMD_EXPORT_PDF), "PDF Doc");
+    YAMD_CHECK_INT(yamd_export_menu_set_label(&menu, YAMD_EXPORT_PDF, "   "), 1);
+    YAMD_CHECK_STR(yamd_export_menu_label(&menu, YAMD_EXPORT_PDF), "PDF");
+    YAMD_CHECK_INT(yamd_export_menu_set_label(&menu, -1, "x"), 0);
+    YAMD_CHECK_INT(yamd_export_menu_move(&menu, YAMD_EXPORT_HTML, -1), 0);
+    YAMD_CHECK_INT(yamd_export_menu_move(&menu, YAMD_EXPORT_MEDIAWIKI, 1), 0);
+    YAMD_CHECK_INT(yamd_export_menu_move(&menu, YAMD_EXPORT_HTML, 1), 1);
+    YAMD_CHECK_INT(menu.order[0], YAMD_EXPORT_PDF);
+    YAMD_CHECK_INT(menu.order[1], YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(yamd_export_menu_move(&menu, YAMD_EXPORT_HTML, -1), 1);
+    YAMD_CHECK_INT(menu.order[0], YAMD_EXPORT_HTML);
+    yamd_export_menu_set_order(&menu, " pdf , html,pdf,bogus,docx ");
+    YAMD_CHECK_INT(menu.order[0], YAMD_EXPORT_PDF);
+    YAMD_CHECK_INT(menu.order[1], YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(menu.order[2], YAMD_EXPORT_DOCX);
+    YAMD_CHECK_INT(menu.order[3], YAMD_EXPORT_IMAGE);
+    YAMD_CHECK_INT(menu.shown[YAMD_EXPORT_PDF], 1);
+    YAMD_CHECK_INT(menu.shown[YAMD_EXPORT_HTML], 1);
+    YAMD_CHECK_INT(menu.shown[YAMD_EXPORT_DOCX], 1);
+    YAMD_CHECK_INT(menu.shown[YAMD_EXPORT_RTF], 0);
+    YAMD_CHECK_INT(yamd_export_menu_order_string(&menu, order, sizeof order), 1);
+    YAMD_CHECK_STR(order, "pdf,html,docx");
+    YAMD_CHECK_INT(yamd_export_menu_order_string(&menu, sub, 4), 0);
+    yamd_export_menu_set_order(&menu, "");
+    YAMD_CHECK_INT(yamd_export_menu_order_string(&menu, order, sizeof order), 1);
+    YAMD_CHECK_STR(order, "");
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) YAMD_CHECK_INT(menu.shown[i], 0);
+    menu.order[0] = menu.order[1];
+    yamd_export_menu_normalize(&menu);
+    YAMD_CHECK_INT(menu.order[0], YAMD_EXPORT_HTML);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) YAMD_CHECK_INT(menu.order[i], i);
+    {
+        /* The shell's setter normalises a malformed working copy too. */
+        yamd_shell shell;
+        yamd_export_menu bad;
+        yamd_shell_init(&shell);
+        yamd_export_menu_init(&bad);
+        bad.order[0] = bad.order[1];
+        bad.order[2] = YAMD_EXPORT_FORMAT_COUNT + 3;
+        bad.shown[YAMD_EXPORT_PDF] = 0;
+        yamd_shell_set_export_menu(&shell, &bad);
+        for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++)
+            YAMD_CHECK_INT(shell.export_menu.order[i], i);
+        YAMD_CHECK_INT(shell.export_menu.shown[YAMD_EXPORT_PDF], 0);
+        YAMD_CHECK_INT(shell.export_menu.shown[YAMD_EXPORT_HTML], 1);
+        yamd_shell_free(&shell);
+    }
+
+    /* 2. Command table: one export command per format plus export-last. */
+    YAMD_CHECK_STR(yamd_cmd_name(YAMD_CMD_EXPORT_LAST), "export-last");
+    YAMD_CHECK_INT(yamd_cmd_from_name("export-last"), YAMD_CMD_EXPORT_LAST);
+    YAMD_CHECK_INT(yamd_cmd_modifies(YAMD_CMD_EXPORT_LAST), 0);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        yamd_command cmd = yamd_cmd_for_export_format(i);
+        char name[64];
+        const yamd_cmd_entry *e = yamd_cmd_find(cmd);
+        snprintf(name, sizeof name, "export-%s", yamd_export_format_name(i));
+        YAMD_CHECK(e != NULL);
+        if (!e) continue;
+        YAMD_CHECK_INT(yamd_cmd_export_format(cmd), i);
+        YAMD_CHECK_STR(yamd_cmd_name(cmd), name);
+        YAMD_CHECK_INT(yamd_cmd_from_name(name), cmd);
+        YAMD_CHECK_STR(e->label, yamd_export_format_label(i));
+        YAMD_CHECK_INT(e->menu, YAMD_CMD_MENU_EXPORT);
+        YAMD_CHECK_INT(e->avail, YAMD_CMD_AVAIL_EXPORT_ITEM);
+        YAMD_CHECK_INT(e->group, 2);
+        YAMD_CHECK_INT(yamd_cmd_modifies(cmd), 0);
+    }
+    YAMD_CHECK_INT(yamd_cmd_export_format(YAMD_CMD_EXPORT), -1);
+    YAMD_CHECK_INT(yamd_cmd_export_format(YAMD_CMD_EXPORT_LAST), -1);
+    YAMD_CHECK_INT(yamd_cmd_for_export_format(-1), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(yamd_cmd_for_export_format(YAMD_EXPORT_FORMAT_COUNT), YAMD_CMD_NONE);
+    {
+        const yamd_cmd_entry *last = yamd_cmd_find(YAMD_CMD_EXPORT_LAST);
+        YAMD_CHECK(last != NULL);
+        if (last) {
+            YAMD_CHECK_STR(last->label, "Export with last settings");
+            YAMD_CHECK_INT(last->menu, YAMD_CMD_MENU_EXPORT);
+            YAMD_CHECK_INT(last->group, 1);
+        }
+    }
+
+    /* 3. config.jsonc keys: order, labels, unknown and invalid values. */
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(kb, sizeof kb, "%s/keybindings.jsonc", dir);
+    snprintf(note, sizeof note, "%s/note.md", dir);
+    snprintf(outdir, sizeof outdir, "%s/out", dir);
+    (void)io_mkdir_one(outdir);
+    {
+        /* Build the config with the expanded directory (no format placeholders). */
+        char body[1500];
+        snprintf(body, sizeof body,
+                 "{\n"
+                 "  \"export_menu_order\": \"pdf, html, pdf, nope, docx\",\n"
+                 "  \"export_menu_label_pdf\": \"  PDF Document  \",\n"
+                 "  \"export_menu_label_html\": \"Bad\\nName\",\n"
+                 "  \"export_menu_label_docx\": \"0123456789012345678901234567890123456789012345678901234567890123\",\n"
+                 "  \"export_menu_label_bogus\": \"Ignored\"\n"
+                 "}\n");
+        YAMD_CHECK_INT(io_write_bytes(cfg, body, strlen(body)), 1);
+    }
+    (void)config_text;
+    YAMD_CHECK_INT(yamd_settings_load(&settings, cfg), 1);
+    YAMD_CHECK_INT(settings.export_menu.order[0], YAMD_EXPORT_PDF);
+    YAMD_CHECK_INT(settings.export_menu.order[1], YAMD_EXPORT_HTML);
+    YAMD_CHECK_INT(settings.export_menu.order[2], YAMD_EXPORT_DOCX);
+    YAMD_CHECK_INT(settings.export_menu.shown[YAMD_EXPORT_PDF], 1);
+    YAMD_CHECK_INT(settings.export_menu.shown[YAMD_EXPORT_HTML], 1);
+    YAMD_CHECK_INT(settings.export_menu.shown[YAMD_EXPORT_DOCX], 1);
+    YAMD_CHECK_INT(settings.export_menu.shown[YAMD_EXPORT_RTF], 0);
+    YAMD_CHECK_STR(yamd_export_menu_label(&settings.export_menu, YAMD_EXPORT_PDF),
+                   "PDF Document");
+    YAMD_CHECK_STR(yamd_export_menu_label(&settings.export_menu, YAMD_EXPORT_HTML), "HTML");
+    YAMD_CHECK_STR(yamd_export_menu_label(&settings.export_menu, YAMD_EXPORT_DOCX),
+                   "Word (DOCX)");
+    YAMD_CHECK_INT(yamd_settings_save(&settings, cfg), 1);
+    {
+        char *txt = io_read_bytes(cfg, NULL);
+        YAMD_CHECK(txt != NULL);
+        if (txt) {
+            YAMD_CHECK(io_has(txt, "\"export_menu_order\": \"pdf,html,docx\""));
+            YAMD_CHECK(io_has(txt, "\"export_menu_label_pdf\": \"PDF Document\""));
+            YAMD_CHECK(io_has(txt, "\"export_menu_label_html\": \"\""));
+            YAMD_CHECK(io_has(txt, "\"export_menu_label_mediawiki\": \"\""));
+            free(txt);
+        }
+    }
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.export_menu.order[0], YAMD_EXPORT_PDF);
+    YAMD_CHECK_STR(yamd_export_menu_label(&loaded.export_menu, YAMD_EXPORT_PDF),
+                   "PDF Document");
+    YAMD_CHECK_INT(loaded.export_menu.shown[YAMD_EXPORT_RTF], 0);
+    YAMD_CHECK_INT(yamd_export_menu_order_string(&loaded.export_menu, order, sizeof order), 1);
+    YAMD_CHECK_STR(order, "pdf,html,docx");
+
+    /* 4. Command behaviour and shortcuts through a started app. */
+    {
+        yamd_app app;
+        yamd_ui *ui;
+        yamd_shell_command got;
+        char *pdf;
+        size_t pdf_len = 0;
+        int rc;
+
+        snprintf(config_text, sizeof config_text,
+                 "{\n"
+                 "  \"export_menu_order\": \"pdf,html\",\n"
+                 "  \"export_menu_label_pdf\": \"My PDF\",\n"
+                 "  \"export_dir\": \"%s\"\n"
+                 "}\n", outdir);
+        /* JSON needs escaped backslashes on Windows; use a forward-slash path. */
+        {
+            char fwd[1100], body[1600];
+            size_t k;
+            snprintf(fwd, sizeof fwd, "%s", outdir);
+            for (k = 0; fwd[k]; k++)
+                if (fwd[k] == '\\') fwd[k] = '/';
+            snprintf(fwd_out, sizeof fwd_out, "%s", fwd);
+            snprintf(body, sizeof body,
+                     "{\n"
+                     "  \"export_menu_order\": \"pdf,html\",\n"
+                     "  \"export_menu_label_pdf\": \"My PDF\",\n"
+                     "  \"export_dir\": \"%s\"\n"
+                     "}\n", fwd);
+            YAMD_CHECK_INT(io_write_bytes(cfg, body, strlen(body)), 1);
+        }
+        YAMD_CHECK_INT(io_write_bytes(kb,
+                                      "{\n  \"export-pdf\": \"Ctrl+Alt+P\",\n"
+                                      "  \"export-last\": \"Ctrl+Alt+L\"\n}\n",
+                                      strlen("{\n  \"export-pdf\": \"Ctrl+Alt+P\",\n"
+                                             "  \"export-last\": \"Ctrl+Alt+L\"\n}\n")),
+                       1);
+        YAMD_CHECK_INT(io_write_bytes(note, "hello export menu\n",
+                                      strlen("hello export menu\n")), 1);
+        ui = yamd_ui_create(1000, 700, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (!ui) {
+            yamd_test_temp_cleanup(dir);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+        io_frame_n(&app, ui, 2);
+
+        YAMD_CHECK_INT(app.settings.export_menu.order[0], YAMD_EXPORT_PDF);
+        YAMD_CHECK_INT(app.settings.export_menu.shown[YAMD_EXPORT_IMAGE], 0);
+        YAMD_CHECK_INT(app.shell.export_menu.order[0], YAMD_EXPORT_PDF);
+        YAMD_CHECK_STR(yamd_export_menu_label(&app.shell.export_menu, YAMD_EXPORT_PDF),
+                       "My PDF");
+        YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc,
+                                              YAMD_CMD_EXPORT_PDF));
+        YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc,
+                                                    YAMD_CMD_EXPORT_IMAGE));
+
+        /* Preferences opens with a working copy of the saved export menu. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.preferences_export_menu.order[0], YAMD_EXPORT_PDF);
+        YAMD_CHECK_INT(app.shell.preferences_export_menu.order[1], YAMD_EXPORT_HTML);
+        YAMD_CHECK_INT(app.shell.preferences_export_menu.shown[YAMD_EXPORT_IMAGE], 0);
+        YAMD_CHECK_STR(app.shell.preferences_export_menu.label[YAMD_EXPORT_PDF], "My PDF");
+        {
+            cui_rect cr = io_pref_rect(ui, "Close");
+            YAMD_CHECK(cr.w > 0.0f && cr.h > 0.0f);
+            if (cr.w > 0.0f && cr.h > 0.0f)
+                io_click_at(&app, ui, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        }
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_FALSE(app.shell.preferences_open);
+
+        /* The real Export menu follows config order: PDF before HTML. */
+        got = io_menu_pick(&app, ui, YAMD_CMD_MENU_EXPORT, 1);
+        YAMD_CHECK_INT(got, YAMD_CMD_EXPORT_PDF);
+        got = io_menu_pick(&app, ui, YAMD_CMD_MENU_EXPORT, 2);
+        YAMD_CHECK_INT(got, YAMD_CMD_EXPORT_HTML);
+        /* The Export dialog lists the same order and custom label. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 2);
+        {
+            cui_rect pr = io_export_rect(ui, "My PDF", 0);
+            cui_rect hr = io_export_rect(ui, "HTML", 0);
+            YAMD_CHECK(pr.w > 0.0f && pr.h > 0.0f);
+            YAMD_CHECK(hr.w > 0.0f && hr.h > 0.0f);
+            if (pr.w > 0.0f && hr.w > 0.0f) YAMD_CHECK(pr.y < hr.y);
+        }
+        YAMD_CHECK(io_export_click(&app, ui, "Close"));
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+
+        /* Hidden item: the command refuses and opens no picker. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_IMAGE), 0);
+        YAMD_CHECK_STR(app.message, "Export item is hidden");
+        YAMD_CHECK_FALSE(app.shell.export_picker_open);
+
+        /* export-pdf shortcut fires, then the command opens the PDF picker. */
+        km = app.shell.keymap;
+        hk = yamd_keymap_binding(&km, YAMD_CMD_EXPORT_PDF);
+        YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_P);
+        YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
+        hk = yamd_keymap_binding(&km, YAMD_CMD_EXPORT_LAST);
+        YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_L);
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_P, true, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+        got = io_frame_cmd(&app, ui);
+        cui_input_key(yamd_ui_ctx(ui), CUI_KEY_P, false, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+        (void)io_frame_cmd(&app, ui);
+        YAMD_CHECK_INT(got, YAMD_CMD_EXPORT_PDF);
+        YAMD_CHECK_INT(yamd_app_command(&app, got), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.export_picker_open);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_PDF);
+        YAMD_CHECK_STR(app.shell.export_picker_name, "note.pdf");
+        YAMD_CHECK_STR(app.shell.export_picker_start, fwd_out);
+        /* Saving through the picker writes a PDF and remembers it as last. */
+        YAMD_CHECK_INT(io_picker_save_title(&app, ui, "Export PDF", "menu-out.pdf"), 1);
+        io_frame_n(&app, ui, 2);
+        {
+            char path[1300];
+            snprintf(path, sizeof path, "%s/menu-out.pdf", outdir);
+            pdf = io_read_bytes(path, &pdf_len);
+            YAMD_CHECK(pdf != NULL && pdf_len > 100);
+            if (pdf) YAMD_CHECK(strncmp(pdf, "%PDF-", 5) == 0);
+            free(pdf);
+        }
+        YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_PDF);
+        YAMD_CHECK_STR(app.message, "Exported menu-out.pdf");
+
+        /* export-last writes straight to the default export folder when the
+         * target does not exist yet ... */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_LAST), 1);
+        yamd_app_flush_export(&app);
+        io_frame_n(&app, ui, 2);
+        {
+            char path[1300];
+            snprintf(path, sizeof path, "%s/note.pdf", outdir);
+            pdf = io_read_bytes(path, &pdf_len);
+            YAMD_CHECK(pdf != NULL && pdf_len > 100);
+            if (pdf) YAMD_CHECK(strncmp(pdf, "%PDF-", 5) == 0);
+            free(pdf);
+            YAMD_CHECK_STR(app.message, "Exported note.pdf");
+        }
+        /* ... and falls back to the picker when the target exists. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT_LAST), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.export_picker_open);
+        YAMD_CHECK_STR(app.shell.export_picker_name, "note.pdf");
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+        if (app.shell.export_picker_open) {
+            io_key(ui, CUI_KEY_ESCAPE);
+            io_frame_n(&app, ui, 3);
+        }
+        YAMD_CHECK_FALSE(app.shell.export_picker_open);
+        app.doc.modified = 0;
+        yamd_app_free(&app);
+
+        /* 5. Preferences Export page edits order, visibility and label; Save
+         * persists and updates the live menu. */
+        YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(yamd_export_menu_label(&app.shell.export_menu, YAMD_EXPORT_PDF), "PDF");
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+        io_frame_n(&app, ui, 2);
+        app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.preferences_export_menu.shown[YAMD_EXPORT_PDF] == 1);
+        YAMD_CHECK_STR(app.shell.preferences_export_menu.label[YAMD_EXPORT_PDF], "");
+        /* A label with a control character is rejected on Save; nothing is
+         * persisted and the dialog follows the normal error-close path. */
+        snprintf(app.shell.preferences_export_menu.label[YAMD_EXPORT_PDF],
+                 sizeof app.shell.preferences_export_menu.label[YAMD_EXPORT_PDF], "bad\nname");
+        {
+            cui_rect sr = io_pref_rect(ui, "Save");
+            YAMD_CHECK(sr.w > 0.0f && sr.h > 0.0f);
+            if (sr.w > 0.0f && sr.h > 0.0f)
+                io_click_at(&app, ui, sr.x + sr.w * 0.5f, sr.y + sr.h * 0.5f);
+        }
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.message, "Invalid export menu label");
+        YAMD_CHECK_FALSE(app.shell.preferences_open);
+        YAMD_CHECK_INT(app.settings.export_menu.shown[YAMD_EXPORT_PDF], 1);
+        YAMD_CHECK_STR(yamd_export_menu_label(&app.shell.export_menu, YAMD_EXPORT_HTML), "HTML");
+        /* Reopen: the working copy starts clean from the unchanged settings. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+        io_frame_n(&app, ui, 2);
+        app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.shell.preferences_export_menu.label[YAMD_EXPORT_PDF], "");
+        /* Row 0 is HTML: move it down below PDF. */
+        YAMD_CHECK_INT(io_export_menu_click(&app, ui, YAMD_EXPORT_HTML, "Down", 0), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.preferences_export_menu.order[0], YAMD_EXPORT_PDF);
+        YAMD_CHECK_INT(app.shell.preferences_export_menu.order[1], YAMD_EXPORT_HTML);
+        /* Row 1 is HTML: give it a custom label. */
+        YAMD_CHECK_INT(io_export_menu_input(&app, ui, YAMD_EXPORT_HTML, "Web Page"), 1);
+        YAMD_CHECK_STR(app.shell.preferences_export_menu.label[YAMD_EXPORT_HTML], "Web Page");
+        /* Row 0 is PDF: remove it from the menu. */
+        YAMD_CHECK_INT(io_export_menu_click(&app, ui, YAMD_EXPORT_PDF, "Show", 0xC0EC0001u), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.preferences_export_menu.shown[YAMD_EXPORT_PDF], 0);
+        YAMD_CHECK(io_export_menu_rect(ui, YAMD_EXPORT_PDF, "label", 0).w > 0.0f);
+        {
+            cui_rect sr = io_pref_rect(ui, "Save");
+            YAMD_CHECK(sr.w > 0.0f && sr.h > 0.0f);
+            if (sr.w > 0.0f && sr.h > 0.0f)
+                io_click_at(&app, ui, sr.x + sr.w * 0.5f, sr.y + sr.h * 0.5f);
+        }
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.message, "Preferences saved");
+        YAMD_CHECK_FALSE(app.shell.preferences_open);
+        YAMD_CHECK_INT(app.settings.export_menu.shown[YAMD_EXPORT_PDF], 0);
+        YAMD_CHECK_INT(app.settings.export_menu.shown[YAMD_EXPORT_HTML], 1);
+        YAMD_CHECK_STR(yamd_export_menu_label(&app.settings.export_menu, YAMD_EXPORT_HTML),
+                       "Web Page");
+        YAMD_CHECK_STR(yamd_export_menu_label(&app.shell.export_menu, YAMD_EXPORT_HTML),
+                       "Web Page");
+        YAMD_CHECK_INT(yamd_export_menu_order_string(&app.settings.export_menu, order,
+                                                     sizeof order),
+                       1);
+        YAMD_CHECK_STR(order, "html,image,docx,odt,rtf,epub,latex,mediawiki");
+        YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+        YAMD_CHECK_INT(loaded.export_menu.shown[YAMD_EXPORT_PDF], 0);
+        YAMD_CHECK_STR(yamd_export_menu_label(&loaded.export_menu, YAMD_EXPORT_HTML),
+                       "Web Page");
+        YAMD_CHECK_FALSE(yamd_shell_command_enabled(&app.shell, ui, &app.doc,
+                                                    YAMD_CMD_EXPORT_PDF));
+        YAMD_CHECK(yamd_shell_command_enabled(&app.shell, ui, &app.doc,
+                                              YAMD_CMD_EXPORT_HTML));
+
+        /* The Export dialog lists only shown items, in menu order and with
+         * custom labels; removed HTML is gone although it was last used. */
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.export_dialog_open);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+        YAMD_CHECK(io_export_rect(ui, "Web Page", 0).w > 0.0f);
+        YAMD_CHECK(io_export_rect(ui, "Image", 0).w > 0.0f);
+        YAMD_CHECK(io_export_rect(ui, "PDF", 0).w <= 0.0f);
+        /* Re-open after hiding HTML too: dialog starts on the first shown. */
+        YAMD_CHECK(io_export_click(&app, ui, "Web Page"));
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_HTML);
+        YAMD_CHECK(io_export_click(&app, ui, "Close"));
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+        app.settings.export_menu.shown[YAMD_EXPORT_HTML] = 0;
+        app.settings.export_opts.format = YAMD_EXPORT_HTML;
+        yamd_shell_set_export_menu(&app.shell, &app.settings.export_menu);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_IMAGE);
+        YAMD_CHECK(io_export_click(&app, ui, "Close"));
+        io_frame_n(&app, ui, 2);
+
+        /* 6. The real Export menu reflects order, removal and labels: after
+         * PDF and HTML are removed the second item (after Export with last
+         * settings and the separator) is Image. */
+        got = io_menu_pick(&app, ui, YAMD_CMD_MENU_EXPORT, 1);
+        YAMD_CHECK_INT(got, YAMD_CMD_EXPORT_IMAGE);
+        got = io_menu_pick(&app, ui, YAMD_CMD_MENU_EXPORT, 2);
+        YAMD_CHECK_INT(got, YAMD_CMD_EXPORT_DOCX);
+        /* command opens the picker for the chosen format and then writes it */
+        rc = yamd_app_command(&app, got);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(rc, 1);
+        YAMD_CHECK(app.shell.export_picker_open);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_DOCX);
+        YAMD_CHECK_STR(app.shell.export_picker_name, "note.docx");
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_FALSE(app.shell.export_picker_open);
+
+        app.doc.modified = 0;
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    }
+
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -10488,7 +11014,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-043", "选区像素级裁剪：裁剪到选中字形包围盒加内边距并与未裁剪整行渲染对应区域逐像素一致、部分选区更窄、隐藏标记回退整行、无范围忽略裁剪", 1,
       case_image_selection_crop },
     { "TC-IO-044", "可见范围导出：视图可见块源范围随滚动变化、File > Export visible range 命令与对话框标志、HTML/图片仅含可见块、后续普通导出恢复整篇、Esc/Close 清除标志", 4,
-      case_export_visible_range }
+      case_export_visible_range },
+    { "TC-IO-045", "自定义导出菜单：格式项顺序/可见性/标签与配置读写、非法标签回退、export-* 与 export-last 命令及快捷键、隐藏项拒绝、按上次设置直接导出、偏好 Export 页编辑保存、对话框与真实 Export 菜单随配置变化", 5,
+      case_export_menu }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

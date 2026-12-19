@@ -2056,3 +2056,47 @@
 - **选区像素裁剪**：包围盒按布局 run 盒/字素前进宽度加 4 px 内边距计算（非扫描实际墨迹），多行选区取外接矩形并包含行间空白与完整行内代码/图片盒背景；仅隐藏标记选区回退整行全宽；裁剪后不再重排/换行，分片仍按裁剪高度继续切分；图片盒与任务复选框按整盒计入。
 - **可见范围导出**：范围由与视口相交的顶层块决定（块内超出视口的行仍包含），按源码块/行切片，不按像素裁剪；可见模式复用到全部导出格式的快照切片，因此 PDF 页码/书签、HTML 独立文档等均从切片起算；空文档/索引未建立时报 `No visible range to export`；无独立“可见范围只有选区”组合模式（可见模式忽略选区）。
 - **剩余**：AC-M9-3 各格式在参考软件中的人工抽检未自动化；FR-IO-010 自定义导出菜单（矩阵归 M10）未做；既有 PDF 切片硬切/字体映射、图片 WebP/AVIF、HTML SVG 字体/MathML、M10/M8 待办未变。
+
+## 第一百三十五轮：自定义导出菜单（FR-IO-010）与 AC-M9-3 抽检包（TC-IO-045）
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `service/io.h/.c` | 新增 `yamd_export_menu`（`order[9]`/`shown[9]`/`label[9][64]`）与 API：`yamd_export_menu_init`（默认全部显示、enum 顺序、内置标签）、`normalize`（修复非排列顺序与 shown 归一）、`is_shown`、`label`（自定义优先）、`clean_label`（去首尾空白、拒绝控制字符、长度 ≤63）、`set_label`、`move`（相邻交换并检查边界）、`set_order`（逗号分隔格式名，去空白/去重/忽略未知，未列出的格式保留在末尾并隐藏）、`order_string`（仅输出显示项、容量检查）。 |
+| `service/settings.h/.c` | 新增 `export_menu` 字段；加载 `export_menu_order` 与 `export_menu_label_<格式>`（未知键忽略；非法标签忽略并回退内置标签，不拒绝整个配置文件）；保存时写 `export_menu_order` 与全部 `export_menu_label_*`（空字符串表示默认）。 |
+| `core/cmd.h/.c` | 新增 `YAMD_CMD_EXPORT_LAST`（`export-last`，"Export with last settings"）与连续 9 个格式命令 `YAMD_CMD_EXPORT_HTML`…`YAMD_CMD_EXPORT_MEDIAWIKI`（`export-html`…`export-mediawiki`），以及 `YAMD_CMD_MENU_EXPORT`、`YAMD_CMD_AVAIL_EXPORT_ITEM`、`yamd_cmd_export_format`/`yamd_cmd_for_export_format`；Export 菜单固定项组 1、格式项组 2。 |
+| `shell/shell.h/.c` | 新增 `shell.export_menu` / `preferences_export_menu` 与 `yamd_shell_set_export_menu`（规范化后安装）；菜单栏新增 Export 菜单：固定项后按 `export_menu.order` 生成可见格式项并跳过隐藏项，`build_cmd_item` 使用自定义标签；`cmd_disabled` 处理 `EXPORT_ITEM`；导出对话框左侧格式列表按顺序/自定义标签/显隐生成；Preferences Export 页新增九行编辑器（Show 复选框、标签输入、Up/Down 按钮；移动延迟到循环结束后应用，避免重复作用域 id 在渲染循环内重复触发）。 |
+| `shell/app.c` | 启动加载配置后同步 shell 菜单；导出对话框打开时若上次格式已被移除则选第一个显示项；`app_export_last_start` 统一对话框按钮与 `export-last` 命令（应用 Front Matter、目标不存在直接写默认导出目录、存在则开选择器）；`app_export_format_start` 处理格式菜单项（校验显隐、强制该格式、校验主题、打开选择器并 `remember=1`）；新增命令分发；Preferences 打开复制工作副本，保存时校验/清理九项标签、写回配置并把菜单同步到 shell；隐藏项命令返回 `Export item is hidden`。 |
+| `tests/suite_io.c` | 新增 **TC-IO-045（328 断言，L5）**：菜单模型/标签清理/排序/顺序字符串/归一；命令表名称/标签/菜单/组/可用性/修改属性与映射；配置文件顺序/标签/非法/未知/保存回读；启动后 shell 同步、隐藏项拒绝、快捷键 `export-pdf` 触发、格式项保存 PDF 并记忆、`export-last` 直接写默认目录与已存在回退选择器；偏好 Export 页 Down/Show/标签/非法标签拒绝后重开/保存写回与实时生效；导出对话框顺序/标签/移除与首个可见回退；真实 Export 菜单顺序与移除。 |
+| `tests/suite_wys.c` | TC-WYS-017 遍历命令数 44→54，补充 `export-last` 与 9 个格式命令的直接/菜单一致断言。 |
+| `tools/verify/export_samples.c`、`tools/verify/ac_m9_3_fixture.md`、`tools/verify/ac_m9_3.py`（新增） | AC-M9-3 抽检包：`yamd_export_samples <md> <out> [font]` 导出 HTML/PDF/PNG/JPEG/DOCX/ODT/RTF/ePub/LaTeX/MediaWiki；Python 脚本生成彩色 PNG、复制 fixture、调用样例工具，用标准库独立校验 HTML 解析/PDF xref 与 Flate 文本流/PNG CRC+反滤波/JPEG 标记/DOCX·ODT·ePub ZIP+XML/RTF 括号与字段/LaTeX 括号与环境栈/MediaWiki 标记，检测 Edge/LibreOffice/pandoc/XeLaTeX/Calibre/poppler 时自动调用，生成 `report.md`/`report.json` 与人工清单；CTest 可选注册 `yamd_ac_m9_3`（找到 Python 时）。`docs/verification/ac-m9-3.md` 记录本次结果。 |
+| `tools/mutate/mutate113.py`（新增） | **57 条变异**：io 菜单模型 18、settings 读写 7、cmd 表/映射 7、shell 菜单/可用性/对话框/偏好 10、app 导出流程/偏好/启动 15；全部由 TC-IO-045 捕获（57/57，0 green、0 构建失败）。开发中修正 5 条常量条件构建失败（改运行期条件）与 6 条首轮绿（补真实菜单/对话框顺序、已保存菜单打开偏好、标签键偏移、容量变异），详见 lessons。 |
+
+### 用例
+
+| 编号 | 断言 | 覆盖点 |
+|---|---|---|
+| TC-IO-045（新增） | 328 | 导出菜单模型、配置键、命令与快捷键、隐藏拒绝、`export-last` 直写/回退、偏好页编辑保存、对话框与真实菜单顺序/标签/显隐。 |
+| TC-WYS-017（更新） | 2320 | 全部 54 个菜单命令经真实菜单与直接调用结果一致。 |
+| CTest `yamd_ac_m9_3`（新增） | 33 自动检查 | 十份产物存在与独立结构校验；可用参考工具（本机 Edge headless 渲染 HTML）；缺失参考工具记 SKIP。 |
+
+### AC-M9-3 抽检结果
+
+- 命令：`python tools/verify/ac_m9_3.py --samples build/bin/yamd_export_samples.exe --out out/ac-m9-3`（CTest：`ctest --test-dir build -R yamd_ac_m9_3 --output-on-failure` 通过，4.58 s）。
+- 33 项自动检查 0 失败、12 项 SKIP（本机无 LibreOffice/pandoc/XeLaTeX/Calibre/poppler，PDF 无外部阅读器渲染工具）。独立校验全部 10 个产物通过；Edge headless 渲染 HTML 并核对 DOM 文本通过；PNG（900×982，58,197 B）与 JPEG（900×982，59,833 B）由抽检人打开目视确认标题/行内格式/列表/表格/代码高亮/公式/流程图/图片排版正常。PDF 9,766,330 B（嵌入 SimHei，2 页，22 对象，ToUnicode，图片 XObject）经独立 xref/流解析通过。
+- 参考软件人工确认状态：DOCX/ODT/RTF（Word/LibreOffice）、ePub（Calibre）、LaTeX（XeLaTeX）、MediaWiki 在本机没有对应软件，脚本明确标记 SKIP 并输出人工清单，未记为通过；详见 `docs/verification/ac-m9-3.md`。
+
+### 验证
+
+- MSVC 全量构建 0 警告；`yamd_tests` **332 例 / 27075 断言**（`YAMD_TEST_TIMING=0`，0 失败）。
+- Clang `--target yamd_tests` 全量 **332 例 / 27075 断言** 0 失败（完整 `--parallel` 构建中 `yamd.exe` 的 WinMain 链接失败为既有环境/配置问题，不在本轮变更范围）。
+- ASan `--target yamd_tests` 全量 **332 例 / 27075 断言** 0 失败，无消毒器报告；首次全量运行中 TC-IO-012 两条绝对时间（<2s）断言在重负载下偶发失败，隔离重跑与第二次全量均通过，属于已有计时断言的环境波动。
+- `tools/mutate/mutate113.py` **57/57 捕获**（0 green、0 构建失败）。
+- CTest `yamd_ac_m9_3` 通过；`out/ac-m9-3/report.md` 生成。
+
+### 已知限制
+
+- **导出菜单**：格式项命令使用全局保存的导出选项（同一组 `export_opts`，仅强制 format），不按格式分别记忆选项；自定义标签只影响 Export 菜单与导出对话框列表，Preferences Shortcuts 页仍显示命令表内置名；隐藏项的快捷键仍会返回命令但 `yamd_app_command` 拒绝并提示 `Export item is hidden`（不会导出）；`export-last`/格式项需要 Front Matter 的合法值，非法值按既有规则回退；Preferences Export 页九行列表在 140px 滚动区内需滚动查看全部行。
+- **AC-M9-3**：自动化只覆盖独立结构/解析与可用参考工具；Word/LibreOffice/Calibre/XeLaTeX/MediaWiki 的目视抽检仍需在装有对应软件的机器完成并签字；`yamd_export_samples` 使用默认导出选项（PDF 嵌入系统 SimHei 导致 9.7 MB；图片 900px 宽；HTML 使用内置示例 CSS），不代表所有选项组合；PDF 9.7 MB 为嵌入完整中文字体所致；PNG 中上下标字形受系统字体覆盖限制（夹具行内 `H~2~O`/`x^2^` 在图片导出中显示为替代字形）。
+- **既有**：PDF 切片硬切/字体映射、图片 WebP/AVIF、HTML SVG 嵌字体/MathML、M10/M8 其余待办（主题选择、语言、拼写、渲染时智能标点、Emoji 补全等）未变。

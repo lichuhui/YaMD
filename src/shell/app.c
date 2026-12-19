@@ -1279,6 +1279,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
 
     (void)yamd_app_load_fonts(app);
     if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
+    yamd_shell_set_export_menu(&app->shell, &app->settings.export_menu);
     /* Key bindings live in keybindings.jsonc beside config.jsonc; a missing or
      * malformed file leaves the built-in defaults in place (FR-CMD-002). */
     {
@@ -1644,9 +1645,10 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_settings next;
     char folder[1024], cmd[1024], ext_cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
     char export_dir[1024];
+    yamd_export_menu cleaned_menu;
     const char *f, *c, *p;
     size_t start, len, n;
-    int rule, preset, font_size, eol, autosave, i;
+    int rule, preset, font_size, eol, autosave, i, fi;
     int autosave_changed;
 
     if (!app) return 0;
@@ -1788,6 +1790,16 @@ static int app_preferences_apply(yamd_app *app) {
             snprintf(export_dir, sizeof export_dir, "%s", resolved);
         }
     }
+    cleaned_menu = sh->preferences_export_menu;
+    yamd_export_menu_normalize(&cleaned_menu);
+    for (fi = 0; fi < YAMD_EXPORT_FORMAT_COUNT; fi++) {
+        char clean[YAMD_EXPORT_MENU_LABEL_MAX + 1];
+        if (!yamd_export_menu_clean_label(cleaned_menu.label[fi], clean, sizeof clean)) {
+            snprintf(app->message, sizeof app->message, "Invalid export menu label");
+            return 0;
+        }
+        snprintf(cleaned_menu.label[fi], sizeof cleaned_menu.label[fi], "%s", clean);
+    }
     autosave = (int)(sh->preferences_autosave_interval + 0.5);
     if (!(sh->preferences_autosave_interval >= -0.001 &&
           sh->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX + 0.001) ||
@@ -1829,6 +1841,7 @@ static int app_preferences_apply(yamd_app *app) {
     snprintf(next.export_dir, sizeof next.export_dir, "%s", export_dir);
     if (strcmp(ext_cmd, next.export_command) != 0) next.export_command_confirmed = 0;
     snprintf(next.export_command, sizeof next.export_command, "%s", ext_cmd);
+    next.export_menu = cleaned_menu;
     next.auto_save_interval = autosave;
 
     if (app->settings_path[0] && !yamd_settings_save(&next, app->settings_path)) {
@@ -1846,6 +1859,7 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_shell_set_keymap(sh, &sh->preferences_keymap);
     autosave_changed = next.auto_save_interval != app->settings.auto_save_interval;
     app->settings = next;
+    yamd_shell_set_export_menu(sh, &app->settings.export_menu);
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
     app_apply_display_settings(app);
     if (autosave_changed) {
@@ -3036,6 +3050,48 @@ static int app_export_submit_job(yamd_app *app, yamd_export_job *job) {
     app->export_job = job;
     snprintf(app->message, sizeof app->message, "Exporting %s...", job->name);
     return 1;
+}
+
+/* Export with last settings (FR-IO-010, docs/03 §3.9.11): reuses the saved
+ * last-export format and options with the document's front matter applied.
+ * Writes straight to the default export folder when the target does not exist
+ * yet, otherwise opens the save picker. Returns 1 when accepted. */
+static int app_export_last_start(yamd_app *app) {
+    char path[1200];
+    if (!app) return 0;
+    if (app->export_job) {
+        snprintf(app->message, sizeof app->message, "An export is already running");
+        return 0;
+    }
+    app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
+    if (!app_export_validate(app, &app->shell.export_work)) return 0;
+    if (app_export_default_path(app, &app->shell.export_work, path, sizeof path) &&
+        !app_path_exists(path)) {
+        return app_export_start(app, path, &app->shell.export_work, 0);
+    }
+    app->shell.export_remember = 0;
+    return app_open_export_picker(app);
+}
+
+/* An Export menu item (FR-IO-010): starts an export of one format using the
+ * saved export options, with the save picker and the result remembered as
+ * the last export on success. Hidden items refuse with a message. */
+static int app_export_format_start(yamd_app *app, int format) {
+    if (!app || format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) return 0;
+    if (app->export_job) {
+        snprintf(app->message, sizeof app->message, "An export is already running");
+        return 0;
+    }
+    if (!yamd_export_menu_is_shown(&app->settings.export_menu, format)) {
+        snprintf(app->message, sizeof app->message, "Export item is hidden");
+        return 0;
+    }
+    app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
+    app->shell.export_work.format = format;
+    if (!app_export_validate(app, &app->shell.export_work)) return 0;
+    app->shell.export_visible = 0;
+    app->shell.export_remember = 1;
+    return app_open_export_picker(app);
 }
 
 /* Queues a background export of the active document. Returns 1 when the job
@@ -4543,18 +4599,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             /* Export with last settings ignores the dialog's edits, applies
              * the document's front matter, and writes straight to the default
              * export folder when the target does not exist yet. */
-            app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
-            if (app_export_validate(app, &app->shell.export_work)) {
-                char path[1200];
-                if (app_export_default_path(app, &app->shell.export_work, path,
-                                            sizeof path) &&
-                    !app_path_exists(path)) {
-                    (void)app_export_start(app, path, &app->shell.export_work, 0);
-                } else {
-                    app->shell.export_remember = 0;
-                    (void)app_open_export_picker(app);
-                }
-            }
+            (void)app_export_last_start(app);
         } else if (mode == 3) {
             /* External command (FR-IO-007): the picker asks for the command's
              * output file; the app validates the configured template first. */
@@ -5053,9 +5098,30 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.export_work.format < 0 ||
             app->shell.export_work.format >= YAMD_EXPORT_FORMAT_COUNT)
             app->shell.export_work.format = YAMD_EXPORT_HTML;
+        if (!yamd_export_menu_is_shown(&app->settings.export_menu,
+                                       app->shell.export_work.format)) {
+            /* The last used format was removed from the export menu: start on
+             * the first shown item instead so the dialog has a visible pick. */
+            int fi;
+            for (fi = 0; fi < YAMD_EXPORT_FORMAT_COUNT; fi++) {
+                int cand = app->settings.export_menu.order[fi];
+                if (yamd_export_menu_is_shown(&app->settings.export_menu, cand)) {
+                    app->shell.export_work.format = cand;
+                    break;
+                }
+            }
+        }
         app->shell.export_visible = cmd == YAMD_CMD_EXPORT_VISIBLE ? 1 : 0;
         app->shell.export_dialog_open = true;
         return 1;
+    }
+    case YAMD_CMD_EXPORT_LAST: {
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open || app->shell.preferences_open ||
+            app->shell.export_dialog_open || app->shell.export_picker_open)
+            return 0;
+        if (app->shell.export_visible) app->shell.export_visible = 0;
+        return app_export_last_start(app);
     }
     case YAMD_CMD_REOPEN_CLOSED: {
         char path[1024];
@@ -5456,6 +5522,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         snprintf(app->shell.preferences_export_command,
                  sizeof app->shell.preferences_export_command, "%s",
                  app->settings.export_command);
+        app->shell.preferences_export_menu = app->settings.export_menu;
+        yamd_export_menu_normalize(&app->shell.preferences_export_menu);
         app->shell.preferences_save_pending = 0;
         app->shell.preferences_clear_pending = 0;
         app->shell.preferences_open = true;
@@ -5467,10 +5535,19 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         (void)yamd_app_save_session(app);
         app->quit = 1;
         return 1;
-    default:
+    default: {
+        int format = yamd_cmd_export_format(cmd);
+        if (format >= 0) {
+            if (app->shell.conflict_open || app->shell.close_prompt_open ||
+                app->shell.quick_open_open || app->shell.preferences_open ||
+                app->shell.export_dialog_open || app->shell.export_picker_open)
+                return 0;
+            return app_export_format_start(app, format);
+        }
         /* Commands whose behaviour belongs to a later milestone report it
          * instead of pretending to work. */
         snprintf(app->message, sizeof app->message, "this command arrives in a later milestone");
         return 0;
+    }
     }
 }

@@ -144,6 +144,9 @@ typedef struct yamd_settings {
      * line has been confirmed once; the flag persists in config.jsonc. */
     char export_command[1024];
     int export_command_confirmed;
+    /* Custom export menu (FR-IO-010): item order, visibility and custom
+     * labels; shortcuts are the export-* commands in keybindings.jsonc. */
+    yamd_export_menu export_menu;
 } yamd_settings;
 
 /* Defaults: remote caching on, built-in cache directory, autosave every 300

@@ -145,6 +145,30 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     { YAMD_CMD_TABLE_MOVE_ROW_DOWN, "Move row down", "Alt+Down", YAMD_CMD_MENU_NONE,
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
+    /* Export (FR-IO-010): Export with last settings and the customisable
+     * per-format export items. The shell hides items disabled by the export
+     * menu settings and swaps in their custom labels. */
+    { YAMD_CMD_EXPORT_LAST, "Export with last settings", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_HTML, "HTML", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_PDF, "PDF", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_IMAGE, "Image", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_DOCX, "Word (DOCX)", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_ODT, "OpenDocument (ODT)", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_RTF, "RTF", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_EPUB, "ePub", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_LATEX, "LaTeX", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_EXPORT_MEDIAWIKI, "MediaWiki", NULL, YAMD_CMD_MENU_EXPORT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
+
     /* Help */
     { YAMD_CMD_ABOUT, "About YaMD", NULL, YAMD_CMD_MENU_HELP,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 }
@@ -211,6 +235,16 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_SAVE_AS: return "save-as";
     case YAMD_CMD_EXPORT: return "export";
     case YAMD_CMD_EXPORT_VISIBLE: return "export-visible";
+    case YAMD_CMD_EXPORT_LAST: return "export-last";
+    case YAMD_CMD_EXPORT_HTML: return "export-html";
+    case YAMD_CMD_EXPORT_PDF: return "export-pdf";
+    case YAMD_CMD_EXPORT_IMAGE: return "export-image";
+    case YAMD_CMD_EXPORT_DOCX: return "export-docx";
+    case YAMD_CMD_EXPORT_ODT: return "export-odt";
+    case YAMD_CMD_EXPORT_RTF: return "export-rtf";
+    case YAMD_CMD_EXPORT_EPUB: return "export-epub";
+    case YAMD_CMD_EXPORT_LATEX: return "export-latex";
+    case YAMD_CMD_EXPORT_MEDIAWIKI: return "export-mediawiki";
     case YAMD_CMD_REOPEN_CLOSED: return "reopen-closed";
     case YAMD_CMD_EXIT: return "exit";
     case YAMD_CMD_UNDO: return "undo";
@@ -267,4 +301,15 @@ yamd_command yamd_cmd_from_name(const char *name) {
         if (n && strcmp(n, name) == 0) return (yamd_command)id;
     }
     return YAMD_CMD_NONE;
+}
+
+int yamd_cmd_export_format(yamd_command id) {
+    if (id < YAMD_CMD_EXPORT_HTML || id > YAMD_CMD_EXPORT_MEDIAWIKI) return -1;
+    return (int)id - (int)YAMD_CMD_EXPORT_HTML;
+}
+
+yamd_command yamd_cmd_for_export_format(int format) {
+    if (format < 0 || format > YAMD_CMD_EXPORT_MEDIAWIKI - YAMD_CMD_EXPORT_HTML)
+        return YAMD_CMD_NONE;
+    return (yamd_command)((int)YAMD_CMD_EXPORT_HTML + format);
 }

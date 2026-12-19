@@ -33,6 +33,19 @@ typedef enum yamd_command {
     /* File > Export visible range...: exports only the top-level blocks
      * currently visible in the reading view (NFR-PERF-039). */
     YAMD_CMD_EXPORT_VISIBLE,
+    /* FR-IO-010: repeat the last successful export, and one export item per
+     * format in the customisable Export menu (contiguous, in the format
+     * enum's order). */
+    YAMD_CMD_EXPORT_LAST,
+    YAMD_CMD_EXPORT_HTML,
+    YAMD_CMD_EXPORT_PDF,
+    YAMD_CMD_EXPORT_IMAGE,
+    YAMD_CMD_EXPORT_DOCX,
+    YAMD_CMD_EXPORT_ODT,
+    YAMD_CMD_EXPORT_RTF,
+    YAMD_CMD_EXPORT_EPUB,
+    YAMD_CMD_EXPORT_LATEX,
+    YAMD_CMD_EXPORT_MEDIAWIKI,
     YAMD_CMD_REOPEN_CLOSED,
     YAMD_CMD_EXIT,
     YAMD_CMD_UNDO,
@@ -103,6 +116,7 @@ typedef enum yamd_cmd_menu {
     YAMD_CMD_MENU_EDIT,
     YAMD_CMD_MENU_VIEW,
     YAMD_CMD_MENU_FORMAT,
+    YAMD_CMD_MENU_EXPORT,
     YAMD_CMD_MENU_HELP,
     YAMD_CMD_MENU_END
 } yamd_cmd_menu;
@@ -132,6 +146,7 @@ typedef enum yamd_cmd_avail {
     YAMD_CMD_AVAIL_CLIPBOARD,
     YAMD_CMD_AVAIL_UNDO,
     YAMD_CMD_AVAIL_REDO,
+    YAMD_CMD_AVAIL_EXPORT_ITEM, /* export format hidden from the custom menu */
     YAMD_CMD_AVAIL_LATER
 } yamd_cmd_avail;
 
@@ -171,6 +186,12 @@ int yamd_cmd_in_context(const yamd_cmd_entry *entry, yamd_cmd_context ctx);
 /* Does this command change the document's text or write it? These are the rows
  * disabled while the document is read-only (FR-WYS-019, FR-FILE-010). */
 int yamd_cmd_modifies(yamd_command id);
+
+/* The export format index (0..8, yamd_export_format order) of an export item
+ * command, or -1 when `id` is not one of them. `yamd_cmd_for_export_format` is
+ * the reverse (YAMD_CMD_NONE for an out-of-range format). */
+int yamd_cmd_export_format(yamd_command id);
+yamd_command yamd_cmd_for_export_format(int format);
 
 /* Stable kebab-case name of a command, used as the key in keybindings.jsonc
  * (FR-CMD-002, docs/03 §3.8.4): "save", "heading-1", "toggle-dark". NULL for

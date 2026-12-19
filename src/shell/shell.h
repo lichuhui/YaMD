@@ -274,6 +274,10 @@ typedef struct yamd_shell {
      * currently visible. Consumed by the job or cleared when the dialog closes
      * without requesting an export. */
     int export_visible;
+    /* Active custom export menu (FR-IO-010): order, visibility and labels of
+     * the Export menu items; copied from settings at startup and after a
+     * Preferences save. */
+    yamd_export_menu export_menu;
     /* Export save picker (FR-IO-002): CUI's save picker with an HTML filter;
      * the chosen path is handed to the app to write. */
     bool export_picker_open;
@@ -479,6 +483,9 @@ typedef struct yamd_shell {
     char preferences_folder[1024];
     char preferences_export_dir[1024];
     char preferences_export_command[1024];
+    /* Working copy of the custom export menu edited on the Export page
+     * (FR-IO-010); Save cleans the labels and persists it to config.jsonc. */
+    yamd_export_menu preferences_export_menu;
     bool preferences_relative;
     bool preferences_dot_prefix;
     int preferences_upload_preset;
@@ -591,6 +598,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
 /* Installs a keymap as the live accelerators of the window (startup load and
  * Preferences Save) and refreshes the menu shortcut labels. */
 void yamd_shell_set_keymap(yamd_shell *shell, const yamd_keymap *keymap);
+/* Installs the custom export menu (FR-IO-010); NULL or invalid values fall
+ * back to the built-in order and visibility. */
+void yamd_shell_set_export_menu(yamd_shell *shell, const yamd_export_menu *menu);
 
 /* The live keymap (tests and the app read the current bindings). */
 const yamd_keymap *yamd_shell_keymap(const yamd_shell *shell);

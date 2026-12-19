@@ -171,3 +171,14 @@ if(YAMD_BENCH_GATE AND NOT YAMD_SANITIZE AND NOT (CMAKE_BUILD_TYPE STREQUAL "Deb
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_bench_gate.cmake)
     set_tests_properties(${YAMD_BENCH_GATE_CASE} PROPERTIES TIMEOUT 180)
 endif()
+
+# AC-M9-3: export one representative document to all formats and inspect it
+# with independent Python parsers and any installed reference applications.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if (Python3_Interpreter_FOUND AND TARGET yamd_export_samples)
+    add_test(NAME yamd_ac_m9_3
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/verify/ac_m9_3.py
+            --samples $<TARGET_FILE:yamd_export_samples>
+            --out ${CMAKE_CURRENT_BINARY_DIR}/ac-m9-3)
+    set_tests_properties(yamd_ac_m9_3 PROPERTIES TIMEOUT 180)
+endif()

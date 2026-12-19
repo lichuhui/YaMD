@@ -3553,6 +3553,10 @@ static void case_menu_commands(void) {
             YAMD_CHECK_INT(dapp.shell.export_picker_open, 0);
             YAMD_CHECK_INT(dapp.shell.export_visible, 1);
             break;
+        case YAMD_CMD_EXPORT_LAST:
+            YAMD_CHECK_INT(dapp.shell.export_dialog_open, 0);
+            YAMD_CHECK_INT(dapp.shell.export_picker_open, 1);
+            break;
         case YAMD_CMD_REOPEN_CLOSED:
             YAMD_CHECK_INT(rc_direct, 0);
             YAMD_CHECK(strstr(dapp.message, "closed") != NULL);
@@ -3597,6 +3601,11 @@ static void case_menu_commands(void) {
         }
         default: break;
         }
+        if (yamd_cmd_export_format(entry->id) >= 0) {
+            YAMD_CHECK_INT(dapp.shell.export_dialog_open, 0);
+            YAMD_CHECK_INT(dapp.shell.export_picker_open, 1);
+            YAMD_CHECK_INT(dapp.shell.export_work.format, yamd_cmd_export_format(entry->id));
+        }
         wys_take_snapshot(&dapp, dui, rc_direct, &ds);
 
         /* The same row chosen through the menu bar. */
@@ -3620,7 +3629,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 44);
+    YAMD_CHECK_INT(tested, 54);
     YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

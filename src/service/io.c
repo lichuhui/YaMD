@@ -75,6 +75,174 @@ int yamd_export_format_available(int format) {
     return io_format_valid(format) ? k_io_formats[format].available : 0;
 }
 
+void yamd_export_menu_init(yamd_export_menu *menu) {
+    int i;
+    if (!menu) return;
+    memset(menu, 0, sizeof *menu);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        menu->order[i] = i;
+        menu->shown[i] = 1;
+    }
+}
+
+void yamd_export_menu_normalize(yamd_export_menu *menu) {
+    unsigned char seen[YAMD_EXPORT_FORMAT_COUNT];
+    int i, ok = 1;
+    if (!menu) return;
+    memset(seen, 0, sizeof seen);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        int f = menu->order[i];
+        if (f < 0 || f >= YAMD_EXPORT_FORMAT_COUNT || seen[f]) {
+            ok = 0;
+            break;
+        }
+        seen[f] = 1;
+    }
+    if (ok) {
+        for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++)
+            if (!seen[i]) ok = 0;
+    }
+    if (!ok) {
+        for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) menu->order[i] = i;
+    }
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        menu->shown[i] = menu->shown[i] ? 1 : 0;
+        menu->label[i][YAMD_EXPORT_MENU_LABEL_MAX] = '\0';
+    }
+}
+
+int yamd_export_menu_is_shown(const yamd_export_menu *menu, int format) {
+    if (!menu || !io_format_valid(format)) return 0;
+    return menu->shown[format] != 0;
+}
+
+const char *yamd_export_menu_label(const yamd_export_menu *menu, int format) {
+    const char *base = yamd_export_format_label(format);
+    if (!base) return NULL;
+    if (menu && io_format_valid(format) && menu->label[format][0])
+        return menu->label[format];
+    return base;
+}
+
+int yamd_export_menu_clean_label(const char *raw, char *out, size_t cap) {
+    size_t start = 0, end, i, n = 0;
+    if (!out || cap == 0) return 0;
+    if (!raw) raw = "";
+    end = strlen(raw);
+    while (raw[start] == ' ' || raw[start] == '\t') start++;
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t')) end--;
+    if (end - start + 1 > cap) return 0;
+    for (i = start; i < end; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c < 0x20 || c == 0x7F) return 0;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return 1;
+}
+
+int yamd_export_menu_set_label(yamd_export_menu *menu, int format, const char *raw) {
+    char clean[YAMD_EXPORT_MENU_LABEL_MAX + 1];
+    if (!menu || !io_format_valid(format)) return 0;
+    if (!yamd_export_menu_clean_label(raw, clean, sizeof clean)) return 0;
+    snprintf(menu->label[format], sizeof menu->label[format], "%s", clean);
+    return 1;
+}
+
+int yamd_export_menu_move(yamd_export_menu *menu, int format, int delta) {
+    int i, at = -1, to;
+    if (!menu || !io_format_valid(format) || delta == 0) return 0;
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++)
+        if (menu->order[i] == format) {
+            at = i;
+            break;
+        }
+    if (at < 0) return 0;
+    to = at + delta;
+    if (to < 0 || to >= YAMD_EXPORT_FORMAT_COUNT) return 0;
+    menu->order[at] = menu->order[to];
+    menu->order[to] = format;
+    return 1;
+}
+
+void yamd_export_menu_set_order(yamd_export_menu *menu, const char *order_text) {
+    unsigned char listed[YAMD_EXPORT_FORMAT_COUNT];
+    int next[YAMD_EXPORT_FORMAT_COUNT];
+    const char *p;
+    int n = 0, i;
+    if (!menu) return;
+    memset(listed, 0, sizeof listed);
+    p = order_text ? order_text : "";
+    while (*p) {
+        const char *start = p, *end;
+        char token[32];
+        size_t len;
+        int f;
+        while (*p && *p != ',') p++;
+        end = p;
+        if (*p == ',') p++;
+        while (start < end && (*start == ' ' || *start == '\t')) start++;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        len = (size_t)(end - start);
+        if (len == 0 || len >= sizeof token) continue;
+        memcpy(token, start, len);
+        token[len] = '\0';
+        f = yamd_export_format_from_name(token);
+        if (f < 0 || listed[f]) continue;
+        listed[f] = 1;
+        next[n++] = f;
+    }
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++)
+        if (!listed[i]) next[n++] = i;
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        menu->order[i] = next[i];
+        menu->shown[i] = listed[i];
+    }
+}
+
+int yamd_export_menu_order_string(const yamd_export_menu *menu, char *out, size_t cap) {
+    unsigned char seen[YAMD_EXPORT_FORMAT_COUNT];
+    size_t used = 0;
+    int i, any = 0;
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    if (!menu) return 1;
+    memset(seen, 0, sizeof seen);
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        int f = menu->order[i];
+        const char *name;
+        size_t len;
+        if (!io_format_valid(f) || seen[f] || !menu->shown[f]) continue;
+        seen[f] = 1;
+        name = yamd_export_format_name(f);
+        if (!name) continue;
+        len = strlen(name);
+        if (used + (any ? 1u : 0u) + len + 1 > cap) return 0;
+        if (any) out[used++] = ',';
+        memcpy(out + used, name, len);
+        used += len;
+        out[used] = '\0';
+        any = 1;
+    }
+    /* Defensive: a shown format missing from a malformed order still comes
+     * out exactly once rather than silently disappearing from the menu. */
+    for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
+        const char *name;
+        size_t len;
+        if (!menu->shown[i] || seen[i]) continue;
+        name = yamd_export_format_name(i);
+        if (!name) continue;
+        len = strlen(name);
+        if (used + (any ? 1u : 0u) + len + 1 > cap) return 0;
+        if (any) out[used++] = ',';
+        memcpy(out + used, name, len);
+        used += len;
+        out[used] = '\0';
+        any = 1;
+    }
+    return 1;
+}
+
 static void io_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;

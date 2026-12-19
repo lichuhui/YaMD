@@ -3404,3 +3404,24 @@ sanitizer + 两个 bench 任务）：
 - **断言阈值要对照 fixture 实际值**：图片盒裁剪断言写 `<320`，但测试选项宽度是 200，忽略图片盒后回退全宽 200 仍通过；改成 `<200` 后捕获。
 - **“可见范围”不是 lazy 索引的保留范围**：`yamd_lazy_visible_range` 是 3 屏上下文保留区，测试初跑发现范围覆盖了首尾段；改为严格按 `[scroll_y, scroll_y + viewport)` 与块顶/块高二分，并用独立块范围断言首末块范围与最末可见段文本。
 - **UI 标志生命周期要在同一帧验证**：多帧等待会让后一帧的对话框关闭清理掩盖 Close/Esc 清理分支；Close 用单帧点击路径、Esc 用单帧关闭后断言，另补“对话框已关但标志残留”的下一帧清理用例。
+
+## 第一百三十五轮：自定义导出菜单（FR-IO-010）与 AC-M9-3 抽检包（TC-IO-045）
+
+- [x] 1. `service/io` 导出菜单模型：`yamd_export_menu`（顺序/显隐/标签）、`init/normalize/is_shown/label/clean_label/set_label/move/set_order/order_string`；非法标签清理、顺序解析去重/忽略未知/未列项隐藏、空列表、损坏顺序归一。
+- [x] 2. `service/settings`：`export_menu_order` 与 `export_menu_label_<格式>` 加载/保存；非法标签回退内置标签且不拒绝配置文件；保存写回全部标签与逗号顺序。
+- [x] 3. `core/cmd`：`export-last` 与九个 `export-<格式>` 命令；新增 `Export` 菜单栏（固定项 + 按格式项），动态标签、隐藏跳过与可用性（`YAMD_CMD_AVAIL_EXPORT_ITEM`）。
+- [x] 4. `shell/shell`：菜单栏按自定义顺序构建并跳过隐藏项；导出对话框格式列表同步顺序/标签/显隐；偏好 Export 页新增九行编辑（Show 复选框、标签输入、Up/Down 移动，移动延迟到循环结束后应用，避免重复作用域 id 重复触发）。
+- [x] 5. `shell/app`：启动与偏好保存同步 `shell.export_menu`；偏好打开复制工作副本、保存校验/清理标签并持久化；`export-last` 直接写默认目录/已存在回退选择器，格式项命令校验显隐、设置格式、打开选择器并记忆为上次设置；隐藏项提示 `Export item is hidden`。
+- [x] 6. 测试：`suite_io` 新增 TC-IO-045（328 断言：模型/命令/配置/快捷键/隐藏拒绝/导出记忆/真实菜单与对话框顺序/偏好页编辑与非法标签拒绝/启动同步）；更新 TC-WYS-017 命令数 44→54；新增可选 CTest `yamd_ac_m9_3`。
+- [x] 7. AC-M9-3 抽检包：`tools/verify/export_samples.c`（`yamd_export_samples` 导出全部九种格式十份产物）、`tools/verify/ac_m9_3_fixture.md`、`tools/verify/ac_m9_3.py`（独立结构校验 + 可用参考工具调用 + 报告 + 人工清单）；`docs/verification/ac-m9-3.md` 记录 33 项自动检查 0 失败、12 项缺工具 SKIP。
+- [x] 8. 变异：`tools/mutate/mutate113.py` 57 条全捕获（0 green、0 构建失败）；修正 6 条绿（导出菜单真实顺序、Export 菜单漏行、偏好复制默认、标签键前缀等价、顺序字符串容量检查）与 5 条常量条件构建失败。
+- [x] 9. 验证：MSVC 全量 332 例 / 27075 断言；Clang `--target yamd_tests` 全过；ASan 全量通过（TC-IO-012 计时断言在重负载下偶发失败，单独重跑通过）；`yamd_ac_m9_3` CTest 通过。
+
+### 回顾（第一百三十五轮）
+
+- **自定义顺序必须由真实入口验证**：菜单项最初仍按命令表顺序生成，隐藏/重排只在对话框与 API 断言里看不出；改为菜单栏按 `export_menu.order` 构建，并在 TC-IO-045 用 `pdf,html` 配置驱动真实菜单与对话框（比较 y 坐标顺序）后，顺序/漏项变异全部变红。
+- **渲染循环里改顺序会复制控件作用域**：偏好页 Down 点击后立即移动菜单顺序，循环继续读同一数组导致同一个 `fi` 画出两次、相同作用域 id 让按钮点击在同一帧重复触发，一次点击把项目旋转到末尾；改为循环内只记录待移动项、结束后统一应用。
+- **对话框超出窗口会吞掉底部按钮点击**：偏好 Export 页新增 190px 滚动区后 Close 落在 y=724（窗口 700）导致测试点不到；把滚动高度压到 140px 让页脚回到窗口内，也保留滚动浏览九行。
+- **配置与页面的工作副本要证明不是默认值**：偏好打开若用默认菜单初始化（而不是复制已保存设置），原测试因默认值相同而全绿；补“已保存 pdf,html、隐藏 Image、标签 My PDF 时打开偏好”的断言后捕获。
+- **变异初轮 6 绿 5 构建失败**：顺序字符串容量变异仍因测试 cap=4 连 `+17` 也拒绝而等价（改忽略检查）；`shell_menu_order` 只在可见项与枚举顺序一致时重排故等价（用 pdf,html 全部可见）；`if (0 && ...)` 触发 MSVC C4127 构建失败（改成非恒定条件）；`shell_menu_first_item_skip` 跳过表格第 0 行（NEW）不在 Export 菜单内，属等价，改为省略 Export with last settings。
+- **AC-M9-3 只能自动验证到结构层**：本机没有 Word/LibreOffice/Calibre/TeX/MediaWiki，脚本对缺失工具输出 SKIP 并列人工清单，不把 SKIP 记通过；独立校验按产品实际契约断言（DOCX 的 INCLUDEPICTURE 字段而非嵌入 media、ODT 的 `text:note`/`draw:image` href、MediaWiki 图片名保持大小写、PDF 无字体时不要求 ToUnicode），Edge headless 渲染 HTML 与画面目视 PNG/JPEG 通过。

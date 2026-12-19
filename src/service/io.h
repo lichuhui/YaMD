@@ -84,6 +84,49 @@ int yamd_export_format_from_name(const char *name);
 /* 1 when this build can export the format (all nine formats). */
 int yamd_export_format_available(int format);
 
+/* Custom export menu (FR-IO-010, config.jsonc `export_menu_order` and
+ * `export_menu_label_<format>`): the export items keep a user order, custom
+ * labels and a visibility flag; removed items leave the menu and their
+ * shortcuts do nothing. Shortcuts themselves live in keybindings.jsonc with
+ * the stable command names "export-html", "export-pdf", ... and
+ * "export-last" for Export with last settings. */
+#define YAMD_EXPORT_MENU_LABEL_MAX 63
+typedef struct yamd_export_menu {
+    int order[YAMD_EXPORT_FORMAT_COUNT]; /* all formats, display order */
+    unsigned char shown[YAMD_EXPORT_FORMAT_COUNT]; /* indexed by format */
+    char label[YAMD_EXPORT_FORMAT_COUNT][YAMD_EXPORT_MENU_LABEL_MAX + 1];
+} yamd_export_menu;
+
+/* Defaults: every format shown in enum order with its built-in label. */
+void yamd_export_menu_init(yamd_export_menu *menu);
+/* Guarantees `order` is a permutation of the formats and every `shown` flag
+ * is 0 or 1; repairs invalid working copies in place. */
+void yamd_export_menu_normalize(yamd_export_menu *menu);
+/* 1 when `format` is valid and currently shown in the export menu. */
+int yamd_export_menu_is_shown(const yamd_export_menu *menu, int format);
+/* Display label: the custom label when set, the built-in format label
+ * otherwise; NULL for an out-of-range format. */
+const char *yamd_export_menu_label(const yamd_export_menu *menu, int format);
+/* Trims spaces/tabs, rejects other control characters, and stores the label
+ * (empty clears back to the built-in label). Returns 1 on success, 0 for an
+ * invalid or too long label (cap includes the terminator). */
+int yamd_export_menu_clean_label(const char *raw, char *out, size_t cap);
+/* Cleans and sets one format's custom label; an invalid label leaves the
+ * menu unchanged. */
+int yamd_export_menu_set_label(yamd_export_menu *menu, int format, const char *raw);
+/* Moves a format `delta` places in the display order (swapping with its
+ * neighbour); returns 1 when the order changed. */
+int yamd_export_menu_move(yamd_export_menu *menu, int format, int delta);
+/* Replaces order and visibility from the comma-separated format names of
+ * `export_menu_order`: listed formats are shown in that order, unlisted ones
+ * stay available for re-enabling after the listed ones but are hidden.
+ * Unknown names and duplicates are ignored. */
+void yamd_export_menu_set_order(yamd_export_menu *menu, const char *order_text);
+/* Writes the shown formats in display order as a comma-separated list (""
+ * when everything was removed). Returns 1 on success, 0 when cap is too
+ * small. */
+int yamd_export_menu_order_string(const yamd_export_menu *menu, char *out, size_t cap);
+
 struct yamd_theme;
 
 typedef struct yamd_html_export_options {
