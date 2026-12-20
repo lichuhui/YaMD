@@ -388,8 +388,23 @@ static void md_handle_delimiter(md_inline *c, char ch) {
     before_punct = md_is_punct_cp(before);
     after_punct = md_is_punct_cp(after);
 
-    can_open = !after_ws && (!after_punct || before_ws || before_punct);
-    can_close = !before_ws && (!before_punct || after_ws || after_punct);
+    /* CJK-friendly emphasis amendment (CommonMark issue 650): flanking tests
+     * only count non-CJK punctuation as punctuation, and a CJK neighbour lets
+     * a delimiter next to non-CJK punctuation flank on the other side. This
+     * keeps CommonMark's behaviour for ASCII/Latin text while letting common
+     * Chinese forms like "**结论：**后文" and "中文**（重点）**后文" render. */
+    {
+        int before_cjk = md_is_cjk_char(before);
+        int after_cjk = md_is_cjk_char(after);
+        int before_nonpunct = before_punct && !before_cjk;
+        int after_nonpunct = after_punct && !after_cjk;
+        int before_ivs = before >= 0xE0100 && before <= 0xE01EF;
+
+        can_open = !after_ws && (!after_nonpunct || before_ws || before_nonpunct ||
+                                 before_cjk || before_ivs);
+        can_close = !before_ws && (!before_nonpunct || after_ws || after_nonpunct ||
+                                   after_cjk);
+    }
     if (ch == '_') {
         int left = can_open;
         int right = can_close;

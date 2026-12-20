@@ -249,6 +249,12 @@ int md_is_unicode_space(unsigned int cp) {
                         sizeof k_md_space_ranges / sizeof k_md_space_ranges[0], cp);
 }
 
+int md_is_cjk_char(unsigned int cp) {
+    if (cp < 0x80) return 0;
+    return md_in_ranges(k_md_cjk_ranges,
+                        sizeof k_md_cjk_ranges / sizeof k_md_cjk_ranges[0], cp);
+}
+
 int md_is_ascii_punct(unsigned int c) {
     return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) ||
            (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E);

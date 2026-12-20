@@ -419,7 +419,29 @@ static void case_chinese_emphasis(void) {
         { "中文*斜体*，标点\n", "<p>中文<em>斜体</em>，标点</p>\n" },
         { "**中文**与**英文**\n", "<p><strong>中文</strong>与<strong>英文</strong></p>\n" },
         { "中文_下划线_不生效\n", "<p>中文_下划线_不生效</p>\n" },
-        { "前面~~删除~~后面\n", "<p>前面~~删除~~后面</p>\n" }
+        { "中文_斜体_。\n", "<p>中文_斜体_。</p>\n" },
+        { "前面~~删除~~后面\n", "<p>前面~~删除~~后面</p>\n" },
+        /* CJK-friendly emphasis (CommonMark issue 650): punctuation inside a
+         * strong span no longer blocks the closing delimiter when the text
+         * around it is CJK, and CJK neighbours relax flanking next to
+         * non-CJK punctuation too. ASCII/Latin behaviour stays CommonMark. */
+        { "**产品结论：**后续\n", "<p><strong>产品结论：</strong>后续</p>\n" },
+        { "**产品结论：**\n", "<p><strong>产品结论：</strong></p>\n" },
+        { "**abc：**def\n", "<p><strong>abc：</strong>def</p>\n" },
+        { "**结论。**后文\n", "<p><strong>结论。</strong>后文</p>\n" },
+        { "**注意！**请勿关闭\n", "<p><strong>注意！</strong>请勿关闭</p>\n" },
+        { "这是**（重点）**内容\n", "<p>这是<strong>（重点）</strong>内容</p>\n" },
+        { "a**（重点）**后续\n", "<p>a<strong>（重点）</strong>后续</p>\n" },
+        { "**（重点）**a\n", "<p><strong>（重点）</strong>a</p>\n" },
+        { "中文**\"quoted\"**后续\n", "<p>中文<strong>&quot;quoted&quot;</strong>后续</p>\n" },
+        { "中文**“引用”**后文\n", "<p>中文<strong>“引用”</strong>后文</p>\n" },
+        { "中文**“引用”**English\n", "<p>中文**“引用”**English</p>\n" },
+        { "**注意:**文字\n", "<p><strong>注意:</strong>文字</p>\n" },
+        { "**注意:**word\n", "<p>**注意:**word</p>\n" },
+        { "日本語**注意：**後続\n", "<p>日本語<strong>注意：</strong>後続</p>\n" },
+        { "__产品结论：__\n", "<p><strong>产品结论：</strong></p>\n" },
+        { "__产品结论：__后续\n", "<p>__产品结论：__后续</p>\n" },
+        { "中文__产品结论：__后续\n", "<p>中文__产品结论：__后续</p>\n" }
     };
     size_t i;
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {

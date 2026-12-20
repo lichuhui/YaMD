@@ -3351,6 +3351,65 @@ static void case_font_ttc_and_run_size(void) {
     free(ttc);
 }
 
+/* TC-LAY-017: CJK-friendly emphasis reaches the rendered view's runs: a
+ * closing ** after a full-width colon followed by Chinese text produces a bold
+ * run with no literal asterisks, parentheses inside strong work too, and an
+ * ASCII punctuation + Latin neighbour stays literal (CommonMark unchanged). */
+static void case_layout_cjk_emphasis(void) {
+    yamd_box *column = layout_text("**产品结论：**后续\n", 400.0);
+    const yamd_box *line;
+    const yamd_box *run;
+    int bold_cell = 0, plain_tail = 0, literal = 0;
+
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        line = nth_child(nth_child(column, 0), 0);
+        YAMD_CHECK(line != NULL);
+        for (run = line ? line->first_child : NULL; run; run = run->next) {
+            if (!run->text) continue;
+            if (strstr(run->text, "**")) literal = 1;
+            if (strcmp(run->text, "产品结论：") == 0 && (run->style & YAMD_FONT_BOLD))
+                bold_cell = 1;
+            if (strcmp(run->text, "后续") == 0 && !(run->style & YAMD_FONT_BOLD))
+                plain_tail = 1;
+        }
+        YAMD_CHECK(bold_cell);
+        YAMD_CHECK(plain_tail);
+        YAMD_CHECK(!literal);
+        yamd_box_free(column);
+    }
+
+    column = layout_text("这是**（重点）**内容\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        int bold_paren = 0;
+        line = nth_child(nth_child(column, 0), 0);
+        for (run = line ? line->first_child : NULL; run; run = run->next) {
+            if (!run->text) continue;
+            if (strstr(run->text, "**")) literal = 1;
+            if (strcmp(run->text, "（重点）") == 0 && (run->style & YAMD_FONT_BOLD))
+                bold_paren = 1;
+        }
+        YAMD_CHECK(bold_paren);
+        YAMD_CHECK(!literal);
+        yamd_box_free(column);
+    }
+
+    column = layout_text("**注意:**word\n", 400.0);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        int bold = 0;
+        line = nth_child(nth_child(column, 0), 0);
+        for (run = line ? line->first_child : NULL; run; run = run->next) {
+            if (run->style & YAMD_FONT_BOLD) bold = 1;
+            if (run->text && strstr(run->text, "**注意:**word")) literal = 2;
+        }
+        YAMD_CHECK(!bold);
+        YAMD_CHECK_INT(literal, 2);
+        yamd_box_free(column);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -3367,7 +3426,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-008", "图片：只用文件头排版，解码前后盒子逐字节一致", 4, case_layout_image },
     { "TC-LAY-011", "主题令牌：两主题下盒子树相同、每处墨色不同", 3, case_layout_theme },
     { "TC-LAY-015", "居中容器与图片占位：div 标签不排版、居中块逐行居中、未知尺寸图片显示 alt 标签", 4, case_layout_center_and_label },
-    { "TC-LAY-016", "TTC 字体集合与 run 字号：ttcf 提取首面为独立 sfnt、度量/字形/光栅与单面一致、坏集合不越界、行内 run 记录字号而非回退到 ascent+descent", 4, case_font_ttc_and_run_size }
+    { "TC-LAY-016", "TTC 字体集合与 run 字号：ttcf 提取首面为独立 sfnt、度量/字形/光栅与单面一致、坏集合不越界、行内 run 记录字号而非回退到 ascent+descent", 4, case_font_ttc_and_run_size },
+    { "TC-LAY-017", "中文标点邻接强调排版：**产品结论：**后续 生成粗体 run 无字面星号、括号内强调生效、ASCII 标点接拉丁词保持字面", 4, case_layout_cjk_emphasis }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

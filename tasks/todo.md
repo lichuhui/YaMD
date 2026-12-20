@@ -3486,3 +3486,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 测试：新增 TC-TBL-013（93 断言：滚一格第一帧即隐藏、滚离后隐藏/滚回重定位、工具栏桥接刷新、长表内滚动目标行前移并删新目标行、工具栏 Add row 保持锚定与高度刷新、Delete table 两帧内全部清零、`table_rect` 段落/表块判定）；全量 342 例 / 27912 断言 MSVC/Clang/ASan 全过。
 - [x] 5. 变异：`tools/mutate/mutate118.py` 9/9 捕获（补 `table_rect` 角色直接断言与索引就绪后第二帧删表断言）。
 - [x] 6. 更新 README、m6-progress、todo、lessons、memory 并提交。
+
+## 第一百四十一轮：中文标点邻接强调（TC-MD-006 / TC-LAY-017）
+
+- [x] 1. 生成 CJK 字符区间表 `k_md_cjk_ranges`（64 段，CJK-friendly Unicode 18 范围），新增 `md_is_cjk_char`。
+- [x] 2. `md_handle_delimiter` 按 CJK-friendly 修订贴合规则：区分 CJK/非 CJK 标点，CJK 字符/标点邻接放宽开合，`_` 附加规则保持；CommonMark 132 示例仍全过。
+- [x] 3. 测试：TC-MD-006 扩到 23 条中文标点/邻接/下划线/拉丁反向用例；新增 TC-LAY-017（11 断言）验证视图排版粗体 run 与无字面星号；全量 343 例 / 27941 断言 MSVC/Clang/ASan 全过。
+- [x] 4. 变异 `tools/mutate/mutate119.py` 9/9 捕获（补下划线开/闭独立用例与全角冒号后接拉丁用例）。
+- [x] 5. 更新 README、m6-progress、todo、lessons、memory 并提交。

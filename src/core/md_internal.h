@@ -159,6 +159,7 @@ int md_buf_put_escaped_url(yamd_md_buf *buf, const char *text, size_t len);
 size_t md_utf8_decode(const char *text, size_t len, unsigned int *cp);
 int md_is_unicode_punct(unsigned int cp);
 int md_is_unicode_space(unsigned int cp);
+int md_is_cjk_char(unsigned int cp);
 int md_is_ascii_punct(unsigned int c);
 int md_is_space_or_tab(int c);
 
