@@ -102,6 +102,9 @@ static int yamd_main(int argc, char **argv) {
     desc.height = 720;
     desc.min_width = 800;
     desc.min_height = 600;
+    /* No system caption: the shell draws the title bar with cui_title_bar,
+     * carrying the menu bar and the window buttons in one 40pt row. */
+    desc.custom_title_bar = true;
     /* Open where the last session left the window (docs/04 §4.4.8), if a
      * placement was saved; otherwise the system picks the place. */
     memset(&placement, 0, sizeof placement);

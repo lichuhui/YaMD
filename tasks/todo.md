@@ -3525,3 +3525,12 @@ sanitizer + 两个 bench 任务）：
 - [x] 1. `build_preferences_dialog` 去掉顶部 `cui_tabs`，改为 `preferences-layout` 横排：左侧 `preferences-nav`（156pt `cui_nav_item_ex` 导航列，共享选中高亮组 `preferences-pages`，点击即切页）与右侧 24pt 间距后的常显滚动正文 `preferences-body`；对话框宽 860pt，正文高度公式去掉标签栏（固定 440pt，上限 `vh - 48 - 148`）。
 - [x] 2. 测试：TC-PREF-003 改为校验导航列与导航项并实际点击 Appearance/General 切页；TC-PREF-004 校验导航在左、正文在右且顶部对齐、面板宽 768pt（800 视口钳制）、三页 panel/body 尺寸一致；suite_imgm6 导航项存在断言。PREF 5 例 / 594 断言通过。
 - [x] 3. 全量 345 例 / 28214 断言：功能断言全过，仅既有计时用例 TC-LAY-014（D-L 首屏 ~308ms > 300ms）与 TC-IO-014（单独复跑通过）受环境影响。
+
+## 第一百四十六轮：去掉系统标题栏，菜单栏与窗口按钮并入自绘标题栏（TC-SHELL-026）
+
+- [x] 1. `main.c` 设置 `cui_app_desc.custom_title_bar = true`，去掉 Win32 系统标题栏；窗口仍保留边框、阴影和缩放。
+- [x] 2. `shell.c` 用 `cui_title_bar_begin/end("titlebar")` 包住 `build_menu_bar`：40pt 顶行左侧菜单栏、右侧 CUI 窗口按钮，标签页在其下；菜单栏设 `.no_border = true` 避免行内重复发丝线。空白处拖动/双击最大化由 CUI 命中测试完成，菜单触发器保持客户端命中。
+- [x] 3. 真实窗口测试夹具 `fixture_window.c` 同步 `custom_title_bar = true`，与 main.c 一致。
+- [x] 4. 新增 TC-SHELL-026（29 断言）：无头检查标题栏 0,0,900×40、File/Help 菜单在其中且不填满高度、标签条在标题栏下方；真窗口检查三枚窗口按钮顺序与贴右、`WM_NCHITTEST` 空白为 `HTCAPTION`、最大化按钮 `HTMAXBUTTON`、File 菜单 `HTCLIENT`。全量 346 例 / 28243 断言全过。
+- [x] 5. 变异 `tools/mutate/mutate122.py` 3/3 捕获（不包标题栏、标题栏与菜单分离、夹具保留系统标题栏）。
+- [x] 6. 更新 docs/03 窗口结构、记忆并提交。

@@ -1224,3 +1224,4 @@ ight]`。
 - **ASan 下计时断言会受并行负载影响**：全量测试与 Clang/变异并行跑时，`yamd_clock_system() - t0 < 2.0` 类断言（`TC-IMG-111`/`TC-IO-012`）会偶发失败；单独复跑通过即环境时序问题，空载复跑确认，不要误判为功能回归。
 - **按内容收紧的容器会在切换内容时跳动**：偏好设置对话框曾按上一帧 `preferences-body-content` 高度收紧短页、长页占满上限，切标签页造成明显尺寸跳动且需一帧重测；改用所有页面共享的固定正文高度（受窗口预算钳制），切页只重置滚动。界面尺寸变化的断言要跨页比较 panel/body 矩形，不要只测单页是否“紧凑”。
 - **改对话框分区布局先算清面板垂直常量**：CUI 模态 panel 为列布局 pad 24 + gap 16；顶部标签移除后固定开销从 164+tabs_h 变为 148（48 pad + 24 header + 32 两处 gap + 44 footer），正文预算上限公式与测试的 `max_body_h` 要同步更新。左侧导航用 `cui_nav_item_ex`（id = label 哈希 ^ `0x4A570005`，测试用同 salt 取矩形并点击），不要用普通按钮冒充导航失去滑行高亮。
+- **自绘标题栏要同时处理行内 id 栈与平台命中**：`cui_title_bar` 是 40pt 行，其内部先 `cui_push_id("titlebar")`，把 `cui_menu_bar` 放进去后菜单触发器 id 多一层哈希（测试用同样的 push 顺序查矩形）；菜单栏需 `.no_border = true`，发丝线交给标题栏。Win32 上 `custom_title_bar` 只去系统 caption、保留边框阴影缩放；空白处 `WM_NCHITTEST=HTCAPTION`、最大化按钮 `HTMAXBUTTON`、交互控件（菜单/关闭/最小化）`HTCLIENT`，真窗口测试直接 `SendMessage(WM_NCHITTEST)` 才能证明可点击与可拖动。真实窗口夹具也要跟 `main.c` 一样设 `custom_title_bar`。

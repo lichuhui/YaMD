@@ -541,9 +541,15 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
     };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_shell_command chosen = YAMD_CMD_NONE;
+    cui_menu_bar_opts mb;
     size_t m, i;
 
-    cui_menu_bar_begin(ctx, "menubar", NULL);
+    /* The row is the window's own title bar (cui_app_desc.custom_title_bar),
+     * which draws the hairline under it; a second one inside the row would
+     * cut across the menus. */
+    memset(&mb, 0, sizeof mb);
+    mb.no_border = true;
+    cui_menu_bar_begin(ctx, "menubar", &mb);
     for (m = 0; m < sizeof k_menus / sizeof k_menus[0]; m++) {
         int last_group = 0;
         if (!cui_menu_bar_menu_begin(ctx, YAMD_T(k_menus[m].label), NULL)) continue;
@@ -4630,7 +4636,14 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     /* The wheel goes into the queue before the canvas is built, so the route
      * sees the notch in the frame it landed in (TC-SHELL-010). */
     yamd_ui_take_wheel(ui);
+    /* The window draws its own title bar: no system caption. The menu bar
+     * shares that row and the window buttons follow it, as Typora does; the
+     * document tabs stay underneath, so the file name is already on screen.
+     * The bar's empty space and drag area move the window and double-click
+     * maximizes it; hits on the menus stay client hits. */
+    cui_title_bar_begin(ctx, "titlebar", NULL);
     chosen = build_menu_bar(shell, ui, frame->doc);
+    cui_title_bar_end(ctx);
     build_tabs(shell, ui, frame);
 
     /* The rendered view follows the document and the theme. Syncing is a

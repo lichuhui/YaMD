@@ -2244,6 +2244,165 @@ static void case_clipboard_cross_app(void) {
 #endif
 }
 
+/* The title bar row is built under its own pushed id and the menu bar under
+ * another inside it, so a trigger's id depends on both. Read their rects back
+ * with the same stack. */
+static cui_rect titlebar_rect(cui_ctx *ctx) {
+    return cui_get_rect(ctx, cui_make_id(ctx, "titlebar"));
+}
+
+static cui_rect titlebar_menu_rect(cui_ctx *ctx, const char *label) {
+    cui_rect r;
+    cui_push_id(ctx, "titlebar");
+    cui_push_id(ctx, "menubar");
+    r = cui_get_rect(ctx, cui_make_id(ctx, label));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static cui_rect titlebar_button_rect(cui_ctx *ctx, const char *id_str) {
+    cui_rect r;
+    cui_push_id(ctx, "titlebar");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    return r;
+}
+
+typedef struct titlebar_win_user {
+    yamd_app app;
+    yamd_ui *ui;
+} titlebar_win_user;
+
+static void build_titlebar_frame(cui_ctx *ctx, void *user) {
+    titlebar_win_user *u = (titlebar_win_user *)user;
+    u->ui = u->ui ? u->ui : yamd_ui_create_for_ctx(ctx);
+    if (!u->ui) return;
+    (void)yamd_app_frame(&u->app, u->ui);
+}
+
+#if defined(_WIN32)
+/* What the platform asks when deciding whether a point drags the window, is
+ * client content, or is the maximize button: the same WM_NCHITTEST the
+ * window procedure answers. */
+static int titlebar_hit(HWND hwnd, cui_ctx *ctx, float lx, float ly) {
+    float scale = cui_dpi_scale(ctx);
+    POINT p;
+    if (!hwnd) return -1;
+    p.x = (LONG)(lx * scale + 0.5f);
+    p.y = (LONG)(ly * scale + 0.5f);
+    if (!ClientToScreen(hwnd, &p)) return -1;
+    return (int)SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM((short)p.x, (short)p.y));
+}
+#endif
+
+/* TC-SHELL-026: the system title bar is gone. The shell draws its own 40pt
+ * title bar row: the menu bar is inside that row on the left and, in a real
+ * window, the window buttons follow it up to the right edge, with the document
+ * tabs below. The platform hit test must keep the caption drag area (blank
+ * bar, and the maximize button as system snap target) apart from the menu
+ * triggers, which stay client hits so clicks open the menus. */
+static void case_custom_title_bar(void) {
+    yamd_ui *ui = yamd_ui_create(900, 600, 1.0f);
+    yamd_app app;
+    cui_ctx *ctx;
+    cui_rect tb, file_r, help_r, tabs_r;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    for (i = 0; i < 3; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    ctx = yamd_ui_ctx(ui);
+    tb = titlebar_rect(ctx);
+    YAMD_CHECK(tb.w > 0.0f && tb.h > 0.0f);
+    YAMD_CHECK_NEAR((double)tb.x, 0.0, 0.5);
+    YAMD_CHECK_NEAR((double)tb.y, 0.0, 0.5);
+    YAMD_CHECK_NEAR((double)tb.w, 900.0, 1.5);
+    YAMD_CHECK_NEAR((double)tb.h, 40.0, 0.5);
+
+    file_r = titlebar_menu_rect(ctx, "File");
+    help_r = titlebar_menu_rect(ctx, "Help");
+    YAMD_CHECK(file_r.w > 0.0f && file_r.h > 0.0f);
+    YAMD_CHECK(help_r.w > 0.0f && help_r.h > 0.0f);
+    YAMD_CHECK(file_r.x >= tb.x && file_r.y >= tb.y &&
+               file_r.x + file_r.w <= tb.x + tb.w && file_r.y + file_r.h <= tb.y + tb.h);
+    YAMD_CHECK(help_r.x > file_r.x && help_r.y >= tb.y &&
+               help_r.y + help_r.h <= tb.y + tb.h);
+    YAMD_CHECK(file_r.h < tb.h); /* triggers sit inside the bar, not fill it */
+
+    /* Without a window frame hook there are no window buttons: the row is the
+     * same bar without them where the system keeps its caption. */
+    YAMD_CHECK_NEAR((double)titlebar_button_rect(ctx, "#close").w, 0.0, 0.01);
+
+    /* The strip's outer scroll box: cui_doc_tabs derives its id from "tabs". */
+    tabs_r = cui_get_rect(ctx, cui_make_id(ctx, "tabs") ^ 0xD0C7u);
+    YAMD_CHECK(tabs_r.h > 0.0f);
+    YAMD_CHECK(tabs_r.y >= tb.y + tb.h - 0.5f);
+    YAMD_CHECK(app.shell.canvas_y >= tb.y + tb.h - 0.5f);
+    YAMD_CHECK(app.shell.canvas_h > 0.0f);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+#if defined(_WIN32)
+    if (yamd_fixture_window_available()) {
+        cui_app *win = yamd_fixture_window_open("YaMD title bar window", 900, 600);
+        titlebar_win_user u;
+        YAMD_CHECK(win != NULL);
+        if (win) {
+            YAMD_CHECK(cui_app_custom_title_bar(win));
+            memset(&u, 0, sizeof u);
+            yamd_app_init(&u.app);
+            (void)yamd_fixture_window_step(win, 3, build_titlebar_frame, &u);
+            YAMD_CHECK(u.ui != NULL);
+            if (u.ui) {
+                cui_ctx *wctx = yamd_ui_ctx(u.ui);
+                cui_rect wtb = titlebar_rect(wctx);
+                cui_rect wfile = titlebar_menu_rect(wctx, "File");
+                cui_rect whelp = titlebar_menu_rect(wctx, "Help");
+                cui_rect wmin = titlebar_button_rect(wctx, "#minimize");
+                cui_rect wmax = titlebar_button_rect(wctx, "#maximize");
+                cui_rect wclose = titlebar_button_rect(wctx, "#close");
+                HWND hwnd = (HWND)cui_app_native_window(win);
+                float blank_x;
+
+                YAMD_CHECK(wtb.w > 0.0f && wtb.h > 0.0f);
+                YAMD_CHECK(wfile.w > 0.0f && whelp.w > 0.0f);
+                YAMD_CHECK(wmin.w > 0.0f && wmax.w > 0.0f && wclose.w > 0.0f);
+                /* The three buttons are the last thing in the row, in order,
+                 * with close flush to the right edge. */
+                YAMD_CHECK(wmin.x >= whelp.x + whelp.w);
+                YAMD_CHECK(wmin.x < wmax.x && wmax.x < wclose.x);
+                YAMD_CHECK_NEAR((double)(wclose.x + wclose.w), (double)(wtb.x + wtb.w), 0.5);
+                YAMD_CHECK(wmin.y >= wtb.y && wmin.y + wmin.h <= wtb.y + wtb.h + 0.5f);
+
+                /* The window system's hit test: blank title bar space is the
+                 * caption (drag, double-click maximize), the maximize button
+                 * is its snap target, and a menu trigger is client content so
+                 * the click reaches the menu. */
+                blank_x = (whelp.x + whelp.w + wmin.x) * 0.5f;
+                YAMD_CHECK_INT(titlebar_hit(hwnd, wctx, blank_x, wtb.y + wtb.h * 0.5f), HTCAPTION);
+                YAMD_CHECK_INT(titlebar_hit(hwnd, wctx, wfile.x + wfile.w * 0.5f,
+                                            wfile.y + wfile.h * 0.5f),
+                               HTCLIENT);
+                YAMD_CHECK_INT(titlebar_hit(hwnd, wctx, wmax.x + wmax.w * 0.5f,
+                                            wmax.y + wmax.h * 0.5f),
+                               HTMAXBUTTON);
+            }
+            yamd_app_free(&u.app);
+            if (u.ui) yamd_ui_destroy(u.ui);
+            cui_app_destroy(win);
+        }
+    }
+#endif
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -2269,7 +2428,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-022", "选区（鼠标）：拖动、双击选词、普通点击取消", 4, case_selection_mouse },
     { "TC-SHELL-023", "表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内", 5, case_table_tab },
     { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard },
-    { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app }
+    { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app },
+    { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -23,6 +23,9 @@ cui_app *yamd_fixture_window_open(const char *title, int width, int height) {
     desc.min_height = 64;
     /* Hidden: the case runs the real loop without showing or taking focus. */
     desc.hidden = true;
+    /* As main.c: the app draws its own title bar, so the window has no system
+     * caption and the shell's cui_title_bar owns the top row. */
+    desc.custom_title_bar = true;
     /* The software renderer, so the case needs no GPU and does not pay for a
      * driver's first OpenGL set-up (docs/verification/m0-report.md §6). The
      * OpenGL path is covered by tools/startup. */
