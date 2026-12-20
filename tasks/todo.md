@@ -3477,3 +3477,12 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 测试：新增 TC-FILE-031（45）、TC-LAY-016（39）、TC-REN-006（9）、TC-VIEW-007（7）、TC-WYS-037（20）；全量 341 例 / 27819 断言 MSVC/Clang/ASan 全过；TC-IO-014 计时门禁通过。
 - [x] 5. 变异：`tools/mutate/mutate117.py` 24/24 捕获（斜切 gamma 测试补 shear 非零、exists 模式修正）。
 - [x] 6. 真窗口中文路径/视图/光标验证截图；更新 README、m6-progress、todo、lessons、memory 并提交。
+
+## 第一百四十轮：表格悬停控件随滚动/编辑重定位与失效（TC-TBL-013）
+
+- [x] 1. 悬停状态记录命中视口（`table_hover_scroll`/`table_hover_doc`/画布矩形）与 `table_hover_pending`；`update_table_hover` 未命中单元格时仅在视口印记一致时允许桥接。
+- [x] 2. `doc_view` 新增 `yamd_doc_view_table_rect`（表块整矩形，top 已减 scroll_y，非 TABLE 返回 0）；桥接前按存储块索引/起始偏移校验并刷新表矩形，删表或被段落替换即隐藏。
+- [x] 3. 编辑后惰性索引待重建帧：刷新返回 2 并置 pending，`build_table_heads` 沿用上一帧行/列头卡片矩形重建，工具栏摆放保持稳定。
+- [x] 4. 测试：新增 TC-TBL-013（93 断言：滚一格第一帧即隐藏、滚离后隐藏/滚回重定位、工具栏桥接刷新、长表内滚动目标行前移并删新目标行、工具栏 Add row 保持锚定与高度刷新、Delete table 两帧内全部清零、`table_rect` 段落/表块判定）；全量 342 例 / 27912 断言 MSVC/Clang/ASan 全过。
+- [x] 5. 变异：`tools/mutate/mutate118.py` 9/9 捕获（补 `table_rect` 角色直接断言与索引就绪后第二帧删表断言）。
+- [x] 6. 更新 README、m6-progress、todo、lessons、memory 并提交。

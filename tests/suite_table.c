@@ -2282,6 +2282,247 @@ static void case_table_hover_controls(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-TBL-013: the hover controls follow the table's document geometry, not a
+ * cached screen rectangle. Scrolling the table away from a stationary pointer
+ * hides the toolbar and head cards instead of leaving them floating at their
+ * old window position over unrelated text; scrolling a long table under the
+ * pointer keeps the controls attached to the newly hovered row (the row card
+ * centres on it and Delete row removes it); editing from the toolbar keeps
+ * them anchored to the table, and deleting the table removes them. */
+static void table_wheel(yamd_app *app, yamd_ui *ui, float x, float y, float dy) {
+    yamd_ui_push_scroll(ui, x, y, 0.0f, dy);
+    table_frame_n(app, ui, 3);
+}
+
+static void case_table_hover_scroll(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    char doc[24576];
+    char saved[24576];
+    size_t used = 0;
+    int k, n;
+    float mx = 0.0f, my = 0.0f, tl = 0.0f, tt = 0.0f, tw = 0.0f, th = 0.0f;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* 1. Scroll the table away from the stationary pointer. The pointer was
+     * on a cell, so the toolbar/head cards were up; moving the document far
+     * enough that the table sits above the pointer must hide them rather
+     * than leave them at the old window coordinates over the tail text. */
+    used += (size_t)snprintf(doc + used, sizeof doc - used, "intro one\n\nintro two\n\n");
+    table_generate(doc + used, sizeof doc - used, 3, 2);
+    used = strlen(doc);
+    used += (size_t)snprintf(doc + used, sizeof doc - used, "\n");
+    for (k = 0; k < 45 && used + 64 < sizeof doc; k++)
+        used += (size_t)snprintf(doc + used, sizeof doc - used, "tail paragraph %d\n\n", k);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, used), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+    YAMD_CHECK(table_cell_center(&app, 1, 0, &mx, &my));
+    YAMD_CHECK(table_window_rect(&app, &tl, &tt, &tw, &th));
+    /* One notch with the pointer held still: the first frame that measures
+     * the new offset must not keep the cards at their old screen rectangle. */
+    yamd_ui_push_scroll(ui, mx, my, 0.0f, -1.0f);
+    table_frame(&app, ui);
+    table_frame(&app, ui);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) > 0.0);
+    YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+    YAMD_CHECK((double)tt + (double)th < (double)my - 5.0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+    for (n = 0; n < 40; n++) {
+        YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+        if ((double)tt + (double)th < (double)my - 10.0) break;
+        table_wheel(&app, ui, mx, my, -1.0f);
+    }
+    YAMD_CHECK(n < 40);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) > 0.0);
+    YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+    YAMD_CHECK((double)tt + (double)th < (double)my - 10.0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+    YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+
+    /* Moving the pointer back onto the scrolled table brings the controls
+     * back at the table's new position. */
+    YAMD_CHECK(table_cell_center(&app, 1, 0, &mx, &my));
+    cui_input_mouse_move(yamd_ui_ctx(ui), mx, my);
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+    YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+    YAMD_CHECK(fabs(app.shell.table_hover_y - (double)tt) <= 0.5);
+    YAMD_CHECK(fabs(app.shell.table_hover_h - (double)th) <= 0.5);
+    YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5 ||
+               app.shell.table_toolbar_y >= (double)tt + (double)th - 0.5);
+    /* Moving onto the toolbar at this scroll offset keeps the refreshed
+     * table rectangle (with the scroll already subtracted) anchored. */
+    {
+        cui_rect tb = table_toolbar_button(ui, "Delete table");
+        YAMD_CHECK(tb.w > 0.0f && tb.h > 0.0f);
+        cui_input_mouse_move(yamd_ui_ctx(ui), tb.x + tb.w * 0.5f, tb.y + tb.h * 0.5f);
+        table_frame_n(&app, ui, 3);
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+        YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+        YAMD_CHECK(fabs(app.shell.table_hover_y - (double)tt) <= 0.5);
+        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5 ||
+                   app.shell.table_toolbar_y >= (double)tt + (double)th - 0.5);
+    }
+
+    /* 2. A long table that still covers the pointer after a notch: the hover
+     * hit is recomputed at the new scroll, so the row target advances and the
+     * cards move up with the table instead of staying behind. */
+    used = 0;
+    used += (size_t)snprintf(doc + used, sizeof doc - used, "intro one\n\nintro two\n\n");
+    table_generate(doc + used, sizeof doc - used, 14, 3);
+    used = strlen(doc);
+    used += (size_t)snprintf(doc + used, sizeof doc - used, "\n");
+    for (k = 0; k < 35 && used + 64 < sizeof doc; k++)
+        used += (size_t)snprintf(doc + used, sizeof doc - used, "trail %d\n\n", k);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, used), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    table_frame_n(&app, ui, 3);
+    table_hover_cell(&app, ui, 5, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    YAMD_CHECK_INT(app.shell.table_hover_row, 5);
+    YAMD_CHECK_INT(app.shell.table_hover_col, 1);
+    YAMD_CHECK(table_cell_center(&app, 5, 1, &mx, &my));
+    {
+        double old_scroll = yamd_doc_view_scroll_y(&app.shell.view);
+        double old_y = app.shell.table_hover_y;
+        double old_x = app.shell.table_hover_x;
+        double old_toolbar_y = app.shell.table_toolbar_y;
+        double new_scroll;
+        int row;
+        char label[32];
+        cui_rect del;
+        float cx = 0.0f, cy = 0.0f, card_cy = 0.0f;
+
+        table_wheel(&app, ui, mx, my, -1.0f);
+        new_scroll = yamd_doc_view_scroll_y(&app.shell.view);
+        row = app.shell.table_hover_row;
+        YAMD_CHECK(new_scroll > old_scroll + 1.0);
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+        YAMD_CHECK_INT(app.shell.table_hover_col, 1);
+        YAMD_CHECK(row > 5 && row < 14);
+        YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+        YAMD_CHECK(fabs(app.shell.table_hover_y - (double)tt) <= 0.5);
+        YAMD_CHECK(fabs(app.shell.table_hover_h - (double)th) <= 0.5);
+        YAMD_CHECK(fabs(app.shell.table_hover_x - old_x) <= 0.5);
+        YAMD_CHECK(fabs((old_y - app.shell.table_hover_y) - (new_scroll - old_scroll)) <= 0.5);
+        YAMD_CHECK(app.shell.table_toolbar_y < old_toolbar_y - 10.0);
+        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5 ||
+                   app.shell.table_toolbar_y >= (double)tt + (double)th - 0.5);
+        /* The row card centres on the newly hovered row, not the old one. */
+        YAMD_CHECK(table_cell_center(&app, row, 1, &cx, &cy));
+        YAMD_CHECK(fabsf(cx - mx) <= 0.5f);
+        YAMD_CHECK(fabsf(cy - my) < 40.0f);
+        card_cy = (float)(app.shell.table_row_head_y + app.shell.table_row_head_h * 0.5);
+        YAMD_CHECK(fabsf(card_cy - cy) <= 0.5f);
+        {
+            double want_x =
+                app.shell.table_hover_x - 2.0 - app.shell.table_row_head_w;
+            if (want_x < (double)app.shell.canvas_x + 2.0)
+                want_x = (double)app.shell.canvas_x + 2.0;
+            YAMD_CHECK(fabs(app.shell.table_row_head_x - want_x) <= 0.5);
+        }
+
+        /* Delete row acts on that newly hovered row. */
+        snprintf(label, sizeof label, "r%dc1", row);
+        snprintf(saved, sizeof saved, "%s", yamd_doc_text(&app.doc));
+        YAMD_CHECK(strstr(saved, label) != NULL);
+        del = table_head_button(ui, "table-row-head", "###row-delete");
+        YAMD_CHECK(del.w > 0.0f && del.h > 0.0f);
+        table_click_at(&app, ui, del.x + del.w * 0.5f, del.y + del.h * 0.5f);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), label) == NULL);
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), saved);
+    }
+
+    /* 3. Editing from the toolbar keeps the controls anchored to the table;
+     * deleting the table hides them instead of leaving the card over the
+     * paragraphs that replace it. */
+    used = 0;
+    used += (size_t)snprintf(doc + used, sizeof doc - used, "intro one\n\nintro two\n\n");
+    table_generate(doc + used, sizeof doc - used, 3, 2);
+    used = strlen(doc);
+    used += (size_t)snprintf(doc + used, sizeof doc - used, "\ntail after\n");
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, used), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    table_frame_n(&app, ui, 3);
+    /* The table-rectangle query only answers for table blocks, never for the
+     * paragraph that stands first in the document. */
+    YAMD_CHECK_INT(yamd_doc_view_table_rect(&app.shell.view, 0, NULL, NULL, NULL, NULL), 0);
+    YAMD_CHECK_INT(yamd_doc_view_table_rect(&app.shell.view, 2, NULL, NULL, NULL, NULL), 1);
+    table_hover_cell(&app, ui, 1, 0);
+    YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+    {
+        cui_rect add = table_toolbar_button(ui, "Add row");
+        int rows = 0, cols = 0;
+        YAMD_CHECK(add.w > 0.0f && add.h > 0.0f);
+        table_click_at(&app, ui, add.x + add.w * 0.5f, add.y + add.h * 0.5f);
+        {
+            const char *txt = yamd_doc_text(&app.doc);
+            const char *at = strstr(txt, "| h0 |");
+            YAMD_CHECK(at != NULL);
+            if (at) {
+                YAMD_CHECK_INT(table_shape(at, &cols, &rows), YAMD_MD_TABLE);
+                YAMD_CHECK_INT(cols, 2);
+                YAMD_CHECK_INT(rows, 4);
+            }
+        }
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 1);
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+        YAMD_CHECK_INT(app.shell.table_row_head_shown, 1);
+        YAMD_CHECK_INT(app.shell.table_column_head_shown, 1);
+        YAMD_CHECK(table_window_rect(&app, NULL, &tt, NULL, &th));
+        YAMD_CHECK(fabs(app.shell.table_hover_y - (double)tt) <= 0.5);
+        YAMD_CHECK(fabs(app.shell.table_hover_h - (double)th) <= 0.5);
+        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5 ||
+                   app.shell.table_toolbar_y >= (double)tt + (double)th - 0.5);
+    }
+    {
+        cui_rect deltab = table_toolbar_button(ui, "Delete table");
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        YAMD_CHECK(deltab.w > 0.0f && deltab.h > 0.0f);
+        cui_input_mouse_move(ctx, deltab.x + deltab.w * 0.5f, deltab.y + deltab.h * 0.5f);
+        table_frame_n(&app, ui, 2);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+        table_frame(&app, ui);
+        cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+        /* The edit lands at the end of the press frame. The following frame
+         * may still be waiting for the lazy index to be laid out again, but
+         * once it is, the table is gone and the hover must not survive on
+         * the paragraphs that replaced it (nor keep an old screen card). */
+        table_frame(&app, ui);
+        table_frame(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "intro one\n\nintro two\n\n\ntail after\n");
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+        YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+        YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+        table_frame(&app, ui);
+        YAMD_CHECK_INT(app.shell.table_hover_valid, 0);
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 0);
+        YAMD_CHECK_INT(app.shell.table_row_head_shown, 0);
+        YAMD_CHECK_INT(app.shell.table_column_head_shown, 0);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
@@ -2306,7 +2547,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-011", "高 DPI 按钮点击区域：1.0/1.25/1.5/2.0 缩放下按钮逻辑尺寸不变、边缘点击命中、间隙不触发", 4,
       case_table_head_hidpi },
     { "TC-TBL-012", "表格悬停控件：逐点滑过间隙到行列头/工具栏不消失离开即隐藏、20pt 方形按钮装在浮动卡片内、工具栏按钮不溢出、删除为幽灵红字而非实心红块", 4,
-      case_table_hover_controls }
+      case_table_hover_controls },
+    { "TC-TBL-013", "表格悬停随滚动：滚离表格隐藏不滞留旧屏位、长表滚到新行重定位行列头与工具栏并删新目标行、工具栏编辑保持锚定、删表即隐藏", 4,
+      case_table_hover_scroll }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,

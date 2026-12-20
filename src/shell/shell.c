@@ -3777,11 +3777,51 @@ static int table_hover_bridge(const yamd_shell *shell, double mx, double my) {
            my >= y0 - TABLE_HOVER_BRIDGE && my <= y1 + TABLE_HOVER_BRIDGE;
 }
 
+/* The hover rectangle and the bridge box are cached in window coordinates,
+ * measured against the viewport of the frame that hit the cell. They describe
+ * the same table only while the scroll offset, document, layout revision and
+ * canvas rectangle are unchanged; once the view scrolls under a stationary
+ * pointer the table moves away and the bridge must not hold the cards at the
+ * old screen position over unrelated text. */
+static int table_hover_view_same(const yamd_shell *shell) {
+    const yamd_doc_view *v = &shell->view;
+    return shell->table_hover_doc == v->doc &&
+           shell->table_hover_scroll == yamd_doc_view_scroll_y(v) &&
+           shell->table_hover_canvas_x == shell->canvas_x &&
+           shell->table_hover_canvas_y == shell->canvas_y &&
+           shell->table_hover_canvas_w == shell->canvas_w &&
+           shell->table_hover_canvas_h == shell->canvas_h;
+}
+
+/* Re-reads the hovered table's rectangle from the current view. Returns 1
+ * with the rectangle refreshed, 2 while the view is between an edit and its
+ * next paint (the parse already knows the block, the lazy index is not built
+ * yet, so the old rectangle is kept for that one frame), and 0 when the
+ * remembered hover no longer describes a table: another block took its place
+ * or its start moved. */
+static int table_hover_refresh_rect(yamd_shell *shell) {
+    const yamd_doc_view *v = &shell->view;
+    size_t s = 0, e = 0;
+    double l = 0.0, t = 0.0, w = 0.0, h = 0.0;
+    if (shell->table_hover_block < 0 ||
+        yamd_doc_view_block_range(v, shell->table_hover_block, &s, &e) != 0)
+        return 0;
+    if (s != shell->table_hover_start || e <= s) return 0;
+    if (!v->lazy || !v->have_index) return 2;
+    if (!yamd_doc_view_table_rect(v, shell->table_hover_block, &l, &t, &w, &h)) return 0;
+    shell->table_hover_x = (double)shell->canvas_x + l;
+    shell->table_hover_y = (double)shell->canvas_y + t;
+    shell->table_hover_w = w;
+    shell->table_hover_h = h;
+    return 1;
+}
+
 /* Finds the rendered table under the pointer and remembers the table, the
  * data row and the column under it (FR-TBL-003/006). While the pointer is on
  * or on its way from the table to the toolbar / row and column head cards
  * (the bridge box above) the remembered table stays put so their buttons
- * still know their target cell. */
+ * still know their target cell; that bridge is only valid in the viewport it
+ * was measured in. */
 static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *ctx) {
     cui_vec2 mp = cui_mouse_pos(ctx);
     double lx, ly, doc_y, left, top, w, h;
@@ -3790,12 +3830,15 @@ static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *
 
     if (!shell->render || yamd_doc_readonly(doc) || shell_table_modal(shell)) {
         shell->table_hover_valid = 0;
+        shell->table_hover_pending = 0;
         return;
     }
-    /* A cell under the pointer always wins, so moving across the table keeps
-     * updating the target row and column. Only when the pointer is off the
-     * cells does the bridge box keep the last target while it travels over to
-     * the controls. */
+    /* A cell under the pointer always wins, so scrolling a table under the
+     * pointer keeps updating the target row and column at the new offset.
+     * Only when the pointer is off the cells does the bridge box keep the
+     * last target while it travels over to the controls - and only while the
+     * viewport still matches the one the box was measured in and the table
+     * still stands where the stored block says. */
     if (shell->canvas_w > 0.0f && shell->canvas_h > 0.0f) {
         lx = (double)mp.x - (double)shell->canvas_x;
         ly = (double)mp.y - (double)shell->canvas_y;
@@ -3814,13 +3857,26 @@ static void update_table_hover(yamd_shell *shell, const yamd_doc *doc, cui_ctx *
                 shell->table_hover_y = (double)shell->canvas_y + top;
                 shell->table_hover_w = w;
                 shell->table_hover_h = h;
+                shell->table_hover_scroll = yamd_doc_view_scroll_y(&shell->view);
+                shell->table_hover_doc = shell->view.doc;
+                shell->table_hover_canvas_x = shell->canvas_x;
+                shell->table_hover_canvas_y = shell->canvas_y;
+                shell->table_hover_canvas_w = shell->canvas_w;
+                shell->table_hover_canvas_h = shell->canvas_h;
+                shell->table_hover_pending = 0;
                 return;
             }
         }
     }
-    if (shell->table_hover_valid && table_hover_bridge(shell, (double)mp.x, (double)mp.y))
-        return;
+    if (shell->table_hover_valid && table_hover_view_same(shell)) {
+        int fresh = table_hover_refresh_rect(shell);
+        if (fresh != 0 && table_hover_bridge(shell, (double)mp.x, (double)mp.y)) {
+            shell->table_hover_pending = fresh == 2;
+            return;
+        }
+    }
     shell->table_hover_valid = 0;
+    shell->table_hover_pending = 0;
 }
 
 static void table_toolbar_request(yamd_shell *shell, yamd_table_op op, int a) {
@@ -3896,7 +3952,17 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
     cui_overlay_opts oo;
     cui_box box;
     cui_button_opts cb;
-    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, x, y;
+    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, x = 0.0, y = 0.0;
+    int old_row_shown = shell->table_row_head_shown;
+    int old_col_shown = shell->table_column_head_shown;
+    double old_rx = shell->table_row_head_x, old_ry = shell->table_row_head_y;
+    double old_rw = shell->table_row_head_w, old_rh = shell->table_row_head_h;
+    double old_cx = shell->table_column_head_x, old_cy = shell->table_column_head_y;
+    double old_cw = shell->table_column_head_w, old_ch = shell->table_column_head_h;
+    int hold = shell->table_hover_pending;
+    int have_row = 0, have_col = 0;
+    double row_w = TABLE_HEAD_SHORT, row_h = TABLE_HEAD_LONG;
+    double col_w = TABLE_HEAD_LONG, col_h = TABLE_HEAD_SHORT;
     cui_rect r1, r2;
 
     shell->table_row_head_shown = 0;
@@ -3909,16 +3975,25 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
      * a few points past a short single-line row without covering the table. */
     if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block,
                                       shell->table_hover_row, 0, &l, &t, &w, &h)) {
-        double cw = TABLE_HEAD_SHORT, ch = TABLE_HEAD_LONG;
-        x = shell->table_hover_x - cw - TABLE_HEAD_OFFSET;
+        x = shell->table_hover_x - row_w - TABLE_HEAD_OFFSET;
         if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
-        y = (double)shell->canvas_y + t + h * 0.5 - ch * 0.5;
+        y = (double)shell->canvas_y + t + h * 0.5 - row_h * 0.5;
         if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
-        if (y + ch > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-            y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - ch;
+        if (y + row_h > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+            y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - row_h;
         if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
+        have_row = 1;
+    } else if (hold && old_row_shown) {
+        x = old_rx;
+        y = old_ry;
+        row_w = old_rw;
+        row_h = old_rh;
+        have_row = 1;
+    }
+    if (have_row) {
         memset(&oo, 0, sizeof oo);
-        cui_overlay_begin(ctx, "table-row-head", (float)x, (float)y, (float)cw, (float)ch, &oo);
+        cui_overlay_begin(ctx, "table-row-head", (float)x, (float)y, (float)row_w,
+                          (float)row_h, &oo);
         table_head_card(&box, "table-row-head-box", CUI_COLUMN);
         cui_box_begin(ctx, &box);
         cui_push_id(ctx, "table-row-head");
@@ -3935,8 +4010,8 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         cui_overlay_end(ctx);
         shell->table_row_head_x = x;
         shell->table_row_head_y = y;
-        shell->table_row_head_w = cw;
-        shell->table_row_head_h = ch;
+        shell->table_row_head_w = row_w;
+        shell->table_row_head_h = row_h;
         shell->table_row_head_shown = r1.w > 0.0f && r2.w > 0.0f;
     }
 
@@ -3945,25 +4020,33 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
      * toolbar. */
     if (yamd_doc_view_table_cell_rect(&shell->view, shell->table_hover_block, 0,
                                       shell->table_hover_col, &l, &t, &w, &h)) {
-        double cw = TABLE_HEAD_LONG, ch = TABLE_HEAD_SHORT;
-        x = (double)shell->canvas_x + l + w * 0.5 - cw * 0.5;
+        x = (double)shell->canvas_x + l + w * 0.5 - col_w * 0.5;
         if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
-        if (x + cw > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
-            x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - cw;
+        if (x + col_w > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
+            x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - col_w;
         if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
-        if (shell->table_hover_y - ch - TABLE_HEAD_OFFSET - TABLE_TOOLBAR_H -
+        if (shell->table_hover_y - col_h - TABLE_HEAD_OFFSET - TABLE_TOOLBAR_H -
                 TABLE_TOOLBAR_OFFSET >=
             (double)shell->canvas_y + 2.0) {
-            y = shell->table_hover_y - ch - TABLE_HEAD_OFFSET;
+            y = shell->table_hover_y - col_h - TABLE_HEAD_OFFSET;
         } else {
             y = shell->table_hover_y + shell->table_hover_h + TABLE_HEAD_OFFSET;
-            if (y + ch > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-                y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - ch;
+            if (y + col_h > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+                y = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - col_h;
             if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
         }
+        have_col = 1;
+    } else if (hold && old_col_shown) {
+        x = old_cx;
+        y = old_cy;
+        col_w = old_cw;
+        col_h = old_ch;
+        have_col = 1;
+    }
+    if (have_col) {
         memset(&oo, 0, sizeof oo);
-        cui_overlay_begin(ctx, "table-column-head", (float)x, (float)y, (float)cw, (float)ch,
-                          &oo);
+        cui_overlay_begin(ctx, "table-column-head", (float)x, (float)y, (float)col_w,
+                          (float)col_h, &oo);
         table_head_card(&box, "table-column-head-box", CUI_ROW);
         cui_box_begin(ctx, &box);
         cui_push_id(ctx, "table-column-head");
@@ -3980,8 +4063,8 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         cui_overlay_end(ctx);
         shell->table_column_head_x = x;
         shell->table_column_head_y = y;
-        shell->table_column_head_w = cw;
-        shell->table_column_head_h = ch;
+        shell->table_column_head_w = col_w;
+        shell->table_column_head_h = col_h;
         shell->table_column_head_shown = r1.w > 0.0f && r2.w > 0.0f;
     }
 }

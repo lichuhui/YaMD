@@ -2103,6 +2103,20 @@ int yamd_doc_view_table_cell_rect(const yamd_doc_view *view, int index, int row,
     return 1;
 }
 
+int yamd_doc_view_table_rect(const yamd_doc_view *view, int index, double *left, double *top,
+                             double *width, double *height) {
+    const yamd_box *box;
+    if (!view || !view->lazy || index < 0 || index >= yamd_lazy_block_count(view->lazy))
+        return 0;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box || box->role != YAMD_BOX_ROLE_TABLE) return 0;
+    if (left) *left = DOC_VIEW_PADDING + box->x;
+    if (top) *top = yamd_lazy_block_top(view->lazy, index) - view->scroll_y;
+    if (width) *width = box->w;
+    if (height) *height = box->h;
+    return 1;
+}
+
 int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, int *index,
                             int *row, int *col, double *left, double *top, double *width,
                             double *height) {

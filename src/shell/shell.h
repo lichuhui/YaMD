@@ -361,6 +361,19 @@ typedef struct yamd_shell {
     int table_hover_row;
     int table_hover_col;
     double table_hover_x, table_hover_y, table_hover_w, table_hover_h;
+    /* The viewport the hover rectangle was measured in. The bridge box below
+     * is kept in window coordinates, so it only describes the table while the
+     * scroll offset, document and canvas rectangle still match; once the view
+     * scrolls the table moves under a stationary pointer and the hover has to
+     * be hit-tested afresh instead of held at its old screen position. */
+    double table_hover_scroll;
+    const yamd_doc *table_hover_doc;
+    float table_hover_canvas_x, table_hover_canvas_y;
+    float table_hover_canvas_w, table_hover_canvas_h;
+    /* One frame after an edit the parse knows the table block while the lazy
+     * index is still to be rebuilt by the next paint; the cards keep their
+     * measured rectangles for that frame instead of collapsing or moving. */
+    int table_hover_pending;
     int table_toolbar_shown;
     double table_toolbar_x, table_toolbar_y, table_toolbar_w, table_toolbar_h;
     /* Row/column head buttons (FR-TBL-004): compact add/delete pairs beside
