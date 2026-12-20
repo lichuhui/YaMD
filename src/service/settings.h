@@ -80,9 +80,13 @@ typedef struct yamd_settings {
     int auto_save_interval;
     /* General: restore the previous session's tabs at startup (default on). */
     int restore_session;
-    /* General: interface language id (FR-PREF-003): "en" (default) or
-     * "zh-CN", or the id of a language pack in <config dir>/lang/. An id
-     * that names no available language falls back to English when applied. */
+    /* General: interface language id (FR-PREF-003). By default the language
+     * of the current system (see yamd_i18n_system_language(): YAMD_LANG or
+     * the OS UI locale mapped to an installed language, English when nothing
+     * matches); "zh-CN" and language packs in <config dir>/lang/<id>.json
+     * expand the choice. A saved ui_language in config.jsonc overrides the
+     * system default; an id that names no available language falls back to
+     * the system language when applied. */
     char ui_language[YAMD_UI_LANGUAGE_MAX];
     /* Appearance: dark theme, base body font size in points (10..32, default
      * 16) and the status bar. */

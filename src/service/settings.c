@@ -1,6 +1,7 @@
 #include "service/settings.h"
 #include "support/path.h"
 
+#include "service/i18n.h"
 #include "service/image_export.h"
 #include "service/pdf.h"
 
@@ -31,7 +32,11 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->cache_dir[0] = '\0';
     settings->auto_save_interval = 300;
     settings->restore_session = 1;
-    snprintf(settings->ui_language, sizeof settings->ui_language, "%s", "en");
+    /* Default interface language: whatever the current system asks for
+     * (YAMD_LANG or the OS UI locale mapped to an installed language, English
+     * when nothing matches). A saved ui_language in config.jsonc overrides it. */
+    snprintf(settings->ui_language, sizeof settings->ui_language, "%s",
+             yamd_i18n_system_language());
     settings->dark_mode = 0;
     settings->font_size = YAMD_FONT_SIZE_DEFAULT;
     settings->show_status_bar = 1;
@@ -669,8 +674,8 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             char raw[256], cleaned[YAMD_UI_LANGUAGE_MAX];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
-            /* Invalid or unknown ids keep the default ("en"); the app also
-             * falls back when a saved pack is no longer installed. */
+            /* Invalid or unknown ids keep the default (the system language);
+             * the app also falls back when a saved pack is no longer installed. */
             if (strlen(raw) == raw_len &&
                 yamd_settings_clean_ui_language(raw, cleaned, sizeof cleaned))
                 snprintf(parsed.ui_language, sizeof parsed.ui_language, "%s", cleaned);

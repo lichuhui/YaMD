@@ -17,7 +17,11 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
 #  include <direct.h>
+#  include <windows.h>
 #else
 #  include <sys/stat.h>
 #endif
@@ -2908,9 +2912,12 @@ static void case_pref_scroll_body(void) {
  * entries and duplicate ids skipped) and ui_language config read/write. */
 static void case_i18n_language_packs(void) {
     char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300];
-    char clean[YAMD_UI_LANGUAGE_MAX], raw[64];
+    char clean[YAMD_UI_LANGUAGE_MAX], raw[64], old_lang[128];
+    const char *old_lang_p = getenv("YAMD_LANG");
+    const char *sys;
     yamd_settings s;
 
+    if (old_lang_p) snprintf(old_lang, sizeof old_lang, "%s", old_lang_p);
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(lang, sizeof lang, "%s/lang", dir);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
@@ -2951,6 +2958,43 @@ static void case_i18n_language_packs(void) {
     YAMD_CHECK_STR(yamd_i18n_tr(""), "");
     YAMD_CHECK_STR(yamd_i18n_tr(NULL), "");
     YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+
+    /* Locale mapping with only the built-ins installed: tags are
+     * case-insensitive, encodings and modifiers are ignored, regions fall
+     * back to the base language, and Chinese defaults to Simplified when no
+     * Traditional pack is installed. */
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh_CN.UTF-8"), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh-Hans-CN"), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh_SG"), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh_TW@euro"), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("en_US.UTF-8"), "en");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("EN-gb"), "en");
+    YAMD_CHECK(yamd_i18n_match_locale("fr_FR.UTF-8") == NULL);
+    YAMD_CHECK(yamd_i18n_match_locale("pt-BR") == NULL);
+    YAMD_CHECK(yamd_i18n_match_locale("C") == NULL);
+    YAMD_CHECK(yamd_i18n_match_locale("POSIX") == NULL);
+    YAMD_CHECK(yamd_i18n_match_locale("") == NULL);
+    YAMD_CHECK(yamd_i18n_match_locale(NULL) == NULL);
+    YAMD_CHECK(yamd_i18n_match_locale("zh CN") == NULL);
+
+    /* System language: the YAMD_LANG override wins, unknown or unmapped
+     * values fall back to English; without an override the OS locale is used
+     * and always resolves to an installed language. */
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "zh_CN.UTF-8"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "zh-CN");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "en_US"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "en");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "fr_FR"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "en");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", NULL), 1);
+    sys = yamd_i18n_system_language();
+    YAMD_CHECK(sys != NULL && sys[0] != '\0');
+    YAMD_CHECK_INT(yamd_i18n_has_language(sys), 1);
+#if defined(_WIN32)
+    if (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE)
+        YAMD_CHECK(strncmp(sys, "zh-", 3) == 0);
+#endif
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "en"), 1);
 
     snprintf(path, sizeof path, "%s/10-de.json", lang);
     YAMD_CHECK_INT(settings_write_text(
@@ -2998,11 +3042,70 @@ static void case_i18n_language_packs(void) {
     YAMD_CHECK_STR(yamd_i18n_tr("Save"), "Save-BOM");
     YAMD_CHECK_STR(yamd_i18n_tr("File"), "File");
 
+    /* Installed packs join the locale mapping: exact and base matches, pack
+     * ids beat the English fallback, and YAMD_LANG selects a pack. */
+    YAMD_CHECK_STR(yamd_i18n_match_locale("de_DE.UTF-8"), "de");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("DE-at"), "de");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("bom"), "bom");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "de_DE.UTF-8"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "de");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "DE"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "de");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "pt-BR"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "en");
+
+    /* Traditional Chinese and another regional pack: zh_TW/zh_HK/zh_Hant
+     * pick the Traditional pack once installed; a regional locale falls back
+     * to an installed language sharing its base (fr_FR -> fr-CA). */
+    snprintf(path, sizeof path, "%s/80-zh-tw.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path, "{\"id\":\"zh-TW\",\"name\":\"繁體中文\","
+                             "\"strings\":{\"File\":\"檔案\"}}"),
+                   1);
+    snprintf(path, sizeof path, "%s/90-fr-ca.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path, "{\"id\":\"fr-CA\",\"name\":\"Français (Canada)\","
+                             "\"strings\":{\"File\":\"Fichier\"}}"),
+                   1);
+    YAMD_CHECK_INT(yamd_i18n_load_packs(cfg), 2);
+    YAMD_CHECK_INT(yamd_i18n_language_count(), 6);
+    YAMD_CHECK_STR(yamd_i18n_language_id(4), "zh-TW");
+    YAMD_CHECK_STR(yamd_i18n_language_id(5), "fr-CA");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh_TW.UTF-8"), "zh-TW");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh_HK"), "zh-TW");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh-Hant"), "zh-TW");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("zh_CN"), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("fr_FR.UTF-8"), "fr-CA");
+    YAMD_CHECK_STR(yamd_i18n_match_locale("fr"), "fr-CA");
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-TW"), 1);
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "檔案");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "zh_HK.UTF-8"), 1);
+    YAMD_CHECK_STR(yamd_i18n_system_language(), "zh-TW");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "en"), 1);
+
     yamd_i18n_shutdown();
     YAMD_CHECK_INT(yamd_i18n_language_count(), 2);
     YAMD_CHECK_STR(yamd_i18n_language(), "en");
     YAMD_CHECK_STR(yamd_i18n_tr("File"), "File");
 
+    /* Default ui_language follows the system language; config.jsonc wins
+     * when it carries a valid id, while a missing or invalid value keeps the
+     * system default. */
+    yamd_settings_defaults(&s);
+    YAMD_CHECK_STR(s.ui_language, "en");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "zh_CN.UTF-8"), 1);
+    yamd_settings_defaults(&s);
+    YAMD_CHECK_STR(s.ui_language, "zh-CN");
+    YAMD_CHECK_INT(settings_write_text(cfg, "{ \"dark_mode\": true }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.ui_language, "zh-CN");
+    YAMD_CHECK_INT(settings_write_text(cfg, "{ \"ui_language\": \"en\" }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.ui_language, "en");
+    YAMD_CHECK_INT(settings_write_text(cfg, "{ \"ui_language\": \"bad lang!\" }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.ui_language, "zh-CN");
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "en"), 1);
     yamd_settings_defaults(&s);
     YAMD_CHECK_STR(s.ui_language, "en");
     YAMD_CHECK_INT(yamd_settings_clean_ui_language(" zh-CN ", clean, sizeof clean), 1);
@@ -3029,6 +3132,7 @@ static void case_i18n_language_packs(void) {
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg2), 1);
     YAMD_CHECK_STR(s.ui_language, "en");
     yamd_i18n_init();
+    settings_restore_env("YAMD_LANG", old_lang_p ? old_lang : NULL);
     yamd_test_temp_cleanup(dir);
 }
 
@@ -3046,15 +3150,19 @@ static cui_rect pref_rect_titled(yamd_ui *ui, const char *title, const char *id_
 /* TC-PREF-005: Preferences General page language selection (FR-PREF-003):
  * built-in Chinese and pack languages are listed, Save switches the live
  * interface immediately and writes ui_language to config.jsonc, the choice
- * persists across restart, an unknown id is rejected in Preferences, and an
- * uninstalled saved id falls back to English at startup. */
+ * persists across restart, an unknown id is rejected in Preferences, an
+ * uninstalled saved id falls back to the system language (English when
+ * nothing matches), and without a saved ui_language the app starts in the
+ * system language including an installed pack it selects. */
 static void case_pref_language_ui(void) {
-    char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300];
+    char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300], old_lang[128];
+    const char *old_lang_p = getenv("YAMD_LANG");
     yamd_app app, app2, app3;
     yamd_ui *ui;
     yamd_settings loaded;
     int ok = 1;
 
+    if (old_lang_p) snprintf(old_lang, sizeof old_lang, "%s", old_lang_p);
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(lang, sizeof lang, "%s/lang", dir);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
@@ -3191,8 +3299,64 @@ static void case_pref_language_ui(void) {
     YAMD_CHECK_STR(app3.title, "Untitled - YaMD");
     yamd_app_free(&app3);
 
+    /* System language is the default when config.jsonc does not choose one:
+     * YAMD_LANG stands in for the OS UI locale. No file is needed; the app
+     * starts Chinese and the General page shows the system language. */
+    snprintf(cfg2, sizeof cfg2, "%s/system.jsonc", dir);
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "zh_CN.UTF-8"), 1);
+    yamd_app_init(&app3);
+    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
+    YAMD_CHECK_STR(app3.settings.ui_language, "zh-CN");
+    YAMD_CHECK_STR(app3.title, "未命名 - YaMD");
+    YAMD_CHECK_INT(yamd_app_command(&app3, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app3, ui, 2);
+    YAMD_CHECK_STR(app3.shell.preferences_language, "zh-CN");
+    YAMD_CHECK(pref_rect_titled(ui, "偏好设置", "language").w > 0.0f);
+    app3.shell.preferences_open = false;
+    yamd_app_free(&app3);
+
+    /* A saved ui_language overrides the system language. */
+    YAMD_CHECK_INT(settings_write_text(cfg2, "{ \"ui_language\": \"en\" }\n"), 1);
+    yamd_app_init(&app3);
+    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+    YAMD_CHECK_STR(app3.settings.ui_language, "en");
+    YAMD_CHECK_STR(app3.title, "Untitled - YaMD");
+    yamd_app_free(&app3);
+
+    /* An unknown saved id falls back to the system language. */
+    YAMD_CHECK_INT(settings_write_text(cfg2, "{ \"ui_language\": \"xx-unknown\" }\n"), 1);
+    yamd_app_init(&app3);
+    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
+    YAMD_CHECK_STR(app3.settings.ui_language, "zh-CN");
+    YAMD_CHECK_STR(app3.title, "未命名 - YaMD");
+    yamd_app_free(&app3);
+
+    /* The system locale can select an installed pack: a German UI picks the
+     * de pack from <config dir>/lang through a missing config's defaults. */
+    YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "de_DE.UTF-8"), 1);
+    snprintf(cfg2, sizeof cfg2, "%s/packed.jsonc", dir);
+    yamd_app_init(&app3);
+    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "de");
+    YAMD_CHECK_STR(app3.settings.ui_language, "de");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "Datei");
+    YAMD_CHECK_INT(yamd_app_command(&app3, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app3, ui, 2);
+    YAMD_CHECK_STR(app3.shell.preferences_language, "de");
+    YAMD_CHECK(pref_rect_titled(ui, "Einstellungen", "language").w > 0.0f);
+    app3.shell.preferences_open = false;
+    yamd_app_free(&app3);
+
     yamd_ui_destroy(ui);
     yamd_i18n_init();
+    settings_restore_env("YAMD_LANG", old_lang_p ? old_lang : NULL);
     yamd_test_temp_cleanup(dir);
 }
 
@@ -3209,9 +3373,9 @@ static const yamd_test_case k_cases[] = {
       case_pref_dialog_pages },
     { "TC-PREF-004", "偏好设置滚动与适配：对话框不超出窗口且页脚留在面板内、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页保持紧凑无滚动条", 4,
       case_pref_scroll_body },
-    { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包回退英文", 4,
+    { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包与未配置时按系统语言回退/自动选择（含语言包）", 4,
       case_pref_language_ui },
-    { "TC-I18N-001", "国际化与语言包：内置中英文切换与回退、语言包扫描（BOM/转义/未知字段/坏文件/重复 id 跳过）、ui_language 配置校验读写", 3,
+    { "TC-I18N-001", "国际化与语言包：内置中英文切换与回退、区域标识映射与系统语言检测、语言包扫描（BOM/转义/未知字段/坏文件/重复 id 跳过）、ui_language 配置校验读写", 3,
       case_i18n_language_packs },
     { "TC-CMD-003", "自定义快捷键：keybindings.jsonc 与偏好 Shortcuts 页改绑、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、清除绑定、坏文件回退默认", 4,
       case_keymap_rebind_ui },

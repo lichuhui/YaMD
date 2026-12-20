@@ -91,17 +91,24 @@ static int test_setenv(const char *name, const char *value) {
 }
 
 static void run_case_sandboxed(const yamd_test_case *c) {
-    char dir[512], cfg[600], old[1024];
+    char dir[512], cfg[600], old[1024], old_lang[128];
     const char *old_p = getenv("YAMD_CONFIG");
+    const char *old_lang_p = getenv("YAMD_LANG");
     int have_dir;
 
     if (old_p) snprintf(old, sizeof old, "%s", old_p);
+    if (old_lang_p) snprintf(old_lang, sizeof old_lang, "%s", old_lang_p);
     have_dir = yamd_test_temp_dir(dir, sizeof dir) == 0;
     if (have_dir) {
         snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
         (void)test_setenv("YAMD_CONFIG", cfg);
     }
+    /* Cases run in English by default so assertions do not depend on the
+     * machine's UI language; a case that tests system-language defaults sets
+     * YAMD_LANG itself and restores it. */
+    (void)test_setenv("YAMD_LANG", "en");
     c->fn();
+    (void)test_setenv("YAMD_LANG", old_lang_p ? old_lang : NULL);
     if (have_dir) {
         (void)test_setenv("YAMD_CONFIG", old_p ? old : NULL);
         yamd_test_temp_cleanup(dir);

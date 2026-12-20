@@ -1281,14 +1281,17 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     yamd_session sess;
 
     (void)yamd_app_load_fonts(app);
-    if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
     /* Interface language (FR-PREF-003): built-in English and Simplified
-     * Chinese plus any packs in <config dir>/lang/<id>.json. An unknown saved id
-     * falls back to English. */
+     * Chinese plus any packs in <config dir>/lang/<id>.json. Packs load
+     * before config.jsonc so the system-language default can pick a pack; an
+     * unknown saved id falls back to the system language (English when no
+     * installed language matches it). */
     yamd_i18n_init();
     if (app->settings_path[0]) (void)yamd_i18n_load_packs(app->settings_path);
+    if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
     if (!yamd_i18n_has_language(app->settings.ui_language)) {
-        snprintf(app->settings.ui_language, sizeof app->settings.ui_language, "%s", "en");
+        snprintf(app->settings.ui_language, sizeof app->settings.ui_language, "%s",
+                 yamd_i18n_system_language());
     }
     (void)yamd_i18n_set_language(app->settings.ui_language);
     yamd_shell_set_export_menu(&app->shell, &app->settings.export_menu);

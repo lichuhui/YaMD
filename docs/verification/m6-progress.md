@@ -2339,4 +2339,38 @@
 
 - 启动时扫描语言包，运行期间新增/删除 `lang/` 文件需重启生效；语言列表最多 64 项。
 - 内置简体中文覆盖 shell/app 全部界面文案、命令与格式/预设标签；下层 service 模块返回的部分错误字符串（文件打开/保存/导入等 `err` 文本）仍为英文原文，缺失时按设计回退英文。
-- 语言包只读数据不执行代码；暂不支持按系统语言自动选择（未保存 `ui_language` 时默认英文）。
+- 语言包只读数据不执行代码；~~暂不支持按系统语言自动选择（未保存 `ui_language` 时默认英文）~~ → 第一百四十三轮：默认语言跟随系统（Windows 界面语言 / POSIX 的 `LC_ALL`/`LC_MESSAGES`/`LANG`，可由 `YAMD_LANG` 覆盖），未保存或未知 id 时回退系统语言（无匹配回退英文）。
+
+## 第一百四十三轮：默认界面语言跟随系统（FR-PREF-003，TC-I18N-001 / TC-PREF-005）
+
+### 需求与设计
+
+- **需求**：默认界面语言从用户当前系统读取并自动设置（未保存 `ui_language` 时不再固定英文）。
+- **系统语言检测**：`yamd_i18n_system_language()` 优先使用 `YAMD_LANG` 环境变量（测试与临时覆盖），其余读取 OS 界面语言：Windows 用 `GetUserDefaultUILanguage()` + `LCIDToLocaleName()`（失败回退 `GetUserDefaultLocaleName()`）转 UTF-8 locale；其他平台依次读 `LC_ALL`/`LC_MESSAGES`/`LANG`。没有覆盖或无法读取时返回 `"en"`。
+- **locale 映射**：`yamd_i18n_match_locale()` 规范化 locale（去掉 `.UTF-8`/`@modifier`、`_`→`-`、转小写；拒绝空值、内嵌空白与 `C`/`POSIX`），按序匹配：精确 id（忽略大小写）→ 中文分支（`zh-TW/zh-HK/zh-MO/zh-Hant` 优先已安装繁体包，否则内置 `zh-CN`；简体和 `zh` 均回退 `zh-CN`）→ 同 base 语言的首个已安装语言（`de_DE`→`de`，`fr_FR`→`fr-CA`）。无匹配返回 NULL，由系统语言回退 `en`。
+- **默认与回退**：`yamd_settings_defaults` 的 `ui_language` 取 `yamd_i18n_system_language()`；配置里缺少或非法 `ui_language` 保留该系统默认，合法保存值优先于系统；启动改为先扫描语言包再加载配置，因此系统语言可直接选中 `<配置目录>/lang/` 里的语言包；已保存但未安装的 id 回退系统语言（无匹配仍英文）。保存偏好后仍写入显式 `ui_language`。
+- **测试隔离**：测试框架 `run_case_sandboxed` 为每个用例临时设置 `YAMD_LANG=en`（原值恢复），既有英文断言与控件 ID 保持确定；语言相关用例自行改/清 `YAMD_LANG` 验证系统路径。
+
+### 实现文件
+
+| 位置 | 内容 |
+|---|---|
+| `src/service/i18n.h/.c` | 新增 `yamd_i18n_match_locale`、`yamd_i18n_system_language` 与内部规范化/忽略大小写/同 base 匹配、Windows `GetUserDefaultUILanguage`+`LCIDToLocaleName` / POSIX 环境变量读取。 |
+| `src/service/settings.h/.c` | `ui_language` 默认值改为 `yamd_i18n_system_language()`；注释同步（缺省/非法保留系统默认，显式保存优先）。 |
+| `src/shell/app.c` | 启动顺序改为 `yamd_i18n_init` → 加载语言包 → 加载配置；未知保存 id 回退系统语言；Preferences 打开复制/保存即时切换沿用。 |
+| `tests/test_framework.c` | 每个用例沙箱设置 `YAMD_LANG=en` 并恢复。 |
+| `tests/suite_settings.c` | TC-I18N-001 扩到 143 断言（locale 规范化/大小写/编码、中文繁简与 `YAMD_LANG` 覆盖、系统语言无覆盖可解析、默认与显式/非法配置优先级）；TC-PREF-005 扩到 81 断言（未配置按系统中文启动并显示偏好语言、显式 en 覆盖、未知 id 回退系统、系统德语选中语言包并渲染德语对话框）。 |
+| `tools/mutate/mutate121.py`（新增） | 13 条变异覆盖大小写折叠、`_`/编码规范化、繁简分支、同 base 匹配、`YAMD_LANG` 覆盖与回退、默认值、启动顺序、未知 id 回退。 |
+
+### 验证
+
+- 全量：MSVC `yamd_tests` **345 例 / 28165 断言** 0 失败；Clang `--target yamd_tests` **345 例 / 28165 断言** 0 失败；ASan `--target yamd_tests` **345 例 / 28166 断言** 0 失败（含消毒器专项断言；首跑在 CPU 争用下 2 个计时断言 `TC-IMG-111`/`TC-IO-012` 失败，单独复跑与空载全量复跑均通过），无消毒器报告。
+- `tools/mutate/mutate121.py` **13/13 捕获**（全部行为捕获，无构建失败）。
+- 本机 Windows 界面语言为 `en-US`，无 `YAMD_LANG` 时检测为 `en`；`YAMD_LANG=zh_CN.UTF-8` 等覆盖用例验证中文自动生效（本机无法切换系统 UI 语言，中文系统路径由覆盖与 locale 映射用例覆盖）。
+
+### 已知限制
+
+- 默认只区分已安装语言：未安装对应语言包的非中英文系统回退英文；同一系统语言有多个区域包时，优先精确 id（忽略大小写），否则取加载顺序中首个同 base 语言的包。
+- 用户保存过显式 `ui_language` 后系统语言变化不会自动跟随（与偏好设置显式选择一致）；未保存配置时每次启动按系统语言解析。
+- 繁体中文在未安装 `zh-TW/zh-HK/zh-MO/zh-Hant` 语言包时回退内置简体中文而非英文。
+- `YAMD_LANG` 是覆盖入口（测试/临时切换），优先级高于 OS 界面语言；平台检测只读 UI 语言，不读区域格式。

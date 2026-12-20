@@ -7,11 +7,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  include <windows.h>
+#endif
+
 #define I18N_NAME_MAX 64
 #define I18N_KEY_MAX 1024
 #define I18N_VALUE_MAX 2048
 #define I18N_FILE_MAX (1024 * 1024)
 #define I18N_PAIRS_MAX 4096
+#define I18N_LOCALE_MAX 64
 
 typedef struct i18n_pair {
     const char *src; /* English source string, the message id */
@@ -116,6 +124,140 @@ int yamd_i18n_set_language(const char *id) {
 const char *yamd_i18n_language(void) {
     if (!g_ready) i18n_reset();
     return g_langs[g_current].id;
+}
+
+/* ---- system locale detection ------------------------------------------- */
+
+static int i18n_fold(int c) {
+    return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+}
+
+static int i18n_ci_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        if (i18n_fold((unsigned char)*a) != i18n_fold((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static const char *i18n_find_ci(const char *id) {
+    int i;
+    if (!g_ready) i18n_reset();
+    if (!id || !id[0]) return NULL;
+    for (i = 0; i < g_lang_count; i++)
+        if (i18n_ci_equal(g_langs[i].id, id)) return g_langs[i].id;
+    return NULL;
+}
+
+static int i18n_same_base(const char *id, const char *base) {
+    size_t n = 0, i;
+    while (id[n] && id[n] != '-' && id[n] != '_') n++;
+    if (n == 0 || strlen(base) != n) return 0;
+    for (i = 0; i < n; i++)
+        if (i18n_fold((unsigned char)id[i]) != i18n_fold((unsigned char)base[i])) return 0;
+    return 1;
+}
+
+/* Lower-cases a locale tag, turns '_' into '-', and stops before the encoding
+ * (".UTF-8") and modifier ("@euro"). Returns 0 when empty, longer than `cap`
+ * or not tag-like. "C" and "POSIX" are rejected so they fall back to English. */
+static int i18n_normalize_locale(const char *locale, char *out, size_t cap) {
+    size_t n = 0;
+    const char *p;
+    if (!locale || !out || cap < 2) return 0;
+    while (*locale == ' ' || *locale == '\t') locale++;
+    for (p = locale; *p && *p != '.' && *p != '@'; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '\t') {
+            const char *q = p;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '\0') break;
+            return 0;
+        }
+        if (c == '_') c = '-';
+        c = (unsigned char)i18n_fold(c);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return 0;
+        if (n + 1 >= cap) return 0;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    if (n == 0 || strcmp(out, "c") == 0 || strcmp(out, "posix") == 0) return 0;
+    return 1;
+}
+
+static int i18n_os_locale(char *out, size_t cap) {
+#if defined(_WIN32)
+    wchar_t wbuf[LOCALE_NAME_MAX_LENGTH];
+    LANGID langid = GetUserDefaultUILanguage();
+    int n = 0;
+    if (langid != 0)
+        n = LCIDToLocaleName(MAKELCID(langid, SORT_DEFAULT), wbuf, LOCALE_NAME_MAX_LENGTH, 0);
+    if (n <= 0) n = GetUserDefaultLocaleName(wbuf, LOCALE_NAME_MAX_LENGTH);
+    if (n <= 0) return 0;
+    return WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out, (int)cap, NULL, NULL) > 0;
+#else
+    static const char *const k_vars[] = { "LC_ALL", "LC_MESSAGES", "LANG", NULL };
+    int i;
+    for (i = 0; k_vars[i]; i++) {
+        const char *value = getenv(k_vars[i]);
+        if (value && value[0]) {
+            snprintf(out, cap, "%s", value);
+            return 1;
+        }
+    }
+    return 0;
+#endif
+}
+
+const char *yamd_i18n_match_locale(const char *locale) {
+    char norm[I18N_LOCALE_MAX], base[I18N_LOCALE_MAX];
+    const char *hit;
+    size_t i, len;
+    if (!g_ready) i18n_reset();
+    if (!i18n_normalize_locale(locale, norm, sizeof norm)) return NULL;
+    hit = i18n_find_ci(norm);
+    if (hit) return hit;
+    len = strlen(norm);
+    for (i = 0; i < len && norm[i] != '-'; i++) base[i] = norm[i];
+    base[i] = '\0';
+    if (strcmp(base, "zh") == 0) {
+        static const char *const k_trad[] = { "zh-tw", "zh-hk", "zh-mo", "zh-hant", NULL };
+        int j, trad = 0;
+        if (strstr(norm, "hant") || strstr(norm, "-tw") || strstr(norm, "-hk") ||
+            strstr(norm, "-mo"))
+            trad = 1;
+        if (trad) {
+            for (j = 0; k_trad[j]; j++) {
+                hit = i18n_find_ci(k_trad[j]);
+                if (hit) return hit;
+            }
+        }
+        /* Built-in Simplified Chinese is always registered. */
+        hit = i18n_find_ci("zh-CN");
+        if (hit) return hit;
+        return NULL;
+    }
+    for (i = 0; i < (size_t)g_lang_count; i++)
+        if (i18n_same_base(g_langs[i].id, base)) return g_langs[i].id;
+    return NULL;
+}
+
+const char *yamd_i18n_system_language(void) {
+    const char *override = getenv("YAMD_LANG");
+    const char *hit;
+    char locale[128];
+    if (!g_ready) i18n_reset();
+    if (override && override[0]) {
+        hit = yamd_i18n_match_locale(override);
+        return hit ? hit : "en";
+    }
+    locale[0] = '\0';
+    if (i18n_os_locale(locale, sizeof locale)) {
+        hit = yamd_i18n_match_locale(locale);
+        if (hit) return hit;
+    }
+    return "en";
 }
 
 static int i18n_compare_pairs(const void *a, const void *b) {

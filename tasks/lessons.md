@@ -1213,3 +1213,12 @@ ight]`。
 - **语言包解析与配置回退要分开测**：`settings_load` 只校验 id 字符集并保留未知 id（`zh-CN` 在配置文件层是合法字符串），应用层启动时再用 `yamd_i18n_has_language` 判断是否安装了对应包并回退英文；Preferences 保存时未知 id 必须报错且不落盘。测试覆盖“非法字符被 clean 拒绝”“合法但未安装 id 启动回退”“偏好选未知 id 报错”三条路径。
 - **`/W4 /WX` 与 Clang 的注释/常量坑**：块注释里写 `lang/*.json` 会触发 Clang `-Wcomment`（`/*` 嵌套），改成 `lang/<id>.json`；用 `if (0 && ...)` 做行为变异在 MSVC `/W4 /WX` 触发 C4127 常量条件与 C4189 未使用变量，变异要写成可编译的替代逻辑（例如去掉校验行、换成引用变量的不可能条件），否则只算构建失败而非行为捕获。
 - **测试里多应用实例切换语言**：语言注册表是进程全局单例，每个 `yamd_app_start` 会 `i18n_init` 并从配置/语言包重建；偏好测试在中文界面下不要依赖英文标题的对话框 XOR ID，改用 `shell` 字段或按译文标题计算；结束时 `yamd_i18n_init()` 复位避免污染后续用例。
+
+## 第一百四十三轮：默认界面语言跟随系统
+
+- **“系统语言”取界面语言而不是区域格式**：Windows 的 `GetUserDefaultUILanguage()` + `LCIDToLocaleName(MAKELCID(langid, SORT_DEFAULT), ...)` 返回用户界面语言（如 `en-US` / `zh-CN`），本机实测 PowerShell `CurrentUICulture=en-US` 而 `CurrentCulture=zh-CN`；若用 `GetUserDefaultLocaleName()` 或区域设置作首选，界面英文但区域中国的用户会被误切中文。`_WIN32_WINNT` 需定义到 `0x0600` 才有 `LCIDToLocaleName` 声明，调用失败再退 `GetUserDefaultLocaleName()`，仍失败保底 `"en"`。
+- **locale 标识要先规范化再匹配**：POSIX 的 `zh_CN.UTF-8`、Windows BCP-47 的 `zh-Hans-CN`、大小写混合的 `EN-gb` 都要映射到注册 id。规范化截掉 `.`/`@` 后缀、`_`→`-`、转小写，并拒绝 `C`/`POSIX`、内嵌空格与非法字符；中文单独处理：`zh-TW/zh-HK/zh-MO/zh-Hant` 先找已安装繁体包，找不到回退内置 `zh-CN`（不要回退英文），其余中文一律 `zh-CN`；非中文先精确 id 后按同 base 找首个已安装语言（`fr_FR`→`fr-CA`）。
+- **默认值依赖语言注册表时启动顺序要先加载语言包**：`yamd_settings_defaults` 调 `yamd_i18n_system_language()` 时如果 `lang/` 还没扫描，`de_DE` 只能解析成 en；`yamd_app_start_mode` 改成 `i18n_init` → `load_packs` → `settings_load` 后，系统语言才能直接选中语言包。保存过但未安装的 id 也回退系统语言（无匹配才英文），而不是硬编码 en；配置里缺失/非法 `ui_language` 保留系统默认，合法保存值优先。
+- **默认值改成读系统后必须隔离既有测试**：185 处 `yamd_app_init` 的用例都会受机器 UI 语言影响，英文标题/消息断言会在中文 Windows 上全红。在测试框架 `run_case_sandboxed` 给每个用例设置 `YAMD_LANG=en` 并恢复，既保持既有断言确定，也让语言用例能用环境变量模拟系统语言（测试内无法切换 Windows UI 语言）；框架注释写明这一约定，用例结束恢复原值。
+- **`/W4 /WX` 与 Clang 下变异别改出常量条件**：`if (0 && ...)` 触发 C4127/C4189，会被记成构建失败而非行为捕获；本轮 13 条变异全部用可编译的行为替换（改折叠函数、规范化语句、分支变量、返回串、启动顺序），13/13 行为捕获。
+- **ASan 下计时断言会受并行负载影响**：全量测试与 Clang/变异并行跑时，`yamd_clock_system() - t0 < 2.0` 类断言（`TC-IMG-111`/`TC-IO-012`）会偶发失败；单独复跑通过即环境时序问题，空载复跑确认，不要误判为功能回归。

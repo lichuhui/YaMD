@@ -3504,3 +3504,12 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 测试：TC-I18N-001（80）、TC-PREF-005（55）；全量 345 例 / 28076 断言 MSVC/Clang/ASan 全过。
 - [x] 5. 变异 `tools/mutate/mutate120.py` 17/17 捕获（调整常数条件为可编译行为变异）。
 - [x] 6. 更新 README、m6-progress、todo、lessons、memory 并提交。
+
+## 第一百四十三轮：默认界面语言跟随系统（FR-PREF-003，TC-I18N-001 / TC-PREF-005）
+
+- [x] 1. `i18n` 新增 `yamd_i18n_match_locale` 与 `yamd_i18n_system_language`：locale 规范化（去编码/修饰符、`_`→`-`、忽略大小写）、中文繁简分支（未装繁体包回退 zh-CN）、同 base 语言回退；Windows `GetUserDefaultUILanguage`+`LCIDToLocaleName`，POSIX `LC_ALL/LC_MESSAGES/LANG`，`YAMD_LANG` 覆盖。
+- [x] 2. `settings` 默认 `ui_language` 取系统语言（缺省/非法保留系统默认、显式保存优先）；`app` 启动先加载语言包再加载配置，使系统语言可选语言包，未安装保存 id 回退系统语言。
+- [x] 3. 测试框架沙箱设置 `YAMD_LANG=en` 保持既有用例确定；TC-I18N-001 扩到 143 断言、TC-PREF-005 扩到 81 断言（中文系统默认启动、显式覆盖、未知回退系统、德语系统选包渲染德语对话框）。
+- [x] 4. 验证：全量 MSVC/Clang 345 例 / 28165 断言全过，ASan 345 例 / 28166 断言全过（空载复跑）。
+- [x] 5. 变异 `tools/mutate/mutate121.py` 13/13 捕获。
+- [x] 6. 更新 README、m6-progress、todo、lessons、memory 并提交。

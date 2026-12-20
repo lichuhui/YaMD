@@ -57,6 +57,21 @@ int yamd_i18n_set_language(const char *id);
 /* The active language id ("en" by default). Never NULL. */
 const char *yamd_i18n_language(void);
 
+/* Maps a locale tag such as "zh_CN.UTF-8", "de-DE" or "zh-Hant-TW" to the id
+ * of an installed language, or NULL when no installed language matches.
+ * Matching is case-insensitive; a region falls back to its base language and
+ * then to any installed language with the same base. Chinese locales map to
+ * zh-CN unless a pack for zh-TW/zh-HK/zh-MO/zh-Hant is installed; "C" and
+ * "POSIX" match nothing. */
+const char *yamd_i18n_match_locale(const char *locale);
+
+/* The language the current system uses: the YAMD_LANG environment override
+ * when set, otherwise the OS interface language (Windows UI language, or
+ * LC_ALL / LC_MESSAGES / LANG elsewhere), resolved through
+ * yamd_i18n_match_locale(). Falls back to "en" so the result is always a
+ * registered language id. */
+const char *yamd_i18n_system_language(void);
+
 /* Translates an English source string in the active language. When the
  * string has no entry in the active language (or the active language is
  * English) the source string itself is returned. The returned pointer is
