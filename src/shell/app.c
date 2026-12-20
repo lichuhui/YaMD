@@ -5445,6 +5445,9 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 0;
         app->shell.preferences_page = YAMD_PREF_PAGE_GENERAL;
         app->shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+        app->shell.preferences_body_page = -1;
+        app->shell.preferences_body_need = 0.0;
+        app->shell.preferences_body_ready = 0;
         app->shell.preferences_keymap = app->shell.keymap;
         app->shell.preferences_restore_session = app->settings.restore_session != 0;
         app->shell.preferences_dark = app->shell.dark != 0;

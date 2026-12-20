@@ -3263,14 +3263,16 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
               "Export menu: show, rename and reorder items; shortcuts are set on the "
               "Shortcuts page. Empty labels use the built-in name.");
     {
-        cui_scroll_opts so;
+        cui_box menu;
         int i, move_fmt = -1, move_delta = 0;
-        memset(&so, 0, sizeof so);
-        so.id = "export-menu-scroll";
-        so.width = CUI_FILL;
-        so.height = CUI_PX(140);
-        so.gap = 4;
-        cui_scroll_begin(ctx, &so);
+        /* The list is laid out in full; the Preferences page body scrolls over
+         * all of it (no nested scroll area with its own bar). */
+        memset(&menu, 0, sizeof menu);
+        menu.id = "export-menu-list";
+        menu.dir = CUI_COLUMN;
+        menu.width = CUI_FILL;
+        menu.gap = 6;
+        cui_box_begin(ctx, &menu);
         for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
             int fi = shell->preferences_export_menu.order[i];
             cui_box row;
@@ -3314,7 +3316,7 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
             cui_box_end(ctx);
             cui_pop_id(ctx);
         }
-        cui_scroll_end(ctx);
+        cui_box_end(ctx);
         /* Applying the move only after all rows were laid out keeps their
          * scoped ids unique within the frame; editing the order while the
          * loop reads it would draw the same row twice and could re-fire the
@@ -3337,15 +3339,17 @@ static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
  * other commands sharing a combination are marked below the row (TC-CMD-004)
  * and Save persists and applies it. */
 static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
-    cui_scroll_opts so;
+    cui_box list;
     size_t i;
-    memset(&so, 0, sizeof so);
-    so.id = "shortcuts-scroll";
-    so.width = CUI_FILL;
-    so.height = CUI_PX(360);
-    so.gap = 4;
     shell->preferences_conflicts = 0;
-    cui_scroll_begin(ctx, &so);
+    /* All rows sit in the page body scroll, so the whole list and its note
+     * share one scrollbar instead of a nested fixed-height area. */
+    memset(&list, 0, sizeof list);
+    list.id = "shortcuts-list";
+    list.dir = CUI_COLUMN;
+    list.width = CUI_FILL;
+    list.gap = 6;
+    cui_box_begin(ctx, &list);
     for (i = 0; i < yamd_cmd_table_count; i++) {
         const yamd_cmd_entry *entry = &yamd_cmd_table[i];
         yamd_command cmd = entry->id;
@@ -3395,7 +3399,7 @@ static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
             cui_muted(ctx, note);
         }
     }
-    cui_scroll_end(ctx);
+    cui_box_end(ctx);
     cui_muted(ctx,
               "Click a shortcut and press the new combination; Backspace clears it. "
               "Save applies the bindings and writes keybindings.jsonc.");
@@ -3423,7 +3427,9 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
         return;
     }
     memset(&opts, 0, sizeof opts);
-    opts.width = 640;
+    /* Wide enough for the nine page tabs on one row without overflowing the
+     * panel's inner width (the strip measured ~654pt). */
+    opts.width = 720;
     opts.no_close_button = true;
     if (!cui_dialog_begin(ctx, "Preferences", &shell->preferences_open, &opts)) return;
     if (!shell->preferences_open) {
@@ -3453,19 +3459,74 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     page = shell->preferences_page;
     if (page < 0 || page >= YAMD_PREF_PAGE_COUNT) page = 0;
     memset(&to, 0, sizeof to);
-    if (cui_tabs_ex(ctx, "tabs", k_pages, YAMD_PREF_PAGE_COUNT, &page, &to))
-        shell->preferences_page = page;
-    switch (page) {
-    case YAMD_PREF_PAGE_GENERAL: pref_page_general(shell, ctx); break;
-    case YAMD_PREF_PAGE_APPEARANCE: pref_page_appearance(shell, ctx); break;
-    case YAMD_PREF_PAGE_EDITOR: pref_page_editor(shell, ctx); break;
-    case YAMD_PREF_PAGE_MARKDOWN: pref_page_markdown(shell, ctx); break;
-    case YAMD_PREF_PAGE_FILES: pref_page_files(shell, ctx); break;
-    case YAMD_PREF_PAGE_IMAGE: pref_page_image(shell, ctx, doc); break;
-    case YAMD_PREF_PAGE_EXPORT: pref_page_export(shell, ctx); break;
-    case YAMD_PREF_PAGE_SPELLING: pref_page_spelling(shell, ctx); break;
-    case YAMD_PREF_PAGE_SHORTCUTS: pref_page_shortcuts(shell, ctx); break;
-    default: break;
+    {
+        cui_rect tabs_r = cui_get_rect(ctx, cui_make_id(ctx, "tabs"));
+        cui_rect content_r = cui_get_rect(ctx, cui_make_id(ctx, "preferences-body-content"));
+        double tabs_h = tabs_r.h > 0.0f ? (double)tabs_r.h : 36.0;
+        double vh = (double)cui_viewport_size(ctx).y;
+        double max_body, body_h;
+        int page_changed = shell->preferences_body_page != page;
+        cui_scroll_opts so;
+        cui_box body;
+
+        if (cui_tabs_ex(ctx, "tabs", k_pages, YAMD_PREF_PAGE_COUNT, &page, &to))
+            shell->preferences_page = page;
+        /* The dialog panel never grows past the viewport (its maximum height
+         * is the window height less 48pt). Everything the page needs beyond
+         * the body's share scrolls inside one body viewport: header, tabs and
+         * the footer stay put inside the panel instead of being pushed past
+         * its bottom edge. Measuring the body content from the previous frame
+         * lets short pages keep a compact dialog while tall pages take the
+         * whole budget and show a scrollbar. */
+        if (page != shell->preferences_body_page) {
+            page_changed = 1;
+            shell->preferences_body_page = page;
+            shell->preferences_body_ready = 0;
+            shell->preferences_body_need = 0.0;
+            cui_scroll_to(ctx, "preferences-body", 0.0f);
+        } else if (content_r.h > 0.0f) {
+            shell->preferences_body_ready = 1;
+            shell->preferences_body_need = (double)content_r.h;
+        }
+        /* 48 panel padding + 24 header + 48 three gaps + 44 footer = 164 */
+        max_body = vh - 48.0 - (164.0 + tabs_h);
+        if (max_body < 60.0) max_body = 60.0;
+        if (!page_changed && shell->preferences_body_ready) {
+            body_h = shell->preferences_body_need < max_body ? shell->preferences_body_need
+                                                             : max_body;
+            if (body_h < 40.0) body_h = 40.0;
+        } else {
+            body_h = max_body;
+        }
+
+        memset(&so, 0, sizeof so);
+        so.id = "preferences-body";
+        so.width = CUI_FILL;
+        so.height = CUI_PX((float)body_h);
+        so.fade_edges = true;
+        so.always_bar = true;
+        cui_scroll_begin(ctx, &so);
+        memset(&body, 0, sizeof body);
+        body.id = "preferences-body-content";
+        body.dir = CUI_COLUMN;
+        body.width = CUI_FILL;
+        body.gap = 12.0f;
+        body.pad_right = 10.0f; /* leave the scrollbar its own gutter */
+        cui_box_begin(ctx, &body);
+        switch (page) {
+        case YAMD_PREF_PAGE_GENERAL: pref_page_general(shell, ctx); break;
+        case YAMD_PREF_PAGE_APPEARANCE: pref_page_appearance(shell, ctx); break;
+        case YAMD_PREF_PAGE_EDITOR: pref_page_editor(shell, ctx); break;
+        case YAMD_PREF_PAGE_MARKDOWN: pref_page_markdown(shell, ctx); break;
+        case YAMD_PREF_PAGE_FILES: pref_page_files(shell, ctx); break;
+        case YAMD_PREF_PAGE_IMAGE: pref_page_image(shell, ctx, doc); break;
+        case YAMD_PREF_PAGE_EXPORT: pref_page_export(shell, ctx); break;
+        case YAMD_PREF_PAGE_SPELLING: pref_page_spelling(shell, ctx); break;
+        case YAMD_PREF_PAGE_SHORTCUTS: pref_page_shortcuts(shell, ctx); break;
+        default: break;
+        }
+        cui_box_end(ctx);
+        cui_scroll_end(ctx);
     }
 
     cui_dialog_footer_begin(ctx);

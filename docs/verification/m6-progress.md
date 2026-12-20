@@ -2173,3 +2173,37 @@
 - 行头卡片高 44pt 会超出默认单行行高（33.6pt）上下各约 5pt，但只位于页面左侧留白内，不遮挡表格或相邻行内容；页面左边距很窄时行卡仍会被钳到画布边缘并可能压住表格左缘（与旧版窄边距行为一致）。
 - 工具栏固定最小宽 640pt（八项英文标签 + 分隔线约 628pt）；窗口宽度小于 644pt 时卡片按画布宽度收缩，按钮可能溢出卡片右缘（现有布局约束，未做换行或图标化）。
 - 工具栏按钮仍为英文文字按钮（无对齐/行列操作图标可用的 CUI 图标集受限）；仅组内 ghost 与分隔线、红字删除样式重做，未新增可切换的选中态（当前列对齐状态未显示为选中按钮）。
+
+## 第一百三十八轮：偏好设置对话框溢出与页面主体滚动（TC-PREF-004）
+
+### 问题与根因
+
+- **Image 页按钮超出边界**：CUI 模态面板高度上限为 `vh - 48`，但对话框内容并不滚动也不裁剪；页面内容高于上限时面板停在最大高度而子节点继续向下排。900×700 下实测 `Preferences` 面板 y=24..676，Image 页 Close/Save 在 y=667.5..703.5（超面板底 27.5pt、超窗口底 3.5pt）；720×520 等较小逻辑高度下更严重。
+- **Export 页显示不全且没有滚动条**：Export 页字段 + 9 行菜单编辑器（旧为 140pt 内嵌滚动区）加上页脚总高超过窗口；外层页面主体不可滚动，内嵌滚动条又只在滚轮/悬停时短暂显示，用户看到内容被截断且无滚动条。
+- **标签页越出对话框**：九个标签页实测宽 654.2pt，而 640pt 对话框内宽只有 592pt，`tabs` 右侧超出面板 38pt。
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `third_party/cui/include/cui/cui.h`、`src/cui_internal.h`、`src/cui_widgets.c` | 本地扩展 `cui_scroll_opts.always_bar` + `cui_scroll_state.always_bar`：`cui_scroll_begin` 记录该选项，`cui__scroll_begin_ex` 在内容溢出（`max_y > 0.5`）时 `show` 恒为真，滚动条 thumb 不再只靠最近活动/悬停出现；无溢出时仍隐藏。 |
+| `shell/shell.h`、`shell/app.c` | 新增 Preferences 页面主体测量状态 `preferences_body_need`（上一帧自然内容高）、`preferences_body_page`、`preferences_body_ready`；`YAMD_CMD_PREFERENCES` 打开时重置为 `-1/0/0`，保证首次与重新打开都从完整预算开始。 |
+| `shell/shell.c` `build_preferences_dialog` | 对话框宽度 640→**720pt**（内宽 672pt 容纳 654pt 标签条）。标签页之后包入 `cui_scroll_begin`（id `preferences-body`，`always_bar=true`、`fade_edges=true`、高度 `body_h`），内部列 `preferences-body-content`（`gap=12`、`pad_right=10` 留出滚动条槽）。`body_h`：面板上限 `vh-48`，扣除面板上下内边距 48、标题 24、三处 16pt 间距 48、页脚 44 与上一帧实测标签高 `tabs_h`，得到本轮主体上限 `max_body = vh - 48 - (164 + tabs_h)`（钳最小 60）；页面切换时重置滚动到顶部、丢弃旧页测量并用满额上限；之后按上一帧 `preferences-body-content` 高度取 `min(need, max_body)`，短页自动收紧、长页占满预算。页脚固定为面板最后子节点，始终留在面板与窗口内。 |
+| `shell/shell.c` `pref_page_export` / `pref_page_shortcuts` | 去掉两处内嵌固定高度滚动区：导出菜单九行改为普通列 `export-menu-list`（`gap=6`），快捷键列表改为 `shortcuts-list`（`gap=6`），统一由页面主体单一滚动条滚动，避免与外层滚动条重叠；Export 页编辑保存逻辑不变。 |
+| `tests/suite_settings.c` | 新增 **TC-PREF-004（43 断言）**，800×520 逻辑窗口：General 短页主体按内容收紧、无溢出且滚动条槽像素为 0；Image 页面板与页脚全部在窗口/面板内、主体高度不超预算、内容溢出、静止时右侧槽可见滚动条（渲染帧缓冲像素计数 >30，滚轮停止 36 帧后仍可见）、`insert-rule` 右缘与滚动条槽保持 ≥9pt 间距、`upload-command` 初始在折叠下、滚轮 -20 行后进入可视区并可直接点选改值、切到 General 再回 Image 以及 Export→Image 两个长页互切都回到顶部；Export 页页脚/标签适配、静止滚动条可见、`export-dir` 留出滚动条槽、最末行 MediaWiki 的 `Up` 按钮初始在折叠下、滚轮 -50 行后进入视野并点击把 MediaWiki 上移到第 8 位（LaTeX 落到第 9 位）；Close 正常关闭。目录既有 GUI 测试（900×700 的 TC-IMG-115/116、TC-IO-017/045、TC-CMD-003 等）不改断言全部通过。 |
+| `tools/mutate/mutate116.py`（新增） | **12 条变异全部捕获（12/12，0 green、0 构建失败）**：CUI 强制显示滚动条逻辑与选项存储 2；对话框宽度回 640 2；主体预算过宽、永不紧凑、忽略测量、禁用测量、滚动区高度误用 max、关闭 always_bar、去掉滚动条槽 padding、去切页重置各 1。首轮 `pref_no_gutter_padding` 绿，因为 General 页控件本身不贴右缘；补 Image/Export 字段右缘 <= body 右缘 -9 的断言后捕获。 |
+
+### 验证
+
+- 渲染目视（800×520）：对话框圆角面板完整、标签页一行放下；Image/Export 主体右侧显示细长滚动条 thumb，字段右缘与滚动条之间有干净留白；页脚 Close/Save 在面板内且固定；导出菜单滚到底显示 MediaWiki/LaTeX/ePub/RTF/ODT 行，滚动后位置正确；General 短页对话框紧凑无滚动条。
+- MSVC 全量构建：`yamd_tests` **336 例 / 27699 断言** 0 失败（`YAMD_TEST_TIMING=0`）。运行中的旧 `yamd.exe` 占用导致首次链接 LNK1168，将旧进程映像改名 `build/bin/yamd.prev.exe` 后重新链接出新的 `build/bin/yamd.exe`（旧实例继续运行旧映像，重启应用即用新版本）。
+- Clang `--target yamd_tests`：336 例 / 27699 断言 0 失败。
+- ASan `--target yamd_tests`：336 例 / 27699 断言 0 失败，无消毒器报告。
+- `tools/mutate/mutate116.py`：**12/12 捕获**。
+
+### 已知限制
+
+- 主体高度由上一帧内容实测值决定：从高页面切到短页面（或窗口高度变化）时第一帧仍按可用上限排布，第二帧收紧；从短到高则第一帧已用上限，第二帧按需测量后稳定。常规交互在 1 帧内完成对齐。
+- 对话框宽度固定 720pt；窗口窄于约 752pt 时面板按 `vw-32` 收缩，标签条可能横向滚动或截断（CUI 标签条自身处理），页面主体仍随高度滚动。
+- `always_bar` 只保证溢出时竖滚动条常显，不改变 CUI 滚动条的颜色/宽度/淡入动画；滚动条槽固定预留 10pt 右内边距，页面字段宽度比旧版窄 10pt。
+- Export 与 Shortcuts 页改为整页滚动后，不再有独立的内嵌列表滚动条；Shortcuts 的 54 行与说明一起滚到底部，Export 的九个菜单行与字段统一滚动。超窄窗口（高度 < 约 278pt）下主体最小高度 60pt 会让页脚重新接近/超出面板，属极端窗口限制。

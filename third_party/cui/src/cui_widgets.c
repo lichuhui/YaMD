@@ -1258,7 +1258,7 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
     if (fabsf(st->y - st->ty) < 0.25f) st->y = st->ty;
     if (fabsf(st->x - st->tx) < 0.25f) st->x = st->tx;
     bool recent = st->last_activity > 0 && ui->time - st->last_activity < 0.9;
-    bool show = recent || st->hover_bar || st->drag_y;
+    bool show = recent || st->hover_bar || st->drag_y || (st->always_bar && max_y > 0.5f);
     if (recent) cui__wakeup_after(ui, (float)(0.9 - (ui->time - st->last_activity)) + 0.01f);
     cui__tween(ui, &st->bar_t, show ? 1.0f : 0.0f, show ? 0.12f : 0.3f);
 
@@ -1367,6 +1367,7 @@ void cui_scroll_begin(cui_ctx *ui, const cui_scroll_opts *o) {
     b.gap = o->gap;
     cui_scroll_state *st = cui_state(ui, id, sizeof *st);
     st->fade = o->fade_edges ? (cui__color_set(o->fade_color) ? cui_color_of(ui, o->fade_color) : cui__backdrop(ui)) : cui__rgba(0, 0, 0, 0);
+    st->always_bar = o->always_bar;
     cui__scroll_begin_ex(ui, id, &b, o->horizontal);
 }
 

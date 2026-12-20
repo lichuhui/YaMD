@@ -2684,6 +2684,208 @@ static void case_smart_punct(void) {
     }
 }
 
+/* ---- Preferences scrolling body and dialog fit (TC-PREF-004) ---- */
+
+static cui_rect pref_panel_rect(yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id dlg = cui_make_id(ctx, "Preferences") ^ 0xD1A106u;
+    return cui_get_rect(ctx, dlg ^ 0x9A4Eu);
+}
+
+static cui_rect pref_export_row_rect(yamd_ui *ui, int fmt, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, "Preferences") ^ 0xD1A106u));
+    cui_push_id(ctx, "preferences");
+    cui_push_id_int(ctx, fmt);
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static unsigned int pref_pixel(const unsigned char *rgba, int width, int x, int y) {
+    const unsigned char *p = rgba + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) |
+           ((unsigned int)p[3] << 24);
+}
+
+/* Pixels in the body's right scrollbar gutter that differ from the panel
+ * surface: a visible scrollbar thumb (or hover feedback) counts. */
+static int pref_bar_pixels(const unsigned char *rgba, int width, cui_rect body,
+                           unsigned int bg) {
+    int br = (int)(bg & 255u), bgc = (int)((bg >> 8) & 255u), bb = (int)((bg >> 16) & 255u);
+    int x, y, n = 0;
+    int x0 = (int)(body.x + body.w - 9.0f), x1 = (int)(body.x + body.w - 2.0f);
+    int y0 = (int)(body.y + 2.0f), y1 = (int)(body.y + body.h - 2.0f);
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x <= x1; x++) {
+            unsigned int px = pref_pixel(rgba, width, x, y);
+            int dr = (int)(px & 255u) - br, dg = (int)((px >> 8) & 255u) - bgc;
+            int db = (int)((px >> 16) & 255u) - bb;
+            if (abs(dr) + abs(dg) + abs(db) > 24) n++;
+        }
+    }
+    return n;
+}
+
+static void pref_wheel_scroll(yamd_app *app, yamd_ui *ui, cui_rect body, float dy) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, body.x + body.w - 4.0f, body.y + body.h * 0.5f);
+    pref_frame_n(app, ui, 2);
+    cui_input_scroll(ctx, 0.0f, dy);
+    pref_frame_n(app, ui, 36);
+}
+
+/* TC-PREF-004: Preferences scrollable body (FR-PREF-001/010, docs/03 §3.8):
+ * the dialog never grows past the window nor pushes its footer out of the
+ * panel; page content scrolls in a body viewport capped to the available
+ * height with a scrollbar that stays visible while content overflows, short
+ * pages stay compact with no scrollbar, the Image page's bottom field and the
+ * Export page's last menu row are reached by wheel scrolling and stay
+ * clickable, and changing pages resets the scroll to the top. */
+static void case_pref_scroll_body(void) {
+    yamd_ui *ui = yamd_ui_create(800, 520, 1.0f);
+    yamd_app app;
+    cui_rect panel, tabs, body, content, close_r, save_r, r;
+    unsigned char *fb;
+    unsigned int bg;
+    int bar, max_body_h;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    fb = (unsigned char *)malloc(800u * 520u * 4u);
+    YAMD_CHECK(fb != NULL);
+    if (!fb) {
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 6);
+
+    /* 1. General: short page -> compact dialog, no overflow, no scrollbar. */
+    panel = pref_panel_rect(ui);
+    tabs = pref_rect(ui, "tabs");
+    body = pref_rect(ui, "preferences-body");
+    content = pref_rect(ui, "preferences-body-content");
+    close_r = pref_rect(ui, "Close");
+    save_r = pref_rect(ui, "Save");
+    YAMD_CHECK(panel.w > 700.0f && panel.w <= 720.5f);
+    YAMD_CHECK(panel.x >= 0.0f && panel.y >= 0.0f && panel.x + panel.w <= 800.5f &&
+               panel.y + panel.h <= 496.5f);
+    YAMD_CHECK(tabs.w > 0.0f && tabs.x >= panel.x + 23.5f &&
+               tabs.x + tabs.w <= panel.x + panel.w - 23.5f);
+    YAMD_CHECK(body.w > 0.0f && body.h > 40.0f);
+    YAMD_CHECK(content.h > 0.0f && content.h <= body.h + 1.0f);
+    YAMD_CHECK(body.h < 520.0f - 48.0f - 164.0f - tabs.h - 1.0f); /* fits content */
+    YAMD_CHECK(close_r.y + close_r.h <= panel.y + panel.h - 23.0f);
+    YAMD_CHECK(save_r.y + save_r.h <= panel.y + panel.h - 23.0f);
+    YAMD_CHECK(close_r.y >= body.y + body.h - 0.5f);
+    memset(fb, 0, 800u * 520u * 4u);
+    yamd_ui_render(ui, fb, 800, 520);
+    bg = pref_pixel(fb, 800, (int)(panel.x + 8.0f), (int)(panel.y + panel.h * 0.5f));
+    bar = pref_bar_pixels(fb, 800, body, bg);
+    YAMD_CHECK_INT(bar, 0);
+
+    /* 2. Image: tall page -> body capped to the window budget, footer inside
+     * the panel, scrollbar visible at rest; the bottom field is off-screen
+     * until scrolled, then reachable and editable. */
+    pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
+    pref_frame_n(&app, ui, 6);
+    panel = pref_panel_rect(ui);
+    tabs = pref_rect(ui, "tabs");
+    body = pref_rect(ui, "preferences-body");
+    content = pref_rect(ui, "preferences-body-content");
+    close_r = pref_rect(ui, "Close");
+    save_r = pref_rect(ui, "Save");
+    max_body_h = (int)(520.0f - 48.0f - 164.0f - tabs.h);
+    YAMD_CHECK(panel.y >= 0.0f && panel.y + panel.h <= 496.5f);
+    YAMD_CHECK(close_r.y + close_r.h <= panel.y + panel.h - 23.0f);
+    YAMD_CHECK(save_r.y + save_r.h <= panel.y + panel.h - 23.0f);
+    YAMD_CHECK(close_r.y >= body.y + body.h - 0.5f);
+    YAMD_CHECK(body.h > 0.0f && body.h <= (float)max_body_h + 1.0f);
+    YAMD_CHECK(content.h > body.h + 20.0f);
+    /* Full-width fields stop short of the scrollbar gutter. */
+    r = pref_rect(ui, "insert-rule");
+    YAMD_CHECK(r.w > 0.0f && r.x + r.w <= body.x + body.w - 9.0f);
+    memset(fb, 0, 800u * 520u * 4u);
+    yamd_ui_render(ui, fb, 800, 520);
+    bg = pref_pixel(fb, 800, (int)(panel.x + 8.0f), (int)(panel.y + panel.h * 0.5f));
+    bar = pref_bar_pixels(fb, 800, body, bg);
+    YAMD_CHECK(bar > 30);
+    r = pref_rect(ui, "upload-command");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK(r.y > body.y + body.h - 1.0f);
+    pref_wheel_scroll(&app, ui, body, -20.0f);
+    r = pref_rect(ui, "upload-command");
+    YAMD_CHECK(r.y >= body.y - 0.5f && r.y + r.h <= body.y + body.h + 0.5f);
+    content = pref_rect(ui, "preferences-body-content");
+    YAMD_CHECK(content.y < body.y - 50.0f);
+    /* The bar is still drawn after scrolling stopped (no hover needed). */
+    memset(fb, 0, 800u * 520u * 4u);
+    yamd_ui_render(ui, fb, 800, 520);
+    bar = pref_bar_pixels(fb, 800, body, bg);
+    YAMD_CHECK(bar > 30);
+    pref_replace(&app, ui, "upload-command", "scroll-upload --go");
+    YAMD_CHECK_STR(app.shell.preferences_upload_command, "scroll-upload --go");
+    /* Changing page and coming back resets the body scroll to the top. */
+    pref_page(&app, ui, YAMD_PREF_PAGE_GENERAL);
+    pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
+    pref_frame_n(&app, ui, 30);
+    body = pref_rect(ui, "preferences-body");
+    r = pref_rect(ui, "upload-command");
+    YAMD_CHECK(r.y > body.y + body.h - 1.0f);
+
+    /* 3. Export: tall page (fields + nine menu rows) scrolls as a whole;
+     * the last row is off-screen at first, comes into view after scrolling
+     * and its Up button reorders the menu. */
+    pref_page(&app, ui, YAMD_PREF_PAGE_EXPORT);
+    pref_frame_n(&app, ui, 6);
+    panel = pref_panel_rect(ui);
+    tabs = pref_rect(ui, "tabs");
+    body = pref_rect(ui, "preferences-body");
+    content = pref_rect(ui, "preferences-body-content");
+    close_r = pref_rect(ui, "Close");
+    save_r = pref_rect(ui, "Save");
+    YAMD_CHECK(panel.y + panel.h <= 496.5f);
+    YAMD_CHECK(close_r.y + close_r.h <= panel.y + panel.h - 23.0f);
+    YAMD_CHECK(save_r.y + save_r.h <= panel.y + panel.h - 23.0f);
+    YAMD_CHECK(content.h > body.h + 20.0f);
+    r = pref_rect(ui, "export-dir");
+    YAMD_CHECK(r.w > 0.0f && r.x + r.w <= body.x + body.w - 9.0f);
+    memset(fb, 0, 800u * 520u * 4u);
+    yamd_ui_render(ui, fb, 800, 520);
+    bg = pref_pixel(fb, 800, (int)(panel.x + 8.0f), (int)(panel.y + panel.h * 0.5f));
+    bar = pref_bar_pixels(fb, 800, body, bg);
+    YAMD_CHECK(bar > 30);
+    r = pref_export_row_rect(ui, YAMD_EXPORT_MEDIAWIKI, "Up");
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    YAMD_CHECK(r.y > body.y + body.h - 1.0f);
+    pref_wheel_scroll(&app, ui, body, -50.0f);
+    r = pref_export_row_rect(ui, YAMD_EXPORT_MEDIAWIKI, "Up");
+    YAMD_CHECK(r.y >= body.y - 0.5f && r.y + r.h <= body.y + body.h + 0.5f);
+    pref_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.preferences_export_menu.order[7], YAMD_EXPORT_MEDIAWIKI);
+    YAMD_CHECK_INT(app.shell.preferences_export_menu.order[8], YAMD_EXPORT_LATEX);
+    /* Switching between two tall pages also starts the new page at the top. */
+    pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
+    pref_frame_n(&app, ui, 30);
+    body = pref_rect(ui, "preferences-body");
+    r = pref_rect(ui, "upload-command");
+    YAMD_CHECK(r.y > body.y + body.h - 1.0f);
+
+    pref_click(&app, ui, "Close");
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    free(fb);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -2695,6 +2897,8 @@ static const yamd_test_case k_cases[] = {
       case_pref_app_startup },
     { "TC-PREF-003", "偏好设置八个分区：控件存在、Close/Esc 丢弃、Save 校验持久化并实时生效、深色菜单切换写配置、状态栏显隐", 4,
       case_pref_dialog_pages },
+    { "TC-PREF-004", "偏好设置滚动与适配：对话框不超出窗口且页脚留在面板内、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页保持紧凑无滚动条", 4,
+      case_pref_scroll_body },
     { "TC-CMD-003", "自定义快捷键：keybindings.jsonc 与偏好 Shortcuts 页改绑、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、清除绑定、坏文件回退默认", 4,
       case_keymap_rebind_ui },
     { "TC-CMD-004", "快捷键冲突检测：重复组合报告冲突并在偏好页标出、解析忽略非法项、保存回读与特殊字符转义", 4,

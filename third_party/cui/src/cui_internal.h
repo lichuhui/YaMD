@@ -374,6 +374,7 @@ typedef struct cui_scroll_state {
     bool drag_y, drag_x;
     float drag_grab;
     bool hover_bar;
+    bool always_bar;            /* YaMD local patch: vertical bar stays visible while content overflows */
     cui_color fade;             /* edge fade color, alpha 0 for none */
     float laid_y;               /* y when last laid out, which the rectangles of last frame show */
 } cui_scroll_state;
