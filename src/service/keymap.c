@@ -1,4 +1,5 @@
 #include "service/keymap.h"
+#include "support/path.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -531,7 +532,7 @@ static char *km_read_file(const char *path, size_t *len_out) {
     size_t got;
     if (len_out) *len_out = 0;
     if (!path || !path[0]) return NULL;
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
@@ -577,7 +578,7 @@ int yamd_keymap_load_file(yamd_keymap *keymap, const char *path) {
 
 static int km_mkdir_one(const char *path) {
 #if defined(_WIN32)
-    if (_mkdir(path) == 0) return 1;
+    if (yamd_path_mkdir(path) == 0) return 1;
 #else
     if (mkdir(path, 0700) == 0) return 1;
 #endif
@@ -656,7 +657,7 @@ int yamd_keymap_save_file(const yamd_keymap *keymap, const char *path) {
     if (!km_dirname(path, dir, sizeof dir) || !dir[0]) return 0;
     if (!km_mkdir_p(dir)) return 0;
     if (snprintf(temp, sizeof temp, "%s.tmp", path) >= (int)sizeof temp) return 0;
-    f = fopen(temp, "wb");
+    f = yamd_path_fopen(temp, "wb");
     if (!f) return 0;
     ok = fputs("{\n", f) >= 0;
     if (ok)
@@ -683,12 +684,12 @@ int yamd_keymap_save_file(const yamd_keymap *keymap, const char *path) {
         fclose(f);
     }
     if (!ok) {
-        remove(temp);
+        yamd_path_remove(temp);
         return 0;
     }
-    remove(path);
-    if (rename(temp, path) != 0) {
-        remove(temp);
+    yamd_path_remove(path);
+    if (yamd_path_replace(temp, path) != 0) {
+        yamd_path_remove(temp);
         return 0;
     }
     return 1;

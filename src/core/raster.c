@@ -4,11 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Sub-samples per pixel row. Four is the smallest count that makes a quarter
- * step visible on a diagonal and keeps a 12-pixel glyph under a thousand
- * samples; the coverage quantisation is 255/16 = 16 levels, which is below what
- * an 8-bit channel can show anyway. */
-#define RASTER_SUB 4
+/* Sub-samples per pixel row. Sixteen keeps vertical coverage at 1/256 steps
+ * (horizontal coverage is already exact span overlap), so CJK stems at 32 px
+ * stay smooth; the glyph cache pays the extra rows once per glyph. */
+#define RASTER_SUB 16
 
 typedef struct edge {
     double x0, y0;

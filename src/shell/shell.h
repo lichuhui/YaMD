@@ -135,6 +135,18 @@ typedef struct yamd_shell {
      * source - and why the source view is kept rather than replaced. */
     yamd_doc_view view;
     int render;
+    /* Caret blink: on for 0.53s after the last caret/document/scroll/click
+     * activity, off for 0.53s, repeating while idle. Reset to visible on every
+     * activity so typing or moving the caret never starts in the dark half. */
+    double caret_blink_epoch;
+    int caret_blink_on;
+    int caret_blink_ready;
+    int caret_blink_mode;
+    const yamd_doc *caret_blink_doc;
+    size_t caret_blink_caret;
+    size_t caret_blink_anchor;
+    size_t caret_blink_len;
+    double caret_blink_scroll;
     int dark;
     /* Status bar visibility (Preferences > Appearance, FR-UI-006). On by
      * default; the app copies the setting before the first frame. */

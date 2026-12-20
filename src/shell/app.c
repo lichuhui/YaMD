@@ -244,15 +244,17 @@ void yamd_app_free(yamd_app *app) {
     yamd_doc_free(&app->doc);
 }
 
-/* A plain TTF, not a collection: the sfnt reader parses single faces, so
- * `.ttc` (msyh, PingFang, Noto CJK) would load as "this font failed", which is
- * the truth but a useless one. SimHei covers Chinese and Latin and ships with
- * Windows; the others are the same idea on the other platforms. */
+/* Microsoft YaHei is what the UI/source view already renders with (CUI loads
+ * the same msyh.ttc through stb_truetype); the view uses it too now that the
+ * sfnt reader extracts the first face of a collection. The plain TTFs remain
+ * as fallbacks. The other platforms use the same idea. */
 static const char *const k_view_font_candidates[] = {
 #if defined(_WIN32)
-    "C:////Windows////Fonts////simhei.ttf",
-    "C:////Windows////Fonts////simkai.ttf",
-    "C:////Windows////Fonts////arial.ttf",
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/msyh.ttf",
+    "C:/Windows/Fonts/simhei.ttf",
+    "C:/Windows/Fonts/simkai.ttf",
+    "C:/Windows/Fonts/arial.ttf",
 #elif defined(__APPLE__)
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/Library/Fonts/Arial.ttf",

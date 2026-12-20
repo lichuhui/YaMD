@@ -1,4 +1,5 @@
 #include "service/theme.h"
+#include "support/path.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -889,7 +890,7 @@ static int css_read_file(const char *path, char **out, size_t *out_len) {
     if (out) *out = NULL;
     if (out_len) *out_len = 0;
     if (!path || !path[0]) return -1;
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) return -1;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);

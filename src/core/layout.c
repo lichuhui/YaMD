@@ -640,6 +640,12 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         run->w = lay_measure(items, i, j);
         run->h = content;
         run->baseline = vertical.ascent;
+        /* The renderer rasterizes at the run's font size; leaving it 0 made it
+         * fall back to the font's ascent+descent height, which is taller than
+         * one em for fonts like Microsoft YaHei (1.32 em): every glyph was
+         * drawn 32% wider than the advance the layout charged, so neighbouring
+         * characters overlapped. */
+        run->size = options->font_size;
         run->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
         /* Relative to the line, the run grows downward from the top of its own
          * ascent - which is what keeps text on the baseline the pictures raised. */

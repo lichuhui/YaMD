@@ -1,4 +1,5 @@
 #include "service/session.h"
+#include "support/path.h"
 #include "service/settings.h"
 
 #include <errno.h>
@@ -54,7 +55,7 @@ static uint64_t get_u64(const unsigned char *p) {
 
 static int mkdir_one(const char *path) {
 #if defined(_WIN32)
-    int r = _mkdir(path);
+    int r = yamd_path_mkdir(path);
 #else
     int r = mkdir(path, 0700);
 #endif
@@ -269,7 +270,7 @@ static int session_write_bytes(const char *path, const unsigned char *buf, size_
         if (err) snprintf(err, err_cap, "session path too long");
         return 0;
     }
-    f = fopen(temp, "wb");
+    f = yamd_path_fopen(temp, "wb");
     if (!f) {
         if (err) snprintf(err, err_cap, "cannot write %s", temp);
         return 0;
@@ -280,23 +281,15 @@ static int session_write_bytes(const char *path, const unsigned char *buf, size_
     ok = (size == 0 || fwrite(buf, 1, size, f) == size) && sync_file(f);
     if (fclose(f) != 0) ok = 0;
     if (!ok) {
-        remove(temp);
+        yamd_path_remove(temp);
         if (err) snprintf(err, err_cap, "cannot write %s", temp);
         return 0;
     }
-#if defined(_WIN32)
-    if (!MoveFileExA(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        remove(temp);
+    if (yamd_path_replace(temp, path) != 0) {
+        yamd_path_remove(temp);
         if (err) snprintf(err, err_cap, "cannot replace %s", path);
         return 0;
     }
-#else
-    if (rename(temp, path) != 0) {
-        remove(temp);
-        if (err) snprintf(err, err_cap, "cannot replace %s", path);
-        return 0;
-    }
-#endif
     return 1;
 }
 
@@ -333,7 +326,7 @@ int yamd_session_read(const char *path, yamd_session *session) {
     out.sidebar.panel = 0;
     out.sidebar.outline_flat = 0;
     memset(header, 0, sizeof header);
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) return 0;
     if (fread(header, 1, SESSION_V1_HEADER, f) != SESSION_V1_HEADER) {
         fclose(f);
@@ -547,7 +540,7 @@ static void *session_writer_thread(void *user)
 
         err[0] = '\0';
         if (remove_it) {
-            ok = remove(path) == 0;
+            ok = yamd_path_remove(path) == 0;
             if (!ok && errno == ENOENT) ok = 1;
             if (!ok) snprintf(err, sizeof err, "cannot remove %.200s", path);
         } else {

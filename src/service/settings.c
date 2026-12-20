@@ -1,4 +1,5 @@
 #include "service/settings.h"
+#include "support/path.h"
 
 #include "service/image_export.h"
 #include "service/pdf.h"
@@ -545,7 +546,7 @@ static int sj_int(settings_json *j, int *value) {
 /* ---- load and save ---- */
 
 static unsigned char *settings_read_file(const char *path, size_t *len_out) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = yamd_path_fopen(path, "rb");
     long size;
     unsigned char *data;
     size_t got;
@@ -973,7 +974,7 @@ int yamd_settings_load_default(yamd_settings *settings) {
 
 static int settings_mkdir_one(const char *path) {
 #if defined(_WIN32)
-    if (_mkdir(path) == 0) return 1;
+    if (yamd_path_mkdir(path) == 0) return 1;
 #else
     if (mkdir(path, 0700) == 0) return 1;
 #endif
@@ -1038,7 +1039,7 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (!settings_dirname(path, dir, sizeof dir) || !dir[0]) return 0;
     if (!settings_mkdir_p(dir)) return 0;
     if (snprintf(temp, sizeof temp, "%s.tmp", path) >= (int)sizeof temp) return 0;
-    f = fopen(temp, "wb");
+    f = yamd_path_fopen(temp, "wb");
     if (!f) return 0;
     ok = fputs("{\n", f) >= 0;
     if (ok) ok = fputs("  \"remote_images\": ", f) >= 0;
@@ -1251,12 +1252,12 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
         fclose(f);
     }
     if (!ok) {
-        remove(temp);
+        yamd_path_remove(temp);
         return 0;
     }
-    remove(path);
-    if (rename(temp, path) != 0) {
-        remove(temp);
+    yamd_path_remove(path);
+    if (yamd_path_replace(temp, path) != 0) {
+        yamd_path_remove(temp);
         return 0;
     }
     return 1;

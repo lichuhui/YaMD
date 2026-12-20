@@ -1,4 +1,5 @@
 #include "support/log.h"
+#include "support/path.h"
 #include "core/version.h"
 
 #include <stdarg.h>
@@ -16,7 +17,7 @@ int yamd_log_open(const char *path) {
         g_out = stderr;
         return 1;
     }
-    f = fopen(path, "a");
+    f = yamd_path_fopen(path, "a");
     if (!f) {
         g_out = stderr;
         return 0;

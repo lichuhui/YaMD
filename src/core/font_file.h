@@ -11,10 +11,11 @@
  * everything.
  *
  * Supported: sfnt with TrueType outlines (`glyf`), cmap formats 4 and 12,
- * `name` family records, composite glyphs (offsets and 2x2 scale). Not
- * supported, and reported rather than guessed: CFF outlines (a face still
- * yields metrics and glyph ids, `yamd_face_has_outlines` says no), font
- * collections (.ttc), and cmap formats other than 4 and 12.
+ * `name` family records, composite glyphs (offsets and 2x2 scale), and font
+ * collections (.ttc: the first face is extracted into a standalone sfnt).
+ * Not supported, and reported rather than guessed: CFF outlines (a face still
+ * yields metrics and glyph ids, `yamd_face_has_outlines` says no) and cmap
+ * formats other than 4 and 12.
  */
 #ifndef YAMD_CORE_FONT_FILE_H
 #define YAMD_CORE_FONT_FILE_H

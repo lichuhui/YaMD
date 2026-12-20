@@ -17,6 +17,7 @@
  *   64  path bytes, then text bytes
  */
 #include "service/file.h"
+#include "support/path.h"
 #include "service/settings.h"
 #include "core/utf8.h"
 
@@ -84,7 +85,7 @@ static void snapshot_path_for(const char *dir, const char *original_path, char *
 static int mkdir_one(const char *path) {
     int r;
 #if defined(_WIN32)
-    r = _mkdir(path);
+    r = yamd_path_mkdir(path);
 #else
     r = mkdir(path, 0700);
 #endif
@@ -222,7 +223,7 @@ static int write_atomic_file(const char *file, const unsigned char *data, size_t
     FILE *f;
     int ok;
     snprintf(temp, sizeof temp, "%s.tmp", file);
-    f = fopen(temp, "wb");
+    f = yamd_path_fopen(temp, "wb");
     if (!f) {
         if (err) snprintf(err, err_cap, "cannot write %s: %s", temp, strerror(errno));
         return 0;
@@ -234,23 +235,15 @@ static int write_atomic_file(const char *file, const unsigned char *data, size_t
     if (ok) ok = sync_file(f);
     if (fclose(f) != 0) ok = 0;
     if (!ok) {
-        remove(temp);
+        yamd_path_remove(temp);
         if (err) snprintf(err, err_cap, "cannot write %s", temp);
         return 0;
     }
-#if defined(_WIN32)
-    if (!MoveFileExA(temp, file, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        remove(temp);
+    if (yamd_path_replace(temp, file) != 0) {
+        yamd_path_remove(temp);
         if (err) snprintf(err, err_cap, "cannot replace %s", file);
         return 0;
     }
-#else
-    if (rename(temp, file) != 0) {
-        remove(temp);
-        if (err) snprintf(err, err_cap, "cannot replace %s", file);
-        return 0;
-    }
-#endif
     return 1;
 }
 
@@ -281,7 +274,7 @@ int yamd_recovery_remove(const char *dir, const char *original_path) {
     char file[1200];
     if (!dir || !dir[0]) return 1;
     snapshot_path_for(dir, original_path, file, sizeof file);
-    remove(file);
+    yamd_path_remove(file);
     return 1;
 }
 
@@ -293,7 +286,7 @@ static int read_snapshot_file(const char *file, yamd_recovery_snapshot *out) {
     char *path = NULL, *text = NULL;
 
     memset(out, 0, sizeof *out);
-    f = fopen(file, "rb");
+    f = yamd_path_fopen(file, "rb");
     if (!f) return 0;
     if (fread(header, 1, sizeof header, f) != sizeof header) {
         fclose(f);
@@ -357,23 +350,22 @@ void yamd_recovery_snapshot_free(yamd_recovery_snapshot *snap) {
 
 #if defined(_WIN32)
 static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
-    char pattern[1200];
-    WIN32_FIND_DATAA data;
-    HANDLE h;
-    int found = 0;
+    char pattern[1200], name[1024];
+    void *h;
+    int is_dir = 0, found = 0;
     yamd_recovery_snapshot best;
     memset(&best, 0, sizeof best);
     snprintf(pattern, sizeof pattern, "%s/*.snap", dir);
-    h = FindFirstFileA(pattern, &data);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    h = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
+    if (!h) return 0;
     do {
         char file[1400];
         size_t n;
         yamd_recovery_snapshot one;
-        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        n = strlen(data.cFileName);
-        if (n < 5 || strcmp(data.cFileName + n - 5, ".snap") != 0) continue;
-        snprintf(file, sizeof file, "%s/%s", dir, data.cFileName);
+        if (is_dir) continue;
+        n = strlen(name);
+        if (n < 5 || strcmp(name + n - 5, ".snap") != 0) continue;
+        snprintf(file, sizeof file, "%s/%s", dir, name);
         if (!read_snapshot_file(file, &one)) continue;
         if (!found || one.saved_at > best.saved_at) {
             if (found) yamd_recovery_snapshot_free(&best);
@@ -382,8 +374,8 @@ static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
         } else {
             yamd_recovery_snapshot_free(&one);
         }
-    } while (FindNextFileA(h, &data));
-    FindClose(h);
+    } while (yamd_path_find_next(h, name, sizeof name, &is_dir));
+    yamd_path_find_close(h);
     if (!found) return 0;
     *out = best;
     return 1;
@@ -524,7 +516,7 @@ static void *recovery_writer_thread(void *user)
 
         err[0] = '\0';
         if (j->remove_it) {
-            ok = remove(j->file) == 0;
+            ok = yamd_path_remove(j->file) == 0;
             if (!ok && errno == ENOENT) ok = 1;
             if (!ok) snprintf(err, sizeof err, "cannot remove %.200s", j->file);
         } else {
@@ -670,7 +662,7 @@ int yamd_recovery_writer_remove(yamd_recovery_writer *w, const char *file_path, 
                                 size_t err_cap) {
     if (!file_path || !file_path[0]) return 1;
     if (w) (void)yamd_recovery_writer_flush(w);
-    if (remove(file_path) == 0 || errno == ENOENT) return 1;
+    if (yamd_path_remove(file_path) == 0 || errno == ENOENT) return 1;
     if (err) snprintf(err, err_cap, "cannot remove %.200s", file_path);
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "service/file.h"
+#include "support/path.h"
 #include "core/grapheme.h"
 #include "core/text_util.h"
 #include "core/utf8.h"
@@ -46,7 +47,7 @@ static yamd_fs_result disk_read_file(void *user, const char *path, char **out, s
 
     *out = NULL;
     *len = 0;
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) {
 #if defined(_WIN32)
         return YAMD_FS_NOT_FOUND;
@@ -75,7 +76,7 @@ static yamd_fs_result disk_write_temp(void *user, const char *path, const char *
     size_t written;
     (void)user;
     snprintf(temp_path, cap, "%s.yamd-tmp", path);
-    f = fopen(temp_path, "wb");
+    f = yamd_path_fopen(temp_path, "wb");
     if (!f) {
 #if defined(_WIN32)
         return YAMD_FS_ACCESS;
@@ -86,66 +87,52 @@ static yamd_fs_result disk_write_temp(void *user, const char *path, const char *
     written = len ? fwrite(data, 1, len, f) : 0;
     if (written != len) {
         fclose(f);
-        remove(temp_path);
+        yamd_path_remove(temp_path);
         return YAMD_FS_NO_SPACE;
     }
     /* Flush to the disk before the rename: a crash between the two must not
      * leave a half-written file where the original was (NFR-STAB-009). */
-    if (fflush(f) != 0) { fclose(f); remove(temp_path); return YAMD_FS_IO; }
+    if (fflush(f) != 0) { fclose(f); yamd_path_remove(temp_path); return YAMD_FS_IO; }
 #if defined(_WIN32)
-    if (_commit(_fileno(f)) != 0) { fclose(f); remove(temp_path); return YAMD_FS_IO; }
+    if (_commit(_fileno(f)) != 0) { fclose(f); yamd_path_remove(temp_path); return YAMD_FS_IO; }
 #else
-    if (fsync(fileno(f)) != 0) { fclose(f); remove(temp_path); return YAMD_FS_IO; }
+    if (fsync(fileno(f)) != 0) { fclose(f); yamd_path_remove(temp_path); return YAMD_FS_IO; }
 #endif
-    if (fclose(f) != 0) { remove(temp_path); return YAMD_FS_IO; }
+    if (fclose(f) != 0) { yamd_path_remove(temp_path); return YAMD_FS_IO; }
     return YAMD_FS_OK;
 }
 
 static yamd_fs_result disk_replace(void *user, const char *temp_path, const char *path) {
     (void)user;
+    if (yamd_path_replace(temp_path, path) == 0) return YAMD_FS_OK;
 #if defined(_WIN32)
-    if (MoveFileExA(temp_path, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return YAMD_FS_OK;
-    return YAMD_FS_ACCESS;
+    return errno == EACCES ? YAMD_FS_ACCESS : YAMD_FS_IO;
 #else
-    if (rename(temp_path, path) == 0) return YAMD_FS_OK;
     return disk_errno_result(errno);
 #endif
 }
 
 static void disk_discard(void *user, const char *temp_path) {
     (void)user;
-    if (temp_path && temp_path[0]) remove(temp_path);
+    if (temp_path && temp_path[0]) yamd_path_remove(temp_path);
 }
 
 static yamd_fs_result disk_stat_file(void *user, const char *path, uint64_t *size, int64_t *mtime) {
     (void)user;
+    yamd_path_stat_info pst;
+    if (yamd_path_stat(path, &pst) != 0) {
 #if defined(_WIN32)
-    WIN32_FILE_ATTRIBUTE_DATA data;
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
-        DWORD code = GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return YAMD_FS_NOT_FOUND;
-        if (code == ERROR_ACCESS_DENIED) return YAMD_FS_ACCESS;
+        if (errno == ENOENT) return YAMD_FS_NOT_FOUND;
+        if (errno == EACCES) return YAMD_FS_ACCESS;
         return YAMD_FS_IO;
-    }
-    if (size) *size = ((uint64_t)data.nFileSizeHigh << 32) | (uint64_t)data.nFileSizeLow;
-    /* FILETIME is 100-nanosecond ticks since 1601; opaque, only compared for equality. */
-    if (mtime)
-        *mtime = ((int64_t)data.ftLastWriteTime.dwHighDateTime << 32) |
-                 (int64_t)data.ftLastWriteTime.dwLowDateTime;
-    return YAMD_FS_OK;
 #else
-    struct stat st;
-    if (stat(path, &st) != 0) return disk_errno_result(errno);
-    if (size) *size = (uint64_t)st.st_size;
-    if (mtime) {
-#if defined(__APPLE__)
-        *mtime = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + (int64_t)st.st_mtimespec.tv_nsec;
-#else
-        *mtime = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+        return disk_errno_result(errno);
 #endif
     }
+    if (size) *size = pst.size;
+    /* FILETIME ticks on Windows (stable per write), nanoseconds elsewhere. */
+    if (mtime) *mtime = pst.mtime;
     return YAMD_FS_OK;
-#endif
 }
 
 static const yamd_fs g_disk = {
@@ -650,19 +637,7 @@ int yamd_file_copy_path(const char *path, char *out, size_t out_cap) {
 
 int yamd_file_path_readonly(const char *path) {
     if (!path || !path[0]) return 0;
-#if defined(_WIN32)
-    {
-        DWORD attrs = GetFileAttributesA(path);
-        if (attrs == INVALID_FILE_ATTRIBUTES) return 0;
-        return (attrs & FILE_ATTRIBUTE_READONLY) != 0;
-    }
-#else
-    {
-        struct stat st;
-        if (stat(path, &st) != 0) return 0;
-        return (st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) == 0;
-    }
-#endif
+    return yamd_path_readonly(path);
 }
 
 const char *yamd_file_base_name(const char *path) {

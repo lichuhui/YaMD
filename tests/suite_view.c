@@ -906,6 +906,37 @@ static void case_glyph_cache_rehash(void) {
     free(bytes);
 }
 
+/* TC-VIEW-007: the window adapter takes its scale and viewport from the CUI
+ * context instead of assuming 1.0. A 200% window borrows a context whose DPI
+ * scale is 2; a missed scale renders the document canvas at logical size and
+ * lets CUI stretch the texture, blurring every glyph. The scale is read from
+ * the context each frame, so moving to another monitor updates it too. */
+static void case_view_adapter_scale(void) {
+    yamd_ui *owner = yamd_ui_create(800, 600, 2.0f);
+    yamd_ui *adapter;
+    cui_ctx *ctx;
+
+    YAMD_CHECK(owner != NULL);
+    if (!owner) return;
+    ctx = yamd_ui_ctx(owner);
+    adapter = yamd_ui_create_for_ctx(ctx);
+    YAMD_CHECK(adapter != NULL);
+    if (adapter) {
+        YAMD_CHECK_NEAR((double)yamd_ui_scale(adapter), 2.0, 0.001);
+        cui_set_viewport(ctx, 800.0f, 600.0f, 1.25f);
+        YAMD_CHECK_NEAR((double)yamd_ui_scale(adapter), 1.25, 0.001);
+        cui_set_viewport(ctx, 800.0f, 600.0f, 2.0f);
+        YAMD_CHECK_NEAR((double)yamd_ui_scale(adapter), 2.0, 0.001);
+        /* The scale follows the context for an adapter made by yamd_ui_create
+         * too (monitor DPI change mid-session). */
+        YAMD_CHECK_NEAR((double)yamd_ui_scale(owner), 2.0, 0.001);
+        cui_set_viewport(ctx, 800.0f, 600.0f, 1.5f);
+        YAMD_CHECK_NEAR((double)yamd_ui_scale(owner), 1.5, 0.001);
+        yamd_ui_destroy(adapter);
+    }
+    yamd_ui_destroy(owner);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
@@ -916,7 +947,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-VIEW-005", "阅读视图高 DPI 像素对齐：100%/125%/150%/200% 且矩形位置与尺寸带小数时窗口像素与视图画布逐像素一致（无线性采样发虚）", 4,
       case_view_pixel_aligned },
     { "TC-VIEW-006", "字形缓存扩容：跨过 512 槽表的 3/4 扩容后重查早先字形返回新槽位图与相同像素、原有点/原点不变", 4,
-      case_glyph_cache_rehash }
+      case_glyph_cache_rehash },
+    { "TC-VIEW-007", "窗口适配器缩放：create_for_ctx 取上下文 DPI（2.0），cui_set_viewport 改缩放后 yamd_ui_scale 实时跟随（1.25/1.5/2.0），不再固定 1.0", 4,
+      case_view_adapter_scale }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,

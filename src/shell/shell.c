@@ -104,6 +104,7 @@ static void paint_caret(void *user, yamd_canvas *canvas, double scale, double or
 
     if (!shell || !canvas) return;
     paint_image_handles(shell, canvas, scale);
+    if (!shell->caret_blink_on) return;
     if (yamd_doc_view_caret(&shell->view, shell->view.caret, &x, &y, &h) != 0) return;
     /* Off screen above: not drawn. The canvas would clip the bar to the sliver
      * that reaches past the edge - the same dot the source view's caret became
@@ -367,6 +368,7 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->show_status_bar = 1;
     shell->view.overlay = paint_caret;
     shell->view.overlay_user = shell;
+    shell->caret_blink_on = 1;
 }
 
 void yamd_shell_free(yamd_shell *shell) {
@@ -3704,6 +3706,7 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
         update_ime_rect(p->shell, ui, p->doc, rect);
         return;
     }
+    p->shell->editor.caret_visible = p->shell->caret_blink_on ? 1 : 0;
     yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.x, rect.y, rect.w, rect.h);
     update_ime_rect(p->shell, ui, p->doc, rect);
 }
@@ -4408,6 +4411,51 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     shell->code_block_height = gh;
 }
 
+/* Caret blink (docs/03 §3.3): a half-second on/off cycle driven by CUI's frame
+ * clock. Activity resets the cycle to its visible half; when idle a wakeup is
+ * scheduled at the next edge so the blink keeps going without polling every
+ * frame. */
+#define SHELL_CARET_BLINK_HALF 0.53
+static void shell_caret_blink_step(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    double now = cui_time(ctx);
+    double scroll = shell->render ? yamd_doc_view_scroll_y(&shell->view)
+                                  : (double)shell->editor.scroll_y;
+    size_t len = doc ? doc->len : 0;
+    size_t caret = doc ? doc->caret : 0;
+    size_t anchor = doc ? doc->anchor : 0;
+    int active = cui_mouse_clicked(ctx, CUI_MOUSE_LEFT) ||
+                 cui_mouse_clicked(ctx, CUI_MOUSE_RIGHT) ||
+                 cui_mouse_clicked(ctx, CUI_MOUSE_MIDDLE);
+    double elapsed, rem;
+
+    if (!shell->caret_blink_ready || active || shell->caret_blink_doc != doc ||
+        shell->caret_blink_caret != caret || shell->caret_blink_anchor != anchor ||
+        shell->caret_blink_len != len || shell->caret_blink_mode != shell->render ||
+        shell->caret_blink_scroll != scroll) {
+        shell->caret_blink_epoch = now;
+        shell->caret_blink_on = 1;
+        shell->caret_blink_ready = 1;
+        shell->caret_blink_doc = doc;
+        shell->caret_blink_caret = caret;
+        shell->caret_blink_anchor = anchor;
+        shell->caret_blink_len = len;
+        shell->caret_blink_mode = shell->render;
+        shell->caret_blink_scroll = scroll;
+    } else {
+        long phase;
+        elapsed = now - shell->caret_blink_epoch;
+        if (elapsed < 0.0) elapsed = 0.0;
+        phase = (long)floor(elapsed / SHELL_CARET_BLINK_HALF);
+        shell->caret_blink_on = (phase % 2 == 0) ? 1 : 0;
+    }
+    elapsed = now - shell->caret_blink_epoch;
+    if (elapsed < 0.0) elapsed = 0.0;
+    rem = SHELL_CARET_BLINK_HALF - fmod(elapsed, SHELL_CARET_BLINK_HALF);
+    if (rem < 0.02) rem = SHELL_CARET_BLINK_HALF;
+    cui_request_wakeup(ctx, (float)rem);
+}
+
 yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const yamd_shell_sidebar *sb = frame->sidebar;
@@ -4470,6 +4518,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         shell->view.follow = 1;
     }
 
+    shell_caret_blink_step(shell, ui, frame->doc);
     paint_user.shell = shell;
     paint_user.doc = frame->doc;
     /* The wide sidebar shares the row with the canvas through CUI's split: the

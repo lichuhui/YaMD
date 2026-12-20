@@ -1,4 +1,5 @@
 #include "service/image_manage.h"
+#include "support/path.h"
 
 #include "core/doc.h"
 #include "core/image_md.h"
@@ -343,7 +344,7 @@ int yamd_image_url_unescape(const char *url, size_t len, char *out, size_t cap) 
 
 static int im_mkdir_one(const char *path) {
 #if defined(_WIN32)
-    if (_mkdir(path) == 0) return 1;
+    if (yamd_path_mkdir(path) == 0) return 1;
 #else
     if (mkdir(path, 0700) == 0) return 1;
 #endif
@@ -388,7 +389,7 @@ int yamd_image_read_file(const char *path, unsigned char **data, size_t *len, ch
         im_err(err, err_cap, "no file path");
         return 0;
     }
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) {
         im_err(err, err_cap, "cannot open the image file");
         return 0;
@@ -442,7 +443,7 @@ int yamd_image_write_file(const char *path, const unsigned char *data, size_t le
         im_err(err, err_cap, "cannot create the image folder");
         return 0;
     }
-    f = fopen(path, "wb");
+    f = yamd_path_fopen(path, "wb");
     if (!f) {
         im_err(err, err_cap, "cannot write the image file");
         return 0;
@@ -1141,14 +1142,7 @@ fail:
     return -1;
 }
 
-static int im_path_exists(const char *path) {
-#if defined(_WIN32)
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-#else
-    struct stat st;
-    return stat(path, &st) == 0;
-#endif
-}
+static int im_path_exists(const char *path) { return yamd_path_exists(path); }
 
 static int im_base_and_ext(const char *path, const char *name_hint, char *base, size_t base_cap,
                            char *ext, size_t ext_cap) {
@@ -1810,7 +1804,7 @@ int yamd_image_relocate_all_ex(yamd_doc *doc, const char *doc_path, const char *
             free(bytes);
         }
         if (move) {
-            if (remove(src->old_path) != 0) {
+            if (yamd_path_remove(src->old_path) != 0) {
                 im_err(err, err_cap, "cannot remove the original image");
                 ok = 0;
                 goto done;

@@ -1,4 +1,5 @@
 #include "service/export_external.h"
+#include "support/path.h"
 
 #include "service/file.h"
 
@@ -37,7 +38,7 @@ int yamd_external_temp_paths(const char *output_path, char *input_path, size_t i
 }
 
 static int ext_exists(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = yamd_path_fopen(path, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;
@@ -75,25 +76,25 @@ int yamd_external_export(const char *markdown, size_t len, const char *command,
         return 0;
     }
 
-    f = fopen(input_temp, "wb");
+    f = yamd_path_fopen(input_temp, "wb");
     if (!f) {
         ext_error(err, err_cap, "cannot write the input file");
         return 0;
     }
     if (len && fwrite(markdown ? markdown : "", 1, len, f) != len) {
         fclose(f);
-        remove(input_temp);
+        yamd_path_remove(input_temp);
         ext_error(err, err_cap, "cannot write the input file");
         return 0;
     }
     if (fclose(f) != 0) {
-        remove(input_temp);
+        yamd_path_remove(input_temp);
         ext_error(err, err_cap, "cannot write the input file");
         return 0;
     }
     /* A stale file from an earlier failed run must never be mistaken for the
      * command's output. */
-    remove(output_temp);
+    yamd_path_remove(output_temp);
 
     run_err[0] = '\0';
     if (runner)
@@ -108,30 +109,30 @@ int yamd_external_export(const char *markdown, size_t len, const char *command,
         ext_error(err, err_cap, "%s",
                   was_cancelled ? "cancelled"
                                 : (run_err[0] ? run_err : "the external command failed"));
-        remove(input_temp);
-        remove(output_temp);
+        yamd_path_remove(input_temp);
+        yamd_path_remove(output_temp);
         return 0;
     }
     if (cancelled && cancelled(cancel_user)) {
-        remove(input_temp);
-        remove(output_temp);
+        yamd_path_remove(input_temp);
+        yamd_path_remove(output_temp);
         ext_error(err, err_cap, "cancelled");
         return 0;
     }
     if (!ext_exists(output_temp)) {
-        remove(input_temp);
-        remove(output_temp);
+        yamd_path_remove(input_temp);
+        yamd_path_remove(output_temp);
         ext_error(err, err_cap, "the external command did not produce an output file");
         return 0;
     }
     fs = yamd_fs_active();
     if (!fs || !fs->replace ||
         fs->replace(fs->user, output_temp, output_path) != YAMD_FS_OK) {
-        remove(input_temp);
-        remove(output_temp);
+        yamd_path_remove(input_temp);
+        yamd_path_remove(output_temp);
         ext_error(err, err_cap, "cannot replace %s", output_path);
         return 0;
     }
-    remove(input_temp);
+    yamd_path_remove(input_temp);
     return 1;
 }

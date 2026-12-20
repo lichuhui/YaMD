@@ -1,4 +1,5 @@
 #include "service/image.h"
+#include "support/path.h"
 
 #include "core/png.h"
 #include "service/image_avif.h"
@@ -99,7 +100,7 @@ static void image_default_dir(char *out, size_t cap) {
 
 static int image_mkdir_one(const char *path) {
 #if defined(_WIN32)
-    if (_mkdir(path) == 0) return 1;
+    if (yamd_path_mkdir(path) == 0) return 1;
 #else
     if (mkdir(path, 0700) == 0) return 1;
 #endif
@@ -154,7 +155,7 @@ static unsigned char *image_read_file(const char *path, size_t *out_len, size_t 
     size_t got;
 
     *out_len = 0;
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
@@ -191,21 +192,21 @@ static int image_write_file(const char *path, const unsigned char *data, size_t 
     size_t written;
 
     if (snprintf(temp, sizeof temp, "%s.tmp", path) >= (int)sizeof temp) return 0;
-    f = fopen(temp, "wb");
+    f = yamd_path_fopen(temp, "wb");
     if (!f) return 0;
     written = len ? fwrite(data, 1, len, f) : 0;
     if (written != len) {
         fclose(f);
-        remove(temp);
+        yamd_path_remove(temp);
         return 0;
     }
     if (fclose(f) != 0) {
-        remove(temp);
+        yamd_path_remove(temp);
         return 0;
     }
-    remove(path);
-    if (rename(temp, path) != 0) {
-        remove(temp);
+    yamd_path_remove(path);
+    if (yamd_path_replace(temp, path) != 0) {
+        yamd_path_remove(temp);
         return 0;
     }
     return 1;

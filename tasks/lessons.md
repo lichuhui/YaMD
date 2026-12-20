@@ -1177,3 +1177,13 @@ ight]`。
 - **滚动条需要布局留白**：仅把条画在右边会压住全宽字段/按钮边缘；内容列 `pad_right=10` 并把“字段右缘 ≤ 主体右缘 -9”写进测试，才能捕获去掉 padding 的变异（General 页控件不靠右，只靠无滚动条像素断言抓不到）。
 - **标签条宽于内宽也会溢出面板**：九个英文标签实测 654pt，对话框 640pt 内宽只有 592pt；直接把对话框加宽到 720pt（内宽 672）比改标签交互或让标签横向滚动更简单。
 - **Windows 正在运行的 exe 无法覆盖但可以改名**：`LNK1168` 时可把运行中的 `build/bin/yamd.exe` 改名备份再链接新文件，旧进程继续跑旧映像；新启动即新版本，不要强杀用户进程。
+
+## 第一百三十九轮：中文路径、视图文字清晰度与光标闪烁
+
+- **Windows 上“路径是 UTF-8”与 C 运行时 API 不兼容**：`fopen`/`_mkdir`/`remove`/`rename` 和 `*A` Win32 API 按 ANSI 代码页解释窄字符串；中文路径在文件存在时照样 `ENOENT`。所有路径 I/O 必须走 UTF-16 宽 API（集中到 `support/path`），并且命令行入口要先用 `CommandLineToArgvW` 转 UTF-8，否则问题在解析参数之前就发生。
+- **真实窗口和测试构造的缩放可能不是同一条路径**：测试全部调用 `yamd_ui_create(..., scale)` 显式传 2.0，而 `main.c` 用 `yamd_ui_create_for_ctx` 曾把 `scale` 固定 1.0；于是文档画布按逻辑尺寸生成后被 CUI GL 线性拉到 200% 物理像素，整页发虚，单测却全绿。适配层应从上下文读 `cui_viewport_size`/`cui_dpi_scale`，缩放查询每次向上下文取值以支持跨屏 DPI 变化。
+- **box 的 `h` 不是字号**：行内 run 的 `size` 若为 0，渲染器以 `run->h`（字体 ascent+descent）作字号；微软雅黑 ascent+descent=1.32em，导致字形比布局 advance 大 32% 而叠字。SimHei 的 hhea 恰接近 1em 让旧字体掩盖了这个问题，换字体/TTC 后立即暴露：run 必须显式记录 `options->font_size`，测试断言 `run->size == font_size`。
+- **字体统一比单独锐化更有效**：源码模式用 CUI 的 msyh.ttc（stbtt+0.82 gamma），视图因 sfnt 读取器不支持 TTC 回退到 SimHei；支持 TTC 并取首面重建独立 sfnt（重写表偏移）后，视图与源码共用微软雅黑；再给画布字形加同一 gamma 曲线和更高垂直采样，边缘对比度才与源码一致。TTC 提取必须重写目录 offset 为相对新文件的偏移，否则 `FontFile2` 嵌入/表读取都会错位。
+- **闪烁计时用帧时+预约唤醒，不用常驻定时器或每帧轮询**：以 `cui_time` 为时钟、活动重置 epoch，并通过 `cui_request_wakeup(rem)` 只在下一边界醒来；测试用 1/60s 固定步进 33 帧进暗半周期、再 33 帧回亮，检查 `cui_next_wakeup` 范围，并双模式验证像素与 `editor.caret_visible`。
+- **重置测试要覆盖“重置后的下一帧”**：只断言活动当帧变亮无法捕获“on=1 但 epoch 未重置”；补第二帧仍亮后才能让去掉 epoch 赋值的变异变红。
+- **测试分支覆盖盲区**：`yamd_canvas_glyph_sheared` 在 `shear==0` 时转调普通 `glyph`，用 shear=0 测斜切 gamma 变异假绿；改为 `shear=0.21`（bitmap 高 1，基线 0，位移为 0 不改变像素位置）才真正走斜切循环。

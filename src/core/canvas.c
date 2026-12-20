@@ -4,6 +4,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Glyph coverage gamma, the same 0.82 curve CUI's own text atlas applies: in a
+ * dark-on-light or light-on-dark page a linear drop in coverage reads as a
+ * lighter, fuzzier edge than native UI text; the table keeps view text at the
+ * source view's contrast while full and empty pixels stay exact. */
+static const unsigned char k_glyph_gamma[256] = {
+      0,   3,   5,   7,   8,  10,  12,  13,  15,  16,  18,  19,  21,  22,  24,  25,
+     26,  28,  29,  30,  32,  33,  34,  35,  37,  38,  39,  40,  42,  43,  44,  45,
+     46,  48,  49,  50,  51,  52,  54,  55,  56,  57,  58,  59,  60,  61,  63,  64,
+     65,  66,  67,  68,  69,  70,  71,  72,  74,  75,  76,  77,  78,  79,  80,  81,
+     82,  83,  84,  85,  86,  87,  88,  89,  90,  91,  92,  93,  95,  96,  97,  98,
+     99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 112, 113,
+    114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129,
+    130, 131, 132, 133, 134, 135, 136, 136, 137, 138, 139, 140, 141, 142, 143, 144,
+    145, 146, 147, 148, 149, 150, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+    160, 161, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 170, 171, 172, 173,
+    174, 175, 176, 177, 178, 178, 179, 180, 181, 182, 183, 184, 185, 186, 186, 187,
+    188, 189, 190, 191, 192, 193, 193, 194, 195, 196, 197, 198, 199, 199, 200, 201,
+    202, 203, 204, 205, 206, 206, 207, 208, 209, 210, 211, 212, 212, 213, 214, 215,
+    216, 217, 217, 218, 219, 220, 221, 222, 223, 223, 224, 225, 226, 227, 228, 228,
+    229, 230, 231, 232, 233, 233, 234, 235, 236, 237, 238, 238, 239, 240, 241, 242,
+    243, 243, 244, 245, 246, 247, 248, 248, 249, 250, 251, 252, 253, 253, 254, 255,
+};
+
 static int canvas_pixel_index(const yamd_canvas *canvas, int x, int y) {
     return (y * canvas->width + x) * 4;
 }
@@ -172,7 +195,7 @@ void yamd_canvas_glyph_sheared(yamd_canvas *canvas, const yamd_bitmap *coverage,
         int shift = (int)(d >= 0.0 ? d + 0.5 : d - 0.5);
         for (px = 0; px < coverage->width; px++) {
             unsigned cov = yamd_bitmap_at(coverage, px, py);
-            if (cov) canvas_blend(canvas, ox + px + shift, oy + py, color, cov);
+            if (cov) canvas_blend(canvas, ox + px + shift, oy + py, color, k_glyph_gamma[cov]);
         }
     }
 }
@@ -187,7 +210,7 @@ void yamd_canvas_glyph(yamd_canvas *canvas, const yamd_bitmap *coverage, double 
     for (py = 0; py < coverage->height; py++) {
         for (px = 0; px < coverage->width; px++) {
             unsigned cov = yamd_bitmap_at(coverage, px, py);
-            if (cov) canvas_blend(canvas, ox + px, oy + py, color, cov);
+            if (cov) canvas_blend(canvas, ox + px, oy + py, color, k_glyph_gamma[cov]);
         }
     }
 }

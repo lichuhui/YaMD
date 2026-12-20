@@ -1,4 +1,5 @@
 #include "shell/ui_cui.h"
+#include "support/path.h"
 
 #include <cui/cui_render.h>
 
@@ -95,7 +96,7 @@ static const char *const k_cjk_candidates[] = {
 };
 
 static int file_exists(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = yamd_path_fopen(path, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;
@@ -141,6 +142,14 @@ yamd_ui *yamd_ui_create(int width, int height, float scale) {
     return ui;
 }
 
+static void ui_set_viewport_fields(yamd_ui *ui, cui_ctx *ctx) {
+    cui_vec2 vp = cui_viewport_size(ctx);
+    float s = cui_dpi_scale(ctx);
+    ui->width = vp.x > 0.0f ? (int)(vp.x + 0.5f) : 1080;
+    ui->height = vp.y > 0.0f ? (int)(vp.y + 0.5f) : 720;
+    ui->scale = s > 0.0f ? s : 1.0f;
+}
+
 yamd_ui *yamd_ui_create_in_app(cui_app *app) {
     yamd_ui *ui;
     cui_ctx *ctx;
@@ -151,9 +160,7 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app) {
     if (!ui) return NULL;
     ui->ctx = ctx;
     ui->app = app;
-    ui->width = 1080;
-    ui->height = 720;
-    ui->scale = 1.0f;
+    ui_set_viewport_fields(ui, ctx);
     load_fonts(ui);
     register_context(ui);
     return ui;
@@ -185,9 +192,12 @@ yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx) {
     if (!ui) return NULL;
     ui->ctx = ctx;
     ui->app = (cui_app *)1;   /* the window owns the context; do not destroy it */
-    ui->width = 1080;
-    ui->height = 720;
-    ui->scale = 1.0f;
+    /* The window's context already carries the real viewport and the monitor's
+     * DPI scale. Assuming 1.0 here rendered the document canvas at logical
+     * resolution and let CUI stretch that texture to the physical pixels of a
+     * 125%/150%/200% display - every glyph blurred while CUI's own source text
+     * stayed crisp. */
+    ui_set_viewport_fields(ui, ctx);
     load_fonts(ui);
     register_context(ui);
     return ui;
@@ -639,4 +649,13 @@ void yamd_ui_image_destroy(yamd_ui *ui, yamd_ui_image image) {
     cui_image_destroy(ui->ctx, (cui_texture)image);
 }
 
-float yamd_ui_scale(yamd_ui *ui) { return ui && ui->scale > 0.0f ? ui->scale : 1.0f; }
+float yamd_ui_scale(yamd_ui *ui) {
+    if (!ui) return 1.0f;
+    /* The context's scale is authoritative: a window moved to another monitor
+     * changes DPI without rebuilding this adapter. */
+    if (ui->ctx) {
+        float s = cui_dpi_scale(ui->ctx);
+        if (s > 0.0f) return s;
+    }
+    return ui->scale > 0.0f ? ui->scale : 1.0f;
+}

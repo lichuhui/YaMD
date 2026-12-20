@@ -1,4 +1,5 @@
 #include "service/search.h"
+#include "support/path.h"
 #include "service/workspace.h"
 
 #include <stdio.h>
@@ -137,7 +138,7 @@ static int search_file(void *user, const char *path, const char *rel) {
     int line_no = 1;
     yamd_search_file *file = NULL;
 
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) return 1;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }
     size = ftell(f);

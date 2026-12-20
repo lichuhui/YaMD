@@ -19,12 +19,14 @@
 #include "core/layout.h"
 #include "core/md.h"
 #include "core/png.h"
+#include "core/raster.h"
 #include "core/render.h"
 #include "core/theme.h"
 
 #include "font_fixture.h"
 #include "png_fixture.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -903,6 +905,61 @@ static void case_render_center_label(void) {
     yamd_md_free(doc);
 }
 
+/* TC-REN-006: glyph coverage is gamma-corrected before compositing (0.82,
+ * the curve CUI's native text atlas uses). A 50% coverage sample must land at
+ * the gamma value, not at linear 128: without the curve dark-on-light edges
+ * read lighter than the source view's text and the rendered document looks
+ * fuzzy next to it. Zero and full coverage stay exact. */
+static void case_render_glyph_gamma(void) {
+    yamd_theme theme;
+    yamd_canvas canvas;
+    yamd_bitmap bmp;
+    yamd_rgba page, ink, got;
+    unsigned char cov;
+    int cov_gamma;
+
+    yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    ink = yamd_theme_color(&theme, YAMD_THEME_TEXT);
+    YAMD_CHECK_INT(yamd_canvas_init(&canvas, 3, 1), 0);
+    yamd_canvas_clear(&canvas, page);
+    memset(&bmp, 0, sizeof bmp);
+    bmp.width = 1;
+    bmp.height = 1;
+    bmp.pixels = &cov;
+
+    cov = 128;
+    cov_gamma = (int)(pow(128.0 / 255.0, 0.82) * 255.0 + 0.5);
+    YAMD_CHECK_INT(cov_gamma, 145);
+    yamd_canvas_glyph(&canvas, &bmp, 0.0, 0.0, ink);
+    got = yamd_canvas_at(&canvas, 0, 0);
+    YAMD_CHECK_INT(got.r, ((unsigned)ink.r * (unsigned)cov_gamma +
+                           (unsigned)page.r * (255u - (unsigned)cov_gamma) + 127u) / 255u);
+    YAMD_CHECK_INT(got.g, ((unsigned)ink.g * (unsigned)cov_gamma +
+                           (unsigned)page.g * (255u - (unsigned)cov_gamma) + 127u) / 255u);
+    YAMD_CHECK_INT(got.b, ((unsigned)ink.b * (unsigned)cov_gamma +
+                           (unsigned)page.b * (255u - (unsigned)cov_gamma) + 127u) / 255u);
+    /* Linear coverage would have produced a lighter pixel. */
+    YAMD_CHECK(got.r != ((unsigned)ink.r * 128u + (unsigned)page.r * 127u + 127u) / 255u ||
+               ink.r == page.r);
+
+    /* Empty coverage leaves the page, full coverage is the ink exactly. */
+    yamd_canvas_clear(&canvas, page);
+    cov = 0;
+    yamd_canvas_glyph(&canvas, &bmp, 0.0, 0.0, ink);
+    YAMD_CHECK(pixel_is(&canvas, 0, 0, page));
+    cov = 255;
+    yamd_canvas_glyph(&canvas, &bmp, 1.0, 0.0, ink);
+    YAMD_CHECK(pixel_is(&canvas, 1, 0, ink));
+    /* The sheared blit shares the same curve. */
+    yamd_canvas_clear(&canvas, page);
+    cov = 128;
+    yamd_canvas_glyph_sheared(&canvas, &bmp, 2.0, 0.0, ink, 0.21, 0.0);
+    YAMD_CHECK(pixel_is(&canvas, 2, 0, got));
+
+    yamd_canvas_free(&canvas);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
       case_render_canvas },
@@ -913,7 +970,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-REN-004", "选区在墨迹之下：选中字的字形仍画出墨色，高亮条只垫在字后面", 4,
       case_render_selection_under_ink },
     { "TC-REN-005", "居中容器与图片占位：居中块的盒子落在中间，无像素的图片画出 alt 标签底色", 4,
-      case_render_center_label }
+      case_render_center_label },
+    { "TC-REN-006", "字形 gamma 合成：50% 覆盖按 0.82 曲线变深（145 而非 128）、0/255 覆盖保持页面/墨色、倾斜路径同曲线", 4,
+      case_render_glyph_gamma }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,

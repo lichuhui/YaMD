@@ -13,12 +13,14 @@
 #include "fixtures/fixture_memfs.h"
 #include "core/text_util.h"
 #include "service/file.h"
+#include "service/fileops.h"
 #include "service/search.h"
 #include "service/session.h"
 #include "service/task.h"
 #include "service/workspace.h"
 #include "shell/app.h"
 #include "support/clock.h"
+#include "support/path.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -5611,6 +5613,119 @@ static void case_outline_collapse_flat_drag(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-031: UTF-8 path I/O (FR-IO-001). On Windows the C runtime and narrow
+ * Win32 calls use the ANSI code page, so a Chinese path with a real file on
+ * disk reported "file not found". The path helpers call the wide APIs; this
+ * covers direct file open/save, file operations, directory scanning, and the
+ * app opening/saving a document whose folder and name contain Chinese. */
+static void case_utf8_paths(void) {
+    char dir[1024], sub[1200], file[1500], made[1500], moved[1500], copy[1500], err[256];
+    yamd_path_stat_info st;
+    yamd_doc doc;
+    yamd_app app;
+    FILE *f;
+    int ok;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(sub, sizeof sub, "%s/中文 子目录", dir);
+    YAMD_CHECK_INT(yamd_path_mkdir(sub), 0);
+    YAMD_CHECK(yamd_path_is_dir(sub));
+    YAMD_CHECK(yamd_path_exists(sub));
+    snprintf(file, sizeof file, "%s/基于 Cognee 的测试 文档.md", sub);
+    f = yamd_path_fopen(file, "wb");
+    YAMD_CHECK(f != NULL);
+    if (!f) {
+        (void)yamd_fileop_remove(sub, err, sizeof err);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    fputs("# 中文路径\n\n文件存在且能打开。\n", f);
+    fclose(f);
+    YAMD_CHECK(yamd_path_exists(file));
+    YAMD_CHECK(!yamd_path_is_dir(file));
+    memset(&st, 0, sizeof st);
+    YAMD_CHECK_INT(yamd_path_stat(file, &st), 0);
+    YAMD_CHECK(st.size > 10u && !st.is_dir && st.mtime != 0);
+    YAMD_CHECK(!yamd_path_exists("/no/such/中文 路径.md"));
+    YAMD_CHECK_INT(yamd_path_remove(file), 0);
+    YAMD_CHECK(!yamd_path_exists(file));
+    f = yamd_path_fopen(file, "wb");
+    YAMD_CHECK(f != NULL);
+    if (f) { fputs("# 中文路径\n\n文件存在且能打开。\n", f); fclose(f); }
+#if defined(_WIN32)
+    {
+        char pattern[1400], name[512];
+        int is_dir = -1;
+        void *h;
+        snprintf(pattern, sizeof pattern, "%s/*.md", sub);
+        h = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
+        YAMD_CHECK(h != NULL);
+        if (h) {
+            YAMD_CHECK_STR(name, "基于 Cognee 的测试 文档.md");
+            YAMD_CHECK_INT(is_dir, 0);
+            YAMD_CHECK_INT(yamd_path_find_next(h, name, sizeof name, &is_dir), 0);
+            yamd_path_find_close(h);
+        }
+    }
+#endif
+    yamd_doc_init(&doc);
+    err[0] = '\0';
+    YAMD_CHECK(yamd_file_open(&doc, file, err, sizeof err));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "# 中文路径\n\n文件存在且能打开。\n");
+    YAMD_CHECK(yamd_doc_set_text(&doc, "# 改后\n\n保存到中文路径。\n",
+                                 strlen("# 改后\n\n保存到中文路径。\n")));
+    YAMD_CHECK(yamd_file_save(&doc, err, sizeof err));
+    yamd_doc_free(&doc);
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_file_open(&doc, file, err, sizeof err));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "# 改后\n\n保存到中文路径。\n");
+    yamd_doc_free(&doc);
+
+    snprintf(copy, sizeof copy, "%s/独占 新建.md", sub);
+    YAMD_CHECK_INT(yamd_path_create_new(copy), 0);
+    YAMD_CHECK(yamd_path_exists(copy));
+    errno = 0;
+    YAMD_CHECK_INT(yamd_path_create_new(copy), -1);
+    YAMD_CHECK_INT(errno, EEXIST);
+    YAMD_CHECK_INT(yamd_path_remove(copy), 0);
+
+    YAMD_CHECK_INT(yamd_fileop_new_file(sub, "新增 文件.txt", made, sizeof made, err,
+                                        sizeof err),
+                   1);
+    snprintf(moved, sizeof moved, "%s/重命名 文件.txt", sub);
+    YAMD_CHECK_INT(yamd_fileop_move(made, moved, err, sizeof err), 1);
+    YAMD_CHECK(yamd_path_exists(moved));
+    YAMD_CHECK(!yamd_path_exists(made));
+    YAMD_CHECK_INT(yamd_fileop_remove(moved, err, sizeof err), 1);
+    YAMD_CHECK(!yamd_path_exists(moved));
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    ok = yamd_app_start(&app, file);
+    YAMD_CHECK_INT(ok, 1);
+    if (ok) {
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# 改后\n\n保存到中文路径。\n");
+        snprintf(copy, sizeof copy, "%s/应用 另存 副本.md", sub);
+        YAMD_CHECK(yamd_doc_set_text(&app.doc, "# 中文另存\n\n成功。\n",
+                                     strlen("# 中文另存\n\n成功。\n")));
+        YAMD_CHECK_INT(yamd_app_save_as(&app, copy), 1);
+        YAMD_CHECK(yamd_path_exists(copy));
+        YAMD_CHECK_STR(app.doc.path, copy);
+        YAMD_CHECK(yamd_doc_set_text(&app.doc, "# 再改\n", strlen("# 再改\n")));
+        YAMD_CHECK_INT(yamd_file_save(&app.doc, err, sizeof err), 1);
+    }
+    yamd_app_free(&app);
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_file_open(&doc, copy, err, sizeof err));
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "# 再改\n");
+    yamd_doc_free(&doc);
+
+    /* Clean the Chinese tree with the same wide-path operations before the
+     * framework's ANSI shell cleanup, which cannot see the Chinese folder. */
+    YAMD_CHECK_INT(yamd_fileop_remove(sub, err, sizeof err), 1);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -5657,6 +5772,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-028", "后台任务：任务队列顺序与轮询、可取消扫描/搜索、工作区旧根扫描丢弃、搜索旧查询结果丢弃", 3, case_background_tasks },
     { "TC-FILE-029", "大纲后台重建：帧内只提交不解析、连续编辑收敛到最新标题、切标签取消旧任务、源码模式不触发 UI 线程解析", 3, case_outline_background },
     { "TC-FILE-030", "大纲折叠/扁平与拖动重排：折叠隐藏子标题且重建与切换保留规则、Flat 去缩进并保留折叠、拖到前后移动整节源码单步撤销、只读拒绝", 3, case_outline_collapse_flat_drag },
+    { "TC-FILE-031", "UTF-8 路径读写：中文目录/文件名存在时打开改保存、独占新建/删除/移动/列表、应用启动打开与另存中文路径、缺失中文路径报不存在", 5, case_utf8_paths },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

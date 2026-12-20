@@ -3468,3 +3468,12 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 测试：新增 TC-PREF-004（43 断言：800×520 下 General 紧凑无滚动条、Image/Export 面板与页脚在窗口/面板内、标签不越界、主体溢出且静止滚动条像素可见（含滚轮后）、底部字段与末行菜单滚轮到达并操作生效、滚动条槽留白、短/长页与双长页切页回顶）；既有 GUI 用例加 720 宽与 gap 12 后全通过，全量 336 例 / 27699 断言 MSVC/Clang/ASan 全过。
 - [x] 5. 变异 `tools/mutate/mutate116.py` 12 条全捕获（补充字段右缘避让滚动条断言捕获 gutter 变异）。
 - [x] 6. 文档/记忆更新并提交；链接时旧运行实例占用 `yamd.exe`，改名旧映像后重链新程序。
+
+## 第一百三十九轮：中文路径、视图文字清晰度与光标闪烁（TC-FILE-031 / TC-VIEW-007 / TC-LAY-016 / TC-REN-006 / TC-WYS-037）
+
+- [x] 1. 新增 `support/path` UTF-8 路径层（Windows `_wfopen`/`GetFileAttributesW`/`MoveFileExW`/`FindFirstFileW` 等；POSIX 转发）；`main.c` 用 `CommandLineToArgvW` + UTF-8 转换参数；替换全部 app 文件 I/O 与目录扫描。
+- [x] 2. 修复视图发虚三层根因：`yamd_ui_create_for_ctx` 读取上下文视口与 DPI，`yamd_ui_scale` 动态查询 `cui_dpi_scale`；`lay_make_line` 的 run 记录 `size=font_size`；`font_file` 支持 TTC 提取首面为独立 sfnt，视图候选优先 `msyh.ttc`；`RASTER_SUB=16` 与字形 0.82 gamma 查找表。
+- [x] 3. 光标闪烁：渲染/源码视图共享 0.53s 亮灭相位，状态/滚动/点击重置为可见，`cui_request_wakeup` 预约下一次切换。
+- [x] 4. 测试：新增 TC-FILE-031（45）、TC-LAY-016（39）、TC-REN-006（9）、TC-VIEW-007（7）、TC-WYS-037（20）；全量 341 例 / 27819 断言 MSVC/Clang/ASan 全过；TC-IO-014 计时门禁通过。
+- [x] 5. 变异：`tools/mutate/mutate117.py` 24/24 捕获（斜切 gamma 测试补 shear 非零、exists 模式修正）。
+- [x] 6. 真窗口中文路径/视图/光标验证截图；更新 README、m6-progress、todo、lessons、memory 并提交。

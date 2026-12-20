@@ -12,6 +12,7 @@
 #include "core/font.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
+#include "core/glyph_cache.h"
 #include "core/grapheme.h"
 #include "core/layout.h"
 #include "core/lazy.h"
@@ -3174,6 +3175,182 @@ static void case_layout_center_and_label(void) {
     yamd_md_free(doc);
 }
 
+/* ---- TTC collection support and run font size (TC-LAY-016) ---- */
+
+static void lay_put32(unsigned char *d, uint32_t v) {
+    d[0] = (unsigned char)(v >> 24);
+    d[1] = (unsigned char)(v >> 16);
+    d[2] = (unsigned char)(v >> 8);
+    d[3] = (unsigned char)v;
+}
+
+static uint32_t lay_get32(const unsigned char *d) {
+    return ((uint32_t)d[0] << 24) | ((uint32_t)d[1] << 16) | ((uint32_t)d[2] << 8) |
+           (uint32_t)d[3];
+}
+
+/* Wraps a standalone sfnt into a one-face TrueType collection: ttcf header,
+ * then the sfnt with every table directory offset shifted past the 16-byte
+ * header (TTC table offsets are absolute from the start of the file). */
+static unsigned char *lay_wrap_ttc(const unsigned char *ttf, size_t len, size_t *out_len) {
+    unsigned nt, i;
+    size_t total = 16u + len;
+    unsigned char *b;
+    if (!ttf || len < 12u) return NULL;
+    nt = ((unsigned)ttf[4] << 8) | ttf[5];
+    if (nt == 0 || 12u + (size_t)nt * 16u > len) return NULL;
+    b = (unsigned char *)calloc(total ? total : 1u, 1);
+    if (!b) return NULL;
+    memcpy(b, "ttcf", 4);
+    lay_put32(b + 4, 0x00010000u);
+    lay_put32(b + 8, 1u);
+    lay_put32(b + 12, 16u);
+    memcpy(b + 16, ttf, len);
+    for (i = 0; i < nt; i++) {
+        size_t rec = 16u + 12u + (size_t)i * 16u;
+        lay_put32(b + rec + 8, lay_get32(ttf + 12u + (size_t)i * 16u + 8) + 16u);
+    }
+    *out_len = total;
+    return b;
+}
+
+/* TC-LAY-016: font collections (.ttc) load their first face as a standalone
+ * sfnt, and every run carries its layout font size so the renderer cannot fall
+ * back to ascent+descent (which is 1.32 em for Microsoft YaHei and made glyphs
+ * overdraw the following characters). */
+static void case_font_ttc_and_run_size(void) {
+    unsigned char *ttf = NULL, *ttc = NULL, *bad = NULL;
+    size_t ttf_len = 0, ttc_len = 0;
+    yamd_face *plain = NULL, *wrapped = NULL;
+    yamd_face_status st = YAMD_FACE_OK;
+    yamd_glyph_slot a, b;
+    yamd_glyph_cache *cache = NULL;
+    yamd_font_chain *chain = NULL;
+    yamd_md_options mdopts;
+    yamd_layout_options options;
+    yamd_md_document *md = NULL;
+    yamd_box *column = NULL;
+    const yamd_box *run;
+
+    YAMD_CHECK_INT(font_fixture_build("YaMD TTC Fixture", font_fixture_latin_glyphs,
+                                      font_fixture_latin_count, 0, &ttf, &ttf_len),
+                   0);
+    YAMD_CHECK(ttf != NULL);
+    if (!ttf) return;
+    ttc = lay_wrap_ttc(ttf, ttf_len, &ttc_len);
+    YAMD_CHECK(ttc != NULL);
+    if (!ttc) { free(ttf); return; }
+
+    YAMD_CHECK_INT(yamd_face_load_memory(ttf, ttf_len, &plain, &st), 0);
+    YAMD_CHECK_INT(yamd_face_load_memory(ttc, ttc_len, &wrapped, &st), 0);
+    YAMD_CHECK_INT(st, YAMD_FACE_OK);
+    if (plain && wrapped) {
+        YAMD_CHECK_STR(yamd_face_family(wrapped), "YaMD TTC Fixture");
+        YAMD_CHECK_INT(yamd_face_units_per_em(wrapped), yamd_face_units_per_em(plain));
+        YAMD_CHECK_INT(yamd_face_glyph_count(wrapped), yamd_face_glyph_count(plain));
+        YAMD_CHECK_INT(yamd_face_glyph(wrapped, 'A'), yamd_face_glyph(plain, 'A'));
+        /* The loaded face owns a standalone sfnt, never the collection. */
+        YAMD_CHECK(yamd_face_bytes_len(wrapped) > 0u && yamd_face_bytes_len(wrapped) < ttc_len);
+        YAMD_CHECK(memcmp(yamd_face_bytes(wrapped), "ttcf", 4) != 0);
+        YAMD_CHECK_INT(yamd_face_bytes(wrapped)[0], 0);
+        YAMD_CHECK_INT(yamd_face_bytes(wrapped)[1], 1);
+        /* Identical rasterized glyph from the extracted face. */
+        cache = yamd_glyph_cache_new(0);
+        YAMD_CHECK(cache != NULL);
+        if (cache) {
+            int i;
+            YAMD_CHECK_INT(yamd_glyph_cache_get(cache, plain, 'A', 16.0, 1, &a), 0);
+            YAMD_CHECK_INT(yamd_glyph_cache_get(cache, wrapped, 'A', 16.0, 1, &b), 0);
+            if (a.bitmap && b.bitmap) {
+                YAMD_CHECK_INT(a.bitmap->width, b.bitmap->width);
+                YAMD_CHECK_INT(a.bitmap->height, b.bitmap->height);
+                YAMD_CHECK_NEAR(a.origin_x, b.origin_x, 0.001);
+                YAMD_CHECK_NEAR(a.origin_y, b.origin_y, 0.001);
+                for (i = 0; i < a.bitmap->width * a.bitmap->height; i++)
+                    YAMD_CHECK_INT(a.bitmap->pixels[i], b.bitmap->pixels[i]);
+            }
+            yamd_glyph_cache_free(cache);
+        }
+    }
+
+    /* Malformed collections are rejected without reading past the buffer. */
+    {
+        unsigned char short_hdr[8] = { 't', 't', 'c', 'f', 0, 1, 0, 0 };
+        unsigned char small[16];
+        yamd_face *bad_face = NULL;
+        memset(small, 0, sizeof small);
+        memcpy(small, "ttcf", 4);
+        lay_put32(small + 4, 0x00010000u);
+        lay_put32(small + 8, 1u);
+        lay_put32(small + 12, 16u);
+        st = YAMD_FACE_OK;
+        YAMD_CHECK_INT(yamd_face_load_memory(short_hdr, sizeof short_hdr, &bad_face, &st), -1);
+        YAMD_CHECK(bad_face == NULL);
+        YAMD_CHECK_INT(st, YAMD_FACE_TOO_SHORT);
+        lay_put32(small + 4, 0x00030000u);
+        YAMD_CHECK_INT(yamd_face_load_memory(small, sizeof small, &bad_face, &st), -1);
+        YAMD_CHECK_INT(st, YAMD_FACE_NOT_SFNT);
+        lay_put32(small + 4, 0x00010000u);
+        lay_put32(small + 8, 0u);
+        YAMD_CHECK_INT(yamd_face_load_memory(small, sizeof small, &bad_face, &st), -1);
+        YAMD_CHECK_INT(st, YAMD_FACE_NOT_SFNT);
+        lay_put32(small + 8, 1u);
+        lay_put32(small + 12, 64u);
+        YAMD_CHECK_INT(yamd_face_load_memory(small, sizeof small, &bad_face, &st), -1);
+        YAMD_CHECK_INT(st, YAMD_FACE_NOT_SFNT);
+        lay_put32(small + 12, 16u);
+        YAMD_CHECK_INT(yamd_face_load_memory(small, sizeof small, &bad_face, &st), -1);
+        YAMD_CHECK_INT(st, YAMD_FACE_NOT_SFNT);
+    }
+    bad = (unsigned char *)malloc(ttc_len);
+    YAMD_CHECK(bad != NULL);
+    if (bad) {
+        yamd_face *bad_face = NULL;
+        memcpy(bad, ttc, ttc_len);
+        lay_put32(bad + 16u + 12u + 8u, 0x7FFFFFFFu);
+        YAMD_CHECK_INT(yamd_face_load_memory(bad, ttc_len, &bad_face, &st), -1);
+        YAMD_CHECK(bad_face == NULL);
+        YAMD_CHECK_INT(st, YAMD_FACE_TABLE_TRUNCATED);
+        free(bad);
+    }
+
+    /* Every inline run records the layout font size; a zero size makes the
+     * renderer fall back to ascent+descent, which is taller than an em. */
+    if (plain) {
+        chain = yamd_font_chain_new();
+        YAMD_CHECK(chain != NULL);
+        if (chain) {
+            YAMD_CHECK_INT(yamd_font_chain_add(chain, plain), 0);
+            plain = NULL; /* owned by chain now */
+            yamd_md_options_typora(&mdopts);
+            yamd_layout_options_init(&options);
+            options.width = 400.0;
+            options.fonts = chain;
+            md = yamd_md_parse("AB C\n", 5, &mdopts);
+            YAMD_CHECK(md != NULL);
+            if (md) {
+                column = yamd_layout_document(md, &options);
+                YAMD_CHECK(column != NULL);
+                if (column) {
+                    run = find_type_box(column, YAMD_BOX_RUN);
+                    YAMD_CHECK(run != NULL);
+                    if (run) YAMD_CHECK_NEAR(run->size, options.font_size, 0.001);
+                    yamd_box_free(column);
+                }
+                yamd_md_free(md);
+            }
+            /* The height stays the font's ascent+descent (layout geometry),
+             * only the size the renderer uses is the em size. */
+            YAMD_CHECK(options.font_size >= 15.999 && options.font_size <= 16.001);
+        }
+    }
+    if (plain) yamd_face_free(plain);
+    if (wrapped) yamd_face_free(wrapped);
+    if (chain) yamd_font_chain_free(chain);
+    free(ttf);
+    free(ttc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -3189,7 +3366,8 @@ static const yamd_test_case k_cases[] = {
       case_layout_scroll_stable },
     { "TC-LAY-008", "图片：只用文件头排版，解码前后盒子逐字节一致", 4, case_layout_image },
     { "TC-LAY-011", "主题令牌：两主题下盒子树相同、每处墨色不同", 3, case_layout_theme },
-    { "TC-LAY-015", "居中容器与图片占位：div 标签不排版、居中块逐行居中、未知尺寸图片显示 alt 标签", 4, case_layout_center_and_label }
+    { "TC-LAY-015", "居中容器与图片占位：div 标签不排版、居中块逐行居中、未知尺寸图片显示 alt 标签", 4, case_layout_center_and_label },
+    { "TC-LAY-016", "TTC 字体集合与 run 字号：ttcf 提取首面为独立 sfnt、度量/字形/光栅与单面一致、坏集合不越界、行内 run 记录字号而非回退到 ascent+descent", 4, case_font_ttc_and_run_size }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

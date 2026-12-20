@@ -4284,6 +4284,98 @@ static void case_wys_fuzz_smoke(void) {
     YAMD_CHECK(st.undo_cmds > 0);
 }
 
+/* ---- caret blink (TC-WYS-037) ---- */
+
+static void blink_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static int blink_caret_ink(yamd_app *app, yamd_ui *ui, unsigned char *rgba) {
+    int px, py;
+    yamd_rgba at, blank;
+    yamd_ui_render(ui, rgba, 800, 600);
+    if (app->shell.render) {
+        double x = 0.0, y = 0.0, h = 0.0;
+        if (yamd_doc_view_caret(&app->shell.view, app->doc.caret, &x, &y, &h) != 0) return -1;
+        px = (int)app->shell.canvas_x + (int)x;
+        py = (int)app->shell.canvas_y +
+             (int)(y - yamd_doc_view_scroll_y(&app->shell.view) + h * 0.5);
+    } else {
+        px = (int)(app->shell.canvas_x + app->shell.editor.caret_x);
+        py = (int)(app->shell.canvas_y + app->shell.editor.caret_y +
+                   app->shell.editor.caret_h * 0.5f);
+    }
+    /* The caret is two points wide; four points right of its start the line is
+     * blank (the caret sits between spaces), whichever renderer drew it and
+     * whatever that renderer's exact ink token is. */
+    at = pixel_at(rgba, 800, px + 1, py);
+    blank = pixel_at(rgba, 800, px + 5, py);
+    return same_ink(at, blank) ? 0 : 1;
+}
+
+/* TC-WYS-037: the caret blinks. After activity it is solid; idle for 0.53s it
+ * disappears for 0.53s and returns; moving the caret resets it to visible. Both
+ * the rendered view (overlay bar) and the source view (CUI rect) follow the
+ * same phase, and an idle frame schedules the next toggle through CUI's
+ * wakeup instead of asking for continuous redraws. */
+static void case_caret_blink(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    unsigned char *rgba;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    rgba = (unsigned char *)malloc(800u * 600u * 4u);
+    YAMD_CHECK(rgba != NULL);
+    if (!rgba) {
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "a    b\n", 7), 1);
+    app.doc.caret = app.doc.anchor = 3; /* between spaces, clear of glyphs */
+    blink_frame(&app, ui);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 1);
+    YAMD_CHECK(cui_next_wakeup(yamd_ui_ctx(ui)) > 0.01f &&
+               cui_next_wakeup(yamd_ui_ctx(ui)) <= 0.531f);
+    /* 32 more frames (33 total, 0.55s): the blink's dark half. */
+    for (i = 0; i < 32; i++) blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.caret_blink_on, 0);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 0);
+    /* 32 more frames: visible again. */
+    for (i = 0; i < 32; i++) blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.caret_blink_on, 1);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 1);
+    /* Moving the caret during the dark half resets it to visible at once. */
+    for (i = 0; i < 32; i++) blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.caret_blink_on, 0);
+    app.doc.caret = app.doc.anchor = 2;
+    blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.caret_blink_on, 1);
+    blink_frame(&app, ui); /* still in the fresh cycle's visible half */
+    YAMD_CHECK_INT(app.shell.caret_blink_on, 1);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 1);
+    /* Source mode uses the same clock and visibility flag. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE), 1);
+    blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.editor.caret_visible, 1);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 1);
+    for (i = 0; i < 32; i++) blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.editor.caret_visible, 0);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 0);
+    for (i = 0; i < 32; i++) blink_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.editor.caret_visible, 1);
+    YAMD_CHECK_INT(blink_caret_ink(&app, ui, rgba), 1);
+
+    free(rgba);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -4293,6 +4385,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-021", "光标位置：左边缘、每个字符一个前进量、标记吸附、折行与代码块", 5, case_caret_geometry },
     { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
     { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
+    { "TC-WYS-037", "光标闪烁：静止 0.53 秒亮灭交替并调度下一次唤醒，活动重置为可见，渲染视图与源码视图同步闪烁", 4, case_caret_blink },
     { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip },
     { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line },
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },

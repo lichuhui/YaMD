@@ -1,4 +1,5 @@
 #include "service/workspace.h"
+#include "support/path.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -257,33 +258,22 @@ static int raw_list_push(ws_raw_list *list, const char *name, int is_dir, int hi
 }
 
 #if defined(_WIN32)
-static double filetime_seconds(const FILETIME *ft) {
-    ULARGE_INTEGER u;
-    u.LowPart = ft->dwLowDateTime;
-    u.HighPart = ft->dwHighDateTime;
-    return ((double)u.QuadPart - 116444736000000000.0) / 10000000.0;
-}
-
 static int list_dir_raw(const char *dir, ws_raw_list *list) {
-    char pattern[YAMD_WORKSPACE_PATH_MAX + 8];
-    WIN32_FIND_DATAA fd;
-    HANDLE h;
+    char pattern[YAMD_WORKSPACE_PATH_MAX + 8], name[1024];
+    void *h;
+    int is_dir = 0, hidden = 0;
     path_join(pattern, sizeof pattern, dir, "*");
-    h = FindFirstFileA(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    h = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
+    if (!h) return 0;
     do {
-        uint64_t size;
-        int hidden;
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
-        hidden = ((fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0) || fd.cFileName[0] == '.';
-        size = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
-        if (!raw_list_push(list, fd.cFileName,
-                           (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, hidden, size,
-                           filetime_seconds(&fd.ftLastWriteTime),
-                           filetime_seconds(&fd.ftCreationTime)))
-            break;
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+        uint64_t size = 0;
+        double mtime = 0.0, ctime = 0.0;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        yamd_path_find_info(h, &is_dir, &hidden, &size, &mtime, &ctime);
+        hidden = hidden || name[0] == '.';
+        if (!raw_list_push(list, name, is_dir, hidden, size, mtime, ctime)) break;
+    } while (yamd_path_find_next(h, name, sizeof name, &is_dir));
+    yamd_path_find_close(h);
     return 0;
 }
 #else

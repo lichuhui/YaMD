@@ -1,4 +1,5 @@
 #include "core/font_file.h"
+#include "support/path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -708,6 +709,93 @@ static int face_require(yamd_face *face, uint32_t tag, const face_table **out) {
     return 0;
 }
 
+/* A TrueType collection (`.ttc`, `ttcf` header) holds several faces sharing
+ * tables; the view font is one of them (Microsoft YaHei on Windows ships only
+ * as a collection). The first face is copied out into a standalone sfnt:
+ * table data is relocated and every directory offset is rewritten relative to
+ * the new file, so the rest of the loader, the PDF FontFile2 embedder and the
+ * borrowing APIs never see a collection. */
+static void face_put_u32(unsigned char *d, uint32_t v) {
+    d[0] = (unsigned char)(v >> 24);
+    d[1] = (unsigned char)(v >> 16);
+    d[2] = (unsigned char)(v >> 8);
+    d[3] = (unsigned char)v;
+}
+
+static int face_from_ttc(const unsigned char *src, size_t len, unsigned char **out,
+                         size_t *out_len, yamd_face_status *why) {
+    uint32_t version = 0, num_fonts = 0, base = 0;
+    unsigned num_tables = 0;
+    size_t dir, total, at, i;
+
+    *out = NULL;
+    *out_len = 0;
+    if (len < 12) { *why = YAMD_FACE_TOO_SHORT; return -1; }
+    if (face_u32(src, len, 4, &version) || (version != 0x00010000u && version != 0x00020000u)) {
+        *why = YAMD_FACE_NOT_SFNT;
+        return -1;
+    }
+    if (face_u32(src, len, 8, &num_fonts) || num_fonts == 0 || num_fonts > 1024u) {
+        *why = YAMD_FACE_NOT_SFNT;
+        return -1;
+    }
+    if ((size_t)num_fonts * 4u + 12u > len) { *why = YAMD_FACE_TOO_SHORT; return -1; }
+    if (face_u32(src, len, 12, &base) || (size_t)base > len || len - (size_t)base < 12) {
+        *why = YAMD_FACE_NOT_SFNT;
+        return -1;
+    }
+    if (face_u16(src, len, (size_t)base + 4, &num_tables) || num_tables == 0 ||
+        num_tables > 4096u) {
+        *why = YAMD_FACE_NOT_SFNT;
+        return -1;
+    }
+    dir = (size_t)base + 12u;
+    if (dir > len || (size_t)num_tables * 16u > len - dir) {
+        *why = YAMD_FACE_TOO_SHORT;
+        return -1;
+    }
+    total = 12u + (size_t)num_tables * 16u;
+    for (i = 0; i < num_tables; i++) {
+        uint32_t off = 0, n = 0;
+        size_t rec = dir + i * 16u;
+        if (face_u32(src, len, rec + 8, &off) || face_u32(src, len, rec + 12, &n) ||
+            (size_t)off > len || (size_t)n > len - (size_t)off) {
+            *why = YAMD_FACE_TABLE_TRUNCATED;
+            return -1;
+        }
+        if ((size_t)n > (size_t)256u * 1024u * 1024u - (total < (size_t)256u * 1024u * 1024u ? total : 0)) {
+            *why = YAMD_FACE_TABLE_TRUNCATED;
+            return -1;
+        }
+        total += ((size_t)n + 3u) & ~(size_t)3u;
+    }
+    {
+        unsigned char *dst = (unsigned char *)calloc(total ? total : 1u, 1);
+        uint32_t sfnt_version = 0;
+        if (!dst) { *why = YAMD_FACE_OUT_OF_MEMORY; return -1; }
+        face_u32(src, len, (size_t)base, &sfnt_version);
+        face_put_u32(dst, sfnt_version);
+        memcpy(dst + 4, src + (size_t)base + 4, 8);
+        at = 12u + (size_t)num_tables * 16u;
+        for (i = 0; i < num_tables; i++) {
+            size_t rec = dir + i * 16u;
+            size_t out_rec = 12u + i * 16u;
+            uint32_t off = 0, n = 0;
+            face_u32(src, len, rec + 8, &off);
+            face_u32(src, len, rec + 12, &n);
+            memcpy(dst + out_rec, src + rec, 8);
+            face_put_u32(dst + out_rec + 8, (uint32_t)at);
+            face_put_u32(dst + out_rec + 12, n);
+            if (n) memcpy(dst + at, src + off, n);
+            at += ((size_t)n + 3u) & ~(size_t)3u;
+        }
+        *out = dst;
+        *out_len = total;
+    }
+    *why = YAMD_FACE_OK;
+    return 0;
+}
+
 int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
                           yamd_face_status *status) {
     yamd_face *face;
@@ -730,13 +818,22 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
         local = YAMD_FACE_TOO_SHORT;
         goto fail;
     }
-    face->data = (unsigned char *)malloc(len);
-    if (!face->data) {
-        local = YAMD_FACE_OUT_OF_MEMORY;
-        goto fail;
+    if (len >= 4 && face_tag((const unsigned char *)bytes, 0) == FACE_TAG('t', 't', 'c', 'f')) {
+        unsigned char *single = NULL;
+        size_t single_len = 0;
+        if (face_from_ttc((const unsigned char *)bytes, len, &single, &single_len, &local) != 0)
+            goto fail;
+        face->data = single;
+        face->len = single_len;
+    } else {
+        face->data = (unsigned char *)malloc(len);
+        if (!face->data) {
+            local = YAMD_FACE_OUT_OF_MEMORY;
+            goto fail;
+        }
+        memcpy(face->data, bytes, len);
+        face->len = len;
     }
-    memcpy(face->data, bytes, len);
-    face->len = len;
 
     version = face_tag(face->data, 0);
     if (version != 0x00010000u && version != FACE_TAG('t', 'r', 'u', 'e') &&
@@ -894,7 +991,7 @@ int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *sta
 
     if (out) *out = NULL;
     if (!path || !out) return -1;
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) {
         if (status) *status = YAMD_FACE_TOO_SHORT;
         return -1;

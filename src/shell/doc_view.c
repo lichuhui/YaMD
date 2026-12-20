@@ -1,4 +1,5 @@
 #include "shell/doc_view.h"
+#include "support/path.h"
 
 #include "core/doc.h"
 #include "core/font.h"
@@ -924,21 +925,12 @@ static const char *doc_view_theme_name_for(const yamd_doc_view *view, yamd_theme
 }
 
 static void doc_view_stamp_file(const char *path, unsigned long long *hash) {
-#if defined(_WIN32)
-    struct _stat64 st;
-    if (_stat64(path, &st) == 0) {
-        *hash ^= (unsigned long long)st.st_mtime * 1099511628211ull;
+    yamd_path_stat_info st;
+    if (yamd_path_stat(path, &st) == 0) {
+        *hash ^= (unsigned long long)st.mtime * 1099511628211ull;
         *hash = (*hash << 7) | (*hash >> 57);
-        *hash ^= (unsigned long long)st.st_size * 1469598103934665603ull;
+        *hash ^= (unsigned long long)st.size * 1469598103934665603ull;
     }
-#else
-    struct stat st;
-    if (stat(path, &st) == 0) {
-        *hash ^= (unsigned long long)st.st_mtime * 1099511628211ull;
-        *hash = (*hash << 7) | (*hash >> 57);
-        *hash ^= (unsigned long long)st.st_size * 1469598103934665603ull;
-    }
-#endif
 }
 
 /* Hash of the three cascade files' mtimes and sizes for the current mode:

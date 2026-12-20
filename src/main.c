@@ -15,6 +15,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  include <windows.h>
+#  include <shellapi.h>
+#endif
+
 typedef struct yamd_run_state {
     yamd_app *app;
     yamd_ui *ui;
@@ -53,7 +61,7 @@ static void window_frame(cui_ctx *ctx, void *user) {
     if (st->app->quit) cui_app_quit(NULL);
 }
 
-int main(int argc, char **argv) {
+static int yamd_main(int argc, char **argv) {
     yamd_cli cli = yamd_cli_parse(argc, argv);
     yamd_app app;
     cui_app_desc desc;
@@ -120,3 +128,47 @@ int main(int argc, char **argv) {
     yamd_log_close();
     return 0;
 }
+
+#if defined(_WIN32)
+/* The process command line is UTF-16. `main` receives it converted through
+ * the ANSI code page, so a Chinese file name would arrive as unreadable bytes
+ * and fail to open even when the file exists. Read the wide command line and
+ * hand every argument to the rest of the program as UTF-8, matching the paths
+ * the file picker and the editor produce. */
+static int win_utf8_main(int fallback_argc, char **fallback_argv) {
+    int argc = 0, i, rc;
+    LPWSTR *wargs = CommandLineToArgvW(GetCommandLineW(), &argc);
+    char **argv;
+
+    if (!wargs) return yamd_main(fallback_argc, fallback_argv);
+    argv = (char **)calloc((size_t)argc + 1u, sizeof *argv);
+    if (!argv) {
+        LocalFree(wargs);
+        return yamd_main(fallback_argc, fallback_argv);
+    }
+    for (i = 0; i < argc; i++) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wargs[i], -1, NULL, 0, NULL, NULL);
+        if (n <= 0) break;
+        argv[i] = (char *)malloc((size_t)n);
+        if (!argv[i] ||
+            WideCharToMultiByte(CP_UTF8, 0, wargs[i], -1, argv[i], n, NULL, NULL) != n)
+            break;
+    }
+    if (i != argc) {
+        for (i = 0; i < argc; i++) free(argv[i]);
+        free(argv);
+        LocalFree(wargs);
+        return yamd_main(fallback_argc, fallback_argv);
+    }
+    argv[argc] = NULL;
+    rc = yamd_main(argc, argv);
+    for (i = 0; i < argc; i++) free(argv[i]);
+    free(argv);
+    LocalFree(wargs);
+    return rc;
+}
+
+int main(int argc, char **argv) { return win_utf8_main(argc, argv); }
+#else
+int main(int argc, char **argv) { return yamd_main(argc, argv); }
+#endif

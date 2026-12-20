@@ -143,6 +143,7 @@ add_library(yamd_core STATIC
     src/support/arena.c
     src/support/clock.c
     src/support/log.c
+    src/support/path.c
     src/support/trace.c
     src/service/file.c
     src/service/workspace.c

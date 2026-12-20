@@ -1,4 +1,5 @@
 #include "service/fileops.h"
+#include "support/path.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -62,48 +63,11 @@ static const char *base_of(const char *path) {
     return base;
 }
 
-static int path_exists(const char *path) {
-#if defined(_WIN32)
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-#else
-    struct stat st;
-    return stat(path, &st) == 0;
-#endif
-}
-
-static int path_is_dir(const char *path) {
-#if defined(_WIN32)
-    DWORD attrs = GetFileAttributesA(path);
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-#else
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-#endif
-}
-
-static int dir_create(const char *path) {
-#if defined(_WIN32)
-    return _mkdir(path) == 0;
-#else
-    return mkdir(path, 0700) == 0;
-#endif
-}
-
-static int dir_remove(const char *path) {
-#if defined(_WIN32)
-    return _rmdir(path) == 0;
-#else
-    return rmdir(path) == 0;
-#endif
-}
-
-static int file_delete(const char *path) {
-#if defined(_WIN32)
-    return DeleteFileA(path) != 0;
-#else
-    return unlink(path) == 0;
-#endif
-}
+static int path_exists(const char *path) { return yamd_path_exists(path); }
+static int path_is_dir(const char *path) { return yamd_path_is_dir(path); }
+static int dir_create(const char *path) { return yamd_path_mkdir(path) == 0; }
+static int dir_remove(const char *path) { return yamd_path_rmdir(path) == 0; }
+static int file_delete(const char *path) { return yamd_path_remove(path) == 0; }
 
 static int mkdir_p(const char *dir) {
     char buf[1200];
@@ -196,27 +160,27 @@ static int name_cmp(const void *a, const void *b) {
 /* Lists a folder's child names (without "." and ".."). */
 static int list_names(const char *dir, fsop_names *out, char *err, size_t cap) {
 #if defined(_WIN32)
-    char pattern[1200];
-    WIN32_FIND_DATAA fd;
-    HANDLE h;
+    char pattern[1200], name[1024];
+    void *h;
+    int is_dir = 0;
     if (!join_path(dir, "*", pattern, sizeof pattern)) {
         set_err(err, cap, "the path is too long");
         return 0;
     }
-    h = FindFirstFileA(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) {
+    h = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
+    if (!h) {
         set_err(err, cap, "cannot read the folder");
         return 0;
     }
     do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
-        if (!names_add(out, fd.cFileName)) {
-            FindClose(h);
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        if (!names_add(out, name)) {
+            yamd_path_find_close(h);
             set_err(err, cap, "too many entries in the folder");
             return 0;
         }
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    } while (yamd_path_find_next(h, name, sizeof name, &is_dir));
+    yamd_path_find_close(h);
 #else
     DIR *d = opendir(dir);
     struct dirent *de;
@@ -240,7 +204,7 @@ static int list_names(const char *dir, fsop_names *out, char *err, size_t cap) {
 }
 
 static int copy_file_contents(const char *src, const char *dst, char *err, size_t cap) {
-    FILE *in = fopen(src, "rb");
+    FILE *in = yamd_path_fopen(src, "rb");
     FILE *out;
     char buf[16384];
     size_t got;
@@ -248,7 +212,7 @@ static int copy_file_contents(const char *src, const char *dst, char *err, size_
         set_err(err, cap, "cannot read the file to copy");
         return 0;
     }
-    out = fopen(dst, "wb");
+    out = yamd_path_fopen(dst, "wb");
     if (!out) {
         fclose(in);
         set_err(err, cap, "cannot create the copy");
@@ -378,17 +342,10 @@ int yamd_fileop_move(const char *from, const char *to, char *err, size_t err_cap
         set_err(err, err_cap, "an entry with that name already exists");
         return 0;
     }
-#if defined(_WIN32)
-    if (!MoveFileA(from, to)) {
+    if (yamd_path_move(from, to) != 0) {
         set_err(err, err_cap, "cannot move the entry");
         return 0;
     }
-#else
-    if (rename(from, to) != 0) {
-        set_err(err, err_cap, "cannot move the entry");
-        return 0;
-    }
-#endif
     return 1;
 }
 
@@ -409,27 +366,11 @@ int yamd_fileop_new_file(const char *dir, const char *name, char *out, size_t ou
         set_err(err, err_cap, "an entry with that name already exists");
         return 0;
     }
-#if defined(_WIN32)
-    {
-        HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-                               NULL);
-        if (h == INVALID_HANDLE_VALUE) {
-            set_err(err, err_cap, "cannot create the file");
-            return 0;
-        }
-        CloseHandle(h);
+    if (yamd_path_create_new(path) != 0) {
+        set_err(err, err_cap, errno == EEXIST ? "an entry with that name already exists"
+                                              : "cannot create the file");
+        return 0;
     }
-#else
-    {
-        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
-        if (fd < 0) {
-            set_err(err, err_cap, errno == EEXIST ? "an entry with that name already exists"
-                                                  : "cannot create the file");
-            return 0;
-        }
-        close(fd);
-    }
-#endif
     if (out && out_cap) snprintf(out, out_cap, "%s", path);
     return 1;
 }

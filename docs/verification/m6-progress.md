@@ -2207,3 +2207,40 @@
 - 对话框宽度固定 720pt；窗口窄于约 752pt 时面板按 `vw-32` 收缩，标签条可能横向滚动或截断（CUI 标签条自身处理），页面主体仍随高度滚动。
 - `always_bar` 只保证溢出时竖滚动条常显，不改变 CUI 滚动条的颜色/宽度/淡入动画；滚动条槽固定预留 10pt 右内边距，页面字段宽度比旧版窄 10pt。
 - Export 与 Shortcuts 页改为整页滚动后，不再有独立的内嵌列表滚动条；Shortcuts 的 54 行与说明一起滚到底部，Export 的九个菜单行与字段统一滚动。超窄窗口（高度 < 约 278pt）下主体最小高度 60pt 会让页脚重新接近/超出面板，属极端窗口限制。
+
+## 第一百三十九轮：中文路径读写、视图文字清晰度与光标闪烁（TC-FILE-031 / TC-VIEW-007 / TC-LAY-016 / TC-REN-006 / TC-WYS-037）
+
+### 问题与根因
+
+- **中文文件存在却报“文件不存在”**：程序全部路径是 UTF-8，但 Windows 的 C 运行时 `fopen`、`_mkdir`、`remove`、`rename` 与窄版 Win32 API（`GetFileAttributesA`、`FindFirstFileA`、`MoveFileExA`、`CreateFileA`、`DeleteFileA`）按系统 ANSI 代码页解释窄字符串；中文路径到达这些调用时变成错误字节序列，`fopen` 失败被统一报告成 `file not found`。同时 `main(int,char**)` 收到的命令行参数是 ANSI，中文路径在启动参数阶段就已不是 UTF-8。
+- **视图模式文字仍发虚**：三层原因叠加。① `yamd_ui_create_for_ctx` / `yamd_ui_create_in_app` 把适配器的 `scale` 固定为 **1.0**，而真实 CUI 上下文的 DPI 缩放是 2.0（本机 200%）：文档画布按 1080×720 逻辑像素绘制后被 CUI 线性放大到 2160×1440，整页二次采样发虚；旧测试都用 `yamd_ui_create(..., scale)` 显式传缩放，没有覆盖真实窗口路径。② `lay_make_line` 生成的行内 run `size` 留为 0，渲染器回退用 `run->h`（字体 ascent+descent）；微软雅黑为 1.32em，导致字形按 21.12pt 绘制而布局按 16pt 计宽，字重变大并互相重叠。③ 视图字体此前因 sfnt 读取器不支持 `.ttc` 只能用 SimHei，而源码模式/CUI 用 Microsoft YaHei；且自研画布栅格没有 CUI 文字图集的 0.82 gamma，抗锯齿边缘灰度偏浅、偏软。
+- **光标不闪动**：渲染视图 `paint_caret` 与源码视图 `yamd_editor_paint` 只要在视口内就始终画光标，没有时间相位。
+
+### 实现
+
+| 位置 | 内容 |
+|---|---|
+| `src/support/path.h/.c`（新增，接入 `yamd_core`） | UTF-8 路径文件层：Windows 端 `path_wide`（`MultiByteToWideChar` UTF-8→UTF-16，失败回退 ACP）驱动 `_wfopen`、`_wremove`、`_wmkdir`、`_wrmdir`、`GetFileAttributesW`、`GetFileAttributesExW`、`MoveFileExW`（替换/不替换两个语义）、`CreateFileW(CREATE_NEW)`、`FindFirstFileW/FindNextFileW`（返回 UTF-8 名、目录/隐藏位、大小与 mtime/ctime 秒）；POSIX 直接转发标准调用，错误码保持 `errno`（ENOENT/EACCES/EEXIST/ENOSPC）。 |
+| `src/main.c` | Windows 入口用 `CommandLineToArgvW(GetCommandLineW())` 取 UTF-16 参数并逐项 `WideCharToMultiByte(CP_UTF8)`，再交给原 `yamd_main`；失败时回退窄参数。非 Windows 直接转发。 |
+| 全仓库路径调用（`service/file.c`、`fileops.c`、`image.c`、`image_manage.c`、`export_external.c`、`recovery.c`、`session.c`、`settings.c`、`keymap.c`、`search.c`、`theme.c`、`core/font_file.c`、`core/syntax.c`、`shell/doc_view.c`、`shell/ui_cui.c`、`support/log.c`） | `fopen`/`remove`/`rename`/`_mkdir`/`_rmdir` 统一走 `yamd_path_*`；`service/file.c` 的读/写临时/原子替换/stat（错误码映射）/只读位，`fileops.c` 的存在/目录/创建/删除/移动/独占新建/目录列表，`image_manage.c` `im_path_exists`，`doc_view.c` 主题文件 stamp，`syntax.c` 语法目录、`recovery.c` 快照目录扫描、`workspace.c` 文件树（名称/隐藏/大小/时间）均改用宽 API 或 helper；`fileops` 的 move 使用 `yamd_path_move`（不覆盖），其余原子替换使用 `yamd_path_replace`。 |
+| `src/shell/ui_cui.c` | 新增 `ui_set_viewport_fields`：从 `cui_viewport_size` / `cui_dpi_scale` 取上下文真实视口与 DPI；`yamd_ui_create_for_ctx` 与 `yamd_ui_create_in_app` 均使用它。`yamd_ui_scale` 每次向 `ui->ctx` 查询 `cui_dpi_scale`，窗口跨显示器 DPI 变化即时跟随。 |
+| `src/core/layout.c` | `lay_make_line` 的行内 run 设置 `run->size = options->font_size`，渲染器不再用 ascent+descent 当字号。 |
+| `src/core/font_file.c/.h` | 新增 `ttcf` 集合读取：校验版本/字体数/目录边界，取第一个 face 的偏移，将其表目录重建为独立 sfnt（表数据按偏移复制、目录 offset 重写为相对新文件起点、4 字节对齐补零）；坏头部/越界目录/截断表分别报告 `NOT_SFNT`/`TOO_SHORT`/`TABLE_TRUNCATED`，不越界读取。`yamd_face_bytes` 因此始终是合法单面 sfnt（PDF `FontFile2` 也可直接嵌入）。 |
+| `src/shell/app.c` | 视图字体候选改为 `msyh.ttc`、`msyh.ttf`、`simhei.ttf`、`simkai.ttf`、`arial.ttf`：视图与源码/UI 使用同一套微软雅黑，SimHei 退为回退。 |
+| `src/core/raster.c`、`src/core/canvas.c` | 垂直子采样 `RASTER_SUB` 4→16（1/256 覆盖率台阶，横向覆盖率本为精确积分）；`yamd_canvas_glyph` 与 `yamd_canvas_glyph_sheared` 查 256 项 0.82 gamma 查找表后再合成（0/255 保持精确），与 CUI 文字图集曲线一致。 |
+| `src/shell/shell.h/.c` | 光标闪烁状态（相位起点、亮/灭、模式、文档指针、caret/anchor/len/scroll）与 `shell_caret_blink_step`：任一状态变化或左/右/中键点击把相位重置为可见；静止时按 CUI 时间每 0.53s 切换亮/灭，并 `cui_request_wakeup` 预约下一边界（不持续重绘）。`paint_caret` 在灭相位不画覆盖层；源码视图绘制前把 `editor.caret_visible` 同步为相位。 |
+| `tests/` | 新增 **TC-FILE-031（45）**：中文目录/文件名文件的创建、存在/目录/stat、目录扫描、开源文件、改写并原子保存、重新打开、独占新建 EEXIST、移动/删除、应用启动打开、另存为中文路径、再保存与缺失中文路径。新增 **TC-LAY-016（39）**：合成单面 TTF 包装成 TTC 后加载，family/upem/glyph/光栅像素与单面逐项一致、内部字节为独立 sfnt、4 类坏 TTC 与截断表错误码、行内 run 的 `size == font_size`。新增 **TC-REN-006（9）**：128 覆盖率按 0.82 得 145（非线性 128）、0/255 精确、斜切路径同曲线。新增 **TC-VIEW-007（7）**：`yamd_ui_create_for_ctx` 读取上下文 DPI=2.0，`cui_set_viewport` 改为 1.25/1.5/2.0 后 `yamd_ui_scale` 实时跟随。新增 **TC-WYS-037（20）**：视图/源码两模式下静止 33 帧转灭、再 33 帧转亮，活动重置并持续下一帧仍亮，`cui_next_wakeup` 落在半个周期，源码 `caret_visible` 同步。 |
+| `tools/mutate/mutate117.py`（新增） | **24 条变异全部捕获（24/24）**：路径 helper 的 fopen/mkdir/replace/move/exists/stat/create_new/remove/文件名编码 9；UI scale 读缓存的 scale / 固定 1.0 2；run size 归零 1；TTC 检测/目录基址/表偏移未重定位/截断状态 4；gamma 普通/斜切路径 2；光标半周期、相位反转、重置未重启周期、视图仍画、源码仍画、未调度 wakeup 6。首轮斜切 gamma 变异绿因测试用 shear=0 走了普通分支，改为 shear=0.21 后捕获；`path_exists` 变异模式少了 `static` 修正后捕获。 |
+
+### 验证
+
+- 真窗口 200% DPI 截图核对：`yamd.exe --new-window` 打开中文段落文档，标题/正文/粗体/斜体文字清晰、加粗与斜体间距不再重叠、视图文字与源码模式笔画粗细接近；打开 `D:/projects/YaMD/out/中文目录/测试文件 名字.md` 标题栏与正文正确显示（命令行中文路径）；`Preferences` 相关布局由前轮测试覆盖。
+- 全量：MSVC `yamd_tests` **341 例 / 27819 断言** 0 失败；Clang `--target yamd_tests` **341 例 / 27819 断言** 0 失败；ASan `--target yamd_tests` **341 例 / 27819 断言** 0 失败，无消毒器报告。
+- `TC-IO-014` 导出耗时门禁（未关闭计时）通过；`tools/mutate/mutate117.py` **24/24 捕获**。
+
+### 已知限制
+
+- 路径修复只在 Windows 走 UTF-16 转换；POSIX 路径本来就是字节串，转发标准调用。`path_wide` 对非合法 UTF-8 回退 ANSI 代码页，混合编码路径（如 UTF-8 正文 + ANSI 环境变量）未做跨编码拼接归一。
+- TTC 仅取首个 face，不提供按 family/索引挑选；提取时复制整套表数据，峰值内存约为原文件两倍加表数据（加载瞬间，测试字体很小）；CFF（`OTTO`）轮廓仍不支持绘制（沿用既有状态）。
+- 视图文字仍使用自研无 hinting 栅格器 + 0.82 gamma；`RASTER_SUB=16` 只改善纵向抗锯齿精度，非 ClearType 子像素渲染；微软雅黑 TTC 让视图与源码用同一字体，但垂直 hinting/像素对齐细节与 stbtt 不完全相同。
+- 光标闪烁只在 shell 帧构建时按状态/点击重置：按键但既不移动光标也不改文档（如按下修饰键、无选区 Ctrl+C）不会重置；失焦窗口仍按周期调度 wakeup；闪烁周期固定 0.53s，未提供偏好项，也无淡入淡出插值（硬亮灭）。

@@ -1,4 +1,5 @@
 #include "core/syntax.h"
+#include "support/path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -829,7 +830,7 @@ const yamd_syntax_definition *yamd_syntax_load_file(const char *path) {
     const yamd_syntax_definition *def;
 
     if (!path) return NULL;
-    f = fopen(path, "rb");
+    f = yamd_path_fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
@@ -864,22 +865,22 @@ static int syn_cmp_names(const void *a, const void *b) {
 int yamd_syntax_load_dir(const char *dir) {
     int loaded = 0;
 #if defined(_WIN32)
-    char pattern[1200];
-    HANDLE find;
-    WIN32_FIND_DATAA data;
+    char pattern[1200], name[1024];
+    void *find;
+    int is_dir = 0;
     char **names = NULL;
     int count = 0, cap = 0, i;
 
     if (!dir || !dir[0]) return 0;
     snprintf(pattern, sizeof pattern, "%s\\*.lang", dir);
-    find = FindFirstFileA(pattern, &data);
-    if (find == INVALID_HANDLE_VALUE) return 0;
+    find = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
+    if (!find) return 0;
     do {
-        size_t n = strlen(data.cFileName);
+        size_t n = strlen(name);
         char *copy;
-        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        if (n < 5 || !syn_ci_equal(data.cFileName + n - 5, 5, ".lang", 5)) continue;
-        copy = syn_strdup(data.cFileName);
+        if (is_dir) continue;
+        if (n < 5 || !syn_ci_equal(name + n - 5, 5, ".lang", 5)) continue;
+        copy = syn_strdup(name);
         if (!copy) continue;
         if (count == cap) {
             int nc = cap ? cap * 2 : 16;
@@ -892,8 +893,8 @@ int yamd_syntax_load_dir(const char *dir) {
             cap = nc;
         }
         names[count++] = copy;
-    } while (FindNextFileA(find, &data));
-    FindClose(find);
+    } while (yamd_path_find_next(find, name, sizeof name, &is_dir));
+    yamd_path_find_close(find);
     if (count > 1) qsort(names, (size_t)count, sizeof *names, syn_cmp_names);
     for (i = 0; i < count; i++) {
         char path[1400];
