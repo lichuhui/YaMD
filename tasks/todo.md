@@ -3534,3 +3534,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 新增 TC-SHELL-026（29 断言）：无头检查标题栏 0,0,900×40、File/Help 菜单在其中且不填满高度、标签条在标题栏下方；真窗口检查三枚窗口按钮顺序与贴右、`WM_NCHITTEST` 空白为 `HTCAPTION`、最大化按钮 `HTMAXBUTTON`、File 菜单 `HTCLIENT`。全量 346 例 / 28243 断言全过。
 - [x] 5. 变异 `tools/mutate/mutate122.py` 3/3 捕获（不包标题栏、标题栏与菜单分离、夹具保留系统标题栏）。
 - [x] 6. 更新 docs/03 窗口结构、记忆并提交。
+
+## 第一百四十七轮：构建 v0.1.0 Windows 安装包并发布 GitHub Release
+
+- [x] 1. 新增 `build-release`（Ninja, Release, 关闭测试/基准）：`yamd.exe` 4,922,368 字节（SHA256 65d442543f6fedd736556e6a02120ed61ccfd3543930597eb0c2597924bbed13），PE 依赖仅系统 DLL + `VCRUNTIME140.dll`。
+- [x] 2. 新增 `tools/release/yamd.nsi`（NSIS 3.11，每用户安装 `%LOCALAPPDATA%\Programs\YaMD`、可选桌面快捷方式、开始菜单快捷方式、卸载器、HKCU 卸载项与 EstimatedSize；不注册文件关联），staging 附 `README.md`、`THIRD_PARTY.md` 与 x64 `vcruntime140.dll`。
+- [x] 3. 产物：`out/release/YaMD-0.1.0-win64-setup.exe`（2,005,966 字节，SHA256 5aba234e11cfb656c96a17e09607a818bed5890e62d66eeec9bc4deacc563c85）、`out/release/YaMD-0.1.0-win64-portable.zip`（2,389,469 字节，SHA256 62d472a1c0d4793c8af92ea642ea2e1c295f115eb5998f759730b03fe0b4ca8e）。
+- [x] 4. 安装/卸载验证：静默安装后文件齐全、已安装程序 `--version` 输出 `YaMD 0.1.0 (CUI 1.5.0)`；静默卸载后安装目录与开始菜单目录均清理。
+- [x] 5. 提交打包脚本、打 tag `v0.1.0` 推送，GitHub API 创建 prerelease 并上传两个资产。
