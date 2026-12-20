@@ -882,7 +882,17 @@ static void case_pref_dialog_pages(void) {
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(app.shell.preferences_page, YAMD_PREF_PAGE_GENERAL);
     YAMD_CHECK(app.shell.preferences_restore_session);
-    YAMD_CHECK(pref_rect(ui, "tabs").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "preferences-nav").w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "General", 0x4A570005u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Appearance", 0x4A570005u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Shortcuts", 0x4A570005u).w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Restore previous session", 0x5D17C002u).w > 0.0f);
+    /* The left navigation column switches pages on click. */
+    pref_click_xor(&app, ui, "Appearance", 0x4A570005u);
+    YAMD_CHECK_INT(app.shell.preferences_page, YAMD_PREF_PAGE_APPEARANCE);
+    YAMD_CHECK(pref_rect(ui, "font-size").w > 0.0f);
+    pref_click_xor(&app, ui, "General", 0x4A570005u);
+    YAMD_CHECK_INT(app.shell.preferences_page, YAMD_PREF_PAGE_GENERAL);
     YAMD_CHECK(pref_rect_xor(ui, "Restore previous session", 0x5D17C002u).w > 0.0f);
 
     pref_page(&app, ui, YAMD_PREF_PAGE_APPEARANCE);
@@ -2760,8 +2770,8 @@ static void pref_wheel_scroll(yamd_app *app, yamd_ui *ui, cui_rect body, float d
 
 /* TC-PREF-004: Preferences scrollable body (FR-PREF-001/010, docs/03 §3.8):
  * the dialog never grows past the window nor pushes its footer out of the
- * panel; every page shares one fixed body height so switching tabs does not
- * resize or jump the dialog; page content taller than the body scrolls in a
+ * panel; every page shares one fixed body height so switching pages does not
+ * resize or jump the dialog; the left navigation column sits beside the body; page content taller than the body scrolls in a
  * body viewport with a scrollbar that stays visible while content overflows,
  * short pages show no scrollbar, the Image page's bottom field and the
  * Export page's last menu row are reached by wheel scrolling and stay
@@ -2769,7 +2779,7 @@ static void pref_wheel_scroll(yamd_app *app, yamd_ui *ui, cui_rect body, float d
 static void case_pref_scroll_body(void) {
     yamd_ui *ui = yamd_ui_create(800, 520, 1.0f);
     yamd_app app;
-    cui_rect panel, tabs, body, content, close_r, save_r, r;
+    cui_rect panel, nav, body, content, close_r, save_r, r;
     cui_rect gen_panel, gen_body;
     unsigned char *fb;
     unsigned int bg;
@@ -2788,22 +2798,26 @@ static void case_pref_scroll_body(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     pref_frame_n(&app, ui, 6);
 
-    /* 1. General: fixed body height (no compact-to-content shrink), fits
-     * the window budget, content fits without a scrollbar. */
+    /* 1. General: left navigation column beside the body, fixed body height
+     * (no compact-to-content shrink), fits the window budget, content fits
+     * without a scrollbar. */
     panel = pref_panel_rect(ui);
-    tabs = pref_rect(ui, "tabs");
+    nav = pref_rect(ui, "preferences-nav");
     body = pref_rect(ui, "preferences-body");
     content = pref_rect(ui, "preferences-body-content");
     close_r = pref_rect(ui, "Close");
     save_r = pref_rect(ui, "Save");
     gen_panel = panel;
     gen_body = body;
-    max_body_h = (int)(520.0f - 48.0f - 164.0f - tabs.h);
-    YAMD_CHECK(panel.w > 700.0f && panel.w <= 720.5f);
+    max_body_h = (int)(520.0f - 48.0f - 148.0f);
+    YAMD_CHECK(panel.w > 730.0f && panel.w <= 768.5f); /* clamped to the viewport */
     YAMD_CHECK(panel.x >= 0.0f && panel.y >= 0.0f && panel.x + panel.w <= 800.5f &&
                panel.y + panel.h <= 496.5f);
-    YAMD_CHECK(tabs.w > 0.0f && tabs.x >= panel.x + 23.5f &&
-               tabs.x + tabs.w <= panel.x + panel.w - 23.5f);
+    YAMD_CHECK(nav.w > 100.0f && nav.w < 200.0f);
+    YAMD_CHECK(nav.x >= panel.x + 23.5f && nav.x + nav.w <= panel.x + panel.w - 23.5f);
+    YAMD_CHECK(body.x >= nav.x + nav.w + 20.0f);
+    YAMD_CHECK(body.x + body.w <= panel.x + panel.w - 23.5f);
+    YAMD_CHECK(body.y >= nav.y - 0.5f && body.y <= nav.y + 0.5f);
     YAMD_CHECK(body.w > 0.0f && body.h > 40.0f);
     YAMD_CHECK(body.h <= (float)max_body_h + 1.0f); /* capped to the window budget */
     YAMD_CHECK(body.h > (float)max_body_h - 1.5f);  /* fixed, not shrunk to content */
@@ -2823,13 +2837,12 @@ static void case_pref_scroll_body(void) {
     pref_page(&app, ui, YAMD_PREF_PAGE_IMAGE);
     pref_frame_n(&app, ui, 6);
     panel = pref_panel_rect(ui);
-    tabs = pref_rect(ui, "tabs");
     body = pref_rect(ui, "preferences-body");
     content = pref_rect(ui, "preferences-body-content");
     close_r = pref_rect(ui, "Close");
     save_r = pref_rect(ui, "Save");
-    max_body_h = (int)(520.0f - 48.0f - 164.0f - tabs.h);
-    /* Switching tabs must not resize or move the dialog: same panel and
+    max_body_h = (int)(520.0f - 48.0f - 148.0f);
+    /* Switching pages must not resize or move the dialog: same panel and
      * body height as the General page. */
     YAMD_CHECK(panel.y > gen_panel.y - 0.5f && panel.y < gen_panel.y + 0.5f);
     YAMD_CHECK(panel.h > gen_panel.h - 0.5f && panel.h < gen_panel.h + 0.5f);
@@ -2878,7 +2891,6 @@ static void case_pref_scroll_body(void) {
     pref_page(&app, ui, YAMD_PREF_PAGE_EXPORT);
     pref_frame_n(&app, ui, 6);
     panel = pref_panel_rect(ui);
-    tabs = pref_rect(ui, "tabs");
     body = pref_rect(ui, "preferences-body");
     content = pref_rect(ui, "preferences-body-content");
     close_r = pref_rect(ui, "Close");
@@ -3386,7 +3398,7 @@ static const yamd_test_case k_cases[] = {
       case_pref_app_startup },
     { "TC-PREF-003", "偏好设置八个分区：控件存在、Close/Esc 丢弃、Save 校验持久化并实时生效、深色菜单切换写配置、状态栏显隐", 4,
       case_pref_dialog_pages },
-    { "TC-PREF-004", "偏好设置滚动与适配：对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
+    { "TC-PREF-004", "偏好设置滚动与适配：左右栏结构（左侧导航列、右侧正文）、对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
       case_pref_scroll_body },
     { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包与未配置时按系统语言回退/自动选择（含语言包）", 4,
       case_pref_language_ui },

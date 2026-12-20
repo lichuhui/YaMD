@@ -3519,3 +3519,9 @@ sanitizer + 两个 bench 任务）：
 - [x] 1. `build_preferences_dialog` 去掉按上一帧内容高度收紧 `body_h` 的测量逻辑，所有页共用固定正文高度（`min(440, max_body)`），对话框尺寸不再随当前标签页变化。
 - [x] 2. 删除 `shell.h`/`app.c` 中 `preferences_body_need`/`preferences_body_ready` 状态，保留切页重置滚动到顶部。
 - [x] 3. TC-PREF-004 改为断言 General/Image/Export 三页 panel 与 body 位置、高度一致且 General 无滚动条；全量 345 例 / 28200 断言（仅既有 TC-LAY-014 计时环境抖动超 1–9ms）。
+
+## 第一百四十五轮：偏好设置改为左右栏结构（TC-PREF-003 / TC-PREF-004）
+
+- [x] 1. `build_preferences_dialog` 去掉顶部 `cui_tabs`，改为 `preferences-layout` 横排：左侧 `preferences-nav`（156pt `cui_nav_item_ex` 导航列，共享选中高亮组 `preferences-pages`，点击即切页）与右侧 24pt 间距后的常显滚动正文 `preferences-body`；对话框宽 860pt，正文高度公式去掉标签栏（固定 440pt，上限 `vh - 48 - 148`）。
+- [x] 2. 测试：TC-PREF-003 改为校验导航列与导航项并实际点击 Appearance/General 切页；TC-PREF-004 校验导航在左、正文在右且顶部对齐、面板宽 768pt（800 视口钳制）、三页 panel/body 尺寸一致；suite_imgm6 导航项存在断言。PREF 5 例 / 594 断言通过。
+- [x] 3. 全量 345 例 / 28214 断言：功能断言全过，仅既有计时用例 TC-LAY-014（D-L 首屏 ~308ms > 300ms）与 TC-IO-014（单独复跑通过）受环境影响。

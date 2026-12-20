@@ -3443,9 +3443,10 @@ static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
               "Save applies the bindings and writes keybindings.jsonc."));
 }
 
-/* Preferences dialog (File > Preferences..., Ctrl+,): the eight sections of
- * FR-PREF-001. The working fields are copied from yamd_settings when opened,
- * so Close/Esc discards edits; Save hands them to the app, which validates and
+/* Preferences dialog (File > Preferences..., Ctrl+,): the nine sections of
+ * FR-PREF-001 in a left navigation column beside the scrolling page body.
+ * The working fields are copied from yamd_settings when opened, so
+ * Close/Esc discards edits; Save hands them to the app, which validates and
  * persists them in config.jsonc and applies them to the live window. */
 static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     const char *pages[YAMD_PREF_PAGE_COUNT] = {
@@ -3455,7 +3456,6 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
-    cui_tabs_opts to;
     cui_button_opts cb;
     int page, doc_scope, ro;
 
@@ -3466,9 +3466,8 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
         return;
     }
     memset(&opts, 0, sizeof opts);
-    /* Wide enough for the nine page tabs on one row without overflowing the
-     * panel's inner width (the strip measured ~654pt). */
-    opts.width = 720;
+    /* Sidebar (156pt) + gap (24pt) + a body as wide as the old tabbed panel. */
+    opts.width = 860;
     opts.no_close_button = true;
     if (!cui_dialog_begin(ctx, YAMD_T("Preferences"), &shell->preferences_open, &opts)) return;
     if (!shell->preferences_open) {
@@ -3497,31 +3496,55 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     cui_push_id(ctx, "preferences");
     page = shell->preferences_page;
     if (page < 0 || page >= YAMD_PREF_PAGE_COUNT) page = 0;
-    memset(&to, 0, sizeof to);
     {
-        cui_rect tabs_r = cui_get_rect(ctx, cui_make_id(ctx, "tabs"));
-        double tabs_h = tabs_r.h > 0.0f ? (double)tabs_r.h : 36.0;
         double vh = (double)cui_viewport_size(ctx).y;
         double max_body, body_h;
         cui_scroll_opts so;
-        cui_box body;
+        cui_box layout, nav, body;
 
-        if (cui_tabs_ex(ctx, "tabs", pages, YAMD_PREF_PAGE_COUNT, &page, &to))
-            shell->preferences_page = page;
         /* One body height for every page, independent of the active page's
-         * content: switching tabs must not resize the dialog and make it
+         * content: switching pages must not resize the dialog and make it
          * jump. The dialog panel never grows past the viewport (its maximum
          * height is the window height less 48pt), so the preferred body is
-         * capped to that budget and the header, tabs and footer stay inside
-         * the panel; any page taller than the body scrolls inside it. */
-        max_body = vh - 48.0 - (164.0 + tabs_h);
+         * capped to that budget and the header, sidebar and footer stay
+         * inside the panel; any page taller than the body scrolls inside the
+         * right column. 48 panel padding + 24 header + 32 two gaps + 44
+         * footer = 148. */
+        max_body = vh - 48.0 - 148.0;
         if (max_body < 60.0) max_body = 60.0;
         body_h = max_body < 440.0 ? max_body : 440.0;
+
+        memset(&layout, 0, sizeof layout);
+        layout.id = "preferences-layout";
+        layout.dir = CUI_ROW;
+        layout.width = CUI_FILL;
+        layout.gap = 24.0f;
+        layout.align = CUI_ALIGN_START;
+        cui_box_begin(ctx, &layout);
+        memset(&nav, 0, sizeof nav);
+        nav.id = "preferences-nav";
+        nav.dir = CUI_COLUMN;
+        nav.width = CUI_PX(156.0f);
+        nav.gap = 2.0f;
+        cui_box_begin(ctx, &nav);
+        {
+            int i;
+            for (i = 0; i < YAMD_PREF_PAGE_COUNT; i++) {
+                cui_nav_opts no;
+                memset(&no, 0, sizeof no);
+                no.selected = i == page;
+                no.group = "preferences-pages";
+                if (cui_nav_item_ex(ctx, pages[i], &no)) {
+                    page = i;
+                    shell->preferences_page = i;
+                }
+            }
+        }
+        cui_box_end(ctx);
         if (shell->preferences_body_page != page) {
             shell->preferences_body_page = page;
             cui_scroll_to(ctx, "preferences-body", 0.0f);
         }
-
         memset(&so, 0, sizeof so);
         so.id = "preferences-body";
         so.width = CUI_FILL;
@@ -3550,6 +3573,7 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
         }
         cui_box_end(ctx);
         cui_scroll_end(ctx);
+        cui_box_end(ctx);
     }
 
     cui_dialog_footer_begin(ctx);

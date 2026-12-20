@@ -3017,7 +3017,8 @@ static void case_img_preferences_page(void) {
     YAMD_CHECK_INT(app.shell.preferences_dot_prefix, 1);
     YAMD_CHECK_INT(app.shell.preferences_upload_preset, YAMD_UPLOAD_PRESET_PICGO);
     YAMD_CHECK_STR(app.shell.preferences_upload_command, "old --upload");
-    YAMD_CHECK(imgm6_pref_rect(ui, "tabs").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect(ui, "preferences-nav").w > 0.0f);
+    YAMD_CHECK(imgm6_pref_rect_xor(ui, "Image", 0x4A570005u).w > 0.0f);
     YAMD_CHECK(imgm6_pref_rect_xor(ui, "Remote images", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(imgm6_pref_rect(ui, "insert-rule").w > 0.0f);
     YAMD_CHECK(imgm6_pref_rect(ui, "image-folder").w > 0.0f);
