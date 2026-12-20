@@ -146,6 +146,7 @@ add_library(yamd_core STATIC
     src/support/path.c
     src/support/trace.c
     src/service/file.c
+    src/service/i18n.c
     src/service/workspace.c
     src/service/search.c
     src/service/task.c

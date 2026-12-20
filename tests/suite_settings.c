@@ -4,15 +4,31 @@
 
 #include "core/edit_rules.h"
 #include "core/md.h"
+#include "service/i18n.h"
 #include "service/image.h"
 #include "service/keymap.h"
 #include "service/session.h"
 #include "service/settings.h"
 #include "shell/app.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  include <direct.h>
+#else
+#  include <sys/stat.h>
+#endif
+
+static int settings_mkdir(const char *path) {
+#if defined(_WIN32)
+    return _mkdir(path) == 0 || errno == EEXIST;
+#else
+    return mkdir(path, 0777) == 0 || errno == EEXIST;
+#endif
+}
 
 static int settings_write_text(const char *path, const char *text) {
     FILE *f = fopen(path, "wb");
@@ -2886,6 +2902,300 @@ static void case_pref_scroll_body(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-I18N-001: interface language registry, built-in Simplified Chinese table,
+ * fallback to English for missing strings, language packs under
+ * <config dir>/lang/<id>.json (BOM, unicode escapes, unknown fields, invalid
+ * entries and duplicate ids skipped) and ui_language config read/write. */
+static void case_i18n_language_packs(void) {
+    char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300];
+    char clean[YAMD_UI_LANGUAGE_MAX], raw[64];
+    yamd_settings s;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(lang, sizeof lang, "%s/lang", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(cfg2, sizeof cfg2, "%s/saved.jsonc", dir);
+    YAMD_CHECK(settings_mkdir(lang));
+
+    yamd_i18n_init();
+    YAMD_CHECK_INT(yamd_i18n_language_count(), 2);
+    YAMD_CHECK_STR(yamd_i18n_language_id(0), "en");
+    YAMD_CHECK_STR(yamd_i18n_language_name(0), "English");
+    YAMD_CHECK_STR(yamd_i18n_language_id(1), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_language_name(1), "简体中文");
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+    YAMD_CHECK(yamd_i18n_language_id(-1) == NULL);
+    YAMD_CHECK(yamd_i18n_language_name(2) == NULL);
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "File");
+    YAMD_CHECK_INT(yamd_i18n_find_language("zh-CN"), 1);
+    YAMD_CHECK_INT(yamd_i18n_find_language("fr"), -1);
+    YAMD_CHECK_INT(yamd_i18n_find_language(NULL), -1);
+    YAMD_CHECK_INT(yamd_i18n_has_language("zh-CN"), 1);
+    YAMD_CHECK_INT(yamd_i18n_has_language("fr"), 0);
+    YAMD_CHECK_INT(yamd_i18n_set_language("fr"), 0);
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "文件");
+    YAMD_CHECK_STR(yamd_i18n_tr("Edit"), "编辑");
+    YAMD_CHECK_STR(yamd_i18n_tr("Preferences"), "偏好设置");
+    YAMD_CHECK_STR(yamd_i18n_tr("Save"), "保存");
+    YAMD_CHECK_STR(yamd_i18n_tr("Export PDF"), "导出 PDF");
+    YAMD_CHECK_STR(yamd_i18n_tr("Ln %d, Col %d"), "第 %d 行，第 %d 列");
+    YAMD_CHECK_STR(yamd_i18n_tr("Bold"), "粗体");
+    YAMD_CHECK_STR(yamd_i18n_tr("View"), "视图");
+    YAMD_CHECK_STR(yamd_i18n_tr("Help"), "帮助");
+    YAMD_CHECK_STR(yamd_i18n_tr("Search"), "搜索");
+    YAMD_CHECK_STR(yamd_i18n_tr("Not a translated key"), "Not a translated key");
+    YAMD_CHECK_STR(yamd_i18n_tr(""), "");
+    YAMD_CHECK_STR(yamd_i18n_tr(NULL), "");
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+
+    snprintf(path, sizeof path, "%s/10-de.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path,
+                       "{\"id\":\"de\",\"name\":\"Deutsch\",\"version\":2,\"strings\":{"
+                       "\"File\":\"Datei\",\"Preferences\":\"Einstellungen\","
+                       "\"Only Pack\":\"Nur Paket\",\"\\u4e2d\\u6587\":\"中文\"}}\n"),
+                   1);
+    snprintf(path, sizeof path, "%s/20-bom.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path,
+                       "\xEF\xBB\xBF{\"id\":\"bom\",\"name\":\"BOM Lang\","
+                       "\"strings\":{\"Save\":\"Save-BOM\"}}\n"),
+                   1);
+    snprintf(path, sizeof path, "%s/30-bad.json", lang);
+    YAMD_CHECK_INT(settings_write_text(path, "{\"id\":\"bad\",\"name\":\"Bad\",\"strings\":{"), 1);
+    snprintf(path, sizeof path, "%s/40-dup-en.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path, "{\"id\":\"en\",\"name\":\"Fake\",\"strings\":{\"File\":\"X\"}}"), 1);
+    snprintf(path, sizeof path, "%s/50-dup-de.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path, "{\"id\":\"de\",\"name\":\"Again\",\"strings\":{\"File\":\"Y\"}}"), 1);
+    snprintf(path, sizeof path, "%s/60-badid.json", lang);
+    YAMD_CHECK_INT(settings_write_text(
+                       path, "{\"id\":\"bad id\",\"name\":\"Bad Id\",\"strings\":{\"File\":\"Z\"}}"),
+                   1);
+    snprintf(path, sizeof path, "%s/70-noname.json", lang);
+    YAMD_CHECK_INT(settings_write_text(path, "{\"id\":\"noname\",\"strings\":{}}"), 1);
+
+    YAMD_CHECK_INT(yamd_i18n_load_packs(cfg), 2);
+    YAMD_CHECK_INT(yamd_i18n_language_count(), 4);
+    YAMD_CHECK_STR(yamd_i18n_language_id(2), "de");
+    YAMD_CHECK_STR(yamd_i18n_language_name(2), "Deutsch");
+    YAMD_CHECK_STR(yamd_i18n_language_id(3), "bom");
+    YAMD_CHECK_STR(yamd_i18n_language_name(3), "BOM Lang");
+    YAMD_CHECK_INT(yamd_i18n_find_language("de"), 2);
+    YAMD_CHECK_INT(yamd_i18n_find_language("bom"), 3);
+
+    YAMD_CHECK_INT(yamd_i18n_set_language("de"), 1);
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "Datei");
+    YAMD_CHECK_STR(yamd_i18n_tr("Only Pack"), "Nur Paket");
+    YAMD_CHECK_STR(yamd_i18n_tr("中文"), "中文");
+    YAMD_CHECK_STR(yamd_i18n_tr("Edit"), "Edit");
+    YAMD_CHECK_INT(yamd_i18n_set_language("bom"), 1);
+    YAMD_CHECK_STR(yamd_i18n_tr("Save"), "Save-BOM");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "File");
+
+    yamd_i18n_shutdown();
+    YAMD_CHECK_INT(yamd_i18n_language_count(), 2);
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "File");
+
+    yamd_settings_defaults(&s);
+    YAMD_CHECK_STR(s.ui_language, "en");
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language(" zh-CN ", clean, sizeof clean), 1);
+    YAMD_CHECK_STR(clean, "zh-CN");
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language("de_DE.1-x", clean, sizeof clean), 1);
+    YAMD_CHECK_STR(clean, "de_DE.1-x");
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language("", clean, sizeof clean), 0);
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language("   ", clean, sizeof clean), 0);
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language("zh CN", clean, sizeof clean), 0);
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language("zh/CN", clean, sizeof clean), 0);
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language(NULL, clean, sizeof clean), 0);
+    memset(raw, 'a', sizeof raw - 1);
+    raw[sizeof raw - 1] = '\0';
+    YAMD_CHECK_INT(yamd_settings_clean_ui_language(raw, clean, sizeof clean), 0);
+
+    YAMD_CHECK_INT(settings_write_text(cfg, "{ \"ui_language\": \" zh-CN \" }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.ui_language, "zh-CN");
+    YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
+    yamd_settings_defaults(&s);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg2), 1);
+    YAMD_CHECK_STR(s.ui_language, "zh-CN");
+    YAMD_CHECK_INT(settings_write_text(cfg2, "{ \"ui_language\": \"bad lang!\" }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg2), 1);
+    YAMD_CHECK_STR(s.ui_language, "en");
+    yamd_i18n_init();
+    yamd_test_temp_cleanup(dir);
+}
+
+static cui_rect pref_rect_titled(yamd_ui *ui, const char *title, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, title) ^ 0xD1A106u));
+    cui_push_id(ctx, "preferences");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* TC-PREF-005: Preferences General page language selection (FR-PREF-003):
+ * built-in Chinese and pack languages are listed, Save switches the live
+ * interface immediately and writes ui_language to config.jsonc, the choice
+ * persists across restart, an unknown id is rejected in Preferences, and an
+ * uninstalled saved id falls back to English at startup. */
+static void case_pref_language_ui(void) {
+    char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300];
+    yamd_app app, app2, app3;
+    yamd_ui *ui;
+    yamd_settings loaded;
+    int ok = 1;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(lang, sizeof lang, "%s/lang", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(cfg2, sizeof cfg2, "%s/unknown.jsonc", dir);
+    if (!settings_mkdir(lang)) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(path, sizeof path, "%s/de.json", lang);
+    if (!settings_write_text(
+            path,
+            "{\"id\":\"de\",\"name\":\"Deutsch\",\"strings\":{"
+            "\"File\":\"Datei\",\"Preferences\":\"Einstellungen\","
+            "\"Preferences saved\":\"Einstellungen gespeichert\","
+            "\"Restore previous session\":\"Vorherige Sitzung wiederherstellen\"}}\n")) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+
+    ui = yamd_ui_create(900, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    yamd_settings_defaults(&app.settings);
+    YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+    YAMD_CHECK_STR(app.settings.ui_language, "en");
+    YAMD_CHECK_STR(app.title, "Untitled - YaMD");
+
+    /* English UI: General lists en, zh-CN and the German pack; select the
+     * pack and Save. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.preferences_language, "en");
+    YAMD_CHECK(pref_rect(ui, "language").w > 0.0f);
+    YAMD_CHECK(pref_rect_xor(ui, "Restore previous session", 0x5D17C002u).w > 0.0f);
+    pref_click(&app, ui, "language");
+    pref_key(&app, ui, CUI_KEY_DOWN);
+    pref_key(&app, ui, CUI_KEY_DOWN);
+    pref_key(&app, ui, CUI_KEY_ENTER);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.preferences_language, "de");
+    pref_click(&app, ui, "Save");
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_STR(app.settings.ui_language, "de");
+    YAMD_CHECK_STR(yamd_i18n_language(), "de");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "Datei");
+    YAMD_CHECK_STR(yamd_i18n_tr("Edit"), "Edit");
+    YAMD_CHECK_STR(app.message, "Einstellungen gespeichert");
+    YAMD_CHECK_STR(app.title, "Untitled - YaMD");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.ui_language, "de");
+    yamd_app_free(&app);
+
+    /* Restart with the same config: the pack language is active again. */
+    yamd_app_init(&app2);
+    snprintf(app2.settings_path, sizeof app2.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app2, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "de");
+    YAMD_CHECK_STR(app2.settings.ui_language, "de");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "Datei");
+    YAMD_CHECK_STR(app2.title, "Untitled - YaMD");
+    YAMD_CHECK_INT(yamd_app_command(&app2, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app2, ui, 2);
+    YAMD_CHECK_STR(app2.shell.preferences_language, "de");
+
+    /* Switch to the built-in Chinese through the apply path: all UI text
+     * switches in the same save, including the saved message and title. */
+    snprintf(app2.shell.preferences_language, sizeof app2.shell.preferences_language, "%s",
+             "zh-CN");
+    app2.shell.preferences_open = false;
+    app2.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+    app2.shell.preferences_save_pending = 1;
+    pref_frame_n(&app2, ui, 2);
+    YAMD_CHECK_STR(app2.settings.ui_language, "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_tr("File"), "文件");
+    YAMD_CHECK_STR(app2.message, "偏好设置已保存");
+    YAMD_CHECK_STR(app2.title, "未命名 - YaMD");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.ui_language, "zh-CN");
+
+    /* The rendered dialog is Chinese too: its title is the localized id
+     * scope and the Save button is found under its translated label. */
+    YAMD_CHECK_INT(yamd_app_command(&app2, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app2, ui, 2);
+    YAMD_CHECK_STR(app2.shell.preferences_language, "zh-CN");
+    YAMD_CHECK(pref_rect_titled(ui, "偏好设置", "保存").w > 0.0f);
+    YAMD_CHECK(pref_rect_titled(ui, "偏好设置", "language").w > 0.0f);
+    app2.shell.preferences_open = false;
+
+    /* Unknown id rejected: language and saved settings stay unchanged. */
+    snprintf(app2.shell.preferences_language, sizeof app2.shell.preferences_language, "%s",
+             "xx-unknown");
+    app2.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+    app2.shell.preferences_save_pending = 1;
+    pref_frame_n(&app2, ui, 2);
+    YAMD_CHECK_STR(app2.message, "未知的界面语言");
+    YAMD_CHECK_STR(app2.settings.ui_language, "zh-CN");
+    YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
+
+    /* Back to English. */
+    snprintf(app2.shell.preferences_language, sizeof app2.shell.preferences_language, "%s",
+             "en");
+    app2.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+    app2.shell.preferences_save_pending = 1;
+    pref_frame_n(&app2, ui, 2);
+    YAMD_CHECK_STR(app2.settings.ui_language, "en");
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+    YAMD_CHECK_STR(app2.message, "Preferences saved");
+    YAMD_CHECK_STR(app2.title, "Untitled - YaMD");
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_STR(loaded.ui_language, "en");
+    ok = 1;
+    yamd_app_free(&app2);
+
+    /* A saved language whose pack is not installed falls back to English. */
+    if (settings_write_text(cfg2, "{ \"ui_language\": \"xx-unknown\" }\n"))
+        ok = 1;
+    else
+        ok = 0;
+    YAMD_CHECK(ok);
+    yamd_app_init(&app3);
+    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "en");
+    YAMD_CHECK_STR(app3.settings.ui_language, "en");
+    YAMD_CHECK_STR(app3.title, "Untitled - YaMD");
+    yamd_app_free(&app3);
+
+    yamd_ui_destroy(ui);
+    yamd_i18n_init();
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -2899,6 +3209,10 @@ static const yamd_test_case k_cases[] = {
       case_pref_dialog_pages },
     { "TC-PREF-004", "偏好设置滚动与适配：对话框不超出窗口且页脚留在面板内、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页保持紧凑无滚动条", 4,
       case_pref_scroll_body },
+    { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包回退英文", 4,
+      case_pref_language_ui },
+    { "TC-I18N-001", "国际化与语言包：内置中英文切换与回退、语言包扫描（BOM/转义/未知字段/坏文件/重复 id 跳过）、ui_language 配置校验读写", 3,
+      case_i18n_language_packs },
     { "TC-CMD-003", "自定义快捷键：keybindings.jsonc 与偏好 Shortcuts 页改绑、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、清除绑定、坏文件回退默认", 4,
       case_keymap_rebind_ui },
     { "TC-CMD-004", "快捷键冲突检测：重复组合报告冲突并在偏好页标出、解析忽略非法项、保存回读与特殊字符转义", 4,

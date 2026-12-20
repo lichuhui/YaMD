@@ -31,6 +31,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->cache_dir[0] = '\0';
     settings->auto_save_interval = 300;
     settings->restore_session = 1;
+    snprintf(settings->ui_language, sizeof settings->ui_language, "%s", "en");
     settings->dark_mode = 0;
     settings->font_size = YAMD_FONT_SIZE_DEFAULT;
     settings->show_status_bar = 1;
@@ -59,6 +60,22 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->export_command[0] = '\0';
     settings->export_command_confirmed = 0;
     yamd_export_menu_init(&settings->export_menu);
+}
+
+int yamd_settings_clean_ui_language(const char *raw, char *out, size_t cap) {
+    size_t start = 0, end, i, n = 0;
+    if (!raw || !out || cap == 0) return 0;
+    end = strlen(raw);
+    while (raw[start] == ' ' || raw[start] == '\t') start++;
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t')) end--;
+    if (end == start || end - start + 1 > cap) return 0;
+    for (i = start; i < end; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (!(isalnum(c) || c == '-' || c == '_' || c == '.')) return 0;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return 1;
 }
 
 int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap) {
@@ -648,6 +665,15 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.restore_session = value;
+        } else if (strcmp(key, "ui_language") == 0) {
+            char raw[256], cleaned[YAMD_UI_LANGUAGE_MAX];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            /* Invalid or unknown ids keep the default ("en"); the app also
+             * falls back when a saved pack is no longer installed. */
+            if (strlen(raw) == raw_len &&
+                yamd_settings_clean_ui_language(raw, cleaned, sizeof cleaned))
+                snprintf(parsed.ui_language, sizeof parsed.ui_language, "%s", cleaned);
         } else if (strcmp(key, "dark_mode") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -1049,6 +1075,9 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
         ok = fputs(settings->restore_session ? "  \"restore_session\": true,\n"
                                              : "  \"restore_session\": false,\n",
                    f) >= 0;
+    if (ok) ok = fputs("  \"ui_language\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->ui_language);
+    if (ok) ok = fputs(",\n", f) >= 0;
     if (ok)
         ok = fputs(settings->dark_mode ? "  \"dark_mode\": true,\n"
                                        : "  \"dark_mode\": false,\n",

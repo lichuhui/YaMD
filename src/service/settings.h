@@ -43,6 +43,9 @@ typedef enum yamd_upload_preset {
 /* Longest code-block language token (FR-CODE-007); the buffer holds 64 bytes
  * including the terminator. */
 #define YAMD_CODE_LANGUAGE_MAX 63
+/* Longest interface language id (FR-PREF-003); the buffer holds 32 bytes
+ * including the terminator ("zh-CN", "pt-BR", pack ids). */
+#define YAMD_UI_LANGUAGE_MAX 32
 
 /* Default newline style for new documents (Editor page). The values match
  * yamd_eol in core/doc.h. */
@@ -77,6 +80,10 @@ typedef struct yamd_settings {
     int auto_save_interval;
     /* General: restore the previous session's tabs at startup (default on). */
     int restore_session;
+    /* General: interface language id (FR-PREF-003): "en" (default) or
+     * "zh-CN", or the id of a language pack in <config dir>/lang/. An id
+     * that names no available language falls back to English when applied. */
+    char ui_language[YAMD_UI_LANGUAGE_MAX];
     /* Appearance: dark theme, base body font size in points (10..32, default
      * 16) and the status bar. */
     int dark_mode;
@@ -152,6 +159,11 @@ typedef struct yamd_settings {
 /* Defaults: remote caching on, built-in cache directory, autosave every 300
  * seconds. */
 void yamd_settings_defaults(yamd_settings *settings);
+
+/* Trims surrounding spaces/tabs of an interface language id into `out` and
+ * rejects values that cannot name a language: empty, longer than the field,
+ * or characters outside [A-Za-z0-9_.-]. Returns 1 when valid. */
+int yamd_settings_clean_ui_language(const char *raw, char *out, size_t cap);
 
 /* Trims surrounding spaces/tabs of a theme name into `out` and rejects values
  * that cannot be a file base name inside the themes directory: empty, control

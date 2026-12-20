@@ -541,6 +541,8 @@ typedef struct yamd_shell {
      * Editor, Markdown and Files. Copied from yamd_settings when the dialog
      * opens and applied by the app after Save. */
     bool preferences_restore_session;
+    /* General page: interface language id working copy (FR-PREF-003). */
+    char preferences_language[32];
     bool preferences_dark;
     double preferences_font_size;
     bool preferences_show_status_bar;

@@ -13,6 +13,7 @@
 #include "service/export_odt.h"
 #include "service/export_rtf.h"
 #include "service/file.h"
+#include "service/i18n.h"
 #include "service/image.h"
 #include "service/image_export.h"
 #include "service/image_manage.h"
@@ -384,7 +385,7 @@ static int app_try_recover(yamd_app *app, const char *path) {
     app->autosave_armed = 0;
     snprintf(app->recovery_key, sizeof app->recovery_key, "%s", snap.path ? snap.path : "");
     base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
-    snprintf(app->message, sizeof app->message, "Recovered unsaved changes for %.200s", base);
+    snprintf(app->message, sizeof app->message, YAMD_T("Recovered unsaved changes for %.200s"), base);
     yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
     yamd_recovery_snapshot_free(&snap);
     yamd_app_title(app);
@@ -530,7 +531,7 @@ int yamd_app_open(yamd_app *app, const char *path) {
         }
     }
     if (app->tab_count >= YAMD_APP_MAX_TABS) {
-        snprintf(app->message, sizeof app->message, "too many open tabs");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("too many open tabs"));
         return 0;
     }
     idx = app->tab_count;
@@ -541,13 +542,13 @@ int yamd_app_open(yamd_app *app, const char *path) {
     if (path && path[0] && yamd_import_format_for_path(path) != YAMD_IMPORT_NONE) {
         if (!app_import_into_doc(&nt->doc, path, err, sizeof err)) {
             app_tab_slot_reset(nt);
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
             return 0;
         }
         app->tab_count = idx + 1;
         (void)yamd_app_select_tab(app, idx);
-        snprintf(app->message, sizeof app->message, "Imported %s",
+        snprintf(app->message, sizeof app->message, YAMD_T("Imported %s"),
                  yamd_file_base_name(path));
         return 1;
     }
@@ -557,11 +558,11 @@ int yamd_app_open(yamd_app *app, const char *path) {
              * TC-FILE-015. The path is kept so that Save writes it. */
             if (!yamd_doc_set_path(&nt->doc, path)) {
                 app_tab_slot_reset(nt);
-                snprintf(app->message, sizeof app->message, "%s", err);
+                snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
                 return 0;
             }
             app_apply_new_doc_eol(app, &nt->doc);
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
         } else {
             app->message[0] = '\0';
@@ -683,11 +684,11 @@ static int app_save_tab_for_close(yamd_app *app, int index) {
     doc = app_tab_doc(app, index);
     t = &app->tabs[index];
     if (!doc->path) {
-        snprintf(app->message, sizeof app->message, "the document has no path yet");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the document has no path yet"));
         return 0;
     }
     if (!yamd_file_save(doc, err, sizeof err)) {
-        snprintf(app->message, sizeof app->message, "%s", err);
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
         yamd_log_write(YAMD_LOG_ERROR, "%s", err);
         return 0;
     }
@@ -901,12 +902,12 @@ int yamd_app_open_in_new_window(yamd_app *app, const char *path) {
     else
         ok = yamd_process_spawn_window(p, err, sizeof err);
     if (!ok) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 err[0] ? err : "cannot open a new window");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 err[0] ? err : YAMD_T("cannot open a new window"));
         yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
         return 0;
     }
-    snprintf(app->message, sizeof app->message, "Opened a new window");
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Opened a new window"));
     return 1;
 }
 
@@ -916,7 +917,7 @@ int yamd_app_reveal_in_file_manager(yamd_app *app, const char *path) {
     const char *p = path && path[0] ? path : (app->doc.path ? app->doc.path : NULL);
     if (!app) return 0;
     if (!p) {
-        snprintf(app->message, sizeof app->message, "Select a file first");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Select a file first"));
         return 0;
     }
     err[0] = '\0';
@@ -925,12 +926,12 @@ int yamd_app_reveal_in_file_manager(yamd_app *app, const char *path) {
     else
         ok = yamd_process_reveal(p, err, sizeof err);
     if (!ok) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 err[0] ? err : "cannot open the file manager");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 err[0] ? err : YAMD_T("cannot open the file manager"));
         yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
         return 0;
     }
-    snprintf(app->message, sizeof app->message, "Opened in the file manager");
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Opened in the file manager"));
     return 1;
 }
 
@@ -973,7 +974,7 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
     case YAMD_FSOP_NEW_FOLDER: {
         const char *dir = path ? path : app->workspace.root;
         if (!dir || !dir[0]) {
-            snprintf(app->message, sizeof app->message, "No folder open");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("No folder open"));
             return 0;
         }
         ok = kind == YAMD_FSOP_NEW_FILE
@@ -985,13 +986,13 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
             app->fs_undo.from[0] = '\0';
             snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
             app_select_file(app, out);
-            snprintf(app->message, sizeof app->message, "Created %s", yamd_file_base_name(out));
+            snprintf(app->message, sizeof app->message, YAMD_T("Created %s"), yamd_file_base_name(out));
         }
         break;
     }
     case YAMD_FSOP_RENAME:
         if (!path) {
-            snprintf(app->message, sizeof app->message, "Select a file first");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Select a file first"));
             return 0;
         }
         ok = yamd_fileop_rename(path, name, out, sizeof out, err, sizeof err);
@@ -1003,13 +1004,13 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
             app_rename_open_docs(app, path, out);
             (void)yamd_app_update_image_refs(app, path, out);
             app_select_file(app, out);
-            snprintf(app->message, sizeof app->message, "Renamed to %s",
+            snprintf(app->message, sizeof app->message, YAMD_T("Renamed to %s"),
                      yamd_file_base_name(out));
         }
         break;
     case YAMD_FSOP_DUPLICATE:
         if (!path) {
-            snprintf(app->message, sizeof app->message, "Select a file first");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Select a file first"));
             return 0;
         }
         ok = yamd_fileop_duplicate(path, out, sizeof out, err, sizeof err);
@@ -1019,13 +1020,13 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
             app->fs_undo.from[0] = '\0';
             snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
             app_select_file(app, out);
-            snprintf(app->message, sizeof app->message, "Duplicated as %s",
+            snprintf(app->message, sizeof app->message, YAMD_T("Duplicated as %s"),
                      yamd_file_base_name(out));
         }
         break;
     case YAMD_FSOP_TRASH:
         if (!path) {
-            snprintf(app->message, sizeof app->message, "Select a file first");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Select a file first"));
             return 0;
         }
         ok = yamd_fileop_trash(path, app->trash_dir, out, sizeof out, err, sizeof err);
@@ -1036,27 +1037,27 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
             snprintf(app->fs_undo.to, sizeof app->fs_undo.to, "%s", out);
             (void)yamd_app_update_image_refs(app, path, out);
             app_select_file(app, "");
-            snprintf(app->message, sizeof app->message, "Moved to Trash");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Moved to Trash"));
         }
         break;
     case YAMD_FSOP_COPY_PATH:
         if (!path) path = app->doc.path;
         if (!path) {
-            snprintf(app->message, sizeof app->message, "Select a file first");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Select a file first"));
             return 0;
         }
         if (!app->ui) {
-            snprintf(app->message, sizeof app->message, "clipboard is unavailable");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("clipboard is unavailable"));
             return 0;
         }
         yamd_ui_clipboard_set(app->ui, path);
         app_select_file(app, path);
-        snprintf(app->message, sizeof app->message, "Copied path");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Copied path"));
         return 1;
     case YAMD_FSOP_REVEAL:
         if (!path) path = app->doc.path;
         if (!path) {
-            snprintf(app->message, sizeof app->message, "Select a file first");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Select a file first"));
             return 0;
         }
         return yamd_app_reveal_in_file_manager(app, path);
@@ -1066,12 +1067,12 @@ int yamd_app_fs_operation(yamd_app *app, yamd_fsop_kind kind, const char *target
     case YAMD_FSOP_UNDO:
         return yamd_app_fs_undo(app);
     default:
-        snprintf(app->message, sizeof app->message, "unknown file operation");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("unknown file operation"));
         return 0;
     }
     if (!ok) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 err[0] ? err : "file operation failed");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 err[0] ? err : YAMD_T("file operation failed"));
         yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
         return 0;
     }
@@ -1084,7 +1085,7 @@ int yamd_app_fs_undo(yamd_app *app) {
     int ok = 0;
     if (!app) return 0;
     if (!app->fs_undo.valid) {
-        snprintf(app->message, sizeof app->message, "nothing to undo");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("nothing to undo"));
         return 0;
     }
     err[0] = '\0';
@@ -1116,13 +1117,13 @@ int yamd_app_fs_undo(yamd_app *app) {
         break;
     }
     if (!ok) {
-        snprintf(app->message, sizeof app->message, "%s",
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
                  err[0] ? err : "nothing to undo");
         return 0;
     }
     app->fs_undo.valid = 0;
     app_workspace_after_op(app);
-    snprintf(app->message, sizeof app->message, "Undid last file operation");
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Undid last file operation"));
     return 1;
 }
 
@@ -1268,8 +1269,8 @@ static int app_restore_session(yamd_app *app, const yamd_session *sess) {
     app_slot_to_active(app);
     app_apply_tab_scroll(app);
     if (app->recovered) {
-        const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
-        snprintf(app->message, sizeof app->message, "Recovered unsaved changes for %.200s", base);
+        const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled");
+        snprintf(app->message, sizeof app->message, YAMD_T("Recovered unsaved changes for %.200s"), base);
     }
     yamd_app_title(app);
     return 1;
@@ -1281,6 +1282,15 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
 
     (void)yamd_app_load_fonts(app);
     if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
+    /* Interface language (FR-PREF-003): built-in English and Simplified
+     * Chinese plus any packs in <config dir>/lang/<id>.json. An unknown saved id
+     * falls back to English. */
+    yamd_i18n_init();
+    if (app->settings_path[0]) (void)yamd_i18n_load_packs(app->settings_path);
+    if (!yamd_i18n_has_language(app->settings.ui_language)) {
+        snprintf(app->settings.ui_language, sizeof app->settings.ui_language, "%s", "en");
+    }
+    (void)yamd_i18n_set_language(app->settings.ui_language);
     yamd_shell_set_export_menu(&app->shell, &app->settings.export_menu);
     /* Key bindings live in keybindings.jsonc beside config.jsonc; a missing or
      * malformed file leaves the built-in defaults in place (FR-CMD-002). */
@@ -1308,11 +1318,11 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
         app->recovered = 0;
         if (path && path[0] && yamd_import_format_for_path(path) != YAMD_IMPORT_NONE) {
             if (!app_import_into_doc(&app->doc, path, err, sizeof err)) {
-                snprintf(app->message, sizeof app->message, "%s", err);
+                snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
                 yamd_log_write(YAMD_LOG_WARN, "%s", err);
                 return 0;
             }
-            snprintf(app->message, sizeof app->message, "Imported %s",
+            snprintf(app->message, sizeof app->message, YAMD_T("Imported %s"),
                      yamd_file_base_name(path));
             yamd_app_title(app);
             return app_session_mark_clean(app);
@@ -1328,7 +1338,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
                 yamd_app_title(app);
                 return app_session_mark_clean(app);
             }
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             return 0;
         }
         app_apply_new_doc_eol(app, &app->doc);
@@ -1363,11 +1373,11 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
         return app_session_mark_clean(app);
     if (yamd_import_format_for_path(path) != YAMD_IMPORT_NONE) {
         if (!app_import_into_doc(&app->doc, path, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_WARN, "%s", err);
             return 0;
         }
-        snprintf(app->message, sizeof app->message, "Imported %s",
+        snprintf(app->message, sizeof app->message, YAMD_T("Imported %s"),
                  yamd_file_base_name(path));
         yamd_app_title(app);
         return app_session_mark_clean(app);
@@ -1384,7 +1394,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
             yamd_app_title(app);
             return app_session_mark_clean(app);
         }
-        snprintf(app->message, sizeof app->message, "%s", err);
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
         return 0;
     }
     yamd_app_title(app);
@@ -1433,9 +1443,9 @@ const yamd_sidebar_state *yamd_app_sidebar(const yamd_app *app) {
 }
 
 const char *yamd_app_title(yamd_app *app) {
-    const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+    const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled");
     snprintf(app->title, sizeof app->title, "%s%s%s - YaMD", base,
-             app->recovered ? " (Recovered)" : "", app->doc.modified ? " *" : "");
+             app->recovered ? YAMD_T(" (Recovered)") : "", app->doc.modified ? " *" : "");
     return app->title;
 }
 
@@ -1522,7 +1532,7 @@ static int clipboard_take(yamd_app *app, int cut) {
     if (!buf) return 1; /* nothing selected: nothing to do */
     if (!app->ui) {
         free(buf);
-        snprintf(app->message, sizeof app->message, "no window to reach the clipboard through");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("no window to reach the clipboard through"));
         return 0;
     }
     yamd_ui_clipboard_set(app->ui, buf);
@@ -1605,7 +1615,7 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
         while (s[start] == ' ' || s[start] == '\t') start++;
         for (p = s; *p; p++) {
             if (*p == '\r' || *p == '\n') {
-                snprintf(app->message, sizeof app->message, "Invalid upload command");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid upload command"));
                 return 0;
             }
         }
@@ -1613,13 +1623,13 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
         while (len > start && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
         n = len - start;
         if (n + 1 > sizeof cmd) {
-            snprintf(app->message, sizeof app->message, "the upload command is too long");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the upload command is too long"));
             return 0;
         }
         memcpy(cmd, s + start, n);
         cmd[n] = '\0';
         if (require_command && n == 0) {
-            snprintf(app->message, sizeof app->message, "No upload command configured");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("No upload command configured"));
             return 0;
         }
     }
@@ -1630,7 +1640,7 @@ static int app_upload_settings_store(yamd_app *app, int preset, const char *comm
              cmd);
     if (save && app->settings_path[0] &&
         !yamd_settings_save(&app->settings, app->settings_path)) {
-        snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+        snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), app->settings_path);
         return 0;
     }
     return 1;
@@ -1646,7 +1656,7 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_shell *sh;
     yamd_settings next;
     char folder[1024], cmd[1024], ext_cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
-    char export_dir[1024];
+    char export_dir[1024], ui_lang[YAMD_UI_LANGUAGE_MAX];
     yamd_export_menu cleaned_menu;
     const char *f, *c, *p;
     size_t start, len, n;
@@ -1666,14 +1676,14 @@ static int app_preferences_apply(yamd_app *app) {
         f = sh->preferences_folder;
     }
     if (rule < YAMD_IMAGE_KEEP || rule > YAMD_IMAGE_UPLOAD) {
-        snprintf(app->message, sizeof app->message, "Invalid image save rule");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid image save rule"));
         return 0;
     }
     start = 0;
     while (f[start] == ' ' || f[start] == '\t') start++;
     for (p = f; *p; p++) {
         if (*p == '\r' || *p == '\n') {
-            snprintf(app->message, sizeof app->message, "Invalid image folder");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid image folder"));
             return 0;
         }
     }
@@ -1681,7 +1691,7 @@ static int app_preferences_apply(yamd_app *app) {
     while (len > start && (f[len - 1] == ' ' || f[len - 1] == '\t')) len--;
     n = len - start;
     if (n + 1 > sizeof folder) {
-        snprintf(app->message, sizeof app->message, "The image folder path is too long");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("The image folder path is too long"));
         return 0;
     }
     memcpy(folder, f + start, n);
@@ -1697,7 +1707,7 @@ static int app_preferences_apply(yamd_app *app) {
         while (c[start] == ' ' || c[start] == '\t') start++;
         for (p = c; *p; p++) {
             if (*p == '\r' || *p == '\n') {
-                snprintf(app->message, sizeof app->message, "Invalid upload command");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid upload command"));
                 return 0;
             }
         }
@@ -1705,7 +1715,7 @@ static int app_preferences_apply(yamd_app *app) {
         while (len > start && (c[len - 1] == ' ' || c[len - 1] == '\t')) len--;
         n = len - start;
         if (n + 1 > sizeof cmd) {
-            snprintf(app->message, sizeof app->message, "the upload command is too long");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the upload command is too long"));
             return 0;
         }
         memcpy(cmd, c + start, n);
@@ -1720,14 +1730,14 @@ static int app_preferences_apply(yamd_app *app) {
         while (ec[es] == ' ' || ec[es] == '\t') es++;
         for (p = ec; *p; p++) {
             if (*p == '\r' || *p == '\n') {
-                snprintf(app->message, sizeof app->message, "Invalid external command");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid external command"));
                 return 0;
             }
         }
         elen = strlen(ec);
         while (elen > es && (ec[elen - 1] == ' ' || ec[elen - 1] == '\t')) elen--;
         if (elen - es + 1 > sizeof ext_cmd) {
-            snprintf(app->message, sizeof app->message, "the external command is too long");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the external command is too long"));
             return 0;
         }
         memcpy(ext_cmd, ec + es, elen - es);
@@ -1738,28 +1748,36 @@ static int app_preferences_apply(yamd_app *app) {
     if (!(sh->preferences_font_size >= (double)YAMD_FONT_SIZE_MIN - 0.001 &&
           sh->preferences_font_size <= (double)YAMD_FONT_SIZE_MAX + 0.001) ||
         font_size < YAMD_FONT_SIZE_MIN || font_size > YAMD_FONT_SIZE_MAX) {
-        snprintf(app->message, sizeof app->message, "Font size must be between %d and %d",
+        snprintf(app->message, sizeof app->message, YAMD_T("Font size must be between %d and %d"),
                  YAMD_FONT_SIZE_MIN, YAMD_FONT_SIZE_MAX);
         return 0;
     }
     eol = sh->preferences_default_eol;
     if (eol < YAMD_DEFAULT_EOL_LF || eol > YAMD_DEFAULT_EOL_CR) {
-        snprintf(app->message, sizeof app->message, "Invalid default line ending");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid default line ending"));
+        return 0;
+    }
+    if (!yamd_settings_clean_ui_language(sh->preferences_language, ui_lang, sizeof ui_lang)) {
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid interface language"));
+        return 0;
+    }
+    if (!yamd_i18n_has_language(ui_lang)) {
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Unknown interface language"));
         return 0;
     }
     if (!yamd_settings_clean_language(sh->preferences_code_default_language, code_lang,
                                       sizeof code_lang)) {
-        snprintf(app->message, sizeof app->message, "Invalid default code language");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid default code language"));
         return 0;
     }
     if (!yamd_settings_clean_theme_name(sh->preferences_light_theme, light_theme,
                                         sizeof light_theme)) {
-        snprintf(app->message, sizeof app->message, "Invalid light theme name");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid light theme name"));
         return 0;
     }
     if (!yamd_settings_clean_theme_name(sh->preferences_dark_theme, dark_theme,
                                         sizeof dark_theme)) {
-        snprintf(app->message, sizeof app->message, "Invalid dark theme name");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid dark theme name"));
         return 0;
     }
     {
@@ -1768,14 +1786,14 @@ static int app_preferences_apply(yamd_app *app) {
         while (ed[es] == ' ' || ed[es] == '\t') es++;
         for (p = ed; *p; p++) {
             if (*p == '\r' || *p == '\n') {
-                snprintf(app->message, sizeof app->message, "Invalid export folder");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid export folder"));
                 return 0;
             }
         }
         elen = strlen(ed);
         while (elen > es && (ed[elen - 1] == ' ' || ed[elen - 1] == '\t')) elen--;
         if (elen - es + 1 > sizeof export_dir) {
-            snprintf(app->message, sizeof app->message, "The export folder path is too long");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("The export folder path is too long"));
             return 0;
         }
         memcpy(export_dir, ed + es, elen - es);
@@ -1786,7 +1804,7 @@ static int app_preferences_apply(yamd_app *app) {
             char resolved[1024];
             if (!yamd_settings_resolve_export_dir(export_dir, app->settings_path, resolved,
                                                   sizeof resolved)) {
-                snprintf(app->message, sizeof app->message, "Invalid export folder");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid export folder"));
                 return 0;
             }
             snprintf(export_dir, sizeof export_dir, "%s", resolved);
@@ -1797,7 +1815,7 @@ static int app_preferences_apply(yamd_app *app) {
     for (fi = 0; fi < YAMD_EXPORT_FORMAT_COUNT; fi++) {
         char clean[YAMD_EXPORT_MENU_LABEL_MAX + 1];
         if (!yamd_export_menu_clean_label(cleaned_menu.label[fi], clean, sizeof clean)) {
-            snprintf(app->message, sizeof app->message, "Invalid export menu label");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid export menu label"));
             return 0;
         }
         snprintf(cleaned_menu.label[fi], sizeof cleaned_menu.label[fi], "%s", clean);
@@ -1807,7 +1825,7 @@ static int app_preferences_apply(yamd_app *app) {
           sh->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX + 0.001) ||
         autosave < 0 || autosave > YAMD_AUTOSAVE_MAX) {
         snprintf(app->message, sizeof app->message,
-                 "Autosave interval must be between 0 and %d seconds", YAMD_AUTOSAVE_MAX);
+                 YAMD_T("Autosave interval must be between 0 and %d seconds"), YAMD_AUTOSAVE_MAX);
         return 0;
     }
 
@@ -1825,6 +1843,7 @@ static int app_preferences_apply(yamd_app *app) {
     next.image_upload_preset = preset;
     snprintf(next.image_upload_command, sizeof next.image_upload_command, "%s", cmd);
     next.restore_session = sh->preferences_restore_session ? 1 : 0;
+    snprintf(next.ui_language, sizeof next.ui_language, "%s", ui_lang);
     next.dark_mode = sh->preferences_dark ? 1 : 0;
     snprintf(next.light_theme, sizeof next.light_theme, "%s", light_theme);
     snprintf(next.dark_theme, sizeof next.dark_theme, "%s", dark_theme);
@@ -1847,20 +1866,22 @@ static int app_preferences_apply(yamd_app *app) {
     next.auto_save_interval = autosave;
 
     if (app->settings_path[0] && !yamd_settings_save(&next, app->settings_path)) {
-        snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+        snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), app->settings_path);
         return 0;
     }
     if (app->settings_path[0]) {
         char kb_path[1120];
         if (yamd_keymap_path_from_config(app->settings_path, kb_path, sizeof kb_path) &&
             !yamd_keymap_save_file(&sh->preferences_keymap, kb_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %.230s", kb_path);
+            snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), kb_path);
             return 0;
         }
     }
     yamd_shell_set_keymap(sh, &sh->preferences_keymap);
     autosave_changed = next.auto_save_interval != app->settings.auto_save_interval;
     app->settings = next;
+    (void)yamd_i18n_set_language(app->settings.ui_language);
+    yamd_app_title(app);
     yamd_shell_set_export_menu(sh, &app->settings.export_menu);
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
     app_apply_display_settings(app);
@@ -1869,7 +1890,7 @@ static int app_preferences_apply(yamd_app *app) {
         app->autosave_armed = 0;
         for (i = 0; i < app->tab_count; i++) app->tabs[i].autosave_armed = 0;
     }
-    snprintf(app->message, sizeof app->message, "Preferences saved");
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Preferences saved"));
     return 1;
 }
 
@@ -1887,17 +1908,17 @@ static int app_preferences_apply_doc(yamd_app *app, int rule, const char *folder
     if (!app) return 0;
     if (yamd_doc_readonly(&app->doc)) {
         snprintf(app->message, sizeof app->message,
-                 "Read-only mode: this command is unavailable");
+                 "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     if (rule < YAMD_IMAGE_KEEP || rule > YAMD_IMAGE_UPLOAD) {
-        snprintf(app->message, sizeof app->message, "Invalid image save rule");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid image save rule"));
         return 0;
     }
     while (f[start] == ' ' || f[start] == '\t') start++;
     for (p = f; *p; p++) {
         if (*p == '\r' || *p == '\n') {
-            snprintf(app->message, sizeof app->message, "Invalid image folder");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid image folder"));
             return 0;
         }
     }
@@ -1905,7 +1926,7 @@ static int app_preferences_apply_doc(yamd_app *app, int rule, const char *folder
     while (len > start && (f[len - 1] == ' ' || f[len - 1] == '\t')) len--;
     n = len - start;
     if (n + 1 > sizeof folder) {
-        snprintf(app->message, sizeof app->message, "The image folder path is too long");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("The image folder path is too long"));
         return 0;
     }
     memcpy(folder, f + start, n);
@@ -1922,15 +1943,15 @@ static int app_preferences_apply_doc(yamd_app *app, int rule, const char *folder
     res = yamd_image_set_doc_settings(&app->doc, &ov);
     if (res < 0) {
         snprintf(app->message, sizeof app->message,
-                 "Cannot update document image settings");
+                 "%s", YAMD_T("Cannot update document image settings"));
         return 0;
     }
     if (res == 0) {
-        snprintf(app->message, sizeof app->message, "Document image settings unchanged");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Document image settings unchanged"));
         return 0;
     }
     yamd_app_title(app);
-    snprintf(app->message, sizeof app->message, "Document image settings saved");
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Document image settings saved"));
     return 1;
 }
 
@@ -1940,22 +1961,22 @@ static int app_preferences_clear_doc(yamd_app *app) {
     if (!app) return 0;
     if (yamd_doc_readonly(&app->doc)) {
         snprintf(app->message, sizeof app->message,
-                 "Read-only mode: this command is unavailable");
+                 "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     memset(&ov, 0, sizeof ov);
     res = yamd_image_set_doc_settings(&app->doc, &ov);
     if (res < 0) {
         snprintf(app->message, sizeof app->message,
-                 "Cannot update document image settings");
+                 "%s", YAMD_T("Cannot update document image settings"));
         return 0;
     }
     if (res == 0) {
-        snprintf(app->message, sizeof app->message, "No document image overrides to clear");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("No document image overrides to clear"));
         return 0;
     }
     yamd_app_title(app);
-    snprintf(app->message, sizeof app->message, "Document image overrides cleared");
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Document image overrides cleared"));
     return 1;
 }
 
@@ -2008,11 +2029,11 @@ static int app_insert_md_image(yamd_app *app, const char *alt, const char *dest)
     char safe_alt[512], text[2300];
     size_t a = 0, n = 0, start, end, i;
     if (!dest || !dest[0]) {
-        snprintf(app->message, sizeof app->message, "the image has no address");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the image has no address"));
         return 0;
     }
     if (yamd_doc_readonly(&app->doc)) {
-        snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     if (alt) {
@@ -2024,7 +2045,7 @@ static int app_insert_md_image(yamd_app *app, const char *alt, const char *dest)
     }
     safe_alt[a] = '\0';
     if (snprintf(text, sizeof text, "![%s](%s)", safe_alt, dest) >= (int)sizeof text) {
-        snprintf(app->message, sizeof app->message, "the image path is too long");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the image path is too long"));
         return 0;
     }
     n = strlen(text);
@@ -2033,7 +2054,7 @@ static int app_insert_md_image(yamd_app *app, const char *alt, const char *dest)
     yamd_doc_begin_transaction(&app->doc);
     if (!yamd_doc_replace(&app->doc, start, end, text, n)) {
         yamd_doc_end_transaction(&app->doc);
-        snprintf(app->message, sizeof app->message, "the image could not be inserted");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the image could not be inserted"));
         return 0;
     }
     app->doc.caret = app->doc.anchor = start + n;
@@ -2222,12 +2243,12 @@ static int app_upload_submit(yamd_app *app, int kind, char (*paths)[1024], int c
     int i;
     if (!app || count <= 0) return 0;
     if (app->upload_job) {
-        snprintf(app->message, sizeof app->message, "An upload is already running");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("An upload is already running"));
         return 0;
     }
     job = (yamd_upload_job *)calloc(1, sizeof *job);
     if (!job) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     job->kind = kind;
@@ -2245,7 +2266,7 @@ static int app_upload_submit(yamd_app *app, int kind, char (*paths)[1024], int c
     job->urls = (char (*)[1024])calloc((size_t)count, 1024);
     if (!job->paths || !job->urls) {
         app_upload_job_free(job);
-        snprintf(app->message, sizeof app->message, "out of memory");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     for (i = 0; i < count; i++) snprintf(job->paths[i], 1024, "%s", paths[i]);
@@ -2254,15 +2275,15 @@ static int app_upload_submit(yamd_app *app, int kind, char (*paths)[1024], int c
     if (!app->upload_tasks ||
         !yamd_task_queue_submit(app->upload_tasks, app_upload_work, job)) {
         app_upload_job_free(job);
-        snprintf(app->message, sizeof app->message, "cannot start the upload");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("cannot start the upload"));
         return 0;
     }
     app->upload_job = job;
     if (kind == 3)
-        snprintf(app->message, sizeof app->message, "Testing upload...");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Testing upload..."));
     else
-        snprintf(app->message, sizeof app->message, "Uploading %d image%s...", count,
-                 count == 1 ? "" : "s");
+        snprintf(app->message, sizeof app->message, YAMD_T("Uploading %d image%s..."), count,
+                 count == 1 ? "" : YAMD_T("s"));
     return 1;
 }
 
@@ -2270,7 +2291,7 @@ static int app_upload_submit_one(yamd_app *app, int kind, const char *path, unsi
     char (*paths)[1024] = (char (*)[1024])calloc(1, 1024);
     int ok;
     if (!paths) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     snprintf(paths[0], 1024, "%s", path ? path : "");
@@ -2309,27 +2330,27 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
     int is_active = 0, i, j, matches = 0, replaced = 0, ok = 1;
 
     if (job->cancelled) {
-        snprintf(app->message, sizeof app->message, "Upload cancelled");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Upload cancelled"));
         return;
     }
     if (job->failed) {
         if (job->kind == 3) {
-            snprintf(app->message, sizeof app->message, "Test upload failed: %s",
-                     job->err[0] ? job->err : "the upload command failed");
+            snprintf(app->message, sizeof app->message, YAMD_T("Test upload failed: %s"),
+                     job->err[0] ? job->err : YAMD_T("the upload command failed"));
             app->shell.upload_result_open = true;
             app->shell.upload_result_ok = 0;
             snprintf(app->shell.upload_result_text, sizeof app->shell.upload_result_text, "%s",
                      app->message);
         } else {
-            snprintf(app->message, sizeof app->message, "%s",
-                     job->err[0] ? job->err : "the upload command failed");
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                     job->err[0] ? job->err : YAMD_T("the upload command failed"));
         }
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         return;
     }
     if (job->kind == 3) {
         snprintf(app->last_upload_url, sizeof app->last_upload_url, "%s", job->urls[0]);
-        snprintf(app->message, sizeof app->message, "Test upload OK: %s", job->urls[0]);
+        snprintf(app->message, sizeof app->message, YAMD_T("Test upload OK: %s"), job->urls[0]);
         app->shell.upload_result_open = true;
         app->shell.upload_result_ok = 1;
         snprintf(app->shell.upload_result_text, sizeof app->shell.upload_result_text,
@@ -2339,18 +2360,18 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
     doc = app_find_doc_by_tab(app, job->tab_id, &is_active);
     if (!doc) {
         snprintf(app->message, sizeof app->message,
-                 "The document for the upload was closed");
+                 "%s", YAMD_T("The document for the upload was closed"));
         return;
     }
     if (yamd_doc_readonly(doc)) {
         snprintf(app->message, sizeof app->message,
-                 "Read-only mode: this command is unavailable");
+                 "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return;
     }
     text = yamd_doc_text(doc);
     app_image_base_dir(doc, base, sizeof base);
     if (!yamd_image_collect_refs(base, text, doc->len, &refs)) {
-        snprintf(app->message, sizeof app->message, "cannot read the document images");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("cannot read the document images"));
         return;
     }
     if (refs.count > 0) {
@@ -2378,7 +2399,7 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
         }
     }
     if (!ok) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
     } else if (matches > 0) {
         yamd_doc_begin_transaction(doc);
         for (i = 0; i < matches; i++) {
@@ -2393,10 +2414,10 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
     if (ok) {
         if (replaced > 0 && is_active) yamd_app_title(app);
         if (job->kind == 2)
-            snprintf(app->message, sizeof app->message, "Uploaded image");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Uploaded image"));
         else
-            snprintf(app->message, sizeof app->message, "Uploaded %d image%s", job->total,
-                     job->total == 1 ? "" : "s");
+            snprintf(app->message, sizeof app->message, YAMD_T("Uploaded %d image%s"), job->total,
+                     job->total == 1 ? "" : YAMD_T("s"));
     }
     free(dests);
     free(starts);
@@ -2954,7 +2975,7 @@ static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
             size_t vs = 0, ve = 0;
             if (!yamd_doc_view_visible_range(&app->shell.view, &vs, &ve) || vs >= ve ||
                 ve > len) {
-                snprintf(app->message, sizeof app->message, "No visible range to export");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("No visible range to export"));
                 free(job);
                 return NULL;
             }
@@ -3022,17 +3043,17 @@ static int app_export_validate(yamd_app *app, const yamd_export_options *o) {
     char cleaned[64];
     if (!yamd_export_format_available(o->format)) {
         const char *label = yamd_export_format_label(o->format);
-        snprintf(app->message, sizeof app->message, "%s export is not available yet",
-                 label ? label : "This");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s export is not available yet"),
+                 label ? YAMD_T(label) : YAMD_T("This"));
         return 0;
     }
     if (o->theme[0] && !yamd_settings_clean_theme_name(o->theme, cleaned, sizeof cleaned)) {
-        snprintf(app->message, sizeof app->message, "Invalid export theme name");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid export theme name"));
         return 0;
     }
     if (o->format == YAMD_EXPORT_IMAGE && o->image_format != YAMD_IMAGE_FORMAT_PNG &&
         o->image_format != YAMD_IMAGE_FORMAT_JPEG) {
-        snprintf(app->message, sizeof app->message, "Invalid image format");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid image format"));
         return 0;
     }
     return 1;
@@ -3046,11 +3067,11 @@ static int app_export_submit_job(yamd_app *app, yamd_export_job *job) {
     if (!app->export_tasks ||
         !yamd_task_queue_submit(app->export_tasks, app_export_work, job)) {
         app_export_job_free(job);
-        snprintf(app->message, sizeof app->message, "cannot start the export");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("cannot start the export"));
         return 0;
     }
     app->export_job = job;
-    snprintf(app->message, sizeof app->message, "Exporting %s...", job->name);
+    snprintf(app->message, sizeof app->message, YAMD_T("Exporting %s..."), job->name);
     return 1;
 }
 
@@ -3062,7 +3083,7 @@ static int app_export_last_start(yamd_app *app) {
     char path[1200];
     if (!app) return 0;
     if (app->export_job) {
-        snprintf(app->message, sizeof app->message, "An export is already running");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("An export is already running"));
         return 0;
     }
     app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
@@ -3081,11 +3102,11 @@ static int app_export_last_start(yamd_app *app) {
 static int app_export_format_start(yamd_app *app, int format) {
     if (!app || format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) return 0;
     if (app->export_job) {
-        snprintf(app->message, sizeof app->message, "An export is already running");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("An export is already running"));
         return 0;
     }
     if (!yamd_export_menu_is_shown(&app->settings.export_menu, format)) {
-        snprintf(app->message, sizeof app->message, "Export item is hidden");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Export item is hidden"));
         return 0;
     }
     app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
@@ -3104,13 +3125,13 @@ static int app_export_start(yamd_app *app, const char *path, const yamd_export_o
 
     if (!app || !path || !path[0] || !o) return 0;
     if (app->export_job) {
-        snprintf(app->message, sizeof app->message, "An export is already running");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("An export is already running"));
         return 0;
     }
     if (!app_export_validate(app, o)) return 0;
     job = app_export_job_new(app, path, o, remember);
     if (!job) {
-        if (!app->message[0]) snprintf(app->message, sizeof app->message, "out of memory");
+        if (!app->message[0]) snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     return app_export_submit_job(app, job);
@@ -3122,12 +3143,12 @@ static int app_external_command_ok(yamd_app *app) {
     const char *c = app->settings.export_command;
     const char *p;
     if (!c[0]) {
-        snprintf(app->message, sizeof app->message, "No external command configured");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("No external command configured"));
         return 0;
     }
     for (p = c; *p; p++) {
         if (*p == '\r' || *p == '\n') {
-            snprintf(app->message, sizeof app->message, "Invalid external command");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid external command"));
             return 0;
         }
     }
@@ -3144,13 +3165,13 @@ static int app_external_start(yamd_app *app, const char *path) {
 
     if (!app || !path || !path[0]) return 0;
     if (app->export_job || app->external_pending_job) {
-        snprintf(app->message, sizeof app->message, "An export is already running");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("An export is already running"));
         return 0;
     }
     if (!app_external_command_ok(app)) return 0;
     job = app_export_job_new(app, path, &app->settings.export_opts, 0);
     if (!job) {
-        if (!app->message[0]) snprintf(app->message, sizeof app->message, "out of memory");
+        if (!app->message[0]) snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     job->external = 1;
@@ -3168,13 +3189,13 @@ static int app_external_start(yamd_app *app, const char *path) {
     if (!yamd_external_temp_paths(path, job->ext_input, sizeof job->ext_input,
                                   job->ext_output_temp, sizeof job->ext_output_temp)) {
         app_export_job_free(job);
-        snprintf(app->message, sizeof app->message, "The output path is too long");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("The output path is too long"));
         return 0;
     }
     if (!yamd_process_format_external(job->ext_command, job->ext_input, job->ext_output_temp,
                                       job->ext_doc_dir, preview, sizeof preview)) {
         app_export_job_free(job);
-        snprintf(app->message, sizeof app->message, "The external command line is too long");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("The external command line is too long"));
         return 0;
     }
     if (!app->settings.export_command_confirmed) {
@@ -3197,7 +3218,7 @@ static void app_external_confirm_finish(yamd_app *app, int accepted) {
     app->external_pending_job = NULL;
     if (!accepted) {
         app_export_job_free(job);
-        snprintf(app->message, sizeof app->message, "External command cancelled");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("External command cancelled"));
         return;
     }
     app->settings.export_command_confirmed = 1;
@@ -3210,16 +3231,16 @@ static void app_external_confirm_finish(yamd_app *app, int accepted) {
  * on success the remembered last-export settings (config.jsonc). */
 static void app_export_apply(yamd_app *app, yamd_export_job *job) {
     if (job->cancelled) {
-        snprintf(app->message, sizeof app->message, "Export cancelled");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Export cancelled"));
         return;
     }
     if (!job->ok) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 job->err[0] ? job->err : "Export failed");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 job->err[0] ? job->err : YAMD_T("Export failed"));
         yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
         return;
     }
-    snprintf(app->message, sizeof app->message, "Exported %s", job->name);
+    snprintf(app->message, sizeof app->message, YAMD_T("Exported %s"), job->name);
     if (job->remember) {
         app->settings.export_opts = job->opts;
         if (app->settings_path[0] && !yamd_settings_save(&app->settings, app->settings_path))
@@ -3302,7 +3323,7 @@ static int app_upload_pending_finish(yamd_app *app, int accepted) {
     app->upload_pending_alt[0] = '\0';
     if (kind == 0) return 0;
     if (!accepted) {
-        snprintf(app->message, sizeof app->message, "Upload cancelled");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Upload cancelled"));
         return 0;
     }
     app->settings.image_upload_confirmed = 1;
@@ -3317,7 +3338,7 @@ static int app_upload_pending_finish(yamd_app *app, int accepted) {
         if (!yamd_image_markdown_path_from(base, path, &eff, md_path, sizeof md_path))
             snprintf(md_path, sizeof md_path, "%s", path);
         if (app->upload_job) {
-            snprintf(app->message, sizeof app->message, "An upload is already running");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("An upload is already running"));
             return 0;
         }
         if (!app_insert_md_image(app, alt, md_path)) return 0;
@@ -3325,7 +3346,7 @@ static int app_upload_pending_finish(yamd_app *app, int accepted) {
             char (*paths)[1024] = (char (*)[1024])calloc(1, 1024);
             int ok;
             if (!paths) {
-                snprintf(app->message, sizeof app->message, "out of memory");
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
                 return 0;
             }
             snprintf(paths[0], 1024, "%s", path);
@@ -3344,11 +3365,11 @@ static int app_insert_prepared(yamd_app *app, const yamd_image_prepared *prep) {
         char (*paths)[1024];
         int ok;
         if (!app_upload_configured(&app->settings)) {
-            snprintf(app->message, sizeof app->message, "No upload command configured");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("No upload command configured"));
             return 0;
         }
         if (app->upload_job) {
-            snprintf(app->message, sizeof app->message, "An upload is already running");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("An upload is already running"));
             return 0;
         }
         if (!app->settings.image_upload_confirmed) {
@@ -3362,7 +3383,7 @@ static int app_insert_prepared(yamd_app *app, const yamd_image_prepared *prep) {
         if (!app_insert_md_image(app, prep->alt, prep->md_path)) return 0;
         paths = (char (*)[1024])calloc(1, 1024);
         if (!paths) {
-            snprintf(app->message, sizeof app->message, "out of memory");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
             return 0;
         }
         snprintf(paths[0], 1024, "%s", prep->path);
@@ -3405,30 +3426,30 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
         app->settings.image_insert_rule = rule;
         if (app->settings_path[0] &&
             !yamd_settings_save(&app->settings, app->settings_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %.230s",
+            snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"),
                      app->settings_path);
             return 0;
         }
-        snprintf(app->message, sizeof app->message, "Image save rule: %s",
-                 rule == YAMD_IMAGE_KEEP ? "keep original location"
-                 : rule == YAMD_IMAGE_COPY ? "copy to folder"
-                                           : "upload with command");
+        snprintf(app->message, sizeof app->message, YAMD_T("Image save rule: %s"),
+                 rule == YAMD_IMAGE_KEEP ? YAMD_T("keep original location")
+                 : rule == YAMD_IMAGE_COPY ? YAMD_T("copy to folder")
+                                           : YAMD_T("upload with command"));
         return 1;
     case YAMD_IMAGE_OP_SET_ROOT: {
         int changed;
         if (yamd_doc_readonly(&app->doc)) {
             snprintf(app->message, sizeof app->message,
-                     "Read-only mode: this command is unavailable");
+                     "%s", YAMD_T("Read-only mode: this command is unavailable"));
             return 0;
         }
         changed = yamd_image_set_root_url(&app->doc, root);
         if (changed) {
             yamd_app_title(app);
-            snprintf(app->message, sizeof app->message, "%s",
-                     root && root[0] ? "Image root path set" : "Image root path cleared");
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                     root && root[0] ? YAMD_T("Image root path set") : YAMD_T("Image root path cleared"));
             return 1;
         }
-        snprintf(app->message, sizeof app->message, "Image root path unchanged");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Image root path unchanged"));
         return 0;
     }
     case YAMD_IMAGE_OP_UPLOAD_ALL:
@@ -3441,7 +3462,7 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
         int move = op == YAMD_IMAGE_OP_MOVE_ALL;
         if (yamd_doc_readonly(&app->doc)) {
             snprintf(app->message, sizeof app->message,
-                     "Read-only mode: this command is unavailable");
+                     "%s", YAMD_T("Read-only mode: this command is unavailable"));
             return 0;
         }
         app_image_base_dir(&app->doc, base, sizeof base);
@@ -3450,35 +3471,35 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
             snprintf(target, sizeof target, "%s", folder);
         } else if (!yamd_image_target_folder(app->doc.path, &eff, target,
                                               sizeof target)) {
-            snprintf(app->message, sizeof app->message, "the image folder path is too long");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the image folder path is too long"));
             return 0;
         }
         err[0] = '\0';
         if (!yamd_image_relocate_all(&app->doc, app->doc.path, base, target, move,
                                      &eff, &rep, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "%s",
-                     err[0] ? err : "cannot move or copy the images");
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                     err[0] ? err : YAMD_T("cannot move or copy the images"));
             return 0;
         }
         if (rep.copied == 0 && rep.moved == 0 && rep.downloaded == 0 && rep.rewritten == 0) {
             if (rep.failed > 0)
                 snprintf(app->message, sizeof app->message,
-                         "Some remote images could not be downloaded");
+                         "%s", YAMD_T("Some remote images could not be downloaded"));
             else if (rep.skipped > 0)
                 snprintf(app->message, sizeof app->message,
-                         "Some image files were missing; nothing changed");
+                         "%s", YAMD_T("Some image files were missing; nothing changed"));
             else
                 snprintf(app->message, sizeof app->message,
-                         "All images are already in the target folder");
+                         "%s", YAMD_T("All images are already in the target folder"));
             return 0;
         }
         if (rep.rewritten > 0) yamd_app_title(app);
         {
             int total = (move ? rep.moved : rep.copied) + rep.downloaded;
-            snprintf(app->message, sizeof app->message, "%s %d image%s%s%s",
-                     move ? "Moved" : "Copied", total, total == 1 ? "" : "s",
-                     rep.skipped > 0 ? " (missing skipped)" : "",
-                     rep.failed > 0 ? " (remote downloads failed)" : "");
+            snprintf(app->message, sizeof app->message, YAMD_T("%s %d image%s%s%s"),
+                     move ? YAMD_T("Moved") : YAMD_T("Copied"), total, total == 1 ? "" : YAMD_T("s"),
+                     rep.skipped > 0 ? YAMD_T(" (missing skipped)") : "",
+                     rep.failed > 0 ? YAMD_T(" (remote downloads failed)") : "");
         }
         return rep.rewritten > 0 || rep.copied > 0 || rep.moved > 0 || rep.downloaded > 0;
     }
@@ -3494,17 +3515,17 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
         return 1;
     case YAMD_IMAGE_OP_SAVE_UPLOAD:
         if (!app_upload_settings_store(app, upload_preset, upload_command, 0, 1)) return 0;
-        snprintf(app->message, sizeof app->message, "Upload settings saved");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Upload settings saved"));
         return 1;
     case YAMD_IMAGE_OP_TEST_UPLOAD: {
         char test_path[1200];
         if (app->upload_job) {
-            snprintf(app->message, sizeof app->message, "An upload is already running");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("An upload is already running"));
             return 0;
         }
         if (!app_upload_settings_store(app, upload_preset, upload_command, 1, 1)) return 0;
         if (!app_write_upload_test_image(app, test_path, sizeof test_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write the test image");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("cannot write the test image"));
             return 0;
         }
         app->last_upload_url[0] = '\0';
@@ -3545,7 +3566,7 @@ int yamd_app_insert_image_file(yamd_app *app, const char *path) {
     char base[1200], err[256];
     if (!app || !path) return 0;
     if (yamd_doc_readonly(&app->doc)) {
-        snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     app_image_base_dir(&app->doc, base, sizeof base);
@@ -3553,8 +3574,8 @@ int yamd_app_insert_image_file(yamd_app *app, const char *path) {
     err[0] = '\0';
     if (!yamd_image_prepare_with_base(app->doc.path, base, path, NULL, 0, NULL, &eff,
                                       &prep, err, sizeof err)) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 err[0] ? err : "cannot insert the image");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 err[0] ? err : YAMD_T("cannot insert the image"));
         return 0;
     }
     return app_insert_prepared(app, &prep);
@@ -3567,7 +3588,7 @@ int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t
     char base[1200], err[256];
     if (!app || !data || len == 0) return 0;
     if (yamd_doc_readonly(&app->doc)) {
-        snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     app_image_base_dir(&app->doc, base, sizeof base);
@@ -3575,8 +3596,8 @@ int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t
     err[0] = '\0';
     if (!yamd_image_prepare_with_base(app->doc.path, base, NULL, data, len, name_hint,
                                       &eff, &prep, err, sizeof err)) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 err[0] ? err : "cannot insert the image");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 err[0] ? err : YAMD_T("cannot insert the image"));
         return 0;
     }
     return app_insert_prepared(app, &prep);
@@ -3587,21 +3608,21 @@ int yamd_app_upload_images(yamd_app *app) {
     int count = 0;
     if (!app) return 0;
     if (yamd_doc_readonly(&app->doc)) {
-        snprintf(app->message, sizeof app->message, "Read-only mode: this command is unavailable");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     if (!app_upload_configured(&app->settings)) {
-        snprintf(app->message, sizeof app->message, "No upload command configured");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("No upload command configured"));
         return 0;
     }
     if (app->upload_job) {
-        snprintf(app->message, sizeof app->message, "An upload is already running");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("An upload is already running"));
         return 0;
     }
     paths = app_collect_upload_paths(app, &count);
     if (!paths || count == 0) {
         free(paths);
-        snprintf(app->message, sizeof app->message, "No local images to upload");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("No local images to upload"));
         return 0;
     }
     if (!app->settings.image_upload_confirmed) {
@@ -3681,24 +3702,24 @@ static int clipboard_paste(yamd_app *app) {
         free(img);
     }
     if (!app->ui) {
-        snprintf(app->message, sizeof app->message, "no window to reach the clipboard through");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("no window to reach the clipboard through"));
         return 0;
     }
     clip = yamd_ui_clipboard(app->ui);
     len = clip ? strlen(clip) : 0;
     if (len == 0) return 1; /* an empty clipboard pastes nothing */
     if (!yamd_utf8_valid(clip, len)) {
-        snprintf(app->message, sizeof app->message, "the clipboard is not valid UTF-8");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the clipboard is not valid UTF-8"));
         return 0;
     }
     buf = paste_newlines(clip, len, app->doc.eol, &n);
     if (!buf) {
-        snprintf(app->message, sizeof app->message, "out of memory");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     if (!yamd_doc_insert(&app->doc, buf, n)) {
         free(buf);
-        snprintf(app->message, sizeof app->message, "the paste could not be applied");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the paste could not be applied"));
         return 0;
     }
     free(buf);
@@ -3968,7 +3989,7 @@ static void app_poll_external(yamd_app *app) {
         if (yamd_file_check_external(doc, &changed) != 0 || !changed) continue;
         if (doc->modified) continue;
         if (!yamd_file_reload(doc, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "cannot reload %.200s: %s",
+            snprintf(app->message, sizeof app->message, YAMD_T("cannot reload %.200s: %s"),
                      yamd_file_base_name(doc->path), err);
             yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
             continue;
@@ -3980,7 +4001,7 @@ static void app_poll_external(yamd_app *app) {
         t->autosave_armed = 0;
         t->recovered = 0;
         snprintf(base, sizeof base, "%.200s", yamd_file_base_name(doc->path));
-        snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %s", base);
+        snprintf(app->message, sizeof app->message, YAMD_T("File changed on disk; reloaded %s"), base);
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         reloaded = 1;
     }
@@ -4082,16 +4103,16 @@ static void app_file_timers(yamd_app *app) {
                     t->snapshot_armed = 0;
                     t->autosave_armed = 0;
                     t->recovered = 0;
-                    snprintf(app->message, sizeof app->message, "Autosaved %.200s",
+                    snprintf(app->message, sizeof app->message, YAMD_T("Autosaved %.200s"),
                              yamd_file_base_name(doc->path));
                     yamd_log_write(YAMD_LOG_INFO, "%s", app->message);
                     saved = 1;
                 } else if (strstr(err, "changed on disk")) {
                     snprintf(app->message, sizeof app->message,
-                             "Autosave skipped: the file changed on disk");
+                             "%s", YAMD_T("Autosave skipped: the file changed on disk"));
                     yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
                 } else {
-                    snprintf(app->message, sizeof app->message, "Autosave failed: %.200s",
+                    snprintf(app->message, sizeof app->message, YAMD_T("Autosave failed: %.200s"),
                              err);
                     yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
                 }
@@ -4110,40 +4131,40 @@ static void app_apply_conflict_choice(yamd_app *app, yamd_conflict_choice choice
     switch (choice) {
     case YAMD_CONFLICT_KEEP_MINE:
         if (!yamd_file_save_overwrite(&app->doc, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return;
         }
         app_recovery_clear(app, 1);
         app->recovered = 0;
-        snprintf(app->message, sizeof app->message, "Saved, overwriting the version on disk");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Saved, overwriting the version on disk"));
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         yamd_app_title(app);
         break;
     case YAMD_CONFLICT_RELOAD_DISK:
         if (!yamd_file_reload(&app->doc, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return;
         }
         app_recovery_clear(app, 1);
         app->recovered = 0;
-        snprintf(app->message, sizeof app->message, "Reloaded the version on disk");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Reloaded the version on disk"));
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         yamd_app_title(app);
         break;
     case YAMD_CONFLICT_SAVE_COPY: {
         char copy[1024];
         if (!yamd_file_copy_path(app->doc.path, copy, sizeof copy)) {
-            snprintf(app->message, sizeof app->message, "cannot choose a name for the copy");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("cannot choose a name for the copy"));
             return;
         }
         if (!yamd_file_save_copy(&app->doc, copy, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return;
         }
-        snprintf(app->message, sizeof app->message, "Saved a copy to %s",
+        snprintf(app->message, sizeof app->message, YAMD_T("Saved a copy to %s"),
                  yamd_file_base_name(copy));
         yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
         break;
@@ -4413,8 +4434,8 @@ static void app_save_poll(yamd_app *app) {
         }
     }
     if (!res.ok) {
-        snprintf(app->message, sizeof app->message, "%s",
-                 res.err[0] ? res.err : "cannot save the file");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 res.err[0] ? res.err : YAMD_T("cannot save the file"));
         yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
         if (idx == app->active_tab) yamd_app_title(app);
         return;
@@ -4442,7 +4463,7 @@ static void app_save_poll(yamd_app *app) {
             }
         }
     }
-    snprintf(app->message, sizeof app->message, "Saved %s", yamd_file_base_name(res.path));
+    snprintf(app->message, sizeof app->message, YAMD_T("Saved %s"), yamd_file_base_name(res.path));
 }
 
 int yamd_app_flush_save_writes(yamd_app *app) {
@@ -4750,7 +4771,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     }
     if (app->shell.code_copy_pending) {
         app->shell.code_copy_pending = 0;
-        snprintf(app->message, sizeof app->message, "Copied code");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Copied code"));
     }
     if (app->shell.code_focus_pending) {
         size_t at = app->shell.code_focus_offset;
@@ -4950,23 +4971,23 @@ int yamd_app_export_html(yamd_app *app, const char *path) {
     int ok;
 
     if (!app || !path || !path[0]) {
-        if (app) snprintf(app->message, sizeof app->message, "no file name given");
+        if (app) snprintf(app->message, sizeof app->message, "%s", YAMD_T("no file name given"));
         return 0;
     }
     app_export_effective(app, &app->settings.export_opts, &eff);
     if (!app_export_validate(app, &eff)) return 0;
     job = app_export_job_new(app, path, &eff, 0);
     if (!job) {
-        if (!app->message[0]) snprintf(app->message, sizeof app->message, "out of memory");
+        if (!app->message[0]) snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
     app_export_work(job);
     ok = job->ok;
     if (ok) {
-        snprintf(app->message, sizeof app->message, "Exported %s", job->name);
+        snprintf(app->message, sizeof app->message, YAMD_T("Exported %s"), job->name);
     } else {
-        snprintf(app->message, sizeof app->message, "%s",
-                 job->err[0] ? job->err : "Export failed");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                 job->err[0] ? job->err : YAMD_T("Export failed"));
         yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
     }
     app_export_job_free(job);
@@ -4987,8 +5008,8 @@ static int app_open_export_picker(yamd_app *app) {
 
     if (!yamd_export_format_available(format)) {
         const char *label = yamd_export_format_label(format);
-        snprintf(app->message, sizeof app->message, "%s export is not available yet",
-                 label ? label : "This");
+        snprintf(app->message, sizeof app->message, YAMD_T("%s export is not available yet"),
+                 label ? YAMD_T(label) : YAMD_T("This"));
         return 0;
     }
     dir[0] = '\0';
@@ -5024,13 +5045,13 @@ int yamd_app_save_as(yamd_app *app, const char *path) {
     char old_key[1024];
 
     if (!app || !path || !path[0]) {
-        if (app) snprintf(app->message, sizeof app->message, "no file name given");
+        if (app) snprintf(app->message, sizeof app->message, "%s", YAMD_T("no file name given"));
         return 0;
     }
     old_key[0] = '\0';
     if (app->recovery_key[0]) snprintf(old_key, sizeof old_key, "%s", app->recovery_key);
     if (!yamd_file_save_as(&app->doc, path, err, sizeof err)) {
-        snprintf(app->message, sizeof app->message, "%s", err);
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
         yamd_log_write(YAMD_LOG_ERROR, "%s", err);
         return 0;
     }
@@ -5050,7 +5071,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     app->message[0] = '\0';
     if (yamd_doc_readonly(&app->doc) && yamd_cmd_modifies(cmd)) {
         snprintf(app->message, sizeof app->message,
-                 "Read-only mode: this command is unavailable");
+                 "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
     switch (cmd) {
@@ -5093,7 +5114,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.export_dialog_open || app->shell.export_picker_open)
             return 0;
         if (app->export_job) {
-            snprintf(app->message, sizeof app->message, "An export is already running");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("An export is already running"));
             return 0;
         }
         app_export_effective(app, &app->settings.export_opts, &app->shell.export_work);
@@ -5128,7 +5149,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_REOPEN_CLOSED: {
         char path[1024];
         if (app->closed_count <= 0) {
-            snprintf(app->message, sizeof app->message, "no recently closed files");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("no recently closed files"));
             return 0;
         }
         snprintf(path, sizeof path, "%s", app->closed_paths[app->closed_count - 1]);
@@ -5154,12 +5175,12 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return 1;
     case YAMD_CMD_READ_ONLY:
         if (app->doc.file_readonly && !app->doc.readonly_user) {
-            snprintf(app->message, sizeof app->message, "The file is read-only");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("The file is read-only"));
             return 0;
         }
         app->doc.readonly_user = !app->doc.readonly_user;
-        snprintf(app->message, sizeof app->message, "Read-only mode %s",
-                 app->doc.readonly_user ? "on" : "off");
+        snprintf(app->message, sizeof app->message, YAMD_T("Read-only mode %s"),
+                 app->doc.readonly_user ? YAMD_T("on") : YAMD_T("off"));
         return 1;
     case YAMD_CMD_NEW_WINDOW:
         return yamd_app_open_in_new_window(app, NULL);
@@ -5179,7 +5200,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         int changed = 0;
         int check;
         if (!app->doc.path) {
-            snprintf(app->message, sizeof app->message, "the document has no path yet");
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the document has no path yet"));
             return 0;
         }
         check = yamd_file_check_external(&app->doc, &changed);
@@ -5188,13 +5209,13 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                 /* No edits of ours to risk: reload the external version instead
                  * of writing the stale buffer over it (docs/03 §3.9.10). */
                 if (!yamd_file_reload(&app->doc, err, sizeof err)) {
-                    snprintf(app->message, sizeof app->message, "%s", err);
+                    snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
                     yamd_log_write(YAMD_LOG_ERROR, "%s", err);
                     return 0;
                 }
                 app_recovery_clear(app, 1);
                 app->recovered = 0;
-                snprintf(app->message, sizeof app->message, "File changed on disk; reloaded %s",
+                snprintf(app->message, sizeof app->message, YAMD_T("File changed on disk; reloaded %s"),
                          yamd_file_base_name(app->doc.path));
                 yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
                 yamd_app_title(app);
@@ -5204,7 +5225,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.conflict_open = true;
             app->shell.conflict_choice = YAMD_CONFLICT_NONE;
             snprintf(app->message, sizeof app->message,
-                     "The file changed on disk. Choose how to save your edits.");
+                     "%s", YAMD_T("The file changed on disk. Choose how to save your edits."));
             return 0;
         }
         if (app->doc.len >= YAMD_BG_SAVE_MIN_BYTES) {
@@ -5215,7 +5236,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             size_t payload_len = 0;
             if (app->save_pending.active) (void)yamd_app_flush_save_writes(app);
             if (!yamd_file_prepare_payload(&app->doc, &payload, &payload_len, err, sizeof err)) {
-                snprintf(app->message, sizeof app->message, "%s", err);
+                snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
                 yamd_log_write(YAMD_LOG_ERROR, "%s", err);
                 return 0;
             }
@@ -5224,8 +5245,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                 if (!yamd_save_writer_submit(app->save_writer, app->doc.path, payload,
                                              payload_len, err, sizeof err)) {
                     free(payload);
-                    snprintf(app->message, sizeof app->message, "%s",
-                             err[0] ? err : "cannot start the save");
+                    snprintf(app->message, sizeof app->message, YAMD_T("%s"),
+                             err[0] ? err : YAMD_T("cannot start the save"));
                     yamd_log_write(YAMD_LOG_ERROR, "%s", app->message);
                     return 0;
                 }
@@ -5234,7 +5255,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                 app->save_pending.revision = app->doc.revision;
                 snprintf(app->save_pending.path, sizeof app->save_pending.path, "%s",
                          app->doc.path);
-                snprintf(app->message, sizeof app->message, "Saving %s",
+                snprintf(app->message, sizeof app->message, YAMD_T("Saving %s"),
                          yamd_file_base_name(app->doc.path));
                 return 1;
             }
@@ -5242,7 +5263,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             free(payload);
         }
         if (!yamd_file_save(&app->doc, err, sizeof err)) {
-            snprintf(app->message, sizeof app->message, "%s", err);
+            snprintf(app->message, sizeof app->message, YAMD_T("%s"), err);
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return 0;
         }
@@ -5340,7 +5361,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 1;
         }
         snprintf(app->message, sizeof app->message,
-                 "Cannot insert a code block at this position");
+                 "%s", YAMD_T("Cannot insert a code block at this position"));
         return 0;
     }
     case YAMD_CMD_TABLE:
@@ -5379,7 +5400,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 1;
         }
         snprintf(app->message, sizeof app->message,
-                 "Table editing needs the caret in a table row or column that can change");
+                 "%s", YAMD_T("Table editing needs the caret in a table row or column that can change"));
         return 0;
     }
     case YAMD_CMD_TOGGLE_DARK:
@@ -5387,7 +5408,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->settings.dark_mode = app->shell.dark ? 1 : 0;
         if (app->settings_path[0] &&
             !yamd_settings_save(&app->settings, app->settings_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+            snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), app->settings_path);
             return 0;
         }
         return 1;
@@ -5395,7 +5416,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->settings.remote_images = !app->settings.remote_images;
         yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
         if (!yamd_settings_save(&app->settings, app->settings_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+            snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), app->settings_path);
             return 0;
         }
         return 1;
@@ -5414,7 +5435,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                  app->shell.pending_cache_dir);
         yamd_doc_view_set_image_cache_dir(&app->shell.view, app->settings.cache_dir);
         if (!yamd_settings_save(&app->settings, app->settings_path)) {
-            snprintf(app->message, sizeof app->message, "cannot write %.230s", app->settings_path);
+            snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), app->settings_path);
             return 0;
         }
         return 1;
@@ -5452,6 +5473,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.preferences_body_ready = 0;
         app->shell.preferences_keymap = app->shell.keymap;
         app->shell.preferences_restore_session = app->settings.restore_session != 0;
+        snprintf(app->shell.preferences_language, sizeof app->shell.preferences_language, "%s",
+                 app->settings.ui_language);
         app->shell.preferences_dark = app->shell.dark != 0;
         app->shell.preferences_font_size = (double)app->settings.font_size;
         if (app->shell.preferences_font_size < (double)YAMD_FONT_SIZE_MIN ||
@@ -5534,7 +5557,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.preferences_open = true;
         return 1;
     case YAMD_CMD_ABOUT:
-        snprintf(app->message, sizeof app->message, "%s", yamd_version_line());
+        snprintf(app->message, sizeof app->message, YAMD_T("%s"), yamd_version_line());
         return 1;
     case YAMD_CMD_EXIT:
         (void)yamd_app_save_session(app);
@@ -5551,7 +5574,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         }
         /* Commands whose behaviour belongs to a later milestone report it
          * instead of pretending to work. */
-        snprintf(app->message, sizeof app->message, "this command arrives in a later milestone");
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("this command arrives in a later milestone"));
         return 0;
     }
     }

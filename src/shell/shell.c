@@ -1,4 +1,5 @@
 #include "shell/shell.h"
+#include "service/i18n.h"
 #include "service/image.h"
 #include "service/image_export.h"
 #include "service/image_manage.h"
@@ -356,6 +357,7 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->code_ctrl_block = -1;
     yamd_keymap_init(&shell->keymap);
     shell->preferences_keymap = shell->keymap;
+    snprintf(shell->preferences_language, sizeof shell->preferences_language, "%s", "en");
     yamd_export_menu_init(&shell->export_menu);
     yamd_export_menu_init(&shell->preferences_export_menu);
     shell_refresh_shortcut_labels(shell);
@@ -499,12 +501,21 @@ static const char *shell_cmd_shortcut_text(yamd_shell *shell, const yamd_cmd_ent
     return entry->shortcut;
 }
 
+static const char *export_menu_display_label(yamd_shell *shell, int format) {
+    const char *base = yamd_export_format_label(format);
+    if (shell && format >= 0 && format < YAMD_EXPORT_FORMAT_COUNT &&
+        shell->export_menu.label[format][0])
+        return shell->export_menu.label[format];
+    return base ? YAMD_T(base) : "";
+}
+
 static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
                           const yamd_doc *doc, const yamd_cmd_entry *entry) {
     cui_menu_item_opts opts;
     const char *label = entry->label;
     int format = yamd_cmd_export_format(entry->id);
-    if (format >= 0 && shell) label = yamd_export_menu_label(&shell->export_menu, format);
+    if (format >= 0) label = export_menu_display_label(shell, format);
+    else label = YAMD_T(entry->label);
     if (!label) label = entry->label;
     memset(&opts, 0, sizeof opts);
     opts.shortcut = shell_cmd_shortcut_text(shell, entry);
@@ -535,7 +546,7 @@ static yamd_shell_command build_menu_bar(yamd_shell *shell, yamd_ui *ui, const y
     cui_menu_bar_begin(ctx, "menubar", NULL);
     for (m = 0; m < sizeof k_menus / sizeof k_menus[0]; m++) {
         int last_group = 0;
-        if (!cui_menu_bar_menu_begin(ctx, k_menus[m].label, NULL)) continue;
+        if (!cui_menu_bar_menu_begin(ctx, YAMD_T(k_menus[m].label), NULL)) continue;
         if (k_menus[m].menu == YAMD_CMD_MENU_EXPORT) {
             /* Fixed rows first (Export with last settings), then the format
              * items in the custom export menu's order, skipping removed ones
@@ -658,7 +669,7 @@ static void build_tabs(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *f
     if (!frame->tabs || count <= 0) return;
     if (count > YAMD_SHELL_MAX_TABS) count = YAMD_SHELL_MAX_TABS;
     for (i = 0; i < count; i++) {
-        tabs[i].title = frame->tabs[i].title ? frame->tabs[i].title : "Untitled";
+        tabs[i].title = frame->tabs[i].title ? frame->tabs[i].title : YAMD_T("Untitled");
         tabs[i].icon = NULL;
         tabs[i].tooltip = NULL;
         tabs[i].dirty = frame->tabs[i].dirty != 0;
@@ -693,24 +704,24 @@ static void build_conflict_dialog(yamd_shell *shell, yamd_ui *ui) {
     opts.width = 560;
     opts.no_close_button = true;
     opts.description =
-        "The file changed on disk while you have unsaved edits. Keep your edits and "
+        YAMD_T("The file changed on disk while you have unsaved edits. Keep your edits and "
         "overwrite the file, discard them and reload the version on disk, or save your "
-        "edits as a copy.";
-    if (!cui_dialog_begin(ctx, "File Changed on Disk", &shell->conflict_open, &opts)) return;
+        "edits as a copy.");
+    if (!cui_dialog_begin(ctx, YAMD_T("File Changed on Disk"), &shell->conflict_open, &opts)) return;
     cui_dialog_footer_begin(ctx);
     memset(&button, 0, sizeof button);
     button.variant = CUI_BUTTON_PRIMARY;
-    if (cui_button_ex(ctx, "Keep My Edits", &button)) {
+    if (cui_button_ex(ctx, YAMD_T("Keep My Edits"), &button)) {
         shell->conflict_choice = YAMD_CONFLICT_KEEP_MINE;
         shell->conflict_open = false;
     }
     memset(&button, 0, sizeof button);
-    if (cui_button_ex(ctx, "Reload from Disk", &button)) {
+    if (cui_button_ex(ctx, YAMD_T("Reload from Disk"), &button)) {
         shell->conflict_choice = YAMD_CONFLICT_RELOAD_DISK;
         shell->conflict_open = false;
     }
     memset(&button, 0, sizeof button);
-    if (cui_button_ex(ctx, "Save a Copy", &button)) {
+    if (cui_button_ex(ctx, YAMD_T("Save a Copy"), &button)) {
         shell->conflict_choice = YAMD_CONFLICT_SAVE_COPY;
         shell->conflict_open = false;
     }
@@ -828,7 +839,7 @@ static char *outline_heading_title(yamd_md_document *md, yamd_md_node *node) {
     while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t' || buf[len - 1] == '\r'))
         buf[--len] = '\0';
     if (len == 0) {
-        const char *fallback = "(heading)";
+        const char *fallback = YAMD_T("(heading)");
         char *fb = (char *)malloc(strlen(fallback) + 1);
         free(buf);
         if (!fb) return NULL;
@@ -1284,7 +1295,7 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
     c = shell->outline_cache;
     if (!c || c->count == 0) {
         shell->outline_visible = 0;
-        cui_muted(ctx, shell->outline_job ? "Building outline..." : "No headings");
+        cui_muted(ctx, shell->outline_job ? YAMD_T("Building outline...") : YAMD_T("No headings"));
         return;
     }
     for (i = 0; i < c->count; i++)
@@ -1292,7 +1303,7 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
 
     /* Collapsible tree (default) or a flat list of every heading. */
     flat_value = show_flat != 0;
-    if (cui_checkbox_ex(ctx, "Flat", &flat_value, NULL))
+    if (cui_checkbox_ex(ctx, YAMD_T("Flat"), &flat_value, NULL))
         shell->outline_flat = flat_value ? 1 : 0;
     show_flat = shell->outline_flat != 0;
 
@@ -1320,7 +1331,7 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
         if (!show_flat && hide_level > 0 && item->level <= hide_level) hide_level = 0;
         if (!show_flat && has_children) collapsed = outline_is_collapsed(shell, c, i);
         display_sanitize(title, shown, sizeof shown);
-        if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(heading)");
+        if (!shown[0]) snprintf(shown, sizeof shown, "%s", YAMD_T("(heading)"));
         snprintf(label, sizeof label, "%s##o%d", shown, i);
         memset(&rowbox, 0, sizeof rowbox);
         rowbox.dir = CUI_ROW;
@@ -1336,7 +1347,7 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
                 bo.variant = CUI_BUTTON_GHOST;
                 bo.size = CUI_SIZE_SM;
                 bo.width = CUI_PX(22);
-                bo.tooltip = collapsed ? "Expand" : "Collapse";
+                bo.tooltip = collapsed ? YAMD_T("Expand") : YAMD_T("Collapse");
                 snprintf(flabel, sizeof flabel, "%s###fold%d", collapsed ? "▸" : "▾", i);
                 if (cui_button_ex(ctx, flabel, &bo)) {
                     outline_set_collapsed(shell, c, i, !collapsed);
@@ -1436,7 +1447,8 @@ static int build_tree_row(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws, in
 }
 
 static void build_file_controls(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws) {
-    static const char *const k_sort_labels[4] = { "Natural", "Name", "Modified", "Created" };
+    const char *sort_labels[4] = { YAMD_T("Natural"), YAMD_T("Name"), YAMD_T("Modified"),
+                                   YAMD_T("Created") };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     int sort_idx = (int)ws->sort;
     cui_select_opts so;
@@ -1447,12 +1459,12 @@ static void build_file_controls(yamd_shell *shell, yamd_ui *ui, yamd_workspace *
 
     memset(&so, 0, sizeof so);
     so.width = CUI_FILL;
-    if (cui_select_ex(ctx, "sidebar-sort", k_sort_labels, 4, &sort_idx, &so)) {
+    if (cui_select_ex(ctx, "sidebar-sort", sort_labels, 4, &sort_idx, &so)) {
         yamd_workspace_set_sort(ws, (yamd_ws_sort)sort_idx);
         shell->workspace_rescan_request = 1;
     }
     memset(&io, 0, sizeof io);
-    io.placeholder = "Filter";
+    io.placeholder = YAMD_T("Filter");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     io.clearable = true;
@@ -1466,12 +1478,12 @@ static void build_file_controls(yamd_shell *shell, yamd_ui *ui, yamd_workspace *
     row.align = CUI_ALIGN_CENTER;
     cui_box_begin(ctx, &row);
     v = ws->show_hidden != 0;
-    if (cui_checkbox_ex(ctx, "Hidden", &v, NULL)) {
+    if (cui_checkbox_ex(ctx, YAMD_T("Hidden"), &v, NULL)) {
         yamd_workspace_set_show_hidden(ws, v ? 1 : 0);
         shell->workspace_rescan_request = 1;
     }
     v = ws->show_non_markdown != 0;
-    if (cui_checkbox_ex(ctx, "All files", &v, NULL)) {
+    if (cui_checkbox_ex(ctx, YAMD_T("All files"), &v, NULL)) {
         yamd_workspace_set_show_non_markdown(ws, v ? 1 : 0);
         shell->workspace_rescan_request = 1;
     }
@@ -1545,12 +1557,12 @@ static void fs_prompt_open_for(yamd_shell *shell, yamd_workspace *ws, const yamd
     shell->fs_prompt_kind = (int)kind;
     snprintf(shell->fs_prompt_target, sizeof shell->fs_prompt_target, "%s", target);
     if (kind == YAMD_FSOP_RENAME) {
-        snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s", "Rename");
+        snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s", YAMD_T("Rename"));
         snprintf(shell->fs_prompt_value, sizeof shell->fs_prompt_value, "%s",
                  shell_base_name(target));
     } else {
         snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s",
-                 kind == YAMD_FSOP_NEW_FILE ? "New file" : "New folder");
+                 kind == YAMD_FSOP_NEW_FILE ? YAMD_T("New file") : YAMD_T("New folder"));
         shell->fs_prompt_value[0] = '\0';
     }
     shell->fs_prompt_open = true;
@@ -1569,36 +1581,36 @@ static void build_file_actions(yamd_shell *shell, yamd_ui *ui, yamd_workspace *w
     row.gap = 8.0f;
     row.align = CUI_ALIGN_CENTER;
     cui_box_begin(ctx, &row);
-    if (cui_button_ex(ctx, "New file", NULL))
+    if (cui_button_ex(ctx, YAMD_T("New file"), NULL))
         fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_NEW_FILE);
-    if (cui_button_ex(ctx, "New folder", NULL))
+    if (cui_button_ex(ctx, YAMD_T("New folder"), NULL))
         fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_NEW_FOLDER);
-    if (cui_menu_begin(ctx, "Actions", NULL)) {
-        if (cui_menu_item_ex(ctx, "Rename...", NULL))
+    if (cui_menu_begin(ctx, YAMD_T("Actions"), NULL)) {
+        if (cui_menu_item_ex(ctx, YAMD_T("Rename..."), NULL))
             fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_RENAME);
-        if (cui_menu_item_ex(ctx, "Duplicate", NULL)) {
+        if (cui_menu_item_ex(ctx, YAMD_T("Duplicate"), NULL)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_DUPLICATE, target, "");
         }
-        if (cui_menu_item_ex(ctx, "Move to Trash", NULL)) {
+        if (cui_menu_item_ex(ctx, YAMD_T("Move to Trash"), NULL)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_TRASH, target, "");
         }
         cui_menu_separator(ctx);
-        if (cui_menu_item_ex(ctx, "Copy path", NULL)) {
+        if (cui_menu_item_ex(ctx, YAMD_T("Copy path"), NULL)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_COPY_PATH, target, "");
         }
-        if (cui_menu_item_ex(ctx, "Reveal in file manager", NULL)) {
+        if (cui_menu_item_ex(ctx, YAMD_T("Reveal in file manager"), NULL)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_REVEAL, target, "");
         }
-        if (cui_menu_item_ex(ctx, "Open in new window", NULL)) {
+        if (cui_menu_item_ex(ctx, YAMD_T("Open in new window"), NULL)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_NEW_WINDOW, target, "");
         }
         cui_menu_separator(ctx);
-        if (cui_menu_item_ex(ctx, "Undo last file operation", NULL))
+        if (cui_menu_item_ex(ctx, YAMD_T("Undo last file operation"), NULL))
             fs_request_set(shell, YAMD_FSOP_UNDO, "", "");
         cui_menu_end(ctx);
     }
@@ -1614,12 +1626,12 @@ static void build_file_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     const char *active_path = frame->doc->path;
 
     if (!ws) {
-        cui_muted(ctx, "No folder open");
+        cui_muted(ctx, YAMD_T("No folder open"));
         return;
     }
     build_file_controls(shell, ui, ws);
     if (!ws->root[0]) {
-        cui_muted(ctx, "No folder open");
+        cui_muted(ctx, YAMD_T("No folder open"));
         return;
     }
     build_file_actions(shell, ui, ws, frame->doc);
@@ -1646,7 +1658,7 @@ static void build_file_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
             shown++;
         }
     }
-    if (shown == 0) cui_muted(ctx, "No matching files");
+    if (shown == 0) cui_muted(ctx, YAMD_T("No matching files"));
     cui_box_end(ctx);
 }
 
@@ -1669,11 +1681,11 @@ static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_
     int need = 0, fi, mi;
 
     if (!sp) {
-        cui_muted(ctx, "Search is unavailable");
+        cui_muted(ctx, YAMD_T("Search is unavailable"));
         return;
     }
     memset(&io, 0, sizeof io);
-    io.placeholder = "Search files";
+    io.placeholder = YAMD_T("Search files");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     flags = cui_search_ex(ctx, "sidebar-search", sp->query, sizeof sp->query, &io);
@@ -1686,12 +1698,12 @@ static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_
     row.align = CUI_ALIGN_CENTER;
     cui_box_begin(ctx, &row);
     v = sp->case_sensitive != 0;
-    if (cui_checkbox_ex(ctx, "Case sensitive", &v, NULL)) {
+    if (cui_checkbox_ex(ctx, YAMD_T("Case sensitive"), &v, NULL)) {
         sp->case_sensitive = v ? 1 : 0;
         need = 1;
     }
     v = sp->whole_word != 0;
-    if (cui_checkbox_ex(ctx, "Whole word", &v, NULL)) {
+    if (cui_checkbox_ex(ctx, YAMD_T("Whole word"), &v, NULL)) {
         sp->whole_word = v ? 1 : 0;
         need = 1;
     }
@@ -1704,21 +1716,21 @@ static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_
     if (need) search_panel_run(shell, sp, root);
 
     if (!sp->query[0]) {
-        cui_muted(ctx, "Type to search files");
+        cui_muted(ctx, YAMD_T("Type to search files"));
         return;
     }
     if (sp->searching && sp->results.file_count == 0) {
-        cui_muted(ctx, "Searching...");
+        cui_muted(ctx, YAMD_T("Searching..."));
         return;
     }
     if (sp->results.total == 0) {
-        cui_muted(ctx, sp->root[0] ? "No matches" : "No folder open");
+        cui_muted(ctx, sp->root[0] ? YAMD_T("No matches") : YAMD_T("No folder open"));
         return;
     }
     {
         char summary[128];
-        snprintf(summary, sizeof summary, "%d matches in %d files%s", sp->results.total,
-                 sp->results.file_count, sp->results.truncated ? " (more)" : "");
+        snprintf(summary, sizeof summary, YAMD_T("%d matches in %d files%s"), sp->results.total,
+                 sp->results.file_count, sp->results.truncated ? YAMD_T(" (more)") : "");
         cui_muted(ctx, summary);
     }
     memset(&listbox, 0, sizeof listbox);
@@ -1745,7 +1757,7 @@ static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_
             cui_list_item_opts lo;
             const char *snippet = m->line_text ? m->line_text : "";
             display_sanitize(snippet, shown, sizeof shown);
-            if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(blank)");
+            if (!shown[0]) snprintf(shown, sizeof shown, "%s", YAMD_T("(blank)"));
             snprintf(label, sizeof label, "%s##m%d_%d", shown, fi, mi);
             display_sanitize(f->rel ? f->rel : f->path, sub, sizeof sub - 24);
             {
@@ -1783,17 +1795,17 @@ static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
     box.gap = 6.0f;
     box.clip = true;
     cui_box_begin(ctx, &box);
-    cui_nav_section(ctx, "Panels");
+    cui_nav_section(ctx, YAMD_T("Panels"));
     for (i = 0; i < 4; i++) {
         cui_nav_opts opts;
         memset(&opts, 0, sizeof opts);
         opts.group = "sidebar";
         opts.selected = i == panel;
-        if (cui_nav_item_ex(ctx, k_sidebar_titles[i], &opts))
+        if (cui_nav_item_ex(ctx, YAMD_T(k_sidebar_titles[i]), &opts))
             shell->sidebar_panel_request = i;
     }
     cui_separator(ctx);
-    cui_nav_section(ctx, k_sidebar_titles[panel]);
+    cui_nav_section(ctx, YAMD_T(k_sidebar_titles[panel]));
     switch (panel) {
     case YAMD_SIDEBAR_OUTLINE: build_outline_panel(shell, ui, frame); break;
     case YAMD_SIDEBAR_FILES: build_file_panel(shell, ui, frame, 0); break;
@@ -1861,25 +1873,25 @@ static void build_close_dialog(yamd_shell *shell, yamd_ui *ui) {
     memset(&opts, 0, sizeof opts);
     opts.width = 480;
     opts.no_close_button = true;
-    opts.description = "This document has unsaved changes. Save them before closing?";
-    if (!cui_dialog_begin(ctx, "Close Tab", &shell->close_prompt_open, &opts))
+    opts.description = YAMD_T("This document has unsaved changes. Save them before closing?");
+    if (!cui_dialog_begin(ctx, YAMD_T("Close Tab"), &shell->close_prompt_open, &opts))
         return;
     if (!shell->close_prompt_open && shell->close_choice == YAMD_CLOSE_NONE)
         shell->close_choice = YAMD_CLOSE_CANCEL;
     cui_dialog_footer_begin(ctx);
     memset(&button, 0, sizeof button);
     button.variant = CUI_BUTTON_PRIMARY;
-    if (cui_button_ex(ctx, "Save", &button)) {
+    if (cui_button_ex(ctx, YAMD_T("Save"), &button)) {
         shell->close_choice = YAMD_CLOSE_SAVE;
         shell->close_prompt_open = false;
     }
     memset(&button, 0, sizeof button);
-    if (cui_button_ex(ctx, "Don't Save", &button)) {
+    if (cui_button_ex(ctx, YAMD_T("Don't Save"), &button)) {
         shell->close_choice = YAMD_CLOSE_DISCARD;
         shell->close_prompt_open = false;
     }
     memset(&button, 0, sizeof button);
-    if (cui_button_ex(ctx, "Cancel", &button)) {
+    if (cui_button_ex(ctx, YAMD_T("Cancel"), &button)) {
         shell->close_choice = YAMD_CLOSE_CANCEL;
         shell->close_prompt_open = false;
     }
@@ -2208,7 +2220,7 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     memset(&opts, 0, sizeof opts);
     opts.width = 520;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Quick Open", &shell->quick_open_open, &opts))
+    if (!cui_dialog_begin(ctx, YAMD_T("Quick Open"), &shell->quick_open_open, &opts))
         return;
     if (!shell->quick_open_open) {
         cui_dialog_end(ctx);
@@ -2220,7 +2232,7 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
         cui_focus_id(ctx, cui_make_id(ctx, "quick-open-input"));
     }
     memset(&io, 0, sizeof io);
-    io.placeholder = "Search files";
+    io.placeholder = YAMD_T("Search files");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     input_flags = cui_input_ex(ctx, "quick-open-input", shell->quick_open_query,
@@ -2246,10 +2258,10 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
         snprintf(chosen, sizeof chosen, "%s", shell->quick_index->items[item].path);
     }
     if (shell->quick_open_match_count == 0) {
-        if (!root[0]) cui_muted(ctx, "No folder open");
-        else if (!shell->quick_index) cui_muted(ctx, "Scanning files...");
-        else if (shell->quick_open_query[0]) cui_muted(ctx, "No matching files");
-        else cui_muted(ctx, "No files in this folder");
+        if (!root[0]) cui_muted(ctx, YAMD_T("No folder open"));
+        else if (!shell->quick_index) cui_muted(ctx, YAMD_T("Scanning files..."));
+        else if (shell->quick_open_query[0]) cui_muted(ctx, YAMD_T("No matching files"));
+        else cui_muted(ctx, YAMD_T("No files in this folder"));
     } else {
         memset(&listbox, 0, sizeof listbox);
         listbox.id = "quick-open-list";
@@ -2266,7 +2278,7 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
             char shown[520], label[560];
             cui_list_item_opts lo;
             display_sanitize(rel, shown, sizeof shown);
-            if (!shown[0]) snprintf(shown, sizeof shown, "%s", "(file)");
+            if (!shown[0]) snprintf(shown, sizeof shown, "%s", YAMD_T("(file)"));
             snprintf(label, sizeof label, "%s##q%d", shown, rank);
             memset(&lo, 0, sizeof lo);
             lo.selected = rank == shell->quick_open_selected;
@@ -2292,7 +2304,7 @@ static void build_fs_prompt(yamd_shell *shell, yamd_ui *ui) {
     memset(&opts, 0, sizeof opts);
     opts.width = 420;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, shell->fs_prompt_title[0] ? shell->fs_prompt_title : "File",
+    if (!cui_dialog_begin(ctx, shell->fs_prompt_title[0] ? shell->fs_prompt_title : YAMD_T("File"),
                           &shell->fs_prompt_open, &opts))
         return;
     if (!shell->fs_prompt_open) {
@@ -2304,7 +2316,7 @@ static void build_fs_prompt(yamd_shell *shell, yamd_ui *ui) {
         cui_focus_id(ctx, cui_make_id(ctx, "fs-prompt-input"));
     }
     memset(&io, 0, sizeof io);
-    io.placeholder = "Name";
+    io.placeholder = YAMD_T("Name");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     flags = cui_input_ex(ctx, "fs-prompt-input", shell->fs_prompt_value,
@@ -2315,9 +2327,9 @@ static void build_fs_prompt(yamd_shell *shell, yamd_ui *ui) {
     {
         cui_button_opts cb;
         const char *confirm_label =
-            shell->fs_prompt_kind == YAMD_FSOP_RENAME ? "Rename" : "Create";
+            shell->fs_prompt_kind == YAMD_FSOP_RENAME ? YAMD_T("Rename") : YAMD_T("Create");
         memset(&cb, 0, sizeof cb);
-        if (cui_button_ex(ctx, "Cancel", &cb)) shell->fs_prompt_open = false;
+        if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) shell->fs_prompt_open = false;
         cb.variant = CUI_BUTTON_PRIMARY;
         cb.disabled = shell->fs_prompt_value[0] == '\0';
         if (cui_button_ex(ctx, confirm_label, &cb)) submit = true;
@@ -2343,7 +2355,7 @@ static void build_table_dialog(yamd_shell *shell, yamd_ui *ui) {
     memset(&opts, 0, sizeof opts);
     opts.width = 300;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Insert Table", &shell->table_dialog_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Insert Table"), &shell->table_dialog_open, &opts)) return;
     if (!shell->table_dialog_open) {
         cui_dialog_end(ctx);
         return;
@@ -2353,13 +2365,13 @@ static void build_table_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_focus_id(ctx, cui_make_id(ctx, "table-rows"));
     }
     memset(&no, 0, sizeof no);
-    no.label = "Rows";
+    no.label = YAMD_T("Rows");
     no.step = 1;
     no.decimals = 0;
     no.width = CUI_FILL;
     cui_number_ex(ctx, "table-rows", &shell->table_rows, 1, 64, &no);
     memset(&no, 0, sizeof no);
-    no.label = "Columns";
+    no.label = YAMD_T("Columns");
     no.step = 1;
     no.decimals = 0;
     no.width = CUI_FILL;
@@ -2370,9 +2382,9 @@ static void build_table_dialog(yamd_shell *shell, yamd_ui *ui) {
     {
         cui_button_opts cb;
         memset(&cb, 0, sizeof cb);
-        if (cui_button_ex(ctx, "Cancel", &cb)) shell->table_dialog_open = false;
+        if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) shell->table_dialog_open = false;
         cb.variant = CUI_BUTTON_PRIMARY;
-        if (cui_button_ex(ctx, "Insert", &cb)) submit = 1;
+        if (cui_button_ex(ctx, YAMD_T("Insert"), &cb)) submit = 1;
     }
     if (submit && shell->table_dialog_open) {
         int rows = (int)(shell->table_rows + 0.5);
@@ -2397,7 +2409,7 @@ static void build_table_count_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
     cui_number_opts no;
-    const char *title = shell->table_count_kind ? "Insert Columns" : "Insert Rows";
+    const char *title = shell->table_count_kind ? YAMD_T("Insert Columns") : YAMD_T("Insert Rows");
     int submit = 0;
 
     if (!shell->table_count_dialog_open) return;
@@ -2414,7 +2426,7 @@ static void build_table_count_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_focus_id(ctx, cui_make_id(ctx, "table-count"));
     }
     memset(&no, 0, sizeof no);
-    no.label = shell->table_count_kind ? "Columns to add" : "Rows to add";
+    no.label = shell->table_count_kind ? YAMD_T("Columns to add") : YAMD_T("Rows to add");
     no.step = 1;
     no.decimals = 0;
     no.width = CUI_FILL;
@@ -2425,9 +2437,9 @@ static void build_table_count_dialog(yamd_shell *shell, yamd_ui *ui) {
     {
         cui_button_opts cb;
         memset(&cb, 0, sizeof cb);
-        if (cui_button_ex(ctx, "Cancel", &cb)) shell->table_count_dialog_open = false;
+        if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) shell->table_count_dialog_open = false;
         cb.variant = CUI_BUTTON_PRIMARY;
-        if (cui_button_ex(ctx, "Insert", &cb)) submit = 1;
+        if (cui_button_ex(ctx, YAMD_T("Insert"), &cb)) submit = 1;
     }
     if (submit && shell->table_count_dialog_open) {
         int count = (int)(shell->table_count_value + 0.5);
@@ -2457,7 +2469,7 @@ static void build_upload_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     opts.width = 640;
     opts.no_close_button = true;
     opts.description = shell->upload_confirm_text;
-    if (!cui_dialog_begin(ctx, "Run Upload Command", &shell->upload_confirm_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Run Upload Command"), &shell->upload_confirm_open, &opts)) return;
     if (!shell->upload_confirm_open) {
         shell->upload_confirm_result = -1;
         cui_dialog_end(ctx);
@@ -2471,12 +2483,12 @@ static void build_upload_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     }
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Cancel", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) {
         shell->upload_confirm_result = -1;
         shell->upload_confirm_open = false;
     }
     cb.variant = CUI_BUTTON_PRIMARY;
-    if (cui_button_ex(ctx, "Upload", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Upload"), &cb)) {
         shell->upload_confirm_result = 1;
         shell->upload_confirm_open = false;
     }
@@ -2498,7 +2510,7 @@ static void build_external_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     opts.width = 640;
     opts.no_close_button = true;
     opts.description = shell->external_confirm_text;
-    if (!cui_dialog_begin(ctx, "Run External Command", &shell->external_confirm_open, &opts))
+    if (!cui_dialog_begin(ctx, YAMD_T("Run External Command"), &shell->external_confirm_open, &opts))
         return;
     if (!shell->external_confirm_open) {
         shell->external_confirm_result = -1;
@@ -2513,12 +2525,12 @@ static void build_external_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     }
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Cancel", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) {
         shell->external_confirm_result = -1;
         shell->external_confirm_open = false;
     }
     cb.variant = CUI_BUTTON_PRIMARY;
-    if (cui_button_ex(ctx, "Run", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Run"), &cb)) {
         shell->external_confirm_result = 1;
         shell->external_confirm_open = false;
     }
@@ -2534,8 +2546,8 @@ static void build_external_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
  * rule select takes effect immediately without closing the panel. Buttons
  * that edit the document are disabled in read-only mode. */
 static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
-    static const char *const k_rules[] = {
-        "Keep original location", "Copy to folder", "Upload with command"
+    const char *rules[3] = {
+        YAMD_T("Keep original location"), YAMD_T("Copy to folder"), YAMD_T("Upload with command")
     };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -2547,7 +2559,7 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
     memset(&opts, 0, sizeof opts);
     opts.width = 560;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Image Operations", &shell->image_ops_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Image Operations"), &shell->image_ops_open, &opts)) return;
     if (!shell->image_ops_open) {
         cui_dialog_end(ctx);
         return;
@@ -2556,30 +2568,30 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
     cb.disabled = readonly != 0;
-    if (cui_button_ex(ctx, "Insert local image...", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Insert local image..."), &cb)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_INSERT;
         shell->image_ops_open = false;
     }
     memset(&so, 0, sizeof so);
-    so.label = "When inserting a local image";
+    so.label = YAMD_T("When inserting a local image");
     so.width = CUI_FILL;
-    if (cui_select_ex(ctx, "rule", k_rules, 3, &shell->image_ops_rule, &so)) {
+    if (cui_select_ex(ctx, "rule", rules, 3, &shell->image_ops_rule, &so)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_SET_RULE;
         shell->image_op_rule = shell->image_ops_rule;
     }
     memset(&io, 0, sizeof io);
-    io.label = "Image root path (typora-root-url)";
+    io.label = YAMD_T("Image root path (typora-root-url)");
     io.placeholder = "./assets";
-    io.hint = "Relative image paths in this document resolve from here. Clear to remove.";
+    io.hint = YAMD_T("Relative image paths in this document resolve from here. Clear to remove.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     flags = cui_input_ex(ctx, "root", shell->image_ops_root, sizeof shell->image_ops_root, &io);
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
     cb.disabled = readonly != 0;
-    if (cui_button_ex(ctx, "Set root path", &cb) || ((flags & CUI_SUBMITTED) && !readonly)) {
+    if (cui_button_ex(ctx, YAMD_T("Set root path"), &cb) || ((flags & CUI_SUBMITTED) && !readonly)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_SET_ROOT;
         snprintf(shell->image_op_root, sizeof shell->image_op_root, "%s",
@@ -2587,7 +2599,7 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
         shell->image_ops_open = false;
     }
     memset(&io, 0, sizeof io);
-    io.label = "Folder for all images";
+    io.label = YAMD_T("Folder for all images");
     io.placeholder = "assets";
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
@@ -2595,7 +2607,7 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
                        &io);
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
-    if (cui_button_ex(ctx, "Browse...", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Browse..."), &cb)) {
         shell->image_ops_folder_picker_open = true;
         snprintf(shell->image_ops_folder_start, sizeof shell->image_ops_folder_start, "%s",
                  shell->image_ops_folder[0] ? shell->image_ops_folder : "");
@@ -2603,14 +2615,14 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
     cb.disabled = readonly != 0;
-    if (cui_button_ex(ctx, "Upload all images", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Upload all images"), &cb)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_UPLOAD_ALL;
         shell->image_ops_open = false;
     }
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
-    if (cui_button_ex(ctx, "Upload settings...", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Upload settings..."), &cb)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_OPEN_UPLOAD_SETTINGS;
         shell->image_ops_open = false;
@@ -2618,14 +2630,14 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
     cb.disabled = readonly != 0;
-    if (cui_button_ex(ctx, "Copy all images", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Copy all images"), &cb)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_COPY_ALL;
         snprintf(shell->image_op_folder, sizeof shell->image_op_folder, "%s",
                  shell->image_ops_folder);
         shell->image_ops_open = false;
     }
-    if (cui_button_ex(ctx, "Move all images", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Move all images"), &cb)) {
         shell->image_op_pending = 1;
         shell->image_op = YAMD_IMAGE_OP_MOVE_ALL;
         snprintf(shell->image_op_folder, sizeof shell->image_op_folder, "%s",
@@ -2634,7 +2646,7 @@ static void build_image_ops_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_do
     }
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Close", &cb)) shell->image_ops_open = false;
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) shell->image_ops_open = false;
     cui_dialog_footer_end(ctx);
     cui_pop_id(ctx);
     cui_dialog_end(ctx);
@@ -2667,7 +2679,7 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
     memset(&opts, 0, sizeof opts);
     opts.width = 620;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Upload Settings", &shell->upload_settings_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Upload Settings"), &shell->upload_settings_open, &opts)) return;
     if (!shell->upload_settings_open) {
         cui_dialog_end(ctx);
         return;
@@ -2676,11 +2688,11 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
         shell->upload_settings_preset >= YAMD_UPLOAD_PRESET_COUNT)
         shell->upload_settings_preset = YAMD_UPLOAD_PRESET_CUSTOM;
     for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
-        items[i] = yamd_upload_preset_label(i);
+        items[i] = YAMD_T(yamd_upload_preset_label(i));
 
     cui_push_id(ctx, "upload-settings");
     memset(&so, 0, sizeof so);
-    so.label = "Upload tool";
+    so.label = YAMD_T("Upload tool");
     so.width = CUI_FILL;
     changed = cui_select_ex(ctx, "preset", items, YAMD_UPLOAD_PRESET_COUNT,
                             &shell->upload_settings_preset, &so);
@@ -2689,19 +2701,20 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
                  yamd_upload_preset_command(shell->upload_settings_preset));
 
     if (shell->upload_settings_preset == YAMD_UPLOAD_PRESET_CUSTOM)
-        snprintf(hint, sizeof hint,
-                 "Image path is the last argument; example: my-uploader upload");
+        snprintf(hint, sizeof hint, "%s",
+                 YAMD_T("Image path is the last argument; example: my-uploader upload"));
     else if (shell->upload_settings_preset == YAMD_UPLOAD_PRESET_IPIC)
-        snprintf(hint, sizeof hint,
-                 "macOS only: opens iPic via iPic:///upload; the address returns on a localhost callback.");
+        snprintf(hint, sizeof hint, "%s",
+                 YAMD_T("macOS only: opens iPic via iPic:///upload; the address returns on a "
+                        "localhost callback."));
     else
         snprintf(hint, sizeof hint,
-                 "Image path is the last argument; example: %s <image path>",
+                 YAMD_T("Image path is the last argument; example: %s <image path>"),
                  yamd_upload_preset_command(shell->upload_settings_preset));
     memset(&io, 0, sizeof io);
-    io.label = "Upload command";
+    io.label = YAMD_T("Upload command");
     io.placeholder = shell->upload_settings_preset == YAMD_UPLOAD_PRESET_IPIC
-                         ? "Built-in iPic URL scheme"
+                         ? YAMD_T("Built-in iPic URL scheme")
                          : "picgo upload";
     io.hint = hint;
     io.width = CUI_FILL;
@@ -2711,19 +2724,19 @@ static void build_upload_settings_dialog(yamd_shell *shell, yamd_ui *ui) {
 
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
-    if (cui_button_ex(ctx, "Test upload", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Test upload"), &cb)) {
         shell_capture_upload_settings(shell, YAMD_IMAGE_OP_TEST_UPLOAD);
         shell->upload_settings_open = false;
     }
     memset(&cb, 0, sizeof cb);
     cb.size = CUI_SIZE_SM;
-    if (cui_button_ex(ctx, "Save", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Save"), &cb)) {
         shell_capture_upload_settings(shell, YAMD_IMAGE_OP_SAVE_UPLOAD);
         shell->upload_settings_open = false;
     }
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Close", &cb)) shell->upload_settings_open = false;
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) shell->upload_settings_open = false;
     cui_dialog_footer_end(ctx);
     cui_pop_id(ctx);
     cui_dialog_end(ctx);
@@ -2756,7 +2769,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     memset(&opts, 0, sizeof opts);
     opts.width = 640;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Export", &shell->export_dialog_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Export"), &shell->export_dialog_open, &opts)) return;
     if (!shell->export_dialog_open) {
         if (!shell->export_request_pending && !shell->export_pending && !shell->export_picker_open)
             shell->export_visible = 0;
@@ -2777,7 +2790,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     left.width = CUI_PX(170);
     left.gap = 4;
     cui_box_begin(ctx, &left);
-    cui_muted(ctx, "Format");
+    cui_muted(ctx, YAMD_T("Format"));
     for (i = 0; i < YAMD_EXPORT_FORMAT_COUNT; i++) {
         int fi = shell->export_menu.order[i];
         if (fi < 0 || fi >= YAMD_EXPORT_FORMAT_COUNT ||
@@ -2787,7 +2800,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         cb.size = CUI_SIZE_SM;
         cb.width = CUI_FILL;
         cb.selected = fi == format;
-        if (cui_button_ex(ctx, yamd_export_menu_label(&shell->export_menu, fi), &cb))
+        if (cui_button_ex(ctx, export_menu_display_label(shell, fi), &cb))
             shell->export_work.format = fi;
     }
     /* A format click in the loop takes effect in the same frame for the
@@ -2803,33 +2816,33 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     right.gap = 8;
     cui_box_begin(ctx, &right);
     if (shell->export_visible)
-        cui_muted(ctx, "Visible range only: the export covers the blocks currently on screen.");
+        cui_muted(ctx, YAMD_T("Visible range only: the export covers the blocks currently on screen."));
     if (format == YAMD_EXPORT_HTML) {
         b = shell->export_work.include_theme != 0;
-        if (cui_switch_ex(ctx, "Include theme styles", &b, NULL))
+        if (cui_switch_ex(ctx, YAMD_T("Include theme styles"), &b, NULL))
             shell->export_work.include_theme = b ? 1 : 0;
         b = shell->export_work.outline != 0;
-        if (cui_switch_ex(ctx, "Outline sidebar", &b, NULL))
+        if (cui_switch_ex(ctx, YAMD_T("Outline sidebar"), &b, NULL))
             shell->export_work.outline = b ? 1 : 0;
         b = shell->export_work.embed_images != 0;
-        if (cui_switch_ex(ctx, "Embed local images", &b, NULL))
+        if (cui_switch_ex(ctx, YAMD_T("Embed local images"), &b, NULL))
             shell->export_work.embed_images = b ? 1 : 0;
         b = shell->export_work.strict != 0;
-        if (cui_switch_ex(ctx, "Strict GFM", &b, NULL))
+        if (cui_switch_ex(ctx, YAMD_T("Strict GFM"), &b, NULL))
             shell->export_work.strict = b ? 1 : 0;
         cui_muted(ctx,
-                  "Theme styles embed the active theme's CSS files. Embedded images become "
-                  "data URIs and keep their relative URL when missing.");
+                  YAMD_T("Theme styles embed the active theme's CSS files. Embedded images become "
+                  "data URIs and keep their relative URL when missing."));
         memset(&io, 0, sizeof io);
-        io.label = "Theme";
-        io.placeholder = "Current theme";
-        io.hint = "Theme name from the themes folder for this export; empty uses the active theme.";
+        io.label = YAMD_T("Theme");
+        io.placeholder = YAMD_T("Current theme");
+        io.hint = YAMD_T("Theme name from the themes folder for this export; empty uses the active theme.");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-theme", shell->export_work.theme,
                            sizeof shell->export_work.theme, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Extra <head> content";
+        io.label = YAMD_T("Extra <head> content");
         io.placeholder = "<meta name=\"author\" content=\"...\">";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
@@ -2837,7 +2850,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         (void)cui_textarea_ex(ctx, "export-head-extra", shell->export_work.head_extra,
                               sizeof shell->export_work.head_extra, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Extra <body> content";
+        io.label = YAMD_T("Extra <body> content");
         io.placeholder = "<footer>...</footer>";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
@@ -2846,68 +2859,68 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                               sizeof shell->export_work.body_extra, &io);
     } else if (format == YAMD_EXPORT_PDF) {
         b = shell->export_work.pdf_page_break_h1 != 0;
-        if (cui_switch_ex(ctx, "Page break before H1", &b, NULL))
+        if (cui_switch_ex(ctx, YAMD_T("Page break before H1"), &b, NULL))
             shell->export_work.pdf_page_break_h1 = b ? 1 : 0;
         b = shell->export_work.pdf_bookmarks != 0;
-        if (cui_switch_ex(ctx, "Bookmarks", &b, NULL))
+        if (cui_switch_ex(ctx, YAMD_T("Bookmarks"), &b, NULL))
             shell->export_work.pdf_bookmarks = b ? 1 : 0;
         memset(&io, 0, sizeof io);
-        io.label = "Paper";
+        io.label = YAMD_T("Paper");
         io.placeholder = "a4, letter, legal, a3, a5 or WxH";
-        io.hint = "Paper name, or a custom width x height in points.";
+        io.hint = YAMD_T("Paper name, or a custom width x height in points.");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-paper", shell->export_work.pdf_paper,
                            sizeof shell->export_work.pdf_paper, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Margins (pt)";
+        io.label = YAMD_T("Margins (pt)");
         io.placeholder = "57 or top,right,bottom,left";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-margins", shell->export_work.pdf_margins,
                            sizeof shell->export_work.pdf_margins, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Header";
+        io.label = YAMD_T("Header");
         io.placeholder = "{title} - {page} / {pages}";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-header", shell->export_work.pdf_header,
                            sizeof shell->export_work.pdf_header, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Footer";
+        io.label = YAMD_T("Footer");
         io.placeholder = "{page} of {pages}";
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-footer", shell->export_work.pdf_footer,
                            sizeof shell->export_work.pdf_footer, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Title";
-        io.placeholder = "Document";
+        io.label = YAMD_T("Title");
+        io.placeholder = YAMD_T("Document");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-title", shell->export_work.pdf_title,
                            sizeof shell->export_work.pdf_title, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Author";
+        io.label = YAMD_T("Author");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-author", shell->export_work.pdf_author,
                            sizeof shell->export_work.pdf_author, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Subject";
+        io.label = YAMD_T("Subject");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-subject", shell->export_work.pdf_subject,
                            sizeof shell->export_work.pdf_subject, &io);
         memset(&io, 0, sizeof io);
-        io.label = "Keywords";
+        io.label = YAMD_T("Keywords");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-keywords", shell->export_work.pdf_keywords,
                            sizeof shell->export_work.pdf_keywords, &io);
         cui_muted(ctx,
-                  "Header and footer variables: {title}, {page}, {pages}. Bookmarks follow the "
-                  "headings; the PDF embeds the active font and real text.");
+                  YAMD_T("Header and footer variables: {title}, {page}, {pages}. Bookmarks follow the "
+                  "headings; the PDF embeds the active font and real text."));
     } else if (format == YAMD_EXPORT_IMAGE) {
         static const char *const k_image_formats[] = { "PNG", "JPEG" };
         cui_select_opts so;
@@ -2916,12 +2929,12 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         if (shell->export_work.image_format != YAMD_IMAGE_FORMAT_JPEG)
             shell->export_work.image_format = YAMD_IMAGE_FORMAT_PNG;
         memset(&so, 0, sizeof so);
-        so.label = "Format";
+        so.label = YAMD_T("Format");
         so.width = CUI_FILL;
         (void)cui_select_ex(ctx, "export-image-format", k_image_formats, 2,
                             &shell->export_work.image_format, &so);
         memset(&no, 0, sizeof no);
-        no.label = "Width";
+        no.label = YAMD_T("Width");
         no.step = 10.0;
         no.decimals = 0;
         no.suffix = "px";
@@ -2931,7 +2944,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                           (double)YAMD_IMAGE_EXPORT_WIDTH_MAX, &no))
             shell->export_work.image_width = (int)(v + 0.5);
         memset(&no, 0, sizeof no);
-        no.label = "Font size";
+        no.label = YAMD_T("Font size");
         no.step = 1.0;
         no.decimals = 0;
         no.suffix = "pt";
@@ -2941,7 +2954,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                           (double)YAMD_IMAGE_EXPORT_FONT_MAX, &no))
             shell->export_work.image_font_size = (int)(v + 0.5);
         memset(&no, 0, sizeof no);
-        no.label = "Quality";
+        no.label = YAMD_T("Quality");
         no.step = 5.0;
         no.decimals = 0;
         no.width = CUI_FILL;
@@ -2951,69 +2964,69 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                           (double)YAMD_IMAGE_EXPORT_QUALITY_MAX, &no))
             shell->export_work.image_quality = (int)(v + 0.5);
         memset(&io, 0, sizeof io);
-        io.label = "Theme";
-        io.placeholder = "Current theme";
-        io.hint = "Theme name from the themes folder for this export; empty uses the active theme.";
+        io.label = YAMD_T("Theme");
+        io.placeholder = YAMD_T("Current theme");
+        io.hint = YAMD_T("Theme name from the themes folder for this export; empty uses the active theme.");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-theme", shell->export_work.theme,
                            sizeof shell->export_work.theme, &io);
         cui_muted(ctx,
-                  "The image is width pixels wide with a 24 px margin. PNG quality 1-100 selects "
-                  "compression effort and stays lossless; JPEG quality 1-100 is lossy.");
+                  YAMD_T("The image is width pixels wide with a 24 px margin. PNG quality 1-100 selects "
+                  "compression effort and stays lossless; JPEG quality 1-100 is lossy."));
     } else if (format == YAMD_EXPORT_LATEX) {
         cui_muted(ctx,
-                  "LaTeX export writes a standalone .tex document with headings, lists, tables, "
-                  "code blocks, math, links, images and footnotes.");
+                  YAMD_T("LaTeX export writes a standalone .tex document with headings, lists, tables, "
+                  "code blocks, math, links, images and footnotes."));
     } else if (format == YAMD_EXPORT_RTF) {
         cui_muted(ctx,
-                  "RTF export writes a formatted document with headings, lists, tables, code "
-                  "blocks, links, images, math and footnotes.");
+                  YAMD_T("RTF export writes a formatted document with headings, lists, tables, code "
+                  "blocks, links, images, math and footnotes."));
     } else if (format == YAMD_EXPORT_MEDIAWIKI) {
         cui_muted(ctx,
-                  "MediaWiki export writes wiki markup with headings, lists, tables, code blocks, "
-                  "links, images, math and footnotes.");
+                  YAMD_T("MediaWiki export writes wiki markup with headings, lists, tables, code blocks, "
+                  "links, images, math and footnotes."));
     } else if (format == YAMD_EXPORT_DOCX) {
         cui_muted(ctx,
-                  "Word (DOCX) export writes a WordprocessingML package with styles, numbering, "
-                  "footnotes, tables, links, images and math.");
+                  YAMD_T("Word (DOCX) export writes a WordprocessingML package with styles, numbering, "
+                  "footnotes, tables, links, images and math."));
     } else if (format == YAMD_EXPORT_ODT) {
         cui_muted(ctx,
-                  "OpenDocument (ODT) export writes an ODF text package with styles, lists, "
-                  "tables, links, images, math and footnotes.");
+                  YAMD_T("OpenDocument (ODT) export writes an ODF text package with styles, lists, "
+                  "tables, links, images, math and footnotes."));
     } else if (format == YAMD_EXPORT_EPUB) {
         cui_muted(ctx,
-                  "ePub export writes an EPUB 3 package with chapters split at level-1 headings, "
-                  "a navigation document, NCX, styles, links, images and footnotes.");
+                  YAMD_T("ePub export writes an EPUB 3 package with chapters split at level-1 headings, "
+                  "a navigation document, NCX, styles, links, images and footnotes."));
     } else {
         char note[160];
         snprintf(note, sizeof note,
-                 "%s export is not available yet. Choose HTML to export in this build.",
-                 yamd_export_format_label(format));
+                 YAMD_T("%s export is not available yet. Choose HTML to export in this build."),
+                 YAMD_T(yamd_export_format_label(format)));
         cui_muted(ctx, note);
     }
     cui_box_end(ctx);
     cui_box_end(ctx);
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Close", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) {
         shell->export_dialog_open = false;
         shell->export_visible = 0;
     }
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "External command", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("External command"), &cb)) {
         shell->export_request_pending = 3;
         shell->export_dialog_open = false;
     }
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Export with last settings", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Export with last settings"), &cb)) {
         shell->export_request_pending = 2;
         shell->export_dialog_open = false;
     }
     memset(&cb, 0, sizeof cb);
     cb.variant = CUI_BUTTON_PRIMARY;
     cb.disabled = !available;
-    if (cui_button_ex(ctx, "Export", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Export"), &cb)) {
         shell->export_request_pending = 1;
         shell->export_dialog_open = false;
     }
@@ -3025,88 +3038,111 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
 /* ---- Preferences pages (FR-PREF-001, docs/04 §4.11.2) ------------------- */
 
 static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
-    (void)cui_switch_ex(ctx, "Restore previous session", &shell->preferences_restore_session, NULL);
-    cui_muted(ctx, "Reopen the tabs from the last session when YaMD starts without a file.");
+    const char *items[YAMD_I18N_MAX_LANGUAGES];
+    cui_select_opts so;
+    int count = yamd_i18n_language_count(), i, idx = 0;
+    if (count > YAMD_I18N_MAX_LANGUAGES) count = YAMD_I18N_MAX_LANGUAGES;
+    if (count < 0) count = 0;
+    for (i = 0; i < count; i++) items[i] = yamd_i18n_language_name(i);
+    for (i = 0; i < count; i++) {
+        const char *id = yamd_i18n_language_id(i);
+        if (id && strcmp(id, shell->preferences_language) == 0) {
+            idx = i;
+            break;
+        }
+    }
+    memset(&so, 0, sizeof so);
+    so.label = YAMD_T("Language");
+    so.width = CUI_FILL;
+    if (count > 0 && cui_select_ex(ctx, "language", items, count, &idx, &so)) {
+        const char *id = yamd_i18n_language_id(idx);
+        if (id) snprintf(shell->preferences_language, sizeof shell->preferences_language, "%s", id);
+    }
+    cui_muted(ctx,
+              YAMD_T("Changes the interface language immediately after saving. Document content is "
+              "not affected."));
+    (void)cui_switch_ex(ctx, YAMD_T("Restore previous session"), &shell->preferences_restore_session, NULL);
+    cui_muted(ctx, YAMD_T("Reopen the tabs from the last session when YaMD starts without a file."));
 }
 
 static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
     cui_number_opts no;
     cui_input_opts io;
-    (void)cui_switch_ex(ctx, "Dark mode", &shell->preferences_dark, NULL);
+    (void)cui_switch_ex(ctx, YAMD_T("Dark mode"), &shell->preferences_dark, NULL);
     memset(&io, 0, sizeof io);
-    io.label = "Light theme";
+    io.label = YAMD_T("Light theme");
     io.placeholder = "github";
-    io.hint = "Theme file name in the themes folder (without .css) used in light mode.";
+    io.hint = YAMD_T("Theme file name in the themes folder (without .css) used in light mode.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "light-theme", shell->preferences_light_theme,
                        sizeof shell->preferences_light_theme, &io);
     memset(&io, 0, sizeof io);
-    io.label = "Dark theme";
+    io.label = YAMD_T("Dark theme");
     io.placeholder = "night";
-    io.hint = "Theme file name in the themes folder (without .css) used in dark mode.";
+    io.hint = YAMD_T("Theme file name in the themes folder (without .css) used in dark mode.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "dark-theme", shell->preferences_dark_theme,
                        sizeof shell->preferences_dark_theme, &io);
     memset(&no, 0, sizeof no);
-    no.label = "Body font size";
+    no.label = YAMD_T("Body font size");
     no.step = 1.0;
     no.decimals = 0;
     no.suffix = "pt";
     no.width = CUI_FILL;
     (void)cui_number_ex(ctx, "font-size", &shell->preferences_font_size,
                         (double)YAMD_FONT_SIZE_MIN, (double)YAMD_FONT_SIZE_MAX, &no);
-    cui_muted(ctx, "Body text size in points; applies to every theme.");
-    (void)cui_switch_ex(ctx, "Show status bar", &shell->preferences_show_status_bar, NULL);
+    cui_muted(ctx, YAMD_T("Body text size in points; applies to every theme."));
+    (void)cui_switch_ex(ctx, YAMD_T("Show status bar"), &shell->preferences_show_status_bar, NULL);
 }
 
 static void pref_page_editor(yamd_shell *shell, cui_ctx *ctx) {
     static const char *const k_eols[] = { "LF", "CRLF", "CR" };
     cui_select_opts so;
     memset(&so, 0, sizeof so);
-    so.label = "Default line ending";
+    so.label = YAMD_T("Default line ending");
     so.width = CUI_FILL;
     (void)cui_select_ex(ctx, "default-eol", k_eols, 3, &shell->preferences_default_eol, &so);
     cui_muted(ctx,
-              "Used for new documents; files that already exist keep their own line endings.");
-    (void)cui_switch_ex(ctx, "Auto pair brackets", &shell->preferences_auto_pair_brackets, NULL);
-    (void)cui_switch_ex(ctx, "Auto pair markdown", &shell->preferences_auto_pair_markdown, NULL);
+              YAMD_T("Used for new documents; files that already exist keep their own line endings."));
+    (void)cui_switch_ex(ctx, YAMD_T("Auto pair brackets"), &shell->preferences_auto_pair_brackets, NULL);
+    (void)cui_switch_ex(ctx, YAMD_T("Auto pair markdown"), &shell->preferences_auto_pair_markdown, NULL);
     cui_muted(ctx,
-              "Brackets pairs ()[]{} and quotes; Markdown mode pairs * ~ ` _ and wraps "
-              "selections with = $ ^.");
-    (void)cui_switch_ex(ctx, "Smart quotes", &shell->preferences_smart_quotes, NULL);
-    (void)cui_switch_ex(ctx, "Smart dashes", &shell->preferences_smart_dashes, NULL);
+              YAMD_T("Brackets pairs ()[]{} and quotes; Markdown mode pairs * ~ ` _ and wraps "
+              "selections with = $ ^."));
+    (void)cui_switch_ex(ctx, YAMD_T("Smart quotes"), &shell->preferences_smart_quotes, NULL);
+    (void)cui_switch_ex(ctx, YAMD_T("Smart dashes"), &shell->preferences_smart_dashes, NULL);
     cui_muted(ctx,
-              "Typed straight quotes become curly quotes; -- becomes an en dash, --- an em dash "
-              "and ... an ellipsis. Skipped in code and math.");
+              YAMD_T("Typed straight quotes become curly quotes; -- becomes an en dash, --- an em dash "
+              "and ... an ellipsis. Skipped in code and math."));
 }
 
 static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {
     cui_input_opts io;
-    (void)cui_switch_ex(ctx, "Highlight code blocks", &shell->preferences_code_highlight, NULL);
-    cui_muted(ctx, "Colour fenced code blocks whose language is known.");
-    (void)cui_switch_ex(ctx, "Code line numbers", &shell->preferences_code_line_numbers, NULL);
-    (void)cui_switch_ex(ctx, "Wrap code blocks", &shell->preferences_code_wrap, NULL);
-    cui_muted(ctx, "Wrap long code lines at the column edge instead of scrolling sideways.");
+    (void)cui_switch_ex(ctx, YAMD_T("Highlight code blocks"), &shell->preferences_code_highlight, NULL);
+    cui_muted(ctx, YAMD_T("Colour fenced code blocks whose language is known."));
+    (void)cui_switch_ex(ctx, YAMD_T("Code line numbers"), &shell->preferences_code_line_numbers, NULL);
+    (void)cui_switch_ex(ctx, YAMD_T("Wrap code blocks"), &shell->preferences_code_wrap, NULL);
+    cui_muted(ctx, YAMD_T("Wrap long code lines at the column edge instead of scrolling sideways."));
     memset(&io, 0, sizeof io);
-    io.label = "Default code language";
+    io.label = YAMD_T("Default code language");
     io.placeholder = "e.g. python";
-    io.hint = "Language for new code blocks (Ctrl+Shift+K); empty uses the last language chosen.";
+    io.hint = YAMD_T("Language for new code blocks (Ctrl+Shift+K); empty uses the last language chosen.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "code-default-language", shell->preferences_code_default_language,
                        sizeof shell->preferences_code_default_language, &io);
-    (void)cui_switch_ex(ctx, "Strict mode", &shell->preferences_markdown_strict, NULL);
+    (void)cui_switch_ex(ctx, YAMD_T("Strict mode"), &shell->preferences_markdown_strict, NULL);
     cui_muted(ctx,
-              "GFM only: disables front matter, math, diagrams, footnotes, emoji, highlight, "
-              "sub/superscript and admonitions.");
+              YAMD_T("GFM only: disables front matter, math, diagrams, footnotes, emoji, highlight, "
+              "sub/superscript and admonitions."));
 }
 
 static void pref_page_files(yamd_shell *shell, cui_ctx *ctx) {
     cui_number_opts no;
     memset(&no, 0, sizeof no);
-    no.label = "Autosave interval";
+    no.label = YAMD_T("Autosave interval");
     no.step = 5.0;
     no.decimals = 0;
     no.suffix = "s";
@@ -3114,17 +3150,17 @@ static void pref_page_files(yamd_shell *shell, cui_ctx *ctx) {
     (void)cui_number_ex(ctx, "autosave-interval", &shell->preferences_autosave_interval, 0.0,
                         (double)YAMD_AUTOSAVE_MAX, &no);
     cui_muted(ctx,
-              "Seconds between timed saves of modified files; 0 turns timed autosave off. "
-              "Recovery snapshots stay on.");
+              YAMD_T("Seconds between timed saves of modified files; 0 turns timed autosave off. "
+              "Recovery snapshots stay on."));
 }
 
 /* Image page: insertion rule, destination folder, path style, upload tool and
  * command, with the global/document scope switch (FR-IMG-002/008). */
 static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc) {
-    static const char *const k_rules[] = {
-        "Keep original location", "Copy to folder", "Upload with command"
+    const char *rules[2 + 1] = {
+        YAMD_T("Keep original location"), YAMD_T("Copy to folder"), YAMD_T("Upload with command")
     };
-    static const char *const k_scopes[] = { "Global defaults", "This document" };
+    const char *scopes[2] = { YAMD_T("Global defaults"), YAMD_T("This document") };
     const char *items[YAMD_UPLOAD_PRESET_COUNT];
     cui_select_opts so;
     cui_input_opts io;
@@ -3133,7 +3169,7 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
     int i, changed, old_scope, doc_scope, ro, doc_disabled;
 
     for (i = 0; i < YAMD_UPLOAD_PRESET_COUNT; i++)
-        items[i] = yamd_upload_preset_label(i);
+        items[i] = YAMD_T(yamd_upload_preset_label(i));
     if (shell->preferences_scope < 0 || shell->preferences_scope > 1)
         shell->preferences_scope = 0;
     doc_scope = shell->preferences_scope == 1;
@@ -3142,9 +3178,9 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
 
     old_scope = shell->preferences_scope;
     memset(&so, 0, sizeof so);
-    so.label = "Apply to";
+    so.label = YAMD_T("Apply to");
     so.width = CUI_FILL;
-    if (cui_select_ex(ctx, "scope", k_scopes, 2, &shell->preferences_scope, &so) &&
+    if (cui_select_ex(ctx, "scope", scopes, 2, &shell->preferences_scope, &so) &&
         shell->preferences_scope != old_scope) {
         if (old_scope == 0) {
             shell->preferences_global_rule = shell->preferences_rule;
@@ -3178,18 +3214,18 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
 
     memset(&ck, 0, sizeof ck);
     ck.disabled = doc_scope != 0;
-    (void)cui_switch_ex(ctx, "Remote images", &shell->preferences_remote_images, &ck);
+    (void)cui_switch_ex(ctx, YAMD_T("Remote images"), &shell->preferences_remote_images, &ck);
 
     memset(&so, 0, sizeof so);
-    so.label = "When inserting a local image";
+    so.label = YAMD_T("When inserting a local image");
     so.width = CUI_FILL;
     so.disabled = doc_disabled != 0;
-    (void)cui_select_ex(ctx, "insert-rule", k_rules, 3, &shell->preferences_rule, &so);
+    (void)cui_select_ex(ctx, "insert-rule", rules, 3, &shell->preferences_rule, &so);
 
     memset(&io, 0, sizeof io);
-    io.label = doc_scope ? "Image folder (this document)" : "Image folder";
+    io.label = doc_scope ? YAMD_T("Image folder (this document)") : YAMD_T("Image folder");
     io.placeholder = "assets";
-    io.hint = "Default destination for copied images; empty uses <document folder>/assets.";
+    io.hint = YAMD_T("Default destination for copied images; empty uses <document folder>/assets.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     io.disabled = doc_disabled != 0;
@@ -3197,13 +3233,13 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
                        sizeof shell->preferences_folder, &io);
     memset(&ck, 0, sizeof ck);
     ck.disabled = doc_disabled != 0;
-    (void)cui_checkbox_ex(ctx, "Relative paths", &shell->preferences_relative, &ck);
+    (void)cui_checkbox_ex(ctx, YAMD_T("Relative paths"), &shell->preferences_relative, &ck);
     memset(&ck, 0, sizeof ck);
     ck.disabled = doc_disabled != 0;
     (void)cui_checkbox_ex(ctx, "./ prefix", &shell->preferences_dot_prefix, &ck);
 
     memset(&so, 0, sizeof so);
-    so.label = "Upload tool";
+    so.label = YAMD_T("Upload tool");
     so.width = CUI_FILL;
     so.disabled = doc_scope != 0;
     changed = cui_select_ex(ctx, "upload-tool", items, YAMD_UPLOAD_PRESET_COUNT,
@@ -3212,20 +3248,20 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
         snprintf(shell->preferences_upload_command, sizeof shell->preferences_upload_command,
                  "%s", yamd_upload_preset_command(shell->preferences_upload_preset));
     if (shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_CUSTOM)
-        snprintf(hint, sizeof hint,
-                 "Image path is the last argument; example: my-uploader upload");
+        snprintf(hint, sizeof hint, "%s",
+                 YAMD_T("Image path is the last argument; example: my-uploader upload"));
     else if (shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC)
-        snprintf(hint, sizeof hint,
-                 "macOS only: opens iPic via iPic:///upload; the address returns on a "
-                 "localhost callback.");
+        snprintf(hint, sizeof hint, "%s",
+                 YAMD_T("macOS only: opens iPic via iPic:///upload; the address returns on a "
+                        "localhost callback."));
     else
         snprintf(hint, sizeof hint,
-                 "Image path is the last argument; example: %s <image path>",
+                 YAMD_T("Image path is the last argument; example: %s <image path>"),
                  yamd_upload_preset_command(shell->preferences_upload_preset));
     memset(&io, 0, sizeof io);
-    io.label = "Upload command";
+    io.label = YAMD_T("Upload command");
     io.placeholder = shell->preferences_upload_preset == YAMD_UPLOAD_PRESET_IPIC
-                         ? "Built-in iPic URL scheme"
+                         ? YAMD_T("Built-in iPic URL scheme")
                          : "picgo upload";
     io.hint = hint;
     io.width = CUI_FILL;
@@ -3237,33 +3273,33 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
 static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
     cui_input_opts io;
     memset(&io, 0, sizeof io);
-    io.label = "Default export folder";
-    io.placeholder = "Beside the document";
-    io.hint = "Export with last settings writes here directly; empty uses the document folder. "
-              "~ and %VAR% are expanded.";
+    io.label = YAMD_T("Default export folder");
+    io.placeholder = YAMD_T("Beside the document");
+    io.hint = YAMD_T("Export with last settings writes here directly; empty uses the document folder. "
+              "~ and %VAR% are expanded.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "export-dir", shell->preferences_export_dir,
                        sizeof shell->preferences_export_dir, &io);
     memset(&io, 0, sizeof io);
-    io.label = "External command";
+    io.label = YAMD_T("External command");
     io.placeholder = "pandoc {input} -o {output}";
-    io.hint = "{input} is a temporary Markdown copy, {output} the chosen target and {dir} the "
+    io.hint = YAMD_T("{input} is a temporary Markdown copy, {output} the chosen target and {dir} the "
               "document folder; each placeholder becomes the quoted path. The first run shows "
-              "the complete command line for confirmation before anything executes.";
+              "the complete command line for confirmation before anything executes.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "export-command", shell->preferences_export_command,
                        sizeof shell->preferences_export_command, &io);
     cui_muted(ctx,
-              "Each export's format and options are remembered after a successful export and "
-              "can also be set in the document's front matter.");
+              YAMD_T("Each export's format and options are remembered after a successful export and "
+              "can also be set in the document's front matter."));
     /* Custom export menu (FR-IO-010): every format stays listed so a removed
      * item can be shown again; changing a row edits the working copy only and
      * Save persists it. Shortcuts live on the Shortcuts page. */
     cui_muted(ctx,
-              "Export menu: show, rename and reorder items; shortcuts are set on the "
-              "Shortcuts page. Empty labels use the built-in name.");
+              YAMD_T("Export menu: show, rename and reorder items; shortcuts are set on the "
+              "Shortcuts page. Empty labels use the built-in name."));
     {
         cui_box menu;
         int i, move_fmt = -1, move_delta = 0;
@@ -3291,11 +3327,11 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
             cui_push_id_int(ctx, fi);
             cui_box_begin(ctx, &row);
             show = shell->preferences_export_menu.shown[fi] != 0;
-            if (cui_checkbox_ex(ctx, "Show", &show, NULL))
+            if (cui_checkbox_ex(ctx, YAMD_T("Show"), &show, NULL))
                 shell->preferences_export_menu.shown[fi] = show ? 1 : 0;
             memset(&lo, 0, sizeof lo);
-            lo.label = yamd_export_format_label(fi);
-            lo.placeholder = yamd_export_format_label(fi);
+            lo.label = YAMD_T(yamd_export_format_label(fi));
+            lo.placeholder = YAMD_T(yamd_export_format_label(fi));
             lo.size = CUI_SIZE_SM;
             lo.width = CUI_FILL;
             changed = cui_input_ex(ctx, "label", shell->preferences_export_menu.label[fi],
@@ -3304,14 +3340,14 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
             memset(&bo, 0, sizeof bo);
             bo.size = CUI_SIZE_SM;
             bo.disabled = i == 0;
-            if (cui_button_ex(ctx, "Up", &bo) && move_fmt < 0) {
+            if (cui_button_ex(ctx, YAMD_T("Up"), &bo) && move_fmt < 0) {
                 move_fmt = fi;
                 move_delta = -1;
             }
             memset(&bo, 0, sizeof bo);
             bo.size = CUI_SIZE_SM;
             bo.disabled = i == YAMD_EXPORT_FORMAT_COUNT - 1;
-            if (cui_button_ex(ctx, "Down", &bo) && move_fmt < 0) {
+            if (cui_button_ex(ctx, YAMD_T("Down"), &bo) && move_fmt < 0) {
                 move_fmt = fi;
                 move_delta = 1;
             }
@@ -3332,8 +3368,8 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
 static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
     (void)shell;
     cui_muted(ctx,
-              "Spell checking is not available yet. Dictionaries and language choices will "
-              "appear here when spell checking lands.");
+              YAMD_T("Spell checking is not available yet. Dictionaries and language choices will "
+              "appear here when spell checking lands."));
 }
 
 /* Shortcuts page (FR-CMD-002, docs/03 §3.8.4): every command in the table
@@ -3374,11 +3410,11 @@ static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
         row.align = CUI_ALIGN_CENTER;
         row.gap = 8;
         cui_box_begin(ctx, &row);
-        cui_label(ctx, entry->label);
+        cui_label(ctx, YAMD_T(entry->label));
         cui_spacer(ctx);
         snprintf(rid, sizeof rid, "shortcut-%s", name ? name : "unknown");
         memset(&ro, 0, sizeof ro);
-        ro.placeholder = "Click to record";
+        ro.placeholder = YAMD_T("Click to record");
         ro.width = CUI_PX(190);
         if (cui_shortcut_recorder_ex(ctx, rid, &combo, &ro)) {
             yamd_hotkey next;
@@ -3396,15 +3432,15 @@ static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
             const yamd_cmd_entry *pe = yamd_cmd_find(partner);
             char note[256];
             shell->preferences_conflicts++;
-            snprintf(note, sizeof note, "Conflicts with %s",
-                     pe && pe->label ? pe->label : "another command");
+            snprintf(note, sizeof note, YAMD_T("Conflicts with %s"),
+                     pe && pe->label ? YAMD_T(pe->label) : YAMD_T("another command"));
             cui_muted(ctx, note);
         }
     }
     cui_box_end(ctx);
     cui_muted(ctx,
-              "Click a shortcut and press the new combination; Backspace clears it. "
-              "Save applies the bindings and writes keybindings.jsonc.");
+              YAMD_T("Click a shortcut and press the new combination; Backspace clears it. "
+              "Save applies the bindings and writes keybindings.jsonc."));
 }
 
 /* Preferences dialog (File > Preferences..., Ctrl+,): the eight sections of
@@ -3412,9 +3448,10 @@ static void pref_page_shortcuts(yamd_shell *shell, cui_ctx *ctx) {
  * so Close/Esc discards edits; Save hands them to the app, which validates and
  * persists them in config.jsonc and applies them to the live window. */
 static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
-    static const char *const k_pages[YAMD_PREF_PAGE_COUNT] = {
-        "General", "Appearance", "Editor", "Markdown", "Files", "Image", "Export",
-        "Spelling", "Shortcuts"
+    const char *pages[YAMD_PREF_PAGE_COUNT] = {
+        YAMD_T("General"), YAMD_T("Appearance"), YAMD_T("Editor"), YAMD_T("Markdown"),
+        YAMD_T("Files"), YAMD_T("Image"), YAMD_T("Export"), YAMD_T("Spelling"),
+        YAMD_T("Shortcuts")
     };
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -3433,7 +3470,7 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
      * panel's inner width (the strip measured ~654pt). */
     opts.width = 720;
     opts.no_close_button = true;
-    if (!cui_dialog_begin(ctx, "Preferences", &shell->preferences_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Preferences"), &shell->preferences_open, &opts)) return;
     if (!shell->preferences_open) {
         cui_dialog_end(ctx);
         return;
@@ -3471,7 +3508,7 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
         cui_scroll_opts so;
         cui_box body;
 
-        if (cui_tabs_ex(ctx, "tabs", k_pages, YAMD_PREF_PAGE_COUNT, &page, &to))
+        if (cui_tabs_ex(ctx, "tabs", pages, YAMD_PREF_PAGE_COUNT, &page, &to))
             shell->preferences_page = page;
         /* The dialog panel never grows past the viewport (its maximum height
          * is the window height less 48pt). Everything the page needs beyond
@@ -3535,14 +3572,14 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     if (page == YAMD_PREF_PAGE_IMAGE && doc_scope) {
         memset(&cb, 0, sizeof cb);
         cb.disabled = ro != 0;
-        if (cui_button_ex(ctx, "Clear document overrides", &cb)) {
+        if (cui_button_ex(ctx, YAMD_T("Clear document overrides"), &cb)) {
             shell->preferences_clear_pending = 1;
             shell->preferences_open = false;
             shell->preferences_refocus = 1;
         }
     }
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Close", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) {
         shell->preferences_clear_pending = 0;
         shell->preferences_open = false;
         shell->preferences_refocus = 1;
@@ -3550,7 +3587,7 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     memset(&cb, 0, sizeof cb);
     cb.variant = CUI_BUTTON_PRIMARY;
     cb.disabled = (page == YAMD_PREF_PAGE_IMAGE && doc_scope && ro) ? 1 : 0;
-    if (cui_button_ex(ctx, "Save", &cb)) {
+    if (cui_button_ex(ctx, YAMD_T("Save"), &cb)) {
         shell->preferences_clear_pending = 0;
         shell->preferences_save_page = page;
         shell->preferences_save_pending = 1;
@@ -3574,7 +3611,7 @@ static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
     opts.width = 640;
     opts.no_close_button = true;
     opts.description = shell->upload_result_text;
-    if (!cui_dialog_begin(ctx, "Test Upload Result", &shell->upload_result_open, &opts)) return;
+    if (!cui_dialog_begin(ctx, YAMD_T("Test Upload Result"), &shell->upload_result_open, &opts)) return;
     if (!shell->upload_result_open) {
         cui_dialog_end(ctx);
         return;
@@ -3583,7 +3620,7 @@ static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_push_id(ctx, "upload-result");
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
-    if (cui_button_ex(ctx, "Close", &cb)) shell->upload_result_open = false;
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) shell->upload_result_open = false;
     cui_dialog_footer_end(ctx);
     cui_pop_id(ctx);
     cui_dialog_end(ctx);
@@ -3600,7 +3637,7 @@ static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
      * - 33 ms per frame on the 10 MB document, in the status bar alone
      * (TC-LAY-013). */
     yamd_doc_line_col(doc, doc->caret, &line, &col);
-    snprintf(left, sizeof left, "Ln %d, Col %d", line, col);
+    snprintf(left, sizeof left, YAMD_T("Ln %d, Col %d"), line, col);
 
     cui_status_bar_begin(ctx, "status", NULL);
     cui_status_bar_text_ex(ctx, left, NULL);
@@ -3614,22 +3651,22 @@ static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
         char label[128];
         cui_status_progress_opts po;
         cui_status_item_opts io;
-        snprintf(label, sizeof label, "Exporting %s",
+        snprintf(label, sizeof label, YAMD_T("Exporting %s"),
                  frame->export_name && frame->export_name[0] ? frame->export_name : "");
         memset(&po, 0, sizeof po);
         po.label = label;
         po.width = 96.0f;
         cui_status_bar_progress_ex(ctx, (float)frame->export_progress / 100.0f, &po);
         memset(&io, 0, sizeof io);
-        io.tooltip = "Cancel export";
-        if (cui_status_bar_item_ex(ctx, "Cancel export", &io)) shell->export_cancel_request = 1;
+        io.tooltip = YAMD_T("Cancel export");
+        if (cui_status_bar_item_ex(ctx, YAMD_T("Cancel export"), &io)) shell->export_cancel_request = 1;
     } else if (frame->upload_active && frame->upload_total > 0) {
         /* A background upload takes the saved-state slot: progress with a
          * clickable Cancel item (docs/03 §3.4.3, FR-IMG-008). */
         char label[64];
         cui_status_progress_opts po;
         cui_status_item_opts io;
-        snprintf(label, sizeof label, "Uploading %d/%d", frame->upload_done,
+        snprintf(label, sizeof label, YAMD_T("Uploading %d/%d"), frame->upload_done,
                  frame->upload_total);
         memset(&po, 0, sizeof po);
         po.label = label;
@@ -3638,10 +3675,10 @@ static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
                                    (float)frame->upload_done / (float)frame->upload_total,
                                    &po);
         memset(&io, 0, sizeof io);
-        io.tooltip = "Cancel upload";
-        if (cui_status_bar_item_ex(ctx, "Cancel", &io)) shell->upload_cancel_request = 1;
+        io.tooltip = YAMD_T("Cancel upload");
+        if (cui_status_bar_item_ex(ctx, YAMD_T("Cancel"), &io)) shell->upload_cancel_request = 1;
     } else {
-        cui_status_bar_text_ex(ctx, doc->modified ? "Unsaved" : "Saved", NULL);
+        cui_status_bar_text_ex(ctx, doc->modified ? YAMD_T("Unsaved") : YAMD_T("Saved"), NULL);
     }
     cui_status_bar_end(ctx);
 }
@@ -3997,10 +4034,10 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         table_head_card(&box, "table-row-head-box", CUI_COLUMN);
         cui_box_begin(ctx, &box);
         cui_push_id(ctx, "table-row-head");
-        table_head_button_opts(&cb, "Add row below", 0);
+        table_head_button_opts(&cb, YAMD_T("Add row below"), 0);
         if (cui_icon_button_id_ex(ctx, "###row-add", CUI_ICON_PLUS, &cb))
             table_add_request(shell, doc, 0);
-        table_head_button_opts(&cb, "Delete row", 1);
+        table_head_button_opts(&cb, YAMD_T("Delete row"), 1);
         if (cui_icon_button_id_ex(ctx, "###row-delete", CUI_ICON_MINUS, &cb))
             table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
         r1 = cui_get_rect(ctx, cui_make_id(ctx, "###row-add"));
@@ -4050,10 +4087,10 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
         table_head_card(&box, "table-column-head-box", CUI_ROW);
         cui_box_begin(ctx, &box);
         cui_push_id(ctx, "table-column-head");
-        table_head_button_opts(&cb, "Add column right", 0);
+        table_head_button_opts(&cb, YAMD_T("Add column right"), 0);
         if (cui_icon_button_id_ex(ctx, "###col-add", CUI_ICON_PLUS, &cb))
             table_add_request(shell, doc, 1);
-        table_head_button_opts(&cb, "Delete column", 1);
+        table_head_button_opts(&cb, YAMD_T("Delete column"), 1);
         if (cui_icon_button_id_ex(ctx, "###col-delete", CUI_ICON_MINUS, &cb))
             table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
         r1 = cui_get_rect(ctx, cui_make_id(ctx, "###col-add"));
@@ -4155,23 +4192,24 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *
     box.align = CUI_ALIGN_CENTER;
     cui_box_begin(ctx, &box);
     cui_push_id(ctx, "table-toolbar");
-    if (table_toolbar_action(ctx, "Left", "Align column left", 0))
+    if (table_toolbar_action(ctx, YAMD_T("Left"), YAMD_T("Align column left"), 0))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_LEFT, 1);
-    if (table_toolbar_action(ctx, "Center", "Align column center", 0))
+    if (table_toolbar_action(ctx, YAMD_T("Center"), YAMD_T("Align column center"), 0))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_CENTER, 2);
-    if (table_toolbar_action(ctx, "Right", "Align column right", 0))
+    if (table_toolbar_action(ctx, YAMD_T("Right"), YAMD_T("Align column right"), 0))
         table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_RIGHT, 3);
     table_toolbar_divider(ctx);
-    if (table_toolbar_action(ctx, "Add row", "Add row below", 0)) table_add_request(shell, doc, 0);
-    if (table_toolbar_action(ctx, "Delete row", "Delete row", 1))
+    if (table_toolbar_action(ctx, YAMD_T("Add row"), YAMD_T("Add row below"), 0))
+        table_add_request(shell, doc, 0);
+    if (table_toolbar_action(ctx, YAMD_T("Delete row"), YAMD_T("Delete row"), 1))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
     table_toolbar_divider(ctx);
-    if (table_toolbar_action(ctx, "Add column", "Add column right", 0))
+    if (table_toolbar_action(ctx, YAMD_T("Add column"), YAMD_T("Add column right"), 0))
         table_add_request(shell, doc, 1);
-    if (table_toolbar_action(ctx, "Delete column", "Delete column", 1))
+    if (table_toolbar_action(ctx, YAMD_T("Delete column"), YAMD_T("Delete column"), 1))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
     table_toolbar_divider(ctx);
-    if (table_toolbar_action(ctx, "Delete table", "Delete table", 1))
+    if (table_toolbar_action(ctx, YAMD_T("Delete table"), YAMD_T("Delete table"), 1))
         table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_TABLE, 0);
     cui_pop_id(ctx);
     cui_box_end(ctx);
@@ -4390,7 +4428,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
         cb.variant = CUI_BUTTON_GHOST;
-        cb.tooltip = "Edit code language";
+        cb.tooltip = YAMD_T("Edit code language");
         if (cui_button_ex(ctx, label, &cb)) {
             shell->code_focus_pending = 1;
             shell->code_focus_offset = bs;
@@ -4401,8 +4439,8 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         cui_button_opts cb;
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
-        cb.tooltip = "Copy code";
-        if (cui_button_ex(ctx, "Copy", &cb)) {
+        cb.tooltip = YAMD_T("Copy code");
+        if (cui_button_ex(ctx, YAMD_T("Copy"), &cb)) {
             char *copy = (char *)malloc(lit_len + 1);
             if (copy) {
                 memcpy(copy, lit, lit_len);
@@ -4456,7 +4494,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
                 cb.variant = CUI_BUTTON_GHOST;
                 cb.full_width = true;
                 cb.height = CUI_PX(rh);
-                cb.tooltip = "Use this language";
+                cb.tooltip = YAMD_T("Use this language");
                 if (cui_button_ex(ctx, label, &cb)) {
                     shell->code_lang_pending = 1;
                     shell->code_lang_pending_block = target;
@@ -4971,7 +5009,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         char picked[1024];
         picked[0] = '\0';
         if (cui_file_picker(ctx, "image-cache-picker", &shell->cache_picker_open, picked,
-                            sizeof picked, .title = "Choose image cache folder", .folders = true,
+                            sizeof picked, .title = YAMD_T("Choose image cache folder"), .folders = true,
                             .start = shell->cache_picker_start)) {
             snprintf(shell->pending_cache_dir, sizeof shell->pending_cache_dir, "%s", picked);
             shell->cache_dir_pending = 1;
@@ -4981,13 +5019,13 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         char picked[1024];
         picked[0] = '\0';
         if (cui_file_picker(ctx, "open-file-picker", &shell->open_picker_open, picked,
-                            sizeof picked, .title = "Open",
+                            sizeof picked, .title = YAMD_T("Open"),
                             .start = shell->open_picker_start,
                             .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd;*.html;*.htm;"
                                       "*.xhtml;*.docx;*.tex;*.latex;*.opml;*.epub;*.rst;"
                                       "*.rest;*.org;*.mediawiki;*.wiki;*.dokuwiki;*.doku;"
                                       "*.textile",
-                            .filter_label = "Markdown / Import", .all_files_toggle = true) &&
+                            .filter_label = YAMD_T("Markdown / Import"), .all_files_toggle = true) &&
             picked[0]) {
             snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", picked);
             shell->file_open_offset = 0;
@@ -4999,11 +5037,11 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         char picked[1024];
         picked[0] = '\0';
         if (cui_file_picker(ctx, "save-as-picker", &shell->save_as_picker_open, picked,
-                            sizeof picked, .title = "Save As", .save = true,
+                            sizeof picked, .title = YAMD_T("Save As"), .save = true,
                             .start = shell->save_as_picker_start,
                             .name = shell->save_as_picker_name,
                             .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd",
-                            .filter_label = "Markdown", .confirm_overwrite = true) &&
+                            .filter_label = YAMD_T("Markdown"), .confirm_overwrite = true) &&
             picked[0]) {
             snprintf(shell->save_as_path, sizeof shell->save_as_path, "%s", picked);
             shell->save_as_pending = 1;
@@ -5011,50 +5049,50 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     }
     {
         char picked[1024];
-        const char *ptitle = "Export HTML";
+        const char *ptitle = YAMD_T("Export HTML");
         const char *pfilter = "*.html;*.htm";
-        const char *plabel = "HTML";
+        const char *plabel = YAMD_T("HTML");
         picked[0] = '\0';
         if (shell->export_external) {
-            ptitle = "External Command Output";
+            ptitle = YAMD_T("External Command Output");
             pfilter = "*.*";
-            plabel = "All files";
+            plabel = YAMD_T("All files");
         } else if (shell->export_work.format == YAMD_EXPORT_PDF) {
-            ptitle = "Export PDF";
+            ptitle = YAMD_T("Export PDF");
             pfilter = "*.pdf";
             plabel = "PDF";
         } else if (shell->export_work.format == YAMD_EXPORT_IMAGE) {
             if (shell->export_work.image_format == YAMD_IMAGE_FORMAT_JPEG) {
-                ptitle = "Export JPEG";
+                ptitle = YAMD_T("Export JPEG");
                 pfilter = "*.jpg;*.jpeg";
                 plabel = "JPEG";
             } else {
-                ptitle = "Export Image";
+                ptitle = YAMD_T("Export Image");
                 pfilter = "*.png";
                 plabel = "PNG";
             }
         } else if (shell->export_work.format == YAMD_EXPORT_LATEX) {
-            ptitle = "Export LaTeX";
+            ptitle = YAMD_T("Export LaTeX");
             pfilter = "*.tex";
             plabel = "LaTeX";
         } else if (shell->export_work.format == YAMD_EXPORT_RTF) {
-            ptitle = "Export RTF";
+            ptitle = YAMD_T("Export RTF");
             pfilter = "*.rtf";
             plabel = "RTF";
         } else if (shell->export_work.format == YAMD_EXPORT_MEDIAWIKI) {
-            ptitle = "Export MediaWiki";
+            ptitle = YAMD_T("Export MediaWiki");
             pfilter = "*.mediawiki";
             plabel = "MediaWiki";
         } else if (shell->export_work.format == YAMD_EXPORT_DOCX) {
-            ptitle = "Export DOCX";
+            ptitle = YAMD_T("Export DOCX");
             pfilter = "*.docx";
             plabel = "DOCX";
         } else if (shell->export_work.format == YAMD_EXPORT_ODT) {
-            ptitle = "Export ODT";
+            ptitle = YAMD_T("Export ODT");
             pfilter = "*.odt";
             plabel = "ODT";
         } else if (shell->export_work.format == YAMD_EXPORT_EPUB) {
-            ptitle = "Export ePub";
+            ptitle = YAMD_T("Export ePub");
             pfilter = "*.epub";
             plabel = "ePub";
         }
@@ -5073,10 +5111,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         char picked[1024];
         picked[0] = '\0';
         if (cui_file_picker(ctx, "image-picker", &shell->image_picker_open, picked,
-                            sizeof picked, .title = "Insert Image",
+                            sizeof picked, .title = YAMD_T("Insert Image"),
                             .start = shell->image_picker_start,
                             .filter = "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.avif;*.svg;*.tga",
-                            .filter_label = "Images") &&
+                            .filter_label = YAMD_T("Images")) &&
             picked[0]) {
             snprintf(shell->image_insert_path, sizeof shell->image_insert_path, "%s", picked);
             shell->image_insert_pending = 1;
@@ -5086,7 +5124,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         char picked[1024];
         picked[0] = '\0';
         if (cui_file_picker(ctx, "image-ops-folder-picker", &shell->image_ops_folder_picker_open,
-                            picked, sizeof picked, .title = "Choose image folder",
+                            picked, sizeof picked, .title = YAMD_T("Choose image folder"),
                             .folders = true, .start = shell->image_ops_folder_start) &&
             picked[0]) {
             snprintf(shell->image_ops_folder, sizeof shell->image_ops_folder, "%s", picked);

@@ -3494,3 +3494,13 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 测试：TC-MD-006 扩到 23 条中文标点/邻接/下划线/拉丁反向用例；新增 TC-LAY-017（11 断言）验证视图排版粗体 run 与无字面星号；全量 343 例 / 27941 断言 MSVC/Clang/ASan 全过。
 - [x] 4. 变异 `tools/mutate/mutate119.py` 9/9 捕获（补下划线开/闭独立用例与全角冒号后接拉丁用例）。
 - [x] 5. 更新 README、m6-progress、todo、lessons、memory 并提交。
+
+
+## 第一百四十二轮：界面语言与语言包（FR-PREF-003，TC-I18N-001 / TC-PREF-005）
+
+- [x] 1. 新增 `service/i18n.h/.c` 与 `i18n_zh.inc`：内置 en/zh-CN（421 条译文）、按英文原文二分查询与缺失回退、`<配置目录>/lang/<id>.json` 扫描加载（BOM/转义/未知字段/非法包与重复 id 跳过、64 语言上限）。
+- [x] 2. `settings` 新增 `ui_language` 默认 `"en"`、清洗函数与 JSONC 读写；启动按保存语言加载语言包与切换，未安装回退英文。
+- [x] 3. `shell` General 页新增语言下拉，全量界面文案与动态标签（菜单、命令、偏好页、对话框、状态栏、表格/代码控件、导出/上传标签）接 `YAMD_T`；`app` 状态消息/标题翻译、Preferences 校验/持久化/即时切换。
+- [x] 4. 测试：TC-I18N-001（80）、TC-PREF-005（55）；全量 345 例 / 28076 断言 MSVC/Clang/ASan 全过。
+- [x] 5. 变异 `tools/mutate/mutate120.py` 17/17 捕获（调整常数条件为可编译行为变异）。
+- [x] 6. 更新 README、m6-progress、todo、lessons、memory 并提交。
