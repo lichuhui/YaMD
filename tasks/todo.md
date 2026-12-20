@@ -3513,3 +3513,9 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 验证：全量 MSVC/Clang 345 例 / 28165 断言全过，ASan 345 例 / 28166 断言全过（空载复跑）。
 - [x] 5. 变异 `tools/mutate/mutate121.py` 13/13 捕获。
 - [x] 6. 更新 README、m6-progress、todo、lessons、memory 并提交。
+
+## 第一百四十四轮：偏好设置切页不再跳动（TC-PREF-004）
+
+- [x] 1. `build_preferences_dialog` 去掉按上一帧内容高度收紧 `body_h` 的测量逻辑，所有页共用固定正文高度（`min(440, max_body)`），对话框尺寸不再随当前标签页变化。
+- [x] 2. 删除 `shell.h`/`app.c` 中 `preferences_body_need`/`preferences_body_ready` 状态，保留切页重置滚动到顶部。
+- [x] 3. TC-PREF-004 改为断言 General/Image/Export 三页 panel 与 body 位置、高度一致且 General 无滚动条；全量 345 例 / 28200 断言（仅既有 TC-LAY-014 计时环境抖动超 1–9ms）。

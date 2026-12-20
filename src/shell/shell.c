@@ -3500,42 +3500,26 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     memset(&to, 0, sizeof to);
     {
         cui_rect tabs_r = cui_get_rect(ctx, cui_make_id(ctx, "tabs"));
-        cui_rect content_r = cui_get_rect(ctx, cui_make_id(ctx, "preferences-body-content"));
         double tabs_h = tabs_r.h > 0.0f ? (double)tabs_r.h : 36.0;
         double vh = (double)cui_viewport_size(ctx).y;
         double max_body, body_h;
-        int page_changed = shell->preferences_body_page != page;
         cui_scroll_opts so;
         cui_box body;
 
         if (cui_tabs_ex(ctx, "tabs", pages, YAMD_PREF_PAGE_COUNT, &page, &to))
             shell->preferences_page = page;
-        /* The dialog panel never grows past the viewport (its maximum height
-         * is the window height less 48pt). Everything the page needs beyond
-         * the body's share scrolls inside one body viewport: header, tabs and
-         * the footer stay put inside the panel instead of being pushed past
-         * its bottom edge. Measuring the body content from the previous frame
-         * lets short pages keep a compact dialog while tall pages take the
-         * whole budget and show a scrollbar. */
-        if (page != shell->preferences_body_page) {
-            page_changed = 1;
-            shell->preferences_body_page = page;
-            shell->preferences_body_ready = 0;
-            shell->preferences_body_need = 0.0;
-            cui_scroll_to(ctx, "preferences-body", 0.0f);
-        } else if (content_r.h > 0.0f) {
-            shell->preferences_body_ready = 1;
-            shell->preferences_body_need = (double)content_r.h;
-        }
-        /* 48 panel padding + 24 header + 48 three gaps + 44 footer = 164 */
+        /* One body height for every page, independent of the active page's
+         * content: switching tabs must not resize the dialog and make it
+         * jump. The dialog panel never grows past the viewport (its maximum
+         * height is the window height less 48pt), so the preferred body is
+         * capped to that budget and the header, tabs and footer stay inside
+         * the panel; any page taller than the body scrolls inside it. */
         max_body = vh - 48.0 - (164.0 + tabs_h);
         if (max_body < 60.0) max_body = 60.0;
-        if (!page_changed && shell->preferences_body_ready) {
-            body_h = shell->preferences_body_need < max_body ? shell->preferences_body_need
-                                                             : max_body;
-            if (body_h < 40.0) body_h = 40.0;
-        } else {
-            body_h = max_body;
+        body_h = max_body < 440.0 ? max_body : 440.0;
+        if (shell->preferences_body_page != page) {
+            shell->preferences_body_page = page;
+            cui_scroll_to(ctx, "preferences-body", 0.0f);
         }
 
         memset(&so, 0, sizeof so);

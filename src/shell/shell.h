@@ -521,9 +521,7 @@ typedef struct yamd_shell {
     /* Preferences page body: the page content scrolls in a viewport capped by
      * the dialog's height budget; it shrinks to the measured content height
      * when a page is shorter. The measurement is per page. */
-    double preferences_body_need;
     int preferences_body_page;
-    int preferences_body_ready;
     /* Image page scope (FR-IMG-002): global defaults or this document's
      * front-matter overrides. Each scope keeps its own working copy of the
      * four document-capable fields while the dialog is open. */

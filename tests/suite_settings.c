@@ -2760,15 +2760,17 @@ static void pref_wheel_scroll(yamd_app *app, yamd_ui *ui, cui_rect body, float d
 
 /* TC-PREF-004: Preferences scrollable body (FR-PREF-001/010, docs/03 §3.8):
  * the dialog never grows past the window nor pushes its footer out of the
- * panel; page content scrolls in a body viewport capped to the available
- * height with a scrollbar that stays visible while content overflows, short
- * pages stay compact with no scrollbar, the Image page's bottom field and the
+ * panel; every page shares one fixed body height so switching tabs does not
+ * resize or jump the dialog; page content taller than the body scrolls in a
+ * body viewport with a scrollbar that stays visible while content overflows,
+ * short pages show no scrollbar, the Image page's bottom field and the
  * Export page's last menu row are reached by wheel scrolling and stay
  * clickable, and changing pages resets the scroll to the top. */
 static void case_pref_scroll_body(void) {
     yamd_ui *ui = yamd_ui_create(800, 520, 1.0f);
     yamd_app app;
     cui_rect panel, tabs, body, content, close_r, save_r, r;
+    cui_rect gen_panel, gen_body;
     unsigned char *fb;
     unsigned int bg;
     int bar, max_body_h;
@@ -2786,21 +2788,26 @@ static void case_pref_scroll_body(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     pref_frame_n(&app, ui, 6);
 
-    /* 1. General: short page -> compact dialog, no overflow, no scrollbar. */
+    /* 1. General: fixed body height (no compact-to-content shrink), fits
+     * the window budget, content fits without a scrollbar. */
     panel = pref_panel_rect(ui);
     tabs = pref_rect(ui, "tabs");
     body = pref_rect(ui, "preferences-body");
     content = pref_rect(ui, "preferences-body-content");
     close_r = pref_rect(ui, "Close");
     save_r = pref_rect(ui, "Save");
+    gen_panel = panel;
+    gen_body = body;
+    max_body_h = (int)(520.0f - 48.0f - 164.0f - tabs.h);
     YAMD_CHECK(panel.w > 700.0f && panel.w <= 720.5f);
     YAMD_CHECK(panel.x >= 0.0f && panel.y >= 0.0f && panel.x + panel.w <= 800.5f &&
                panel.y + panel.h <= 496.5f);
     YAMD_CHECK(tabs.w > 0.0f && tabs.x >= panel.x + 23.5f &&
                tabs.x + tabs.w <= panel.x + panel.w - 23.5f);
     YAMD_CHECK(body.w > 0.0f && body.h > 40.0f);
+    YAMD_CHECK(body.h <= (float)max_body_h + 1.0f); /* capped to the window budget */
+    YAMD_CHECK(body.h > (float)max_body_h - 1.5f);  /* fixed, not shrunk to content */
     YAMD_CHECK(content.h > 0.0f && content.h <= body.h + 1.0f);
-    YAMD_CHECK(body.h < 520.0f - 48.0f - 164.0f - tabs.h - 1.0f); /* fits content */
     YAMD_CHECK(close_r.y + close_r.h <= panel.y + panel.h - 23.0f);
     YAMD_CHECK(save_r.y + save_r.h <= panel.y + panel.h - 23.0f);
     YAMD_CHECK(close_r.y >= body.y + body.h - 0.5f);
@@ -2822,6 +2829,12 @@ static void case_pref_scroll_body(void) {
     close_r = pref_rect(ui, "Close");
     save_r = pref_rect(ui, "Save");
     max_body_h = (int)(520.0f - 48.0f - 164.0f - tabs.h);
+    /* Switching tabs must not resize or move the dialog: same panel and
+     * body height as the General page. */
+    YAMD_CHECK(panel.y > gen_panel.y - 0.5f && panel.y < gen_panel.y + 0.5f);
+    YAMD_CHECK(panel.h > gen_panel.h - 0.5f && panel.h < gen_panel.h + 0.5f);
+    YAMD_CHECK(body.y > gen_body.y - 0.5f && body.y < gen_body.y + 0.5f);
+    YAMD_CHECK(body.h > gen_body.h - 0.5f && body.h < gen_body.h + 0.5f);
     YAMD_CHECK(panel.y >= 0.0f && panel.y + panel.h <= 496.5f);
     YAMD_CHECK(close_r.y + close_r.h <= panel.y + panel.h - 23.0f);
     YAMD_CHECK(save_r.y + save_r.h <= panel.y + panel.h - 23.0f);
@@ -2870,6 +2883,8 @@ static void case_pref_scroll_body(void) {
     content = pref_rect(ui, "preferences-body-content");
     close_r = pref_rect(ui, "Close");
     save_r = pref_rect(ui, "Save");
+    YAMD_CHECK(panel.h > gen_panel.h - 0.5f && panel.h < gen_panel.h + 0.5f);
+    YAMD_CHECK(body.h > gen_body.h - 0.5f && body.h < gen_body.h + 0.5f);
     YAMD_CHECK(panel.y + panel.h <= 496.5f);
     YAMD_CHECK(close_r.y + close_r.h <= panel.y + panel.h - 23.0f);
     YAMD_CHECK(save_r.y + save_r.h <= panel.y + panel.h - 23.0f);
@@ -3371,7 +3386,7 @@ static const yamd_test_case k_cases[] = {
       case_pref_app_startup },
     { "TC-PREF-003", "偏好设置八个分区：控件存在、Close/Esc 丢弃、Save 校验持久化并实时生效、深色菜单切换写配置、状态栏显隐", 4,
       case_pref_dialog_pages },
-    { "TC-PREF-004", "偏好设置滚动与适配：对话框不超出窗口且页脚留在面板内、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页保持紧凑无滚动条", 4,
+    { "TC-PREF-004", "偏好设置滚动与适配：对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
       case_pref_scroll_body },
     { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包与未配置时按系统语言回退/自动选择（含语言包）", 4,
       case_pref_language_ui },
