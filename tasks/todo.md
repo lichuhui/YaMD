@@ -3584,3 +3584,11 @@ sanitizer + 两个 bench 任务）：
 - **图标别改控件库**：CUI Win32 窗口类已经按资源 ID 1 加载图标，只要把 ICO 以 `1 ICON` 编进 exe 即可覆盖 exe 文件图标/任务栏/窗口类，不动 vendored CUI。
 - **内嵌标志要跟“实际渲染主题”而不是业务开关**：`shell->dark` 目前只影响文档视图，CUI 对话框仍是浅色；若按 `shell->dark` 选深色标志会出现浅底浅字。用 `cui_get_theme_mode(ctx)` 取对话框实际底色对应的标志，测试里用 `yamd_ui_set_dark` 切真实主题验证纹理重建。
 - **SVG 渲染封装只出自然尺寸**：resvg wrapper 用单位变换渲染，无法直接指定输出像素；缩放到目标尺寸要在栅格化后用预乘 alpha 的面积滤波自己缩，透明边缘才不会发黑。
+
+## 第一百五十一轮：提交推送并重建 v0.1.0 GitHub Release
+
+- [x] 1. 提交 f303757（应用 Logo 与“关于 YaMD”弹窗，补齐 i18n 残留；58 文件 +1817/-224）并推送 `origin/main`。
+- [x] 2. Release 构建：`build-release`（Ninja Release，测试/基准关闭）重建 `yamd.exe` 4,956,160 字节（含内置图标与 About 弹窗）；staging 更新（yamd.exe、vcruntime140.dll、README.md、THIRD_PARTY.md），Python zipfile 重打便携包，NSIS 3.13 重打安装器。
+- [x] 3. 产物：`out/release/YaMD-0.1.0-win64-setup.exe` 2,024,472 字节（SHA256 `cd094637351060d7ac17c6480eaf3f7af8b7300dff069346fbe9fe38e5ca7c9b`）、`out/release/YaMD-0.1.0-win64-portable.zip` 2,414,351 字节（SHA256 `1fb85891e18100988e2031f13829bf0c4d241716233ff13cad7a66ba7c87178c`）。
+- [x] 4. 验证安装包：静默安装到默认目录后 `yamd.exe --version` 输出 `YaMD 0.1.0 (CUI 1.5.0)`，资源中 `RT_GROUP_ICON` id 1 存在、`ExtractIconExW` 返回 1；静默卸载后安装目录清空。
+- [x] 5. 标签 `v0.1.0` 移到 f303757 并强推（原指向 d01aec9）；GitHub Release 490128482 删除旧资产并上传新两包（遥测远端 SHA256 与本地一致），说明追加 Logo/About/i18n 条目并更新校验和区块。
