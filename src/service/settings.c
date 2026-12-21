@@ -32,6 +32,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->cache_dir[0] = '\0';
     settings->auto_save_interval = 300;
     settings->restore_session = 1;
+    settings->auto_update = 0;
     /* Default interface language: whatever the current system asks for
      * (YAMD_LANG or the OS UI locale mapped to an installed language, English
      * when nothing matches). A saved ui_language in config.jsonc overrides it. */
@@ -670,6 +671,10 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.restore_session = value;
+        } else if (strcmp(key, "auto_update") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.auto_update = value;
         } else if (strcmp(key, "ui_language") == 0) {
             char raw[256], cleaned[YAMD_UI_LANGUAGE_MAX];
             size_t raw_len = 0;
@@ -1079,6 +1084,10 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok)
         ok = fputs(settings->restore_session ? "  \"restore_session\": true,\n"
                                              : "  \"restore_session\": false,\n",
+                   f) >= 0;
+    if (ok)
+        ok = fputs(settings->auto_update ? "  \"auto_update\": true,\n"
+                                         : "  \"auto_update\": false,\n",
                    f) >= 0;
     if (ok) ok = fputs("  \"ui_language\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->ui_language);

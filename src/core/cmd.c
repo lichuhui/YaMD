@@ -170,6 +170,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_EXPORT_ITEM, YAMD_CMD_CHECK_NONE, 0 },
 
     /* Help */
+    { YAMD_CMD_CHECK_UPDATE, "Check for Updates...", NULL, YAMD_CMD_MENU_HELP,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_ABOUT, "About YaMD", NULL, YAMD_CMD_MENU_HELP,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 }
 };
@@ -266,6 +268,7 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_SET_CACHE_DIR: return "set-cache-dir";
     case YAMD_CMD_PREFERENCES: return "preferences";
     case YAMD_CMD_ABOUT: return "about";
+    case YAMD_CMD_CHECK_UPDATE: return "check-update";
     case YAMD_CMD_BOLD: return "bold";
     case YAMD_CMD_ITALIC: return "italic";
     case YAMD_CMD_STRIKE: return "strike";

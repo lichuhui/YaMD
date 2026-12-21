@@ -76,6 +76,19 @@ typedef enum yamd_pref_page {
 
 /* What the user chose in the close-unsaved dialog (docs/03 §3.9.12): a tab
  * with unsaved changes asks whether to save before closing. */
+/* Help > Check for Updates... (FR-SYS-005): the dialog's view of the app's
+ * update job. The app owns the job and writes these fields before a frame;
+ * the dialog only renders them and raises the pending flags the app drains
+ * after the frame. */
+typedef enum yamd_update_ui_state {
+    YAMD_UPDATE_UI_CHECKING = 0, /* querying the release feed */
+    YAMD_UPDATE_UI_UP_TO_DATE,   /* the running version is the latest */
+    YAMD_UPDATE_UI_AVAILABLE,    /* a newer release is published */
+    YAMD_UPDATE_UI_DOWNLOADING,  /* fetching and verifying the installer */
+    YAMD_UPDATE_UI_READY,        /* verified installer on disk; restart applies it */
+    YAMD_UPDATE_UI_ERROR         /* the check, download or install could not run */
+} yamd_update_ui_state;
+
 typedef enum yamd_close_choice {
     YAMD_CLOSE_NONE = 0,
     YAMD_CLOSE_SAVE,
@@ -539,6 +552,7 @@ typedef struct yamd_shell {
      * Editor, Markdown and Files. Copied from yamd_settings when the dialog
      * opens and applied by the app after Save. */
     bool preferences_restore_session;
+    bool preferences_auto_update;
     /* General page: interface language id working copy (FR-PREF-003). */
     char preferences_language[32];
     bool preferences_dark;
@@ -582,6 +596,22 @@ typedef struct yamd_shell {
     yamd_ui_image about_logo;
     yamd_ui *about_logo_ui;
     int about_logo_dark; /* theme of the cached mark: 0 light, 1 dark, -1 none */
+    /* Help > Check for Updates...: the modal, its state (yamd_update_ui_state),
+     * the newest version and release notes, the status or error sentence, the
+     * download progress (0..1, negative while unknown) and whether a verified
+     * installer can be downloaded. The pending flags carry a button press to
+     * the app, which clears them after the frame. */
+    bool update_open;
+    int update_state;
+    char update_version[64];
+    char update_notes[1024];
+    char update_message[512];
+    double update_progress;
+    int update_can_download;
+    int update_download_pending;
+    int update_cancel_pending;
+    int update_apply_pending;
+    int update_retry_pending;
     /* Background upload status bar "Cancel" was clicked; the app drains it. */
     int upload_cancel_request;
     /* Background export status bar "Cancel export" was clicked; the app
@@ -618,6 +648,10 @@ typedef struct yamd_shell_frame {
     int export_progress;
     const char *export_name;
 } yamd_shell_frame;
+
+/* Non-zero while any modal dialog is open (its close dialog, pickers,
+ * Preferences, About, Check for Updates...). */
+int yamd_shell_modal_open(const yamd_shell *shell);
 
 void yamd_shell_init(yamd_shell *shell);
 void yamd_shell_free(yamd_shell *shell);

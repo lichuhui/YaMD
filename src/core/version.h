@@ -4,9 +4,9 @@
 #define YAMD_VERSION_H
 
 #define YAMD_VERSION_MAJOR 0
-#define YAMD_VERSION_MINOR 1
+#define YAMD_VERSION_MINOR 2
 #define YAMD_VERSION_PATCH 0
-#define YAMD_VERSION_STRING "0.1.0"
+#define YAMD_VERSION_STRING "0.2.0"
 
 /* The CUI release YaMD is pinned to (docs/05 NFR-STAB-014). Keep in step with
  * third_party/cui/CMakeLists.txt. */

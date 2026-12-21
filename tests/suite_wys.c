@@ -16,6 +16,7 @@
 #include "core/md.h"
 #include "core/model.h"
 #include "fixtures/fixture_random.h"
+#include "core/version.h"
 #include "service/i18n.h"
 #include "service/image.h"
 #include "shell/app.h"
@@ -3215,6 +3216,8 @@ typedef struct wys_snapshot {
     int image_picker;
     int image_ops;
     int about;
+    int update;
+    int update_state;
     int rc;
 } wys_snapshot;
 
@@ -3228,6 +3231,31 @@ static int wys_fake_spawn(void *user, const char *path, char *err, size_t err_ca
     (void)err_cap;
     (*(int *)user)++;
     return 1;
+}
+
+/* Check for Updates would otherwise reach GitHub from the test process; the
+ * menu walk answers with the running version so the walk stays offline. */
+static int wys_update_stub(void *user, const char *url, unsigned long long max_bytes,
+                           yamd_update_progress_fn progress, void *progress_user,
+                           yamd_update_cancel_fn cancelled, void *cancel_user,
+                           unsigned char **data, size_t *len, char *err, size_t err_cap) {
+    static const char json[] =
+        "{\"tag_name\":\"v" YAMD_VERSION_STRING "\",\"html_url\":\"\",\"body\":null,"
+        "\"assets\":[]}";
+    size_t n = sizeof json - 1;
+    (void)user;
+    (void)url;
+    (void)max_bytes;
+    (void)progress;
+    (void)progress_user;
+    (void)cancelled;
+    (void)cancel_user;
+    if (err && err_cap) err[0] = '\0';
+    *data = (unsigned char *)malloc(n);
+    if (!*data) return -1;
+    memcpy(*data, json, n);
+    *len = n;
+    return 0;
 }
 
 static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *s) {
@@ -3264,6 +3292,8 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->image_picker = app->shell.image_picker_open ? 1 : 0;
     s->image_ops = app->shell.image_ops_open ? 1 : 0;
     s->about = app->shell.about_open ? 1 : 0;
+    s->update = app->shell.update_open ? 1 : 0;
+    s->update_state = app->shell.update_state;
     s->rc = rc;
 }
 
@@ -3298,6 +3328,8 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->image_picker, b->image_picker);
     YAMD_CHECK_INT(a->image_ops, b->image_ops);
     YAMD_CHECK_INT(a->about, b->about);
+    YAMD_CHECK_INT(a->update, b->update);
+    YAMD_CHECK_INT(a->update_state, b->update_state);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3328,6 +3360,7 @@ static void wys_cmd_prepare(yamd_app *app, yamd_ui *ui, const char *tmp,
     yamd_app_init(app);
     wys_spawn_calls = 0;
     yamd_app_set_window_spawner(app, wys_fake_spawn, &wys_spawn_calls);
+    yamd_app_set_update_net(app, wys_update_stub, NULL);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
     snprintf(app->settings_path, sizeof app->settings_path, "%s", cfg);
     snprintf(path, sizeof path, "%s/doc.md", tmp);
@@ -3636,6 +3669,12 @@ static void case_menu_commands(void) {
         case YAMD_CMD_ABOUT:
             YAMD_CHECK_INT(dapp.shell.about_open, 1);
             break;
+        case YAMD_CMD_CHECK_UPDATE:
+            YAMD_CHECK_INT(dapp.shell.update_open, 1);
+            YAMD_CHECK_INT(dapp.shell.update_state, YAMD_UPDATE_UI_CHECKING);
+            YAMD_CHECK_INT(dapp.shell.update_can_download, 0);
+            YAMD_CHECK_STR(dapp.shell.update_version, "");
+            break;
         case YAMD_CMD_CHOOSE_CACHE_DIR:
             YAMD_CHECK(dapp.shell.cache_picker_open);
             break;
@@ -3760,7 +3799,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 54);
+    YAMD_CHECK_INT(tested, 55);
     YAMD_CHECK_INT(later, 1);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

@@ -595,6 +595,7 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_TABLE_MOVE_ROW_DOWN: return CUI_ICON_ARROW_DOWN;
     /* Help */
     case YAMD_CMD_ABOUT: return CUI_ICON_INFO;
+    case YAMD_CMD_CHECK_UPDATE: return CUI_ICON_REFRESH_CW;
     }
     return NULL;
 }
@@ -3167,6 +3168,11 @@ static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
               "not affected."));
     (void)cui_switch_ex(ctx, YAMD_T("Restore previous session"), &shell->preferences_restore_session, NULL);
     cui_muted(ctx, YAMD_T("Reopen the tabs from the last session when YaMD starts without a file."));
+    (void)cui_switch_ex(ctx, YAMD_T("Check for updates automatically"), &shell->preferences_auto_update,
+                        NULL);
+    cui_muted(ctx,
+              YAMD_T("Check for a newer version when YaMD starts. Nothing is downloaded or "
+              "installed without asking."));
 }
 
 static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
@@ -3824,6 +3830,132 @@ static void build_about_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Help > Check for Updates...: mirrors the app's update job. Checking shows
+ * a spinner; an available release shows its notes and a Download Update
+ * button; downloading shows the transfer progress with Cancel; a verified
+ * installer offers Restart and Install; failures show the reason with Try
+ * Again. */
+static void build_update_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+
+    if (!shell->update_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 520;
+    if (!cui_dialog_begin(ctx, YAMD_T("Check for Updates"), &shell->update_open, &opts)) return;
+    if (!shell->update_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    cui_push_id(ctx, "update");
+    switch (shell->update_state) {
+    case YAMD_UPDATE_UI_CHECKING: {
+        cui_box row;
+        memset(&row, 0, sizeof row);
+        row.id = "update-checking";
+        row.dir = CUI_ROW;
+        row.align = CUI_ALIGN_CENTER;
+        row.gap = 12;
+        row.width = CUI_FILL;
+        cui_box_begin(ctx, &row);
+        cui_spinner_ex(ctx, 20, NULL);
+        cui_text_ex(ctx, YAMD_T("Checking for updates..."), NULL);
+        cui_box_end(ctx);
+        break;
+    }
+    case YAMD_UPDATE_UI_UP_TO_DATE:
+        cui_text_ex(ctx,
+                    shell->update_message[0] ? shell->update_message
+                                             : YAMD_T("YaMD is up to date."),
+                    NULL);
+        break;
+    case YAMD_UPDATE_UI_AVAILABLE: {
+        char head[160];
+        if (shell->update_version[0])
+            snprintf(head, sizeof head, YAMD_T("YaMD %s is available."), shell->update_version);
+        else
+            snprintf(head, sizeof head, "%s", YAMD_T("A new version is available."));
+        cui_text_ex(ctx, head, NULL);
+        if (shell->update_notes[0]) {
+            cui_scroll_opts so;
+            cui_markdown_opts mo;
+            memset(&so, 0, sizeof so);
+            so.id = "update-notes";
+            so.width = CUI_FILL;
+            so.height = CUI_PX(200);
+            so.fade_edges = true;
+            so.always_bar = true;
+            cui_scroll_begin(ctx, &so);
+            memset(&mo, 0, sizeof mo);
+            mo.width = CUI_FILL;
+            (void)cui_markdown_ex(ctx, "update-notes-text", shell->update_notes, &mo);
+            cui_scroll_end(ctx);
+        }
+        if (shell->update_message[0]) cui_muted(ctx, shell->update_message);
+        break;
+    }
+    case YAMD_UPDATE_UI_DOWNLOADING: {
+        cui_progress_opts po;
+        float value = shell->update_progress < 0 ? 0.0f : (float)shell->update_progress;
+        if (value > 1.0f) value = 1.0f;
+        cui_text_ex(ctx, YAMD_T("Downloading the update..."), NULL);
+        memset(&po, 0, sizeof po);
+        po.label = YAMD_T("Download");
+        po.show_value = true;
+        po.indeterminate = shell->update_progress < 0;
+        po.width = CUI_FILL;
+        po.height = 8;
+        cui_progress_ex(ctx, value, &po);
+        if (shell->update_message[0]) cui_muted(ctx, shell->update_message);
+        break;
+    }
+    case YAMD_UPDATE_UI_READY:
+        cui_text_ex(ctx,
+                    shell->update_message[0]
+                        ? shell->update_message
+                        : YAMD_T("The update has been downloaded. Restart YaMD to finish installing."),
+                    NULL);
+        break;
+    case YAMD_UPDATE_UI_ERROR:
+    default:
+        if (shell->update_message[0]) {
+            cui_alert_opts ao;
+            memset(&ao, 0, sizeof ao);
+            ao.tone = CUI_TONE_DANGER;
+            ao.description = shell->update_message;
+            (void)cui_alert_ex(ctx, YAMD_T("Update failed"), &ao);
+        }
+        break;
+    }
+    cui_dialog_footer_begin(ctx);
+    if (shell->update_state == YAMD_UPDATE_UI_AVAILABLE && shell->update_can_download) {
+        memset(&cb, 0, sizeof cb);
+        cb.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ctx, YAMD_T("Download Update"), &cb)) shell->update_download_pending = 1;
+    }
+    if (shell->update_state == YAMD_UPDATE_UI_DOWNLOADING) {
+        memset(&cb, 0, sizeof cb);
+        if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) shell->update_cancel_pending = 1;
+    }
+    if (shell->update_state == YAMD_UPDATE_UI_READY) {
+        memset(&cb, 0, sizeof cb);
+        cb.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ctx, YAMD_T("Restart and Install"), &cb)) shell->update_apply_pending = 1;
+    }
+    if (shell->update_state == YAMD_UPDATE_UI_ERROR) {
+        memset(&cb, 0, sizeof cb);
+        if (cui_button_ex(ctx, YAMD_T("Try Again"), &cb)) shell->update_retry_pending = 1;
+    }
+    if (shell->update_state != YAMD_UPDATE_UI_DOWNLOADING) {
+        memset(&cb, 0, sizeof cb);
+        if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) shell->update_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
 static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -3978,9 +4110,13 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->upload_confirm_open || shell->external_confirm_open ||
            shell->image_ops_open ||
            shell->upload_settings_open || shell->upload_result_open ||
-           shell->about_open ||
+           shell->about_open || shell->update_open ||
            shell->preferences_open || shell->export_dialog_open ||
            shell->export_picker_open;
+}
+
+int yamd_shell_modal_open(const yamd_shell *shell) {
+    return shell ? shell_table_modal(shell) : 0;
 }
 
 /* Sizes and gaps of the table hover controls (FR-TBL-003/004): the row head
@@ -5375,6 +5511,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_preferences_dialog(shell, ui, frame->doc);
         build_upload_result_dialog(shell, ui);
         build_about_dialog(shell, ui);
+        build_update_dialog(shell, ui);
         build_export_dialog(shell, ui);
     }
     shell->status_bar_built = 0;
@@ -5396,7 +5533,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->external_confirm_open &&
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
-               !shell->about_open &&
+               !shell->about_open && !shell->update_open &&
                !shell->preferences_open && !shell->export_dialog_open &&
                !shell->export_picker_open) {
         chosen = take_shortcut(ui, shell);

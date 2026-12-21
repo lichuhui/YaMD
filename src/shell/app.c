@@ -53,6 +53,9 @@ static void app_upload_poll(yamd_app *app);
 static void app_upload_shutdown(yamd_app *app);
 static void app_export_poll(yamd_app *app);
 static void app_export_shutdown(yamd_app *app);
+static void app_update_poll(yamd_app *app);
+static void app_update_shutdown(yamd_app *app);
+static void app_update_auto(yamd_app *app);
 static int app_open_image_picker(yamd_app *app);
 static int app_open_export_picker(yamd_app *app);
 static int app_export_start(yamd_app *app, const char *path, const yamd_export_options *o,
@@ -213,6 +216,7 @@ void yamd_app_free(yamd_app *app) {
     }
     app_upload_shutdown(app);
     app_export_shutdown(app);
+    app_update_shutdown(app);
     if (app->tasks) {
         void *user;
         (void)yamd_task_queue_wait_idle(app->tasks);
@@ -1846,6 +1850,7 @@ static int app_preferences_apply(yamd_app *app) {
     next.image_upload_preset = preset;
     snprintf(next.image_upload_command, sizeof next.image_upload_command, "%s", cmd);
     next.restore_session = sh->preferences_restore_session ? 1 : 0;
+    next.auto_update = sh->preferences_auto_update ? 1 : 0;
     snprintf(next.ui_language, sizeof next.ui_language, "%s", ui_lang);
     next.dark_mode = sh->preferences_dark ? 1 : 0;
     snprintf(next.light_theme, sizeof next.light_theme, "%s", light_theme);
@@ -1882,6 +1887,7 @@ static int app_preferences_apply(yamd_app *app) {
     }
     yamd_shell_set_keymap(sh, &sh->preferences_keymap);
     autosave_changed = next.auto_save_interval != app->settings.auto_save_interval;
+    if (next.auto_update && !app->settings.auto_update) app->update_auto_checked = 0;
     app->settings = next;
     (void)yamd_i18n_set_language(app->settings.ui_language);
     yamd_app_title(app);
@@ -3316,6 +3322,305 @@ void yamd_app_set_export_gate(yamd_app *app, yamd_export_gate_fn fn, void *user)
     app->export_gate_user = user;
 }
 
+/* ---- in-app updates (FR-SYS-005) ---------------------------------------- */
+
+typedef struct yamd_update_job {
+    int kind; /* 0 = release check, 1 = installer download */
+    int manual; /* the dialog is showing this job */
+    yamd_update_net net;
+    yamd_update_info info;
+    char path[1024];
+    volatile int cancel;
+    volatile unsigned long long received;
+    volatile unsigned long long total;
+    int ok;
+    char err[512];
+} yamd_update_job;
+
+static void app_update_store64(volatile unsigned long long *slot, unsigned long long value) {
+#if defined(_WIN32)
+    (void)InterlockedExchange64((volatile LONG64 *)(void *)slot, (LONG64)value);
+#else
+    __atomic_store_n(slot, value, __ATOMIC_RELEASE);
+#endif
+}
+
+static unsigned long long app_update_load64(const volatile unsigned long long *slot) {
+#if defined(_WIN32)
+    return (unsigned long long)InterlockedCompareExchange64((volatile LONG64 *)(void *)slot, 0, 0);
+#else
+    return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static int app_update_progress(void *user, unsigned long long received, unsigned long long total) {
+    yamd_update_job *job = (yamd_update_job *)user;
+    if (job) {
+        app_update_store64(&job->received, received);
+        app_update_store64(&job->total, total);
+    }
+    return 0;
+}
+
+static int app_update_cancelled(void *user) {
+    yamd_update_job *job = (yamd_update_job *)user;
+    return job && app_upload_flag_val(&job->cancel);
+}
+
+static void app_update_work(void *user) {
+    yamd_update_job *job = (yamd_update_job *)user;
+    job->ok = 0;
+    job->err[0] = '\0';
+    if (job->kind == 0) {
+        job->ok = yamd_update_check(&job->net, &job->info, job->err, sizeof job->err);
+    } else {
+        job->ok = yamd_update_download(&job->net, &job->info, job->path, app_update_progress, job,
+                                       app_update_cancelled, job, job->err, sizeof job->err);
+    }
+}
+
+static void app_update_ui(yamd_app *app, int state, const char *message) {
+    app->shell.update_state = state;
+    app->shell.update_progress = -1.0;
+    snprintf(app->shell.update_message, sizeof app->shell.update_message, "%s",
+             message ? message : "");
+}
+
+static int app_update_submit(yamd_app *app, yamd_update_job *job) {
+    if (!app || !job) return 0;
+    if (!app->update_tasks) app->update_tasks = yamd_task_queue_new();
+    if (!app->update_tasks || !yamd_task_queue_submit(app->update_tasks, app_update_work, job))
+        return 0;
+    app->update_job = job;
+    return 1;
+}
+
+/* Starts a release check in the background. A manual check opens the dialog
+ * and reports its outcome there; an automatic check only opens it when a
+ * newer release exists. */
+static int app_update_start_check(yamd_app *app, int manual) {
+    yamd_shell *sh;
+    yamd_update_job *job;
+
+    if (!app) return 0;
+    sh = &app->shell;
+    if (manual && app->update_installer[0] && sh->update_state == YAMD_UPDATE_UI_READY) {
+        sh->update_open = true;
+        return 1;
+    }
+    if (app->update_job) {
+        if (manual) {
+            sh->update_open = true;
+            if (app->update_job->kind == 0) {
+                app->update_job->manual = 1;
+                sh->update_version[0] = '\0';
+                sh->update_notes[0] = '\0';
+                sh->update_can_download = 0;
+                app_update_ui(app, YAMD_UPDATE_UI_CHECKING, YAMD_T("Checking for updates..."));
+            }
+        }
+        return 1;
+    }
+    job = (yamd_update_job *)calloc(1, sizeof *job);
+    if (!job) {
+        if (manual) app_update_ui(app, YAMD_UPDATE_UI_ERROR, YAMD_T("out of memory"));
+        return 0;
+    }
+    job->kind = 0;
+    job->manual = manual ? 1 : 0;
+    job->net.get = app->update_get ? app->update_get : yamd_update_get_http;
+    job->net.user = app->update_get ? app->update_get_user : NULL;
+    if (manual) {
+        sh->update_open = true;
+        sh->update_version[0] = '\0';
+        sh->update_notes[0] = '\0';
+        sh->update_can_download = 0;
+        app_update_ui(app, YAMD_UPDATE_UI_CHECKING, YAMD_T("Checking for updates..."));
+    }
+    if (!app_update_submit(app, job)) {
+        free(job);
+        if (manual) app_update_ui(app, YAMD_UPDATE_UI_ERROR, YAMD_T("could not check for updates"));
+        return 0;
+    }
+    return 1;
+}
+
+static int app_update_start_download(yamd_app *app) {
+    yamd_shell *sh;
+    yamd_update_job *job;
+    char dest[1024];
+
+    if (!app || app->update_job) return 0;
+    sh = &app->shell;
+    if (!sh->update_can_download || !app->update_release.has_asset) return 0;
+    if (!yamd_update_download_path(app->settings_path, &app->update_release, dest, sizeof dest)) {
+        app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE, YAMD_T("cannot save the update"));
+        return 0;
+    }
+    job = (yamd_update_job *)calloc(1, sizeof *job);
+    if (!job) {
+        app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE, YAMD_T("out of memory"));
+        return 0;
+    }
+    job->kind = 1;
+    job->net.get = app->update_get ? app->update_get : yamd_update_get_http;
+    job->net.user = app->update_get ? app->update_get_user : NULL;
+    job->info = app->update_release;
+    snprintf(job->path, sizeof job->path, "%s", dest);
+    app_update_ui(app, YAMD_UPDATE_UI_DOWNLOADING, "");
+    sh->update_progress = app->update_release.asset_size > 0 ? 0.0 : -1.0;
+    if (!app_update_submit(app, job)) {
+        free(job);
+        app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE, YAMD_T("cannot start the update download"));
+        return 0;
+    }
+    return 1;
+}
+
+static void app_update_apply_result(yamd_app *app, yamd_update_job *job) {
+    yamd_shell *sh = &app->shell;
+    if (job->kind == 0) {
+        if (!job->ok) {
+            app_update_ui(app, YAMD_UPDATE_UI_ERROR,
+                          job->err[0] ? job->err : YAMD_T("could not check for updates"));
+            return;
+        }
+        if (yamd_version_compare(job->info.version, YAMD_VERSION_STRING) <= 0) {
+            if (job->manual) {
+                char msg[160];
+                snprintf(msg, sizeof msg, YAMD_T("YaMD %s is up to date."), YAMD_VERSION_STRING);
+                app_update_ui(app, YAMD_UPDATE_UI_UP_TO_DATE, msg);
+            }
+            return;
+        }
+        app->update_release = job->info;
+        snprintf(sh->update_version, sizeof sh->update_version, "%s", job->info.version);
+        snprintf(sh->update_notes, sizeof sh->update_notes, "%s", job->info.notes);
+        sh->update_can_download =
+            (job->info.has_asset && job->info.asset_url[0] && job->info.asset_sha256[0]) ? 1 : 0;
+        if (!job->info.has_asset || !job->info.asset_url[0])
+            app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE,
+                          YAMD_T("no installer is available for this release"));
+        else if (!job->info.asset_sha256[0])
+            app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE, YAMD_T("the update has no checksum"));
+        else
+            app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE, "");
+        /* A manual check already has its dialog open; closing it while the
+         * check ran stays closed. An automatic check announces a newer release
+         * once no other modal is in the way. */
+        if (!job->manual) app->update_notify_pending = 1;
+        return;
+    }
+    if (job->ok) {
+        snprintf(app->update_installer, sizeof app->update_installer, "%s", job->path);
+        app_update_ui(app, YAMD_UPDATE_UI_READY,
+                      YAMD_T("The update has been downloaded. Restart YaMD to finish installing."));
+    } else if (app_upload_flag_val(&job->cancel) || strcmp(job->err, "cancelled") == 0) {
+        app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE, YAMD_T("The update download was cancelled."));
+    } else {
+        app_update_ui(app, YAMD_UPDATE_UI_AVAILABLE,
+                      job->err[0] ? job->err : YAMD_T("the update download failed"));
+    }
+}
+
+/* Drains the finished update job and refreshes the dialog progress once per
+ * frame. */
+static void app_update_poll(yamd_app *app) {
+    void *user;
+    if (!app) return;
+    if (app->update_job && app->update_job->kind == 1 &&
+        app->shell.update_state == YAMD_UPDATE_UI_DOWNLOADING) {
+        unsigned long long total = app_update_load64(&app->update_job->total);
+        unsigned long long got = app_update_load64(&app->update_job->received);
+        if (total == 0) total = app->update_release.asset_size;
+        if (total > 0) {
+            double p = (double)got / (double)total;
+            if (p < 0.0) p = 0.0;
+            if (p > 1.0) p = 1.0;
+            app->shell.update_progress = p;
+        } else {
+            app->shell.update_progress = -1.0;
+        }
+    }
+    if (app->update_tasks) {
+        while (yamd_task_queue_poll(app->update_tasks, &user)) {
+            yamd_update_job *job = (yamd_update_job *)user;
+            if (job == app->update_job) {
+                app->update_job = NULL;
+                app_update_apply_result(app, job);
+            }
+            free(job);
+        }
+    }
+    if (app->update_notify_pending && !app->shell.update_open &&
+        !yamd_shell_modal_open(&app->shell)) {
+        app->update_notify_pending = 0;
+        app->shell.update_open = true;
+    }
+}
+
+static void app_update_auto(yamd_app *app) {
+    if (!app || app->update_auto_checked) return;
+    app->update_auto_checked = 1;
+    if (!app->settings.auto_update) return;
+    if (app->update_job || app->shell.update_open) return;
+    (void)app_update_start_check(app, 0);
+}
+
+/* Starts the downloaded installer: the helper outlives this process, so the
+ * window saves its session and asks the event loop to quit. */
+static void app_update_install(yamd_app *app) {
+    char err[256];
+    int ok;
+    if (!app || !app->update_installer[0]) return;
+    err[0] = '\0';
+    if (app->update_apply)
+        ok = app->update_apply(app->update_apply_user, app->update_installer, err, sizeof err);
+    else
+        ok = yamd_update_apply(app->update_installer, err, sizeof err);
+    if (!ok) {
+        app_update_ui(app, YAMD_UPDATE_UI_ERROR,
+                      err[0] ? err : YAMD_T("cannot start the update installer"));
+        return;
+    }
+    snprintf(app->message, sizeof app->message, "%s", YAMD_T("Restarting to install the update..."));
+    (void)yamd_app_save_session(app);
+    app->shell.update_open = false;
+    app->quit = 1;
+}
+
+static void app_update_shutdown(yamd_app *app) {
+    void *user;
+    if (!app) return;
+    if (app->update_job) app_upload_flag_set(&app->update_job->cancel);
+    if (app->update_tasks) {
+        (void)yamd_task_queue_wait_idle(app->update_tasks);
+        while (yamd_task_queue_poll(app->update_tasks, &user))
+            free((yamd_update_job *)user);
+        yamd_task_queue_free(app->update_tasks);
+        app->update_tasks = NULL;
+    }
+    app->update_job = NULL;
+}
+
+void yamd_app_set_update_net(yamd_app *app, yamd_update_get_fn fn, void *user) {
+    if (!app) return;
+    app->update_get = fn;
+    app->update_get_user = fn ? user : NULL;
+}
+
+void yamd_app_set_update_apply(yamd_app *app, yamd_update_apply_fn fn, void *user) {
+    if (!app) return;
+    app->update_apply = fn;
+    app->update_apply_user = fn ? user : NULL;
+}
+
+void yamd_app_flush_update(yamd_app *app) {
+    if (!app) return;
+    if (app->update_tasks) (void)yamd_task_queue_wait_idle(app->update_tasks);
+    app_update_poll(app);
+}
+
 static int app_upload_pending_finish(yamd_app *app, int accepted) {
     int kind = app->upload_pending_kind;
     char path[1024], alt[256];
@@ -4496,6 +4801,8 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     app_poll_external(app);
     app_upload_poll(app);
     app_export_poll(app);
+    app_update_poll(app);
+    app_update_auto(app);
     if (app->jump_pending) {
         if (app_try_jump_scroll(app, app->jump_offset)) app->jump_pending = 0;
     }
@@ -4708,6 +5015,23 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     if (app->shell.export_cancel_request) {
         app->shell.export_cancel_request = 0;
         (void)yamd_app_cancel_export(app);
+    }
+    if (app->shell.update_retry_pending) {
+        app->shell.update_retry_pending = 0;
+        (void)app_update_start_check(app, 1);
+    }
+    if (app->shell.update_download_pending) {
+        app->shell.update_download_pending = 0;
+        (void)app_update_start_download(app);
+    }
+    if (app->shell.update_cancel_pending) {
+        app->shell.update_cancel_pending = 0;
+        if (app->update_job && app->update_job->kind == 1)
+            app_upload_flag_set(&app->update_job->cancel);
+    }
+    if (app->shell.update_apply_pending) {
+        app->shell.update_apply_pending = 0;
+        app_update_install(app);
     }
     if (app->shell.image_op_pending) {
         yamd_image_op op = app->shell.image_op;
@@ -5087,7 +5411,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         char dir[1024];
         const char *d = NULL;
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open)
+            app->shell.quick_open_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         dir[0] = '\0';
         if (app->doc.path && app->doc.path[0]) {
@@ -5115,7 +5439,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_EXPORT:
     case YAMD_CMD_EXPORT_VISIBLE: {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open ||
+            app->shell.quick_open_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open)
             return 0;
         if (app->export_job) {
@@ -5145,7 +5469,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     }
     case YAMD_CMD_EXPORT_LAST: {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open ||
+            app->shell.quick_open_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open)
             return 0;
         if (app->shell.export_visible) app->shell.export_visible = 0;
@@ -5169,7 +5493,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         /* The shell owns the dialog; opening resets the query and asks it to
          * focus the field and rebuild the file index on the next frame. */
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.about_open || app->shell.preferences_open)
+            app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         app->shell.quick_open_open = true;
         app->shell.quick_open_query[0] = '\0';
@@ -5306,7 +5630,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.about_open || app->shell.preferences_open)
+            app->shell.upload_result_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         return app_open_image_picker(app);
     case YAMD_CMD_IMAGE_OPS: {
@@ -5319,7 +5643,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.about_open || app->shell.preferences_open)
+            app->shell.upload_result_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         root[0] = '\0';
         text = yamd_doc_text(&app->doc);
@@ -5343,7 +5667,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.about_open || app->shell.preferences_open)
+            app->shell.upload_result_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         return yamd_app_upload_images(app);
     case YAMD_CMD_PARAGRAPH:
@@ -5375,7 +5699,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.about_open || app->shell.preferences_open)
+            app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         app->shell.table_dialog_open = true;
         app->shell.table_dialog_focus = 1;
@@ -5469,13 +5793,14 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open || app->shell.image_picker_open ||
             app->shell.image_ops_open || app->shell.image_ops_folder_picker_open ||
             app->shell.upload_settings_open || app->shell.upload_result_open ||
-            app->shell.about_open || app->shell.preferences_open)
+            app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
         app->shell.preferences_page = YAMD_PREF_PAGE_GENERAL;
         app->shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
         app->shell.preferences_body_page = -1;
         app->shell.preferences_keymap = app->shell.keymap;
         app->shell.preferences_restore_session = app->settings.restore_session != 0;
+        app->shell.preferences_auto_update = app->settings.auto_update != 0;
         snprintf(app->shell.preferences_language, sizeof app->shell.preferences_language, "%s",
                  app->settings.ui_language);
         app->shell.preferences_dark = app->shell.dark != 0;
@@ -5559,6 +5884,10 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.preferences_clear_pending = 0;
         app->shell.preferences_open = true;
         return 1;
+    case YAMD_CMD_CHECK_UPDATE:
+        if (yamd_shell_modal_open(&app->shell)) return 0;
+        app_update_start_check(app, 1);
+        return 1;
     case YAMD_CMD_ABOUT:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
@@ -5566,7 +5895,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.preferences_open ||
+            app->shell.upload_result_open || app->shell.update_open ||
+            app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open ||
             app->shell.about_open)
             return 0;
@@ -5580,7 +5910,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         int format = yamd_cmd_export_format(cmd);
         if (format >= 0) {
             if (app->shell.conflict_open || app->shell.close_prompt_open ||
-                app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open ||
+                app->shell.quick_open_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open ||
                 app->shell.export_dialog_open || app->shell.export_picker_open)
                 return 0;
             return app_export_format_start(app, format);

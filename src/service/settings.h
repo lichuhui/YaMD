@@ -80,6 +80,9 @@ typedef struct yamd_settings {
     int auto_save_interval;
     /* General: restore the previous session's tabs at startup (default on). */
     int restore_session;
+    /* General: check for updates automatically when the window starts
+     * (FR-SYS-005). Off by default; a newer release opens the update dialog. */
+    int auto_update;
     /* General: interface language id (FR-PREF-003). By default the language
      * of the current system (see yamd_i18n_system_language(): YAMD_LANG or
      * the OS UI locale mapped to an installed language, English when nothing

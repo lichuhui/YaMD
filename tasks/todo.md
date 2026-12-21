@@ -3596,3 +3596,20 @@ sanitizer + 两个 bench 任务）：
 ### 修正：v0.1.0 被标为 prerelease
 
 - GitHub Releases 页面只显示标签的根因：Release 490128482 的 `prerelease` 为 true。已 PATCH 改为 `prerelease=false` 且 `make_latest=true`；`/releases/latest` 返回 `YaMD v0.1.0`，页面 HTML 不再出现 `1 tag`/`Create a new release`。
+
+## 第一百五十二轮：应用内自动更新（FR-SYS-005，TC-UPD-001..004）
+
+- [x] 1. 新增 `src/service/sha256.h/.c`（FIPS 180-4，一次性与分块流式 SHA-256、小写 hex）与 `src/service/update.h/.c`：语义版本比较（`v` 前缀、预发布、构建元数据忽略）、GitHub Release JSON 解析（`tag_name`/`html_url`/`body`/`assets`，优先 `*setup.exe` 否则首个 `.exe`，只收 https 资产，解析 `digest: sha256:<64hex>`，Unicode 代理对、转义、截断、超长/非法拒绝）、WinHTTP GET（代理、重定向默认策略、超时、大小上限与取消回调）、下载校验与临时文件原子替换、安装包文件复核、下载路径过滤，`yamd_update_apply` 生成 UTF-16LE 脚本等待退出并在退出后 `/S` 安装与重启。
+- [x] 2. 设置与命令：`settings` 新增 `auto_update`（默认关闭，config.jsonc 读写）；`YAMD_CMD_CHECK_UPDATE`（Help 菜单“Check for Updates...”，`check-update`，刷新图标）；偏好设置 General 页“Check for updates automatically”开关，保存写入配置并重新触发启动检查。
+- [x] 3. 弹窗与后台流程：`shell` 新增 `yamd_update_ui_state` 与更新弹窗（检查中/已是最新/可用含 Release Notes Markdown 滚动/下载进度与取消/已下载重启安装/失败重试，中文文案 35 条）；`app` 新增更新任务队列与检查/下载/安装状态机，支持注入网络与安装启动接缝 `yamd_app_set_update_net`/`yamd_app_set_update_apply`、`yamd_app_flush_update`，启动自动检查只在首帧且默认关闭；模态守卫与命令拦截全部接入。
+- [x] 4. 测试：新增 `tests/suite_update.c`（TC-UPD-001..004，260 断言）：SHA-256 向量/版本比较、Release JSON 解析边界、基于替身网络层的检查与下载（进度/校验/大小/取消/错误透传/原子写/verify/path/非法 URL/坏安装程序）、应用层弹窗状态机与真实点击按钮、下载取消与完成、安装失败与成功退出、自动检查（默认关闭/已是最新静默/有新版提醒/失败静默可手动重试）、偏好开关保存与配置读写；`tests/suite_wys.c` 菜单快照与命令计数 54→55；`CMakeLists.txt` 加源文件、`tests/CMakeLists.txt`/`test_main.c` 注册套件；中文表 693 条。
+- [x] 5. 构建 `build/bin/yamd.exe` 与 `yamd_tests.exe`（MSVC `/W4 /WX` 0 警告），全量 **354 例 / 28990 断言 0 失败**；用临时探针对真实 GitHub API 验证检查（最新 `v0.1.0`，资产与 digest 解析正确）与下载校验（2,024,472 字节安装包下载并通过 SHA-256 校验）。
+- [x] 6. 更新 `docs/02-feature-matrix.md`（FR-SYS-005 标为 ● 并写明机制）与项目记忆/教训。
+
+### 回顾（第一百五十二轮）
+
+- **更新默认关闭且只在首帧触发**：自动检查放在 `yamd_app_frame` 的 `app_update_auto`（不在 `yamd_app_start`），`--version` 或无窗口路径不会联网；首帧按 `update_auto_checked` 单次触发，偏好从关到开时清零标志让下一次保存立即生效。
+- **弹窗状态由 app 写、shell 只画**：所有按钮通过 `*_pending` 标志回收，测试可用真实鼠标点击驱动完整“检查→下载→取消→再下载→重启安装”链路，无睡眠竞态；手动检查关闭弹窗后完成结果不会把弹窗重新拉起，自动检查找到新版则通过 `update_notify_pending` 等其它模态关闭后再弹出。
+- **校验失败必须是硬拒绝**：只接受 `sha256:<64hex>` 摘要，缺 `digest` 或算法不认识时 `asset_sha256` 为空并在下载/复核前拒绝；资产大小不符、内容哈希不符、取消、写盘/替换失败都不留 `.part`、不覆盖旧安装包。
+- **脚本编码与重定向常量**：Windows PowerShell 5.1 对无 BOM 的 .ps1 按 ANSI 解码，脚本必须以 UTF-16LE（带 BOM）写入临时文件；路径用单引号字面量并双写内嵌 `'`；WinHTTP 重定向策略常量名是 `WINHTTP_OPTION_REDIRECT_POLICY_DEFAULT`（没有 `_ALLOW`）。
+- **控件缺失别用几何断言**：CUI 会保留上一帧控件几何，`cui_get_rect` 查“已消失的 Download Update 按钮”仍非零；按钮不可用时断言状态字段（`update_can_download == 0`）与仍存在的按钮，不靠矩形宽度为零。

@@ -68,6 +68,9 @@ typedef enum yamd_command {
     /* Preferences dialog (image page now, further pages later). */
     YAMD_CMD_PREFERENCES,
     YAMD_CMD_ABOUT,
+    /* Help > Check for Updates... (FR-SYS-005): opens the update dialog and
+     * queries the release feed in the background. */
+    YAMD_CMD_CHECK_UPDATE,
     /* Style commands (docs/03 3.7 "格式" and "段落"): inline toggles and the
      * block heading levels. HEADING_1..HEADING_6 are contiguous, in order, so
      * the command handler can map them to a level with one subtraction. */

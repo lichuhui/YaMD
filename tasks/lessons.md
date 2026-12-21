@@ -1248,3 +1248,12 @@ ight]`。
 ## Release 可见性：检查 `prerelease` 标志
 
 - GitHub Release 被标成 `prerelease: true` 时，Releases 页面侧栏会把仓库只显示为 “N tag / Create a new release”，看不到版本条目（API 里 release 依然存在、资产也能下载）。发布完必须用 `GET /releases/latest` 与 Releases 页面 HTML 核对条目名出现、`1 tag`/`Create a new release` 不出现；若误标预发布，`PATCH {"prerelease": false, "make_latest": "true"}` 即可恢复。
+
+## 第一百五十二轮：应用内自动更新
+
+- **GitHub Release 资产摘要**：资产对象带 `digest`（`sha256:<hex>`）；解析只认 `sha256:` 前缀，缺失或未知算法保持空校验和并在下载前拒绝，不能跳过校验直接安装。资产选择优先 `*setup.exe`，其次首个 `.exe`，忽略便携 zip；资产 URL 只接受 https。
+- **WinHTTP 细节**：`WINHTTP_OPTION_REDIRECT_POLICY_ALLOW` 不存在，跟随重定向用 `WINHTTP_OPTION_REDIRECT_POLICY_DEFAULT`（禁止 HTTPS 降级到 HTTP）；请求头长度用 `(DWORD)-1`；每块读取时检查取消回调，错误文案走 `YAMD_TE`。
+- **异步状态机测试要可注入且可排空**：网络用 getter 回调替身，安装启动用 seam 替身，`yamd_app_flush_update` 等队列空闲并轮询结果；按钮点击用真实 UI 鼠标事件验证 shell→pending→app 链路，取消测试让替身 getter 在传输入口中轮询取消标志而非靠 sleep 猜时机。
+- **权限与退出顺序**：安装 helper 必须等当前 PID 退出后再 `/S` 覆盖安装，随后启动 `%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 并自删脚本；应用侧先保存会话再置 `quit=1`；`yamd_update_apply` 在本机只测了非法安装程序拒绝与注入启动成功路径，未实际执行静默覆盖安装。
+- **脚本编码**：Windows PowerShell 5.1 把无 BOM `.ps1` 当 ANSI，含中文路径会乱码；脚本写成 UTF-16LE + BOM，路径以单引号字面量嵌入并双写单引号。
+- **CUI 几何缓存**：控件不再绘制时 `cui_get_rect` 可能仍返回上一帧矩形，断言“按钮消失”应改为断言状态/能力字段或点击后无效果。

@@ -12,6 +12,7 @@
 #include "service/fileops.h"
 #include "service/session.h"
 #include "service/settings.h"
+#include "service/update.h"
 #include "service/workspace.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
@@ -60,6 +61,12 @@ struct yamd_export_job;
  * cancels the export without touching the target file. Tests use it to hold
  * an export mid-flight and to cancel deterministically. */
 typedef int (*yamd_export_gate_fn)(void *user);
+
+/* Seam for launching the downloaded update installer (FR-SYS-005). The real
+ * helper waits for this process to exit, installs silently and reopens the
+ * installed copy; tests replace it with a stub. Returns non-zero once the
+ * helper runs. */
+typedef int (*yamd_update_apply_fn)(void *user, const char *installer, char *err, size_t err_cap);
 
 typedef struct yamd_app {
     yamd_doc doc;
@@ -189,6 +196,19 @@ typedef struct yamd_app {
     struct yamd_export_job *export_job;
     yamd_export_gate_fn export_gate;
     void *export_gate_user;
+    /* In-app updates (FR-SYS-005): the worker queue runs release checks and
+     * installer downloads; `update_job` is the one active job. The net and
+     * apply seams replace the network and the installer helper in tests. */
+    struct yamd_task_queue *update_tasks;
+    struct yamd_update_job *update_job;
+    yamd_update_get_fn update_get;
+    void *update_get_user;
+    yamd_update_apply_fn update_apply;
+    void *update_apply_user;
+    yamd_update_info update_release; /* newest release found by the last check */
+    char update_installer[1024];     /* verified installer waiting for a restart */
+    int update_notify_pending;       /* announcement waits for other modals to close */
+    int update_auto_checked;         /* the startup check has been considered */
     /* External command export (FR-IO-007, NFR-SEC-003): the prepared job
      * waits here while the first-run confirmation dialog is open; the runner
      * seam replaces the real process in tests. */
@@ -251,6 +271,13 @@ int yamd_app_cancel_export(yamd_app *app);
 void yamd_app_flush_export(yamd_app *app);
 /* Installs the test gate called by the export worker after rendering. */
 void yamd_app_set_export_gate(yamd_app *app, yamd_export_gate_fn fn, void *user);
+
+/* In-app updates (FR-SYS-005): replace the network getter for checks and
+ * downloads, replace the installer launcher, and wait for the active update
+ * job and apply its result (tests and shutdown paths). */
+void yamd_app_set_update_net(yamd_app *app, yamd_update_get_fn fn, void *user);
+void yamd_app_set_update_apply(yamd_app *app, yamd_update_apply_fn fn, void *user);
+void yamd_app_flush_update(yamd_app *app);
 
 /* The window title: the file's base name plus the modified mark. */
 const char *yamd_app_title(yamd_app *app);

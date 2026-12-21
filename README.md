@@ -7,14 +7,14 @@
 打开即写，标记自动隐藏，文件始终是普通 Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.0-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
 </div>
 
 > [!WARNING]
-> **项目处于早期开发中（v0.1.0，状态截至 2026-12-13）。** 目前可运行的是工程基线、文本内核和 Markdown 解析内核；**还没有可日常使用的所见即所得编辑器界面**。下文标注“1.0 目标”的内容是设计与验收目标，不代表已经交付。
+> **项目处于早期开发中（v0.2.0，状态截至 2026-12-21）。** 目前可运行的是工程基线、文本内核和 Markdown 解析内核；**还没有可日常使用的所见即所得编辑器界面**。下文标注“1.0 目标”的内容是设计与验收目标，不代表已经交付。
 
 ## YaMD 是什么
 
