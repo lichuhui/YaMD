@@ -3628,3 +3628,10 @@ sanitizer + 两个 bench 任务）：
 - 发布新版本前必须同步升级四处版本号（`version.h`、`CMakeLists.txt`、`yamd.nsi`、`README.md`）并让 tag 与 `YAMD_VERSION_STRING` 一致，否则新版本会把自己判成有更新（`compare != 0`）。
 - 验证 release 资产不能只看 API 元数据：真实探针走一遍检查→下载→SHA-256 校验→`cmp` 本地产物才算闭环。
 - NSIS 静默卸载只传 `/S`（传 `_?=` 会导致卸载器不执行）；Git Bash 调用 `cl` 时 `/Fo:` 会被 MSYS 路径转换破坏，需 `MSYS2_ARG_CONV_EXCL='*'`，探针链接还需要 `src/core/version.c`。
+
+
+## 第一百五十四轮：README 重写与多语言（10 种语言）
+
+- [x] 重写 `README.md` 反映 v0.2.0 现状：下载安装、已交付功能表、自动更新机制与限制、平台状态、质量数据（354 例 / 28990 断言）、设计原则、架构分层、路线图、构建命令、配置位置与文档索引。
+- [x] 新增 9 份翻译：`README.en.md`、`README.zh-TW.md`、`README.ja.md`、`README.ko.md`、`README.de.md`、`README.fr.md`、`README.es.md`、`README.pt.md`、`README.ru.md`；每份顶部语言切换栏互链，正文结构一致（各 217 行）。
+- [x] 脚本校验：10 份文件互相包含全部语言链接、所有相对链接目标存在、均标注版本 0.2.0。
