@@ -240,23 +240,31 @@ int yamd_image_path_relative(const char *from_dir, const char *to_path, char *ou
     }
     if (fdrive != tdrive || fabs != tabs) return 0;
     if (fdrive && tolower((unsigned char)f[0]) != tolower((unsigned char)t[0])) return 0;
-    while (fpos < strlen(f)) {
-        size_t s;
-        while (fpos < strlen(f) && f[fpos] == '/') fpos++;
-        if (fpos >= strlen(f)) break;
-        s = fpos;
-        while (fpos < strlen(f) && f[fpos] != '/') fpos++;
-        fp[fc] = f + s;
-        fl[fc++] = fpos - s;
+    /* `.` is the current directory itself, not a directory named "." with one
+     * component. Leaving it as a token makes `relative(".", "assets/pic.png")`
+     * answer "../assets/pic.png", which points one level above the working
+     * directory where an untitled document's images are actually copied. */
+    if (!(f[0] == '.' && f[1] == '\0')) {
+        while (fpos < strlen(f)) {
+            size_t s;
+            while (fpos < strlen(f) && f[fpos] == '/') fpos++;
+            if (fpos >= strlen(f)) break;
+            s = fpos;
+            while (fpos < strlen(f) && f[fpos] != '/') fpos++;
+            fp[fc] = f + s;
+            fl[fc++] = fpos - s;
+        }
     }
-    while (tpos < strlen(t)) {
-        size_t s;
-        while (tpos < strlen(t) && t[tpos] == '/') tpos++;
-        if (tpos >= strlen(t)) break;
-        s = tpos;
-        while (tpos < strlen(t) && t[tpos] != '/') tpos++;
-        tp[tc] = t + s;
-        tl[tc++] = tpos - s;
+    if (!(t[0] == '.' && t[1] == '\0')) {
+        while (tpos < strlen(t)) {
+            size_t s;
+            while (tpos < strlen(t) && t[tpos] == '/') tpos++;
+            if (tpos >= strlen(t)) break;
+            s = tpos;
+            while (tpos < strlen(t) && t[tpos] != '/') tpos++;
+            tp[tc] = t + s;
+            tl[tc++] = tpos - s;
+        }
     }
     while (common < fc && common < tc && fl[common] == tl[common]) {
 #if defined(_WIN32)

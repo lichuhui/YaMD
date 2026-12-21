@@ -15,12 +15,17 @@
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #  include <windows.h>
+#  include <direct.h>
+#  define imgm6_chdir _chdir
+#  define imgm6_getcwd _getcwd
 #else
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
 #  include <sys/socket.h>
 #  include <time.h>
 #  include <unistd.h>
+#  define imgm6_chdir chdir
+#  define imgm6_getcwd getcwd
 #endif
 
 #include "core/display.h"
@@ -3443,6 +3448,85 @@ static void case_img_doc_overrides(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-IMG-117: inserting a picture into an untitled document (FR-IMG-001/002).
+ * The copy goes to assets/ relative to the working directory, which is also
+ * the base unresolved relative links use. The Markdown destination must be
+ * assets/<name>, not ../assets/<name>; the latter came from treating "." as a
+ * directory component and left the inserted picture unreadable. */
+static void case_img_untitled_insert(void) {
+    char dir[1024], oldcwd[1024], source[1200], target[1300], rel[256];
+    unsigned char *png, *filtered = NULL;
+    size_t png_len = 0;
+    double iw = 0.0, ih = 0.0;
+    yamd_app app;
+    yamd_image_cache *cache;
+
+    YAMD_CHECK_INT(yamd_image_path_relative(".", "assets/pic.png", rel, sizeof rel), 1);
+    YAMD_CHECK_STR(rel, "assets/pic.png");
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    png = imgm6_png(&filtered, &png_len);
+    YAMD_CHECK(png != NULL);
+    if (!png) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    if (!imgm6_getcwd(oldcwd, sizeof oldcwd) || imgm6_chdir(dir) != 0) {
+        YAMD_CHECK(0);
+        free(png);
+        free(filtered);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    snprintf(source, sizeof source, "%s/source.png", dir);
+    YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    yamd_settings_defaults(&app.settings);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "A ", 2), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "A ![source](assets/source.png)");
+    YAMD_CHECK_INT((int)app.doc.caret, (int)strlen("A ![source](assets/source.png)"));
+    snprintf(target, sizeof target, "%s/assets/source.png", dir);
+    YAMD_CHECK(imgm6_file_exists(target));
+    cache = yamd_image_cache_new();
+    YAMD_CHECK(cache != NULL);
+    if (cache) {
+        /* No base directory mirrors an untitled view: links resolve against
+         * the process working directory where the copy was written. */
+        YAMD_CHECK_INT(yamd_image_cache_set_base_dir(cache, NULL), 0);
+        YAMD_CHECK_INT(yamd_image_cache_size(cache, "assets/source.png",
+                                             strlen("assets/source.png"), &iw, &ih),
+                       1);
+        YAMD_CHECK_NEAR(iw, 120.0, 0.01);
+        YAMD_CHECK_NEAR(ih, 80.0, 0.01);
+        yamd_image_cache_free(cache);
+    }
+    {
+        yamd_ui *ui = yamd_ui_create(900, 650, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            yamd_doc_view view;
+            const yamd_box *img;
+            yamd_doc_view_init(&view);
+            YAMD_CHECK_INT(yamd_doc_view_set_source(&view, yamd_doc_text(&app.doc),
+                                                    app.doc.len),
+                           0);
+            YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 900.0f, 650.0f), 0);
+            img = imgm6_view_any_image(&view);
+            YAMD_CHECK(img != NULL);
+            if (img) YAMD_CHECK_NEAR(img->h, 80.0, 0.01);
+            yamd_doc_view_free(&view);
+            yamd_ui_destroy(ui);
+        }
+    }
+    yamd_app_free(&app);
+    YAMD_CHECK_INT(imgm6_chdir(oldcwd), 0);
+    free(png);
+    free(filtered);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-101", "插入图片：剪贴板字节复制到配置目录、相对路径与 ./ 前缀、空格转义、重名、保留原路径、Ctrl+Shift+I 与拖放", 5,
       case_img_insert },
@@ -3475,7 +3559,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-IMG-115", "偏好设置图片页：预填、远程图片开关、插入规则/目录/相对路径/./前缀、上传预设与命令、Close/Esc 丢弃、Save 持久化、只读可用与 Ctrl+,", 4,
       case_img_preferences_page },
     { "TC-IMG-116", "文档级图片覆盖：Front Matter 解析/生效/写入/清除、Preferences 全局/本文档范围与字段切换、插入走覆盖规则与路径、保留其他键、撤销与只读", 4,
-      case_img_doc_overrides }
+      case_img_doc_overrides },
+    { "TC-IMG-117", "未命名文档插入图片：默认 assets 目录与相对路径生成 assets/<name>、文件存在且缓存可解析、不再多出 ../", 2,
+      case_img_untitled_insert }
 };
 
 const yamd_test_suite yamd_suite_imgm6 = { "imgm6", k_cases,

@@ -1291,3 +1291,9 @@ ight]`。
 - **末块是卡片时空白区要显式落到文末段落槽位**：按垂直距离选最近块时，最后一个代码卡片会吞掉卡片下方整片空白；`yamd_doc_view_hit` 需对“最后一个块是代码卡片且点击在卡片底部以下”返回文档末尾，`move_line` 在末行按 Down 也走同一落点，才能从纯代码块文档里出来。
 - **`doc.len` 不是“在代码块里”**：它同时是最后一个块的 end 和其后的新段落起点；光标几何在 `offset >= doc.len` 且末块为代码卡片时应画在卡片下方空白行（x=`DOC_VIEW_PADDING`，y=卡片底+margin+leading/2），`build_code_controls` 判断 active 也必须用 `[start, end)` 半开区间，否则文末光标会让语言输入框一直展开。
 - **文末槽位上的 Up 不能按“最近行”算起点**：`line_top_at` 会把卡片下方的空行吸到最后一行代码，随后 `next_line_top` 严格查找更上方行会跳过它；在文末槽位时直接以槽位 y 作为当前行，Up 就会回到最后一行代码。
+
+## 第一百六十轮：未命名文档插入图片的相对路径
+
+- **归一化后的 `.` 不是目录分量**：`yamd_image_path_relative` 的 token 循环把 `im_normalize(".")` 留下的 `.` 又切成了一个普通目录段，于是 `relative(".", "assets/pic.png")` 得到 `../assets/pic.png`；起点或终点为 `.` 时应视为零个分量，当前目录到 `assets/pic.png` 的相对路径就是 `assets/pic.png`。
+- **未命名文档默认图片根 = 当前工作目录**：`doc_path == NULL` 时 `yamd_image_target_folder` 返回相对目录 `assets`，视图 `yamd_image_base_dir` 返回 0 后缓存以无 base（CWD）解析；Markdown 路径若多出 `../`，文件复制在 `<cwd>/assets/` 而链接指向 `<cwd>/../assets/`，图片只能显示占位标签。测试需切 CWD 到临时目录并同时断言复制路径、Markdown 路径、缓存尺寸与实际图片布局高度。
+- **保存文档用例覆盖不了未命名默认路径**：既有 `TC-IMG-101` 使用带绝对 `image_folder` 的已保存文档，未触发 `base_dir == "."` 分支；默认设置的未命名插入要单独加用例（`TC-IMG-117`）。
