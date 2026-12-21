@@ -170,6 +170,9 @@ typedef struct yamd_shell {
     float canvas_x, canvas_y, canvas_w, canvas_h;
     uint32_t canvas_id;   /* CUI id of the editing canvas, for focus/IME checks */
     int frames_built;
+    /* A new/opened/switched document asked for the keyboard: the next build
+     * hands focus back to the canvas once no modal is in the way. */
+    int canvas_focus_pending;
     /* Where the last click landed, in source bytes, for the app to apply: the
      * frame's document is const, and the caret belongs to the document, so the
      * shell says where and the app moves it.

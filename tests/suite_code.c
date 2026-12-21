@@ -3253,6 +3253,96 @@ static void case_code_fstring_type(void) {
     }
 }
 
+
+/* TC-CODE-016: the language field and its completion list stay legible and
+ * out of the code's way. With the controls above the block and room above
+ * them, the completion list opens upward instead of covering the code, and
+ * each completion is a left-aligned row (its label starts at the left edge,
+ * not centred across the 238pt overlay). */
+static void case_code_input_presentation(void) {
+    char md[512], tmp[512];
+    size_t used = 0, body;
+    int i;
+    yamd_app app;
+    yamd_ui *ui;
+    cui_rect in, py, rust;
+    float block_top;
+    unsigned char *fb;
+    int x0, x1, y0, y1, ink = 0;
+
+    for (i = 0; i < 8; i++)
+        used += (size_t)snprintf(md + used, sizeof md - used, "Paragraph %02d\n\n", i);
+    used += (size_t)snprintf(md + used, sizeof md - used,
+                             "```python\nprint(1)\n```\n\nTail\n");
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, md, used), 1);
+    body = (size_t)(strstr(md, "print") - md) + 2;
+    app.doc.caret = app.doc.anchor = body;
+    code_frames(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.code_ui_editing, 1);
+    in = code_ctrl_rect(ui, "code-language-input");
+    YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
+
+    code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
+    YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    cui_input_text(yamd_ui_ctx(ui), "p");
+    code_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.code_suggest_shown, 1);
+    YAMD_CHECK(app.shell.code_suggest_count >= 2);
+    py = code_suggest_rect(ui, "python");
+    YAMD_CHECK(py.w > 0.0f && py.h > 0.0f);
+
+    /* The code block is well below the top, so the bar sits above it and the
+     * list opens above the bar, leaving the block uncovered. */
+    block_top = (float)((double)app.shell.canvas_y + app.shell.code_block_top -
+                        yamd_doc_view_scroll_y(&app.shell.view));
+    YAMD_CHECK(app.shell.code_block_top > 0.0);
+    YAMD_CHECK(py.y + py.h <= in.y - 2.0f);
+    YAMD_CHECK(py.y + py.h <= block_top + 0.5f);
+
+    /* The completion row's label sits at the left of the row, not centred. */
+    fb = (unsigned char *)malloc(900u * 650u * 4u);
+    YAMD_CHECK(fb != NULL);
+    if (fb) {
+        memset(fb, 0, 900u * 650u * 4u);
+        yamd_ui_render(ui, fb, 900, 650);
+        x0 = (int)py.x + 4;
+        x1 = (int)py.x + 60;
+        y0 = (int)py.y + 5;
+        y1 = (int)(py.y + py.h) - 5;
+        for (i = y0; i < y1 && !ink; i++) {
+            int x;
+            for (x = x0; x < x1; x++) {
+                const unsigned char *p = fb + ((size_t)i * 900u + (size_t)x) * 4u;
+                if ((int)p[0] + (int)p[1] + (int)p[2] < 420) { ink = 1; break; }
+            }
+        }
+        YAMD_CHECK_INT(ink, 1);
+        free(fb);
+    }
+
+    /* A second match sits on its own row in the same list. */
+    rust = code_suggest_rect(ui, "php");
+    YAMD_CHECK(rust.w > 0.0f && rust.h > 0.0f);
+    YAMD_CHECK(rust.y > py.y);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(tmp);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -3283,7 +3373,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-014", "主题文件代码配色与文档令牌：CSS 子集解析/颜色/变量/选择器/渐变/层叠、主题名选择与热重载", 1,
       case_code_theme_colors },
     { "TC-CODE-015", "更深词法限制补齐：Python f-string、Ruby 插值、HTML type 属性与 8 层嵌套模板", 1,
-      case_code_fstring_type }
+      case_code_fstring_type },
+    { "TC-CODE-016", "代码语言输入框呈现：补全列表在块上方且有空间时向上展开、不遮挡代码块，补全项左对齐", 3,
+      case_code_input_presentation }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

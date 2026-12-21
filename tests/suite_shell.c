@@ -5,6 +5,7 @@
 #include "test.h"
 
 #include "app/cli.h"
+#include "core/cmd.h"
 #include "fixtures/fixture_doc.h"
 #include "fixtures/fixture_window.h"
 #include "shell/app.h"
@@ -2634,6 +2635,126 @@ static void case_about_dialog(void) {
     free(fb);
 }
 
+
+/* TC-SHELL-028: New file and switching tabs hand the keyboard back to the
+ * canvas. Choosing File > New (through the keyboard menu path and through a
+ * real pointer click, which clears focus on the non-focusable menu item), the
+ * new tab's canvas is focused without a click, so typing lands in the new
+ * document; switching tabs does the same. */
+static cui_rect new_file_menu_item_rect(cui_ctx *ctx, const char *menu_label,
+                                        const char *item_label) {
+    cui_rect r;
+    cui_id tid, pid;
+    cui_push_id(ctx, "titlebar");
+    cui_push_id(ctx, "menubar");
+    tid = cui_make_id(ctx, menu_label);
+    pid = tid ^ 0x3E40B4u;
+    cui_push_id_int(ctx, (int)pid);
+    r = cui_get_rect(ctx, cui_make_id(ctx, item_label));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static yamd_shell_command shell_click_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_shell_command cmd;
+    cui_input_mouse_move(ctx, x, y);
+    frame_once(app, ui);
+    frame_once(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    frame_once(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    return cmd;
+}
+
+static void case_new_file_focus(void) {
+    yamd_ui *ui = yamd_ui_create(900, 650, 1.0f);
+    yamd_app app;
+    cui_ctx *ctx;
+    yamd_shell_command cmd;
+    cui_rect file_r, item_r;
+    const char *item_label = "New";
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (i = 0; i < (int)yamd_cmd_table_count; i++)
+        if (yamd_cmd_table[i].id == YAMD_CMD_NEW)
+            item_label = yamd_i18n_tr(yamd_cmd_table[i].label);
+    ctx = yamd_ui_ctx(ui);
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 0;
+    for (i = 0; i < 3; i++) frame_once(&app, ui);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+
+    /* F10 -> File menu -> first item (New) via the real keyboard menu path. */
+    cui_input_key(ctx, CUI_KEY_F10, true, 0);
+    cui_input_key(ctx, CUI_KEY_F10, false, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK(cui_focused_id(ctx) != (cui_id)app.shell.canvas_id);
+    cui_input_key(ctx, CUI_KEY_DOWN, true, 0);
+    cui_input_key(ctx, CUI_KEY_DOWN, false, 0);
+    frame_once(&app, ui);
+    cui_input_key(ctx, CUI_KEY_ENTER, true, 0);
+    cui_input_key(ctx, CUI_KEY_ENTER, false, 0);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(&app, ui);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NEW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+
+    /* The new document is typable straight away. */
+    cui_input_text(ctx, "fresh");
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "fresh");
+
+    /* Switching back to the first tab also leaves the canvas ready to type. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+    cui_input_text(ctx, "old");
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "old");
+
+    /* File > New by mouse: clicking the non-focusable menu item drops keyboard
+     * focus, so the new tab only types if the canvas asks for it back. */
+    file_r = titlebar_menu_rect(ctx, yamd_i18n_tr("File"));
+    YAMD_CHECK(file_r.w > 0.0f && file_r.h > 0.0f);
+    (void)shell_click_at(&app, ui, file_r.x + file_r.w * 0.5f,
+                         file_r.y + file_r.h * 0.5f);
+    for (i = 0; i < 12; i++) frame_once(&app, ui);
+    item_r = new_file_menu_item_rect(ctx, yamd_i18n_tr("File"), item_label);
+    YAMD_CHECK(item_r.w > 0.0f && item_r.h > 0.0f);
+    cmd = shell_click_at(&app, ui, item_r.x + item_r.w * 0.5f,
+                         item_r.y + item_r.h * 0.5f);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NEW);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 2);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+    cui_input_text(ctx, "mouse");
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "mouse");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -2661,7 +2782,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard },
     { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app },
     { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar },
-    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌标志（随浅/深表面换图）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog }
+    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌标志（随浅/深表面换图）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
+    { "TC-SHELL-028", "新建文件与切换标签：键盘菜单与鼠标点击 File > New、切换标签后画布自动拿回键盘焦点，无需点击即可直接输入", 4, case_new_file_focus }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

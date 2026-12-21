@@ -426,6 +426,7 @@ int yamd_app_select_tab(yamd_app *app, int index) {
     yamd_doc old_active, empty;
 
     if (!app || index < 0 || index >= app->tab_count) return 0;
+    app->shell.canvas_focus_pending = 1;
     if (index == app->active_tab) return 1;
     app_active_to_slot(app);
     cur = &app->tabs[app->active_tab];
@@ -648,6 +649,7 @@ static void app_close_tab_now(yamd_app *app, int index) {
         app->external_check_at = 0.0;
         app->recovered = 0;
         app->close_pending_tab = -1;
+        app->shell.canvas_focus_pending = 1;
         app_apply_tab_scroll(app);
         yamd_app_title(app);
         return;

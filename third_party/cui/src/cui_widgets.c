@@ -375,7 +375,7 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW;
     n->align = CUI_ALIGN_CENTER;
-    n->justify = CUI_JUSTIFY_CENTER;
+    n->justify = o->align_start ? CUI_JUSTIFY_START : CUI_JUSTIFY_CENTER;
     n->gap = 6;
     n->h = CUI_PX(h);
     if (icon_only) n->w = CUI_PX(h);

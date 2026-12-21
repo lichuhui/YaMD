@@ -734,6 +734,7 @@ typedef struct cui_button_opts {
     bool disabled;
     bool loading;              /* spinner, ignores clicks */
     bool full_width;
+    bool align_start;          /* YaMD local patch: left-align the label in a row */
     bool selected;             /* toggled look */
     const char *tooltip;
     const char *shortcut;      /* shown as a hint in the tooltip, e.g. "Ctrl S" */

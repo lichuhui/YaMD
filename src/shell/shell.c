@@ -4641,7 +4641,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     double old_sw = shell->code_suggest_w, old_sh = shell->code_suggest_h;
     double al = 0.0, at = 0.0, ah = 0.0;
     double hl = 0.0, ht = 0.0, hh = 0.0;
-    double gl, gt, gh, bx, by, cw, ch = 34.0;
+    double gl, gt, gh, bx, by, cw, ch = 36.0;
     int editing, empty, show_input, flags = 0;
     size_t lang_len;
 
@@ -4744,12 +4744,13 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     memset(&box, 0, sizeof box);
     box.id = "code-controls-box";
     box.dir = CUI_ROW;
-    box.gap = 4.0f;
-    box.pad = 2.0f;
+    box.gap = 6.0f;
+    box.pad = 3.0f;
     box.bg = CUI_COLOR_SURFACE;
     box.border = 1.0f;
-    box.border_color = CUI_COLOR_BORDER;
-    box.radius = 6.0f;
+    box.border_color = CUI_COLOR_BORDER_STRONG;
+    box.radius = 10.0f;
+    box.elevation = CUI_ELEVATION_RAISED;
     box.width = CUI_FILL;
     box.height = CUI_FILL;
     box.align = CUI_ALIGN_CENTER;
@@ -4766,7 +4767,8 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         memcpy(shell->code_ui_lang, src_lang, lang_len);
         shell->code_ui_lang[lang_len] = '\0';
         memset(&io, 0, sizeof io);
-        io.placeholder = YAMD_T("language");
+        io.icon = CUI_ICON_CODE;
+        io.placeholder = YAMD_T("Language");
         io.size = CUI_SIZE_SM;
         io.width = CUI_GROW(1);
         io.disabled = ro != 0;
@@ -4823,11 +4825,20 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         if (show_input && !ro && !shell->code_suggest_suppress && (kb || keep_suggest))
             sn = code_suggestions_for(shell->code_ui_lang, sug, 8);
         if (sn > 0) {
-            double sx = bx, sy = by + ch + 2.0, sw = cw, sh, rh = 26.0, gap = 2.0, pad = 2.0;
+            double sx = bx, sy, sw = cw, sh, rh = 26.0, gap = 1.0, pad = 3.0;
+            double block_top = (double)shell->canvas_y + gt -
+                               yamd_doc_view_scroll_y(&shell->view);
             int si;
             sh = (double)sn * (rh + gap) + pad * 2.0 - gap;
+            /* Open away from the code: with the bar above the block the list
+             * goes upward, with the bar below it the list goes downward. */
+            if (by + ch <= block_top + 0.5) sy = by - 2.0 - sh;
+            else sy = by + ch + 2.0;
             if (sy + sh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
                 sy = by - 2.0 - sh;
+            if (sy < (double)shell->canvas_y + 2.0) sy = by + ch + 2.0;
+            if (sy + sh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
+                sy = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - sh;
             if (sy < (double)shell->canvas_y + 2.0) sy = (double)shell->canvas_y + 2.0;
             memset(&oo, 0, sizeof oo);
             cui_overlay_begin(ctx, "code-suggestions", (float)sx, (float)sy, (float)sw,
@@ -4836,12 +4847,13 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
             memset(&box, 0, sizeof box);
             box.id = "code-suggestions-box";
             box.dir = CUI_COLUMN;
-            box.gap = 2.0f;
-            box.pad = 2.0f;
+            box.gap = 1.0f;
+            box.pad = 3.0f;
             box.bg = CUI_COLOR_SURFACE;
             box.border = 1.0f;
-            box.border_color = CUI_COLOR_BORDER;
-            box.radius = 6.0f;
+            box.border_color = CUI_COLOR_BORDER_STRONG;
+            box.radius = 10.0f;
+            box.elevation = CUI_ELEVATION_RAISED;
             box.width = CUI_FILL;
             box.height = CUI_FILL;
             cui_box_begin(ctx, &box);
@@ -4853,6 +4865,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
                 cb.size = CUI_SIZE_SM;
                 cb.variant = CUI_BUTTON_GHOST;
                 cb.full_width = true;
+                cb.align_start = true;
                 cb.height = CUI_PX(rh);
                 cb.tooltip = YAMD_T("Use this language");
                 if (cui_button_ex(ctx, label, &cb)) {
@@ -5521,6 +5534,12 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     }
     if (shell->preferences_refocus && !shell_table_modal(shell)) {
         shell->preferences_refocus = 0;
+        if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);
+    }
+    if (shell->canvas_focus_pending && !shell_table_modal(shell) && !shell->open_picker_open &&
+        !shell->save_as_picker_open && !shell->image_picker_open &&
+        !shell->image_ops_folder_picker_open && !shell->export_picker_open) {
+        shell->canvas_focus_pending = 0;
         if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);
     }
     if (shell->cache_dir_pending) {

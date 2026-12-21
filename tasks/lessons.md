@@ -1264,3 +1264,8 @@ ight]`。
 - **版本号四处同步**：`src/core/version.h`、`CMakeLists.txt`、`tools/release/yamd.nsi`、`README.md`，且 tag 去掉 `v` 必须等于 `YAMD_VERSION_STRING`，否则更新器持续提示自身更新。
 - **验证闭环**：用当前源码编译探针访问真实 API，检查解析→下载→`verify_file`→`cmp` 本地安装包；GitHub 资产 `digest` 由上传自动生成，实测与本地 SHA256 一致。
 - **工具坑**：NSIS 卸载器不要带 `_?=`（否则不执行卸载），只用 `/S`；Git Bash 下 `cl /Fo:` 需 `MSYS2_ARG_CONV_EXCL='*'` 避免路径被转换。
+
+## 第一百五十五轮：新建文件自动获取光标与代码语言输入框呈现
+
+- **组件焦点请求要延迟到模态关闭后**：菜单点击会先清焦点，`yamd_app_select_tab` 等路径只置 `canvas_focus_pending`，由 `yamd_shell_build` 在末尾且无任何模态/选择器时调用 `cui_request_component_focus` 并清零；这样新建、打开、切标签、关闭最后一个标签都能直接打字，又不会从弹窗抢焦点。
+- **补全列表方向跟随工具栏位置**：工具栏在代码块上方时列表向上展开（`by - 2 - sh`），在下方时向下展开；越界才翻到另一侧并最终钳在画布内。全宽按钮标签默认居中，CUI `cui_button_opts.align_start` 才能得到列表式左对齐。
