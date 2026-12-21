@@ -3613,3 +3613,18 @@ sanitizer + 两个 bench 任务）：
 - **校验失败必须是硬拒绝**：只接受 `sha256:<64hex>` 摘要，缺 `digest` 或算法不认识时 `asset_sha256` 为空并在下载/复核前拒绝；资产大小不符、内容哈希不符、取消、写盘/替换失败都不留 `.part`、不覆盖旧安装包。
 - **脚本编码与重定向常量**：Windows PowerShell 5.1 对无 BOM 的 .ps1 按 ANSI 解码，脚本必须以 UTF-16LE（带 BOM）写入临时文件；路径用单引号字面量并双写内嵌 `'`；WinHTTP 重定向策略常量名是 `WINHTTP_OPTION_REDIRECT_POLICY_DEFAULT`（没有 `_ALLOW`）。
 - **控件缺失别用几何断言**：CUI 会保留上一帧控件几何，`cui_get_rect` 查“已消失的 Download Update 按钮”仍非零；按钮不可用时断言状态字段（`update_can_download == 0`）与仍存在的按钮，不靠矩形宽度为零。
+
+## 第一百五十三轮：发布 v0.2.0 并验证自动更新
+
+- [x] 版本升到 0.2.0（`src/core/version.h`、`CMakeLists.txt`、`tools/release/yamd.nsi`、`README.md`），提交 `a3a92b8` 推送 `main`；重建后全量测试 **354 例 / 28990 断言 0 失败**，`--version` 输出 `YaMD 0.2.0 (CUI 1.5.0)`。
+- [x] Release 构建 `build-release/bin/yamd.exe` 5,066,240 字节；staging 更新；便携包 `out/release/YaMD-0.2.0-win64-portable.zip` 2,470,197 字节（SHA256 `e88c51acced16ec61be47534c25340601c6765373f393d4032ee92ec6fa36e6f`），安装包 `out/release/YaMD-0.2.0-win64-setup.exe` 2,073,630 字节（SHA256 `b776e1fc1cd83871a7262bc25309da74e82c224331c6f89d047303afbb3c9656`）。
+- [x] 静默安装验证：`setup.exe /S` 装到 `%LOCALAPPDATA%\Programs\YaMD`（yamd.exe、vcruntime140.dll、README.md、THIRD_PARTY.md、Uninstall.exe），安装后 `--version` 为 `YaMD 0.2.0 (CUI 1.5.0)`；`Uninstall.exe /S` 后安装目录清空。
+- [x] 打标签 `v0.2.0` 推送；GitHub API 创建 Release 490705325（`prerelease=false`、`make_latest=true`），上传两个资产，API 返回的 `digest` 与本地 SHA256 一致；`/releases/latest` 返回 `v0.2.0`，Releases 页面出现 `YaMD v0.2.0` 且无 `1 tag`/`Create a new release`。
+- [x] 用当前源码编译真实网络探针：`yamd_update_check` 得到 `version=0.2.0 tag=v0.2.0 asset=YaMD-0.2.0-win64-setup.exe size=2073630 sha=b776e1fc…`；`yamd_version_compare("0.1.0", latest)=-1`、`("0.2.0", latest)=0`；`yamd_update_download` 下载到临时文件并校验通过，`cmp` 与本地产物逐字节一致。
+
+### 回顾（第一百五十三轮）
+
+- 自动更新依赖 `/releases/latest`，发布时 `prerelease` 必须为 `false`（否则 latest 跳过该版本），`make_latest=true` 保证最新版指向新 Release；上传后 API 自动填 `digest: sha256:…`，正是更新器的校验来源。
+- 发布新版本前必须同步升级四处版本号（`version.h`、`CMakeLists.txt`、`yamd.nsi`、`README.md`）并让 tag 与 `YAMD_VERSION_STRING` 一致，否则新版本会把自己判成有更新（`compare != 0`）。
+- 验证 release 资产不能只看 API 元数据：真实探针走一遍检查→下载→SHA-256 校验→`cmp` 本地产物才算闭环。
+- NSIS 静默卸载只传 `/S`（传 `_?=` 会导致卸载器不执行）；Git Bash 调用 `cl` 时 `/Fo:` 会被 MSYS 路径转换破坏，需 `MSYS2_ARG_CONV_EXCL='*'`，探针链接还需要 `src/core/version.c`。

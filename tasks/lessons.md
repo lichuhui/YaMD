@@ -1257,3 +1257,10 @@ ight]`。
 - **权限与退出顺序**：安装 helper 必须等当前 PID 退出后再 `/S` 覆盖安装，随后启动 `%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 并自删脚本；应用侧先保存会话再置 `quit=1`；`yamd_update_apply` 在本机只测了非法安装程序拒绝与注入启动成功路径，未实际执行静默覆盖安装。
 - **脚本编码**：Windows PowerShell 5.1 把无 BOM `.ps1` 当 ANSI，含中文路径会乱码；脚本写成 UTF-16LE + BOM，路径以单引号字面量嵌入并双写单引号。
 - **CUI 几何缓存**：控件不再绘制时 `cui_get_rect` 可能仍返回上一帧矩形，断言“按钮消失”应改为断言状态/能力字段或点击后无效果。
+
+## 第一百五十三轮：发布 v0.2.0 与真实更新链路验证
+
+- **Release 可见性直接决定更新器结果**：`prerelease=false` + `make_latest=true` 才能让 `/releases/latest` 返回新版本；发布后核对 `tag_name`/资产 `digest` 与页面 HTML。
+- **版本号四处同步**：`src/core/version.h`、`CMakeLists.txt`、`tools/release/yamd.nsi`、`README.md`，且 tag 去掉 `v` 必须等于 `YAMD_VERSION_STRING`，否则更新器持续提示自身更新。
+- **验证闭环**：用当前源码编译探针访问真实 API，检查解析→下载→`verify_file`→`cmp` 本地安装包；GitHub 资产 `digest` 由上传自动生成，实测与本地 SHA256 一致。
+- **工具坑**：NSIS 卸载器不要带 `_?=`（否则不执行卸载），只用 `/S`；Git Bash 下 `cl /Fo:` 需 `MSYS2_ARG_CONV_EXCL='*'` 避免路径被转换。
