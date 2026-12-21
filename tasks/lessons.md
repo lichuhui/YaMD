@@ -1244,3 +1244,7 @@ ight]`。
 - **标志配色跟随控件库实际主题而非业务 dark 开关**：`shell->dark` 与 CUI 的 `ui->mode` 是两套状态（目前 `yamd_ui_set_dark` 未被调用），弹窗内图片要按 `cui_get_theme_mode(ctx)` 选图；测试通过 `yamd_ui_set_dark(ui, 1)` 验证缓存按 (ui, 主题) 重建。
 - **resvg 封装只按自然尺寸渲染**：缩放目标尺寸要在得到 straight RGBA 后自己做面积滤波，平均颜色按预乘 alpha、输出还原直通 alpha；断言除尺寸外要检查分数覆盖像素的 RGB 不向黑色偏移（黑边回归），以及目标超限/坏标记返回 NULL。
 - **弹窗内的透明 PNG 纹理要在 ui 销毁前释放**：`yamd_shell_free` 先于 `yamd_ui_destroy` 调用，缓存纹理记录所属 ui 并在换主题重建或 shell 释放时用旧 ui 销毁。
+
+## Release 可见性：检查 `prerelease` 标志
+
+- GitHub Release 被标成 `prerelease: true` 时，Releases 页面侧栏会把仓库只显示为 “N tag / Create a new release”，看不到版本条目（API 里 release 依然存在、资产也能下载）。发布完必须用 `GET /releases/latest` 与 Releases 页面 HTML 核对条目名出现、`1 tag`/`Create a new release` 不出现；若误标预发布，`PATCH {"prerelease": false, "make_latest": "true"}` 即可恢复。

@@ -3592,3 +3592,7 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 产物：`out/release/YaMD-0.1.0-win64-setup.exe` 2,024,472 字节（SHA256 `cd094637351060d7ac17c6480eaf3f7af8b7300dff069346fbe9fe38e5ca7c9b`）、`out/release/YaMD-0.1.0-win64-portable.zip` 2,414,351 字节（SHA256 `1fb85891e18100988e2031f13829bf0c4d241716233ff13cad7a66ba7c87178c`）。
 - [x] 4. 验证安装包：静默安装到默认目录后 `yamd.exe --version` 输出 `YaMD 0.1.0 (CUI 1.5.0)`，资源中 `RT_GROUP_ICON` id 1 存在、`ExtractIconExW` 返回 1；静默卸载后安装目录清空。
 - [x] 5. 标签 `v0.1.0` 移到 f303757 并强推（原指向 d01aec9）；GitHub Release 490128482 删除旧资产并上传新两包（遥测远端 SHA256 与本地一致），说明追加 Logo/About/i18n 条目并更新校验和区块。
+
+### 修正：v0.1.0 被标为 prerelease
+
+- GitHub Releases 页面只显示标签的根因：Release 490128482 的 `prerelease` 为 true。已 PATCH 改为 `prerelease=false` 且 `make_latest=true`；`/releases/latest` 返回 `YaMD v0.1.0`，页面 HTML 不再出现 `1 tag`/`Create a new release`。
