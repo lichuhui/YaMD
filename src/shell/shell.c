@@ -1,8 +1,10 @@
 #include "shell/shell.h"
+#include "shell/yamd_logo.inc"
 #include "service/i18n.h"
 #include "service/image.h"
 #include "service/image_export.h"
 #include "service/image_manage.h"
+#include "service/image_svg.h"
 #include "service/search.h"
 #include "service/settings.h"
 #include "service/task.h"
@@ -13,6 +15,7 @@
 #include "core/syntax.h"
 #include "core/table.h"
 #include "core/text_util.h"
+#include "core/version.h"
 
 #include <cui/cui.h>
 
@@ -355,6 +358,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->quick_open_selected = 0;
     shell->code_ui_block = -1;
     shell->code_ctrl_block = -1;
+    shell->about_logo = YAMD_UI_IMAGE_NONE;
+    shell->about_logo_dark = -1;
     yamd_keymap_init(&shell->keymap);
     shell->preferences_keymap = shell->keymap;
     snprintf(shell->preferences_language, sizeof shell->preferences_language, "%s", "en");
@@ -379,6 +384,11 @@ void yamd_shell_free(yamd_shell *shell) {
     shell_outline_free(shell);
     shell_search_panel_free(shell);
     shell_quick_index_free(shell);
+    if (shell->about_logo != YAMD_UI_IMAGE_NONE && shell->about_logo_ui)
+        yamd_ui_image_destroy(shell->about_logo_ui, shell->about_logo);
+    shell->about_logo = YAMD_UI_IMAGE_NONE;
+    shell->about_logo_ui = NULL;
+    shell->about_logo_dark = -1;
     /* The view holds a picture in the context it last painted into, so it has
      * to go before the window's context does. */
     yamd_doc_view_free(&shell->view);
@@ -509,6 +519,86 @@ static const char *export_menu_display_label(yamd_shell *shell, int format) {
     return base ? YAMD_T(base) : "";
 }
 
+/* The icon a command's menu item carries, from CUI's built-in set. The
+ * command table stays free of UI headers; the switch has no default so the
+ * compiler flags a new command that was not given an icon yet. */
+static const char *cmd_icon(yamd_command id) {
+    switch (id) {
+    case YAMD_CMD_NONE:
+    case YAMD_CMD_COUNT:
+        return NULL;
+    /* File */
+    case YAMD_CMD_NEW: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_NEW_WINDOW: return CUI_ICON_MAXIMIZE_2;
+    case YAMD_CMD_NEW_TAB: return CUI_ICON_PLUS;
+    case YAMD_CMD_OPEN: return CUI_ICON_FOLDER_OPEN;
+    case YAMD_CMD_QUICK_OPEN: return CUI_ICON_ZAP;
+    case YAMD_CMD_SAVE: return CUI_ICON_SAVE;
+    case YAMD_CMD_SAVE_AS: return CUI_ICON_SAVE;
+    case YAMD_CMD_EXPORT: return CUI_ICON_SHARE_2;
+    case YAMD_CMD_EXPORT_VISIBLE: return CUI_ICON_EYE;
+    case YAMD_CMD_EXPORT_LAST: return CUI_ICON_REPEAT;
+    case YAMD_CMD_EXPORT_HTML: return CUI_ICON_GLOBE;
+    case YAMD_CMD_EXPORT_PDF: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_EXPORT_IMAGE: return CUI_ICON_IMAGE;
+    case YAMD_CMD_EXPORT_DOCX: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_EXPORT_ODT: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_EXPORT_RTF: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_EXPORT_EPUB: return CUI_ICON_BOOKMARK;
+    case YAMD_CMD_EXPORT_LATEX: return CUI_ICON_TYPE;
+    case YAMD_CMD_EXPORT_MEDIAWIKI: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_REOPEN_CLOSED: return CUI_ICON_HISTORY;
+    case YAMD_CMD_EXIT: return CUI_ICON_LOG_OUT;
+    case YAMD_CMD_PREFERENCES: return CUI_ICON_SETTINGS;
+    /* Edit */
+    case YAMD_CMD_UNDO: return CUI_ICON_UNDO_2;
+    case YAMD_CMD_REDO: return CUI_ICON_REDO_2;
+    case YAMD_CMD_CUT: return CUI_ICON_SCISSORS;
+    case YAMD_CMD_COPY: return CUI_ICON_COPY;
+    case YAMD_CMD_PASTE: return CUI_ICON_CLIPBOARD;
+    case YAMD_CMD_FIND: return CUI_ICON_SEARCH;
+    /* View */
+    case YAMD_CMD_SOURCE_MODE: return CUI_ICON_TERMINAL;
+    case YAMD_CMD_READ_ONLY: return CUI_ICON_LOCK;
+    case YAMD_CMD_SIDEBAR_TOGGLE: return CUI_ICON_PANEL_LEFT;
+    case YAMD_CMD_SIDEBAR_OUTLINE: return CUI_ICON_LIST;
+    case YAMD_CMD_SIDEBAR_FILES: return CUI_ICON_FOLDER;
+    case YAMD_CMD_SIDEBAR_TREE: return CUI_ICON_LAYERS;
+    case YAMD_CMD_SIDEBAR_SEARCH: return CUI_ICON_SEARCH;
+    case YAMD_CMD_TOGGLE_DARK: return CUI_ICON_MOON;
+    case YAMD_CMD_TOGGLE_REMOTE_IMAGES: return CUI_ICON_GLOBE;
+    case YAMD_CMD_CHOOSE_CACHE_DIR: return CUI_ICON_FOLDER;
+    case YAMD_CMD_SET_CACHE_DIR: return CUI_ICON_FOLDER;
+    /* Format */
+    case YAMD_CMD_BOLD: return CUI_ICON_BOLD;
+    case YAMD_CMD_ITALIC: return CUI_ICON_ITALIC;
+    case YAMD_CMD_STRIKE: return CUI_ICON_MINUS;
+    case YAMD_CMD_CODE: return CUI_ICON_CODE;
+    case YAMD_CMD_LINK: return CUI_ICON_LINK;
+    case YAMD_CMD_IMAGE: return CUI_ICON_IMAGE;
+    case YAMD_CMD_IMAGE_OPS: return CUI_ICON_SLIDERS_HORIZONTAL;
+    case YAMD_CMD_UPLOAD_IMAGES: return CUI_ICON_UPLOAD;
+    case YAMD_CMD_PARAGRAPH: return CUI_ICON_ALIGN_LEFT;
+    case YAMD_CMD_HEADING_1:
+    case YAMD_CMD_HEADING_2:
+    case YAMD_CMD_HEADING_3:
+    case YAMD_CMD_HEADING_4:
+    case YAMD_CMD_HEADING_5:
+    case YAMD_CMD_HEADING_6: return CUI_ICON_HASH;
+    case YAMD_CMD_CODE_BLOCK: return CUI_ICON_SQUARE_TERMINAL;
+    case YAMD_CMD_TABLE: return CUI_ICON_GRID_3X3;
+    case YAMD_CMD_TABLE_INSERT_ROW: return CUI_ICON_PLUS;
+    case YAMD_CMD_TABLE_DELETE_ROW: return CUI_ICON_MINUS;
+    case YAMD_CMD_TABLE_INSERT_COL: return CUI_ICON_PLUS;
+    case YAMD_CMD_TABLE_DELETE_COL: return CUI_ICON_MINUS;
+    case YAMD_CMD_TABLE_MOVE_ROW_UP: return CUI_ICON_ARROW_UP;
+    case YAMD_CMD_TABLE_MOVE_ROW_DOWN: return CUI_ICON_ARROW_DOWN;
+    /* Help */
+    case YAMD_CMD_ABOUT: return CUI_ICON_INFO;
+    }
+    return NULL;
+}
+
 static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
                           const yamd_doc *doc, const yamd_cmd_entry *entry) {
     cui_menu_item_opts opts;
@@ -518,6 +608,7 @@ static int build_cmd_item(cui_ctx *ctx, yamd_shell *shell, const yamd_ui *ui,
     else label = YAMD_T(entry->label);
     if (!label) label = entry->label;
     memset(&opts, 0, sizeof opts);
+    opts.icon = cmd_icon(entry->id);
     opts.shortcut = shell_cmd_shortcut_text(shell, entry);
     opts.disabled = cmd_disabled(shell, ui, doc, entry) != 0;
     opts.checked = cmd_checked(shell, doc, entry) != 0;
@@ -1575,6 +1666,13 @@ static void fs_prompt_open_for(yamd_shell *shell, yamd_workspace *ws, const yamd
     shell->fs_prompt_focus = 1;
 }
 
+static int file_action_item(cui_ctx *ctx, const char *label, const char *icon) {
+    cui_menu_item_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.icon = icon;
+    return cui_menu_item_ex(ctx, label, &opts) ? 1 : 0;
+}
+
 static void build_file_actions(yamd_shell *shell, yamd_ui *ui, yamd_workspace *ws,
                                const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -1592,31 +1690,31 @@ static void build_file_actions(yamd_shell *shell, yamd_ui *ui, yamd_workspace *w
     if (cui_button_ex(ctx, YAMD_T("New folder"), NULL))
         fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_NEW_FOLDER);
     if (cui_menu_begin(ctx, YAMD_T("Actions"), NULL)) {
-        if (cui_menu_item_ex(ctx, YAMD_T("Rename..."), NULL))
+        if (file_action_item(ctx, YAMD_T("Rename..."), CUI_ICON_PENCIL))
             fs_prompt_open_for(shell, ws, doc, YAMD_FSOP_RENAME);
-        if (cui_menu_item_ex(ctx, YAMD_T("Duplicate"), NULL)) {
+        if (file_action_item(ctx, YAMD_T("Duplicate"), CUI_ICON_COPY)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_DUPLICATE, target, "");
         }
-        if (cui_menu_item_ex(ctx, YAMD_T("Move to Trash"), NULL)) {
+        if (file_action_item(ctx, YAMD_T("Move to Trash"), CUI_ICON_TRASH_2)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_TRASH, target, "");
         }
         cui_menu_separator(ctx);
-        if (cui_menu_item_ex(ctx, YAMD_T("Copy path"), NULL)) {
+        if (file_action_item(ctx, YAMD_T("Copy path"), CUI_ICON_CLIPBOARD)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_COPY_PATH, target, "");
         }
-        if (cui_menu_item_ex(ctx, YAMD_T("Reveal in file manager"), NULL)) {
+        if (file_action_item(ctx, YAMD_T("Reveal in file manager"), CUI_ICON_FOLDER_OPEN)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_REVEAL, target, "");
         }
-        if (cui_menu_item_ex(ctx, YAMD_T("Open in new window"), NULL)) {
+        if (file_action_item(ctx, YAMD_T("Open in new window"), CUI_ICON_EXTERNAL_LINK)) {
             fs_action_target(shell, ws, doc, 0, target, sizeof target);
             if (target[0]) fs_request_set(shell, YAMD_FSOP_NEW_WINDOW, target, "");
         }
         cui_menu_separator(ctx);
-        if (cui_menu_item_ex(ctx, YAMD_T("Undo last file operation"), NULL))
+        if (file_action_item(ctx, YAMD_T("Undo last file operation"), CUI_ICON_UNDO_2))
             fs_request_set(shell, YAMD_FSOP_UNDO, "", "");
         cui_menu_end(ctx);
     }
@@ -2872,7 +2970,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
             shell->export_work.pdf_bookmarks = b ? 1 : 0;
         memset(&io, 0, sizeof io);
         io.label = YAMD_T("Paper");
-        io.placeholder = "a4, letter, legal, a3, a5 or WxH";
+        io.placeholder = YAMD_T("a4, letter, legal, a3, a5 or WxH");
         io.hint = YAMD_T("Paper name, or a custom width x height in points.");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
@@ -2880,7 +2978,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                            sizeof shell->export_work.pdf_paper, &io);
         memset(&io, 0, sizeof io);
         io.label = YAMD_T("Margins (pt)");
-        io.placeholder = "57 or top,right,bottom,left";
+        io.placeholder = YAMD_T("57 or top,right,bottom,left");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-margins", shell->export_work.pdf_margins,
@@ -2894,7 +2992,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
                            sizeof shell->export_work.pdf_header, &io);
         memset(&io, 0, sizeof io);
         io.label = YAMD_T("Footer");
-        io.placeholder = "{page} of {pages}";
+        io.placeholder = YAMD_T("{page} of {pages}");
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
         (void)cui_input_ex(ctx, "export-pdf-footer", shell->export_work.pdf_footer,
@@ -3133,7 +3231,7 @@ static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {
     cui_muted(ctx, YAMD_T("Wrap long code lines at the column edge instead of scrolling sideways."));
     memset(&io, 0, sizeof io);
     io.label = YAMD_T("Default code language");
-    io.placeholder = "e.g. python";
+    io.placeholder = YAMD_T("e.g. python");
     io.hint = YAMD_T("Language for new code blocks (Ctrl+Shift+K); empty uses the last language chosen.");
     io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
@@ -3242,7 +3340,7 @@ static void pref_page_image(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc
     (void)cui_checkbox_ex(ctx, YAMD_T("Relative paths"), &shell->preferences_relative, &ck);
     memset(&ck, 0, sizeof ck);
     ck.disabled = doc_disabled != 0;
-    (void)cui_checkbox_ex(ctx, "./ prefix", &shell->preferences_dot_prefix, &ck);
+    (void)cui_checkbox_ex(ctx, YAMD_T("./ prefix"), &shell->preferences_dot_prefix, &ck);
 
     memset(&so, 0, sizeof so);
     so.label = YAMD_T("Upload tool");
@@ -3615,6 +3713,117 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
 
 /* Result of a Test upload (FR-IMG-008, docs/03 §3.9.13): a modal showing
  * the returned address or the tool error. Cancelled runs open no result. */
+/* ---- about dialog ------------------------------------------------------- */
+
+/* The mark for the dialog's background theme. The decoded picture is cached
+ * in the shell and rebuilt when the theme changes (or the adapter changes). */
+static yamd_ui_image shell_about_logo(yamd_shell *shell, yamd_ui *ui, int dark) {
+    const char *svg;
+    size_t len;
+    yamd_image *img;
+
+    if (shell->about_logo != YAMD_UI_IMAGE_NONE && shell->about_logo_dark == dark &&
+        shell->about_logo_ui == ui)
+        return shell->about_logo;
+    if (shell->about_logo != YAMD_UI_IMAGE_NONE && shell->about_logo_ui)
+        yamd_ui_image_destroy(shell->about_logo_ui, shell->about_logo);
+    shell->about_logo = YAMD_UI_IMAGE_NONE;
+    shell->about_logo_ui = NULL;
+    shell->about_logo_dark = -1;
+    svg = dark ? k_yamd_mark_on_dark_svg : k_yamd_mark_on_light_svg;
+    len = dark ? sizeof k_yamd_mark_on_dark_svg - 1 : sizeof k_yamd_mark_on_light_svg - 1;
+    img = yamd_svg_decode_scaled((const unsigned char *)svg, len, 128, 128);
+    if (!img) return YAMD_UI_IMAGE_NONE;
+    shell->about_logo = yamd_ui_image_create(ui, (int)img->width, (int)img->height, img->pixels);
+    yamd_image_free(img);
+    if (shell->about_logo == YAMD_UI_IMAGE_NONE) return YAMD_UI_IMAGE_NONE;
+    shell->about_logo_ui = ui;
+    shell->about_logo_dark = dark;
+    return shell->about_logo;
+}
+
+/* One label/value row of the About dialog's facts. */
+static void about_fact(cui_ctx *ctx, const char *label, const char *value) {
+    cui_box row;
+    cui_text_opts lo, vo;
+
+    memset(&row, 0, sizeof row);
+    row.dir = CUI_ROW;
+    row.gap = 12;
+    row.width = CUI_FILL;
+    cui_box_begin(ctx, &row);
+    memset(&lo, 0, sizeof lo);
+    lo.color = CUI_COLOR_TEXT_SECONDARY;
+    lo.width = CUI_PX(96);
+    cui_text_ex(ctx, label, &lo);
+    memset(&vo, 0, sizeof vo);
+    cui_text_ex(ctx, value, &vo);
+    cui_box_end(ctx);
+}
+
+/* Help > About YaMD: the app's mark, name and purpose, then the versions it
+ * is built from. The mark follows the active theme: dark lettering on a light
+ * dialog, cream lettering on a dark one. */
+static void build_about_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+    cui_box row, logo_box, col;
+    yamd_ui_image logo;
+    char version[64];
+
+    if (!shell->about_open) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 440;
+    if (!cui_dialog_begin(ctx, YAMD_T("About YaMD"), &shell->about_open, &opts)) return;
+    if (!shell->about_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    cui_push_id(ctx, "about");
+    /* The mark contrasts with the surface it sits on: the dialog is drawn by
+     * CUI, so follow CUI's active theme rather than the document's. */
+    logo = shell_about_logo(shell, ui, cui_get_theme_mode(ctx) == CUI_THEME_DARK ? 1 : 0);
+
+    memset(&row, 0, sizeof row);
+    row.id = "brand";
+    row.dir = CUI_ROW;
+    row.align = CUI_ALIGN_CENTER;
+    row.gap = 16;
+    row.width = CUI_FILL;
+    cui_box_begin(ctx, &row);
+    memset(&logo_box, 0, sizeof logo_box);
+    logo_box.id = "logo";
+    logo_box.width = CUI_PX(72);
+    logo_box.height = CUI_PX(72);
+    cui_box_begin(ctx, &logo_box);
+    if (logo != YAMD_UI_IMAGE_NONE) yamd_ui_image_draw(ui, logo, 72.0f, 72.0f);
+    cui_box_end(ctx);
+    memset(&col, 0, sizeof col);
+    col.id = "info";
+    col.gap = 4;
+    col.width = CUI_FILL;
+    cui_box_begin(ctx, &col);
+    cui_heading(ctx, "YaMD", 2);
+    snprintf(version, sizeof version, YAMD_T("Version %s"), YAMD_VERSION_STRING);
+    cui_muted(ctx, version);
+    cui_secondary(ctx, YAMD_T("A Markdown editor for the desktop, built in C on CUI."));
+    cui_box_end(ctx);
+    cui_box_end(ctx);
+
+    cui_separator(ctx);
+    about_fact(ctx, YAMD_T("Version"), YAMD_VERSION_STRING);
+    about_fact(ctx, YAMD_T("CUI"), YAMD_CUI_VERSION_STRING);
+
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    cb.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) shell->about_open = false;
+    cui_dialog_footer_end(ctx);
+    cui_pop_id(ctx);
+    cui_dialog_end(ctx);
+}
+
 static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -3769,6 +3978,7 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->upload_confirm_open || shell->external_confirm_open ||
            shell->image_ops_open ||
            shell->upload_settings_open || shell->upload_result_open ||
+           shell->about_open ||
            shell->preferences_open || shell->export_dialog_open ||
            shell->export_picker_open;
 }
@@ -4420,7 +4630,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         memcpy(shell->code_ui_lang, src_lang, lang_len);
         shell->code_ui_lang[lang_len] = '\0';
         memset(&io, 0, sizeof io);
-        io.placeholder = "language";
+        io.placeholder = YAMD_T("language");
         io.size = CUI_SIZE_SM;
         io.width = CUI_GROW(1);
         io.disabled = ro != 0;
@@ -5164,6 +5374,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_upload_settings_dialog(shell, ui);
         build_preferences_dialog(shell, ui, frame->doc);
         build_upload_result_dialog(shell, ui);
+        build_about_dialog(shell, ui);
         build_export_dialog(shell, ui);
     }
     shell->status_bar_built = 0;
@@ -5185,6 +5396,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->external_confirm_open &&
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
+               !shell->about_open &&
                !shell->preferences_open && !shell->export_dialog_open &&
                !shell->export_picker_open) {
         chosen = take_shortcut(ui, shell);

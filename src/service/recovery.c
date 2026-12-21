@@ -17,6 +17,7 @@
  *   64  path bytes, then text bytes
  */
 #include "service/file.h"
+#include "service/i18n.h"
 #include "support/path.h"
 #include "service/settings.h"
 #include "core/utf8.h"
@@ -171,25 +172,25 @@ int yamd_recovery_serialize(const yamd_doc *doc, double now, unsigned char **out
     if (out) *out = NULL;
     if (len) *len = 0;
     if (!doc) {
-        if (err) snprintf(err, err_cap, "no document");
+        if (err) snprintf(err, err_cap, YAMD_T("no document"));
         return 0;
     }
     text = yamd_doc_text(doc);
     if (!text && doc->len) {
-        if (err) snprintf(err, err_cap, "no document text");
+        if (err) snprintf(err, err_cap, YAMD_T("no document text"));
         return 0;
     }
     path = doc->path ? doc->path : "";
     path_len = strlen(path);
     text_len = doc->len;
     if (path_len > RECOVERY_MAX_PATH || text_len > RECOVERY_MAX_TEXT) {
-        if (err) snprintf(err, err_cap, "document too large for a recovery snapshot");
+        if (err) snprintf(err, err_cap, YAMD_T("document too large for a recovery snapshot"));
         return 0;
     }
     total = (size_t)RECOVERY_HEADER + path_len + text_len;
     buf = (unsigned char *)malloc(total ? total : 1);
     if (!buf) {
-        if (err) snprintf(err, err_cap, "out of memory");
+        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
         return 0;
     }
     memset(header, 0, sizeof header);
@@ -225,7 +226,7 @@ static int write_atomic_file(const char *file, const unsigned char *data, size_t
     snprintf(temp, sizeof temp, "%s.tmp", file);
     f = yamd_path_fopen(temp, "wb");
     if (!f) {
-        if (err) snprintf(err, err_cap, "cannot write %s: %s", temp, strerror(errno));
+        if (err) snprintf(err, err_cap, YAMD_T("cannot write %s: %s"), temp, strerror(errno));
         return 0;
     }
 #if !defined(_WIN32)
@@ -236,12 +237,12 @@ static int write_atomic_file(const char *file, const unsigned char *data, size_t
     if (fclose(f) != 0) ok = 0;
     if (!ok) {
         yamd_path_remove(temp);
-        if (err) snprintf(err, err_cap, "cannot write %s", temp);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot write %s"), temp);
         return 0;
     }
     if (yamd_path_replace(temp, file) != 0) {
         yamd_path_remove(temp);
-        if (err) snprintf(err, err_cap, "cannot replace %s", file);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot replace %s"), file);
         return 0;
     }
     return 1;
@@ -255,13 +256,13 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
     int ok;
 
     if (!dir || !dir[0] || !doc) {
-        if (err) snprintf(err, err_cap, "no recovery directory");
+        if (err) snprintf(err, err_cap, YAMD_T("no recovery directory"));
         return 0;
     }
     if (!yamd_recovery_serialize(doc, now, &data, &len, err, err_cap)) return 0;
     if (!mkdir_p(dir)) {
         free(data);
-        if (err) snprintf(err, err_cap, "cannot create recovery directory %s", dir);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot create recovery directory %s"), dir);
         return 0;
     }
     snapshot_path_for(dir, doc->path ? doc->path : "", file, sizeof file);
@@ -518,7 +519,7 @@ static void *recovery_writer_thread(void *user)
         if (j->remove_it) {
             ok = yamd_path_remove(j->file) == 0;
             if (!ok && errno == ENOENT) ok = 1;
-            if (!ok) snprintf(err, sizeof err, "cannot remove %.200s", j->file);
+            if (!ok) snprintf(err, sizeof err, YAMD_T("cannot remove %.200s"), j->file);
         } else {
             char dir[1200];
             const char *slash = NULL, *q;
@@ -535,7 +536,7 @@ static void *recovery_writer_thread(void *user)
             }
             if (!mkdir_p(dir)) {
                 ok = 0;
-                snprintf(err, sizeof err, "cannot create recovery directory %.200s", dir);
+                snprintf(err, sizeof err, YAMD_T("cannot create recovery directory %.200s"), dir);
             } else {
                 ok = write_atomic_file(j->file, j->data, j->len, err, sizeof err);
             }
@@ -623,7 +624,7 @@ int yamd_recovery_writer_submit(yamd_recovery_writer *w, const char *file_path,
     recovery_job *j;
     char *copy;
     if (!w || !file_path || !file_path[0]) {
-        if (err) snprintf(err, err_cap, "invalid recovery writer arguments");
+        if (err) snprintf(err, err_cap, YAMD_T("invalid recovery writer arguments"));
         return 0;
     }
     j = (recovery_job *)calloc(1, sizeof *j);
@@ -631,7 +632,7 @@ int yamd_recovery_writer_submit(yamd_recovery_writer *w, const char *file_path,
     if (!j || !copy) {
         free(j);
         free(copy);
-        if (err) snprintf(err, err_cap, "out of memory");
+        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
         return 0;
     }
     memcpy(copy, file_path, strlen(file_path) + 1);
@@ -663,7 +664,7 @@ int yamd_recovery_writer_remove(yamd_recovery_writer *w, const char *file_path, 
     if (!file_path || !file_path[0]) return 1;
     if (w) (void)yamd_recovery_writer_flush(w);
     if (yamd_path_remove(file_path) == 0 || errno == ENOENT) return 1;
-    if (err) snprintf(err, err_cap, "cannot remove %.200s", file_path);
+    if (err) snprintf(err, err_cap, YAMD_T("cannot remove %.200s"), file_path);
     return 0;
 }
 

@@ -286,6 +286,14 @@ const char *yamd_i18n_tr(const char *msgid) {
     return msgid;
 }
 
+/* Error helpers pass a format string; the cancellation sentinel is compared
+ * literally by the shell and must never be translated. */
+const char *yamd_i18n_tr_error(const char *fmt) {
+    if (!fmt) return NULL;
+    if (strcmp(fmt, "cancelled") == 0) return fmt;
+    return yamd_i18n_tr(fmt);
+}
+
 /* ---- language pack JSON reader ------------------------------------------ */
 
 typedef struct i18n_json {

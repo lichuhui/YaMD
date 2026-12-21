@@ -1,4 +1,5 @@
 #include "service/process.h"
+#include "service/i18n.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -114,7 +115,7 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
     n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
     if (n == 0 || n >= (DWORD)sizeof exe) {
-        if (err && err_cap) snprintf(err, err_cap, "cannot find the YaMD executable");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot find the YaMD executable"));
         return 0;
     }
     if (path && path[0])
@@ -122,7 +123,7 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
     else
         len = snprintf(cmd, sizeof cmd, "\"%s\" --new-window", exe);
     if (len < 0 || (size_t)len >= sizeof cmd) {
-        if (err && err_cap) snprintf(err, err_cap, "the executable path is too long");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the executable path is too long"));
         return 0;
     }
     memset(&si, 0, sizeof si);
@@ -130,7 +131,7 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
     memset(&pi, 0, sizeof pi);
     if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot start a new window (error %lu)",
+            snprintf(err, err_cap, YAMD_T("cannot start a new window (error %lu)"),
                      (unsigned long)GetLastError());
         return 0;
     }
@@ -146,12 +147,12 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     PROCESS_INFORMATION pi;
     if (err && err_cap) err[0] = '\0';
     if (!path || !path[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "no file selected");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no file selected"));
         return 0;
     }
     len = snprintf(cmd, sizeof cmd, "explorer.exe /select,\"%s\"", path);
     if (len < 0 || (size_t)len >= sizeof cmd) {
-        if (err && err_cap) snprintf(err, err_cap, "the path is too long");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the path is too long"));
         return 0;
     }
     memset(&si, 0, sizeof si);
@@ -159,7 +160,7 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     memset(&pi, 0, sizeof pi);
     if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot open the file manager (error %lu)",
+            snprintf(err, err_cap, YAMD_T("cannot open the file manager (error %lu)"),
                      (unsigned long)GetLastError());
         return 0;
     }
@@ -589,7 +590,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     if (err && err_cap) err[0] = '\0';
     mutable_cmdline = (char *)malloc(strlen(cmdline) + 1);
     if (!mutable_cmdline) {
-        if (err && err_cap) snprintf(err, err_cap, "out of memory");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("out of memory"));
         return -1;
     }
     memcpy(mutable_cmdline, cmdline, strlen(cmdline) + 1);
@@ -597,7 +598,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     sa.nLength = sizeof sa;
     sa.bInheritHandle = TRUE;
     if (!CreatePipe(&rd, &wr, &sa, 0)) {
-        if (err && err_cap) snprintf(err, err_cap, "cannot create the command pipe");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot create the command pipe"));
         free(mutable_cmdline);
         return -1;
     }
@@ -630,7 +631,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     if (!CreateProcessA(NULL, mutable_cmdline, NULL, NULL, TRUE,
                         CREATE_NO_WINDOW | CREATE_SUSPENDED, env_block, NULL, &si, &pi)) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot start the %s command (error %lu)", label,
+            snprintf(err, err_cap, YAMD_T("cannot start the %s command (error %lu)"), YAMD_T(label),
                      (unsigned long)GetLastError());
         if (job) CloseHandle(job);
         free(env_block);
@@ -654,7 +655,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
         if (cancelled && cancelled(cancel_user)) {
             process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId, wtag, wtag_len);
             cleaned = 1;
-            if (err && err_cap) snprintf(err, err_cap, "the %s command was cancelled", label);
+            if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command was cancelled"), YAMD_T(label));
             break;
         }
         if (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
@@ -695,7 +696,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
             if (timeout_ms > 0 && now - start_tick >= (DWORD)timeout_ms) {
                 process_win_kill_tree(&job, pi.hProcess, pi.dwProcessId, wtag, wtag_len);
                 cleaned = 1;
-                if (err && err_cap) snprintf(err, err_cap, "the %s command timed out", label);
+                if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command timed out"), YAMD_T(label));
                 break;
             }
         }
@@ -704,10 +705,10 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
         if (GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code == 0)
             ok = 1;
         else if (err && err_cap)
-            snprintf(err, err_cap, "the %s command failed (exit code %lu)", label,
+            snprintf(err, err_cap, YAMD_T("the %s command failed (exit code %lu)"), YAMD_T(label),
                      (unsigned long)exit_code);
     } else if (!(err && err_cap && err[0])) {
-        if (err && err_cap) snprintf(err, err_cap, "the %s command failed", label);
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command failed"), YAMD_T(label));
     }
     if (out && out_cap) {
         out[used] = '\0';
@@ -745,13 +746,13 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
 
     if (err && err_cap) err[0] = '\0';
     if (!self_executable(exe, sizeof exe)) {
-        if (err && err_cap) snprintf(err, err_cap, "cannot find the YaMD executable");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot find the YaMD executable"));
         return 0;
     }
     pid = fork();
     if (pid < 0) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot start a new window: %s", strerror(errno));
+            snprintf(err, err_cap, YAMD_T("cannot start a new window: %s"), strerror(errno));
         return 0;
     }
     if (pid == 0) {
@@ -769,7 +770,7 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     size_t n;
     if (err && err_cap) err[0] = '\0';
     if (!path || !path[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "no file selected");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no file selected"));
         return 0;
     }
     for (p = path; *p; p++)
@@ -777,7 +778,7 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     if (slash) {
         n = slash == path ? 1 : (size_t)(slash - path);
         if (n >= sizeof dir) {
-            if (err && err_cap) snprintf(err, err_cap, "the path is too long");
+            if (err && err_cap) snprintf(err, err_cap, YAMD_T("the path is too long"));
             return 0;
         }
         memcpy(dir, path, n);
@@ -788,7 +789,7 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     pid = fork();
     if (pid < 0) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot open the file manager: %s", strerror(errno));
+            snprintf(err, err_cap, YAMD_T("cannot open the file manager: %s"), strerror(errno));
         return 0;
     }
     if (pid == 0) {
@@ -827,13 +828,13 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (pipe(fds) != 0) {
-        if (err && err_cap) snprintf(err, err_cap, "cannot create the command pipe");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot create the command pipe"));
         return -1;
     }
     pid = fork();
     if (pid < 0) {
         if (err && err_cap)
-            snprintf(err, err_cap, "cannot start the %s command: %s", label, strerror(errno));
+            snprintf(err, err_cap, YAMD_T("cannot start the %s command: %s"), YAMD_T(label), strerror(errno));
         close(fds[0]);
         close(fds[1]);
         return -1;
@@ -914,13 +915,13 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     close(fds[0]);
     if (finished) {
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0) ok = 1;
-        else if (err && err_cap) snprintf(err, err_cap, "the %s command failed", label);
+        else if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command failed"), YAMD_T(label));
     } else if (was_cancelled) {
-        if (err && err_cap) snprintf(err, err_cap, "the %s command was cancelled", label);
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command was cancelled"), YAMD_T(label));
     } else if (timed_out) {
-        if (err && err_cap) snprintf(err, err_cap, "the %s command timed out", label);
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command timed out"), YAMD_T(label));
     } else if (err && err_cap && !err[0]) {
-        snprintf(err, err_cap, "the %s command failed", label);
+        snprintf(err, err_cap, YAMD_T("the %s command failed"), YAMD_T(label));
     }
     if (out && out_cap) {
         out[used] = '\0';
@@ -940,11 +941,11 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (!command || !command[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "no upload command configured");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no upload command configured"));
         return -1;
     }
     if (!yamd_process_format_command(command, argument, cmdline, sizeof cmdline)) {
-        if (err && err_cap) snprintf(err, err_cap, "the upload command is too long");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the upload command is too long"));
         return -1;
     }
     return process_capture_line(cmdline, "upload", out, out_cap, err, err_cap, timeout_ms,
@@ -957,7 +958,7 @@ int yamd_process_run_line(const char *cmdline, char *out, size_t out_cap, char *
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (!cmdline || !cmdline[0]) {
-        if (err && err_cap) snprintf(err, err_cap, "no external command configured");
+        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no external command configured"));
         return -1;
     }
     return process_capture_line(cmdline, "external", out, out_cap, err, err_cap, timeout_ms,

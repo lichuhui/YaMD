@@ -467,6 +467,16 @@ typedef struct cui_strings {
 } cui_strings;
 CUI_API void cui_set_strings(cui_ctx *ui, const cui_strings *strings);
 CUI_API const cui_strings *cui_get_strings(cui_ctx *ui);   /* what was set, or NULL */
+
+/* Maps the English text a component draws on its own (file picker buttons,
+ * column titles, placeholders, tooltips, empty states, ...) to another
+ * language. The hook is called with the English source string whenever such
+ * a string is drawn; returning NULL or the same pointer keeps English, so a
+ * partial translation falls back safely. It is read every frame, so switching
+ * language takes effect without setting it again. NULL removes the hook. */
+typedef const char *(*cui_translator_fn)(const char *english);
+CUI_API void cui_set_translator(cui_ctx *ui, cui_translator_fn fn);
+CUI_API const char *cui_translate(cui_ctx *ui, const char *english);
 CUI_API cui_color cui_token_color(cui_ctx *ui, cui_token token);
 CUI_API const char *cui_accent_name(cui_accent accent);
 

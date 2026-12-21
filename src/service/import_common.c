@@ -1,4 +1,5 @@
 #include "service/import_common.h"
+#include "service/i18n.h"
 
 #include "service/export_util.h"
 
@@ -10,7 +11,7 @@ void yamd_import_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;
     va_start(ap, fmt);
-    (void)vsnprintf(err, cap, fmt, ap);
+    (void)vsnprintf(err, cap, YAMD_TE(fmt), ap);
     va_end(ap);
 }
 

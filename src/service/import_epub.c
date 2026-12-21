@@ -1,4 +1,5 @@
 #include "service/import_epub.h"
+#include "service/i18n.h"
 
 #include "core/md.h"
 #include "core/zip.h"
@@ -25,7 +26,7 @@ static void epub_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;
     va_start(ap, fmt);
-    (void)vsnprintf(err, cap, fmt, ap);
+    (void)vsnprintf(err, cap, YAMD_TE(fmt), ap);
     va_end(ap);
 }
 

@@ -392,7 +392,7 @@ static void cui__fb_default_places(cui_ctx *ui, cui__fb_state *s) {
             if (strlen(home) + (sub[k] ? strlen(sub[k]) + 1 : 0) >= sizeof path) continue;
             if (sub[k]) cui__path_join(path, sizeof path, home, sub[k]);
             else snprintf(path, sizeof path, "%s", home);
-            cui__fb_add_place(ui, s, path, lab[k], k == 0 ? CUI_ICON_HOUSE : k == 3 ? CUI_ICON_DOWNLOAD : CUI_ICON_FOLDER, false);
+            cui__fb_add_place(ui, s, path, cui__tr(ui, lab[k]), k == 0 ? CUI_ICON_HOUSE : k == 3 ? CUI_ICON_DOWNLOAD : CUI_ICON_FOLDER, false);
         }
     }
 #if defined(_WIN32) && !defined(CUI_NO_FILESYSTEM)
@@ -411,12 +411,12 @@ static void cui__fb_default_places(cui_ctx *ui, cui__fb_state *s) {
                 !WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, sizeof utf8, NULL, NULL)) utf8[0] = 0;
             SetThreadErrorMode(previous, NULL);
         }
-        const char *fallback = type == DRIVE_REMOTE ? "Network" : type == DRIVE_REMOVABLE ? "Removable drive" : type == DRIVE_CDROM ? "Optical drive" : "Local disk";
+        const char *fallback = cui__tr(ui, type == DRIVE_REMOTE ? "Network" : type == DRIVE_REMOVABLE ? "Removable drive" : type == DRIVE_CDROM ? "Optical drive" : "Local disk");
         snprintf(label, sizeof label, "%s (%c:)", *utf8 ? utf8 : fallback, path[0]);
         cui__fb_add_place(ui, s, path, label, type == DRIVE_REMOTE ? CUI_ICON_LINK : CUI_ICON_MONITOR, true);
     }
 #elif !defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(CUI_NO_FILESYSTEM)
-    cui__fb_add_place(ui, s, "/", "File system", CUI_ICON_MONITOR, true);
+    cui__fb_add_place(ui, s, "/", cui__tr(ui, "File system"), CUI_ICON_MONITOR, true);
 #if defined(__linux__)
     FILE *mounts = setmntent("/proc/self/mounts", "r");
     if (mounts) {
@@ -483,11 +483,11 @@ static void cui__fb_build_toolbar(cui__fb_frame *f) {
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
     bo.size = CUI_SIZE_SM; bo.variant = CUI_BUTTON_GHOST;
-    bo.tooltip = "Back"; bo.disabled = s->hpos <= 0;
+    bo.tooltip = cui__tr(ui, "Back"); bo.disabled = s->hpos <= 0;
     f->go_back = cui_icon_button_ex(ui, CUI_ICON_ARROW_LEFT, &bo);
-    bo.tooltip = "Forward"; bo.disabled = s->hpos >= s->hn - 1;
+    bo.tooltip = cui__tr(ui, "Forward"); bo.disabled = s->hpos >= s->hn - 1;
     f->go_fwd = cui_icon_button_ex(ui, CUI_ICON_ARROW_RIGHT, &bo);
-    bo.tooltip = "Up"; bo.disabled = false;
+    bo.tooltip = cui__tr(ui, "Up"); bo.disabled = false;
     f->go_up = cui_icon_button_ex(ui, CUI_ICON_ARROW_UP, &bo);
     /* the path as segments; the root is its own segment */
     const char *segs[64];
@@ -513,10 +513,10 @@ static void cui__fb_build_toolbar(cui__fb_frame *f) {
     if (!f->tiny) {
         cui_input_opts io;
         memset(&io, 0, sizeof io);
-        io.placeholder = "Filter"; io.icon = CUI_ICON_SEARCH; io.width = CUI_PX(f->narrow ? 120 : 180); io.clearable = true; io.size = CUI_SIZE_SM;
+        io.placeholder = cui__tr(ui, "Filter"); io.icon = CUI_ICON_SEARCH; io.width = CUI_PX(f->narrow ? 120 : 180); io.clearable = true; io.size = CUI_SIZE_SM;
         cui_input_ex(ui, "filter", s->query, sizeof s->query, &io);
     }
-    bo.tooltip = "Reload (F5)";
+    bo.tooltip = cui__tr(ui, "Reload (F5)");
     f->reload = cui_icon_button_ex(ui, CUI_ICON_REFRESH_CW, &bo);
     cui__close(ui);
 }
@@ -551,18 +551,18 @@ static void cui__fb_build_places(cui__fb_frame *f) {
     so.id = "places"; so.width = CUI_PX(180); so.height = CUI_FILL; so.gap = 1;
     cui_scroll_begin(ui, &so);
     bool volumes = false;
-    if (np > 0 && (places || !s->places[0].volume)) cui__fb_places_heading(ui, "Places");
+    if (np > 0 && (places || !s->places[0].volume)) cui__fb_places_heading(ui, cui__tr(ui, "Places"));
     for (int k = 0; k < np; k++) {
         const char *pp = places ? places[k] : s->places[k].path;
         if (!pp || !*pp) continue;
         const char *label = places ? pp : s->places[k].label;
         if (!places && s->places[k].volume && !volumes) {
 #if defined(_WIN32)
-            cui__fb_places_heading(ui, "Drives");
+            cui__fb_places_heading(ui, cui__tr(ui, "Drives"));
 #elif defined(__APPLE__)
-            cui__fb_places_heading(ui, "Volumes");
+            cui__fb_places_heading(ui, cui__tr(ui, "Volumes"));
 #else
-            cui__fb_places_heading(ui, "Devices");
+            cui__fb_places_heading(ui, cui__tr(ui, "Devices"));
 #endif
             volumes = true;
         }
@@ -599,7 +599,7 @@ static void cui__fb_build_header(cui__fb_frame *f) {
     ui->nodes[head].pad[1] = 12; ui->nodes[head].pad[3] = 12; ui->nodes[head].gap = 12;
     ui->nodes[head].bg = CUI_C(ui, SURFACE_MUTED);
     cui__open(ui, head);
-    static const char *titles[3] = { "Name", "Date modified", "Size" };
+    const char *titles[3] = { cui__tr(ui, "Name"), cui__tr(ui, "Date modified"), cui__tr(ui, "Size") };
     for (int k = 0; k < 3; k++) {
         if ((k == 1 && f->narrow) || (k == 2 && f->tiny)) continue;
         cui_id hid = f->id ^ (0x4EAD0u + (unsigned)k);
@@ -686,7 +686,7 @@ static void cui__fb_build_rows(cui__fb_frame *f) {
         int e = cui__node_new(ui, 0);
         ui->nodes[e].w = CUI_FILL; ui->nodes[e].h = CUI_FILL; ui->nodes[e].align = CUI_ALIGN_CENTER; ui->nodes[e].justify = CUI_JUSTIFY_CENTER;
         cui__open(ui, e);
-        const char *msg = s->error ? "This folder could not be read" : s->query[0] ? "Nothing matches the filter" : "This folder is empty";
+        const char *msg = cui__tr(ui, s->error ? "This folder could not be read" : s->query[0] ? "Nothing matches the filter" : "This folder is empty");
         cui__text_node(ui, msg, -1, CUI_FONT_BODY, f->fs, CUI_C(ui, TEXT_MUTED), false);
         cui__close(ui);
         return;
@@ -869,7 +869,7 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
         s->init = true;
     }
     bool done = false;
-    const char *title = o->title ? o->title : o->save ? "Save" : o->folders ? "Choose a folder" : "Open";
+    const char *title = o->title ? o->title : cui__tr(ui, o->save ? "Save" : o->folders ? "Choose a folder" : "Open");
     cui_dialog_opts dopt;
     memset(&dopt, 0, sizeof dopt);
     dopt.width = CUI_MIN(780.0f, ui->vw - 24);
@@ -907,7 +907,7 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
         if (o->save) {
             cui_input_opts io;
             memset(&io, 0, sizeof io);
-            io.placeholder = "File name"; io.width = CUI_GROW(1);
+            io.placeholder = cui__tr(ui, "File name"); io.width = CUI_GROW(1);
             if (cui_input_ex(ui, "name", s->name, sizeof s->name, &io) & CUI_SUBMITTED) submit = s->name[0] != 0;
             ui->nodes[ui->last_node].min_w = 160;
             if (s->name[0]) {
@@ -919,13 +919,13 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
                 }
             }
             if (target_exists) {
-                int wt = cui__text_node(ui, "File exists", -1, CUI_FONT_BODY,
+                int wt = cui__text_node(ui, cui__tr(ui, "File exists"), -1, CUI_FONT_BODY,
                                         cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
                 ui->nodes[wt].min_w = 0;
             }
         } else if (!o->folders && o->all_files_toggle) {
             bool all = s->all;
-            if (cui_checkbox_ex(ui, "All files", &all, NULL)) s->all = all;
+            if (cui_checkbox_ex(ui, cui__tr(ui, "All files"), &all, NULL)) s->all = all;
         } else {
             const char *fl = o->folders ? NULL : o->filter_label ? o->filter_label : o->filter;
             int t = cui__text_node(ui, fl ? fl : "", -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
@@ -933,10 +933,10 @@ bool cui_file_picker_ex(cui_ctx *ui, const char *id_str, bool *open, char *out, 
         }
         cui_button_opts cb;
         memset(&cb, 0, sizeof cb);
-        if (cui_button_ex(ui, "Cancel", &cb)) *open = false;
+        if (cui_button_ex(ui, cui__tr(ui, "Cancel"), &cb)) *open = false;
         bool can = o->save ? s->name[0] != 0 : o->folders ? true : r.selected != NULL;   /* Open on a folder goes into it */
         cb.variant = CUI_BUTTON_PRIMARY; cb.disabled = !can;
-        const char *ok_label = o->save ? (armed ? "Replace" : "Save") : o->folders ? "Choose" : "Open";
+        const char *ok_label = cui__tr(ui, o->save ? (armed ? "Replace" : "Save") : o->folders ? "Choose" : "Open");
         bool confirm = cui_button_ex(ui, ok_label, &cb) || submit;
         cui__close(ui);
         if (r.picked && !o->save && !o->folders) { snprintf(out, out_cap, "%s", r.picked); done = true; }

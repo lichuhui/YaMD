@@ -9,12 +9,14 @@
  */
 #include "test.h"
 
+#include "core/cmd.h"
 #include "core/display.h"
 #include "core/font.h"
 #include "core/layout.h"
 #include "core/md.h"
 #include "core/model.h"
 #include "fixtures/fixture_random.h"
+#include "service/i18n.h"
 #include "service/image.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
@@ -3212,6 +3214,7 @@ typedef struct wys_snapshot {
     int table_dialog;
     int image_picker;
     int image_ops;
+    int about;
     int rc;
 } wys_snapshot;
 
@@ -3260,6 +3263,7 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->table_dialog = app->shell.table_dialog_open ? 1 : 0;
     s->image_picker = app->shell.image_picker_open ? 1 : 0;
     s->image_ops = app->shell.image_ops_open ? 1 : 0;
+    s->about = app->shell.about_open ? 1 : 0;
     s->rc = rc;
 }
 
@@ -3293,6 +3297,7 @@ static void wys_compare_snapshots(const wys_snapshot *a, const wys_snapshot *b) 
     YAMD_CHECK_INT(a->table_dialog, b->table_dialog);
     YAMD_CHECK_INT(a->image_picker, b->image_picker);
     YAMD_CHECK_INT(a->image_ops, b->image_ops);
+    YAMD_CHECK_INT(a->about, b->about);
     YAMD_CHECK_INT(a->rc, b->rc);
 }
 
@@ -3437,6 +3442,132 @@ static void wys_warm(yamd_app *app, yamd_ui *ui) {
     for (i = 0; i < 2; i++) (void)wys_frame_cmd(app, ui);
 }
 
+/* TC-WYS-017d: the menu bar's items carry icons from CUI's set. Every row
+ * the table places in a menu draws ink in the 16pt icon column to the left of
+ * its label; the rect is read back through the same id scopes the menu bar
+ * pushes (titlebar -> menubar -> the menu's popup id). */
+static cui_rect wys_menu_item_rect(cui_ctx *ctx, const char *menu_label,
+                                   const char *item_label) {
+    cui_rect r;
+    cui_id tid, pid;
+    cui_push_id(ctx, "titlebar");
+    cui_push_id(ctx, "menubar");
+    tid = cui_make_id(ctx, menu_label);
+    pid = tid ^ 0x3E40B4u;
+    cui_push_id_int(ctx, (int)pid);
+    r = cui_get_rect(ctx, cui_make_id(ctx, item_label));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* A menu row with an icon has ink in the 16pt icon column, then a 10pt gap,
+ * then the label: seven blank columns separate the two. Returns the number of
+ * columns inked in the icon column, 0 when there is no icon, -1 when the gap
+ * is missing. */
+static int wys_icon_ink(const unsigned char *rgba, int width, int height, cui_rect r) {
+    int x0 = (int)(r.x + 0.5f), y0 = (int)(r.y + 0.5f);
+    int y1 = (int)(r.y + r.h + 0.5f);
+    int x, y, g, n = 0, first = -1, last = -1;
+    int col[96];
+    yamd_rgba bg;
+    if (y1 > height) y1 = height;
+    if (y0 < 0 || y0 + 6 >= y1 - 6 || x0 < 0 || x0 + 92 > width) return 0;
+    bg = pixel_at(rgba, width, x0 + 3, y0 + (y1 - y0) / 2);
+    for (x = 0; x < 96; x++) col[x] = 0;
+    for (y = y0 + 6; y < y1 - 6; y++) {
+        for (x = 0; x < 92 && x0 + x < width; x++) {
+            yamd_rgba c = pixel_at(rgba, width, x0 + x, y);
+            int d = (int)c.r - (int)bg.r, e = (int)c.g - (int)bg.g,
+                f = (int)c.b - (int)bg.b;
+            if (d < 0) d = -d;
+            if (e < 0) e = -e;
+            if (f < 0) f = -f;
+            if (d + e + f > 24) {
+                col[x] = 1;
+                if (first < 0 || x < first) first = x;
+                if (x > last) last = x;
+            }
+        }
+    }
+    if (first < 0 || last < 36 || first < 8 || first > 20) return 0;
+    for (x = first; x <= 27; x++) n += col[x];
+    for (g = 24; g <= 38; g++) {
+        int ok = 1;
+        for (x = g; x < g + 7 && x < 92; x++)
+            if (col[x]) ok = 0;
+        if (ok && last >= g + 7) return n;
+    }
+    return -1;
+}
+
+static void case_menu_icons(void) {
+    static const char *const k_menu_labels[] = { "File", "Edit", "View",
+                                                 "Format", "Export", "Help" };
+    yamd_ui *ui = yamd_ui_create(800, 1000, 1.0f);
+    yamd_app app;
+    unsigned char *rgba;
+    cui_ctx *ctx;
+    int m, k, i, tested = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    rgba = (unsigned char *)malloc(800u * 1000u * 4u);
+    YAMD_CHECK(rgba != NULL);
+    if (!rgba) {
+        yamd_ui_destroy(ui);
+        return;
+    }
+    yamd_app_init(&app);
+    ctx = yamd_ui_ctx(ui);
+    wys_warm(&app, ui);
+
+    for (m = 0; m < 6; m++) {
+        yamd_cmd_menu menu = (yamd_cmd_menu)(m + 1);
+        const char *menu_label = yamd_i18n_tr(k_menu_labels[m]);
+        wys_tap_key(ui, CUI_KEY_F10);
+        (void)wys_frame_cmd(&app, ui);
+        for (k = 0; k < m; k++) {
+            wys_tap_key(ui, CUI_KEY_RIGHT);
+            (void)wys_frame_cmd(&app, ui);
+        }
+        wys_tap_key(ui, CUI_KEY_DOWN);
+        (void)wys_frame_cmd(&app, ui);
+        for (k = 0; k < 24; k++) (void)wys_frame_cmd(&app, ui);
+        yamd_ui_render(ui, rgba, 800, 1000);
+
+        for (i = 0; i < (int)yamd_cmd_table_count; i++) {
+            const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+            const char *label;
+            cui_rect r;
+            int ink;
+            if (!(entry->place & YAMD_CMD_IN_MENU) || entry->menu != menu) continue;
+            label = yamd_i18n_tr(entry->label);
+            r = wys_menu_item_rect(ctx, menu_label, label);
+            if (!(r.w > 0.0f && r.h > 0.0f))
+                yamd_test_note("menu %s item %s: no rect (%.1f x %.1f)", menu_label, label,
+                               (double)r.w, (double)r.h);
+            YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+            if (!(r.w > 0.0f && r.h > 0.0f)) continue;
+            ink = wys_icon_ink(rgba, 800, 1000, r);
+            if (ink < 4)
+                yamd_test_note("menu %s item %s: icon ink %d at %.1f,%.1f %.1fx%.1f", menu_label,
+                               label, ink, (double)r.x, (double)r.y, (double)r.w, (double)r.h);
+            YAMD_CHECK(ink >= 4);
+            tested++;
+        }
+        wys_tap_key(ui, CUI_KEY_ESCAPE);
+        (void)wys_frame_cmd(&app, ui);
+        wys_tap_key(ui, CUI_KEY_ESCAPE);
+        (void)wys_frame_cmd(&app, ui);
+    }
+    YAMD_CHECK(tested >= 50);
+    free(rgba);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 /* TC-WYS-017 (menu bar): walk every row that belongs to the menu bar. A row
  * marked LATER must stay disabled (choosing it returns no command); every
  * other row is selected through the menu and then carried out, and the app
@@ -3503,7 +3634,7 @@ static void case_menu_commands(void) {
             YAMD_CHECK_STR(yamd_doc_text(&dapp.doc), "hello! world\n");
             break;
         case YAMD_CMD_ABOUT:
-            YAMD_CHECK(strstr(dapp.message, "YaMD") != NULL);
+            YAMD_CHECK_INT(dapp.shell.about_open, 1);
             break;
         case YAMD_CMD_CHOOSE_CACHE_DIR:
             YAMD_CHECK(dapp.shell.cache_picker_open);
@@ -4407,6 +4538,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },
+    { "TC-WYS-017d", "菜单图标：菜单栏六个菜单的每个菜单项都在图标列画出 CUI 图标", 3, case_menu_icons },
     { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency },
     { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke }
 };

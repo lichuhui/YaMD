@@ -1006,7 +1006,7 @@ bool cui_pagination(cui_ctx *ui, const char *id_str, int *page, int page_count) 
     cui__open(ui, row);
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
-    bo.size = CUI_SIZE_MD; bo.tooltip = "Previous page"; bo.disabled = *page <= 0;
+    bo.size = CUI_SIZE_MD; bo.tooltip = cui__tr(ui, "Previous page"); bo.disabled = *page <= 0;
     if (cui_icon_button_ex(ui, CUI_ICON_CHEVRON_LEFT, &bo)) (*page)--;
     int pages[9], n = 0;
     if (page_count <= 7) { for (int k = 0; k < page_count; k++) pages[n++] = k; }
@@ -1040,7 +1040,7 @@ bool cui_pagination(cui_ctx *ui, const char *id_str, int *page, int page_count) 
         cui_id pid = cui__hash(&pages[k], sizeof(int), cui_make_id(ui, "#page"));
         if (cui__page_button(ui, pid, buf, pages[k] == *page)) *page = pages[k];
     }
-    bo.tooltip = "Next page"; bo.disabled = *page >= page_count - 1;
+    bo.tooltip = cui__tr(ui, "Next page"); bo.disabled = *page >= page_count - 1;
     if (cui_icon_button_ex(ui, CUI_ICON_CHEVRON_RIGHT, &bo)) (*page)++;
     cui__close(ui);
     cui_pop_id(ui);

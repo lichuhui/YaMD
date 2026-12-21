@@ -1227,3 +1227,20 @@ ight]`。
 - **自绘标题栏要同时处理行内 id 栈与平台命中**：`cui_title_bar` 是 40pt 行，其内部先 `cui_push_id("titlebar")`，把 `cui_menu_bar` 放进去后菜单触发器 id 多一层哈希（测试用同样的 push 顺序查矩形）；菜单栏需 `.no_border = true`，发丝线交给标题栏。Win32 上 `custom_title_bar` 只去系统 caption、保留边框阴影缩放；空白处 `WM_NCHITTEST=HTCAPTION`、最大化按钮 `HTMAXBUTTON`、交互控件（菜单/关闭/最小化）`HTCLIENT`，真窗口测试直接 `SendMessage(WM_NCHITTEST)` 才能证明可点击与可拖动。真实窗口夹具也要跟 `main.c` 一样设 `custom_title_bar`。
 - **Git Bash 调原生工具要防 MSYS 路径转换**：makensis 用 `-INPUTCHARSET UTF8`（`/` 开头会被转成路径）；静默安装/卸载要设 `MSYS_NO_PATHCONV=1`，否则 `/S`、`/D=` 被改写导致安装器弹 GUI 挂起。安装测试后检查实际落盘位置（默认 `%LOCALAPPDATA%\Programs\YaMD`），并复跑卸载确认目录与快捷方式被清掉。
 - **发布包要带运行库并实跑**：MSVC 动态 CRT 产物依赖 `VCRUNTIME140.dll`，安装器/便携包必须携带 x64 redist 同名 DLL；验证要运行安装目录中的 exe（`--version`），不能只比对文件哈希。卸载器按惯例保留 `%APPDATA%\YaMD` 用户数据，安装器不触碰它。
+
+## 第一百四十八轮：菜单图标
+
+- **图标存在性不能只看左侧有墨迹**：无 `icon` 时 CUI 把标签从行内左内边距（10pt）开始画，正好落在图标列，单纯统计左侧非背景像素会让“去掉 opts.icon”的变异假绿。断言应同时要求图标列有墨迹、图标与标签之间隔着至少 7 列空白（16pt 图标盒 + 10pt gap 留出的间隙）。
+- **菜单项矩形要按 CUI 的 id 作用域栈取**：`build_menu_bar` 在 `titlebar` 的 `menubar` 里建，菜单项又在 `popup id`（`cui_make_id("File") ^ 0x3E40B4u`）里；测试用同样的 `cui_push_id`/`cui_push_id_int` 顺序才能查到行矩形。高亮首行背景是 `ACTIVE`（非纯白），背景参考必须取本行内部像素；Format 菜单 17 项超过 600 高窗口时会被裁掉，用 800×1000 的测试画布才能覆盖全部菜单项。
+
+## 第一百四十九轮：i18n 残留与 CUI 内建文案
+
+- **CUI 自带文案不会因应用层 YAMD_T 自动本地化**：文件选择器的按钮/占位符/列标题/空状态/tooltip/复选框、月份与星期名要由 CUI 内建翻译钩子（`cui_set_translator` → `cui__tr`）统一输出，应用在创建 UI 时接入 `yamd_i18n_tr`；测试不能靠 `yamd_ui_text_runs`（只记录文档绘制），要用本地化 id 作用域查控件矩形并确认英文 id 查不到。
+- **服务层错误属性统一在格式化助手入口翻译**：给 `*_error`/`set_err`/`im_err` 统一传当前语言格式串，比逐个调用点改更少遗漏；被逻辑 `strcmp` 的 `cancelled` 哨兵必须豁免，依赖 `strstr("changed on disk")` 的判定应改用状态检查（`yamd_file_check_external`），不能靠翻译后的文本。
+
+## 第一百五十轮：应用 Logo 与关于弹窗
+
+- **图标资源 ID 1 是 CUI Win32 的约定**：`cui_app_win32.c` 的 `wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1))`，把 ICO 以 `1 ICON` 编进 exe 就能同时覆盖文件图标、任务栏与窗口类；生成 ICO 时小尺寸（16/24/32）用加粗版 SVG、大尺寸用常规版，PNG 压缩条目免去调色板。验证别只看文件存在：用资源 API 查 `RT_GROUP_ICON` id 1 并 `ExtractIconExW` 数图标组。
+- **标志配色跟随控件库实际主题而非业务 dark 开关**：`shell->dark` 与 CUI 的 `ui->mode` 是两套状态（目前 `yamd_ui_set_dark` 未被调用），弹窗内图片要按 `cui_get_theme_mode(ctx)` 选图；测试通过 `yamd_ui_set_dark(ui, 1)` 验证缓存按 (ui, 主题) 重建。
+- **resvg 封装只按自然尺寸渲染**：缩放目标尺寸要在得到 straight RGBA 后自己做面积滤波，平均颜色按预乘 alpha、输出还原直通 alpha；断言除尺寸外要检查分数覆盖像素的 RGB 不向黑色偏移（黑边回归），以及目标超限/坏标记返回 NULL。
+- **弹窗内的透明 PNG 纹理要在 ui 销毁前释放**：`yamd_shell_free` 先于 `yamd_ui_destroy` 调用，缓存纹理记录所属 ui 并在换主题重建或 shell 释放时用旧 ui 销毁。

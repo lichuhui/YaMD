@@ -1,4 +1,5 @@
 #include "service/io.h"
+#include "service/i18n.h"
 
 #include "core/md.h"
 #include "service/file.h"
@@ -247,7 +248,7 @@ static void io_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;
     va_start(ap, fmt);
-    (void)vsnprintf(err, cap, fmt, ap);
+    (void)vsnprintf(err, cap, YAMD_TE(fmt), ap);
     va_end(ap);
 }
 

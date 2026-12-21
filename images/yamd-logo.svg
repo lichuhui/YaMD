@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title desc">
+  <title id="title">YaMD 标志</title>
+  <desc id="desc">深墨色圆角方块中并排的奶油白字母 YA，右下角是余烬橙的井号 #。</desc>
+  <rect width="512" height="512" rx="116" fill="#0F1D30"/>
+  <path d="M141 205.5 L101.5 136 L48.5 136 L118 258.1 L118 382 L164 382 L164 258.1 L233.5 136 L180.5 136 Z" fill="#FFF6E7" fill-rule="evenodd"/>
+  <path d="M226 382 L272 382 L281.1 344 L342.9 344 L352 382 L398 382 L339 136 L285 136 Z M334.7 310 L289.3 310 L312 215.2 Z" fill="#FFF6E7" fill-rule="evenodd"/>
+  <path d="M463 322.7 L451.1 322.7 L449.9 308 L437.8 308 L439.1 322.7 L433.1 322.7 L431.9 308 L419.8 308 L421.1 322.7 L413 322.7 L413 334.7 L422.1 334.7 L423.7 353.8 L413 353.8 L413 365.8 L424.7 365.8 L426.1 382 L438.2 382 L436.8 365.8 L442.7 365.8 L444.1 382 L456.2 382 L454.8 365.8 L463 365.8 L463 353.8 L453.8 353.8 L452.1 334.7 L463 334.7 Z M434.1 334.7 L440.1 334.7 L441.7 353.8 L435.8 353.8 Z" fill="#FF6A3D" fill-rule="evenodd"/>
+</svg>

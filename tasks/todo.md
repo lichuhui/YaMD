@@ -3542,3 +3542,45 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 产物：`out/release/YaMD-0.1.0-win64-setup.exe`（2,005,966 字节，SHA256 5aba234e11cfb656c96a17e09607a818bed5890e62d66eeec9bc4deacc563c85）、`out/release/YaMD-0.1.0-win64-portable.zip`（2,389,469 字节，SHA256 62d472a1c0d4793c8af92ea642ea2e1c295f115eb5998f759730b03fe0b4ca8e）。
 - [x] 4. 安装/卸载验证：静默安装后文件齐全、已安装程序 `--version` 输出 `YaMD 0.1.0 (CUI 1.5.0)`；静默卸载后安装目录与开始菜单目录均清理。
 - [x] 5. 提交打包脚本、打 tag `v0.1.0` 推送，GitHub API 创建 prerelease 并上传两个资产。
+
+## 第一百四十八轮：菜单项加上 CUI 图标（TC-WYS-017d）
+
+- [x] 1. `shell.c` 新增 `cmd_icon(yamd_command)`：按命令 id 从 CUI 内置 Lucide 图标集选择图标（无 default 的穷举 switch，新命令未配图标会被编译器报出）；`build_cmd_item` 填 `cui_menu_item_opts.icon`，菜单栏与右键菜单同时生效。
+- [x] 2. 文件面板 `Actions` 下拉菜单七项改用 `file_action_item` 配图标：Rename(PENCIL)/Duplicate(COPY)/Move to Trash(TRASH_2)/Copy path(CLIPBOARD)/Reveal in file manager(FOLDER_OPEN)/Open in new window(EXTERNAL_LINK)/Undo last file operation(UNDO_2)。
+- [x] 3. 测试：新增 TC-WYS-017d（113 断言）：逐个打开菜单栏六个菜单，按 CUI 的 `titlebar -> menubar -> popup id` 作用域取每个菜单项矩形并渲染，校验图标列有墨迹且与标签之间隔着 7 列以上空白；覆盖命令表全部 55 个菜单项。去掉 `opts.icon` 的变异可打红。
+- [x] 4. 构建 `build/bin/yamd.exe` 与 `yamd_tests.exe`；相关用例 TC-WYS-017/017b/017c/017d（4 例 / 2433 断言）、TC-SHELL-026、TC-FILE（41 例 / 2036 断言）全部通过；全量功能用例通过，仅既有的计时用例受环境波动影响。
+
+### 回顾（第一百四十八轮）
+
+- **图标映射留在 UI 层**：`src/core/cmd.c` 命令表保持不依赖 CUI 头文件，图标由 `shell.c` 的穷举 switch 映射到 `CUI_ICON_*`，新增命令时漏配图标在 `/WX` 下直接编译失败。
+- **像素断言要验证“图标 + 间隙”**：只检查行首有墨迹会在无图标时假绿（标签会顶到图标列起点）；必须同时要求图标列有墨迹且图标与文字间存在 ≥7 列空白。行首高亮项背景不是纯白，背景参考要从本行内部取；窗口高度要足以容纳 Format 菜单 17 项，否则底部项被窗口裁掉而误报。
+
+## 第一百四十九轮：补齐 i18n 残留——CUI 内建文案与服务错误（TC-I18N-002）
+
+- [x] 1. 根因：文件选择器/文件浏览器等 CUI 内建控件自带英文（Cancel/Open/Save/Replace/Choose、All files、File name、File exists、Name/Date modified/Size、Back/Forward/Up/Reload (F5)、Places/Drives/Volumes/Devices、各占位符/空状态/工具提示、月份与星期名），YaMD 的 YAMD_T 覆盖不到它们。为 CUI 增加 `cui_set_translator`/`cui_translate` 与内部 `cui__tr(ui, ...)`，逐处接入并让 `cui_strings` 默认文案走同一回退；`ui_cui.c` 三个创建入口统一安装 `yamd_i18n_tr`，每帧读取翻译器，切换语言即时生效、英文默认恒等。
+- [x] 2. 清理 shell/app 残留：`./ prefix` 复选框、`e.g. python`、代码块语言占位符 `language`、导出占位符、`Untitled`/`Untitled.md` 兜底名、`cannot import %s` 全部接入 `YAMD_T`；内置中文表 527 → 656 条（按 strcmp 字节序重排、无重复键、占位符集合校验一致）。
+- [x] 3. 服务层错误消息按当前语言格式化：新增 `yamd_i18n_tr_error`/`YAMD_TE`（豁免 `cancelled` 哨兵），17 个格式化错误助手（export/import/pdf/io/image_export/import_common 等）统一经它格式化，`set_err`/`im_err` 与 file/process/ipic/recovery/session 的直接 `snprintf` 格式串全部接入；进程消息里的 upload/external 标签同步翻译；自动保存“磁盘已更改”判定改用 `yamd_file_check_external`，不再依赖 err 文本。
+- [x] 4. 新增 TC-I18N-002（38 断言）：`cui_translate` 中英文往返、真实 Open 文件选择器按本地化 id 作用域查到 取消/打开/所有文件 且英文 id 不存在、服务错误中文输出（file_open、fileops invalid name、import_file）与 `cancelled` 哨兵保持英文；变异去掉 translator 安装（11 断言红）与 `YAMD_TE` 恒返回原文（可红）。
+- [x] 5. 全量构建 `build/bin/yamd.exe`/`yamd_tests.exe` 无警告；全量 348 例 / 28394 断言，功能断言全过（仅既有计时用例 TC-LAY-014、TC-IO-014 在负载下波动，TC-IO-014 单独复跑通过）。
+
+### 回顾（第一百四十九轮）
+
+- **组件库自带文案要单独设钩子**：应用层把菜单/对话框标题都 `YAMD_T` 并不够，CUI 控件内部还有大量硬编码英文；在 CUI 内统一过 `cui__tr` 并由应用安装 translator，比在每个控件调用处传翻译文本更完整，也让语言切换天然即时生效。
+- **错误文本翻译不能破坏控制流**：格式化助手入口统一翻译能少改几十处调用点，但必须豁免被 `strcmp` 的 `cancelled` 哨兵；“文件被外部修改”的判定改成查文档与磁盘状态，而不是匹配被翻译的 err 串。
+- **渲染记录只覆盖文档绘制**：`yamd_ui_text_runs` 看不到 CUI 控件文字，验证控件文案要按本地化 id 作用域查控件矩形或直接断言 `cui_translate`。
+
+## 第一百五十轮：应用 Logo 与“关于 YaMD”弹窗（TC-SHELL-027）
+
+- [x] 1. SVG 缩放：`src/service/image_svg.c` 新增 `yamd_svg_decode_scaled(bytes, len, w, h)`：先按自然尺寸经 resvg 栅格化，再用面积（box）滤波缩放到目标；颜色按预乘 alpha 平均、输出直通 alpha，透明背景不产生黑边；0 尺寸回退自然尺寸，超 4096/16M 像素或坏标记返回 NULL。
+- [x] 2. 应用图标（Windows）：新增 `tools/assets/make_icon.c`，运行时用 `images/yamd-logo-small.svg` 生成 16/24/32、`images/yamd-logo.svg` 生成 48/64/128/256，PNG 压缩写 ICO（7 项 32bpp）；`CMakeLists.txt` 在 WIN32 下 `enable_language(RC)`，构建时生成 `build/generated/yamd.ico` 与 `yamd.rc`（`1 ICON`），编入 `yamd.exe` 并复制到 exe 旁。CUI Win32 后端窗口类本就 `LoadIconW(inst, MAKEINTRESOURCEW(1))`，资源落地即成为窗口/任务栏/Alt+Tab/文件图标，未改 CUI。
+- [x] 3. 内嵌标志：`tools/assets/gen_logo.py` 把 `images/yamd-mark-on-light.svg`/`yamd-mark-on-dark.svg` 转为 `src/shell/yamd_logo.inc`（透明底两套，改 SVG 后需手动重跑脚本）。
+- [x] 4. About 弹窗：`src/shell/shell.h/.c` 新增 `about_open`/`about_logo` 缓存，`build_about_dialog` 440pt 宽：72×72 标志（`yamd_ui_image_draw`）、YaMD/版本/一句话简介、Version 与 CUI 版本两行、Close 按钮；标志按 CUI 实际主题 `cui_get_theme_mode(ctx)` 选浅/深图并按 (ui, 主题) 缓存，`yamd_shell_free` 在 ui 销毁前释放纹理。`src/shell/app.c` 的 `YAMD_CMD_ABOUT` 从写状态栏改为打开弹窗，并加入全部模态守卫（app.c 各对话框命令、`shell_table_modal`、快捷命令守卫）；`src/service/i18n_zh.inc` 新增 3 条（659 条）。
+- [x] 5. 测试：新增 TC-SHELL-027（51 断言：440 宽面板/72×72 标志/信息列在右/Close 在页脚、模态守卫、浅底深墨与深底奶油白像素与主题切换重建、Close 点击与 Esc 关闭、中文标题“关于 YaMD”与“关闭”按钮、释放纹理）与 TC-IMG-008（33 断言：自然尺寸/精确/缩小/放大、分数覆盖不黑边、坏标记与超限拒绝）；TC-WYS-017 快照新增 `about` 字段。全量 **350 例 / 28547 断言 0 失败**。
+- [x] 6. 校验 exe 图标资源：Pe/资源 API 查到 `RT_GROUP_ICON` id 1（104 字节）与 `RT_ICON` id 1，`ExtractIconExW` 返回 1 个图标组；`build/bin/yamd.ico` 14151 字节。
+- [x] 7. 发现并记录：`yamd_ui_set_dark`（切 CUI 界面浅/深主题）目前全仓库无调用，深色模式只切文档视图与导出；本轮 About 标志跟随 CUI 实际主题，因此不会在浅色对话框上出现浅色标志。界面 chrome 随深色模式切换不在本轮范围。
+
+### 回顾（第一百五十轮）
+
+- **图标别改控件库**：CUI Win32 窗口类已经按资源 ID 1 加载图标，只要把 ICO 以 `1 ICON` 编进 exe 即可覆盖 exe 文件图标/任务栏/窗口类，不动 vendored CUI。
+- **内嵌标志要跟“实际渲染主题”而不是业务开关**：`shell->dark` 目前只影响文档视图，CUI 对话框仍是浅色；若按 `shell->dark` 选深色标志会出现浅底浅字。用 `cui_get_theme_mode(ctx)` 取对话框实际底色对应的标志，测试里用 `yamd_ui_set_dark` 切真实主题验证纹理重建。
+- **SVG 渲染封装只出自然尺寸**：resvg wrapper 用单位变换渲染，无法直接指定输出像素；缩放到目标尺寸要在栅格化后用预乘 alpha 的面积滤波自己缩，透明边缘才不会发黑。

@@ -231,6 +231,9 @@ void yamd_ui_image_update(yamd_ui *ui, yamd_ui_image image, int width, int heigh
 /* Draws the whole picture into a rectangle of points, stretched to fit. */
 void yamd_ui_image_paint(yamd_ui *ui, yamd_ui_image image, float x, float y, float width,
                          float height);
+/* Draws the picture as a layout component of width x height points: unlike a
+ * paint callback it takes part in the surrounding row or column. */
+void yamd_ui_image_draw(yamd_ui *ui, yamd_ui_image image, float width, float height);
 void yamd_ui_image_destroy(yamd_ui *ui, yamd_ui_image image);
 
 /* The device scale the context draws at: points to pixels. A view that paints

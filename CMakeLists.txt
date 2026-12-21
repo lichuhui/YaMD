@@ -5,6 +5,10 @@ project(yamd
     DESCRIPTION "YaMD: a Markdown editor for the desktop, built in C on CUI"
     LANGUAGES C)
 
+if(WIN32)
+    enable_language(RC)
+endif()
+
 # ---------------------------------------------------------------------------
 # Global settings
 # ---------------------------------------------------------------------------
@@ -233,6 +237,44 @@ target_link_libraries(yamd PRIVATE yamd_shell)
 yamd_set_warnings(yamd)
 include(third_party/cui/cmake/CuiApp.cmake)
 cui_app_target(yamd)
+
+if(WIN32)
+    # The application icon is generated from the square logos in images/ at
+    # build time: the small variant for 16/24/32 px, the regular logo for 48 px
+    # and up, packed as a PNG-compressed ICO. The resource compiler embeds it
+    # as icon group 1, which is the id CUI's Win32 backend loads for the window
+    # class (taskbar, Alt+Tab); Explorer shows it for yamd.exe.
+    add_executable(yamd_make_icon tools/assets/make_icon.c)
+    target_link_libraries(yamd_make_icon PRIVATE yamd_core)
+    yamd_set_warnings(yamd_make_icon)
+    set(YAMD_ICON_FILE "${CMAKE_BINARY_DIR}/generated/yamd.ico")
+    add_custom_command(
+        OUTPUT "${YAMD_ICON_FILE}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/generated"
+        COMMAND $<TARGET_FILE:yamd_make_icon> "${YAMD_ICON_FILE}"
+                "${CMAKE_SOURCE_DIR}/images/yamd-logo.svg"
+                "${CMAKE_SOURCE_DIR}/images/yamd-logo-small.svg"
+        DEPENDS yamd_make_icon
+                "${CMAKE_SOURCE_DIR}/images/yamd-logo.svg"
+                "${CMAKE_SOURCE_DIR}/images/yamd-logo-small.svg"
+        COMMENT "Generating YaMD application icon"
+        VERBATIM)
+    add_custom_target(yamd_icon DEPENDS "${YAMD_ICON_FILE}")
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated")
+    file(TO_NATIVE_PATH "${YAMD_ICON_FILE}" YAMD_ICON_WINPATH)
+    string(REPLACE "\\" "\\\\" YAMD_ICON_RC_PATH "${YAMD_ICON_WINPATH}")
+    set(YAMD_ICON_RC "${CMAKE_BINARY_DIR}/generated/yamd.rc")
+    file(WRITE "${YAMD_ICON_RC}" "1 ICON \"${YAMD_ICON_RC_PATH}\"\n")
+    set_source_files_properties("${YAMD_ICON_RC}" PROPERTIES GENERATED TRUE)
+    target_sources(yamd PRIVATE "${YAMD_ICON_RC}")
+    set_source_files_properties("${YAMD_ICON_RC}" PROPERTIES OBJECT_DEPENDS "${YAMD_ICON_FILE}")
+    add_dependencies(yamd yamd_icon)
+    add_custom_command(TARGET yamd POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${YAMD_ICON_FILE}"
+                "$<TARGET_FILE_DIR:yamd>/yamd.ico"
+        COMMENT "Copying the application icon next to yamd.exe"
+        VERBATIM)
+endif()
 
 # The benchmark gate's comparison rule, shared by the program and its test.
 add_library(yamd_tool_gate STATIC tools/bench/gate.c)

@@ -1,4 +1,5 @@
 #include "service/image_manage.h"
+#include "service/i18n.h"
 #include "support/path.h"
 
 #include "core/doc.h"
@@ -24,7 +25,7 @@
 #define IMG_READ_MAX ((size_t)64 * 1024 * 1024)
 
 static void im_err(char *err, size_t cap, const char *msg) {
-    if (err && cap) snprintf(err, cap, "%s", msg);
+    if (err && cap) snprintf(err, cap, "%s", YAMD_TE(msg));
 }
 
 static int im_is_sep(char c) { return c == '/' || c == '\\'; }

@@ -1,4 +1,5 @@
 #include "service/import.h"
+#include "service/i18n.h"
 
 #include "service/file.h"
 #include "service/import_docx.h"
@@ -21,7 +22,7 @@ static void imp_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;
     va_start(ap, fmt);
-    (void)vsnprintf(err, cap, fmt, ap);
+    (void)vsnprintf(err, cap, YAMD_TE(fmt), ap);
     va_end(ap);
 }
 

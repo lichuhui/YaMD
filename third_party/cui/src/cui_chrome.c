@@ -754,7 +754,7 @@ void cui_toolbar_end(cui_ctx *ui) {
         bo.variant = CUI_BUTTON_GHOST;
         bo.size = cui__tool_size(b);
         bo.selected = open;
-        bo.tooltip = "More tools";
+        bo.tooltip = cui__tr(ui, "More tools");
         if (b->item_w != b->h) bo.width = CUI_PX(b->item_w);
         bool clicked = cui_icon_button_ex(ui, CUI_ICON_ELLIPSIS, &bo);
         ui->nodes[ui->last_node].scale = 1.0f;   /* a menu trigger answers with color */
@@ -774,7 +774,7 @@ void cui_toolbar_end(cui_ctx *ui) {
                 mo.disabled = e->disabled;
                 mo.checked = e->checked;
                 cui_push_id_int(ui, e->index);
-                if (cui_menu_item_ex(ui, e->label && e->label[0] ? e->label : "Tool", &mo)) b->st->fire = e->index + 1;
+                if (cui_menu_item_ex(ui, e->label && e->label[0] ? e->label : cui__tr(ui, "Tool"), &mo)) b->st->fire = e->index + 1;
                 cui_pop_id(ui);
                 any = true;
             }
@@ -1425,7 +1425,7 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     cui__focus_ring(ui, i, ts->focus);
     if (!o->no_close) {
         ui->last_id = cid;
-        cui_tooltip(ui, o->shortcuts && active ? (CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Close  \xc2\xb7  Cmd W" : "Close  \xc2\xb7  Ctrl W") : "Close");
+        cui_tooltip(ui, o->shortcuts && active ? cui__frame_printf(ui, "%s  \xc2\xb7  %s", cui__tr(ui, "Close"), CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Cmd W" : "Ctrl W") : cui__tr(ui, "Close"));
     }
     ui->last_id = tid;
     ui->last_node = i;

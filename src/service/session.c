@@ -1,4 +1,5 @@
 #include "service/session.h"
+#include "service/i18n.h"
 #include "support/path.h"
 #include "service/settings.h"
 
@@ -166,14 +167,14 @@ static int session_encode(const yamd_session *session, unsigned char **out_buf,
     int i;
 
     if (!session || session->tab_count < 0 || session->tab_count > YAMD_SESSION_MAX_TABS) {
-        if (err) snprintf(err, err_cap, "invalid session arguments");
+        if (err) snprintf(err, err_cap, YAMD_T("invalid session arguments"));
         return 0;
     }
     memset(&win, 0, sizeof win);
     if (session->window.valid) {
         if (session->window.width <= 0 || session->window.height <= 0 ||
             session->window.width > SESSION_MAX_DIM || session->window.height > SESSION_MAX_DIM) {
-            if (err) snprintf(err, err_cap, "invalid session window size");
+            if (err) snprintf(err, err_cap, YAMD_T("invalid session window size"));
             return 0;
         }
         win = session->window;
@@ -193,18 +194,18 @@ static int session_encode(const yamd_session *session, unsigned char **out_buf,
         const char *p = session->tabs[i].path;
         size_t len = p ? strlen(p) : 0;
         if (!p || len == 0 || len > SESSION_MAX_PATH) {
-            if (err) snprintf(err, err_cap, "invalid session tab path");
+            if (err) snprintf(err, err_cap, YAMD_T("invalid session tab path"));
             return 0;
         }
         if (len + SESSION_TAB_HEADER > (size_t)-1 - size) {
-            if (err) snprintf(err, err_cap, "session too large");
+            if (err) snprintf(err, err_cap, YAMD_T("session too large"));
             return 0;
         }
         size += SESSION_TAB_HEADER + len;
     }
     buf = (unsigned char *)calloc(1, size);
     if (!buf) {
-        if (err) snprintf(err, err_cap, "out of memory");
+        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
         return 0;
     }
     memcpy(buf, "YAMDSES1", 8);
@@ -263,16 +264,16 @@ static int session_write_bytes(const char *path, const unsigned char *buf, size_
     int ok;
 
     if (!mkdir_parent(path)) {
-        if (err) snprintf(err, err_cap, "cannot create the session directory");
+        if (err) snprintf(err, err_cap, YAMD_T("cannot create the session directory"));
         return 0;
     }
     if (snprintf(temp, sizeof temp, "%s.tmp", path) >= (int)sizeof temp) {
-        if (err) snprintf(err, err_cap, "session path too long");
+        if (err) snprintf(err, err_cap, YAMD_T("session path too long"));
         return 0;
     }
     f = yamd_path_fopen(temp, "wb");
     if (!f) {
-        if (err) snprintf(err, err_cap, "cannot write %s", temp);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot write %s"), temp);
         return 0;
     }
 #if !defined(_WIN32)
@@ -282,12 +283,12 @@ static int session_write_bytes(const char *path, const unsigned char *buf, size_
     if (fclose(f) != 0) ok = 0;
     if (!ok) {
         yamd_path_remove(temp);
-        if (err) snprintf(err, err_cap, "cannot write %s", temp);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot write %s"), temp);
         return 0;
     }
     if (yamd_path_replace(temp, path) != 0) {
         yamd_path_remove(temp);
-        if (err) snprintf(err, err_cap, "cannot replace %s", path);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot replace %s"), path);
         return 0;
     }
     return 1;
@@ -300,7 +301,7 @@ int yamd_session_write(const char *path, const yamd_session *session, char *err,
     int ok;
 
     if (!path || !path[0]) {
-        if (err) snprintf(err, err_cap, "invalid session arguments");
+        if (err) snprintf(err, err_cap, YAMD_T("invalid session arguments"));
         return 0;
     }
     if (!session_encode(session, &buf, &size, err, err_cap)) return 0;
@@ -542,7 +543,7 @@ static void *session_writer_thread(void *user)
         if (remove_it) {
             ok = yamd_path_remove(path) == 0;
             if (!ok && errno == ENOENT) ok = 1;
-            if (!ok) snprintf(err, sizeof err, "cannot remove %.200s", path);
+            if (!ok) snprintf(err, sizeof err, YAMD_T("cannot remove %.200s"), path);
         } else {
             ok = session_write_bytes(path, data, len, err, sizeof err);
         }
@@ -633,13 +634,13 @@ int yamd_session_writer_submit(yamd_session_writer *w, const char *path,
     size_t plen;
 
     if (!w || !path || !path[0]) {
-        if (err) snprintf(err, err_cap, "invalid session writer arguments");
+        if (err) snprintf(err, err_cap, YAMD_T("invalid session writer arguments"));
         return 0;
     }
     plen = strlen(path);
     path_copy = (char *)malloc(plen + 1);
     if (!path_copy) {
-        if (err) snprintf(err, err_cap, "out of memory");
+        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
         return 0;
     }
     memcpy(path_copy, path, plen + 1);

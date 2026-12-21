@@ -979,7 +979,7 @@ bool cui_alert_ex(cui_ctx *ui, const char *title, const cui_alert_opts *o) {
         cui_button_opts bo;
         memset(&bo, 0, sizeof bo);
         bo.size = CUI_SIZE_SM;
-        bo.tooltip = "Dismiss";
+        bo.tooltip = cui__tr(ui, "Dismiss");
         cui_push_id(ui, title);
         if (cui_icon_button_ex(ui, CUI_ICON_X, &bo)) { st->dismissed = true; keep = false; }
         cui_pop_id(ui);

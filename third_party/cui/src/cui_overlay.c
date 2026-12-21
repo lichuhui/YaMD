@@ -385,7 +385,7 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
     cui__open(ui, i);
     bool has = *index >= 0 && *index < count;
     if (has && o->icons && o->icons[*index]) cui__icon_node(ui, o->icons[*index], 16, CUI_C(ui, TEXT_SECONDARY));
-    const char *shown = has ? items[*index] : (o->placeholder ? o->placeholder : "Select");
+    const char *shown = has ? items[*index] : (o->placeholder ? o->placeholder : cui__tr(ui, "Select"));
     int t = cui__text_node(ui, shown, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_body), has ? CUI_C(ui, FOREGROUND) : CUI_C(ui, TEXT_MUTED), false);
     ui->nodes[t].line_height = 1.3f;
     ui->nodes[t].w = CUI_FILL;
@@ -412,7 +412,7 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
         if (o->searchable) {
             cui_input_opts io;
             memset(&io, 0, sizeof io);
-            io.placeholder = "Search";
+            io.placeholder = cui__tr(ui, "Search");
             io.size = CUI_SIZE_SM;
             io.autofocus = p->open;
             if (p->open && p->opened_frame == ui->frame - 1) ui->focus = sid;
@@ -447,7 +447,7 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
             int e = cui__node_new(ui, 0);
             ui->nodes[e].pad[0] = ui->nodes[e].pad[2] = 10; ui->nodes[e].pad[3] = 10;
             cui__open(ui, e);
-            cui__text_node(ui, "No results", -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_body), CUI_C(ui, TEXT_MUTED), false);
+            cui__text_node(ui, cui__tr(ui, "No results"), -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_body), CUI_C(ui, TEXT_MUTED), false);
             cui__close(ui);
         }
         (void)nav;
@@ -841,7 +841,7 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         cui_button_opts bo;
         memset(&bo, 0, sizeof bo);
         bo.size = CUI_SIZE_SM;
-        bo.tooltip = "Close";
+        bo.tooltip = cui__tr(ui, "Close");
         if (cui_icon_button_ex(ui, CUI_ICON_X, &bo) && open) *open = false;
         ui->nodes[ui->last_node].ty = -4;
         ui->nodes[ui->last_node].tx = 6;

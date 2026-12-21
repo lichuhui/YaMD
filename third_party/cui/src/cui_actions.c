@@ -67,7 +67,7 @@ int cui_split_button_ex(cui_ctx *ui, const char *label, const char *const *items
     mn->pad[1] = cui__btn_pad(o->size) - 2;
     cui_button_opts co = bo;
     co.icon = NULL;
-    co.tooltip = "More options";
+    co.tooltip = cui__tr(ui, "More options");
     co.selected = open;
     bool chev = cui_icon_button_ex(ui, CUI_ICON_CHEVRON_DOWN, &co);
     cui_node *cn = &ui->nodes[ui->last_node];
@@ -575,7 +575,7 @@ bool cui_theme_toggle(cui_ctx *ui) {
     bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
-    bo.tooltip = dark ? "Switch to light" : "Switch to dark";
+    bo.tooltip = cui__tr(ui, dark ? "Switch to light" : "Switch to dark");
     cui_push_id(ui, "##theme-toggle");
     bool c = cui_icon_button_ex(ui, dark ? CUI_ICON_SUN : CUI_ICON_MOON, &bo);
     cui_pop_id(ui);
@@ -857,7 +857,7 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
         if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_TEXT);
         cui__open(ui, outer);
         bool empty = !buf[0];
-        int t = cui__text_node(ui, empty ? (o->placeholder ? o->placeholder : "Untitled") : buf, -1, font, size,
+        int t = cui__text_node(ui, empty ? (o->placeholder ? o->placeholder : cui__tr(ui, "Untitled")) : buf, -1, font, size,
                                empty ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, FOREGROUND), false);
         ui->nodes[t].line_height = lh / size;
         if (o->width.kind) ui->nodes[t].w = CUI_FILL;
@@ -1240,7 +1240,7 @@ static bool cui__shortcut_recorder_ex_body(cui_ctx *ui, const char *id_str, cui_
         p->t = st->rec; p->phase = ui->time; p->c = CUI_C(ui, DANGER);
         ui->nodes[dot].paint = cui__paint_rec_dot;
         ui->nodes[dot].paint_data = p;
-        int lt = cui__text_node(ui, ui->mods ? cui__frame_printf(ui, "%s\xe2\x80\xa6", cui_shortcut_label(ui, (cui_key_combo){ ui->mods, CUI_KEY_NONE })) : "Press a shortcut",
+        int lt = cui__text_node(ui, ui->mods ? cui__frame_printf(ui, "%s\xe2\x80\xa6", cui_shortcut_label(ui, (cui_key_combo){ ui->mods, CUI_KEY_NONE })) : cui__tr(ui, "Press a shortcut"),
                                 -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
         if (ui->mods) {
             const char *m = cui__frame_printf(ui, "%s%s%s%s", (ui->mods & CUI_MOD_CTRL) ? "Ctrl " : "", (ui->mods & CUI_MOD_SUPER) ? "Super " : "",
@@ -1255,13 +1255,13 @@ static bool cui__shortcut_recorder_ex_body(cui_ctx *ui, const char *id_str, cui_
         cui_button_opts xo;
         memset(&xo, 0, sizeof xo);
         xo.size = CUI_SIZE_SM;
-        xo.tooltip = "Clear";
+        xo.tooltip = cui__tr(ui, "Clear");
         cui_push_id(ui, id_str);
         if (cui_icon_button_ex(ui, CUI_ICON_X, &xo)) { combo->key = CUI_KEY_NONE; combo->mods = 0; changed = true; }
         cui_pop_id(ui);
         ui->nodes[ui->last_node].w = CUI_PX(24); ui->nodes[ui->last_node].h = CUI_PX(24);
     } else {
-        int lt = cui__text_node(ui, o->placeholder ? o->placeholder : "Click to record", -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm),
+        int lt = cui__text_node(ui, o->placeholder ? o->placeholder : cui__tr(ui, "Click to record"), -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm),
                                 CUI_C(ui, TEXT_MUTED), false);
         ui->nodes[lt].line_height = 1.3f;
         ui->nodes[lt].w = CUI_FILL;

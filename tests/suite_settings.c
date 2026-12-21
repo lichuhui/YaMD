@@ -4,7 +4,10 @@
 
 #include "core/edit_rules.h"
 #include "core/md.h"
+#include "service/file.h"
+#include "service/fileops.h"
 #include "service/i18n.h"
+#include "service/import.h"
 #include "service/image.h"
 #include "service/keymap.h"
 #include "service/session.h"
@@ -3387,6 +3390,114 @@ static void case_pref_language_ui(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* A control inside the Open picker, looked up under its localized id
+ * scopes: the picker id, then CUI's modal id derived from the dialog title. */
+static cui_rect i18n_picker_rect(yamd_ui *ui, const char *title, const char *id_str,
+                                 unsigned xor_mask) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id(ctx, "open-file-picker");
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, title) ^ 0xD1A106u));
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str) ^ (cui_id)xor_mask);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+/* TC-I18N-002: CUI built-in text and service error messages follow the
+ * interface language. The translator is installed on the UI context so CUI's
+ * own labels (file picker buttons, column titles, placeholders, tooltips)
+ * translate through the same table; switching the language changes them on
+ * the next frame without recreating the UI. Service errors are formatted
+ * through the active language too, while the internal "cancelled" sentinel
+ * stays in English for the shell's strcmp. */
+static void case_i18n_ui_and_errors(void) {
+    char dir[1024], a[1100], missing[1100], err[256];
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    yamd_app app;
+    cui_rect r;
+    yamd_doc doc;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(missing, sizeof missing, "%s/missing.md", dir);
+    YAMD_CHECK_INT(settings_write_text(a, "# A\n"), 1);
+
+    yamd_i18n_init();
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+
+    /* CUI's built-in strings go through the translator installed by
+     * yamd_ui_create; a missing key falls back to its English source. */
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    ctx = yamd_ui_ctx(ui);
+    YAMD_CHECK_STR(cui_translate(ctx, "Cancel"), "取消");
+    YAMD_CHECK_STR(cui_translate(ctx, "Open"), "打开");
+    YAMD_CHECK_STR(cui_translate(ctx, "File name"), "文件名");
+    YAMD_CHECK_STR(cui_translate(ctx, "Date modified"), "修改日期");
+    YAMD_CHECK_STR(cui_translate(ctx, "All files"), "所有文件");
+    YAMD_CHECK_STR(cui_translate(ctx, "No such built-in label"), "No such built-in label");
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    YAMD_CHECK_STR(cui_translate(ctx, "Cancel"), "Cancel");
+    YAMD_CHECK_STR(cui_translate(ctx, "File name"), "File name");
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    YAMD_CHECK_STR(cui_translate(ctx, "Cancel"), "取消");
+
+    /* The real file picker renders those translated strings: the Open
+     * dialog shows 取消/打开, 所有文件, 文件名 and the localized column
+     * titles rather than CUI's English defaults. */
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    snprintf(app.settings.ui_language, sizeof app.settings.ui_language, "%s", "zh-CN");
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_OPEN), 1);
+    pref_frame_n(&app, ui, 3);
+    YAMD_CHECK(app.shell.open_picker_open);
+    r = i18n_picker_rect(ui, "打开", "取消", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    r = i18n_picker_rect(ui, "打开", "打开", 0);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    r = i18n_picker_rect(ui, "打开", "所有文件", 0xC0EC0001u);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    r = i18n_picker_rect(ui, "打开", "Cancel", 0);
+    YAMD_CHECK(r.w <= 0.0f || r.h <= 0.0f);
+    r = i18n_picker_rect(ui, "打开", "All files", 0xC0EC0001u);
+    YAMD_CHECK(r.w <= 0.0f || r.h <= 0.0f);
+    yamd_app_free(&app);
+
+    /* Service error messages are formatted in the active language. */
+    yamd_doc_init(&doc);
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_file_open(&doc, missing, err, sizeof err));
+    YAMD_CHECK(strstr(err, "无法读取") != NULL);
+    YAMD_CHECK(strstr(err, "cannot read") == NULL);
+    yamd_doc_free(&doc);
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_fileop_new_file(dir, "", NULL, 0, err, sizeof err));
+    YAMD_CHECK_STR(err, "必须填写名称");
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_import_file(missing, NULL, NULL, err, sizeof err));
+    YAMD_CHECK(strstr(err, "不支持的导入格式") != NULL);
+    err[0] = '\0';
+    YAMD_CHECK_FALSE(yamd_import_file(a, NULL, NULL, err, sizeof err));
+    YAMD_CHECK(strstr(err, "不支持的导入格式") != NULL);
+    YAMD_CHECK_STR(YAMD_TE("cancelled"), "cancelled");
+    YAMD_CHECK_STR(YAMD_TE("no path given"), "未提供路径");
+
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    YAMD_CHECK_STR(YAMD_TE("no path given"), "no path given");
+    YAMD_CHECK_STR(cui_translate(ctx, "Cancel"), "Cancel");
+
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -3404,6 +3515,8 @@ static const yamd_test_case k_cases[] = {
       case_pref_language_ui },
     { "TC-I18N-001", "国际化与语言包：内置中英文切换与回退、区域标识映射与系统语言检测、语言包扫描（BOM/转义/未知字段/坏文件/重复 id 跳过）、ui_language 配置校验读写", 3,
       case_i18n_language_packs },
+    { "TC-I18N-002", "i18n 覆盖 CUI 内建文案与服务错误：文件选择器按钮/占位符/列标题随语言切换、切换即时生效、服务层 err 按当前语言格式化且 cancelled 哨兵保持英文", 3,
+      case_i18n_ui_and_errors },
     { "TC-CMD-003", "自定义快捷键：keybindings.jsonc 与偏好 Shortcuts 页改绑、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、清除绑定、坏文件回退默认", 4,
       case_keymap_rebind_ui },
     { "TC-CMD-004", "快捷键冲突检测：重复组合报告冲突并在偏好页标出、解析忽略非法项、保存回读与特殊字符转义", 4,

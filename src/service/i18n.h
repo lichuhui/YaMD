@@ -78,7 +78,12 @@ const char *yamd_i18n_system_language(void);
  * static or owned by the language table; never free it. */
 const char *yamd_i18n_tr(const char *msgid);
 
+/* Translates a service error format string. The literal "cancelled" is a
+ * sentinel the shell compares against; it is returned untranslated. */
+const char *yamd_i18n_tr_error(const char *fmt);
+
 /* Shorthand used at call sites. */
 #define YAMD_T(s) yamd_i18n_tr(s)
+#define YAMD_TE(s) yamd_i18n_tr_error(s)
 
 #endif /* YAMD_SERVICE_I18N_H */

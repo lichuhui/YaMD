@@ -575,6 +575,13 @@ typedef struct yamd_shell {
     bool upload_result_open;
     int upload_result_ok;
     char upload_result_text[2048];
+    /* Help > About YaMD: the modal with the app mark (embedded from images/),
+     * version and CUI version. The mark is a picture in the context the
+     * dialog was last drawn in, rebuilt when the theme changes. */
+    bool about_open;
+    yamd_ui_image about_logo;
+    yamd_ui *about_logo_ui;
+    int about_logo_dark; /* theme of the cached mark: 0 light, 1 dark, -1 none */
     /* Background upload status bar "Cancel" was clicked; the app drains it. */
     int upload_cancel_request;
     /* Background export status bar "Cancel export" was clicked; the app

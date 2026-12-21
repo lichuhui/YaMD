@@ -1,4 +1,5 @@
 #include "service/fileops.h"
+#include "service/i18n.h"
 #include "support/path.h"
 
 #include <errno.h>
@@ -21,7 +22,7 @@
 #define FSOP_MAX_ENTRIES 4000
 
 static void set_err(char *err, size_t cap, const char *msg) {
-    if (err && cap) snprintf(err, cap, "%s", msg);
+    if (err && cap) snprintf(err, cap, "%s", YAMD_TE(msg));
 }
 
 static int is_sep(char c) { return c == '/' || c == '\\'; }

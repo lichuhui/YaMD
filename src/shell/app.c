@@ -384,7 +384,7 @@ static int app_try_recover(yamd_app *app, const char *path) {
     app->snapshot_next_at = yamd_clock_now() + 10.0;
     app->autosave_armed = 0;
     snprintf(app->recovery_key, sizeof app->recovery_key, "%s", snap.path ? snap.path : "");
-    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled");
     snprintf(app->message, sizeof app->message, YAMD_T("Recovered unsaved changes for %.200s"), base);
     yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
     yamd_recovery_snapshot_free(&snap);
@@ -506,7 +506,7 @@ static int app_import_into_doc(yamd_doc *doc, const char *path, char *err, size_
     if (!yamd_import_file(path, &md, &len, err, cap)) return 0;
     if (!yamd_doc_set_text(doc, md ? md : "", len)) {
         free(md);
-        snprintf(err, cap, "cannot import %s", path);
+        snprintf(err, cap, YAMD_T("cannot import %s"), path);
         return 0;
     }
     free(md);
@@ -1118,7 +1118,7 @@ int yamd_app_fs_undo(yamd_app *app) {
     }
     if (!ok) {
         snprintf(app->message, sizeof app->message, YAMD_T("%s"),
-                 err[0] ? err : "nothing to undo");
+                 err[0] ? err : YAMD_T("nothing to undo"));
         return 0;
     }
     app->fs_undo.valid = 0;
@@ -2010,9 +2010,9 @@ static void app_upload_preview(yamd_app *app, const char *path, char *out, size_
         char url[4096];
         if (yamd_ipic_build_url(path && path[0] ? path : "",
                                 "http://127.0.0.1:<port>/ipic-result", url, sizeof url))
-            snprintf(out, cap, "iPic URL scheme: %s", url);
+            snprintf(out, cap, YAMD_T("iPic URL scheme: %s"), url);
         else
-            snprintf(out, cap, "%s", "iPic URL scheme");
+            snprintf(out, cap, "%s", YAMD_T("iPic URL scheme"));
         return;
     }
     if (!yamd_process_format_command(app->settings.image_upload_command,
@@ -2182,14 +2182,14 @@ static void app_upload_work(void *user) {
         if (rc != 0) {
             job->failed = 1;
             snprintf(job->err, sizeof job->err, "%s",
-                     err[0] ? err : "the upload command failed");
+                     err[0] ? err : YAMD_T("the upload command failed"));
             break;
         }
         app_trim_upload_out(out);
         if (!out[0]) {
             job->failed = 1;
-            snprintf(job->err, sizeof job->err,
-                     "the upload command returned no image address");
+            snprintf(job->err, sizeof job->err, "%s",
+                     YAMD_T("the upload command returned no image address"));
             break;
         }
         snprintf(job->urls[i], 1024, "%s", out);
@@ -2357,7 +2357,7 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
         app->shell.upload_result_open = true;
         app->shell.upload_result_ok = 1;
         snprintf(app->shell.upload_result_text, sizeof app->shell.upload_result_text,
-                 "Upload succeeded:\n%s", job->urls[0]);
+                 YAMD_T("Upload succeeded:\n%s"), job->urls[0]);
         return;
     }
     doc = app_find_doc_by_tab(app, job->tab_id, &is_active);
@@ -2576,7 +2576,7 @@ static void app_export_work(void *user) {
                 return;
             }
             snprintf(job->err, sizeof job->err, "%s",
-                     err[0] ? err : "the external command failed");
+                     err[0] ? err : YAMD_T("the external command failed"));
             app_export_progress_set(job, 100);
             return;
         }
@@ -2623,7 +2623,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2643,7 +2643,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2687,7 +2687,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2703,7 +2703,7 @@ static void app_export_work(void *user) {
         for (pi = 0; pi < page_count; pi++) {
             char dest[1400];
             if (!yamd_image_page_path(job->path, pi, page_count, dest, sizeof dest)) {
-                snprintf(err, sizeof err, "export path is too long");
+                snprintf(err, sizeof err, "%s", YAMD_T("export path is too long"));
                 ok = 0;
                 break;
             }
@@ -2725,7 +2725,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2734,7 +2734,7 @@ static void app_export_work(void *user) {
             char first[1400];
             if (yamd_image_page_path(job->path, 0, page_count, first, sizeof first)) {
                 const char *b = yamd_file_base_name(first);
-                snprintf(job->name, sizeof job->name, "%s (+%d more)", b, page_count - 1);
+                snprintf(job->name, sizeof job->name, YAMD_T("%s (+%d more)"), b, page_count - 1);
             }
         }
         yamd_image_pages_free(pages, page_count);
@@ -2766,7 +2766,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2786,7 +2786,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2809,7 +2809,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2829,7 +2829,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2857,7 +2857,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2877,7 +2877,7 @@ static void app_export_work(void *user) {
                 job->cancelled = 1;
             } else {
                 job->ok = 0;
-                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+                snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             }
             app_export_progress_set(job, 100);
             return;
@@ -2889,7 +2889,7 @@ static void app_export_work(void *user) {
     }
     if (job->opts.format != YAMD_EXPORT_HTML) {
         job->ok = 0;
-        snprintf(job->err, sizeof job->err, "export format is not available");
+        snprintf(job->err, sizeof job->err, "%s", YAMD_T("export format is not available"));
         app_export_progress_set(job, 100);
         return;
     }
@@ -2924,7 +2924,7 @@ static void app_export_work(void *user) {
                               err, sizeof err)) {
             free(css);
             job->ok = 0;
-            snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
             app_export_progress_set(job, 100);
             return;
         }
@@ -2945,7 +2945,7 @@ static void app_export_work(void *user) {
             job->cancelled = 1;
         } else {
             job->ok = 0;
-            snprintf(job->err, sizeof job->err, "%s", err[0] ? err : "export failed");
+            snprintf(job->err, sizeof job->err, "%s", err[0] ? err : YAMD_T("export failed"));
         }
         app_export_progress_set(job, 100);
         return;
@@ -3005,7 +3005,7 @@ static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
     }
     job->opts = *o;
     job->remember = remember ? 1 : 0;
-    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled";
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled");
     snprintf(job->title, sizeof job->title, "%s", base);
     dot = strrchr(job->title, '.');
     if (dot && dot != job->title) *dot = '\0';
@@ -4039,14 +4039,14 @@ static int app_snapshot_submit(yamd_app *app, yamd_doc *doc, double now, char *e
     char file[1200];
 
     if (!app->recovery_dir[0]) {
-        if (err) snprintf(err, err_cap, "no recovery directory");
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no recovery directory"));
         return 0;
     }
     if (!yamd_recovery_serialize(doc, now, &data, &len, err, err_cap)) return 0;
     if (!yamd_recovery_file_path(app->recovery_dir, doc->path ? doc->path : "", file,
                                  sizeof file)) {
         free(data);
-        if (err) snprintf(err, err_cap, "recovery path is too long");
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("recovery path is too long"));
         return 0;
     }
     if (!app->recovery_writer) app->recovery_writer = yamd_recovery_writer_new();
@@ -4110,13 +4110,15 @@ static void app_file_timers(yamd_app *app) {
                              yamd_file_base_name(doc->path));
                     yamd_log_write(YAMD_LOG_INFO, "%s", app->message);
                     saved = 1;
-                } else if (strstr(err, "changed on disk")) {
-                    snprintf(app->message, sizeof app->message,
-                             "%s", YAMD_T("Autosave skipped: the file changed on disk"));
-                    yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
                 } else {
-                    snprintf(app->message, sizeof app->message, YAMD_T("Autosave failed: %.200s"),
-                             err);
+                    int external_changed = 0;
+                    if (yamd_file_check_external(doc, &external_changed) == 0 && external_changed) {
+                        snprintf(app->message, sizeof app->message,
+                                 "%s", YAMD_T("Autosave skipped: the file changed on disk"));
+                    } else {
+                        snprintf(app->message, sizeof app->message, YAMD_T("Autosave failed: %.200s"),
+                                 err);
+                    }
                     yamd_log_write(YAMD_LOG_WARN, "%s", app->message);
                 }
             }
@@ -4504,7 +4506,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     if (ntabs > YAMD_APP_MAX_TABS) ntabs = YAMD_APP_MAX_TABS;
     for (i = 0; i < ntabs; i++) {
         yamd_doc *d = app_tab_doc(app, i);
-        const char *base = d && d->path ? yamd_file_base_name(d->path) : "Untitled";
+        const char *base = d && d->path ? yamd_file_base_name(d->path) : YAMD_T("Untitled");
         /* "##tab<id>" is CUI's hidden key: the caption shows only the name,
          * while the tab's identity survives a rename/save. */
         snprintf(tab_labels[i], sizeof tab_labels[i], "%s##tab%u", base,
@@ -4949,7 +4951,7 @@ static int app_export_default_path(yamd_app *app, const yamd_export_options *o, 
         d = app->workspace.root;
     }
     if (!d || !d[0]) return 0;
-    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled.md";
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled.md");
     snprintf(name, sizeof name, "%s", base);
     dot = strrchr(name, '.');
     if (dot && dot != name) *dot = '\0';
@@ -5026,7 +5028,7 @@ static int app_open_export_picker(yamd_app *app) {
         d = dir;
     }
     if (!d) d = ".";
-    base = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled.md";
+    base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled.md");
     snprintf(name, sizeof name, "%s", base);
     dot = strrchr(name, '.');
     if (dot && dot != name) *dot = '\0';
@@ -5085,7 +5087,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         char dir[1024];
         const char *d = NULL;
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.preferences_open)
+            app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open)
             return 0;
         dir[0] = '\0';
         if (app->doc.path && app->doc.path[0]) {
@@ -5101,7 +5103,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                      "%s", d);
             app->shell.open_picker_open = true;
         } else {
-            const char *name = app->doc.path ? yamd_file_base_name(app->doc.path) : "Untitled.md";
+            const char *name = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled.md");
             snprintf(app->shell.save_as_picker_start,
                      sizeof app->shell.save_as_picker_start, "%s", d);
             snprintf(app->shell.save_as_picker_name,
@@ -5113,7 +5115,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_EXPORT:
     case YAMD_CMD_EXPORT_VISIBLE: {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.preferences_open ||
+            app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open)
             return 0;
         if (app->export_job) {
@@ -5143,7 +5145,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     }
     case YAMD_CMD_EXPORT_LAST: {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.preferences_open ||
+            app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open)
             return 0;
         if (app->shell.export_visible) app->shell.export_visible = 0;
@@ -5167,7 +5169,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         /* The shell owns the dialog; opening resets the query and asks it to
          * focus the field and rebuild the file index on the next frame. */
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.preferences_open)
+            app->shell.about_open || app->shell.preferences_open)
             return 0;
         app->shell.quick_open_open = true;
         app->shell.quick_open_query[0] = '\0';
@@ -5304,7 +5306,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.preferences_open)
+            app->shell.upload_result_open || app->shell.about_open || app->shell.preferences_open)
             return 0;
         return app_open_image_picker(app);
     case YAMD_CMD_IMAGE_OPS: {
@@ -5317,7 +5319,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.preferences_open)
+            app->shell.upload_result_open || app->shell.about_open || app->shell.preferences_open)
             return 0;
         root[0] = '\0';
         text = yamd_doc_text(&app->doc);
@@ -5341,7 +5343,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
-            app->shell.upload_result_open || app->shell.preferences_open)
+            app->shell.upload_result_open || app->shell.about_open || app->shell.preferences_open)
             return 0;
         return yamd_app_upload_images(app);
     case YAMD_CMD_PARAGRAPH:
@@ -5373,7 +5375,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.preferences_open)
+            app->shell.about_open || app->shell.preferences_open)
             return 0;
         app->shell.table_dialog_open = true;
         app->shell.table_dialog_focus = 1;
@@ -5467,7 +5469,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_confirm_open || app->shell.external_confirm_open || app->shell.image_picker_open ||
             app->shell.image_ops_open || app->shell.image_ops_folder_picker_open ||
             app->shell.upload_settings_open || app->shell.upload_result_open ||
-            app->shell.preferences_open)
+            app->shell.about_open || app->shell.preferences_open)
             return 0;
         app->shell.preferences_page = YAMD_PREF_PAGE_GENERAL;
         app->shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
@@ -5558,7 +5560,17 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.preferences_open = true;
         return 1;
     case YAMD_CMD_ABOUT:
-        snprintf(app->message, sizeof app->message, YAMD_T("%s"), yamd_version_line());
+        if (app->shell.conflict_open || app->shell.close_prompt_open ||
+            app->shell.quick_open_open || app->shell.fs_prompt_open ||
+            app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
+            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
+            app->shell.image_picker_open || app->shell.image_ops_open ||
+            app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
+            app->shell.upload_result_open || app->shell.preferences_open ||
+            app->shell.export_dialog_open || app->shell.export_picker_open ||
+            app->shell.about_open)
+            return 0;
+        app->shell.about_open = true;
         return 1;
     case YAMD_CMD_EXIT:
         (void)yamd_app_save_session(app);
@@ -5568,7 +5580,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         int format = yamd_cmd_export_format(cmd);
         if (format >= 0) {
             if (app->shell.conflict_open || app->shell.close_prompt_open ||
-                app->shell.quick_open_open || app->shell.preferences_open ||
+                app->shell.quick_open_open || app->shell.about_open || app->shell.preferences_open ||
                 app->shell.export_dialog_open || app->shell.export_picker_open)
                 return 0;
             return app_export_format_start(app, format);

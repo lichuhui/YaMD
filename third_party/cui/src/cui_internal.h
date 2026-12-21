@@ -653,6 +653,7 @@ struct cui_ctx {
     float theme_t;              /* theme transition progress */
     cui_theme from_theme;
     const cui_strings *strings; /* the app's text for another language, or NULL (cui_strings.c) */
+    cui_translator_fn translator; /* built-in component text lookup, or NULL (cui_strings.c) */
 
     /* fonts */
 #ifdef CUI_TEXT_SHAPING
@@ -773,6 +774,7 @@ const char *cui__weekday_name(cui_ctx *ui, int d);    /* d 0..6, Monday first */
 const char *cui__weekday_short(cui_ctx *ui, int d);   /* "Mon" */
 const char *cui__weekday_min(cui_ctx *ui, int d);     /* "Mo" */
 const char *cui__today_text(cui_ctx *ui);
+const char *cui__tr(cui_ctx *ui, const char *english); /* app translation of built-in text, else english */
 const char *cui__size_text(cui_ctx *ui, double bytes);   /* "4.2 KB" */
 const char *cui__mmss(cui_ctx *ui, float seconds);        /* a play time, "3:07"; negative reads as 0 */
 int cui__utc_offset(int64_t t);                           /* minutes east of UTC of the local zone at t */

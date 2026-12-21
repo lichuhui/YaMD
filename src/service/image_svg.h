@@ -6,6 +6,7 @@
 #define YAMD_SERVICE_IMAGE_SVG_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "core/png.h"
 
@@ -16,5 +17,12 @@ int yamd_svg_probe(const unsigned char *bytes, size_t len, double *width, double
 /* Rasterizes the SVG at its natural size into an RGBA image, or returns NULL
  * when it cannot be parsed or is larger than the safety limits. */
 yamd_image *yamd_svg_decode(const unsigned char *bytes, size_t len);
+
+/* Rasterizes the SVG and resamples it to width x height with an area filter
+ * (premultiplied during the average, straight alpha in the result). A zero
+ * width or height asks for the natural size; returns NULL on the same
+ * conditions as yamd_svg_decode or when the target exceeds the image limits. */
+yamd_image *yamd_svg_decode_scaled(const unsigned char *bytes, size_t len, uint32_t width,
+                                   uint32_t height);
 
 #endif /* YAMD_SERVICE_IMAGE_SVG_H */

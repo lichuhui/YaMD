@@ -14,6 +14,7 @@
 #include "core/png.h"
 #include "png_fixture.h"
 #include "service/image.h"
+#include "service/image_svg.h"
 
 /* Adam7, duplicated from the decoder on purpose: a test that borrowed the
  * decoder's own table would agree with it about a wrong table. */
@@ -1312,6 +1313,101 @@ static void case_image_webp_avif_svg(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+
+/* TC-IMG-008: SVG can be rasterized straight to a requested size (the app
+ * mark in the About dialog and the icon generator use it). The area filter
+ * averages with premultiplied colour, so a half-covered edge pixel keeps the
+ * shape's colour with partial alpha instead of darkening toward transparent
+ * black, and the safety limits still reject oversized targets. */
+static void case_svg_scaled(void) {
+    static const char k_svg[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+        "<rect x=\"0\" y=\"0\" width=\"9\" height=\"20\" fill=\"#c81e28\"/>"
+        "<rect x=\"24\" y=\"8\" width=\"8\" height=\"4\" fill=\"#00ff00\"/>"
+        "</svg>\n";
+    static const char k_bad[] = "<svg xmlns=\"http://www.w3.org/2000/svg\"><not-closed>";
+    yamd_image *img;
+
+    /* Natural size through a zero request. */
+    img = yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 0, 20);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 40);
+        YAMD_CHECK_INT((int)img->height, 20);
+        YAMD_CHECK_INT((int)img->pixels[3], 255);              /* x=0: red */
+        YAMD_CHECK_INT((int)img->pixels[35 * 4 + 3], 0);       /* x=35: transparent */
+        yamd_image_free(img);
+    }
+
+    /* Exact size gives the same picture. */
+    img = yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 40, 20);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 40);
+        YAMD_CHECK_INT((int)img->height, 20);
+        yamd_image_free(img);
+    }
+
+    /* Quarter size: the red block 9x20 becomes 2.25x5; the green block 8x4
+     * lands inside the right half as opaque pixels, the transparent corners
+     * stay fully transparent. */
+    img = yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 10, 5);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 10);
+        YAMD_CHECK_INT((int)img->height, 5);
+        /* (1,2) is inside the red block (src x 4..8 of 0..9). */
+        YAMD_CHECK_INT((int)img->pixels[((size_t)2 * 10 + 0) * 4 + 3], 255);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)2 * 10 + 1) * 4 + 3], 255);
+        YAMD_CHECK_NEAR((double)img->pixels[((size_t)2 * 10 + 1) * 4], 200.0, 3.0);
+        /* (7,2) is inside the green block (src x 24..32 -> x 6..8, y 2..3). */
+        YAMD_CHECK_INT((int)img->pixels[((size_t)2 * 10 + 7) * 4 + 3], 255);
+        YAMD_CHECK_NEAR((double)img->pixels[((size_t)2 * 10 + 7) * 4 + 1], 255.0, 3.0);
+        /* (9,0) is outside both. */
+        YAMD_CHECK_INT((int)img->pixels[((size_t)0 * 10 + 9) * 4 + 3], 0);
+        yamd_image_free(img);
+    }
+
+    /* Fractional coverage: 40x20 -> 4x2 makes the first output pixel cover
+     * 9/10 opaque red and 1/10 transparent. Premultiplied averaging keeps the
+     * colour red (200,30,40) at alpha ~230 rather than darkening it. */
+    img = yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 4, 2);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        const unsigned char *px = img->pixels;
+        YAMD_CHECK(px[3] >= 220 && px[3] <= 240);
+        YAMD_CHECK_NEAR((double)px[0], 200.0, 3.0);
+        YAMD_CHECK_NEAR((double)px[1], 30.0, 3.0);
+        YAMD_CHECK_NEAR((double)px[2], 40.0, 3.0);
+        /* Last column covers x 30..40: almost all transparent, with only the
+         * 2px tip of the green block (x 30..32) inside it. */
+        YAMD_CHECK(img->pixels[3 * 4 + 3] > 0 && img->pixels[3 * 4 + 3] < 20);
+        yamd_image_free(img);
+    }
+
+    /* Upscaling uses the same path and keeps the picture. */
+    img = yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 80, 40);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 80);
+        YAMD_CHECK_INT((int)img->height, 40);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)20 * 80 + 4) * 4 + 3], 255);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)20 * 80 + 70) * 4 + 3], 0);
+        yamd_image_free(img);
+    }
+
+    /* Refusals: broken markup, and a target past the dimension limit. */
+    YAMD_CHECK(yamd_svg_decode_scaled((const unsigned char *)k_bad, sizeof k_bad - 1, 10, 10) == NULL);
+    YAMD_CHECK(yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 4097, 10) == NULL);
+    img = yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 0, 0);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 40);
+        YAMD_CHECK_INT((int)img->height, 20);
+        yamd_image_free(img);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IMG-001", "PNG 头部：探测只读 33 字节，三种压缩块给出同一幅像素", 4, case_image_probe },
     { "TC-IMG-002", "采样：五种行过滤器、位深 1/2/4/8/16、五种颜色类型与调色板透明度", 4,
@@ -1324,6 +1420,8 @@ static const yamd_test_case k_cases[] = {
       case_image_formats },
     { "TC-IMG-007", "WebP/AVIF/SVG：libwebp 解码 WebP、libavif+dav1d 解码 AVIF、resvg 渲染基本图形与路径、远程 SVG 缓存", 4,
       case_image_webp_avif_svg },
+    { "TC-IMG-008", "SVG 直接栅格到目标尺寸：自然/缩小/放大、预乘面积平均不产生黑边、超限与坏标记拒绝", 4,
+      case_svg_scaled },
 };
 
 const yamd_test_suite yamd_suite_image = { "image", k_cases,

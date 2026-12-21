@@ -10,8 +10,10 @@
 #include "shell/app.h"
 #include "shell/shell.h"
 #include "shell/ui_cui.h"
+#include "service/i18n.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -2403,6 +2405,235 @@ static void case_custom_title_bar(void) {
 #endif
 }
 
+/* TC-SHELL-027: Help > About YaMD opens a modal with the app's mark, its name
+ * and purpose, and the versions it is built from. The mark is an embedded SVG
+ * (from images/) rasterised once and cached; it follows the surface theme, so
+ * switching to the dark theme rebuilds the texture with the light-lettered
+ * mark; the dialog is translated with the interface language; other dialogs
+ * and commands stay closed while it is open; Close and Esc close it and the
+ * cached texture is released with the shell. */
+static cui_rect about_panel_rect(yamd_ui *ui, const char *title) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id dlg = cui_make_id(ctx, title) ^ 0xD1A106u;
+    return cui_get_rect(ctx, dlg ^ 0x9A4Eu);
+}
+
+static cui_rect about_control_rect(yamd_ui *ui, const char *title, const char *id_str) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r;
+    cui_push_id_int(ctx, (int)(cui_make_id(ctx, title) ^ 0xD1A106u));
+    cui_push_id(ctx, "about");
+    r = cui_get_rect(ctx, cui_make_id(ctx, id_str));
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static void about_frames(yamd_app *app, yamd_ui *ui, int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        (void)yamd_app_frame(app, ui);
+        yamd_ui_end(ui);
+    }
+}
+
+static void about_click_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, x, y);
+    about_frames(app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    about_frames(app, ui, 1);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    about_frames(app, ui, 2);
+}
+
+static void about_click_control(yamd_app *app, yamd_ui *ui, const char *title,
+                                const char *id_str) {
+    cui_rect r = about_control_rect(ui, title, id_str);
+    YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+    if (r.w > 0.0f && r.h > 0.0f)
+        about_click_at(app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
+static unsigned int about_pixel(const unsigned char *rgba, int width, int x, int y) {
+    const unsigned char *p = rgba + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) |
+           ((unsigned int)p[3] << 24);
+}
+
+static int about_lum(unsigned int px) {
+    return (int)(px & 255u) + (int)((px >> 8) & 255u) + (int)((px >> 16) & 255u);
+}
+
+/* Ink inside a rect: pixels that differ from the surface colour; of those,
+ * how many read dark (ink for a light surface) or bright (ink for a dark
+ * one). The mark is the only thing drawn in the logo box - no caption - so
+ * the box isolates it. */
+static void about_scan_ink(const unsigned char *fb, int fw, cui_rect r, unsigned int bg,
+                           int *ink, int *dark, int *bright) {
+    int x0 = (int)r.x + 3, x1 = (int)(r.x + r.w) - 3;
+    int y0 = (int)r.y + 3, y1 = (int)(r.y + r.h) - 3;
+    int x, y, br = (int)(bg & 255u), bgc = (int)((bg >> 8) & 255u);
+    int bb = (int)((bg >> 16) & 255u);
+    *ink = *dark = *bright = 0;
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            unsigned int px = about_pixel(fb, fw, x, y);
+            int dr = (int)(px & 255u) - br, dg = (int)((px >> 8) & 255u) - bgc;
+            int db = (int)((px >> 16) & 255u) - bb;
+            int lum;
+            if (abs(dr) + abs(dg) + abs(db) <= 30) continue;
+            (*ink)++;
+            lum = about_lum(px);
+            if (lum < 200) (*dark)++;
+            if (lum > 400) (*bright)++;
+        }
+    }
+}
+
+static void case_about_dialog(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    unsigned char *fb;
+    cui_rect panel, logo, info, close_r;
+    unsigned int bg, stem;
+    int bg_sum, ink, dark_px, bright_px;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    fb = (unsigned char *)malloc(800u * 600u * 4u);
+    YAMD_CHECK(fb != NULL);
+    if (!fb) {
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        return;
+    }
+    about_frames(&app, ui, 3);
+
+    /* Help > About YaMD is a modal now, not a status bar line. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_ABOUT), 1);
+    YAMD_CHECK(app.shell.about_open);
+    about_frames(&app, ui, 40);
+
+    panel = about_panel_rect(ui, "About YaMD");
+    logo = about_control_rect(ui, "About YaMD", "logo");
+    info = about_control_rect(ui, "About YaMD", "info");
+    close_r = about_control_rect(ui, "About YaMD", "Close");
+    YAMD_CHECK_NEAR((double)panel.w, 440.0, 2.0);
+    YAMD_CHECK(panel.h > 0.0f);
+    YAMD_CHECK(panel.x >= 0.0f && panel.y >= 0.0f &&
+               panel.x + panel.w <= 800.5f && panel.y + panel.h <= 600.5f);
+    YAMD_CHECK_NEAR((double)logo.w, 72.0, 1.0);
+    YAMD_CHECK_NEAR((double)logo.h, 72.0, 1.0);
+    YAMD_CHECK(logo.x >= panel.x + 20.0f && logo.y >= panel.y + 20.0f &&
+               logo.x + logo.w <= panel.x + panel.w - 20.0f &&
+               logo.y + logo.h <= panel.y + panel.h - 20.0f);
+    /* The name and purpose sit to the right of the mark, in the same row. */
+    YAMD_CHECK(info.x >= logo.x + logo.w + 10.0f);
+    YAMD_CHECK(info.x + info.w <= panel.x + panel.w - 20.0f);
+    YAMD_CHECK(info.y < logo.y + logo.h && info.y + info.h > logo.y);
+    /* The Close button is in the footer below both. */
+    YAMD_CHECK(close_r.w > 0.0f && close_r.h > 0.0f);
+    YAMD_CHECK(close_r.x >= panel.x && close_r.x + close_r.w <= panel.x + panel.w);
+    YAMD_CHECK(close_r.y >= logo.y + logo.h);
+
+    /* While it is open, other dialogs and a second About do not open. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 0);
+    YAMD_CHECK_FALSE(app.shell.preferences_open);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_OPEN), 0);
+    YAMD_CHECK_FALSE(app.shell.open_picker_open);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_ABOUT), 0);
+
+    /* Light surface: the mark's dark ink is drawn in the logo box. */
+    memset(fb, 0, 800u * 600u * 4u);
+    yamd_ui_render(ui, fb, 800, 600);
+    bg = about_pixel(fb, 800, (int)(panel.x + 10.0f), (int)(panel.y + panel.h * 0.5f));
+    bg_sum = about_lum(bg);
+    YAMD_CHECK(bg_sum > 600);
+    about_scan_ink(fb, 800, logo, bg, &ink, &dark_px, &bright_px);
+    YAMD_CHECK(ink > 200);
+    YAMD_CHECK(dark_px > 100);
+    /* Stem of the Y: dark ink on the light surface. */
+    stem = about_pixel(fb, 800, (int)logo.x + 20, (int)logo.y + 36);
+    YAMD_CHECK(about_lum(stem) < 200);
+    YAMD_CHECK_INT(app.shell.about_logo_dark, 0);
+    YAMD_CHECK(app.shell.about_logo != YAMD_UI_IMAGE_NONE);
+
+    /* Dark surface: the cached texture is rebuilt with the light-lettered
+     * mark, and the dialog surface itself turns dark. */
+    yamd_ui_set_dark(ui, 1);
+    about_frames(&app, ui, 4);
+    YAMD_CHECK_INT(app.shell.about_logo_dark, 1);
+    panel = about_panel_rect(ui, "About YaMD");
+    logo = about_control_rect(ui, "About YaMD", "logo");
+    memset(fb, 0, 800u * 600u * 4u);
+    yamd_ui_render(ui, fb, 800, 600);
+    bg = about_pixel(fb, 800, (int)(panel.x + 10.0f), (int)(panel.y + panel.h * 0.5f));
+    YAMD_CHECK(about_lum(bg) < 300);
+    about_scan_ink(fb, 800, logo, bg, &ink, &dark_px, &bright_px);
+    YAMD_CHECK(ink > 200);
+    YAMD_CHECK(bright_px > 100);
+    stem = about_pixel(fb, 800, (int)logo.x + 20, (int)logo.y + 36);
+    YAMD_CHECK(about_lum(stem) > 550);
+    yamd_ui_set_dark(ui, 0);
+    about_frames(&app, ui, 4);
+    YAMD_CHECK_INT(app.shell.about_logo_dark, 0);
+
+    /* Close button closes it. */
+    about_click_control(&app, ui, "About YaMD", "Close");
+    about_frames(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.about_open);
+
+    /* Esc closes it too. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_ABOUT), 1);
+    about_frames(&app, ui, 3);
+    YAMD_CHECK(app.shell.about_open);
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_input_key(ctx, CUI_KEY_ESCAPE, true, 0);
+        cui_input_key(ctx, CUI_KEY_ESCAPE, false, 0);
+    }
+    about_frames(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.about_open);
+
+    /* Chinese: the dialog title and its Close button are translated, and the
+     * mark is still drawn. */
+    yamd_i18n_init();
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    YAMD_CHECK_STR(yamd_i18n_tr("About YaMD"), "关于 YaMD");
+    about_frames(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_ABOUT), 1);
+    about_frames(&app, ui, 40);
+    panel = about_panel_rect(ui, "关于 YaMD");
+    logo = about_control_rect(ui, "关于 YaMD", "logo");
+    close_r = about_control_rect(ui, "关于 YaMD", "关闭");
+    YAMD_CHECK(panel.w > 430.0f && panel.h > 0.0f);
+    YAMD_CHECK_NEAR((double)logo.w, 72.0, 1.0);
+    YAMD_CHECK(close_r.w > 0.0f && close_r.h > 0.0f);
+    YAMD_CHECK(about_control_rect(ui, "关于 YaMD", "Close").w == 0.0f);
+    memset(fb, 0, 800u * 600u * 4u);
+    yamd_ui_render(ui, fb, 800, 600);
+    bg = about_pixel(fb, 800, (int)(panel.x + 10.0f), (int)(panel.y + panel.h * 0.5f));
+    about_scan_ink(fb, 800, logo, bg, &ink, &dark_px, &bright_px);
+    YAMD_CHECK(ink > 200);
+    about_click_control(&app, ui, "关于 YaMD", "关闭");
+    about_frames(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.about_open);
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    about_frames(&app, ui, 2);
+    yamd_i18n_shutdown();
+
+    /* The cached mark is released with the shell while the context is alive. */
+    YAMD_CHECK(app.shell.about_logo != YAMD_UI_IMAGE_NONE);
+    yamd_app_free(&app);
+    YAMD_CHECK(app.shell.about_logo == YAMD_UI_IMAGE_NONE);
+    yamd_ui_destroy(ui);
+    free(fb);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -2429,7 +2660,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-023", "表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内", 5, case_table_tab },
     { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard },
     { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app },
-    { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar }
+    { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar },
+    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌标志（随浅/深表面换图）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

@@ -1039,7 +1039,7 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         memset(&bo, 0, sizeof bo);
         bo.size = CUI_SIZE_SM;
         bo.color = CUI_COLOR_TEXT_MUTED;   /* quiet like the field's leading icon */
-        bo.tooltip = e->show_password ? "Hide password" : "Show password";
+        bo.tooltip = cui__tr(ui, e->show_password ? "Hide password" : "Show password");
         bo.disabled = disabled;
         cui_push_id_int(ui, (int)id);
         if (cui_icon_button_ex(ui, e->show_password ? CUI_ICON_EYE_OFF : CUI_ICON_EYE, &bo)) e->show_password = !e->show_password;
@@ -1079,7 +1079,7 @@ int cui_search_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_
     memset(&d, 0, sizeof d);
     if (o) d = *o;
     d.clearable = true;
-    if (!d.placeholder) d.placeholder = "Search";
+    if (!d.placeholder) d.placeholder = cui__tr(ui, "Search");
     return cui__text_field(ui, cui_make_id(ui, id), buf, cap, &d, false, CUI__FIELD_BOXED, CUI_ICON_SEARCH);
 }
 
@@ -1145,12 +1145,12 @@ bool cui_number_ex(cui_ctx *ui, const char *id_str, double *value, double min, d
             memset(&bo, 0, sizeof bo);
             bo.size = CUI_SIZE_SM;
             bo.disabled = o->disabled || *value <= min;
-            bo.tooltip = "Decrease";
+            bo.tooltip = cui__tr(ui, "Decrease");
             cui_push_id(ui, id_str);
             if (cui_icon_button_ex(ui, CUI_ICON_MINUS, &bo)) { *value -= step; }
             ui->nodes[ui->last_node].w = CUI_PX(26); ui->nodes[ui->last_node].h = CUI_PX(26);
             bo.disabled = o->disabled || *value >= max;
-            bo.tooltip = "Increase";
+            bo.tooltip = cui__tr(ui, "Increase");
             if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) { *value += step; }
             ui->nodes[ui->last_node].w = CUI_PX(26); ui->nodes[ui->last_node].h = CUI_PX(26);
             cui_pop_id(ui);

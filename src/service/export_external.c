@@ -1,4 +1,5 @@
 #include "service/export_external.h"
+#include "service/i18n.h"
 #include "support/path.h"
 
 #include "service/file.h"
@@ -19,7 +20,7 @@ static void ext_error(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (!err || cap == 0) return;
     va_start(ap, fmt);
-    vsnprintf(err, cap, fmt, ap);
+    vsnprintf(err, cap, YAMD_TE(fmt), ap);
     va_end(ap);
 }
 

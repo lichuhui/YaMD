@@ -1,4 +1,5 @@
 #include "shell/ui_cui.h"
+#include "service/i18n.h"
 #include "support/path.h"
 
 #include <cui/cui_render.h>
@@ -123,6 +124,14 @@ const char *yamd_ui_cjk_font_path(yamd_ui *ui) { return ui->cjk_path[0] ? ui->cj
 
 /* ---- creation ---- */
 
+/* CUI's built-in component text (file picker buttons, tooltips, placeholders,
+ * empty states, month names) goes through the same translation table as the
+ * rest of the interface; the hook reads the active language every call, so a
+ * language switch applies on the next frame. */
+static const char *ui_text_translate(const char *english) {
+    return yamd_i18n_tr(english);
+}
+
 yamd_ui *yamd_ui_create(int width, int height, float scale) {
     yamd_ui *ui = (yamd_ui *)calloc(1, sizeof *ui);
     if (!ui) return NULL;
@@ -134,6 +143,7 @@ yamd_ui *yamd_ui_create(int width, int height, float scale) {
     ui->ctx = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(ui->sw) });
     if (!ui->ctx) { cui_sw_destroy(ui->sw); free(ui); return NULL; }
     cui_set_viewport(ui->ctx, (float)width, (float)height, ui->scale);
+    cui_set_translator(ui->ctx, ui_text_translate);
     /* Deterministic: animations snap, so a test that runs three frames sees
      * the final geometry (docs/06 §6.2.5 "确定"). */
     cui_set_reduced_motion(ui->ctx, true);
@@ -160,6 +170,7 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app) {
     if (!ui) return NULL;
     ui->ctx = ctx;
     ui->app = app;
+    cui_set_translator(ctx, ui_text_translate);
     ui_set_viewport_fields(ui, ctx);
     load_fonts(ui);
     register_context(ui);
@@ -192,6 +203,7 @@ yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx) {
     if (!ui) return NULL;
     ui->ctx = ctx;
     ui->app = (cui_app *)1;   /* the window owns the context; do not destroy it */
+    cui_set_translator(ctx, ui_text_translate);
     /* The window's context already carries the real viewport and the monitor's
      * DPI scale. Assuming 1.0 here rendered the document canvas at logical
      * resolution and let CUI stretch that texture to the physical pixels of a
@@ -642,6 +654,15 @@ void yamd_ui_image_paint(yamd_ui *ui, yamd_ui_image image, float x, float y, flo
     uv = (cui_rect){ 0.0f, 0.0f, 1.0f, 1.0f };
     cui_draw_image(ui->ctx, (cui_texture)image, r, uv, CUI_CORNERS(0.0f),
                    (cui_color){ 0, 0, 0, 0 });
+}
+
+void yamd_ui_image_draw(yamd_ui *ui, yamd_ui_image image, float width, float height) {
+    cui_image_opts opts;
+    if (!ui || !image || !(width > 0.0f) || !(height > 0.0f)) return;
+    memset(&opts, 0, sizeof opts);
+    opts.width = CUI_PX(width);
+    opts.height = CUI_PX(height);
+    cui_image_ex(ui->ctx, (cui_texture)image, &opts);
 }
 
 void yamd_ui_image_destroy(yamd_ui *ui, yamd_ui_image image) {
