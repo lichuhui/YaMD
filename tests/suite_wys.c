@@ -716,6 +716,17 @@ static void case_caret_geometry(void) {
     YAMD_CHECK_NEAR(ha, h0, 0.001);
     yamd_doc_view_free(&view);
 
+    /* An empty document has no block to measure against, yet its caret sits on
+     * the first line: a new file must show a caret before anything is typed. */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, "", 0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x0, &y0, &h0), 0);
+    YAMD_CHECK_NEAR(x0, 24.0, 0.01);
+    YAMD_CHECK(h0 > 0.0);
+    YAMD_CHECK(y0 >= 0.0);
+    yamd_doc_view_free(&view);
+
     /* A marker has no run: an offset inside `**` snaps to the run's edge, which
      * is what "the caret skips the stars" means geometrically. */
     yamd_doc_view_init(&view);
@@ -755,6 +766,27 @@ static void case_caret_geometry(void) {
     YAMD_CHECK_NEAR(x0, x0, 0.0);
     YAMD_CHECK(xa > x0);
     YAMD_CHECK_NEAR(ya, y0, 0.001);
+    yamd_doc_view_free(&view);
+
+    /* A blank line inside a code block has a zero-width run of its own: the
+     * caret on that line stays on that row instead of snapping back up to the
+     * last non-empty line (pressing Enter at the end of a line lands here). */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, "```\nx = 1\n\n```\n", 15), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 4, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 10, &x1, &y1, &h1), 0);
+    YAMD_CHECK(y1 > y0 + h0 * 0.5);
+    YAMD_CHECK_NEAR(x1, x0, 0.001);
+    YAMD_CHECK_NEAR(h1, h0, 0.001);
+    /* And a run of blank lines keeps stepping down one line per row. */
+    yamd_doc_view_free(&view);
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, "```\nx = 1\n\n\n```\n", 16), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 380.0f, 280.0f), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 10, &x0, &y0, &h0), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 11, &xa, &ya, &ha), 0);
+    YAMD_CHECK(ya > y0 + h0 * 0.5);
     yamd_doc_view_free(&view);
 
     yamd_ui_destroy(ui);

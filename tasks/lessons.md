@@ -1269,3 +1269,8 @@ ight]`。
 
 - **组件焦点请求要延迟到模态关闭后**：菜单点击会先清焦点，`yamd_app_select_tab` 等路径只置 `canvas_focus_pending`，由 `yamd_shell_build` 在末尾且无任何模态/选择器时调用 `cui_request_component_focus` 并清零；这样新建、打开、切标签、关闭最后一个标签都能直接打字，又不会从弹窗抢焦点。
 - **补全列表方向跟随工具栏位置**：工具栏在代码块上方时列表向上展开（`by - 2 - sh`），在下方时向下展开；越界才翻到另一侧并最终钳在画布内。全宽按钮标签默认居中，CUI `cui_button_opts.align_start` 才能得到列表式左对齐。
+
+## 第一百五十六轮：空文档光标可见与代码块空行光标定位
+
+- **焦点对了不等于光标看得到**：渲染视图画光标依赖 `yamd_doc_view_caret` 的布局几何；空文档块数为 0，没有 block box 可用，几何查询返回失败导致光标不画，而焦点 id 仍然正确。空文档给首行 `(DOC_VIEW_PADDING, leading/2)` 的兜底位置，空块也给按块顶 + 同样偏移的兜底。回归测试要同时断言焦点、`cui_component_has_input`、光标几何和像素墨迹。
+- **零宽 run 也有归属**：代码块空行/空段落会布局出 `src_start == src_end` 的空文本 run，光标查找如果只看 `src_end > src_start` 就会回退到上一行；为 `offset == src_start` 的零宽空 run 在首轮匹配中返回自身，回车换行后的空行光标才会留在新行。

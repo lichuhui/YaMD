@@ -1243,8 +1243,19 @@ static const yamd_box *caret_find_run_walk(const yamd_box *box, double ox, doubl
     ax = ox + box->x;
     ay = oy + box->y;
     if (box->type == YAMD_BOX_RUN) {
-        if (box->src_end > box->src_start && offset >= box->src_start &&
-            (half_open ? offset < box->src_end : offset <= box->src_end)) {
+        if (box->src_end > box->src_start) {
+            if (offset >= box->src_start &&
+                (half_open ? offset < box->src_end : offset <= box->src_end)) {
+                *out_x = ax;
+                *out_y = ay;
+                *out_h = box->h;
+                return box;
+            }
+        } else if (box->src_start == offset && (!box->text || box->text[0] == '\0')) {
+            /* An empty source line (a code block's blank line, an empty
+             * paragraph) lays out a zero-width run of its own. It has no bytes
+             * to bracket, but it is where the caret on that line belongs - the
+             * runs around it would put the caret back on the previous line. */
             *out_x = ax;
             *out_y = ay;
             *out_h = box->h;
@@ -1334,7 +1345,24 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
 
     if (!view || !view->lazy || !view->md) return -1;
     index = yamd_doc_view_block_at(view, offset);
-    if (index < 0) return -1;
+    if (index < 0) {
+        /* An empty document has no block box to measure against, but the
+         * caret still belongs at the start of its first line: a new file has
+         * to show a blinking caret before the first character is typed. */
+        yamd_font_metrics vertical;
+        double fs, lh, content_h, leading;
+        if (yamd_md_block_count(view->md) != 0) return -1;
+        fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
+        lh = view->layout.line_height > 0.0 ? view->layout.line_height : 1.6;
+        vertical = yamd_font_vertical(view->fonts, fs);
+        content_h = vertical.ascent + vertical.descent;
+        leading = lh * fs - content_h;
+        if (leading < 0.0) leading = 0.0;
+        if (x) *x = DOC_VIEW_PADDING;
+        if (y) *y = leading * 0.5;
+        if (h) *h = content_h;
+        return 0;
+    }
     box = yamd_lazy_block_box(view->lazy, index);
     /* No box: the block is a number, not a measurement, and where its text sits
      * inside it is not known yet. The caller scrolls it into view first. */
@@ -1344,7 +1372,22 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
         caret_nearest_run(box, 0.0, 0.0, offset, &best, &distance, &rx, &ry, &rh);
         run = best;
     }
-    if (!run) return 1;
+    if (!run) {
+        /* An empty block (no runs at all): its first line is still where the
+         * caret goes, with the same leading the layout would give a run. */
+        yamd_font_metrics vertical;
+        double fs, lh, content_h, leading;
+        fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
+        lh = view->layout.line_height > 0.0 ? view->layout.line_height : 1.6;
+        vertical = yamd_font_vertical(view->fonts, fs);
+        content_h = vertical.ascent + vertical.descent;
+        leading = lh * fs - content_h;
+        if (leading < 0.0) leading = 0.0;
+        if (x) *x = DOC_VIEW_PADDING;
+        if (y) *y = yamd_lazy_block_top(view->lazy, index) + leading * 0.5;
+        if (h) *h = content_h;
+        return 0;
+    }
 
     len = run->text ? strlen(run->text) : 0;
     prefix = offset > run->src_start ? offset - run->src_start : 0;

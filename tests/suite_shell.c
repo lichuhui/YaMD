@@ -2751,6 +2751,41 @@ static void case_new_file_focus(void) {
     frame_once(&app, ui);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "mouse");
 
+    /* Rendered view: a brand-new empty document has no block box to measure
+     * against, yet the caret still has to exist on its first line and be drawn -
+     * "focus is on the canvas" is not what the reader sees. */
+    app.shell.render = 1;
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_NEW), 1);
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_app_active_tab(&app), 3);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+    YAMD_CHECK(cui_component_has_input(ctx, (cui_id)app.shell.canvas_id));
+    {
+        double cx = 0.0, cy = 0.0, ch = 0.0;
+        double scroll_;
+        unsigned char *fb;
+        int px, py;
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK_NEAR(cx, 24.0, 0.01);
+        YAMD_CHECK(ch > 0.0);
+        YAMD_CHECK_INT(app.shell.caret_blink_on, 1);
+        fb = (unsigned char *)calloc(900u * 650u * 4u, 1);
+        YAMD_CHECK(fb != NULL);
+        if (fb) {
+            yamd_ui_render(ui, fb, 900, 650);
+            scroll_ = yamd_doc_view_scroll_y(&app.shell.view);
+            px = (int)((double)app.shell.canvas_x + cx);
+            py = (int)((double)app.shell.canvas_y + cy - scroll_ + ch * 0.5);
+            YAMD_CHECK(about_pixel(fb, 900, px + 1, py) != about_pixel(fb, 900, px + 5, py));
+            free(fb);
+        }
+    }
+    cui_input_text(ctx, "typed");
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "typed");
+
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
 }
