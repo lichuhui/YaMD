@@ -503,7 +503,10 @@ typedef struct yamd_shell {
     /* Last known geometry of the block showing the controls: reused for the
      * frame after an edit invalidates the view's height index, so the controls
      * (and the focused language field) do not blink out for one frame. */
-    double code_block_left, code_block_top, code_block_height;
+    double code_block_left, code_block_top, code_block_height, code_block_width;
+    /* Time of the last Copy click, so the header's copy glyph can turn into a
+     * check mark briefly (CUI's copy button feedback). */
+    double code_copy_at;
     /* Language completion shown under the focused language field (FR-CODE-001):
      * prefix matches from the known language names, clicked to apply. */
     int code_suggest_shown;

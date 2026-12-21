@@ -4641,7 +4641,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     double old_sw = shell->code_suggest_w, old_sh = shell->code_suggest_h;
     double al = 0.0, at = 0.0, ah = 0.0;
     double hl = 0.0, ht = 0.0, hh = 0.0;
-    double gl, gt, gh, bx, by, cw, ch = 36.0;
+    double gl, gt, gh, gw = 0.0, bx, by, cw, ch = 32.0;
     int editing, empty, show_input, flags = 0;
     size_t lang_len;
 
@@ -4654,6 +4654,12 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     shell->code_suggest_x = shell->code_suggest_y = 0.0;
     shell->code_suggest_w = shell->code_suggest_h = 0.0;
     shell->code_ctrl_shown = 0;
+    /* This frame's paint has already run with last frame's value; clearing here
+     * makes the next paint show the static header again unless we claim it
+     * below. The header chrome lives in the code block card itself now, so the
+     * controls overlay sits inside the card's 40pt header strip rather than
+     * floating above the block. */
+    shell->view.code_chrome_block = -1;
     if (old_suggest && (double)mp.x >= old_sx && (double)mp.x <= old_sx + old_sw &&
         (double)mp.y >= old_sy && (double)mp.y <= old_sy + old_sh)
         keep_suggest = 1;
@@ -4664,7 +4670,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
 
     if (yamd_doc_view_block_at(&shell->view, frame->doc->caret) >= 0) {
         int bi = yamd_doc_view_block_at(&shell->view, frame->doc->caret);
-        if (yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, NULL, &ah)) {
+        if (yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, &gw, &ah)) {
             active = bi;
         } else if (old_shown && old_block == bi) {
             /* The edit that just landed dropped the height index and the next
@@ -4677,6 +4683,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
                 al = shell->code_block_left;
                 at = shell->code_block_top;
                 ah = shell->code_block_height;
+                gw = shell->code_block_width;
             }
         }
     }
@@ -4684,7 +4691,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
      * the controls extend past the block's right edge. */
     if (old_shown && old_block >= 0 && (double)mp.x >= old_x && (double)mp.x <= old_x + old_w &&
         (double)mp.y >= old_y && (double)mp.y <= old_y + old_h) {
-        if (yamd_doc_view_code_block_box(&shell->view, old_block, &hl, &ht, NULL, &hh))
+        if (yamd_doc_view_code_block_box(&shell->view, old_block, &hl, &ht, &gw, &hh))
             hover = old_block;
     } else {
         double lx = (double)mp.x - (double)shell->canvas_x;
@@ -4693,7 +4700,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
             ly <= (double)shell->canvas_h) {
             int hb = -1;
             double doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
-            if (yamd_doc_view_code_block_at(&shell->view, lx, doc_y, &hb, &hl, &ht, NULL, &hh))
+            if (yamd_doc_view_code_block_at(&shell->view, lx, doc_y, &hb, &hl, &ht, &gw, &hh))
                 hover = hb;
         }
     }
@@ -4709,6 +4716,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         gt = ht;
         gh = hh;
     }
+    if (!(gw > 0.0)) gw = (double)shell->canvas_w - 2.0 * 24.0;
     node = yamd_md_block_at(shell->view.md, target, &bs, &be);
     if (!node || node->type != YAMD_MD_CODE_BLOCK || !node->fenced) return;
     (void)be;
@@ -4721,22 +4729,27 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     lit = node->literal ? node->literal : "";
     lit_len = node->literal_len;
 
-    cw = 238.0;
-    bx = (double)shell->canvas_x + gl;
-    by = (double)shell->canvas_y + gt - yamd_doc_view_scroll_y(&shell->view) - ch - 2.0;
-    /* Float above the block; at the top of the viewport it sits just below,
-     * so the controls never cover the code (or a right click on it). */
-    if (by < (double)shell->canvas_y + 2.0) {
-        double bottom = (double)shell->canvas_y + gt - yamd_doc_view_scroll_y(&shell->view) + gh +
-                        2.0;
-        by = bottom;
-        if (by + ch > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-            by = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - ch;
+    /* Code controls live in the card's header strip (inside the 40pt row the
+     * renderer draws). The renderer leaves the static language label and copy
+     * glyph out for this block next frame; the header's code glyph is replaced
+     * by the icon below (or the input's own leading icon), so only one layer of
+     * header content is ever visible. */
+    {
+        double header_y = (double)shell->canvas_y + gt - yamd_doc_view_scroll_y(&shell->view);
+        double canvas_bottom = (double)shell->canvas_y + (double)shell->canvas_h;
+        double canvas_right = (double)shell->canvas_x + (double)shell->canvas_w;
+        if (header_y + YAMD_CODE_HEADER_HEIGHT <= (double)shell->canvas_y + 2.0 ||
+            header_y >= canvas_bottom - 3.0)
+            return;
+        ch = YAMD_CODE_HEADER_HEIGHT - 8.0;
+        cw = gw - 16.0;
+        bx = (double)shell->canvas_x + gl + 8.0;
+        by = header_y + 4.0;
+        if (bx + cw > canvas_right - 6.0) cw = canvas_right - 6.0 - bx;
+        if (cw < 96.0) cw = 96.0;
         if (by < (double)shell->canvas_y + 2.0) by = (double)shell->canvas_y + 2.0;
+        if (by + ch > canvas_bottom - 2.0) by = canvas_bottom - 2.0 - ch;
     }
-    if (bx + cw > (double)shell->canvas_x + (double)shell->canvas_w - 4.0)
-        bx = (double)shell->canvas_x + (double)shell->canvas_w - 4.0 - cw;
-    if (bx < (double)shell->canvas_x + 2.0) bx = (double)shell->canvas_x + 2.0;
 
     memset(&oo, 0, sizeof oo);
     cui_overlay_begin(ctx, "code-controls", (float)bx, (float)by, (float)cw, (float)ch, &oo);
@@ -4745,12 +4758,8 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     box.id = "code-controls-box";
     box.dir = CUI_ROW;
     box.gap = 6.0f;
-    box.pad = 3.0f;
-    box.bg = CUI_COLOR_SURFACE;
-    box.border = 1.0f;
-    box.border_color = CUI_COLOR_BORDER_STRONG;
-    box.radius = 10.0f;
-    box.elevation = CUI_ELEVATION_RAISED;
+    box.pad = 0.0f;
+    box.bg = (cui_color){0, 0, 0, 0};
     box.width = CUI_FILL;
     box.height = CUI_FILL;
     box.align = CUI_ALIGN_CENTER;
@@ -4770,7 +4779,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         io.icon = CUI_ICON_CODE;
         io.placeholder = YAMD_T("Language");
         io.size = CUI_SIZE_SM;
-        io.width = CUI_GROW(1);
+        io.width = CUI_PX(cw - 48.0 < 240.0 ? cw - 48.0 : 240.0);
         io.disabled = ro != 0;
         flags = cui_input_ex(ctx, "code-language-input", shell->code_ui_lang,
                              sizeof shell->code_ui_lang, &io);
@@ -4780,12 +4789,14 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
             snprintf(shell->code_lang_pending_value, sizeof shell->code_lang_pending_value,
                      "%s", shell->code_ui_lang);
         }
+        cui_spacer(ctx);
     } else {
         char label[160], shown[128];
         cui_button_opts cb;
         lang_len = node->info_len < sizeof shown - 1 ? node->info_len : sizeof shown - 1;
         memcpy(shown, src_lang, lang_len);
         shown[lang_len] = '\0';
+        cui_icon(ctx, CUI_ICON_CODE, 14.0f, CUI_COLOR_TEXT_MUTED);
         snprintf(label, sizeof label, "%s###code-language-label", shown[0] ? shown : "text");
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
@@ -4796,13 +4807,16 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
             shell->code_focus_offset = bs;
             shell->code_lang_focus_pending = 1;
         }
+        cui_spacer(ctx);
     }
     {
         cui_button_opts cb;
+        int copied = shell->code_copy_at > 0.0 && cui_time(ctx) - shell->code_copy_at < 1.2;
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
+        cb.variant = CUI_BUTTON_GHOST;
         cb.tooltip = YAMD_T("Copy code");
-        if (cui_button_ex(ctx, YAMD_T("Copy"), &cb)) {
+        if (cui_icon_button_id_ex(ctx, "Copy", copied ? CUI_ICON_CHECK : CUI_ICON_COPY, &cb)) {
             char *copy = (char *)malloc(lit_len + 1);
             if (copy) {
                 memcpy(copy, lit, lit_len);
@@ -4810,12 +4824,14 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
                 yamd_ui_clipboard_set(ui, copy);
                 free(copy);
                 shell->code_copy_pending = 1;
+                shell->code_copy_at = cui_time(ctx);
             }
         }
     }
     cui_box_end(ctx);
     cui_pop_id(ctx);
     cui_overlay_end(ctx);
+    shell->view.code_chrome_block = target;
 
     {
         char sug[8][64];
@@ -4825,18 +4841,20 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         if (show_input && !ro && !shell->code_suggest_suppress && (kb || keep_suggest))
             sn = code_suggestions_for(shell->code_ui_lang, sug, 8);
         if (sn > 0) {
-            double sx = bx, sy, sw = cw, sh, rh = 26.0, gap = 1.0, pad = 3.0;
+            double sx, sy, sw, sh, rh = 26.0, gap = 1.0, pad = 3.0;
             double block_top = (double)shell->canvas_y + gt -
                                yamd_doc_view_scroll_y(&shell->view);
             int si;
+            sw = cw < 238.0 ? cw : 238.0;
+            sx = bx;
             sh = (double)sn * (rh + gap) + pad * 2.0 - gap;
-            /* Open away from the code: with the bar above the block the list
-             * goes upward, with the bar below it the list goes downward. */
-            if (by + ch <= block_top + 0.5) sy = by - 2.0 - sh;
-            else sy = by + ch + 2.0;
-            if (sy + sh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
-                sy = by - 2.0 - sh;
-            if (sy < (double)shell->canvas_y + 2.0) sy = by + ch + 2.0;
+            /* Prefer opening above the whole card so the list never hides the
+             * code; only when there is no room above the header does it drop
+             * below the field. */
+            if (block_top - 2.0 - sh >= (double)shell->canvas_y + 2.0)
+                sy = block_top - 2.0 - sh;
+            else
+                sy = by + ch + 2.0;
             if (sy + sh > (double)shell->canvas_y + (double)shell->canvas_h - 2.0)
                 sy = (double)shell->canvas_y + (double)shell->canvas_h - 2.0 - sh;
             if (sy < (double)shell->canvas_y + 2.0) sy = (double)shell->canvas_y + 2.0;
@@ -4903,6 +4921,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     shell->code_block_left = gl;
     shell->code_block_top = gt;
     shell->code_block_height = gh;
+    shell->code_block_width = gw;
 }
 
 /* Caret blink (docs/03 §3.3): a half-second on/off cycle driven by CUI's frame

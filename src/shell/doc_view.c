@@ -678,6 +678,7 @@ void yamd_doc_view_init(yamd_doc_view *view) {
     view->images = yamd_image_cache_new();
     yamd_theme_init(&view->theme, YAMD_THEME_LIGHT);
     view->image = YAMD_UI_IMAGE_NONE;
+    view->code_chrome_block = -1;
 }
 
 void yamd_doc_view_free(yamd_doc_view *view) {
@@ -2009,6 +2010,16 @@ static int doc_view_image_find(const yamd_doc_view *view, int by_point, double x
     return 1;
 }
 
+static double doc_view_code_card_width(const yamd_doc_view *view, const yamd_box *box) {
+    /* The code card spans the column even when the longest line is short (the
+     * renderer stretches it the same way); an overlong line widens the card to
+     * its own padded width so the right rim stays visible after a horizontal
+     * scroll. */
+    double w = box->w;
+    if (view && view->content_width > w) w = view->content_width;
+    return w;
+}
+
 int yamd_doc_view_code_block_box(const yamd_doc_view *view, int index, double *left,
                                  double *top, double *width, double *height) {
     const yamd_box *box;
@@ -2018,7 +2029,7 @@ int yamd_doc_view_code_block_box(const yamd_doc_view *view, int index, double *l
     if (!box || box->role != YAMD_BOX_ROLE_CODE) return 0;
     if (left) *left = DOC_VIEW_PADDING + box->x;
     if (top) *top = yamd_lazy_block_top(view->lazy, index);
-    if (width) *width = box->w;
+    if (width) *width = doc_view_code_card_width(view, box);
     if (height) *height = box->h;
     return 1;
 }
@@ -2041,11 +2052,11 @@ int yamd_doc_view_code_block_at(const yamd_doc_view *view, double x, double doc_
         box = yamd_lazy_block_box(view->lazy, i);
         if (!box || box->role != YAMD_BOX_ROLE_CODE) continue;
         x0 = DOC_VIEW_PADDING + box->x;
-        if (x < x0 || x > x0 + box->w) continue;
+        if (x < x0 || x > x0 + doc_view_code_card_width(view, box)) continue;
         if (index) *index = i;
         if (left) *left = x0;
         if (top) *top = top_doc;
-        if (width) *width = box->w;
+        if (width) *width = doc_view_code_card_width(view, box);
         if (height) *height = box->h;
         return 1;
     }
@@ -2461,6 +2472,7 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
         /* The block's top is in document space and `origin_y` is the scroll
          * offset: render subtracts one from the other, which is the same
          * arithmetic the visibility test uses. */
+        ropts.hide_code_header = (i == view->code_chrome_block);
         if (yamd_render_block(&view->theme, box, DOC_VIEW_PADDING, yamd_lazy_block_top(view->lazy, i),
                               view->fonts, &ropts, &view->canvas) != 0) {
             return -1;

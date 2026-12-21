@@ -2168,11 +2168,13 @@ static void case_code_language_completion(void) {
     yamd_test_temp_cleanup(tmp);
 }
 
-/* TC-CODE-012: code block presentation options (FR-CODE-003/004): line
- * numbers can be turned off (no gutter label, code starts at the inset) and
- * long lines can wrap at the column edge into continuation rows that share the
- * source line's syntax spans; wrapping and numbers off compose. The window
- * loads both switches from config.jsonc and applies them to the reading view. */
+/* TC-CODE-012: code block presentation options (FR-CODE-003/004): the block
+ * is a rounded card with a 40pt header and 14pt body padding (CUI code-block
+ * look), line numbers can be turned off (no gutter label, code starts at the
+ * 16pt left pad) and long lines can wrap inside the padded column into
+ * continuation rows that share the source line's syntax spans; wrapping and
+ * numbers off compose. The window loads both switches from config.jsonc and
+ * applies them to the reading view. */
 static void case_code_layout_options(void) {
     char dir[512], cfg[600], view_md[300];
     const char *long_code =
@@ -2186,7 +2188,7 @@ static void case_code_layout_options(void) {
     yamd_ui *ui;
     const yamd_box *vblock;
 
-    /* Numbers off: two rows, no label, code text starts at the 8 pt inset. */
+    /* Numbers off: two rows, no label, code text starts at the 16 pt pad. */
     column = code_layout_opts("```\naa\ncccc\n```\n", 0, 0, 0, 400.0);
     YAMD_CHECK(column != NULL);
     if (column) {
@@ -2194,8 +2196,8 @@ static void case_code_layout_options(void) {
         YAMD_CHECK(block != NULL);
         if (block) {
             YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 2);
-            YAMD_CHECK_NEAR(block->h, 51.2, 0.001);
-            YAMD_CHECK_NEAR(block->w, 8.0 + 38.4, 0.001);
+            YAMD_CHECK_NEAR(block->h, 40.0 + 14.0 + 2 * 25.6 + 14.0, 0.001);
+            YAMD_CHECK_NEAR(block->w, 16.0 + 4 * 9.6 + 16.0, 0.001);
             first = code_nth(block, 0);
             second = code_nth(block, 1);
             YAMD_CHECK(code_row_label(first) == NULL);
@@ -2203,32 +2205,33 @@ static void case_code_layout_options(void) {
             run = code_row_source(first);
             YAMD_CHECK(run != NULL);
             if (run) {
-                YAMD_CHECK_NEAR(run->x, 8.0, 0.001);
+                YAMD_CHECK_NEAR(run->x, 16.0, 0.001);
                 YAMD_CHECK_NEAR(run->w, 19.2, 0.001);
             }
-            YAMD_CHECK_NEAR(first->w, 8.0 + 19.2, 0.001);
+            YAMD_CHECK_NEAR(first->w, 16.0 + 19.2, 0.001);
         }
         yamd_box_free(column);
     }
 
-    /* Wrap on, numbers on, width 100: 40 chars wrap at 6 per row (62.4 pt of
-     * room), giving 7 rows; only the first carries the number. */
-    column = code_layout_opts(long_code, 0, 1, 1, 100.0);
+    /* Wrap on, numbers on, width 125: 2-digit gutter + gap -> code starts at
+     * 47.2, room is 61.8 pt, 40 chars wrap at 6 per row giving 7 rows; only
+     * the first carries the number. */
+    column = code_layout_opts(long_code, 0, 1, 1, 125.0);
     YAMD_CHECK(column != NULL);
     if (column) {
         block = code_nth(column, 0);
         YAMD_CHECK(block != NULL);
         if (block) {
             YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 7);
-            YAMD_CHECK_NEAR(block->h, 7 * 25.6, 0.001);
-            YAMD_CHECK_NEAR(block->w, 29.6 + 6 * 9.6, 0.001);
-            YAMD_CHECK(block->w <= 100.0);
+            YAMD_CHECK_NEAR(block->h, 40.0 + 14.0 + 7 * 25.6 + 14.0, 0.001);
+            YAMD_CHECK_NEAR(block->w, 47.2 + 6 * 9.6 + 16.0, 0.001);
+            YAMD_CHECK(block->w <= 125.0);
             first = code_nth(block, 0);
             YAMD_CHECK(code_row_label(first) != NULL);
             run = code_row_source(first);
             YAMD_CHECK(run != NULL);
             if (run) {
-                YAMD_CHECK_NEAR(run->x, 29.6, 0.001);
+                YAMD_CHECK_NEAR(run->x, 47.2, 0.001);
                 YAMD_CHECK_NEAR(run->w, 57.6, 0.001);
                 YAMD_CHECK_INT((int)(run->src_end - run->src_start), 6);
             }
@@ -2237,7 +2240,7 @@ static void case_code_layout_options(void) {
             second = code_row_source(line);
             YAMD_CHECK(second != NULL);
             if (second && run) {
-                YAMD_CHECK_NEAR(second->x, 29.6, 0.001);
+                YAMD_CHECK_NEAR(second->x, 47.2, 0.001);
                 YAMD_CHECK_NEAR(second->w, 57.6, 0.001);
                 YAMD_CHECK_INT((int)(second->src_start - run->src_start), 6);
             }
@@ -2252,29 +2255,29 @@ static void case_code_layout_options(void) {
         yamd_box_free(column);
     }
 
-    /* Wrap with numbers off: room is 84 pt, 8 chars per row, 5 rows. */
-    column = code_layout_opts(long_code, 0, 0, 1, 100.0);
+    /* Wrap with numbers off: width 113 leaves 81 pt, 8 chars per row, 5 rows. */
+    column = code_layout_opts(long_code, 0, 0, 1, 113.0);
     YAMD_CHECK(column != NULL);
     if (column) {
         block = code_nth(column, 0);
         YAMD_CHECK(block != NULL);
         if (block) {
             YAMD_CHECK_INT((long long)code_count_type(block, YAMD_BOX_LINE), 5);
-            YAMD_CHECK_NEAR(block->h, 5 * 25.6, 0.001);
-            YAMD_CHECK_NEAR(block->w, 8.0 + 8 * 9.6, 0.001);
+            YAMD_CHECK_NEAR(block->h, 40.0 + 14.0 + 5 * 25.6 + 14.0, 0.001);
+            YAMD_CHECK_NEAR(block->w, 16.0 + 8 * 9.6 + 16.0, 0.001);
             first = code_nth(block, 0);
             YAMD_CHECK(code_row_label(first) == NULL);
             run = code_row_source(first);
             YAMD_CHECK(run != NULL);
-            if (run) YAMD_CHECK_NEAR(run->x, 8.0, 0.001);
+            if (run) YAMD_CHECK_NEAR(run->x, 16.0, 0.001);
         }
         yamd_box_free(column);
     }
 
-    /* Highlighted spans are sliced across the wrapped rows: "def f():" at 70
+    /* Highlighted spans are sliced across the wrapped rows: "def f():" at 95
      * points wraps 3 characters per row; the keyword `def` stays a keyword run
      * and the source ranges of the rows stay contiguous. */
-    column = code_layout_opts(py_code, 1, 1, 1, 70.0);
+    column = code_layout_opts(py_code, 1, 1, 1, 95.0);
     YAMD_CHECK(column != NULL);
     if (column) {
         block = code_nth(column, 0);
@@ -3255,10 +3258,11 @@ static void case_code_fstring_type(void) {
 
 
 /* TC-CODE-016: the language field and its completion list stay legible and
- * out of the code's way. With the controls above the block and room above
- * them, the completion list opens upward instead of covering the code, and
- * each completion is a left-aligned row (its label starts at the left edge,
- * not centred across the 238pt overlay). */
+ * out of the code's way. The controls sit inside the card's header strip; with
+ * room above the card, the completion list opens upward instead of covering
+ * the code, and each completion is a left-aligned row (its label starts at the
+ * left edge, not centred across the overlay). */
+
 static void case_code_input_presentation(void) {
     char md[512], tmp[512];
     size_t used = 0, body;

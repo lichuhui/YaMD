@@ -36,7 +36,19 @@ struct yamd_syntax_session;
 
 struct yamd_font_chain;
 
-typedef struct yamd_layout_options {
+typedef /* Code block card chrome (core/layout.c, core/render.c and the shell's code
+ * controls all share these numbers). A fenced block is drawn as a rounded card
+ * with a 40pt header row (code icon, language, copy button), like CUI's
+ * code-block component; the code lines sit below it inside the padding. */
+#define YAMD_CODE_HEADER_HEIGHT 40.0
+#define YAMD_CODE_PAD_X 16.0
+#define YAMD_CODE_PAD_Y 14.0
+#define YAMD_CODE_GAP 12.0
+#define YAMD_CODE_RADIUS 8.0
+/* Glyph box the header language label is drawn at (interface size, not code). */
+#define YAMD_CODE_HEADER_FONT 13.0
+
+struct yamd_layout_options {
     double width;       /* content width in points */
     double font_size;   /* base font size in points */
     double line_height; /* line box height as a multiple of font_size */

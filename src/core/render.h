@@ -71,6 +71,10 @@ typedef struct yamd_render_options {
      * before its ink - behind the text, because the token is opaque. */
     size_t sel_start;
     size_t sel_end;
+    /* The shell is drawing its own interactive language field and copy button
+     * over the code block's header this frame, so the renderer leaves the
+     * static label and copy glyph out and the two do not print on each other. */
+    int hide_code_header;
 } yamd_render_options;
 
 /* scale 1, no clipping, text on, no images. */

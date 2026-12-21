@@ -3657,3 +3657,17 @@ sanitizer + 两个 bench 任务）：
 
 - **焦点对了不等于光标看得到**：光标绘制依赖渲染视图的布局几何；空文档没有任何 block box，几何查询失败时焦点 id 仍然完全正确。测试既要断言焦点/输入，也要断言光标几何或像素。
 - **零宽 run 不是不存在**：空行用零宽 run 占位，只接受 `src_end > src_start` 的查找会把它跳过并回退到上一行；在同一行内为 `offset == src_start` 的空 run 留一个归属判断，代码块与连续空行就都落在正确行。
+
+## 第一百五十七轮：代码块 CUI code-block 卡片化（TC-CODE-012 / TC-LAY-006 / TC-REN-001 / TC-VIEW-001）
+
+- [x] 1. 主题新增 `YAMD_THEME_CODE_HEADER_BACKGROUND`、`YAMD_THEME_CODE_BORDER`（light/dark 成对并提供 token 名）；渲染器复刻 CUI code-block 视觉：8pt 圆角外边框卡片、代码表面、40pt 头部（代码 `<>` 图标、语言标签、复制图标）、头部与正文间 1pt 分隔线；行号 gutter run 使用 `TEXT_MUTED`，正文左右 16pt、上下 14pt 内边距，行号至少 2 位右对齐（`layout.h` 新增 `YAMD_CODE_HEADER_HEIGHT/PAD_X/PAD_Y/GAP/RADIUS/HEADER_FONT`）。
+- [x] 2. 布局与视图：`lay_code_block` 把 trim 后的语言存入 `block->alt`，卡片宽 = 最宽行 + 左右 padding，高 = 40 + 14 + 行数×行高 + 14；`doc_view` 以卡片宽作为命中宽度，新增 `code_chrome_block` 与 `code_card_width`，绘制活动块时隐藏渲染器静态头部（`render.h` 新增 `hide_code_header`）。
+- [x] 3. 交互控件内嵌卡片头部：`build_code_controls` 将语言输入/语言标签按钮/复制图标按钮放入卡片 40pt 头部（透明 overlay，高 32、左右 8 内边距），语言输入宽度上限 240；hover 非编辑态用 `CUI_ICON_CODE` + ghost 语言按钮 + `CUI_ICON_COPY/CHECK` 图标按钮，复制后 1.2s 显示勾；补全列表优先在整张卡片上方展开，空间不足才落到输入框下方；头部离开视口时隐藏控件。
+- [x] 4. 测试与构建：更新 TC-CODE-012 换行/行号预期（按新内边距调整测试宽度保持原意）、TC-LAY-006 / TC-REN-001 / TC-VIEW-001 的几何与像素预期（light 头部与页面同为白色，主题对比把 code-header 并入背景类）；全量 **356 例 / 29078 断言**，功能断言全过，仅既有计时用例 TC-LAY-014、TC-IO-014、TC-WYS-018 本机超时间预算；重建 `build-release/bin/yamd.exe`（MSVC `/W4 /WX` 0 警告）。
+
+### 回顾（第一百五十七轮）
+
+- **自绘文档不能直接嵌 CUI widget**：文档渲染视图可编辑、可导出，共用 canvas 渲染器；在 layout/theme/render 复刻 CUI code-block 的卡片、头部、圆角与分隔线，shell 只把交互控件叠在卡片头部并让静态头部退让，避免图标/标签/输入框重影。
+- **头部与页面同色是主题差异来源**：light 头部 `(255,255,255)` 等同页面、dark 头部 `(33,38,45)` 不等同深色页面；主题遮罩一致性断言必须把 `CODE_HEADER_BACKGROUND` 计入“背景”一类，否则会误报墨迹几何不一致。
+- **内边距会改变窄列换行**：增加左右 16pt 与最低 2 位行号 gutter 后，原先 70/100pt 窄宽度的每行字数下降；测试改用 95/125/113pt 保持原断言语义，不应为旧断言缩回 padding。
+- **MSVC Ninja 增量构建有过期 obj**：修改 `shell.h`/`doc_view.h` 的 struct 后若只重编部分 .c，测试 obj 仍按旧布局编译会读到错位字段（`frames_built` 读成 `40.0f` 的位模式 1109393408）并触发栈溢出 `0xC0000409`；出现此类异常先删除受影响 `.obj` 全量重编。

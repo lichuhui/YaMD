@@ -1274,3 +1274,9 @@ ight]`。
 
 - **焦点对了不等于光标看得到**：渲染视图画光标依赖 `yamd_doc_view_caret` 的布局几何；空文档块数为 0，没有 block box 可用，几何查询返回失败导致光标不画，而焦点 id 仍然正确。空文档给首行 `(DOC_VIEW_PADDING, leading/2)` 的兜底位置，空块也给按块顶 + 同样偏移的兜底。回归测试要同时断言焦点、`cui_component_has_input`、光标几何和像素墨迹。
 - **零宽 run 也有归属**：代码块空行/空段落会布局出 `src_start == src_end` 的空文本 run，光标查找如果只看 `src_end > src_start` 就会回退到上一行；为 `offset == src_start` 的零宽空 run 在首轮匹配中返回自身，回车换行后的空行光标才会留在新行。
+
+## 第一百五十七轮：代码块 CUI code-block 卡片化
+
+- **自绘文档不能直接嵌 CUI widget**：渲染视图可编辑且与导出共用 canvas，直接在 layout/theme/render 复刻 CUI code-block 的圆角卡片、40pt 头部、分隔线与内边距；shell 的交互控件叠在同一头部区域内时，用 `render_options.hide_code_header` 让渲染器静态图标/标签/复制图标整体退让，不要两层同时画。
+- **主题遮罩对比要容忍“头部=页面色”**：light 头部白色与页面相同、dark 头部与深色页面不同，跨主题“墨迹在相同像素”断言把 `CODE_HEADER_BACKGROUND` 同时视作背景，才不会被合法的同色设计误伤。
+- **改 header 后强制重建**：本仓库 MSVC Ninja 增量构建曾未重编依赖 `shell.h` 的测试 obj，旧 `struct yamd_shell` 布局导致 `frames_built` 读到 float 位模式并栈溢出；遇到数值离谱或 0xC0000409，先清理相关 `.obj` 全量重编再排查代码。

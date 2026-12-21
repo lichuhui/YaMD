@@ -46,6 +46,8 @@ typedef enum yamd_theme_token {
     /* Surfaces first, then ink, then the lines that separate blocks. */
     YAMD_THEME_BACKGROUND = 0,
     YAMD_THEME_CODE_BACKGROUND,
+    YAMD_THEME_CODE_HEADER_BACKGROUND,
+    YAMD_THEME_CODE_BORDER,
     YAMD_THEME_INLINE_CODE_BACKGROUND,
     YAMD_THEME_HIGHLIGHT_BACKGROUND,
     YAMD_THEME_TABLE_HEAD_BACKGROUND,

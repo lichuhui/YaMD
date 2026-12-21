@@ -1,6 +1,7 @@
 #include "core/render.h"
 
 #include "core/font.h"
+#include "core/layout.h"
 #include "core/font_chain.h"
 #include "core/glyph_cache.h"
 #include "core/grapheme.h"
@@ -47,11 +48,123 @@ static int ren_visible(const render_ctx *ctx, double top, double height) {
     return top + height > origin && top < origin + ctx->options->viewport;
 }
 
+static void ren_text_at(render_ctx *ctx, const char *text, double x, double baseline, double size,
+                        yamd_rgba ink);
+
 static void ren_fill(const render_ctx *ctx, double x, double y, double w, double h,
                      yamd_rgba color) {
     if (color.a == 0) return;
     yamd_canvas_fill(ctx->canvas, x * ctx->scale, (y - ctx->origin_y) * ctx->scale,
                      w * ctx->scale, h * ctx->scale, color);
+}
+
+/* Rounded rectangle with a separate radius per corner, filled row by row in
+ * device pixels. The canvas only knows rectangles, so the curve is sampled as
+ * the horizontal inset of each pixel row from the corner's circle. A radius of
+ * 0 on a corner leaves it square (the code card's header only rounds its top). */
+static void ren_fill_round_rect(const render_ctx *ctx, double x, double y, double w, double h,
+                                double r_tl, double r_tr, double r_br, double r_bl,
+                                yamd_rgba color) {
+    int px0, py0, px1, py1, iy;
+    double rtl, rtr, rbr, rbl;
+    if (color.a == 0 || w <= 0.0 || h <= 0.0) return;
+    px0 = (int)floor(x * ctx->scale + 0.5);
+    py0 = (int)floor((y - ctx->origin_y) * ctx->scale + 0.5);
+    px1 = (int)floor((x + w) * ctx->scale + 0.5);
+    py1 = (int)floor((y + h - ctx->origin_y) * ctx->scale + 0.5);
+    if (px1 <= px0 || py1 <= py0) return;
+    rtl = r_tl * ctx->scale;
+    rtr = r_tr * ctx->scale;
+    rbr = r_br * ctx->scale;
+    rbl = r_bl * ctx->scale;
+    {
+        double hw = (double)(px1 - px0) * 0.5, hh = (double)(py1 - py0) * 0.5;
+        if (rtl > hh) rtl = hh;
+        if (rtr > hh) rtr = hh;
+        if (rbr > hh) rbr = hh;
+        if (rbl > hh) rbl = hh;
+        if (rtl > hw) { rtl = hw; rbl = rbl > hw ? hw : rbl; }
+        if (rtr > hw) { rtr = hw; rbr = rbr > hw ? hw : rbr; }
+        if (rbl > hw) rbl = hw;
+        if (rbr > hw) rbr = hw;
+    }
+    for (iy = py0; iy < py1; iy++) {
+        double ty = (double)iy - (double)py0 + 0.5;
+        double by = (double)(py1 - 1 - iy) + 0.5;
+        double left = 0.0, right = 0.0;
+        int ix0, ix1;
+        if (ty < rtl && rtl > 0.0) {
+            double d = rtl - ty;
+            double v = rtl - sqrt(rtl * rtl - d * d);
+            if (v > left) left = v;
+        }
+        if (by < rbl && rbl > 0.0) {
+            double d = rbl - by;
+            double v = rbl - sqrt(rbl * rbl - d * d);
+            if (v > left) left = v;
+        }
+        if (ty < rtr && rtr > 0.0) {
+            double d = rtr - ty;
+            double v = rtr - sqrt(rtr * rtr - d * d);
+            if (v > right) right = v;
+        }
+        if (by < rbr && rbr > 0.0) {
+            double d = rbr - by;
+            double v = rbr - sqrt(rbr * rbr - d * d);
+            if (v > right) right = v;
+        }
+        ix0 = px0 + (int)ceil(left);
+        ix1 = px1 - (int)ceil(right);
+        if (ix1 > ix0)
+            yamd_canvas_fill(ctx->canvas, (double)ix0, (double)iy, (double)(ix1 - ix0), 1.0,
+                             color);
+    }
+}
+
+/* A straight stroke in document points, for header icons. Strokes are built
+ * from small square stamps along the segment so a diagonal stays one weight at
+ * fractional scales, instead of turning into a stack of rectangles. */
+static void ren_stroke_line(const render_ctx *ctx, double x0, double y0, double x1, double y1,
+                            double thick, yamd_rgba color) {
+    double ax = x0 * ctx->scale, ay = (y0 - ctx->origin_y) * ctx->scale;
+    double bx = x1 * ctx->scale, by = (y1 - ctx->origin_y) * ctx->scale;
+    double dx = bx - ax, dy = by - ay;
+    double len = fabs(dx) > fabs(dy) ? fabs(dx) : fabs(dy);
+    double tpx = thick * ctx->scale;
+    int steps, i;
+    if (color.a == 0) return;
+    if (tpx < 1.0) tpx = 1.0;
+    steps = (int)ceil(len);
+    if (steps < 1) steps = 1;
+    for (i = 0; i <= steps; i++) {
+        double t = (double)i / (double)steps;
+        yamd_canvas_fill(ctx->canvas, ax + dx * t - tpx * 0.5, ay + dy * t - tpx * 0.5, tpx, tpx,
+                         color);
+    }
+}
+
+/* The `<>` code glyph of the CUI code block header: two chevrons, no slash. */
+static void ren_code_icon(const render_ctx *ctx, double cx, double cy, double size,
+                          yamd_rgba ink) {
+    double w = size * 0.30, h = size * 0.22;
+    ren_stroke_line(ctx, cx - w * 0.35, cy - h, cx - w * 1.25, cy, 1.25, ink);
+    ren_stroke_line(ctx, cx - w * 1.25, cy, cx - w * 0.35, cy + h, 1.25, ink);
+    ren_stroke_line(ctx, cx + w * 0.35, cy - h, cx + w * 1.25, cy, 1.25, ink);
+    ren_stroke_line(ctx, cx + w * 1.25, cy, cx + w * 0.35, cy + h, 1.25, ink);
+}
+
+/* Two offset sheets: the copy glyph on the card header's right edge. The front
+ * sheet's fill is the header colour so the back sheet's corner does not show
+ * through it. */
+static void ren_copy_icon(const render_ctx *ctx, double x, double y, double size,
+                          yamd_rgba ink, yamd_rgba bg) {
+    double sw = size * 0.58, sh = size * 0.70, t = 1.2;
+    ren_fill_round_rect(ctx, x + size * 0.34, y, sw, sh, 1.5, 1.5, 1.5, 1.5, ink);
+    ren_fill_round_rect(ctx, x + size * 0.34 + t, y + t, sw - 2 * t, sh - 2 * t, 0.8, 0.8, 0.8,
+                        0.8, bg);
+    ren_fill_round_rect(ctx, x, y + size * 0.26, sw, sh, 1.5, 1.5, 1.5, 1.5, ink);
+    ren_fill_round_rect(ctx, x + t, y + size * 0.26 + t, sw - 2 * t, sh - 2 * t, 0.8, 0.8, 0.8,
+                        0.8, bg);
 }
 
 /* One run of text: the pen walks the same per-character advance the layout
@@ -193,6 +306,10 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
     double baseline = ay + run->baseline;
     yamd_rgba ink = yamd_theme_foreground(ctx->theme, run, place);
     yamd_rgba sel = yamd_theme_color(ctx->theme, YAMD_THEME_SELECTION_BACKGROUND);
+    /* The line-number gutter is laid out as a run with no source range; it is
+     * chrome, not code, so it takes the muted ink instead of the code ink. */
+    if (place == YAMD_PLACE_CODE && run->src_start == run->src_end && text && text[0])
+        ink = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
 
     if (!text || size <= 0.0) return;
     len = strlen(text);
@@ -269,18 +386,76 @@ static void ren_checkbox(render_ctx *ctx, const yamd_box *box, double ax, double
     }
 }
 
+/* A fenced code block, drawn after CUI's code-block component: a rounded,
+ * bordered card on the code surface with a 40pt header row (code glyph, language
+ * label, copy glyph) separated by a hairline from the padded code body. The
+ * header's static label and copy glyph are omitted when the shell draws its
+ * interactive controls over the same strip (options->hide_code_header). */
+static void ren_code_block(render_ctx *ctx, const yamd_box *box, double ax, double ay,
+                           double w, yamd_theme_place place) {
+    yamd_rgba bg = yamd_theme_background(ctx->theme, box, place);
+    yamd_rgba border = yamd_theme_color(ctx->theme, YAMD_THEME_CODE_BORDER);
+    yamd_rgba header = yamd_theme_color(ctx->theme, YAMD_THEME_CODE_HEADER_BACKGROUND);
+    yamd_rgba muted = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
+    double h = box->h, r = YAMD_CODE_RADIUS;
+    double header_h = YAMD_CODE_HEADER_HEIGHT;
+    double inner_r, hh, top, cy;
+
+    if (h < 4.0 || w < 4.0) return;
+    /* The card's border is one point; the interior is the same shape inset by
+     * one point, so the rounded rim reads at every scale. */
+    ren_fill_round_rect(ctx, ax, ay, w, h, r, r, r, r, border);
+    inner_r = r > 1.0 ? r - 1.0 : 0.0;
+    if (h > 2.0)
+        ren_fill_round_rect(ctx, ax + 1.0, ay + 1.0, w - 2.0, h - 2.0, inner_r, inner_r, inner_r,
+                            inner_r, bg);
+    if (h <= 2.0) return;
+
+    /* Header strip: inner top corners follow the card, its bottom edge is the
+     * divider at exactly the layout's header height. */
+    top = ay + 1.0;
+    hh = header_h - 1.0;
+    if (hh > h - 2.0) hh = h - 2.0;
+    if (hh > 0.0) {
+        ren_fill_round_rect(ctx, ax + 1.0, top, w - 2.0, hh, inner_r, inner_r, 0.0, 0.0, header);
+        cy = top + hh * 0.5;
+    } else {
+        cy = top;
+    }
+    if (header_h <= h - 1.0) ren_fill(ctx, ax + 1.0, ay + header_h, w - 2.0, 1.0, border);
+
+    /* Leading code glyph + language label (CUI's header composition). When the
+     * shell overlays its own interactive controls on this strip, it brings its
+     * own icon and buttons, so the whole static set steps aside. */
+    if (!ctx->options->hide_code_header) {
+        const char *label = box->alt && box->alt[0] ? box->alt : "text";
+        double fsize = YAMD_CODE_HEADER_FONT;
+        double asc = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, fsize) : fsize * 0.8;
+        double desc = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, fsize) : fsize * 0.2;
+        double baseline = cy - (asc + desc) * 0.5 + asc;
+        ren_code_icon(ctx, ax + 14.0 + 7.0, cy, 14.0, muted);
+        ren_text_at(ctx, label, ax + 36.0, baseline, fsize, muted);
+        ren_copy_icon(ctx, ax + w - 14.0 - 16.0, cy - 8.0, 16.0, muted, header);
+    }
+}
+
 /* A surface the block owns. Only the three that mean something as a rectangle
  * are painted here; everything else shows the page.
  *
  * `avail` is the right edge of the container, in the same coordinates as `ax`:
  * a code block's own width is its longest line (it never wraps), so painting
- * only that would leave a short block with a short background patch. The
- * surface spans the block's column instead - the box still decides where the
- * patch starts and how tall it is. */
+ * only that would leave a short block with a short background patch. The card
+ * spans the block's column (or its own width when the code is wider) - the box
+ * still decides where the card starts and how tall it is. */
 static void ren_block_surface(render_ctx *ctx, const yamd_box *box, double ax, double ay,
                               double avail, yamd_theme_place place) {
     switch (box->role) {
-    case YAMD_BOX_ROLE_CODE:
+    case YAMD_BOX_ROLE_CODE: {
+        double w = avail - ax;
+        if (box->w > w) w = box->w;
+        ren_code_block(ctx, box, ax, ay, w, place);
+        break;
+    }
     case YAMD_BOX_ROLE_TABLE_HEAD:
         ren_fill(ctx, ax, ay, avail - ax, box->h,
                  yamd_theme_background(ctx->theme, box, place));

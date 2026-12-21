@@ -212,20 +212,32 @@ static void case_render_canvas(void) {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     int dark_page_pixels = 0;
 
-    /* --- A code block paints its column, not just its longest line. --------- */
+    /* --- A code block is a card spanning its column, not just its longest line. */
     YAMD_CHECK_INT(render_one("```\nx = 1\n```\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column,
                               &canvas, &theme),
                    0);
     if (column) {
         page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
         code_bg = yamd_theme_color(&theme, YAMD_THEME_CODE_BACKGROUND);
-        YAMD_CHECK(pixel_is(&canvas, 5, 5, code_bg));
-        /* The block's own width is its longest line (77.6 points); the surface
-         * still spans the column, so a short block does not look like a patch. */
-        YAMD_CHECK(pixel_is(&canvas, 239, 5, code_bg));
-        /* One line of code is 25.6 tall, then 12 points of paragraph space. */
-        YAMD_CHECK(pixel_is(&canvas, 5, 30, page));
-        YAMD_CHECK(pixel_is(&canvas, 5, 0, code_bg));
+        head_bg = yamd_theme_color(&theme, YAMD_THEME_CODE_HEADER_BACKGROUND);
+        border = yamd_theme_color(&theme, YAMD_THEME_CODE_BORDER);
+        /* The card starts on the column edge with a one-point border and a
+         * rounded top-left corner; inside the rim the 40-point header is the
+         * header token. Its right edge reaches the 240-point column even though
+         * the block's own width is its longest line. */
+        YAMD_CHECK(pixel_is(&canvas, 100, 0, border));
+        YAMD_CHECK(pixel_is(&canvas, 5, 5, head_bg));
+        YAMD_CHECK(pixel_is(&canvas, 235, 20, head_bg));
+        YAMD_CHECK(pixel_is(&canvas, 0, 20, border));
+        YAMD_CHECK(pixel_is(&canvas, 239, 20, border));
+        /* A hairline divides the header from the padded body, whose surface is
+         * the code background from y = 41 down to the card's bottom at 93.6. */
+        YAMD_CHECK(pixel_is(&canvas, 100, 40, border));
+        YAMD_CHECK(pixel_is(&canvas, 100, 60, code_bg));
+        YAMD_CHECK(pixel_is(&canvas, 200, 60, code_bg));
+        /* The card is 40 + 14 + 25.6 + 14 = 93.6 tall, then 12 points of
+         * paragraph space show the page. */
+        YAMD_CHECK(pixel_is(&canvas, 100, 100, page));
         yamd_box_free(column);
         yamd_canvas_free(&canvas);
         column = NULL;
@@ -436,6 +448,9 @@ static void case_render_canvas(void) {
     }
 
     /* --- Both themes put their ink in the same pixels. ---------------------- */
+    /* A header that shares the page colour in one theme (white on white) is
+     * still a surface: the mask counts "page or header" as background so the
+     * border and body ink stay comparable across themes. */
     {
         static const char k_doc[] = "# Title\n"
                                     "\n"
@@ -457,7 +472,7 @@ static void case_render_canvas(void) {
         yamd_box *one = render_layout(k_doc, 240.0, NULL);
         yamd_box *two = render_layout(k_doc, 240.0, NULL);
         yamd_canvas light_canvas, dark_canvas;
-        yamd_rgba light_page, dark_page;
+        yamd_rgba light_page, dark_page, light_head, dark_head;
         int x, y, mismatch = 0, light_ink = 0, dark_ink = 0;
 
         YAMD_CHECK(one != NULL);
@@ -474,10 +489,14 @@ static void case_render_canvas(void) {
         }
         light_page = yamd_theme_color(&light, YAMD_THEME_BACKGROUND);
         dark_page = yamd_theme_color(&dark, YAMD_THEME_BACKGROUND);
+        light_head = yamd_theme_color(&light, YAMD_THEME_CODE_HEADER_BACKGROUND);
+        dark_head = yamd_theme_color(&dark, YAMD_THEME_CODE_HEADER_BACKGROUND);
         for (y = 0; y < 300; y++) {
             for (x = 0; x < 240; x++) {
-                int is_page_light = pixel_is(&light_canvas, x, y, light_page);
-                int is_page_dark = pixel_is(&dark_canvas, x, y, dark_page);
+                int is_page_light = pixel_is(&light_canvas, x, y, light_page) ||
+                                    pixel_is(&light_canvas, x, y, light_head);
+                int is_page_dark = pixel_is(&dark_canvas, x, y, dark_page) ||
+                                   pixel_is(&dark_canvas, x, y, dark_head);
                 if (!is_page_light) light_ink++;
                 if (!is_page_dark) dark_ink++;
                 if (is_page_light != is_page_dark) mismatch++;
@@ -518,8 +537,16 @@ static void case_render_canvas(void) {
             options.origin_y = 37.6;
             options.viewport = 30.0;
             YAMD_CHECK_INT(yamd_render_draw(&theme, doc, NULL, &options, &clipped), 0);
-            YAMD_CHECK(pixel_is(&clipped, 5, 0, code_bg));
-            YAMD_CHECK(count_color(&clipped, 0, 0, 240, 60, code_bg) > 0);
+            {
+                yamd_rgba card_head = yamd_theme_color(&theme, YAMD_THEME_CODE_HEADER_BACKGROUND);
+                yamd_rgba card_edge = yamd_theme_color(&theme, YAMD_THEME_CODE_BORDER);
+                YAMD_CHECK(pixel_is(&clipped, 100, 0, card_edge));
+                YAMD_CHECK(pixel_is(&clipped, 100, 20, card_head));
+                YAMD_CHECK(count_color(&clipped, 0, 0, 240, 60, card_head) > 0);
+                /* The body starts 40 points down, so row 45 is its surface. */
+                YAMD_CHECK(pixel_is(&clipped, 100, 45, code_bg));
+                YAMD_CHECK(count_color(&clipped, 0, 0, 240, 60, code_bg) > 0);
+            }
             yamd_canvas_free(&clipped);
 
             /* A viewport that ends above the block paints none of it. */

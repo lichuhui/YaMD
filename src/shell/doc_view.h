@@ -165,6 +165,12 @@ typedef struct yamd_doc_view {
     int syntax_evictions;
     double syntax_last_ms;
     struct yamd_task_queue *syntax_tasks;
+
+    /* Top-level code block whose header chrome (language label + copy glyph)
+     * the shell is replacing with its interactive controls this frame. -1 when
+     * no block is being overlaid; the renderer leaves the static label and copy
+     * glyph out for this index so the two layers do not print on each other. */
+    int code_chrome_block;
 } yamd_doc_view;
 
 void yamd_doc_view_init(yamd_doc_view *view);

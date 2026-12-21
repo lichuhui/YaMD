@@ -17,6 +17,8 @@
 static const yamd_rgba k_light[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_BACKGROUND */ {255, 255, 255, 255},
     /* YAMD_THEME_CODE_BACKGROUND */ {246, 248, 250, 255},
+    /* YAMD_THEME_CODE_HEADER_BACKGROUND */ {255, 255, 255, 255},
+    /* YAMD_THEME_CODE_BORDER */ {222, 226, 231, 255},
     /* YAMD_THEME_INLINE_CODE_BACKGROUND */ {239, 241, 243, 255},
     /* YAMD_THEME_HIGHLIGHT_BACKGROUND */ {255, 248, 197, 255},
     /* YAMD_THEME_TABLE_HEAD_BACKGROUND */ {246, 248, 250, 255},
@@ -40,6 +42,8 @@ static const yamd_rgba k_light[YAMD_THEME_TOKEN_COUNT] = {
 static const yamd_rgba k_dark[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_BACKGROUND */ {13, 17, 23, 255},
     /* YAMD_THEME_CODE_BACKGROUND */ {22, 27, 34, 255},
+    /* YAMD_THEME_CODE_HEADER_BACKGROUND */ {33, 38, 45, 255},
+    /* YAMD_THEME_CODE_BORDER */ {48, 54, 61, 255},
     /* YAMD_THEME_INLINE_CODE_BACKGROUND */ {42, 48, 58, 255},
     /* YAMD_THEME_HIGHLIGHT_BACKGROUND */ {75, 59, 22, 255},
     /* YAMD_THEME_TABLE_HEAD_BACKGROUND */ {22, 27, 34, 255},
@@ -77,6 +81,8 @@ const char *yamd_theme_token_name(yamd_theme_token token) {
     switch (token) {
     case YAMD_THEME_BACKGROUND: return "background";
     case YAMD_THEME_CODE_BACKGROUND: return "code-background";
+    case YAMD_THEME_CODE_HEADER_BACKGROUND: return "code-header-background";
+    case YAMD_THEME_CODE_BORDER: return "code-border";
     case YAMD_THEME_INLINE_CODE_BACKGROUND: return "inline-code-background";
     case YAMD_THEME_HIGHLIGHT_BACKGROUND: return "highlight-background";
     case YAMD_THEME_TABLE_HEAD_BACKGROUND: return "table-head-background";

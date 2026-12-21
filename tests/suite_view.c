@@ -86,7 +86,7 @@ static void case_view_document(void) {
     yamd_doc_view view;
     yamd_theme light, dark;
     yamd_canvas reference;
-    yamd_rgba page, code_bg;
+    yamd_rgba page, code_bg, head_bg, edge;
     const yamd_canvas *canvas;
     double code_top = -1.0;
     double total = 0.0;
@@ -112,6 +112,8 @@ static void case_view_document(void) {
     YAMD_CHECK_INT(canvas->height, 300);
     page = yamd_theme_color(&light, YAMD_THEME_BACKGROUND);
     code_bg = yamd_theme_color(&light, YAMD_THEME_CODE_BACKGROUND);
+    head_bg = yamd_theme_color(&light, YAMD_THEME_CODE_HEADER_BACKGROUND);
+    edge = yamd_theme_color(&light, YAMD_THEME_CODE_BORDER);
     /* An h1 is 32 points, so its line box is 51.2 and it carries 19.2 above and
      * 4.8 below: the paragraph starts at 75.2, is 25.6 tall, and the code block
      * begins at 112.8 (75.2 + 25.6 + 12). Both are checked against the layout
@@ -144,14 +146,19 @@ static void case_view_document(void) {
         if (column) total = column->h;
         /* The view's total is the index's; the column's height is the same sum. */
         YAMD_CHECK(fabs(view.total_height - (column ? column->h : 0.0)) < 0.01);
-        YAMD_CHECK(pixel_is(canvas, 200, (int)(code_top + 4.0), code_bg));
+        /* The block opens with its 40-point header strip; the code surface sits
+         * below the divider. Both span the content column (24 .. 376) inside
+         * the one-point border. */
+        YAMD_CHECK(pixel_is(canvas, 200, (int)(code_top + 20.0), head_bg));
+        YAMD_CHECK(pixel_is(canvas, 200, (int)(code_top + 50.0), code_bg));
         YAMD_CHECK(pixel_is(canvas, 200, 5, page));
         /* The content column starts at the padding and ends at the padding
          * from the right edge: 24 .. 376. */
-        YAMD_CHECK(pixel_is(canvas, 23, (int)(code_top + 4.0), page));
-        YAMD_CHECK(pixel_is(canvas, 24, (int)(code_top + 4.0), code_bg));
-        YAMD_CHECK(pixel_is(canvas, 375, (int)(code_top + 4.0), code_bg));
-        YAMD_CHECK(pixel_is(canvas, 376, (int)(code_top + 4.0), page));
+        YAMD_CHECK(pixel_is(canvas, 23, (int)(code_top + 20.0), page));
+        YAMD_CHECK(pixel_is(canvas, 24, (int)(code_top + 20.0), edge));
+        YAMD_CHECK(pixel_is(canvas, 25, (int)(code_top + 20.0), head_bg));
+        YAMD_CHECK(pixel_is(canvas, 375, (int)(code_top + 20.0), edge));
+        YAMD_CHECK(pixel_is(canvas, 376, (int)(code_top + 20.0), page));
         yamd_box_free(column);
         yamd_md_free(doc);
     }
@@ -207,19 +214,20 @@ static void case_view_document(void) {
     {
         int before, after;
 
-        /* A 100-point viewport over a taller document, so scrolling down by 30
-         * is a real offset and the code band stays on screen. */
-        YAMD_CHECK(total > 130.0);
+        /* A 200-point viewport over a taller document, so scrolling down by 30
+         * is a real offset and the code surface (header + body) stays on
+         * screen. */
+        YAMD_CHECK(total > 230.0);
         YAMD_CHECK_INT(yamd_doc_view_scroll_to(&view, 0.0), 0);
-        paint_view(&view, ui, 400.0f, 100.0f);
+        paint_view(&view, ui, 400.0f, 200.0f);
         canvas = yamd_doc_view_canvas(&view);
         before = first_code_row(canvas, code_bg);
         YAMD_CHECK(before >= 0);
-        /* The band's top row is `code_top`, rounded the way a fill rounds. */
-        YAMD_CHECK(fabs((double)before - code_top) < 1.01);
+        /* The code surface starts below the 40-point header and its divider. */
+        YAMD_CHECK(fabs((double)before - code_top - (YAMD_CODE_HEADER_HEIGHT + 1.0)) < 1.51);
         YAMD_CHECK_INT(yamd_doc_view_scroll_by(&view, 30.0), 0);
         YAMD_CHECK(fabs(yamd_doc_view_scroll_y(&view) - 30.0) < 0.01);
-        paint_view(&view, ui, 400.0f, 100.0f);
+        paint_view(&view, ui, 400.0f, 200.0f);
         canvas = yamd_doc_view_canvas(&view);
         after = first_code_row(canvas, code_bg);
         YAMD_CHECK(after >= 0);
@@ -315,7 +323,7 @@ static void case_view_document(void) {
 
     /* --- The theme changes the colours at the same pixels. ---------------- */
     {
-        yamd_rgba dark_page, dark_code;
+        yamd_rgba dark_page, dark_code, light_head, dark_head;
         int light_ink = 0, dark_ink = 0, mismatch = 0, x, y;
         yamd_canvas light_canvas;
 
@@ -332,13 +340,19 @@ static void case_view_document(void) {
         }
         dark_page = yamd_theme_color(&dark, YAMD_THEME_BACKGROUND);
         dark_code = yamd_theme_color(&dark, YAMD_THEME_CODE_BACKGROUND);
+        light_head = yamd_theme_color(&light, YAMD_THEME_CODE_HEADER_BACKGROUND);
+        dark_head = yamd_theme_color(&dark, YAMD_THEME_CODE_HEADER_BACKGROUND);
         YAMD_CHECK(pixel_is(canvas, 200, 5, dark_page));
         YAMD_CHECK(!pixel_is(canvas, 200, 5, page));
-        /* The band is where it was in light; only its colour moved. */
+        /* The surfaces are where they were in light; only the colours moved.
+         * A header that shares the page colour in one theme still counts as
+         * background so the ink masks stay comparable. */
         for (y = 0; y < 300; y++) {
             for (x = 0; x < 400; x++) {
-                int is_light_page = pixel_is(&light_canvas, x, y, page);
-                int is_dark_page = pixel_is(canvas, x, y, dark_page);
+                int is_light_page = pixel_is(&light_canvas, x, y, page) ||
+                                    pixel_is(&light_canvas, x, y, light_head);
+                int is_dark_page = pixel_is(canvas, x, y, dark_page) ||
+                                   pixel_is(canvas, x, y, dark_head);
                 if (!is_light_page) light_ink++;
                 if (!is_dark_page) dark_ink++;
                 if (is_light_page != is_dark_page) mismatch++;

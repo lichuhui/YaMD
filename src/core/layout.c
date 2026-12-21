@@ -768,8 +768,6 @@ static yamd_box *lay_inline_block(yamd_md_document *doc, const yamd_md_node *nod
 #define LAY_LOOSE_ITEM_SPACE 8.0    /* between the items of a loose list */
 #define LAY_HEADING_SPACE_ABOVE 0.6 /* times the heading's own size */
 #define LAY_HEADING_SPACE_BELOW 0.15
-#define LAY_CODE_INSET 8.0          /* between the block edge and the line numbers */
-#define LAY_CODE_GAP 12.0           /* between the last number and the first column */
 #define LAY_TABLE_CELL_PAD_X 8.0    /* left and right inside a cell */
 #define LAY_TABLE_CELL_PAD_Y 4.0    /* above and below the text in a cell */
 
@@ -913,7 +911,7 @@ static yamd_box *lay_code_row(const char *text, size_t seg_start, size_t seg_end
         snprintf(digits, sizeof digits, "%d", number);
         label_w = yamd_font_advance(options->fonts, digits, strlen(digits), YAMD_FONT_MONO, size);
         label = lay_run(digits, strlen(digits), YAMD_FONT_MONO,
-                        LAY_CODE_INSET + gutter - label_w, label_w, leading / 2.0, 0, 0, options);
+                        YAMD_CODE_PAD_X + gutter - label_w, label_w, leading / 2.0, 0, 0, options);
         if (!label) {
             yamd_box_free(line);
             return NULL;
@@ -992,8 +990,8 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
     double size = ctx->options->font_size;
     double digit_w = yamd_font_char_advance(ctx->options->fonts, '0', YAMD_FONT_MONO, size);
     double line_h = ctx->options->line_height * size;
-    double gutter, code_x, widest = 0.0, y = 0.0, wrap_width;
-    size_t cursor = 0, end = 0, lines = 0, digits = 1, k = 0;
+    double gutter, code_x, widest = 0.0, y = YAMD_CODE_HEADER_HEIGHT + YAMD_CODE_PAD_Y, wrap_width;
+    size_t cursor = 0, end = 0, lines = 0, digits = 2, k = 0;
     size_t content;
     yamd_box *block, *line;
     int number = 0, line_index = 0, show_numbers = ctx->options->code_line_numbers ? 1 : 0;
@@ -1024,19 +1022,33 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
 
     while (lay_code_span(s, len, &cursor, &end)) lines++;
     if (show_numbers) {
-        for (k = lines; k >= 10; k /= 10) digits++;
+        for (k = lines; k >= 100; k /= 10) digits++;
         gutter = digit_w * (double)digits;
-        code_x = LAY_CODE_INSET + gutter + LAY_CODE_GAP;
+        code_x = YAMD_CODE_PAD_X + gutter + YAMD_CODE_GAP;
     } else {
         gutter = 0.0;
-        code_x = LAY_CODE_INSET;
+        code_x = YAMD_CODE_PAD_X;
     }
-    wrap_width = ctx->options->code_wrap ? ctx->options->width - code_x - LAY_CODE_INSET : 0.0;
+    wrap_width = ctx->options->code_wrap ? ctx->options->width - code_x - YAMD_CODE_PAD_X : 0.0;
     if (!(wrap_width > 0.0)) wrap_width = 0.0;
 
     block = yamd_box_new(YAMD_BOX_BLOCK);
     if (!block) return NULL;
     block->role = YAMD_BOX_ROLE_CODE;
+    if (node->info && node->info_len) {
+        size_t a = 0, b = node->info_len;
+        while (a < b && (node->info[a] == ' ' || node->info[a] == '\t')) a++;
+        while (b > a && (node->info[b - 1] == ' ' || node->info[b - 1] == '\t')) b--;
+        if (b > a) {
+            block->alt = (char *)malloc(b - a + 1);
+            if (!block->alt) {
+                yamd_box_free(block);
+                return NULL;
+            }
+            memcpy(block->alt, node->info + a, b - a);
+            block->alt[b - a] = '\0';
+        }
+    }
     /* The literal starts after the opening fence; the block's own range starts
      * at the fence. A caret in the fence lands on the block, a caret in the code
      * lands on the line - which is why the two numbers are not the same one. */
@@ -1088,9 +1100,9 @@ static yamd_box *lay_code_block(const yamd_md_node *node, const lay_context *ctx
         if (owned) yamd_syntax_tokens_free(&tokens);
         line_index++;
     }
-    block->w = widest;
-    block->h = y;
-    block->baseline = block->first_child ? block->first_child->baseline : y;
+    block->w = widest + YAMD_CODE_PAD_X;
+    block->h = y + YAMD_CODE_PAD_Y;
+    block->baseline = block->first_child ? block->first_child->y + block->first_child->baseline : y;
     lay_space(block, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
     return block;
 
