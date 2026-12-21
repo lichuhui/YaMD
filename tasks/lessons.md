@@ -1285,3 +1285,9 @@ ight]`。
 
 - **命中与绘制共享零宽 run 规则**：空代码行只有 `src_start == src_end` 的空文本 run，`hit_walk` 若过滤掉它，点击只会返回块起点；与 `caret_find_run_walk` 一样接受 `text[0] == '\0'` 的零宽 run 才能命中空行/连续空行。
 - **块起点不是正文起点**：`yamd_md_block_at` 的 `bs` 是开围栏，`node->content_start` 是代码正文；点击语言标签进入编辑时应把 caret 放到正文起点，并先应用 `code_focus_pending` 再应用会改变围栏长度的 `code_lang_pending`，否则光标会落在头部外侧或围栏文字里。
+
+## 第一百五十九轮：代码卡片下方空白落点与文末光标
+
+- **末块是卡片时空白区要显式落到文末段落槽位**：按垂直距离选最近块时，最后一个代码卡片会吞掉卡片下方整片空白；`yamd_doc_view_hit` 需对“最后一个块是代码卡片且点击在卡片底部以下”返回文档末尾，`move_line` 在末行按 Down 也走同一落点，才能从纯代码块文档里出来。
+- **`doc.len` 不是“在代码块里”**：它同时是最后一个块的 end 和其后的新段落起点；光标几何在 `offset >= doc.len` 且末块为代码卡片时应画在卡片下方空白行（x=`DOC_VIEW_PADDING`，y=卡片底+margin+leading/2），`build_code_controls` 判断 active 也必须用 `[start, end)` 半开区间，否则文末光标会让语言输入框一直展开。
+- **文末槽位上的 Up 不能按“最近行”算起点**：`line_top_at` 会把卡片下方的空行吸到最后一行代码，随后 `next_line_top` 严格查找更上方行会跳过它；在文末槽位时直接以槽位 y 作为当前行，Up 就会回到最后一行代码。

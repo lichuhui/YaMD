@@ -1368,6 +1368,32 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
     /* No box: the block is a number, not a measurement, and where its text sits
      * inside it is not known yet. The caller scrolls it into view first. */
     if (!box) return 1;
+    {
+        size_t doc_len = view->doc ? view->doc->len : view->source_len;
+        int blocks = yamd_lazy_block_count(view->lazy);
+        if (box->role == YAMD_BOX_ROLE_CODE && index == blocks - 1 && doc_len > 0 &&
+            offset >= doc_len) {
+            /* The caret after a trailing code card is a paragraph waiting to
+             * exist below it: drawing it inside the last code row would look
+             * like the caret never left the block (and clicking the blank area
+             * under the card puts it exactly here). */
+            yamd_font_metrics vertical;
+            double fs, lh, content_h, leading, gap;
+            fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
+            lh = view->layout.line_height > 0.0 ? view->layout.line_height : 1.6;
+            vertical = yamd_font_vertical(view->fonts, fs);
+            content_h = vertical.ascent + vertical.descent;
+            leading = lh * fs - content_h;
+            if (leading < 0.0) leading = 0.0;
+            gap = box->margin_bottom > 0.0 ? box->margin_bottom : 12.0;
+            if (x) *x = DOC_VIEW_PADDING;
+            if (y)
+                *y = yamd_lazy_block_top(view->lazy, index) +
+                     yamd_lazy_block_height(view->lazy, index) + gap + leading * 0.5;
+            if (h) *h = content_h;
+            return 0;
+        }
+    }
     run = caret_find_run(box, 0.0, 0.0, offset, &rx, &ry, &rh);
     if (!run) {
         caret_nearest_run(box, 0.0, 0.0, offset, &best, &distance, &rx, &ry, &rh);
@@ -1537,6 +1563,17 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     *offset = start;
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box) return 0;
+    /* Blank space below a trailing code card is where the next normal
+     * paragraph belongs. Without this the nearest block is always the code
+     * card, so every click under it snaps the caret back into its last code
+     * row and a document that is only a code block never lets the caret out. */
+    if (box->role == YAMD_BOX_ROLE_CODE &&
+        index == yamd_lazy_block_count(view->lazy) - 1 &&
+        y > yamd_lazy_block_top(view->lazy, index) +
+                yamd_lazy_block_height(view->lazy, index)) {
+        *offset = view->doc ? view->doc->len : view->source_len;
+        return 0;
+    }
 
     best.distance = 0.0;
     best.found = 0;
@@ -1624,18 +1661,23 @@ static void next_line_top(const yamd_box *box, double ox, double oy, double cur,
 }
 
 int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *out) {
-    int index, first = 0, last = 0, i, found = 0;
+    int index, first = 0, last = 0, i, found = 0, at_doc_end = 0;
     const yamd_box *box;
     double x = 0.0, y = 0.0, h = 0.0;
     double cur = 0.0, cur_d = 0.0, target = 0.0;
     int have_cur = 0;
     size_t at = caret;
+    size_t doc_len;
 
     if (!view || !view->lazy || !out || dir == 0) return -1;
     index = yamd_doc_view_block_at(view, caret);
     if (index < 0) return -1;
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box) return -1;
+    doc_len = view->doc ? view->doc->len : view->source_len;
+    if (box->role == YAMD_BOX_ROLE_CODE &&
+        index == yamd_lazy_block_count(view->lazy) - 1 && doc_len > 0 && caret >= doc_len)
+        at_doc_end = 1;
     if (yamd_doc_view_caret(view, caret, &x, &y, &h) != 0) {
         /* The line has no run - a paragraph that is only a picture. Its block is
          * still a line of the layout to step over, and the column it keeps is
@@ -1650,8 +1692,16 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
     }
 
     /* Which line the caret is on, then which line is one step from it - across
-     * blocks, because the step is a line of the document, not of this block. */
-    line_top_at(box, 0.0, 0.0, y, &cur, &cur_d, &have_cur);
+     * blocks, because the step is a line of the document, not of this block.
+     * After a trailing code card the caret sits on the empty paragraph below
+     * it, which is not a line box yet; measuring it as the card's last code
+     * line would make Up skip that line completely. */
+    if (at_doc_end) {
+        cur = y;
+        have_cur = 1;
+    } else {
+        line_top_at(box, 0.0, 0.0, y, &cur, &cur_d, &have_cur);
+    }
     if (!have_cur) cur = y;
     yamd_lazy_visible_range(view->lazy, &first, &last);
     for (i = first; i < last; i++) {
@@ -1662,7 +1712,18 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
          * screen - which is exactly the "up goes to the first line" symptom. */
         next_line_top(b, 0.0, 0.0, cur, dir, &target, &found);
     }
-    if (!found) return 1; /* an end of the document: there is no line that way */
+    if (!found) {
+        /* Down from the last row of a trailing code card steps out to the
+         * normal paragraph slot below it, the same place clicking under the
+         * card lands. */
+        if (dir > 0 && box->role == YAMD_BOX_ROLE_CODE &&
+            index == yamd_lazy_block_count(view->lazy) - 1 && doc_len > caret) {
+            *out = doc_len;
+            view->goal_caret = doc_len;
+            return 0;
+        }
+        return 1; /* an end of the document: there is no line that way */
+    }
     if (yamd_doc_view_hit(view, view->goal_x, target + 0.5, &at) != 0) return -1;
     /* The next line box exists, so `hit` lands in it: the offsets it can answer
      * with are that line's, and the one it came from is on another line. An

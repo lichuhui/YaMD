@@ -4670,7 +4670,14 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
 
     if (yamd_doc_view_block_at(&shell->view, frame->doc->caret) >= 0) {
         int bi = yamd_doc_view_block_at(&shell->view, frame->doc->caret);
-        if (yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, &gw, &ah)) {
+        size_t cbs = 0, cbe = 0;
+        /* The caret after a trailing code card is already on the normal
+         * paragraph below it, not inside the block, even though block_at
+         * clamps a document-end offset to the last block. */
+        if (yamd_doc_view_block_range(&shell->view, bi, &cbs, &cbe) == 0 &&
+            (frame->doc->caret < cbs || frame->doc->caret >= cbe))
+            bi = -1;
+        if (bi >= 0 && yamd_doc_view_code_block_box(&shell->view, bi, &al, &at, &gw, &ah)) {
             active = bi;
         } else if (old_shown && old_block == bi) {
             /* The edit that just landed dropped the height index and the next

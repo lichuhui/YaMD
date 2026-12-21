@@ -1864,6 +1864,38 @@ static void case_code_block_controls(void) {
     in = code_ctrl_rect(ui, "code-language-input");
     YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
     YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
+    /* Clicking normal text below while the language field is expanded must
+     * still move the caret out of the card and collapse the field. */
+    {
+        const char *live = yamd_doc_text(&app.doc);
+        size_t tail = (size_t)(strstr(live, "Tail") - live);
+        double tx = 0.0, ty = 0.0, th = 0.0;
+        double scroll2 = yamd_doc_view_scroll_y(&app.shell.view);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, tail, &tx, &ty, &th), 0);
+        code_click_at(&app, ui, (float)((double)app.shell.canvas_x + tx + 4.0),
+                      (float)((double)app.shell.canvas_y + ty - scroll2 + th * 0.5));
+        YAMD_CHECK(app.doc.caret >= tail && app.doc.caret <= tail + 4);
+        YAMD_CHECK_INT(app.shell.code_ui_editing, 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cy > app.shell.code_block_top + app.shell.code_block_height);
+        /* The keyboard focus moved to the document too: typing edits the
+         * paragraph rather than the folded-away language field. */
+        {
+            size_t at = app.doc.caret;
+            const char *t;
+            cui_input_text(yamd_ui_ctx(ui), "Q");
+            code_frames(&app, ui, 2);
+            t = yamd_doc_text(&app.doc);
+            YAMD_CHECK(app.doc.len > 0 && t[at] == 'Q');
+            YAMD_CHECK(strstr(t, "```python\nprint(\"hi\")\n```") != NULL);
+            YAMD_CHECK(yamd_doc_undo(&app.doc) == 1);
+            app.doc.caret = app.doc.anchor = body;
+        }
+        /* Put the caret back in the block so the rest of the case continues
+         * from the active state it expects. */
+        app.doc.caret = app.doc.anchor = body;
+        code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
+    }
 
     /* Move the pointer and caret away: controls disappear. */
     app.doc.caret = app.doc.anchor = 0;
@@ -3365,7 +3397,7 @@ static void case_code_input_presentation(void) {
 static void case_code_empty_hit(void) {
     yamd_ui *ui = yamd_ui_create(600, 400, 1.0f);
     yamd_doc_view view;
-    static const char one[] = "Intro\n\n```python\n```\n\nTail\n";
+    static const char one[] = "Intro\n\n```python\n\n```\n\nTail\n";
     static const char two[] = "```python\n\n\n```\n";
     double left = 0.0, top = 0.0, width = 0.0, height = 0.0;
     double cx = 0.0, cy = 0.0, ch = 0.0, line_h;
@@ -3423,13 +3455,40 @@ static void case_code_empty_hit(void) {
     YAMD_CHECK(cy > top + YAMD_CODE_HEADER_HEIGHT + line_h);
     yamd_doc_view_free(&view);
 
+    /* Vertical caret movement crosses between the card and the paragraphs
+     * above and below it, both for an empty card and a filled one. */
+    {
+        static const char blank_code[] = "Intro\n\n```python\n\n```\n\nTail\n";
+        static const char filled[] = "Intro\n\n```python\nx = 1\ny = 2\n```\n\nTail\n";
+        size_t in_code, out = 0, y2, tail;
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, blank_code, sizeof blank_code - 1), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f), 0);
+        in_code = yamd_md_block_at(view.md, 1, NULL, NULL)->content_start;
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, in_code, -1, &out), 0);
+        YAMD_CHECK(out < in_code);
+        yamd_doc_view_free(&view);
+
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, filled, sizeof filled - 1), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f), 0);
+        y2 = (size_t)(strstr(filled, "y = 2") - filled) + 3;
+        tail = (size_t)(strstr(filled, "Tail") - filled);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, y2, 1, &out), 0);
+        YAMD_CHECK(out >= tail);
+        in_code = yamd_md_block_at(view.md, 1, NULL, NULL)->content_start;
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, in_code, -1, &out), 0);
+        YAMD_CHECK(out < in_code);
+        yamd_doc_view_free(&view);
+    }
+
     /* The same route through a real click on the window: pressing inside the
      * empty card body moves the model caret into the block so the canvas caret
      * is drawn in the body, not on the card edge. */
     {
         char tmp[512];
         yamd_app app;
-        static const char doc[] = "Intro\n\n```python\n```\n\nTail\n";
+        static const char doc[] = "Intro\n\n```python\n\n```\n\nTail\n";
         size_t want = 0, bs = 0, be = 0;
         float wx, wy;
         if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
@@ -3461,6 +3520,248 @@ static void case_code_empty_hit(void) {
         YAMD_CHECK(cx > left + YAMD_CODE_PAD_X && cx < left + width);
         YAMD_CHECK(cy > top + YAMD_CODE_HEADER_HEIGHT && cy < top + height);
         YAMD_CHECK_INT(app.shell.code_ui_visible, 1);
+        /* And clicking the normal paragraph below takes the caret back out of
+         * the code card. */
+        {
+            size_t tail = (size_t)(strstr(doc, "Tail") - doc);
+            double tx = 0.0, ty = 0.0, th = 0.0;
+            YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, tail, &tx, &ty, &th), 0);
+            code_click_at(&app, ui, (float)((double)app.shell.canvas_x + tx + 8.0),
+                          (float)((double)app.shell.canvas_y + ty -
+                                  yamd_doc_view_scroll_y(&app.shell.view) + th * 0.5));
+            YAMD_CHECK(app.doc.caret >= tail && app.doc.caret <= tail + 4);
+            YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+            YAMD_CHECK(cy > top + height);
+        }
+        /* Clicking the paragraph above the card also leaves it. */
+        {
+            double ix = 0.0, iy = 0.0, ih = 0.0;
+            YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 2, &ix, &iy, &ih), 0);
+            code_click_at(&app, ui, (float)((double)app.shell.canvas_x + ix),
+                          (float)((double)app.shell.canvas_y + iy -
+                                  yamd_doc_view_scroll_y(&app.shell.view) + ih * 0.5));
+            YAMD_CHECK(app.doc.caret <= 5);
+            YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+            YAMD_CHECK(cy < top);
+        }
+        /* Re-enter the card and use Down: the keyboard must cross the card's
+         * bottom padding into the next paragraph. */
+        wx = (float)((double)app.shell.canvas_x + left + 120.0);
+        wy = (float)((double)app.shell.canvas_y + top -
+                     yamd_doc_view_scroll_y(&app.shell.view) + YAMD_CODE_HEADER_HEIGHT +
+                     YAMD_CODE_PAD_Y + line_h * 0.5);
+        code_click_at(&app, ui, wx, wy);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)want);
+        code_tap_key(&app, ui, CUI_KEY_DOWN, 0);
+        YAMD_CHECK(app.doc.caret >= (size_t)(strstr(doc, "Tail") - doc));
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(tmp);
+    }
+    /* A fresh window: type a line into the empty block, then click the
+     * paragraph below - the caret must leave the now non-empty card too. */
+    {
+        char tmp[512];
+        yamd_app app;
+        static const char doc[] = "Intro\n\n```python\n\n```\n\nTail\n";
+        size_t want = 0, bs = 0, be = 0, tail;
+        double bx = 0.0, by = 0.0, bw = 0.0, bh = 0.0;
+        double tx = 0.0, ty = 0.0, th = 0.0;
+        float wx, wy;
+        if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+            yamd_ui_destroy(ui);
+            YAMD_CHECK(0);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, sizeof doc - 1), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        code_frames(&app, ui, 2);
+        {
+            const yamd_md_node *node = yamd_md_block_at(app.shell.view.md, 1, &bs, &be);
+            YAMD_CHECK(node != NULL);
+            want = node ? node->content_start : 0;
+        }
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 1, &bx, &by, &bw, &bh), 1);
+        wx = (float)((double)app.shell.canvas_x + bx + 120.0);
+        wy = (float)((double)app.shell.canvas_y + by -
+                     yamd_doc_view_scroll_y(&app.shell.view) + YAMD_CODE_HEADER_HEIGHT +
+                     YAMD_CODE_PAD_Y + line_h * 0.5);
+        code_click_at(&app, ui, wx, wy);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)want);
+        cui_input_text(yamd_ui_ctx(ui), "abc");
+        code_frames(&app, ui, 2);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Intro\n\n```python\nabc\n```\n\nTail\n");
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 1, &bx, &by, &bw, &bh), 1);
+        tail = (size_t)(strstr(yamd_doc_text(&app.doc), "Tail") - yamd_doc_text(&app.doc));
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, tail, &tx, &ty, &th), 0);
+        code_click_at(&app, ui, (float)((double)app.shell.canvas_x + tx + 8.0),
+                      (float)((double)app.shell.canvas_y + ty -
+                              yamd_doc_view_scroll_y(&app.shell.view) + th * 0.5));
+        YAMD_CHECK(app.doc.caret >= tail && app.doc.caret <= tail + 4);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cy > by + bh);
+        YAMD_CHECK_INT(app.shell.code_ui_visible, 0);
+        /* Typing now edits the paragraph, not the folded-away language field. */
+        {
+            size_t at = app.doc.caret;
+            const char *t = yamd_doc_text(&app.doc);
+            YAMD_CHECK(at > 0 && at < app.doc.len && strncmp(t + at, "ail", 3) == 0);
+            cui_input_text(yamd_ui_ctx(ui), "Q");
+            code_frames(&app, ui, 2);
+            t = yamd_doc_text(&app.doc);
+            YAMD_CHECK(app.doc.len > 0 && t[at] == 'Q');
+            YAMD_CHECK(strstr(t, "```python\nabc\n```") != NULL);
+        }
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(tmp);
+    }
+    /* Scrolled window: the card sits mid-screen and leaving it by click must
+     * account for the scroll offset. */
+    {
+        char tmp[512], md[4096];
+        size_t n = 0, after;
+        int i;
+        yamd_app app;
+        double bx = 0.0, by = 0.0, bw = 0.0, bh = 0.0;
+        double tx = 0.0, ty = 0.0, th = 0.0;
+        float wx, wy;
+        for (i = 0; i < 20; i++)
+            n += (size_t)snprintf(md + n, sizeof md - n, "Before %d\n\n", i);
+        n += (size_t)snprintf(md + n, sizeof md - n, "```python\n\n```\n\n");
+        for (i = 0; i < 20; i++)
+            n += (size_t)snprintf(md + n, sizeof md - n, "After %d\n\n", i);
+        if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+            yamd_ui_destroy(ui);
+            YAMD_CHECK(0);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, md, n), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        code_frames(&app, ui, 2);
+        YAMD_CHECK_INT((int)yamd_doc_view_block_count(&app.shell.view), 41);
+        YAMD_CHECK_INT(yamd_doc_view_scroll_to(&app.shell.view,
+                                               yamd_lazy_block_top(app.shell.view.lazy, 20) - 80.0),
+                       0);
+        code_frames(&app, ui, 2);
+        YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) > 0.0);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 20, &bx, &by, &bw, &bh), 1);
+        wx = (float)((double)app.shell.canvas_x + bx + 120.0);
+        wy = (float)((double)app.shell.canvas_y + by -
+                     yamd_doc_view_scroll_y(&app.shell.view) + YAMD_CODE_HEADER_HEIGHT +
+                     YAMD_CODE_PAD_Y + line_h * 0.5);
+        code_click_at(&app, ui, wx, wy);
+        after = (size_t)(strstr(md, "After 0") - md);
+        YAMD_CHECK(app.doc.caret >= after - 10 && app.doc.caret <= after + 7);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, after + 2, &tx, &ty, &th), 0);
+        code_click_at(&app, ui, (float)((double)app.shell.canvas_x + tx),
+                      (float)((double)app.shell.canvas_y + ty -
+                              yamd_doc_view_scroll_y(&app.shell.view) + th * 0.5));
+        YAMD_CHECK(app.doc.caret >= after && app.doc.caret <= after + 7);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cy > by + bh);
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(tmp);
+    }
+    /* A document whose last block is a code card has no paragraph after it yet.
+     * Clicking the blank area under the card (or pressing Down from its last
+     * code row) must put the caret on that normal paragraph slot below the
+     * card instead of snapping back into the last code line; typing there then
+     * creates the paragraph. */
+    {
+        static const char only_code[] = "```python\nx = 1\ny = 2\n```\n";
+        double doc_len = (double)(sizeof only_code - 1);
+        size_t last_line, hit_out = 0, out = 0;
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, only_code, sizeof only_code - 1), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f), 0);
+        YAMD_CHECK_INT((int)yamd_doc_view_block_count(&view), 1);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&view, 0, &left, &top, &width, &height), 1);
+        YAMD_CHECK_INT(yamd_doc_view_hit(&view, left + 120.0,
+                                         top + height + 30.0, &hit_out),
+                       0);
+        YAMD_CHECK_INT((int)hit_out, (int)doc_len);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, hit_out, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cy > top + height);
+        YAMD_CHECK(cx < left + YAMD_CODE_PAD_X + 1.0);
+        last_line = (size_t)(strstr(only_code, "y = 2") - only_code) + 5;
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, last_line, 1, &out), 0);
+        YAMD_CHECK_INT((int)out, (int)doc_len);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&view, out, -1, &out), 0);
+        YAMD_CHECK(out >= (size_t)(strstr(only_code, "y = 2") - only_code));
+        YAMD_CHECK(out <= (size_t)(strstr(only_code, "y = 2") - only_code) + 5);
+        yamd_doc_view_free(&view);
+    }
+    {
+        char tmp[512];
+        yamd_app app;
+        static const char only_code[] = "```python\nx = 1\ny = 2\n```\n";
+        size_t doc_len = sizeof only_code - 1;
+        float wx, wy;
+        if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+            yamd_ui_destroy(ui);
+            YAMD_CHECK(0);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, only_code, sizeof only_code - 1), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        code_frames(&app, ui, 2);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 0, &left, &top, &width,
+                                                    &height),
+                       1);
+        wx = (float)((double)app.shell.canvas_x + left + 120.0);
+        wy = (float)((double)app.shell.canvas_y + top -
+                     yamd_doc_view_scroll_y(&app.shell.view) + height + 30.0);
+        code_click_at(&app, ui, wx, wy);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)doc_len);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cy > top + height);
+        YAMD_CHECK_INT(app.shell.code_ui_visible, 0);
+        cui_input_text(yamd_ui_ctx(ui), "Hello");
+        code_frames(&app, ui, 2);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```python\nx = 1\ny = 2\n```\nHello");
+        YAMD_CHECK_INT(app.shell.code_ui_visible, 0);
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(tmp);
+    }
+    {
+        char tmp[512];
+        yamd_app app;
+        static const char only_code[] = "```python\nx = 1\ny = 2\n```\n";
+        size_t doc_len = sizeof only_code - 1, last_line =
+            (size_t)(strstr(only_code, "y = 2") - only_code) + 3;
+        float wx, wy;
+        if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+            yamd_ui_destroy(ui);
+            YAMD_CHECK(0);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, only_code, sizeof only_code - 1), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        code_frames(&app, ui, 2);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 0, &left, &top, &width,
+                                                    &height),
+                       1);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, last_line, &cx, &cy, &ch), 0);
+        wx = (float)((double)app.shell.canvas_x + cx);
+        wy = (float)((double)app.shell.canvas_y + cy -
+                     yamd_doc_view_scroll_y(&app.shell.view) + ch * 0.5);
+        code_click_at(&app, ui, wx, wy);
+        YAMD_CHECK(app.doc.caret >= (size_t)(strstr(only_code, "y = 2") - only_code));
+        code_tap_key(&app, ui, CUI_KEY_DOWN, 0);
+        code_frames(&app, ui, 1);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)doc_len);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cy > top + height);
+        /* The pointer is still over the card so hover keeps its static header
+         * controls visible, but the language field must not be in edit mode. */
+        YAMD_CHECK_INT(app.shell.code_ui_editing, 0);
         yamd_app_free(&app);
         yamd_test_temp_cleanup(tmp);
     }
