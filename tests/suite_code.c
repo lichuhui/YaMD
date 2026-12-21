@@ -17,6 +17,7 @@
 #include "service/theme.h"
 #include "shell/app.h"
 #include "service/task.h"
+#include "shell/doc_view.h"
 #include "shell/ui_cui.h"
 #include "support/clock.h"
 
@@ -1846,10 +1847,19 @@ static void case_code_block_controls(void) {
     label = code_ctrl_rect(ui, "###code-language-label");
     YAMD_CHECK(label.w > 0.0f && label.h > 0.0f);
 
-    /* Clicking the label puts the caret into the block and expands the field
-     * (with the field focused so the next typed characters replace/append). */
+    /* Clicking the label puts the caret at the literal inside the block (not on
+     * the opening fence above the card) and expands the field (with the field
+     * focused so the next typed characters replace/append). */
     code_click_at(&app, ui, label.x + label.w * 0.5f, label.y + label.h * 0.5f);
-    YAMD_CHECK(app.doc.caret >= 9 && app.doc.caret <= 18);
+    {
+        size_t literal_start = (size_t)(strstr(md, "print") - md);
+        double bx = 0.0, by = 0.0, bw = 0.0, bh = 0.0;
+        YAMD_CHECK_INT((int)app.doc.caret, (int)literal_start);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 1, &bx, &by, &bw, &bh), 1);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cx > bx + YAMD_CODE_PAD_X && cx < bx + bw);
+        YAMD_CHECK(cy > by + YAMD_CODE_HEADER_HEIGHT && cy < by + bh);
+    }
     YAMD_CHECK_INT(app.shell.code_ui_editing, 1);
     in = code_ctrl_rect(ui, "code-language-input");
     YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
@@ -3347,6 +3357,116 @@ static void case_code_input_presentation(void) {
     yamd_test_temp_cleanup(tmp);
 }
 
+/* TC-CODE-017: clicking an empty code block puts the caret inside its card
+ * body, not at the fence before it. An empty code line lays out a zero-width
+ * run with src_end == src_start; hit testing must treat it as the line under
+ * the pointer (the same zero-width run the caret drawer already accepts), and
+ * the caret geometry it produces must sit inside the card's padded body. */
+static void case_code_empty_hit(void) {
+    yamd_ui *ui = yamd_ui_create(600, 400, 1.0f);
+    yamd_doc_view view;
+    static const char one[] = "Intro\n\n```python\n```\n\nTail\n";
+    static const char two[] = "```python\n\n\n```\n";
+    double left = 0.0, top = 0.0, width = 0.0, height = 0.0;
+    double cx = 0.0, cy = 0.0, ch = 0.0, line_h;
+    size_t content, hit = (size_t)-1;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, one, sizeof one - 1), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f), 0);
+    YAMD_CHECK_INT((int)yamd_doc_view_block_count(&view), 3);
+    line_h = (double)view.layout.font_size * (double)view.layout.line_height;
+    YAMD_CHECK_INT(yamd_doc_view_code_block_box(&view, 1, &left, &top, &width, &height), 1);
+    YAMD_CHECK(width > 100.0 && height > 80.0);
+    {
+        size_t bs = 0, be = 0;
+        const yamd_md_node *node = yamd_md_block_at(view.md, 1, &bs, &be);
+        YAMD_CHECK(node != NULL);
+        content = node ? node->content_start : 0;
+        YAMD_CHECK(content > bs && content < be);
+    }
+
+    /* A click in the middle of the empty code body returns the empty line's
+     * own offset, not the block's fence start. */
+    YAMD_CHECK_INT(yamd_doc_view_hit(&view, left + 120.0,
+                                     top + YAMD_CODE_HEADER_HEIGHT + YAMD_CODE_PAD_Y + line_h * 0.5,
+                                     &hit),
+                   0);
+    YAMD_CHECK_INT((int)hit, (int)content);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, hit, &cx, &cy, &ch), 0);
+    YAMD_CHECK(cx > left + YAMD_CODE_PAD_X && cx < left + width);
+    YAMD_CHECK(cy > top + YAMD_CODE_HEADER_HEIGHT && cy < top + height);
+    YAMD_CHECK(ch > 1.0);
+    yamd_doc_view_free(&view);
+
+    /* Two empty lines: a click on the second picks the second line's offset,
+     * and the caret drops one line below the first. */
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, two, sizeof two - 1), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f), 0);
+    YAMD_CHECK_INT((int)yamd_doc_view_block_count(&view), 1);
+    YAMD_CHECK_INT(yamd_doc_view_code_block_box(&view, 0, &left, &top, &width, &height), 1);
+    {
+        const yamd_md_node *node = yamd_md_block_at(view.md, 0, NULL, NULL);
+        YAMD_CHECK(node != NULL);
+        content = node ? node->content_start : 0;
+    }
+    YAMD_CHECK_INT(yamd_doc_view_hit(&view, left + 120.0,
+                                     top + YAMD_CODE_HEADER_HEIGHT + YAMD_CODE_PAD_Y +
+                                         line_h * 1.5,
+                                     &hit),
+                   0);
+    YAMD_CHECK_INT((int)hit, (int)(content + 1));
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, hit, &cx, &cy, &ch), 0);
+    YAMD_CHECK(cy > top + YAMD_CODE_HEADER_HEIGHT + line_h);
+    yamd_doc_view_free(&view);
+
+    /* The same route through a real click on the window: pressing inside the
+     * empty card body moves the model caret into the block so the canvas caret
+     * is drawn in the body, not on the card edge. */
+    {
+        char tmp[512];
+        yamd_app app;
+        static const char doc[] = "Intro\n\n```python\n```\n\nTail\n";
+        size_t want = 0, bs = 0, be = 0;
+        float wx, wy;
+        if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+            yamd_ui_destroy(ui);
+            YAMD_CHECK(0);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, doc, sizeof doc - 1), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        code_frames(&app, ui, 2);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&app.shell.view, 1, &left, &top, &width,
+                                                    &height),
+                       1);
+        {
+            const yamd_md_node *node = yamd_md_block_at(app.shell.view.md, 1, &bs, &be);
+            YAMD_CHECK(node != NULL);
+            want = node ? node->content_start : 0;
+        }
+        wx = (float)((double)app.shell.canvas_x + left + 120.0);
+        wy = (float)((double)app.shell.canvas_y + top -
+                     yamd_doc_view_scroll_y(&app.shell.view) + YAMD_CODE_HEADER_HEIGHT +
+                     YAMD_CODE_PAD_Y + line_h * 0.5);
+        code_click_at(&app, ui, wx, wy);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)want);
+        YAMD_CHECK(app.doc.caret > bs && app.doc.caret < be);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cx > left + YAMD_CODE_PAD_X && cx < left + width);
+        YAMD_CHECK(cy > top + YAMD_CODE_HEADER_HEIGHT && cy < top + height);
+        YAMD_CHECK_INT(app.shell.code_ui_visible, 1);
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(tmp);
+    }
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -3379,7 +3499,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-015", "更深词法限制补齐：Python f-string、Ruby 插值、HTML type 属性与 8 层嵌套模板", 1,
       case_code_fstring_type },
     { "TC-CODE-016", "代码语言输入框呈现：补全列表在块上方且有空间时向上展开、不遮挡代码块，补全项左对齐", 3,
-      case_code_input_presentation }
+      case_code_input_presentation },
+    { "TC-CODE-017", "空代码块点击命中：点击空行落到代码框内的空行偏移，光标绘制在卡片正文内，多空行逐行命中", 3,
+      case_code_empty_hit }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

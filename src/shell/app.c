@@ -5081,6 +5081,16 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.outline_jump_pending = 0;
         app_apply_jump(app, offset);
     }
+    /* Put the caret where the click asked before applying a pending language
+     * edit: the language edit shifts positions after the fence line by its
+     * length delta, so a literal-start offset placed first survives as the new
+     * literal start; placed afterwards it would point inside the fence text. */
+    if (app->shell.code_focus_pending) {
+        size_t at = app->shell.code_focus_offset;
+        app->shell.code_focus_pending = 0;
+        if (at > app->doc.len) at = app->doc.len;
+        app->doc.caret = app->doc.anchor = at;
+    }
     if (app->shell.code_lang_pending) {
         int bi = app->shell.code_lang_pending_block;
         char lang[128], cleaned[64];
@@ -5103,12 +5113,6 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     if (app->shell.code_copy_pending) {
         app->shell.code_copy_pending = 0;
         snprintf(app->message, sizeof app->message, "%s", YAMD_T("Copied code"));
-    }
-    if (app->shell.code_focus_pending) {
-        size_t at = app->shell.code_focus_offset;
-        app->shell.code_focus_pending = 0;
-        if (at > app->doc.len) at = app->doc.len;
-        app->doc.caret = app->doc.anchor = at;
     }
     if (app->shell.table_insert_pending) {
         int rows = app->shell.table_pending_rows;

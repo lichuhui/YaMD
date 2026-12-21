@@ -1280,3 +1280,8 @@ ight]`。
 - **自绘文档不能直接嵌 CUI widget**：渲染视图可编辑且与导出共用 canvas，直接在 layout/theme/render 复刻 CUI code-block 的圆角卡片、40pt 头部、分隔线与内边距；shell 的交互控件叠在同一头部区域内时，用 `render_options.hide_code_header` 让渲染器静态图标/标签/复制图标整体退让，不要两层同时画。
 - **主题遮罩对比要容忍“头部=页面色”**：light 头部白色与页面相同、dark 头部与深色页面不同，跨主题“墨迹在相同像素”断言把 `CODE_HEADER_BACKGROUND` 同时视作背景，才不会被合法的同色设计误伤。
 - **改 header 后强制重建**：本仓库 MSVC Ninja 增量构建曾未重编依赖 `shell.h` 的测试 obj，旧 `struct yamd_shell` 布局导致 `frames_built` 读到 float 位模式并栈溢出；遇到数值离谱或 0xC0000409，先清理相关 `.obj` 全量重编再排查代码。
+
+## 第一百五十八轮：代码块光标回到正文与语言标签点击定位
+
+- **命中与绘制共享零宽 run 规则**：空代码行只有 `src_start == src_end` 的空文本 run，`hit_walk` 若过滤掉它，点击只会返回块起点；与 `caret_find_run_walk` 一样接受 `text[0] == '\0'` 的零宽 run 才能命中空行/连续空行。
+- **块起点不是正文起点**：`yamd_md_block_at` 的 `bs` 是开围栏，`node->content_start` 是代码正文；点击语言标签进入编辑时应把 caret 放到正文起点，并先应用 `code_focus_pending` 再应用会改变围栏长度的 `code_lang_pending`，否则光标会落在头部外侧或围栏文字里。

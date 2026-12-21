@@ -4804,7 +4804,10 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
         cb.tooltip = YAMD_T("Edit code language");
         if (cui_button_ex(ctx, label, &cb)) {
             shell->code_focus_pending = 1;
-            shell->code_focus_offset = bs;
+            /* The literal start, not the block start: the block start is the
+             * opening fence, which draws the caret on the card's top edge
+             * outside the code body. */
+            shell->code_focus_offset = node->content_start;
             shell->code_lang_focus_pending = 1;
         }
         cui_spacer(ctx);

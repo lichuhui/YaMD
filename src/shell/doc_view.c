@@ -1440,7 +1440,8 @@ static void hit_walk(const yamd_box *box, double ox, double oy, double x, double
         line_top = ay;
         line_h = box->h;
     }
-    if (box->type == YAMD_BOX_RUN && box->text && box->src_end > box->src_start) {
+    if (box->type == YAMD_BOX_RUN && box->text &&
+        (box->src_end > box->src_start || box->text[0] == '\0')) {
         double dx = 0.0, dy = 0.0, d;
         if (x < ax) dx = ax - x;
         else if (x > ax + box->w) dx = x - (ax + box->w);
