@@ -7,8 +7,13 @@
 
 #include "core/diag.h"
 #include "core/display.h"
+#include "core/font.h"
+#include "core/font_chain.h"
+#include "core/font_file.h"
 #include "core/math.h"
 #include "core/md.h"
+
+#include "font_fixture.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -618,6 +623,137 @@ static void case_math_label_refs(void) {
     case_math_numbering();
 }
 
+/* TC-MATH-010: a formula laid out for a real font takes its symbol widths
+ * from that face, the same advances the renderer steps the pen by. The
+ * fixture's A is half an em at 16pt (8 points) like the reference metric, but
+ * its D is a quarter em (4 points): laid out with reference widths only, a
+ * "ADD" row is 24 points wide and its D sits 8 points from the A, while the
+ * renderer draws three glyphs that end at 16. The editor passes its view's
+ * fonts to yamd_math_layout_fonts, so the boxes must follow the face. */
+static void case_math_layout_fonts(void) {
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    yamd_face *face = NULL;
+    yamd_face_status status = YAMD_FACE_OK;
+    yamd_font_chain *chain = NULL;
+    yamd_font_chain *empty = NULL;
+    yamd_math_error error;
+    yamd_math_node *node;
+    yamd_box *box;
+    const yamd_box *child;
+
+    if (font_fixture_build("Yamd Fixture", font_fixture_latin_glyphs, font_fixture_latin_count, 0,
+                           &bytes, &len) != 0) {
+        yamd_test_note("could not build the fixture face");
+        return;
+    }
+    if (yamd_face_load_memory(bytes, len, &face, &status) != 0 || !face) {
+        free(bytes);
+        return;
+    }
+    chain = yamd_font_chain_new();
+    empty = yamd_font_chain_new();
+    YAMD_CHECK(chain != NULL && empty != NULL);
+    if (!chain || !empty) {
+        yamd_font_chain_free(chain);
+        yamd_font_chain_free(empty);
+        yamd_face_free(face);
+        free(bytes);
+        return;
+    }
+    YAMD_CHECK_INT(yamd_font_chain_add(chain, face), 0);
+
+    node = yamd_math_parse("ADD", strlen("ADD"), &error);
+    YAMD_CHECK(node != NULL);
+    if (node) {
+        /* Without fonts the reference metric still rules: 8 + 8 + 8. */
+        box = yamd_math_layout(node);
+        YAMD_CHECK(box != NULL);
+        if (box) {
+            YAMD_CHECK_NEAR(box->w, 24.0, 0.01);
+            child = box->first_child;
+            YAMD_CHECK(child != NULL && child->next != NULL && child->next->next != NULL);
+            if (child && child->next && child->next->next) {
+                YAMD_CHECK_NEAR(child->w, 8.0, 0.01);
+                YAMD_CHECK_NEAR(child->next->w, 8.0, 0.01);
+                YAMD_CHECK_NEAR(child->next->x, 8.0, 0.01);
+                YAMD_CHECK_NEAR(child->next->next->x, 16.0, 0.01);
+            }
+            yamd_box_free(box);
+        }
+
+        /* With the face: A is still 8, each D is the face's 4 points, and the
+         * row is as wide as the glyphs the renderer will draw. */
+        box = yamd_math_layout_fonts(node, chain);
+        YAMD_CHECK(box != NULL);
+        if (box) {
+            YAMD_CHECK_NEAR(box->w, 16.0, 0.01);
+            child = box->first_child;
+            YAMD_CHECK(child != NULL && child->next != NULL && child->next->next != NULL);
+            if (child && child->next && child->next->next) {
+                YAMD_CHECK_NEAR(child->w, 8.0, 0.01);
+                YAMD_CHECK_NEAR(child->next->w, 4.0, 0.01);
+                YAMD_CHECK_NEAR(child->next->x, 8.0, 0.01);
+                YAMD_CHECK_NEAR(child->next->next->x, 12.0, 0.01);
+            }
+            yamd_box_free(box);
+        }
+
+        /* NULL and a chain with no faces both fall back to the reference. */
+        box = yamd_math_layout_fonts(node, NULL);
+        YAMD_CHECK(box != NULL);
+        if (box) {
+            YAMD_CHECK_NEAR(box->w, 24.0, 0.01);
+            yamd_box_free(box);
+        }
+        box = yamd_math_layout_fonts(node, empty);
+        YAMD_CHECK(box != NULL);
+        if (box) {
+            YAMD_CHECK_NEAR(box->w, 24.0, 0.01);
+            yamd_box_free(box);
+        }
+        yamd_math_free(node);
+    }
+
+    /* Scripts scale the measured symbol too: A^D has a 0.7-scaled D. */
+    node = yamd_math_parse("A^D", strlen("A^D"), &error);
+    YAMD_CHECK(node != NULL);
+    if (node) {
+        box = yamd_math_layout_fonts(node, chain);
+        YAMD_CHECK(box != NULL);
+        if (box) {
+            YAMD_CHECK_NEAR(box->w, 8.0 + 2.8, 0.01);
+            yamd_box_free(box);
+        }
+        yamd_math_free(node);
+    }
+
+    /* The advance cache is keyed on the chain's stamp alone, so the stamp has
+     * to be unique per chain: a second chain with the same number of faces
+     * must never be served the first chain's measurements (a fixture face and
+     * a system face both holding one glyph used to collide on stamp 1). */
+    {
+        yamd_font_chain *a = yamd_font_chain_new();
+        yamd_font_chain *b = yamd_font_chain_new();
+        YAMD_CHECK(a != NULL && b != NULL);
+        if (a && b) {
+            YAMD_CHECK(yamd_font_chain_stamp(a) != yamd_font_chain_stamp(b));
+            YAMD_CHECK_INT(yamd_font_chain_add(a, face), 0);
+            YAMD_CHECK_INT(yamd_font_chain_add(b, face), 0);
+            YAMD_CHECK(yamd_font_chain_stamp(a) != yamd_font_chain_stamp(b));
+            YAMD_CHECK(yamd_font_chain_stamp(a) != yamd_font_chain_stamp(chain));
+            YAMD_CHECK(yamd_font_chain_stamp(b) != yamd_font_chain_stamp(chain));
+        }
+        yamd_font_chain_free(a);
+        yamd_font_chain_free(b);
+    }
+
+    yamd_font_chain_free(chain);
+    yamd_font_chain_free(empty);
+    yamd_face_free(face);
+    free(bytes);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MATH-001", "公式解析：x 的平方与 a/b 分式的结构", 1, case_math_parse },
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
@@ -628,6 +764,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-MATH-007", "矩阵：三行三列并对齐各列", 4, case_math_matrix },
     { "TC-MATH-008", "公式编号：标签记录与引用得到一致编号", 4, case_math_label_refs },
     { "TC-MATH-009", "公式错误：未闭合花括号报告位置", 1, case_math_parse },
+    { "TC-MATH-010", "公式按字体链量宽：符号盒宽等于实际字形步进（不再用 0.5em 参考宽度导致 m/c 重叠）", 4,
+      case_math_layout_fonts },
     { "TC-DIA-001", "流程图：三个节点的分层布局", 4, case_flow_layout },
     { "TC-DIA-002", "时序图：三个参与者与两条消息", 4, case_sequence_layout },
     { "TC-DIA-003", "Mermaid 兼容：graph 与 flowchart 结果一致", 4, case_mermaid_compat }

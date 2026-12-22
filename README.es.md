@@ -7,7 +7,7 @@
 Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown puro.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown
 </div>
 
 > [!WARNING]
-> **Desarrollo temprano (v0.2.0, estado a 2026-12-21).** Hay instalador para Windows x64; la edición principal, el espacio de trabajo, la exportación/importación, las preferencias y la actualización automática ya se pueden usar. Siguen en curso la interacción de edición de fórmulas/diagramas (M7), la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
+> **Desarrollo temprano (v0.2.1, estado a 2026-12-22).** Hay instalador para Windows x64; la edición principal, el espacio de trabajo, la exportación/importación, las preferencias y la actualización automática ya se pueden usar. Siguen en curso la interacción de edición de fórmulas/diagramas (M7), la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
 
 ## Descarga e instalación
 
@@ -24,10 +24,10 @@ Descarga la última versión desde [GitHub Releases](https://github.com/lichuhui
 
 | Archivo | Descripción |
 |---|---|
-| `YaMD-0.2.0-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala en `%LOCALAPPDATA%\Programs\YaMD` (sin permisos de administrador), crea acceso directo en el menú Inicio, acceso directo opcional en el escritorio y desinstalador; no registra asociación con `.md` |
-| `YaMD-0.2.0-win64-portable.zip` | Versión portable: descomprime y ejecuta `yamd.exe` directamente |
+| `YaMD-0.2.1-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala en `%LOCALAPPDATA%\Programs\YaMD` (sin permisos de administrador), crea acceso directo en el menú Inicio, acceso directo opcional en el escritorio y desinstalador; no registra asociación con `.md` |
+| `YaMD-0.2.1-win64-portable.zip` | Versión portable: descomprime y ejecuta `yamd.exe` directamente |
 
-Ambos paquetes incluyen `vcruntime140.dll`. v0.1.0 no tiene actualizador, así que pasar a 0.2.0 es manual; desde 0.2.0 las actualizaciones se pueden comprobar e instalar dentro de la aplicación. macOS / Linux solo se compilan y prueban en CI por ahora, sin paquetes disponibles.
+Ambos paquetes incluyen `vcruntime140.dll`. v0.1.0 no tiene actualizador, así que pasar a 0.2.1 es manual; desde 0.2.0 las actualizaciones se pueden comprobar e instalar dentro de la aplicación. macOS / Linux solo se compilan y prueban en CI por ahora, sin paquetes disponibles.
 
 ## Qué es YaMD
 
@@ -69,7 +69,7 @@ No incluye motor de navegador, no permanece en segundo plano ni recopila telemet
 
 ## Calidad y verificación
 
-- Suite de pruebas: `yamd_tests` local **354 casos / 28.990 aserciones, todas correctas** (las cifras cambian durante el desarrollo).
+- Suite de pruebas: `yamd_tests` local **362 casos / 29.326 aserciones, todas correctas** (las cifras cambian durante el desarrollo).
 - Análisis: CommonMark 0.31.2 **652/652**; pruebas de grupos de grafemas UAX #29; 10 millones de iteraciones de fuzzing de texto y 1 millón de fuzzing del modelo de edición; inmersión ASan de 24 h (86.503,7 s acumulados / 163,15 millones de operaciones, sin aserciones fallidas ni informes del sanitizador).
 - Rendimiento: umbrales numéricos para arranque en caliente, primer fotograma, edición/apertura/guardado de documentos grandes, exportación y desplazamiento; herramientas y líneas base en `tools/bench/` y `tests/data/`.
 - CI: compilación y pruebas en Windows MSVC, Linux GCC/Clang y macOS Clang, además de compilaciones con sanitizadores y umbrales de rendimiento.

@@ -1297,3 +1297,11 @@ ight]`。
 - **归一化后的 `.` 不是目录分量**：`yamd_image_path_relative` 的 token 循环把 `im_normalize(".")` 留下的 `.` 又切成了一个普通目录段，于是 `relative(".", "assets/pic.png")` 得到 `../assets/pic.png`；起点或终点为 `.` 时应视为零个分量，当前目录到 `assets/pic.png` 的相对路径就是 `assets/pic.png`。
 - **未命名文档默认图片根 = 当前工作目录**：`doc_path == NULL` 时 `yamd_image_target_folder` 返回相对目录 `assets`，视图 `yamd_image_base_dir` 返回 0 后缓存以无 base（CWD）解析；Markdown 路径若多出 `../`，文件复制在 `<cwd>/assets/` 而链接指向 `<cwd>/../assets/`，图片只能显示占位标签。测试需切 CWD 到临时目录并同时断言复制路径、Markdown 路径、缓存尺寸与实际图片布局高度。
 - **保存文档用例覆盖不了未命名默认路径**：既有 `TC-IMG-101` 使用带绝对 `image_folder` 的已保存文档，未触发 `base_dir == "."` 分支；默认设置的未命名插入要单独加用例（`TC-IMG-117`）。
+
+## 第一百六十一轮：真机全流程走查与导出对话框滚动修复
+
+- **控件点击后把键盘还给文档画布**：CUI 菜单项（非 FOCUSABLE）按下即清空 `ui->focus`，按钮/列表项（FOCUSABLE）把 focus 改成自身 id；`capture_window_input` 钩子靠 `cui_component_has_input(canvas)` 决定是否接管按键，于是点击任何菜单命令/按钮后打字全失效。规则：画布存在、无模态/选择器、本帧有鼠标按下且焦点不在画布 → 置 `canvas_focus_pending`，等 `!cui_wants_keyboard`（无文本框占用键盘）时 `cui_request_component_focus(canvas)`。
+- **全局快捷键要同时看住所有 picker**：`cui_file_picker` 的六类窗口（cache/open/save_as/export/image/image_ops_folder）都是模态，`take_shortcut` 守卫与 focus 归还都必须用统一的 `shell_picker_open()`，只查其中几个就会让 Ctrl+V/B/Z 穿透到文档。
+- **字体链 stamp 必须进程唯一**：`stamp` 从 0 递增只是链内序号，两条链都只 add 一次时会撞 1，`font_em()` 全局缓存 (cp, mono, stamp) 让 fixture 链命中真实字体的 advance；用原子自增（`InterlockedIncrement` / `__sync_add_and_fetch`）并在每次 add 时换新值。
+- **MSVC Ninja 增量不跟踪头文件（再次踩到）**：给 `yamd_shell` 中途插字段后，未重编的测试 obj 仍按旧偏移读 `export_visible`/`export_picker_open`，在 `TC-FILE-032`/`TC-WYS-017` 里表现为“导出命令状态不对”。新字段追加到结构体末尾；改结构体布局后做清理重编（`--clean-first` 会删掉 configure 时由 `file(WRITE)` 生成的 `generated/yamd.rc`，随后要重新 `cmake -S . -B <dir>` 再编）。
+- **对话框高度要按视口预算**：固定宽高的对话框在 1080x720 默认窗口下会被高选项面板（PDF）撑出窗口、页脚按钮不可达；沿用偏好设置的 `vh − 48 − 148` 预算套 `cui_scroll_opts` 滚动体，并在默认窗口尺寸的回归用例里断言页脚矩形 `y + h <= 视口高`、滚轮能到达底部控件并可编辑。

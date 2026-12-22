@@ -3,7 +3,8 @@
  * The parser covers the commands the M7 examples use: atoms, groups, scripts,
  * \frac, \sqrt, \left...\right, \sum/\int/\prod and matrix environments.
  * Layout is device independent: metrics come from display.c's reference
- * metric until the font module arrives in M3/M7.
+ * metric, or from the font chain a caller passes to yamd_math_layout_fonts so
+ * symbol boxes are as wide as the glyphs the renderer will draw.
  */
 #ifndef YAMD_CORE_MATH_H
 #define YAMD_CORE_MATH_H
@@ -11,6 +12,8 @@
 #include <stddef.h>
 
 #include "core/display.h"
+
+struct yamd_font_chain;
 
 typedef enum yamd_math_type {
     YAMD_MATH_ROW = 0,
@@ -62,5 +65,13 @@ char *yamd_math_dump(const yamd_math_node *node);
 /* Lays the formula out at the reference font size. The returned tree is
  * malloc'ed and is released with yamd_box_free. */
 yamd_box *yamd_math_layout(const yamd_math_node *node);
+
+/* The same, with every text box measured against `fonts` (may be NULL, or a
+ * chain with no faces, for the reference metric). The editor paints glyphs
+ * with the chain's real advances, so a formula laid out with the reference
+ * metric alone puts a wide symbol like "m" at half its drawn width; the
+ * document layout therefore passes the view's fonts here. */
+yamd_box *yamd_math_layout_fonts(const yamd_math_node *node,
+                                 const struct yamd_font_chain *fonts);
 
 #endif /* YAMD_CORE_MATH_H */

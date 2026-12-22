@@ -1,5 +1,7 @@
 #include "core/math.h"
 
+#include "core/font.h"
+#include "core/font_chain.h"
 #include "core/utf8.h"
 
 #include <stdarg.h>
@@ -672,18 +674,41 @@ static void scale_box(yamd_box *box, double scale) {
     box->size = base * scale;
 }
 
-static yamd_box *layout_node(const yamd_math_node *node, double scale);
-static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
-                           const yamd_math_node *sub_node, double scale);
+/* A text cell measured with the faces the formula will be drawn in. The
+ * reference metric inside yamd_box_text is only the right width when there is
+ * no font chain (tests, headless layout): the editor draws real glyphs, and a
+ * symbol the reference calls half an em wide - "m" is nearly a full em in
+ * YaHei - would otherwise be placed at half its drawn width and sit on top of
+ * the symbol after it. With `fonts` NULL, or a chain with no faces, the
+ * reference width stays. */
+static yamd_box *math_text_box(const char *text, const yamd_font_chain *fonts) {
+    yamd_box *box = yamd_box_text(text);
+    double w;
+    if (!box || !fonts || !text || !text[0]) return box;
+    w = yamd_font_advance(fonts, text, strlen(text), YAMD_FONT_REGULAR, YAMD_BOX_FONT_SIZE);
+    if (w > 0.0) box->w = w;
+    return box;
+}
 
-static yamd_box *layout_row(const yamd_math_node *node, double scale) {
+/* `fonts` is optional: NULL measures every symbol with the reference metric,
+ * which is what the structural tests and SVG export (a standalone viewer
+ * measures its own text) ask for. A caller that paints with a real chain passes
+ * it so row positions match the glyph advances the renderer uses. */
+static yamd_box *layout_node(const yamd_math_node *node, double scale,
+                             const yamd_font_chain *fonts);
+static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
+                           const yamd_math_node *sub_node, double scale,
+                           const yamd_font_chain *fonts);
+
+static yamd_box *layout_row(const yamd_math_node *node, double scale,
+                            const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_ROW);
     const yamd_math_node *mchild;
     yamd_box *bchild;
     double x = 0.0, above = 0.0, below = 0.0;
     if (!box) return NULL;
     for (mchild = node->first_child; mchild; mchild = mchild->next) {
-        yamd_box *part = layout_node(mchild, scale);
+        yamd_box *part = layout_node(mchild, scale, fonts);
         if (!part) continue;
         yamd_box_append(box, part);
         if (part->baseline > above) above = part->baseline;
@@ -702,7 +727,8 @@ static yamd_box *layout_row(const yamd_math_node *node, double scale) {
     return box;
 }
 
-static yamd_box *layout_script(const yamd_math_node *node, double scale) {
+static yamd_box *layout_script(const yamd_math_node *node, double scale,
+                               const yamd_font_chain *fonts) {
     yamd_box *box;
     yamd_box *base;
     yamd_box *sup;
@@ -712,13 +738,13 @@ static yamd_box *layout_script(const yamd_math_node *node, double scale) {
      * script to the right. The tree is the same shape in both cases, so the
      * base's type is what decides. */
     if (node->base && node->base->type == YAMD_MATH_BIGOP) {
-        yamd_box *stacked = bigop_box(node->base->text, node->sup, node->sub, scale);
+        yamd_box *stacked = bigop_box(node->base->text, node->sup, node->sub, scale, fonts);
         if (stacked) return stacked;
     }
     box = yamd_box_new(YAMD_BOX_SCRIPT);
-    base = node->base ? layout_node(node->base, scale) : NULL;
-    sup = node->sup ? layout_node(node->sup, scale * 0.7) : NULL;
-    sub = node->sub ? layout_node(node->sub, scale * 0.7) : NULL;
+    base = node->base ? layout_node(node->base, scale, fonts) : NULL;
+    sup = node->sup ? layout_node(node->sup, scale * 0.7, fonts) : NULL;
+    sub = node->sub ? layout_node(node->sub, scale * 0.7, fonts) : NULL;
     if (!box) return NULL;
     if (base) yamd_box_append(box, base);
     if (sup) yamd_box_append(box, sup);
@@ -747,11 +773,12 @@ static yamd_box *layout_script(const yamd_math_node *node, double scale) {
     return box;
 }
 
-static yamd_box *layout_frac(const yamd_math_node *node, double scale) {
+static yamd_box *layout_frac(const yamd_math_node *node, double scale,
+                             const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_FRAC);
     const yamd_math_node *child = node->first_child;
-    yamd_box *num = child ? layout_node(child, scale * 0.85) : NULL;
-    yamd_box *den = child && child->next ? layout_node(child->next, scale * 0.85) : NULL;
+    yamd_box *num = child ? layout_node(child, scale * 0.85, fonts) : NULL;
+    yamd_box *den = child && child->next ? layout_node(child->next, scale * 0.85, fonts) : NULL;
     yamd_box *rule;
     double width, above, below, gap = 3.0, thickness = 1.0;
     if (!box) return NULL;
@@ -781,10 +808,12 @@ static yamd_box *layout_frac(const yamd_math_node *node, double scale) {
     return box;
 }
 
-static yamd_box *layout_sqrt(const yamd_math_node *node, double scale) {
+static yamd_box *layout_sqrt(const yamd_math_node *node, double scale,
+                             const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_SQRT);
-    yamd_box *content = node->first_child ? layout_node(node->first_child, scale) : NULL;
-    yamd_box *radical = yamd_box_text("√");
+    yamd_box *content =
+        node->first_child ? layout_node(node->first_child, scale, fonts) : NULL;
+    yamd_box *radical = math_text_box("√", fonts);
     double h;
     if (!box) return NULL;
     if (radical) {
@@ -811,7 +840,8 @@ static yamd_box *layout_sqrt(const yamd_math_node *node, double scale) {
  * running text would put them to the right instead, which needs the text-style
  * flag the layout does not carry yet. */
 static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
-                           const yamd_math_node *sub_node, double scale) {
+                           const yamd_math_node *sub_node, double scale,
+                           const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_BIGOP);
     const char *name = symbol ? symbol : "sum";
     yamd_box *main;
@@ -820,11 +850,12 @@ static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
     double above;
     double below;
     if (!box) return NULL;
-    main = yamd_box_text(strcmp(name, "sum") == 0 ? "∑"
-                         : strcmp(name, "int") == 0 ? "∫"
-                                                    : "∏");
-    if (sup_node) sup = layout_node(sup_node, scale * 0.7);
-    if (sub_node) sub = layout_node(sub_node, scale * 0.7);
+    main = math_text_box(strcmp(name, "sum") == 0 ? "∑"
+                          : strcmp(name, "int") == 0 ? "∫"
+                                                     : "∏",
+                         fonts);
+    if (sup_node) sup = layout_node(sup_node, scale * 0.7, fonts);
+    if (sub_node) sub = layout_node(sub_node, scale * 0.7, fonts);
     above = sup ? sup->h + 2.0 : 0.0;
     below = sub ? sub->h + 2.0 : 0.0;
     if (main) {
@@ -851,21 +882,23 @@ static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
     return box;
 }
 
-static yamd_box *layout_bigop(const yamd_math_node *node, double scale) {
-    return bigop_box(node->text, node->sup, node->sub, scale);
+static yamd_box *layout_bigop(const yamd_math_node *node, double scale,
+                              const yamd_font_chain *fonts) {
+    return bigop_box(node->text, node->sup, node->sub, scale, fonts);
 }
 
-static yamd_box *layout_delim(const yamd_math_node *node, double scale) {
+static yamd_box *layout_delim(const yamd_math_node *node, double scale,
+                              const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_DELIM);
-    yamd_box *content = node->first_child ? layout_node(node->first_child, scale) : NULL;
+    yamd_box *content = node->first_child ? layout_node(node->first_child, scale, fonts) : NULL;
     char left_ch[2] = {node->text && node->text[0] ? node->text[0] : '(', 0};
     char right_ch[2] = {node->text && node->text[1] ? node->text[1] : ')', 0};
-    yamd_box *left = yamd_box_text(left_ch);
-    yamd_box *right = yamd_box_text(right_ch);
+    yamd_box *left = math_text_box(left_ch, fonts);
+    yamd_box *right = math_text_box(right_ch, fonts);
     double h = content ? content->h + 4.0 : YAMD_BOX_FONT_SIZE;
     if (!box) return NULL;
     if (left) {
-        left->w = 8.0 * scale;
+        left->w = (left->w > 0.0 ? left->w : 8.0) * scale;
         left->h = h;
         left->baseline = content ? content->baseline + 2.0 : h * 0.75;
         left->size = YAMD_BOX_FONT_SIZE * scale;
@@ -879,7 +912,7 @@ static yamd_box *layout_delim(const yamd_math_node *node, double scale) {
         yamd_box_append(box, content);
     }
     if (right) {
-        right->w = 8.0 * scale;
+        right->w = (right->w > 0.0 ? right->w : 8.0) * scale;
         right->h = h;
         right->baseline = content ? content->baseline + 2.0 : h * 0.75;
         right->size = YAMD_BOX_FONT_SIZE * scale;
@@ -893,7 +926,8 @@ static yamd_box *layout_delim(const yamd_math_node *node, double scale) {
     return box;
 }
 
-static yamd_box *layout_matrix(const yamd_math_node *node, double scale) {
+static yamd_box *layout_matrix(const yamd_math_node *node, double scale,
+                               const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_MATRIX);
     double *col_width = NULL, *row_height = NULL;
     double x, y;
@@ -913,7 +947,7 @@ static yamd_box *layout_matrix(const yamd_math_node *node, double scale) {
     for (r = 0; r < node->rows; r++) {
         for (c = 0; c < node->cols; c++) {
             yamd_math_node *cell_node = node->cells ? node->cells[r * node->cols + c] : NULL;
-            yamd_box *cell = cell_node ? layout_node(cell_node, scale * 0.85) : NULL;
+            yamd_box *cell = cell_node ? layout_node(cell_node, scale * 0.85, fonts) : NULL;
             if (!cell) continue;
             if (cell->w > col_width[c]) col_width[c] = cell->w;
             if (cell->h > row_height[r]) row_height[r] = cell->h;
@@ -948,21 +982,22 @@ static yamd_box *layout_matrix(const yamd_math_node *node, double scale) {
     return box;
 }
 
-static yamd_box *layout_node(const yamd_math_node *node, double scale) {
+static yamd_box *layout_node(const yamd_math_node *node, double scale,
+                             const yamd_font_chain *fonts) {
     if (!node) return NULL;
     switch (node->type) {
     case YAMD_MATH_SYMBOL: {
-        yamd_box *box = yamd_box_text(node->text ? node->text : "");
+        yamd_box *box = math_text_box(node->text ? node->text : "", fonts);
         if (box) scale_box(box, scale);
         return box;
     }
-    case YAMD_MATH_ROW: return layout_row(node, scale);
-    case YAMD_MATH_SCRIPT: return layout_script(node, scale);
-    case YAMD_MATH_FRAC: return layout_frac(node, scale);
-    case YAMD_MATH_SQRT: return layout_sqrt(node, scale);
-    case YAMD_MATH_BIGOP: return layout_bigop(node, scale);
-    case YAMD_MATH_DELIM: return layout_delim(node, scale);
-    case YAMD_MATH_MATRIX: return layout_matrix(node, scale);
+    case YAMD_MATH_ROW: return layout_row(node, scale, fonts);
+    case YAMD_MATH_SCRIPT: return layout_script(node, scale, fonts);
+    case YAMD_MATH_FRAC: return layout_frac(node, scale, fonts);
+    case YAMD_MATH_SQRT: return layout_sqrt(node, scale, fonts);
+    case YAMD_MATH_BIGOP: return layout_bigop(node, scale, fonts);
+    case YAMD_MATH_DELIM: return layout_delim(node, scale, fonts);
+    case YAMD_MATH_MATRIX: return layout_matrix(node, scale, fonts);
     /* A label has no width: layout_row skips the NULL it gets back, so the
      * formula's shape is the same with or without `\label`. */
     case YAMD_MATH_LABEL: return NULL;
@@ -971,7 +1006,11 @@ static yamd_box *layout_node(const yamd_math_node *node, double scale) {
 }
 
 yamd_box *yamd_math_layout(const yamd_math_node *node) {
-    return layout_node(node, 1.0);
+    return layout_node(node, 1.0, NULL);
+}
+
+yamd_box *yamd_math_layout_fonts(const yamd_math_node *node, const struct yamd_font_chain *fonts) {
+    return layout_node(node, 1.0, fonts);
 }
 
 /* The tree has two ways to hold a child - the `first_child` list, and the

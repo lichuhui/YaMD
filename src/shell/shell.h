@@ -629,6 +629,11 @@ typedef struct yamd_shell {
     size_t table_op_start;
     int table_op_row, table_op_col;
     int table_op_a, table_op_b;
+    /* Format the Export dialog's options scroll pane was last laid out for:
+     * changing it scrolls the pane back to the top (-1 forces a reset whenever
+     * the dialog opens). Kept at the end so appending never moves earlier
+     * fields. */
+    int export_body_format;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

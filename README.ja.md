@@ -7,7 +7,7 @@
 開いてすぐ書ける。マークアップは自動で隠れ、ファイルは常にプレーンな Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.1-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **早期開発段階です（v0.2.0、2026-12-21 時点）。** Windows x64 向けインストーラーを提供しています。主要な編集、ワークスペース、エクスポート/インポート、環境設定、自動更新は利用可能です。M7 の数式/図表の編集操作、M9 の参照ソフトによる目視確認、1.0 の性能/安定性の受け入れ基準の検証は進行中です。機能や挙動は変わる可能性があります。
+> **早期開発段階です（v0.2.1、2026-12-22 時点）。** Windows x64 向けインストーラーを提供しています。主要な編集、ワークスペース、エクスポート/インポート、環境設定、自動更新は利用可能です。M7 の数式/図表の編集操作、M9 の参照ソフトによる目視確認、1.0 の性能/安定性の受け入れ基準の検証は進行中です。機能や挙動は変わる可能性があります。
 
 ## ダウンロードとインストール
 
@@ -24,10 +24,10 @@
 
 | ファイル | 説明 |
 |---|---|
-| `YaMD-0.2.0-win64-setup.exe` | Windows 10 1809+ / 11 x64 用インストーラー：`%LOCALAPPDATA%\Programs\YaMD` にインストール（管理者権限不要）、スタートメニュー ショートカット、任意のデスクトップ ショートカット、アンインストーラーを作成。`.md` 関連付けは登録しません |
-| `YaMD-0.2.0-win64-portable.zip` | ポータブル版：展開して `yamd.exe` を直接実行 |
+| `YaMD-0.2.1-win64-setup.exe` | Windows 10 1809+ / 11 x64 用インストーラー：`%LOCALAPPDATA%\Programs\YaMD` にインストール（管理者権限不要）、スタートメニュー ショートカット、任意のデスクトップ ショートカット、アンインストーラーを作成。`.md` 関連付けは登録しません |
+| `YaMD-0.2.1-win64-portable.zip` | ポータブル版：展開して `yamd.exe` を直接実行 |
 
-どちらにも `vcruntime140.dll` を同梱しています。v0.1.0 には更新機能がないため 0.2.0 へは手動アップグレードが必要です。0.2.0 以降はアプリ内で更新を確認・インストールできます。macOS / Linux は CI でビルドとテストのみ行い、パッケージは未提供です。
+どちらにも `vcruntime140.dll` を同梱しています。v0.1.0 には更新機能がないため 0.2.1 へは手動アップグレードが必要です。0.2.0 以降はアプリ内で更新を確認・インストールできます。macOS / Linux は CI でビルドとテストのみ行い、パッケージは未提供です。
 
 ## YaMD とは
 
@@ -69,7 +69,7 @@ YaMD は [CUI](https://github.com/yappologistic/CUI) 上に C99 で書かれた�
 
 ## 品質と検証
 
-- テスト スイート：ローカル `yamd_tests` **354 ケース / 28,990 アサーション、すべて合格**（数は開発に伴い変化）。
+- テスト スイート：ローカル `yamd_tests` **362 ケース / 29,326 アサーション、すべて合格**（数は開発に伴い変化）。
 - 解析：CommonMark 0.31.2 **652/652**、UAX #29 書記素クラスタ テスト、1000 万回のテキスト ファズ、100 万回の編集モデル ファズ、24 時間 ASan ソーク（累計 86,503.7 秒 / 1.63 億操作、アサーション失敗とサニタイザー報告なし）。
 - 性能：ウォーム スタート、初回フレーム、大文書の編集/開く/保存、エクスポート、スクロールに数値ゲート。計測ツールと基準は `tools/bench/` と `tests/data/`。
 - CI：Windows MSVC、Linux GCC/Clang、macOS Clang のビルドとテスト、サニタイザー ビルド、性能ゲート。

@@ -4248,6 +4248,74 @@ static void case_export_pdf_dialog(void) {
     }
     YAMD_CHECK_STR(app.settings.export_opts.pdf_title, "FM Title");
 
+    /* Short window (1080x720, the default startup size): the PDF options are
+     * taller than the body budget, so the options pane scrolls inside a capped
+     * body, the footer buttons stay inside the window, the bottom fields are
+     * reached by wheel scrolling and stay clickable, and changing the format
+     * scrolls the body back to the top. */
+    yamd_ui_destroy(ui);
+    ui = yamd_ui_create(1080, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_rect body, r_export, r_close, keys;
+        int i;
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK(io_export_click(&app, ui, "PDF"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_PDF);
+        r_export = io_export_rect(ui, "Export", 0);
+        r_close = io_export_rect(ui, "Close", 0);
+        YAMD_CHECK(r_export.w > 0.0f && r_export.h > 0.0f);
+        YAMD_CHECK(r_export.y + r_export.h <= 720.0f);
+        YAMD_CHECK(r_close.w > 0.0f && r_close.h > 0.0f);
+        YAMD_CHECK(r_close.y + r_close.h <= 720.0f);
+        body = io_export_rect(ui, "export-options-scroll", 0);
+        YAMD_CHECK(body.w > 0.0f && body.h > 0.0f);
+        YAMD_CHECK(body.y + body.h <= 720.0f);
+        /* The keywords field starts below the visible body. */
+        keys = io_export_rect(ui, "export-pdf-keywords", 0);
+        YAMD_CHECK(keys.w > 0.0f && keys.h > 0.0f);
+        YAMD_CHECK(keys.y >= body.y + body.h - 1.0f);
+        for (i = 0; i < 6; i++) {
+            cui_input_mouse_move(ctx, body.x + body.w - 4.0f, body.y + body.h * 0.5f);
+            io_frame_n(&app, ui, 2);
+            cui_input_scroll(ctx, 0.0f, -30.0f);
+            io_frame_n(&app, ui, 24);
+        }
+        keys = io_export_rect(ui, "export-pdf-keywords", 0);
+        YAMD_CHECK(keys.y >= body.y - 1.0f);
+        YAMD_CHECK(keys.y + keys.h <= body.y + body.h + 1.0f);
+        /* Clicking the revealed field focuses it and typing edits it. */
+        io_click_at(&app, ui, keys.x + keys.w * 0.5f, keys.y + keys.h * 0.5f);
+        io_frame_n(&app, ui, 1);
+        io_key_mods(ui, CUI_KEY_A, CUI_MOD_PRIMARY);
+        io_frame(&app, ui);
+        io_release_mods(ui);
+        cui_input_text(ctx, "kw1 kw2");
+        io_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.shell.export_work.pdf_keywords, "kw1 kw2");
+        /* Switching to a shorter format resets the scroll to the top. */
+        YAMD_CHECK(io_export_click(&app, ui, "LaTeX"));
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_INT(app.shell.export_work.format, YAMD_EXPORT_LATEX);
+        {
+            cui_rect first = io_export_rect(ui, "export-formats", 0);
+            body = io_export_rect(ui, "export-options-scroll", 0);
+            YAMD_CHECK(first.w > 0.0f && body.w > 0.0f);
+        }
+        YAMD_CHECK(io_export_click(&app, ui, "PDF"));
+        io_frame_n(&app, ui, 3);
+        keys = io_export_rect(ui, "export-pdf-keywords", 0);
+        YAMD_CHECK(keys.y >= body.y + body.h - 1.0f);
+        /* Esc still closes the dialog. */
+        io_key(ui, CUI_KEY_ESCAPE);
+        io_frame_n(&app, ui, 3);
+        YAMD_CHECK_FALSE(app.shell.export_dialog_open);
+    }
+
     app.doc.modified = 0;
     yamd_app_free(&app);
     yamd_ui_destroy(ui);

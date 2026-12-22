@@ -1798,6 +1798,9 @@ static void case_table_tab(void) {
     press_key(ui, CUI_KEY_TAB, 0);
     frame_once(&app, ui);
     YAMD_CHECK_INT((int)app.doc.caret, 6);
+    /* The walk collapses the selection: no anchor is left at the old caret
+     * (otherwise the next keystroke replaces the skipped bytes). */
+    YAMD_CHECK_INT((int)app.doc.anchor, 6);
     press_key(ui, CUI_KEY_TAB, 0);
     frame_once(&app, ui);
     YAMD_CHECK_INT((int)app.doc.caret, 22); /* past the delimiter row */
@@ -1885,6 +1888,22 @@ static void case_table_tab(void) {
     press_key(ui, CUI_KEY_UP, 0);
     frame_once(&app, ui);
     YAMD_CHECK(app.doc.caret >= long_start && app.doc.caret <= long_end);
+
+    /* Typing right after a Tab walk inserts into the new cell instead of
+     * replacing the bytes between the old caret and the new cell: that range
+     * holds the cell's closing pipe, so a stale anchor turned "Tab, type"
+     * into a corrupt table the parser no longer recognised. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, len), 1);
+    app.doc.caret = app.doc.anchor = 3; /* after "a" */
+    frame_once(&app, ui);
+    frame_once(&app, ui);
+    press_key(ui, CUI_KEY_TAB, 0);
+    frame_once(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret, 6);
+    YAMD_CHECK_INT((int)app.doc.anchor, 6);
+    cui_input_text(yamd_ui_ctx(ui), "X");
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | Xb |\n| - | - |\n| c | d |\n");
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
@@ -2790,6 +2809,61 @@ static void case_new_file_focus(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-SHELL-029: A menu command that stays in the same tab hands the keyboard
+ * back to the canvas. Clicking a menu item clears CUI's focus (the item is not
+ * focusable and takes no focus-stop); File > New is covered by TC-SHELL-028
+ * because the new tab asks for focus itself, while Format > Bold stays in the
+ * document - without the shell asking again the canvas would silently drop
+ * every key until the text is clicked. */
+static void case_menu_click_focus(void) {
+    yamd_ui *ui = yamd_ui_create(900, 650, 1.0f);
+    yamd_app app;
+    cui_ctx *ctx;
+    yamd_shell_command cmd;
+    cui_rect fmt_r, item_r;
+    const char *item_label = "Bold";
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (i = 0; i < (int)yamd_cmd_table_count; i++)
+        if (yamd_cmd_table[i].id == YAMD_CMD_BOLD)
+            item_label = yamd_i18n_tr(yamd_cmd_table[i].label);
+    ctx = yamd_ui_ctx(ui);
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    for (i = 0; i < 3; i++) frame_once(&app, ui);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+    cui_input_text(ctx, "hello");
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "hello");
+
+    /* Format > Bold by mouse: open the menu, then click its first item. */
+    fmt_r = titlebar_menu_rect(ctx, yamd_i18n_tr("Format"));
+    YAMD_CHECK(fmt_r.w > 0.0f && fmt_r.h > 0.0f);
+    (void)shell_click_at(&app, ui, fmt_r.x + fmt_r.w * 0.5f, fmt_r.y + fmt_r.h * 0.5f);
+    for (i = 0; i < 12; i++) frame_once(&app, ui);
+    item_r = new_file_menu_item_rect(ctx, yamd_i18n_tr("Format"), item_label);
+    YAMD_CHECK(item_r.w > 0.0f && item_r.h > 0.0f);
+    cmd = shell_click_at(&app, ui, item_r.x + item_r.w * 0.5f, item_r.y + item_r.h * 0.5f);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    frame_once(&app, ui);
+    YAMD_CHECK(cui_focused_id(ctx) == (cui_id)app.shell.canvas_id);
+    YAMD_CHECK(cui_component_has_input(ctx, (cui_id)app.shell.canvas_id));
+
+    /* The document types straight away, without clicking the text first. */
+    {
+        size_t before = strlen(yamd_doc_text(&app.doc));
+        cui_input_text(ctx, "x");
+        frame_once(&app, ui);
+        YAMD_CHECK(strlen(yamd_doc_text(&app.doc)) == before + 1);
+        YAMD_CHECK(strchr(yamd_doc_text(&app.doc), 'x') != NULL);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -2818,7 +2892,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app },
     { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar },
     { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌标志（随浅/深表面换图）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
-    { "TC-SHELL-028", "新建文件与切换标签：键盘菜单与鼠标点击 File > New、切换标签后画布自动拿回键盘焦点，无需点击即可直接输入", 4, case_new_file_focus }
+    { "TC-SHELL-028", "新建文件与切换标签：键盘菜单与鼠标点击 File > New、切换标签后画布自动拿回键盘焦点，无需点击即可直接输入", 4, case_new_file_focus },
+    { "TC-SHELL-029", "菜单命令归还键盘：鼠标点击 Format > Bold（留在本文档的命令）后画布仍持有键盘，直接输入落在文档里", 4, case_menu_click_focus }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

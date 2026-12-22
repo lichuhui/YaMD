@@ -4154,7 +4154,12 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                 int rc = yamd_doc_view_table_next_cell(&app->shell.view, &app->doc,
                                                        app->doc.caret, ev->shift ? -1 : 1, &at);
                 if (rc == 0) {
-                    app->doc.caret = at;
+                    /* Walking cells moves the caret without editing the
+                     * document, so the old selection anchor has to be dropped
+                     * here as well: left behind, the next keystroke replaces
+                     * the bytes between the previous cell and the new one and
+                     * deletes the pipe that closes the cell. */
+                    app->doc.caret = app->doc.anchor = at;
                 } else if (rc == 2 && !ev->shift) {
                     int bi = yamd_doc_view_block_at(&app->shell.view, app->doc.caret);
                     size_t bs = 0, be = 0;
@@ -5470,6 +5475,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             }
         }
         app->shell.export_visible = cmd == YAMD_CMD_EXPORT_VISIBLE ? 1 : 0;
+        app->shell.export_body_format = -1;
         app->shell.export_dialog_open = true;
         return 1;
     }

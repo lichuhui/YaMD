@@ -5,6 +5,13 @@
 
 #include <stdlib.h>
 
+#if defined(_MSC_VER)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  include <windows.h>
+#endif
+
 struct yamd_font_chain {
     const yamd_face **faces;
     int count;
@@ -13,8 +20,25 @@ struct yamd_font_chain {
     unsigned stamp;
 };
 
+/* Stamps come from one process-wide counter rather than from each chain's own
+ * face count: core/font.c caches an advance by (code point, mono, stamp) alone,
+ * so two chains that happened to hold the same number of faces would otherwise
+ * serve each other's measurements - a fixture face and a system face both with
+ * one glyph would disagree on how wide "A" is. Every new chain and every face
+ * added gets a stamp no other chain will present again. */
+static unsigned next_chain_stamp(void) {
+#if defined(_MSC_VER)
+    static volatile long counter;
+    return (unsigned)InterlockedIncrement(&counter);
+#else
+    static volatile unsigned counter;
+    return __sync_add_and_fetch(&counter, 1u);
+#endif
+}
+
 yamd_font_chain *yamd_font_chain_new(void) {
     yamd_font_chain *chain = (yamd_font_chain *)calloc(1, sizeof(*chain));
+    if (chain) chain->stamp = next_chain_stamp();
     return chain;
 }
 
@@ -35,7 +59,7 @@ int yamd_font_chain_add(yamd_font_chain *chain, const yamd_face *face) {
         chain->capacity = next;
     }
     chain->faces[chain->count++] = face;
-    chain->stamp++;
+    chain->stamp = next_chain_stamp();
     return 0;
 }
 

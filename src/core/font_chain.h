@@ -80,8 +80,10 @@ double yamd_font_chain_descent(const yamd_font_chain *chain, double font_size);
 size_t yamd_font_chain_misses(const yamd_font_chain *chain);
 void yamd_font_chain_reset_misses(yamd_font_chain *chain);
 
-/* Bumped by every add. The advance cache in core/font.c keys on it, so a
- * measurement taken before a face was added is not served afterwards. */
+/* Bumped by every add (each new chain and each added face gets a stamp from one
+ * process-wide counter, so two chains never share one). The advance cache in
+ * core/font.c keys on it, so a measurement taken before a face was added - or
+ * taken with another chain - is not served afterwards. */
 unsigned yamd_font_chain_stamp(const yamd_font_chain *chain);
 
 #endif /* YAMD_CORE_FONT_CHAIN_H */

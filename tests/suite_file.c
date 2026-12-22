@@ -5726,6 +5726,101 @@ static void case_utf8_paths(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-032: an open file picker is modal for the keyboard. Ctrl+V aimed at
+ * its path or name field must not also paste into the document underneath (a
+ * saved file used to end up containing the pasted folder path), and editing
+ * shortcuts stay quiet until the picker closes. */
+static void case_picker_modal_shortcuts(void) {
+    char dir[512], a[700];
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    bool *flags[5];
+    size_t fi;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    file_write_text(a, "# A\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame_n(&app, ui, 3);
+    yamd_doc_to_end(&app.doc);
+    YAMD_CHECK(yamd_doc_insert(&app.doc, "tail", 4));
+    file_frame_n(&app, ui, 1);
+
+    /* Open Save As for real. */
+    file_key_mods(ui, CUI_KEY_S, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    cmd = file_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_SAVE_AS);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame_n(&app, ui, 4);
+    file_release_mods(ui);
+    YAMD_CHECK(app.shell.save_as_picker_open);
+
+    /* Ctrl+V with a path on the clipboard: the picker owns the keyboard. */
+    yamd_ui_clipboard_set(ui, "D:\\notes\\x.md");
+    file_key_mods(ui, CUI_KEY_V, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NONE);
+
+    file_key_mods(ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NONE);
+
+    file_key_mods(ui, CUI_KEY_Z, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_NONE);
+
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# A\ntail");
+    YAMD_CHECK(app.shell.save_as_picker_open);
+
+    /* Esc leaves the name field first, the second closes the picker, and the
+     * shortcuts come back with the canvas. */
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 3);
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 3);
+    YAMD_CHECK_FALSE(app.shell.save_as_picker_open);
+    file_key_mods(ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+
+    /* Every other picker holds the keyboard the same way. */
+    flags[0] = &app.shell.open_picker_open;
+    flags[1] = &app.shell.export_picker_open;
+    flags[2] = &app.shell.image_picker_open;
+    flags[3] = &app.shell.image_ops_folder_picker_open;
+    flags[4] = &app.shell.cache_picker_open;
+    for (fi = 0; fi < sizeof flags / sizeof flags[0]; fi++) {
+        *flags[fi] = true;
+        file_frame_n(&app, ui, 3);
+        file_key_mods(ui, CUI_KEY_V, CUI_MOD_PRIMARY);
+        cmd = file_frame_cmd(&app, ui);
+        file_release_mods(ui);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_NONE);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# A\ntail");
+        *flags[fi] = false;
+        file_frame_n(&app, ui, 2);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -5773,6 +5868,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-029", "大纲后台重建：帧内只提交不解析、连续编辑收敛到最新标题、切标签取消旧任务、源码模式不触发 UI 线程解析", 3, case_outline_background },
     { "TC-FILE-030", "大纲折叠/扁平与拖动重排：折叠隐藏子标题且重建与切换保留规则、Flat 去缩进并保留折叠、拖到前后移动整节源码单步撤销、只读拒绝", 3, case_outline_collapse_flat_drag },
     { "TC-FILE-031", "UTF-8 路径读写：中文目录/文件名存在时打开改保存、独占新建/删除/移动/列表、应用启动打开与另存中文路径、缺失中文路径报不存在", 5, case_utf8_paths },
+    { "TC-FILE-032", "文件选择器打开期间键盘属于选择器：Ctrl+V/B/Z 不触发文档命令、保存对话框粘贴不会改写文档，关闭后快捷键恢复", 3, case_picker_modal_shortcuts },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

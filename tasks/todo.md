@@ -3709,3 +3709,22 @@ sanitizer + 两个 bench 任务）：
 - **`.` 是目录基准本身，不是目录名**：相对路径算法在归一化后把 `.` 保留为字符串，词法切分时又把它当成一个普通段，导致凡是显式传入 `"."` 作为基准的调用都会多算一层 `../`；复制路径与 Markdown 路径必须使用同一个工作目录基准。
 - **未命名文档的图片根不是文档目录**：文档无路径时目标文件夹是工作目录下的 `assets/`，视图解析也是无 base（相对 CWD）；只测试带保存路径的文档会漏掉这条默认路径，回归用例需要临时切换 CWD 到测试目录，同时验证复制文件、Markdown 路径、缓存解析和实际布局高度。
 - **只修 Markdown 路径不够，要验证到显示**：断言字符串 `assets/source.png` 只是路径层；再加图片缓存尺寸与 `YAMD_BOX_IMAGE` 布局高度 80，才能保证“插入后正常显示”而不是再次以占位标签高度 16 出现。
+
+## 第一百六十一轮：真机全流程走查与 7 个缺陷修复（TC-FILE-032 / TC-MATH-010 / TC-SHELL-023 / TC-TBL-014 / TC-SHELL-029 / TC-IO-019）
+
+- [x] 1. 文件选择器打开期间快捷键穿透（Ctrl+V/B/Z 同时作用于文档）：菜单/快捷键在 picker 打开时仍走 `take_shortcut`；`shell.c` 新增 `shell_picker_open()`（cache/open/save_as/export/image/image_ops_folder 六类 picker），`take_shortcut` 守卫与 `canvas_focus_pending` 归还条件统一改为 `!shell_picker_open(shell)`；回归 `TC-FILE-032`。
+- [x] 2. 数学公式字体重叠：`math_text_box()` 用目标字体真实 advance 量宽，`yamd_math_layout_fonts()` 透传 `fonts`，`lay_math_block` 改调用；回归 `TC-MATH-010`。
+- [x] 3. 表格单元格内 Tab 后继续输入会吃掉竖线破坏表格：Tab 走 `yamd_doc_view_table_next_cell` 只改了 `caret` 没清 `anchor`，下一次按键把旧选区（跨单元格）整段替换；修复 `app.c` Tab rc==0 分支 `caret = anchor = at`；`TC-SHELL-023` 扩充。
+- [x] 4. 点击空表格单元格落点错：`doc_view.c` 新增 `doc_view_table_cell_hit()` 处理零宽空单元格的命中；回归 `TC-TBL-014`。
+- [x] 5. 点击菜单项/按钮/侧栏行/搜索结果后编辑器键盘输入全失效：CUI 对非 FOCUSABLE 控件（菜单项）按下即清 `ui->focus`，对 FOCUSABLE 控件改成自身 id，`cui_component_has_input(canvas)` 变 false；`shell.c` 末尾新增规则——画布存在、非模态/非 picker、本帧有左/右键按下且焦点不在画布时置 `canvas_focus_pending`，待 `!cui_wants_keyboard(ctx)`（无文本框占用键盘）时归还 component focus；新增 `TC-SHELL-029`（10 断言，Format→Bold 后直接键入落文档）。
+- [x] 6. 字体链 stamp 非进程唯一导致 advance 缓存串链（全量跑才暴露 TC-MATH-010 失败）：`font_chain.c` 增加 `next_chain_stamp()`（`InterlockedIncrement` / `__sync_add_and_fetch`），新建与每次 `add` 都取新值；`TC-MATH-010` 增加 stamp 唯一性断言（24→31）。
+- [x] 7. 导出对话框 PDF 选项面板高于默认 1080x720 窗口，底部“关闭/外部命令/按上次设置导出/导出”被截到窗口外且无法滚动：`build_export_dialog` 把右侧选项包进 `cui_scroll_opts` 滚动体（id=`export-options-scroll`，高度 = 视口高 − 196，与偏好设置同一预算；`right.pad_right = 10` 给滚动条留槽），新增 `yamd_shell.export_body_format`（置于结构体末尾）在切换格式/重新打开时 `cui_scroll_to(..., 0)` 回顶；`TC-IO-019` 追加 1080x720 段（21 断言：页脚在窗口内、滚轮可达关键词输入并编辑、切换格式回顶、Esc 关闭）。真机验证 PDF 面板出现滚动条、滚到底可编辑关键词、导出 rich.pdf（19.6 MB，%PDF-1.7）。
+- [x] 8. 真机全流程走查（build\\bin\\yamd.exe，1080x720）：六主菜单、编辑撤销/重做/复制/粘贴（查找…为 `YAMD_CMD_AVAIL_LATER` 置灰）、格式粗体/斜体/代码/标题 1–6/正文/代码块/表格、导出菜单九种格式全部真实落盘（HTML/PDF/DOCX/ODT/RTF/ePub/LaTeX/MediaWiki/PNG 660x876，DOCX/ODT/ePub 为合法 ZIP，PDF 含嵌入字体）、导出对话框各格式选项面板、导出可见范围提示、外部命令未配置提示、Ctrl+O 打开、Ctrl+Shift+S 另存为改名生效、Ctrl+Shift+I 插入图片、视图远程图片开关、图片缓存文件夹选择器、偏好设置九页（导出页可滚动）；观察项（未改）：行首插入图片按行内插入会接在该行标题前成 `![pic](assets/pic.png)# 标题`（`TC-IMG-101` 即断言行内插入语义）；深色模式仍只切文档视图。
+- [x] 9. 测试与构建：全量 **362 例 / 29326 断言，0 失败**；`build-release/bin/yamd.exe` 完整重编（10:44:56）并冒烟（会话恢复、PDF 面板滚动正常）；真机测试用 `%APPDATA%\YaMD` 已还原为用户原始备份。
+
+### 回顾（第一百六十一轮）
+
+- **焦点被控件抢走要把键盘还给文档**：CUI 菜单项按下即清空 focus、按钮/列表项把 focus 改成自身 id，`capture_window_input` 钩子据此拒绝全部按键；纯点击不产生 mpressed 期间无文本占用键盘时即可归还 component focus，键盘菜单模式（F10/Alt）与模态/选择器自然不受影响。
+- **缓存键必须进程唯一**：字体链 stamp 从 0 递增只是链内序号，多链之间会撞键让 em 缓存跨链命中（fixture 链读到真实字体宽度）；用原子自增做进程唯一 stamp，并在 `add` 时换值。
+- **MSVC Ninja 增量不跟踪头文件**：改动 `shell.h` 的 struct 成员后只有被编辑的 .c 会重编，旧 obj 按旧偏移读字段（`TC-FILE-032` 读到错位 picker 标志、`TC-WYS-017` 读到 export 标志为 0）；新字段尽量追加到结构体末尾，改布局后清理重编（`--clean-first` 会删掉 configure 时生成的 `generated/yamd.rc`，需重跑 `cmake -S . -B build` 再编）。
+- **滚动面板的固定量高度要按视口算**：偏好设置已有 `vh − 48 − 148` 的预算公式，导出对话框直接沿用；对话框页脚被裁的缺陷要在默认窗口尺寸（1080x720）下断言按钮矩形落在窗口内，而不是只在 860 高窗口的用例里验证。

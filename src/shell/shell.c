@@ -2858,6 +2858,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_box row, left, right;
     cui_button_opts cb;
     cui_input_opts io;
+    cui_scroll_opts sc;
     bool b;
     int format, i, available;
 
@@ -2914,11 +2915,32 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
     if (format < 0 || format >= YAMD_EXPORT_FORMAT_COUNT) format = YAMD_EXPORT_HTML;
     available = yamd_export_format_available(format);
     cui_box_end(ctx);
+    /* The options pane scrolls inside a body capped to the window height: the
+     * PDF options are taller than the default 1080x720 window and would push
+     * the footer (Close / Export) below the bottom edge. The budget matches the
+     * Preferences dialog: 48 panel padding + 24 header + 32 two gaps + 44
+     * footer = 148. */
+    {
+        double max_body = (double)cui_viewport_size(ctx).y - 48.0 - 148.0;
+        if (max_body < 120.0) max_body = 120.0;
+        if (shell->export_body_format != format) {
+            shell->export_body_format = format;
+            cui_scroll_to(ctx, "export-options-scroll", 0.0f);
+        }
+        memset(&sc, 0, sizeof sc);
+        sc.id = "export-options-scroll";
+        sc.width = CUI_FILL;
+        sc.height = CUI_PX((float)max_body);
+        sc.fade_edges = true;
+        sc.always_bar = true;
+        cui_scroll_begin(ctx, &sc);
+    }
     memset(&right, 0, sizeof right);
     right.id = "export-options";
     right.dir = CUI_COLUMN;
     right.width = CUI_FILL;
     right.gap = 8;
+    right.pad_right = 10.0f; /* leave the scrollbar its own gutter */
     cui_box_begin(ctx, &right);
     if (shell->export_visible)
         cui_muted(ctx, YAMD_T("Visible range only: the export covers the blocks currently on screen."));
@@ -3111,6 +3133,7 @@ static void build_export_dialog(yamd_shell *shell, yamd_ui *ui) {
         cui_muted(ctx, note);
     }
     cui_box_end(ctx);
+    cui_scroll_end(ctx);
     cui_box_end(ctx);
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
@@ -4117,6 +4140,16 @@ static int shell_table_modal(const yamd_shell *shell) {
 
 int yamd_shell_modal_open(const yamd_shell *shell) {
     return shell ? shell_table_modal(shell) : 0;
+}
+
+/* Any of CUI's file/folder pickers is up. A picker is a modal over the window,
+ * so global shortcuts must stay quiet while one is open: otherwise Ctrl+V
+ * aimed at the picker's path or name field would also paste into the document
+ * underneath (and save it corrupted), and Ctrl+B/Z would edit it unseen. */
+static int shell_picker_open(const yamd_shell *shell) {
+    return shell->cache_picker_open || shell->open_picker_open ||
+           shell->save_as_picker_open || shell->export_picker_open ||
+           shell->image_picker_open || shell->image_ops_folder_picker_open;
 }
 
 /* Sizes and gaps of the table hover controls (FR-TBL-003/004): the row head
@@ -5565,9 +5598,20 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         shell->preferences_refocus = 0;
         if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);
     }
-    if (shell->canvas_focus_pending && !shell_table_modal(shell) && !shell->open_picker_open &&
-        !shell->save_as_picker_open && !shell->image_picker_open &&
-        !shell->image_ops_folder_picker_open && !shell->export_picker_open) {
+    /* The document keeps the keyboard unless a text field asks for it. A press
+     * on a plain control - a menu item, a toolbar or status bar button, a tab,
+     * a sidebar row - moves CUI's focus off the canvas (menu items even clear
+     * it), and the canvas would then drop every key until it is clicked again.
+     * A press that did not focus a text field is a request to keep typing in
+     * the document, so hand component input back to the canvas once nothing
+     * else holds the keyboard (a text field still being edited on this frame
+     * keeps it; the pending request waits for it to let go). */
+    if (shell->canvas_id && !shell_table_modal(shell) && !shell_picker_open(shell) &&
+        (cui_mouse_clicked(ctx, CUI_MOUSE_LEFT) || cui_mouse_clicked(ctx, CUI_MOUSE_RIGHT)) &&
+        cui_focused_id(ctx) != (cui_id)shell->canvas_id)
+        shell->canvas_focus_pending = 1;
+    if (shell->canvas_focus_pending && !shell_table_modal(shell) && !shell_picker_open(shell) &&
+        !cui_wants_keyboard(ctx)) {
         shell->canvas_focus_pending = 0;
         if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);
     }
@@ -5583,7 +5627,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->upload_settings_open && !shell->upload_result_open &&
                !shell->about_open && !shell->update_open &&
                !shell->preferences_open && !shell->export_dialog_open &&
-               !shell->export_picker_open) {
+               !shell->export_picker_open && !shell_picker_open(shell)) {
         chosen = take_shortcut(ui, shell);
     }
     return chosen;

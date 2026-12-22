@@ -1527,6 +1527,9 @@ int yamd_doc_view_checkbox_at(const yamd_doc_view *view, double x, double y,
     return 0;
 }
 
+static void doc_view_table_cell_hit(yamd_doc_view *view, int index, double x, double y,
+                                    size_t start, size_t end, size_t *offset);
+
 int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     int lo = 0, hi = 0, index = -1, i;
     size_t start = 0, end = 0;
@@ -1579,12 +1582,10 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     best.found = 0;
     local = x - DOC_VIEW_PADDING;
     hit_walk(box, 0.0, 0.0, local, y, 0.0, 0.0, &best);
-    if (!best.found || !best.run) return 0;
-
-    /* The character boundary nearest the click, in the run's own text: half a
-     * character to the right belongs to the next one, which is the rule every
-     * text field uses. */
-    {
+    if (best.found && best.run) {
+        /* The character boundary nearest the click, in the run's own text: half
+         * a character to the right belongs to the next one, which is the rule
+         * every text field uses. */
         const yamd_box *run = best.run;
         size_t len = strlen(run->text);
         size_t at = 0, boundary = 0;
@@ -1604,6 +1605,7 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
         if (*offset < start) *offset = start;
         if (*offset > end) *offset = end;
     }
+    doc_view_table_cell_hit(view, index, x, y, start, end, offset);
     return 0;
 }
 
@@ -1960,6 +1962,40 @@ static void table_source_cells(const char *text, size_t len, size_t start, size_
         pos = line_end;
         while (pos < end && pos < len && (text[pos] == '\n' || text[pos] == '\r')) pos++;
     }
+}
+
+/* The caret a click inside a table cell means. A cell with text has run boxes
+ * and the nearest-run walk already lands inside it; an empty cell has none (its
+ * line box is zero wide), so that walk finds the nearest run in the row - the
+ * cell beside it - and the reader could never click an empty cell to type in
+ * it. The table hit test names the row and column, table_source_cells names
+ * the bytes between that cell's pipes, and an offset outside those bytes is
+ * pulled back to the cell's first typing position (the same spot Tab lands
+ * on). */
+static void doc_view_table_cell_hit(yamd_doc_view *view, int index, double x, double y,
+                                    size_t start, size_t end, size_t *offset) {
+    const yamd_md_node *node;
+    const char *text;
+    size_t doc_len, bs = 0, be = 0;
+    int tindex = -1, row = -1, col = -1, ci;
+    table_cells cells;
+
+    if (!view || !view->md || !offset) return;
+    if (!yamd_doc_view_table_hit(view, x, y, &tindex, &row, &col, NULL, NULL, NULL, NULL)) return;
+    if (tindex != index) return;
+    node = yamd_md_block_at(view->md, index, &bs, &be);
+    if (!node || node->type != YAMD_MD_TABLE || node->columns <= 0) return;
+    text = view->doc ? yamd_doc_text(view->doc) : view->source;
+    doc_len = view->doc ? view->doc->len : view->source_len;
+    if (!text) return;
+    memset(&cells, 0, sizeof cells);
+    table_source_cells(text, doc_len, start, end, &cells);
+    ci = row * node->columns + col;
+    if (ci < 0 || ci >= cells.count) return;
+    if (*offset >= cells.seg_start[ci] && *offset <= cells.seg_end[ci]) return;
+    *offset = cells.content_start[ci] < cells.seg_end[ci] ? cells.content_start[ci]
+                                                          : cells.seg_start[ci] + 1;
+    if (*offset > doc_len) *offset = doc_len;
 }
 
 /* One step between the cells of the table the caret is in: the start of the

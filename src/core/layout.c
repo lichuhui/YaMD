@@ -1456,7 +1456,7 @@ static yamd_box *lay_math_block(const yamd_md_node *node, double width, const la
     memset(&error, 0, sizeof error);
     parsed = yamd_math_parse(src, len, &error);
     if (!parsed) return lay_code_block(node, ctx);
-    root = yamd_math_layout(parsed);
+    root = yamd_math_layout_fonts(parsed, ctx->options->fonts);
     yamd_math_free(parsed);
     if (!root) return NULL;
     return lay_visual_block(root, node, width, ctx);

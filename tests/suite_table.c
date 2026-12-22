@@ -2523,6 +2523,79 @@ static void case_table_hover_scroll(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-TBL-014: clicking an empty table cell puts the caret in that cell. An
+ * empty cell has no run box to hit, and the nearest-run walk used to file the
+ * caret at the end of the neighbouring cell, so an empty cell could not be
+ * clicked into (only reached with Tab). The click must land between the
+ * cell's pipes and typing must fill that cell without touching the rest. */
+static void case_table_empty_cell_click(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *table = "| a | b |\n| --- | --- |\n| c |  |\n";
+    double left = 0, top = 0, w = 0, h = 0;
+    double cell_l = 0, cell_t = 0, cell_w = 0, cell_h = 0;
+    double scroll = 0;
+    size_t off = 0;
+    int index = -1, row = -1, col = -1;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, strlen(table)), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    table_frame_n(&app, ui, 2);
+
+    /* The table block's rectangle, then the empty bottom-right cell inside it. */
+    YAMD_CHECK_INT(yamd_doc_view_table_rect(&app.shell.view, 0, &left, &top, &w, &h), 1);
+    scroll = yamd_doc_view_scroll_y(&app.shell.view);
+    YAMD_CHECK_INT(yamd_doc_view_table_hit(&app.shell.view, left + w * 0.8,
+                                           top + h * 0.85 + scroll, &index, &row, &col, NULL,
+                                           NULL, NULL, NULL),
+                   1);
+    /* The empty bottom-right cell is the body row's (row 1's) second cell. */
+    YAMD_CHECK_INT(row, 1);
+    YAMD_CHECK_INT(col, 1);
+    YAMD_CHECK_INT(yamd_doc_view_table_cell_rect(&app.shell.view, index, row, col, &cell_l,
+                                                 &cell_t, &cell_w, &cell_h),
+                   1);
+    YAMD_CHECK(cell_w > 10.0 && cell_h > 5.0);
+
+    /* Click in the middle of the empty cell: the caret goes between the two
+     * spaces of "|  |" (offset 30), not into "c" (offsets 25..28). */
+    off = 0;
+    YAMD_CHECK_INT(yamd_doc_view_hit(&app.shell.view, cell_l + cell_w * 0.5,
+                                     cell_t + cell_h * 0.5 + scroll, &off),
+                   0);
+    YAMD_CHECK_INT((int)off, 30);
+
+    /* Typing there fills the cell and leaves the rest of the table alone. */
+    app.doc.caret = app.doc.anchor = off;
+    table_frame_n(&app, ui, 2);
+    yamd_ui_push_text(ui, "X");
+    table_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n| c | X |\n");
+
+    /* A click in the filled cell stays inside that cell. */
+    off = 0;
+    YAMD_CHECK_INT(yamd_doc_view_hit(&app.shell.view, cell_l + cell_w * 0.5,
+                                     cell_t + cell_h * 0.5 + scroll, &off),
+                   0);
+    YAMD_CHECK(off >= 29 && off <= 31);
+
+    /* A click in the neighbouring non-empty cell still lands in it. */
+    YAMD_CHECK_INT(yamd_doc_view_table_cell_rect(&app.shell.view, index, row, 0, &cell_l,
+                                                 &cell_t, &cell_w, &cell_h),
+                   1);
+    off = 0;
+    YAMD_CHECK_INT(yamd_doc_view_hit(&app.shell.view, cell_l + cell_w * 0.5,
+                                     cell_t + cell_h * 0.5 + scroll, &off),
+                   0);
+    YAMD_CHECK(off >= 25 && off <= 28);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
@@ -2549,7 +2622,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-012", "表格悬停控件：逐点滑过间隙到行列头/工具栏不消失离开即隐藏、20pt 方形按钮装在浮动卡片内、工具栏按钮不溢出、删除为幽灵红字而非实心红块", 4,
       case_table_hover_controls },
     { "TC-TBL-013", "表格悬停随滚动：滚离表格隐藏不滞留旧屏位、长表滚到新行重定位行列头与工具栏并删新目标行、工具栏编辑保持锚定、删表即隐藏", 4,
-      case_table_hover_scroll }
+      case_table_hover_scroll },
+    { "TC-TBL-014", "点击空单元格：光标落在该格管道之间而非相邻格，可直接输入且不影响其余单元格，非空格仍按格内边界", 4,
+      case_table_empty_cell_click }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,
