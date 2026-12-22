@@ -3738,3 +3738,12 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. About 弹窗：`shell_about_logo` 改用 `yamd_svg_decode_fitted(...,128,128)`，在 72×72 框内等比居中（不再横向挤压约 11.5%）；浅/深主题仍各自缓存纹理，但嵌入同一张标志。
 - [x] 4. 测试：`TC-IMG-008` 增加 fitted 的 20×20 居中（y 5..14）、10×20 居中（y 7..11）、80×40 等比、零尺寸回退与超限/坏标记拒绝断言（60 断言）；`TC-SHELL-027` 改为扫描绿/棕品牌色并抽样左叶绿 `(logo.x+11, logo.y+7)`、右下树干棕 `(logo.x+49, logo.y+62)`，浅/深主题同图（56 断言）。
 - [x] 5. 构建与验证：`build-release\bin\yamd.exe` 重建，生成 `yamd.ico` 7 档（16–256，PNG 32bpp；256 档抽样 `(40,40)=#6FA84F`、`(190,200)=#8B5E3C`，左右留透明边、比例正确）；`build\bin\yamd_tests.exe` 全量 **362 例 / 29358 断言，0 失败**。
+
+## 第一百六十三轮：提交推送并重新生成 v0.2.1 GitHub Release
+
+- [x] 1. README.md 顶部居中区加入 `<img src="images/logo.svg" alt="YaMD Logo" width="96" height="108">`。
+- [x] 2. 提交 `377eb8a`（feat(branding): 更换应用 Logo 为 images/logo.svg 并在 README 展示）并推送 `origin/main`；标签 `v0.2.1` 移到 `377eb8a` 并强推（原指向 `96a51ff`）。
+- [x] 3. Release 构建：`build-release/bin/yamd.exe` 5,076,480 字节（`--version` → `YaMD 0.2.1 (CUI 1.5.0)`）；staging 更新 yamd.exe 与 README.md（16,084 字节）；Python zipfile 重打便携包；NSIS 3.11 重打安装器。
+- [x] 4. 产物：`out/release/YaMD-0.2.1-win64-setup.exe` 2,065,222 字节（SHA256 `77b6cb1e00dc8b0e108fab45d511a18989725c4bf75a0c760bd451e8038e8466`）、`out/release/YaMD-0.2.1-win64-portable.zip` 2,467,143 字节（SHA256 `c03d56e042a70c02dc8828afa2e6ca743e1cb89d28c3f751d3a57871c84d78c2`）。
+- [x] 5. 静默安装验证：新安装包 `/S` 覆盖本机 0.2.1，`%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 与 `build-release/bin/yamd.exe` 哈希一致，`--version` 为 `YaMD 0.2.1 (CUI 1.5.0)`，卸载项 DisplayVersion 0.2.1，README 更新。
+- [x] 6. GitHub Release 492187898 更新：notes 加入“应用 Logo 更换”、质量断言数改为 29,358 与新校验和；删除旧资产并上传新两包，API `digest` 与本地 SHA256 一致；`/releases/latest` 返回 `v0.2.1`，`prerelease=false`、`draft=false`。
