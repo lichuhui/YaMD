@@ -3761,7 +3761,7 @@ static yamd_ui_image shell_about_logo(yamd_shell *shell, yamd_ui *ui, int dark) 
     shell->about_logo_dark = -1;
     svg = dark ? k_yamd_mark_on_dark_svg : k_yamd_mark_on_light_svg;
     len = dark ? sizeof k_yamd_mark_on_dark_svg - 1 : sizeof k_yamd_mark_on_light_svg - 1;
-    img = yamd_svg_decode_scaled((const unsigned char *)svg, len, 128, 128);
+    img = yamd_svg_decode_fitted((const unsigned char *)svg, len, 128, 128);
     if (!img) return YAMD_UI_IMAGE_NONE;
     shell->about_logo = yamd_ui_image_create(ui, (int)img->width, (int)img->height, img->pixels);
     yamd_image_free(img);
@@ -3790,9 +3790,9 @@ static void about_fact(cui_ctx *ctx, const char *label, const char *value) {
     cui_box_end(ctx);
 }
 
-/* Help > About YaMD: the app's mark, name and purpose, then the versions it
- * is built from. The mark follows the active theme: dark lettering on a light
- * dialog, cream lettering on a dark one. */
+/* Help > About YaMD: the app's logo, name and purpose, then the versions it
+ * is built from. The logo (images/logo.svg) is self-coloured, so the same
+ * artwork is used on the light and dark dialog themes. */
 static void build_about_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;

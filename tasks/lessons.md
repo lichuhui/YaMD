@@ -1305,3 +1305,8 @@ ight]`。
 - **字体链 stamp 必须进程唯一**：`stamp` 从 0 递增只是链内序号，两条链都只 add 一次时会撞 1，`font_em()` 全局缓存 (cp, mono, stamp) 让 fixture 链命中真实字体的 advance；用原子自增（`InterlockedIncrement` / `__sync_add_and_fetch`）并在每次 add 时换新值。
 - **MSVC Ninja 增量不跟踪头文件（再次踩到）**：给 `yamd_shell` 中途插字段后，未重编的测试 obj 仍按旧偏移读 `export_visible`/`export_picker_open`，在 `TC-FILE-032`/`TC-WYS-017` 里表现为“导出命令状态不对”。新字段追加到结构体末尾；改结构体布局后做清理重编（`--clean-first` 会删掉 configure 时由 `file(WRITE)` 生成的 `generated/yamd.rc`，随后要重新 `cmake -S . -B <dir>` 再编）。
 - **对话框高度要按视口预算**：固定宽高的对话框在 1080x720 默认窗口下会被高选项面板（PDF）撑出窗口、页脚按钮不可达；沿用偏好设置的 `vh − 48 − 148` 预算套 `cui_scroll_opts` 滚动体，并在默认窗口尺寸的回归用例里断言页脚矩形 `y + h <= 视口高`、滚轮能到达底部控件并可编辑。
+
+## 第一百六十二轮：品牌 Logo 更换
+
+- **图标源不一定正方形**：`yamd_svg_decode_scaled` 按精确目标尺寸拉伸，非正方形的 `logo.svg` 直接塞进方框会横向挤压；品牌图标与 About 标志改用新 `yamd_svg_decode_fitted`（等比缩放 + 透明画布居中），既保比例又不改变图片缓存对 `decode_scaled` 的既有语义。
+- **单一自着色标志不需要两套颜色**：新标志固定为绿叶棕干、透明底，浅/深主题共用同一幅图；主题仍作为纹理缓存键，只是为了保留既有按主题重建的行为。

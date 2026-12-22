@@ -2512,13 +2512,34 @@ static void about_scan_ink(const unsigned char *fb, int fw, cui_rect r, unsigned
     }
 }
 
+/* Pixels of the logo's two brand colours inside a rect: foliage green
+ * (#6FA84F, G well above R and B) and trunk brown (#8B5E3C, R > G > B).
+ * Antialiased blends with the surface fall outside both ranges, so the
+ * counts only include the solid interior of each shape. */
+static void about_scan_logo_colors(const unsigned char *fb, int fw, cui_rect r,
+                                   int *green, int *brown) {
+    int x0 = (int)r.x + 1, x1 = (int)(r.x + r.w) - 1;
+    int y0 = (int)r.y + 1, y1 = (int)(r.y + r.h) - 1;
+    int x, y;
+    *green = *brown = 0;
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            unsigned int px = about_pixel(fb, fw, x, y);
+            int red = (int)(px & 255u), grn = (int)((px >> 8) & 255u);
+            int blu = (int)((px >> 16) & 255u);
+            if (grn >= 120 && grn - red >= 30 && grn - blu >= 50) (*green)++;
+            else if (red >= 100 && red - grn >= 25 && grn - blu >= 20) (*brown)++;
+        }
+    }
+}
+
 static void case_about_dialog(void) {
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     unsigned char *fb;
     cui_rect panel, logo, info, close_r;
-    unsigned int bg, stem;
-    int bg_sum, ink, dark_px, bright_px;
+    unsigned int bg, leaf, trunk;
+    int bg_sum, ink, dark_px, bright_px, green_px, brown_px;
 
     YAMD_CHECK(ui != NULL);
     if (!ui) return;
@@ -2567,7 +2588,7 @@ static void case_about_dialog(void) {
     YAMD_CHECK_FALSE(app.shell.open_picker_open);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_ABOUT), 0);
 
-    /* Light surface: the mark's dark ink is drawn in the logo box. */
+    /* Light surface: the logo's green leaves and brown trunk are drawn. */
     memset(fb, 0, 800u * 600u * 4u);
     yamd_ui_render(ui, fb, 800, 600);
     bg = about_pixel(fb, 800, (int)(panel.x + 10.0f), (int)(panel.y + panel.h * 0.5f));
@@ -2575,15 +2596,24 @@ static void case_about_dialog(void) {
     YAMD_CHECK(bg_sum > 600);
     about_scan_ink(fb, 800, logo, bg, &ink, &dark_px, &bright_px);
     YAMD_CHECK(ink > 200);
-    YAMD_CHECK(dark_px > 100);
-    /* Stem of the Y: dark ink on the light surface. */
-    stem = about_pixel(fb, 800, (int)logo.x + 20, (int)logo.y + 36);
-    YAMD_CHECK(about_lum(stem) < 200);
+    about_scan_logo_colors(fb, 800, logo, &green_px, &brown_px);
+    YAMD_CHECK(green_px > 100);
+    YAMD_CHECK(brown_px > 100);
+    /* A point inside the left leaf is foliage green, and one on the lower
+     * right of the ring is trunk brown. */
+    leaf = about_pixel(fb, 800, (int)logo.x + 11, (int)logo.y + 7);
+    YAMD_CHECK((int)(leaf & 255u) < (int)((leaf >> 8) & 255u) &&
+               (int)((leaf >> 8) & 255u) > (int)((leaf >> 16) & 255u) + 40);
+    YAMD_CHECK_NEAR((double)about_lum(leaf), 358.0, 25.0);
+    trunk = about_pixel(fb, 800, (int)logo.x + 49, (int)logo.y + 62);
+    YAMD_CHECK((int)(trunk & 255u) > (int)((trunk >> 8) & 255u) &&
+               (int)((trunk >> 8) & 255u) > (int)((trunk >> 16) & 255u));
+    YAMD_CHECK_NEAR((double)about_lum(trunk), 293.0, 25.0);
     YAMD_CHECK_INT(app.shell.about_logo_dark, 0);
     YAMD_CHECK(app.shell.about_logo != YAMD_UI_IMAGE_NONE);
 
-    /* Dark surface: the cached texture is rebuilt with the light-lettered
-     * mark, and the dialog surface itself turns dark. */
+    /* Dark surface: the cached texture is rebuilt for the dark theme slot
+     * (same self-coloured logo) and the dialog surface itself turns dark. */
     yamd_ui_set_dark(ui, 1);
     about_frames(&app, ui, 4);
     YAMD_CHECK_INT(app.shell.about_logo_dark, 1);
@@ -2595,9 +2625,11 @@ static void case_about_dialog(void) {
     YAMD_CHECK(about_lum(bg) < 300);
     about_scan_ink(fb, 800, logo, bg, &ink, &dark_px, &bright_px);
     YAMD_CHECK(ink > 200);
-    YAMD_CHECK(bright_px > 100);
-    stem = about_pixel(fb, 800, (int)logo.x + 20, (int)logo.y + 36);
-    YAMD_CHECK(about_lum(stem) > 550);
+    about_scan_logo_colors(fb, 800, logo, &green_px, &brown_px);
+    YAMD_CHECK(green_px > 100);
+    YAMD_CHECK(brown_px > 100);
+    leaf = about_pixel(fb, 800, (int)logo.x + 11, (int)logo.y + 7);
+    YAMD_CHECK_NEAR((double)about_lum(leaf), 358.0, 25.0);
     yamd_ui_set_dark(ui, 0);
     about_frames(&app, ui, 4);
     YAMD_CHECK_INT(app.shell.about_logo_dark, 0);
@@ -2891,7 +2923,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard },
     { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app },
     { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar },
-    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌标志（随浅/深表面换图）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
+    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌新标志（绿芽棕干，浅/深表面同图并随主题重建纹理）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
     { "TC-SHELL-028", "新建文件与切换标签：键盘菜单与鼠标点击 File > New、切换标签后画布自动拿回键盘焦点，无需点击即可直接输入", 4, case_new_file_focus },
     { "TC-SHELL-029", "菜单命令归还键盘：鼠标点击 Format > Bold（留在本文档的命令）后画布仍持有键盘，直接输入落在文档里", 4, case_menu_click_focus }
 };

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Embeds the branding marks from images/ into src/shell/yamd_logo.inc.
+"""Embeds the branding logo from images/logo.svg into src/shell/yamd_logo.inc.
 
-The application icon itself is generated at build time from the square logos
-(tools/assets/make_icon.c); the About dialog needs the transparent marks,
-one per theme, as C strings so the executable carries them without depending
-on files next to it.
+The application icon itself is generated at build time from the same SVG
+(tools/assets/make_icon.c); the About dialog needs the mark as C strings so
+the executable carries it without depending on files next to it. The logo is
+self-coloured and reads on light and dark surfaces alike, so both theme slots
+embed the same artwork.
 """
 from pathlib import Path
 import sys
@@ -14,8 +15,8 @@ IMAGES = ROOT / "images"
 OUT = ROOT / "src" / "shell" / "yamd_logo.inc"
 
 ASSETS = [
-    ("k_yamd_mark_on_light_svg", "yamd-mark-on-light.svg"),
-    ("k_yamd_mark_on_dark_svg", "yamd-mark-on-dark.svg"),
+    ("k_yamd_mark_on_light_svg", "logo.svg"),
+    ("k_yamd_mark_on_dark_svg", "logo.svg"),
 ]
 
 

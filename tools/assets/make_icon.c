@@ -1,8 +1,8 @@
-/* Builds the Windows application icon (ICO with PNG entries) from the square
- * YaMD logos. The small variant is used for 16/24/32 px, where the thicker
- * strokes keep the mark legible; the regular logo covers 48 px and up.
+/* Builds the Windows application icon (ICO with PNG entries) from the YaMD
+ * logo (images/logo.svg). Every entry is rendered into a square canvas with
+ * the logo fitted and centred, so its proportions stay intact.
  *
- * Usage: yamd_make_icon <out.ico> <logo.svg> <logo-small.svg>
+ * Usage: yamd_make_icon <out.ico> <logo.svg>
  * Entries are PNG-compressed (supported since Windows Vista); the resource
  * compiler embeds the file as icon group 1, the id CUI's Win32 backend loads
  * for the window class. */
@@ -64,7 +64,7 @@ static void icon_put_u32(unsigned char *p, uint32_t v) {
 
 static int icon_render(const unsigned char *svg, size_t svg_len, int size,
                        icon_entry *entry) {
-    yamd_image *image = yamd_svg_decode_scaled(svg, svg_len, (uint32_t)size,
+    yamd_image *image = yamd_svg_decode_fitted(svg, svg_len, (uint32_t)size,
                                                (uint32_t)size);
     if (!image) return 0;
     if (!yamd_png_encode(image->pixels, image->width, image->height, 80,
@@ -78,39 +78,29 @@ static int icon_render(const unsigned char *svg, size_t svg_len, int size,
 }
 
 int main(int argc, char **argv) {
-    static const int k_small_sizes[] = { 16, 24, 32 };
-    static const int k_logo_sizes[] = { 48, 64, 128, 256 };
-    unsigned char *small_svg = NULL, *logo_svg = NULL;
-    size_t small_len = 0, logo_len = 0;
+    static const int k_icon_sizes[] = { 16, 24, 32, 48, 64, 128, 256 };
+    unsigned char *logo_svg = NULL;
+    size_t logo_len = 0;
     icon_entry entries[7];
     size_t count = 0, i, header_size, offset;
     unsigned char header[6 + 16 * 7];
     FILE *out;
     int rc = 1;
 
-    if (argc != 4) {
-        fprintf(stderr, "usage: %s <out.ico> <logo.svg> <logo-small.svg>\n", argv[0]);
+    if (argc != 3) {
+        fprintf(stderr, "usage: %s <out.ico> <logo.svg>\n", argv[0]);
         return 2;
     }
     memset(entries, 0, sizeof entries);
     logo_svg = icon_read_file(argv[2], &logo_len);
-    small_svg = icon_read_file(argv[3], &small_len);
-    if (!logo_svg || !small_svg) {
-        fprintf(stderr, "yamd_make_icon: cannot read the SVG logos\n");
+    if (!logo_svg) {
+        fprintf(stderr, "yamd_make_icon: cannot read the SVG logo\n");
         goto done;
     }
-    for (i = 0; i < sizeof k_small_sizes / sizeof k_small_sizes[0]; i++) {
-        if (!icon_render(small_svg, small_len, k_small_sizes[i], &entries[count])) {
+    for (i = 0; i < sizeof k_icon_sizes / sizeof k_icon_sizes[0]; i++) {
+        if (!icon_render(logo_svg, logo_len, k_icon_sizes[i], &entries[count])) {
             fprintf(stderr, "yamd_make_icon: cannot render %d px icon\n",
-                    k_small_sizes[i]);
-            goto done;
-        }
-        count++;
-    }
-    for (i = 0; i < sizeof k_logo_sizes / sizeof k_logo_sizes[0]; i++) {
-        if (!icon_render(logo_svg, logo_len, k_logo_sizes[i], &entries[count])) {
-            fprintf(stderr, "yamd_make_icon: cannot render %d px icon\n",
-                    k_logo_sizes[i]);
+                    k_icon_sizes[i]);
             goto done;
         }
         count++;
@@ -156,6 +146,5 @@ write_failed:
 done:
     for (i = 0; i < count; i++) free(entries[i].png);
     free(logo_svg);
-    free(small_svg);
     return rc;
 }

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="images/logo.svg" alt="YaMD Logo" width="96" height="108">
+
 # YaMD
 
 **原生 C99 桌面 Markdown 编辑器 · 以 Typora 为功能基线**

@@ -25,4 +25,11 @@ yamd_image *yamd_svg_decode(const unsigned char *bytes, size_t len);
 yamd_image *yamd_svg_decode_scaled(const unsigned char *bytes, size_t len, uint32_t width,
                                    uint32_t height);
 
+/* Rasterizes the SVG and scales it uniformly to fit inside width x height,
+ * then centres it on a transparent canvas of exactly that size. The branding
+ * logo is taller than it is wide, so icons and the About dialog use this to
+ * keep its proportions; a zero width or height asks for the natural size. */
+yamd_image *yamd_svg_decode_fitted(const unsigned char *bytes, size_t len, uint32_t width,
+                                   uint32_t height);
+
 #endif /* YAMD_SERVICE_IMAGE_SVG_H */

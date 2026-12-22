@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* resvg 0.51.0, wrapped by third_party/resvg-capi (Apache-2.0 OR MIT).
  * The wrapper parses the SVG with usvg and rasterizes with tiny-skia, returning
@@ -146,4 +147,54 @@ yamd_image *yamd_svg_decode_scaled(const unsigned char *bytes, size_t len, uint3
     scaled = svg_scale(full, width, height);
     yamd_image_free(full);
     return scaled;
+}
+
+yamd_image *yamd_svg_decode_fitted(const unsigned char *bytes, size_t len, uint32_t width,
+                                   uint32_t height) {
+    yamd_image *full, *scaled, *out;
+    double sx, sy, scale;
+    uint32_t w, h, ox, oy, y;
+    unsigned char *dst;
+
+    if (width == 0 || height == 0) return yamd_svg_decode(bytes, len);
+    if (width > SVG_MAX_DIMENSION || height > SVG_MAX_DIMENSION ||
+        (uint64_t)width * (uint64_t)height > SVG_MAX_PIXELS) {
+        return NULL;
+    }
+    full = yamd_svg_decode(bytes, len);
+    if (!full) return NULL;
+    sx = (double)width / (double)full->width;
+    sy = (double)height / (double)full->height;
+    scale = sx < sy ? sx : sy;
+    w = (uint32_t)((double)full->width * scale + 0.5);
+    h = (uint32_t)((double)full->height * scale + 0.5);
+    if (w > width) w = width;
+    if (h > height) h = height;
+    if (w == 0) w = 1;
+    if (h == 0) h = 1;
+    scaled = (full->width == w && full->height == h) ? full : svg_scale(full, w, h);
+    if (scaled != full) yamd_image_free(full);
+    if (!scaled) return NULL;
+    if (w == width && h == height) return scaled;
+    out = (yamd_image *)calloc(1, sizeof *out);
+    if (!out) {
+        yamd_image_free(scaled);
+        return NULL;
+    }
+    out->pixels = (unsigned char *)calloc((size_t)width * (size_t)height, 4u);
+    if (!out->pixels) {
+        free(out);
+        yamd_image_free(scaled);
+        return NULL;
+    }
+    out->width = width;
+    out->height = height;
+    ox = (width - w) / 2u;
+    oy = (height - h) / 2u;
+    for (y = 0; y < h; y++) {
+        dst = out->pixels + ((size_t)(oy + y) * (size_t)width + (size_t)ox) * 4u;
+        memcpy(dst, scaled->pixels + (size_t)y * (size_t)w * 4u, (size_t)w * 4u);
+    }
+    yamd_image_free(scaled);
+    return out;
 }

@@ -241,9 +241,9 @@ include(third_party/cui/cmake/CuiApp.cmake)
 cui_app_target(yamd)
 
 if(WIN32)
-    # The application icon is generated from the square logos in images/ at
-    # build time: the small variant for 16/24/32 px, the regular logo for 48 px
-    # and up, packed as a PNG-compressed ICO. The resource compiler embeds it
+    # The application icon is generated from images/logo.svg at build time:
+    # every entry (16 to 256 px) is the logo fitted and centred on a square
+    # canvas, packed as a PNG-compressed ICO. The resource compiler embeds it
     # as icon group 1, which is the id CUI's Win32 backend loads for the window
     # class (taskbar, Alt+Tab); Explorer shows it for yamd.exe.
     add_executable(yamd_make_icon tools/assets/make_icon.c)
@@ -254,11 +254,9 @@ if(WIN32)
         OUTPUT "${YAMD_ICON_FILE}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/generated"
         COMMAND $<TARGET_FILE:yamd_make_icon> "${YAMD_ICON_FILE}"
-                "${CMAKE_SOURCE_DIR}/images/yamd-logo.svg"
-                "${CMAKE_SOURCE_DIR}/images/yamd-logo-small.svg"
+                "${CMAKE_SOURCE_DIR}/images/logo.svg"
         DEPENDS yamd_make_icon
-                "${CMAKE_SOURCE_DIR}/images/yamd-logo.svg"
-                "${CMAKE_SOURCE_DIR}/images/yamd-logo-small.svg"
+                "${CMAKE_SOURCE_DIR}/images/logo.svg"
         COMMENT "Generating YaMD application icon"
         VERBATIM)
     add_custom_target(yamd_icon DEPENDS "${YAMD_ICON_FILE}")

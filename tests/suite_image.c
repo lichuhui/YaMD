@@ -1396,6 +1396,55 @@ static void case_svg_scaled(void) {
         yamd_image_free(img);
     }
 
+    /* Fitted scaling keeps the aspect ratio and centres the picture on a
+     * transparent square canvas: 40x20 into 20x20 becomes 20x10 at y 5..14. */
+    img = yamd_svg_decode_fitted((const unsigned char *)k_svg, sizeof k_svg - 1, 20, 20);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 20);
+        YAMD_CHECK_INT((int)img->height, 20);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)0 * 20 + 0) * 4 + 3], 0);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)4 * 20 + 1) * 4 + 3], 0);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)7 * 20 + 1) * 4 + 3], 255);
+        YAMD_CHECK_NEAR((double)img->pixels[((size_t)7 * 20 + 1) * 4], 200.0, 3.0);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)10 * 20 + 13) * 4 + 3], 255);
+        YAMD_CHECK_NEAR((double)img->pixels[((size_t)10 * 20 + 13) * 4 + 1], 255.0, 3.0);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)10 * 20 + 13) * 4 + 3], 255);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)15 * 20 + 10) * 4 + 3], 0);
+        yamd_image_free(img);
+    }
+    /* Same picture into a 10x20 box: 10x5 centred at y 7..11. */
+    img = yamd_svg_decode_fitted((const unsigned char *)k_svg, sizeof k_svg - 1, 10, 20);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 10);
+        YAMD_CHECK_INT((int)img->height, 20);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)3 * 10 + 1) * 4 + 3], 0);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)9 * 10 + 1) * 4 + 3], 255);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)12 * 10 + 1) * 4 + 3], 0);
+        yamd_image_free(img);
+    }
+    /* A box with the picture's own ratio is just the scaled picture; zero
+     * asks for the natural size; oversized boxes are refused. */
+    img = yamd_svg_decode_fitted((const unsigned char *)k_svg, sizeof k_svg - 1, 80, 40);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 80);
+        YAMD_CHECK_INT((int)img->height, 40);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)20 * 80 + 4) * 4 + 3], 255);
+        YAMD_CHECK_INT((int)img->pixels[((size_t)20 * 80 + 70) * 4 + 3], 0);
+        yamd_image_free(img);
+    }
+    img = yamd_svg_decode_fitted((const unsigned char *)k_svg, sizeof k_svg - 1, 0, 0);
+    YAMD_CHECK(img != NULL);
+    if (img) {
+        YAMD_CHECK_INT((int)img->width, 40);
+        YAMD_CHECK_INT((int)img->height, 20);
+        yamd_image_free(img);
+    }
+    YAMD_CHECK(yamd_svg_decode_fitted((const unsigned char *)k_bad, sizeof k_bad - 1, 10, 10) == NULL);
+    YAMD_CHECK(yamd_svg_decode_fitted((const unsigned char *)k_svg, sizeof k_svg - 1, 4097, 10) == NULL);
+
     /* Refusals: broken markup, and a target past the dimension limit. */
     YAMD_CHECK(yamd_svg_decode_scaled((const unsigned char *)k_bad, sizeof k_bad - 1, 10, 10) == NULL);
     YAMD_CHECK(yamd_svg_decode_scaled((const unsigned char *)k_svg, sizeof k_svg - 1, 4097, 10) == NULL);
@@ -1420,7 +1469,7 @@ static const yamd_test_case k_cases[] = {
       case_image_formats },
     { "TC-IMG-007", "WebP/AVIF/SVG：libwebp 解码 WebP、libavif+dav1d 解码 AVIF、resvg 渲染基本图形与路径、远程 SVG 缓存", 4,
       case_image_webp_avif_svg },
-    { "TC-IMG-008", "SVG 直接栅格到目标尺寸：自然/缩小/放大、预乘面积平均不产生黑边、超限与坏标记拒绝", 4,
+    { "TC-IMG-008", "SVG 直接栅格到目标尺寸：自然/缩小/放大、预乘面积平均不产生黑边、等比适配居中、超限与坏标记拒绝", 4,
       case_svg_scaled },
 };
 

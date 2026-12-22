@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title desc">
-  <title id="title">YaMD 小尺寸标志</title>
-  <desc id="desc">为 16–24 像素优化的加粗版：更粗的笔画与更大的橙色 #。</desc>
-  <rect width="512" height="512" rx="116" fill="#0F1D30"/>
-  <path d="M129 190.4 L93.9 118 L36.1 118 L103 256 L103 394 L155 394 L155 256 L221.9 118 L164.1 118 Z" fill="#FFF6E7" fill-rule="evenodd"/>
-  <path d="M211 394 L267 394 L278 346 L336 346 L347 394 L403 394 L340 118 L274 118 Z M325.1 298 L288.9 298 L307 218.8 Z" fill="#FFF6E7" fill-rule="evenodd"/>
-  <path d="M480 320.6 L468 320.6 L466.9 306 L446.9 306 L448 320.6 L445.7 320.6 L444.6 306 L424.6 306 L425.6 320.6 L418 320.6 L418 340.6 L427.1 340.6 L428.4 357.6 L418 357.6 L418 377.6 L429.9 377.6 L431.1 394 L451.1 394 L449.9 377.6 L452.2 377.6 L453.4 394 L473.4 394 L472.2 377.6 L480 377.6 L480 357.6 L470.8 357.6 L469.5 340.6 L480 340.6 Z M447.2 340.6 L449.4 340.6 L450.7 357.6 L448.4 357.6 Z" fill="#FF6A3D" fill-rule="evenodd"/>
-</svg>

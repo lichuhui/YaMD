@@ -3730,3 +3730,11 @@ sanitizer + 两个 bench 任务）：
 - **缓存键必须进程唯一**：字体链 stamp 从 0 递增只是链内序号，多链之间会撞键让 em 缓存跨链命中（fixture 链读到真实字体宽度）；用原子自增做进程唯一 stamp，并在 `add` 时换值。
 - **MSVC Ninja 增量不跟踪头文件**：改动 `shell.h` 的 struct 成员后只有被编辑的 .c 会重编，旧 obj 按旧偏移读字段（`TC-FILE-032` 读到错位 picker 标志、`TC-WYS-017` 读到 export 标志为 0）；新字段尽量追加到结构体末尾，改布局后清理重编（`--clean-first` 会删掉 configure 时生成的 `generated/yamd.rc`，需重跑 `cmake -S . -B build` 再编）。
 - **滚动面板的固定量高度要按视口算**：偏好设置已有 `vh − 48 − 148` 的预算公式，导出对话框直接沿用；对话框页脚被裁的缺陷要在默认窗口尺寸（1080x720）下断言按钮矩形落在窗口内，而不是只在 860 高窗口的用例里验证。
+
+## 第一百六十二轮：品牌 Logo 更换为 images/logo.svg
+
+- [x] 1. 新标志 `images/logo.svg`（906.492×1024，绿叶 `#6FA84F` + 棕干 `#8B5E3C`，透明底）成为唯一品牌源：删除旧的 `yamd-logo.svg`/`yamd-logo-small.svg`/`yamd-mark-on-light.svg`/`yamd-mark-on-dark.svg`；`tools/assets/gen_logo.py` 的浅/深两个标志槽位都改为嵌入 `logo.svg` 并重生成 `src/shell/yamd_logo.inc`（同一张自着色标志，浅/深表面通用）。
+- [x] 2. 等比适配：`src/service/image_svg.c/.h` 新增 `yamd_svg_decode_fitted(bytes,len,w,h)`——先自然尺寸栅格化，再按 `min(w/W, h/H)` 等比缩放并在透明画布中居中；`yamd_svg_decode_scaled` 保持原精确拉伸语义不变。`tools/assets/make_icon.c` 改为单 SVG 入参（`<out.ico> <logo.svg>`），16/24/32/48/64/128/256 七档统一由 `logo.svg` 经 fitted 生成；`CMakeLists.txt` 只依赖 `images/logo.svg`。
+- [x] 3. About 弹窗：`shell_about_logo` 改用 `yamd_svg_decode_fitted(...,128,128)`，在 72×72 框内等比居中（不再横向挤压约 11.5%）；浅/深主题仍各自缓存纹理，但嵌入同一张标志。
+- [x] 4. 测试：`TC-IMG-008` 增加 fitted 的 20×20 居中（y 5..14）、10×20 居中（y 7..11）、80×40 等比、零尺寸回退与超限/坏标记拒绝断言（60 断言）；`TC-SHELL-027` 改为扫描绿/棕品牌色并抽样左叶绿 `(logo.x+11, logo.y+7)`、右下树干棕 `(logo.x+49, logo.y+62)`，浅/深主题同图（56 断言）。
+- [x] 5. 构建与验证：`build-release\bin\yamd.exe` 重建，生成 `yamd.ico` 7 档（16–256，PNG 32bpp；256 档抽样 `(40,40)=#6FA84F`、`(190,200)=#8B5E3C`，左右留透明边、比例正确）；`build\bin\yamd_tests.exe` 全量 **362 例 / 29358 断言，0 失败**。
