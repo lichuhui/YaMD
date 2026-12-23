@@ -3795,3 +3795,14 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 打包：staging 更新 `yamd.exe` 与 `README.md`，重打 `out/release/YaMD-0.3.0-win64-portable.zip` 2,485,493 字节（SHA256 `ee65bc9d09772706c3aff32b5a801157c89b37e17cdbd4f6da2e51901c7cbfa1`）与 NSIS 3.11 安装包 `YaMD-0.3.0-win64-setup.exe` 2,087,574 字节（SHA256 `f9eb7023393be49f9699924590dca9e9ae0eb580403899b5fde6f67ff2ac1420`）；`/S` 静默安装覆盖验证通过（安装后 exe 哈希一致、`--version` 0.3.0、DisplayVersion 0.3.0、README 更新）。
 - [x] 4. 提交 `56424b6`（feat: 完善真机修复并新增行内公式、链接打开与拼写检查 (v0.3.0)）并推送 `origin/main`；创建并推送附注标签 `v0.3.0`。
 - [x] 5. GitHub Release 494182414（`v0.3.0`，`draft=false`，`prerelease=false`，`make_latest=true`）已创建并上传两资产；API 复查 `/releases/latest` 返回 `v0.3.0`，资产 digest 与本地 SHA-256 一致。
+
+## 第一百七十轮：修复编辑交互与引用样式并发布 v0.3.1
+
+- [x] 1. 空标记行：`src/core/md_block.c` 记录空列表项/空引用行范围，`src/core/layout.c` 新增空标记行占位布局并扩展引用高度；修复输入 `-`、`1.` 后光标跳行与 `>` 行引用竖条不显示，`TC-WYS-038` 覆盖。
+- [x] 2. 格式菜单溢出：`third_party/cui/src/cui_overlay.c` 新增内部滚动与按可用高度限高（`cui__popup_scroll`、`cui__popup_max_h`），支持滚轮、滚动条拖动与键盘高亮自动滚动；`TC-WYS-039` 覆盖。
+- [x] 3. 标记需后接空格：`yamd_md_options` 新增 `marker_space`，编辑/Typora 模式下 `-`、`1.`、`>` 单独输入按普通字符处理，后接空格或 Tab 才成块；CommonMark 严格模式保持原规则；`edit_rules.c` 的 `line_is_quote` 同步收紧。
+- [x] 4. 空代码输入框删除：`edit_rules.c` 对顶层空白围栏代码块支持 Backspace/Delete 整体删除并清理多余分隔空行，单步撤销；`TC-WYS-007`/`TC-WYS-007b` 补充断言。
+- [x] 5. 引用内容区样式：新增主题令牌 `YAMD_THEME_QUOTE_BACKGROUND`（light `{237,243,250,255}`，dark `{23,31,43,255}`），`render.c` 绘制整列宽圆角底色与 4pt 左竖条，`pdf.c` 同步底色，`theme.c` 映射 `blockquote` 背景；`suite_render.c` 更新像素断言。
+- [x] 6. 版本与验证：版本号升至 0.3.1（`version.h`、`CMakeLists.txt`、`yamd.nsi`、十份 README）；清编后全量 **369 例 / 30,609 断言，0 失败**；Release 清编重建 `build-release/bin/yamd.exe` 5,115,904 字节（`--version` → `YaMD 0.3.1 (CUI 1.5.0)`）。
+- [x] 7. 打包与提交：staging 更新 `yamd.exe`、`README.md`，生成便携包 `YaMD-0.3.1-win64-portable.zip` 2,488,235 字节（SHA256 `613113c71a24069296839ac3f19f967990bdaaefa9a871d16a83a43056ff175b`）与 NSIS 安装包 `YaMD-0.3.1-win64-setup.exe` 2,090,597 字节（SHA256 `68dc95c7f8555ef4745024b11311348793e7953bed1e5a3e6cb058b56d5b874e`）；提交 `02bcb32` 并推送 `origin/main` 与附注标签 `v0.3.1`。
+- [x] 8. GitHub Release：创建 `v0.3.1` Release 494279419（`draft=false`，`prerelease=false`，`make_latest=true`）并上传两资产；API 复查 `/releases/latest` 返回 `v0.3.1`，两资产 digest 与本地 SHA-256 一致。
