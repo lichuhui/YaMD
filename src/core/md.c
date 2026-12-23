@@ -383,6 +383,7 @@ void yamd_md_options_typora(yamd_md_options *options) {
     options->math = 1;
     options->diagrams = 1;
     options->marker_space = 1;
+    options->no_indented_code = 1;
 }
 
 /* ---- footnotes ---- */

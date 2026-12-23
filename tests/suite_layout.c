@@ -1503,6 +1503,17 @@ static void case_layout_table(void) {
                 YAMD_CHECK_NEAR(line->x, 0.0, 0.001);
                 YAMD_CHECK_NEAR(line->w, 16.0, 0.001);
             }
+
+            /* Header text is bold, body text keeps the regular weight. Bold
+             * does not move the runs, so the measurements above stay valid. */
+            line = nth_child(nth_child(table_cell(row0, 0), 0), 0);
+            YAMD_CHECK(line && line->first_child);
+            if (line && line->first_child)
+                YAMD_CHECK((line->first_child->style & YAMD_FONT_BOLD) != 0);
+            line = nth_child(nth_child(table_cell(row1, 0), 0), 0);
+            YAMD_CHECK(line && line->first_child);
+            if (line && line->first_child)
+                YAMD_CHECK((line->first_child->style & YAMD_FONT_BOLD) == 0);
         }
         yamd_box_free(column);
     }

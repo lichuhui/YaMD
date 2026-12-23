@@ -1316,6 +1316,23 @@ static double run_advance(const yamd_doc_view *view, const yamd_box *run, size_t
     return sum;
 }
 
+/* Whitespace typed on a line that has no text runs (an empty document, a
+ * blank line after the last block, or a paragraph of spaces only) is trimmed
+ * from the layout, but the caret still advances by the width of those spaces. */
+static double doc_view_line_space_advance(const yamd_doc_view *view, const char *src, size_t len,
+                                          size_t offset, double fs) {
+    size_t start, i;
+    double sum = 0.0;
+    if (!src || len == 0) return 0.0;
+    if (offset > len) offset = len;
+    start = offset;
+    while (start > 0 && src[start - 1] != '\n' && src[start - 1] != '\r') start--;
+    for (i = start; i < offset; i++)
+        if (src[i] == ' ' || src[i] == '\t')
+            sum += yamd_font_char_advance(view->fonts, src[i] == '\t' ? '\t' : ' ', 0, fs);
+    return sum;
+}
+
 /* The run whose range is closest to `offset`: what a caret gets when it steps
  * into a marker, which has no run of its own. */
 static const yamd_box *caret_nearest_run(const yamd_box *box, double ox, double oy, size_t offset,
@@ -1440,6 +1457,9 @@ static void doc_view_sync_tail(yamd_doc_view *view) {
     yamd_lazy_set_tail(view->lazy, h);
 }
 
+static int doc_view_table_cell_caret(const yamd_doc_view *view, int index, size_t offset,
+                                     double *x, double *y, double *h);
+
 int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h) {
     int index;
     const yamd_box *box, *run;
@@ -1448,8 +1468,13 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
     double rx = 0.0, ry = 0.0, rh = 0.0;
     double advance, size;
     size_t prefix, len, at;
+    const char *src;
+    size_t src_len;
 
     if (!view || !view->lazy || !view->md) return -1;
+    src = view->doc ? yamd_doc_text(view->doc) : view->source;
+    src_len = view->doc ? view->doc->len : view->source_len;
+    if (!src) src_len = 0;
     index = yamd_doc_view_block_at(view, offset);
     if (index < 0) {
         /* An empty document has no block box to measure against, but the
@@ -1481,7 +1506,9 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
                 }
             }
         }
-        if (x) *x = DOC_VIEW_PADDING;
+        if (x)
+            *x = DOC_VIEW_PADDING +
+                 doc_view_line_space_advance(view, etext, elen, offset, fs);
         if (y) *y = (double)line * line_px + leading * 0.5;
         if (h) *h = content_h;
         return 0;
@@ -1499,7 +1526,12 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
              * for. Draw it below the block, where typing will put the new
              * paragraph. */
             int k = doc_view_tail_line(&tail, offset);
-            if (x) *x = DOC_VIEW_PADDING;
+            const char *etext = view->doc ? yamd_doc_text(view->doc) : view->source;
+            size_t elen = view->doc ? view->doc->len : view->source_len;
+            double fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
+            if (x)
+                *x = DOC_VIEW_PADDING +
+                     doc_view_line_space_advance(view, etext, elen, offset, fs);
             if (y) *y = tail.top + (double)k * tail.line_h + tail.leading * 0.5;
             if (h) *h = tail.content_h;
             return 0;
@@ -1531,6 +1563,7 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
             return 0;
         }
     }
+    if (doc_view_table_cell_caret(view, index, offset, x, y, h)) return 0;
     run = caret_find_run(box, 0.0, 0.0, offset, &rx, &ry, &rh);
     if (!run) {
         caret_nearest_run(box, 0.0, 0.0, offset, &best, &distance, &rx, &ry, &rh);
@@ -1547,7 +1580,9 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
         content_h = vertical.ascent + vertical.descent;
         leading = lh * fs - content_h;
         if (leading < 0.0) leading = 0.0;
-        if (x) *x = DOC_VIEW_PADDING;
+        if (x)
+            *x = DOC_VIEW_PADDING +
+                 doc_view_line_space_advance(view, src, src_len, offset, fs);
         if (y) *y = yamd_lazy_block_top(view->lazy, index) + leading * 0.5;
         if (h) *h = content_h;
         return 0;
@@ -1567,6 +1602,30 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
     size = run->size > 0.0 ? run->size : run->h;
     (void)size;
     advance = run_advance(view, run, at);
+    /* Trailing spaces and tabs hang off the end of a display line (the layout
+     * trims them from the run), but the caret after typing them still has to
+     * move: otherwise pressing Space at the end of a line leaves the caret
+     * visibly stuck until the next non-space character arrives. Table cell
+     * text is trimmed the same way before its padding and pipe, so a table
+     * block counts as a line end too. Count only whitespace immediately
+     * before that boundary so hidden markers keep their old geometry. */
+    if (src && offset > run->src_end && offset <= src_len) {
+        int hang = 0;
+        if (offset == src_len || src[offset] == '\n' || src[offset] == '\r') {
+            hang = 1;
+        } else if (src[offset] == ' ' || src[offset] == '\t' || src[offset] == '|') {
+            size_t hbs = 0, hbe = 0;
+            const yamd_md_node *hnode = yamd_md_block_at(view->md, index, &hbs, &hbe);
+            if (hnode && hnode->type == YAMD_MD_TABLE) hang = 1;
+        }
+        if (hang) {
+            size_t k = offset;
+            while (k > run->src_end && (src[k - 1] == ' ' || src[k - 1] == '\t')) k--;
+            for (; k < offset; k++)
+                advance += yamd_font_char_advance(
+                    view->fonts, src[k] == '\t' ? '\t' : ' ', run->style, size);
+        }
+    }
     /* Canvas points from the canvas' left edge: the renderer draws every block
      * at DOC_VIEW_PADDING, so a caret that did not add it would sit in the
      * margin. Y needs no such term - the block's own top is already absolute. */
@@ -2193,6 +2252,84 @@ static void table_source_cells(const char *text, size_t len, size_t start, size_
     }
 }
 
+/* Where a caret may sit in cell `i` when the cell has no visible text: after
+ * the leading pad inside a whitespace-only cell, or directly between two
+ * adjacent pipes. Clamping to the segment keeps `||` from stepping past its
+ * closing pipe. */
+static size_t table_cell_typing_offset(const table_cells *cells, int i, int forward) {
+    size_t a = cells->seg_start[i], b = cells->seg_end[i];
+    if (forward) {
+        if (cells->content_start[i] < b) return cells->content_start[i];
+        return b > a ? a + 1 : a;
+    }
+    if (cells->content_end[i] > a) return cells->content_end[i];
+    return b > a ? a + 1 : a;
+}
+
+/* An empty (or whitespace-only) table cell lays out a line with no runs, so
+ * the run-based caret walk has nothing to anchor to inside it and falls back
+ * to a run in the neighbouring cell. Draw the caret at the cell's own line
+ * origin instead, using the same row/cell offsets the renderer accumulates. */
+static int doc_view_table_cell_caret(const yamd_doc_view *view, int index, size_t offset,
+                                     double *x, double *y, double *h) {
+    const yamd_md_node *node;
+    const char *text;
+    size_t doc_len, bs = 0, be = 0;
+    int ci, row, col, r, c;
+    const yamd_box *box, *rb, *cell_box, *content, *line;
+    table_cells cells;
+    yamd_font_metrics vertical;
+    double fs, top;
+
+    if (!view || !view->lazy || !view->md) return 0;
+    node = yamd_md_block_at(view->md, index, &bs, &be);
+    if (!node || node->type != YAMD_MD_TABLE || node->columns <= 0) return 0;
+    text = view->doc ? yamd_doc_text(view->doc) : view->source;
+    doc_len = view->doc ? view->doc->len : view->source_len;
+    if (!text) return 0;
+    memset(&cells, 0, sizeof cells);
+    table_source_cells(text, doc_len, bs, be, &cells);
+    for (ci = 0; ci < cells.count; ci++)
+        if (offset >= cells.seg_start[ci] && offset <= cells.seg_end[ci]) break;
+    if (ci >= cells.count) return 0;
+    if (cells.content_start[ci] < cells.content_end[ci]) return 0;
+    row = ci / node->columns;
+    col = ci % node->columns;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box || box->role != YAMD_BOX_ROLE_TABLE) return 0;
+    for (rb = box->first_child, r = 0; rb && r < row; rb = rb->next, r++) {
+    }
+    if (!rb) return 0;
+    for (cell_box = rb->first_child, c = 0; cell_box && c < col; cell_box = cell_box->next, c++) {
+    }
+    if (!cell_box) return 0;
+    content = cell_box->first_child;
+    line = content ? content->first_child : NULL;
+    fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
+    vertical = yamd_font_vertical(view->fonts, fs);
+    top = yamd_lazy_block_top(view->lazy, index) + rb->y + cell_box->y +
+          (content ? content->y : 0.0);
+    if (x) {
+        size_t base = cells.seg_start[ci], end = cells.seg_end[ci], k;
+        double hang = 0.0;
+        /* A two-space empty cell has one pad on each side; the caret starts
+         * after the leading pad. In a tight/single-space cell the first space
+         * is the content the caret just typed, so it advances from the pipe. */
+        if (end > base + 1) base++;
+        for (k = base; k < offset && k < end; k++)
+            if (text[k] == ' ' || text[k] == '\t')
+                hang += yamd_font_char_advance(view->fonts, text[k] == '\t' ? '\t' : ' ', 0, fs);
+        *x = DOC_VIEW_PADDING + box->x + rb->x + cell_box->x + (content ? content->x : 0.0) +
+             (line ? line->x : 0.0) + hang;
+    }
+    if (y) {
+        double rel = line ? line->y + line->baseline - vertical.ascent : 0.0;
+        *y = top + rel;
+    }
+    if (h) *h = vertical.ascent + vertical.descent;
+    return 1;
+}
+
 /* The caret a click inside a table cell means. A cell with text has run boxes
  * and the nearest-run walk already lands inside it; an empty cell has none (its
  * line box is zero wide), so that walk finds the nearest run in the row - the
@@ -2222,8 +2359,7 @@ static void doc_view_table_cell_hit(yamd_doc_view *view, int index, double x, do
     ci = row * node->columns + col;
     if (ci < 0 || ci >= cells.count) return;
     if (*offset >= cells.seg_start[ci] && *offset <= cells.seg_end[ci]) return;
-    *offset = cells.content_start[ci] < cells.seg_end[ci] ? cells.content_start[ci]
-                                                          : cells.seg_start[ci] + 1;
+    *offset = table_cell_typing_offset(&cells, ci, 1);
     if (*offset > doc_len) *offset = doc_len;
 }
 
@@ -2260,9 +2396,9 @@ int yamd_doc_view_table_next_cell(yamd_doc_view *view, const struct yamd_doc *do
     i = here + dir;
     if (i < 0 || i >= cells.count) return 2;
     if (dir > 0)
-        *out = cells.content_start[i] < cells.seg_end[i] ? cells.content_start[i] : cells.seg_start[i] + 1;
+        *out = table_cell_typing_offset(&cells, i, 1);
     else
-        *out = cells.content_end[i] > cells.seg_start[i] ? cells.content_end[i] : cells.seg_start[i] + 1;
+        *out = table_cell_typing_offset(&cells, i, 0);
     if (*out > doc->len) *out = doc->len;
     view->goal_valid = 0;
     return 0;

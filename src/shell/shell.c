@@ -3294,6 +3294,10 @@ static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
 }
 
 static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
+    const char *font_items[YAMD_FONT_CHOICE_MAX];
+    int font_map[YAMD_FONT_CHOICE_MAX];
+    int font_n = 0, font_sel = 0, font_cur, i;
+    cui_select_opts so;
     cui_number_opts no;
     cui_input_opts io;
     (void)cui_switch_ex(ctx, YAMD_T("Dark mode"), &shell->preferences_dark, NULL);
@@ -3313,6 +3317,34 @@ static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, "dark-theme", shell->preferences_dark_theme,
                        sizeof shell->preferences_dark_theme, &io);
+    font_items[font_n] = YAMD_T("System default");
+    font_map[font_n++] = 0;
+    for (i = 1; i < yamd_font_choice_count() && font_n < YAMD_FONT_CHOICE_MAX; i++) {
+        if (!yamd_font_choice_available(i)) continue;
+        font_items[font_n] = yamd_font_choice_label(i);
+        font_map[font_n++] = i;
+    }
+    font_cur = yamd_font_choice_index(shell->preferences_font_family);
+    if (font_cur < 0) {
+        font_cur = 0;
+        shell->preferences_font_family[0] = '\0';
+    }
+    for (i = 0; i < font_n; i++)
+        if (font_map[i] == font_cur) {
+            font_sel = i;
+            break;
+        }
+    memset(&so, 0, sizeof so);
+    so.label = YAMD_T("Body font");
+    so.width = CUI_FILL;
+    so.searchable = true;
+    if (cui_select_ex(ctx, "font-family", font_items, font_n, &font_sel, &so) &&
+        font_sel >= 0 && font_sel < font_n) {
+        snprintf(shell->preferences_font_family, sizeof shell->preferences_font_family, "%s",
+                 yamd_font_choice_id(font_map[font_sel]));
+    }
+    cui_muted(ctx,
+              YAMD_T("Typeface for document text. System default follows the platform UI font."));
     memset(&no, 0, sizeof no);
     no.label = YAMD_T("Body font size");
     no.step = 1.0;

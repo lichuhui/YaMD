@@ -345,8 +345,10 @@ static void pref_set_number(yamd_app *app, yamd_ui *ui, const char *id_str, cons
  * rejecting the file. */
 static void case_pref_settings_file(void) {
     char dir[1024], cfg[1100], cfg2[1100], text[4096];
+    char saved_font[YAMD_FONT_FAMILY_MAX];
     yamd_settings s;
 
+    saved_font[0] = '\0';
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
     snprintf(cfg2, sizeof cfg2, "%s/saved.jsonc", dir);
@@ -354,6 +356,30 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.restore_session, 1);
     YAMD_CHECK_INT(s.dark_mode, 0);
     YAMD_CHECK_INT(s.font_size, YAMD_FONT_SIZE_DEFAULT);
+    YAMD_CHECK_STR(s.font_family, "");
+    /* The body-font catalogue is scanned from the installed font folders, not
+     * a fixed shortlist: ids are unique family names that round-trip through
+     * the lookup, every listed face is available, and index 0 stays the empty
+     * platform-default choice. */
+    {
+        int count = yamd_font_choice_count(), a, b, ok = 1;
+        YAMD_CHECK(count >= 1);
+        YAMD_CHECK_STR(yamd_font_choice_id(0), "");
+        YAMD_CHECK(yamd_font_choice_label(0) == NULL);
+        YAMD_CHECK_INT(yamd_font_choice_available(0), 1);
+        YAMD_CHECK_INT(yamd_font_choice_index(""), 0);
+        YAMD_CHECK_INT(yamd_font_choice_index("no-such-font"), -1);
+        for (a = 1; a < count; a++) {
+            const char *id = yamd_font_choice_id(a);
+            const char *label = yamd_font_choice_label(a);
+            if (!id || !id[0] || !label || !label[0]) ok = 0;
+            if (!yamd_font_choice_available(a)) ok = 0;
+            if (yamd_font_choice_index(id) != a) ok = 0;
+            for (b = a + 1; b < count; b++)
+                if (strcmp(id, yamd_font_choice_id(b)) == 0) ok = 0;
+        }
+        YAMD_CHECK(ok);
+    }
     YAMD_CHECK_INT(s.show_status_bar, 1);
     YAMD_CHECK_STR(s.light_theme, "github");
     YAMD_CHECK_STR(s.dark_theme, "night");
@@ -439,6 +465,7 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.restore_session, 0);
     YAMD_CHECK_INT(s.dark_mode, 1);
     YAMD_CHECK_INT(s.font_size, 20);
+    YAMD_CHECK_STR(s.font_family, "");
     YAMD_CHECK_INT(s.show_status_bar, 0);
     YAMD_CHECK_STR(s.light_theme, "solar");
     YAMD_CHECK_STR(s.dark_theme, "moon");
@@ -481,13 +508,24 @@ static void case_pref_settings_file(void) {
         YAMD_CHECK_STR(s.export_dir, exports);
     }
 
-    /* Save writes every new key; a fresh load reads the same values. */
+    /* Save writes every new key; a fresh load reads the same values. Pick the
+     * first body font installed here so the round trip runs on every OS. */
+    {
+        int fi;
+        for (fi = 1; fi < yamd_font_choice_count(); fi++) {
+            if (!yamd_font_choice_available(fi)) continue;
+            snprintf(saved_font, sizeof saved_font, "%s", yamd_font_choice_id(fi));
+            snprintf(s.font_family, sizeof s.font_family, "%s", saved_font);
+            break;
+        }
+    }
     YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
     yamd_settings_defaults(&s);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg2), 1);
     YAMD_CHECK_INT(s.restore_session, 0);
     YAMD_CHECK_INT(s.dark_mode, 1);
     YAMD_CHECK_INT(s.font_size, 20);
+    YAMD_CHECK_STR(s.font_family, saved_font);
     YAMD_CHECK_INT(s.show_status_bar, 0);
     YAMD_CHECK_STR(s.light_theme, "solar");
     YAMD_CHECK_STR(s.dark_theme, "moon");
@@ -535,9 +573,11 @@ static void case_pref_settings_file(void) {
      * the file. */
     YAMD_CHECK_INT(settings_write_text(
                        cfg, "{ \"export_outline\": true, \"export_strict\": false, "
-                            "\"export_include_theme\": false, \"export_embed_images\": true }\n"),
+                            "\"export_include_theme\": false, \"export_embed_images\": true, "
+                            "\"font_family\": \"no-such-font\" }\n"),
                    1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_STR(s.font_family, "");
     YAMD_CHECK_INT(s.export_opts.outline, 1);
     YAMD_CHECK_INT(s.export_opts.strict, 0);
     YAMD_CHECK_INT(s.export_opts.include_theme, 0);
@@ -830,12 +870,14 @@ static void case_pref_app_startup(void) {
  * choice, and Esc discards. */
 static void case_pref_dialog_pages(void) {
     char dir[1024], cfg[1100], doc_path[1200];
+    char picked_font[YAMD_FONT_FAMILY_MAX];
     yamd_app app;
     yamd_ui *ui;
     yamd_settings loaded;
     cui_ctx *ctx;
     cui_rect sr;
     double h16, old_next;
+    picked_font[0] = '\0';
 
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
@@ -902,6 +944,7 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK(pref_rect_xor(ui, "Dark mode", 0x5D17C002u).w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "dark-theme").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "font-family").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "font-size").w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Show status bar", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
@@ -972,6 +1015,21 @@ static void case_pref_dialog_pages(void) {
     pref_replace(&app, ui, "dark-theme", "moon");
     YAMD_CHECK_STR(app.shell.preferences_light_theme, "solar");
     YAMD_CHECK_STR(app.shell.preferences_dark_theme, "moon");
+    {
+        int fi;
+        for (fi = 1; fi < yamd_font_choice_count(); fi++) {
+            if (!yamd_font_choice_available(fi)) continue;
+            snprintf(picked_font, sizeof picked_font, "%s", yamd_font_choice_id(fi));
+            break;
+        }
+        if (picked_font[0]) {
+            pref_click(&app, ui, "font-family");
+            pref_key(&app, ui, CUI_KEY_DOWN);
+            pref_key(&app, ui, CUI_KEY_ENTER);
+            pref_frame_n(&app, ui, 2);
+            YAMD_CHECK_STR(app.shell.preferences_font_family, picked_font);
+        }
+    }
     pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
     YAMD_CHECK_INT(app.shell.preferences_default_eol, YAMD_DEFAULT_EOL_LF);
     pref_click(&app, ui, "default-eol");
@@ -1004,6 +1062,9 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_STR(app.settings.light_theme, "solar");
     YAMD_CHECK_STR(app.settings.dark_theme, "moon");
     YAMD_CHECK_INT(app.settings.font_size, 20);
+    YAMD_CHECK_STR(app.settings.font_family, picked_font);
+    YAMD_CHECK_STR(app.view_font_choice, picked_font);
+    YAMD_CHECK(app.view_fonts != NULL);
     YAMD_CHECK_INT(app.settings.show_status_bar, 0);
     YAMD_CHECK_INT(app.settings.default_eol, YAMD_DEFAULT_EOL_CRLF);
     YAMD_CHECK_INT(app.settings.code_highlight, 0);
@@ -2984,6 +3045,16 @@ static void case_i18n_language_packs(void) {
     YAMD_CHECK_STR(yamd_i18n_tr("View"), "视图");
     YAMD_CHECK_STR(yamd_i18n_tr("Help"), "帮助");
     YAMD_CHECK_STR(yamd_i18n_tr("Search"), "搜索");
+    YAMD_CHECK_STR(yamd_i18n_tr("Body font"), "正文字体");
+    YAMD_CHECK_STR(yamd_i18n_tr("System default"), "系统默认");
+    YAMD_CHECK_STR(yamd_i18n_tr("Enable spell checking"), "启用拼写检查");
+    YAMD_CHECK_STR(yamd_i18n_tr("Hunspell dictionary (.dic)"), "Hunspell 词典（.dic）");
+    YAMD_CHECK_STR(yamd_i18n_tr("Choose dictionary..."), "选择词典...");
+    YAMD_CHECK_STR(yamd_i18n_tr("No dictionary selected yet."), "尚未选择词典。");
+    YAMD_CHECK_STR(yamd_i18n_tr("Choose spelling dictionary"), "选择拼写词典");
+    YAMD_CHECK_STR(yamd_i18n_tr("Hunspell dictionary"), "Hunspell 词典");
+    YAMD_CHECK_STR(yamd_i18n_tr("Dictionary not found"), "未找到词典");
+    YAMD_CHECK_STR(yamd_i18n_tr("Invalid font"), "无效的字体");
     YAMD_CHECK_STR(yamd_i18n_tr("Not a translated key"), "Not a translated key");
     YAMD_CHECK_STR(yamd_i18n_tr(""), "");
     YAMD_CHECK_STR(yamd_i18n_tr(NULL), "");

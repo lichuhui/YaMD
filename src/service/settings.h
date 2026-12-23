@@ -38,6 +38,21 @@ typedef enum yamd_upload_preset {
 #define YAMD_FONT_SIZE_MIN 10
 #define YAMD_FONT_SIZE_MAX 32
 #define YAMD_FONT_SIZE_DEFAULT 16
+/* Appearance page: body typeface family name (empty means the platform default). */
+#define YAMD_FONT_FAMILY_MAX 128
+#define YAMD_FONT_CHOICE_MAX 512
+
+/* The body-font catalogue shown in Preferences > Appearance. Choice 0 is the
+ * platform default and has an empty id. The remaining choices are the font
+ * families installed in the platform font directories that have TrueType
+ * outlines the renderer can draw; ids and labels are the family names, sorted
+ * case-insensitively and not translated. */
+int yamd_font_choice_count(void);
+const char *yamd_font_choice_id(int index);
+const char *yamd_font_choice_label(int index);
+int yamd_font_choice_index(const char *id);
+int yamd_font_choice_available(int index);
+int yamd_font_choice_path(int index, char *out, size_t cap);
 /* Largest timed autosave interval in seconds (Files page); 0 turns it off. */
 #define YAMD_AUTOSAVE_MAX 86400
 /* Longest code-block language token (FR-CODE-007); the buffer holds 64 bytes
@@ -92,9 +107,11 @@ typedef struct yamd_settings {
      * the system language when applied. */
     char ui_language[YAMD_UI_LANGUAGE_MAX];
     /* Appearance: dark theme, base body font size in points (10..32, default
-     * 16) and the status bar. */
+     * 16), body font family id (empty follows the platform default) and the
+     * status bar. */
     int dark_mode;
     int font_size;
+    char font_family[YAMD_FONT_FAMILY_MAX];
     int show_status_bar;
     /* Appearance: the theme names used in light and dark mode (FR-UI-004,
      * FR-CODE-008). They name `<themes dir>/<name>.css` (and `<name>.user

@@ -2267,8 +2267,11 @@ static void case_marker_indent_edges(void) {
         if (!doc) continue;
         root = yamd_md_root_const(doc);
         YAMD_CHECK(md_find_type(root, indented[i].absent) == NULL);
+        /* Typora mode keeps deeply indented lines as visible paragraph text;
+         * CommonMark's indented-code reading stays available with the default
+         * options (covered by the spec suite). */
         YAMD_CHECK(root && root->first_child &&
-                   root->first_child->type == YAMD_MD_CODE_BLOCK);
+                   root->first_child->type == YAMD_MD_PARAGRAPH);
         YAMD_CHECK(md_check_ranges(root, len, why, sizeof why));
         yamd_md_free(doc);
     }
@@ -2315,7 +2318,7 @@ static void case_marker_indent_edges(void) {
         }
     }
 
-    /* 有序列表不能打断段落；四位缩进的标记属于代码块。 */
+    /* 有序列表不能打断段落；四位缩进的标记在 Typora 模式是普通段落。 */
     {
         yamd_md_document *doc = yamd_md_parse("x\n3. y\n", 7, &options);
         YAMD_CHECK(doc != NULL);

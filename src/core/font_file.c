@@ -1020,6 +1020,137 @@ int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *sta
     return rc;
 }
 
+/* Extract one `name` record into `out` as UTF-8. Returns 1 when a record was
+ * found, 0 otherwise. The scoring mirrors face_read_family(): Windows English
+ * first, then other Windows locales, then Unicode, then Macintosh. */
+static int face_extract_name(const unsigned char *data, size_t len, size_t name_off,
+                             size_t name_len, unsigned wanted, char *out, size_t out_cap) {
+    unsigned count = 0, string_off = 0, i;
+    size_t best = 0;
+    unsigned best_len = 0, best_score = 0, best_platform = 3;
+
+    if (!out || out_cap == 0) return 0;
+    out[0] = '\0';
+    if (face_u16(data, len, name_off + 2, &count)) return 0;
+    if (face_u16(data, len, name_off + 4, &string_off)) return 0;
+    for (i = 0; i < count; i++) {
+        size_t rec = name_off + 6 + (size_t)i * 12;
+        unsigned platform, language, name_id, length, offset, score;
+        if (face_u16(data, len, rec + 0, &platform)) break;
+        if (face_u16(data, len, rec + 4, &language)) break;
+        if (face_u16(data, len, rec + 6, &name_id)) break;
+        if (face_u16(data, len, rec + 8, &length)) break;
+        if (face_u16(data, len, rec + 10, &offset)) break;
+        if (name_id != wanted) continue;
+        score = platform == 3 ? (language == 0x409 ? 3u : 2u) : (platform == 0 ? 2u : 1u);
+        if (score <= best_score) continue;
+        if (string_off > name_len) continue;
+        if ((size_t)offset > name_len - string_off) continue;
+        if ((size_t)length > name_len - string_off - (size_t)offset) continue;
+        best = name_off + string_off + offset;
+        best_len = length;
+        best_score = score;
+        best_platform = platform;
+    }
+    if (!best_score) return 0;
+    if (best_platform == 1)
+        face_latin1_to_utf8(data, len, best, best_len, out, out_cap);
+    else
+        face_utf16be_to_utf8(data, len, best, best_len, out, out_cap);
+    return out[0] != '\0';
+}
+
+static int face_probe_read(FILE *f, uint32_t off, void *buf, size_t n) {
+    if (off > 0x7fffffffUL) return -1;
+    if (fseek(f, (long)off, SEEK_SET) != 0) return -1;
+    return fread(buf, 1, n, f) == n ? 0 : -1;
+}
+
+int yamd_face_probe_file(const char *path, char *family, size_t family_cap, char *style,
+                         size_t style_cap, int *has_outlines) {
+    FILE *f;
+    unsigned char hdr[12], rec[16];
+    unsigned char *namebuf = NULL;
+    unsigned num_tables, i;
+    uint32_t base = 0, name_off = 0, name_len = 0, table_off, table_len;
+    unsigned have_head = 0, have_hhea = 0, have_maxp = 0, have_hmtx = 0, have_cmap = 0;
+    unsigned have_glyf = 0, have_loca = 0;
+    long size;
+    int rc = -1;
+
+    if (family && family_cap) family[0] = '\0';
+    if (style && style_cap) style[0] = '\0';
+    if (has_outlines) *has_outlines = 0;
+    if (!path) return -1;
+    f = yamd_path_fopen(path, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 12 || fseek(f, 0, SEEK_SET) != 0)
+        goto done;
+    if (fread(hdr, 1, 12, f) != 12) goto done;
+    if (memcmp(hdr, "ttcf", 4) == 0) {
+        uint32_t nfonts = 0;
+        if (face_u32(hdr, 12, 8, &nfonts) || nfonts == 0) goto done;
+        if (face_probe_read(f, 12, rec, 4)) goto done;
+        if (face_u32(rec, 4, 0, &base)) goto done;
+        if ((long)base < 0 || (long)base > size - 12) goto done;
+        if (face_probe_read(f, base, hdr, 12)) goto done;
+    }
+    {
+        uint32_t version;
+        if (face_u32(hdr, 12, 0, &version)) goto done;
+        if (version != 0x00010000u && version != FACE_TAG('t', 'r', 'u', 'e') &&
+            version != FACE_TAG('O', 'T', 'T', 'O'))
+            goto done;
+        if (face_u16(hdr, 12, 4, &num_tables) || num_tables == 0 || num_tables > 4096u)
+            goto done;
+        if ((uint64_t)base + 12u + (uint64_t)num_tables * 16u > (uint64_t)size) goto done;
+        for (i = 0; i < num_tables; i++) {
+            uint32_t tag;
+            if (face_probe_read(f, base + 12u + i * 16u, rec, 16)) goto done;
+            tag = face_tag(rec, 0);
+            if (face_u32(rec, 16, 8, &table_off) || face_u32(rec, 16, 12, &table_len)) goto done;
+            if ((uint64_t)table_off + table_len > (uint64_t)size) continue;
+            if (tag == FACE_TAG('n', 'a', 'm', 'e')) {
+                name_off = table_off;
+                name_len = table_len;
+            } else if (tag == FACE_TAG('h', 'e', 'a', 'd')) {
+                have_head = 1;
+            } else if (tag == FACE_TAG('h', 'h', 'e', 'a')) {
+                have_hhea = 1;
+            } else if (tag == FACE_TAG('m', 'a', 'x', 'p')) {
+                have_maxp = 1;
+            } else if (tag == FACE_TAG('h', 'm', 't', 'x')) {
+                have_hmtx = 1;
+            } else if (tag == FACE_TAG('c', 'm', 'a', 'p')) {
+                have_cmap = 1;
+            } else if (tag == FACE_TAG('g', 'l', 'y', 'f')) {
+                have_glyf = 1;
+            } else if (tag == FACE_TAG('l', 'o', 'c', 'a')) {
+                have_loca = 1;
+            }
+        }
+    }
+    if (!have_head || !have_hhea || !have_maxp || !have_hmtx || !have_cmap) goto done;
+    if (!name_off || name_len < 6 || name_len > 4u * 1024u * 1024u) goto done;
+    namebuf = (unsigned char *)malloc(name_len);
+    if (!namebuf) goto done;
+    if (face_probe_read(f, name_off, namebuf, name_len)) goto done;
+    if (family && family_cap) {
+        if (!face_extract_name(namebuf, name_len, 0, name_len, 1, family, family_cap))
+            (void)face_extract_name(namebuf, name_len, 0, name_len, 16, family, family_cap);
+    }
+    if (style && style_cap) {
+        if (!face_extract_name(namebuf, name_len, 0, name_len, 2, style, style_cap))
+            (void)face_extract_name(namebuf, name_len, 0, name_len, 17, style, style_cap);
+    }
+    if (has_outlines) *has_outlines = (have_glyf && have_loca) ? 1 : 0;
+    rc = 0;
+done:
+    free(namebuf);
+    fclose(f);
+    return rc;
+}
+
 int yamd_face_units_per_em(const yamd_face *face) { return face ? face->units_per_em : 0; }
 int yamd_face_ascent(const yamd_face *face) { return face ? face->ascent : 0; }
 int yamd_face_descent(const yamd_face *face) { return face ? face->descent : 0; }

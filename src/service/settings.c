@@ -40,6 +40,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
              yamd_i18n_system_language());
     settings->dark_mode = 0;
     settings->font_size = YAMD_FONT_SIZE_DEFAULT;
+    settings->font_family[0] = '\0';
     settings->show_status_bar = 1;
     snprintf(settings->light_theme, sizeof settings->light_theme, "%s", "github");
     snprintf(settings->dark_theme, sizeof settings->dark_theme, "%s", "night");
@@ -85,6 +86,7 @@ int yamd_settings_clean_ui_language(const char *raw, char *out, size_t cap) {
     out[n] = '\0';
     return 1;
 }
+
 
 int yamd_settings_clean_theme_name(const char *raw, char *out, size_t cap) {
     size_t start = 0, end, i, n = 0;
@@ -697,6 +699,17 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
              * whole file (docs/04 §4.11.2: invalid values use the default). */
             if (value >= YAMD_FONT_SIZE_MIN && value <= YAMD_FONT_SIZE_MAX)
                 parsed.font_size = value;
+        } else if (strcmp(key, "font_family") == 0) {
+            char raw[YAMD_FONT_FAMILY_MAX * 2], cleaned[YAMD_FONT_FAMILY_MAX];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len &&
+                yamd_settings_clean_language(raw, cleaned, sizeof cleaned)) {
+                int choice = yamd_font_choice_index(cleaned);
+                if (choice >= 0 &&
+                    (choice == 0 || yamd_font_choice_available(choice)))
+                    snprintf(parsed.font_family, sizeof parsed.font_family, "%s", cleaned);
+            }
         } else if (strcmp(key, "show_status_bar") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -1109,6 +1122,9 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
                                        : "  \"dark_mode\": false,\n",
                    f) >= 0;
     if (ok) ok = fprintf(f, "  \"font_size\": %d,\n", settings->font_size) > 0;
+    if (ok) ok = fputs("  \"font_family\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->font_family);
+    if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"light_theme\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->light_theme);
     if (ok) ok = fputs(",\n", f) >= 0;

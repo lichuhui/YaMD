@@ -2553,7 +2553,7 @@ static void case_table_empty_cell_click(void) {
     const char *table = "| a | b |\n| --- | --- |\n| c |  |\n";
     double left = 0, top = 0, w = 0, h = 0;
     double cell_l = 0, cell_t = 0, cell_w = 0, cell_h = 0;
-    double scroll = 0;
+    double scroll = 0, cx = 0, cy = 0, ch = 0;
     size_t off = 0;
     int index = -1, row = -1, col = -1;
 
@@ -2587,6 +2587,13 @@ static void case_table_empty_cell_click(void) {
                    0);
     YAMD_CHECK_INT((int)off, 30);
 
+    /* The caret itself must be drawn inside the empty cell, not borrowed from
+     * the neighbouring run by the nearest-run fallback. */
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, off, &cx, &cy, &ch), 0);
+    YAMD_CHECK(cx >= cell_l && cx <= cell_l + cell_w);
+    YAMD_CHECK(cy + scroll >= cell_t && cy + scroll < cell_t + cell_h);
+    YAMD_CHECK(ch > 0.0);
+
     /* Typing there fills the cell and leaves the rest of the table alone. */
     app.doc.caret = app.doc.anchor = off;
     table_frame_n(&app, ui, 2);
@@ -2610,6 +2617,101 @@ static void case_table_empty_cell_click(void) {
                                      cell_t + cell_h * 0.5 + scroll, &off),
                    0);
     YAMD_CHECK(off >= 25 && off <= 28);
+
+    /* Adjacent pipes ("||") have no padding bytes at all: clicking that empty
+     * cell must still land between the two pipes and draw the caret there,
+     * never step past the closing pipe. */
+    {
+        const char *tight = "| a | b |\n| - | - |\n| c ||\n";
+        const char *src;
+        size_t expect;
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, tight, strlen(tight)), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        table_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(yamd_doc_view_table_rect(&app.shell.view, 0, &left, &top, &w, &h), 1);
+        scroll = yamd_doc_view_scroll_y(&app.shell.view);
+        YAMD_CHECK_INT(yamd_doc_view_table_hit(&app.shell.view, left + w * 0.8,
+                                               top + h * 0.85 + scroll, &index, &row, &col, NULL,
+                                               NULL, NULL, NULL),
+                       1);
+        YAMD_CHECK_INT(row, 1);
+        YAMD_CHECK_INT(col, 1);
+        YAMD_CHECK_INT(yamd_doc_view_table_cell_rect(&app.shell.view, index, row, col, &cell_l,
+                                                     &cell_t, &cell_w, &cell_h),
+                       1);
+        off = 0;
+        YAMD_CHECK_INT(yamd_doc_view_hit(&app.shell.view, cell_l + cell_w * 0.5,
+                                         cell_t + cell_h * 0.5 + scroll, &off),
+                       0);
+        src = yamd_doc_text(&app.doc);
+        expect = (size_t)(strstr(src, "||") - src) + 1;
+        YAMD_CHECK_INT((int)off, (int)expect);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, off, &cx, &cy, &ch), 0);
+        YAMD_CHECK(cx >= cell_l && cx <= cell_l + cell_w);
+        YAMD_CHECK(cy + scroll >= cell_t && cy + scroll < cell_t + cell_h);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-TBL-015: pressing Space at the end of table cell text (or in an empty
+ * cell) moves the caret by a space width even though the table trims trailing
+ * whitespace from laid-out cell runs. */
+static void case_table_cell_space_caret(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    double bx = 0, by = 0, bh = 0, ax = 0, ay = 0, ah = 0;
+    const char *src;
+    size_t off;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* Standard empty cell "|  |": the caret sits after the leading pad. */
+    src = "| a | b |\n| --- | --- |\n| c |  |\n";
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    off = (size_t)(strstr(src, "|  |\n") - src) + 2;
+    app.doc.caret = app.doc.anchor = off;
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh), 0);
+    yamd_ui_push_text(ui, " ");
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n| c |   |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, (int)off + 1);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah), 0);
+    YAMD_CHECK(ax > bx + 0.01);
+    YAMD_CHECK(fabs(ay - by) < 0.01);
+
+    /* Adjacent pipes have no padding: the first typed space still moves. */
+    src = "| a | b |\n| - | - |\n| c ||\n";
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    off = (size_t)(strstr(src, "||") - src) + 1;
+    app.doc.caret = app.doc.anchor = off;
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh), 0);
+    yamd_ui_push_text(ui, " ");
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| c | |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, (int)off + 1);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah), 0);
+    YAMD_CHECK(ax > bx + 0.01);
+
+    /* Text cell: the trailing space is trimmed before the cell's padding. */
+    src = "| a | b |\n| --- | --- |\n| c | d |\n";
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    off = (size_t)(strstr(src, "d |") - src) + 1;
+    app.doc.caret = app.doc.anchor = off;
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh), 0);
+    yamd_ui_push_text(ui, " ");
+    table_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| --- | --- |\n| c | d  |\n");
+    YAMD_CHECK_INT((int)app.doc.caret, (int)off + 1);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah), 0);
+    YAMD_CHECK(ax > bx + 0.01);
+    YAMD_CHECK(fabs(ay - by) < 0.01);
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
@@ -2643,7 +2745,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-013", "表格悬停随滚动：滚离表格隐藏不滞留旧屏位、长表滚到新行重定位行列头与工具栏并删新目标行、工具栏编辑保持锚定、删表即隐藏", 4,
       case_table_hover_scroll },
     { "TC-TBL-014", "点击空单元格：光标落在该格管道之间而非相邻格，可直接输入且不影响其余单元格，非空格仍按格内边界", 4,
-      case_table_empty_cell_click }
+      case_table_empty_cell_click },
+    { "TC-TBL-015", "单元格空格：空格键在单元格正文末尾与空白格内都按一个空格宽度推进光标", 4,
+      case_table_cell_space_caret }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,

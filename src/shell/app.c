@@ -192,6 +192,21 @@ void yamd_app_init(yamd_app *app) {
     yamd_doc_view_set_spell_checker(&app->shell.view, app->spell, 0);
 }
 
+static void app_unload_view_fonts(yamd_app *app) {
+    if (!app) return;
+    /* Drop the view's borrow before freeing the chain and faces it reads. */
+    yamd_shell_set_fonts(&app->shell, NULL);
+    yamd_font_chain_free(app->view_fonts);
+    yamd_face_free(app->view_emoji_face);
+    yamd_face_free(app->view_fallback_face);
+    yamd_face_free(app->view_face);
+    app->view_fonts = NULL;
+    app->view_emoji_face = NULL;
+    app->view_fallback_face = NULL;
+    app->view_face = NULL;
+    app->view_font_choice[0] = '\0';
+}
+
 void yamd_app_free(yamd_app *app) {
     int i;
     if (!app) return;
@@ -243,17 +258,14 @@ void yamd_app_free(yamd_app *app) {
         yamd_save_writer_free(app->save_writer);
         app->save_writer = NULL;
     }
+    /* Drop the view's borrow before the shell's view is freed, then release
+     * the faces after no layout can read them. */
+    app_unload_view_fonts(app);
     /* The shell's view holds a picture in the window's context: free it while
      * the context is still alive. */
     yamd_shell_free(&app->shell);
     yamd_spell_free(app->spell);
     app->spell = NULL;
-    yamd_font_chain_free(app->view_fonts);
-    yamd_face_free(app->view_emoji_face);
-    yamd_face_free(app->view_face);
-    app->view_fonts = NULL;
-    app->view_emoji_face = NULL;
-    app->view_face = NULL;
     yamd_workspace_free(&app->workspace);
     for (i = 0; i < app->tab_count && i < YAMD_APP_MAX_TABS; i++)
         yamd_doc_free(&app->tabs[i].doc);
@@ -293,44 +305,103 @@ static const char *const k_view_emoji_font_candidates[] = {
 };
 #endif
 
+static char g_view_font_path[1024];
+
+/* Loads (or reloads) the reading view's faces for the chosen body-font id. A
+ * non-default family is the primary face and the platform default stays behind
+ * it as a fallback, so a Latin face still has CJK coverage; choosing a face
+ * that disappeared from the machine falls back to the default. The new chain is
+ * built before the old one is released, and the view only borrows the chain
+ * after it is complete. */
 const char *yamd_app_load_fonts(yamd_app *app) {
-    int i;
+    char chosen_path[1024];
+    char primary_path[1024];
+    yamd_font_chain *chain;
+    yamd_face *primary_face = NULL, *fallback_face = NULL, *emoji_face = NULL;
+    const char *choice;
+    int i, chosen_is_default = 0;
+
     if (!app) return NULL;
-    if (app->view_fonts) return "loaded";
-    for (i = 0; k_view_font_candidates[i]; i++) {
+    choice = app->settings.font_family;
+    if (app->view_fonts && strcmp(app->view_font_choice, choice) == 0) return "loaded";
+    chosen_path[0] = '\0';
+    if (choice[0]) {
+        int ci = yamd_font_choice_index(choice);
+        if (ci > 0 && yamd_font_choice_path(ci, chosen_path, sizeof chosen_path)) {
+            for (i = 0; k_view_font_candidates[i]; i++)
+                if (strcmp(k_view_font_candidates[i], chosen_path) == 0) chosen_is_default = 1;
+        } else {
+            chosen_path[0] = '\0';
+        }
+    }
+    chain = yamd_font_chain_new();
+    if (!chain) return app->view_fonts ? "loaded" : NULL;
+    primary_path[0] = '\0';
+    if (chosen_path[0]) {
         yamd_face_status status = YAMD_FACE_OK;
         yamd_face *face = NULL;
-        if (yamd_face_load_file(k_view_font_candidates[i], &face, &status) != 0 || !face)
-            continue;
-        app->view_fonts = yamd_font_chain_new();
-        if (!app->view_fonts || yamd_font_chain_add(app->view_fonts, face) != 0) {
-            yamd_font_chain_free(app->view_fonts);
-            app->view_fonts = NULL;
+        if (yamd_face_load_file(chosen_path, &face, &status) == 0 && face) {
+            if (yamd_font_chain_add(chain, face) == 0) {
+                primary_face = face;
+                snprintf(primary_path, sizeof primary_path, "%s", chosen_path);
+            } else {
+                yamd_face_free(face);
+            }
+        }
+    }
+    for (i = 0; k_view_font_candidates[i]; i++) {
+        const char *path = k_view_font_candidates[i];
+        yamd_face_status status = YAMD_FACE_OK;
+        yamd_face *face = NULL;
+        if (primary_face) {
+            if (chosen_is_default || fallback_face) break;
+            if (strcmp(path, primary_path) == 0) continue;
+            if (yamd_face_load_file(path, &face, &status) != 0 || !face) continue;
+            if (yamd_font_chain_add(chain, face) == 0) {
+                fallback_face = face;
+                break;
+            }
             yamd_face_free(face);
             continue;
         }
-        app->view_face = face;
-#if defined(_WIN32)
-        {
-            int ei;
-            for (ei = 0; k_view_emoji_font_candidates[ei]; ei++) {
-                yamd_face_status est = YAMD_FACE_OK;
-                yamd_face *ef = NULL;
-                if (yamd_face_load_file(k_view_emoji_font_candidates[ei], &ef, &est) != 0 || !ef)
-                    continue;
-                if (yamd_font_chain_add(app->view_fonts, ef) != 0) {
-                    yamd_face_free(ef);
-                    continue;
-                }
-                app->view_emoji_face = ef;
-                break;
-            }
+        if (yamd_face_load_file(path, &face, &status) != 0 || !face) continue;
+        if (yamd_font_chain_add(chain, face) == 0) {
+            primary_face = face;
+            snprintf(primary_path, sizeof primary_path, "%s", path);
+            break;
         }
-#endif
-        yamd_shell_set_fonts(&app->shell, app->view_fonts);
-        return k_view_font_candidates[i];
+        yamd_face_free(face);
     }
-    return NULL;
+    if (!primary_face) {
+        yamd_font_chain_free(chain);
+        return app->view_fonts ? "loaded" : NULL;
+    }
+#if defined(_WIN32)
+    for (i = 0; k_view_emoji_font_candidates[i]; i++) {
+        yamd_face_status est = YAMD_FACE_OK;
+        yamd_face *ef = NULL;
+        if (yamd_face_load_file(k_view_emoji_font_candidates[i], &ef, &est) != 0 || !ef)
+            continue;
+        if (yamd_font_chain_add(chain, ef) != 0) {
+            yamd_face_free(ef);
+            continue;
+        }
+        emoji_face = ef;
+        break;
+    }
+#endif
+    yamd_shell_set_fonts(&app->shell, chain);
+    yamd_font_chain_free(app->view_fonts);
+    yamd_face_free(app->view_emoji_face);
+    yamd_face_free(app->view_fallback_face);
+    yamd_face_free(app->view_face);
+    app->view_fonts = chain;
+    app->view_face = primary_face;
+    app->view_fallback_face = fallback_face;
+    app->view_emoji_face = emoji_face;
+    snprintf(app->view_font_choice, sizeof app->view_font_choice, "%s", choice);
+    snprintf(g_view_font_path, sizeof g_view_font_path, "%s", primary_path);
+    return g_view_font_path;
 }
 
 static void app_apply_image_settings(yamd_app *app) {
@@ -347,6 +418,7 @@ static void app_apply_display_settings(yamd_app *app) {
     char themes_dir[1024];
     if (!app) return;
     view = &app->shell.view;
+    (void)yamd_app_load_fonts(app);
     app->shell.dark = app->settings.dark_mode != 0;
     app->shell.show_status_bar = app->settings.show_status_bar != 0;
     /* Theme files live beside config.jsonc in `themes/` (docs/04 §4.10.4).
@@ -1770,6 +1842,7 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_shell *sh;
     yamd_settings next;
     char folder[1024], cmd[1024], ext_cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
+    char font_family[YAMD_FONT_FAMILY_MAX];
     char export_dir[1024], ui_lang[YAMD_UI_LANGUAGE_MAX];
     char spell_dict[1024];
     yamd_export_menu cleaned_menu;
@@ -1866,6 +1939,18 @@ static int app_preferences_apply(yamd_app *app) {
         snprintf(app->message, sizeof app->message, YAMD_T("Font size must be between %d and %d"),
                  YAMD_FONT_SIZE_MIN, YAMD_FONT_SIZE_MAX);
         return 0;
+    }
+    if (!yamd_settings_clean_language(sh->preferences_font_family, font_family,
+                                      sizeof font_family)) {
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid font"));
+        return 0;
+    }
+    if (font_family[0]) {
+        int choice = yamd_font_choice_index(font_family);
+        if (choice <= 0 || !yamd_font_choice_available(choice)) {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Invalid font"));
+            return 0;
+        }
     }
     eol = sh->preferences_default_eol;
     if (eol < YAMD_DEFAULT_EOL_LF || eol > YAMD_DEFAULT_EOL_CR) {
@@ -1997,6 +2082,7 @@ static int app_preferences_apply(yamd_app *app) {
     snprintf(next.light_theme, sizeof next.light_theme, "%s", light_theme);
     snprintf(next.dark_theme, sizeof next.dark_theme, "%s", dark_theme);
     next.font_size = font_size;
+    snprintf(next.font_family, sizeof next.font_family, "%s", font_family);
     next.show_status_bar = sh->preferences_show_status_bar ? 1 : 0;
     next.default_eol = eol;
     next.auto_pair_brackets = sh->preferences_auto_pair_brackets ? 1 : 0;
@@ -6290,6 +6376,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.preferences_font_size < (double)YAMD_FONT_SIZE_MIN ||
             app->shell.preferences_font_size > (double)YAMD_FONT_SIZE_MAX)
             app->shell.preferences_font_size = (double)YAMD_FONT_SIZE_DEFAULT;
+        snprintf(app->shell.preferences_font_family,
+                 sizeof app->shell.preferences_font_family, "%s", app->settings.font_family);
         app->shell.preferences_show_status_bar = app->settings.show_status_bar != 0;
         snprintf(app->shell.preferences_light_theme, sizeof app->shell.preferences_light_theme,
                  "%s", app->settings.light_theme);

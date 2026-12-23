@@ -75,6 +75,15 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
  * "there were no bytes to look at" is the same condition to every caller. */
 int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *status);
 
+/* Lightweight metadata probe for font pickers: reads only the sfnt directory,
+ * the first face of a collection, and the `name` table, without decoding
+ * outlines. On success returns 0 and fills the UTF-8 family and style names
+ * (empty when the table has no record) and whether the face carries TrueType
+ * `glyf` outlines (the renderer cannot draw CFF-only faces). Returns -1 when
+ * the file is not a readable usable sfnt. */
+int yamd_face_probe_file(const char *path, char *family, size_t family_cap, char *style,
+                         size_t style_cap, int *has_outlines);
+
 void yamd_face_free(yamd_face *face);
 
 /* The original font file bytes the face was loaded from, borrowed for the

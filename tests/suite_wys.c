@@ -2987,6 +2987,89 @@ static void case_caret_properties(void) {
         YAMD_CHECK_INT(ra, 0);
         YAMD_CHECK(ax > bx + 0.01);
 
+        /* A space at the end of a line is an edit too: the layout hangs it
+         * instead of drawing a glyph, but the caret still moves one space
+         * forward so typing whitespace never looks stuck. Two spaces move by
+         * two space widths, and a whitespace-only paragraph moves as well. */
+        {
+            double sx = 0.0, sy = 0.0, sh = 0.0, tw = 0.0, ty = 0.0, th = 0.0;
+            EDIT_DOC("abc\n", 3);
+            frame_only(&app, ui);
+            rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+            yamd_ui_push_text(ui, " ");
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc \n");
+            YAMD_CHECK_INT((int)app.doc.caret, 4);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah);
+            YAMD_CHECK_INT(rb, 0);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(ax > bx + 0.01);
+            yamd_ui_push_text(ui, " ");
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc  \n");
+            YAMD_CHECK_INT((int)app.doc.caret, 5);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &sx, &sy, &sh);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(sx > ax + 0.01);
+
+            EDIT_DOC("abc", 3);
+            frame_only(&app, ui);
+            rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+            yamd_ui_push_text(ui, " ");
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc ");
+            YAMD_CHECK_INT((int)app.doc.caret, 4);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah);
+            YAMD_CHECK_INT(rb, 0);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(ax > bx + 0.01);
+
+            EDIT_DOC("", 0);
+            frame_only(&app, ui);
+            rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+            yamd_ui_push_text(ui, " ");
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), " ");
+            YAMD_CHECK_INT((int)app.doc.caret, 1);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &tw, &ty, &th);
+            YAMD_CHECK_INT(rb, 0);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(tw > bx + 0.01);
+
+            /* A blank paragraph line after Enter reserves no block: its hanging space
+             * still moves the caret. */
+            EDIT_DOC("abc\n\n", 5);
+            frame_only(&app, ui);
+            rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+            yamd_ui_push_text(ui, " ");
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc\n\n ");
+            YAMD_CHECK_INT((int)app.doc.caret, 6);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &tw, &ty, &th);
+            YAMD_CHECK_INT(rb, 0);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(tw > bx + 0.01);
+
+            /* A heading's hidden prefix uses the same hanging-space mapping. */
+            EDIT_DOC("# title\n", 7);
+            frame_only(&app, ui);
+            rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+            yamd_ui_push_text(ui, " ");
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# title \n");
+            YAMD_CHECK_INT((int)app.doc.caret, 8);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &tw, &ty, &th);
+            YAMD_CHECK_INT(rb, 0);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(tw > bx + 0.01);
+        }
+
         /* Heading commands rewrite the prefix and shift the text the caret sits in. */
         EDIT_DOC("Title\n", 2);
         frame_only(&app, ui);
@@ -5199,6 +5282,74 @@ static void case_empty_marker_lines(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-040: leading spaces stay paragraph text in Typora-mode editing. A
+ * line typed as several spaces followed by words used to flip into an
+ * indented code block; fenced code (Ctrl+Shift+K / ```) is the only code
+ * block syntax there. The leading spaces stay visible and the caret advances
+ * through them into the text. */
+static void case_indented_text_not_code(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const yamd_box *b;
+    double x0 = 0, y0 = 0, h0 = 0, x1 = 0, y1 = 0, h1 = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    yamd_doc_set_text(&app.doc, "", 0);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "    ");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "    ");
+    YAMD_CHECK_INT((int)app.doc.caret, 4);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x0, &y0, &h0), 0);
+
+    yamd_ui_push_text(ui, "单独的");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "    单独的");
+    YAMD_CHECK_INT((int)app.doc.caret, (int)(4 + strlen("单独的")));
+    YAMD_CHECK_INT(yamd_md_block_count(app.shell.view.md), 1);
+    if (yamd_md_block_count(app.shell.view.md) == 1) {
+        size_t bs = 0, be = 0;
+        const yamd_md_node *node = yamd_md_block_at(app.shell.view.md, 0, &bs, &be);
+        YAMD_CHECK(node != NULL);
+        if (node) YAMD_CHECK_INT((int)node->type, (int)YAMD_MD_PARAGRAPH);
+        YAMD_CHECK_INT((int)bs, 0);
+    }
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_PARAGRAPH);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x1, &y1, &h1), 0);
+    YAMD_CHECK(x1 > x0 + 0.01);
+
+    /* A second deeply indented line is paragraph continuation, not code. */
+    {
+        const char *two = "    单独的\n    第二行\n";
+        yamd_doc_set_text(&app.doc, two, strlen(two));
+        app.doc.caret = app.doc.anchor = strlen(two);
+    }
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_md_block_count(app.shell.view.md), 1);
+    if (yamd_md_block_count(app.shell.view.md) == 1) {
+        size_t bs = 0, be = 0;
+        const yamd_md_node *node = yamd_md_block_at(app.shell.view.md, 0, &bs, &be);
+        YAMD_CHECK(node != NULL);
+        if (node) YAMD_CHECK_INT((int)node->type, (int)YAMD_MD_PARAGRAPH);
+    }
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_PARAGRAPH);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -5211,6 +5362,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
     { "TC-WYS-037", "光标闪烁：静止 0.53 秒亮灭交替并调度下一次唤醒，活动重置为可见，渲染视图与源码视图同步闪烁", 4, case_caret_blink },
     { "TC-WYS-038", "标记需空格：-、1.、> 单打为普通字符，补空格后才成为列表/引用；空列表项/空引用行光标留本行、引用竖条覆盖空行", 5, case_empty_marker_lines },
+    { "TC-WYS-040", "缩进普通文本：行首连续空格加文字仍是显示前导空格的段落，不变成缩进代码块", 4, case_indented_text_not_code },
     { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip },
     { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line },
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },

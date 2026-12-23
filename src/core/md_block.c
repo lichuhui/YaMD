@@ -1580,6 +1580,7 @@ static int md_start_list_item(md_parser *p, yamd_md_node *container) {
 static int md_start_indented_code(md_parser *p) {
     yamd_md_node *node;
     size_t start = p->pos;
+    if (p->doc->options.no_indented_code) return 0;
     if (p->indent < 4 || p->blank || p->tip->type == YAMD_MD_PARAGRAPH) return 0;
     md_close_unmatched(p);
     node = md_add_child(p, YAMD_MD_CODE_BLOCK, start);
@@ -1654,15 +1655,30 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
             md_advance_next_nonspace(p);
             break;
         }
-        result = md_try_starts(p, container);
-        if (result == 2) return;
-        if (result < 0) {
-            p->doc->failed = 1;
-            return;
-        }
-        if (result == 0) {
-            md_advance_next_nonspace(p);
-            break;
+        {
+            size_t before_try = p->pos;
+            size_t before_col = p->column;
+            int before_tab = p->partially_consumed_tab;
+            result = md_try_starts(p, container);
+            if (result == 2) return;
+            if (result < 0) {
+                p->doc->failed = 1;
+                return;
+            }
+            if (result == 0) {
+                /* Typora-mode: a deeply indented line is a paragraph whose text
+                 * starts with those spaces, not an indented code block. Keep the
+                 * leading spaces in the paragraph's source range so they stay
+                 * visible and the caret can sit inside them. */
+                if (p->doc->options.no_indented_code && p->indent >= 4) {
+                    p->pos = before_try;
+                    p->column = before_col;
+                    p->partially_consumed_tab = before_tab;
+                } else {
+                    md_advance_next_nonspace(p);
+                }
+                break;
+            }
         }
         container = p->tip;
         if (container->type == YAMD_MD_PARAGRAPH || md_accepts_lines(container->type)) {
@@ -1690,12 +1706,15 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
                 md_finalize(p, container);
             }
         } else if (p->pos < p->line_end && !p->blank) {
-            yamd_md_node *paragraph = md_add_child(p, YAMD_MD_PARAGRAPH, p->next_nonspace);
+            size_t pstart = p->next_nonspace;
+            if (p->doc->options.no_indented_code && p->indent >= 4) pstart = p->pos;
+            yamd_md_node *paragraph = md_add_child(p, YAMD_MD_PARAGRAPH, pstart);
             if (!paragraph) {
                 p->doc->failed = 1;
                 return;
             }
-            md_advance_next_nonspace(p);
+            if (!(p->doc->options.no_indented_code && p->indent >= 4))
+                md_advance_next_nonspace(p);
             if (!md_add_line(p)) p->doc->failed = 1;
         }
     }

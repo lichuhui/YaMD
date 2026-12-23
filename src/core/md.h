@@ -198,6 +198,11 @@ typedef struct yamd_md_options {
      * Inside an already open quote a bare ">" line still continues it, which
      * is how Enter separates quoted paragraphs. */
     int marker_space;
+    /* Four leading spaces never open an indented code block in Typora-mode
+     * editing/rendering: the spaces stay ordinary paragraph text and code
+     * blocks come from fences (Ctrl+Shift+K or ```). Off for CommonMark spec
+     * parsing so the reference examples still pass. */
+    int no_indented_code;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);

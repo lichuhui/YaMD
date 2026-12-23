@@ -1296,6 +1296,17 @@ static int lay_cell_align(const yamd_md_node *row, int index) {
  * treatment a long word gets in a narrow paragraph, and the same escape the
  * user has in Typora: drag the column, and the dashes change.
  */
+/* Typography that belongs to a whole block (a table's header row is bold)
+ * reaches every text run below its content box. Bold is synthetic stroke ink
+ * in the renderer and a bold font flag in PDF export; it does not change
+ * advances, so the cell measurements stay as laid out. */
+static void lay_add_style(yamd_box *box, unsigned style) {
+    yamd_box *child;
+    if (!box) return;
+    if (box->type == YAMD_BOX_RUN) box->style |= style;
+    for (child = box->first_child; child; child = child->next) lay_add_style(child, style);
+}
+
 static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_context *ctx) {
     double size = ctx->options->font_size;
     yamd_box *box = yamd_box_new(YAMD_BOX_BLOCK);
@@ -1355,6 +1366,7 @@ static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_con
             double content_w = col_w[laid] - 2.0 * LAY_TABLE_CELL_PAD_X;
             cells[laid] = lay_text_block(cell, content_w > 0.0 ? content_w : 0.0, size, ctx);
             if (!cells[laid]) goto fail;
+            if (row == node->first_child) lay_add_style(cells[laid], YAMD_FONT_BOLD);
             if (cells[laid]->h > row_h) row_h = cells[laid]->h;
         }
         row_box = yamd_box_new(YAMD_BOX_BLOCK);

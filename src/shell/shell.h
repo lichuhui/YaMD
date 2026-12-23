@@ -10,6 +10,7 @@
 #include "service/fileops.h"
 #include "service/io.h"
 #include "service/keymap.h"
+#include "service/settings.h"
 #include "shell/doc_view.h"
 #include "shell/editor_view.h"
 #include "shell/ui_cui.h"
@@ -591,6 +592,7 @@ typedef struct yamd_shell {
     char preferences_language[32];
     bool preferences_dark;
     double preferences_font_size;
+    char preferences_font_family[YAMD_FONT_FAMILY_MAX];
     bool preferences_show_status_bar;
     char preferences_light_theme[64];
     char preferences_dark_theme[64];
