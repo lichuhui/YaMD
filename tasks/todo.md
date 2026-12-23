@@ -3787,3 +3787,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 拼写检查：新增 `src/service/spell.h/.c`（Hunspell `.aff/.dic`、PFX/SFX 条件与交叉组合、大小写/所有格、Damerau-Levenshtein 建议、学习词持久化、Markdown 跳过代码/公式/HTML/链接、U+2019 处理）；新增 `YAMD_THEME_SPELL_ERROR` 与渲染波浪线；`doc_view` 缓存拼写范围并支持命中查询；偏好设置「拼写检查」页真实可用（开关、词典输入、文件选择器、保存校验与重载），右键菜单提供建议替换与 Learn word。
 - [x] 4. 设置与测试：`settings` 增加 `spell_check`/`spell_dictionary` 读写；`TC-FILE-034` 覆盖词缀/大小写/所有格/建议/学习/Markdown 排除/设置往返/视图波浪线/替换与撤销/学习后清除下划线。清编后全量 **367 例 / 30456 断言，0 失败**。
 - [x] 5. Release 与真机验证：清编重建 `build-release/bin/yamd.exe`；真机打开含公式/链接/错词的文档，验证行内公式渲染与点击展开源码、点击外部收起、右键错词出现 `misspell` 建议与 Learn word、应用建议后替换且下划线消失、学习 `wrold` 后下划线消失并写入 `spell-learned.txt`、偏好设置拼写页显示词典路径并保存后 `config.jsonc` 落盘。已还原用户配置并清理 `D:\ui-verify`、学习文件与恢复快照。
+
+## 第一百六十九轮：发布 v0.3.0 并推送 GitHub Release
+
+- [x] 1. 版本号升至 0.3.0：`src/core/version.h`、`CMakeLists.txt`、`tools/release/yamd.nsi`，十份 README 的徽章/状态日期/下载文件名同步更新。
+- [x] 2. 清编重建：`build-release/bin/yamd.exe` 5,112,320 字节（`--version` → `YaMD 0.3.0 (CUI 1.5.0)`）；`build/bin/yamd_tests.exe` 清编后全量 **367 例 / 30,456 断言，0 失败**。
+- [x] 3. 打包：staging 更新 `yamd.exe` 与 `README.md`，重打 `out/release/YaMD-0.3.0-win64-portable.zip` 2,485,493 字节（SHA256 `ee65bc9d09772706c3aff32b5a801157c89b37e17cdbd4f6da2e51901c7cbfa1`）与 NSIS 3.11 安装包 `YaMD-0.3.0-win64-setup.exe` 2,087,574 字节（SHA256 `f9eb7023393be49f9699924590dca9e9ae0eb580403899b5fde6f67ff2ac1420`）；`/S` 静默安装覆盖验证通过（安装后 exe 哈希一致、`--version` 0.3.0、DisplayVersion 0.3.0、README 更新）。
+- [x] 4. 提交 `56424b6`（feat: 完善真机修复并新增行内公式、链接打开与拼写检查 (v0.3.0)）并推送 `origin/main`；创建并推送附注标签 `v0.3.0`。
+- [x] 5. GitHub Release 494182414（`v0.3.0`，`draft=false`，`prerelease=false`，`make_latest=true`）已创建并上传两资产；API 复查 `/releases/latest` 返回 `v0.3.0`，资产 digest 与本地 SHA-256 一致。
