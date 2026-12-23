@@ -3806,3 +3806,13 @@ sanitizer + 两个 bench 任务）：
 - [x] 6. 版本与验证：版本号升至 0.3.1（`version.h`、`CMakeLists.txt`、`yamd.nsi`、十份 README）；清编后全量 **369 例 / 30,609 断言，0 失败**；Release 清编重建 `build-release/bin/yamd.exe` 5,115,904 字节（`--version` → `YaMD 0.3.1 (CUI 1.5.0)`）。
 - [x] 7. 打包与提交：staging 更新 `yamd.exe`、`README.md`，生成便携包 `YaMD-0.3.1-win64-portable.zip` 2,488,235 字节（SHA256 `613113c71a24069296839ac3f19f967990bdaaefa9a871d16a83a43056ff175b`）与 NSIS 安装包 `YaMD-0.3.1-win64-setup.exe` 2,090,597 字节（SHA256 `68dc95c7f8555ef4745024b11311348793e7953bed1e5a3e6cb058b56d5b874e`）；提交 `02bcb32` 并推送 `origin/main` 与附注标签 `v0.3.1`。
 - [x] 8. GitHub Release：创建 `v0.3.1` Release 494279419（`draft=false`，`prerelease=false`，`make_latest=true`）并上传两资产；API 复查 `/releases/latest` 返回 `v0.3.1`，两资产 digest 与本地 SHA-256 一致。
+
+## 第一百七十一轮：增加系统字体选择并修复编辑细节，发布 v0.3.2
+
+- [x] 1. 字体选择与动态枚举：`settings.h/.c` 新增 `font_family` 配置与字体目录 API；新增 `src/service/font_catalog.c` 扫描 Windows 字体目录及 HKLM/HKCU 字体注册表（POSIX 扫描常见系统字体目录），`font_file.c` 新增 `yamd_face_probe_file` 读取 sfnt/name 表提取家族与样式，过滤无 TrueType 轮廓字体、按家族去重排序；偏好设置 > 外观新增可搜索字体下拉，应用即时切换正文字体并在不可用时回退默认中文字体，兼容旧字体配置值。
+- [x] 2. i18n 与表头样式：`src/service/i18n_zh.inc` 补齐 19 条拼写检查中文翻译并保持二分查找顺序；`layout.c` 为表格表头行 run 增加粗体样式，编辑渲染与 PDF 导出同步生效；`suite_settings.c`/`suite_layout.c` 补充断言，全量随后更新为 371 例。
+- [x] 3. 空表格单元格与空格键：`doc_view.c` 修复空白/仅空格单元格的光标几何与偏移（`TC-TBL-014` 扩充、新增 `TC-TBL-015`）；新增 `doc_view_line_space_advance`，修复行尾空格、空文档、空白行与表格单元格中按空格键光标不推进（`TC-WYS-021b` 扩充）。
+- [x] 4. 行首缩进不误变代码块：`md.h` 新增 `no_indented_code` 并在 Typora 模式启用，禁止四空格缩进代码块、保留段落前导空格；新增 `TC-WYS-040`，`TC-MD-INDENT-EDGE` 同步；CommonMark 规范测试仍 652/652。
+- [x] 5. 版本与验证：版本号升至 0.3.2（`version.h`、`CMakeLists.txt`、`yamd.nsi`、十份 README 徽章/下载名/升级提示/测试统计 371 例 30,729 断言）；清编后全量 **371 例 / 30,729 断言，0 失败**；Release 清编重建 `build-release/bin/yamd.exe` 5,134,336 字节（`--version` → `YaMD 0.3.2 (CUI 1.5.0)`）。
+- [x] 6. 打包与提交：staging 更新 `yamd.exe`、`README.md`，生成便携包 `YaMD-0.3.2-win64-portable.zip` 2,495,967 字节（SHA256 `db101b3dfe254e3fd62ff873007481b500af4322aa78eba8588e694798b75037`）与 NSIS 3.11（`/INPUTCHARSET UTF8`）安装包 `YaMD-0.3.2-win64-setup.exe` 2,097,185 字节（SHA256 `10117b582974424ba328e966b35f73faa1929cc952dcb16f779e8205ea6ddb0b`）；便携包解压运行 `--version` 为 0.3.2，提交 `ac413e4` 并推送 `origin/main` 与附注标签 `v0.3.2`。
+- [x] 7. GitHub Release：创建 `v0.3.2` Release 494528912（`draft=false`，`prerelease=false`，`make_latest=true`）并上传两资产；API 复查 `/releases/latest` 返回 `v0.3.2`，两资产 digest 与本地 SHA-256 一致。
