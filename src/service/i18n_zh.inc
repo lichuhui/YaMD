@@ -314,6 +314,7 @@ static const i18n_pair k_zh_pairs[] = {
     { "October", "十月" },
     { "Open", "打开" },
     { "Open in new window", "在新窗口中打开" },
+    { "Open the YaMD repository in your browser", "在浏览器中打开 YaMD 的 GitHub 仓库" },
     { "Open...", "打开..." },
     { "OpenDocument (ODT)", "OpenDocument (ODT)" },
     { "OpenDocument (ODT) export writes an ODF text package with styles, lists, tables, links, images, math and footnotes.", "OpenDocument（ODT）导出会生成 ODF 文本文档包，包含样式、列表、表格、链接、图片、数学公式和脚注。" },

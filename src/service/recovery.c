@@ -350,7 +350,7 @@ void yamd_recovery_snapshot_free(yamd_recovery_snapshot *snap) {
 }
 
 #if defined(_WIN32)
-static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
+static int scan_latest(const char *dir, int untitled_only, yamd_recovery_snapshot *out) {
     char pattern[1200], name[1024];
     void *h;
     int is_dir = 0, found = 0;
@@ -368,6 +368,10 @@ static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
         if (n < 5 || strcmp(name + n - 5, ".snap") != 0) continue;
         snprintf(file, sizeof file, "%s/%s", dir, name);
         if (!read_snapshot_file(file, &one)) continue;
+        if (untitled_only && one.path && one.path[0]) {
+            yamd_recovery_snapshot_free(&one);
+            continue;
+        }
         if (!found || one.saved_at > best.saved_at) {
             if (found) yamd_recovery_snapshot_free(&best);
             best = one;
@@ -382,7 +386,7 @@ static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
     return 1;
 }
 #else
-static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
+static int scan_latest(const char *dir, int untitled_only, yamd_recovery_snapshot *out) {
     DIR *d = opendir(dir);
     struct dirent *entry;
     int found = 0;
@@ -396,6 +400,10 @@ static int scan_latest(const char *dir, yamd_recovery_snapshot *out) {
         if (n < 5 || strcmp(entry->d_name + n - 5, ".snap") != 0) continue;
         snprintf(file, sizeof file, "%s/%s", dir, entry->d_name);
         if (!read_snapshot_file(file, &one)) continue;
+        if (untitled_only && one.path && one.path[0]) {
+            yamd_recovery_snapshot_free(&one);
+            continue;
+        }
         if (!found || one.saved_at > best.saved_at) {
             if (found) yamd_recovery_snapshot_free(&best);
             best = one;
@@ -420,7 +428,14 @@ int yamd_recovery_find(const char *dir, const char *preferred_path, yamd_recover
         snapshot_path_for(dir, preferred_path, file, sizeof file);
         return read_snapshot_file(file, out);
     }
-    return scan_latest(dir, out);
+    return scan_latest(dir, 0, out);
+}
+
+int yamd_recovery_find_untitled(const char *dir, yamd_recovery_snapshot *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!dir || !dir[0]) return 0;
+    return scan_latest(dir, 1, out);
 }
 
 /* ---- background writer (NFR-PERF-034) ------------------------------------ */

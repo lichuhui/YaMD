@@ -369,7 +369,7 @@ static int tbl_emit(yamd_doc *doc, const tbl_ctx *t, const tbl_oline *out, int n
     caret = tbl_utf8_floor(b.data, cell_off + caret_intra, cell_off);
     yamd_doc_begin_transaction(doc);
     ok = yamd_doc_replace(doc, t->start, t->end, b.data, b.len);
-    if (ok) doc->caret = doc->anchor = caret;
+    if (ok) doc->caret = doc->anchor = t->start + caret;
     yamd_doc_end_transaction(doc);
     free(b.data);
     return ok;

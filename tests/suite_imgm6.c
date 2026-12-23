@@ -3520,6 +3520,17 @@ static void case_img_untitled_insert(void) {
             yamd_ui_destroy(ui);
         }
     }
+    /* With a configured settings path the copy is anchored beside the config
+     * file instead of the process working directory, so it still works when
+     * the app is launched from a read-only folder. */
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config/config.jsonc", dir);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "B ", 2), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "![source](") != NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "config/assets/source.png") != NULL);
+    snprintf(target, sizeof target, "%s/config/assets/source.png", dir);
+    YAMD_CHECK(imgm6_file_exists(target));
     yamd_app_free(&app);
     YAMD_CHECK_INT(imgm6_chdir(oldcwd), 0);
     free(png);

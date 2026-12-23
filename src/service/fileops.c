@@ -344,8 +344,19 @@ int yamd_fileop_move(const char *from, const char *to, char *err, size_t err_cap
         return 0;
     }
     if (yamd_path_move(from, to) != 0) {
-        set_err(err, err_cap, "cannot move the entry");
-        return 0;
+        /* MoveFileEx's cross-volume copy handles files only; folders need the
+         * recursive copy + remove fallback (trash may live on another drive). */
+        if (path_is_dir(from)) {
+            if (!copy_tree(from, to, 0, err, err_cap)) return 0;
+            if (!remove_tree(from, 0, err, err_cap)) {
+                (void)remove_tree(to, 0, NULL, 0);
+                if (err && err_cap && !err[0]) set_err(err, err_cap, "cannot move the entry");
+                return 0;
+            }
+        } else {
+            set_err(err, err_cap, "cannot move the entry");
+            return 0;
+        }
     }
     return 1;
 }

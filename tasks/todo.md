@@ -3747,3 +3747,43 @@ sanitizer + 两个 bench 任务）：
 - [x] 4. 产物：`out/release/YaMD-0.2.1-win64-setup.exe` 2,065,222 字节（SHA256 `77b6cb1e00dc8b0e108fab45d511a18989725c4bf75a0c760bd451e8038e8466`）、`out/release/YaMD-0.2.1-win64-portable.zip` 2,467,143 字节（SHA256 `c03d56e042a70c02dc8828afa2e6ca743e1cb89d28c3f751d3a57871c84d78c2`）。
 - [x] 5. 静默安装验证：新安装包 `/S` 覆盖本机 0.2.1，`%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 与 `build-release/bin/yamd.exe` 哈希一致，`--version` 为 `YaMD 0.2.1 (CUI 1.5.0)`，卸载项 DisplayVersion 0.2.1，README 更新。
 - [x] 6. GitHub Release 492187898 更新：notes 加入“应用 Logo 更换”、质量断言数改为 29,358 与新校验和；删除旧资产并上传新两包，API `digest` 与本地 SHA256 一致；`/releases/latest` 返回 `v0.2.1`，`prerelease=false`、`draft=false`。
+
+## 第一百六十四轮：覆盖安装后桌面图标仍显示旧版 Logo
+
+- [x] 1. 现象与定位：重装 0.2.1 后桌面 `YaMD.lnk` 仍显示旧版「YA#」图标，而 `%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 已内嵌新 Logo。快捷方式目标与图标位置（`yamd.exe,0`）均正确，`SHGetFileInfo` 解析 lnk 与 exe 均返回新图标；根因是 Explorer 进程自早间起一直在运行，同路径覆盖 exe 后图标缓存（`iconcache_48.db` 等）与进程内图标未失效。
+- [x] 2. 本机修复：重启 Explorer 并删除 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db`，桌面截图确认 YaMD 图标已变为新版绿叶棕干标志。
+- [x] 3. 安装器修复：`tools/release/yamd.nsi` 新增 `SHELL_REFRESH_ITEM`（`SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, path)`）与 `SHELL_REFRESH_ALL`（`SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST)`）宏；主安装段通知 exe 与开始菜单快捷方式，桌面段通知桌面快捷方式，卸载段调用 `SHELL_REFRESH_ALL`。
+- [x] 4. 重打与验证：NSIS 3.11 重编 `out/release/YaMD-0.2.1-win64-setup.exe` 2,072,164 字节（SHA256 `eda6418c155996fad9c9f42f676b4e1637cc4ceb1713850b1db5f4c8d2066a7e`）；先 `/S` 装回 0.2.0 并重启 Explorer 复现桌面旧图标，再 `/S` 覆盖安装修复版，未重启 Explorer（PID 不变）桌面图标自动刷新为新版，`--version` 0.2.1、exe 哈希与 `build-release/bin/yamd.exe` 一致、卸载项 0.2.1。GitHub Release 资产未重新上传，远端仍是旧安装器（SHA256 `77b6cb1e…`）。
+
+## 第一百六十五轮："关于 YaMD"弹窗加入 GitHub 仓库地址
+
+- [x] 1. `src/core/version.h` 新增 `YAMD_REPO_URL`（`https://github.com/lichuhui/YaMD`）；`src/shell/ui_cui.h/.c` 新增 `yamd_ui_open_url` / `yamd_ui_opened_url`：窗口上下文经 `cui_app_open_url` 调系统默认浏览器，无头上下文只记录地址供测试断言、不真正启动浏览器。
+- [x] 2. `src/shell/shell.c` 的 About 弹窗在 Version、CUI 两行事实之后新增 `about_fact_link` 行：左列“GitHub”标签（96pt），右侧为 `CUI_BUTTON_LINK` 样式的完整仓库地址按钮（高 20pt，悬停/聚焦有下划线，提示“在浏览器中打开 YaMD 的 GitHub 仓库”），点击或键盘激活后打开仓库；`src/service/i18n_zh.inc` 新增 1 条提示译文（排序插入 Open 段）。
+- [x] 3. 回归：`TC-SHELL-027` 扩到 66 断言：仓库链接矩形存在、位于面板内事实区且在 Close 页脚之上；点击后 `yamd_ui_opened_url` 为仓库地址且弹窗保持打开；中文界面下链接仍在且提示文案已翻译。全量 **362 例 / 29368 断言**：功能用例全部通过；`TC-LAY-014`、`TC-IO-014`、`TC-WYS-018` 三个计时用例本机超预算（同前轮已有的性能波动）。
+- [x] 4. 重建 `build/bin/yamd.exe` 与 `build-release/bin/yamd.exe`（`--version` → `YaMD 0.2.1 (CUI 1.5.0)`）。
+
+## 第一百六十六轮：一级标题/段落后回车"无法换行"
+
+- [x] 1. 定位：文末回车在源码里已写入 `\n\n`（`# 标题\n\n`，光标在 `doc.len`），但解析器不为空行生成块，渲染视图的空行没有任何盒子/高度——光标仍画在标题行尾，按 Enter 看起来毫无反应，打字后新段落才"突然"出现；另外空文档上 `yamd_format_heading` 因没有块可定位直接返回 0，Ctrl+1 不生效。
+- [x] 2. 修复：`doc_view.c` 新增 `doc_view_tail_of`，把最后一个块之后的空白行映射为虚拟行（位置=块底+下边距，行高沿用正文 `font_size*line_height`），光标定位/点击命中/上下移动/Home·End 均覆盖；`lazy.c` 增加 `tail` 预留高度并计入滚动范围与总高度，保证长文档能把空行上的光标滚进视口。`format.c` 允许 0 块的空文档在行首插入标题标记。
+- [x] 3. 回归：`TC-WYS-006` 新增标题/段落后回车的光标几何、点击、上下键与打字后落点断言；`TC-WYS-032` 新增空文档 Ctrl+1 → `# ` 与撤销断言；新增 `TC-WYS-021b` 光标几何性质测试（22 篇文档逐偏移扫描 y 单调/h>0/rc=0，真实按键编辑后光标位置必须变化，791 断言）与 `TC-WYS-006c` 0 块/空行边界文档测试（118 断言）。全量 **364 例 / 30305 断言**：功能全部通过，仅 `TC-LAY-014`、`TC-IO-014`、`TC-WYS-018` 三个计时用例在本机超预算（stash 基线同样超，非本次引入）。
+- [x] 4. 真机验证（`build-release/bin/yamd.exe`，`omni_device_use` 真实键盘鼠标）：新标签输入 `# 一级标题` 实时渲染为 H1 → 回车后状态行由“第1行 第7列”变为“第2行 第2列”，光标移到新空行 → 输入正文出现在标题下方；菜单“格式→标题 1”生效；`- 第一项` 回车自动续为 `- 第二项` 列表；加粗 Ctrl+B、撤销 Ctrl+Z、重做 Ctrl+Y 均正常；空文档 Ctrl+1 生成 `# ` 后可继续输入标题、回车写正文；另存为对话框导航到项目目录保存后标题栏/状态显示已保存，`Ctrl+S` 再次保存成功，磁盘 Markdown 内容 `# 空文档标题\n\n空文档正文（保存验证）\n` 与界面一致（验证后已清理临时文件）。
+
+## 第一百六十七轮：逐个功能真机走查与缺陷修复
+
+- [x] 1. 表格与文件操作：表格右键/浮动工具条的插入行、快捷键 Ctrl+Enter、删除行、添加列、删除列、列对齐均在文档中部表格真机验证；修复表格结构编辑后 caret 偏移（`src/core/table.c`）；修复跨盘「移到回收站」失败（`src/support/path.c` 的 `MOVEFILE_COPY_ALLOWED`、`src/service/fileops.c` 跨卷目录回退），`TC-TBL-007`、`TC-FILE-021` 通过并真机确认 D 盘文件移入配置目录回收站。
+- [x] 2. 未命名文档插入图片崩溃：`app_image_untitled_settings` 在 `app->doc.path == NULL` 时空指针解引用；改为判空并删除多余的 `app_image_untitled_md_path`，未命名文档图片复制到配置目录 `assets`，`TC-IMG-117` 扩断言并通过。
+- [x] 3. reST 中文标题：`src/service/import_rst.c` 标题下划线长度比较原按字节，UTF-8 中文标题字节数大于下划线数；改用 `rst_char_count()` 按 UTF-8 字符计数，`TC-IO-035` 新增中文标题断言；真机重新导入 `sample.rst` 正确显示一级标题。
+- [x] 4. Emoji 空白：文档画布字体链未加载 emoji 字体且 Win11 `seguiemj.ttf` 为 COLR v1；`app.c` 增加 `view_emoji_face` 加载 `seguisym.ttf`（回退 `seguiemj.ttf`），`ui_cui.c` 预加载 emoji 字体到 CUI 上下文；真机 `:smile:`、`:heart:` 与原始 emoji 正常显示。
+- [x] 5. 崩溃恢复遗漏未命名草稿：会话恢复出命名标签后直接返回，未读取 recovery 目录中的未命名快照；`recovery.c` 新增 `yamd_recovery_find_untitled`，`app.c` 在 `app_restore_session` 末尾追加恢复的未命名标签并选中；`TC-FILE-008` 增加「会话 + 未命名草稿」断言（76 断言通过），Release 真机强杀重启验证恢复标签与内容。
+- [x] 6. 真机回归范围：图片操作面板（复制/移动、上传设置）、偏好设置 9 分区及保存持久化、检查更新、全部导出格式与可见范围导出、全部导入样例、文件列表/树/大纲/搜索/排序/隐藏文件、标签拖拽、新建窗口/标签/快速打开/重开关闭标签、编辑与 OS 剪贴板（含跨应用粘贴）、外部修改自动重载、冲突重载、定时自动保存（2 秒实测）与恢复快照、About 与视图菜单等。
+- [x] 7. 测试状态：清编后 `YAMD_TEST_TIMING=0` 全量 **364 例 / 30320 断言，0 失败**（含此前受会话权限影响的 `TC-SHELL-025`）；Release 清编并复查。已知未实现项：Ctrl+Click 链接打开、行内公式盒布局（M7 注释中明确为暂未布局）、拼写检查占位页。
+- [x] 8. 收尾：关闭并放弃真机测试残留的未命名标签；删除 `D:\ui-verify`、`out\ui-verify`、测试日志与 `%APPDATA%\YaMD` 下的测试图片/回收站文件，配置与恢复目录已还原为空。
+
+## 第一百六十八轮：补齐 Ctrl+Click 链接、行内公式盒布局与拼写检查
+
+- [x] 1. 行内公式：`src/core/layout.c` 新增行内公式原子与公式盒转交，`YAMD_MD_MATH_INLINE` 未展开时按 `yamd_math_parse` 生成公式盒并纳入行基线/行高；光标进入或 `expand_show` 时展开为源码，坏公式回退可见 `$...$`；`doc_view.c` 扩展 caret 命中与缓存失效。`TC-LAY-018` 通过。
+- [x] 2. Ctrl+Click 链接：`doc_view` 新增 `yamd_doc_view_link_at`；`shell` 在按住 Ctrl 点击画布时截获命中的链接（不移动光标/不切换任务），新增外链确认与缺失文件创建确认弹窗；`app` 解析外链、`#标题` 锚点、相对路径（含 `%20`/`file://`/fragment），确认后打开或创建标签。`TC-FILE-033` 扩到 34 断言，包含 CUI 真实指针路径的 Ctrl 修饰点击确认。
+- [x] 3. 拼写检查：新增 `src/service/spell.h/.c`（Hunspell `.aff/.dic`、PFX/SFX 条件与交叉组合、大小写/所有格、Damerau-Levenshtein 建议、学习词持久化、Markdown 跳过代码/公式/HTML/链接、U+2019 处理）；新增 `YAMD_THEME_SPELL_ERROR` 与渲染波浪线；`doc_view` 缓存拼写范围并支持命中查询；偏好设置「拼写检查」页真实可用（开关、词典输入、文件选择器、保存校验与重载），右键菜单提供建议替换与 Learn word。
+- [x] 4. 设置与测试：`settings` 增加 `spell_check`/`spell_dictionary` 读写；`TC-FILE-034` 覆盖词缀/大小写/所有格/建议/学习/Markdown 排除/设置往返/视图波浪线/替换与撤销/学习后清除下划线。清编后全量 **367 例 / 30456 断言，0 失败**。
+- [x] 5. Release 与真机验证：清编重建 `build-release/bin/yamd.exe`；真机打开含公式/链接/错词的文档，验证行内公式渲染与点击展开源码、点击外部收起、右键错词出现 `misspell` 建议与 Learn word、应用建议后替换且下划线消失、学习 `wrold` 后下划线消失并写入 `spell-learned.txt`、偏好设置拼写页显示词典路径并保存后 `config.jsonc` 落盘。已还原用户配置并清理 `D:\ui-verify`、学习文件与恢复快照。

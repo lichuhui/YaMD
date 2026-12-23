@@ -2426,12 +2426,13 @@ static void case_custom_title_bar(void) {
 }
 
 /* TC-SHELL-027: Help > About YaMD opens a modal with the app's mark, its name
- * and purpose, and the versions it is built from. The mark is an embedded SVG
- * (from images/) rasterised once and cached; it follows the surface theme, so
- * switching to the dark theme rebuilds the texture with the light-lettered
- * mark; the dialog is translated with the interface language; other dialogs
- * and commands stay closed while it is open; Close and Esc close it and the
- * cached texture is released with the shell. */
+ * and purpose, the versions it is built from and the GitHub repository link.
+ * The mark is an embedded SVG (from images/) rasterised once and cached; it
+ * follows the surface theme, so switching to the dark theme rebuilds the
+ * texture; the dialog is translated with the interface language; other dialogs
+ * and commands stay closed while it is open; clicking the repository address
+ * asks the system to open it; Close and Esc close it and the cached texture is
+ * released with the shell. */
 static cui_rect about_panel_rect(yamd_ui *ui, const char *title) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_id dlg = cui_make_id(ctx, title) ^ 0xD1A106u;
@@ -2537,7 +2538,7 @@ static void case_about_dialog(void) {
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     unsigned char *fb;
-    cui_rect panel, logo, info, close_r;
+    cui_rect panel, logo, info, link_r, close_r;
     unsigned int bg, leaf, trunk;
     int bg_sum, ink, dark_px, bright_px, green_px, brown_px;
 
@@ -2580,6 +2581,21 @@ static void case_about_dialog(void) {
     YAMD_CHECK(close_r.w > 0.0f && close_r.h > 0.0f);
     YAMD_CHECK(close_r.x >= panel.x && close_r.x + close_r.w <= panel.x + panel.w);
     YAMD_CHECK(close_r.y >= logo.y + logo.h);
+
+    /* The GitHub repository address sits in the facts between the versions
+     * and the footer, inside the panel; clicking it asks the system to open
+     * the address and leaves the dialog open. */
+    link_r = about_control_rect(ui, "About YaMD", "https://github.com/lichuhui/YaMD");
+    YAMD_CHECK(link_r.w > 0.0f && link_r.h > 0.0f);
+    YAMD_CHECK(link_r.x >= panel.x + 20.0f &&
+               link_r.x + link_r.w <= panel.x + panel.w - 20.0f);
+    YAMD_CHECK(link_r.y >= logo.y + logo.h);
+    YAMD_CHECK(link_r.y + link_r.h <= close_r.y);
+    YAMD_CHECK_STR(yamd_ui_opened_url(ui), "");
+    about_click_control(&app, ui, "About YaMD", "https://github.com/lichuhui/YaMD");
+    about_frames(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_ui_opened_url(ui), "https://github.com/lichuhui/YaMD");
+    YAMD_CHECK(app.shell.about_open);
 
     /* While it is open, other dialogs and a second About do not open. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 0);
@@ -2656,6 +2672,8 @@ static void case_about_dialog(void) {
     yamd_i18n_init();
     YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
     YAMD_CHECK_STR(yamd_i18n_tr("About YaMD"), "关于 YaMD");
+    YAMD_CHECK_STR(yamd_i18n_tr("Open the YaMD repository in your browser"),
+                   "在浏览器中打开 YaMD 的 GitHub 仓库");
     about_frames(&app, ui, 2);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_ABOUT), 1);
     about_frames(&app, ui, 40);
@@ -2666,6 +2684,9 @@ static void case_about_dialog(void) {
     YAMD_CHECK_NEAR((double)logo.w, 72.0, 1.0);
     YAMD_CHECK(close_r.w > 0.0f && close_r.h > 0.0f);
     YAMD_CHECK(about_control_rect(ui, "关于 YaMD", "Close").w == 0.0f);
+    link_r = about_control_rect(ui, "关于 YaMD", "https://github.com/lichuhui/YaMD");
+    YAMD_CHECK(link_r.w > 0.0f && link_r.h > 0.0f &&
+               link_r.x + link_r.w <= panel.x + panel.w - 20.0f);
     memset(fb, 0, 800u * 600u * 4u);
     yamd_ui_render(ui, fb, 800, 600);
     bg = about_pixel(fb, 800, (int)(panel.x + 10.0f), (int)(panel.y + panel.h * 0.5f));
@@ -2923,7 +2944,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-024", "剪贴板：复制/剪切/粘贴走快捷键与命令，换行按文档 EOL，坏 UTF-8 拒绝", 5, case_clipboard },
     { "TC-SHELL-025", "跨应用剪贴板：真窗口下 Ctrl+C 写系统剪贴板（CRLF），系统剪贴板内容 Ctrl+V 进文档", 4, case_clipboard_cross_app },
     { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar },
-    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌新标志（绿芽棕干，浅/深表面同图并随主题重建纹理）、名称与版本、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
+    { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌新标志（绿芽棕干，浅/深表面同图并随主题重建纹理）、名称与版本、GitHub 仓库地址链接（可点击打开）、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
     { "TC-SHELL-028", "新建文件与切换标签：键盘菜单与鼠标点击 File > New、切换标签后画布自动拿回键盘焦点，无需点击即可直接输入", 4, case_new_file_focus },
     { "TC-SHELL-029", "菜单命令归还键盘：鼠标点击 Format > Bold（留在本文档的命令）后画布仍持有键盘，直接输入落在文档里", 4, case_menu_click_focus }
 };

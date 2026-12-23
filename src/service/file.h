@@ -229,6 +229,10 @@ int yamd_recovery_writer_take_error(yamd_recovery_writer *w, char *out, size_t c
  * malloc'd strings (free with yamd_recovery_snapshot_free) and returns 1;
  * returns 0 when there is none or the file is unreadable/corrupt. */
 int yamd_recovery_find(const char *dir, const char *preferred_path, yamd_recovery_snapshot *out);
+/* Like yamd_recovery_find(dir, NULL), but only accepts an untitled draft (a
+ * snapshot whose stored original path is empty). Used at startup after a
+ * session restored named tabs, so an unsaved untitled tab is recovered too. */
+int yamd_recovery_find_untitled(const char *dir, yamd_recovery_snapshot *out);
 void yamd_recovery_snapshot_free(yamd_recovery_snapshot *snap);
 
 /* The file's base name, for the window title. */

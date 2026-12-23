@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void lay_scale_visual(yamd_box *box, double scale);
+
 void yamd_layout_options_init(yamd_layout_options *options) {
     if (!options) return;
     options->width = 640.0;
@@ -67,6 +69,12 @@ typedef struct lay_atom {
     size_t url_len;
     const char *label; /* image placeholder alt text in the source */
     size_t label_len;
+    /* An inline formula: the math kernel's visual box tree, already scaled to
+     * the surrounding font size. The atom owns it until the line that places
+     * it takes ownership (or the atom list is dropped). */
+    int math;
+    yamd_box *math_root;
+    double math_depth;
     int hard; /* a forced break: no glyphs, ends the line */
 } lay_atom;
 
@@ -157,6 +165,74 @@ static int lay_push_text(const char *src, size_t src_len, const yamd_atom *a,
  * A hard break is the same seam with no width: it ends the line, and the next
  * atom starts a new one.
  */
+/* Source bytes [start, end) as styled grapheme atoms: the expanded state of a
+ * marker or formula, and the readable fallback when a formula cannot be laid
+ * out. The bytes are the document's own, so a caret can stand inside them. */
+static int lay_push_source_range(lay_atoms *out, const char *src, size_t src_len, size_t start,
+                                 size_t end, unsigned style,
+                                 const yamd_layout_options *options) {
+    size_t k = start;
+    if (!src) return 0;
+    if (end > src_len) end = src_len;
+    while (k < end) {
+        uint32_t cp = 0;
+        int nb = yamd_utf8_decode(src, src_len, k, &cp);
+        size_t next;
+        if (nb <= 0) {
+            nb = 1;
+            cp = 0xFFFD;
+        }
+        next = yamd_grapheme_next(src, src_len, k);
+        if (next <= k) next = k + (size_t)nb;
+        if (next > end) next = end;
+        if (!lay_push_atom(out, src + k, next - k, k, next, cp, style, options)) return 0;
+        k = next;
+    }
+    return 1;
+}
+
+/* An inline formula (`$...$`): parse and lay out the TeX with the math kernel,
+ * scale the visual tree to the surrounding font size, and expose it as one
+ * unbreakable atom whose width is the formula's. Its own baseline joins the
+ * line's baseline in lay_make_line; the formula raises or deepens the line as
+ * needed instead of overlapping its neighbours. A formula the kernel cannot
+ * parse falls back to its source, visible and editable. */
+static int lay_push_inline_math(lay_atoms *out, const yamd_atom *a, const char *src,
+                                size_t src_len, const yamd_layout_options *options) {
+    const yamd_md_node *node = a->node;
+    const char *tex = node && node->literal ? node->literal : "";
+    size_t len = node && node->literal ? node->literal_len : 0;
+    yamd_math_error error;
+    yamd_math_node *parsed;
+    yamd_box *root;
+    lay_atom atom;
+
+    memset(&error, 0, sizeof error);
+    parsed = yamd_math_parse(tex, len, &error);
+    if (!parsed)
+        return lay_push_source_range(out, src, src_len, a->start, a->end,
+                                     a->style | YAMD_FONT_MARK, options);
+    root = yamd_math_layout_fonts(parsed, options->fonts);
+    yamd_math_free(parsed);
+    if (!root || !root->first_child) {
+        yamd_box_free(root);
+        return lay_push_source_range(out, src, src_len, a->start, a->end,
+                                     a->style | YAMD_FONT_MARK, options);
+    }
+    lay_scale_visual(root, options->font_size / YAMD_BOX_FONT_SIZE);
+    memset(&atom, 0, sizeof atom);
+    atom.cp = 0xFFFC;
+    atom.style = a->style;
+    atom.start = a->start;
+    atom.end = a->end;
+    atom.advance = root->w;
+    atom.height = root->h;
+    atom.math = 1;
+    atom.math_root = root;
+    atom.math_depth = root->h - root->baseline;
+    return lay_atoms_push(out, &atom);
+}
+
 static int lay_push_barrier(lay_atoms *out, const yamd_atom *a, double advance) {
     lay_atom atom;
     memset(&atom, 0, sizeof atom);
@@ -371,23 +447,9 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
                  * per grapheme so it breaks and is measured like any other text,
                  * with YAMD_FONT_MARK for the muted ink and its own run (the style
                  * bit keeps it out of the run next to it). */
-                size_t k = a->start;
-                while (k < a->end && !out->failed) {
-                    uint32_t cp = 0;
-                    int nb = yamd_utf8_decode(src, src_len, k, &cp);
-                    size_t next;
-                    if (nb <= 0) {
-                        nb = 1;
-                        cp = 0xFFFD;
-                    }
-                    next = yamd_grapheme_next(src, src_len, k);
-                    if (next <= k) next = k + (size_t)nb;
-                    if (next > a->end) next = a->end;
-                    if (!lay_push_atom(out, src + k, next - k, k, next, cp,
-                                       a->style | YAMD_FONT_MARK, options))
-                        out->failed = 1;
-                    k = next;
-                }
+                if (!lay_push_source_range(out, src, src_len, a->start, a->end,
+                                           a->style | YAMD_FONT_MARK, options))
+                    out->failed = 1;
             }
             break;
         case YAMD_ATOM_TEXT:
@@ -411,6 +473,22 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
              * with no width, not a gap inside a run. */
             if (a->node && a->node->type == YAMD_MD_IMAGE) {
                 if (lay_push_image(out, a, src, src_len, options) < 0) out->failed = 1;
+            } else if (a->node && a->node->type == YAMD_MD_MATH_INLINE) {
+                if (options->expand_show &&
+                    options->expand_caret >= a->node->start &&
+                    options->expand_caret <= a->node->end) {
+                    /* Putting the caret in an inline formula expands it to its
+                     * TeX source, the same rule markers follow, so it can be
+                     * edited. Leaving the range collapses it back to the formula. */
+                    if (!lay_push_source_range(out, src, src_len, a->node->start, a->node->end,
+                                               a->style | YAMD_FONT_MARK, options))
+                        out->failed = 1;
+                } else if (options->math_diagrams) {
+                    if (!lay_push_inline_math(out, a, src, src_len, options)) out->failed = 1;
+                } else if (!lay_push_source_range(out, src, src_len, a->node->start, a->node->end,
+                                                  a->style | YAMD_FONT_MARK, options)) {
+                    out->failed = 1;
+                }
             } else if (a->node && (a->node->type == YAMD_MD_HTML_INLINE ||
                                    a->node->type == YAMD_MD_HTML_BLOCK)) {
                 if (lay_push_html_image(out, a, src, src_len, options) < 0) out->failed = 1;
@@ -539,6 +617,13 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
      * block underneath then overlaps the picture's bottom. */
     for (scan = from; scan < to; scan++) {
         if (items[scan].image && items[scan].height > baseline) baseline = items[scan].height;
+        if (items[scan].math && items[scan].math_root) {
+            const yamd_box *root = items[scan].math_root;
+            double up = root->baseline;
+            double down = root->h - root->baseline;
+            if (up > baseline) baseline = up;
+            if (down > below) below = down;
+        }
     }
     line->h = baseline + below;
     line->baseline = baseline;
@@ -550,6 +635,19 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
             /* Nothing to draw, and nothing to concatenate: the run before it and
              * the run after it are separate, at their own positions. Its width
              * was counted when the line's advance was summed. */
+            i++;
+            continue;
+        }
+        if (items[i].math) {
+            yamd_box *root = items[i].math_root;
+            if (!root) {
+                i++;
+                continue;
+            }
+            ((lay_atom *)items)[i].math_root = NULL;
+            root->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
+            root->y = baseline - root->baseline;
+            yamd_box_append(line, root);
             i++;
             continue;
         }
@@ -601,7 +699,8 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         /* A picture is never part of a text run, even when it carries the same
          * style: it has no bytes to concatenate, and giving it a `text` of its
          * own is what lets the renderer find the file. */
-        while (j < to && items[j].style == style && !items[j].image && !items[j].barrier) {
+        while (j < to && items[j].style == style && !items[j].image && !items[j].math &&
+               !items[j].barrier) {
             bytes += items[j].len;
             j++;
         }
@@ -728,9 +827,13 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
         block->h = y;
         block->baseline = block->first_child ? block->first_child->baseline : block->h;
     }
+    for (i = 0; i < count; i++)
+        if (items[i].math_root) yamd_box_free(items[i].math_root);
     return block;
 
 fail:
+    for (i = 0; i < count; i++)
+        if (items[i].math_root) yamd_box_free(items[i].math_root);
     yamd_box_free(block);
     return NULL;
 }

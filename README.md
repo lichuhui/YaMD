@@ -9,7 +9,7 @@
 打开即写，标记自动隐藏，文件始终是普通 Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.2.1-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -18,7 +18,7 @@
 </div>
 
 > [!WARNING]
-> **项目处于早期开发阶段（v0.2.1，状态截至 2026-12-22）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表编辑交互、M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
+> **项目处于早期开发阶段（v0.3.0，状态截至 2026-12-23）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表编辑交互、M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
 
 ## 下载与安装
 
@@ -26,10 +26,10 @@
 
 | 文件 | 说明 |
 |---|---|
-| `YaMD-0.2.1-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
-| `YaMD-0.2.1-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
+| `YaMD-0.3.0-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
+| `YaMD-0.3.0-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
 
-两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.2.1；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
+两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.0；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
 
 ## YaMD 是什么
 

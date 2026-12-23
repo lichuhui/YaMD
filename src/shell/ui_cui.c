@@ -48,6 +48,8 @@ struct yamd_ui {
     char cjk_path[512];
     /* The clipboard of a headless context, which has no platform hooks. */
     char *clipboard;
+    /* Last URL a link asked to open; headless tests read it back. */
+    char opened_url[512];
 };
 
 /* Adapter contexts, so a paint callback that receives only cui_ctx can find
@@ -160,6 +162,8 @@ static void ui_set_viewport_fields(yamd_ui *ui, cui_ctx *ctx) {
     ui->scale = s > 0.0f ? s : 1.0f;
 }
 
+static void load_emoji_font(yamd_ui *ui);
+
 yamd_ui *yamd_ui_create_in_app(cui_app *app) {
     yamd_ui *ui;
     cui_ctx *ctx;
@@ -173,6 +177,7 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app) {
     cui_set_translator(ctx, ui_text_translate);
     ui_set_viewport_fields(ui, ctx);
     load_fonts(ui);
+    load_emoji_font(ui);
     register_context(ui);
     return ui;
 }
@@ -196,6 +201,22 @@ void yamd_ui_destroy(yamd_ui *ui) {
     free(ui);
 }
 
+/* CUI's emoji reader understands COLR v0, sbix and CBDT. Windows 11 ships
+ * Segoe UI Emoji as a COLR v1 font whose base outlines are empty, so loading
+ * it yields a blank glyph for every emoji. Segoe UI Symbol has real monochrome
+ * outlines for the same code points; prefer it on Windows. */
+static void load_emoji_font(yamd_ui *ui) {
+#if defined(_WIN32)
+    char path[300];
+    const char *win = getenv("WINDIR");
+    if (!ui || !ui->ctx) return;
+    snprintf(path, sizeof path, "%s\\Fonts\\seguisym.ttf", win ? win : "C:\\Windows");
+    (void)cui_emoji_font_load_file(ui->ctx, path);
+#else
+    (void)ui;
+#endif
+}
+
 yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx) {
     yamd_ui *ui;
     if (!ctx) return NULL;
@@ -211,6 +232,7 @@ yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx) {
      * stayed crisp. */
     ui_set_viewport_fields(ui, ctx);
     load_fonts(ui);
+    load_emoji_font(ui);
     register_context(ui);
     return ui;
 }
@@ -238,6 +260,17 @@ const char *yamd_ui_clipboard(const yamd_ui *ui) {
     if (!ui) return "";
     if (ui->app) return cui_get_clipboard_text(ui->ctx);
     return ui->clipboard ? ui->clipboard : "";
+}
+
+int yamd_ui_open_url(yamd_ui *ui, const char *url) {
+    if (!ui || !url || !url[0]) return 0;
+    snprintf(ui->opened_url, sizeof ui->opened_url, "%s", url);
+    if (ui->app) return cui_app_open_url(url) ? 1 : 0;
+    return 1;
+}
+
+const char *yamd_ui_opened_url(const yamd_ui *ui) {
+    return ui ? ui->opened_url : "";
 }
 
 void yamd_ui_set_text_input_rect(yamd_ui *ui, float x, float y, float w, float h) {

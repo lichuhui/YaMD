@@ -127,6 +127,10 @@ typedef struct yamd_settings {
     int code_wrap;
     char code_default_language[64];
     char code_last_language[64];
+    /* Spelling (FR-FIND-005): Hunspell `.dic` path and whether underlines are
+     * shown. Off until the user picks a dictionary in Preferences. */
+    int spell_check;
+    char spell_dictionary[1024];
     /* Image insertion (FR-IMG-002/008). Defaults: copy into an `assets`
      * folder beside the document, write a relative path, no `./` prefix, and
      * no upload command. `image_folder` is expanded on load like cache_dir;

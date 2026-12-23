@@ -9209,6 +9209,17 @@ static void case_import_rst(void) {
             out = NULL;
         }
     }
+    {
+        static const char k_cjk[] =
+            "\xE5\xAF\xBC\xE5\x85\xA5reST\xE6\xA0\x87\xE9\xA2\x98\n"
+            "=============\n\n\xE6\xAD\xA3\xE6\x96\x87\xE3\x80\x82\n";
+        YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)k_cjk, strlen(k_cjk),
+                                            YAMD_IMPORT_RST, &out, &out_len, err, sizeof err),
+                       1);
+        YAMD_CHECK(out != NULL && strncmp(out, "# \xE5\xAF\xBC\xE5\x85\xA5reST\xE6\xA0\x87\xE9\xA2\x98\n\n", 20) == 0);
+        free(out);
+        out = NULL;
+    }
     YAMD_CHECK_INT(yamd_import_markdown((const unsigned char *)"", 0, YAMD_IMPORT_RST, &out,
                                         &out_len, err, sizeof err),
                    1);

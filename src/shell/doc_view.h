@@ -24,6 +24,7 @@
 
 #include "core/canvas.h"
 #include "core/layout.h"
+#include "core/render.h"
 #include "core/theme.h"
 #include "shell/ui_cui.h"
 
@@ -36,6 +37,7 @@ struct yamd_task_queue;
 struct yamd_syntax_session;
 struct doc_view_syntax_entry;
 struct doc_view_hl_job;
+struct yamd_spell;
 
 typedef struct yamd_doc_view {
     /* The source the boxes were made from, and its parse. */
@@ -81,6 +83,17 @@ typedef struct yamd_doc_view {
     /* Local and cached-remote pictures: layout asks it for sizes and render
      * asks it for pixels. The view owns it and frees it before the canvas. */
     struct yamd_image_cache *images;
+
+    /* Spell checking (FR-FIND-005): borrowed checker, whether it is on, and
+     * the misspelled source spans cached for the current parse. */
+    const struct yamd_spell *spell;
+    int spell_enabled;
+    yamd_spell_span *spell_spans;
+    size_t spell_count;
+    int spell_cache_valid;
+    const struct yamd_spell *spell_cache_checker;
+    unsigned spell_cache_revision;
+    const struct yamd_md_document *spell_cache_md;
 
     /* Rasterized glyphs, kept across frames: a scrolled frame redraws the same
      * outlines, and reading them again is most of the frame budget
@@ -181,6 +194,18 @@ void yamd_doc_view_free(yamd_doc_view *view);
  * scroll offset at 0: a different document is a different place. */
 int yamd_doc_view_set_source(yamd_doc_view *view, const char *markdown, size_t len);
 
+/* Spell checking: `spell` is borrowed and must outlive the view (or be
+ * replaced before it is freed). Enabling asks the next paint to rescan the
+ * visible Markdown and underline misspelled words. */
+void yamd_doc_view_set_spell_checker(yamd_doc_view *view, const struct yamd_spell *spell,
+                                     int enabled);
+/* Forces a rescan on the next paint after the dictionary learns a word. */
+void yamd_doc_view_refresh_spell(yamd_doc_view *view);
+/* The misspelled word at canvas point (`x`, `y`), used by the context menu.
+ * Returns 1 and fills the word and its source range and repaint range. */
+int yamd_doc_view_misspelled_at(const yamd_doc_view *view, double x, double y, char *word,
+                                size_t cap, size_t *start, size_t *end);
+
 /* Re-reads the document only when its revision changed, keeping the scroll
  * offset. This is what a frame calls. */
 int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc);
@@ -244,6 +269,12 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
  * bounded by the number of folded characters on the line, which is zero for
  * every line that has none. */
 int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h);
+
+/* The URL of the link rendered at (`x`, `y`), in the same canvas coordinates
+ * as yamd_doc_view_hit. Returns 1 and copies the destination into `out` (which
+ * may be empty for a link whose URL is empty), 0 when the point is not on a
+ * link's visible text. */
+int yamd_doc_view_link_at(const yamd_doc_view *view, double x, double y, char *out, size_t cap);
 
 /* The source offset a click at (`x`, `y`) means: the inverse of
  * yamd_doc_view_caret, in the same points - x from the canvas' left edge, y from

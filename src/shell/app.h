@@ -55,6 +55,7 @@ typedef int (*yamd_upload_run_fn)(void *user, const char *command, const char *p
 
 struct yamd_upload_job;
 struct yamd_export_job;
+struct yamd_spell;
 
 /* Seam for the background export worker's cancel hook (TC-IO-013). The worker
  * calls it after rendering the document and before writing; a non-zero answer
@@ -74,6 +75,7 @@ typedef struct yamd_app {
     /* The faces the reading view draws with. The app owns them: a chain borrows
      * its faces, and a borrowed face with no owner is a leak with extra steps. */
     yamd_face *view_face;
+    yamd_face *view_emoji_face;
     yamd_font_chain *view_fonts;
     char title[512];
     int quit;
@@ -82,6 +84,11 @@ typedef struct yamd_app {
     /* The user's image settings and the config.jsonc they are saved to. */
     yamd_settings settings;
     char settings_path[1024];
+    /* Spell checker (FR-FIND-005): owned here, borrowed by the reading view.
+     * Reloaded when config.jsonc loads or Preferences Save changes the
+     * dictionary; learned words go to <config dir>/spell-learned.txt. */
+    struct yamd_spell *spell;
+    int spell_loaded;
     /* Address returned by the most recent successful Test upload (FR-IMG-008);
      * empty until one succeeds and cleared when a new test starts. */
     char last_upload_url[1024];

@@ -12,6 +12,7 @@
 #include "core/cmd.h"
 #include "core/display.h"
 #include "core/font.h"
+#include "core/format.h"
 #include "core/layout.h"
 #include "core/md.h"
 #include "core/model.h"
@@ -2130,6 +2131,20 @@ static void case_heading_commands(void) {
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "## Title\n\n# Body\n");
     YAMD_CHECK_INT((int)app.doc.caret, 3);
 
+    /* A new, empty document has no block for the parser to hand back, but making
+     * its first line a heading is still the command's job: the marker goes in at
+     * the line start and the caret lands after it. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "", 0), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    frame_only(&app, ui);
+    cmd = wys_accel(&app, ui, CUI_KEY_1, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_1);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# ");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+
     /* A code block has no heading marker to rewrite: untouched. */
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "```\ncode\n```\n", 13), 1);
     app.doc.caret = app.doc.anchor = 5;
@@ -2728,6 +2743,58 @@ static void case_enter_rules(void) {
     EDIT_ENTER("# Title\n", 3, "# Title\n\n", 9);
     EDIT_ENTER("# Title\n\nbody\n", 3, "# Title\n\n\n\nbody\n", 9);
 
+    /* The blank line after a block is a line the caret can be seen on. Enter at
+     * the end of a heading (or a paragraph) at the end of the document writes a
+     * blank line no parser block owns; the caret has to move down onto it, at
+     * the spot where the next paragraph will be laid out - not stay drawn at
+     * the end of the heading's own line, which made Enter look like a no-op. */
+    {
+        const yamd_box *box;
+        double cx = 0.0, cy = 0.0, ch = 0.0, nx = 0.0, ny = 0.0, nh = 0.0;
+        size_t out = 0, hit = 0;
+
+        EDIT_DOC("# Title\n", 7);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 9);
+        box = yamd_doc_view_block_box(&app.shell.view, 0);
+        YAMD_CHECK(box != NULL);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        if (box) {
+            YAMD_CHECK(cy > box->y + box->h);
+            YAMD_CHECK(yamd_doc_view_total_height(&app.shell.view) >
+                       box->y + box->h + ch);
+        }
+        /* A click on the blank line lands at the document's end, Down from the
+         * heading steps onto it and Up comes back to the heading. */
+        YAMD_CHECK_INT(yamd_doc_view_hit(&app.shell.view, cx, cy + ch * 0.5, &hit), 0);
+        YAMD_CHECK_INT((int)hit, 9);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&app.shell.view, 7, 1, &out), 0);
+        YAMD_CHECK_INT((int)out, 9);
+        YAMD_CHECK_INT(yamd_doc_view_move_line(&app.shell.view, 9, -1, &out), 0);
+        YAMD_CHECK(out >= 2 && out <= 7);
+        /* Typing on that line puts the new paragraph where the caret was drawn. */
+        yamd_ui_push_text(ui, "body");
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\nbody");
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &nx, &ny, &nh), 0);
+        YAMD_CHECK_NEAR(ny, cy, 0.01);
+
+        /* The same for an ordinary paragraph at the end of the document. */
+        EDIT_DOC("abc\n", 3);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc\n\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 5);
+        box = yamd_doc_view_block_box(&app.shell.view, 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
+        if (box) YAMD_CHECK(cy > box->y + box->h);
+    }
+
     /* Lists: content end starts a sibling item; middle splits into two. */
     EDIT_ENTER("- one\n", 5, "- one\n- \n", 8);
     EDIT_ENTER("- abcd\n", 4, "- ab\n- cd\n", 7);
@@ -2783,6 +2850,275 @@ static void case_enter_rules(void) {
     YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n");
     YAMD_CHECK_INT((int)app.doc.caret, 5);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-WYS-021b: the rendered caret's geometry is an invariant of the whole
+ * document, not just of the cases a table happens to list.
+ *
+ * 1. Sweeping every byte offset of a document, the caret exists at each offset
+ *    and its y never moves back up: moving forward through the source moves
+ *    down the page or stays on the same line. This is the property the
+ *    trailing-blank-line bug broke (the caret after Enter stayed on the
+ *    heading's line instead of moving to the new one).
+ * 2. When an edit command the reader expects to see changes the document and
+ *    puts the caret somewhere new - Enter makes a new line, Backspace removes a
+ *    marker, a heading command rewrites the prefix, typing adds a character -
+ *    the caret's drawn position must change too. An edit that alters the
+ *    document while leaving the caret drawn exactly where it was is invisible
+ *    to the reader, which is what made Enter at the end of a heading look
+ *    broken. (Commands that leave the caret offset alone, like Delete on the
+ *    next character, are not part of this property.) */
+static void case_caret_properties(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_doc_view view;
+    yamd_app app;
+    static const char *docs[] = {
+        "",
+        "\n\n\n",
+        "abc\n",
+        "abc\n\n",
+        "abc\n\n\n",
+        "abc\n\n\n\ndef\n",
+        "This is a fairly long paragraph that should wrap across several display lines in an eight "
+        "hundred pixel wide window so that the sweep has multiple lines inside one block.\n",
+        "# Title\n",
+        "# Title\n\nbody text\n",
+        "# Title\n\n\n\nbody\n",
+        "- item one\n- item two\n",
+        "1. first\n2. second\n",
+        "- [ ] todo\n- [x] done\n",
+        "> quoted line\n> second line\n",
+        "```c\nint a = 1;\nint b = 2;\n```\n",
+        "```c\nint a = 1;\n\nint b = 2;\n```\n",
+        "$$\nx = 1\n$$\n",
+        "| a | b |\n| - | - |\n| c | d |\n| e | f |\n",
+        "para one\n\n## Heading two\n\n- list a\n- list b\n\n> quote\n\n```\ncode\n```\n\nlast para\n",
+        "**bold** and *italic* and `code` and [link](https://example.com) text\n",
+        "line one  \nline two\n",
+        "---\n"
+    };
+    size_t d, off;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+
+    for (d = 0; d < sizeof docs / sizeof docs[0]; d++) {
+        size_t len = strlen(docs[d]), seen = 0;
+        double prev_y = 0.0;
+        int have_prev = 0;
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, docs[d], len), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 10.0f, 10.0f, 780.0f, 580.0f), 0);
+        for (off = 0; off <= len; off++) {
+            double x = 0.0, y = 0.0, h = 0.0;
+            int rc = yamd_doc_view_caret(&view, off, &x, &y, &h);
+            if (rc != 0) {
+                yamd_test_note("doc#%zu has no caret at offset %zu (rc=%d)", d, off, rc);
+                YAMD_CHECK_INT(rc, 0);
+                break;
+            }
+            if (have_prev && y + 0.001 < prev_y) {
+                yamd_test_note("doc#%zu offset %zu: caret y %.2f went back up from %.2f", d, off, y,
+                               prev_y);
+                YAMD_CHECK(y + 0.001 >= prev_y);
+            }
+            YAMD_CHECK(h > 0.0);
+            prev_y = y;
+            have_prev = 1;
+            seen++;
+        }
+        YAMD_CHECK(seen == len + 1);
+        yamd_doc_view_free(&view);
+    }
+
+    /* The caret must be seen to move for every edit that puts it somewhere new. */
+    {
+#define EDIT_GEOM_KEY(src, where, key, want, want_caret)                                \
+    do {                                                                                \
+        double bx_ = 0.0, by_ = 0.0, bh_ = 0.0, ax_ = 0.0, ay_ = 0.0, ah_ = 0.0;       \
+        int rb_, ra_;                                                                   \
+        EDIT_DOC(src, where);                                                           \
+        frame_only(&app, ui);                                                           \
+        rb_ = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx_, &by_, &bh_);     \
+        yamd_ui_push_key(ui, key, 0, 0, 0);                                             \
+        frame_only(&app, ui);                                                           \
+        frame_only(&app, ui);                                                           \
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);                                  \
+        YAMD_CHECK_INT((int)app.doc.caret, (int)(want_caret));                           \
+        ra_ = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax_, &ay_, &ah_);     \
+        YAMD_CHECK_INT(rb_, 0);                                                         \
+        YAMD_CHECK_INT(ra_, 0);                                                         \
+        YAMD_CHECK(fabs(ax_ - bx_) > 0.01 || fabs(ay_ - by_) > 0.01);                    \
+    } while (0)
+
+        yamd_shell_command cmd;
+        double bx = 0.0, by = 0.0, bh = 0.0, ax = 0.0, ay = 0.0, ah = 0.0;
+        int rb, ra;
+
+        yamd_app_init(&app);
+        /* Enter: at the end of each block kind, mid-paragraph, on an existing
+         * trailing blank line, and on a brand-new empty document. */
+        EDIT_GEOM_KEY("# Title\n", 7, YAMD_UI_KEY_ENTER, "# Title\n\n", 9);
+        EDIT_GEOM_KEY("abc\n", 3, YAMD_UI_KEY_ENTER, "abc\n\n", 5);
+        EDIT_GEOM_KEY("- one\n", 5, YAMD_UI_KEY_ENTER, "- one\n- \n", 8);
+        EDIT_GEOM_KEY("> quoted\n", 8, YAMD_UI_KEY_ENTER, "> quoted\n>\n> \n", 13);
+        EDIT_GEOM_KEY("```c\nint a;\n  int b;\n```\n", 20, YAMD_UI_KEY_ENTER,
+                      "```c\nint a;\n  int b;\n  \n```\n", 23);
+        EDIT_GEOM_KEY("abcdef\n", 3, YAMD_UI_KEY_ENTER, "abc\n\ndef\n", 5);
+        EDIT_GEOM_KEY("abc\n\n", 5, YAMD_UI_KEY_ENTER, "abc\n\n\n", 6);
+        EDIT_GEOM_KEY("", 0, YAMD_UI_KEY_ENTER, "\n", 1);
+        /* Backspace removing a block marker. */
+        EDIT_GEOM_KEY("# Title\n", 2, YAMD_UI_KEY_BACKSPACE, "Title\n", 0);
+        EDIT_GEOM_KEY("- one\n", 2, YAMD_UI_KEY_BACKSPACE, "one\n", 0);
+        /* Typing a character moves the caret past it. */
+        EDIT_DOC("abc\n", 3);
+        frame_only(&app, ui);
+        rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+        yamd_ui_push_text(ui, "x");
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abcx\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 4);
+        ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah);
+        YAMD_CHECK_INT(rb, 0);
+        YAMD_CHECK_INT(ra, 0);
+        YAMD_CHECK(ax > bx + 0.01);
+
+        /* Heading commands rewrite the prefix and shift the text the caret sits in. */
+        EDIT_DOC("Title\n", 2);
+        frame_only(&app, ui);
+        rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+        cmd = wys_accel(&app, ui, CUI_KEY_1, CUI_MOD_PRIMARY);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_HEADING_1);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 4);
+        ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah);
+        YAMD_CHECK_INT(rb, 0);
+        YAMD_CHECK_INT(ra, 0);
+        YAMD_CHECK(ax > bx + 0.01);
+        /* And Ctrl+0 reverses it: the caret goes back to where it was drawn. */
+        cmd = wys_accel(&app, ui, CUI_KEY_0, CUI_MOD_PRIMARY);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_PARAGRAPH);
+        YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Title\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 2);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah), 0);
+        YAMD_CHECK_NEAR(ax, bx, 0.01);
+        YAMD_CHECK_NEAR(ay, by, 0.01);
+#undef EDIT_GEOM_KEY
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-WYS-006c: documents with no block at all - a brand-new empty file, one
+ * holding only newlines, or a paragraph followed by several blank lines - get
+ * the block commands and Enter run over them. The parser hands back an empty
+ * block list for the first two, so every command that looks for "the block at
+ * the caret" has to have an answer: a heading goes in at the line start, the
+ * inline/link commands decline without changing anything, and Enter adds a
+ * line the caret is visibly drawn on. Undo restores the exact original. */
+static void case_edge_documents(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    static const char *docs[] = {"", "\n", "\n\n\n"};
+    size_t d;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    for (d = 0; d < sizeof docs / sizeof docs[0]; d++) {
+        size_t len = strlen(docs[d]);
+        size_t points[2];
+        points[0] = 0;
+        points[1] = len;
+        for (i = 0; i < 2; i++) {
+            size_t where = points[i], ls = where;
+            char want[64];
+            double bx = 0.0, by = 0.0, bh = 0.0, ax = 0.0, ay = 0.0, ah = 0.0;
+            int rb, ra;
+
+            yamd_doc_set_text(&app.doc, docs[d], len);
+            app.doc.caret = app.doc.anchor = where;
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+
+            /* Inline and link commands have no leaf to wrap on a blank document. */
+            YAMD_CHECK_INT(yamd_format_toggle_inline(&app.doc, YAMD_FORMAT_BOLD), 0);
+            YAMD_CHECK_INT(yamd_format_link(&app.doc), 0);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), docs[d]);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)where);
+
+            /* Removing a heading on a document that has none is a no-op. */
+            YAMD_CHECK_INT(yamd_format_heading(&app.doc, 0), 0);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), docs[d]);
+
+            /* Making the blank line a heading puts the marker at its start. */
+            while (ls > 0 && docs[d][ls - 1] != '\n') ls--;
+            snprintf(want, sizeof want, "%.*s# %s", (int)ls, docs[d], docs[d] + ls);
+            YAMD_CHECK_INT(yamd_format_heading(&app.doc, 1), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), want);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)(ls + 2));
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_INT(yamd_doc_view_block_count(&app.shell.view), 1);
+            YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+            YAMD_CHECK_STR(yamd_doc_text(&app.doc), docs[d]);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)where);
+
+            /* Enter adds a newline at the caret and the caret is drawn one line
+             * lower than it was. */
+            yamd_doc_set_text(&app.doc, docs[d], len);
+            app.doc.caret = app.doc.anchor = where;
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            rb = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &bx, &by, &bh);
+            yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+            frame_only(&app, ui);
+            frame_only(&app, ui);
+            YAMD_CHECK_INT((int)app.doc.len, (int)len + 1);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)where + 1);
+            ra = yamd_doc_view_caret(&app.shell.view, app.doc.caret, &ax, &ay, &ah);
+            YAMD_CHECK_INT(rb, 0);
+            YAMD_CHECK_INT(ra, 0);
+            YAMD_CHECK(ay > by + bh * 0.5);
+        }
+    }
+    /* A paragraph followed by more than one blank line: the first and last
+     * blank line sit on different display lines, a click on the last lands at
+     * the document's end, and Enter adds a line the caret visibly moves down
+     * onto. */
+    {
+        double x = 0.0, y1 = 0.0, y2 = 0.0, y3 = 0.0, h = 0.0, h2 = 0.0, h3 = 0.0;
+        size_t hit = 0;
+        yamd_doc_set_text(&app.doc, "abc\n\n\n", 6);
+        app.doc.caret = app.doc.anchor = 5;
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 4, &x, &y1, &h), 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, 5, &x, &y2, &h2), 0);
+        YAMD_CHECK(y2 > y1 + h * 0.5);
+        YAMD_CHECK_INT(yamd_doc_view_hit(&app.shell.view, x, y2 + h2 * 0.5, &hit), 0);
+        YAMD_CHECK_INT((int)hit, 6);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        frame_only(&app, ui);
+        frame_only(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc\n\n\n\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 6);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y3, &h3), 0);
+        YAMD_CHECK(y3 > y2 + h2 * 0.5);
+    }
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
@@ -4585,6 +4921,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-020", "源码视图之外：每段的 run 带着自己的源码范围，且恰好拼出它的文本原子", 3, case_run_ranges },
     { "TC-WYS-020b", "run 的形状：标记不在任何 run 里，代码块与引用也是", 5, case_run_shape },
     { "TC-WYS-021", "光标位置：左边缘、每个字符一个前进量、标记吸附、折行与代码块", 5, case_caret_geometry },
+    { "TC-WYS-021b", "光标几何性质：全偏移 y 不倒退；回车/退格/标题/输入后光标位置必变", 5, case_caret_properties },
     { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
     { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
     { "TC-WYS-037", "光标闪烁：静止 0.53 秒亮灭交替并调度下一次唤醒，活动重置为可见，渲染视图与源码视图同步闪烁", 4, case_caret_blink },
@@ -4601,6 +4938,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-034", "删除线与链接命令：~~ 包裹取消，Ctrl+K 建 [text]() 光标在地址处，已有链接选地址，单元格内也成立", 5, case_strike_link },
     { "TC-WYS-035", "跨格选区批量格式化：选中多格时逐格包裹/取消、混合态统一加样式、选区与撤销保持", 5, case_table_cross_cell_styles },
     { "TC-WYS-006", "回车规则表：段落/标题/列表/任务/子列表/引用/代码/数学/表格与 Shift+Enter 硬换行", 5, case_enter_rules },
+    { "TC-WYS-006c", "边界文档：0 块/仅空行/文末多空行上的标题、行内、链接与回车命令及撤销", 5, case_edge_documents },
     { "TC-WYS-007", "退格规则表：段落与标题行首合并、列表与引用去标记、空样式成对删除、单元格边界", 5, case_backspace_rules },
     { "TC-WYS-007b", "Delete 对称规则：行尾合并、标题被并入失样式、列表/引用/表格方向相反", 5, case_delete_rules },
     { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules },

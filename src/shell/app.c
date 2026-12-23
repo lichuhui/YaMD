@@ -2,6 +2,7 @@
 #include "core/edit_rules.h"
 #include "core/format.h"
 #include "core/grapheme.h"
+#include "core/md.h"
 #include "core/table.h"
 #include "core/utf8.h"
 #include "core/version.h"
@@ -24,12 +25,15 @@
 #include "service/keymap.h"
 #include "service/process.h"
 #include "service/session.h"
+#include "service/spell.h"
 #include "service/task.h"
 #include "service/theme.h"
 #include "service/workspace.h"
 #include "support/clock.h"
 #include "support/log.h"
+#include "support/path.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -183,6 +187,9 @@ void yamd_app_init(yamd_app *app) {
     app_refresh_dirs(app);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    app->spell = yamd_spell_new();
+    if (app->spell) yamd_spell_load(app->spell, "", NULL, NULL, 0);
+    yamd_doc_view_set_spell_checker(&app->shell.view, app->spell, 0);
 }
 
 void yamd_app_free(yamd_app *app) {
@@ -239,9 +246,13 @@ void yamd_app_free(yamd_app *app) {
     /* The shell's view holds a picture in the window's context: free it while
      * the context is still alive. */
     yamd_shell_free(&app->shell);
+    yamd_spell_free(app->spell);
+    app->spell = NULL;
     yamd_font_chain_free(app->view_fonts);
+    yamd_face_free(app->view_emoji_face);
     yamd_face_free(app->view_face);
     app->view_fonts = NULL;
+    app->view_emoji_face = NULL;
     app->view_face = NULL;
     yamd_workspace_free(&app->workspace);
     for (i = 0; i < app->tab_count && i < YAMD_APP_MAX_TABS; i++)
@@ -270,6 +281,18 @@ static const char *const k_view_font_candidates[] = {
     NULL
 };
 
+/* Emoji code points are supplementary-plane glyphs Microsoft YaHei does not
+ * cover. Segoe UI Symbol carries monochrome outlines for the emoji set (unlike
+ * Segoe UI Emoji's COLR v1 base glyphs), so the document font chain can fall
+ * back to it and rasterize them like any other glyph. */
+#if defined(_WIN32)
+static const char *const k_view_emoji_font_candidates[] = {
+    "C:/Windows/Fonts/seguisym.ttf",
+    "C:/Windows/Fonts/seguiemj.ttf",
+    NULL
+};
+#endif
+
 const char *yamd_app_load_fonts(yamd_app *app) {
     int i;
     if (!app) return NULL;
@@ -287,6 +310,23 @@ const char *yamd_app_load_fonts(yamd_app *app) {
             continue;
         }
         app->view_face = face;
+#if defined(_WIN32)
+        {
+            int ei;
+            for (ei = 0; k_view_emoji_font_candidates[ei]; ei++) {
+                yamd_face_status est = YAMD_FACE_OK;
+                yamd_face *ef = NULL;
+                if (yamd_face_load_file(k_view_emoji_font_candidates[ei], &ef, &est) != 0 || !ef)
+                    continue;
+                if (yamd_font_chain_add(app->view_fonts, ef) != 0) {
+                    yamd_face_free(ef);
+                    continue;
+                }
+                app->view_emoji_face = ef;
+                break;
+            }
+        }
+#endif
         yamd_shell_set_fonts(&app->shell, app->view_fonts);
         return k_view_font_candidates[i];
     }
@@ -322,6 +362,36 @@ static void app_apply_display_settings(yamd_app *app) {
     yamd_doc_view_set_code_line_numbers(view, app->settings.code_line_numbers != 0);
     yamd_doc_view_set_code_wrap(view, app->settings.code_wrap != 0);
     yamd_doc_view_set_markdown_strict(view, app->settings.markdown_strict != 0);
+}
+
+/* Reloads the Hunspell dictionary chosen in Preferences and tells the reading
+ * view whether to underline. The checker object stays at the same address so
+ * the view's borrowed pointer never dangles across a reload. */
+static void app_spell_sync(yamd_app *app, int report_error) {
+    char err[256], learned[1200], dir[1024];
+    int ok = 0;
+
+    if (!app) return;
+    if (!app->spell) app->spell = yamd_spell_new();
+    err[0] = '\0';
+    learned[0] = '\0';
+    if (app->spell && app->settings.spell_dictionary[0]) {
+        if (app->settings_path[0] &&
+            yamd_image_path_dirname(app->settings_path, dir, sizeof dir) && dir[0])
+            snprintf(learned, sizeof learned, "%s/spell-learned.txt", dir);
+        ok = yamd_spell_load(app->spell, app->settings.spell_dictionary,
+                             learned[0] ? learned : NULL, err, sizeof err);
+        if (!ok) yamd_log_write(YAMD_LOG_WARN, "spell: %s", err);
+    }
+    app->spell_loaded = ok;
+    if (!ok && report_error) {
+        if (err[0]) snprintf(app->message, sizeof app->message, "%s", err);
+        else if (app->settings.spell_check)
+            snprintf(app->message, sizeof app->message, "%s",
+                     YAMD_T("Choose a spelling dictionary in Preferences"));
+    }
+    yamd_doc_view_set_spell_checker(&app->shell.view, app->spell,
+                                    (app->settings.spell_check && ok) ? 1 : 0);
 }
 
 /* The default line ending for a document with no bytes from disk yet (Editor
@@ -394,6 +464,39 @@ static int app_try_recover(yamd_app *app, const char *path) {
     yamd_recovery_snapshot_free(&snap);
     yamd_app_title(app);
     return 1;
+}
+
+/* Appends a recovered untitled draft as a new tab when a session restored
+ * named tabs but an unsaved untitled tab's snapshot is also waiting. */
+static int app_append_untitled_recovery(yamd_app *app) {
+    yamd_recovery_snapshot snap;
+    yamd_app_tab *t;
+    int idx;
+
+    if (!app || !app->recovery_dir[0]) return 0;
+    if (app->tab_count < 0 || app->tab_count >= YAMD_APP_MAX_TABS) return 0;
+    if (!yamd_recovery_find_untitled(app->recovery_dir, &snap)) return 0;
+    idx = app->tab_count;
+    t = &app->tabs[idx];
+    memset(t, 0, sizeof *t);
+    yamd_doc_init(&t->doc);
+    if (!app_snapshot_apply(&t->doc, &snap)) {
+        yamd_doc_free(&t->doc);
+        memset(t, 0, sizeof *t);
+        yamd_recovery_snapshot_free(&snap);
+        return 0;
+    }
+    yamd_recovery_snapshot_free(&snap);
+    t->id = ++app->next_tab_id;
+    t->recovered = 1;
+    t->snapshot_active = 1;
+    t->snapshot_armed = 1;
+    t->snapshot_next_at = yamd_clock_now() + 10.0;
+    t->autosave_armed = 0;
+    t->autosave_next_at = 0.0;
+    t->recovery_key[0] = '\0';
+    app->tab_count = idx + 1;
+    return yamd_app_select_tab(app, idx);
 }
 
 /* Applies the active tab's stored scroll offset to the view that is about to
@@ -1274,6 +1377,7 @@ static int app_restore_session(yamd_app *app, const yamd_session *sess) {
     app->active_tab = active_out;
     app_slot_to_active(app);
     app_apply_tab_scroll(app);
+    (void)app_append_untitled_recovery(app);
     if (app->recovered) {
         const char *base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled");
         snprintf(app->message, sizeof app->message, YAMD_T("Recovered unsaved changes for %.200s"), base);
@@ -1315,6 +1419,7 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     }
     app_apply_image_settings(app);
     app_apply_display_settings(app);
+    app_spell_sync(app, 0);
     app_refresh_dirs(app);
     app->started = 1;
     if (mode == YAMD_START_WINDOW) {
@@ -1666,6 +1771,7 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_settings next;
     char folder[1024], cmd[1024], ext_cmd[1024], code_lang[64], light_theme[64], dark_theme[64];
     char export_dir[1024], ui_lang[YAMD_UI_LANGUAGE_MAX];
+    char spell_dict[1024];
     yamd_export_menu cleaned_menu;
     const char *f, *c, *p;
     size_t start, len, n;
@@ -1838,6 +1944,39 @@ static int app_preferences_apply(yamd_app *app) {
         return 0;
     }
 
+    /* Spelling page: an enabled checker needs a readable Hunspell .dic. */
+    {
+        const char *sd = sh->preferences_spell_dictionary;
+        size_t ss = 0, slen;
+        while (sd[ss] == ' ' || sd[ss] == '\t') ss++;
+        for (p = sd; *p; p++) {
+            if (*p == '\r' || *p == '\n') {
+                snprintf(app->message, sizeof app->message, "%s",
+                         YAMD_T("Invalid spelling dictionary path"));
+                return 0;
+            }
+        }
+        slen = strlen(sd);
+        while (slen > ss && (sd[slen - 1] == ' ' || sd[slen - 1] == '\t')) slen--;
+        if (slen - ss + 1 > sizeof spell_dict) {
+            snprintf(app->message, sizeof app->message, "%s",
+                     YAMD_T("The spelling dictionary path is too long"));
+            return 0;
+        }
+        memcpy(spell_dict, sd + ss, slen - ss);
+        spell_dict[slen - ss] = '\0';
+        if (sh->preferences_spell_check && !spell_dict[0]) {
+            snprintf(app->message, sizeof app->message, "%s",
+                     YAMD_T("Choose a spelling dictionary in Preferences"));
+            return 0;
+        }
+        if (sh->preferences_spell_check && spell_dict[0] && !yamd_path_exists(spell_dict)) {
+            snprintf(app->message, sizeof app->message, "%s",
+                     YAMD_T("Dictionary not found"));
+            return 0;
+        }
+    }
+
     next = app->settings;
     next.remote_images = sh->preferences_remote_images ? 1 : 0;
     next.image_insert_rule = rule;
@@ -1868,6 +2007,8 @@ static int app_preferences_apply(yamd_app *app) {
     next.markdown_strict = sh->preferences_markdown_strict ? 1 : 0;
     next.code_line_numbers = sh->preferences_code_line_numbers ? 1 : 0;
     next.code_wrap = sh->preferences_code_wrap ? 1 : 0;
+    next.spell_check = sh->preferences_spell_check ? 1 : 0;
+    snprintf(next.spell_dictionary, sizeof next.spell_dictionary, "%s", spell_dict);
     snprintf(next.code_default_language, sizeof next.code_default_language, "%s", code_lang);
     snprintf(next.export_dir, sizeof next.export_dir, "%s", export_dir);
     if (strcmp(ext_cmd, next.export_command) != 0) next.export_command_confirmed = 0;
@@ -1896,6 +2037,8 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_shell_set_export_menu(sh, &app->settings.export_menu);
     yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
     app_apply_display_settings(app);
+    app_spell_sync(app, 1);
+    if (app->settings.spell_check && !app->spell_loaded) return 0;
     if (autosave_changed) {
         /* A new interval takes effect now rather than after the old timer. */
         app->autosave_armed = 0;
@@ -3870,6 +4013,25 @@ void yamd_app_set_external_runner(yamd_app *app, yamd_external_run_fn fn, void *
     app->external_run_user = fn ? user : NULL;
 }
 
+/* Untitled documents have no folder of their own. Copying a picture into
+ * the process working directory's `assets` can fail (and would move the
+ * reference whenever the app is launched from a different folder), so anchor
+ * the copy beside the app's config file and use an absolute Markdown path. */
+static void app_image_untitled_settings(yamd_app *app, yamd_settings *eff) {
+    char dir[1024], folder[1024];
+    if (!app || !eff || (app->doc.path && app->doc.path[0])) return;
+    if (eff->image_insert_rule != YAMD_IMAGE_COPY) return;
+    if (eff->image_folder[0] && yamd_image_path_is_absolute(eff->image_folder)) return;
+    if (!app->settings_path[0] ||
+        !yamd_image_path_dirname(app->settings_path, dir, sizeof dir) || !dir[0] ||
+        strcmp(dir, ".") == 0)
+        return;
+    snprintf(folder, sizeof folder, "%s/%s", dir,
+             eff->image_folder[0] ? eff->image_folder : "assets");
+    if (yamd_image_path_is_absolute(folder))
+        snprintf(eff->image_folder, sizeof eff->image_folder, "%s", folder);
+}
+
 int yamd_app_insert_image_file(yamd_app *app, const char *path) {
     yamd_image_prepared prep;
     yamd_settings eff;
@@ -3881,6 +4043,7 @@ int yamd_app_insert_image_file(yamd_app *app, const char *path) {
     }
     app_image_base_dir(&app->doc, base, sizeof base);
     app_image_settings_for_doc(app, &eff);
+    app_image_untitled_settings(app, &eff);
     err[0] = '\0';
     if (!yamd_image_prepare_with_base(app->doc.path, base, path, NULL, 0, NULL, &eff,
                                       &prep, err, sizeof err)) {
@@ -3903,6 +4066,7 @@ int yamd_app_insert_image_bytes(yamd_app *app, const unsigned char *data, size_t
     }
     app_image_base_dir(&app->doc, base, sizeof base);
     app_image_settings_for_doc(app, &eff);
+    app_image_untitled_settings(app, &eff);
     err[0] = '\0';
     if (!yamd_image_prepare_with_base(app->doc.path, base, NULL, data, len, name_hint,
                                       &eff, &prep, err, sizeof err)) {
@@ -4633,6 +4797,230 @@ static void app_apply_jump(yamd_app *app, size_t offset) {
     }
 }
 
+/* ---- Ctrl+Click links (FR-MD-007) -------------------------------------- */
+
+static void app_apply_jump(yamd_app *app, size_t offset);
+
+static int app_ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return a == b;
+    while (*a && *b) {
+        int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+        if (ca != cb) return 0;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+/* True for an address with a URI scheme (http:, https:, mailto:, ...), but not
+ * for a Windows drive path (`C:\...`). */
+static int app_link_is_external(const char *url) {
+    const char *p;
+    if (!url || !isalpha((unsigned char)url[0])) return 0;
+    if (url[1] == ':' && (url[2] == '\\' || url[2] == '/' || url[2] == '\0')) return 0;
+    for (p = url + 1; *p; p++) {
+        if (*p == ':') return 1;
+        if (!(isalnum((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.')) return 0;
+    }
+    return 0;
+}
+
+static void app_link_percent_decode(const char *in, char *out, size_t cap) {
+    size_t n = 0;
+    if (!out || cap == 0) return;
+    if (!in) {
+        out[0] = '\0';
+        return;
+    }
+    while (*in && n + 1 < cap) {
+        if (in[0] == '%' && isxdigit((unsigned char)in[1]) && isxdigit((unsigned char)in[2])) {
+            int hi = isdigit((unsigned char)in[1]) ? in[1] - '0'
+                                                   : (tolower((unsigned char)in[1]) - 'a' + 10);
+            int lo = isdigit((unsigned char)in[2]) ? in[2] - '0'
+                                                   : (tolower((unsigned char)in[2]) - 'a' + 10);
+            out[n++] = (char)((hi << 4) | lo);
+            in += 3;
+        } else {
+            out[n++] = *in++;
+        }
+    }
+    out[n] = '\0';
+}
+
+static void app_link_heading_text(const yamd_md_node *node, char *out, size_t cap, size_t *len) {
+    const yamd_md_node *child;
+    if (!node || !out || !len || *len + 1 >= cap) return;
+    if (node->type == YAMD_MD_TEXT || node->type == YAMD_MD_CODE) {
+        size_t take = node->literal ? node->literal_len : 0;
+        if (take > cap - 1 - *len) take = cap - 1 - *len;
+        if (take && node->literal) {
+            memcpy(out + *len, node->literal, take);
+            *len += take;
+            out[*len] = '\0';
+        }
+        return;
+    }
+    if (node->type == YAMD_MD_IMAGE) return;
+    for (child = node->first_child; child; child = child->next)
+        app_link_heading_text(child, out, cap, len);
+}
+
+static void app_link_slug(const char *text, char *out, size_t cap) {
+    size_t n = 0;
+    const unsigned char *p = (const unsigned char *)text;
+    int dash = 0;
+    if (!out || cap == 0) return;
+    while (*p && n + 1 < cap) {
+        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+            dash = n > 0;
+            p++;
+            continue;
+        }
+        if (isalnum(*p) || *p == '_' || *p == '-' || *p >= 0x80) {
+            if (dash && n + 1 < cap) {
+                out[n++] = '-';
+                dash = 0;
+            }
+            out[n++] = (char)(*p >= 'A' && *p <= 'Z' ? *p + 32 : *p);
+        } else {
+            dash = n > 0;
+        }
+        p++;
+    }
+    out[n] = '\0';
+}
+
+/* Finds a heading in the active document by visible text (case-insensitive)
+ * or by its GitHub-style slug (#my-heading). The offset points at the heading
+ * line so the jump puts it at the top of the view. */
+static int app_find_heading_offset(const yamd_app *app, const char *fragment, size_t *out) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    const char *text;
+    char decoded[512], slug[512];
+    int i, count, found = 0;
+
+    if (!app || !fragment || !out) return 0;
+    if (fragment[0] == '#') fragment++;
+    app_link_percent_decode(fragment, decoded, sizeof decoded);
+    if (!decoded[0]) return 0;
+    text = yamd_doc_text(&app->doc);
+    if (!text) return 0;
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 0;
+    md = yamd_md_parse(text, app->doc.len, &options);
+    if (!md) return 0;
+    count = yamd_md_block_count(md);
+    for (i = 0; i < count && !found; i++) {
+        size_t bs = 0, be = 0, len = 0;
+        char head[512];
+        const yamd_md_node *block = yamd_md_block_at(md, i, &bs, &be);
+        if (!block || block->type != YAMD_MD_HEADING) continue;
+        (void)yamd_md_ensure_inlines(md, (yamd_md_node *)block);
+        head[0] = '\0';
+        app_link_heading_text(block, head, sizeof head, &len);
+        while (len > 0 && (head[len - 1] == ' ' || head[len - 1] == '\t')) head[--len] = '\0';
+        app_link_slug(head, slug, sizeof slug);
+        if (app_ascii_ieq(head, decoded) || app_ascii_ieq(slug, decoded)) {
+            *out = bs;
+            found = 1;
+        }
+    }
+    yamd_md_free(md);
+    return found;
+}
+
+/* Resolves and opens a Ctrl+Click target. External addresses and missing local
+ * files ask first (through the shell's link dialog); anchors jump within the
+ * active document; an existing local file opens in a tab (and jumps to its
+ * fragment when there is one). */
+static void app_handle_link_click(yamd_app *app, const char *raw) {
+    char target[2048], pathpart[2048], decoded[2048], resolved[2048], dir[1024], slug[512];
+    const char *hash, *frag;
+    size_t jump = 0;
+    int is_external;
+
+    if (!app || !raw || !raw[0]) {
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("Empty link target"));
+        return;
+    }
+    snprintf(target, sizeof target, "%s", raw);
+    is_external = app_link_is_external(target);
+    if (is_external) {
+        snprintf(app->shell.link_confirm_url, sizeof app->shell.link_confirm_url, "%s", target);
+        app->shell.link_confirm_kind = 1;
+        app->shell.link_confirm_open = true;
+        return;
+    }
+    hash = strchr(target, '#');
+    snprintf(slug, sizeof slug, "%s", hash ? hash : "");
+    if (!hash || hash == target) {
+        if (hash && hash[1]) {
+            if (app_find_heading_offset(app, slug, &jump)) {
+                app->shell.render = 1;
+                app_apply_jump(app, jump);
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Jumped to heading"));
+            } else {
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Heading not found"));
+            }
+        } else {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Empty link target"));
+        }
+        return;
+    }
+    {
+        size_t n = (size_t)(hash - target);
+        char *q;
+        if (n >= sizeof pathpart) n = sizeof pathpart - 1;
+        memcpy(pathpart, target, n);
+        pathpart[n] = '\0';
+        q = strchr(pathpart, '?');
+        if (q) *q = '\0';
+        app_link_percent_decode(pathpart, decoded, sizeof decoded);
+        if (strncmp(decoded, "file://", 7) == 0) {
+            memmove(decoded, decoded + 7, strlen(decoded + 7) + 1);
+            if (decoded[0] == '/' && isalpha((unsigned char)decoded[1]) && decoded[2] == ':')
+                memmove(decoded, decoded + 1, strlen(decoded + 1) + 1);
+        }
+        if (!decoded[0]) {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Empty link target"));
+            return;
+        }
+        if ((isalpha((unsigned char)decoded[0]) && decoded[1] == ':') ||
+            decoded[0] == '/' || decoded[0] == '\\') {
+            snprintf(resolved, sizeof resolved, "%s", decoded);
+        } else if (app->doc.path && yamd_image_path_dirname(app->doc.path, dir, sizeof dir)) {
+            if (snprintf(resolved, sizeof resolved, "%s/%s", dir, decoded) >=
+                (int)sizeof resolved) {
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Link path is too long"));
+                return;
+            }
+        } else {
+            snprintf(resolved, sizeof resolved, "%s", decoded);
+        }
+        if (!yamd_path_exists(resolved)) {
+            snprintf(app->shell.link_confirm_path, sizeof app->shell.link_confirm_path, "%s",
+                     resolved);
+            app->shell.link_confirm_kind = 2;
+            app->shell.link_confirm_open = true;
+            return;
+        }
+        if (yamd_path_is_dir(resolved)) {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("Link target is a folder"));
+            return;
+        }
+        if (!yamd_app_open(app, resolved)) return;
+        frag = hash + 1;
+        if (frag[0]) {
+            if (app_find_heading_offset(app, frag, &jump)) app_apply_jump(app, jump);
+            else snprintf(app->message, sizeof app->message, "%s", YAMD_T("Heading not found"));
+        } else {
+            snprintf(app->message, sizeof app->message, YAMD_T("Opened %s"),
+                     yamd_file_base_name(resolved));
+        }
+    }
+}
+
 /* Drag-reorder of an outline heading (docs/03 §3.4.1, FR-FILE-023): cuts the
  * source range [start, end) and inserts it at `at` as one edit, so undo brings
  * the old order back in a single step. The caret lands on the moved heading. */
@@ -4925,6 +5313,88 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             }
             if (has_offset && app->doc.path && app_same_path(app->doc.path, path))
                 app_apply_jump(app, offset);
+        }
+    }
+    if (app->shell.link_click_pending) {
+        char target[2048];
+        snprintf(target, sizeof target, "%s", app->shell.link_click_target);
+        app->shell.link_click_pending = 0;
+        app->shell.link_click_target[0] = '\0';
+        app_handle_link_click(app, target);
+    }
+    if (app->shell.link_open_pending) {
+        char target[2048];
+        snprintf(target, sizeof target, "%s", app->shell.link_open_target);
+        app->shell.link_open_pending = 0;
+        app->shell.link_open_target[0] = '\0';
+        if (target[0]) {
+            if (yamd_ui_open_url(app->ui, target) == 0) {
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Opened link"));
+                yamd_log_write(YAMD_LOG_INFO, "link: %s", target);
+            } else {
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("Could not open link"));
+            }
+        }
+    }
+    if (app->shell.link_create_pending) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s", app->shell.link_create_path);
+        app->shell.link_create_pending = 0;
+        app->shell.link_create_path[0] = '\0';
+        if (path[0] && yamd_app_open(app, path))
+            snprintf(app->message, sizeof app->message, YAMD_T("Created %s"),
+                     yamd_file_base_name(path));
+    }
+    if (app->shell.spell_replace_pending) {
+        char word[128], with[128];
+        size_t ss = app->shell.spell_replace_start, se = app->shell.spell_replace_end;
+        const char *text;
+        int ok = 0;
+        snprintf(word, sizeof word, "%s", app->shell.spell_replace_word);
+        snprintf(with, sizeof with, "%s", app->shell.spell_replace_with);
+        app->shell.spell_replace_pending = 0;
+        if (yamd_doc_readonly(&app->doc)) {
+            snprintf(app->message, sizeof app->message,
+                     "%s", YAMD_T("Read-only mode: this command is unavailable"));
+        } else if (word[0] && with[0] && ss <= se && se <= app->doc.len &&
+                   (text = yamd_doc_text(&app->doc)) != NULL &&
+                   se - ss == strlen(word) && memcmp(text + ss, word, se - ss) == 0) {
+            yamd_doc_begin_transaction(&app->doc);
+            ok = yamd_doc_replace(&app->doc, ss, se, with, strlen(with));
+            yamd_doc_end_transaction(&app->doc);
+            if (ok) {
+                yamd_app_title(app);
+                app_apply_jump(app, ss + strlen(with));
+                snprintf(app->message, sizeof app->message,
+                         YAMD_T("Replaced \"%s\" with \"%s\""), word, with);
+            } else {
+                snprintf(app->message, sizeof app->message, "%s",
+                         YAMD_T("Could not replace the word"));
+            }
+        } else {
+            snprintf(app->message, sizeof app->message, "%s",
+                     YAMD_T("The text changed; spelling suggestion was not applied"));
+        }
+    }
+    if (app->shell.spell_learn_pending) {
+        char word[128], learned[1200], dir[1024];
+        size_t wl;
+        snprintf(word, sizeof word, "%s", app->shell.spell_learn_word);
+        app->shell.spell_learn_pending = 0;
+        app->shell.spell_learn_word[0] = '\0';
+        wl = strlen(word);
+        learned[0] = '\0';
+        if (app->spell && wl > 0) {
+            if (app->settings_path[0] &&
+                yamd_image_path_dirname(app->settings_path, dir, sizeof dir) && dir[0])
+                snprintf(learned, sizeof learned, "%s/spell-learned.txt", dir);
+            if (yamd_spell_learn(app->spell, word, wl)) {
+                yamd_doc_view_refresh_spell(&app->shell.view);
+                snprintf(app->message, sizeof app->message, YAMD_T("Learned \"%s\""), word);
+            } else {
+                snprintf(app->message, sizeof app->message, "%s",
+                         YAMD_T("Could not learn the word"));
+            }
         }
     }
     if (app->shell.save_as_pending) {
@@ -5639,7 +6109,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.link_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
@@ -5652,7 +6122,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.link_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
@@ -5676,7 +6146,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.link_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
@@ -5802,7 +6272,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open || app->shell.external_confirm_open || app->shell.image_picker_open ||
+            app->shell.upload_confirm_open || app->shell.link_confirm_open || app->shell.external_confirm_open || app->shell.image_picker_open ||
             app->shell.image_ops_open || app->shell.image_ops_folder_picker_open ||
             app->shell.upload_settings_open || app->shell.upload_result_open ||
             app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
@@ -5837,6 +6307,10 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.preferences_markdown_strict = app->settings.markdown_strict != 0;
         app->shell.preferences_code_line_numbers = app->settings.code_line_numbers != 0;
         app->shell.preferences_code_wrap = app->settings.code_wrap != 0;
+        app->shell.preferences_spell_check = app->settings.spell_check != 0;
+        snprintf(app->shell.preferences_spell_dictionary,
+                 sizeof app->shell.preferences_spell_dictionary, "%s",
+                 app->settings.spell_dictionary);
         snprintf(app->shell.preferences_code_default_language,
                  sizeof app->shell.preferences_code_default_language, "%s",
                  app->settings.code_default_language);
@@ -5904,7 +6378,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
-            app->shell.upload_confirm_open || app->shell.external_confirm_open ||
+            app->shell.upload_confirm_open || app->shell.link_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||
             app->shell.image_ops_folder_picker_open || app->shell.upload_settings_open ||
             app->shell.upload_result_open || app->shell.update_open ||

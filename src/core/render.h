@@ -37,6 +37,13 @@ extern "C" {
 struct yamd_font_chain;
 struct yamd_glyph_cache;
 
+/* A misspelled source range (spell checking): every run whose source span
+ * overlaps one gets a wavy underline under the overlapping glyphs. */
+typedef struct yamd_spell_span {
+    size_t start;
+    size_t end;
+} yamd_spell_span;
+
 typedef struct yamd_render_options {
     /* Points to pixels. 1.0 keeps a 16-point em at 16 pixels, which is the
      * setting the glyph fixture draws exact coverage at. */
@@ -71,6 +78,10 @@ typedef struct yamd_render_options {
      * before its ink - behind the text, because the token is opaque. */
     size_t sel_start;
     size_t sel_end;
+    /* Misspelled word spans in source bytes, sorted by start. Borrowed; NULL
+     * when spell checking is off. */
+    const yamd_spell_span *spell_spans;
+    size_t spell_count;
     /* The shell is drawing its own interactive language field and copy button
      * over the code block's header this frame, so the renderer leaves the
      * static label and copy glyph out and the two do not print on each other. */

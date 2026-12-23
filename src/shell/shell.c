@@ -7,6 +7,7 @@
 #include "service/image_svg.h"
 #include "service/search.h"
 #include "service/settings.h"
+#include "service/spell.h"
 #include "service/task.h"
 #include "service/workspace.h"
 #include "core/cmd.h"
@@ -697,7 +698,47 @@ static yamd_shell_command build_context_menu(yamd_shell *shell, yamd_ui *ui,
     yamd_shell_command chosen = YAMD_CMD_NONE;
     int any = 0, last_group = 0;
     size_t i;
+    static char spell_learn_label[192];
     if (!cui_context_menu_begin(ctx, "editor-context")) return YAMD_CMD_NONE;
+    /* Spelling suggestions come first, then Learn word, then the regular
+     * block commands. Suggestions are recomputed each frame from the word
+     * remembered at the right click. */
+    if (shell->spell_menu_hit && shell->spell_menu_word[0] && shell->view.spell) {
+        yamd_spell_suggestions sug;
+        int clicked_sug = -1, clicked_learn = 0, k;
+        yamd_spell_suggest(shell->view.spell, shell->spell_menu_word,
+                           strlen(shell->spell_menu_word), &sug);
+        for (k = 0; k < sug.count; k++) {
+            cui_menu_item_opts opts;
+            memset(&opts, 0, sizeof opts);
+            if (cui_menu_item_ex(ctx, sug.words[k], &opts)) clicked_sug = k;
+        }
+        if (sug.count > 0) cui_menu_separator(ctx);
+        snprintf(spell_learn_label, sizeof spell_learn_label, "%s \"%s\"",
+                 YAMD_T("Learn word"), shell->spell_menu_word);
+        {
+            cui_menu_item_opts opts;
+            memset(&opts, 0, sizeof opts);
+            if (cui_menu_item_ex(ctx, spell_learn_label, &opts)) clicked_learn = 1;
+        }
+        cui_menu_separator(ctx);
+        any = 0;
+        if (clicked_sug >= 0) {
+            shell->spell_replace_start = shell->spell_menu_start;
+            shell->spell_replace_end = shell->spell_menu_end;
+            snprintf(shell->spell_replace_word, sizeof shell->spell_replace_word, "%s",
+                     shell->spell_menu_word);
+            snprintf(shell->spell_replace_with, sizeof shell->spell_replace_with, "%s",
+                     sug.words[clicked_sug]);
+            shell->spell_replace_pending = 1;
+            shell->spell_menu_hit = 0;
+        } else if (clicked_learn) {
+            snprintf(shell->spell_learn_word, sizeof shell->spell_learn_word, "%s",
+                     shell->spell_menu_word);
+            shell->spell_learn_pending = 1;
+            shell->spell_menu_hit = 0;
+        }
+    }
     for (i = 0; i < yamd_cmd_table_count; i++) {
         const yamd_cmd_entry *entry = &yamd_cmd_table[i];
         if (!yamd_cmd_in_context(entry, shell->context_kind)) continue;
@@ -2601,6 +2642,60 @@ static void build_upload_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* Ctrl+Click confirmation (FR-MD-007): external URLs and linked files that do
+ * not exist yet wait here. The request is handed to the app only after the
+ * user accepts; Cancel/Esc leaves the document and browser untouched. */
+static void build_link_confirm_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+    int create;
+
+    if (!shell->link_confirm_open) return;
+    create = shell->link_confirm_kind == 2;
+    memset(&opts, 0, sizeof opts);
+    opts.width = 640;
+    opts.no_close_button = true;
+    if (!cui_dialog_begin(ctx,
+                          create ? YAMD_T("Create linked file?") : YAMD_T("Open external link?"),
+                          &shell->link_confirm_open, &opts))
+        return;
+    if (!shell->link_confirm_open) {
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) {
+        shell->link_confirm_open = false;
+        cui_dialog_end(ctx);
+        return;
+    }
+    if (create) {
+        cui_text_ex(ctx, YAMD_T("The linked file does not exist. Create it?"), NULL);
+        if (shell->link_confirm_path[0]) cui_muted(ctx, shell->link_confirm_path);
+    } else {
+        cui_text_ex(ctx, YAMD_T("Open this address in your browser?"), NULL);
+        if (shell->link_confirm_url[0]) cui_muted(ctx, shell->link_confirm_url);
+    }
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    if (cui_button_ex(ctx, YAMD_T("Cancel"), &cb)) shell->link_confirm_open = false;
+    cb.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, create ? YAMD_T("Create") : YAMD_T("Open"), &cb)) {
+        if (create) {
+            snprintf(shell->link_create_path, sizeof shell->link_create_path, "%s",
+                     shell->link_confirm_path);
+            shell->link_create_pending = 1;
+        } else {
+            snprintf(shell->link_open_target, sizeof shell->link_open_target, "%s",
+                     shell->link_confirm_url);
+            shell->link_open_pending = 1;
+        }
+        shell->link_confirm_open = false;
+    }
+    cui_dialog_footer_end(ctx);
+    cui_dialog_end(ctx);
+}
+
 /* External command confirmation (FR-IO-007, NFR-SEC-003): shows the complete
  * formatted command line before the first run of a configured external
  * command. Run accepts, Cancel closes; the app drains external_confirm_result
@@ -3499,10 +3594,36 @@ static void pref_page_export(yamd_shell *shell, cui_ctx *ctx) {
 }
 
 static void pref_page_spelling(yamd_shell *shell, cui_ctx *ctx) {
-    (void)shell;
+    cui_input_opts io;
+    cui_button_opts bo;
+    (void)cui_switch_ex(ctx, YAMD_T("Enable spell checking"), &shell->preferences_spell_check,
+                        NULL);
     cui_muted(ctx,
-              YAMD_T("Spell checking is not available yet. Dictionaries and language choices will "
-              "appear here when spell checking lands."));
+              YAMD_T("Underlines misspelled English words in prose. Code, formulas, HTML, "
+                     "URLs and Chinese or Japanese text are not checked."));
+    memset(&io, 0, sizeof io);
+    io.label = YAMD_T("Hunspell dictionary (.dic)");
+    io.placeholder = "en_US.dic";
+    io.hint = YAMD_T("The matching .aff file with the same base name is loaded beside it. "
+                     "Dictionaries are not bundled; point this at any Hunspell-format dictionary.");
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_FILL;
+    (void)cui_input_ex(ctx, "spell-dictionary", shell->preferences_spell_dictionary,
+                       sizeof shell->preferences_spell_dictionary, &io);
+    memset(&bo, 0, sizeof bo);
+    bo.size = CUI_SIZE_SM;
+    if (cui_button_ex(ctx, YAMD_T("Choose dictionary..."), &bo)) {
+        shell->spell_picker_start[0] = '\0';
+        if (shell->preferences_spell_dictionary[0])
+            (void)yamd_image_path_dirname(shell->preferences_spell_dictionary,
+                                          shell->spell_picker_start,
+                                          sizeof shell->spell_picker_start);
+        shell->spell_picker_open = true;
+    }
+    if (shell->preferences_spell_dictionary[0])
+        cui_muted(ctx, shell->preferences_spell_dictionary);
+    else
+        cui_muted(ctx, YAMD_T("No dictionary selected yet."));
 }
 
 /* Shortcuts page (FR-CMD-002, docs/03 §3.8.4): every command in the table
@@ -3790,9 +3911,36 @@ static void about_fact(cui_ctx *ctx, const char *label, const char *value) {
     cui_box_end(ctx);
 }
 
+/* One label/link row of the About dialog's facts. The value is a link-styled
+ * button: clicking it (or activating it from the keyboard) opens the address
+ * in the desktop's default handler. */
+static void about_fact_link(yamd_ui *ui, cui_ctx *ctx, const char *label, const char *url) {
+    cui_box row;
+    cui_text_opts lo;
+    cui_button_opts bo;
+
+    memset(&row, 0, sizeof row);
+    row.dir = CUI_ROW;
+    row.gap = 12;
+    row.width = CUI_FILL;
+    row.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &row);
+    memset(&lo, 0, sizeof lo);
+    lo.color = CUI_COLOR_TEXT_SECONDARY;
+    lo.width = CUI_PX(96);
+    cui_text_ex(ctx, label, &lo);
+    memset(&bo, 0, sizeof bo);
+    bo.variant = CUI_BUTTON_LINK;
+    bo.height = CUI_PX(20);
+    bo.tooltip = YAMD_T("Open the YaMD repository in your browser");
+    if (cui_button_ex(ctx, url, &bo)) yamd_ui_open_url(ui, url);
+    cui_box_end(ctx);
+}
+
 /* Help > About YaMD: the app's logo, name and purpose, then the versions it
- * is built from. The logo (images/logo.svg) is self-coloured, so the same
- * artwork is used on the light and dark dialog themes. */
+ * is built from and the address of its source repository. The logo
+ * (images/logo.svg) is self-coloured, so the same artwork is used on the
+ * light and dark dialog themes. */
 static void build_about_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -3843,6 +3991,7 @@ static void build_about_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_separator(ctx);
     about_fact(ctx, YAMD_T("Version"), YAMD_VERSION_STRING);
     about_fact(ctx, YAMD_T("CUI"), YAMD_CUI_VERSION_STRING);
+    about_fact_link(ui, ctx, YAMD_T("GitHub"), YAMD_REPO_URL);
 
     cui_dialog_footer_begin(ctx);
     memset(&cb, 0, sizeof cb);
@@ -4131,6 +4280,7 @@ static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
            shell->upload_confirm_open || shell->external_confirm_open ||
+           shell->link_confirm_open ||
            shell->image_ops_open ||
            shell->upload_settings_open || shell->upload_result_open ||
            shell->about_open || shell->update_open ||
@@ -4149,7 +4299,8 @@ int yamd_shell_modal_open(const yamd_shell *shell) {
 static int shell_picker_open(const yamd_shell *shell) {
     return shell->cache_picker_open || shell->open_picker_open ||
            shell->save_as_picker_open || shell->export_picker_open ||
-           shell->image_picker_open || shell->image_ops_folder_picker_open;
+           shell->image_picker_open || shell->image_ops_folder_picker_open ||
+           shell->spell_picker_open;
 }
 
 /* Sizes and gaps of the table hover controls (FR-TBL-003/004): the row head
@@ -5131,6 +5282,22 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 size_t s = 0, e = 0;
                 shell->context_offset = offset;
                 shell->context_kind = shell_context_kind(frame->doc, offset);
+                shell->spell_menu_hit = 0;
+                shell->spell_menu_word[0] = '\0';
+                if (shell->render) {
+                    char sword[128];
+                    size_t ss = 0, se = 0;
+                    if (yamd_doc_view_misspelled_at(
+                            &shell->view, rx, ry + yamd_doc_view_scroll_y(&shell->view), sword,
+                            sizeof sword, &ss, &se) &&
+                        sword[0]) {
+                        snprintf(shell->spell_menu_word, sizeof shell->spell_menu_word, "%s",
+                                 sword);
+                        shell->spell_menu_start = ss;
+                        shell->spell_menu_end = se;
+                        shell->spell_menu_hit = 1;
+                    }
+                }
                 /* Right clicking outside the selection moves the caret there;
                  * inside it the selection stays, so Copy/Cut act on it. */
                 if (!yamd_doc_selection(frame->doc, &s, &e) || offset < s || offset > e) {
@@ -5354,11 +5521,29 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         size_t offset = 0;
         int hit;
         int checkbox_hit = 0;
+        int link_hit = 0;
         /* Canvas-local already: CUI measures the pointer from the rectangle it
          * hit-tested, which is the one this frame's paint will draw over. */
         double x = (double)canvas.mouse.x;
         double y = (double)canvas.mouse.y;
-        if (shell->render && (canvas.clicked || canvas.pressed)) {
+        if (shell->render && canvas.clicked && (cui_key_mods(ctx) & CUI_MOD_CTRL)) {
+            char url[2048];
+            if (yamd_doc_view_link_at(&shell->view, x,
+                                      y + yamd_doc_view_scroll_y(&shell->view), url,
+                                      sizeof url)) {
+                /* Ctrl+Click opens the link instead of placing the caret. The
+                 * app decides whether it is an external address (confirm), an
+                 * anchor, an existing file, or a file to create. */
+                link_hit = 1;
+                snprintf(shell->link_click_target, sizeof shell->link_click_target, "%s", url);
+                shell->link_click_pending = 1;
+                shell->press_active = 0;
+                shell->press_moved = 0;
+                shell->have_click = 0;
+                shell->image_selected = 0;
+            }
+        }
+        if (!link_hit && shell->render && (canvas.clicked || canvas.pressed)) {
             size_t marker = 0;
             if (yamd_doc_view_checkbox_at(&shell->view, x,
                                           y + yamd_doc_view_scroll_y(&shell->view), &marker)) {
@@ -5372,7 +5557,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 }
             }
         }
-        if (checkbox_hit) {
+        if (link_hit || checkbox_hit) {
             shell->have_click = 0;
             hit = -1;
             offset = 0;
@@ -5382,7 +5567,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         } else {
             hit = yamd_editor_hit(&shell->editor, ctx, frame->doc, (float)x, (float)y, &offset);
         }
-        if (!checkbox_hit && hit == 0 && canvas.clicked) {
+        if (!link_hit && !checkbox_hit && hit == 0 && canvas.clicked) {
             /* A completed click arrives on the release. CUI may report the press
              * in the same frame (down and up between frames) or a frame earlier;
              * `press_active` says which, and a click whose press was seen has
@@ -5418,7 +5603,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 shell->last_click_x = (float)x;
                 shell->last_click_y = (float)y;
             }
-        } else if (!checkbox_hit && hit == 0 && canvas.pressed) {
+        } else if (!link_hit && !checkbox_hit && hit == 0 && canvas.pressed) {
             if (!shell->press_active) {
                 shell->click_anchor = offset;
                 shell->click_offset = offset;
@@ -5435,7 +5620,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 shell->click_pending = 1;
                 shell->click_set_anchor = 0;
             }
-        } else if (!checkbox_hit && shell->press_active) {
+        } else if (!link_hit && !checkbox_hit && shell->press_active) {
             /* Released where no offset could be taken (outside the canvas). */
             shell->press_active = 0;
         }
@@ -5455,6 +5640,19 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                             .start = shell->cache_picker_start)) {
             snprintf(shell->pending_cache_dir, sizeof shell->pending_cache_dir, "%s", picked);
             shell->cache_dir_pending = 1;
+        }
+    }
+    {
+        char picked[1024];
+        picked[0] = '\0';
+        if (cui_file_picker(ctx, "spell-dictionary-picker", &shell->spell_picker_open, picked,
+                            sizeof picked, .title = YAMD_T("Choose spelling dictionary"),
+                            .start = shell->spell_picker_start, .filter = "*.dic",
+                            .filter_label = YAMD_T("Hunspell dictionary"), .all_files_toggle = true) &&
+            picked[0]) {
+            snprintf(shell->preferences_spell_dictionary,
+                     sizeof shell->preferences_spell_dictionary, "%s", picked);
+            shell->preferences_spell_check = true;
         }
     }
     {
@@ -5581,6 +5779,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_table_count_dialog(shell, ui);
         build_upload_confirm_dialog(shell, ui);
         build_external_confirm_dialog(shell, ui);
+        build_link_confirm_dialog(shell, ui);
         build_image_ops_dialog(shell, ui, frame->doc);
         build_upload_settings_dialog(shell, ui);
         build_preferences_dialog(shell, ui, frame->doc);
@@ -5622,7 +5821,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->close_prompt_open && !shell->quick_open_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
                !shell->table_count_dialog_open && !shell->upload_confirm_open &&
-               !shell->external_confirm_open &&
+               !shell->external_confirm_open && !shell->link_confirm_open &&
                !shell->image_ops_open &&
                !shell->upload_settings_open && !shell->upload_result_open &&
                !shell->about_open && !shell->update_open &&

@@ -1251,6 +1251,25 @@ static void case_table_hover_toolbar(void) {
         table_frame_n(&app, ui, 2);
     }
 
+    /* Toolbar row/column edits keep the caret inside the table even when it
+     * is not at the start of the document (regression: relative buffer offset
+     * was stored as an absolute document offset). */
+    {
+        const char *prefixed = "before\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+        size_t start = strlen("before\n\n");
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, prefixed, strlen(prefixed)), 1);
+        app.doc.caret = app.doc.anchor = start + 26;
+        table_frame_n(&app, ui, 3);
+        table_hover_cell(&app, ui, 1, 0);
+        r = table_toolbar_button(ui, "Add row");
+        if (r.w > 0.0f) table_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc),
+                       "before\n\n| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+        YAMD_CHECK_INT((int)app.doc.caret, (int)start + 36);
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), prefixed);
+    }
+
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
 }

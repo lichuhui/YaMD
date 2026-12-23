@@ -297,6 +297,48 @@ static double ren_draw_glyphs(render_ctx *ctx, const yamd_box *run, double ax,
     return pen;
 }
 
+static void ren_spell_wavy(render_ctx *ctx, double x, double w, double y, double scale,
+                           yamd_rgba color) {
+    double step = 2.0 * scale;
+    double k;
+    int up = 0;
+    if (!(w > 0.0) || color.a == 0) return;
+    for (k = 0.0; k < w; k += step) {
+        double seg = w - k < step ? w - k : step;
+        double ty = y + (up ? 0.0 : 1.2) * scale;
+        ren_fill(ctx, x + k, ty, seg, 1.0 * scale, color);
+        up = !up;
+    }
+}
+
+/* Wavy underline under the parts of `run` whose source bytes are misspelled. */
+static void ren_spell_underlines(render_ctx *ctx, const yamd_box *run, const char *text,
+                                 size_t len, double ax, double baseline, double size,
+                                 double scale) {
+    size_t s;
+    if (!ctx->options->spell_count || !ctx->options->spell_spans) return;
+    if (run->src_end <= run->src_start) return;
+    for (s = 0; s < ctx->options->spell_count; s++) {
+        const yamd_spell_span *sp = &ctx->options->spell_spans[s];
+        size_t rs, re, lo, hi;
+        double x0, x1;
+        if (sp->end <= run->src_start) continue;
+        if (sp->start >= run->src_end) break;
+        rs = sp->start > run->src_start ? sp->start - run->src_start : 0;
+        re = sp->end < run->src_end ? sp->end - run->src_start : run->src_end - run->src_start;
+        /* Source offsets and decoded run bytes agree on plain text; clamp
+         * decoded entities or escapes to the run's own byte length. */
+        lo = rs > len ? len : rs;
+        hi = re > len ? len : re;
+        if (hi <= lo) continue;
+        if (!ctx->fonts) continue;
+        x0 = ax + yamd_font_chain_advance_utf8(ctx->fonts, text, lo, size);
+        x1 = ax + yamd_font_chain_advance_utf8(ctx->fonts, text, hi, size);
+        ren_spell_wavy(ctx, x0, x1 - x0, baseline + size * 0.16, scale,
+                       yamd_theme_color(ctx->theme, YAMD_THEME_SPELL_ERROR));
+    }
+}
+
 static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double ay,
                          yamd_theme_place place) {
     const char *text = run->text;
@@ -324,6 +366,8 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         if (run->style & YAMD_FONT_LINK)
             ren_fill(ctx, ax, baseline + REN_UNDERLINE_OFFSET, w, REN_LINE, ink);
     }
+    if (place != YAMD_PLACE_CODE)
+        ren_spell_underlines(ctx, run, text, len, ax, baseline, size, ctx->scale);
 }
 
 static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay,

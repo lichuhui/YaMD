@@ -1310,3 +1310,36 @@ ight]`。
 
 - **图标源不一定正方形**：`yamd_svg_decode_scaled` 按精确目标尺寸拉伸，非正方形的 `logo.svg` 直接塞进方框会横向挤压；品牌图标与 About 标志改用新 `yamd_svg_decode_fitted`（等比缩放 + 透明画布居中），既保比例又不改变图片缓存对 `decode_scaled` 的既有语义。
 - **单一自着色标志不需要两套颜色**：新标志固定为绿叶棕干、透明底，浅/深主题共用同一幅图；主题仍作为纹理缓存键，只是为了保留既有按主题重建的行为。
+
+## 第一百六十四轮：覆盖安装后桌面图标仍为旧版
+
+- **同路径覆盖 exe 不会让 Explorer 失效图标缓存**：桌面图标由运行中的 Explorer 缓存，NSIS `CreateShortcut` 重建的 `.lnk` 即使指向新 exe 也仍画旧图；安装器在替换 exe 与创建快捷方式后需调用 `SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, 路径)` 指定刷新文件，并调用 `SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST)` 让 Shell 整体重载图标；卸载段同样通知一次。
+- **判断图标是否真的没更新，用 Shell API 对照磁盘**：`ExtractAssociatedIcon` 只能证明 exe 内嵌资源，`SHGetFileInfo(lnk)` 返回新图标而桌面仍旧时，即可判定是 Explorer 进程缓存而非快捷方式或资源问题；重启 Explorer + 删除 `iconcache_*.db` 可即时恢复。
+
+## 第一百六十五轮：关于弹窗加入 GitHub 仓库链接
+
+- **.inc 不进 Ninja 依赖**：`i18n_zh.inc` 是 `i18n.c` 的文本包含，MSVC Ninja 增量不会因它变化重编 `i18n.c`，新增译文后会读到旧表；改 `.inc` 后要 touch `src/service/i18n.c` 再编。
+- **外部链接在无头测试里不能真的开浏览器**：`cui_link`/`CUI_BUTTON_LINK` 点击后直接 `cui_app_open_url` 会在测试机弹出浏览器；经适配器 `yamd_ui_open_url` 分流，窗口走系统处理、无头只记录地址，既保留真实行为又能断言点击结果。
+
+## 第一百六十六轮：文末空行的光标与高度
+
+- **解析器不为空行建块，视图必须自己给空行留位置**：`# 标题\n\n` 只有 1 个 heading 块，`doc.len` 处的光标落在块尾之外；只修编辑规则（源码正确）不够，`doc_view` 的 caret/hit/move_line/move_to 都要识别"最后块之后的空白区"，否则光标仍画在标题行尾，表现为按 Enter 无法换行。
+- **虚拟行也要算进滚动总高**：只在 `caret()` 里加 y 不够，`lazy_scroll` 按 `total - viewport` 夹取会把长文档末尾的空行光标卡在视口下方；`lazy` 的 `total` 保持块高之和（I7），另加 `tail` 并在 clamp/pin/total_height 中合并。
+- **空文档的块命令要兜底**：`yamd_format_heading` 依赖 `fmt_block_at`，0 块的空文档（或只有空行）取不到块就直接返回 0，Ctrl+1 无反应；0 块且无选区时应在光标所在行首插入标记。
+- **光标几何回归用性质断言兜底**：除了单点用例，对空文档、纯换行、尾随空行、折行段落等 22 篇文档逐偏移扫描“y 单调不倒退、h>0、rc=0”，并要求每次真实按键编辑后光标绘制位置必变；真机再走一遍键盘输入/菜单/列表/加粗/撤销重做/保存，避免“源码正确但视图不动”的回归。
+
+## 第一百六十七轮：逐个功能真机走查
+
+- **改头文件后必须清理重编**：`yamd_app` 追加 `view_emoji_face` 后，未重编的测试 obj 按旧结构体大小分配栈上 `yamd_app`，表现为全量测试大面积语言状态错乱并在 `TC-IO-014` 访问冲突；清编 `build` 后只剩环境性失败。以后结构体布局变化先清理 build 目录并重跑 `cmake -S . -B build` 补齐 `generated/yamd.rc`。
+- **文本宽度/下划线比较按字符不按字节**：reST 导入用 `strlen` 字节长度比较下划线，中文 UTF-8 标题会因字节数大于 ASCII 下划线数而失去标题；跨 UTF-8 输入的宽度/计数逻辑一律使用字符计数。
+- **Win11 彩色 emoji 与自绘字体链**：CUI/Skia 路径丢弃 COLR v1 字形，只加载 `seguiemj.ttf` 仍可能空白；自绘文档画布的统一回退字体用含单色轮廓的 `seguisym.ttf`（回退 `seguiemj.ttf`），并将 emoji face 纳入 `yamd_app_free` 释放。
+- **未命名文档没有 path**：任何把 `app->doc.path` 当作绝对路径拼接的 helper（如图片复制）必须先判空；未命名文档的目标目录应落到配置目录 `assets`，不可假设 `path[0]` 存在。
+- **未命名草稿不进会话**：session 只保存有路径的标签，未命名草稿只靠 recovery 快照；会话恢复出命名标签后仍需单独扫描 `yamd_recovery_find_untitled` 追加恢复标签，否则「其他标签 + 未命名草稿」强杀后草稿会丢失。
+- **本机 PowerShell 会话没有剪贴板权限**：`OpenClipboard` 返回 Access denied 是执行会话问题，真机跨应用剪贴板要通过 GUI 会话验证（本次在 YaMD 复制后粘贴到 Notepad-- 验证通过）。
+
+## 第一百六十八轮：三项功能补齐
+
+- **改头文件后要清编并重新 configure**：本次新增 `yamd_app`/`yamd_shell`/`yamd_settings` 字段后，增量 Ninja 没有重编所有包含旧头文件的测试 obj，出现结构体越界与假失败；`cmake --build build --target clean` 还会删掉 configure 时生成的 `generated/yamd.rc`，随后须重新执行 `cmake -S . -B build(-release)` 再构建。
+- **Hunspell .aff 头行与规则行要按第 3 列区分**：`PFX A Y 1` 的第三列是 `Y/N`，规则行 `PFX A 0 re .` 的第三列是去词干（`0` 为空）；误把规则行当计数头会导致所有词缀都不生效。条件匹配还须区分前缀锚定开头、后缀锚定结尾。
+- **标点不能当词字符吞掉**：U+2019（`E2 80 99`）只应作为内部撇号；U+201C 等标点的首字节也是 `E2`，若按单字节视为词字符会把前一个错词的波浪线范围扩到标点并让替换校验失败；扫描和 `word_at` 都要按完整 UTF-8 序列识别 U+2019。
+- **测试里模拟 Ctrl+Click 要注入修饰键状态**：CUI 用 `cui_input_key(ctx, CUI_KEY_NONE, true, CUI_MOD_CTRL)` 保持修饰键，再走 `cui_input_mouse_move/button` 与两帧；且 `yamd_app_frame` 只返回命令，测试必须显式 `yamd_app_command` 执行撤销等命令。GCU 的 `click` 不支持组合键参数，真机可验证普通交互与右键菜单，Ctrl 修饰的完整指针链路由无头 CUI 指针测试覆盖。

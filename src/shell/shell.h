@@ -446,6 +446,34 @@ typedef struct yamd_shell {
     bool external_confirm_open;
     char external_confirm_text[4096];
     int external_confirm_result;
+    /* Ctrl+Click links (FR-MD-007): the clicked target goes to the app, which
+     * resolves it. External URLs and missing local files stop here for a
+     * confirm dialog (`link_confirm_kind` 1 external, 2 create); accepted
+     * requests reach the app through link_open_pending / link_create_pending. */
+    int link_click_pending;
+    char link_click_target[2048];
+    bool link_confirm_open;
+    int link_confirm_kind;
+    char link_confirm_url[2048];
+    char link_confirm_path[1024];
+    int link_open_pending;
+    char link_open_target[2048];
+    int link_create_pending;
+    char link_create_path[1024];
+    /* Spelling context menu (FR-FIND-005): a right click on an underlined
+     * word remembers it so the popup can offer suggestions and "Learn word";
+     * the chosen action travels to the app as a pending request. */
+    int spell_menu_hit;
+    char spell_menu_word[128];
+    size_t spell_menu_start;
+    size_t spell_menu_end;
+    int spell_replace_pending;
+    char spell_replace_word[128];
+    char spell_replace_with[128];
+    size_t spell_replace_start;
+    size_t spell_replace_end;
+    int spell_learn_pending;
+    char spell_learn_word[128];
     /* Image selection and corner resize (FR-005): clicking a rendered picture
      * selects it and draws handles; pressing a corner and dragging produces a
      * new pixel size, handed to the app after the release frame. */
@@ -577,6 +605,10 @@ typedef struct yamd_shell {
     bool preferences_code_wrap;
     char preferences_code_default_language[64];
     double preferences_autosave_interval;
+    bool preferences_spell_check;
+    char preferences_spell_dictionary[1024];
+    bool spell_picker_open;
+    char spell_picker_start[1024];
     /* Key bindings (FR-CMD-002, docs/03 §3.8.4): the live map the window
      * dispatches against, and the Shortcuts page's working copy copied on
      * open; Save hands the working copy to the app, Close/Esc discards it.

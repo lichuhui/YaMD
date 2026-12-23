@@ -3413,6 +3413,97 @@ static void case_layout_cjk_emphasis(void) {
     }
 }
 
+/* TC-LAY-018: inline formulas become real boxes inside their line: the parsed
+ * TeX tree replaces the empty seam, widens the line, raises/deepens the line
+ * for tall fractions, and putting the caret inside expands back to source. An
+ * unparseable formula still shows its source instead of vanishing. */
+static void case_layout_inline_math(void) {
+    const char *markdown = "Price $x^2 + \\frac{a}{b}$ end\n";
+    yamd_md_options mdopts;
+    yamd_layout_options opts;
+    yamd_md_document *doc;
+    yamd_box *column;
+    const yamd_box *para, *line, *child, *math = NULL;
+    int run_children = 0;
+    char *plain = NULL;
+
+    yamd_md_options_typora(&mdopts);
+    yamd_layout_options_init(&opts);
+    opts.width = 400.0;
+    doc = yamd_md_parse(markdown, strlen(markdown), &mdopts);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    column = yamd_layout_document(doc, &opts);
+    yamd_md_free(doc);
+    YAMD_CHECK(column != NULL);
+    if (!column) return;
+    para = nth_child(column, 0);
+    line = nth_child(para, 0);
+    YAMD_CHECK(line != NULL);
+    for (child = line ? line->first_child : NULL; child; child = child->next) {
+        if (child->type == YAMD_BOX_RUN) run_children++;
+        if (child->first_child && child->type != YAMD_BOX_IMAGE) math = child;
+    }
+    YAMD_CHECK(math != NULL);
+    YAMD_CHECK(run_children >= 2);
+    if (math) {
+        YAMD_CHECK(math->w > 20.0);
+        YAMD_CHECK(math->h > 16.0);
+        YAMD_CHECK(math->first_child != NULL);
+    }
+    YAMD_CHECK(line && line->h > 1.6 * opts.font_size);
+    YAMD_CHECK(line && line->w > 80.0);
+    plain = yamd_layout_line_text(line);
+    YAMD_CHECK(plain != NULL);
+    if (plain) {
+        YAMD_CHECK(strstr(plain, "Price ") != NULL);
+        YAMD_CHECK(strstr(plain, " end") != NULL);
+        YAMD_CHECK(strstr(plain, "$") == NULL);
+    }
+    free(plain);
+    yamd_box_free(column);
+
+    /* The caret inside the formula expands it to editable TeX source. */
+    opts.expand_show = 1;
+    opts.expand_caret = 10;
+    doc = yamd_md_parse(markdown, strlen(markdown), &mdopts);
+    YAMD_CHECK(doc != NULL);
+    if (doc) {
+        column = yamd_layout_document(doc, &opts);
+        yamd_md_free(doc);
+        YAMD_CHECK(column != NULL);
+        if (column) {
+            line = nth_child(nth_child(column, 0), 0);
+            plain = yamd_layout_line_text(line);
+            YAMD_CHECK(plain != NULL);
+            if (plain) YAMD_CHECK(strstr(plain, "$x^2 + \\frac{a}{b}$") != NULL);
+            free(plain);
+            yamd_box_free(column);
+        }
+    }
+
+    /* Unparseable TeX falls back to visible source bytes. */
+    {
+        const char *bad = "bad $\\frac{a$ tail\n";
+        opts.expand_show = 0;
+        doc = yamd_md_parse(bad, strlen(bad), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        if (doc) {
+            column = yamd_layout_document(doc, &opts);
+            yamd_md_free(doc);
+            YAMD_CHECK(column != NULL);
+            if (column) {
+                line = nth_child(nth_child(column, 0), 0);
+                plain = yamd_layout_line_text(line);
+                YAMD_CHECK(plain != NULL);
+                if (plain) YAMD_CHECK(strstr(plain, "$\\frac{a$") != NULL);
+                free(plain);
+                yamd_box_free(column);
+            }
+        }
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -3430,7 +3521,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-011", "主题令牌：两主题下盒子树相同、每处墨色不同", 3, case_layout_theme },
     { "TC-LAY-015", "居中容器与图片占位：div 标签不排版、居中块逐行居中、未知尺寸图片显示 alt 标签", 4, case_layout_center_and_label },
     { "TC-LAY-016", "TTC 字体集合与 run 字号：ttcf 提取首面为独立 sfnt、度量/字形/光栅与单面一致、坏集合不越界、行内 run 记录字号而非回退到 ascent+descent", 4, case_font_ttc_and_run_size },
-    { "TC-LAY-017", "中文标点邻接强调排版：**产品结论：**后续 生成粗体 run 无字面星号、括号内强调生效、ASCII 标点接拉丁词保持字面", 4, case_layout_cjk_emphasis }
+    { "TC-LAY-017", "中文标点邻接强调排版：**产品结论：**后续 生成粗体 run 无字面星号、括号内强调生效、ASCII 标点接拉丁词保持字面", 4, case_layout_cjk_emphasis },
+    { "TC-LAY-018", "行内公式：数学盒树进入行内、基线随公式抬高、展开编辑显示源码、坏公式回退源码", 4,
+      case_layout_inline_math }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

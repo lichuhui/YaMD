@@ -54,6 +54,8 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->code_wrap = 0;
     settings->code_default_language[0] = '\0';
     settings->code_last_language[0] = '\0';
+    settings->spell_check = 0;
+    settings->spell_dictionary[0] = '\0';
     settings->image_insert_rule = YAMD_IMAGE_COPY;
     settings->image_folder[0] = '\0';
     settings->image_path_relative = 1;
@@ -749,6 +751,16 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
             parsed.code_wrap = value;
+        } else if (strcmp(key, "spell_check") == 0) {
+            int value = 0;
+            if (!sj_bool(&j, &value)) goto fail;
+            parsed.spell_check = value;
+        } else if (strcmp(key, "spell_dictionary") == 0) {
+            char raw[1024];
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) == raw_len)
+                snprintf(parsed.spell_dictionary, sizeof parsed.spell_dictionary, "%s", raw);
         } else if (strcmp(key, "code_default_language") == 0 ||
                    strcmp(key, "code_last_language") == 0) {
             char raw[256], cleaned[64];
@@ -1149,6 +1161,13 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"code_last_language\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->code_last_language);
+    if (ok) ok = fputs(",\n", f) >= 0;
+    if (ok)
+        ok = fputs(settings->spell_check ? "  \"spell_check\": true,\n"
+                                         : "  \"spell_check\": false,\n",
+                   f) >= 0;
+    if (ok) ok = fputs("  \"spell_dictionary\": ", f) >= 0;
+    if (ok) ok = settings_put_escaped(f, settings->spell_dictionary);
     if (ok) ok = fputs(",\n", f) >= 0;
     if (ok) ok = fputs("  \"image_cache_dir\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->cache_dir);

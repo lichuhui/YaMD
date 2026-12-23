@@ -66,6 +66,7 @@ typedef enum yamd_theme_token {
     YAMD_THEME_QUOTE_BAR,
     YAMD_THEME_RULE,
     YAMD_THEME_TABLE_BORDER,
+    YAMD_THEME_SPELL_ERROR,
     YAMD_THEME_TOKEN_COUNT
 } yamd_theme_token;
 

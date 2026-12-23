@@ -109,7 +109,7 @@ int yamd_path_move(const char *from, const char *to) {
     wchar_t *wf = path_wide(from), *wt = path_wide(to);
     int rc = -1;
     if (wf && wt) {
-        if (MoveFileExW(wf, wt, MOVEFILE_WRITE_THROUGH)) rc = 0;
+        if (MoveFileExW(wf, wt, MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED)) rc = 0;
         else path_set_errno(GetLastError());
     }
     free(wf);

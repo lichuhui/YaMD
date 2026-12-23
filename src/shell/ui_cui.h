@@ -120,6 +120,12 @@ cui_ctx *yamd_ui_ctx(yamd_ui *ui);
  * and the returned pointer is the adapter's until the next set. */
 void yamd_ui_clipboard_set(yamd_ui *ui, const char *text);
 const char *yamd_ui_clipboard(const yamd_ui *ui);
+/* Opens a URL with the desktop's default handler (the system browser). A
+ * headless context launches nothing and only records the request for
+ * `yamd_ui_opened_url`, so tests can verify links without a browser window.
+ * Returns 1 when the request was taken. */
+int yamd_ui_open_url(yamd_ui *ui, const char *url);
+const char *yamd_ui_opened_url(const yamd_ui *ui);
 /* Tells the system where the input method should put its candidate window, in
  * window points. Called while the document canvas owns keyboard input; a
  * headless context without a platform hook ignores it. */

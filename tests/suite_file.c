@@ -12,13 +12,18 @@
 #include "fixtures/fixture_clock.h"
 #include "fixtures/fixture_memfs.h"
 #include "core/text_util.h"
+#include "core/md.h"
 #include "service/file.h"
 #include "service/fileops.h"
 #include "service/search.h"
 #include "service/session.h"
+#include "service/settings.h"
+#include "service/spell.h"
 #include "service/task.h"
 #include "service/workspace.h"
 #include "shell/app.h"
+#include "shell/doc_view.h"
+#include "shell/ui_cui.h"
 #include "support/clock.h"
 #include "support/path.h"
 
@@ -33,6 +38,7 @@
 #if defined(_WIN32)
 #include <direct.h>
 #include <io.h>
+#include <process.h>
 #include <windows.h>
 #include <sys/stat.h>
 #include <sys/utime.h>
@@ -891,7 +897,7 @@ static void case_readonly_destination(void) {
         YAMD_CHECK(yamd_doc_insert(&app.doc, "!", 1));
         yamd_memfs_fail_next(YAMD_MEMFS_FAULT_ACCESS);
         YAMD_CHECK_FALSE(yamd_app_command(&app, YAMD_CMD_SAVE));
-        YAMD_CHECK(strstr(app.message, "access denied") != NULL);
+                YAMD_CHECK(strstr(app.message, "access denied") != NULL);
         YAMD_CHECK_INT(app.doc.modified, 1);
         YAMD_CHECK(strstr(yamd_app_title(&app), " *") != NULL);
         YAMD_CHECK_INT(yamd_memfs_temp_count(), 0);
@@ -1385,6 +1391,49 @@ static void case_recovery_snapshot(void) {
         YAMD_CHECK(strstr(yamd_app_title(&app), "Untitled (Recovered)") != NULL);
         yamd_app_free(&app);
         yamd_test_temp_cleanup(udir);
+    }
+
+    /* An untitled draft must also come back when the saved session restores
+     * named tabs: the draft has no path of its own, so it is discovered from
+     * the recovery directory and appended as a recovered tab. */
+    {
+        char sdir[512], scfg[600], named[700];
+
+        YAMD_CHECK_INT(yamd_test_temp_dir(sdir, sizeof sdir), 0);
+        snprintf(scfg, sizeof scfg, "%s/config.jsonc", sdir);
+        file_write_text(scfg,
+                        "{\n  \"auto_save_interval\": 0,\n"
+                        "  \"restore_session\": true\n}\n");
+        snprintf(named, sizeof named, "%s/named.md", sdir);
+        file_write_text(named, "named seed\n");
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, named), 1);
+        YAMD_CHECK_INT(yamd_app_open(&app, NULL), 1);
+        ui = yamd_ui_create(800, 600, 1.0f);
+        if (ui) {
+            file_frame(&app, ui);
+            YAMD_CHECK(yamd_doc_insert(&app.doc, "untitled with session", 21));
+            file_frame(&app, ui);
+            YAMD_CHECK_INT(yamd_app_flush_recovery_writes(&app), 1);
+            YAMD_CHECK_INT(yamd_app_save_session(&app), 1);
+        }
+        yamd_app_free(&app);
+        if (ui) yamd_ui_destroy(ui);
+
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+        YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+        YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+        YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "untitled with session");
+        YAMD_CHECK(app.doc.path == NULL);
+        YAMD_CHECK_INT(app.recovered, 1);
+        YAMD_CHECK(strstr(yamd_app_title(&app), "(Recovered)") != NULL);
+        YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "named seed\n");
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(sdir);
     }
 
     (void)err;
@@ -4180,6 +4229,42 @@ static void case_file_tree_operations(void) {
         YAMD_CHECK_FALSE(path_exists_dir(subcopy));
         YAMD_CHECK_FALSE(file_exists_path(nested));
 
+#if defined(_WIN32)
+        /* Cross-volume move (trash lives under %APPDATA% while the document
+         * folder may be on another drive): files use the OS copy fallback,
+         * folders use the recursive copy + remove fallback. */
+        {
+            char other_root[8], other_dir[300], moved_file[700], moved_dir[700];
+            char srcf[700], srcfolder[700], srcinner[800], inner[800];
+            char drive = toupper((unsigned char)dir[0]) == 'D' ? 'C' : 'D';
+            snprintf(other_root, sizeof other_root, "%c:\\", drive);
+            if (GetDriveTypeA(other_root) != DRIVE_NO_ROOT_DIR) {
+                snprintf(other_dir, sizeof other_dir, "%c:\\yamd-cross-%u",
+                         drive, (unsigned)_getpid());
+                if (_mkdir(other_dir) == 0) {
+                    snprintf(srcf, sizeof srcf, "%s/cross.txt", dir);
+                    file_write_text(srcf, "cross\n");
+                    snprintf(srcfolder, sizeof srcfolder, "%s/crossdir", dir);
+                    file_mkdir(srcfolder);
+                    snprintf(srcinner, sizeof srcinner, "%s/inner.txt", srcfolder);
+                    file_write_text(srcinner, "inner\n");
+                    snprintf(moved_file, sizeof moved_file, "%s/cross.txt", other_dir);
+                    snprintf(moved_dir, sizeof moved_dir, "%s/crossdir", other_dir);
+                    YAMD_CHECK_INT(yamd_fileop_move(srcf, moved_file, err, sizeof err), 1);
+                    YAMD_CHECK_FALSE(file_exists_path(srcf));
+                    YAMD_CHECK(file_has_text(moved_file, "cross\n"));
+                    YAMD_CHECK_INT(yamd_fileop_move(srcfolder, moved_dir, err, sizeof err), 1);
+                    YAMD_CHECK_FALSE(path_exists_dir(srcfolder));
+                    snprintf(inner, sizeof inner, "%s/inner.txt", moved_dir);
+                    YAMD_CHECK(file_has_text(inner, "inner\n"));
+                    (void)yamd_fileop_remove(moved_dir, NULL, 0);
+                    (void)yamd_fileop_remove(moved_file, NULL, 0);
+                    _rmdir(other_dir);
+                }
+            }
+        }
+#endif
+
         YAMD_CHECK_INT(yamd_fileop_trash_dir_from_config("/x/y/config.jsonc", out, sizeof out), 1);
         YAMD_CHECK_STR(out, "/x/y/trash");
         YAMD_CHECK_INT(yamd_fileop_trash_dir_from_config("config.jsonc", out, sizeof out), 1);
@@ -5821,6 +5906,360 @@ static void case_picker_modal_shortcuts(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-FILE-033: Ctrl+Click links (FR-MD-007). The rendered view reports the
+ * link under the pointer; the app asks before opening external URLs and before
+ * creating a missing local file, jumps to #headings inside the document,
+ * opens an existing relative Markdown file, and honours a #fragment across
+ * files. */
+static void case_link_click(void) {
+    char dir[512], cfg[600], main_md[700], other_md[700], new_md[700];
+    char main_text[512], other_text[256];
+    char out[2048];
+    yamd_app app;
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_rect cr;
+    double x, y, lx = 0.0, ly = 0.0;
+    int found = 0;
+    size_t target;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(main_md, sizeof main_md, "%s/main.md", dir);
+    snprintf(other_md, sizeof other_md, "%s/other.md", dir);
+    snprintf(new_md, sizeof new_md, "%s/new-note.md", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    snprintf(main_text, sizeof main_text,
+             "# Main\n\n## Secondary Heading\n\n[Open Link](https://example.com/x)\n");
+    snprintf(other_text, sizeof other_text,
+             "# Other\n\nText before.\n\n## Details\ntext after\n");
+    file_write_text(main_md, main_text);
+    file_write_text(other_md, other_text);
+
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, main_md), 1);
+    ui = yamd_ui_create(900, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame(&app, ui);
+    file_frame(&app, ui);
+
+    /* Find the rendered link through the same hit-test a click uses. */
+    target = (size_t)(strstr(main_text, "Open Link") - main_text) + 3;
+    for (y = 8.0; y < 260.0 && !found; y += 4.0) {
+        for (x = 8.0; x < 700.0; x += 4.0) {
+            size_t off = 0;
+            if (yamd_doc_view_hit(&app.shell.view, x, y, &off) == 0 && off == target) {
+                out[0] = '\0';
+                if (yamd_doc_view_link_at(&app.shell.view, x, y, out, sizeof out)) {
+                    found = 1;
+                    lx = x;
+                    ly = y;
+                    break;
+                }
+            }
+        }
+    }
+    YAMD_CHECK(found);
+    YAMD_CHECK_STR(out, "https://example.com/x");
+
+    /* A plain click only moves the caret; Ctrl+Click through CUI's real
+     * pointer path reaches the link handler and asks before opening. */
+    ctx = yamd_ui_ctx(ui);
+    cr = cui_get_rect(ctx, (cui_id)app.shell.canvas_id);
+    YAMD_CHECK(cr.w > 100.0f && cr.h > 100.0f);
+    file_click_at(&app, ui, cr.x + (float)lx, cr.y + (float)ly);
+    YAMD_CHECK_FALSE(app.shell.link_confirm_open);
+    cui_input_key(ctx, CUI_KEY_NONE, true, CUI_MOD_CTRL);
+    cui_input_mouse_move(ctx, cr.x + (float)lx, cr.y + (float)ly);
+    file_frame_n(&app, ui, 2);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    file_frame(&app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    file_frame(&app, ui);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    file_frame(&app, ui);
+    YAMD_CHECK(app.shell.link_confirm_open);
+    YAMD_CHECK_INT(app.shell.link_confirm_kind, 1);
+    YAMD_CHECK_STR(app.shell.link_confirm_url, "https://example.com/x");
+    YAMD_CHECK_STR(yamd_ui_opened_url(ui), "");
+    file_key(ui, CUI_KEY_ESCAPE);
+    file_frame_n(&app, ui, 2);
+    YAMD_CHECK_FALSE(app.shell.link_confirm_open);
+
+    /* External URL: a confirmation is required; only accepting opens it. */
+    app.shell.link_click_pending = 1;
+    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
+             "https://example.com/path?a=1");
+    app.shell.link_confirm_open = false;
+    file_frame(&app, ui);
+    YAMD_CHECK(app.shell.link_confirm_open);
+    YAMD_CHECK_INT(app.shell.link_confirm_kind, 1);
+    YAMD_CHECK_STR(yamd_ui_opened_url(ui), "");
+    YAMD_CHECK_STR(app.shell.link_confirm_url, "https://example.com/path?a=1");
+    app.shell.link_confirm_open = false;
+    app.shell.link_open_pending = 1;
+    snprintf(app.shell.link_open_target, sizeof app.shell.link_open_target, "%s",
+             "https://example.com/path?a=1");
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_ui_opened_url(ui), "https://example.com/path?a=1");
+
+    /* #heading anchor jumps within the active document. */
+    yamd_doc_to_end(&app.doc);
+    app.shell.link_click_pending = 1;
+    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
+             "#secondary-heading");
+    file_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.doc.caret,
+                   (int)(strstr(main_text, "## Secondary Heading") - main_text));
+
+    /* Missing relative target asks before creating; accepting opens a new tab
+     * at that path with an empty document. */
+    app.shell.link_click_pending = 1;
+    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
+             "new-note.md#part");
+    file_frame(&app, ui);
+    YAMD_CHECK(app.shell.link_confirm_open);
+    YAMD_CHECK_INT(app.shell.link_confirm_kind, 2);
+    YAMD_CHECK(strstr(app.shell.link_confirm_path, "new-note.md") != NULL);
+    app.shell.link_confirm_open = false;
+    app.shell.link_create_pending = 1;
+    snprintf(app.shell.link_create_path, sizeof app.shell.link_create_path, "%s",
+             app.shell.link_confirm_path);
+    file_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
+    YAMD_CHECK_STR(app.doc.path, new_md);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+
+    /* Existing relative file opens in its own tab and jumps to the fragment. */
+    YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
+    app.shell.link_click_pending = 1;
+    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
+             "other.md#details");
+    file_frame(&app, ui);
+    YAMD_CHECK_INT(app.tab_count >= 2, 1);
+    YAMD_CHECK_STR(app.doc.path, other_md);
+    YAMD_CHECK_INT((int)app.doc.caret,
+                   (int)(strstr(other_text, "## Details") - other_text));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-FILE-034: spell checking (FR-FIND-005). Hunspell affix expansion, case
+ * folding, suggestions, learned words, Markdown exclusions, settings
+ * persistence, and the reading view's underline/replace/learn path. */
+static void case_spell_check(void) {
+    static const char kAff[] =
+        "SET UTF-8\n"
+        "PFX A Y 1\n"
+        "PFX A 0 re .\n"
+        "SFX D Y 1\n"
+        "SFX D 0 ed .\n"
+        "SFX S Y 2\n"
+        "SFX S 0 s [^sx]\n"
+        "SFX S 0 es [sx]\n";
+    static const char kDic[] =
+        "4\n"
+        "hello\n"
+        "walk/ADS\n"
+        "box/S\n"
+        "play/D\n";
+    static const char kMarkdown[] =
+        "mispell hello `mispell` $mispell$ <span data-x=\"mispell\"></span> "
+        "[x](mispell)\n\n```\nmispell\n```\n\n中文\n";
+    char dir[512], aff[600], dic[600], learned[700], md[700], cfg[600], err[256];
+    char doc_path[700], missing[700], app_learned[700], word[64];
+    char *p;
+    size_t bytes_len = 0;
+    yamd_spell *sp;
+    yamd_spell *sp2;
+    yamd_spell_suggestions sug;
+    yamd_spell_ranges ranges;
+    yamd_md_options mopts;
+    yamd_md_document *mdoc;
+    yamd_settings st, loaded;
+    yamd_app app;
+    yamd_ui *ui;
+    yamd_shell_command cmd;
+    size_t ss = 0, se = 0;
+    int i, found, got;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(aff, sizeof aff, "%s/test.aff", dir);
+    snprintf(dic, sizeof dic, "%s/test.dic", dir);
+    snprintf(learned, sizeof learned, "%s/learned.txt", dir);
+    snprintf(md, sizeof md, "%s/doc.md", dir);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(missing, sizeof missing, "%s/missing.dic", dir);
+    snprintf(app_learned, sizeof app_learned, "%s/spell-learned.txt", dir);
+    file_write_text(aff, kAff);
+    file_write_text(dic, kDic);
+
+    sp = yamd_spell_new();
+    YAMD_CHECK(sp != NULL);
+    err[0] = '\0';
+    YAMD_CHECK_INT(yamd_spell_load(sp, dic, learned, err, sizeof err), 1);
+    YAMD_CHECK_INT(yamd_spell_loaded(sp), 1);
+    YAMD_CHECK_STR(yamd_spell_dictionary_path(sp), dic);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "hello", 5), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "Hello", 5), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "walked", 6), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "rewalk", 6), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "rewalked", 8), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "walks", 5), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "boxes", 5), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "played", 6), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "WALKED", 6), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "hello's", 7), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "hello\xE2\x80\x99s", 9), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "helo", 4), 0);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "mispell", 7), 0);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "中文", 6), 1);
+
+    memset(&sug, 0, sizeof sug);
+    yamd_spell_suggest(sp, "helo", 4, &sug);
+    found = 0;
+    for (i = 0; i < sug.count; i++)
+        if (strcmp(sug.words[i], "hello") == 0) found = 1;
+    YAMD_CHECK_INT(found, 1);
+
+    memset(&ranges, 0, sizeof ranges);
+    YAMD_CHECK_INT(yamd_spell_check_text(sp, "Hello mispell", 13, &ranges), 1);
+    YAMD_CHECK_INT((int)ranges.count, 1);
+    if (ranges.count == 1) {
+        YAMD_CHECK_INT((int)ranges.items[0].start, 6);
+        YAMD_CHECK_INT((int)ranges.items[0].end, 13);
+    }
+    yamd_spell_ranges_free(&ranges);
+    /* Curly punctuation right after a word must not extend the underlined range. */
+    memset(&ranges, 0, sizeof ranges);
+    YAMD_CHECK_INT(yamd_spell_check_text(sp, "Hello mispell\xE2\x80\x9C", 16, &ranges), 1);
+    YAMD_CHECK_INT((int)ranges.count, 1);
+    if (ranges.count == 1) {
+        YAMD_CHECK_INT((int)ranges.items[0].start, 6);
+        YAMD_CHECK_INT((int)ranges.items[0].end, 13);
+    }
+    yamd_spell_ranges_free(&ranges);
+    YAMD_CHECK_INT(yamd_spell_word_at(sp, "Hello mispell", 13, 8, &ss, &se), 1);
+    YAMD_CHECK_INT((int)ss, 6);
+    YAMD_CHECK_INT((int)se, 13);
+
+    file_write_text(md, kMarkdown);
+    yamd_md_options_typora(&mopts);
+    mdoc = yamd_md_parse(kMarkdown, strlen(kMarkdown), &mopts);
+    YAMD_CHECK(mdoc != NULL);
+    memset(&ranges, 0, sizeof ranges);
+    YAMD_CHECK_INT(yamd_spell_check_markdown(sp, mdoc, kMarkdown, strlen(kMarkdown), &ranges), 1);
+    YAMD_CHECK_INT((int)ranges.count, 1);
+    if (ranges.count == 1) {
+        YAMD_CHECK_INT((int)ranges.items[0].start, 0);
+        YAMD_CHECK_INT((int)ranges.items[0].end, 7);
+    }
+    yamd_spell_ranges_free(&ranges);
+    yamd_md_free(mdoc);
+
+    YAMD_CHECK_INT(yamd_spell_learn(sp, "frobnicate", 10), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp, "frobnicate", 10), 1);
+    p = (char *)read_all_bytes(learned, &bytes_len);
+    YAMD_CHECK(p != NULL && bytes_len > 0 && strstr(p, "frobnicate") != NULL);
+    free(p);
+    sp2 = yamd_spell_new();
+    YAMD_CHECK(sp2 != NULL);
+    YAMD_CHECK_INT(yamd_spell_load(sp2, dic, learned, err, sizeof err), 1);
+    YAMD_CHECK_INT(yamd_spell_check(sp2, "frobnicate", 10), 1);
+    YAMD_CHECK_INT(yamd_spell_load(sp2, missing, NULL, err, sizeof err), 0);
+    YAMD_CHECK_INT(err[0] != '\0', 1);
+    YAMD_CHECK_INT(yamd_spell_loaded(sp2), 0);
+    yamd_spell_free(sp2);
+    yamd_spell_free(sp);
+    yamd_settings_defaults(&st);
+    st.auto_save_interval = 0;
+    st.spell_check = 1;
+    snprintf(st.spell_dictionary, sizeof st.spell_dictionary, "%s", dic);
+    YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
+    YAMD_CHECK_INT(loaded.spell_check, 1);
+    YAMD_CHECK_STR(loaded.spell_dictionary, dic);
+
+    snprintf(doc_path, sizeof doc_path, "%s/main.md", dir);
+    file_write_text(doc_path, "Hello mispell\n");
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
+    YAMD_CHECK_INT(app.spell_loaded, 1);
+    ui = yamd_ui_create(900, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+    file_frame(&app, ui);
+    file_frame(&app, ui);
+    YAMD_CHECK_INT((int)app.shell.view.spell_count, 1);
+    if (app.shell.view.spell_count == 1) {
+        YAMD_CHECK_INT((int)app.shell.view.spell_spans[0].start, 6);
+        YAMD_CHECK_INT((int)app.shell.view.spell_spans[0].end, 13);
+    }
+
+    /* Locate the rendered word through the same hit-test the context menu uses. */
+    got = 0;
+    for (int iy = 8; iy < 220 && !got; iy += 3) {
+        for (int ix = 8; ix < 600 && !got; ix += 3) {
+            size_t off = 0;
+            if (yamd_doc_view_hit(&app.shell.view, ix, iy, &off) == 0 && off >= 6 && off <= 13) {
+                word[0] = '\0';
+                if (yamd_doc_view_misspelled_at(&app.shell.view, ix, iy, word, sizeof word, &ss,
+                                                &se)) {
+                    got = 1;
+                    YAMD_CHECK_STR(word, "mispell");
+                    YAMD_CHECK_INT((int)ss, 6);
+                    YAMD_CHECK_INT((int)se, 13);
+                }
+            }
+        }
+    }
+    YAMD_CHECK_INT(got, 1);
+
+    /* Replace through the pending request the context menu fills, then undo. */
+    snprintf(app.shell.spell_replace_word, sizeof app.shell.spell_replace_word, "%s", "mispell");
+    snprintf(app.shell.spell_replace_with, sizeof app.shell.spell_replace_with, "%s", "misspell");
+    app.shell.spell_replace_start = 6;
+    app.shell.spell_replace_end = 13;
+    app.shell.spell_replace_pending = 1;
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Hello misspell\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 14);
+    file_key_mods(ui, CUI_KEY_Z, CUI_MOD_PRIMARY);
+    cmd = file_frame_cmd(&app, ui);
+    file_release_mods(ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_UNDO);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    file_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Hello mispell\n");
+
+    /* Learn word: persists to the learned file and clears the underline. */
+    snprintf(app.shell.spell_learn_word, sizeof app.shell.spell_learn_word, "%s", "mispell");
+    app.shell.spell_learn_pending = 1;
+    file_frame(&app, ui);
+    file_frame(&app, ui);
+    p = (char *)read_all_bytes(app_learned, &bytes_len);
+    YAMD_CHECK(p != NULL && strstr(p, "mispell") != NULL);
+    free(p);
+    YAMD_CHECK_INT((int)app.shell.view.spell_count, 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -5869,6 +6308,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-030", "大纲折叠/扁平与拖动重排：折叠隐藏子标题且重建与切换保留规则、Flat 去缩进并保留折叠、拖到前后移动整节源码单步撤销、只读拒绝", 3, case_outline_collapse_flat_drag },
     { "TC-FILE-031", "UTF-8 路径读写：中文目录/文件名存在时打开改保存、独占新建/删除/移动/列表、应用启动打开与另存中文路径、缺失中文路径报不存在", 5, case_utf8_paths },
     { "TC-FILE-032", "文件选择器打开期间键盘属于选择器：Ctrl+V/B/Z 不触发文档命令、保存对话框粘贴不会改写文档，关闭后快捷键恢复", 3, case_picker_modal_shortcuts },
+    { "TC-FILE-033", "Ctrl+Click 链接：命中渲染链接、外链确认后打开、#锚点跳转、缺失文件确认创建、相对文件带锚点打开", 3, case_link_click },
+    { "TC-FILE-034", "拼写检查：Hunspell 词缀/大小写/建议/学习、Markdown 跳过代码公式HTML链接、设置持久化、视图波浪线与替换撤销", 2, case_spell_check },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

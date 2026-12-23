@@ -95,6 +95,11 @@ double yamd_lazy_scroll_y(const yamd_lazy_doc *doc);
 /* The sum of the block heights (invariant I7). */
 double yamd_lazy_total_height(const yamd_lazy_doc *doc);
 
+/* Reserves `tail` points below the last block for lines that belong to no
+ * block - the blank lines after it, where Enter at the end of the last block
+ * leaves the caret. The scroll clamp and the reported total include it. */
+void yamd_lazy_set_tail(yamd_lazy_doc *doc, double tail);
+
 int yamd_lazy_block_count(const yamd_lazy_doc *doc);
 
 /* How many blocks currently hold a box - the number TC-LAY-009 bounds. */

@@ -65,6 +65,17 @@ static int rst_heading_level(char c) {
     }
 }
 
+/* reST measures the underline against the title by characters, not bytes: a
+ * UTF-8 Chinese title takes three bytes per character but one column in a
+ * two-column-per-CJK rendering, and requiring more underline bytes than the
+ * title has bytes rejects perfectly valid headings. */
+static size_t rst_char_count(const char *s, size_t len) {
+    size_t i, n = 0;
+    for (i = 0; i < len; i++)
+        if (((unsigned char)s[i] & 0xC0) != 0x80) n++;
+    return n;
+}
+
 static size_t rst_trim(const char *s, size_t st, size_t en, size_t *out_st) {
     while (st < en && (s[st] == ' ' || s[st] == '\t')) st++;
     while (en > st && (s[en - 1] == ' ' || s[en - 1] == '\t')) en--;
@@ -503,7 +514,9 @@ static int rst_title_with_underline(const char *s, size_t len, size_t pos, size_
     if (rst_indent_of(s + nls, nll) != 0) return 0;
     {
         size_t ua = 0, ul = rst_trim(s + nls, 0, nll, &ua);
-        if (!rst_is_adornment(s + nls + ua, ul) || ul < 3 || ul < tl) return 0;
+        if (!rst_is_adornment(s + nls + ua, ul) || ul < 3 ||
+            ul < rst_char_count(s + ls + a, tl))
+            return 0;
         *title_ls = ls + a;
         *title_ll = tl;
         *next_pos = yamd_import_line(s, len, nnext, NULL, NULL);

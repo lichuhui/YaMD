@@ -10,7 +10,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !define APP_NAME "YaMD"
-!define APP_VERSION "0.2.1"
+!define APP_VERSION "0.3.0"
 !define APP_PUBLISHER "lichuhui"
 !define APP_EXE "yamd.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\YaMD"
@@ -23,6 +23,16 @@ InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+
+; Ask the shell to drop cached icons for an installed item (executable or
+; shortcut). An in-place upgrade reuses the same path, so without this
+; Explorer keeps drawing the previous logo until it is restarted.
+!macro SHELL_REFRESH_ITEM PATH
+    System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w "${PATH}", p 0)' ; SHCNE_UPDATEITEM | SHCNF_PATHW
+!macroend
+!macro SHELL_REFRESH_ALL
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x0, p 0, p 0)' ; SHCNE_ASSOCCHANGED | SHCNF_IDLIST
+!macroend
 
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
@@ -76,10 +86,15 @@ Section "$(SEC_MAIN_TEXT)" SEC_MAIN
     CreateDirectory "$SMPROGRAMS\${APP_NAME}"
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\$(UNINSTALL_LINK).lnk" "$INSTDIR\Uninstall.exe"
+    !insertmacro SHELL_REFRESH_ITEM "$INSTDIR\${APP_EXE}"
+    !insertmacro SHELL_REFRESH_ITEM "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
+    !insertmacro SHELL_REFRESH_ALL
 SectionEnd
 
 Section /o "$(SEC_DESKTOP_TEXT)" SEC_DESKTOP
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+    !insertmacro SHELL_REFRESH_ITEM "$DESKTOP\${APP_NAME}.lnk"
+    !insertmacro SHELL_REFRESH_ALL
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -102,4 +117,5 @@ Section "Uninstall"
 
     DeleteRegKey HKCU "${UNINSTALL_KEY}"
     DeleteRegKey HKCU "Software\${APP_NAME}"
+    !insertmacro SHELL_REFRESH_ALL
 SectionEnd

@@ -36,6 +36,11 @@ struct yamd_lazy_doc {
     double viewport;
     double scroll;
     double total;
+    /* Height below the last block that belongs to no block box: the blank
+     * lines after it, which Enter at the end of a heading or paragraph writes.
+     * The sum of the block heights knows nothing about them, but the view has
+     * to be able to scroll a caret sitting on them into sight. */
+    double tail;
     /* The caller asked for the end of the document (or past it), so the viewport
      * stays pinned there while the document's height changes. */
     int pinned_bottom;
@@ -126,8 +131,14 @@ static void lazy_range(const yamd_lazy_doc *doc, int *lo, int *hi) {
     *hi = lazy_first_at(doc, to);
 }
 
+/* The document's own height plus whatever the view reserves below the last
+ * block (trailing blank lines). */
+static double lazy_full_total(const yamd_lazy_doc *doc) {
+    return doc->total + doc->tail;
+}
+
 static void lazy_clamp(yamd_lazy_doc *doc) {
-    double last = doc->total - doc->viewport;
+    double last = lazy_full_total(doc) - doc->viewport;
 
     if (last < 0.0) last = 0.0;
     if (doc->scroll < 0.0) doc->scroll = 0.0;
@@ -146,7 +157,7 @@ static void lazy_pin(yamd_lazy_doc *doc) {
     double last;
 
     if (!doc->pinned_bottom) return;
-    last = doc->total - doc->viewport;
+    last = lazy_full_total(doc) - doc->viewport;
     if (last < 0.0) last = 0.0;
     doc->scroll = last;
 }
@@ -560,7 +571,7 @@ int yamd_lazy_scroll(yamd_lazy_doc *doc, double scroll_y) {
     double last;
 
     if (!doc) return -1;
-    last = doc->total - doc->viewport;
+    last = lazy_full_total(doc) - doc->viewport;
     if (last < 0.0) last = 0.0;
     /* "At the end" is decided from the request, not from where anchoring leaves
      * the viewport: a reader who scrolled to the bottom wants the bottom. */
@@ -577,7 +588,15 @@ int yamd_lazy_set_viewport(yamd_lazy_doc *doc, double viewport_height) {
 
 double yamd_lazy_scroll_y(const yamd_lazy_doc *doc) { return doc ? doc->scroll : 0.0; }
 
-double yamd_lazy_total_height(const yamd_lazy_doc *doc) { return doc ? doc->total : 0.0; }
+double yamd_lazy_total_height(const yamd_lazy_doc *doc) {
+    return doc ? lazy_full_total(doc) : 0.0;
+}
+
+void yamd_lazy_set_tail(yamd_lazy_doc *doc, double tail) {
+    if (!doc) return;
+    if (!(tail > 0.0)) tail = 0.0;
+    doc->tail = tail;
+}
 
 int yamd_lazy_block_count(const yamd_lazy_doc *doc) { return doc ? doc->count : 0; }
 

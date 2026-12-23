@@ -13,6 +13,7 @@
 #include "core/syntax.h"
 #include "service/image.h"
 #include "service/image_manage.h"
+#include "service/spell.h"
 #include "service/task.h"
 #include "service/theme.h"
 #include "support/clock.h"
@@ -39,6 +40,10 @@
 #define DOC_VIEW_MIN_CONTENT 48.0
 
 /* ---- code highlighting cache and background jobs ----------------------- */
+
+/* Defined beside the caret helpers: reserves the height of the blank lines
+ * after the last block in the layout index (see doc_view_tail_of). */
+static void doc_view_sync_tail(yamd_doc_view *view);
 
 #define DOC_VIEW_SYNTAX_MAX_PATH 16
 #define DOC_VIEW_HL_CHUNK_LINES 256
@@ -693,6 +698,7 @@ void yamd_doc_view_free(yamd_doc_view *view) {
     yamd_lazy_free(view->lazy);
     yamd_md_free(view->md);
     free(view->source);
+    free(view->spell_spans);
     memset(view, 0, sizeof *view);
     view->image = YAMD_UI_IMAGE_NONE;
 }
@@ -758,6 +764,7 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
     view->blocks = 0;
     view->laid = 0;
     view->expand_sig = 0;
+    view->spell_cache_valid = 0;
     doc_view_syntax_clear(view);
     return 0;
 }
@@ -842,6 +849,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
             view->source_len = doc->len;
             view->source_revision = doc->revision;
             view->synced_edit_serial = doc->edit_serial;
+            view->spell_cache_valid = 0;
             view->requested_scroll = keep;
             doc_view_syntax_on_edit(view, doc->edit_start);
             if (view->lazy && view->have_index) {
@@ -852,6 +860,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
                     view->lazy = NULL;
                     view->have_index = 0;
                 } else {
+                    doc_view_sync_tail(view);
                     doc_view_stats(view);
                     view->requested_scroll = view->scroll_y;
                 }
@@ -1137,6 +1146,7 @@ static int doc_view_build_index(yamd_doc_view *view, double content, double view
     view->content_width = content;
     view->viewport = viewport;
     view->have_index = 1;
+    doc_view_sync_tail(view);
     return 0;
 }
 
@@ -1335,6 +1345,101 @@ static const yamd_box *caret_nearest_run(const yamd_box *box, double ox, double 
     return NULL;
 }
 
+/* ---- Blank lines after the last block ------------------------------------
+ *
+ * Enter at the end of a heading or a paragraph writes a blank line after it
+ * ("# Title\n\n"), and the block parser makes no block for blank lines. The
+ * caret after that Enter is at the document's end, on a line no box owns:
+ * without a place for it the view drew it at the end of the last block's
+ * line, so pressing Enter looked like it did nothing and the next keystroke
+ * made a paragraph appear out of nowhere. The helpers below give the trailing
+ * blank lines a virtual line each, directly below the last block, with the
+ * body metrics a real paragraph would lay out with. */
+typedef struct doc_view_tail {
+    size_t start;     /* the last block's end: first byte of the blank region */
+    int lines;        /* how many blank lines follow the block */
+    double top;       /* the top of the first of them */
+    double line_h;    /* one line box (font_size * line_height) */
+    double content_h; /* ascent + descent: the caret's height */
+    double leading;   /* half the line box minus half the text */
+    double height;    /* total reserved below the last block */
+} doc_view_tail;
+
+/* Fills `t` and returns 1 when the document ends with blank line(s) after its
+ * last block; 0 otherwise (including an empty document, which has no block to
+ * hang them below). */
+static int doc_view_tail_of(const yamd_doc_view *view, doc_view_tail *t) {
+    const char *text;
+    const yamd_box *box;
+    size_t doc_len, bs = 0, be = 0, i;
+    int blocks, lines = 0;
+    double fs, lh, gap;
+    yamd_font_metrics vertical;
+
+    if (!view || !view->lazy || !view->md || !t) return 0;
+    memset(t, 0, sizeof *t);
+    blocks = yamd_lazy_block_count(view->lazy);
+    if (blocks <= 0) return 0;
+    if (!yamd_md_block_at(view->md, blocks - 1, &bs, &be)) return 0;
+    (void)bs;
+    text = view->doc ? yamd_doc_text(view->doc) : view->source;
+    doc_len = view->doc ? view->doc->len : view->source_len;
+    if (!text || doc_len <= be) return 0;
+    for (i = be; i < doc_len; i++) {
+        if (text[i] == '\r') {
+            lines++;
+            if (i + 1 < doc_len && text[i + 1] == '\n') i++;
+        } else if (text[i] == '\n') {
+            lines++;
+        }
+    }
+    /* A whitespace-only last line with no break after it is still a line. */
+    if (doc_len > be && text[doc_len - 1] != '\n' && text[doc_len - 1] != '\r') lines++;
+    if (lines <= 0) return 0;
+    box = yamd_lazy_block_box(view->lazy, blocks - 1);
+    gap = box && box->margin_bottom > 0.0 ? box->margin_bottom : 12.0;
+    fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
+    lh = view->layout.line_height > 0.0 ? view->layout.line_height : 1.6;
+    vertical = yamd_font_vertical(view->fonts, fs);
+    t->start = be;
+    t->lines = lines;
+    t->line_h = lh * fs;
+    t->content_h = vertical.ascent + vertical.descent;
+    t->leading = t->line_h - t->content_h;
+    if (t->leading < 0.0) t->leading = 0.0;
+    t->top = yamd_lazy_block_top(view->lazy, blocks - 1) +
+             yamd_lazy_block_height(view->lazy, blocks - 1) + gap;
+    t->height = gap + (double)lines * t->line_h;
+    return 1;
+}
+
+/* Which virtual line an offset in the trailing region sits on: the first
+ * blank line starts at `start`, and the document's end belongs to the last. */
+static int doc_view_tail_line(const doc_view_tail *t, size_t offset) {
+    size_t k = offset > t->start ? offset - t->start : 0;
+    if (k >= (size_t)t->lines) k = (size_t)t->lines - 1;
+    return (int)k;
+}
+
+/* First and last offsets of virtual line `k` (k in [0, lines)). */
+static size_t doc_view_tail_line_start(const doc_view_tail *t, int k) {
+    return t->start + (size_t)k;
+}
+static size_t doc_view_tail_line_end(const doc_view_tail *t, int k, size_t doc_len) {
+    if (k >= t->lines - 1) return doc_len;
+    return t->start + (size_t)k + 1;
+}
+
+/* Keeps the index's reserved tail in step with the document: the blank lines
+ * have no block of their own, so their height is told to the index here. */
+static void doc_view_sync_tail(yamd_doc_view *view) {
+    doc_view_tail tail;
+    double h = 0.0;
+    if (!view || !view->lazy) return;
+    if (doc_view_tail_of(view, &tail)) h = tail.height;
+    yamd_lazy_set_tail(view->lazy, h);
+}
+
 int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h) {
     int index;
     const yamd_box *box, *run;
@@ -1351,16 +1456,33 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
          * caret still belongs at the start of its first line: a new file has
          * to show a blinking caret before the first character is typed. */
         yamd_font_metrics vertical;
-        double fs, lh, content_h, leading;
+        double fs, lh, content_h, leading, line_px;
+        int line = 0;
+        const char *etext = view->doc ? yamd_doc_text(view->doc) : view->source;
+        size_t elen = view->doc ? view->doc->len : view->source_len, ei;
         if (yamd_md_block_count(view->md) != 0) return -1;
         fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
         lh = view->layout.line_height > 0.0 ? view->layout.line_height : 1.6;
         vertical = yamd_font_vertical(view->fonts, fs);
         content_h = vertical.ascent + vertical.descent;
-        leading = lh * fs - content_h;
+        line_px = lh * fs;
+        leading = line_px - content_h;
         if (leading < 0.0) leading = 0.0;
+        /* A form feed of Enter on a new document leaves only newlines: each one
+         * is another empty line the caret can have moved down to. */
+        if (etext) {
+            size_t upto = offset < elen ? offset : elen;
+            for (ei = 0; ei < upto; ei++) {
+                if (etext[ei] == '\r') {
+                    line++;
+                    if (ei + 1 < upto && etext[ei + 1] == '\n') ei++;
+                } else if (etext[ei] == '\n') {
+                    line++;
+                }
+            }
+        }
         if (x) *x = DOC_VIEW_PADDING;
-        if (y) *y = leading * 0.5;
+        if (y) *y = (double)line * line_px + leading * 0.5;
         if (h) *h = content_h;
         return 0;
     }
@@ -1368,6 +1490,21 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
     /* No box: the block is a number, not a measurement, and where its text sits
      * inside it is not known yet. The caller scrolls it into view first. */
     if (!box) return 1;
+    {
+        doc_view_tail tail;
+        if (index == yamd_lazy_block_count(view->lazy) - 1 && doc_view_tail_of(view, &tail) &&
+            offset >= tail.start) {
+            /* A blank line after the last block: Enter at the end of a heading or
+             * paragraph put the caret here, on a line the parser made no block
+             * for. Draw it below the block, where typing will put the new
+             * paragraph. */
+            int k = doc_view_tail_line(&tail, offset);
+            if (x) *x = DOC_VIEW_PADDING;
+            if (y) *y = tail.top + (double)k * tail.line_h + tail.leading * 0.5;
+            if (h) *h = tail.content_h;
+            return 0;
+        }
+    }
     {
         size_t doc_len = view->doc ? view->doc->len : view->source_len;
         int blocks = yamd_lazy_block_count(view->lazy);
@@ -1566,6 +1703,23 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     *offset = start;
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box) return 0;
+    {
+        size_t doc_len = view->doc ? view->doc->len : view->source_len;
+        doc_view_tail tail;
+        double bottom = yamd_lazy_block_top(view->lazy, index) + yamd_lazy_block_height(view->lazy, index);
+        if (index == yamd_lazy_block_count(view->lazy) - 1 && doc_view_tail_of(view, &tail) &&
+            y >= bottom) {
+            /* The blank lines below the last block. A click there lands on the
+             * line under the pointer (none of them has a box); the last of them
+             * ends at the document's end, which is where Enter leaves the caret. */
+            int k = 0;
+            if (y > tail.top) k = (int)floor((y - tail.top) / tail.line_h);
+            if (k < 0) k = 0;
+            if (k >= tail.lines) k = tail.lines - 1;
+            *offset = doc_view_tail_line_end(&tail, k, doc_len);
+            return 0;
+        }
+    }
     /* Blank space below a trailing code card is where the next normal
      * paragraph belongs. Without this the nearest block is always the code
      * card, so every click under it snaps the caret back into its last code
@@ -1607,6 +1761,40 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
     }
     doc_view_table_cell_hit(view, index, x, y, start, end, offset);
     return 0;
+}
+
+static const yamd_md_node *doc_view_find_link(const yamd_md_node *node, size_t offset) {
+    const yamd_md_node *child;
+    if (!node) return NULL;
+    if (node->type == YAMD_MD_LINK && offset >= node->start && offset <= node->end)
+        return node;
+    for (child = node->first_child; child; child = child->next) {
+        const yamd_md_node *found = doc_view_find_link(child, offset);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+int yamd_doc_view_link_at(const yamd_doc_view *view, double x, double y, char *out,
+                          size_t cap) {
+    yamd_doc_view *mutable_view = (yamd_doc_view *)view;
+    yamd_md_node *block;
+    const yamd_md_node *link;
+    size_t offset = 0, start = 0, end = 0;
+    int index;
+
+    if (!view || !view->md || !out || cap == 0) return 0;
+    if (yamd_doc_view_hit(mutable_view, x, y, &offset) != 0) return 0;
+    index = yamd_doc_view_block_at(mutable_view, offset);
+    if (index < 0) return 0;
+    block = yamd_md_block_at(view->md, index, &start, &end);
+    if (!block) return 0;
+    (void)yamd_md_ensure_inlines(view->md, block);
+    link = doc_view_find_link(block, offset);
+    if (!link) return 0;
+    if (link->url) snprintf(out, cap, "%s", link->url);
+    else out[0] = '\0';
+    return 1;
 }
 
 /* The top of the line box holding `y`, or the nearest one. Lines carry the
@@ -1664,6 +1852,8 @@ static void next_line_top(const yamd_box *box, double ox, double oy, double cur,
 
 int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *out) {
     int index, first = 0, last = 0, i, found = 0, at_doc_end = 0;
+    int has_tail = 0, in_tail = 0, tail_line = 0;
+    doc_view_tail tail;
     const yamd_box *box;
     double x = 0.0, y = 0.0, h = 0.0;
     double cur = 0.0, cur_d = 0.0, target = 0.0;
@@ -1677,9 +1867,15 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box) return -1;
     doc_len = view->doc ? view->doc->len : view->source_len;
+    has_tail = doc_view_tail_of(view, &tail);
+    if (has_tail && index == yamd_lazy_block_count(view->lazy) - 1 && caret >= tail.start) {
+        in_tail = 1;
+        tail_line = doc_view_tail_line(&tail, caret);
+    }
     if (box->role == YAMD_BOX_ROLE_CODE &&
         index == yamd_lazy_block_count(view->lazy) - 1 && doc_len > 0 && caret >= doc_len)
         at_doc_end = 1;
+    if (in_tail) at_doc_end = 1;
     if (yamd_doc_view_caret(view, caret, &x, &y, &h) != 0) {
         /* The line has no run - a paragraph that is only a picture. Its block is
          * still a line of the layout to step over, and the column it keeps is
@@ -1691,6 +1887,21 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
         view->goal_x = x;
         view->goal_caret = caret;
         view->goal_valid = 1;
+    }
+    /* Among the virtual lines below the last block a step is simply the next or
+     * the previous one: no box exists for them, so the line walk below cannot
+     * see them. Leaving the first line upward falls through to the real lines
+     * of the last block; the last line downward is the document's end. */
+    if (in_tail && dir < 0 && tail_line > 0) {
+        *out = doc_view_tail_line_start(&tail, tail_line - 1);
+        view->goal_caret = *out;
+        return 0;
+    }
+    if (in_tail && dir > 0) {
+        if (tail_line >= tail.lines - 1) return 1;
+        *out = doc_view_tail_line_start(&tail, tail_line + 1);
+        view->goal_caret = *out;
+        return 0;
     }
 
     /* Which line the caret is on, then which line is one step from it - across
@@ -1715,14 +1926,20 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
         next_line_top(b, 0.0, 0.0, cur, dir, &target, &found);
     }
     if (!found) {
-        /* Down from the last row of a trailing code card steps out to the
-         * normal paragraph slot below it, the same place clicking under the
-         * card lands. */
-        if (dir > 0 && box->role == YAMD_BOX_ROLE_CODE &&
-            index == yamd_lazy_block_count(view->lazy) - 1 && doc_len > caret) {
-            *out = doc_len;
-            view->goal_caret = doc_len;
-            return 0;
+        /* Down from the last line of the document steps onto the blank line(s)
+         * after the last block, the same place Enter leaves the caret and a
+         * click under the block lands. */
+        if (dir > 0 && index == yamd_lazy_block_count(view->lazy) - 1) {
+            if (has_tail && !in_tail) {
+                *out = doc_len;
+                view->goal_caret = doc_len;
+                return 0;
+            }
+            if (box->role == YAMD_BOX_ROLE_CODE && doc_len > caret) {
+                *out = doc_len;
+                view->goal_caret = doc_len;
+                return 0;
+            }
         }
         return 1; /* an end of the document: there is no line that way */
     }
@@ -1858,6 +2075,18 @@ int yamd_doc_view_move_to(yamd_doc_view *view, size_t caret, int to_end, size_t 
     if (index < 0) return -1;
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box) return -1;
+    {
+        doc_view_tail tail;
+        if (index == yamd_lazy_block_count(view->lazy) - 1 && doc_view_tail_of(view, &tail) &&
+            caret >= tail.start) {
+            /* On a trailing blank line there is nothing to go to an end of: the
+             * line has no text, and the line box the walk below would find is the
+             * last block's own line - which would pull the caret back up into
+             * the heading that Enter just left. */
+            view->goal_valid = 0;
+            return 1;
+        }
+    }
     if (yamd_doc_view_caret(view, caret, &x, &y, &h) != 0) {
         /* A line with no run of its own - a paragraph that is only a picture.
          * Its block top is where that line is, the same fallback the vertical
@@ -2426,10 +2655,14 @@ static unsigned long long expand_signature(yamd_doc_view *view, size_t caret) {
     if (yamd_model_block(view->md, block, &atoms) == 0) {
         for (i = 0; i < atoms.count; i++) {
             const yamd_atom *a = &atoms.items[i];
-            if (a->kind != YAMD_ATOM_MARK || a->text != NULL || !a->node) continue;
-            if (a->node->type == YAMD_MD_LINEBREAK) continue;
-            if (mark_is_break(text, doc_len, a)) continue;
-            if (caret >= a->node->start && caret <= a->node->end) {
+            if (a->kind == YAMD_ATOM_MARK && a->text == NULL && a->node &&
+                a->node->type != YAMD_MD_LINEBREAK && !mark_is_break(text, doc_len, a) &&
+                caret >= a->node->start && caret <= a->node->end) {
+                h ^= (unsigned long long)(uintptr_t)a->node;
+                h *= 1099511628211ull;
+            } else if (a->kind == YAMD_ATOM_WIDGET && a->node &&
+                       a->node->type == YAMD_MD_MATH_INLINE && caret >= a->node->start &&
+                       caret <= a->node->end) {
                 h ^= (unsigned long long)(uintptr_t)a->node;
                 h *= 1099511628211ull;
             }
@@ -2458,6 +2691,91 @@ static int doc_view_follow_caret(yamd_doc_view *view) {    double want;
         moved = 1;
     }
     return moved;
+}
+
+void yamd_doc_view_set_spell_checker(yamd_doc_view *view, const struct yamd_spell *spell,
+                                     int enabled) {
+    if (!view) return;
+    if (view->spell != spell || view->spell_enabled != (enabled ? 1 : 0)) {
+        view->spell = spell;
+        view->spell_enabled = enabled ? 1 : 0;
+        view->spell_cache_valid = 0;
+    }
+}
+
+void yamd_doc_view_refresh_spell(yamd_doc_view *view) {
+    if (view) view->spell_cache_valid = 0;
+}
+
+static void doc_view_spell_update(yamd_doc_view *view) {
+    const char *text;
+    size_t len;
+    yamd_spell_ranges ranges;
+    size_t i;
+
+    if (!view) return;
+    if (!view->spell_enabled || !view->spell || !yamd_spell_loaded(view->spell) ||
+        !view->md) {
+        free(view->spell_spans);
+        view->spell_spans = NULL;
+        view->spell_count = 0;
+        view->spell_cache_valid = 1;
+        return;
+    }
+    if (view->spell_cache_valid && view->spell_cache_checker == view->spell &&
+        view->spell_cache_revision == view->source_revision &&
+        view->spell_cache_md == view->md)
+        return;
+    text = view->doc ? yamd_doc_text(view->doc) : view->source;
+    len = view->doc ? view->doc->len : view->source_len;
+    free(view->spell_spans);
+    view->spell_spans = NULL;
+    view->spell_count = 0;
+    if (text && yamd_spell_check_markdown(view->spell, view->md, text, len, &ranges) &&
+        ranges.count > 0) {
+        view->spell_spans =
+            (yamd_spell_span *)malloc(ranges.count * sizeof *view->spell_spans);
+        if (view->spell_spans) {
+            for (i = 0; i < ranges.count; i++) {
+                view->spell_spans[i].start = ranges.items[i].start;
+                view->spell_spans[i].end = ranges.items[i].end;
+            }
+            view->spell_count = ranges.count;
+        }
+    }
+    yamd_spell_ranges_free(&ranges);
+    view->spell_cache_valid = 1;
+    view->spell_cache_checker = view->spell;
+    view->spell_cache_revision = view->source_revision;
+    view->spell_cache_md = view->md;
+}
+
+int yamd_doc_view_misspelled_at(const yamd_doc_view *view, double x, double y, char *word,
+                                size_t cap, size_t *start, size_t *end) {
+    yamd_doc_view *mutable_view = (yamd_doc_view *)view;
+    const char *text;
+    size_t len, offset = 0, i;
+
+    if (!view || !word || cap == 0) return 0;
+    word[0] = '\0';
+    if (!view->spell_enabled || !view->spell_count || !view->doc) return 0;
+    if (yamd_doc_view_hit(mutable_view, x, y, &offset) != 0) return 0;
+    for (i = 0; i < view->spell_count; i++) {
+        const yamd_spell_span *sp = &view->spell_spans[i];
+        size_t n;
+        if (offset < sp->start || offset > sp->end) continue;
+        text = yamd_doc_text(view->doc);
+        len = view->doc->len;
+        if (!text || sp->end > len) return 0;
+        n = sp->end - sp->start;
+        if (n >= cap) n = cap - 1;
+        memcpy(word, text + sp->start, n);
+        word[n] = '\0';
+        if (start) *start = sp->start;
+        if (end) *end = sp->end;
+        return 1;
+    }
+    return 0;
 }
 
 int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, float w, float h) {
@@ -2517,9 +2835,14 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
 
     /* Scroll first: the index decides where the reader actually is, and the
      * number it returns is the only one the pixels may use. */
+    doc_view_sync_tail(view);
     if (yamd_lazy_scroll(view->lazy, view->requested_scroll) != 0) return -1;
     doc_view_stats(view);
     view->requested_scroll = view->scroll_y;
+    /* The first measurement of the last block says how far its margin reaches;
+     * the virtual lines below it start after that margin. */
+    doc_view_sync_tail(view);
+    doc_view_stats(view);
     /* After the scroll the reader asked for, so a jump to the caret wins over a
      * stale offset - and before the visible range is taken, so the blocks the
      * caret needs are the ones that get laid out. */
@@ -2546,6 +2869,7 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     }
     if (yamd_render_fill_page(&view->theme, &view->canvas) != 0) return -1;
 
+    doc_view_spell_update(view);
     yamd_render_options_init(&ropts);
     ropts.scale = scale;
     ropts.width = content;
@@ -2553,6 +2877,8 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     ropts.viewport = (double)h;
     ropts.sel_start = view->sel_start;
     ropts.sel_end = view->sel_end;
+    ropts.spell_spans = view->spell_spans;
+    ropts.spell_count = view->spell_count;
     ropts.image_pixels = yamd_image_cache_pixels;
     ropts.image_ctx = view->images;
     /* Created on the first paint, not in init: a view that is never painted

@@ -36,7 +36,8 @@ static const yamd_rgba k_light[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_CODE_TYPE */ {149, 56, 0, 255},
     /* YAMD_THEME_QUOTE_BAR */ {208, 215, 222, 255},
     /* YAMD_THEME_RULE */ {208, 215, 222, 255},
-    /* YAMD_THEME_TABLE_BORDER */ {208, 215, 222, 255}
+    /* YAMD_THEME_TABLE_BORDER */ {208, 215, 222, 255},
+    /* YAMD_THEME_SPELL_ERROR */ {207, 34, 46, 255}
 };
 
 static const yamd_rgba k_dark[YAMD_THEME_TOKEN_COUNT] = {
@@ -61,7 +62,8 @@ static const yamd_rgba k_dark[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_CODE_TYPE */ {255, 166, 87, 255},
     /* YAMD_THEME_QUOTE_BAR */ {48, 54, 61, 255},
     /* YAMD_THEME_RULE */ {48, 54, 61, 255},
-    /* YAMD_THEME_TABLE_BORDER */ {48, 54, 61, 255}
+    /* YAMD_THEME_TABLE_BORDER */ {48, 54, 61, 255},
+    /* YAMD_THEME_SPELL_ERROR */ {248, 81, 73, 255}
 };
 
 static const yamd_rgba k_transparent = {0, 0, 0, 0};
@@ -101,6 +103,7 @@ const char *yamd_theme_token_name(yamd_theme_token token) {
     case YAMD_THEME_QUOTE_BAR: return "quote-bar";
     case YAMD_THEME_RULE: return "rule";
     case YAMD_THEME_TABLE_BORDER: return "table-border";
+    case YAMD_THEME_SPELL_ERROR: return "spell-error";
     default: return "?";
     }
 }

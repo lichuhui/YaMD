@@ -616,26 +616,44 @@ int yamd_format_heading(yamd_doc *doc, int level) {
     size_t bs = 0, be = 0, start, old_len, new_len = 0;
     size_t old_caret, old_anchor;
     char prefix[8] = "";
-    int current;
+    int current, empty_doc = 0;
 
     if (!doc || level < 0 || level > 6) return 0;
     md = fmt_parse(doc, NULL, NULL);
     if (!md) return 0;
     block = fmt_block_at(md, doc->caret, &bs, &be);
-    if (!block || (block->type != YAMD_MD_PARAGRAPH && block->type != YAMD_MD_HEADING)) {
+    if (!block) {
+        /* A new document (or one holding only blank lines) has no block for the
+         * caret to sit in, yet making its first line a heading is exactly what
+         * the command is for. The marker goes at the start of the caret's line
+         * and the line becomes the heading. */
+        if (level == 0 || yamd_md_block_count(md) != 0 || doc->caret != doc->anchor) {
+            yamd_md_free(md);
+            return 0;
+        }
+        empty_doc = 1;
+    } else if (block->type != YAMD_MD_PARAGRAPH && block->type != YAMD_MD_HEADING) {
         yamd_md_free(md);
         return 0;
     }
-    current = block->type == YAMD_MD_HEADING ? block->level : 0;
+    current = empty_doc ? 0 : (block->type == YAMD_MD_HEADING ? block->level : 0);
     if (current == level) {
         yamd_md_free(md);
         return 0;
     }
-    start = block->start;
-    old_len = block->type == YAMD_MD_HEADING && block->content_start >= block->start &&
-                      block->content_start <= block->end
-                  ? block->content_start - block->start
-                  : 0;
+    if (empty_doc) {
+        const char *text = yamd_doc_text(doc);
+        size_t ls = doc->caret < doc->len ? doc->caret : doc->len;
+        while (ls > 0 && text && text[ls - 1] != '\n' && text[ls - 1] != '\r') ls--;
+        start = ls;
+        old_len = 0;
+    } else {
+        start = block->start;
+        old_len = block->type == YAMD_MD_HEADING && block->content_start >= block->start &&
+                          block->content_start <= block->end
+                      ? block->content_start - block->start
+                      : 0;
+    }
     if (level > 0) {
         int i;
         for (i = 0; i < level; i++) prefix[new_len++] = '#';
