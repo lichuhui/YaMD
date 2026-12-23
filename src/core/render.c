@@ -504,10 +504,20 @@ static void ren_block_surface(render_ctx *ctx, const yamd_box *box, double ax, d
         ren_fill(ctx, ax, ay, avail - ax, box->h,
                  yamd_theme_background(ctx->theme, box, place));
         break;
-    case YAMD_BOX_ROLE_QUOTE:
+    case YAMD_BOX_ROLE_QUOTE: {
+        /* A quote is a callout: a tinted panel the width of the column with a
+         * bar down its left edge, so its content reads as one block instead of
+         * relying on the faint bar alone. The bar sits on top of the panel. */
+        double w = avail - ax;
+        double r = 6.0;
+        if (box->w > w) w = box->w;
+        if (box->h > 0.0 && r > box->h * 0.5) r = box->h * 0.5;
+        ren_fill_round_rect(ctx, ax, ay, w, box->h, r, r, r, r,
+                            yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BACKGROUND));
         ren_fill(ctx, ax, ay, REN_QUOTE_BAR, box->h,
                  yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BAR));
         break;
+    }
     case YAMD_BOX_ROLE_RULE:
         ren_fill(ctx, ax, ay, box->w, box->h, yamd_theme_color(ctx->theme, YAMD_THEME_RULE));
         break;

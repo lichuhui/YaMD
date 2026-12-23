@@ -382,6 +382,7 @@ void yamd_md_options_typora(yamd_md_options *options) {
     options->toc = 1;
     options->math = 1;
     options->diagrams = 1;
+    options->marker_space = 1;
 }
 
 /* ---- footnotes ---- */

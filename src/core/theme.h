@@ -67,6 +67,8 @@ typedef enum yamd_theme_token {
     YAMD_THEME_RULE,
     YAMD_THEME_TABLE_BORDER,
     YAMD_THEME_SPELL_ERROR,
+    /* Tinted surface behind a quote's content, under its left bar. */
+    YAMD_THEME_QUOTE_BACKGROUND,
     YAMD_THEME_TOKEN_COUNT
 } yamd_theme_token;
 

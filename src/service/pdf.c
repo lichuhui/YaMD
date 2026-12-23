@@ -859,7 +859,9 @@ static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, 
         return pdf_add_fill(ctx, ax, ay, avail - ax, box->h, bg);
     }
     case YAMD_BOX_ROLE_QUOTE: {
+        yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BACKGROUND);
         yamd_rgba bar = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BAR);
+        if (!pdf_add_fill(ctx, ax, ay, avail - ax, box->h, bg)) return 0;
         return pdf_add_fill(ctx, ax, ay, 4.0, box->h, bar);
     }
     case YAMD_BOX_ROLE_RULE: {

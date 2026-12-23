@@ -192,6 +192,12 @@ typedef struct yamd_md_options {
      * the inlines are 350 ms of the 520 ms the parser spends, and all but a
      * hundredth of them are for paragraphs nobody is looking at yet. */
     int defer_inlines;
+    /* A list or quote marker only starts a block when a space or tab follows
+     * it ("- ", "1. ", "> "); a bare "-", "1." or ">" stays paragraph text.
+     * Off for CommonMark spec parsing, on for Typora-mode editing/rendering.
+     * Inside an already open quote a bare ">" line still continues it, which
+     * is how Enter separates quoted paragraphs. */
+    int marker_space;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);

@@ -265,10 +265,21 @@ static size_t quote_prefix_end(const char *s, size_t ls, size_t le) {
  * quote line at the end of a quote may sit just past the quote node's range,
  * so the line text is the fallback. */
 static int line_is_quote(const char *s, size_t len, size_t pos) {
-    size_t ls = 0, le = 0, next = 0;
+    size_t ls = 0, le = 0, next = 0, i;
+    int any = 0;
     line_at(s, len, pos, &ls, &le, &next);
     (void)next;
-    return quote_prefix_end(s, ls, le) > ls;
+    /* A new quote line starts only with a marker followed by a space/tab
+     * ("> "); a bare ">" is ordinary paragraph text. */
+    i = ls;
+    while (i < le) {
+        while (i < le && (s[i] == ' ' || s[i] == '\t')) i++;
+        if (i >= le || s[i] != '>') break;
+        if (i + 1 >= le || (s[i + 1] != ' ' && s[i + 1] != '\t')) return 0;
+        i += 2;
+        any = 1;
+    }
+    return any;
 }
 
 /* ---- table helpers ---- */
@@ -344,6 +355,77 @@ static int block_span(const yamd_md_node *block, const char *src, size_t len, si
         *end = block->end > len ? len : block->end;
     }
     return 1;
+}
+
+static int replace_with(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len,
+                        size_t caret);
+
+/* A fenced code block with nothing but whitespace between its fences is an
+ * empty code input box: Backspace or Delete inside it removes the whole block
+ * instead of being trapped at the fence boundary. */
+static int fenced_block_blank(const char *src, size_t start, size_t end) {
+    size_t i;
+    for (i = start; i < end; i++) {
+        if (src[i] != ' ' && src[i] != '\t' && src[i] != '\r' && src[i] != '\n') return 0;
+    }
+    return 1;
+}
+
+static size_t line_break_at(const char *src, size_t len, size_t pos) {
+    if (pos >= len) return 0;
+    if (src[pos] == '\r') return (pos + 1 < len && src[pos + 1] == '\n') ? 2 : 1;
+    if (src[pos] == '\n') return 1;
+    return 0;
+}
+
+static int delete_empty_fenced_block(yamd_doc *doc, const yamd_md_node *block, const char *src,
+                                     size_t len) {
+    size_t bs = block->start, be = block->end, ds, de, nl;
+    if (bs > len) bs = len;
+    if (be > len) be = len;
+    if (bs > be) return 0;
+    ds = bs;
+    de = be;
+    nl = line_break_at(src, len, de);
+    if (nl) {
+        /* Drop the blank separator line after the block. */
+        de += nl;
+    } else {
+        /* No blank line after it: if nothing follows, also drop the blank
+         * separator line before it. Between two neighbours the preceding
+         * separator is the one that stays. */
+        size_t i;
+        int rest_blank = 1;
+        for (i = de; i < len; i++) {
+            if (src[i] != ' ' && src[i] != '\t' && src[i] != '\r' && src[i] != '\n') {
+                rest_blank = 0;
+                break;
+            }
+        }
+        if (rest_blank && ds > 0) {
+            size_t ls = ds, line_start;
+            if (ls > 0 && src[ls - 1] == '\n') {
+                ls--;
+                if (ls > 0 && src[ls - 1] == '\r') ls--;
+            } else if (ls > 0 && src[ls - 1] == '\r') {
+                ls--;
+            }
+            line_start = ls;
+            while (line_start > 0 && src[line_start - 1] != '\n' && src[line_start - 1] != '\r')
+                line_start--;
+            {
+                int blank = 1;
+                for (i = line_start; i < ls; i++) {
+                    if (src[i] != ' ' && src[i] != '\t') {
+                        blank = 0;
+                        break;
+                    }
+                }
+                if (blank) ds = line_start;
+            }
+        }
+    }
+    return replace_with(doc, ds, de, "", 0, ds);
 }
 
 static size_t line_indent(const char *s, size_t ls, size_t le) {
@@ -989,6 +1071,13 @@ static int edit_backspace_impl(yamd_doc *doc, yamd_md_document *given) {
     if (fenced) {
         size_t start = 0, end = 0;
         int ok = block_span(fenced, src, len, &start, &end);
+        if (ok && fenced->type == YAMD_MD_CODE_BLOCK && fenced->fenced &&
+            fenced->parent && fenced->parent->type == YAMD_MD_DOCUMENT &&
+            fenced_block_blank(src, start, end) && caret >= start && caret <= end) {
+            int removed = delete_empty_fenced_block(doc, fenced, src, len);
+            if (owned) yamd_md_free(md);
+            return removed;
+        }
         if (owned) yamd_md_free(md);
         if (ok && (caret <= start || caret > end)) return 0;
         return yamd_doc_backspace(doc);
@@ -1165,6 +1254,13 @@ static int edit_delete_impl(yamd_doc *doc, yamd_md_document *given) {
     if (fenced) {
         size_t start = 0, end = 0;
         int ok = block_span(fenced, src, len, &start, &end);
+        if (ok && fenced->type == YAMD_MD_CODE_BLOCK && fenced->fenced &&
+            fenced->parent && fenced->parent->type == YAMD_MD_DOCUMENT &&
+            fenced_block_blank(src, start, end) && caret >= start && caret <= end) {
+            int removed = delete_empty_fenced_block(doc, fenced, src, len);
+            if (owned) yamd_md_free(md);
+            return removed;
+        }
         if (owned) yamd_md_free(md);
         if (ok && (caret < start || caret >= end)) return 0;
         return yamd_doc_delete(doc);

@@ -3150,6 +3150,17 @@ static void case_backspace_rules(void) {
     EDIT_BACKSPACE("- one\n- two\n", 8, "- one\n\ntwo\n", 7);
     /* Blockquote line start: drop the quote marker. */
     EDIT_BACKSPACE("> quoted\n", 2, "quoted\n", 0);
+    /* An empty code input box retracts as a whole: Backspace at its fence
+     * boundary removes the block and collapses the separator line. */
+    EDIT_BACKSPACE("```\n\n```\n", 4, "", 0);
+    EDIT_BACKSPACE("```\n\n```\n", 5, "", 0);
+    EDIT_BACKSPACE("hello\n\n```\n\n```\n", 11, "hello\n", 6);
+    EDIT_BACKSPACE("```\n\n```\n\nafter\n", 4, "after\n", 0);
+    EDIT_BACKSPACE("hello\n\n```\n\n```\n\nafter\n", 11, "hello\n\nafter\n", 7);
+    /* A block with code keeps its boundary: first the content goes, then the
+     * empty box itself. */
+    EDIT_BACKSPACE("```\nx\n```\n", 5, "```\n\n```\n", 4);
+    EDIT_BACKSPACE("```\nx\n```\n", 4, "```\nx\n```\n", 4);
     /* A pair of delimiters with nothing between them goes together, whatever
      * style it is. */
     EDIT_BACKSPACE("a **** b\n", 4, "a  b\n", 2);
@@ -3215,6 +3226,12 @@ static void case_delete_rules(void) {
     EDIT_DELETE("> a\n> b\n", 3, "> ab\n", 3);
     /* Empty inline pair goes as a pair on Delete too. */
     EDIT_DELETE("a **** b\n", 4, "a  b\n", 2);
+
+    /* An empty code input box is removed by Delete too, leaving the same clean
+     * join as Backspace. */
+    EDIT_DELETE("```\n\n```\n", 4, "", 0);
+    EDIT_DELETE("hello\n\n```\n\n```\n", 11, "hello\n", 6);
+    EDIT_DELETE("```\n\n```\n\nafter\n", 4, "after\n", 0);
 
     /* Table cell: delete the character after the caret, never across a pipe;
      * an empty cell or the cell's end is a no-op. */
@@ -3967,6 +3984,112 @@ static void case_menu_icons(void) {
     free(rgba);
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
+}
+
+/* TC-WYS-039: a menu taller than the window scrolls inside its own panel.
+ * The Format menu has 17 rows; in a tall window every row lies inside the
+ * panel; in a short one the panel stops above the window's bottom margin
+ * (and below the menu bar), keeps all rows clipped to its own rect, and the
+ * wheel or keyboard traversal brings the last row into view. */
+static cui_rect wys_menu_panel_rect(cui_ctx *ctx, const char *menu_label) {
+    cui_id tid, pid;
+    cui_rect r;
+    cui_push_id(ctx, "titlebar");
+    cui_push_id(ctx, "menubar");
+    tid = cui_make_id(ctx, menu_label);
+    pid = tid ^ 0x3E40B4u;
+    r = cui_get_rect(ctx, pid);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return r;
+}
+
+static void wys_open_format_menu(yamd_app *app, yamd_ui *ui) {
+    int k;
+    (void)wys_frame_cmd(app, ui);
+    (void)wys_frame_cmd(app, ui);
+    wys_tap_key(ui, CUI_KEY_F10);
+    (void)wys_frame_cmd(app, ui);
+    for (k = 0; k < 3; k++) {
+        wys_tap_key(ui, CUI_KEY_RIGHT);
+        (void)wys_frame_cmd(app, ui);
+    }
+    wys_tap_key(ui, CUI_KEY_DOWN);
+    (void)wys_frame_cmd(app, ui);
+    for (k = 0; k < 12; k++) (void)wys_frame_cmd(app, ui);
+}
+
+static void case_menu_overflow(void) {
+    const char *ml = yamd_i18n_tr("Format");
+    const char *tl = yamd_i18n_tr("Table");
+    int hts[2] = { 1000, 560 };
+    int pass;
+
+    for (pass = 0; pass < 2; pass++) {
+        int w = 800, h = hts[pass];
+        yamd_ui *ui = yamd_ui_create(w, h, 1.0f);
+        yamd_app app;
+        cui_ctx *ctx;
+        cui_rect p, t;
+        size_t i;
+        int rows = 0;
+
+        YAMD_CHECK(ui != NULL);
+        if (!ui) return;
+        yamd_app_init(&app);
+        ctx = yamd_ui_ctx(ui);
+        wys_open_format_menu(&app, ui);
+        p = wys_menu_panel_rect(ctx, ml);
+        YAMD_CHECK(p.h > 100.0f && p.w > 100.0f);
+        YAMD_CHECK(p.y >= 35.0f);                 /* stays under the menu bar */
+        YAMD_CHECK(p.y + p.h <= (float)h - 7.5f); /* inside the window margin */
+
+        if (pass == 0) {
+            /* Tall window: no clipping, every Format row lies in the panel. */
+            YAMD_CHECK(p.h >= 590.0f);
+            for (i = 0; i < yamd_cmd_table_count; i++) {
+                const yamd_cmd_entry *e = &yamd_cmd_table[i];
+                cui_rect r;
+                if (!(e->place & YAMD_CMD_IN_MENU) || e->menu != YAMD_CMD_MENU_FORMAT) continue;
+                r = wys_menu_item_rect(ctx, ml, yamd_i18n_tr(e->label));
+                YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
+                YAMD_CHECK(r.y >= p.y - 0.5f && r.y + r.h <= p.y + p.h + 0.5f);
+                rows++;
+            }
+            YAMD_CHECK(rows >= 17);
+        } else {
+            /* Short window: panel is capped; wheel brings the last row in. */
+            YAMD_CHECK(p.h < 590.0f);
+            t = wys_menu_item_rect(ctx, ml, tl);
+            YAMD_CHECK(t.y + t.h > p.y + p.h); /* starts below the fold */
+            cui_input_mouse_move(ctx, p.x + 40.0f, p.y + 80.0f);
+            (void)wys_frame_cmd(&app, ui);
+            (void)wys_frame_cmd(&app, ui);
+            cui_input_scroll(ctx, 0.0f, -5.0f);
+            for (i = 0; i < 12; i++) (void)wys_frame_cmd(&app, ui);
+            t = wys_menu_item_rect(ctx, ml, tl);
+            YAMD_CHECK(t.y >= p.y - 0.5f && t.y + t.h <= p.y + p.h + 0.5f);
+
+            /* Fresh menu: pressing Down through the rows scrolls Table into view. */
+            wys_tap_key(ui, CUI_KEY_ESCAPE);
+            (void)wys_frame_cmd(&app, ui);
+            wys_tap_key(ui, CUI_KEY_ESCAPE);
+            (void)wys_frame_cmd(&app, ui);
+            wys_open_format_menu(&app, ui);
+            for (i = 0; i < 16; i++) {
+                int f;
+                wys_tap_key(ui, CUI_KEY_DOWN);
+                (void)wys_frame_cmd(&app, ui);
+                for (f = 0; f < 3; f++) (void)wys_frame_cmd(&app, ui);
+            }
+            for (i = 0; i < 12; i++) (void)wys_frame_cmd(&app, ui);
+            p = wys_menu_panel_rect(ctx, ml);
+            t = wys_menu_item_rect(ctx, ml, tl);
+            YAMD_CHECK(t.y >= p.y - 0.5f && t.y + t.h <= p.y + p.h + 0.5f);
+        }
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    }
 }
 
 /* TC-WYS-017 (menu bar): walk every row that belongs to the menu bar. A row
@@ -4914,6 +5037,168 @@ static void case_caret_blink(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-WYS-038: marker characters only become blocks once a space follows them.
+ * Typing "-", "1." or ">" on a line is ordinary paragraph text; adding the
+ * space turns it into an empty list item ("- ", "1. ") or quote ("> "). An
+ * empty list item or quote line is still a line of the rendered document:
+ * it has a body line of height (so the next block does not draw over it and
+ * the quote bar covers it) and keeps the caret inside itself, after the
+ * marker instead of below the whole block. */
+static void case_empty_marker_lines(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const yamd_box *b;
+    double x, y, h, top;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+
+    /* "-" alone is a paragraph character, not a list item. */
+    yamd_doc_set_text(&app.doc, "", 0);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "-");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "-");
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    top = yamd_doc_view_block_top(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) {
+        YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_PARAGRAPH);
+        YAMD_CHECK_NEAR(b->h, 25.6, 0.01);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK(y >= top && y < top + 25.6);
+
+    /* The space turns the same line into an empty list item. */
+    yamd_ui_push_text(ui, " ");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- ");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    top = yamd_doc_view_block_top(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) {
+        YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_LIST);
+        YAMD_CHECK_NEAR(b->h, 25.6, 0.01);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 48.0, 0.01);
+    YAMD_CHECK(y >= top && y < top + 25.6);
+    YAMD_CHECK_NEAR(y, top + 4.8, 0.01);
+
+    /* "1." is the ordered counterpart: plain text until the space arrives. */
+    yamd_doc_set_text(&app.doc, "", 0);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "1.");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1.");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_PARAGRAPH);
+    yamd_ui_push_text(ui, " ");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. ");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    top = yamd_doc_view_block_top(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) {
+        YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_LIST);
+        YAMD_CHECK_NEAR(b->h, 25.6, 0.01);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 48.0, 0.01);
+    YAMD_CHECK(y >= top && y < top + 25.6);
+
+    /* An empty second item owns its own row under the first item. */
+    yamd_doc_set_text(&app.doc, "- a\n- ", 6);
+    app.doc.caret = app.doc.anchor = 6;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    top = yamd_doc_view_block_top(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) YAMD_CHECK_NEAR(b->h, 51.2, 0.01);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 48.0, 0.01);
+    YAMD_CHECK(y >= top + 25.6 && y < top + 51.2);
+
+    /* ">" alone is ordinary text too: Enter after it starts a new paragraph
+     * instead of treating the line as a quote. */
+    yamd_doc_set_text(&app.doc, "", 0);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, ">");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), ">");
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_PARAGRAPH);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), ">\n\n");
+    YAMD_CHECK_INT((int)app.doc.caret, 3);
+
+    /* The space starts the quote, and it draws its bar before any text. */
+    yamd_doc_set_text(&app.doc, "", 0);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "> ");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "> ");
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    top = yamd_doc_view_block_top(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) {
+        YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_QUOTE);
+        YAMD_CHECK_NEAR(b->h, 25.6, 0.01);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 48.0, 0.01);
+    YAMD_CHECK(y >= top && y < top + 25.6);
+
+    /* Enter in a quote: the new quoted line is inside the quote box, below the
+     * first paragraph, so the bar covers the caret's line. */
+    yamd_doc_set_text(&app.doc, "> quoted\n", 9);
+    app.doc.caret = app.doc.anchor = 8;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "> quoted\n>\n> \n");
+    YAMD_CHECK_INT((int)app.doc.caret, 13);
+    b = yamd_doc_view_block_box(&app.shell.view, 0);
+    top = yamd_doc_view_block_top(&app.shell.view, 0);
+    YAMD_CHECK(b != NULL);
+    if (b) {
+        YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_QUOTE);
+        YAMD_CHECK(b->h > 50.0);
+    }
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    YAMD_CHECK_NEAR(x, 48.0, 0.01);
+    YAMD_CHECK(y > top + 25.6);
+    YAMD_CHECK(y + h <= top + 63.2 + 0.01);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -4925,6 +5210,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-022", "光标跟随：移到文档末尾视图跟到底，滚轮一档不被撤销", 3, case_caret_follow },
     { "TC-WYS-023", "光标上屏：那一行的第一个墨点正好在光标的位置", 4, case_caret_pixels },
     { "TC-WYS-037", "光标闪烁：静止 0.53 秒亮灭交替并调度下一次唤醒，活动重置为可见，渲染视图与源码视图同步闪烁", 4, case_caret_blink },
+    { "TC-WYS-038", "标记需空格：-、1.、> 单打为普通字符，补空格后才成为列表/引用；空列表项/空引用行光标留本行、引用竖条覆盖空行", 5, case_empty_marker_lines },
     { "TC-WYS-024", "点击与光标互逆：每个字节的光标位置点回去还是那个字节", 5, case_click_round_trip },
     { "TC-WYS-025", "上下键：按显示行移动，列按行允许的程度保留", 5, case_move_line },
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },
@@ -4948,6 +5234,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },
     { "TC-WYS-017d", "菜单图标：菜单栏六个菜单的每个菜单项都在图标列画出 CUI 图标", 3, case_menu_icons },
+    { "TC-WYS-039", "菜单溢出：长菜单面板覆盖全部菜单项；矮窗口下停在菜单栏下并在面板内滚动，滚轮与键盘可把末项滚入视野", 4, case_menu_overflow },
     { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency },
     { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke }
 };

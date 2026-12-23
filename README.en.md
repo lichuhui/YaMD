@@ -7,7 +7,7 @@
 Open and write; markup hides itself; files stay plain Markdown.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.1-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Open and write; markup hides itself; files stay plain Markdown.
 </div>
 
 > [!WARNING]
-> **Early development (v0.3.0, status as of 2026-12-23).** A Windows x64 installer is available; core editing, workspace, export/import, preferences and auto-update are usable. M7 formula/diagram editing interactions, M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
+> **Early development (v0.3.1, status as of 2026-12-23).** A Windows x64 installer is available; core editing, workspace, export/import, preferences and auto-update are usable. M7 formula/diagram editing interactions, M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
 
 ## Download and install
 
@@ -24,10 +24,10 @@ Get the latest build from [GitHub Releases](https://github.com/lichuhui/YaMD/rel
 
 | File | Description |
 |---|---|
-| `YaMD-0.3.0-win64-setup.exe` | Windows 10 1809+ / 11 x64 installer: installs to `%LOCALAPPDATA%\Programs\YaMD` (no admin rights), creates Start Menu shortcut, optional desktop shortcut and uninstaller; does not register `.md` associations |
-| `YaMD-0.3.0-win64-portable.zip` | Portable build: extract and run `yamd.exe` |
+| `YaMD-0.3.1-win64-setup.exe` | Windows 10 1809+ / 11 x64 installer: installs to `%LOCALAPPDATA%\Programs\YaMD` (no admin rights), creates Start Menu shortcut, optional desktop shortcut and uninstaller; does not register `.md` associations |
+| `YaMD-0.3.1-win64-portable.zip` | Portable build: extract and run `yamd.exe` |
 
-Both packages bundle `vcruntime140.dll`. v0.1.0 has no updater, so upgrading to 0.3.0 is manual; starting with 0.2.0, updates can be checked and installed in-app. macOS / Linux currently build and test in CI only, with no packages provided yet.
+Both packages bundle `vcruntime140.dll`. v0.1.0 has no updater, so upgrading to 0.3.1 is manual; starting with 0.2.0, updates can be checked and installed in-app. macOS / Linux currently build and test in CI only, with no packages provided yet.
 
 ## What is YaMD
 

@@ -410,6 +410,11 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
             md_advance_next_nonspace(p);
             md_advance_offset(p, 1, 0);
             if (md_peek(p) == ' ' || md_peek(p) == '\t') md_advance_offset(p, 1, 1);
+            /* A quote line with no content (an empty "> " line after a
+             * paragraph, or a quote holding only "> ") never reaches
+             * md_add_line: without this its bytes would belong to no block and
+             * the rendered caret would fall below the quote. */
+            node->end = p->next_line;
             return 0;
         }
         return 1;
@@ -891,6 +896,14 @@ static int md_start_block_quote(md_parser *p) {
     int kind;
     yamd_md_node *node;
     if (p->indent >= 4 || md_peek_at(p, p->next_nonspace) != '>') return 0;
+    /* Typora-style editing: ">" alone or ">x" is plain text until "> " is
+     * typed. Continuation of an open quote (md_continue) still accepts a bare
+     * ">" line, which is the blank quoted line between quoted paragraphs. */
+    if (p->doc->options.marker_space &&
+        (p->next_nonspace + 1 >= p->line_end ||
+         (p->doc->source[p->next_nonspace + 1] != ' ' &&
+          p->doc->source[p->next_nonspace + 1] != '\t')))
+        return 0;
     start = p->next_nonspace;
     md_advance_next_nonspace(p);
     md_advance_offset(p, 1, 0);
@@ -899,6 +912,9 @@ static int md_start_block_quote(md_parser *p) {
     md_close_unmatched(p);
     node = md_add_child(p, YAMD_MD_BLOCK_QUOTE, start);
     if (!node) return -1;
+    /* The opening line belongs to the quote even when it holds only the
+     * marker: an empty "> " quote has no paragraph to carry the range. */
+    node->end = p->next_line;
     if (kind) {
         node->admonition = kind;
         p->pos = p->line_end;
@@ -1435,7 +1451,12 @@ static int md_scan_list_marker(md_parser *p, md_list_data *data) {
     memset(data, 0, sizeof *data);
     if (p->indent >= 4 || i >= end) return 0;
     if (src[i] == '*' || src[i] == '+' || src[i] == '-') {
-        if (i + 1 < end && src[i + 1] != ' ' && src[i + 1] != '\t') return 0;
+        if (p->doc->options.marker_space) {
+            /* "-" alone is paragraph text; only "- " / "-\t" is a list. */
+            if (i + 1 >= end || (src[i + 1] != ' ' && src[i + 1] != '\t')) return 0;
+        } else if (i + 1 < end && src[i + 1] != ' ' && src[i + 1] != '\t') {
+            return 0;
+        }
         data->ordered = 0;
         data->bullet = src[i];
         marker_width = 1;
@@ -1448,8 +1469,13 @@ static int md_scan_list_marker(md_parser *p, md_list_data *data) {
         }
         if (digits < 1 || digits > 9) return 0;
         if (i + digits >= end || (src[i + digits] != '.' && src[i + digits] != ')')) return 0;
-        if (i + digits + 1 < end && src[i + digits + 1] != ' ' &&
-            src[i + digits + 1] != '\t') {
+        if (p->doc->options.marker_space) {
+            /* "1." alone is paragraph text; only "1. " / "1.\t" is a list. */
+            if (i + digits + 1 >= end || (src[i + digits + 1] != ' ' &&
+                                          src[i + digits + 1] != '\t'))
+                return 0;
+        } else if (i + digits + 1 < end && src[i + digits + 1] != ' ' &&
+                   src[i + digits + 1] != '\t') {
             return 0;
         }
         data->ordered = 1;
@@ -1520,6 +1546,12 @@ static int md_start_list_item(md_parser *p, yamd_md_node *container) {
     }
     item = md_add_child(p, YAMD_MD_ITEM, marker_start);
     if (!item) return -1;
+    /* The marker line is the item's bytes even when nothing follows it on the
+     * line: an empty "- " or "1." item has no paragraph, so md_add_line never
+     * runs for it and the range would otherwise stay empty (or stop at the
+     * previous item, hiding the third item from caret and hit mapping). */
+    list->end = p->next_line;
+    item->end = p->next_line;
     item->marker_offset = (int)data.marker_offset;
     item->padding = (int)data.padding;
     item->list_start = data.ordered ? data.start : 0;

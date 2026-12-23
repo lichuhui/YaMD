@@ -633,6 +633,7 @@ static int css_selector_token(const char *sel, size_t len, int prop_kind) {
             return -1;
         }
         if (te - ts == 10 && css_ci_equal(sel + ts, 10, "blockquote", 10)) {
+            if (is_bg) return YAMD_THEME_QUOTE_BACKGROUND;
             if (is_border) return YAMD_THEME_QUOTE_BAR;
             if (prop_kind == CSS_PROP_COLOR) return YAMD_THEME_TEXT_MUTED;
             return -1;

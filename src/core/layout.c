@@ -900,6 +900,63 @@ typedef struct lay_context {
     int in_list;
 } lay_context;
 
+static yamd_box *lay_run(const char *s, size_t len, unsigned style, double x, double width,
+                         double y, size_t src_start, size_t src_end,
+                         const yamd_layout_options *options);
+
+/* The end of the source line holding `pos` (before its line break), and where
+ * the next line starts. Both are clamped to `len`; `next` may be NULL. */
+static size_t lay_line_end_at(const char *s, size_t len, size_t pos, size_t *next) {
+    size_t e = pos;
+    while (e < len && s[e] != '\n' && s[e] != '\r') e++;
+    if (next) {
+        if (e < len) {
+            if (s[e] == '\r' && e + 1 < len && s[e + 1] == '\n') *next = e + 2;
+            else *next = e + 1;
+        } else {
+            *next = e;
+        }
+    }
+    return e;
+}
+
+/* One empty body line at source offset `offset`: the box an empty list item or
+ * a blank line inside a quote stands for. The zero-width run records where the
+ * caret belongs (src_start == src_end, like a blank line in a code block) and
+ * carries the line metrics so the caret is drawn at the content column instead
+ * of at the block's left edge. */
+static yamd_box *lay_placeholder_line(size_t offset, const lay_context *ctx) {
+    double size = ctx->options->font_size;
+    yamd_font_metrics vertical = yamd_font_vertical(ctx->options->fonts, size);
+    double line_h = ctx->options->line_height * size;
+    double leading = line_h - (vertical.ascent + vertical.descent);
+    yamd_box *block = yamd_box_new(YAMD_BOX_BLOCK);
+    yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
+    yamd_box *run;
+
+    if (!block) return NULL;
+    if (!line) {
+        yamd_box_free(block);
+        return NULL;
+    }
+    if (leading < 0.0) leading = 0.0;
+    run = lay_run("", 0, YAMD_FONT_REGULAR, 0.0, 0.0, leading / 2.0, offset, offset,
+                  ctx->options);
+    if (!run) {
+        yamd_box_free(line);
+        yamd_box_free(block);
+        return NULL;
+    }
+    line->h = line_h;
+    line->baseline = leading / 2.0 + vertical.ascent;
+    yamd_box_append(line, run);
+    yamd_box_append(block, line);
+    block->h = line_h;
+    block->baseline = line->baseline;
+    block->role = YAMD_BOX_ROLE_PARAGRAPH;
+    return block;
+}
+
 /* Lays out the inline content of `node` at `width` and `font_size`, so a
  * heading is the same code path at a larger size. */
 static yamd_box *lay_text_block(const yamd_md_node *node, double width, double font_size,
@@ -1438,6 +1495,31 @@ static yamd_box *lay_item(const yamd_md_node *item, int index, const yamd_md_nod
         yamd_box_free(box);
         return NULL;
     }
+    if (!content->first_child) {
+        /* An empty item (`- `, `1.`) has no paragraph child, but its line is
+         * still a line: without one line of height the item collapses, the
+         * next item draws over its marker, and the caret below the list looks
+         * like it jumped to the following line. The placeholder run sits after
+         * the marker, where typing will put the item's text. */
+        const char *msrc;
+        size_t msrc_len = 0, off = item->end;
+        yamd_box *line;
+        msrc = yamd_md_source(ctx->doc, &msrc_len);
+        if (msrc && item->start < msrc_len) {
+            /* The caret lives at the end of the source line, before its line
+             * break (which is also where item->end stops when there is one). */
+            off = lay_line_end_at(msrc, msrc_len, item->start, NULL);
+        }
+        line = lay_placeholder_line(off, &inner);
+        if (!line) {
+            yamd_box_free(content);
+            yamd_box_free(box);
+            return NULL;
+        }
+        yamd_box_append(content, line);
+        content->h = line->h;
+        content->baseline = line->baseline;
+    }
     /* Same vertical geometry as a run inside a line, so the marker's baseline
      * sits on the first line's baseline. A canonical bullet replaces whatever
      * character the source used, so it has no source range: it is the list's,
@@ -1620,6 +1702,55 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
             box->role = YAMD_BOX_ROLE_QUOTE;
             for (child = box->first_child; child; child = child->next) {
                 child->x = LAY_QUOTE_INDENT;
+            }
+            /* Blank quote lines after the last child have no paragraph node of
+             * their own, yet they are still part of the quote: the bar has to
+             * reach them and the caret has to sit inside them. An empty quote
+             * (`> `) gets one placeholder line per source line; after content,
+             * a `>` separator is folded into the paragraph gap and only the
+             * empty paragraph slot waiting for input keeps a line. */
+            {
+                const char *src;
+                size_t src_len = 0, from, to, pos, next;
+                size_t offs[32];
+                int n = 0;
+                src = yamd_md_source(ctx->doc, &src_len);
+                from = node->last_child ? node->last_child->end : node->start;
+                if (from < node->start) from = node->start;
+                to = node->end <= src_len ? node->end : src_len;
+                if (src && from < to) {
+                    pos = from;
+                    while (pos < to && n < (int)(sizeof offs / sizeof offs[0])) {
+                        size_t i, le = lay_line_end_at(src, src_len, pos, &next);
+                        if (le > to) le = to;
+                        for (i = pos; i < le; i++) {
+                            if (src[i] != ' ' && src[i] != '\t' && src[i] != '>') break;
+                        }
+                        if (i < le) break; /* not a blank quote line */
+                        offs[n++] = le;
+                        if (next <= pos) break;
+                        pos = next;
+                    }
+                }
+                if (n > 0) {
+                    int visible = box->first_child ? (n >= 2 ? n - 1 : 1) : n;
+                    int k, first = n - visible;
+                    double cursor = box->h;
+                    if (box->last_child) cursor += box->last_child->margin_bottom;
+                    for (k = first; k < n; k++) {
+                        yamd_box *ph = lay_placeholder_line(offs[k], ctx);
+                        if (!ph) {
+                            yamd_box_free(box);
+                            return -1;
+                        }
+                        ph->x = LAY_QUOTE_INDENT;
+                        ph->y = cursor;
+                        cursor += ph->h;
+                        yamd_box_append(box, ph);
+                    }
+                    box->h = cursor;
+                    if (box->first_child) box->baseline = box->first_child->baseline;
+                }
             }
             /* The indent is part of the quote's width, so the box still hugs its
              * content the way a paragraph does. */

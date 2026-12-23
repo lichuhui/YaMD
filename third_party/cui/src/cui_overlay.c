@@ -97,6 +97,75 @@ static void cui__panel_style(cui_ctx *ui, cui_node *n, float pad) {
     n->pad[0] = n->pad[1] = n->pad[2] = n->pad[3] = pad;
 }
 
+/* A menu taller than the viewport scrolls inside its own panel: the panel is
+ * clipped to the height the window leaves and the wheel (or the bar) moves the
+ * items. Without this a long menu (Format has 17 rows) is cut at a fixed
+ * height while its items keep painting past the panel's bottom edge. */
+static void cui__popup_scroll(cui_ctx *ui, int root, cui_id id, bool just_opened) {
+    cui_node *n = &ui->nodes[root];
+    cui_scroll_state *st = cui_state(ui, id, sizeof *st);
+    cui_rect pr = cui__prev_rect(ui, id);
+    float max_y;
+    if (just_opened) {
+        st->y = st->ty = 0.0f;
+        st->drag_y = false;
+        st->hover_bar = false;
+        st->last_activity = 0;
+    }
+    st->always_bar = true;
+    max_y = CUI_MAX(0.0f, st->content_h - st->view_h);
+    if (ui->scroll_target == id && ui->scroll_dy != 0 && max_y > 0.0f) {
+        st->ty -= ui->scroll_dy * 44.0f;
+        st->last_activity = ui->time;
+        ui->scroll_dy = 0;
+    }
+    cui_id bar_id = id ^ 0x5C5C5C5Cu;
+    cui_interact br = cui__interact(ui, bar_id, CUI_IF_DRAG | CUI_IF_KEEP_FOCUS);
+    st->hover_bar = br.hovered;
+    if (max_y > 0.0f && pr.h > 0) {
+        float thumb_h = CUI_MAX(28.0f, pr.h * pr.h / st->content_h);
+        float track = pr.h - thumb_h - 6;
+        float thumb_y = pr.y + 3 + st->y / max_y * track;
+        if (br.pressed && ui->mpressed[0]) {
+            st->drag_y = true;
+            st->drag_grab = (ui->my >= thumb_y && ui->my <= thumb_y + thumb_h) ? ui->my - thumb_y : thumb_h * 0.5f;
+        }
+        if (st->drag_y && ui->mdown[0]) {
+            float ny = (ui->my - pr.y - 3 - st->drag_grab) / (track > 1 ? track : 1) * max_y;
+            st->ty = st->y = cui__clampf(ny, 0, max_y);
+            st->last_activity = ui->time;
+        }
+    }
+    if (!ui->mdown[0]) st->drag_y = false;
+    st->ty = cui__clampf(st->ty, 0, max_y);
+    cui__tween(ui, &st->y, st->ty, 0.14f);
+    if (fabsf(st->y - st->ty) < 0.25f) st->y = st->ty;
+    bool recent = st->last_activity > 0 && ui->time - st->last_activity < 0.9;
+    bool show = recent || st->hover_bar || st->drag_y || (st->always_bar && max_y > 0.5f);
+    if (recent) cui__wakeup_after(ui, (float)(0.9 - (ui->time - st->last_activity)) + 0.01f);
+    cui__tween(ui, &st->bar_t, show ? 1.0f : 0.0f, show ? 0.12f : 0.3f);
+    n->flags |= CUI_NF_SCROLL_Y;
+    n->scroll_y = roundf(st->y * ui->scale) / ui->scale;
+}
+
+/* The height a popup panel may take: the viewport minus margins, or the side
+ * of its anchor with more room when it opens above or below one (a menu on
+ * the top bar should stay under the bar and scroll instead of flipping up
+ * over it). */
+static float cui__popup_max_h(cui_ctx *ui, cui_id anchor, int placement, bool at_mouse) {
+    float max_h = ui->vh - 16.0f;
+    if (!at_mouse && anchor && cui__has_prev_rect(ui, anchor) &&
+        placement >= CUI_PLACE_BOTTOM_START && placement <= CUI_PLACE_TOP_END) {
+        cui_rect a = cui__prev_rect(ui, anchor);
+        float below = ui->vh - 8.0f - (a.y + a.h + 6.0f);
+        float above = a.y - 6.0f - 8.0f;
+        float avail = CUI_MAX(below, above);
+        if (avail < 80.0f) avail = 80.0f;
+        if (avail < max_h) max_h = avail;
+    }
+    return CUI_MAX(max_h, 80.0f);
+}
+
 /** Begins the panel of popup id beside anchor, handles Escape and presses outside, and opens the
  * block's id scope. Returns false when the popup is closed and has finished its exit. */
 bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu) {
@@ -136,11 +205,15 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
     if (width > 0) n->w = CUI_PX(width);
     else if (anchor && cui__has_prev_rect(ui, anchor)) n->min_w = cui__prev_rect(ui, anchor).w;
     n->min_w = CUI_MAX(n->min_w, menu ? 180.0f : 0.0f);
-    n->max_h = 420;
+    /* The popup fits the window; when its content is still taller (a long
+     * menu in a short window) the panel scrolls rather than letting items
+     * paint outside its background. */
+    n->max_h = cui__popup_max_h(ui, anchor, placement, p->at_mouse);
     n->opacity = t;
     n->scale = CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
     bool up = placement >= CUI_PLACE_TOP_START && placement <= CUI_PLACE_TOP_END;
     n->ty = (1.0f - t) * (up ? 6.0f : -6.0f);
+    if (menu) cui__popup_scroll(ui, root, id, p->opened_frame == ui->frame);
     cui__popup_build *b = &ui->pb_stack[ui->pb_depth < 16 ? ui->pb_depth : 15];
     if (ui->pb_depth < 16) ui->pb_depth++;
     b->id = id;
@@ -256,6 +329,12 @@ bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *
     cui_pop_disabled(ui);
     if (r.hovered && nav && (ui->mx != ui->pmx || ui->my != ui->pmy || !nav->keyboard)) { nav->highlight = index; nav->keyboard = false; }
     bool hl = nav && nav->highlight == index && !disabled;
+    /* Keyboard traversal inside a menu taller than its panel brings the
+     * highlighted row into view. */
+    if (hl && nav->keyboard && b && b->menu) {
+        cui_popup *mp = cui__popup_get(ui, b->id, false);
+        if (mp && mp->open) cui__scroll_reveal(ui, b->id, id);
+    }
     cui__item_state *st = cui_state(ui, id, sizeof *st);
     cui__tween(ui, &st->hover, hl ? 1.0f : 0.0f, CUI__T_HIGHLIGHT);
     int i = cui__node_new(ui, id);

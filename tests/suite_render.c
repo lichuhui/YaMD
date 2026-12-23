@@ -283,17 +283,21 @@ static void case_render_canvas(void) {
         column = NULL;
     }
 
-    /* --- A quote owns a 4-point bar on its left, narrower than its indent. -- */
+    /* --- A quote is a tinted panel spanning the column with a 4-point bar on
+     * its left edge. The panel sits behind the whole line; the bar never
+     * reaches the text at x = 24. ------------------------------------------- */
     YAMD_CHECK_INT(render_one("> q\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas, &theme),
                    0);
     if (column) {
-        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        yamd_rgba quote_bg = yamd_theme_color(&theme, YAMD_THEME_QUOTE_BACKGROUND);
         bar = yamd_theme_color(&theme, YAMD_THEME_QUOTE_BAR);
         YAMD_CHECK(pixel_is(&canvas, 1, 5, bar));
         YAMD_CHECK(pixel_is(&canvas, 3, 5, bar));
-        YAMD_CHECK(pixel_is(&canvas, 4, 5, page));
-        /* The layout indents the text to 24; the bar never reaches it. */
-        YAMD_CHECK(pixel_is(&canvas, 5, 5, page));
+        YAMD_CHECK(pixel_is(&canvas, 4, 5, quote_bg));
+        YAMD_CHECK(pixel_is(&canvas, 5, 5, quote_bg));
+        /* The tint reaches the column's right edge, not just the text. */
+        YAMD_CHECK(pixel_is(&canvas, 100, 5, quote_bg));
+        YAMD_CHECK(pixel_is(&canvas, 235, 5, quote_bg));
         yamd_box_free(column);
         yamd_canvas_free(&canvas);
         column = NULL;
