@@ -1081,8 +1081,8 @@ static void case_layout_blocks(void) {
             if (delim && delim->first_child && delim->first_child->next) {
                 const yamd_box *l = delim->first_child;
                 const yamd_box *r = l->next->next;
-                YAMD_CHECK(l->size > 0.0 && l->size < 16.0);
-                YAMD_CHECK(r != NULL && r->size > 0.0 && r->size < 16.0);
+                YAMD_CHECK(l->size >= l->h - 0.01);
+                YAMD_CHECK(r != NULL && r->size == l->size && r->size >= r->h - 0.01);
             }
         }
         yamd_box_free(column);

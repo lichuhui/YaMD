@@ -111,6 +111,7 @@ const char *yamd_math_type_name(yamd_math_type type) {
     case YAMD_MATH_MATRIX: return "matrix";
     case YAMD_MATH_LABEL: return "label";
     case YAMD_MATH_SPACE: return "space";
+    case YAMD_MATH_TEXT: return "text";
     default: return "?";
     }
 }
@@ -213,6 +214,8 @@ static int read_command_name(math_parser *p, size_t *start, size_t *len) {
     return 1;
 }
 
+static size_t count_top_level_amps(const char *s, size_t from, size_t to);
+
 static void split_matrix_rows(const char *s, size_t len, size_t ***row_starts,
                               size_t ***row_ends, size_t **row_counts, int *rows_out) {
     size_t *starts = NULL, *ends = NULL;
@@ -238,10 +241,7 @@ static void split_matrix_rows(const char *s, size_t len, size_t ***row_starts,
                 counts = grown_c;
                 starts[row_count] = cell_start;
                 ends[row_count] = i;
-                counts[row_count] = 1;
-                for (; cell_start < i; cell_start++) {
-                    if (s[cell_start] == '&') counts[row_count]++;
-                }
+                counts[row_count] = 1 + count_top_level_amps(s, cell_start, i);
                 row_count++;
                 i += 2;
                 cell_start = i;
@@ -264,13 +264,9 @@ static void split_matrix_rows(const char *s, size_t len, size_t ***row_starts,
         grown_c = (size_t *)realloc(counts, (row_count + 1) * sizeof *grown_c);
         if (grown_c) counts = grown_c;
         if (grown_s && grown_e && grown_c) {
-            size_t k;
             starts[row_count] = cell_start;
             ends[row_count] = len;
-            counts[row_count] = 1;
-            for (k = cell_start; k < len; k++) {
-                if (s[k] == '&') counts[row_count]++;
-            }
+            counts[row_count] = 1 + count_top_level_amps(s, cell_start, len);
             row_count++;
         }
     }
@@ -285,6 +281,73 @@ static void split_matrix_rows(const char *s, size_t len, size_t ***row_starts,
     *rows_out = (int)row_count;
 }
 
+static int math_env_supported(const char *name) {
+    static const char *const envs[] = { "matrix",  "pmatrix", "bmatrix", "Bmatrix",
+                                        "vmatrix", "Vmatrix", "aligned", "cases" };
+    size_t i;
+    for (i = 0; i < sizeof envs / sizeof envs[0]; i++) {
+        if (strcmp(name, envs[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Number of `&` cell separators at brace depth 0: an `&` inside `{...}` (a
+ * nested matrix or `\text{a & b}`) or written `\&` belongs to the cell. */
+static size_t count_top_level_amps(const char *s, size_t from, size_t to) {
+    size_t count = 0, i = from;
+    int depth = 0;
+    while (i < to) {
+        if (s[i] == '\\' && i + 1 < to) {
+            i += 2;
+            continue;
+        }
+        if (s[i] == '{') depth++;
+        else if (s[i] == '}' && depth > 0) depth--;
+        else if (s[i] == '&' && depth == 0) count++;
+        i++;
+    }
+    return count;
+}
+
+/* `\text{...}` keeps its brace content verbatim as one text atom: spaces,
+ * punctuation and `&` are text, not TeX syntax. */
+static yamd_math_node *parse_text_command(math_parser *p, size_t command_start) {
+    size_t open, start, q;
+    int depth = 1;
+    yamd_math_node *node;
+    skip_ws(p);
+    if (p->pos >= p->len || p->s[p->pos] != '{') {
+        fail(p, command_start, "\\text needs text in braces");
+        return NULL;
+    }
+    open = p->pos;
+    start = open + 1;
+    q = start;
+    while (q < p->len && depth > 0) {
+        if (p->s[q] == '\\' && q + 1 < p->len) {
+            q += 2;
+            continue;
+        }
+        if (p->s[q] == '{') depth++;
+        else if (p->s[q] == '}') depth--;
+        q++;
+    }
+    if (depth != 0) {
+        p->pos = q;
+        fail(p, open, "unclosed \\text");
+        return NULL;
+    }
+    node = node_new(YAMD_MATH_TEXT);
+    if (!node) return NULL;
+    node->text = math_strndup(p->s + start, q - 1 - start);
+    if (!node->text) {
+        free(node);
+        return NULL;
+    }
+    p->pos = q;
+    return node;
+}
+
 static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
     size_t end_start;
     size_t content_start, content_len;
@@ -292,6 +355,10 @@ static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
     size_t *row_counts = NULL;
     int rows = 0, cols = 0, r;
     yamd_math_node *matrix;
+    char env[32];
+    size_t env_len = 0;
+    char begin_tag[64], end_tag[64];
+    size_t begin_len, end_len;
 
     skip_ws(p);
     if (p->pos >= p->len || p->s[p->pos] != '{') {
@@ -300,24 +367,47 @@ static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
     }
     p->pos++;
     skip_ws(p);
-    if (!starts_with(p, "matrix")) {
-        fail(p, command_start, "unsupported environment");
-        return NULL;
+    while (p->pos < p->len && math_is_alpha(p->s[p->pos]) && env_len + 1 < sizeof env) {
+        env[env_len++] = p->s[p->pos++];
     }
-    p->pos += 6;
+    env[env_len] = '\0';
     skip_ws(p);
     if (p->pos >= p->len || p->s[p->pos] != '}') {
         fail(p, command_start, "matrix environment without a closing brace");
         return NULL;
     }
     p->pos++;
+    if (!math_env_supported(env)) {
+        fail(p, command_start, "unsupported environment");
+        return NULL;
+    }
+
+    begin_len = (size_t)snprintf(begin_tag, sizeof begin_tag, "\\begin{%s}", env);
+    end_len = (size_t)snprintf(end_tag, sizeof end_tag, "\\end{%s}", env);
     content_start = p->pos;
     end_start = p->pos;
-    while (end_start + 12 <= p->len &&
-           memcmp(p->s + end_start, "\\end{matrix}", 12) != 0) {
-        end_start++;
+    {
+        int nest = 0;
+        while (end_start < p->len) {
+            if (p->s[end_start] == '\\') {
+                if (end_start + begin_len <= p->len &&
+                    memcmp(p->s + end_start, begin_tag, begin_len) == 0) {
+                    nest++;
+                    end_start += begin_len;
+                    continue;
+                }
+                if (end_start + end_len <= p->len &&
+                    memcmp(p->s + end_start, end_tag, end_len) == 0) {
+                    if (nest == 0) break;
+                    nest--;
+                    end_start += end_len;
+                    continue;
+                }
+            }
+            end_start++;
+        }
     }
-    if (end_start + 12 > p->len) {
+    if (end_start >= p->len) {
         fail(p, command_start, "unclosed matrix environment");
         return NULL;
     }
@@ -325,49 +415,77 @@ static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
     split_matrix_rows(p->s + content_start, content_len, &row_starts, &row_ends, &row_counts,
                       &rows);
     for (r = 0; r < rows; r++) {
-        if ((int)row_counts[r] > cols) cols = (int)row_counts[r];
+        if (row_counts && (int)row_counts[r] > cols) cols = (int)row_counts[r];
     }
     matrix = node_new(YAMD_MATH_MATRIX);
-    if (!matrix) return NULL;
+    if (!matrix) {
+        free(row_starts ? *row_starts : NULL);
+        free(row_starts);
+        free(row_ends ? *row_ends : NULL);
+        free(row_ends);
+        free(row_counts);
+        return NULL;
+    }
+    if (strcmp(env, "matrix") != 0) {
+        matrix->text = math_strndup(env, env_len);
+        if (!matrix->text) {
+            yamd_math_free(matrix);
+            matrix = NULL;
+        }
+    }
     matrix->rows = rows;
     matrix->cols = cols;
-    if (rows > 0 && cols > 0) {
+    if (matrix && rows > 0 && cols > 0) {
         matrix->cells = (yamd_math_node **)math_alloc((size_t)rows * (size_t)cols *
                                                       sizeof *matrix->cells);
         if (!matrix->cells) {
             yamd_math_free(matrix);
-            return NULL;
+            matrix = NULL;
         }
     }
-    for (r = 0; r < rows; r++) {
+    for (r = 0; matrix && r < rows; r++) {
         size_t cell_start = row_starts && *row_starts ? (*row_starts)[r] : 0;
         size_t cell_end = row_ends && *row_ends ? (*row_ends)[r] : 0;
         size_t k = 0;
         size_t i;
         size_t start = cell_start;
+        int depth = 0;
         for (i = cell_start; i <= cell_end; i++) {
-            if (i == cell_end || p->s[content_start + i] == '&') {
+            char ch = i < cell_end ? p->s[content_start + i] : '\0';
+            if (i < cell_end && ch == '\\' && i + 1 < cell_end) {
+                i++;
+                continue;
+            }
+            if (ch == '{') depth++;
+            else if (ch == '}' && depth > 0) depth--;
+            if (i == cell_end || (ch == '&' && depth == 0)) {
                 yamd_math_error error;
+                yamd_math_node *cell;
                 memset(&error, 0, sizeof error);
                 if (k < (size_t)cols) {
-                    matrix->cells[r * cols + (int)k] =
-                        yamd_math_parse(p->s + content_start + start, i - start, &error);
+                    cell = yamd_math_parse(p->s + content_start + start, i - start, &error);
+                    if (!cell || error.set) {
+                        size_t pos = content_start + start + (error.set ? error.position : 0);
+                        yamd_math_free(cell);
+                        fail(p, pos, error.message ? error.message : "invalid matrix cell");
+                        yamd_math_free(matrix);
+                        matrix = NULL;
+                        break;
+                    }
+                    matrix->cells[r * cols + (int)k] = cell;
                 }
                 k++;
                 start = i + 1;
             }
         }
     }
-    if (row_starts) {
-        free(*row_starts);
-        free(row_starts);
-    }
-    if (row_ends) {
-        free(*row_ends);
-        free(row_ends);
-    }
+    free(row_starts ? *row_starts : NULL);
+    free(row_starts);
+    free(row_ends ? *row_ends : NULL);
+    free(row_ends);
     free(row_counts);
-    p->pos = end_start + 12;
+    if (!matrix) return NULL;
+    p->pos = end_start + end_len;
     return matrix;
 }
 
@@ -446,6 +564,9 @@ static yamd_math_node *parse_atom(math_parser *p) {
             node_append(node, num);
             node_append(node, den);
             return node;
+        }
+        if (name_len == 4 && memcmp(p->s + name_start, "text", 4) == 0) {
+            return parse_text_command(p, command_start);
         }
         if (name_len == 4 && memcmp(p->s + name_start, "sqrt", 4) == 0) {
             yamd_math_node *content = parse_group(p);
@@ -716,10 +837,10 @@ static yamd_box *math_text_box(const char *text, const yamd_font_chain *fonts) {
  * measures its own text) ask for. A caller that paints with a real chain passes
  * it so row positions match the glyph advances the renderer uses. */
 static yamd_box *layout_node(const yamd_math_node *node, double scale,
-                             const yamd_font_chain *fonts);
+                             const yamd_font_chain *fonts, yamd_math_style style);
 static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
                            const yamd_math_node *sub_node, double scale,
-                           const yamd_font_chain *fonts);
+                           const yamd_font_chain *fonts, yamd_math_style style);
 
 static int math_is_rel(const char *s) {
     if (!s || !s[0]) return 0;
@@ -758,14 +879,14 @@ static double math_gap_between(const yamd_box *prev, const yamd_box *cur, double
 }
 
 static yamd_box *layout_row(const yamd_math_node *node, double scale,
-                            const yamd_font_chain *fonts) {
+                            const yamd_font_chain *fonts, yamd_math_style style) {
     yamd_box *box = yamd_box_new(YAMD_BOX_ROW);
     const yamd_math_node *mchild;
     yamd_box *bchild, *prev = NULL;
     double x = 0.0, above = 0.0, below = 0.0;
     if (!box) return NULL;
     for (mchild = node->first_child; mchild; mchild = mchild->next) {
-        yamd_box *part = layout_node(mchild, scale, fonts);
+        yamd_box *part = layout_node(mchild, scale, fonts, style);
         if (!part) continue;
         yamd_box_append(box, part);
         if (part->baseline > above) above = part->baseline;
@@ -786,23 +907,24 @@ static yamd_box *layout_row(const yamd_math_node *node, double scale,
 }
 
 static yamd_box *layout_script(const yamd_math_node *node, double scale,
-                               const yamd_font_chain *fonts) {
+                               const yamd_font_chain *fonts, yamd_math_style style) {
     yamd_box *box;
     yamd_box *base;
     yamd_box *sup;
     yamd_box *sub;
     double above, below;
-    /* A big operator's limits stack on the operator itself; `x^2` keeps the
-     * script to the right. The tree is the same shape in both cases, so the
-     * base's type is what decides. */
+    /* A big operator in display style stacks its limits on the glyph (except
+     * \int, which keeps right limits in TeX too). In text style every large
+     * operator puts its limits to the right. Ordinary atoms (`x^2`) always use
+     * a right-hand script. */
     if (node->base && node->base->type == YAMD_MATH_BIGOP) {
-        yamd_box *stacked = bigop_box(node->base->text, node->sup, node->sub, scale, fonts);
+        yamd_box *stacked = bigop_box(node->base->text, node->sup, node->sub, scale, fonts, style);
         if (stacked) return stacked;
     }
     box = yamd_box_new(YAMD_BOX_SCRIPT);
-    base = node->base ? layout_node(node->base, scale, fonts) : NULL;
-    sup = node->sup ? layout_node(node->sup, scale * 0.7, fonts) : NULL;
-    sub = node->sub ? layout_node(node->sub, scale * 0.7, fonts) : NULL;
+    base = node->base ? layout_node(node->base, scale, fonts, style) : NULL;
+    sup = node->sup ? layout_node(node->sup, scale * 0.7, fonts, style) : NULL;
+    sub = node->sub ? layout_node(node->sub, scale * 0.7, fonts, style) : NULL;
     if (!box) return NULL;
     if (base) yamd_box_append(box, base);
     if (sup) yamd_box_append(box, sup);
@@ -832,11 +954,11 @@ static yamd_box *layout_script(const yamd_math_node *node, double scale,
 }
 
 static yamd_box *layout_frac(const yamd_math_node *node, double scale,
-                             const yamd_font_chain *fonts) {
+                             const yamd_font_chain *fonts, yamd_math_style style) {
     yamd_box *box = yamd_box_new(YAMD_BOX_FRAC);
     const yamd_math_node *child = node->first_child;
-    yamd_box *num = child ? layout_node(child, scale * 0.85, fonts) : NULL;
-    yamd_box *den = child && child->next ? layout_node(child->next, scale * 0.85, fonts) : NULL;
+    yamd_box *num = child ? layout_node(child, scale * 0.85, fonts, style) : NULL;
+    yamd_box *den = child && child->next ? layout_node(child->next, scale * 0.85, fonts, style) : NULL;
     yamd_box *rule;
     double width, above, below, gap = 5.0 * scale, thickness = 1.5 * scale;
     if (!box) return NULL;
@@ -866,52 +988,117 @@ static yamd_box *layout_frac(const yamd_math_node *node, double scale,
     return box;
 }
 
+/* Radical size variants, mirroring a math font's radical character ladder:
+ * pick the smallest variant whose glyph box covers the radicand (plus the
+ * overline gap), and draw that variant's glyph size rather than rescaling one
+ * fixed glyph. Beyond the table the size grows continuously with the content. */
+static const struct {
+    double max_rad_em;
+    double glyph_em;
+} k_radical_variants[] = {
+    { 1.25, 1.30 },
+    { 2.40, 2.30 },
+    { 4.00, 3.60 }
+};
+
 static yamd_box *layout_sqrt(const yamd_math_node *node, double scale,
-                             const yamd_font_chain *fonts) {
+                             const yamd_font_chain *fonts, yamd_math_style style) {
     yamd_box *box = yamd_box_new(YAMD_BOX_SQRT);
     yamd_box *content =
-        node->first_child ? layout_node(node->first_child, scale, fonts) : NULL;
-    yamd_box *radical = math_text_box("√", fonts);
-    double h;
-    if (!box) return NULL;
+        node->first_child ? layout_node(node->first_child, scale, fonts, style) : NULL;
+    const double thickness = 1.2 * scale, gap = 2.0 * scale;
+    double target_h = (content ? content->h : YAMD_BOX_FONT_SIZE * scale) + thickness + gap;
+    double rad_h = target_h + (thickness * 0.5);
+    double glyph_size = 0.0, radical_w;
+    size_t i;
+    yamd_box *radical = NULL, *rule = NULL;
+    if (!box) {
+        yamd_box_free(content);
+        return NULL;
+    }
+    for (i = 0; i < sizeof k_radical_variants / sizeof k_radical_variants[0]; i++) {
+        if (rad_h / YAMD_BOX_FONT_SIZE <= k_radical_variants[i].max_rad_em * scale) {
+            double vs = YAMD_BOX_FONT_SIZE * scale * k_radical_variants[i].glyph_em;
+            glyph_size = vs > target_h * 1.15 ? vs : target_h * 1.15;
+            break;
+        }
+    }
+    if (glyph_size <= 0.0) glyph_size = target_h * 1.2;
+
+    radical = yamd_box_text("√");
     if (radical) {
-        scale_box(radical, scale * 1.2);
+        radical_w = 0.0;
+        if (fonts) {
+            radical_w = yamd_font_char_advance(fonts, 0x221A, YAMD_FONT_REGULAR, glyph_size);
+        }
+        /* Reference radical advance is ~0.5 em at the variant's font size, not
+         * the flat 1-em non-ASCII character cell. */
+        radical->w = radical_w > 0.0 ? radical_w : glyph_size * 0.5;
+        radical->size = glyph_size;
+        radical->h = target_h;
+        radical->baseline = target_h * 0.8;
         radical->x = 0.0;
         radical->y = 0.0;
         yamd_box_append(box, radical);
     }
-    h = content ? content->h + 4.0 : radical ? radical->h : YAMD_BOX_FONT_SIZE;
-    if (radical && radical->h > h) h = radical->h;
-    box->h = h;
-    box->baseline = content ? content->baseline + 2.0 : h * 0.75;
-    box->w = (radical ? radical->w : 0.0) + (content ? content->w + 2.0 : 0.0);
     if (content) {
-        content->x = (radical ? radical->w : 0.0) + 2.0;
-        content->y = 2.0;
+        content->x = radical ? radical->w : 0.0;
+        content->y = thickness + gap;
         yamd_box_append(box, content);
     }
+    rule = yamd_box_rule(content ? content->w : 0.0, thickness);
+    if (rule) {
+        rule->role = YAMD_BOX_ROLE_NONE;
+        rule->x = radical ? radical->w : 0.0;
+        rule->y = 0.0;
+        yamd_box_append(box, rule);
+    }
+    box->w = (radical ? radical->w : 0.0) + (content ? content->w : 0.0);
+    box->h = target_h;
+    box->baseline = content ? content->y + content->baseline : target_h * 0.8;
     return box;
 }
 
-/* A big operator with its limits. In display style the limits sit above and
- * below the glyph, so the operator and its limits are one atom; `\sum` inside
- * running text would put them to the right instead, which needs the text-style
- * flag the layout does not carry yet. */
+/* A big operator's glyph size / limit placement table (math font family 3:
+ * text variant and display variant). In display style \sum and \prod stack
+ * limits above/below while \int places them to the right (TeX convention); in
+ * text style all three place limits to the right at the text-variant glyph size. */
 static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
                            const yamd_math_node *sub_node, double scale,
-                           const yamd_font_chain *fonts) {
+                           const yamd_font_chain *fonts, yamd_math_style style) {
     yamd_box *box = yamd_box_new(YAMD_BOX_BIGOP);
     const char *name = symbol ? symbol : "sum";
-    int side_limits = strcmp(name, "int") == 0; /* TeX places \int limits at the right */
+    int is_sum = strcmp(name, "sum") == 0;
+    int is_int = strcmp(name, "int") == 0;
+    int side_limits = style == YAMD_MATH_STYLE_TEXT || is_int;
+    double glyph_mult = style == YAMD_MATH_STYLE_TEXT
+                            ? (is_sum ? 1.2 : is_int ? 1.25 : 1.2)
+                            : (is_int ? 1.55 : 1.45);
+    double script_mult = style == YAMD_MATH_STYLE_TEXT
+                             ? 0.68
+                             : (is_int ? 0.68 : 0.72);
+    const char *glyph_text = is_int ? "∫" : is_sum ? "∑" : "∏";
     yamd_box *main;
     yamd_box *sup = NULL;
     yamd_box *sub = NULL;
     double above, below;
     if (!box) return NULL;
-    main = math_text_box(side_limits ? "∫" : strcmp(name, "sum") == 0 ? "∑" : "∏", fonts);
-    if (main) scale_box(main, scale * (side_limits ? 1.55 : 1.45));
-    if (sup_node) sup = layout_node(sup_node, scale * (side_limits ? 0.68 : 0.72), fonts);
-    if (sub_node) sub = layout_node(sub_node, scale * (side_limits ? 0.68 : 0.72), fonts);
+    main = math_text_box(glyph_text, fonts);
+    if (main) {
+        if (fonts) {
+            double glyph_size = YAMD_BOX_FONT_SIZE * scale * glyph_mult;
+            double w = yamd_font_advance(fonts, glyph_text, strlen(glyph_text),
+                                         YAMD_FONT_REGULAR, glyph_size);
+            main->size = glyph_size;
+            main->h = glyph_size;
+            main->baseline = glyph_size * 0.75;
+            if (w > 0.0) main->w = w;
+        } else {
+            scale_box(main, scale * glyph_mult);
+        }
+    }
+    if (sup_node) sup = layout_node(sup_node, scale * script_mult, fonts, style);
+    if (sub_node) sub = layout_node(sub_node, scale * script_mult, fonts, style);
     if (side_limits && main) {
         double side_x = main->w + 2.0 * scale;
         double script_w = 0.0;
@@ -967,25 +1154,101 @@ static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
 }
 
 static yamd_box *layout_bigop(const yamd_math_node *node, double scale,
-                              const yamd_font_chain *fonts) {
-    return bigop_box(node->text, node->sup, node->sub, scale, fonts);
+                              const yamd_font_chain *fonts, yamd_math_style style) {
+    return bigop_box(node->text, node->sup, node->sub, scale, fonts, style);
+}
+
+static double delim_ref_em_width(const char *text) {
+    if (!text || !text[0]) return 0.30;
+    if (strcmp(text, "|") == 0 || strcmp(text, ".") == 0) return 0.22;
+    if (strcmp(text, "{") == 0 || strcmp(text, "}") == 0) return 0.34;
+    if (strcmp(text, "||") == 0) return 0.44;
+    return 0.30; /* ( ) [ ] */
+}
+
+/* One stretched delimiter glyph: `size` is the font size the renderer draws at
+ * so the glyph ink spans `box_h`, and `w` is that glyph's advance at that font
+ * size (real font advance when a chain is given). */
+static const double k_delim_size_variants[] = { 1.25, 1.8, 2.75, 3.6 };
+
+static yamd_box *stretch_delim_box(const char *delim_text, double box_h, double scale,
+                                   const yamd_font_chain *fonts) {
+    yamd_box *box = yamd_box_text(delim_text && delim_text[0] ? delim_text : "(");
+    double base = YAMD_BOX_FONT_SIZE * scale;
+    double glyph_size = 0.0;
+    size_t i;
+    if (!box) return NULL;
+    /* Pick the smallest delimiter size variant whose em box covers box_h
+     * (a font's size1..size4 delimiters), rather than scaling one glyph freely. */
+    for (i = 0; i < sizeof k_delim_size_variants / sizeof k_delim_size_variants[0]; i++) {
+        if (base * k_delim_size_variants[i] >= box_h) {
+            glyph_size = base * k_delim_size_variants[i];
+            break;
+        }
+    }
+    if (glyph_size <= 0.0) glyph_size = box_h * 1.15;
+    if (glyph_size < YAMD_BOX_FONT_SIZE * scale) glyph_size = YAMD_BOX_FONT_SIZE * scale;
+    if (fonts) {
+        double w = yamd_font_advance(fonts, box->text, strlen(box->text),
+                                     YAMD_FONT_REGULAR, glyph_size);
+        box->w = w > 0.0 ? w : glyph_size * delim_ref_em_width(box->text);
+    } else {
+        box->w = glyph_size * delim_ref_em_width(box->text);
+    }
+    box->size = glyph_size;
+    box->h = box_h;
+    box->baseline = box_h * 0.8;
+    return box;
+}
+
+static yamd_box *wrap_matrix_delims(const char *l, const char *r, yamd_box *grid, double scale,
+                                    const yamd_font_chain *fonts) {
+    yamd_box *box = yamd_box_new(YAMD_BOX_DELIM);
+    double box_h = grid->h > YAMD_BOX_FONT_SIZE * scale ? grid->h : YAMD_BOX_FONT_SIZE * scale;
+    yamd_box *left = l && l[0] ? stretch_delim_box(l, box_h, scale, fonts) : NULL;
+    yamd_box *right = r && r[0] ? stretch_delim_box(r, box_h, scale, fonts) : NULL;
+    double lw = left ? left->w : 0.0, rw = right ? right->w : 0.0;
+    if (!box) {
+        yamd_box_free(grid);
+        yamd_box_free(left);
+        yamd_box_free(right);
+        return NULL;
+    }
+    if (left) {
+        left->x = 0.0;
+        left->y = 0.0;
+        yamd_box_append(box, left);
+    }
+    grid->x = lw;
+    grid->y = (box_h - grid->h) * 0.5;
+    yamd_box_append(box, grid);
+    if (right) {
+        right->x = lw + grid->w;
+        right->y = 0.0;
+        yamd_box_append(box, right);
+    }
+    box->w = lw + grid->w + rw;
+    box->h = box_h;
+    box->baseline = grid->y + grid->baseline;
+    return box;
 }
 
 static yamd_box *layout_delim(const yamd_math_node *node, double scale,
-                              const yamd_font_chain *fonts) {
+                              const yamd_font_chain *fonts, yamd_math_style style) {
     yamd_box *box = yamd_box_new(YAMD_BOX_DELIM);
-    yamd_box *content = node->first_child ? layout_node(node->first_child, scale, fonts) : NULL;
-    char left_ch[2] = {node->text && node->text[0] ? node->text[0] : '(', 0};
-    char right_ch[2] = {node->text && node->text[1] ? node->text[1] : ')', 0};
-    yamd_box *left = math_text_box(left_ch, fonts);
-    yamd_box *right = math_text_box(right_ch, fonts);
-    double h = content ? content->h + 4.0 : YAMD_BOX_FONT_SIZE;
-    if (!box) return NULL;
+    yamd_box *content = node->first_child ? layout_node(node->first_child, scale, fonts, style) : NULL;
+    char left_s[2] = {node->text && node->text[0] ? node->text[0] : '(', 0};
+    char right_s[2] = {node->text && node->text[1] ? node->text[1] : ')', 0};
+    double h = content ? content->h + 4.0 : YAMD_BOX_FONT_SIZE * scale;
+    yamd_box *left = stretch_delim_box(left_s, h, scale, fonts);
+    yamd_box *right = stretch_delim_box(right_s, h, scale, fonts);
+    if (!box) {
+        yamd_box_free(content);
+        yamd_box_free(left);
+        yamd_box_free(right);
+        return NULL;
+    }
     if (left) {
-        left->w = (left->w > 0.0 ? left->w : 8.0) * scale;
-        left->h = h;
-        left->baseline = content ? content->baseline + 2.0 : h * 0.75;
-        left->size = YAMD_BOX_FONT_SIZE * scale;
         left->x = 0.0;
         left->y = 0.0;
         yamd_box_append(box, left);
@@ -996,10 +1259,7 @@ static yamd_box *layout_delim(const yamd_math_node *node, double scale,
         yamd_box_append(box, content);
     }
     if (right) {
-        right->w = (right->w > 0.0 ? right->w : 8.0) * scale;
-        right->h = h;
-        right->baseline = content ? content->baseline + 2.0 : h * 0.75;
-        right->size = YAMD_BOX_FONT_SIZE * scale;
+        right->w = right->w > 0.0 ? right->w : 8.0 * scale;
         right->x = (left ? left->w : 0.0) + (content ? content->w : 0.0);
         right->y = 0.0;
         yamd_box_append(box, right);
@@ -1010,12 +1270,110 @@ static yamd_box *layout_delim(const yamd_math_node *node, double scale,
     return box;
 }
 
+/* Layout for the named environments (pmatrix..Vmatrix, cases, aligned). Plain
+ * `matrix` keeps its historical box geometry in layout_matrix below. */
+static yamd_box *layout_named_matrix(const yamd_math_node *node, double scale,
+                                     const yamd_font_chain *fonts, yamd_math_style style) {
+    const char *env = node->text ? node->text : "matrix";
+    int is_cases = strcmp(env, "cases") == 0;
+    int is_aligned = strcmp(env, "aligned") == 0;
+    yamd_box *grid = yamd_box_new(YAMD_BOX_MATRIX);
+    double *col_width = NULL, *col_x = NULL, *row_above = NULL, *row_below = NULL, *row_y = NULL;
+    yamd_box **cells = NULL;
+    double total_h = 0.0, col_gap = 6.0 * scale, row_gap = 4.0 * scale;
+    int r, c;
+    if (!grid) return NULL;
+    grid->rows = node->rows;
+    grid->cols = node->cols;
+    if (node->rows <= 0 || node->cols <= 0) return grid;
+    col_width = (double *)calloc((size_t)node->cols, sizeof *col_width);
+    col_x = (double *)calloc((size_t)node->cols, sizeof *col_x);
+    row_above = (double *)calloc((size_t)node->rows, sizeof *row_above);
+    row_below = (double *)calloc((size_t)node->rows, sizeof *row_below);
+    row_y = (double *)calloc((size_t)node->rows, sizeof *row_y);
+    cells = (yamd_box **)calloc((size_t)node->rows * (size_t)node->cols, sizeof *cells);
+    if (!col_width || !col_x || !row_above || !row_below || !row_y || !cells) {
+        free(col_width);
+        free(col_x);
+        free(row_above);
+        free(row_below);
+        free(row_y);
+        free(cells);
+        yamd_box_free(grid);
+        return NULL;
+    }
+    for (r = 0; r < node->rows; r++) {
+        for (c = 0; c < node->cols; c++) {
+            yamd_math_node *cell_node = node->cells ? node->cells[r * node->cols + c] : NULL;
+            yamd_box *cell = cell_node ? layout_node(cell_node, scale, fonts, style) : NULL;
+            cells[r * node->cols + c] = cell;
+            if (cell) {
+                if (cell->w > col_width[c]) col_width[c] = cell->w;
+                if (cell->baseline > row_above[r]) row_above[r] = cell->baseline;
+                if (cell->h - cell->baseline > row_below[r]) row_below[r] = cell->h - cell->baseline;
+            }
+        }
+    }
+    {
+        double cx = 0.0;
+        for (c = 0; c < node->cols; c++) {
+            col_x[c] = cx;
+            cx += col_width[c] + col_gap;
+        }
+        grid->w = node->cols > 0 ? cx - col_gap : 0.0;
+    }
+    for (r = 0; r < node->rows; r++) {
+        row_y[r] = total_h;
+        total_h += row_above[r] + row_below[r] + (r + 1 < node->rows ? row_gap : 0.0);
+    }
+    grid->h = total_h;
+    grid->baseline = total_h * 0.5;
+
+    for (r = 0; r < node->rows; r++) {
+        for (c = 0; c < node->cols; c++) {
+            yamd_box *cell = cells[r * node->cols + c];
+            double x;
+            if (!cell) continue;
+            /* amsmath alignment: `aligned` columns alternate r,l,r,l (column 0
+             * holds the left-hand side and aligns right against `&`; column 1
+             * starts at `&`'s right neighbour). `cases` aligns both columns
+             * left (`ll`). Other matrices centre each column. */
+            if (is_aligned) {
+                x = (c % 2 == 0) ? col_x[c] + col_width[c] - cell->w : col_x[c];
+            } else if (is_cases) {
+                x = col_x[c];
+            } else {
+                x = col_x[c] + (col_width[c] - cell->w) * 0.5;
+            }
+            cell->x = x;
+            cell->y = row_y[r] + (row_above[r] - cell->baseline);
+            yamd_box_append(grid, cell);
+        }
+    }
+    free(col_width);
+    free(col_x);
+    free(row_above);
+    free(row_below);
+    free(row_y);
+    free(cells);
+
+    if (strcmp(env, "pmatrix") == 0) return wrap_matrix_delims("(", ")", grid, scale, fonts);
+    if (strcmp(env, "bmatrix") == 0) return wrap_matrix_delims("[", "]", grid, scale, fonts);
+    if (strcmp(env, "Bmatrix") == 0) return wrap_matrix_delims("{", "}", grid, scale, fonts);
+    if (strcmp(env, "vmatrix") == 0) return wrap_matrix_delims("|", "|", grid, scale, fonts);
+    if (strcmp(env, "Vmatrix") == 0) return wrap_matrix_delims("||", "||", grid, scale, fonts);
+    if (is_cases) return wrap_matrix_delims("{", NULL, grid, scale, fonts);
+    return grid; /* aligned */
+}
+
 static yamd_box *layout_matrix(const yamd_math_node *node, double scale,
-                               const yamd_font_chain *fonts) {
-    yamd_box *box = yamd_box_new(YAMD_BOX_MATRIX);
+                               const yamd_font_chain *fonts, yamd_math_style style) {
+    yamd_box *box;
     double *col_width = NULL, *row_height = NULL;
     double x, y;
     int r, c;
+    if (node->text && node->text[0]) return layout_named_matrix(node, scale, fonts, style);
+    box = yamd_box_new(YAMD_BOX_MATRIX);
     if (!box) return NULL;
     box->rows = node->rows;
     box->cols = node->cols;
@@ -1031,7 +1389,7 @@ static yamd_box *layout_matrix(const yamd_math_node *node, double scale,
     for (r = 0; r < node->rows; r++) {
         for (c = 0; c < node->cols; c++) {
             yamd_math_node *cell_node = node->cells ? node->cells[r * node->cols + c] : NULL;
-            yamd_box *cell = cell_node ? layout_node(cell_node, scale * 0.85, fonts) : NULL;
+            yamd_box *cell = cell_node ? layout_node(cell_node, scale * 0.85, fonts, style) : NULL;
             if (!cell) continue;
             if (cell->w > col_width[c]) col_width[c] = cell->w;
             if (cell->h > row_height[r]) row_height[r] = cell->h;
@@ -1067,21 +1425,22 @@ static yamd_box *layout_matrix(const yamd_math_node *node, double scale,
 }
 
 static yamd_box *layout_node(const yamd_math_node *node, double scale,
-                             const yamd_font_chain *fonts) {
+                             const yamd_font_chain *fonts, yamd_math_style style) {
     if (!node) return NULL;
     switch (node->type) {
-    case YAMD_MATH_SYMBOL: {
+    case YAMD_MATH_SYMBOL:
+    case YAMD_MATH_TEXT: {
         yamd_box *box = math_text_box(node->text ? node->text : "", fonts);
         if (box) scale_box(box, scale);
         return box;
     }
-    case YAMD_MATH_ROW: return layout_row(node, scale, fonts);
-    case YAMD_MATH_SCRIPT: return layout_script(node, scale, fonts);
-    case YAMD_MATH_FRAC: return layout_frac(node, scale, fonts);
-    case YAMD_MATH_SQRT: return layout_sqrt(node, scale, fonts);
-    case YAMD_MATH_BIGOP: return layout_bigop(node, scale, fonts);
-    case YAMD_MATH_DELIM: return layout_delim(node, scale, fonts);
-    case YAMD_MATH_MATRIX: return layout_matrix(node, scale, fonts);
+    case YAMD_MATH_ROW: return layout_row(node, scale, fonts, style);
+    case YAMD_MATH_SCRIPT: return layout_script(node, scale, fonts, style);
+    case YAMD_MATH_FRAC: return layout_frac(node, scale, fonts, style);
+    case YAMD_MATH_SQRT: return layout_sqrt(node, scale, fonts, style);
+    case YAMD_MATH_BIGOP: return layout_bigop(node, scale, fonts, style);
+    case YAMD_MATH_DELIM: return layout_delim(node, scale, fonts, style);
+    case YAMD_MATH_MATRIX: return layout_matrix(node, scale, fonts, style);
     case YAMD_MATH_SPACE: {
         yamd_box *box = yamd_box_new(YAMD_BOX_ROW);
         double h = YAMD_BOX_FONT_SIZE * scale;
@@ -1099,11 +1458,21 @@ static yamd_box *layout_node(const yamd_math_node *node, double scale,
 }
 
 yamd_box *yamd_math_layout(const yamd_math_node *node) {
-    return layout_node(node, 1.0, NULL);
+    return layout_node(node, 1.0, NULL, YAMD_MATH_STYLE_DISPLAY);
 }
 
 yamd_box *yamd_math_layout_fonts(const yamd_math_node *node, const struct yamd_font_chain *fonts) {
-    return layout_node(node, 1.0, fonts);
+    return layout_node(node, 1.0, fonts, YAMD_MATH_STYLE_DISPLAY);
+}
+
+yamd_box *yamd_math_layout_style(const yamd_math_node *node, yamd_math_style style) {
+    return layout_node(node, 1.0, NULL, style);
+}
+
+yamd_box *yamd_math_layout_fonts_style(const yamd_math_node *node,
+                                       const struct yamd_font_chain *fonts,
+                                       yamd_math_style style) {
+    return layout_node(node, 1.0, fonts, style);
 }
 
 /* The tree has two ways to hold a child - the `first_child` list, and the

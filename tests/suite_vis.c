@@ -10,12 +10,14 @@
 #include "core/font.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
+#include "core/layout.h"
 #include "core/math.h"
 #include "core/md.h"
 
 #include "font_fixture.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1018,6 +1020,465 @@ static void case_diag_reference_60(void) {
     }
 }
 
+static const yamd_box *nth_child_box(const yamd_box *parent, int n) {
+    const yamd_box *child = parent ? parent->first_child : NULL;
+    while (child && n > 0) {
+        child = child->next;
+        n--;
+    }
+    return child;
+}
+
+static const yamd_box *find_text_str(const yamd_box *b, const char *text) {
+    const yamd_box *c;
+    if (!b) return NULL;
+    if (b->type == YAMD_BOX_TEXT && b->text && strcmp(b->text, text) == 0) return b;
+    for (c = b->first_child; c; c = c->next) {
+        const yamd_box *hit = find_text_str(c, text);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* TC-MATH-015: pmatrix/bmatrix/Bmatrix/vmatrix/Vmatrix/cases/aligned plus the
+ * legacy bare matrix, delimiter pairing and environment error reporting. */
+static void case_math_matrix_environments(void) {
+    static const struct {
+        const char *env;
+        const char *l;
+        const char *r;
+    } bracket_envs[] = {
+        { "pmatrix", "(", ")" },   { "bmatrix", "[", "]" },  { "Bmatrix", "{", "}" },
+        { "vmatrix", "|", "|" },   { "Vmatrix", "||", "||" }
+    };
+    size_t i;
+    for (i = 0; i < sizeof bracket_envs / sizeof bracket_envs[0]; i++) {
+        char tex[96];
+        int written = snprintf(tex, sizeof tex,
+                               "\\begin{%s}aa&b\\\\c&dd\\end{%s}",
+                               bracket_envs[i].env, bracket_envs[i].env);
+        yamd_math_node *node;
+        yamd_math_node *mn;
+        yamd_box *box;
+        const yamd_box *delim, *left, *right, *grid, *c0, *c2;
+        YAMD_CHECK(written > 0 && (size_t)written < sizeof tex);
+        node = yamd_math_parse(tex, (size_t)written < sizeof tex ? (size_t)written : 0, NULL);
+        YAMD_CHECK(node != NULL);
+        if (!node) continue;
+        mn = node->type == YAMD_MATH_MATRIX ? node : node->first_child;
+        YAMD_CHECK(mn != NULL && mn->type == YAMD_MATH_MATRIX);
+        if (mn) {
+            YAMD_CHECK_INT(mn->rows, 2);
+            YAMD_CHECK_INT(mn->cols, 2);
+            YAMD_CHECK_STR(mn->text, bracket_envs[i].env);
+        }
+        box = yamd_math_layout(node);
+        YAMD_CHECK(box != NULL);
+        YAMD_CHECK_INT(count_boxes(box, YAMD_BOX_MATRIX), 1);
+        YAMD_CHECK_INT(count_boxes(box, YAMD_BOX_DELIM), 1);
+        {
+            int index = 0;
+            delim = find_box(box, YAMD_BOX_DELIM, &index);
+            left = delim ? delim->first_child : NULL;
+            grid = left ? left->next : NULL;
+            right = grid ? grid->next : NULL;
+            YAMD_CHECK(left != NULL && left->type == YAMD_BOX_TEXT);
+            YAMD_CHECK(right != NULL && right->type == YAMD_BOX_TEXT);
+            YAMD_CHECK(right != NULL && right->next == NULL);
+            if (left) {
+                YAMD_CHECK_STR(left->text, bracket_envs[i].l);
+                YAMD_CHECK(left->size > YAMD_BOX_FONT_SIZE);
+            }
+            if (right) YAMD_CHECK_STR(right->text, bracket_envs[i].r);
+            if (left && grid) {
+                YAMD_CHECK(left->h >= grid->h - 0.01);
+                YAMD_CHECK_NEAR(grid->x, left->w, 0.01);
+            }
+            /* LaTeX centres matrix columns: row 0 col 0 ("aa") and row 1 col 0
+             * ("c") have different widths but share a centre line. */
+            c0 = nth_child_box(grid, 0);
+            c2 = nth_child_box(grid, 2);
+            YAMD_CHECK(c0 != NULL && c2 != NULL);
+            if (c0 && c2) {
+                YAMD_CHECK_NEAR(c0->x + c0->w * 0.5, c2->x + c2->w * 0.5, 0.01);
+                YAMD_CHECK(c0->w > c2->w);
+            }
+        }
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    /* cases: left brace only, two left-aligned columns. */
+    {
+        const char *tex = "\\begin{cases}x&x>0\\\\xxxx&\\text{if negative}\\end{cases}";
+        yamd_math_error error;
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+        yamd_math_node *mn = node && node->type == YAMD_MATH_MATRIX ? node
+                                           : node ? node->first_child : NULL;
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        const yamd_box *delim, *left, *grid, *c00, *c10, *c01, *c11;
+        int index = 0;
+        YAMD_CHECK(node != NULL);
+        YAMD_CHECK(mn != NULL && mn->rows == 2 && mn->cols == 2);
+        YAMD_CHECK(box != NULL);
+        delim = find_box(box, YAMD_BOX_DELIM, &index);
+        left = delim ? delim->first_child : NULL;
+        YAMD_CHECK(left != NULL && left->type == YAMD_BOX_TEXT && strcmp(left->text, "{") == 0);
+        grid = left ? left->next : NULL;
+        YAMD_CHECK(grid != NULL && grid->type == YAMD_BOX_MATRIX);
+        YAMD_CHECK(grid != NULL && grid->next == NULL); /* no right brace */
+        YAMD_CHECK(find_text_str(box, "if negative") != NULL);
+        c00 = nth_child_box(grid, 0);
+        c01 = nth_child_box(grid, 1);
+        c10 = nth_child_box(grid, 2);
+        c11 = nth_child_box(grid, 3);
+        YAMD_CHECK(c00 && c01 && c10 && c11);
+        if (c00 && c01 && c10 && c11) {
+            YAMD_CHECK_NEAR(c00->x, c10->x, 0.01); /* col 0 left aligned */
+            YAMD_CHECK_NEAR(c01->x, c11->x, 0.01); /* col 1 left aligned */
+            YAMD_CHECK(c10->w > c00->w);
+        }
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    /* aligned: column 0 (1st) right aligned, column 1 (2nd) left aligned. */
+    {
+        const char *tex = "\\begin{aligned}x&=1\\\\xxxx&=22\\end{aligned}";
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), NULL);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        const yamd_box *grid, *c00, *c01, *c10, *c11;
+        int index = 0;
+        YAMD_CHECK(node != NULL);
+        grid = find_box(box, YAMD_BOX_MATRIX, &index);
+        YAMD_CHECK(grid != NULL);
+        if (grid) {
+            YAMD_CHECK_INT(grid->rows, 2);
+            YAMD_CHECK_INT(grid->cols, 2);
+        }
+        c00 = nth_child_box(grid, 0);
+        c01 = nth_child_box(grid, 1);
+        c10 = nth_child_box(grid, 2);
+        c11 = nth_child_box(grid, 3);
+        YAMD_CHECK(c00 && c01 && c10 && c11);
+        if (c00 && c01 && c10 && c11) {
+            YAMD_CHECK(c10->w > c00->w);
+            YAMD_CHECK_NEAR(c00->x + c00->w, c10->x + c10->w, 0.01);
+            YAMD_CHECK(c00->x > c10->x + 1.0);
+            YAMD_CHECK_NEAR(c01->x, c11->x, 0.01);
+            YAMD_CHECK(c10->y > c00->y);
+        }
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    /* Legacy bare matrix keeps its wrapper-free shape and NULL env name. */
+    {
+        const char *tex = "\\begin{matrix}a&b\\\\c&d\\end{matrix}";
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), NULL);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        yamd_math_node *mn = node ? node->first_child : NULL;
+        YAMD_CHECK(mn != NULL && mn->type == YAMD_MATH_MATRIX && mn->text == NULL);
+        YAMD_CHECK_INT(count_boxes(box, YAMD_BOX_DELIM), 0);
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    /* Unsupported, mismatched or unclosed environments fail with a position. */
+    {
+        static const char *const bad[] = {
+            "\\begin{pmatrix}a\\end{bmatrix}",
+            "\\begin{matrix}a\\end{pmatrix}",
+            "\\begin{aligned}a&b",
+            "\\begin{foo}a\\end{foo}",
+            "\\begin{pmatrix}a"
+        };
+        for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            yamd_math_error error;
+            yamd_math_node *node = yamd_math_parse(bad[i], strlen(bad[i]), &error);
+            YAMD_CHECK(node == NULL);
+            YAMD_CHECK_INT(error.set, 1);
+            yamd_math_free(node);
+        }
+    }
+}
+
+/* TC-MATH-016: \text{...} is one literal text atom: spaces and punctuation
+ * survive, the contents are not parsed as math symbols, and cell splitting
+ * ignores `&` inside \text braces. */
+static void case_math_text_command(void) {
+    const char *tex = "\\text{if } x > 0";
+    yamd_math_error error;
+    yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+    yamd_box *box = node ? yamd_math_layout(node) : NULL;
+    const yamd_box *t = find_text_str(box, "if ");
+    YAMD_CHECK(node != NULL);
+    YAMD_CHECK(t != NULL && t->type == YAMD_BOX_TEXT);
+    if (t) YAMD_CHECK_NEAR(t->w, 20.0, 0.01); /* 8 + 8 + 4 space, one string */
+    YAMD_CHECK(find_text_str(box, "i") == NULL); /* not split into math letters */
+    YAMD_CHECK(box != NULL && box->w >= 20.0 + 8.0);
+    yamd_box_free(box);
+    yamd_math_free(node);
+
+    node = yamd_math_parse("\\text{中文 测试}", strlen("\\text{中文 测试}"), &error);
+    box = node ? yamd_math_layout(node) : NULL;
+    t = find_text_str(box, "中文 测试");
+    YAMD_CHECK(t != NULL);
+    if (t) YAMD_CHECK_NEAR(t->w, 68.0, 0.01); /* 16*4 + 4 */
+    yamd_box_free(box);
+    yamd_math_free(node);
+
+    {
+        const char *mtex = "\\begin{matrix}\\text{a & b}&c\\end{matrix}";
+        yamd_math_node *mn = yamd_math_parse(mtex, strlen(mtex), &error);
+        yamd_box *mbox = mn ? yamd_math_layout(mn) : NULL;
+        yamd_math_node *mat = mn ? (mn->type == YAMD_MATH_MATRIX ? mn : mn->first_child) : NULL;
+        YAMD_CHECK(mat != NULL && mat->cols == 2 && mat->rows == 1);
+        YAMD_CHECK(find_text_str(mbox, "a & b") != NULL);
+        YAMD_CHECK(find_text_str(mbox, "c") != NULL);
+        yamd_box_free(mbox);
+        yamd_math_free(mn);
+    }
+
+    {
+        const char *bad[] = { "\\text{abc", "\\text x", "\\begin{pmatrix}\\text{a}\\end{bmatrix}" };
+        size_t k;
+        for (k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+            memset(&error, 0, sizeof error);
+            node = yamd_math_parse(bad[k], strlen(bad[k]), &error);
+            YAMD_CHECK(node == NULL);
+            YAMD_CHECK_INT(error.set, 1);
+            yamd_math_free(node);
+        }
+    }
+
+    /* Real font chain advance applies to the whole \text run (fixture A=8, D=4). */
+    {
+        unsigned char *bytes = NULL;
+        size_t len = 0;
+        yamd_face *face = NULL;
+        yamd_face_status status = YAMD_FACE_OK;
+        yamd_font_chain *chain = NULL;
+        if (font_fixture_build("Yamd Fixture", font_fixture_latin_glyphs,
+                               font_fixture_latin_count, 0, &bytes, &len) == 0 &&
+            yamd_face_load_memory(bytes, len, &face, &status) == 0 && face) {
+            chain = yamd_font_chain_new();
+            if (chain && yamd_font_chain_add(chain, face) == 0) {
+                node = yamd_math_parse("\\text{AD}", strlen("\\text{AD}"), &error);
+                box = node ? yamd_math_layout_fonts(node, chain) : NULL;
+                t = find_text_str(box, "AD");
+                YAMD_CHECK(t != NULL);
+                if (t) YAMD_CHECK_NEAR(t->w, 12.0, 0.01);
+                yamd_box_free(box);
+                yamd_math_free(node);
+            }
+            yamd_font_chain_free(chain);
+            yamd_face_free(face);
+            free(bytes);
+        }
+    }
+}
+
+/* TC-MATH-017: inline $...$ uses text style (limits at the right, compact
+ * operator glyph), block $$...$$ uses display style (stacked limits). */
+static void case_math_inline_vs_display_style(void) {
+    static const char *const ops[] = { "\\sum_{i=1}^{n}", "\\prod_{k=0}^{m}" };
+    size_t k;
+    for (k = 0; k < sizeof ops / sizeof ops[0]; k++) {
+        yamd_math_node *node = yamd_math_parse(ops[k], strlen(ops[k]), NULL);
+        yamd_box *disp = node ? yamd_math_layout(node) : NULL;
+        yamd_box *disp2 = node ? yamd_math_layout_style(node, YAMD_MATH_STYLE_DISPLAY) : NULL;
+        yamd_box *inl = node ? yamd_math_layout_style(node, YAMD_MATH_STYLE_TEXT) : NULL;
+        yamd_box *inl2 = node ? yamd_math_layout_fonts_style(node, NULL, YAMD_MATH_STYLE_TEXT) : NULL;
+        char *sd1 = disp ? yamd_box_snapshot(disp) : NULL;
+        char *sd2 = disp2 ? yamd_box_snapshot(disp2) : NULL;
+        char *si1 = inl ? yamd_box_snapshot(inl) : NULL;
+        char *si2 = inl2 ? yamd_box_snapshot(inl2) : NULL;
+        const yamd_box *dop, *dglyph, *dsup, *dsub, *iop, *iglyph, *isup, *isub;
+        int index = 0;
+        YAMD_CHECK(node && disp && disp2 && inl && inl2);
+        YAMD_CHECK(sd1 && sd2 && strcmp(sd1, sd2) == 0);
+        YAMD_CHECK(si1 && si2 && strcmp(si1, si2) == 0);
+        index = 0;
+        dop = find_box(disp, YAMD_BOX_BIGOP, &index);
+        dglyph = dop ? dop->first_child : NULL;
+        dsup = dglyph ? dglyph->next : NULL;
+        dsub = dsup ? dsup->next : NULL;
+        YAMD_CHECK(dglyph && dsup && dsub);
+        if (dglyph && dsup && dsub) {
+            YAMD_CHECK(dsup->y + dsup->h <= dglyph->y + 0.01);
+            YAMD_CHECK(dsub->y >= dglyph->y + dglyph->h - 0.01);
+        }
+        index = 0;
+        iop = find_box(inl, YAMD_BOX_BIGOP, &index);
+        iglyph = iop ? iop->first_child : NULL;
+        isup = iglyph ? iglyph->next : NULL;
+        isub = isup ? isup->next : NULL;
+        YAMD_CHECK(iglyph && isup && isub);
+        if (iglyph && isup && isub) {
+            YAMD_CHECK(isup->x >= iglyph->x + iglyph->w - 0.01);
+            YAMD_CHECK(isub->x >= iglyph->x + iglyph->w - 0.01);
+            YAMD_CHECK(isup->y < isub->y);
+            YAMD_CHECK(iglyph->size < dglyph->size);
+        }
+        if (inl && disp) YAMD_CHECK(inl->h < disp->h);
+        index = 0;
+        YAMD_CHECK(find_box(inl, YAMD_BOX_SCRIPT, &index) == NULL);
+        free(sd1);
+        free(sd2);
+        free(si1);
+        free(si2);
+        yamd_box_free(disp);
+        yamd_box_free(disp2);
+        yamd_box_free(inl);
+        yamd_box_free(inl2);
+        yamd_math_free(node);
+    }
+
+    /* Ordinary scripts and \int text-style limits. */
+    {
+        yamd_math_node *node = yamd_math_parse("\\int_0^1 x^2", strlen("\\int_0^1 x^2"), NULL);
+        yamd_box *inl = node ? yamd_math_layout_style(node, YAMD_MATH_STYLE_TEXT) : NULL;
+        const yamd_box *iop, *iglyph, *isup;
+        int index = 0;
+        iop = find_box(inl, YAMD_BOX_BIGOP, &index);
+        iglyph = iop ? iop->first_child : NULL;
+        isup = iglyph ? iglyph->next : NULL;
+        YAMD_CHECK(iglyph && isup);
+        if (iglyph && isup) {
+            YAMD_CHECK(strcmp(iglyph->text, "∫") == 0);
+            YAMD_CHECK(isup->x >= iglyph->x + iglyph->w - 0.01);
+        }
+        index = 0;
+        YAMD_CHECK(find_box(inl, YAMD_BOX_SCRIPT, &index) != NULL); /* x^2 keeps script */
+        yamd_box_free(inl);
+        yamd_math_free(node);
+    }
+
+    /* Markdown layer: $...$ reaches inline style, $$...$$ display style. */
+    {
+        yamd_md_options mdopts;
+        yamd_layout_options opts;
+        const char *imd = "before $\\sum_{i=1}^{n} x$ after";
+        const char *bmd = "$$\n\\sum_{i=1}^{n} x\n$$\n";
+        yamd_md_document *doc;
+        yamd_box *col, *col2;
+        const yamd_box *op1, *op2, *g1, *s1, *g2, *s2;
+        int index = 0;
+        yamd_md_options_typora(&mdopts);
+        yamd_layout_options_init(&opts);
+        opts.width = 500.0;
+
+        doc = yamd_md_parse(imd, strlen(imd), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        col = doc ? yamd_layout_document(doc, &opts) : NULL;
+        index = 0;
+        op1 = find_box(col, YAMD_BOX_BIGOP, &index);
+        g1 = op1 ? op1->first_child : NULL;
+        s1 = g1 ? g1->next : NULL;
+        YAMD_CHECK(g1 && s1);
+        if (g1 && s1) YAMD_CHECK(s1->x >= g1->x + g1->w - 0.05);
+        yamd_box_free(col);
+        yamd_md_free(doc);
+
+        doc = yamd_md_parse(bmd, strlen(bmd), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        col2 = doc ? yamd_layout_document(doc, &opts) : NULL;
+        index = 0;
+        op2 = find_box(col2, YAMD_BOX_BIGOP, &index);
+        g2 = op2 ? op2->first_child : NULL;
+        s2 = g2 ? g2->next : NULL;
+        YAMD_CHECK(g2 && s2);
+        if (g2 && s2) YAMD_CHECK(s2->y + s2->h <= g2->y + 0.05);
+        yamd_box_free(col2);
+        yamd_md_free(doc);
+    }
+}
+
+/* TC-MATH-018: radical size variants fit the radicand height with an overline
+ * rule, big operators use style-specific glyph size variants, and \left..\right
+ * delimiters draw a stretched glyph at a matching size/advance. */
+static void case_math_radical_and_delim_variants(void) {
+    static const char *const rads[] = {
+        "\\sqrt{x}",
+        "\\sqrt{\\frac{a}{b}}",
+        "\\sqrt{\\frac{\\frac{a}{b}}{\\frac{c}{d}}}"
+    };
+    double rad_size[3] = { 0.0, 0.0, 0.0 };
+    double rad_w[3] = { 0.0, 0.0, 0.0 };
+    double sq_h[3] = { 0.0, 0.0, 0.0 };
+    size_t k;
+    for (k = 0; k < 3; k++) {
+        yamd_math_node *node = yamd_math_parse(rads[k], strlen(rads[k]), NULL);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        int index = 0;
+        const yamd_box *sq = find_box(box, YAMD_BOX_SQRT, &index);
+        const yamd_box *radical = sq ? sq->first_child : NULL;
+        const yamd_box *content = radical ? radical->next : NULL;
+        const yamd_box *child, *rule = NULL;
+        YAMD_CHECK(sq && radical && content);
+        if (!sq || !radical || !content) {
+            yamd_box_free(box);
+            yamd_math_free(node);
+            continue;
+        }
+        rad_size[k] = radical->size;
+        rad_w[k] = radical->w;
+        sq_h[k] = sq->h;
+        YAMD_CHECK(radical->type == YAMD_BOX_TEXT && strcmp(radical->text, "√") == 0);
+        for (child = sq->first_child; child; child = child->next) {
+            if (child->type == YAMD_BOX_RULE) rule = child;
+        }
+        YAMD_CHECK(rule != NULL);
+        if (rule) {
+            YAMD_CHECK_INT(rule->role, YAMD_BOX_ROLE_NONE);
+            YAMD_CHECK(rule->w >= content->w - 0.01);
+            YAMD_CHECK(rule->y + rule->h <= content->y + 0.01);
+            YAMD_CHECK(rule->x >= radical->x + radical->w - 0.01);
+            YAMD_CHECK(rule->x + rule->w >= content->x + content->w - 0.01);
+        }
+        YAMD_CHECK(sq->h >= content->h + 2.0);
+        YAMD_CHECK(radical->baseline >= -0.001 && radical->baseline <= radical->h + 0.001);
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+    /* Variant escalation: taller radicands get a larger drawn glyph and width. */
+    YAMD_CHECK(rad_w[0] > 0.0 && rad_w[1] > 0.0 && rad_w[2] > 0.0);
+    YAMD_CHECK(rad_w[0] < 16.0); /* not a flat 1em character cell */
+    YAMD_CHECK(rad_size[1] > rad_size[0] * 1.2);
+    YAMD_CHECK(rad_size[2] > rad_size[1] * 1.15);
+    YAMD_CHECK(rad_w[2] > rad_w[0] * 1.5);
+    YAMD_CHECK(sq_h[2] > sq_h[0]);
+
+    /* Delimiters stretch the glyph font size and its advance box together. */
+    {
+        const char *tx = "\\left(x\\right)";
+        const char *tf = "\\left(\\frac{a}{b}\\right)";
+        yamd_math_node *nx = yamd_math_parse(tx, strlen(tx), NULL);
+        yamd_math_node *nf = yamd_math_parse(tf, strlen(tf), NULL);
+        yamd_box *bx = nx ? yamd_math_layout(nx) : NULL;
+        yamd_box *bf = nf ? yamd_math_layout(nf) : NULL;
+        int i1 = 0, i2 = 0;
+        const yamd_box *dx = find_box(bx, YAMD_BOX_DELIM, &i1);
+        const yamd_box *df = find_box(bf, YAMD_BOX_DELIM, &i2);
+        const yamd_box *lx = dx ? dx->first_child : NULL;
+        const yamd_box *lf = df ? df->first_child : NULL;
+        const yamd_box *content = lf ? lf->next : NULL;
+        const yamd_box *rf = content ? content->next : NULL;
+        YAMD_CHECK(lx && lf && rf);
+        if (lx && lf && rf) {
+            YAMD_CHECK(lf->size > lx->size * 1.3);
+            YAMD_CHECK(lf->w > lx->w);
+            YAMD_CHECK(lf->h >= df->h - 0.01);
+            YAMD_CHECK(rf->text && strcmp(rf->text, ")") == 0);
+        }
+        yamd_box_free(bx);
+        yamd_box_free(bf);
+        yamd_math_free(nx);
+        yamd_math_free(nf);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MATH-001", "公式解析：x 的平方与 a/b 分式的结构", 1, case_math_parse },
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
@@ -1034,6 +1495,14 @@ static const yamd_test_case k_cases[] = {
       case_math_layout_fonts },
     { "TC-MATH-010b", "分式横线间距与墨色标识、\\int 右侧上下限、\\, 与 \\quad 间距、等号间距", 4,
       case_math_frac_bar_and_spacing },
+    { "TC-MATH-015", "矩阵环境扩展：pmatrix 等括号环境、aligned 交替对齐、cases 左花括号、环境错误", 4,
+      case_math_matrix_environments },
+    { "TC-MATH-016", "\\text{} 文本原子：保留空格与整串文本、字体链量宽、单元格内 & 不误切、未闭合报错", 4,
+      case_math_text_command },
+    { "TC-MATH-017", "行内与独立公式样式分离：行内 \\sum 右侧上下标与紧凑字形、块级堆叠上下限", 4,
+      case_math_inline_vs_display_style },
+    { "TC-MATH-018", "数学变体几何：根号高度变体与横线、\\left 括号字形随内容拉伸、根号宽度不再按 1em 估", 4,
+      case_math_radical_and_delim_variants },
     { "TC-DIA-001", "流程图：三个节点的分层布局", 4, case_flow_layout },
     { "TC-DIA-002", "时序图：三个参与者与两条消息", 4, case_sequence_layout },
     { "TC-DIA-003", "Mermaid 兼容：graph 与 flowchart 结果一致", 4, case_mermaid_compat },

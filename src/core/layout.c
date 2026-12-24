@@ -241,7 +241,7 @@ static int lay_push_inline_math(lay_atoms *out, const yamd_atom *a, const char *
     if (!parsed)
         return lay_push_source_range(out, src, src_len, a->start, a->end,
                                      a->style | YAMD_FONT_MARK, options);
-    root = yamd_math_layout_fonts(parsed, options->fonts);
+    root = yamd_math_layout_fonts_style(parsed, options->fonts, YAMD_MATH_STYLE_TEXT);
     yamd_math_free(parsed);
     if (!root || !root->first_child) {
         yamd_box_free(root);
@@ -1950,7 +1950,8 @@ static yamd_box *lay_math_block(const yamd_md_node *node, double width, const la
         return lay_visual_edit_container(node, width, ctx, NULL, "Formula", error.position,
                                          error.message);
     }
-    root = yamd_math_layout_fonts(parsed, ctx->options->fonts);
+    root = yamd_math_layout_fonts_style(parsed, ctx->options->fonts,
+                                        YAMD_MATH_STYLE_DISPLAY);
     yamd_math_free(parsed);
     if (!root || !root->first_child) {
         yamd_box_free(root);

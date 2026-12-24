@@ -96,7 +96,7 @@ static void gen_math(char *out, size_t cap, size_t *len, uint64_t *state, int de
         *len += n;
         return;
     }
-    pick = (int)(vis_next_random(state) % 9u);
+    pick = (int)(vis_next_random(state) % 11u);
     switch (pick) {
     case 0: {
         const char *head = "\\frac{";
@@ -197,6 +197,48 @@ static void gen_math(char *out, size_t cap, size_t *len, uint64_t *state, int de
         *len += n;
         break;
     }
+    case 9: {
+        static const char *const texts[] = { "if ", "and ", "a & b", "n {m} ", "中文 " };
+        const char *t = texts[vis_next_random(state) % 5u];
+        const char *head = "\\text{";
+        size_t n = strlen(head);
+        if (n > room) return;
+        memcpy(out + *len, head, n);
+        *len += n;
+        n = strlen(t);
+        if (n > cap - *len) n = cap - *len;
+        memcpy(out + *len, t, n);
+        *len += n;
+        if (*len < cap) out[(*len)++] = '}';
+        break;
+    }
+    case 10: {
+        static const char *const envs[] = { "pmatrix", "bmatrix", "Bmatrix",
+                                            "vmatrix", "Vmatrix", "aligned", "cases" };
+        const char *env = envs[vis_next_random(state) % 7u];
+        char tag[32];
+        int written = snprintf(tag, sizeof tag, "\\begin{%s}", env);
+        size_t n = written > 0 ? (size_t)written : 0;
+        int cell;
+        if (n == 0 || n >= sizeof tag || n > room) return;
+        memcpy(out + *len, tag, n);
+        *len += n;
+        for (cell = 0; cell < 4; cell++) {
+            if (cell == 2 && *len + 2 <= cap) {
+                out[(*len)++] = '\\';
+                out[(*len)++] = '\\';
+            }
+            gen_math(out, cap, len, state, depth - 1);
+            if ((cell & 1) == 0 && *len < cap) out[(*len)++] = '&';
+        }
+        written = snprintf(tag, sizeof tag, "\\end{%s}", env);
+        n = written > 0 ? (size_t)written : 0;
+        if (n == 0 || n >= sizeof tag) return;
+        if (n > cap - *len) n = cap - *len;
+        memcpy(out + *len, tag, n);
+        *len += n;
+        break;
+    }
     default:
         gen_math(out, cap, len, state, depth - 1);
         if (*len < cap) out[(*len)++] = '+';
@@ -235,9 +277,11 @@ static int vis_check_math(const char *source, size_t len, int quiet) {
     {
         char *dump = yamd_math_dump(node);
         yamd_box *box = yamd_math_layout(node);
+        yamd_box *text_box = yamd_math_layout_style(node, YAMD_MATH_STYLE_TEXT);
         int ok = 1;
-        if (!dump || !box) ok = 0;
+        if (!dump || !box || !text_box) ok = 0;
         if (ok && !vis_check_boxes(box)) ok = 0;
+        if (ok && !vis_check_boxes(text_box)) ok = 0;
         /* A formula that parsed keeps every label it was given: the renderer
          * numbers formulas from these names and resolves `\ref` from the same
          * table, so a label lost in parsing becomes a dangling reference far
@@ -253,6 +297,7 @@ static int vis_check_math(const char *source, size_t len, int quiet) {
         }
         free(dump);
         yamd_box_free(box);
+        yamd_box_free(text_box);
         yamd_math_free(node);
         return ok;
     }

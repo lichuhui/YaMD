@@ -1,7 +1,9 @@
 /* The math kernel: a small TeX-subset parser and box layout for M7.
  *
  * The parser covers the commands the M7 examples use: atoms, groups, scripts,
- * \frac, \sqrt, \left...\right, \sum/\int/\prod and matrix environments.
+ * \frac, \sqrt, \left...\right, \sum/\int/\prod, \text{...} and matrix-like
+ * environments (matrix, pmatrix, bmatrix, Bmatrix, vmatrix, Vmatrix, aligned,
+ * cases).
  * Layout is device independent: metrics come from display.c's reference
  * metric, or from the font chain a caller passes to yamd_math_layout_fonts so
  * symbol boxes are as wide as the glyphs the renderer will draw.
@@ -25,8 +27,17 @@ typedef enum yamd_math_type {
     YAMD_MATH_DELIM,
     YAMD_MATH_MATRIX,
     YAMD_MATH_LABEL,
-    YAMD_MATH_SPACE
+    YAMD_MATH_SPACE,
+    YAMD_MATH_TEXT /* \text{...}: literal text run, not a sequence of math symbols */
 } yamd_math_type;
+
+/* Math style: display ($$...$$) stacks large-operator limits and uses the
+ * display operator variant; text ($...$) puts limits to the right with the
+ * smaller text-style operator variant. */
+typedef enum yamd_math_style {
+    YAMD_MATH_STYLE_DISPLAY = 0,
+    YAMD_MATH_STYLE_TEXT = 1
+} yamd_math_style;
 
 typedef struct yamd_math_node yamd_math_node;
 
@@ -75,5 +86,12 @@ yamd_box *yamd_math_layout(const yamd_math_node *node);
  * document layout therefore passes the view's fonts here. */
 yamd_box *yamd_math_layout_fonts(const yamd_math_node *node,
                                  const struct yamd_font_chain *fonts);
+
+/* Style-aware variants of the two entry points above. yamd_math_layout and
+ * yamd_math_layout_fonts remain display style for compatibility. */
+yamd_box *yamd_math_layout_style(const yamd_math_node *node, yamd_math_style style);
+yamd_box *yamd_math_layout_fonts_style(const yamd_math_node *node,
+                                       const struct yamd_font_chain *fonts,
+                                       yamd_math_style style);
 
 #endif /* YAMD_CORE_MATH_H */
