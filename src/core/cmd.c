@@ -157,6 +157,46 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     { YAMD_CMD_TABLE_MOVE_ROW_DOWN, "Move row down", "Alt+Down", YAMD_CMD_MENU_NONE,
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
+    /* Typora default accelerators (docs/03 §3.8.1): triggerable by keybinding
+     * and listed on the Preferences Shortcuts page; menu=NONE keeps the menu
+     * bar layout unchanged. */
+    { YAMD_CMD_UNDERLINE, "Underline", "Ctrl+U", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_QUOTE, "Quote", "Ctrl+Shift+Q", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_MATH_BLOCK, "Math block", "Ctrl+Shift+M", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_ORDERED_LIST, "Ordered list", "Ctrl+Shift+[", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_UNORDERED_LIST, "Unordered list", "Ctrl+Shift+]", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_INDENT, "Increase indent", "Ctrl+[", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_OUTDENT, "Decrease indent", "Ctrl+]", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_HEADING_PROMOTE, "Promote heading level", "Ctrl+=", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_HEADING_DEMOTE, "Demote heading level", "Ctrl+-", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_CLEAR_FORMAT, "Clear formatting", "Ctrl+\\", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_SELECT_LINE, "Select line", "Ctrl+L", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_SELECT_WORD, "Select word", "Ctrl+D", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_DELETE_WORD, "Delete word", "Ctrl+Shift+D", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_SELECT_STYLE_RANGE, "Select style range", "Ctrl+E", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_JUMP_TO_SELECTION, "Jump to selection", "Ctrl+J", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_ZOOM_RESET, "Actual size", "Ctrl+Shift+0", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_ZOOM_IN, "Zoom in", "Ctrl+Shift+=", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_ZOOM_OUT, "Zoom out", "Ctrl+Shift+-", YAMD_CMD_MENU_NONE,
+      0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+
     /* Export (FR-IO-010): Export with last settings and the customisable
      * per-format export items. The shell hides items disabled by the export
      * menu settings and swaps in their custom labels. */
@@ -232,6 +272,17 @@ int yamd_cmd_modifies(yamd_command id) {
     case YAMD_CMD_TABLE_DELETE_COL:
     case YAMD_CMD_TABLE_MOVE_ROW_UP:
     case YAMD_CMD_TABLE_MOVE_ROW_DOWN:
+    case YAMD_CMD_UNDERLINE:
+    case YAMD_CMD_QUOTE:
+    case YAMD_CMD_MATH_BLOCK:
+    case YAMD_CMD_ORDERED_LIST:
+    case YAMD_CMD_UNORDERED_LIST:
+    case YAMD_CMD_INDENT:
+    case YAMD_CMD_OUTDENT:
+    case YAMD_CMD_HEADING_PROMOTE:
+    case YAMD_CMD_HEADING_DEMOTE:
+    case YAMD_CMD_CLEAR_FORMAT:
+    case YAMD_CMD_DELETE_WORD:
         return 1;
     default:
         return 0;
@@ -310,6 +361,24 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_TABLE_DELETE_COL: return "table-delete-col";
     case YAMD_CMD_TABLE_MOVE_ROW_UP: return "table-move-row-up";
     case YAMD_CMD_TABLE_MOVE_ROW_DOWN: return "table-move-row-down";
+    case YAMD_CMD_UNDERLINE: return "underline";
+    case YAMD_CMD_QUOTE: return "quote";
+    case YAMD_CMD_MATH_BLOCK: return "math-block";
+    case YAMD_CMD_ORDERED_LIST: return "ordered-list";
+    case YAMD_CMD_UNORDERED_LIST: return "unordered-list";
+    case YAMD_CMD_INDENT: return "increase-indent";
+    case YAMD_CMD_OUTDENT: return "decrease-indent";
+    case YAMD_CMD_HEADING_PROMOTE: return "promote-heading-level";
+    case YAMD_CMD_HEADING_DEMOTE: return "demote-heading-level";
+    case YAMD_CMD_CLEAR_FORMAT: return "clear-formatting";
+    case YAMD_CMD_SELECT_LINE: return "select-line";
+    case YAMD_CMD_SELECT_WORD: return "select-word";
+    case YAMD_CMD_DELETE_WORD: return "delete-word";
+    case YAMD_CMD_SELECT_STYLE_RANGE: return "select-style-range";
+    case YAMD_CMD_JUMP_TO_SELECTION: return "jump-to-selection";
+    case YAMD_CMD_ZOOM_RESET: return "actual-size";
+    case YAMD_CMD_ZOOM_IN: return "zoom-in";
+    case YAMD_CMD_ZOOM_OUT: return "zoom-out";
     default: return NULL;
     }
 }

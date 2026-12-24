@@ -30,8 +30,21 @@ typedef struct epub_chapter {
     int finished;
 } epub_chapter;
 
+typedef struct epub_img_item {
+    char *url;
+    char path[64];
+    char ext[8];
+    const char *mime;
+    unsigned char *data;
+    size_t size;
+} epub_img_item;
+
 typedef struct epub_ctx {
     const yamd_md_node *root;
+    const char *base_dir;
+    epub_img_item *media;
+    int media_count;
+    int media_cap;
     char *book_title;
     epub_chapter *chapters;
     int chapter_count;
@@ -167,6 +180,45 @@ static void epub_blocks(epub_ctx *ctx, const yamd_md_node *node) {
         epub_block(ctx, child);
 }
 
+static const epub_img_item *epub_embed_image(epub_ctx *ctx, const char *url) {
+    yamd_export_image_data im;
+    epub_img_item *slot;
+    int i;
+    if (!ctx || !ctx->base_dir || !url || !url[0]) return NULL;
+    for (i = 0; i < ctx->media_count; i++)
+        if (strcmp(ctx->media[i].url, url) == 0) return &ctx->media[i];
+    if (ctx->media_count >= 512) return NULL;
+    if (!yamd_export_load_local_image(ctx->base_dir, url, &im)) return NULL;
+    if (ctx->media_count == ctx->media_cap) {
+        int next = ctx->media_cap ? ctx->media_cap * 2 : 16;
+        epub_img_item *grown =
+            (epub_img_item *)realloc(ctx->media, (size_t)next * sizeof *grown);
+        if (!grown) {
+            yamd_export_image_data_free(&im);
+            return NULL;
+        }
+        ctx->media = grown;
+        ctx->media_cap = next;
+    }
+    slot = &ctx->media[ctx->media_count];
+    memset(slot, 0, sizeof *slot);
+    slot->url = (char *)malloc(strlen(url) + 1);
+    if (!slot->url) {
+        yamd_export_image_data_free(&im);
+        return NULL;
+    }
+    memcpy(slot->url, url, strlen(url) + 1);
+    slot->data = im.data;
+    slot->size = im.size;
+    slot->mime = im.mime;
+    memcpy(slot->ext, im.ext, sizeof slot->ext);
+    snprintf(slot->path, sizeof slot->path, "images/image%d.%s", ctx->media_count + 1, im.ext);
+    ctx->media_count++;
+    im.data = NULL;
+    yamd_export_image_data_free(&im);
+    return slot;
+}
+
 static void epub_inline_children(epub_ctx *ctx, const yamd_md_node *node);
 
 static void epub_inline_child(epub_ctx *ctx, const yamd_md_node *child) {
@@ -265,9 +317,12 @@ static void epub_inline_child(epub_ctx *ctx, const yamd_md_node *child) {
         yamd_md_buf_init(&alt);
         yamd_export_plain_text(child, &alt);
         if (url[0] && yamd_export_url_safe(url)) {
+            const char *src = url;
+            const epub_img_item *embedded = epub_embed_image(ctx, url);
+            if (embedded) src = embedded->path;
             ctx->image_count++;
             epub_puts(ctx, "<img src=\"");
-            yamd_export_xml_escape(epub_body(ctx), url, strlen(url), 1);
+            yamd_export_xml_escape(epub_body(ctx), src, strlen(src), 1);
             epub_puts(ctx, "\" alt=\"");
             yamd_export_xml_escape(epub_body(ctx), alt.data ? alt.data : "", alt.len, 1);
             epub_puts(ctx, "\"/>");
@@ -587,6 +642,13 @@ static void epub_build_opf(epub_ctx *ctx, yamd_md_buf *out) {
                  i + 1, i + 1);
         (void)yamd_md_buf_puts(out, buf);
     }
+    for (i = 0; i < ctx->media_count; i++) {
+        char buf[256];
+        snprintf(buf, sizeof buf,
+                 "<item id=\"img%d\" href=\"%s\" media-type=\"%s\"/>\n",
+                 i + 1, ctx->media[i].path, ctx->media[i].mime);
+        (void)yamd_md_buf_puts(out, buf);
+    }
     (void)yamd_md_buf_puts(out, "</manifest>\n<spine toc=\"ncx\">\n");
     for (i = 0; i < ctx->chapter_count; i++) {
         char buf[80];
@@ -680,8 +742,9 @@ static void epub_build_chapter_xhtml(epub_ctx *ctx, int index, yamd_md_buf *out)
     (void)yamd_md_buf_puts(out, "</body>\n</html>\n");
 }
 
-int yamd_export_epub(const char *markdown, size_t len, int strict, unsigned char **out,
-                     size_t *out_len, char *err, size_t err_cap) {
+static int epub_export_internal(const char *markdown, size_t len, int strict,
+                                const char *base_dir, unsigned char **out,
+                                size_t *out_len, char *err, size_t err_cap) {
     yamd_md_options mopts;
     yamd_md_document *doc = NULL;
     epub_ctx ctx;
@@ -717,6 +780,7 @@ int yamd_export_epub(const char *markdown, size_t len, int strict, unsigned char
     }
     yamd_md_settle(doc);
     memset(&ctx, 0, sizeof ctx);
+    ctx.base_dir = base_dir;
     ctx.root = yamd_md_root_const(doc);
     yamd_md_buf_init(&opf);
     yamd_md_buf_init(&nav);
@@ -762,6 +826,11 @@ int yamd_export_epub(const char *markdown, size_t len, int strict, unsigned char
         yamd_md_buf_free(&xhtml);
         yamd_md_buf_init(&xhtml);
     }
+    for (i = 0; ok && i < ctx.media_count; i++) {
+        char zname[128];
+        snprintf(zname, sizeof zname, "OEBPS/%s", ctx.media[i].path);
+        ok = yamd_zip_add(zip, zname, (const char *)ctx.media[i].data, ctx.media[i].size);
+    }
     if (ok) ok = yamd_zip_finish(zip, out, out_len);
     if (!ok) {
         epub_error(err, err_cap, "cannot create package");
@@ -780,6 +849,11 @@ cleanup:
         free(ctx.chapters[i].title);
     }
     free(ctx.chapters);
+    for (i = 0; i < ctx.media_count; i++) {
+        free(ctx.media[i].url);
+        free(ctx.media[i].data);
+    }
+    free(ctx.media);
     for (i = 0; i < ctx.heading_count; i++) free(ctx.headings[i].title);
     free(ctx.headings);
     free(ctx.fns);
@@ -799,6 +873,36 @@ int yamd_export_epub_file(const char *markdown, size_t len, int strict, const ch
         return 0;
     }
     if (!yamd_export_epub(markdown, len, strict, &bytes, &bytes_len, err, err_cap)) return 0;
+    ok = yamd_export_write_file((const char *)bytes, bytes_len, path, NULL, NULL, err, err_cap);
+    free(bytes);
+    return ok;
+}
+
+int yamd_export_epub(const char *markdown, size_t len, int strict, unsigned char **out,
+                     size_t *out_len, char *err, size_t err_cap) {
+    return epub_export_internal(markdown, len, strict, NULL, out, out_len, err, err_cap);
+}
+
+int yamd_export_epub_in_dir(const char *markdown, size_t len, int strict,
+                            const char *base_dir, unsigned char **out,
+                            size_t *out_len, char *err, size_t err_cap) {
+    return epub_export_internal(markdown, len, strict, base_dir, out, out_len, err, err_cap);
+}
+
+int yamd_export_epub_in_dir_file(const char *markdown, size_t len, int strict,
+                                 const char *base_dir, const char *path,
+                                 char *err, size_t err_cap) {
+    unsigned char *bytes = NULL;
+    size_t bytes_len = 0;
+    int ok;
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        epub_error(err, err_cap, "invalid path");
+        return 0;
+    }
+    if (!yamd_export_epub_in_dir(markdown, len, strict, base_dir, &bytes, &bytes_len, err,
+                                 err_cap))
+        return 0;
     ok = yamd_export_write_file((const char *)bytes, bytes_len, path, NULL, NULL, err, err_cap);
     free(bytes);
     return ok;

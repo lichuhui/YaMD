@@ -3389,6 +3389,38 @@ static void pref_page_editor(yamd_shell *shell, cui_ctx *ctx) {
     cui_muted(ctx,
               YAMD_T("Typed straight quotes become curly quotes; -- becomes an en dash, --- an em dash "
               "and ... an ellipsis. Skipped in code and math."));
+    {
+        /* Appended at the end so existing Appearance controls keep their
+         * positions and focus order (FR-UI-001 presets). */
+        static const char *const k_presets[] = {
+            "github", "newsprint", "night", "pixyll", "whitey", "gothic"
+        };
+        int p;
+        int light_sel = -1, dark_sel = -1;
+        for (p = 0; p < 6; p++) {
+            if (strcmp(shell->preferences_light_theme, k_presets[p]) == 0) light_sel = p;
+            if (strcmp(shell->preferences_dark_theme, k_presets[p]) == 0) dark_sel = p;
+        }
+        memset(&so, 0, sizeof so);
+        so.label = YAMD_T("Built-in light theme");
+        so.width = CUI_FILL;
+        so.placeholder = YAMD_T("Custom CSS theme");
+        if (cui_select_ex(ctx, "builtin-light-theme", (const char *const *)k_presets, 6,
+                          &light_sel, &so) &&
+            light_sel >= 0 && light_sel < 6)
+            snprintf(shell->preferences_light_theme, sizeof shell->preferences_light_theme,
+                     "%s", k_presets[light_sel]);
+        memset(&so, 0, sizeof so);
+        so.label = YAMD_T("Built-in dark theme");
+        so.width = CUI_FILL;
+        so.placeholder = YAMD_T("Custom CSS theme");
+        if (cui_select_ex(ctx, "builtin-dark-theme", (const char *const *)k_presets, 6,
+                          &dark_sel, &so) &&
+            dark_sel >= 0 && dark_sel < 6)
+            snprintf(shell->preferences_dark_theme, sizeof shell->preferences_dark_theme,
+                     "%s", k_presets[dark_sel]);
+        cui_muted(ctx, YAMD_T("Built-in presets work without CSS files; a themes-folder CSS file of the same name overrides them."));
+    }
 }
 
 static void pref_page_markdown(yamd_shell *shell, cui_ctx *ctx) {

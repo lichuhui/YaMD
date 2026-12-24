@@ -3118,18 +3118,19 @@ static void app_export_work(void *user) {
         size_t bytes_len = 0;
         int ok;
         app_export_progress_set(job, 20);
+        const char *img_dir = job->base_dir[0] ? job->base_dir : NULL;
         if (job->opts.format == YAMD_EXPORT_DOCX)
-            ok = yamd_export_docx(job->text ? job->text : "", job->text_len,
-                                  job->opts.strict ? 1 : 0, &bytes, &bytes_len, err,
-                                  sizeof err);
+            ok = yamd_export_docx_in_dir(job->text ? job->text : "", job->text_len,
+                                         job->opts.strict ? 1 : 0, img_dir, &bytes,
+                                         &bytes_len, err, sizeof err);
         else if (job->opts.format == YAMD_EXPORT_ODT)
-            ok = yamd_export_odt(job->text ? job->text : "", job->text_len,
-                                 job->opts.strict ? 1 : 0, &bytes, &bytes_len, err,
-                                 sizeof err);
+            ok = yamd_export_odt_in_dir(job->text ? job->text : "", job->text_len,
+                                        job->opts.strict ? 1 : 0, img_dir, &bytes,
+                                        &bytes_len, err, sizeof err);
         else
-            ok = yamd_export_epub(job->text ? job->text : "", job->text_len,
-                                  job->opts.strict ? 1 : 0, &bytes, &bytes_len, err,
-                                  sizeof err);
+            ok = yamd_export_epub_in_dir(job->text ? job->text : "", job->text_len,
+                                         job->opts.strict ? 1 : 0, img_dir, &bytes,
+                                         &bytes_len, err, sizeof err);
         if (!ok) {
             free(bytes);
             if (app_export_cancel_check(job) || strcmp(err, "cancelled") == 0) {
@@ -6959,6 +6960,90 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             return 0;
         app->shell.about_open = true;
         return 1;
+    case YAMD_CMD_UNDERLINE:
+        if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_UNDERLINE)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_QUOTE:
+        if (yamd_format_quote(&app->doc)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_MATH_BLOCK:
+        if (yamd_format_math_block(&app->doc)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_ORDERED_LIST:
+    case YAMD_CMD_UNORDERED_LIST:
+        if (yamd_format_list(&app->doc, cmd == YAMD_CMD_ORDERED_LIST)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_INDENT:
+    case YAMD_CMD_OUTDENT:
+        if (yamd_edit_tab_md(&app->doc, cmd == YAMD_CMD_OUTDENT, rendered_md(app)) > 0)
+            yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_HEADING_PROMOTE:
+    case YAMD_CMD_HEADING_DEMOTE:
+        if (yamd_format_heading_step(&app->doc, cmd == YAMD_CMD_HEADING_PROMOTE))
+            yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_CLEAR_FORMAT:
+        if (yamd_format_clear_inline(&app->doc)) yamd_app_title(app);
+        return 1;
+    case YAMD_CMD_SELECT_LINE: {
+        const char *src = yamd_doc_text(&app->doc);
+        size_t len = app->doc.len, ls = app->doc.caret, le;
+        if (ls > len) ls = len;
+        while (ls > 0 && src[ls - 1] != '\n') ls--;
+        le = ls;
+        while (le < len && src[le] != '\n') le++;
+        if (le < len) le++;
+        app->doc.anchor = ls;
+        app->doc.caret = le;
+        return 1;
+    }
+    case YAMD_CMD_SELECT_WORD: {
+        size_t ws = 0, we = 0;
+        if (yamd_doc_word_at(&app->doc, app->doc.caret, &ws, &we)) {
+            app->doc.anchor = ws;
+            app->doc.caret = we;
+        }
+        return 1;
+    }
+    case YAMD_CMD_DELETE_WORD: {
+        if (!yamd_doc_has_selection(&app->doc)) {
+            size_t ws = 0, we = 0;
+            if (!yamd_doc_word_at(&app->doc, app->doc.caret, &ws, &we)) return 1;
+            app->doc.anchor = ws;
+            app->doc.caret = we;
+        }
+        if (yamd_doc_backspace(&app->doc)) yamd_app_title(app);
+        return 1;
+    }
+    case YAMD_CMD_SELECT_STYLE_RANGE: {
+        size_t ss = 0, se = 0;
+        if (yamd_format_style_range(&app->doc, &ss, &se)) {
+            app->doc.anchor = ss;
+            app->doc.caret = se;
+        }
+        return 1;
+    }
+    case YAMD_CMD_JUMP_TO_SELECTION:
+        yamd_doc_view_reveal(&app->shell.view);
+        yamd_editor_reveal(&app->shell.editor);
+        return 1;
+    case YAMD_CMD_ZOOM_RESET:
+    case YAMD_CMD_ZOOM_IN:
+    case YAMD_CMD_ZOOM_OUT: {
+        double base = app->settings.font_size > 0 ? (double)app->settings.font_size
+                                                  : (double)YAMD_FONT_SIZE_DEFAULT;
+        double cur = yamd_doc_view_font_size(&app->shell.view);
+        double next;
+        if (!(cur > 0.0)) cur = base;
+        if (cmd == YAMD_CMD_ZOOM_RESET) next = base;
+        else if (cmd == YAMD_CMD_ZOOM_IN) next = cur + 1.0;
+        else next = cur - 1.0;
+        if (next < (double)YAMD_FONT_SIZE_MIN) next = (double)YAMD_FONT_SIZE_MIN;
+        if (next > (double)YAMD_FONT_SIZE_MAX) next = (double)YAMD_FONT_SIZE_MAX;
+        yamd_doc_view_set_font_size(&app->shell.view, next);
+        return 1;
+    }
     case YAMD_CMD_EXIT:
         return yamd_app_request_quit(app);
     default: {

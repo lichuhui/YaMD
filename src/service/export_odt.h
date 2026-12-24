@@ -22,4 +22,15 @@ int yamd_export_odt(const char *markdown, size_t len, int strict, unsigned char 
 int yamd_export_odt_file(const char *markdown, size_t len, int strict, const char *path,
                          char *err, size_t err_cap);
 
+/* Like `yamd_export_odt`, but packs local images resolved against `base_dir`
+ * into `Pictures/` with META-INF/manifest.xml entries so office suites can
+ * load them from inside the package. Remote, missing or unsupported images
+ * keep the legacy href output. `base_dir == NULL` matches `yamd_export_odt`. */
+int yamd_export_odt_in_dir(const char *markdown, size_t len, int strict,
+                           const char *base_dir, unsigned char **out,
+                           size_t *out_len, char *err, size_t err_cap);
+int yamd_export_odt_in_dir_file(const char *markdown, size_t len, int strict,
+                                const char *base_dir, const char *path,
+                                char *err, size_t err_cap);
+
 #endif /* YAMD_SERVICE_EXPORT_ODT_H */

@@ -978,7 +978,12 @@ void yamd_doc_view_set_theme(yamd_doc_view *view, yamd_theme_kind kind) {
         stamp = doc_view_theme_stamp(view, kind);
         if (stamp == view->theme_stamp) return;
     }
-    yamd_theme_init(&view->theme, kind);
+    {
+        const char *name = doc_view_theme_name_for(view, kind);
+        if (!name || !yamd_theme_init_named(&view->theme, name))
+            yamd_theme_init(&view->theme, kind);
+        view->theme.kind = kind;
+    }
     if (view->theme_dir[0])
         (void)yamd_theme_load_cascade(&view->theme, view->theme_dir,
                                       doc_view_theme_name_for(view, kind));
@@ -1005,6 +1010,10 @@ void yamd_doc_view_set_font_size(yamd_doc_view *view, double size) {
     yamd_lazy_free(view->lazy);
     view->lazy = NULL;
     view->have_index = 0;
+}
+
+double yamd_doc_view_font_size(const yamd_doc_view *view) {
+    return view ? view->layout.font_size : 0.0;
 }
 
 void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on) {

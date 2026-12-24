@@ -240,6 +240,7 @@ void yamd_doc_view_set_theme_files(yamd_doc_view *view, const char *themes_dir,
  * code syntax highlighting and strict Markdown mode. Each invalidates the
  * layout index (the parse too for strict mode) when the value changes. */
 void yamd_doc_view_set_font_size(yamd_doc_view *view, double size);
+double yamd_doc_view_font_size(const yamd_doc_view *view);
 void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on);
 void yamd_doc_view_set_code_line_numbers(yamd_doc_view *view, int on);
 void yamd_doc_view_set_code_wrap(yamd_doc_view *view, int on);

@@ -38,8 +38,25 @@ typedef struct docx_num {
     int ilvl;
 } docx_num;
 
+typedef struct docx_img_item {
+    char *url;
+    char part[64];
+    char rid[24];
+    char ext[8];
+    const char *mime;
+    unsigned width;
+    unsigned height;
+    unsigned char *data;
+    size_t size;
+} docx_img_item;
+
 typedef struct docx_ctx {
     const yamd_md_node *root;
+    const char *base_dir;
+    docx_img_item *media;
+    int media_count;
+    int media_cap;
+    int drawing_seq;
     yamd_md_buf body;
     docx_link *links;
     int link_count;
@@ -198,12 +215,110 @@ static void docx_run(docx_ctx *ctx, const char *text, size_t len, const docx_sty
 static void docx_inline_children(docx_ctx *ctx, const yamd_md_node *node,
                                  const docx_style *st);
 
+static const docx_img_item *docx_embed_image(docx_ctx *ctx, const char *url) {
+    yamd_export_image_data im;
+    docx_img_item *slot;
+    int i;
+    if (!ctx || !ctx->base_dir || !url || !url[0]) return NULL;
+    for (i = 0; i < ctx->media_count; i++)
+        if (strcmp(ctx->media[i].url, url) == 0) return &ctx->media[i];
+    if (ctx->media_count >= 512) return NULL;
+    if (!yamd_export_load_local_image(ctx->base_dir, url, &im)) return NULL;
+    if (ctx->media_count == ctx->media_cap) {
+        int next = ctx->media_cap ? ctx->media_cap * 2 : 16;
+        docx_img_item *grown =
+            (docx_img_item *)realloc(ctx->media, (size_t)next * sizeof *grown);
+        if (!grown) {
+            yamd_export_image_data_free(&im);
+            return NULL;
+        }
+        ctx->media = grown;
+        ctx->media_cap = next;
+    }
+    slot = &ctx->media[ctx->media_count];
+    memset(slot, 0, sizeof *slot);
+    slot->url = (char *)malloc(strlen(url) + 1);
+    if (!slot->url) {
+        yamd_export_image_data_free(&im);
+        return NULL;
+    }
+    memcpy(slot->url, url, strlen(url) + 1);
+    slot->data = im.data;
+    slot->size = im.size;
+    slot->mime = im.mime;
+    slot->width = im.width ? im.width : 320;
+    slot->height = im.height ? im.height : 240;
+    memcpy(slot->ext, im.ext, sizeof slot->ext);
+    snprintf(slot->part, sizeof slot->part, "media/image%d.%s", ctx->media_count + 1, im.ext);
+    snprintf(slot->rid, sizeof slot->rid, "rIdImg%d", ctx->media_count + 1);
+    ctx->media_count++;
+    im.data = NULL;
+    yamd_export_image_data_free(&im);
+    return slot;
+}
+
+static void docx_drawing(docx_ctx *ctx, const docx_img_item *it, const yamd_md_buf *alt) {
+    unsigned long cx = (unsigned long)it->width * 9525ul;
+    unsigned long cy = (unsigned long)it->height * 9525ul;
+    char ex_s[32], ey_s[32];
+    if (cx > 5486400ul) {
+        cy = (unsigned long)((unsigned long long)cy * 5486400ull / cx);
+        cx = 5486400ul;
+    }
+    if (cy > 7315200ul) {
+        cx = (unsigned long)((unsigned long long)cx * 7315200ull / cy);
+        cy = 7315200ul;
+    }
+    if (cx == 0) cx = 1;
+    if (cy == 0) cy = 1;
+    snprintf(ex_s, sizeof ex_s, "%lu", cx);
+    snprintf(ey_s, sizeof ey_s, "%lu", cy);
+    ctx->drawing_seq++;
+    docx_puts(ctx, "<w:r><w:drawing>"
+                   "<wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/"
+                   "wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">"
+                   "<wp:extent cx=\"");
+    docx_puts(ctx, ex_s);
+    docx_puts(ctx, "\" cy=\"");
+    docx_puts(ctx, ey_s);
+    docx_puts(ctx, "\"/><wp:docPr id=\"");
+    docx_printf(ctx, "%d", ctx->drawing_seq);
+    docx_puts(ctx, "\" name=\"Picture ");
+    docx_printf(ctx, "%d", ctx->drawing_seq);
+    docx_puts(ctx, "\" descr=\"");
+    yamd_export_xml_escape(&ctx->body, alt && alt->data ? alt->data : "",
+                           alt ? alt->len : 0, 1);
+    docx_puts(ctx, "\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/"
+                   "main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/"
+                   "2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/"
+                   "drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"");
+    docx_printf(ctx, "%d", ctx->drawing_seq);
+    docx_puts(ctx, "\" name=\"Picture ");
+    docx_printf(ctx, "%d", ctx->drawing_seq);
+    docx_puts(ctx, "\"/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"");
+    docx_puts(ctx, it->rid);
+    docx_puts(ctx, "\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/"
+                   "relationships\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"
+                   "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"");
+    docx_puts(ctx, ex_s);
+    docx_puts(ctx, "\" cy=\"");
+    docx_puts(ctx, ey_s);
+    docx_puts(ctx, "\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>"
+                   "</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>");
+}
+
 static void docx_image(docx_ctx *ctx, const yamd_md_node *child, const docx_style *st) {
     const char *url = child->url ? child->url : "";
     yamd_md_buf alt;
     yamd_md_buf_init(&alt);
     yamd_export_plain_text(child, &alt);
     if (url[0] && yamd_export_url_safe(url)) {
+        const docx_img_item *embedded = docx_embed_image(ctx, url);
+        if (embedded) {
+            docx_drawing(ctx, embedded, &alt);
+            yamd_md_buf_free(&alt);
+            return;
+        }
         docx_puts(ctx, "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>"
                        "<w:instrText xml:space=\"preserve\"> INCLUDEPICTURE \"");
         yamd_export_xml_escape(&ctx->body, url, strlen(url), 1);
@@ -688,6 +803,14 @@ static void docx_document_rels_xml(docx_ctx *ctx, yamd_md_buf *out) {
         yamd_export_xml_escape(out, ctx->links[i].url, strlen(ctx->links[i].url), 1);
         (void)yamd_md_buf_puts(out, "\" TargetMode=\"External\"/>\n");
     }
+    for (i = 0; i < ctx->media_count; i++) {
+        char head[192];
+        snprintf(head, sizeof head,
+                 "<Relationship Id=\"%s\" Type=\"http://schemas.openxmlformats.org/"
+                 "officeDocument/2006/relationships/image\" Target=\"%s\"/>\n",
+                 ctx->media[i].rid, ctx->media[i].part);
+        (void)yamd_md_buf_puts(out, head);
+    }
     (void)yamd_md_buf_puts(out, "</Relationships>\n");
 }
 
@@ -801,14 +924,15 @@ static int docx_add(yamd_zip *zip, const char *name, const void *data, size_t le
     return yamd_zip_add(zip, name, data, len);
 }
 
-int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char **out,
-                     size_t *out_len, char *err, size_t err_cap) {
+static int docx_export_internal(const char *markdown, size_t len, int strict,
+                                const char *base_dir, unsigned char **out,
+                                size_t *out_len, char *err, size_t err_cap) {
     yamd_md_options mopts;
     yamd_md_document *doc = NULL;
     docx_ctx ctx;
-    yamd_md_buf document, footnotes, numbering, rels;
+    yamd_md_buf document, footnotes, numbering, rels, content_types;
     yamd_zip *zip = NULL;
-    int ok = 0;
+    int ok = 0, mi;
 
     if (out) *out = NULL;
     if (out_len) *out_len = 0;
@@ -837,8 +961,10 @@ int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char
     }
     yamd_md_settle(doc);
     memset(&ctx, 0, sizeof ctx);
+    ctx.base_dir = base_dir;
     ctx.root = yamd_md_root_const(doc);
     yamd_md_buf_init(&ctx.body);
+    yamd_md_buf_init(&content_types);
     if (ctx.root) docx_blocks(&ctx, ctx.root);
 
     docx_document_xml(&ctx, &document);
@@ -846,13 +972,33 @@ int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char
     docx_numbering_xml(&ctx, &numbering);
     docx_document_rels_xml(&ctx, &rels);
 
+    {
+        const char *ovr = strstr(k_docx_content_types, "<Override");
+        int m;
+        if (!ovr) ovr = k_docx_content_types + strlen(k_docx_content_types);
+        (void)yamd_md_buf_append(&content_types, k_docx_content_types,
+                                 (size_t)(ovr - k_docx_content_types));
+        for (m = 0; m < ctx.media_count; m++) {
+            int dup = 0, j;
+            for (j = 0; j < m; j++)
+                if (strcmp(ctx.media[j].ext, ctx.media[m].ext) == 0) dup = 1;
+            if (dup) continue;
+            (void)yamd_md_buf_puts(&content_types, "<Default Extension=\"");
+            (void)yamd_md_buf_puts(&content_types, ctx.media[m].ext);
+            (void)yamd_md_buf_puts(&content_types, "\" ContentType=\"");
+            (void)yamd_md_buf_puts(&content_types, ctx.media[m].mime);
+            (void)yamd_md_buf_puts(&content_types, "\"/>\n");
+        }
+        (void)yamd_md_buf_puts(&content_types, ovr);
+    }
+
     zip = yamd_zip_create();
     if (!zip) {
         docx_error(err, err_cap, "out of memory");
         goto cleanup;
     }
-    ok = docx_add(zip, "[Content_Types].xml", k_docx_content_types,
-                  sizeof k_docx_content_types - 1) &&
+    ok = docx_add(zip, "[Content_Types].xml", content_types.data ? content_types.data : "",
+                  content_types.len) &&
          docx_add(zip, "_rels/.rels", k_docx_package_rels, sizeof k_docx_package_rels - 1) &&
          docx_add(zip, "word/document.xml", document.data ? document.data : "", document.len) &&
          docx_add(zip, "word/styles.xml", k_docx_styles, sizeof k_docx_styles - 1) &&
@@ -862,8 +1008,13 @@ int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char
                   footnotes.len) &&
          docx_add(zip, "word/_rels/document.xml.rels", rels.data ? rels.data : "", rels.len) &&
          docx_add(zip, "docProps/core.xml", k_docx_core, sizeof k_docx_core - 1) &&
-         docx_add(zip, "docProps/app.xml", k_docx_app, sizeof k_docx_app - 1) &&
-         yamd_zip_finish(zip, out, out_len);
+         docx_add(zip, "docProps/app.xml", k_docx_app, sizeof k_docx_app - 1);
+    for (mi = 0; ok && mi < ctx.media_count; mi++) {
+        char zname[96];
+        snprintf(zname, sizeof zname, "word/%s", ctx.media[mi].part);
+        ok = docx_add(zip, zname, ctx.media[mi].data, ctx.media[mi].size);
+    }
+    if (ok) ok = yamd_zip_finish(zip, out, out_len);
     if (!ok) {
         docx_error(err, err_cap, "cannot create package");
         if (out) *out = NULL;
@@ -872,6 +1023,12 @@ int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char
 
 cleanup:
     yamd_zip_free(zip);
+    for (mi = 0; mi < ctx.media_count; mi++) {
+        free(ctx.media[mi].url);
+        free(ctx.media[mi].data);
+    }
+    free(ctx.media);
+    yamd_md_buf_free(&content_types);
     yamd_md_buf_free(&rels);
     yamd_md_buf_free(&numbering);
     yamd_md_buf_free(&footnotes);
@@ -899,6 +1056,36 @@ int yamd_export_docx_file(const char *markdown, size_t len, int strict, const ch
         return 0;
     }
     if (!yamd_export_docx(markdown, len, strict, &bytes, &bytes_len, err, err_cap)) return 0;
+    ok = yamd_export_write_file((const char *)bytes, bytes_len, path, NULL, NULL, err, err_cap);
+    free(bytes);
+    return ok;
+}
+
+int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char **out,
+                     size_t *out_len, char *err, size_t err_cap) {
+    return docx_export_internal(markdown, len, strict, NULL, out, out_len, err, err_cap);
+}
+
+int yamd_export_docx_in_dir(const char *markdown, size_t len, int strict,
+                            const char *base_dir, unsigned char **out,
+                            size_t *out_len, char *err, size_t err_cap) {
+    return docx_export_internal(markdown, len, strict, base_dir, out, out_len, err, err_cap);
+}
+
+int yamd_export_docx_in_dir_file(const char *markdown, size_t len, int strict,
+                                 const char *base_dir, const char *path,
+                                 char *err, size_t err_cap) {
+    unsigned char *bytes = NULL;
+    size_t bytes_len = 0;
+    int ok;
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        docx_error(err, err_cap, "invalid path");
+        return 0;
+    }
+    if (!yamd_export_docx_in_dir(markdown, len, strict, base_dir, &bytes, &bytes_len, err,
+                                 err_cap))
+        return 0;
     ok = yamd_export_write_file((const char *)bytes, bytes_len, path, NULL, NULL, err, err_cap);
     free(bytes);
     return ok;

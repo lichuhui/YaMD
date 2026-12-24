@@ -305,7 +305,9 @@ macOS 上 Ctrl 对应 Cmd 键，具体键位见 3.8 节。
 
 ### 3.8.3 键位表达的限制
 
-CUI 1.5.0 版没有方括号、反引号、反斜杠等按键的常量，上表中 Ctrl+[、Ctrl+]、Ctrl+Shift+[、Ctrl+Shift+]、Ctrl+\、Ctrl+Shift+` 这些键位无法表达。这些常量已经存在于 CUI 的主干分支。YaMD 以包含这些常量的 CUI 版本为基线，具体版本在 M0 确定，见 01 的 1.8 节。
+当前 vendored CUI 1.5.0（`third_party/cui/include/cui/cui.h`）已提供方括号、反引号、反斜杠、等号、减号和 F11 等按键常量，`src/shell/shell.c` 已完成全部转换，上表 Ctrl+[、Ctrl+]、Ctrl+Shift+[、Ctrl+Shift+]、Ctrl+\、Ctrl+Shift+` 等组合键均可表达并默认绑定。
+
+按 `FR-CMD-001`（差异见 §3.8）在此登记两处未默认绑定项：① `F11` 无边框全屏——CUI 1.5.0 未暴露窗口无边框全屏接口（仅提供标题栏最大化/还原按钮），为避免做平台私有窗口过程改写而不绑定 F11；② `Ctrl+W`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、`Enter`/`Shift+Enter`、`Tab`/`Shift+Tab` 与 `Ctrl+Home`/`Ctrl+End` 由标签栏、编辑视图与原生光标移动路径直接处理，不经命令键位表映射（保持默认键位表无修饰键编辑键语义纯净）。`Ctrl+Shift+C`（复制为 Markdown）与 `Ctrl+Shift+V`（粘贴为纯文本）作为 Copy/Paste 的默认别名实现：YaMD 文档模型即 Markdown 源码，复制本就等于复制 Markdown，粘贴本就按纯文本源码插入，不另行转换。
 
 ### 3.8.4 自定义键位
 

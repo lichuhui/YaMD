@@ -3768,6 +3768,191 @@ static void case_code_empty_hit(void) {
     yamd_ui_destroy(ui);
 }
 
+/* FR-UI-001 / S4: six built-in named themes exist without external CSS files,
+ * have opaque tokens and readable text, and compose with the user cascade. */
+static void case_theme_builtin_six(void) {
+    static const char *const names[6] = { "github", "newsprint", "night",
+                                          "pixyll", "whitey", "gothic" };
+    yamd_theme themes[6];
+    int i, j;
+    for (i = 0; i < 6; i++) {
+        size_t k;
+        YAMD_CHECK_INT(yamd_theme_init_named(&themes[i], names[i]), 1);
+        for (k = 0; k < YAMD_THEME_TOKEN_COUNT; k++)
+            YAMD_CHECK_INT(themes[i].token[k].a, 255);
+        YAMD_CHECK(yamd_theme_contrast(themes[i].token[YAMD_THEME_TEXT],
+                                       themes[i].token[YAMD_THEME_BACKGROUND]) >= 4.5);
+    }
+    YAMD_CHECK_INT(yamd_theme_init_named(NULL, "github"), 0);
+    YAMD_CHECK_INT(yamd_theme_init_named(&themes[0], "no-such-theme"), 0);
+    YAMD_CHECK_INT(yamd_theme_init_named(&themes[0], NULL), 0);
+    for (i = 0; i < 6; i++)
+        for (j = i + 1; j < 6; j++)
+            YAMD_CHECK(memcmp(themes[i].token, themes[j].token,
+                              sizeof themes[i].token) != 0);
+    /* Signature colours taken from Typora's official default theme sheets. */
+    YAMD_CHECK(code_rgba_is(themes[1].token[YAMD_THEME_BACKGROUND], 0xf3, 0xf2, 0xee, 255));
+    YAMD_CHECK(code_rgba_is(themes[1].token[YAMD_THEME_TEXT], 0x1f, 0x09, 0x09, 255));
+    YAMD_CHECK(code_rgba_is(themes[1].token[YAMD_THEME_LINK], 0x06, 0x55, 0x88, 255));
+    YAMD_CHECK(code_rgba_is(themes[2].token[YAMD_THEME_BACKGROUND], 0x0d, 0x11, 0x17, 255));
+    YAMD_CHECK(code_rgba_is(themes[2].token[YAMD_THEME_TEXT], 0xc9, 0xd1, 0xd9, 255));
+    YAMD_CHECK(code_rgba_is(themes[2].token[YAMD_THEME_HEADING], 0xf0, 0xf6, 0xfc, 255));
+    YAMD_CHECK(code_rgba_is(themes[3].token[YAMD_THEME_LINK], 0x46, 0x3f, 0x5c, 255));
+    YAMD_CHECK(code_rgba_is(themes[4].token[YAMD_THEME_LINK], 0x24, 0x84, 0xc1, 255));
+    YAMD_CHECK(code_rgba_is(themes[4].token[YAMD_THEME_BACKGROUND], 0xfe, 0xfe, 0xfe, 255));
+    YAMD_CHECK(code_rgba_is(themes[5].token[YAMD_THEME_LINK], 0x99, 0x00, 0x00, 255));
+    YAMD_CHECK(code_rgba_is(themes[5].token[YAMD_THEME_BACKGROUND], 0xfc, 0xfc, 0xfc, 255));
+    {
+        yamd_theme def_light;
+        yamd_theme_init(&def_light, YAMD_THEME_LIGHT);
+        YAMD_CHECK(memcmp(themes[0].token, def_light.token,
+                          sizeof def_light.token) == 0);
+    }
+
+    {
+        char tmp[512], th[560], cfg[600], tp[700];
+        yamd_settings st;
+        yamd_app app;
+        yamd_ui *ui;
+        yamd_doc_view view;
+        YAMD_CHECK_INT(yamd_test_temp_dir(tmp, sizeof tmp), 0);
+        snprintf(th, sizeof th, "%s/themes", tmp);
+        YAMD_CHECK(code_mkdir(th));
+        snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
+        yamd_settings_defaults(&st);
+        st.auto_save_interval = 0;
+        snprintf(st.light_theme, sizeof st.light_theme, "%s", "newsprint");
+        snprintf(st.dark_theme, sizeof st.dark_theme, "%s", "night");
+        YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
+        ui = yamd_ui_create(900, 650, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (ui) {
+            yamd_app_init(&app);
+            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+            code_frames(&app, ui, 2);
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_BACKGROUND],
+                                    0xf3, 0xf2, 0xee, 255));
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_LINK],
+                                    0x06, 0x55, 0x88, 255));
+            YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TOGGLE_DARK), 1);
+            code_frames(&app, ui, 3);
+            YAMD_CHECK_INT(app.shell.view.theme.kind, YAMD_THEME_DARK);
+            YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_BACKGROUND],
+                                    0x0d, 0x11, 0x17, 255));
+            yamd_app_free(&app);
+            yamd_ui_destroy(ui);
+        }
+        /* A user CSS file still overrides its slot on top of the built-in base. */
+        snprintf(tp, sizeof tp, "%s/pixyll.css", th);
+        YAMD_CHECK(code_write_text(tp, "a { color: #123456; }\n"));
+        yamd_doc_view_init(&view);
+        yamd_doc_view_set_theme_files(&view, th, "pixyll", "gothic");
+        yamd_doc_view_set_theme(&view, YAMD_THEME_LIGHT);
+        YAMD_CHECK(code_rgba_is(view.theme.token[YAMD_THEME_LINK], 0x12, 0x34, 0x56, 255));
+        YAMD_CHECK(code_rgba_is(view.theme.token[YAMD_THEME_BACKGROUND], 0xff, 0xff, 0xff, 255));
+        yamd_doc_view_set_theme(&view, YAMD_THEME_DARK);
+        YAMD_CHECK(code_rgba_is(view.theme.token[YAMD_THEME_BACKGROUND], 0xfc, 0xfc, 0xfc, 255));
+        YAMD_CHECK(code_rgba_is(view.theme.token[YAMD_THEME_LINK], 0x99, 0x00, 0x00, 255));
+        yamd_doc_view_free(&view);
+        yamd_test_temp_cleanup(tmp);
+    }
+}
+
+static void case_theme_typora_css_subset(void) {
+    static const char k_typora_css[] =
+        "#write { background: #f3f2ee; color: #1f0909; font-size: 16px; line-height: 1.6; "
+        "max-width: 860px; margin: 0 auto; }\n"
+        "h1, h2, h3 { color: #1a1a1a; border-bottom: 1px solid #ccc; }\n"
+        "a { color: #065588; text-decoration: none; }\n"
+        "blockquote { border-left: 4px solid #bababa; border-left-color: #bababa; "
+        "color: #656565; background: #ecebe7; }\n"
+        "code, .md-fences { background-color: #dadada; color: #222222; }\n"
+        "th { background-color: #e6e4de; border-color: #bababa; }\n"
+        "hr { border-color: #c5c5c5; }\n"
+        "::selection { background-color: #c8d8e8; }\n";
+    yamd_theme t;
+    yamd_theme_init(&t, YAMD_THEME_LIGHT);
+    YAMD_CHECK(yamd_theme_apply_css(&t, k_typora_css, strlen(k_typora_css)) >= 10);
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_BACKGROUND], 0xf3, 0xf2, 0xee, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TEXT], 0x1f, 0x09, 0x09, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_HEADING], 0x1a, 0x1a, 0x1a, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_LINK], 0x06, 0x55, 0x88, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_QUOTE_BAR], 0xba, 0xba, 0xba, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TEXT_MUTED], 0x65, 0x65, 0x65, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_CODE_BACKGROUND], 0xda, 0xda, 0xda, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_TABLE_BORDER], 0xba, 0xba, 0xba, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_RULE], 0xc5, 0xc5, 0xc5, 255));
+    YAMD_CHECK(code_rgba_is(t.token[YAMD_THEME_SELECTION_BACKGROUND], 0xc8, 0xd8, 0xe8, 255));
+}
+
+static double css_probe_lum(unsigned char v) {
+    double c = v / 255.0;
+    return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+static double css_probe_contrast(yamd_rgba a, yamd_rgba b) {
+    double la = 0.2126 * css_probe_lum(a.r) + 0.7152 * css_probe_lum(a.g) +
+                0.0722 * css_probe_lum(a.b);
+    double lb = 0.2126 * css_probe_lum(b.r) + 0.7152 * css_probe_lum(b.g) +
+                0.0722 * css_probe_lum(b.b);
+    if (la < lb) {
+        double t = la;
+        la = lb;
+        lb = t;
+    }
+    return (la + 0.05) / (lb + 0.05);
+}
+
+static void css_probe_hex(const yamd_theme *t, yamd_theme_token tok, char out[8]) {
+    snprintf(out, 8, "#%02x%02x%02x", t->token[tok].r, t->token[tok].g, t->token[tok].b);
+}
+
+static void case_theme_official_css_cascade(void) {
+    static const char *const k_names[6] = {
+        "github", "newsprint", "night", "pixyll", "whitey", "gothic"
+    };
+    const char *dir = getenv("YAMD_TYPORA_THEMES_DIR");
+    int i;
+    if (!dir || !dir[0]) {
+        YAMD_CHECK(1);
+        return;
+    }
+    for (i = 0; i < 6; i++) {
+        yamd_theme t, tl;
+        char bg[8], tx[8], hd[8], ln[8], cb[8], ct[8], qb[8], tb[8], sb[8];
+        double cr;
+        int n = 0, nf = 0;
+        yamd_theme_init_named(&t, k_names[i]);
+        n = yamd_theme_load_cascade(&t, dir, k_names[i]);
+        {
+            char path[1200];
+            snprintf(path, sizeof path, "%s/%s.css", dir, k_names[i]);
+            yamd_theme_init(&tl, YAMD_THEME_LIGHT);
+            nf = yamd_theme_apply_file(&tl, path);
+        }
+        YAMD_CHECK(n >= 5);
+        YAMD_CHECK_INT(n, nf);
+        YAMD_CHECK(t.token[YAMD_THEME_BACKGROUND].a == 255);
+        YAMD_CHECK(t.token[YAMD_THEME_TEXT].a == 255);
+        cr = css_probe_contrast(t.token[YAMD_THEME_BACKGROUND], t.token[YAMD_THEME_TEXT]);
+        YAMD_CHECK(cr >= 4.5);
+        css_probe_hex(&t, YAMD_THEME_BACKGROUND, bg);
+        css_probe_hex(&t, YAMD_THEME_TEXT, tx);
+        css_probe_hex(&t, YAMD_THEME_HEADING, hd);
+        css_probe_hex(&t, YAMD_THEME_LINK, ln);
+        css_probe_hex(&t, YAMD_THEME_CODE_BACKGROUND, cb);
+        css_probe_hex(&t, YAMD_THEME_CODE_TEXT, ct);
+        css_probe_hex(&t, YAMD_THEME_QUOTE_BAR, qb);
+        css_probe_hex(&t, YAMD_THEME_TABLE_BORDER, tb);
+        css_probe_hex(&t, YAMD_THEME_SELECTION_BACKGROUND, sb);
+        printf("THEME_CSS_MEASURE name=%s decls=%d contrast=%.2f BG=%s TEXT=%s HEAD=%s LINK=%s "
+               "CODE_BG=%s CODE_TX=%s QBAR=%s TBL_BD=%s SEL=%s\n",
+               k_names[i], n, cr, bg, tx, hd, ln, cb, ct, qb, tb, sb);
+        fflush(stdout);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CODE-001", "核心语言高亮：30 种语言样例的词法分类、布局着色与主题解析", 4,
       case_code_core_languages },
@@ -3802,7 +3987,13 @@ static const yamd_test_case k_cases[] = {
     { "TC-CODE-016", "代码语言输入框呈现：补全列表在块上方且有空间时向上展开、不遮挡代码块，补全项左对齐", 3,
       case_code_input_presentation },
     { "TC-CODE-017", "空代码块点击命中：点击空行落到代码框内的空行偏移，光标绘制在卡片正文内，多空行逐行命中", 3,
-      case_code_empty_hit }
+      case_code_empty_hit },
+    { "TC-THEME-001", "内置 6 主题：github/newsprint/night/pixyll/whitey/gothic 调色板独立可用、对比度合格、设置端到端加载与用户 CSS 覆盖（FR-UI-001）", 4,
+      case_theme_builtin_six },
+    { "TC-THEME-002", "Typora 官方主题 CSS 颜色选择器子集：正文/标题/链接/引用/代码/表格/分割线/选区映射且几何属性安全忽略", 2,
+      case_theme_typora_css_subset },
+    { "TC-THEME-003", "Typora 官方 6 主题 CSS 文件层叠导入：声明数一致、令牌不透明、正文对比度达标（设置 YAMD_TYPORA_THEMES_DIR 启用外部样本实测）", 4,
+      case_theme_official_css_cascade }
 };
 
 const yamd_test_suite yamd_suite_code = { "code", k_cases,

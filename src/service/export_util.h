@@ -21,4 +21,21 @@ int yamd_export_url_safe(const char *url);
  * and code leaves, spaces for soft breaks, newlines for hard breaks). */
 void yamd_export_plain_text(const struct yamd_md_node *node, struct yamd_md_buf *out);
 
+typedef struct yamd_export_image_data {
+    unsigned char *data;
+    size_t size;
+    char ext[8];
+    const char *mime;
+    unsigned width;
+    unsigned height;
+} yamd_export_image_data;
+
+/* Loads a local (non-URL-scheme, non-data) raster image resolved against
+ * `base_dir`, percent-decoding the path and stripping query/fragment.
+ * Supports PNG, JPEG, GIF, WebP and BMP by magic bytes. Returns 1 on success
+ * (caller frees via `yamd_export_image_data_free`), 0 otherwise. */
+int yamd_export_load_local_image(const char *base_dir, const char *url,
+                                 yamd_export_image_data *img);
+void yamd_export_image_data_free(yamd_export_image_data *img);
+
 #endif /* YAMD_SERVICE_EXPORT_UTIL_H */

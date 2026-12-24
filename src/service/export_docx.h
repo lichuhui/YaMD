@@ -22,4 +22,15 @@ int yamd_export_docx(const char *markdown, size_t len, int strict, unsigned char
 int yamd_export_docx_file(const char *markdown, size_t len, int strict, const char *path,
                           char *err, size_t err_cap);
 
+/* Like `yamd_export_docx`, but embeds local images resolved against
+ * `base_dir` as DrawingML pictures under `word/media/` instead of
+ * INCLUDEPICTURE fields. Missing, unsupported or remote images fall back to
+ * the legacy INCLUDEPICTURE field. `base_dir == NULL` matches `yamd_export_docx`. */
+int yamd_export_docx_in_dir(const char *markdown, size_t len, int strict,
+                            const char *base_dir, unsigned char **out,
+                            size_t *out_len, char *err, size_t err_cap);
+int yamd_export_docx_in_dir_file(const char *markdown, size_t len, int strict,
+                                 const char *base_dir, const char *path,
+                                 char *err, size_t err_cap);
+
 #endif /* YAMD_SERVICE_EXPORT_DOCX_H */

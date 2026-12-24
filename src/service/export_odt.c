@@ -11,8 +11,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct odt_img_item {
+    char *url;
+    char path[64];
+    const char *mime;
+    unsigned width;
+    unsigned height;
+    unsigned char *data;
+    size_t size;
+} odt_img_item;
+
 typedef struct odt_ctx {
     const yamd_md_node *root;
+    const char *base_dir;
+    odt_img_item *media;
+    int media_count;
+    int media_cap;
     yamd_md_buf body;
     yamd_md_buf auto_styles;
     int quote_depth;
@@ -39,6 +53,46 @@ static void odt_printf(odt_ctx *ctx, const char *fmt, int value) {
     char buf[128];
     snprintf(buf, sizeof buf, fmt, value);
     odt_puts(ctx, buf);
+}
+
+static const odt_img_item *odt_embed_image(odt_ctx *ctx, const char *url) {
+    yamd_export_image_data im;
+    odt_img_item *slot;
+    int i;
+    if (!ctx || !ctx->base_dir || !url || !url[0]) return NULL;
+    for (i = 0; i < ctx->media_count; i++)
+        if (strcmp(ctx->media[i].url, url) == 0) return &ctx->media[i];
+    if (ctx->media_count >= 512) return NULL;
+    if (!yamd_export_load_local_image(ctx->base_dir, url, &im)) return NULL;
+    if (ctx->media_count == ctx->media_cap) {
+        int next = ctx->media_cap ? ctx->media_cap * 2 : 16;
+        odt_img_item *grown =
+            (odt_img_item *)realloc(ctx->media, (size_t)next * sizeof *grown);
+        if (!grown) {
+            yamd_export_image_data_free(&im);
+            return NULL;
+        }
+        ctx->media = grown;
+        ctx->media_cap = next;
+    }
+    slot = &ctx->media[ctx->media_count];
+    memset(slot, 0, sizeof *slot);
+    slot->url = (char *)malloc(strlen(url) + 1);
+    if (!slot->url) {
+        yamd_export_image_data_free(&im);
+        return NULL;
+    }
+    memcpy(slot->url, url, strlen(url) + 1);
+    slot->data = im.data;
+    slot->size = im.size;
+    slot->mime = im.mime;
+    slot->width = im.width ? im.width : 384;
+    slot->height = im.height ? im.height : 288;
+    snprintf(slot->path, sizeof slot->path, "Pictures/image%d.%s", ctx->media_count + 1, im.ext);
+    ctx->media_count++;
+    im.data = NULL;
+    yamd_export_image_data_free(&im);
+    return slot;
 }
 
 static const yamd_md_node *odt_find_footnote(const yamd_md_node *node, const char *label) {
@@ -166,14 +220,42 @@ static void odt_inline_child(odt_ctx *ctx, const yamd_md_node *child) {
         yamd_md_buf_init(&alt);
         yamd_export_plain_text(child, &alt);
         if (url[0] && yamd_export_url_safe(url)) {
-            ctx->image_count++;
-            odt_puts(ctx, "<draw:frame draw:name=\"Image");
-            odt_printf(ctx, "%d", ctx->image_count);
-            odt_puts(ctx, "\" text:anchor-type=\"as-char\" svg:width=\"4in\" svg:height=\"3in\">"
-                           "<svg:title>");
-            yamd_export_xml_escape(&ctx->body, alt.data ? alt.data : "", alt.len, 0);
-            odt_puts(ctx, "</svg:title><draw:image xlink:href=\"");
-            yamd_export_xml_escape(&ctx->body, url, strlen(url), 1);
+            const odt_img_item *embedded = odt_embed_image(ctx, url);
+            if (embedded) {
+                char wbuf[32], hbuf[32];
+                double w_in = embedded->width / 96.0;
+                double h_in = embedded->height / 96.0;
+                if (w_in > 4.0) {
+                    h_in *= 4.0 / w_in;
+                    w_in = 4.0;
+                }
+                if (h_in > 4.0) {
+                    w_in *= 4.0 / h_in;
+                    h_in = 4.0;
+                }
+                snprintf(wbuf, sizeof wbuf, "%.2fin", w_in);
+                snprintf(hbuf, sizeof hbuf, "%.2fin", h_in);
+                odt_puts(ctx, "<draw:frame draw:name=\"Image");
+                ctx->image_count++;
+                odt_printf(ctx, "%d", ctx->image_count);
+                odt_puts(ctx, "\" text:anchor-type=\"as-char\" svg:width=\"");
+                odt_puts(ctx, wbuf);
+                odt_puts(ctx, "\" svg:height=\"");
+                odt_puts(ctx, hbuf);
+                odt_puts(ctx, "\"><svg:title>");
+                yamd_export_xml_escape(&ctx->body, alt.data ? alt.data : "", alt.len, 0);
+                odt_puts(ctx, "</svg:title><draw:image xlink:href=\"");
+                odt_puts(ctx, embedded->path);
+            } else {
+                ctx->image_count++;
+                odt_puts(ctx, "<draw:frame draw:name=\"Image");
+                odt_printf(ctx, "%d", ctx->image_count);
+                odt_puts(ctx, "\" text:anchor-type=\"as-char\" svg:width=\"4in\" svg:height=\"3in\">"
+                               "<svg:title>");
+                yamd_export_xml_escape(&ctx->body, alt.data ? alt.data : "", alt.len, 0);
+                odt_puts(ctx, "</svg:title><draw:image xlink:href=\"");
+                yamd_export_xml_escape(&ctx->body, url, strlen(url), 1);
+            }
             odt_puts(ctx, "\" xlink:type=\"simple\" xlink:show=\"embed\" "
                            "xlink:actuate=\"onLoad\"/></draw:frame>");
         } else {
@@ -665,12 +747,14 @@ static const char k_odt_meta[] =
     "<dc:creator>YaMD</dc:creator></office:meta>\n"
     "</office:document-meta>\n";
 
-int yamd_export_odt(const char *markdown, size_t len, int strict, unsigned char **out,
-                    size_t *out_len, char *err, size_t err_cap) {
+static int odt_export_internal(const char *markdown, size_t len, int strict,
+                               const char *base_dir, unsigned char **out,
+                               size_t *out_len, char *err, size_t err_cap) {
+    static const char k_manifest_end[] = "</manifest:manifest>\n";
     yamd_md_options mopts;
     yamd_md_document *doc = NULL;
     odt_ctx ctx;
-    yamd_md_buf content, styles;
+    yamd_md_buf content, styles, manifest;
     yamd_zip *zip = NULL;
     int ok = 0;
 
@@ -701,6 +785,7 @@ int yamd_export_odt(const char *markdown, size_t len, int strict, unsigned char 
     }
     yamd_md_settle(doc);
     memset(&ctx, 0, sizeof ctx);
+    ctx.base_dir = base_dir;
     ctx.root = yamd_md_root_const(doc);
     yamd_md_buf_init(&ctx.body);
     yamd_md_buf_init(&ctx.auto_styles);
@@ -731,18 +816,40 @@ int yamd_export_odt(const char *markdown, size_t len, int strict, unsigned char 
         (void)yamd_md_buf_append(&content, ctx.body.data, ctx.body.len);
     (void)yamd_md_buf_puts(&content, "</office:text></office:body>\n</office:document-content>\n");
 
+    yamd_md_buf_init(&manifest);
+    {
+        const char *end_tag = strstr(k_odt_manifest, k_manifest_end);
+        size_t prefix_len = end_tag ? (size_t)(end_tag - k_odt_manifest)
+                                    : strlen(k_odt_manifest);
+        int m;
+        (void)yamd_md_buf_append(&manifest, k_odt_manifest, prefix_len);
+        for (m = 0; m < ctx.media_count; m++) {
+            (void)yamd_md_buf_puts(&manifest, "<manifest:file-entry manifest:full-path=\"");
+            (void)yamd_md_buf_puts(&manifest, ctx.media[m].path);
+            (void)yamd_md_buf_puts(&manifest, "\" manifest:media-type=\"");
+            (void)yamd_md_buf_puts(&manifest, ctx.media[m].mime);
+            (void)yamd_md_buf_puts(&manifest, "\"/>\n");
+        }
+        (void)yamd_md_buf_puts(&manifest, k_manifest_end);
+    }
+
     zip = yamd_zip_create();
     if (!zip) {
         odt_error(err, err_cap, "out of memory");
         goto cleanup;
     }
     ok = yamd_zip_add(zip, "mimetype", k_odt_mimetype, sizeof k_odt_mimetype - 1) &&
-         yamd_zip_add(zip, "META-INF/manifest.xml", k_odt_manifest,
-                      sizeof k_odt_manifest - 1) &&
+         yamd_zip_add(zip, "META-INF/manifest.xml", manifest.data ? manifest.data : "",
+                      manifest.len) &&
          yamd_zip_add(zip, "content.xml", content.data ? content.data : "", content.len) &&
          yamd_zip_add(zip, "styles.xml", styles.data ? styles.data : "", styles.len) &&
-         yamd_zip_add(zip, "meta.xml", k_odt_meta, sizeof k_odt_meta - 1) &&
-         yamd_zip_finish(zip, out, out_len);
+         yamd_zip_add(zip, "meta.xml", k_odt_meta, sizeof k_odt_meta - 1);
+    {
+        int m;
+        for (m = 0; ok && m < ctx.media_count; m++)
+            ok = yamd_zip_add(zip, ctx.media[m].path, ctx.media[m].data, ctx.media[m].size);
+    }
+    if (ok) ok = yamd_zip_finish(zip, out, out_len);
     if (!ok) {
         odt_error(err, err_cap, "cannot create package");
         if (out) *out = NULL;
@@ -751,8 +858,17 @@ int yamd_export_odt(const char *markdown, size_t len, int strict, unsigned char 
 
 cleanup:
     yamd_zip_free(zip);
+    yamd_md_buf_free(&manifest);
     yamd_md_buf_free(&styles);
     yamd_md_buf_free(&content);
+    {
+        int m;
+        for (m = 0; m < ctx.media_count; m++) {
+            free(ctx.media[m].url);
+            free(ctx.media[m].data);
+        }
+        free(ctx.media);
+    }
     yamd_md_buf_free(&ctx.auto_styles);
     yamd_md_buf_free(&ctx.body);
     yamd_md_free(doc);
@@ -770,6 +886,36 @@ int yamd_export_odt_file(const char *markdown, size_t len, int strict, const cha
         return 0;
     }
     if (!yamd_export_odt(markdown, len, strict, &bytes, &bytes_len, err, err_cap)) return 0;
+    ok = yamd_export_write_file((const char *)bytes, bytes_len, path, NULL, NULL, err, err_cap);
+    free(bytes);
+    return ok;
+}
+
+int yamd_export_odt(const char *markdown, size_t len, int strict, unsigned char **out,
+                    size_t *out_len, char *err, size_t err_cap) {
+    return odt_export_internal(markdown, len, strict, NULL, out, out_len, err, err_cap);
+}
+
+int yamd_export_odt_in_dir(const char *markdown, size_t len, int strict,
+                           const char *base_dir, unsigned char **out,
+                           size_t *out_len, char *err, size_t err_cap) {
+    return odt_export_internal(markdown, len, strict, base_dir, out, out_len, err, err_cap);
+}
+
+int yamd_export_odt_in_dir_file(const char *markdown, size_t len, int strict,
+                                const char *base_dir, const char *path,
+                                char *err, size_t err_cap) {
+    unsigned char *bytes = NULL;
+    size_t bytes_len = 0;
+    int ok;
+    if (err && err_cap) err[0] = '\0';
+    if (!path || !path[0]) {
+        odt_error(err, err_cap, "invalid path");
+        return 0;
+    }
+    if (!yamd_export_odt_in_dir(markdown, len, strict, base_dir, &bytes, &bytes_len, err,
+                                err_cap))
+        return 0;
     ok = yamd_export_write_file((const char *)bytes, bytes_len, path, NULL, NULL, err, err_cap);
     free(bytes);
     return ok;

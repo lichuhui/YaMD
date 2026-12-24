@@ -11151,6 +11151,191 @@ static void case_export_menu(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* Build a minimal synthetic PNG header carrying the given pixel dimensions
+ * (the shared loader sniffs signature + IHDR and package exporters store the
+ * bytes verbatim, so byte-identical round-trip assertions apply). */
+static size_t img_embed_png(unsigned char *buf, unsigned w, unsigned h, unsigned char tag) {
+    static const unsigned char sig[24] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                                          0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+                                          0, 0, 0, 0, 0, 0, 0, 0};
+    size_t i;
+    memcpy(buf, sig, sizeof sig);
+    buf[16] = (unsigned char)(w >> 24);
+    buf[17] = (unsigned char)(w >> 16);
+    buf[18] = (unsigned char)(w >> 8);
+    buf[19] = (unsigned char)w;
+    buf[20] = (unsigned char)(h >> 24);
+    buf[21] = (unsigned char)(h >> 16);
+    buf[22] = (unsigned char)(h >> 8);
+    buf[23] = (unsigned char)h;
+    for (i = 24; i < 40; i++) buf[i] = (unsigned char)(tag + (unsigned char)i);
+    return 40;
+}
+
+static int img_embed_count_prefix(const io_zip *z, const char *prefix) {
+    int i, n = 0;
+    size_t plen = strlen(prefix);
+    for (i = 0; i < z->count; i++)
+        if (strncmp(z->entries[i].name, prefix, plen) == 0) n++;
+    return n;
+}
+
+static void img_embed_fixture(char dir[1024], unsigned char p1[40], size_t *p1n,
+                              unsigned char p2[40], size_t *p2n, int *ok) {
+    static char s_dir[1024];
+    char path[1100];
+    if (!s_dir[0]) {
+        YAMD_CHECK_INT(yamd_test_temp_dir(s_dir, sizeof s_dir), 0);
+        if (!s_dir[0]) return;
+    }
+    memcpy(dir, s_dir, strlen(s_dir) + 1);
+    *p1n = img_embed_png(p1, 4, 3, 0x10);
+    *p2n = img_embed_png(p2, 6, 5, 0x40);
+    snprintf(path, sizeof path, "%s/pic.png", dir);
+    YAMD_CHECK_INT(io_write_bytes(path, p1, *p1n), 1);
+    snprintf(path, sizeof path, "%s/my pic.png", dir);
+    YAMD_CHECK_INT(io_write_bytes(path, p2, *p2n), 1);
+    *ok = 1;
+}
+
+static const char k_img_embed_md[] =
+    "![first](pic.png)\n\n"
+    "![again](pic.png)\n\n"
+    "![second](my%20pic.png)\n\n"
+    "![missing](nope.png)\n\n"
+    "![remote](https://example.com/r.png)\n";
+
+static void case_docx_embed_local_images(void) {
+    char dir[1024], path[1100], err[256];
+    unsigned char p1[40], p2[40], *out = NULL;
+    size_t p1n = 0, p2n = 0, out_len = 0;
+    int ok = 0;
+    io_zip z, legacy_z;
+
+    img_embed_fixture(dir, p1, &p1n, p2, &p2n, &ok);
+    if (!ok) return;
+    YAMD_CHECK_INT(yamd_export_docx_in_dir(k_img_embed_md, strlen(k_img_embed_md), 0, dir,
+                                           &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && out_len > 0);
+    YAMD_CHECK_INT(io_zip_load(&z, out, out_len), 1);
+    free(out);
+    out = NULL;
+
+    const io_zip_entry *e1 = io_zip_find(&z, "word/media/image1.png");
+    const io_zip_entry *e2 = io_zip_find(&z, "word/media/image2.png");
+    YAMD_CHECK(e1 != NULL && e1->size == p1n && memcmp(e1->data, p1, p1n) == 0);
+    YAMD_CHECK(e2 != NULL && e2->size == p2n && memcmp(e2->data, p2, p2n) == 0);
+    YAMD_CHECK_INT(img_embed_count_prefix(&z, "word/media/"), 2);
+
+    YAMD_CHECK_INT(io_zip_count(&z, "word/document.xml", "<w:drawing>"), 3);
+    YAMD_CHECK_INT(io_zip_count(&z, "word/document.xml", "r:embed=\"rIdImg1\""), 2);
+    YAMD_CHECK_INT(io_zip_count(&z, "word/document.xml", "r:embed=\"rIdImg2\""), 1);
+    YAMD_CHECK(io_zip_has(&z, "word/document.xml", "cx=\"38100\""));
+    YAMD_CHECK(io_zip_has(&z, "word/document.xml", "cy=\"28575\""));
+    YAMD_CHECK_INT(io_zip_count(&z, "word/document.xml", "INCLUDEPICTURE"), 2);
+    YAMD_CHECK(io_zip_has(&z, "word/document.xml", "nope.png"));
+
+    YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels", "Id=\"rIdImg1\""));
+    YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels", "Target=\"media/image1.png\""));
+    YAMD_CHECK(io_zip_has(&z, "word/_rels/document.xml.rels", "Id=\"rIdImg2\""));
+    YAMD_CHECK_INT(io_zip_count(&z, "word/_rels/document.xml.rels", "TargetMode=\"External\""), 0);
+    YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "Extension=\"png\""));
+    YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "image/png"));
+
+    YAMD_CHECK_INT(yamd_export_docx(k_img_embed_md, strlen(k_img_embed_md), 0, &out, &out_len,
+                                    err, sizeof err), 1);
+    YAMD_CHECK_INT(io_zip_load(&legacy_z, out, out_len), 1);
+    free(out);
+    YAMD_CHECK(io_zip_find(&legacy_z, "word/media/image1.png") == NULL);
+    YAMD_CHECK(io_zip_has(&legacy_z, "word/document.xml", "INCLUDEPICTURE"));
+
+    snprintf(path, sizeof path, "%s/out-embed.docx", dir);
+    YAMD_CHECK_INT(yamd_export_docx_in_dir_file(k_img_embed_md, strlen(k_img_embed_md), 0, dir,
+                                                path, err, sizeof err), 1);
+}
+
+static void case_epub_embed_local_images(void) {
+    char dir[1024], err[256];
+    unsigned char p1[40], p2[40], *out = NULL;
+    size_t p1n = 0, p2n = 0, out_len = 0;
+    int ok = 0;
+    io_zip z, legacy_z;
+
+    img_embed_fixture(dir, p1, &p1n, p2, &p2n, &ok);
+    if (!ok) return;
+    YAMD_CHECK_INT(yamd_export_epub_in_dir(k_img_embed_md, strlen(k_img_embed_md), 0, dir,
+                                           &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && out_len > 0);
+    YAMD_CHECK_INT(io_zip_load(&z, out, out_len), 1);
+    free(out);
+    out = NULL;
+
+    const io_zip_entry *e1 = io_zip_find(&z, "OEBPS/images/image1.png");
+    const io_zip_entry *e2 = io_zip_find(&z, "OEBPS/images/image2.png");
+    YAMD_CHECK(e1 != NULL && e1->size == p1n && memcmp(e1->data, p1, p1n) == 0);
+    YAMD_CHECK(e2 != NULL && e2->size == p2n && memcmp(e2->data, p2, p2n) == 0);
+    YAMD_CHECK_INT(img_embed_count_prefix(&z, "OEBPS/images/"), 2);
+
+    YAMD_CHECK_INT(io_zip_count(&z, "OEBPS/chapter1.xhtml", "src=\"images/image1.png\""), 2);
+    YAMD_CHECK_INT(io_zip_count(&z, "OEBPS/chapter1.xhtml", "src=\"images/image2.png\""), 1);
+    YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "alt=\"first\""));
+    YAMD_CHECK_FALSE(io_zip_has(&z, "OEBPS/chapter1.xhtml", "src=\"pic.png\""));
+    YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "src=\"nope.png\""));
+    YAMD_CHECK(io_zip_has(&z, "OEBPS/chapter1.xhtml", "src=\"https://example.com/r.png\""));
+
+    YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "href=\"images/image1.png\""));
+    YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "href=\"images/image2.png\""));
+    YAMD_CHECK_INT(io_zip_count(&z, "OEBPS/content.opf", "media-type=\"image/png\""), 2);
+    YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "id=\"img1\""));
+
+    YAMD_CHECK_INT(yamd_export_epub(k_img_embed_md, strlen(k_img_embed_md), 0, &out, &out_len,
+                                    err, sizeof err), 1);
+    YAMD_CHECK_INT(io_zip_load(&legacy_z, out, out_len), 1);
+    free(out);
+    YAMD_CHECK(io_zip_find(&legacy_z, "OEBPS/images/image1.png") == NULL);
+    YAMD_CHECK(io_zip_has(&legacy_z, "OEBPS/chapter1.xhtml", "src=\"pic.png\""));
+}
+
+static void case_odt_pack_local_images(void) {
+    char dir[1024], err[256];
+    unsigned char p1[40], p2[40], *out = NULL;
+    size_t p1n = 0, p2n = 0, out_len = 0;
+    int ok = 0;
+    io_zip z, legacy_z;
+
+    img_embed_fixture(dir, p1, &p1n, p2, &p2n, &ok);
+    if (!ok) return;
+    YAMD_CHECK_INT(yamd_export_odt_in_dir(k_img_embed_md, strlen(k_img_embed_md), 0, dir,
+                                          &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK(out != NULL && out_len > 0);
+    YAMD_CHECK_INT(io_zip_load(&z, out, out_len), 1);
+    free(out);
+    out = NULL;
+
+    const io_zip_entry *e1 = io_zip_find(&z, "Pictures/image1.png");
+    const io_zip_entry *e2 = io_zip_find(&z, "Pictures/image2.png");
+    YAMD_CHECK(e1 != NULL && e1->size == p1n && memcmp(e1->data, p1, p1n) == 0);
+    YAMD_CHECK(e2 != NULL && e2->size == p2n && memcmp(e2->data, p2, p2n) == 0);
+    YAMD_CHECK_INT(img_embed_count_prefix(&z, "Pictures/"), 2);
+
+    YAMD_CHECK_INT(io_zip_count(&z, "content.xml", "xlink:href=\"Pictures/image1.png\""), 2);
+    YAMD_CHECK_INT(io_zip_count(&z, "content.xml", "xlink:href=\"Pictures/image2.png\""), 1);
+    YAMD_CHECK_FALSE(io_zip_has(&z, "content.xml", "xlink:href=\"pic.png\""));
+    YAMD_CHECK(io_zip_has(&z, "content.xml", "xlink:href=\"nope.png\""));
+
+    YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml",
+                          "manifest:full-path=\"Pictures/image1.png\" manifest:media-type=\"image/png\""));
+    YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml",
+                          "manifest:full-path=\"Pictures/image2.png\" manifest:media-type=\"image/png\""));
+
+    YAMD_CHECK_INT(yamd_export_odt(k_img_embed_md, strlen(k_img_embed_md), 0, &out, &out_len,
+                                   err, sizeof err), 1);
+    YAMD_CHECK_INT(io_zip_load(&legacy_z, out, out_len), 1);
+    free(out);
+    YAMD_CHECK(io_zip_find(&legacy_z, "Pictures/image1.png") == NULL);
+    YAMD_CHECK(io_zip_has(&legacy_z, "content.xml", "xlink:href=\"pic.png\""));
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -11233,7 +11418,13 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-044", "可见范围导出：视图可见块源范围随滚动变化、File > Export visible range 命令与对话框标志、HTML/图片仅含可见块、后续普通导出恢复整篇、Esc/Close 清除标志", 4,
       case_export_visible_range },
     { "TC-IO-045", "自定义导出菜单：格式项顺序/可见性/标签与配置读写、非法标签回退、export-* 与 export-last 命令及快捷键、隐藏项拒绝、按上次设置直接导出、偏好 Export 页编辑保存、对话框与真实 Export 菜单随配置变化", 5,
-      case_export_menu }
+      case_export_menu },
+    { "TC-IO-026-IMG", "DOCX 本地图片内嵌：base_dir 解析图片到 word/media、DrawingML r:embed、按 URL 去重、Content_Types/rels 内部关系、远端/缺失回退 INCLUDEPICTURE，旧接口不变", 5,
+      case_docx_embed_local_images },
+    { "TC-IO-028-IMG", "ePub 本地图片内嵌：base_dir 解析图片打包到 OEBPS/images 并写入 OPF manifest、同图去重引用、远端/缺失回退原 src，旧接口不变", 5,
+      case_epub_embed_local_images },
+    { "TC-IO-027-IMG", "ODT 本地图片打包：base_dir 解析图片打包到 Pictures/ 并声明进 manifest、content.xml 包内引用，远端/缺失回退原 href，旧接口不变", 5,
+      case_odt_pack_local_images }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

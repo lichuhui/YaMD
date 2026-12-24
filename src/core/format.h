@@ -18,8 +18,19 @@ typedef enum yamd_format_inline {
     YAMD_FORMAT_BOLD = 1,
     YAMD_FORMAT_ITALIC,
     YAMD_FORMAT_STRIKE,
-    YAMD_FORMAT_CODE
+    YAMD_FORMAT_CODE,
+    YAMD_FORMAT_UNDERLINE
 } yamd_format_inline;
+
+/* Typora block/inline defaults (FR-CMD-001, docs/03 §3.8.1). Each returns 1
+ * when it changed the document (or selection for style_range) and uses one
+ * undo transaction. */
+int yamd_format_quote(yamd_doc *doc);
+int yamd_format_math_block(yamd_doc *doc);
+int yamd_format_list(yamd_doc *doc, int ordered);
+int yamd_format_heading_step(yamd_doc *doc, int promote);
+int yamd_format_clear_inline(yamd_doc *doc);
+int yamd_format_style_range(const yamd_doc *doc, size_t *start, size_t *end);
 
 /* Toggles bold, italic, strikethrough or inline code on the selection, or at
  * the caret:

@@ -81,6 +81,158 @@ void yamd_theme_init(yamd_theme *theme, yamd_theme_kind kind) {
     }
 }
 
+/* Five additional built-in palettes based on Typora's official default theme
+ * palettes (FR-UI-001). "github" and "night" reuse k_light and k_dark so the
+ * long-standing default light/dark palettes never drift; official CSS files
+ * applied on top override colours through the cascade. Every token is
+ * opaque; body ink keeps at least 4.5:1 contrast against the page. */
+static const yamd_rgba k_newsprint[YAMD_THEME_TOKEN_COUNT] = {
+    /* YAMD_THEME_BACKGROUND */ {243, 242, 238, 255},
+    /* YAMD_THEME_CODE_BACKGROUND */ {218, 218, 218, 255},
+    /* YAMD_THEME_CODE_HEADER_BACKGROUND */ {208, 207, 203, 255},
+    /* YAMD_THEME_CODE_BORDER */ {186, 186, 186, 255},
+    /* YAMD_THEME_INLINE_CODE_BACKGROUND */ {218, 218, 218, 255},
+    /* YAMD_THEME_HIGHLIGHT_BACKGROUND */ {239, 227, 178, 255},
+    /* YAMD_THEME_TABLE_HEAD_BACKGROUND */ {230, 229, 224, 255},
+    /* YAMD_THEME_SELECTION_BACKGROUND */ {205, 217, 227, 255},
+    /* YAMD_THEME_TEXT */ {31, 9, 9, 255},
+    /* YAMD_THEME_TEXT_MUTED */ {101, 101, 101, 255},
+    /* YAMD_THEME_HEADING */ {0, 0, 0, 255},
+    /* YAMD_THEME_LINK */ {6, 85, 136, 255},
+    /* YAMD_THEME_CODE_TEXT */ {31, 9, 9, 255},
+    /* YAMD_THEME_CODE_COMMENT */ {101, 101, 101, 255},
+    /* YAMD_THEME_CODE_KEYWORD */ {154, 42, 42, 255},
+    /* YAMD_THEME_CODE_STRING */ {45, 90, 39, 255},
+    /* YAMD_THEME_CODE_NUMBER */ {6, 85, 136, 255},
+    /* YAMD_THEME_CODE_LITERAL */ {91, 60, 136, 255},
+    /* YAMD_THEME_CODE_TYPE */ {122, 75, 29, 255},
+    /* YAMD_THEME_QUOTE_BAR */ {186, 186, 186, 255},
+    /* YAMD_THEME_RULE */ {197, 197, 197, 255},
+    /* YAMD_THEME_TABLE_BORDER */ {186, 186, 186, 255},
+    /* YAMD_THEME_SPELL_ERROR */ {176, 0, 32, 255},
+    /* YAMD_THEME_QUOTE_BACKGROUND */ {236, 235, 230, 255}
+};
+
+static const yamd_rgba k_pixyll[YAMD_THEME_TOKEN_COUNT] = {
+    /* YAMD_THEME_BACKGROUND */ {255, 255, 255, 255},
+    /* YAMD_THEME_CODE_BACKGROUND */ {245, 245, 245, 255},
+    /* YAMD_THEME_CODE_HEADER_BACKGROUND */ {240, 240, 240, 255},
+    /* YAMD_THEME_CODE_BORDER */ {224, 224, 224, 255},
+    /* YAMD_THEME_INLINE_CODE_BACKGROUND */ {245, 245, 245, 255},
+    /* YAMD_THEME_HIGHLIGHT_BACKGROUND */ {245, 240, 200, 255},
+    /* YAMD_THEME_TABLE_HEAD_BACKGROUND */ {245, 245, 245, 255},
+    /* YAMD_THEME_SELECTION_BACKGROUND */ {216, 212, 224, 255},
+    /* YAMD_THEME_TEXT */ {51, 51, 51, 255},
+    /* YAMD_THEME_TEXT_MUTED */ {85, 85, 85, 255},
+    /* YAMD_THEME_HEADING */ {34, 34, 34, 255},
+    /* YAMD_THEME_LINK */ {70, 63, 92, 255},
+    /* YAMD_THEME_CODE_TEXT */ {85, 85, 85, 255},
+    /* YAMD_THEME_CODE_COMMENT */ {110, 110, 110, 255},
+    /* YAMD_THEME_CODE_KEYWORD */ {70, 63, 92, 255},
+    /* YAMD_THEME_CODE_STRING */ {45, 102, 74, 255},
+    /* YAMD_THEME_CODE_NUMBER */ {43, 95, 138, 255},
+    /* YAMD_THEME_CODE_LITERAL */ {107, 76, 122, 255},
+    /* YAMD_THEME_CODE_TYPE */ {90, 75, 42, 255},
+    /* YAMD_THEME_QUOTE_BAR */ {204, 204, 204, 255},
+    /* YAMD_THEME_RULE */ {221, 221, 221, 255},
+    /* YAMD_THEME_TABLE_BORDER */ {221, 221, 221, 255},
+    /* YAMD_THEME_SPELL_ERROR */ {176, 0, 32, 255},
+    /* YAMD_THEME_QUOTE_BACKGROUND */ {247, 247, 247, 255}
+};
+
+static const yamd_rgba k_whitey[YAMD_THEME_TOKEN_COUNT] = {
+    /* YAMD_THEME_BACKGROUND */ {254, 254, 254, 255},
+    /* YAMD_THEME_CODE_BACKGROUND */ {244, 245, 246, 255},
+    /* YAMD_THEME_CODE_HEADER_BACKGROUND */ {238, 240, 242, 255},
+    /* YAMD_THEME_CODE_BORDER */ {224, 224, 224, 255},
+    /* YAMD_THEME_INLINE_CODE_BACKGROUND */ {240, 241, 242, 255},
+    /* YAMD_THEME_HIGHLIGHT_BACKGROUND */ {255, 242, 179, 255},
+    /* YAMD_THEME_TABLE_HEAD_BACKGROUND */ {244, 245, 246, 255},
+    /* YAMD_THEME_SELECTION_BACKGROUND */ {204, 228, 245, 255},
+    /* YAMD_THEME_TEXT */ {51, 51, 51, 255},
+    /* YAMD_THEME_TEXT_MUTED */ {102, 102, 102, 255},
+    /* YAMD_THEME_HEADING */ {34, 34, 34, 255},
+    /* YAMD_THEME_LINK */ {36, 132, 193, 255},
+    /* YAMD_THEME_CODE_TEXT */ {51, 51, 51, 255},
+    /* YAMD_THEME_CODE_COMMENT */ {119, 119, 119, 255},
+    /* YAMD_THEME_CODE_KEYWORD */ {11, 83, 148, 255},
+    /* YAMD_THEME_CODE_STRING */ {29, 111, 66, 255},
+    /* YAMD_THEME_CODE_NUMBER */ {27, 90, 166, 255},
+    /* YAMD_THEME_CODE_LITERAL */ {91, 62, 150, 255},
+    /* YAMD_THEME_CODE_TYPE */ {122, 77, 31, 255},
+    /* YAMD_THEME_QUOTE_BAR */ {221, 221, 221, 255},
+    /* YAMD_THEME_RULE */ {221, 221, 221, 255},
+    /* YAMD_THEME_TABLE_BORDER */ {221, 221, 221, 255},
+    /* YAMD_THEME_SPELL_ERROR */ {198, 40, 40, 255},
+    /* YAMD_THEME_QUOTE_BACKGROUND */ {247, 248, 250, 255}
+};
+
+static const yamd_rgba k_gothic[YAMD_THEME_TOKEN_COUNT] = {
+    /* YAMD_THEME_BACKGROUND */ {252, 252, 252, 255},
+    /* YAMD_THEME_CODE_BACKGROUND */ {242, 242, 242, 255},
+    /* YAMD_THEME_CODE_HEADER_BACKGROUND */ {236, 236, 236, 255},
+    /* YAMD_THEME_CODE_BORDER */ {212, 212, 212, 255},
+    /* YAMD_THEME_INLINE_CODE_BACKGROUND */ {239, 239, 239, 255},
+    /* YAMD_THEME_HIGHLIGHT_BACKGROUND */ {242, 233, 201, 255},
+    /* YAMD_THEME_TABLE_HEAD_BACKGROUND */ {242, 242, 242, 255},
+    /* YAMD_THEME_SELECTION_BACKGROUND */ {216, 208, 200, 255},
+    /* YAMD_THEME_TEXT */ {17, 17, 17, 255},
+    /* YAMD_THEME_TEXT_MUTED */ {111, 111, 111, 255},
+    /* YAMD_THEME_HEADING */ {17, 17, 17, 255},
+    /* YAMD_THEME_LINK */ {153, 0, 0, 255},
+    /* YAMD_THEME_CODE_TEXT */ {34, 34, 34, 255},
+    /* YAMD_THEME_CODE_COMMENT */ {111, 111, 111, 255},
+    /* YAMD_THEME_CODE_KEYWORD */ {153, 0, 0, 255},
+    /* YAMD_THEME_CODE_STRING */ {47, 93, 58, 255},
+    /* YAMD_THEME_CODE_NUMBER */ {51, 51, 102, 255},
+    /* YAMD_THEME_CODE_LITERAL */ {102, 51, 102, 255},
+    /* YAMD_THEME_CODE_TYPE */ {122, 31, 31, 255},
+    /* YAMD_THEME_QUOTE_BAR */ {153, 153, 153, 255},
+    /* YAMD_THEME_RULE */ {204, 204, 204, 255},
+    /* YAMD_THEME_TABLE_BORDER */ {204, 204, 204, 255},
+    /* YAMD_THEME_SPELL_ERROR */ {176, 0, 0, 255},
+    /* YAMD_THEME_QUOTE_BACKGROUND */ {245, 245, 245, 255}
+};
+
+static int theme_name_ci_eq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+int yamd_theme_init_named(yamd_theme *theme, const char *name) {
+    if (!theme || !name) return 0;
+    if (theme_name_ci_eq(name, "github")) {
+        memcpy(theme->token, k_light, sizeof k_light);
+        theme->kind = YAMD_THEME_LIGHT;
+    } else if (theme_name_ci_eq(name, "night")) {
+        memcpy(theme->token, k_dark, sizeof k_dark);
+        theme->kind = YAMD_THEME_DARK;
+    } else if (theme_name_ci_eq(name, "newsprint")) {
+        memcpy(theme->token, k_newsprint, sizeof k_newsprint);
+        theme->kind = YAMD_THEME_LIGHT;
+    } else if (theme_name_ci_eq(name, "pixyll")) {
+        memcpy(theme->token, k_pixyll, sizeof k_pixyll);
+        theme->kind = YAMD_THEME_LIGHT;
+    } else if (theme_name_ci_eq(name, "whitey")) {
+        memcpy(theme->token, k_whitey, sizeof k_whitey);
+        theme->kind = YAMD_THEME_LIGHT;
+    } else if (theme_name_ci_eq(name, "gothic")) {
+        memcpy(theme->token, k_gothic, sizeof k_gothic);
+        theme->kind = YAMD_THEME_LIGHT;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
 const char *yamd_theme_token_name(yamd_theme_token token) {
     switch (token) {
     case YAMD_THEME_BACKGROUND: return "background";

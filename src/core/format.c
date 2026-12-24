@@ -2,6 +2,7 @@
 
 #include "core/md.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -216,6 +217,11 @@ static int fmt_wrap(yamd_doc *doc, const char *src, size_t a, size_t b, int coll
         open = "~~";
         close = "~~";
         open_len = close_len = 2;
+    } else if (kind == YAMD_FORMAT_UNDERLINE) {
+        open = "<u>";
+        close = "</u>";
+        open_len = 3;
+        close_len = 4;
     } else if (kind == YAMD_FORMAT_CODE) {
         size_t ticks = collapsed ? 1 : fmt_longest_run(src, a, b, '`') + 1;
         size_t i, cap;
@@ -459,7 +465,10 @@ static int fmt_toggle_cells(yamd_doc *doc, yamd_md_document *md, yamd_md_node *t
     return any_edit && ok;
 }
 
+static int fmt_toggle_underline(yamd_doc *doc);
+
 int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
+    if (kind == YAMD_FORMAT_UNDERLINE) return fmt_toggle_underline(doc);
     yamd_md_document *md;
     const char *src = NULL;
     size_t len = 0, a = 0, b = 0, bs = 0, be = 0;
@@ -720,4 +729,467 @@ int yamd_format_heading(yamd_doc *doc, int level) {
     yamd_doc_end_transaction(doc);
     yamd_md_free(md);
     return 0;
+}
+
+/* ---- Typora default block/selection commands (docs/03 §3.8.1) ---- */
+
+static void fmt_line_span(const char *src, size_t len, size_t a, size_t b, size_t *ls_out,
+                          size_t *le_out) {
+    size_t lo = a < b ? a : b, hi = a < b ? b : a, ls, le;
+    if (lo > len) lo = len;
+    if (hi > len) hi = len;
+    ls = lo;
+    while (ls > 0 && src[ls - 1] != '\n') ls--;
+    if (hi > lo && src[hi - 1] == '\n') {
+        le = hi;
+    } else {
+        le = hi;
+        while (le < len && src[le] != '\n') le++;
+        if (le < len) le++;
+    }
+    *ls_out = ls;
+    *le_out = le;
+}
+
+static int fmt_is_u_tag(const char *src, size_t at, size_t end, size_t *tag_len) {
+    if (at + 3 <= end && memcmp(src + at, "<u>", 3) == 0) {
+        *tag_len = 3;
+        return 1;
+    }
+    if (at + 4 <= end && memcmp(src + at, "</u>", 4) == 0) {
+        *tag_len = 4;
+        return 1;
+    }
+    return 0;
+}
+
+static int fmt_toggle_underline(yamd_doc *doc) {
+    const char *src = yamd_doc_text(doc);
+    size_t len = doc->len, a, b, pos = 0, sp = 0, stack[128];
+    size_t best_s = SIZE_MAX, best_cs = 0, best_ce = 0, best_e = 0, cs, ce;
+    int collapsed = !yamd_doc_selection(doc, &a, &b), ok;
+    size_t old_caret = doc->caret, old_anchor = doc->anchor;
+
+    if (!src) return 0;
+    if (collapsed) a = b = doc->caret;
+    while (pos < len) {
+        size_t tl;
+        if (fmt_is_u_tag(src, pos, len, &tl)) {
+            if (tl == 3) {
+                if (sp < 128) stack[sp++] = pos;
+            } else if (sp > 0) {
+                size_t op = stack[--sp], os_cs = op + 3, os_ce = pos, os_e = pos + 4;
+                if (os_cs <= a && b <= os_ce &&
+                    (best_s == SIZE_MAX || os_e - op < best_e - best_s)) {
+                    best_s = op;
+                    best_cs = os_cs;
+                    best_ce = os_ce;
+                    best_e = os_e;
+                }
+            }
+            pos += tl;
+            continue;
+        }
+        pos++;
+    }
+    doc->pending_bold = 0;
+    if (best_s == SIZE_MAX)
+        return fmt_wrap(doc, src, a, b, collapsed, YAMD_FORMAT_UNDERLINE, 1, NULL, NULL);
+    cs = best_cs;
+    ce = best_ce;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, ce, best_e, NULL, 0);
+    if (ok) ok = yamd_doc_replace(doc, best_s, cs, NULL, 0);
+    if (ok) {
+        doc->caret = fmt_map_removed(old_caret, best_s, cs, ce, best_e);
+        doc->anchor = fmt_map_removed(old_anchor, best_s, cs, ce, best_e);
+    }
+    yamd_doc_end_transaction(doc);
+    return ok;
+}
+
+/* How many bytes of an existing list marker (plus its following spaces) sit at
+ * `m`; 0 when the line does not start a list marker of `ordered`'s kind.
+ * `any_list` also matches the other list kind for marker replacement. */
+static size_t fmt_list_marker_at(const char *src, size_t m, size_t lend, int ordered,
+                                 int *is_kind) {
+    size_t p = m;
+    if (ordered) {
+        while (p < lend && src[p] >= '0' && src[p] <= '9') p++;
+        if (p == m || p >= lend || (src[p] != '.' && src[p] != ')')) {
+            if (is_kind) *is_kind = 0;
+            return 0;
+        }
+        p++;
+    } else {
+        if (src[p] != '-' && src[p] != '*' && src[p] != '+') {
+            if (is_kind) *is_kind = 0;
+            return 0;
+        }
+        p++;
+    }
+    if (p < lend && src[p] == ' ') p++;
+    else if (is_kind) {
+        *is_kind = 0;
+        return 0;
+    }
+    if (is_kind) *is_kind = 1;
+    return p - m;
+}
+
+static int fmt_line_list_op(yamd_doc *doc, int ordered) {
+    const char *src = yamd_doc_text(doc);
+    size_t len = doc->len, a, b, ls, le, seg_len, pos, out = 0, cap;
+    char *buf;
+    int all_target = 1, changed, forward = doc->caret >= doc->anchor;
+
+    if (!src || !yamd_doc_selection(doc, &a, &b)) a = b = doc->caret;
+    fmt_line_span(src, len, a, b, &ls, &le);
+    if (le < ls) return 0;
+    seg_len = le - ls;
+    pos = 0;
+    while (pos < seg_len) {
+        size_t lend = pos, m;
+        int kind_ok = 0;
+        while (lend < seg_len && src[ls + lend] != '\n') lend++;
+        m = pos;
+        while (m < lend && (src[ls + m] == ' ' || src[ls + m] == '\t')) m++;
+        if (m < lend) {
+            fmt_list_marker_at(src + ls, m, lend, ordered, &kind_ok);
+            if (!kind_ok) all_target = 0;
+        }
+        pos = lend < seg_len ? lend + 1 : lend;
+    }
+    cap = seg_len * 2 + 256;
+    buf = (char *)malloc(cap);
+    if (!buf) return 0;
+    pos = 0;
+    while (pos < seg_len) {
+        size_t lend = pos, eol_end, m, mlen = 0, rest;
+        int is_kind = 0;
+        while (lend < seg_len && src[ls + lend] != '\n') lend++;
+        eol_end = lend < seg_len ? lend + 1 : lend;
+        m = pos;
+        while (m < lend && (src[ls + m] == ' ' || src[ls + m] == '\t')) m++;
+        if (m < lend) {
+            mlen = fmt_list_marker_at(src + ls, m, lend, ordered, &is_kind);
+            if (!is_kind) {
+                int other_kind = 0;
+                size_t other_len = fmt_list_marker_at(src + ls, m, lend, !ordered, &other_kind);
+                if (other_kind && other_len > 0) mlen = other_len;
+                else mlen = 0;
+            }
+        }
+        memcpy(buf + out, src + ls + pos, m - pos);
+        out += m - pos;
+        if (m < lend && !all_target) {
+            if (ordered) {
+                buf[out++] = '1';
+                buf[out++] = '.';
+            } else {
+                buf[out++] = '-';
+            }
+            buf[out++] = ' ';
+        }
+        rest = (m < lend) ? m + mlen : m;
+        memcpy(buf + out, src + ls + rest, eol_end - rest);
+        out += eol_end - rest;
+        pos = eol_end;
+    }
+    doc->pending_bold = 0;
+    yamd_doc_begin_transaction(doc);
+    changed = yamd_doc_replace(doc, ls, le, buf, out);
+    if (changed) {
+        doc->anchor = forward ? ls : ls + out;
+        doc->caret = forward ? ls + out : ls;
+    }
+    yamd_doc_end_transaction(doc);
+    free(buf);
+    return changed;
+}
+
+int yamd_format_list(yamd_doc *doc, int ordered) {
+    if (!doc) return 0;
+    return fmt_line_list_op(doc, ordered != 0);
+}
+
+int yamd_format_quote(yamd_doc *doc) {
+    const char *src = yamd_doc_text(doc);
+    size_t len, a, b, ls, le, seg_len, pos, out = 0, cap;
+    char *buf;
+    int all_q = 1, changed, forward;
+
+    if (!doc || !(src = yamd_doc_text(doc))) return 0;
+    len = doc->len;
+    if (!yamd_doc_selection(doc, &a, &b)) a = b = doc->caret;
+    fmt_line_span(src, len, a, b, &ls, &le);
+    seg_len = le - ls;
+    pos = 0;
+    while (pos < seg_len) {
+        size_t lend = pos, m;
+        while (lend < seg_len && src[ls + lend] != '\n') lend++;
+        m = pos;
+        while (m < lend && src[ls + m] == ' ') m++;
+        if (m < lend && src[ls + m] != '>') all_q = 0;
+        pos = lend < seg_len ? lend + 1 : lend;
+    }
+    cap = seg_len * 2 + 256;
+    buf = (char *)malloc(cap);
+    if (!buf) return 0;
+    pos = 0;
+    while (pos < seg_len) {
+        size_t lend = pos, eol_end, m;
+        while (lend < seg_len && src[ls + lend] != '\n') lend++;
+        eol_end = lend < seg_len ? lend + 1 : lend;
+        m = pos;
+        while (m < lend && src[ls + m] == ' ') m++;
+        if (all_q && m < lend && src[ls + m] == '>') {
+            size_t skip = (m + 1 < lend && src[ls + m + 1] == ' ') ? 1 : 0;
+            memcpy(buf + out, src + ls + pos, m - pos);
+            out += m - pos;
+            memcpy(buf + out, src + ls + m + 1 + skip, eol_end - (m + 1 + skip));
+            out += eol_end - (m + 1 + skip);
+        } else {
+            if (m < lend) {
+                buf[out++] = '>';
+                buf[out++] = ' ';
+            }
+            memcpy(buf + out, src + ls + pos, eol_end - pos);
+            out += eol_end - pos;
+        }
+        pos = eol_end;
+    }
+    doc->pending_bold = 0;
+    forward = doc->caret >= doc->anchor;
+    yamd_doc_begin_transaction(doc);
+    changed = yamd_doc_replace(doc, ls, le, buf, out);
+    if (changed) {
+        doc->anchor = forward ? ls : ls + out;
+        doc->caret = forward ? ls + out : ls;
+    }
+    yamd_doc_end_transaction(doc);
+    free(buf);
+    return changed;
+}
+
+int yamd_format_math_block(yamd_doc *doc) {
+    yamd_md_document *md;
+    yamd_md_node *block;
+    const char *src;
+    size_t a, b, bs = 0, be = 0;
+    char *buf;
+    int ok;
+
+    if (!doc) return 0;
+    src = yamd_doc_text(doc);
+    if (!src) return 0;
+    if (!yamd_doc_selection(doc, &a, &b)) a = b = doc->caret;
+    md = fmt_parse(doc, NULL, NULL);
+    if (md) {
+        block = fmt_block_at(md, doc->caret, &bs, &be);
+        if (block && block->type == YAMD_MD_MATH_BLOCK && be <= doc->len) {
+            size_t open_nl = bs, cs, inner_s, inner_e;
+            while (open_nl < be && src[open_nl] != '\n') open_nl++;
+            cs = be;
+            while (cs > open_nl && (src[cs - 1] == '\n' || src[cs - 1] == '\r')) cs--;
+            while (cs > open_nl && src[cs - 1] != '\n') cs--;
+            inner_s = open_nl < be ? open_nl + 1 : bs;
+            inner_e = cs;
+            while (inner_e > inner_s && (src[inner_e - 1] == '\n' || src[inner_e - 1] == '\r'))
+                inner_e--;
+            buf = (char *)malloc(inner_e - inner_s + 1);
+            if (!buf) {
+                yamd_md_free(md);
+                return 0;
+            }
+            memcpy(buf, src + inner_s, inner_e - inner_s);
+            doc->pending_bold = 0;
+            yamd_doc_begin_transaction(doc);
+            ok = yamd_doc_replace(doc, bs, be, buf, inner_e - inner_s);
+            if (ok) {
+                doc->caret = bs + (inner_e - inner_s);
+                doc->anchor = bs;
+            }
+            yamd_doc_end_transaction(doc);
+            free(buf);
+            yamd_md_free(md);
+            return ok;
+        }
+        yamd_md_free(md);
+    }
+    buf = (char *)malloc((b - a) + 8);
+    if (!buf) return 0;
+    memcpy(buf, "$$\n", 3);
+    if (b > a) memcpy(buf + 3, src + a, b - a);
+    memcpy(buf + 3 + (b - a), "\n$$", 3);
+    doc->pending_bold = 0;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, a, b, buf, b - a + 6);
+    if (ok) {
+        size_t at = b > a ? a + 3 + (b - a) : a + 3;
+        doc->caret = doc->anchor = at;
+    }
+    yamd_doc_end_transaction(doc);
+    free(buf);
+    return ok;
+}
+
+int yamd_format_heading_step(yamd_doc *doc, int promote) {
+    yamd_md_document *md;
+    yamd_md_node *block;
+    size_t bs = 0, be = 0;
+    int cur, next;
+
+    if (!doc) return 0;
+    md = fmt_parse(doc, NULL, NULL);
+    if (!md) return 0;
+    block = fmt_block_at(md, doc->caret, &bs, &be);
+    if (!block || (block->type != YAMD_MD_PARAGRAPH && block->type != YAMD_MD_HEADING)) {
+        yamd_md_free(md);
+        return 0;
+    }
+    cur = block->type == YAMD_MD_HEADING ? block->level : 0;
+    yamd_md_free(md);
+    next = promote ? (cur == 0 ? 6 : cur - 1) : (cur >= 6 ? 0 : cur + 1);
+    if (next == cur) return 0;
+    return yamd_format_heading(doc, next);
+}
+
+static void fmt_clean_walk(const yamd_md_node *node, const char *src, size_t len, size_t a,
+                           size_t b, char *out, size_t *at) {
+    const yamd_md_node *c;
+    size_t s0, e0;
+    if (!node || node->end <= a || node->start >= b) return;
+    if (node->first_child) {
+        for (c = node->first_child; c; c = c->next)
+            fmt_clean_walk(c, src, len, a, b, out, at);
+        return;
+    }
+    if (node->type == YAMD_MD_HTML_INLINE) {
+        size_t tl;
+        if (fmt_is_u_tag(src, node->start, len, &tl)) return;
+    }
+    if (node->type == YAMD_MD_CODE) {
+        size_t cs = 0, ce = 0;
+        if (fmt_style_bounds(node, YAMD_MD_CODE, src, len, &cs, &ce)) {
+            s0 = cs > a ? cs : a;
+            e0 = ce < b ? ce : b;
+            if (e0 > s0) {
+                memcpy(out + *at, src + s0, e0 - s0);
+                *at += e0 - s0;
+            }
+            return;
+        }
+    }
+    if (node->type == YAMD_MD_SOFTBREAK || node->type == YAMD_MD_LINEBREAK) {
+        out[(*at)++] = ' ';
+        return;
+    }
+    s0 = node->start > a ? node->start : a;
+    e0 = node->end < b ? node->end : b;
+    if (node->end > len) e0 = len < b ? len : b;
+    if (e0 > s0) {
+        memcpy(out + *at, src + s0, e0 - s0);
+        *at += e0 - s0;
+    }
+}
+
+int yamd_format_clear_inline(yamd_doc *doc) {
+    const char *src = yamd_doc_text(doc);
+    size_t a, b, ls = 0, le = 0, out_n = 0, cap;
+    char *out;
+    yamd_md_document *md;
+    int ok, forward;
+
+    if (!doc || !(src = yamd_doc_text(doc))) return 0;
+    forward = doc->caret >= doc->anchor;
+    if (!yamd_doc_selection(doc, &a, &b)) {
+        a = b = doc->caret;
+        fmt_line_span(src, doc->len, a, b, &ls, &le);
+        while (le > ls && (src[le - 1] == '\n' || src[le - 1] == '\r')) le--;
+        a = ls;
+        b = le;
+    }
+    if (a >= b) return 0;
+    cap = (b - a) + 1;
+    out = (char *)malloc(cap);
+    if (!out) return 0;
+    {
+        yamd_md_options options;
+        yamd_md_options_typora(&options);
+        options.defer_inlines = 0;
+        md = yamd_md_parse(src, doc->len, &options);
+    }
+    if (!md) {
+        free(out);
+        return 0;
+    }
+    {
+        int bi, bc = yamd_md_block_count(md);
+        for (bi = 0; bi < bc; bi++)
+            fmt_clean_walk(yamd_md_block_at(md, bi, NULL, NULL), src, doc->len, a, b, out,
+                           &out_n);
+    }
+    yamd_md_free(md);
+    doc->pending_bold = 0;
+    yamd_doc_begin_transaction(doc);
+    ok = yamd_doc_replace(doc, a, b, out, out_n);
+    if (ok) {
+        doc->anchor = forward ? a : a + out_n;
+        doc->caret = forward ? a + out_n : a;
+    }
+    yamd_doc_end_transaction(doc);
+    free(out);
+    return ok;
+}
+
+static void fmt_find_smallest_style(const yamd_md_node *node, size_t caret,
+                                    const yamd_md_node **best) {
+    const yamd_md_node *c;
+    int match;
+    if (!node) return;
+    if (node->type == YAMD_MD_STRONG || node->type == YAMD_MD_EMPH ||
+        node->type == YAMD_MD_DEL || node->type == YAMD_MD_CODE || node->type == YAMD_MD_LINK)
+        match = 1;
+    else
+        match = 0;
+    if (match && node->start <= caret && caret <= node->end) {
+        if (!*best || (node->end - node->start) <= ((*best)->end - (*best)->start)) *best = node;
+    }
+    for (c = node->first_child; c; c = c->next) fmt_find_smallest_style(c, caret, best);
+}
+
+int yamd_format_style_range(const yamd_doc *doc, size_t *start, size_t *end) {
+    yamd_md_document *md;
+    yamd_md_node *top, *leaf;
+    const yamd_md_node *best = NULL;
+    size_t bs = 0, be = 0, cs = 0, ce = 0;
+    int ok = 0;
+
+    if (!doc || !start || !end) return 0;
+    md = fmt_parse(doc, NULL, NULL);
+    if (!md) return 0;
+    top = fmt_block_at(md, doc->caret, &bs, &be);
+    if (top) {
+        leaf = fmt_leaf_block(top, doc->caret);
+        if (leaf && yamd_md_ensure_inlines(md, leaf) == 0) {
+            fmt_find_smallest_style(leaf, doc->caret, &best);
+            if (best) {
+                if (best->type == YAMD_MD_LINK && best->first_child && best->last_child) {
+                    cs = best->first_child->start;
+                    ce = best->last_child->end;
+                    ok = cs <= ce;
+                } else {
+                    ok = fmt_style_bounds(best, best->type, yamd_md_source(md, NULL), doc->len,
+                                          &cs, &ce);
+                }
+            }
+        }
+    }
+    if (ok) {
+        *start = cs;
+        *end = ce;
+    }
+    yamd_md_free(md);
+    return ok;
 }

@@ -14,8 +14,8 @@
 | 验收标准 | 本轮结论 | 核心依据 |
 |---|---|---|
 | **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 存在多条实测红项：`NFR-MEM-001..004` 内存全面超预算（稳定 60s 工作集 163.75–303.33MB，私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` `yamd.exe` **5,201,408 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`（≤40/80ms）；`NFR-MAINT-001` 核心覆盖率 88.40% 行 / 67.63% 分支（门槛 ≥90% / ≥80%）；`NFR-MAINT-004` 全量测试 68.71s > 30s。另有 72h/24h 长时项、K2S、50 人 72h 抖动、外部 6 类读取器各 1 亿次模糊等客观未做满或未测项。且实测机非 REF-A。 |
-| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **未达成** | `02` 的 1.0 门槛即 P0，共 **111 项**（`●` 95 + `◐` 16）；S1 原文未限定优先级，`●`+`◐` 全优先级合计 **145 项**。仓库内没有 FR↔TC 逐项验收追溯表（`m11_traceability.py` 实测：111 个 P0 项中 **75 项在 `tests/` 全文本中零显式 `FR-` 引用**，测试函数体内显式含 FR 编号的仅 4 个用例）。更实质的是，P0 `●` 项 **`FR-UI-001`（内置 6 个主题 GitHub/Newsprint/Night/Pixyll/Whitey/Gothic）客观未按规格实现**：`src/` 只有 `github`/`night` 两套配色，`Gothic`/`Pixyll`/`Whitey`/`Newsprint` 在 `src/` 和 `tests/` 中零出现，`TC-LAY-011` 验证的是“两主题”。 |
-| **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过，S3/S4 未达标） | **S3 未达标**：缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返本身由 `TC-FILE-002` 等验证通过）。**S4 未达标**：6 主题只内置 2 套配色，主题 CSS 导入仅识别代码块配色子集（`service/theme.c` 头注释明确非完整 CSS 引擎）；默认快捷键 `keymap.c` 的 `k_defaults` 只有约 55 条（`TC-CMD-005` 只断言 `bound >= 36`），缺 `Ctrl+U`（下划线）、`Ctrl+Shift+M`（数学块）、`Ctrl+Shift+Q`（引用）、`Ctrl+\`（清除格式）等多项 `03` §3.8.1 所列 Typora 默认键位。**S5 实测通过**：`TC-FILE-008` 通过（首脏帧立即快照、每 10s 刷新、`_exit(77)` 强杀后重启恢复、原盘文件未破坏）。 |
+| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **未达成**（`FR-UI-001` 与 `FR-CMD-001` 主题/键位实现缺口已于第 180 轮补齐，但 P0 用例追溯缺口仍在） | `02` 的 1.0 门槛即 P0，共 **111 项**（`●` 95 + `◐` 16）；S1 原文未限定优先级，`●`+`◐` 全优先级合计 **145 项**（脚本口径 S1 全部行列合计 146 项）。仓库仍无 FR↔TC 逐项验收追溯表：第 180 轮重跑 `m11_traceability.py`（`out/r180/traceability.json`）显示 **85 个 P0 项在 `tests/` 全文本零显式 `FR-` 引用**（26 项提及），显式关联通过的 P0 项为 **6 项**（分布在 7 个测试用例，共关联 8 个 FR）；另有大量功能项无对应的 S1 验收定义。**第 180 轮已修复原报告点名的 `FR-UI-001` 主题与 `FR-CMD-001` 默认快捷键实现缺口**（六套内置主题与主题色板选择、Typora 默认键位表均已实现并有测试），但因 85 项零显式引用等追溯硬缺口，AC-M11-2 仍不能判达成。注：第 179 轮正文曾写“36 项提及 / 75 项未提”，核对磁盘 `out/m11/traceability.json` 原值实为 `25/86`（属当时转录笔误，此处一并更正）。 |
+| **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过；S4 主题颜色导入与快捷键已补测达标或局部达标；S3 未达标） | **S3 未达标**：仍缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返由 `TC-FILE-002` 等验证通过）。**S4（第 180 轮补测更新）**：内置 6 主题已补齐；Typora 官方 6 个 CSS 经颜色子集导入实测 6/6 成功且正文对比度 ≥4.5（出具兼容性报告见 §11），几何排版与 `night.css` 的 `@import` 子文件不导入属明确兼容限制；Typora 默认快捷键按 `03` §3.8.1 补齐并经 `TC-CMD-001-TYPORA`、`TC-CMD-005-TYPORA` 实测零冲突可用（F11 差异已在 `03` §3.8.3 正式登记）。S4 按“颜色主题导入 + 默认快捷键默认可用”口径**局部达标/核心项通过**，未把几何排版完全复刻算作通过。**S5 实测通过**：`TC-FILE-008`（首脏帧立即快照、每 10s 刷新、`_exit(77)` 强杀后重启恢复、原盘文件未破坏）。因 S3 未达标，AC-M11-3 整体仍为未达成。 |
 
 ### TC-NFR-001..009 结论
 
@@ -36,12 +36,14 @@
 | 运行方式 | 命令/配置要点 | 用例 / 断言 / 失败 | 墙钟时长 | 日志路径 |
 |---|---|---|---|---|
 | MSVC Release 全量（**计时断言开启**，高性能电源） | `build-release/bin/yamd_tests.exe`，默认计时开启（`YAMD_TEST_TIMING` 未设） | **395 / 34,329 / 0 失败**（exit 0） | **68.71s** | `out/m11/release-full-tests.log` |
+| 第 180 轮 MSVC Release 全量（**计时断言开启**，高性能电源，新功能合入后） | `build-release/bin/yamd_tests.exe`，默认计时开启（`YAMD_TEST_TIMING` 未设），测后恢复“平衡”电源 | **403 / 35,136 / 0 失败**（exit 0） | **78.93s** | `out/r180/release-timed-full.log` |
 | MSVC Debug 全量（功能回归，计时关闭） | `build/bin/yamd_tests.exe`，PE 栈保留设为 8MB，`YAMD_TEST_TIMING=0` | **395 / 34,301 / 0 失败**（exit 0） | 123.97s | `out/m11/debug-full-tests.log` |
 | Clang-cl ASan+UBSan 全量（计时关闭） | `build-san2/bin/yamd_tests.exe`（MSVC `link.exe`、`MultiThreadedDLL`、PE 栈保留 64MB），`YAMD_TEST_TIMING=0`，`ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=0`，`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` | **395 / 34,301 / 0 失败**（exit 0） | **155.33s**，0 条 ASan/UBSan 报告行 | `out/m11/asan-ubsan-full-tests-3.log` |
 | LLVM 源码覆盖率全量（`lld-link`，计时关闭） | `out/cov3/bin/yamd_tests.exe`（clang-cl `-fprofile-instr-generate -fcoverage-mapping` + `lld-link` 链 `clang_rt.profile`），`YAMD_TEST_TIMING=0` | **395 / 34,301 / 0 失败**（exit 0） | 124.92s | `out/m11/cov3-tests.log`；LCOV `out/m11/coverage3/all.lcov` |
 
 - MSVC 告警门禁（`NFR-MAINT-006` 本机证据）：Release 重新构建 `yamd` 与 15 个测试/基准/工具目标，脚本启用 `/W4 /WX /utf-8`，全部 exit 0，`warning`/`error` 行扫描 **0 条**（`out/m11/rel-build-*.log`）。Debug 全量重编 `BUILD=0`。
 - 用例数变化：基线 392 例基础上本轮新增 3 个测试，合计 **395 例**：`TC-IO-025-MWLIST`（导出修复）、`TC-VIEW-010`（视图纹理 UAF 修复）、`TC-TBL-001-PIPEPOS`（管道表回车光标修复）。
+- **第 180 轮用例与构建变化（在 395 例之上再增 8 例至 403 例）**：新增 `TC-THEME-001`（6 内置主题）、`TC-THEME-002`（Typora CSS 颜色子集）、`TC-THEME-003`（官方 6 CSS 文件层叠实测，外部目录可选启用）、`TC-CMD-001-TYPORA`（Typora 快捷键端到端）、`TC-CMD-005-TYPORA`（默认键位全表核对零冲突）、`TC-IO-026-IMG`（DOCX 图片内嵌）、`TC-IO-027-IMG`（ODT 图片打包）、`TC-IO-028-IMG`（EPUB 图片内嵌）。第 180 轮 MSVC Release 全部目标（`yamd` 与测试/基准/导出工具）重新构建 **`/W4 /WX` 0 告警**（`out/r180/all-targets-build.log`），功能全量（`YAMD_TEST_TIMING=0`）**403 例 / 35,108 检查 / 0 失败**（`out/r180/full-after-img.log`），计时开启全量 **403 例 / 35,136 检查 / 0 失败、78.93s**（`out/r180/release-timed-full.log`）。上表中第 179 轮的 Debug、ASan+UBSan 与覆盖率 395 例行是**第 179 轮二进制结果，第 180 轮新增代码未重跑这三项构建配置**（如实区分，不冒充已在新代码上重测）；预算阈值与计时断言未做任何改动，`NFR-MAINT-004` 仍如实记未达标。
 - **工具链经验（供后续复现）**：LLVM profile 覆盖率在 Windows 上用 MSVC `link.exe` 链接 `clang_rt.profile` 会导致所有进程退出刷写时 `0xC0000005` 崩溃、profraw 版本不一致；改用 **`lld-link`** 后链接与 profraw 合并完全正常。clang-cl ASan+UBSan 构建必须用短横线 `-fsanitize=address,undefined`、静态单进程运行库 `MultiThreadedDLL`、`CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY`，并把 `clang_rt.asan_dynamic_runtime_thunk` / `clang_rt.asan_dynamic` / `clang_rt.ubsan_standalone` / `clang_rt.builtins` 四个库一起传给链接器。
 
 ### 覆盖率（NFR-MAINT-001 / NFR-MAINT-002，实测）
@@ -239,20 +241,42 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 ## 10. AC-M11-2 与 S1 追溯核对明细
 
 - 运行工具：`tools/verify/m11_traceability.py`（解析 `docs/02-feature-matrix.md` 正确处理转义 `\|` 后：159 个 `FR-` 数据行；P0 `●`=95、P0 `◐`=16，**P0 合计 111** 精确对上 `02` 的 1.0 门槛计数；`●`+`◐` 全优先级共 145 行）。
-- 显式引用现状：`tests/` 中 380 个正则直接匹配到的单条注册用例 ID（全量运行总数为 395 个注册实例，含部分跨行/变体注册），仅 **4 个测试函数体**内部显式含 `FR-` 字符串；111 个 P0 项中，**36 项**的 FR 编号在 `tests/` 全文本（含注释）中出现，**75 项**完全未出现（完整 75 项清单见 `out/m11/traceability.json` 的 `p0_fr_not_mentioned_in_tests`）。
+- 显式引用现状（第 180 轮重跑 `m11_traceability.py --run-log out/r180/release-timed-full.log --out out/r180/traceability.json`）：`tests/` 中 **389** 个正则直接匹配到的单条注册用例 ID（全量运行总数为 **403** 个注册实例，含部分跨行/变体注册），共 **7 个测试用例**内部或注册行显式含 `FR-` 编号（关联 8 个不同 FR）；111 个 P0 项中，**26 项**的 FR 编号在 `tests/` 全文本（含注释）中出现，**85 项**完全未出现（完整 85 项清单见 `out/r180/traceability.json` 的 `p0_fr_not_mentioned_in_tests`）。第 179 轮报告正文误写为“36 项提及 / 75 项未提、380 例 / 395 例”，核对磁盘 `out/m11/traceability.json` 原值实为 `25/86`、`unique_tc_cases=380`（原注册实例数确为 395）；此处按脚本实际 JSON 字段更正，并说明更正来源。
 - 关键词自动匹配不能作为“有通过的验收用例”证明：测试用中文描述与 FR 描述用词差异大，关键词打分容易错配，因此报告只把“显式引用缺失”和“客观实现缺口”作为硬证据，不硬凑 111/111 映射。
-- 抽查到的硬缺口（足以独立判定 AC-M11-2 未达成）：
-  - `FR-UI-001`（P0 `●`，内置 6 个官方主题）：`src/core/theme.h` 只有 `YAMD_THEME_LIGHT` / `YAMD_THEME_DARK` 两套颜色表，`service/theme.c` 默认名只有 `"github"` / `"night"`；`Newsprint`/`Pixyll`/`Whitey`/`Gothic` 在 `src/` 与 `tests/` 均为 0 命中。`service/theme.c` 的 CSS 解析器只提取代码块配色（头注释：“Only the colour declarations that name a code surface are understood ... no full CSS engine here”），无主题字体/页边距/正文排版导入能力。
-- 结论：AC-M11-2 **未达成**。建议后续若要闭合 S1/AC-M11-2，应在测试注册或专门追溯表中显式维护 `FR ↔ TC` 映射（每条 FR 至少一个明确验收用例 ID，并排除仅有关键词相似但语义不对应的项），同时补齐 `FR-UI-001` 主题实现或调整对标矩阵等级。
+- 第 179 轮点名的客观实现缺口及本轮处理：
+  - `FR-UI-001`（P0 `●`，内置 6 个官方主题）：**第 180 轮已补齐**。新增 `yamd_theme_init_named()` 提供 `github`（复用 `k_light` 保持零漂移）、`newsprint`、`night`（复用 `k_dark` 保持 `TC-CODE-014` 默认暗色注释色不漂移）、`pixyll`、`whitey`、`gothic` 六套不透明 24 令牌调色板，全部正文/背景对比度 ≥4.5；`doc_view` 按偏好主题名加载内置色板后再级联用户 CSS，外观偏好页提供亮色/暗色内置主题下拉框（放在面板末尾避免挤出原控件滚动区，不覆盖自定义 CSS 名）。`TC-THEME-001` 验证 6 套色板互异、对比度、端到端应用与用户 CSS 覆盖，`TC-THEME-002/003` 验证 Typora CSS 颜色子集导入。
+  - `FR-CMD-001`（P0 `●`，Typora 默认快捷键）：**第 180 轮已补齐默认键位绑定与执行**。详见 §11 S4。
+  - 仍存在的 AC-M11-2 硬缺口：85 个 P0 项在 `tests/` 全文本零显式 `FR-` 引用；仓库无 FR↔TC 逐项验收追溯表（关键词候选匹配的 10 个 P0 项未经验收语义确认，不计为显式验收）；部分功能项本身没有 S1 级验收定义。因此即便补完 6 主题和快捷键，AC-M11-2 仍客观未达成。
+- 结论：AC-M11-2 **未达成**（主题与快捷键客观实现缺口已消除，剩余硬缺口是 85/111 个 P0 项零显式 FR 追溯及缺逐项 FR↔TC 验收映射表）。
 
 ## 11. AC-M11-3（S3、S4、S5）逐项核对明细
 
 - **S3（≥50 真实用户对照文档，排版正确且保存逐字节一致）**：**未达标**。
   - 已有证据：字节级无修改往返由 `TC-FILE-002`（UTF-8 无 BOM / 有 BOM / UTF-16 等三种编码 × CRLF/LF/CR 换行）与 `TC-FILE-026` 等实测通过；解析/渲染正确性由 CommonMark/GFM/Typora 扩展规范 JSON 套件与全量测试支撑。
   - 缺口：仓库 `tests/data` 没有 ≥50 个经许可确认、覆盖公式/图表/表格/代码/中文的真实用户 Markdown 语料，也没有对照 Typora 逐篇人工评审记录。未拿合成测试文件冒充真实用户文档。
-- **S4（Typora 6 个官方主题可导入使用，Typora 默认快捷键默认可用）**：**未达标（部分覆盖）**。
-  - 主题：见上节——只内置 2 套配色，主题 CSS 导入只读代码配色子集。6 个官方主题 `.css` 若放入主题文件夹，其正文/标题/字体/背景色规则不会被应用。6 个主题完整导入兼容性报告无法出具（如实记未达标）。
-  - 快捷键：`src/service/keymap.c` 的 `k_defaults` 默认表共约 55 条映射（`Ctrl+S`、`Ctrl+N`、`Ctrl+Shift+N`、`Ctrl+O`、`Ctrl+Shift+S`、`Ctrl+P`、`Ctrl+Shift+T`、`Ctrl+B/I`、`Ctrl+Shift+\``、`Ctrl+K`、`Ctrl+0..6`、`Ctrl+/`、`F8`、`F9` 等）。对照 `03` §3.8.1 表，未在默认表中找到的典型 Typora 默认键位包括：`Ctrl+U`（下划线）、`Ctrl+D`（选词）、`Ctrl+J`（跳到选中处）、`Ctrl+[`/`Ctrl+]`（列表缩进/减少缩进的方括号绑定，仅 Tab/Shift+Tab 绑定在默认表可见）、`Ctrl+Shift+[`/`Ctrl+Shift+]`（无序/有序列表的快捷键绑定）、`Ctrl+\`（清除格式）、`Ctrl+Shift+M`（数学块）、`Ctrl+Shift+Q`（引用）、`Ctrl+Shift+0`/`Ctrl+Shift+=`/`Ctrl+Shift+-`（缩放默认项）、`F11`（全屏）、`Ctrl+W`（关闭窗口）、`Ctrl+Tab`（切换标签）、`Ctrl+Shift+C`（复制为 Markdown）、`Ctrl+Shift+V`（粘贴纯文本）。上述部分快捷键在 `src/shell` 菜单加速键字符串中也未检索到对应绑定；若个别功能通过菜单项以外的特殊分支处理，仍需逐个真实窗口按键验证。
+- **S4（Typora 6 个官方主题可导入使用，Typora 默认快捷键默认可用）**：**局部达标（颜色主题导入与默认快捷键核心项通过；几何排版复刻和 `night` 的 `@import` 子文件属已登记兼容差异）**。
+  - 主题：① 内置 6 主题 `github`/`newsprint`/`night`/`pixyll`/`whitey`/`gothic` 已补齐并可在 Preferences → Appearance 选择、切换亮暗时加载、叠加用户 CSS。② 官方 6 个主题 CSS 的颜色声明均可经 `yamd_theme_apply_file` / `yamd_theme_load_cascade` 导入（正文/背景、标题、链接、引用条、代码、表格边框、分割线、选区等颜色令牌）；`service/theme.h` 头注释已更正为真实的文档颜色令牌映射范围。按设计不导入字号/字体/行高/边距等几何排版规则，`@import` 与 `@media` 块跳过。下方给出 S4 交付物“主题导入的兼容性报告”。
+  - 快捷键：对照 `docs/03-interaction-layout.md` §3.8.1 表补齐默认键位（`k_defaults` 在原有基础上按非 Apple/Apple 分支新增 18 个主键绑定，`k_aliases` 新增 Copy/Paste 别名，每命令最多 1 主键 + 1 别名，用户改绑后别名自动失效）。新增命令枚举追加在尾部不动旧编号（`UNDERLINE`、`QUOTE`、`MATH_BLOCK`、有序/无序列表、缩进/反缩进、标题升/降级、`CLEAR_FORMAT`、选行/选词/删词/选样式范围、跳到选区、缩放重置/放大/缩小），`yamd_cmd_modifies` 区分修改类与非修改类（只读保护正确），中文翻译已同步 `i18n_zh.inc`。
+    - 实测：`TC-CMD-001-TYPORA`（真实窗口加速键选择 + `yamd_app_command` 执行，108 项断言覆盖下划线、引用、数学块、有序/无序列表与第二项缩进/反缩进、标题升降级、清除格式、选词/删词/选样式范围/跳到选区/缩放及只读文档保护）通过；`TC-CMD-005-TYPORA`（68 组 `03` §3.8.1 键位核对、默认绑定 `conflict_count == 0`、原生路径与窗口别名检查）通过。
+    - 差异如实登记（`docs/03` §3.8.3 按 `FR-CMD-001`“差异见 03 的 3.8 节”条款记录）：
+      - `F11` 全屏：CUI 1.5.0 无无边框全屏 API，保持不绑定，作为正式差异登记（非漏绑）。
+      - 原生路径处理：`Ctrl+W`（关标签）、`Ctrl+Tab`/`Ctrl+Shift+Tab`（切标签）由 CUI 标签栏原生处理；Enter/Shift+Enter/Tab/Shift+Tab 由编辑视图原生处理（无修饰普通键不走加速键）；`Ctrl+Home`/`Ctrl+End` 在 `app.c` 原生处理；列表第二项 `Ctrl+]`/`Ctrl+[`（及 Tab）缩进遵循首项无父项不缩进的既有契约。
+      - `Ctrl+Shift+C` / `Ctrl+Shift+V`：登记为 `YAMD_CMD_COPY`/`YAMD_CMD_PASTE` 别名（与既有复制为 Markdown/粘贴纯文本的菜单分工以当前实现为准，已在 `03` §3.8.3 写明；`Ctrl+\` 绑定 `YAMD_CMD_CLEAR_FORMAT`，`TC-CMD-004` 自定义冲突测试键相应调整为 `Ctrl+Alt+\`）。
+
+**Typora 官方 6 主题 CSS 导入兼容性报告（第 180 轮实测，S4 交付物）**
+
+实测方法：下载 Typora 官方 `typora/typora-default-themes` 仓库 `themes/` 下 6 个原始 CSS（因仓库根无开源 LICENSE 文件，样本仅置于被 `.gitignore` 忽略的 `out/typora-themes/` 做实测，不整文件拷入 `tests/`）。测试 `TC-THEME-003` 设置 `YAMD_TYPORA_THEMES_DIR` 后调用正式接口 `yamd_theme_load_cascade(&t, dir, name)`（与 `yamd_theme_apply_file` 声明计数逐项相等断言 `n == nf`）从各内置色板基线叠加导入，实测 6/6 返回声明数 ≥5、所有令牌 alpha=255、正文/背景对比度全部 ≥4.5（`out/r180/official-css-measure.log`，3 例 / 242 检查 / 0 失败）。官方 CSS 仓库未附带 LICENSE 文件，报告只引用颜色和统计数值，不整文件分发其源码。
+
+| 官方 CSS | 文件大小 (B) | `@import` / `@media` / `var()` / `!important` 出现次数 | 应用的颜色声明数 `decls` | 实测正文对比度 | 实测关键令牌色值（BG / TEXT / LINK / CODE_BG / QBAR） | 导入后视觉一致性说明 |
+|---|---:|---|---:|---:|---|---|
+| `github.css` | 31,917 | 0 / 0 / 0 / 0 | 9 | 12.63:1 | BG `#ffffff` / TEXT `#333333` / LINK `#4183c4` / CODE_BG `#f8f8f8` / QBAR `#555555` | 正文白底深灰字、代码底与链接蓝均生效（标题色 `HEAD #777777`）；字号/行距/最大栏宽/边框下划线等几何与非颜色属性不导入 |
+| `newsprint.css` | 24,916 | 0 / 0 / 7 / 0 | 7 | 17.02:1 | BG `#f3f2ee` / TEXT `#1f0909` / LINK `#065588` / CODE_BG `#dadada` / QBAR `#bababa` | 米色纸面背景、酒红正文、深蓝链接、灰色代码底均与官方一致；衬线字体与字号排版属几何属性未导入 |
+| `night.css` | 26,749 | **3** / 0 / 0 / 3 | 17 | 6.09:1 | BG `#363b40` / TEXT `#b8bfc6` / LINK `#ffffff` / CODE_BG `#333333` / SEL `#4a89dc` | 背景/文字/选区蓝色等生效；**3 个 `@import` 子文件被跳过**（`mermaid.dark.css`、`codeblock.dark.css`、`sourcemode.dark.css`），因此代码语法高亮细色（关键字/字符串/注释）未随 `night.css` 自动带入，停留在基底色板 |
+| `pixyll.css` | 13,725 | 0 / **2** / 0 / 0 | 5 | 12.63:1 | BG `#ffffff` / TEXT `#333333` / LINK `#463f5c` | 白底与紫灰链接色生效；部分颜色规则位于 `@media` 内（2 处 `@media` 块整体跳过）或复杂选择器中故命中声明最少（5 条），正文粗体字号与页面留白不复刻 |
+| `whitey.css` | 18,998 | 0 / 0 / 0 / **10** | 7 | 12.53:1 | BG `#fefefe` / TEXT `#333333` | `!important` 声明已支持；白底、正文字色、标题/引用颜色生效；字体/字号/间距不导入 |
+| `gothic.css` | 19,957 | 0 / 0 / 0 / 0 | 6 | 4.90:1 | BG `#fcfcfc` / TEXT `#6f6f6f` / HEAD `#111111` / LINK `#990000` / QBAR `#999999` | 浅灰白底、灰正文、暗红链接、黑色标题与灰引用条均匹配官方签名色；正文对比度 4.90 刚好高于 4.5 门槛；几何排版不导入 |
+
+- 导入器实际能力边界（以源码与测试为准）：支持 `!important`、`var()`（CSS 变量解析在支持范围内）、`rgba()` 透明度、`background`/`background-color`、`color`、`border-*-color` 等颜色属性；选择器覆盖 `body`/`#write`/`markdown-body`、`h1`–`h6`、`a`、`blockquote`、`code`/`tt`、`.md-fences` 代码块背景、`.cm-*` 语法类、`th`/`td`/`table`、`hr`、`::selection`。**不支持**：字号/字体/行高/页边距/最大宽度/圆角等几何与字体属性（`theme.h` 契约只存颜色令牌），`@import` 外部/子文件展开（`night` 代码语法色需用户把 `night/codeblock.dark.css` 内容拼接进自定义 CSS 才能一并导入），`@media` 条件块展开。`yamd_theme_apply_css` 会保留带 alpha 的颜色（如 `rgba(...,0.5)`，受 `suite_code` 既有用例锁定）。
   - 现有测试 `TC-CMD-005` 通过，但它只断言 `bound >= 36`、Typora 分类数量阈值和约 10 组具体键位，不能证明“Typora 默认快捷键 100% 默认可用”。因此 S4 快捷键部分记**部分实测、未完全达标**。
 - **S5（任意崩溃/强退后未保存内容丢失 ≤10 秒输入）**：**实测通过（已有测试证据）**。
   - 依据：`TC-FILE-008`（`tests/suite_file.c:1265`）明确断言首脏帧立即产生恢复快照、10 秒周期刷新快照（未达刷新间隔不重复重写）、未达间隔内容保存最近快照；子进程执行 `_exit(77)` 模拟强制退出且原盘文件内容未被修改，重启后恢复文档存在且恢复快照可正确加载；`TC-FILE-024` 验证后台快照不阻塞 UI（≤2ms）。本轮 Release 计时开启与 ASan+UBSan 全量及 `m11_fault_run.py` 三次独立运行中该用例均通过。
@@ -365,7 +389,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | MAINT-001 | 核心 6 类行覆盖≥90%、分支覆盖≥80% | 六组并集行 **88.40%** / 分支 **67.63%**（分组明细见 §2，全目录口径亦未过） | **未达标** |
 | MAINT-002 | 界面层行覆盖 ≥70% | `src/shell` 行覆盖率 **87.04%**（12,684/14,572） | 通过 |
 | MAINT-003 | 核心模块变异分数 ≥70% | 抽样 9 个变异 9/9 捕获（抽样内 100%），未跑全量变异套件 | 部分实测 |
-| MAINT-004 | 单元测试与规范测试全量运行时间 ≤30s | Release 计时全量墙钟 **68.71s**（395 例）；Debug 功能全量 123.97s | **未达标** |
+| MAINT-004 | 单元测试与规范测试全量运行时间 ≤30s | 第 180 轮 Release 计时全量墙钟 **78.93s**（403 例，`out/r180/release-timed-full.log`）；第 179 轮为 68.71s（395 例）、Debug 功能全量 123.97s | **未达标** |
 | MAINT-005 | 一次完整提交的三平台 CI 总时间 ≤15 分钟 | 未跑三平台 CI（本地单平台测量） | 未测 |
 | MAINT-006 | 三平台编译器严格警告选项下警告数为 0 | 本机 MSVC Release `/W4 /WX` 与 Debug 构建 0 告警；clang-cl ASan/覆盖率构建关闭了 `YAMD_WERROR` 未计入；其他平台编译器未测 | 部分实测 |
 | MAINT-007 | 静态分析高严重度问题数为 0 | 本轮未运行静态分析器（如 clang-tidy / MSVC `/analyze`） | 未测 |

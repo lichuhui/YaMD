@@ -114,6 +114,26 @@ typedef enum yamd_command {
     YAMD_CMD_TABLE_DELETE_COL,
     YAMD_CMD_TABLE_MOVE_ROW_UP,
     YAMD_CMD_TABLE_MOVE_ROW_DOWN,
+    /* Typora default accelerators whose actions were not yet commands
+     * (docs/03 §3.8.1, FR-CMD-001). Appended so existing command ids stay put. */
+    YAMD_CMD_UNDERLINE,
+    YAMD_CMD_QUOTE,
+    YAMD_CMD_MATH_BLOCK,
+    YAMD_CMD_ORDERED_LIST,
+    YAMD_CMD_UNORDERED_LIST,
+    YAMD_CMD_INDENT,
+    YAMD_CMD_OUTDENT,
+    YAMD_CMD_HEADING_PROMOTE,
+    YAMD_CMD_HEADING_DEMOTE,
+    YAMD_CMD_CLEAR_FORMAT,
+    YAMD_CMD_SELECT_LINE,
+    YAMD_CMD_SELECT_WORD,
+    YAMD_CMD_DELETE_WORD,
+    YAMD_CMD_SELECT_STYLE_RANGE,
+    YAMD_CMD_JUMP_TO_SELECTION,
+    YAMD_CMD_ZOOM_RESET,
+    YAMD_CMD_ZOOM_IN,
+    YAMD_CMD_ZOOM_OUT,
     /* Sentinel: one past the last command, for tables indexed by command id. */
     YAMD_CMD_COUNT
 } yamd_command;

@@ -86,6 +86,13 @@ typedef struct yamd_theme {
  * resolver be the only source of transparency. */
 void yamd_theme_init(yamd_theme *theme, yamd_theme_kind kind);
 
+/* Fills the built-in named theme ("github", "newsprint", "night", "pixyll",
+ * "whitey" or "gothic"; case-insensitive). "github" and "night" use the default
+ * light/dark tables; `theme->kind` is set to DARK for "night" and LIGHT for the
+ * other five. Returns 1 on match, 0 for an unknown name (leaving `theme`
+ * untouched when non-NULL). */
+int yamd_theme_init_named(yamd_theme *theme, const char *name);
+
 const char *yamd_theme_token_name(yamd_theme_token token);
 
 /* The colour of one token. A NULL theme or an out-of-range token returns

@@ -1,19 +1,20 @@
 /* Theme files and their code-colour cascade (FR-CODE-008, docs/04 §4.10.3/
  * §4.10.4). A theme is still the pure colour table of core/theme.h; this
  * module reads the CSS subset the user drops into the configuration
- * directory's `themes/` folder and overrides the code colours on a copy of
+ * directory's `themes/` folder and overrides colour tokens on a copy of
  * that table:
  *
  *   - `<theme>.css`         the theme's own file
  *   - `base.user.css`       applies to every theme
  *   - `<theme>.user.css`    applies to this theme only
  *
- * Only the colour declarations that name a code surface are understood:
- * `.md-fences` / `.CodeMirror` / `.code-block` for the block background and
- * ink, and the CodeMirror token classes (`.cm-keyword`, `.cm-comment`,
- * `.cm-string`, `.cm-number`, `.cm-atom`, `.cm-type`, plus `.code-*`
- * spellings) for the syntax classes. Other rules and declarations are skipped
- * without error - there is no full CSS engine here (M10 adds one).
+ * Colour declarations on document selectors (`body`/`#write`, headings
+ * `h1`-`h6`, `a`, `blockquote`, `code`, `.md-fences`, `.CodeMirror`, `th`/`td`,
+ * `table`, `hr`, `::selection`) map to the matching document/code tokens, and
+ * CodeMirror token classes (`.cm-keyword`, `.cm-comment`, `.cm-string`,
+ * `.cm-number`, `.cm-atom`, `.cm-type`, plus `.code-*` spellings) map to the
+ * syntax classes. Geometry/font-size/margin selectors' non-colour declarations,
+ * `@import` and `@media` at-rules and other rules are skipped without error.
  *
  * Supported syntax: comments, rules, selector lists, `:root` custom properties
  * with `var()`, and colour values in hex, rgb()/rgba(), hsl()/hsla() and CSS
@@ -34,7 +35,7 @@ extern "C" {
  * "github" for light, "night" for dark (FR-UI-001). */
 const char *yamd_theme_default_name(yamd_theme_kind kind);
 
-/* Applies the code-colour declarations of one CSS-subset text to `theme`.
+/* Applies the supported colour declarations of one CSS-subset text to `theme`.
  * Returns the number of declarations applied (>= 0). */
 int yamd_theme_apply_css(yamd_theme *theme, const char *css, size_t len);
 

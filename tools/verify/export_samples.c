@@ -253,7 +253,7 @@ int main(int argc, char **argv) {
         unsigned char *bytes = NULL;
         size_t n = 0;
         err[0] = '\0';
-        if (yamd_export_docx(text, len, 0, &bytes, &n, err, sizeof err) &&
+        if (yamd_export_docx_in_dir(text, len, 0, base_dir, &bytes, &n, err, sizeof err) &&
             write_out(out_dir, "sample.docx", bytes, n, err, sizeof err))
             SAMPLE_CHECK(1, "sample.docx", n);
         else
@@ -264,7 +264,7 @@ int main(int argc, char **argv) {
         unsigned char *bytes = NULL;
         size_t n = 0;
         err[0] = '\0';
-        if (yamd_export_odt(text, len, 0, &bytes, &n, err, sizeof err) &&
+        if (yamd_export_odt_in_dir(text, len, 0, base_dir, &bytes, &n, err, sizeof err) &&
             write_out(out_dir, "sample.odt", bytes, n, err, sizeof err))
             SAMPLE_CHECK(1, "sample.odt", n);
         else
@@ -286,7 +286,7 @@ int main(int argc, char **argv) {
         unsigned char *bytes = NULL;
         size_t n = 0;
         err[0] = '\0';
-        if (yamd_export_epub(text, len, 0, &bytes, &n, err, sizeof err) &&
+        if (yamd_export_epub_in_dir(text, len, 0, base_dir, &bytes, &n, err, sizeof err) &&
             write_out(out_dir, "sample.epub", bytes, n, err, sizeof err))
             SAMPLE_CHECK(1, "sample.epub", n);
         else

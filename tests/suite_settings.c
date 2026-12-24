@@ -1527,7 +1527,7 @@ static void case_keymap_conflicts(void) {
     hk.key = YAMD_HOTKEY_KEY_NONE;
     hk.mods = 0;
     yamd_keymap_set(&km, YAMD_CMD_UNDO, hk);
-    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+\\", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Alt+\\", &hk), 1);
     yamd_keymap_set(&km, YAMD_CMD_LINK, hk);
     YAMD_CHECK_INT(yamd_keymap_parse_combo("Ctrl+Alt+D", &hk), 1);
     yamd_keymap_set(&km, YAMD_CMD_TOGGLE_DARK, hk);
@@ -1543,7 +1543,7 @@ static void case_keymap_conflicts(void) {
             saved[got] = '\0';
             YAMD_CHECK(strstr(saved, "\"save\": \"Ctrl+Alt+S\"") != NULL);
             YAMD_CHECK(strstr(saved, "\"undo\": \"\"") != NULL);
-            YAMD_CHECK(strstr(saved, "\"link\": \"Ctrl+\\\\\"") != NULL);
+            YAMD_CHECK(strstr(saved, "\"link\": \"Ctrl+Alt+\\\\\"") != NULL);
             YAMD_CHECK(strstr(saved, "\"toggle-dark\": \"Ctrl+Alt+D\"") != NULL);
             YAMD_CHECK(strstr(saved, "\"bold\"") == NULL);
             YAMD_CHECK(strstr(saved, "bindings") != NULL);
@@ -1556,7 +1556,8 @@ static void case_keymap_conflicts(void) {
     YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_S);
     YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_UNDO).key, YAMD_HOTKEY_KEY_NONE);
     YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_LINK).key, YAMD_HOTKEY_KEY_BACKSLASH);
-    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_LINK).mods, YAMD_HOTKEY_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_LINK).mods,
+                   YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
     YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_BOLD).key, YAMD_HOTKEY_KEY_B);
     YAMD_CHECK_INT(yamd_keymap_binding(&fresh, YAMD_CMD_TOGGLE_DARK).key, YAMD_HOTKEY_KEY_D);
     YAMD_CHECK_INT(yamd_keymap_conflict_count(&fresh), 0);
@@ -1675,6 +1676,86 @@ static void case_keymap_defaults(void) {
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F9, CUI_MOD_SHIFT), YAMD_CMD_TYPEWRITER_STRICT);
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
+}
+
+static void case_keymap_typora_coverage(void) {
+    static const struct { const char *combo; int cmd; } k_expect[] = {
+        { "Ctrl+N", YAMD_CMD_NEW }, { "Ctrl+Shift+N", YAMD_CMD_NEW_WINDOW },
+        { "Ctrl+O", YAMD_CMD_OPEN }, { "Ctrl+P", YAMD_CMD_QUICK_OPEN },
+        { "Ctrl+Shift+T", YAMD_CMD_REOPEN_CLOSED }, { "Ctrl+S", YAMD_CMD_SAVE },
+        { "Ctrl+Shift+S", YAMD_CMD_SAVE_AS }, { "Ctrl+,", YAMD_CMD_PREFERENCES },
+        { "Ctrl+Shift+C", YAMD_CMD_COPY }, { "Ctrl+Shift+V", YAMD_CMD_PASTE },
+        { "Ctrl+L", YAMD_CMD_SELECT_LINE },
+        { "Ctrl+Shift+Backspace", YAMD_CMD_TABLE_DELETE_ROW },
+        { "Ctrl+E", YAMD_CMD_SELECT_STYLE_RANGE }, { "Ctrl+D", YAMD_CMD_SELECT_WORD },
+        { "Ctrl+Shift+D", YAMD_CMD_DELETE_WORD }, { "Ctrl+J", YAMD_CMD_JUMP_TO_SELECTION },
+        { "Ctrl+F", YAMD_CMD_FIND }, { "Ctrl+H", YAMD_CMD_REPLACE },
+        { "F3", YAMD_CMD_FIND_NEXT }, { "Shift+F3", YAMD_CMD_FIND_PREV },
+        { "Ctrl+1", YAMD_CMD_HEADING_1 }, { "Ctrl+2", YAMD_CMD_HEADING_2 },
+        { "Ctrl+3", YAMD_CMD_HEADING_3 }, { "Ctrl+4", YAMD_CMD_HEADING_4 },
+        { "Ctrl+5", YAMD_CMD_HEADING_5 }, { "Ctrl+6", YAMD_CMD_HEADING_6 },
+        { "Ctrl+0", YAMD_CMD_PARAGRAPH },
+        { "Ctrl+=", YAMD_CMD_HEADING_PROMOTE }, { "Ctrl+-", YAMD_CMD_HEADING_DEMOTE },
+        { "Ctrl+T", YAMD_CMD_TABLE }, { "Ctrl+Shift+K", YAMD_CMD_CODE_BLOCK },
+        { "Ctrl+Shift+M", YAMD_CMD_MATH_BLOCK }, { "Ctrl+Shift+Q", YAMD_CMD_QUOTE },
+        { "Ctrl+Shift+[", YAMD_CMD_ORDERED_LIST }, { "Ctrl+Shift+]", YAMD_CMD_UNORDERED_LIST },
+        { "Ctrl+[", YAMD_CMD_INDENT }, { "Ctrl+]", YAMD_CMD_OUTDENT },
+        { "Ctrl+B", YAMD_CMD_BOLD }, { "Ctrl+I", YAMD_CMD_ITALIC },
+        { "Ctrl+U", YAMD_CMD_UNDERLINE }, { "Ctrl+Shift+`", YAMD_CMD_CODE },
+        { "Alt+Shift+5", YAMD_CMD_STRIKE }, { "Ctrl+K", YAMD_CMD_LINK },
+        { "Ctrl+Shift+I", YAMD_CMD_IMAGE }, { "Ctrl+\\", YAMD_CMD_CLEAR_FORMAT },
+        { "Ctrl+Shift+L", YAMD_CMD_SIDEBAR_TOGGLE },
+        { "Ctrl+Shift+1", YAMD_CMD_SIDEBAR_OUTLINE }, { "Ctrl+Shift+2", YAMD_CMD_SIDEBAR_FILES },
+        { "Ctrl+Shift+3", YAMD_CMD_SIDEBAR_TREE }, { "Ctrl+Shift+F", YAMD_CMD_SIDEBAR_SEARCH },
+        { "Ctrl+/", YAMD_CMD_SOURCE_MODE }, { "F8", YAMD_CMD_FOCUS_MODE },
+        { "F9", YAMD_CMD_TYPEWRITER_MODE },
+        { "Ctrl+Shift+0", YAMD_CMD_ZOOM_RESET },
+        { "Ctrl+Shift+=", YAMD_CMD_ZOOM_IN }, { "Ctrl+Shift+-", YAMD_CMD_ZOOM_OUT }
+    };
+    static const char *const k_native[] = {
+        "Ctrl+W", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+Home", "Ctrl+End", "F11"
+    };
+    yamd_keymap km;
+    yamd_hotkey hk;
+    size_t i;
+    yamd_app app;
+    yamd_ui *ui;
+    char tmp[512];
+
+    yamd_keymap_init(&km);
+    YAMD_CHECK_INT(yamd_keymap_conflict_count(&km), 0);
+    for (i = 0; i < sizeof k_expect / sizeof k_expect[0]; i++) {
+        int ok = yamd_keymap_parse_combo(k_expect[i].combo, &hk);
+        if (!ok) yamd_test_note("combo failed to parse: %s", k_expect[i].combo);
+        YAMD_CHECK_INT(ok, 1);
+        if (!ok) continue;
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, hk), k_expect[i].cmd);
+        YAMD_CHECK_INT(yamd_keymap_has_hotkey(&km, hk), 1);
+    }
+    /* Keys deliberately owned by the native tab strip / canvas or deferred by
+     * CUI 1.5.0 (F11 fullscreen, docs/03 §3.8.3) stay unbound in the keymap. */
+    for (i = 0; i < sizeof k_native / sizeof k_native[0]; i++) {
+        YAMD_CHECK_INT(yamd_keymap_parse_combo(k_native[i], &hk), 1);
+        YAMD_CHECK_INT(yamd_keymap_lookup(&km, hk), YAMD_CMD_NONE);
+    }
+
+    ui = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    tmp[0] = '\0';
+    if (yamd_test_temp_dir(tmp, sizeof tmp) == 0)
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    app.settings.auto_save_interval = 0;
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_C, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                   YAMD_CMD_COPY);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_V, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                   YAMD_CMD_PASTE);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    if (tmp[0]) yamd_test_temp_cleanup(tmp);
 }
 
 /* TC-CMD-003: rebinding through keybindings.jsonc and through the Preferences
@@ -3646,6 +3727,8 @@ static const yamd_test_case k_cases[] = {
       case_keymap_conflicts },
     { "TC-CMD-005", "默认快捷键：全部内置键位映射到对应命令并经真实窗口加速键路径逐个触发", 4,
       case_keymap_defaults },
+    { "TC-CMD-005-TYPORA", "Typora 默认键位全表核对（03 §3.8.1）：命令映射或原生路径逐项命中、默认键位零冲突、复制/粘贴纯文本别名可用（FR-CMD-001）", 4,
+      case_keymap_typora_coverage },
     { "TC-FIND-011", "自动配对：括号/引号与 Markdown 符号开关、闭合符跳过、选区包裹含 = $ ^、单步撤销与 Editor 偏好持久化即时生效", 4,
       case_auto_pair },
     { "TC-WYS-036", "智能标点：智能引号/破折号/省略号输入转换、选区包裹、成对引号与闭合跳过、转义、代码区忽略、偏好开关持久化与即时生效", 4,

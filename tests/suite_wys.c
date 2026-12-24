@@ -6188,6 +6188,8 @@ static void case_math_edit_state(void) {
     yamd_ui_destroy(ui);
 }
 
+static void case_typora_default_format_commands(void);
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -6235,7 +6237,227 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-017d", "菜单图标：菜单栏六个菜单的每个菜单项都在图标列画出 CUI 图标", 3, case_menu_icons },
     { "TC-WYS-039", "菜单溢出：长菜单面板覆盖全部菜单项；矮窗口下停在菜单栏下并在面板内滚动，滚轮与键盘可把末项滚入视野", 4, case_menu_overflow },
     { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency },
-    { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke }
+    { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke },
+    { "TC-CMD-001-TYPORA", "Typora 默认快捷键新增命令端到端：下划线/引用/数学块/列表/缩进/标题级别/清除格式/选择删除词/跳到选区/缩放与只读保护（FR-CMD-001）", 4,
+      case_typora_default_format_commands }
 };
+
+static void typo_set_doc(yamd_app *app, yamd_ui *ui, const char *src, size_t a, size_t b) {
+    YAMD_CHECK_INT(yamd_doc_set_text(&app->doc, src, strlen(src)), 1);
+    app->doc.anchor = a;
+    app->doc.caret = b;
+    frame_only(app, ui);
+}
+
+static yamd_shell_command typo_accel(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    yamd_shell_command cmd;
+    cui_input_key(yamd_ui_ctx(ui), key, true, mods);
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    /* The window message loop runs the command returned by yamd_app_frame. */
+    if (cmd != YAMD_CMD_NONE) yamd_app_command(app, cmd);
+    cui_input_key(yamd_ui_ctx(ui), key, false, mods);
+    frame_only(app, ui);
+    return cmd;
+}
+
+static void case_typora_default_format_commands(void) {
+    yamd_doc doc;
+    size_t a, b;
+    /* Core format functions on plain documents. */
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "hello world", 11), 1);
+    doc.anchor = 0; doc.caret = 5;
+    YAMD_CHECK_INT(yamd_format_toggle_inline(&doc, YAMD_FORMAT_UNDERLINE), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "<u>hello</u> world");
+    YAMD_CHECK_INT(yamd_format_toggle_inline(&doc, YAMD_FORMAT_UNDERLINE), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "hello world");
+    doc.caret = doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_format_toggle_inline(&doc, YAMD_FORMAT_UNDERLINE), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "<u></u>hello world");
+    YAMD_CHECK_INT(doc.caret, 3);
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "alpha\nbeta\n", 11), 1);
+    doc.anchor = 0; doc.caret = 9;
+    YAMD_CHECK_INT(yamd_format_quote(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "> alpha\n> beta\n");
+    doc.anchor = 0; doc.caret = strlen("> alpha\n> beta");
+    YAMD_CHECK_INT(yamd_format_quote(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "alpha\nbeta\n");
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "", 0), 1);
+    doc.caret = doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_format_math_block(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "$$\n\n$$");
+    YAMD_CHECK_INT((int)doc.caret, 3);
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "x+1", 3), 1);
+    doc.anchor = 0; doc.caret = 3;
+    YAMD_CHECK_INT(yamd_format_math_block(&doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "$$\nx+1\n$$");
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "one\ntwo\n", 8), 1);
+    doc.anchor = 0; doc.caret = 7;
+    YAMD_CHECK_INT(yamd_format_list(&doc, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "- one\n- two\n");
+    YAMD_CHECK_INT(yamd_format_list(&doc, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "1. one\n1. two\n");
+    doc.anchor = 0; doc.caret = strlen("1. one\n1. two");
+    YAMD_CHECK_INT(yamd_format_list(&doc, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "one\ntwo\n");
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "## Title", 8), 1);
+    doc.caret = doc.anchor = 4;
+    YAMD_CHECK_INT(yamd_format_heading_step(&doc, 1), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "# Title");
+    YAMD_CHECK_INT(yamd_format_heading_step(&doc, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "## Title");
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "###### T", 9), 1);
+    doc.caret = doc.anchor = 3;
+    YAMD_CHECK_INT(yamd_format_heading_step(&doc, 0), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), "T");
+
+    {
+        const char *src = "**bold** *it* `c` ~~s~~ <u>u</u> [l](http://x)";
+        YAMD_CHECK_INT(yamd_doc_set_text(&doc, src, strlen(src)), 1);
+        doc.anchor = 0; doc.caret = doc.len;
+        YAMD_CHECK_INT(yamd_format_clear_inline(&doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), "bold it c s u l");
+        YAMD_CHECK_INT(yamd_doc_undo(&doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&doc), src);
+    }
+
+    {
+        const char *src = "a **bold** b";
+        const char *hit = strstr(src, "bold");
+        YAMD_CHECK_INT(yamd_doc_set_text(&doc, src, strlen(src)), 1);
+        doc.caret = doc.anchor = (size_t)(hit - src) + 2;
+        YAMD_CHECK_INT(yamd_format_style_range(&doc, &a, &b), 1);
+        YAMD_CHECK_INT((int)(b - a), 4);
+        YAMD_CHECK_INT(strncmp(yamd_doc_text(&doc) + a, "bold", 4), 0);
+    }
+    yamd_doc_free(&doc);
+
+    /* End-to-end through real window accelerators and yamd_app_command. */
+    {
+        char tmp[512];
+        yamd_app app;
+        yamd_ui *ui;
+        double base, sz;
+        YAMD_CHECK_INT(yamd_test_temp_dir(tmp, sizeof tmp), 0);
+        ui = yamd_ui_create(900, 650, 1.0f);
+        YAMD_CHECK(ui != NULL);
+        if (!ui) return;
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+        YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+        app.settings.auto_save_interval = 0;
+        frame_only(&app, ui);
+
+        typo_set_doc(&app, ui, "hello", 0, 5);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_U, CUI_MOD_PRIMARY), YAMD_CMD_UNDERLINE);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "<u>hello</u>");
+
+        typo_set_doc(&app, ui, "line", 0, 4);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_Q, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                       YAMD_CMD_QUOTE);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "> line");
+
+        typo_set_doc(&app, ui, "x+1", 0, 3);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_M, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                       YAMD_CMD_MATH_BLOCK);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "$$\nx+1\n$$");
+
+        typo_set_doc(&app, ui, "one\n", 0, 3);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_LEFT_BRACKET,
+                                  CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ORDERED_LIST);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. one\n");
+
+        typo_set_doc(&app, ui, "one\n", 0, 3);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_RIGHT_BRACKET,
+                                  CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_UNORDERED_LIST);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n");
+
+        /* Second item nests under the first (a lone first item intentionally
+         * has nothing to nest under per edit_rules.c). */
+        typo_set_doc(&app, ui, "- one\n- two\n", 8, 8);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_LEFT_BRACKET, CUI_MOD_PRIMARY),
+                       YAMD_CMD_INDENT);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n  - two\n");
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_RIGHT_BRACKET, CUI_MOD_PRIMARY),
+                       YAMD_CMD_OUTDENT);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n- two\n");
+
+        typo_set_doc(&app, ui, "## H", 2, 2);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_EQUAL, CUI_MOD_PRIMARY),
+                       YAMD_CMD_HEADING_PROMOTE);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# H");
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_MINUS, CUI_MOD_PRIMARY),
+                       YAMD_CMD_HEADING_DEMOTE);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "## H");
+
+        typo_set_doc(&app, ui, "**b**", 0, 5);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_BACKSLASH, CUI_MOD_PRIMARY),
+                       YAMD_CMD_CLEAR_FORMAT);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "b");
+
+        typo_set_doc(&app, ui, "one\ntwo\n", 5, 5);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_L, CUI_MOD_PRIMARY),
+                       YAMD_CMD_SELECT_LINE);
+        YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+        YAMD_CHECK_INT((int)a, 4);
+        YAMD_CHECK_INT((int)b, 8);
+
+        typo_set_doc(&app, ui, "alpha beta", 2, 2);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_D, CUI_MOD_PRIMARY),
+                       YAMD_CMD_SELECT_WORD);
+        YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+        YAMD_CHECK_INT((int)a, 0);
+        YAMD_CHECK_INT((int)b, 5);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_D, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
+                       YAMD_CMD_DELETE_WORD);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), " beta");
+
+        typo_set_doc(&app, ui, "a **bold** b", 6, 6);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_E, CUI_MOD_PRIMARY),
+                       YAMD_CMD_SELECT_STYLE_RANGE);
+        YAMD_CHECK_INT(yamd_doc_selection(&app.doc, &a, &b), 1);
+        YAMD_CHECK_INT((int)(b - a), 4);
+        YAMD_CHECK_INT(strncmp(yamd_doc_text(&app.doc) + a, "bold", 4), 0);
+
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_J, CUI_MOD_PRIMARY),
+                       YAMD_CMD_JUMP_TO_SELECTION);
+
+        base = (double)app.settings.font_size;
+        yamd_doc_view_set_font_size(&app.shell.view, base);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_EQUAL,
+                                  CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ZOOM_IN);
+        sz = yamd_doc_view_font_size(&app.shell.view);
+        YAMD_CHECK(sz > base);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_MINUS,
+                                  CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ZOOM_OUT);
+        YAMD_CHECK(fabs(yamd_doc_view_font_size(&app.shell.view) - base) < 0.01);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_MINUS,
+                                  CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ZOOM_OUT);
+        YAMD_CHECK(yamd_doc_view_font_size(&app.shell.view) < base);
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_0,
+                                  CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ZOOM_RESET);
+        YAMD_CHECK(fabs(yamd_doc_view_font_size(&app.shell.view) - base) < 0.01);
+
+        /* Read-only blocks text mutations, never selection or zoom. */
+        typo_set_doc(&app, ui, "plain", 0, 5);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_READ_ONLY), 1);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDERLINE), 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "plain");
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_L, CUI_MOD_PRIMARY),
+                       YAMD_CMD_SELECT_LINE);
+        YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 1);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_READ_ONLY), 1);
+
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(tmp);
+    }
+}
 
 const yamd_test_suite yamd_suite_wys = { "wys", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

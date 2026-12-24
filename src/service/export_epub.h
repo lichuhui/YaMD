@@ -22,4 +22,15 @@ int yamd_export_epub(const char *markdown, size_t len, int strict, unsigned char
 int yamd_export_epub_file(const char *markdown, size_t len, int strict, const char *path,
                           char *err, size_t err_cap);
 
+/* Like `yamd_export_epub`, but resolves relative local image paths against
+ * `base_dir` and packs them into `OEBPS/images/` (deduplicated, with OPF
+ * manifest entries). Missing, unsupported or remote images keep the legacy
+ * URL fallback. `base_dir == NULL` behaves identically to `yamd_export_epub`. */
+int yamd_export_epub_in_dir(const char *markdown, size_t len, int strict,
+                            const char *base_dir, unsigned char **out,
+                            size_t *out_len, char *err, size_t err_cap);
+int yamd_export_epub_in_dir_file(const char *markdown, size_t len, int strict,
+                                 const char *base_dir, const char *path,
+                                 char *err, size_t err_cap);
+
 #endif /* YAMD_SERVICE_EXPORT_EPUB_H */
