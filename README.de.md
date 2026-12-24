@@ -7,7 +7,7 @@
 Öffnen und loslegen, Auszeichnungen blenden sich selbst aus, Dateien bleiben reines Markdown.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.6-blue)
+![Version](https://img.shields.io/badge/version-0.3.7-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **Frühe Entwicklungsphase (v0.3.6, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
+> **Frühe Entwicklungsphase (v0.3.7, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
 
 ## Download und Installation
 
@@ -24,10 +24,10 @@ Die neueste Version gibt es bei [GitHub Releases](https://github.com/lichuhui/Ya
 
 | Datei | Beschreibung |
 |---|---|
-| `YaMD-0.3.6-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
-| `YaMD-0.3.6-win64-portable.zip` | Portable Version: entpacken und `yamd.exe` direkt starten |
+| `YaMD-0.3.7-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
+| `YaMD-0.3.7-win64-portable.zip` | Portable Version: entpacken und `yamd.exe` direkt starten |
 
-Beide Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.6 aktualisiert werden; ab 0.2.0 lassen sich Updates in der App prüfen und installieren. macOS / Linux werden derzeit nur in CI gebaut und getestet, Pakete gibt es noch nicht.
+Beide Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.7 aktualisiert werden; ab 0.2.0 lassen sich Updates in der App prüfen und installieren. macOS / Linux werden derzeit nur in CI gebaut und getestet, Pakete gibt es noch nicht.
 
 ## Was ist YaMD
 
