@@ -206,6 +206,7 @@ static const i18n_pair k_zh_pairs[] = {
     { "Friday", "星期五" },
     { "GFM only: disables front matter, math, diagrams, footnotes, emoji, highlight, sub/superscript and admonitions.", "仅 GFM：禁用 front matter、数学公式、图表、脚注、emoji、高亮、上下标和提示块。" },
     { "General", "通用" },
+    { "GitHub API rate limit exceeded (HTTP 403)", "GitHub API 访问频率已达上限（HTTP 403）" },
     { "Global defaults", "全局默认" },
     { "HTML", "HTML" },
     { "Header", "页眉" },

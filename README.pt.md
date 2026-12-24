@@ -7,7 +7,7 @@
 Abra e escreva; a marcação se esconde sozinha; os arquivos continuam sendo Markdown puro.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.5-blue)
+![Version](https://img.shields.io/badge/version-0.3.6-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Abra e escreva; a marcação se esconde sozinha; os arquivos continuam sendo Mar
 </div>
 
 > [!WARNING]
-> **Desenvolvimento inicial (v0.3.5, estado em 2026-12-24).** Há instalador para Windows x64; edição principal, área de trabalho, exportação/importação, preferências e atualização automática já podem ser usadas. A edição de código-fonte e os snapshots de referência de fórmulas/diagramas (M7) estão prontos (falta a aprovação visual final); a revisão manual com softwares de referência (M9) e a validação dos critérios de desempenho/estabilidade 1.0 ainda estão em andamento. Recursos e comportamento podem mudar.
+> **Desenvolvimento inicial (v0.3.6, estado em 2026-12-24).** Há instalador para Windows x64; edição principal, área de trabalho, exportação/importação, preferências e atualização automática já podem ser usadas. A edição de código-fonte e os snapshots de referência de fórmulas/diagramas (M7) estão prontos (falta a aprovação visual final); a revisão manual com softwares de referência (M9) e a validação dos critérios de desempenho/estabilidade 1.0 ainda estão em andamento. Recursos e comportamento podem mudar.
 
 ## Download e instalação
 
@@ -24,10 +24,10 @@ Baixe a versão mais recente em [GitHub Releases](https://github.com/lichuhui/Ya
 
 | Arquivo | Descrição |
 |---|---|
-| `YaMD-0.3.5-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala em `%LOCALAPPDATA%\Programs\YaMD` (sem privilégios de administrador), cria atalho no Menu Iniciar, atalho opcional na área de trabalho e desinstalador; não registra associação para `.md` |
-| `YaMD-0.3.5-win64-portable.zip` | Versão portátil: descompacte e execute `yamd.exe` diretamente |
+| `YaMD-0.3.6-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala em `%LOCALAPPDATA%\Programs\YaMD` (sem privilégios de administrador), cria atalho no Menu Iniciar, atalho opcional na área de trabalho e desinstalador; não registra associação para `.md` |
+| `YaMD-0.3.6-win64-portable.zip` | Versão portátil: descompacte e execute `yamd.exe` diretamente |
 
-Os dois pacotes incluem `vcruntime140.dll`. A v0.1.0 não tem atualizador; a atualização para 0.3.5 é manual; a partir da 0.2.0 é possível verificar e instalar atualizações dentro do aplicativo. macOS / Linux hoje só são compilados e testados na CI, sem pacotes disponíveis.
+Os dois pacotes incluem `vcruntime140.dll`. A v0.1.0 não tem atualizador; a atualização para 0.3.6 é manual; a partir da 0.2.0 é possível verificar e instalar atualizações dentro do aplicativo. macOS / Linux hoje só são compilados e testados na CI, sem pacotes disponíveis.
 
 ## O que é o YaMD
 
@@ -69,7 +69,7 @@ Não embute mecanismo de navegador, não fica em segundo plano nem coleta teleme
 
 ## Qualidade e verificação
 
-- Suíte de testes: `yamd_tests` local **388 casos / 33.999 asserções, todas passando** (os números mudam durante o desenvolvimento).
+- Suíte de testes: `yamd_tests` local **388 casos / 34048 asserções, todas passando** (os números mudam durante o desenvolvimento).
 - Análise: CommonMark 0.31.2 **652/652**; testes de clusters de grafemas UAX #29; 10 milhões de iterações de fuzzing de texto e 1 milhão de fuzzing do modelo de edição; imersão ASan de 24 h (86.503,7 s acumulados / 163,15 milhões de operações, sem asserções falhas nem relatórios do sanitizador).
 - Desempenho: limites numéricos para inicialização a quente, primeiro quadro, edição/abertura/salvamento de documentos grandes, exportação e rolagem; ferramentas e linhas de base em `tools/bench/` e `tests/data/`.
 - CI: compilação e testes em Windows MSVC, Linux GCC/Clang e macOS Clang, além de builds com sanitizadores e limites de desempenho.

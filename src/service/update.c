@@ -1,5 +1,6 @@
 #include "service/update.h"
 
+#include "core/version.h"
 #include "service/i18n.h"
 #include "service/sha256.h"
 #include "support/path.h"
@@ -19,6 +20,10 @@
 #  include <winhttp.h>
 #  include <wchar.h>
 #endif
+
+#define UPD_WLIT_(s) L##s
+#define UPD_WLIT(s) UPD_WLIT_(s)
+#define UPD_UA "YaMD/" YAMD_VERSION_STRING
 
 static void upd_err(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
@@ -705,7 +710,7 @@ int yamd_update_get_http(void *user, const char *url, unsigned long long max_byt
         wpath[plen] = 0;
     }
     wproxy = upd_proxy_wide(url);
-    session = WinHttpOpen(L"YaMD/0.1.0",
+    session = WinHttpOpen(UPD_WLIT(UPD_UA),
                           wproxy ? WINHTTP_ACCESS_TYPE_NAMED_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           wproxy ? wproxy : WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) goto fail_connect;
@@ -727,9 +732,9 @@ int yamd_update_get_http(void *user, const char *url, unsigned long long max_byt
     if (strncmp(url, "https://api.github.com/", 23) == 0)
         wheaders = upd_wide("Accept: application/vnd.github+json\r\n"
                             "X-GitHub-Api-Version: 2022-11-28\r\n"
-                            "User-Agent: YaMD/0.1.0\r\n");
+                            "User-Agent: " UPD_UA "\r\n");
     else
-        wheaders = upd_wide("Accept: */*\r\nUser-Agent: YaMD/0.1.0\r\n");
+        wheaders = upd_wide("Accept: */*\r\nUser-Agent: " UPD_UA "\r\n");
     if (!wheaders) goto oom;
     {
         DWORD hlen = (DWORD)-1L;
@@ -746,6 +751,18 @@ int yamd_update_get_http(void *user, const char *url, unsigned long long max_byt
             goto done;
         }
         if (status != 200) {
+            if (status == 403) {
+                WCHAR remw[32];
+                DWORD rsz = sizeof remw;
+                memset(remw, 0, sizeof remw);
+                if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM,
+                                        L"X-RateLimit-Remaining", remw, &rsz,
+                                        WINHTTP_NO_HEADER_INDEX) &&
+                    (remw[0] == L'0' || remw[0] == 0)) {
+                    upd_err(err, err_cap, "GitHub API rate limit exceeded (HTTP 403)");
+                    goto done;
+                }
+            }
             upd_err(err, err_cap, "server returned HTTP %lu", (unsigned long)status);
             goto done;
         }
@@ -844,6 +861,223 @@ int yamd_update_get_http(void *user, const char *url, unsigned long long max_byt
 
 /* ---- check / download / verify ------------------------------------------- */
 
+/* Bounded substring search so untrusted response bytes need no NUL. */
+static const char *upd_find_n(const char *s, size_t n, const char *pat) {
+    size_t pn = strlen(pat), i;
+    if (pn == 0 || n < pn) return NULL;
+    for (i = 0; i <= n - pn; i++) {
+        if (memcmp(s + i, pat, pn) == 0) return s + i;
+    }
+    return NULL;
+}
+
+static int upd_tag_char_ok(char c) {
+    return isalnum((unsigned char)c) || c == '.' || c == '_' || c == '-' || c == '+';
+}
+
+static int upd_web_tag_valid(const char *tag) {
+    size_t n, i;
+    const char *v;
+    if (!tag || !tag[0]) return 0;
+    n = strlen(tag);
+    if (n < 2 || n >= YAMD_UPDATE_VERSION_MAX) return 0;
+    for (i = 0; i < n; i++) {
+        if (!upd_tag_char_ok(tag[i])) return 0;
+    }
+    v = tag;
+    if (*v == 'v' || *v == 'V') v++;
+    return upd_is_digit(v[0]);
+}
+
+static int upd_extract_web_tag(const char *html, size_t len,
+                               char *tag, size_t cap) {
+    static const char *keys[] = { "releases/expanded_assets/", "/releases/tag/" };
+    size_t k;
+    if (!html || cap < YAMD_UPDATE_VERSION_MAX) return 0;
+    tag[0] = '\0';
+    for (k = 0; k < 2; k++) {
+        const char *hit = upd_find_n(html, len, keys[k]);
+        if (hit) {
+            size_t tlen, off = strlen(keys[k]);
+            const char *start = hit + off;
+            size_t avail = len - (size_t)(start - html);
+            for (tlen = 0; tlen < avail; tlen++) {
+                if (!upd_tag_char_ok(start[tlen])) break;
+            }
+            if (tlen >= 2 && tlen < cap) {
+                char cand[YAMD_UPDATE_VERSION_MAX];
+                memcpy(cand, start, tlen);
+                cand[tlen] = '\0';
+                if (upd_web_tag_valid(cand)) {
+                    snprintf(tag, cap, "%s", cand);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int upd_hex_digit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+/* Finds the `sha256:<64 hex>` digest label inside [p, end). */
+static void upd_sha_in_span(const char *p, const char *end, char out[65]) {
+    size_t i;
+    out[0] = '\0';
+    if (end <= p) return;
+    while ((size_t)(end - p) >= 71) {
+        const char *hit = upd_find_n(p, (size_t)(end - p), "sha256:");
+        if (!hit) return;
+        p = hit + 7;
+        for (i = 0; i < 64; i++) {
+            if (p + (size_t)i >= end || !upd_hex_digit(p[i])) break;
+            out[i] = p[i] >= 'A' && p[i] <= 'F' ? (char)(p[i] - 'A' + 'a') : p[i];
+        }
+        if (i == 64) {
+            out[64] = '\0';
+            return;
+        }
+        out[0] = '\0';
+    }
+}
+
+static int upd_safe_asset_name(const char *s, size_t n) {
+    size_t i;
+    if (n < 5 || n >= YAMD_UPDATE_NAME_MAX) return 0;
+    if (s[n - 4] != '.' ||
+        tolower((unsigned char)s[n - 3]) != 'e' ||
+        tolower((unsigned char)s[n - 2]) != 'x' ||
+        tolower((unsigned char)s[n - 1]) != 'e')
+        return 0;
+    if (s[0] == '.') return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || s[i] == '.' || s[i] == '_' || s[i] == '-')) return 0;
+    }
+    return 1;
+}
+
+int yamd_update_parse_assets_html(const char *html, size_t len, const char *tag,
+                                  yamd_update_info *out, char *err, size_t err_cap) {
+    static const char prefix_rel[] = "/lichuhui/YaMD/releases/download/";
+    static const char prefix_abs[] = "https://github.com/lichuhui/YaMD/releases/download/";
+    char setup_name[YAMD_UPDATE_NAME_MAX] = "", exe_name[YAMD_UPDATE_NAME_MAX] = "";
+    char setup_url[YAMD_UPDATE_URL_MAX] = "", exe_url[YAMD_UPDATE_URL_MAX] = "";
+    char setup_sha[65] = "", exe_sha[65] = "";
+    int has_setup = 0, has_exe = 0;
+    const char *cur, *end;
+
+    if (err && err_cap) err[0] = '\0';
+    if (!html || !out || !upd_web_tag_valid(tag)) {
+        upd_err(err, err_cap, "invalid update information");
+        return 0;
+    }
+    if (len > YAMD_UPDATE_MAX_JSON) {
+        upd_err(err, err_cap, "the update response is too large");
+        return 0;
+    }
+    memset(out, 0, sizeof *out);
+    snprintf(out->tag, sizeof out->tag, "%s", tag);
+    snprintf(out->version, sizeof out->version, "%s",
+             (tag[0] == 'v' || tag[0] == 'V') ? tag + 1 : tag);
+    snprintf(out->release_url, sizeof out->release_url,
+             "https://github.com/lichuhui/YaMD/releases/tag/%s", tag);
+
+    cur = html;
+    end = html + len;
+    while ((size_t)(end - cur) > 8) {
+        const char *h = upd_find_n(cur, (size_t)(end - cur), "href=");
+        const char *val, *vend, *scan_end, *next_tag, *next_href;
+        char url[YAMD_UPDATE_URL_MAX], name[YAMD_UPDATE_NAME_MAX], sha[65];
+        size_t href_len, nlen;
+        int is_abs, is_setup;
+        if (!h) break;
+        val = h + 5;
+        if (val >= end) break;
+        if (*val != '"' && *val != '\'') {
+            cur = val;
+            continue;
+        }
+        {
+            const char *q = (const char *)memchr(val + 1, *val, (size_t)(end - (val + 1)));
+            if (!q) break;
+            vend = q;
+        }
+        href_len = (size_t)(vend - val) - 1;
+        val++;
+        cur = vend + 1;
+        if (href_len == 0 || href_len >= sizeof url) continue;
+        memcpy(url, val, href_len);
+        url[href_len] = '\0';
+        if (href_len >= sizeof prefix_abs - 1 &&
+            memcmp(url, prefix_abs, sizeof prefix_abs - 1) == 0) {
+            is_abs = 1;
+        } else if (href_len >= sizeof prefix_rel - 1 &&
+                   memcmp(url, prefix_rel, sizeof prefix_rel - 1) == 0) {
+            is_abs = 0;
+        } else {
+            continue;
+        }
+        /* Path is <fixed prefix>/<tag>/<single safe filename>. */
+        {
+            const char *slash = strrchr(url, '/');
+            const char *seg = url + (is_abs ? sizeof prefix_abs - 1 : sizeof prefix_rel - 1);
+            size_t seg_len;
+            if (!slash || slash <= seg) continue;
+            seg_len = (size_t)(slash - seg);
+            if (seg_len != strlen(tag) || memcmp(seg, tag, seg_len) != 0) continue;
+            nlen = strlen(slash + 1);
+            if (!upd_safe_asset_name(slash + 1, nlen)) continue;
+            memcpy(name, slash + 1, nlen);
+            name[nlen] = '\0';
+        }
+        if (!is_abs) {
+            char full[YAMD_UPDATE_URL_MAX];
+            int n = snprintf(full, sizeof full, "https://github.com%s", url);
+            if (n <= 0 || (size_t)n >= sizeof url) continue;
+            snprintf(url, sizeof url, "%s", full);
+        }
+
+        /* The digest label sits in the same asset row, before the next <li>. */
+        scan_end = end;
+        next_tag = upd_find_n(vend + 1, (size_t)(end - (vend + 1)), "<li");
+        if (next_tag && next_tag < scan_end) scan_end = next_tag;
+        next_href = upd_find_n(vend + 1, (size_t)(end - (vend + 1)), "href=");
+        if (next_href && next_href < scan_end) scan_end = next_href;
+        if ((size_t)(scan_end - (vend + 1)) > 8192) scan_end = vend + 1 + 8192;
+        upd_sha_in_span(vend + 1, scan_end, sha);
+
+        is_setup = upd_ci_ends_with(name, "setup.exe");
+        if (is_setup) {
+            if (!has_setup) {
+                has_setup = 1;
+                snprintf(setup_name, sizeof setup_name, "%s", name);
+                snprintf(setup_url, sizeof setup_url, "%s", url);
+                snprintf(setup_sha, sizeof setup_sha, "%s", sha);
+            }
+        } else if (!has_exe) {
+            has_exe = 1;
+            snprintf(exe_name, sizeof exe_name, "%s", name);
+            snprintf(exe_url, sizeof exe_url, "%s", url);
+            snprintf(exe_sha, sizeof exe_sha, "%s", sha);
+        }
+    }
+    if (has_setup || has_exe) {
+        out->has_asset = 1;
+        snprintf(out->asset_name, sizeof out->asset_name, "%s",
+                 has_setup ? setup_name : exe_name);
+        snprintf(out->asset_url, sizeof out->asset_url, "%s",
+                 has_setup ? setup_url : exe_url);
+        snprintf(out->asset_sha256, sizeof out->asset_sha256, "%s",
+                 has_setup ? setup_sha : exe_sha);
+        out->asset_size = 0; /* Page prints only a rounded size; SHA-256 verifies. */
+    }
+    return 1;
+}
+
 int yamd_update_check(const yamd_update_net *net, yamd_update_info *out,
                       char *err, size_t err_cap) {
     yamd_update_get_fn get = net && net->get ? net->get : yamd_update_get_http;
@@ -861,12 +1095,39 @@ int yamd_update_check(const yamd_update_net *net, yamd_update_info *out,
     }
     if (get(user, YAMD_UPDATE_API_URL, YAMD_UPDATE_MAX_JSON, NULL, NULL, NULL, NULL, &data, &len,
             e, sizeof e) != 0) {
+        free(data);
+        /* Anonymous API quota is shared per egress IP; on 403 resolve the
+         * release through github.com web pages (no REST quota), which still
+         * provide download URLs and SHA-256 digests for verified downloads. */
+        if (e[0] && strstr(e, "HTTP 403") != NULL) {
+            unsigned char *wdata = NULL, *adata = NULL;
+            size_t wlen = 0, alen = 0;
+            char tag[YAMD_UPDATE_VERSION_MAX], expanded_url[256], fe[256];
+            fe[0] = '\0';
+            if (get(user, YAMD_UPDATE_LATEST_WEB_URL, YAMD_UPDATE_MAX_JSON, NULL, NULL,
+                    NULL, NULL, &wdata, &wlen, fe, sizeof fe) == 0 &&
+                upd_extract_web_tag((const char *)wdata, wlen, tag, sizeof tag)) {
+                int n = snprintf(expanded_url, sizeof expanded_url,
+                                 "https://github.com/lichuhui/YaMD/releases/expanded_assets/%s",
+                                 tag);
+                if (n > 0 && (size_t)n < sizeof expanded_url &&
+                    get(user, expanded_url, YAMD_UPDATE_MAX_JSON, NULL, NULL, NULL, NULL,
+                        &adata, &alen, fe, sizeof fe) == 0) {
+                    ok = yamd_update_parse_assets_html((const char *)adata, alen, tag,
+                                                      out, err, err_cap);
+                    free(wdata);
+                    free(adata);
+                    return ok;
+                }
+            }
+            free(wdata);
+            free(adata);
+        }
         if (e[0]) {
             if (err && err_cap) snprintf(err, err_cap, "%s", e);
         } else {
             upd_err(err, err_cap, "could not check for updates");
         }
-        free(data);
         return 0;
     }
     ok = yamd_update_parse(data ? (const char *)data : "", len, out, err, err_cap);

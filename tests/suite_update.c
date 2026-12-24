@@ -331,6 +331,79 @@ static void case_parse_release(void) {
             free(huge);
         }
     }
+
+    /* Web fallback parser: expanded-assets HTML fragments. */
+    {
+        char upper[65], frag[8192];
+        size_t i;
+        for (i = 0; i < 64; i++) {
+            char c = sha[i];
+            upper[i] = (c >= 'a' && c <= 'f') ? (char)(c - 'a' + 'A') : c;
+        }
+        upper[64] = '\0';
+        snprintf(frag, sizeof frag,
+                 "<ul><li><a href=\"/lichuhui/YaMD/releases/download/v0.3.0/"
+                 "YaMD-0.3.0-win64-portable.zip\"><span>YaMD-0.3.0-win64-portable.zip</span></a>"
+                 "<span><span>sha256:1111111111111111111111111111111111111111111111111111111111111111</span></span>"
+                 "<span>2.4 MB</span></li>"
+                 "<li><a href=\"/lichuhui/YaMD/releases/download/v0.3.0/"
+                 "YaMD-0.3.0-win64-setup.exe\"><span>YaMD-0.3.0-win64-setup.exe</span></a>"
+                 "<span><span>sha256:%s</span></span><span>2.02 MB</span></li>"
+                 "<li><a href=\"/lichuhui/YaMD/archive/refs/tags/v0.3.0.zip\">Source code (zip)</a></li></ul>",
+                 upper);
+        err[0] = '\0';
+        YAMD_CHECK_INT(yamd_update_parse_assets_html(frag, strlen(frag), "v0.3.0", &info,
+                                                     err, sizeof err), 1);
+        YAMD_CHECK_STR(info.version, "0.3.0");
+        YAMD_CHECK_STR(info.tag, "v0.3.0");
+        YAMD_CHECK_STR(info.release_url, "https://github.com/lichuhui/YaMD/releases/tag/v0.3.0");
+        YAMD_CHECK_INT(info.has_asset, 1);
+        YAMD_CHECK_STR(info.asset_name, "YaMD-0.3.0-win64-setup.exe");
+        YAMD_CHECK_STR(info.asset_url,
+                       "https://github.com/lichuhui/YaMD/releases/download/v0.3.0/"
+                       "YaMD-0.3.0-win64-setup.exe");
+        YAMD_CHECK_STR(info.asset_sha256, sha);
+        YAMD_CHECK_INT(info.asset_size, 0);
+
+        /* Only a non-setup .exe: picks the first .exe. */
+        snprintf(frag, sizeof frag,
+                 "<li><a href=\"https://github.com/lichuhui/YaMD/releases/download/v1.2.3/"
+                 "portable.exe\">p</a> sha256:%s</li>",
+                 sha);
+        YAMD_CHECK_INT(yamd_update_parse_assets_html(frag, strlen(frag), "v1.2.3", &info,
+                                                     err, sizeof err), 1);
+        YAMD_CHECK_INT(info.has_asset, 1);
+        YAMD_CHECK_STR(info.asset_name, "portable.exe");
+        YAMD_CHECK_STR(info.asset_url,
+                       "https://github.com/lichuhui/YaMD/releases/download/v1.2.3/portable.exe");
+
+        /* Missing digest label leaves asset_sha256 empty. */
+        snprintf(frag, sizeof frag,
+                 "<li><a href=\"/lichuhui/YaMD/releases/download/v1.2.3/portable.exe\">p</a></li>");
+        YAMD_CHECK_INT(yamd_update_parse_assets_html(frag, strlen(frag), "v1.2.3", &info,
+                                                     err, sizeof err), 1);
+        YAMD_CHECK_INT(info.has_asset, 1);
+        YAMD_CHECK_STR(info.asset_sha256, "");
+
+        /* No installer or foreign URLs are ignored; source zip is not an asset. */
+        snprintf(frag, sizeof frag,
+                 "<li><a href=\"https://evil.example/lichuhui/YaMD/releases/download/v1.2.3/a-setup.exe\">a</a>"
+                 " sha256:%s</li>"
+                 "<li><a href=\"/lichuhui/YaMD/releases/download/v1.2.3/../evil-setup.exe\">b</a></li>"
+                 "<li><a href=\"/lichuhui/YaMD/releases/download/v1.2.3/src.zip\">z</a></li>",
+                 sha);
+        YAMD_CHECK_INT(yamd_update_parse_assets_html(frag, strlen(frag), "v1.2.3", &info,
+                                                     err, sizeof err), 1);
+        YAMD_CHECK_INT(info.has_asset, 0);
+
+        /* Bad tags are refused before populating output. */
+        YAMD_CHECK_INT(yamd_update_parse_assets_html(frag, strlen(frag), "nightly", &info,
+                                                     err, sizeof err), 0);
+        YAMD_CHECK_STR(err, "invalid update information");
+        YAMD_CHECK_INT(yamd_update_parse_assets_html(frag, strlen(frag), "../x", &info,
+                                                     err, sizeof err), 0);
+        YAMD_CHECK_STR(err, "invalid update information");
+    }
 }
 
 /* ---- case 3: HTTP flow through the injected getter ---------------------- */
@@ -367,6 +440,79 @@ static int upd_read_file(const char *path, char *out, size_t cap, size_t *len_ou
     fclose(f);
     if (len_out) *len_out = n;
     return 1;
+}
+
+typedef struct upd_web_fake {
+    int api_calls, latest_calls, assets_calls, download_calls;
+    int api_err_403;
+    int fail_latest;
+    char assets_html[4096];
+} upd_web_fake;
+
+static int upd_reply_copy(const unsigned char *src, size_t n, unsigned char **data, size_t *len) {
+    unsigned char *p = (unsigned char *)malloc(n ? n : 1);
+    if (!p) return -1;
+    if (n) memcpy(p, src, n);
+    *data = p;
+    *len = n;
+    return 0;
+}
+
+static void upd_web_fake_init(upd_web_fake *w, const char *tag, const char *sha) {
+    char name[256], url[512];
+    memset(w, 0, sizeof *w);
+    w->api_err_403 = 1;
+    snprintf(name, sizeof name, "YaMD-%s-win64-setup.exe", tag[0] == 'v' ? tag + 1 : tag);
+    snprintf(url, sizeof url, "https://github.com/lichuhui/YaMD/releases/download/%s/%s", tag, name);
+    snprintf(w->assets_html, sizeof w->assets_html,
+             "<ul><li><a href=\"/lichuhui/YaMD/releases/download/%s/"
+             "YaMD-9.9.9-win64-portable.zip\">zip</a> sha256:%s</li>"
+             "<li><a href=\"%s\">setup</a><span>sha256:%s</span></li></ul>",
+             tag, sha, url, sha);
+}
+
+static int upd_web_fake_get(void *user, const char *url, unsigned long long max_bytes,
+                            yamd_update_progress_fn progress, void *progress_user,
+                            yamd_update_cancel_fn cancelled, void *cancel_user,
+                            unsigned char **data, size_t *len, char *err, size_t err_cap) {
+    upd_web_fake *w = (upd_web_fake *)user;
+    static const char latest_html[] =
+        "<html><a href=\"/lichuhui/YaMD/releases/tag/v0.0.1\">old</a>"
+        "<include-fragment src=\"https://github.com/lichuhui/YaMD/releases/expanded_assets/v0.9.0\">"
+        "</include-fragment></html>";
+    (void)progress; (void)progress_user; (void)cancelled; (void)cancel_user;
+    (void)max_bytes;
+    *data = NULL;
+    *len = 0;
+    if (err && err_cap) err[0] = '\0';
+    if (strcmp(url, YAMD_UPDATE_API_URL) == 0) {
+        w->api_calls++;
+        if (err && err_cap) {
+            snprintf(err, err_cap, "%s",
+                     w->api_err_403 ? "GitHub API rate limit exceeded (HTTP 403)"
+                                    : "server returned HTTP 500");
+        }
+        return -1;
+    }
+    if (strcmp(url, YAMD_UPDATE_LATEST_WEB_URL) == 0) {
+        w->latest_calls++;
+        if (w->fail_latest) {
+            if (err && err_cap) snprintf(err, err_cap, "offline");
+            return -1;
+        }
+        return upd_reply_copy((const unsigned char *)latest_html, sizeof latest_html - 1, data, len);
+    }
+    if (strcmp(url, "https://github.com/lichuhui/YaMD/releases/expanded_assets/v0.9.0") == 0) {
+        w->assets_calls++;
+        return upd_reply_copy((const unsigned char *)w->assets_html, strlen(w->assets_html), data, len);
+    }
+    if (strcmp(url, "https://github.com/lichuhui/YaMD/releases/download/v0.9.0/"
+               "YaMD-0.9.0-win64-setup.exe") == 0) {
+        w->download_calls++;
+        return upd_reply_copy((const unsigned char *)k_asset, sizeof k_asset - 1, data, len);
+    }
+    if (err && err_cap) snprintf(err, err_cap, "unexpected URL");
+    return -1;
 }
 
 static void case_check_and_download(void) {
@@ -628,6 +774,72 @@ static void case_check_and_download(void) {
 #else
         YAMD_CHECK_STR(err, "updates are not available on this platform");
 #endif
+    }
+
+    /* API HTTP 403 rate limit falls back to non-API web pages, then downloads
+     * from the release asset URL and still verifies SHA-256. */
+    {
+        upd_web_fake wf;
+        char web_dest[1200], web_buf[512];
+        size_t web_n = 0;
+        upd_web_fake_init(&wf, "v0.9.0", sha);
+        net.get = upd_web_fake_get;
+        net.user = &wf;
+        err[0] = '\0';
+        memset(&info, 0, sizeof info);
+        YAMD_CHECK_INT(yamd_update_check(&net, &info, err, sizeof err), 1);
+        YAMD_CHECK_STR(err, "");
+        YAMD_CHECK_INT(wf.api_calls, 1);
+        YAMD_CHECK_INT(wf.latest_calls, 1);
+        YAMD_CHECK_INT(wf.assets_calls, 1);
+        YAMD_CHECK_STR(info.version, "0.9.0");
+        YAMD_CHECK_STR(info.tag, "v0.9.0");
+        YAMD_CHECK_INT(info.has_asset, 1);
+        YAMD_CHECK_STR(info.asset_sha256, sha);
+        YAMD_CHECK_STR(info.asset_url,
+                       "https://github.com/lichuhui/YaMD/releases/download/v0.9.0/"
+                       "YaMD-0.9.0-win64-setup.exe");
+        snprintf(web_dest, sizeof web_dest, "%s/web-setup.exe", dir);
+        YAMD_CHECK_INT(yamd_update_download(&net, &info, web_dest, NULL, NULL, NULL, NULL,
+                                            err, sizeof err), 1);
+        YAMD_CHECK_INT(wf.download_calls, 1);
+        YAMD_CHECK_INT(upd_read_file(web_dest, web_buf, sizeof web_buf, &web_n), 1);
+        YAMD_CHECK_INT((int)web_n, (int)(sizeof k_asset - 1));
+        YAMD_CHECK(memcmp(web_buf, k_asset, sizeof k_asset - 1) == 0);
+
+        /* Non-403 API errors do not fall back. */
+        memset(&wf, 0, sizeof wf);
+        wf.api_err_403 = 0;
+        net.user = &wf;
+        err[0] = '\0';
+        YAMD_CHECK_INT(yamd_update_check(&net, &info, err, sizeof err), 0);
+        YAMD_CHECK_STR(err, "server returned HTTP 500");
+        YAMD_CHECK_INT(wf.api_calls, 1);
+        YAMD_CHECK_INT(wf.latest_calls, 0);
+
+        /* If the web fallback itself is unreachable, the 403 cause stays. */
+        upd_web_fake_init(&wf, "v0.9.0", sha);
+        wf.fail_latest = 1;
+        net.user = &wf;
+        err[0] = '\0';
+        YAMD_CHECK_INT(yamd_update_check(&net, &info, err, sizeof err), 0);
+        YAMD_CHECK(strstr(err, "HTTP 403") != NULL);
+        YAMD_CHECK_INT(wf.assets_calls, 0);
+
+        /* A web release without checksum metadata refuses download. */
+        upd_web_fake_init(&wf, "v0.9.0", sha);
+        wf.assets_html[0] = '\0';
+        snprintf(wf.assets_html, sizeof wf.assets_html,
+                 "<li><a href=\"/lichuhui/YaMD/releases/download/v0.9.0/"
+                 "YaMD-0.9.0-win64-setup.exe\">s</a></li>");
+        net.user = &wf;
+        YAMD_CHECK_INT(yamd_update_check(&net, &info, err, sizeof err), 1);
+        YAMD_CHECK_STR(info.asset_sha256, "");
+        err[0] = '\0';
+        YAMD_CHECK_INT(yamd_update_download(&net, &info, web_dest, NULL, NULL, NULL, NULL,
+                                            err, sizeof err), 0);
+        YAMD_CHECK_STR(err, "the update has no checksum");
+        YAMD_CHECK_INT(wf.download_calls, 0);
     }
 
     (void)f;

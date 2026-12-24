@@ -11,6 +11,7 @@
 #include <stddef.h>
 
 #define YAMD_UPDATE_API_URL "https://api.github.com/repos/lichuhui/YaMD/releases/latest"
+#define YAMD_UPDATE_LATEST_WEB_URL "https://github.com/lichuhui/YaMD/releases/latest"
 /* Largest release JSON accepted from the API. */
 #define YAMD_UPDATE_MAX_JSON (2u * 1024u * 1024u)
 /* Largest installer asset accepted. */
@@ -73,8 +74,21 @@ int yamd_version_compare(const char *a, const char *b);
 int yamd_update_parse(const char *json, size_t len, yamd_update_info *out,
                       char *err, size_t err_cap);
 
+/* Parses the HTML of a GitHub release expanded-assets fragment for `tag`.
+ * Like yamd_update_parse it prefers `*setup.exe` then the first `.exe`; asset
+ * URLs must be release download URLs of github.com under the repository, and
+ * the sha256 comes from the adjacent `sha256:<hex>` digest label. `asset_size`
+ * is left 0 because the page only prints a rounded size. Returns 1 on a valid
+ * tag (even without a matching asset); 0 with `err` set otherwise. */
+int yamd_update_parse_assets_html(const char *html, size_t len, const char *tag,
+                                  yamd_update_info *out, char *err, size_t err_cap);
+
 /* Fetches YAMD_UPDATE_API_URL through `net` (NULL fields use the built-in
- * getter) and parses it. Does not decide whether it is newer. */
+ * getter) and parses it. When the API getter fails with an HTTP 403 (anonymous
+ * rate limit or API forbidden on the egress IP), falls back to the non-API web
+ * release pages: YAMD_UPDATE_LATEST_WEB_URL to resolve the tag and its
+ * expanded_assets fragment for the installer and SHA-256. Does not decide
+ * whether it is newer. */
 int yamd_update_check(const yamd_update_net *net, yamd_update_info *out,
                       char *err, size_t err_cap);
 
