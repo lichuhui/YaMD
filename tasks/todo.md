@@ -3817,7 +3817,7 @@ sanitizer + 两个 bench 任务）：
 - [x] 6. 打包与提交：staging 更新 `yamd.exe`、`README.md`，生成便携包 `YaMD-0.3.2-win64-portable.zip` 2,495,967 字节（SHA256 `db101b3dfe254e3fd62ff873007481b500af4322aa78eba8588e694798b75037`）与 NSIS 3.11（`/INPUTCHARSET UTF8`）安装包 `YaMD-0.3.2-win64-setup.exe` 2,097,185 字节（SHA256 `10117b582974424ba328e966b35f73faa1929cc952dcb16f779e8205ea6ddb0b`）；便携包解压运行 `--version` 为 0.3.2，提交 `ac413e4` 并推送 `origin/main` 与附注标签 `v0.3.2`。
 - [x] 7. GitHub Release：创建 `v0.3.2` Release 494528912（`draft=false`，`prerelease=false`，`make_latest=true`）并上传两资产；API 复查 `/releases/latest` 返回 `v0.3.2`，两资产 digest 与本地 SHA-256 一致。
 
-## 第一百七十三轮：支持正则查找替换并优化大文档首屏性能，发布 v0.3.3
+## 第一百七十二轮：支持正则查找替换并优化大文档首屏性能，发布 v0.3.3
 
 - [x] 1. 正则查找与替换：新增 `src/service/regex.c`（Thompson NFA + Pike VM 线性时间引擎，支持 `.`、字符类、`[...]`、`\d\w\s` 及否定、`|`、分组、`(?:)`、`(?i)`/`(?-i)`、`^$`、`\b\B`、`* + ? {m,n}` 与懒惰后缀，最多 32 捕获组），接口在 `src/service/search.h`；查找栏新增「正则」复选框（`Regex`/`Invalid regex` 中文翻译），支持正则查找、分组替换（`$1`–`$N`、`$0`/`$&`/`$$`、`\1`–`\9`）、全部替换单事务与 Ctrl+Z 单次撤销、无效正则提示；`TC-FIND-002`（正则查找/分组替换/无效正则）与 `TC-FIND-003`（病态回溯 `(a+)+$`、`^(a|aa)+b` <100ms）通过，真机 UI 正则查找/替换/撤销已验证。
 - [x] 2. 首屏性能优化：`TC-LAY-014` D-L（约 10MB）首屏从基线约 469ms 降至 ≤300ms（5 次最优稳定约 245ms，默认计时开启连续多次 8/8 通过，D-M 亦远低于 100ms，未改任何预算阈值）。改动：大文档（≥4MB）解析 arena 使用 1MB slab 减少 malloc 次数（仅改 `md.c`，不改头文件布局）；表格单元格快速解析（含区间映射 `cell->start/end` 正确映射回源码偏移，规范测试与 `TC-TBL`/`TC-WYS` 验证）；`md_finalize` 段落原文单次分配与前导非 `[` 跳过跨编译单元引用定义扫描、`md_try_starts` 首字节掩码分发；`doc.c` 行索引 `memchr` 快路径、`text_util.c` EOL `memchr` 统计、`utf8.c` 8 字节 ASCII SWAR 校验、`file.c` 摘要 4 路展开、`font_file.c` 8 槽 LRU 字体文件缓存、`theme.c`/`doc_view.c` 主题目录存在性预检（无主题目录时跳过失效 CSS 探测）。
