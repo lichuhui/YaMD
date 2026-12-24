@@ -54,7 +54,15 @@ typedef enum yamd_command {
     YAMD_CMD_COPY,
     YAMD_CMD_PASTE,
     YAMD_CMD_FIND,
+    /* In-document find bar navigation and replace (docs/03 §3.9.8). */
+    YAMD_CMD_REPLACE,
+    YAMD_CMD_FIND_NEXT,
+    YAMD_CMD_FIND_PREV,
     YAMD_CMD_SOURCE_MODE,
+    /* Reading / writing view modes (FR-WYS-004, FR-WYS-005). */
+    YAMD_CMD_FOCUS_MODE,
+    YAMD_CMD_TYPEWRITER_MODE,
+    YAMD_CMD_TYPEWRITER_STRICT,
     YAMD_CMD_READ_ONLY,
     YAMD_CMD_SIDEBAR_TOGGLE,
     YAMD_CMD_SIDEBAR_OUTLINE,
@@ -162,7 +170,10 @@ typedef enum yamd_cmd_checked {
     YAMD_CMD_CHECK_SIDEBAR_OUTLINE,
     YAMD_CMD_CHECK_SIDEBAR_FILES,
     YAMD_CMD_CHECK_SIDEBAR_TREE,
-    YAMD_CMD_CHECK_READ_ONLY
+    YAMD_CMD_CHECK_READ_ONLY,
+    YAMD_CMD_CHECK_FOCUS_MODE,
+    YAMD_CMD_CHECK_TYPEWRITER_MODE,
+    YAMD_CMD_CHECK_TYPEWRITER_STRICT
 } yamd_cmd_checked;
 
 typedef struct yamd_cmd_entry {

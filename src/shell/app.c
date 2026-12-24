@@ -24,6 +24,7 @@
 #include "service/pdf.h"
 #include "service/keymap.h"
 #include "service/process.h"
+#include "service/search.h"
 #include "service/session.h"
 #include "service/spell.h"
 #include "service/task.h"
@@ -72,6 +73,10 @@ static int app_export_default_path(yamd_app *app, const yamd_export_options *o, 
                                    size_t cap);
 static const char *app_export_extension(const yamd_export_options *o);
 static int app_path_exists(const char *path);
+static void app_find_replace_one(yamd_app *app);
+static void app_find_replace_all(yamd_app *app);
+static bool app_shell_save_as_confirm(void *user, const char *path, char *err, size_t err_cap);
+static bool app_shell_open_confirm(void *user, const char *path, char *err, size_t err_cap);
 static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const char *root,
                               const char *folder, int upload_preset,
                               const char *upload_command);
@@ -156,6 +161,7 @@ static void app_slot_to_active(yamd_app *app) {
 
 void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
+    app->dark_synced = -1;
     yamd_doc_init(&app->doc);
     yamd_shell_init(&app->shell);
     yamd_settings_defaults(&app->settings);
@@ -168,6 +174,11 @@ void yamd_app_init(yamd_app *app) {
     app->tabs[0].id = 1;
     yamd_doc_init(&app->tabs[0].doc);
     app->close_pending_tab = -1;
+    app->close_save_after_index = -1;
+    app->shell.save_as_confirm = app_shell_save_as_confirm;
+    app->shell.save_as_confirm_user = app;
+    app->shell.open_confirm = app_shell_open_confirm;
+    app->shell.open_confirm_user = app;
     yamd_workspace_init(&app->workspace);
     app->jump_pending = 0;
     /* Window and sidebar defaults until a session supplies saved state. */
@@ -842,6 +853,8 @@ int yamd_app_request_close_tab(yamd_app *app, int index) {
     if (!app || index < 0 || index >= app->tab_count) return 0;
     doc = app_tab_doc(app, index);
     if (doc && doc->modified) {
+        app->close_for_quit = 0;
+        app->shell.close_prompt_for_window = 0;
         app->shell.close_prompt_open = true;
         app->shell.close_choice = YAMD_CLOSE_NONE;
         app->close_pending_tab = index;
@@ -886,16 +899,136 @@ static int app_save_tab_for_close(yamd_app *app, int index) {
     return 1;
 }
 
-static void app_apply_close_choice(yamd_app *app, yamd_close_choice choice) {
-    int index = app->close_pending_tab;
-    app->close_pending_tab = -1;
-    if (index < 0 || index >= app->tab_count) return;
-    if (choice == YAMD_CLOSE_SAVE) {
-        if (!app_save_tab_for_close(app, index)) return;
-    } else if (choice != YAMD_CLOSE_DISCARD) {
+static void app_open_save_as_dialog(yamd_app *app) {
+    char dir[1024];
+    const char *d = NULL;
+    const char *name = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled.md");
+
+    dir[0] = '\0';
+    if (app->doc.path && app->doc.path[0]) {
+        if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir)) d = dir;
+    } else if (app->workspace.root[0]) {
+        snprintf(dir, sizeof dir, "%s", app->workspace.root);
+        d = dir;
+    }
+    if (!d) d = ".";
+    snprintf(app->shell.save_as_picker_start, sizeof app->shell.save_as_picker_start, "%s", d);
+    snprintf(app->shell.save_as_picker_name, sizeof app->shell.save_as_picker_name, "%s", name);
+    app->shell.save_as_picker_open = true;
+}
+
+/* Clears a discarded tab's recovery snapshot and dirty flag so neither closing
+ * it nor later freeing the app offers the abandoned edits again. */
+static void app_discard_tab_for_close(yamd_app *app, int index) {
+    yamd_doc *doc = app_tab_doc(app, index);
+    yamd_app_tab *t;
+    if (!doc || index < 0 || index >= app->tab_count) return;
+    app_active_to_slot(app);
+    t = &app->tabs[index];
+    if (t->snapshot_active && app->recovery_dir[0])
+        app_snapshot_remove(app, app->recovery_dir, t->recovery_key);
+    t->snapshot_active = 0;
+    t->snapshot_armed = 0;
+    t->autosave_armed = 0;
+    if (index == app->active_tab) {
+        app->snapshot_active = 0;
+        app->snapshot_armed = 0;
+        app->autosave_armed = 0;
+    }
+    doc->modified = 0;
+}
+
+static void app_quit_step(yamd_app *app) {
+    app->quit_requested = 0;
+    while (app->quit_cursor < app->tab_count) {
+        int i = app->quit_cursor++;
+        yamd_doc *doc = app_tab_doc(app, i);
+        if (!doc || !doc->modified) continue;
+        if (i != app->active_tab) (void)yamd_app_select_tab(app, i);
+        app->close_pending_tab = i;
+        app->close_for_quit = 1;
+        app->shell.close_prompt_for_window = 1;
+        app->shell.close_choice = YAMD_CLOSE_NONE;
+        app->shell.close_prompt_open = true;
         return;
     }
-    app_close_tab_now(app, index);
+    app->close_for_quit = 0;
+    app->close_pending_tab = -1;
+    app->shell.close_prompt_for_window = 0;
+    (void)yamd_app_save_session(app);
+    app->quit = 1;
+}
+
+int yamd_app_request_quit(yamd_app *app) {
+    if (!app || app->quit) return 0;
+    if (app->shell.close_prompt_open || app->shell.save_as_picker_open) return 0;
+    app->quit_cursor = 0;
+    app->close_save_after_index = -1;
+    app->close_save_was_quit = 0;
+    app_quit_step(app);
+    return 1;
+}
+
+static bool app_shell_save_as_confirm(void *user, const char *path, char *err, size_t err_cap) {
+    yamd_app *app = (yamd_app *)user;
+    int ok;
+    if (!app) return false;
+    ok = yamd_app_save_as(app, path);
+    if (!ok && err && err_cap > 0)
+        snprintf(err, err_cap, "%s",
+                 app->message[0] ? app->message : YAMD_T("Cannot write file"));
+    return ok != 0;
+}
+
+static bool app_shell_open_confirm(void *user, const char *path, char *err, size_t err_cap) {
+    yamd_app *app = (yamd_app *)user;
+    int ok;
+    if (!app) return false;
+    if (!app_path_exists(path)) {
+        if (err && err_cap > 0) snprintf(err, err_cap, "%s", YAMD_T("File not found"));
+        return false;
+    }
+    ok = yamd_app_open(app, path);
+    if (!ok && err && err_cap > 0)
+        snprintf(err, err_cap, "%s",
+                 app->message[0] ? app->message : YAMD_T("Operation failed"));
+    return ok != 0;
+}
+
+static void app_apply_close_choice(yamd_app *app, yamd_close_choice choice) {
+    int index = app->close_pending_tab;
+    int was_quit = app->close_for_quit;
+    app->close_pending_tab = -1;
+    app->close_for_quit = 0;
+    app->shell.close_prompt_open = false;
+    app->shell.close_prompt_for_window = 0;
+    if (index < 0 || index >= app->tab_count) {
+        if (was_quit) app->quit_requested = 0;
+        return;
+    }
+    if (choice == YAMD_CLOSE_SAVE) {
+        yamd_doc *doc = app_tab_doc(app, index);
+        if (doc && !doc->path) {
+            if (index != app->active_tab) (void)yamd_app_select_tab(app, index);
+            app_open_save_as_dialog(app);
+            app->close_save_after_index = index;
+            app->close_save_was_quit = was_quit;
+            return;
+        }
+        if (!app_save_tab_for_close(app, index)) return;
+    } else if (choice == YAMD_CLOSE_DISCARD) {
+        app_discard_tab_for_close(app, index);
+        if (was_quit) {
+            app_quit_step(app);
+            return;
+        }
+        app_close_tab_now(app, index);
+        return;
+    } else {
+        return;
+    }
+    if (was_quit) app_quit_step(app);
+    else app_close_tab_now(app, index);
 }
 
 /* Builds the session snapshot: the tabs that have a path (in tab order),
@@ -4327,6 +4460,25 @@ static int route_input(void *user, const yamd_ui_event *ev) {
         size_t anchor = app->doc.anchor;
         int handled = 1, is_move = 1;
 
+        if (app->doc.pending_bold) {
+            if (ev->key == YAMD_UI_KEY_BACKSPACE) {
+                app->doc.pending_bold = 0;
+                return 1; /* Backspace exits bold input without eating prior text */
+            }
+            switch (ev->key) {
+            case YAMD_UI_KEY_UP: case YAMD_UI_KEY_DOWN:
+            case YAMD_UI_KEY_LEFT: case YAMD_UI_KEY_RIGHT:
+            case YAMD_UI_KEY_HOME: case YAMD_UI_KEY_END:
+            case YAMD_UI_KEY_PAGE_UP: case YAMD_UI_KEY_PAGE_DOWN:
+            case YAMD_UI_KEY_TAB: case YAMD_UI_KEY_ENTER: case YAMD_UI_KEY_DELETE:
+                app->doc.pending_bold = 0;
+                break;
+            default:
+                if (ev->ctrl || ev->alt) app->doc.pending_bold = 0;
+                break;
+            }
+        }
+
         /* Ctrl+A: the whole document is the selection, both views. */
         if (ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_A) {
             yamd_doc_select_all(&app->doc);
@@ -4360,9 +4512,12 @@ static int route_input(void *user, const yamd_ui_event *ev) {
              * the document's ends, which are the same in either view. */
             int to_end = ev->key == YAMD_UI_KEY_END;
             if (ev->ctrl) {
-                size_t want = to_end ? app->doc.len : 0;
-                if (app->doc.caret != want) app->doc.caret = want;
-                else if (app->shell.render) yamd_doc_view_reveal(&app->shell.view);
+                size_t start_at = 0;
+                app->doc.caret = to_end ? app->doc.len : 0;
+                if (!to_end && app->shell.render &&
+                    yamd_doc_view_start_offset(&app->shell.view, &start_at))
+                    app->doc.caret = start_at;
+                if (app->shell.render) yamd_doc_view_reveal(&app->shell.view);
                 else yamd_editor_reveal(&app->shell.editor);
             } else if (app->shell.render) {
                 size_t at = app->doc.caret;
@@ -4379,10 +4534,12 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             int dir = ev->key == YAMD_UI_KEY_PAGE_UP ? -1 : 1;
             if (app->shell.render) {
                 size_t at = app->doc.caret;
-                if (yamd_doc_view_page(&app->shell.view, app->doc.caret, dir, &at) == 0)
+                if (yamd_doc_view_page(&app->shell.view, app->doc.caret, dir, &at) == 0) {
                     app->doc.caret = at;
-                else
                     yamd_doc_view_reveal(&app->shell.view);
+                } else {
+                    yamd_doc_view_reveal(&app->shell.view);
+                }
             } else if (!yamd_editor_page(&app->shell.editor, &app->doc, dir)) {
                 yamd_editor_reveal(&app->shell.editor);
             }
@@ -4474,6 +4631,11 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     }
     case YAMD_UI_EVENT_TEXT:
         if (yamd_doc_readonly(&app->doc)) return 1;
+        if (app->doc.pending_bold) {
+            if (yamd_format_insert_text(&app->doc, ev->text, ev->text_len))
+                yamd_app_title(app);
+            return 1;
+        }
         if (app->shell.render && (app->settings.smart_quotes || app->settings.smart_dashes)) {
             int smart_flags = 0;
             if (app->settings.smart_quotes) smart_flags |= YAMD_SMART_QUOTES;
@@ -4871,6 +5033,7 @@ static int app_try_jump_scroll(yamd_app *app, size_t offset) {
  * paint. */
 static void app_apply_jump(yamd_app *app, size_t offset) {
     if (!app) return;
+    app->doc.pending_bold = 0;
     if (offset > app->doc.len) offset = app->doc.len;
     app->doc.caret = offset;
     app->doc.anchor = offset;
@@ -5279,6 +5442,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     yamd_shell_tab stabs[YAMD_APP_MAX_TABS];
     int i, ntabs;
 
+    /* Keep the application chrome (CUI menus, sidebar, tabs, status bar, dialogs,
+     * and the OS title bar frame) in sync with shell.dark when it changes, while
+     * leaving direct yamd_ui_set_dark calls untouched between changes. */
+    if (app->dark_synced != (app->shell.dark != 0)) {
+        yamd_ui_set_dark(ui, app->shell.dark != 0);
+        app->dark_synced = app->shell.dark != 0;
+    }
     app_poll_external(app);
     app_upload_poll(app);
     app_export_poll(app);
@@ -5334,6 +5504,24 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         }
         cmd = yamd_shell_build(&app->shell, ui, &frame);
     }
+    if (app->shell.find_open) {
+        int action;
+        if (app->shell.find_count_dirty)
+            yamd_app_find_refresh(app, 1);
+        else if (app->shell.find_last_rev != app->doc.revision)
+            yamd_app_find_refresh(app, 0);
+        action = app->shell.find_action;
+        app->shell.find_action = YAMD_FIND_ACT_NONE;
+        switch (action) {
+        case YAMD_FIND_ACT_NEXT: yamd_app_find_refresh(app, 2); break;
+        case YAMD_FIND_ACT_PREV: yamd_app_find_refresh(app, 3); break;
+        case YAMD_FIND_ACT_REPLACE_ONE: app_find_replace_one(app); break;
+        case YAMD_FIND_ACT_REPLACE_ALL: app_find_replace_all(app); break;
+        default: break;
+        }
+    } else {
+        app->shell.find_action = YAMD_FIND_ACT_NONE;
+    }
     /* The Flat checkbox lives in the outline panel; its state belongs to the
      * sidebar session state (written by the delayed session writer). */
     if (app->shell.outline_flat != app->sidebar.outline_flat)
@@ -5369,6 +5557,22 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         yamd_close_choice choice = app->shell.close_choice;
         app->shell.close_choice = YAMD_CLOSE_NONE;
         app_apply_close_choice(app, choice);
+    }
+    if (app->close_save_after_index >= 0 && !app->shell.save_as_picker_open) {
+        int index = app->close_save_after_index;
+        int was_quit = app->close_save_was_quit;
+        yamd_doc *doc = index < app->tab_count ? app_tab_doc(app, index) : NULL;
+        app->close_save_after_index = -1;
+        app->close_save_was_quit = 0;
+        if (doc && doc->path && !doc->modified) {
+            if (was_quit) app_quit_step(app);
+            else app_close_tab_now(app, index);
+        }
+    }
+    if (app->quit_requested && !app->shell.close_prompt_open &&
+        app->close_save_after_index < 0) {
+        app->quit_cursor = 0;
+        app_quit_step(app);
     }
     /* A panel clicked in the sidebar nav selects it and keeps the sidebar up
      * (if it was visible the click could reach it, so this is the same state;
@@ -5766,6 +5970,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
      * modified. */
     if (app->shell.click_pending) {
         app->shell.click_pending = 0;
+        app->doc.pending_bold = 0;
         app->doc.caret = app->shell.click_offset;
         if (app->shell.click_set_anchor) app->doc.anchor = app->shell.click_anchor;
     }
@@ -5962,9 +6167,164 @@ int yamd_app_save_as(yamd_app *app, const char *path) {
     return 1;
 }
 
+/* ---- in-document find / replace (docs/03 §3.9.8) ---- */
+
+
+static void app_find_select_match(yamd_app *app, int index) {
+    yamd_shell *sh = &app->shell;
+    size_t s, e;
+    if (index < 0 || index >= sh->find_match_count || !sh->find_matches) {
+        sh->find_match_index = -1;
+        return;
+    }
+    sh->find_match_index = index;
+    s = sh->find_matches[index].start;
+    e = sh->find_matches[index].end;
+    if (s > app->doc.len) s = app->doc.len;
+    if (e > app->doc.len) e = app->doc.len;
+    if (e < s) e = s;
+    app->doc.anchor = s;
+    app->doc.caret = e;
+    if (sh->render) yamd_doc_view_reveal(&sh->view);
+    else yamd_editor_reveal(&sh->editor);
+}
+
+void yamd_app_find_refresh(yamd_app *app, int mode) {
+    yamd_shell *sh = &app->shell;
+    int n, idx = -1, old_idx;
+    if (!app) return;
+    old_idx = sh->find_match_index;
+    free(sh->find_matches);
+    sh->find_matches = NULL;
+    n = yamd_search_text_find(yamd_doc_text(&app->doc), app->doc.len, sh->find_query,
+                              sh->find_case_sensitive, sh->find_whole_word, &sh->find_matches);
+    sh->find_match_count = n > 0 ? n : 0;
+    sh->find_count_dirty = 0;
+    sh->find_last_rev = app->doc.revision;
+    if (sh->find_match_count <= 0) {
+        sh->find_match_index = -1;
+        sh->view.match_count = 0;
+        return;
+    }
+    sh->view.match_spans = sh->find_matches;
+    sh->view.match_count = sh->find_open ? (size_t)sh->find_match_count : 0;
+    switch (mode) {
+    case 1:
+        app_find_select_match(app, 0);
+        return;
+    case 2:
+        if (old_idx >= 0 && old_idx < sh->find_match_count) {
+            idx = (old_idx + 1) % sh->find_match_count;
+        } else {
+            int i;
+            for (i = 0; i < sh->find_match_count; i++)
+                if (sh->find_matches[i].start >= app->doc.caret) { idx = i; break; }
+            if (idx < 0) idx = 0;
+        }
+        app_find_select_match(app, idx);
+        return;
+    case 3:
+        if (old_idx > 0)
+            idx = old_idx - 1;
+        else if (old_idx == 0)
+            idx = sh->find_match_count - 1;
+        else {
+            int i;
+            for (i = sh->find_match_count - 1; i >= 0; i--)
+                if (sh->find_matches[i].end <= app->doc.caret) { idx = i; break; }
+            if (idx < 0) idx = sh->find_match_count - 1;
+        }
+        app_find_select_match(app, idx);
+        return;
+    default:
+        if (old_idx < 0) {
+            int i;
+            idx = 0;
+            for (i = 0; i < sh->find_match_count; i++) {
+                if (sh->find_matches[i].start >= app->doc.caret) { idx = i; break; }
+            }
+            sh->find_match_index = idx;
+        } else {
+            sh->find_match_index = old_idx >= sh->find_match_count ? sh->find_match_count - 1 : old_idx;
+        }
+        return;
+    }
+}
+
+static int app_find_open_modal_blocked(yamd_app *app) {
+    return yamd_shell_modal_open(&app->shell) || app->shell.open_picker_open ||
+           app->shell.save_as_picker_open || app->shell.export_picker_open ||
+           app->shell.cache_picker_open;
+}
+
+static void app_find_prefill_selection(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    size_t s, e;
+    if (sh->find_query[0]) return;
+    if (yamd_doc_selection(&app->doc, &s, &e) && e > s && e - s < sizeof sh->find_query) {
+        memcpy(sh->find_query, yamd_doc_text(&app->doc) + s, e - s);
+        sh->find_query[e - s] = '\0';
+    }
+}
+
+static void app_find_replace_one(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    size_t start, end, rlen;
+    int i, pick = 0;
+    if (yamd_doc_readonly(&app->doc)) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 YAMD_T("Read-only mode: this command is unavailable"));
+        return;
+    }
+    if (!sh->find_query[0] || sh->find_match_index < 0 ||
+        sh->find_match_index >= sh->find_match_count || !sh->find_matches)
+        return;
+    start = sh->find_matches[sh->find_match_index].start;
+    end = sh->find_matches[sh->find_match_index].end;
+    rlen = strlen(sh->find_replacement);
+    if (!yamd_doc_replace(&app->doc, start, end, sh->find_replacement, rlen)) return;
+    yamd_app_title(app);
+    yamd_app_find_refresh(app, 0);
+    if (sh->find_match_count > 0) {
+        for (i = 0; i < sh->find_match_count; i++) {
+            if (sh->find_matches[i].start >= start) { pick = i; break; }
+        }
+        app_find_select_match(app, pick);
+    }
+    sh->find_focus_pending = 1;
+}
+
+static void app_find_replace_all(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    size_t rlen;
+    int i, done = 0;
+    if (yamd_doc_readonly(&app->doc)) {
+        snprintf(app->message, sizeof app->message, "%s",
+                 YAMD_T("Read-only mode: this command is unavailable"));
+        return;
+    }
+    if (!sh->find_query[0] || sh->find_match_count <= 0 || !sh->find_matches) return;
+    rlen = strlen(sh->find_replacement);
+    /* One transaction for every replacement, applied back to front over the
+     * snapshot's spans so offsets never shift under a later edit and inserted
+     * text is never matched again (docs/03 §3.9.8.4). */
+    yamd_doc_begin_transaction(&app->doc);
+    for (i = sh->find_match_count - 1; i >= 0; i--) {
+        if (yamd_doc_replace(&app->doc, sh->find_matches[i].start, sh->find_matches[i].end,
+                             sh->find_replacement, rlen))
+            done++;
+    }
+    yamd_doc_end_transaction(&app->doc);
+    yamd_app_find_refresh(app, 0);
+    if (sh->find_match_count > 0) app_find_select_match(app, 0);
+    snprintf(app->message, sizeof app->message, YAMD_T("Replaced %d"), done);
+    sh->find_focus_pending = 1;
+}
+
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     char err[256];
     app->message[0] = '\0';
+    if (cmd != YAMD_CMD_BOLD) app->doc.pending_bold = 0;
     if (yamd_doc_readonly(&app->doc) && yamd_cmd_modifies(cmd)) {
         snprintf(app->message, sizeof app->message,
                  "%s", YAMD_T("Read-only mode: this command is unavailable"));
@@ -5980,26 +6340,21 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
             return 0;
-        dir[0] = '\0';
-        if (app->doc.path && app->doc.path[0]) {
-            if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir))
-                d = dir;
-        } else if (app->workspace.root[0]) {
-            snprintf(dir, sizeof dir, "%s", app->workspace.root);
-            d = dir;
-        }
-        if (!d) d = ".";
         if (cmd == YAMD_CMD_OPEN) {
+            dir[0] = '\0';
+            if (app->doc.path && app->doc.path[0]) {
+                if (yamd_workspace_root_from_document(app->doc.path, dir, sizeof dir))
+                    d = dir;
+            } else if (app->workspace.root[0]) {
+                snprintf(dir, sizeof dir, "%s", app->workspace.root);
+                d = dir;
+            }
+            if (!d) d = ".";
             snprintf(app->shell.open_picker_start, sizeof app->shell.open_picker_start,
                      "%s", d);
             app->shell.open_picker_open = true;
         } else {
-            const char *name = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled.md");
-            snprintf(app->shell.save_as_picker_start,
-                     sizeof app->shell.save_as_picker_start, "%s", d);
-            snprintf(app->shell.save_as_picker_name,
-                     sizeof app->shell.save_as_picker_name, "%s", name);
-            app->shell.save_as_picker_open = true;
+            app_open_save_as_dialog(app);
         }
         return 1;
     }
@@ -6096,10 +6451,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_SAVE: {
         int changed = 0;
         int check;
-        if (!app->doc.path) {
-            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the document has no path yet"));
-            return 0;
-        }
+        if (!app->doc.path) return yamd_app_command(app, YAMD_CMD_SAVE_AS);
         check = yamd_file_check_external(&app->doc, &changed);
         if (check == 0 && changed) {
             if (!app->doc.modified) {
@@ -6341,6 +6693,20 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
          * plain text, or the document laid out and painted. */
         app->shell.render = !app->shell.render;
         return 1;
+    case YAMD_CMD_FOCUS_MODE:
+        if (app_find_open_modal_blocked(app)) return 0;
+        app->shell.view.focus_mode = !app->shell.view.focus_mode;
+        return 1;
+    case YAMD_CMD_TYPEWRITER_MODE:
+        if (app_find_open_modal_blocked(app)) return 0;
+        app->shell.view.typewriter = !app->shell.view.typewriter;
+        app->shell.view.tw_active = 0;
+        return 1;
+    case YAMD_CMD_TYPEWRITER_STRICT:
+        if (app_find_open_modal_blocked(app)) return 0;
+        app->shell.view.typewriter_strict = !app->shell.view.typewriter_strict;
+        app->shell.view.tw_active = 0;
+        return 1;
     case YAMD_CMD_SIDEBAR_TOGGLE:
         app->sidebar.visible = !app->sidebar.visible;
         return 1;
@@ -6353,6 +6719,38 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                               : cmd == YAMD_CMD_SIDEBAR_FILES ? YAMD_SIDEBAR_FILES
                               : cmd == YAMD_CMD_SIDEBAR_TREE ? YAMD_SIDEBAR_TREE
                                                               : YAMD_SIDEBAR_SEARCH;
+        return 1;
+    case YAMD_CMD_FIND:
+        if (app_find_open_modal_blocked(app)) return 0;
+        if (!app->shell.find_open) {
+            app_find_prefill_selection(app);
+            app->shell.find_open = true;
+            app->shell.find_replace_mode = 0;
+        }
+        app->shell.find_focus_pending = 1;
+        yamd_app_find_refresh(app, 1);
+        return 1;
+    case YAMD_CMD_REPLACE:
+        if (app_find_open_modal_blocked(app)) return 0;
+        if (!app->shell.find_open) {
+            app->shell.find_open = true;
+            app_find_prefill_selection(app);
+        }
+        app->shell.find_replace_mode = 1;
+        app->shell.find_focus_pending = 1;
+        yamd_app_find_refresh(app, 1);
+        return 1;
+    case YAMD_CMD_FIND_NEXT:
+    case YAMD_CMD_FIND_PREV:
+        if (app_find_open_modal_blocked(app)) return 0;
+        if (!app->shell.find_open) {
+            app_find_prefill_selection(app);
+            app->shell.find_open = true;
+            app->shell.find_focus_pending = 1;
+            yamd_app_find_refresh(app, 1);
+            return 1;
+        }
+        yamd_app_find_refresh(app, cmd == YAMD_CMD_FIND_NEXT ? 2 : 3);
         return 1;
     case YAMD_CMD_PREFERENCES:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
@@ -6477,9 +6875,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         app->shell.about_open = true;
         return 1;
     case YAMD_CMD_EXIT:
-        (void)yamd_app_save_session(app);
-        app->quit = 1;
-        return 1;
+        return yamd_app_request_quit(app);
     default: {
         int format = yamd_cmd_export_format(cmd);
         if (format >= 0) {

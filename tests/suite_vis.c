@@ -754,6 +754,108 @@ static void case_math_layout_fonts(void) {
     free(bytes);
 }
 
+static int math_text_clean_of(const yamd_box *b, char ch) {
+    const yamd_box *c;
+    if (!b) return 1;
+    if (b->type == YAMD_BOX_TEXT && b->text && strchr(b->text, ch) != NULL) return 0;
+    for (c = b->first_child; c; c = c->next) {
+        if (!math_text_clean_of(c, ch)) return 0;
+    }
+    return 1;
+}
+
+/* Fraction bar sits cleanly between numerator and denominator in text ink;
+ * \int limits sit at the right of the glyph while \sum limits stack centered;
+ * spacing commands produce space boxes (not literal '\') and = gets breathing room. */
+static void case_math_frac_bar_and_spacing(void) {
+    yamd_math_error error;
+    const char *tex;
+
+    tex = "\\frac{1}{3}";
+    {
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        const yamd_box *frac = NULL, *num = NULL, *rule = NULL, *den = NULL;
+        int idx = 0;
+        YAMD_CHECK(box != NULL);
+        frac = find_box(box, YAMD_BOX_FRAC, &idx);
+        YAMD_CHECK(frac != NULL);
+        if (frac) {
+            num = frac->first_child;
+            rule = num ? num->next : NULL;
+            den = rule ? rule->next : NULL;
+            YAMD_CHECK(rule != NULL && rule->type == YAMD_BOX_RULE);
+            YAMD_CHECK(den != NULL);
+            if (num && rule && den) {
+                YAMD_CHECK(rule->role == YAMD_BOX_ROLE_NONE);
+                YAMD_CHECK(rule->w >= num->w - 0.01 && rule->w >= den->w - 0.01);
+                YAMD_CHECK(rule->y >= num->y + num->h - 0.01);
+                YAMD_CHECK(den->y >= rule->y + rule->h - 0.01);
+            }
+        }
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    tex = "\\int_0^1 x^2\\,dx";
+    {
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        const yamd_box *op = NULL, *glyph = NULL, *sup = NULL, *sub = NULL;
+        int idx = 0;
+        YAMD_CHECK(box != NULL);
+        op = find_box(box, YAMD_BOX_BIGOP, &idx);
+        YAMD_CHECK(op != NULL && op->first_child != NULL);
+        if (op) {
+            glyph = op->first_child;
+            sup = glyph->next;
+            sub = sup ? sup->next : NULL;
+            YAMD_CHECK(sup != NULL && sub != NULL);
+            if (glyph && sup && sub) {
+                YAMD_CHECK(glyph->type == YAMD_BOX_TEXT && strcmp(glyph->text, "∫") == 0);
+                /* Limits sit to the right of the integral sign, above one another. */
+                YAMD_CHECK(sup->x >= glyph->x + glyph->w - 0.01);
+                YAMD_CHECK(sub->x >= glyph->x + glyph->w - 0.01);
+                YAMD_CHECK(sup->y < sub->y);
+            }
+        }
+        /* `\,` is a thin space: neither a literal backslash nor a comma glyph. */
+        YAMD_CHECK_INT(math_text_clean_of(box, '\\'), 1);
+        YAMD_CHECK_INT(math_text_clean_of(box, ','), 1);
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    tex = "E=mc^2";
+    {
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        const yamd_box *c = box ? box->first_child : NULL;
+        const yamd_box *eq = NULL, *m = NULL;
+        for (; c; c = c->next) {
+            if (c->type == YAMD_BOX_TEXT && c->text && strcmp(c->text, "=") == 0) eq = c;
+            if (c->type == YAMD_BOX_TEXT && c->text && strcmp(c->text, "m") == 0) m = c;
+        }
+        YAMD_CHECK(eq != NULL && m != NULL);
+        if (eq && m) {
+            YAMD_CHECK(eq->x > 8.0 + 3.0);       /* E (8pt) plus a space before = */
+            YAMD_CHECK(m->x > eq->x + eq->w + 3.0); /* and space after = */
+        }
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+
+    tex = "a\\quad b\\{c\\}";
+    {
+        yamd_math_node *node = yamd_math_parse(tex, strlen(tex), &error);
+        yamd_box *box = node ? yamd_math_layout(node) : NULL;
+        YAMD_CHECK(box != NULL);
+        YAMD_CHECK_INT(math_text_clean_of(box, '\\'), 1);
+        yamd_box_free(box);
+        yamd_math_free(node);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MATH-001", "公式解析：x 的平方与 a/b 分式的结构", 1, case_math_parse },
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
@@ -766,6 +868,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-MATH-009", "公式错误：未闭合花括号报告位置", 1, case_math_parse },
     { "TC-MATH-010", "公式按字体链量宽：符号盒宽等于实际字形步进（不再用 0.5em 参考宽度导致 m/c 重叠）", 4,
       case_math_layout_fonts },
+    { "TC-MATH-010b", "分式横线间距与墨色标识、\\int 右侧上下限、\\, 与 \\quad 间距、等号间距", 4,
+      case_math_frac_bar_and_spacing },
     { "TC-DIA-001", "流程图：三个节点的分层布局", 4, case_flow_layout },
     { "TC-DIA-002", "时序图：三个参与者与两条消息", 4, case_sequence_layout },
     { "TC-DIA-003", "Mermaid 兼容：graph 与 flowchart 结果一致", 4, case_mermaid_compat }

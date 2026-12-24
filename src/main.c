@@ -29,6 +29,15 @@ typedef struct yamd_run_state {
     int first_frame;
 } yamd_run_state;
 
+/* Title-bar close button and OS WM_CLOSE both route through the same unsaved
+ * prompt policy as Ctrl+W; the loop only stops once app->quit is set. */
+static bool win_close_cb(void *user) {
+    yamd_run_state *st = (yamd_run_state *)user;
+    if (!st || !st->app) return true;
+    (void)yamd_app_request_quit(st->app);
+    return false;
+}
+
 /* The window's frame callback. CUI calls it once per frame with the window's
  * own context; the adapter is created on the first call, when the context
  * exists. */
@@ -41,6 +50,9 @@ static void window_frame(cui_ctx *ctx, void *user) {
             cui_app_quit(NULL);
             return;
         }
+        cui_app_set_close_handler(NULL, win_close_cb, st);
+        /* Apply the saved dark/light setting before the very first shell build. */
+        yamd_ui_set_dark(st->ui, st->app ? st->app->shell.dark : 0);
     }
     {
         /* The window's placement is session state: capture it each frame so a

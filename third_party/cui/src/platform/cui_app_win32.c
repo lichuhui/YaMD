@@ -840,7 +840,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     if (cui__win32_frame_message(app, hwnd, msg, wp, lp, &frame_result)) return frame_result;
     switch (msg) {
     case WM_CLOSE:
-        app->running = false;
+        if (cui__app_request_close(app)) app->running = false;
         return 0;
     case WM_SIZE:
         if (w) {

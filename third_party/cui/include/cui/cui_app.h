@@ -139,6 +139,12 @@ CUI_API int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backd
  * cui_app_run callback reaches its window: cui_app_quit(NULL). */
 /* Ends the loop after the current frame: cui_app_frame returns false, cui_app_run returns. */
 CUI_API void cui_app_quit(cui_app *app);
+/* Intercepts user close requests (title bar close button and the OS WM_CLOSE):
+ * `fn` returns true to close immediately, or false to cancel this request (the
+ * app can then run its own prompt and call cui_app_quit later). `cui_app_quit`
+ * itself is never intercepted. */
+typedef bool (*cui_close_request_fn)(void *user);
+CUI_API void cui_app_set_close_handler(cui_app *app, cui_close_request_fn fn, void *user);
 CUI_API void cui_app_set_title(cui_app *app, const char *title);
 /* Switches between the native caption (false) and a caption drawn with
  * cui_title_bar (true) on the existing window. Call on the window thread. If

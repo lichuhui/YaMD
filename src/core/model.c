@@ -169,6 +169,27 @@ static int model_emit(const char *src, size_t src_len, const yamd_md_node *node,
         return atom_push(out, YAMD_ATOM_MARK, node->start, node->end, " ", 1, style, node);
     case YAMD_MD_LINEBREAK:
         return atom_push(out, YAMD_ATOM_MARK, node->start, node->end, NULL, 0, style, node);
+    case YAMD_MD_SUB:
+    case YAMD_MD_SUP: {
+        /* A leaf whose source is one '~' or '^' on each side of its literal:
+         * MARK / TEXT / MARK tiles the node, hides the delimiters when rendered
+         * and shows them again when the caret enters the script. */
+        if (src && node->end - node->start >= 3) {
+            if (atom_push(out, YAMD_ATOM_MARK, node->start, node->start + 1, NULL, 0, style,
+                          node))
+                return -1;
+            if (model_push_text(out, src, src_len, node->start + 1, node->end - 1,
+                                node->literal, node->literal_len,
+                                style | (node->type == YAMD_MD_SUB ? YAMD_FONT_SUB
+                                                                   : YAMD_FONT_SUP),
+                                node))
+                return -1;
+            return atom_push(out, YAMD_ATOM_MARK, node->end - 1, node->end, NULL, 0, style,
+                             node);
+        }
+        return model_push_text(out, src, src_len, node->start, node->end, node->literal,
+                               node->literal_len, style, node);
+    }
     case YAMD_MD_IMAGE:
     case YAMD_MD_MATH_INLINE:
     case YAMD_MD_FOOTNOTE_REF:

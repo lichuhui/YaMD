@@ -229,3 +229,55 @@ int yamd_search_run(const char *root, const char *query, int case_sensitive,
                     int whole_word, yamd_search_results *out) {
     return yamd_search_run_interruptible(root, query, case_sensitive, whole_word, out, NULL);
 }
+
+int yamd_search_text_find(const char *text, size_t len, const char *query,
+                          int case_sensitive, int whole_word,
+                          yamd_text_span **out) {
+    search_ctx ctx;
+    yamd_text_span *items = NULL;
+    size_t count = 0, cap = 0, pos = 0;
+    if (out) *out = NULL;
+    if (!out || !query || !query[0] || !text) return 0;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.query = query;
+    ctx.qlen = (int)strlen(query);
+    ctx.case_sensitive = case_sensitive ? 1 : 0;
+    ctx.whole_word = whole_word ? 1 : 0;
+    while (pos + (size_t)ctx.qlen <= len) {
+        size_t at;
+        int found = 0;
+        for (at = pos; at + (size_t)ctx.qlen <= len; at++) {
+            if (!match_at(text, at, &ctx)) continue;
+            if (ctx.whole_word) {
+                if (at > 0 && is_word_byte((unsigned char)text[at - 1])) continue;
+                if (at + (size_t)ctx.qlen < len &&
+                    is_word_byte((unsigned char)text[at + (size_t)ctx.qlen]))
+                    continue;
+            }
+            if (count == cap) {
+                size_t nc = cap ? cap * 2 : 32;
+                yamd_text_span *ni = (yamd_text_span *)realloc(items, sizeof *ni * nc);
+                if (!ni) {
+                    free(items);
+                    return -1;
+                }
+                items = ni;
+                cap = nc;
+            }
+            items[count].start = at;
+            items[count].end = at + (size_t)ctx.qlen;
+            count++;
+            pos = at + (size_t)ctx.qlen;
+            found = 1;
+            break;
+        }
+        if (!found) break;
+    }
+    if (!count) {
+        free(items);
+        *out = NULL;
+        return 0;
+    }
+    *out = items;
+    return count > 0x7fffffff ? 0x7fffffff : (int)count;
+}

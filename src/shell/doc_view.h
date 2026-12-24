@@ -134,6 +134,15 @@ typedef struct yamd_doc_view {
      * undone by a caret that "wants to be seen". */
     size_t caret;
     size_t sel_start, sel_end;  /* the selection in source bytes; equal = none */
+    /* Borrowed find-match list painted behind the text (docs/03 §3.9.8). */
+    const struct yamd_text_span *match_spans;
+    size_t match_count;
+    /* Focus mode (F8) and typewriter mode (F9, FR-WYS-004 / FR-WYS-005). */
+    int focus_mode;
+    int typewriter;
+    int typewriter_strict;
+    int tw_active;
+    size_t tw_last_caret;
     /* Which markers the layout is showing (the expanded state, docs/03 §3.5):
      * a hash of the nodes whose markers contain the caret. The index caches a
      * block's boxes, so a different set means the index has to be laid out
@@ -349,6 +358,11 @@ int yamd_doc_view_visible_range(const yamd_doc_view *view, size_t *start, size_t
  * 10 MB document is 118,000 steps for one caret. Returns -1 when there are no
  * blocks. */
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset);
+
+/* The source offset of the first visible laid-out line of the document (used by
+ * Ctrl+Home: offset 0 may sit inside hidden front matter with no box). Returns
+ * 1 and writes *out when found, 0 when no block box is available. */
+int yamd_doc_view_start_offset(yamd_doc_view *view, size_t *out);
 
 /* Tests whether the point (canvas-local x, document y) falls on a task
  * checkbox of a visible block; when it does, *marker_start receives the

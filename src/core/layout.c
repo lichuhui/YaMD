@@ -83,7 +83,35 @@ typedef struct lay_atoms {
     size_t count;
     size_t cap;
     int failed;
+    /* Lifetime for synthesized strings (e.g. a footnote number) whose bytes
+     * runs copy in lay_block_from_atoms after lay_from_model returns. */
+    char *scratch;
+    size_t scratch_len;
+    size_t scratch_cap;
 } lay_atoms;
+
+static const char *lay_scratch_dup(lay_atoms *out, const char *s, size_t len) {
+    size_t need = out->scratch_len + len + 1;
+    if (need > out->scratch_cap) {
+        size_t cap = out->scratch_cap ? out->scratch_cap * 2 : 128;
+        char *grown;
+        while (cap < need) cap *= 2;
+        grown = (char *)realloc(out->scratch, cap);
+        if (!grown) {
+            out->failed = 1;
+            return NULL;
+        }
+        out->scratch = grown;
+        out->scratch_cap = cap;
+    }
+    {
+        char *dst = out->scratch + out->scratch_len;
+        memcpy(dst, s, len);
+        dst[len] = '\0';
+        out->scratch_len += len + 1;
+        return dst;
+    }
+}
 
 static int lay_atoms_push(lay_atoms *list, const lay_atom *atom) {
     if (list->failed) return 0;
@@ -129,6 +157,7 @@ static int lay_push_atom(lay_atoms *out, const char *src, size_t len, size_t sta
     atom.cp = cp;
     atom.style = style;
     atom.advance = yamd_font_char_advance(options->fonts, cp, style, options->font_size);
+    if (style & (YAMD_FONT_SUB | YAMD_FONT_SUP)) atom.advance *= 0.75;
     return lay_atoms_push(out, &atom);
 }
 
@@ -414,12 +443,43 @@ static int lay_mark_is_break(const char *src, size_t src_len, const yamd_atom *a
     return 1;
 }
 
+/* Whitelist inline HTML tags that get a typographic style (docs/03 §3.5.2):
+ * 1 = <u>, 2 = <kbd>; 0 for any other tag. */
+static int lay_html_tag_kind(const char *text, size_t len, int *close_out, int *selfclose_out) {
+    size_t i = 1, start;
+    int kind = 0;
+
+    if (close_out) *close_out = 0;
+    if (selfclose_out) *selfclose_out = 0;
+    if (!text || len < 3 || text[0] != '<') return 0;
+    if (text[i] == '/') {
+        if (close_out) *close_out = 1;
+        i++;
+    }
+    start = i;
+    while (i < len && ((text[i] >= 'a' && text[i] <= 'z') || (text[i] >= 'A' && text[i] <= 'Z')))
+        i++;
+    if (i - start == 1 && (text[start] == 'u' || text[start] == 'U')) kind = 1;
+    else if (i - start == 3 && (text[start] | 0x20) == 'k' &&
+             (text[start + 1] | 0x20) == 'b' && (text[start + 2] | 0x20) == 'd')
+        kind = 2;
+    if (!kind) return 0;
+    if (i < len && text[i] != '>' && text[i] != ' ' && text[i] != '\t' &&
+        text[i] != '\n' && text[i] != '\r')
+        return 0;
+    if (len >= 2 && text[len - 1] == '>' && text[len - 2] == '/' && selfclose_out)
+        *selfclose_out = 1;
+    return kind;
+}
+
 static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
                            const yamd_layout_options *options, lay_atoms *out) {
     yamd_atoms atoms;
     const char *src;
     size_t src_len = 0;
     int i;
+    int *pair_partner = NULL;
+    unsigned *html_extra = NULL;
 
     yamd_atoms_init(&atoms);
     if (!doc || yamd_model_block(doc, block, &atoms) != 0) {
@@ -427,6 +487,49 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
         return;
     }
     src = yamd_md_source(doc, &src_len);
+
+    if (atoms.count > 0) {
+        pair_partner = (int *)malloc((size_t)atoms.count * sizeof(int));
+        html_extra = (unsigned *)calloc((size_t)atoms.count, sizeof(unsigned));
+    }
+    if ((atoms.count > 0) && (!pair_partner || !html_extra)) {
+        free(pair_partner);
+        free(html_extra);
+        yamd_atoms_free(&atoms);
+        out->failed = 1;
+        return;
+    }
+    for (i = 0; i < atoms.count; i++) pair_partner[i] = -1;
+    {
+        int st_open[64], st_kind[64], sp = 0;
+        for (i = 0; i < atoms.count; i++) {
+            const yamd_atom *a = &atoms.items[i];
+            int close = 0, selfclose = 0, kind, k;
+            if (a->kind != YAMD_ATOM_TEXT || !a->node ||
+                a->node->type != YAMD_MD_HTML_INLINE)
+                continue;
+            kind = lay_html_tag_kind(a->text, a->text_len, &close, &selfclose);
+            if (!kind) continue;
+            if (!close && !selfclose) {
+                if (sp < 64) {
+                    st_open[sp] = i;
+                    st_kind[sp] = kind;
+                    sp++;
+                }
+            } else if (close) {
+                for (k = sp - 1; k >= 0; k--) if (st_kind[k] == kind) break;
+                if (k >= 0) {
+                    int oi = st_open[k], j;
+                    pair_partner[oi] = i;
+                    pair_partner[i] = oi;
+                    for (j = oi + 1; j < i; j++)
+                        html_extra[j] |= (kind == 1) ? YAMD_FONT_UNDERLINE : YAMD_FONT_MONO;
+                    sp = k;
+                }
+            }
+        }
+    }
+
     for (i = 0; i < atoms.count && !out->failed; i++) {
         const yamd_atom *a = &atoms.items[i];
         switch (a->kind) {
@@ -453,26 +556,68 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
             }
             break;
         case YAMD_ATOM_TEXT:
-            /* An inline HTML span is a marker the rendered state hides, and the
-             * model shows its source as text. A barrier keeps the pixels and
-             * keeps the run's bytes honest; the expanded state shows the source,
-             * and that is the change of behaviour this line will have to make. */
             if (a->node && a->node->type == YAMD_MD_HTML_INLINE) {
-                if (!lay_push_barrier(out, a, 0.0)) out->failed = 1;
+                int close = 0, selfclose = 0;
+                int kind = lay_html_tag_kind(a->text, a->text_len, &close, &selfclose);
+                if (kind && pair_partner[i] >= 0) {
+                    int partner = pair_partner[i];
+                    size_t ps = atoms.items[i < partner ? i : partner].start;
+                    size_t pe = atoms.items[i > partner ? i : partner].end;
+                    /* <u>/<kbd> delimiters hide while rendered and show as
+                     * source when the caret is anywhere in the span. */
+                    if (options->expand_show && options->expand_caret >= ps &&
+                        options->expand_caret <= pe) {
+                        if (!lay_push_source_range(out, src, src_len, a->start, a->end,
+                                                   a->style | YAMD_FONT_MARK, options))
+                            out->failed = 1;
+                    } else if (!lay_push_barrier(out, a, 0.0)) {
+                        out->failed = 1;
+                    }
+                } else {
+                    /* Unpaired tags and HTML outside the style whitelist show
+                     * their original text rather than vanishing. */
+                    if (!lay_push_source_range(out, src, src_len, a->start, a->end,
+                                               kind ? (a->style | YAMD_FONT_MARK) : a->style,
+                                               options))
+                        out->failed = 1;
+                }
                 break;
             }
-            if (!lay_push_text(src, src_len, a, options, out)) out->failed = 1;
+            if (html_extra[i] != 0) {
+                yamd_atom tmp = *a;
+                tmp.style |= html_extra[i];
+                if (!lay_push_text(src, src_len, &tmp, options, out)) out->failed = 1;
+            } else if (!lay_push_text(src, src_len, a, options, out)) {
+                out->failed = 1;
+            }
             break;
         case YAMD_ATOM_WIDGET:
-            /* Only pictures are laid out from the inline model. A task item's
-             * checkbox belongs to the item's hanging marker, which lay_item
-             * draws itself; the item's seam atoms are not part of the inline
-             * layout of its child paragraph. A formula, a diagram or a rule
-             * inside a paragraph has no box yet, and inventing one would move
-             * every line under it once the real size arrived - so it is a seam
-             * with no width, not a gap inside a run. */
             if (a->node && a->node->type == YAMD_MD_IMAGE) {
                 if (lay_push_image(out, a, src, src_len, options) < 0) out->failed = 1;
+            } else if (a->node && a->node->type == YAMD_MD_FOOTNOTE_REF) {
+                if (options->expand_show &&
+                    options->expand_caret >= a->node->start &&
+                    options->expand_caret <= a->node->end) {
+                    if (!lay_push_source_range(out, src, src_len, a->start, a->end,
+                                               a->style | YAMD_FONT_MARK, options))
+                        out->failed = 1;
+                } else {
+                    char num[32];
+                    int n = snprintf(num, sizeof num, "%d",
+                                     a->node->level > 0 ? a->node->level : 1);
+                    if (n > 0) {
+                        const char *saved = lay_scratch_dup(out, num, (size_t)n);
+                        if (!saved || !lay_push_atom(out, saved, (size_t)n, a->start, a->end,
+                                                     (unsigned char)saved[0],
+                                                     a->style | YAMD_FONT_SUP, options)) {
+                            out->failed = 1;
+                        } else {
+                            out->items[out->count - 1].advance =
+                                yamd_font_advance(options->fonts, saved, (size_t)n, a->style,
+                                                  options->font_size) * 0.75;
+                        }
+                    }
+                }
             } else if (a->node && a->node->type == YAMD_MD_MATH_INLINE) {
                 if (options->expand_show &&
                     options->expand_caret >= a->node->start &&
@@ -498,6 +643,8 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
             break;
         }
     }
+    free(pair_partner);
+    free(html_extra);
     yamd_atoms_free(&atoms);
 }
 
@@ -625,6 +772,13 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
             if (down > below) below = down;
         }
     }
+    for (scan = from; scan < to; scan++) {
+        if (items[scan].style & YAMD_FONT_SUB) {
+            yamd_font_metrics sv = yamd_font_vertical(options->fonts, options->font_size * 0.75);
+            double sub_below = options->font_size * 0.15 + sv.descent;
+            if (sub_below > below) below = sub_below;
+        }
+    }
     line->h = baseline + below;
     line->baseline = baseline;
     while (i < to) {
@@ -737,18 +891,23 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         run->src_start = src_start;
         run->src_end = src_end;
         run->w = lay_measure(items, i, j);
-        run->h = content;
-        run->baseline = vertical.ascent;
-        /* The renderer rasterizes at the run's font size; leaving it 0 made it
-         * fall back to the font's ascent+descent height, which is taller than
-         * one em for fonts like Microsoft YaHei (1.32 em): every glyph was
-         * drawn 32% wider than the advance the layout charged, so neighbouring
-         * characters overlapped. */
-        run->size = options->font_size;
+        if (style & (YAMD_FONT_SUB | YAMD_FONT_SUP)) {
+            double rsize = options->font_size * 0.75;
+            yamd_font_metrics rv = yamd_font_vertical(options->fonts, rsize);
+            run->size = rsize;
+            run->baseline = rv.ascent;
+            run->h = rv.ascent + rv.descent;
+            run->y = (style & YAMD_FONT_SUP)
+                         ? (baseline - options->font_size * 0.35 - rv.ascent)
+                         : (baseline + options->font_size * 0.15 - rv.ascent);
+        } else {
+            run->h = content;
+            run->baseline = vertical.ascent;
+            /* The renderer rasterizes at the run's font size. */
+            run->size = options->font_size;
+            run->y = baseline - vertical.ascent;
+        }
         run->x = (line->last_child ? line->last_child->x + line->last_child->w : 0.0);
-        /* Relative to the line, the run grows downward from the top of its own
-         * ascent - which is what keeps text on the baseline the pictures raised. */
-        run->y = baseline - vertical.ascent;
         yamd_box_append(line, run);
         i = j;
     }
@@ -844,13 +1003,16 @@ static yamd_box *lay_inline_block(yamd_md_document *doc, const yamd_md_node *nod
     yamd_box *block;
 
     memset(&list, 0, sizeof list);
+    (void)yamd_md_ensure_inlines(doc, (yamd_md_node *)node);
     lay_from_model(doc, node, options, &list);
     if (list.failed) {
         free(list.items);
+        free(list.scratch);
         return NULL;
     }
     block = lay_block_from_atoms(&list, options);
     free(list.items);
+    free(list.scratch);
     return block;
 }
 
@@ -1672,6 +1834,211 @@ static yamd_box *lay_diagram_block(const yamd_md_node *node, double width,
     return lay_visual_block(root, node, width, ctx);
 }
 
+/* Shows a block's source bytes line by line (HTML blocks outside the image and
+ * center-div cases, and an expanded [TOC] block). */
+static yamd_box *lay_plain_source_block(const yamd_md_node *node, double width, double base,
+                                        const lay_context *ctx) {
+    const char *src = NULL;
+    size_t src_len = 0, pos = node->start, limit, next = 0;
+    double line_h = ctx->options->line_height * base;
+    yamd_font_metrics vertical = yamd_font_vertical(ctx->options->fonts, base);
+    double leading = line_h - (vertical.ascent + vertical.descent);
+    yamd_box *block = yamd_box_new(YAMD_BOX_BLOCK);
+    yamd_layout_options opts = *ctx->options;
+
+    src = yamd_md_source(ctx->doc, &src_len);
+    limit = node->end < src_len ? node->end : src_len;
+    if (limit < pos) limit = pos;
+    if (leading < 0.0) leading = 0.0;
+    if (!block) return NULL;
+    opts.width = width;
+    opts.font_size = base;
+    block->w = width;
+    block->role = YAMD_BOX_ROLE_PARAGRAPH;
+    for (;;) {
+        size_t le = lay_line_end_at(src, src_len, pos, &next);
+        yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
+        yamd_box *run;
+        size_t len;
+        double adv;
+
+        if (le > limit) le = limit;
+        if (le < pos) le = pos;
+        if (!line) {
+            yamd_box_free(block);
+            return NULL;
+        }
+        len = le - pos;
+        adv = yamd_font_advance(opts.fonts, len && src ? src + pos : "", len,
+                                YAMD_FONT_REGULAR, base);
+        run = lay_run(len && src ? src + pos : "", len, YAMD_FONT_REGULAR, 0.0, adv,
+                      leading / 2.0, pos, le, &opts);
+        if (!run) {
+            yamd_box_free(line);
+            yamd_box_free(block);
+            return NULL;
+        }
+        line->w = adv;
+        line->h = line_h;
+        line->baseline = leading / 2.0 + vertical.ascent;
+        line->y = block->last_child ? block->last_child->y + block->last_child->h : 0.0;
+        yamd_box_append(line, run);
+        yamd_box_append(block, line);
+        block->h = line->y + line->h;
+        if (next <= pos) break;
+        pos = next;
+        if (pos >= limit) break; /* a trailing break opens no extra line */
+    }
+    block->baseline = block->first_child ? block->first_child->baseline : base;
+    return block;
+}
+
+static void lay_toc_collect(const yamd_md_node *n, const yamd_md_node **out, int *count, int cap,
+                            int *min_level) {
+    const yamd_md_node *c;
+    if (!n) return;
+    if (n->type == YAMD_MD_HEADING) {
+        if (*count < cap) out[(*count)++] = n;
+        if (n->level >= 1 && n->level <= 6 && n->level < *min_level) *min_level = n->level;
+    }
+    for (c = n->first_child; c; c = c->next)
+        lay_toc_collect(c, out, count, cap, min_level);
+}
+
+static char *lay_toc_heading_text(yamd_md_document *md, const yamd_md_node *h, size_t *len_out,
+                                  size_t *sa, size_t *sb) {
+    yamd_atoms atoms;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int i, got = 0;
+
+    yamd_atoms_init(&atoms);
+    (void)yamd_md_ensure_inlines(md, (yamd_md_node *)h);
+    if (yamd_model_block(md, h, &atoms) == 0) {
+        for (i = 0; i < atoms.count; i++) {
+            const yamd_atom *a = &atoms.items[i];
+            if (a->kind != YAMD_ATOM_TEXT || !a->text || a->text_len == 0) continue;
+            if (a->node && a->node->type == YAMD_MD_HTML_INLINE) continue;
+            if (len + a->text_len + 1 > cap) {
+                size_t nc = cap ? cap * 2 : 64;
+                char *nb;
+                while (nc < len + a->text_len + 1) nc *= 2;
+                nb = (char *)realloc(buf, nc);
+                if (!nb) break;
+                buf = nb;
+                cap = nc;
+            }
+            if (!got) {
+                *sa = a->start;
+                got = 1;
+            }
+            *sb = a->end;
+            memcpy(buf + len, a->text, a->text_len);
+            len += a->text_len;
+        }
+    }
+    yamd_atoms_free(&atoms);
+    if (!got) {
+        *sa = h->start;
+        *sb = h->end;
+    }
+    while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t' || buf[len - 1] == '\r'))
+        len--;
+    if (!buf) buf = (char *)malloc(1);
+    if (buf) buf[len] = '\0';
+    *len_out = len;
+    return buf;
+}
+
+/* Renders `[TOC]` as the document's heading list without touching its source
+ * bytes: the view synthesizes boxes, while the document keeps `[TOC]`. A caret
+ * inside the block expands it back to its `[TOC]` source. Clicking an entry's
+ * run places the caret in that heading's source range. */
+static yamd_box *lay_toc_block(const yamd_md_node *node, double width, const lay_context *ctx) {
+    const char *src;
+    size_t src_len = 0, toc_end;
+    double base = ctx->options->font_size;
+    double line_h = ctx->options->line_height * base;
+    yamd_font_metrics vertical = yamd_font_vertical(ctx->options->fonts, base);
+    double leading = line_h - (vertical.ascent + vertical.descent);
+
+    src = yamd_md_source(ctx->doc, &src_len);
+    toc_end = lay_line_end_at(src, src_len, node->start, NULL);
+    if (ctx->options->expand_show && ctx->options->expand_caret >= node->start &&
+        ctx->options->expand_caret <= toc_end)
+        return lay_plain_source_block(node, width, base, ctx);
+
+    {
+        const yamd_md_node *heads[1024];
+        int count = 0, min_level = 7, k;
+        yamd_box *block = yamd_box_new(YAMD_BOX_BLOCK);
+        yamd_layout_options opts = *ctx->options;
+        double cursor = 0.0;
+
+        if (leading < 0.0) leading = 0.0;
+        if (!block) return NULL;
+        opts.font_size = base;
+        opts.width = width;
+        lay_toc_collect(yamd_md_root_const(ctx->doc), heads, &count, 1024, &min_level);
+        block->w = width;
+        block->role = YAMD_BOX_ROLE_PARAGRAPH;
+
+        if (count == 0) {
+            yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
+            yamd_box *run = lay_run("", 0, YAMD_FONT_REGULAR, 0.0, 0.0, leading / 2.0,
+                                    node->start, node->start, &opts);
+            if (!line || !run) {
+                yamd_box_free(line);
+                yamd_box_free(run);
+                yamd_box_free(block);
+                return NULL;
+            }
+            line->h = line_h;
+            line->baseline = leading / 2.0 + vertical.ascent;
+            yamd_box_append(line, run);
+            yamd_box_append(block, line);
+            block->h = line_h;
+        } else {
+            for (k = 0; k < count; k++) {
+                const yamd_md_node *h = heads[k];
+                double indent = h->level > min_level ? (h->level - min_level) * 18.0 : 0.0;
+                size_t tlen = 0, sa = 0, sb = 0;
+                char *title = lay_toc_heading_text(ctx->doc, h, &tlen, &sa, &sb);
+                yamd_box *line;
+                yamd_box *run;
+                double adv;
+
+                if (!title) {
+                    yamd_box_free(block);
+                    return NULL;
+                }
+                adv = yamd_font_advance(opts.fonts, title, tlen, YAMD_FONT_LINK, base);
+                line = yamd_box_new(YAMD_BOX_LINE);
+                run = lay_run(title, tlen, YAMD_FONT_LINK, indent, adv, leading / 2.0, sa, sb,
+                              &opts);
+                free(title);
+                if (!line || !run) {
+                    yamd_box_free(line);
+                    yamd_box_free(run);
+                    yamd_box_free(block);
+                    return NULL;
+                }
+                line->w = indent + adv;
+                line->h = line_h;
+                line->baseline = leading / 2.0 + vertical.ascent;
+                line->y = cursor;
+                yamd_box_append(line, run);
+                yamd_box_append(block, line);
+                cursor += line_h;
+            }
+            block->h = cursor;
+        }
+        block->baseline = block->first_child ? block->first_child->baseline : base;
+        lay_space(block, 0.0, LAY_PARAGRAPH_SPACE);
+        return block;
+    }
+}
+
 /* Lays out one child node. Returns 0 with a box, 1 when the type is not laid
  * out yet, and -1 when an allocation failed; NULL alone would not say which. */
 static int lay_one_block(const yamd_md_node *node, double width, const lay_context *ctx,
@@ -1789,7 +2156,15 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
                 lit_len = doc_len - node->start;
             }
         }
-        if (!lit || !yamd_img_tag_block_range(lit, 0, lit_len, &ts, &te)) return 1;
+        if (!lit || !yamd_img_tag_block_range(lit, 0, lit_len, &ts, &te)) {
+            /* Center-div wrapper tags stay zero-height containers; any other
+             * HTML block displays its source (FR-MD-021) so it is visible and
+             * reachable instead of leaving a boxless hole in the column. */
+            if (yamd_layout_html_center_tag(node) != 0) return 1;
+            box = lay_plain_source_block(node, width, base, ctx);
+            if (box) lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+            break;
+        }
         box = lay_text_block(node, width, base, ctx);
         if (box) {
             box->role = YAMD_BOX_ROLE_PARAGRAPH;
@@ -1797,6 +2172,16 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
         }
         break;
     }
+    case YAMD_MD_FOOTNOTE_DEF:
+        box = lay_text_block(node, width, base, ctx);
+        if (box) {
+            box->role = YAMD_BOX_ROLE_PARAGRAPH;
+            lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+        }
+        break;
+    case YAMD_MD_TOC:
+        box = lay_toc_block(node, width, ctx);
+        break;
     case YAMD_MD_LIST:
         box = lay_list(node, width, ctx);
         break;

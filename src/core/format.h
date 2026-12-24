@@ -31,6 +31,13 @@ typedef enum yamd_format_inline {
  * A selection that spans blocks is left alone. */
 int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind);
 
+/* Inserts typed text after Ctrl+B armed the collapsed bold-input state
+ * (doc->pending_bold): the first text is wrapped as `**text**` and the caret is
+ * left inside the bold content (before the closing `**`), so following ordinary
+ * inserts keep extending bold. When `pending_bold` is not set this is a plain
+ * yamd_doc_insert. Returns 1 on success. */
+int yamd_format_insert_text(yamd_doc *doc, const char *text, size_t len);
+
 /* Sets the heading level of the block holding the caret: 0 removes the heading
  * marker, 1..6 sets it. Returns 1 when the source changed. A block that is not
  * a paragraph or a heading (a code block, a table, ...) is left alone. */

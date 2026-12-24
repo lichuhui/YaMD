@@ -824,6 +824,7 @@ int yamd_doc_view_sync(yamd_doc_view *view, const struct yamd_doc *doc) {
         view->expand_have_caret = 0;
         view->expand_sig = 0;
         view->have_followed = 0;
+        view->tw_active = 0;
         view->goal_valid = 0;
     }
     /* An edit keeps the reader where they were: the scroll offset belongs to
@@ -885,6 +886,7 @@ void yamd_doc_view_invalidate(yamd_doc_view *view) {
     view->expand_have_caret = 0;
     view->expand_sig = 0;
     view->have_followed = 0;
+    view->tw_active = 0;
     view->goal_valid = 0;
     doc_view_syntax_clear(view);
 }
@@ -1218,6 +1220,19 @@ int yamd_doc_view_visible_range(const yamd_doc_view *view, size_t *start, size_t
     if (start) *start = s;
     if (end) *end = e;
     return 1;
+}
+
+int yamd_doc_view_start_offset(yamd_doc_view *view, size_t *out) {
+    int i, blocks;
+    if (!view || !out) return 0;
+    blocks = yamd_lazy_block_count(view->lazy);
+    for (i = 0; i < blocks; i++) {
+        const yamd_box *b = yamd_lazy_block_box(view->lazy, i);
+        double y = yamd_lazy_block_top(view->lazy, i) + 2.0;
+        if (!b) continue;
+        if (yamd_doc_view_hit(view, DOC_VIEW_PADDING + 2.0, y, out) == 0) return 1;
+    }
+    return 0;
 }
 
 int yamd_doc_view_block_at(const yamd_doc_view *view, size_t offset) {
@@ -1924,7 +1939,28 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
     index = yamd_doc_view_block_at(view, caret);
     if (index < 0) return -1;
     box = yamd_lazy_block_box(view->lazy, index);
-    if (!box) return -1;
+    if (!box) {
+        /* Caret sits in a measured block with no layout box (front matter,
+         * center-div tag). Step to the nearest laid-out block above or below
+         * instead of leaving keyboard movement stuck at the document start. */
+        int count = yamd_lazy_block_count(view->lazy), j;
+        double gx = view->goal_valid ? view->goal_x : DOC_VIEW_PADDING + 2.0;
+        for (j = index + dir; j >= 0 && j < count; j += dir) {
+            const yamd_box *nb = yamd_lazy_block_box(view->lazy, j);
+            double top, hy;
+            size_t out_at = 0;
+            if (!nb) continue;
+            top = yamd_lazy_block_top(view->lazy, j);
+            hy = dir > 0 ? top + 2.0 : top + nb->h - 2.0;
+            if (yamd_doc_view_hit(view, gx, hy, &out_at) == 0) {
+                *out = out_at;
+                view->goal_caret = out_at;
+                view->goal_valid = 1;
+                return 0;
+            }
+        }
+        return -1;
+    }
     doc_len = view->doc ? view->doc->len : view->source_len;
     has_tail = doc_view_tail_of(view, &tail);
     if (has_tail && index == yamd_lazy_block_count(view->lazy) - 1 && caret >= tail.start) {
@@ -2797,9 +2833,60 @@ static unsigned long long expand_signature(yamd_doc_view *view, size_t caret) {
                 h ^= (unsigned long long)(uintptr_t)a->node;
                 h *= 1099511628211ull;
             } else if (a->kind == YAMD_ATOM_WIDGET && a->node &&
-                       a->node->type == YAMD_MD_MATH_INLINE && caret >= a->node->start &&
-                       caret <= a->node->end) {
+                       (a->node->type == YAMD_MD_MATH_INLINE ||
+                        a->node->type == YAMD_MD_FOOTNOTE_REF) &&
+                       caret >= a->node->start && caret <= a->node->end) {
                 h ^= (unsigned long long)(uintptr_t)a->node;
+                h *= 1099511628211ull;
+            }
+        }
+        /* <u> and <kbd> pairs expand their tags while the caret is anywhere in
+         * the span; mix the matched span's range into the signature. */
+        for (i = 0; i < atoms.count; i++) {
+            const yamd_atom *a = &atoms.items[i];
+            const char *t;
+            size_t tl, k = 1;
+            int kind = 0, j, depth;
+            if (!a->node || a->node->type != YAMD_MD_HTML_INLINE || !a->text) continue;
+            t = a->text;
+            tl = a->text_len;
+            if (tl < 3 || t[0] != '<' || t[1] == '/') continue;
+            if ((t[k] == 'u' || t[k] == 'U') &&
+                (k + 1 >= tl || t[k + 1] == '>' || t[k + 1] == ' ' || t[k + 1] == '\t'))
+                kind = 1;
+            else if (k + 3 <= tl && (t[k] | 0x20) == 'k' && (t[k + 1] | 0x20) == 'b' &&
+                     (t[k + 2] | 0x20) == 'd' &&
+                     (k + 3 >= tl || t[k + 3] == '>' || t[k + 3] == ' ' || t[k + 3] == '\t'))
+                kind = 2;
+            if (!kind || (tl >= 2 && t[tl - 2] == '/')) continue;
+            depth = 1;
+            for (j = i + 1; j < atoms.count; j++) {
+                const yamd_atom *b = &atoms.items[j];
+                const char *bt;
+                size_t btl;
+                int bkind = 0;
+                if (!b->node || b->node->type != YAMD_MD_HTML_INLINE || !b->text) continue;
+                bt = b->text;
+                btl = b->text_len;
+                if (btl < 3 || bt[0] != '<') continue;
+                if ((bt[1] == 'u' || bt[1] == 'U') &&
+                    (2 >= btl || bt[2] == '>' || bt[2] == ' ' || bt[2] == '\t'))
+                    bkind = 1;
+                else if (1 + 3 <= btl && (bt[1] | 0x20) == 'k' &&
+                         (bt[2] | 0x20) == 'b' && (bt[3] | 0x20) == 'd' &&
+                         (4 >= btl || bt[4] == '>' || bt[4] == ' ' || bt[4] == '\t'))
+                    bkind = 2;
+                if (bkind != kind) continue;
+                if (btl >= 2 && bt[1] == '/') {
+                    depth--;
+                    if (depth == 0) break;
+                } else if (!(btl >= 2 && bt[btl - 2] == '/')) {
+                    depth++;
+                }
+            }
+            if (j < atoms.count && caret >= a->node->start &&
+                caret <= atoms.items[j].end) {
+                h ^= (unsigned long long)(uintptr_t)atoms.items[j].node;
                 h *= 1099511628211ull;
             }
         }
@@ -2808,23 +2895,60 @@ static unsigned long long expand_signature(yamd_doc_view *view, size_t caret) {
     return h ? h : 1;
 }
 
-static int doc_view_follow_caret(yamd_doc_view *view) {    double want;
+static int doc_view_follow_caret(yamd_doc_view *view) {
+    double want;
     int pass, moved = 0;
 
     if (!view->follow || !view->lazy) return 0;
-    if (view->have_followed && view->followed_caret == view->caret) return 0;
-    view->have_followed = 1;
-    view->followed_caret = view->caret;
+    if (!view->have_followed || view->followed_caret != view->caret) {
+        view->have_followed = 1;
+        view->followed_caret = view->caret;
+        /* Two passes, because the index's total height is an estimate until the
+         * blocks it scrolls over are measured, and the clamp uses that total. */
+        for (pass = 0; pass < 2; pass++) {
+            if (!caret_out_of_view(view, &want)) break;
+            if (yamd_lazy_scroll(view->lazy, want) != 0) break;
+            doc_view_stats(view);
+            moved = 1;
+        }
+    }
 
-    /* Two passes, because the index's total height is an estimate until the
-     * blocks it scrolls over are measured, and the clamp uses that total: one
-     * pass can stop short of the line the caret is on. The second pass keeps
-     * whatever the first achieved and asks again. */
-    for (pass = 0; pass < 2; pass++) {
-        if (!caret_out_of_view(view, &want)) break;
-        if (yamd_lazy_scroll(view->lazy, want) != 0) break;
-        doc_view_stats(view);
-        moved = 1;
+    /* Typewriter mode (FR-WYS-005): keep the current line's centre at the
+     * middle of the viewport when the caret moves (and after wheel scrolls in
+     * strict centre-keeping mode). Default mode lets wheel scrolling stay put
+     * while the caret is stationary. */
+    if (!view->typewriter) {
+        view->tw_active = 0;
+        return moved;
+    }
+    {
+        int want_center = !view->tw_active || view->tw_last_caret != view->caret;
+        for (pass = 0; pass < 3; pass++) {
+            double x = 0.0, y = 0.0, h = 0.0, target;
+            if (!want_center && !view->typewriter_strict) break;
+            if (yamd_doc_view_caret(view, view->caret, &x, &y, &h) != 0) {
+                int bi = yamd_doc_view_block_at(view, view->caret);
+                if (bi < 0) break;
+                if (yamd_lazy_scroll(view->lazy, yamd_lazy_block_top(view->lazy, bi)) != 0)
+                    break;
+                doc_view_stats(view);
+                view->requested_scroll = view->scroll_y;
+                moved = 1;
+                continue;
+            }
+            target = y - view->height * 0.5 + h * 0.5;
+            if (!want_center && view->typewriter_strict &&
+                target - view->scroll_y < 4.0 && view->scroll_y - target < 4.0) {
+                break;
+            }
+            if (yamd_lazy_scroll(view->lazy, target) != 0) break;
+            doc_view_stats(view);
+            view->requested_scroll = view->scroll_y;
+            moved = 1;
+            break;
+        }
+        view->tw_active = 1;
+        view->tw_last_caret = view->caret;
     }
     return moved;
 }
@@ -3015,6 +3139,8 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     ropts.sel_end = view->sel_end;
     ropts.spell_spans = view->spell_spans;
     ropts.spell_count = view->spell_count;
+    ropts.match_spans = view->match_spans;
+    ropts.match_count = view->match_count;
     ropts.image_pixels = yamd_image_cache_pixels;
     ropts.image_ctx = view->images;
     /* Created on the first paint, not in init: a view that is never painted
@@ -3025,17 +3151,21 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
      * whether it has one is 118,000 calls to paint 39 blocks (TC-LAY-013). */
     yamd_lazy_visible_range(view->lazy, &first, &last);
     view->visited = 0;
-    for (i = first; i < last; i++) {
-        view->visited++;
-        const yamd_box *box = yamd_lazy_block_box(view->lazy, i);
-        if (!box) continue;
-        /* The block's top is in document space and `origin_y` is the scroll
-         * offset: render subtracts one from the other, which is the same
-         * arithmetic the visibility test uses. */
-        ropts.hide_code_header = (i == view->code_chrome_block);
+    {
+        int active_bi = view->focus_mode ? yamd_doc_view_block_at(view, view->caret) : -1;
+        for (i = first; i < last; i++) {
+            view->visited++;
+            const yamd_box *box = yamd_lazy_block_box(view->lazy, i);
+            if (!box) continue;
+            /* The block's top is in document space and `origin_y` is the scroll
+             * offset: render subtracts one from the other, which is the same
+             * arithmetic the visibility test uses. */
+            ropts.hide_code_header = (i == view->code_chrome_block);
+            ropts.text_opacity = (view->focus_mode && i != active_bi) ? 0.22 : 1.0;
         if (yamd_render_block(&view->theme, box, DOC_VIEW_PADDING, yamd_lazy_block_top(view->lazy, i),
                               view->fonts, &ropts, &view->canvas) != 0) {
-            return -1;
+                return -1;
+            }
         }
     }
 

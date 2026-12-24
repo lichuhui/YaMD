@@ -19,6 +19,7 @@
 #include "fixtures/fixture_random.h"
 #include "core/version.h"
 #include "service/i18n.h"
+#include "service/search.h"
 #include "service/image.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
@@ -432,12 +433,27 @@ static int collect_runs(const yamd_box *box, run_span *out, int cap, int *count)
     return 0;
 }
 
-/* Does this atom put bytes on a line? A hidden marker does not, and neither
- * does inline HTML - the one place the rendered state deviates from the model,
- * and the difference the expanded state will remove. */
+/* Does this atom put bytes on a line in the rendered (non-expanded) state?
+ * Hidden markers and paired <u>/<kbd> tags do not; other inline HTML tags are
+ * drawn as their original text (docs/03 §3.5.2). */
 static int atom_on_line(const yamd_atom *a) {
     if (a->kind != YAMD_ATOM_TEXT) return 0;
-    if (a->node && a->node->type == YAMD_MD_HTML_INLINE) return 0;
+    if (a->node && a->node->type == YAMD_MD_HTML_INLINE) {
+        const char *t = a->text;
+        size_t n = a->text_len, i = 1;
+        int close = 0;
+        if (!t || n < 3 || t[0] != '<') return 1;
+        if (t[i] == '/') { close = 1; i++; }
+        (void)close;
+        if (i + 1 <= n && (t[i] == 'u' || t[i] == 'U') &&
+            (i + 1 >= n || t[i + 1] == '>' || t[i + 1] == ' ' || t[i + 1] == '\t'))
+            return 0;
+        if (i + 3 <= n && (t[i] | 0x20) == 'k' && (t[i + 1] | 0x20) == 'b' &&
+            (t[i + 2] | 0x20) == 'd' &&
+            (i + 3 >= n || t[i + 3] == '>' || t[i + 3] == ' ' || t[i + 3] == '\t'))
+            return 0;
+        return 1;
+    }
     return a->text != NULL && a->text_len > 0;
 }
 
@@ -1856,8 +1872,9 @@ static void case_style_input(void) {
     YAMD_CHECK(run != NULL);
     if (run) YAMD_CHECK(run->style & YAMD_FONT_BOLD);
 
-    /* The empty pair a command inserts is a style waiting for its first
-     * character: typing one turns it into a real bold run, markers in place. */
+    /* Ctrl+B with no selection arms bold input without writing bare `****`
+     * into the source: the first typed text wraps cleanly as **b** and further
+     * typing extends that bold run. */
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
     app.doc.caret = app.doc.anchor = 1;
     frame_only(&app, ui);
@@ -1866,21 +1883,30 @@ static void case_style_input(void) {
         YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
         YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     }
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x****y\n");
-    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
+    YAMD_CHECK_INT(app.doc.pending_bold, 1);
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
     wys_frame(&app, ui);
     wys_frame(&app, ui);
     yamd_ui_push_text(ui, "b");
     wys_frame(&app, ui);
     wys_frame(&app, ui);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x**b**y\n");
+    YAMD_CHECK_INT(app.doc.pending_bold, 0);
+    YAMD_CHECK_INT((int)app.doc.caret, 4);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    yamd_ui_push_text(ui, "c");
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x**bc**y\n");
     block = yamd_doc_view_block_box(&app.shell.view, 0);
-    run = wys_find_run(block, "b");
+    run = wys_find_run(block, "bc");
     YAMD_CHECK(run != NULL);
     if (run) {
         YAMD_CHECK(run->style & YAMD_FONT_BOLD);
         YAMD_CHECK_INT((int)run->src_start, 3);
-        YAMD_CHECK_INT((int)run->src_end, 4);
+        YAMD_CHECK_INT((int)run->src_end, 5);
     }
     (void)i;
 
@@ -1987,21 +2013,35 @@ static void case_inline_commands(void) {
     YAMD_CHECK_INT((int)a, 0);
     YAMD_CHECK_INT((int)b, 2);
 
-    /* No selection: an empty pair goes in with the caret between its halves;
-     * the same command again takes the empty pair out. */
+    /* No selection: Ctrl+B toggles the bold-input state with no source edit;
+     * pressing it again disarms the state. A caret next to `**` (outside the
+     * content) never unwraps the adjacent bold word. */
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
     app.doc.caret = app.doc.anchor = 1;
     frame_only(&app, ui);
     cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x****y\n");
-    YAMD_CHECK_INT((int)app.doc.caret, 3);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
+    YAMD_CHECK_INT(app.doc.pending_bold, 1);
+    YAMD_CHECK_INT((int)app.doc.caret, 1);
     YAMD_CHECK_INT(yamd_doc_has_selection(&app.doc), 0);
     cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xy\n");
+    YAMD_CHECK_INT(app.doc.pending_bold, 0);
     YAMD_CHECK_INT((int)app.doc.caret, 1);
 
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "**bold**\n", 9), 1);
+    app.doc.caret = app.doc.anchor = 0; /* on the opening `*`, outside content */
+    frame_only(&app, ui);
+    YAMD_CHECK_INT(yamd_format_toggle_inline(&app.doc, YAMD_FORMAT_BOLD), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**bold**\n");
+    YAMD_CHECK_INT(app.doc.pending_bold, 1);
+    app.doc.pending_bold = 0;
+
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "xy\n", 3), 1);
+    app.doc.caret = app.doc.anchor = 1;
+    frame_only(&app, ui);
     /* Ctrl+I with no selection: one star on each side; again removes them. */
     cmd = wys_accel(&app, ui, CUI_KEY_I, CUI_MOD_PRIMARY);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
@@ -2259,19 +2299,20 @@ static void case_table_cell_styles(void) {
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| c | d |\n");
     YAMD_CHECK_INT((int)app.doc.caret, 2);
 
-    /* No selection: an empty pair goes in at the caret inside the cell, and the
-     * same command again removes it - the cell's offset arithmetic holds for
-     * the empty-pair path too. */
+    /* No selection inside a cell: Ctrl+B arms bold input with no `****` in the
+     * source; a second Ctrl+B disarms it at the same caret. */
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, table, tlen), 1);
     app.doc.caret = app.doc.anchor = 22;
     frame_only(&app, ui);
     cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "| a | b |\n| - | - |\n| ****c | d |\n");
-    YAMD_CHECK_INT((int)app.doc.caret, 24);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT(app.doc.pending_bold, 1);
+    YAMD_CHECK_INT((int)app.doc.caret, 22);
     cmd = wys_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
+    YAMD_CHECK_INT(app.doc.pending_bold, 0);
     YAMD_CHECK_INT((int)app.doc.caret, 22);
 
     /* A heading command inside a cell has no heading block to rewrite. */
@@ -3832,7 +3873,8 @@ static void wys_cmd_prepare(yamd_app *app, yamd_ui *ui, const char *tmp,
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
     snprintf(app->settings_path, sizeof app->settings_path, "%s", cfg);
     snprintf(path, sizeof path, "%s/doc.md", tmp);
-    if (!context_mode && (entry->avail == YAMD_CMD_AVAIL_PATH || entry->id == YAMD_CMD_NEW))
+    if (!context_mode && (entry->avail == YAMD_CMD_AVAIL_PATH || entry->id == YAMD_CMD_NEW ||
+                          entry->id == YAMD_CMD_SAVE))
         (void)yamd_doc_set_path(&app->doc, path);
     (void)yamd_doc_set_text(&app->doc, doc_text, strlen(doc_text));
     if (context_mode) {
@@ -4373,8 +4415,8 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 55);
-    YAMD_CHECK_INT(later, 1);
+    YAMD_CHECK_INT(tested, 62);
+    YAMD_CHECK_INT(later, 0);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and
      * Ctrl+Y reach the same commands and change the document accordingly. */
@@ -5350,6 +5392,366 @@ static void case_indented_text_not_code(void) {
     yamd_ui_destroy(ui);
 }
 
+/* Walks the laid-out runs of block `index` and concatenates their text into
+ * `buf` (for asserting which source bytes are visible on the canvas). */
+static void wys_block_run_text(const yamd_box *b, char *buf, size_t cap) {
+    const yamd_box *c;
+    if (!b || cap == 0) return;
+    if (b->type == YAMD_BOX_RUN && b->text) strncat(buf, b->text, cap - strlen(buf) - 1);
+    for (c = b->first_child; c; c = c->next) {
+        wys_block_run_text(c, buf, cap);
+        if (strlen(buf) >= cap - 1) break;
+    }
+}
+
+static int wys_find_key(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    yamd_shell_command cmd;
+    cui_input_key(ctx, key, true, mods);
+    cmd = wys_frame_cmd(app, ui);
+    cui_input_key(ctx, key, false, mods);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0); /* release Ctrl/Shift so fields accept text */
+    if (cmd != YAMD_CMD_NONE) yamd_app_command(app, cmd);
+    (void)wys_frame_cmd(app, ui);
+    return cmd;
+}
+
+/* TC-FIND-001: literal search counts all matches, highlights them on the
+ * canvas, Ctrl+F opens the bar, typing in the field finds immediately, F3 /
+ * Shift+F3 cycle, Esc closes the bar leaving the current match selected. */
+static void case_find_literal_bar(void) {
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1100, 800, 1.0f);
+    cui_ctx *ctx = ui ? yamd_ui_ctx(ui) : NULL;
+    const char *text = "中文 abc 中文 Chinese 中文 Abc ab\n";
+    size_t expect_s = 0, expect_e = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, strlen(text)), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_warm(&app, ui);
+
+    /* Pure literal search helper: non-overlapping, case and whole-word. */
+    {
+        yamd_text_span *sp = NULL;
+        int n = yamd_search_text_find(text, strlen(text), "中文", 1, 0, &sp);
+        YAMD_CHECK_INT(n, 3);
+        YAMD_CHECK(sp != NULL);
+        free(sp);
+        sp = NULL;
+        n = yamd_search_text_find(text, strlen(text), "abc", 0, 1, &sp);
+        YAMD_CHECK_INT(n, 2);
+        free(sp);
+        sp = NULL;
+        n = yamd_search_text_find(text, strlen(text), "ab", 1, 1, &sp);
+        YAMD_CHECK_INT(n, 1);
+        free(sp);
+        sp = NULL;
+        n = yamd_search_text_find(text, strlen(text), "", 0, 0, &sp);
+        YAMD_CHECK_INT(n, 0);
+        YAMD_CHECK(sp == NULL);
+    }
+
+    /* Real Ctrl+F shortcut reaches the command table entry. */
+    YAMD_CHECK_INT(wys_find_key(&app, ui, CUI_KEY_F, CUI_MOD_PRIMARY), YAMD_CMD_FIND);
+    YAMD_CHECK(app.shell.find_open);
+    YAMD_CHECK_FALSE(yamd_shell_modal_open(&app.shell));
+
+    /* Type the query into the focused find input through CUI text events. */
+    cui_input_text(ctx, "中文");
+    (void)wys_frame_cmd(&app, ui); /* input sees text and marks CUI_CHANGED */
+    (void)wys_frame_cmd(&app, ui); /* app drains find_count_dirty after build */
+    YAMD_CHECK_INT(app.shell.find_match_count, 3);
+    YAMD_CHECK_INT(app.shell.find_match_index, 0);
+    YAMD_CHECK_INT(app.doc.anchor, 0);
+    YAMD_CHECK_INT((int)(app.doc.caret - app.doc.anchor), 6);
+    YAMD_CHECK_INT((int)app.shell.view.match_count, 3);
+    YAMD_CHECK(app.shell.view.match_spans != NULL);
+
+    /* F3 advances with wrap; Shift+F3 goes back. */
+    wys_find_key(&app, ui, CUI_KEY_F3, 0);
+    YAMD_CHECK_INT(app.shell.find_match_index, 1);
+    wys_find_key(&app, ui, CUI_KEY_F3, 0);
+    YAMD_CHECK_INT(app.shell.find_match_index, 2);
+    wys_find_key(&app, ui, CUI_KEY_F3, 0);
+    YAMD_CHECK_INT(app.shell.find_match_index, 0);
+    wys_find_key(&app, ui, CUI_KEY_F3, CUI_MOD_SHIFT);
+    YAMD_CHECK_INT(app.shell.find_match_index, 2);
+    expect_s = app.shell.find_matches[2].start;
+    expect_e = app.shell.find_matches[2].end;
+    YAMD_CHECK_INT((int)app.doc.anchor, (int)expect_s);
+    YAMD_CHECK_INT((int)app.doc.caret, (int)expect_e);
+
+    /* Esc closes the bar and keeps the current match selected. */
+    wys_tap_key(ui, CUI_KEY_ESCAPE);
+    (void)wys_frame_cmd(&app, ui);
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_FALSE(app.shell.find_open);
+    YAMD_CHECK(app.doc.anchor == expect_s && app.doc.caret == expect_e);
+    YAMD_CHECK_INT(cui_focused_id(ctx), app.shell.canvas_id);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-FIND-004: replace all runs in one transaction, leaving no match behind
+ * and restoring every original byte with a single undo. Replace One replaces
+ * only the selected match. */
+static void case_find_replace_transaction(void) {
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1100, 800, 1.0f);
+    const char *src = "foo food foo foo\n";
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_warm(&app, ui);
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REPLACE), 1);
+    YAMD_CHECK(app.shell.find_open);
+    YAMD_CHECK_INT(app.shell.find_replace_mode, 1);
+    snprintf(app.shell.find_query, sizeof app.shell.find_query, "%s", "foo");
+    snprintf(app.shell.find_replacement, sizeof app.shell.find_replacement, "%s", "bar");
+    app.shell.find_whole_word = 1;
+    app.shell.find_count_dirty = 1;
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(app.shell.find_match_count, 3); /* word "food" excluded */
+
+    /* Replace One replaces the first match and moves to the next one. */
+    app.shell.find_action = YAMD_FIND_ACT_REPLACE_ONE;
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "bar food foo foo\n");
+    YAMD_CHECK_INT(app.shell.find_match_count, 2);
+    YAMD_CHECK_INT(app.shell.find_match_index, 0);
+
+    /* Replace All replaces the remaining two together in one undo step. */
+    app.shell.find_action = YAMD_FIND_ACT_REPLACE_ALL;
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "bar food bar bar\n");
+    YAMD_CHECK_INT(app.shell.find_match_count, 0);
+    YAMD_CHECK(app.doc.modified);
+
+    /* ONE undo reverts both Replace All edits while keeping Replace One's
+     * edit; a second undo then reverts Replace One and empties the stack. */
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "bar food foo foo\n");
+    YAMD_CHECK(yamd_doc_can_undo(&app.doc));
+    YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "foo food foo foo\n");
+    YAMD_CHECK_FALSE(yamd_doc_can_undo(&app.doc));
+
+    /* The read-only guard blocks replacement. */
+    app.doc.readonly_user = 1;
+    snprintf(app.shell.find_query, sizeof app.shell.find_query, "%s", "foo");
+    app.shell.find_count_dirty = 1;
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK(app.shell.find_match_count > 0);
+    app.shell.find_action = YAMD_FIND_ACT_REPLACE_ALL;
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "foo food foo foo\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-FIND-005: a match inside a link's hidden URL expands the link's source
+ * markers on the canvas so the URL text is visible while the match is current. */
+static void case_find_hidden_url_expands(void) {
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1100, 800, 1.0f);
+    const char *src = "详见 [文档](https://example.com/guide) 链接。\n";
+    const char *needle = "example.com";
+    const char *hit = strstr(src, needle);
+    char shown[512];
+    size_t pos;
+
+    YAMD_CHECK(ui != NULL && hit != NULL);
+    if (!ui || !hit) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    wys_warm(&app, ui);
+
+    /* Before searching, the URL is hidden from the laid-out runs. */
+    pos = (size_t)(hit - src);
+    shown[0] = '\0';
+    wys_block_run_text(yamd_doc_view_block_box(&app.shell.view, 0), shown, sizeof shown);
+    YAMD_CHECK(strstr(shown, needle) == NULL);
+
+    snprintf(app.shell.find_query, sizeof app.shell.find_query, "%s", needle);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_FIND), 1);
+    YAMD_CHECK_INT(app.shell.find_match_count, 1);
+    YAMD_CHECK_INT((int)app.doc.anchor, (int)pos);
+    (void)wys_frame_cmd(&app, ui);
+    (void)wys_frame_cmd(&app, ui);
+    shown[0] = '\0';
+    wys_block_run_text(yamd_doc_view_block_box(&app.shell.view, 0), shown, sizeof shown);
+    YAMD_CHECK(strstr(shown, needle) != NULL);
+    YAMD_CHECK(app.shell.view.match_count == 1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* Total darkness (background minus ink) summed over one line's vertical band. */
+static long long wys_line_darkness(const yamd_canvas *cv, double y_doc, double h, double scroll_y) {
+    int y0 = (int)floor(y_doc - scroll_y) - 4;
+    int y1 = (int)ceil(y_doc + h - scroll_y) + 4;
+    int x, y;
+    long long sum = 0;
+    if (y0 < 0) y0 = 0;
+    if (y1 > cv->height) y1 = cv->height;
+    for (y = y0; y < y1; y++) {
+        for (x = 24; x < cv->width - 24; x++) {
+            yamd_rgba c = yamd_canvas_at(cv, x, y);
+            int d = 765 - ((int)c.r + (int)c.g + (int)c.b);
+            if (d > 0) sum += d;
+        }
+    }
+    return sum;
+}
+
+/* TC-FIND-009: focus mode fades text in blocks other than the caret's block,
+ * leaves the focused block unchanged, and never alters layout geometry. */
+static void case_focus_mode_dimming(void) {
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1200, 900, 1.0f);
+    char md[2048];
+    char *w = md;
+    double x = 0, y = 0, h = 0, ax = 0, ay = 0, ah = 0, other_y = 0, other_y_after = 0;
+    long long ink_other_off, ink_other_on, ink_active_off, ink_active_on;
+    size_t p1_pos, p5_pos;
+    int p;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (p = 0; p < 8; p++) {
+        int n = snprintf(w, (size_t)(md + sizeof md - w), "Paragraph %d with enough visible text for dimming checks.\n\n", p);
+        w += n;
+    }
+    yamd_app_init(&app);
+    YAMD_CHECK(yamd_app_load_fonts(&app) != NULL);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, md, (size_t)(w - md)), 1);
+    p1_pos = (size_t)(strstr(md, "Paragraph 1") - md);
+    p5_pos = (size_t)(strstr(md, "Paragraph 5") - md);
+    app.doc.caret = app.doc.anchor = p1_pos + 2;
+    app.shell.render = 1;
+    app.shell.view.follow = 1;
+    wys_warm(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&app.shell.view, ui, 0, 0, 1000, 800), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, p1_pos + 2, &x, &y, &h), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, p5_pos + 2, &x, &other_y, &h), 0);
+    ink_active_off = wys_line_darkness(&app.shell.view.canvas, y, h, app.shell.view.scroll_y);
+    ink_other_off = wys_line_darkness(&app.shell.view.canvas, other_y, h, app.shell.view.scroll_y);
+    YAMD_CHECK(ink_active_off > 1000);
+    YAMD_CHECK(ink_other_off > 1000);
+
+    /* Real F8 key opens focus mode through the keymap and command table. */
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        yamd_shell_command cmd;
+        cui_input_key(ctx, CUI_KEY_F8, true, 0);
+        cmd = wys_frame_cmd(&app, ui);
+        cui_input_key(ctx, CUI_KEY_F8, false, 0);
+        YAMD_CHECK_INT(cmd, YAMD_CMD_FOCUS_MODE);
+        if (cmd != YAMD_CMD_NONE) YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    }
+    YAMD_CHECK_INT(app.shell.view.focus_mode, 1);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&app.shell.view, ui, 0, 0, 1000, 800), 0);
+
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, p1_pos + 2, &ax, &ay, &ah), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, p5_pos + 2, &x, &y, &h), 0);
+    ink_active_on = wys_line_darkness(&app.shell.view.canvas, ay, ah, app.shell.view.scroll_y);
+    ink_other_on = wys_line_darkness(&app.shell.view.canvas, y, h, app.shell.view.scroll_y);
+    other_y_after = y;
+
+    YAMD_CHECK(ink_other_on < ink_other_off * 0.45);
+    YAMD_CHECK(ink_active_on > ink_active_off * 0.85);
+    YAMD_CHECK(other_y_after == other_y); /* focus mode never changes layout */
+
+    /* F8 again switches focus mode back off. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_FOCUS_MODE), 1);
+    YAMD_CHECK_INT(app.shell.view.focus_mode, 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-FIND-010: typewriter mode keeps the caret's line at the viewport's middle
+ * as the caret moves; strict mode also re-centres after wheel scrolling. */
+static void case_typewriter_centering(void) {
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1200, 900, 1.0f);
+    char md[4096];
+    char *w = md;
+    int p;
+    double x = 0, y = 0, h = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    for (p = 0; p < 90; p++) {
+        int n = snprintf(w, (size_t)(md + sizeof md - w), "line %d sample text\n\n", p);
+        w += n;
+    }
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, md, (size_t)(w - md)), 1);
+    app.doc.caret = app.doc.anchor = 400;
+    app.shell.render = 1;
+    wys_warm(&app, ui);
+
+    /* F9 via real shortcut. */
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_input_key(ctx, CUI_KEY_F9, true, 0);
+        {
+            yamd_shell_command cmd = wys_frame_cmd(&app, ui);
+            cui_input_key(ctx, CUI_KEY_F9, false, 0);
+            YAMD_CHECK_INT(cmd, YAMD_CMD_TYPEWRITER_MODE);
+            if (cmd != YAMD_CMD_NONE) yamd_app_command(&app, cmd);
+        }
+    }
+    YAMD_CHECK_INT(app.shell.view.typewriter, 1);
+    (void)wys_frame_cmd(&app, ui);
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    {
+        double screen_mid = y + h * 0.5 - app.shell.view.scroll_y;
+        double vp_mid = app.shell.view.height * 0.5;
+        YAMD_CHECK(screen_mid > vp_mid - 35.0 && screen_mid < vp_mid + 35.0);
+    }
+
+    /* Move the caret a few lines down: its line returns to the fixed middle. */
+    app.doc.caret = app.doc.anchor = 400 + 10 * 19;
+    app.shell.view.caret = app.doc.caret;
+    (void)wys_frame_cmd(&app, ui);
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    {
+        double screen_mid = y + h * 0.5 - app.shell.view.scroll_y;
+        double vp_mid = app.shell.view.height * 0.5;
+        YAMD_CHECK(screen_mid > vp_mid - 35.0 && screen_mid < vp_mid + 35.0);
+    }
+
+    /* Strict centre-keeping (Shift+F9) snaps back after wheel scrolling. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TYPEWRITER_STRICT), 1);
+    YAMD_CHECK_INT(app.shell.view.typewriter_strict, 1);
+    (void)yamd_doc_view_scroll_by(&app.shell.view, 180.0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&app.shell.view, ui, 0, 0, 1000, 800), 0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
+    {
+        double screen_mid = y + h * 0.5 - app.shell.view.scroll_y;
+        double vp_mid = app.shell.view.height * 0.5;
+        YAMD_CHECK(screen_mid > vp_mid - 35.0 && screen_mid < vp_mid + 35.0);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -5382,6 +5784,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-010", "Tab 与缩进：列表项增/减一级、最外层变段落、段落/标题/代码块 Tab 与 Shift+Tab", 5, case_indent_rules },
     { "TC-WYS-011", "任务复选框：点击切换 [ ]/[x]、光标不动、框体状态与像素变化、撤销恢复", 5, case_task_toggle },
     { "TC-WYS-016", "输入法提交：经 cui_input_text 提交中文字符串，文档出现该文字、光标在其后、候选窗跟随光标", 3, case_ime_commit },
+    { "TC-FIND-001", "字面查找：匹配总数与高亮、Ctrl+F 打开查找条、输入即查、F3/Shift+F3 跳转、Esc 留选区", 3, case_find_literal_bar },
+    { "TC-FIND-004", "全部替换与替换当前：全部替换为一个事务、零残留、一次撤销全部恢复、只读拦截", 3, case_find_replace_transaction },
+    { "TC-FIND-005", "隐藏标记中的匹配：匹配落在链接隐藏 URL 中时展开链接源文本并高亮", 3, case_find_hidden_url_expands },
+    { "TC-FIND-009", "专注模式：F8 开启后当前块以外文字淡化、当前块保持清晰且排版不变", 3, case_focus_mode_dimming },
+    { "TC-FIND-010", "打字机模式：F9 开启后当前行保持在视口中线，严格居中下滚轮后也回中", 3, case_typewriter_centering },
     { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },

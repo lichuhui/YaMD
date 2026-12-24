@@ -636,21 +636,15 @@ static void case_layout_blocks(void) {
         yamd_box_free(column);
     }
 
-    /* A block type that has no layout yet contributes no box and no height.
-     * Half a block would be worse than none: the height index and scroll
-     * anchoring would believe it. */
+    /* A [TOC] block now gets a real box (its heading list, or one placeholder
+     * line when the document has no headings) plus the paragraph after it. */
     column = layout_text("[TOC]\n\nafter\n", 400.0);
     YAMD_CHECK(column != NULL);
     if (column) {
-        YAMD_CHECK_INT((long long)count_type(column, YAMD_BOX_BLOCK), 1);
-        YAMD_CHECK_NEAR(column->h, 25.6, 0.001);
+        YAMD_CHECK_INT((long long)count_type(column, YAMD_BOX_BLOCK), 2);
+        YAMD_CHECK_NEAR(column->h, 25.6 + 12.0 + 25.6, 0.001);
         yamd_box_free(column);
     }
-    /* This fixture has to keep naming a type that is still unlaid, which is why
-     * it has moved again: TC-LAY-006 gave the code block a box, TC-LAY-007 gave
-     * the table one, and this round gave display math and diagrams theirs. A
-     * [TOC] block is the honest stand-in now; when it gets a box this check has
-     * to move again rather than be deleted. */
 
     /* Display math and diagrams are laid out through the M7 kernels: the
      * formula has script, fraction and text boxes; the flowchart has nodes and
@@ -1866,9 +1860,9 @@ static void case_layout_lazy(void) {
         yamd_md_free(doc);
     }
 
-    /* A block type with no layout yet: a [TOC] block gets no box and keeps its
-     * estimate, and the paragraphs around it are laid out regardless. Display
-     * math and diagrams now get boxes, so the gap is pinned with [TOC]. */
+    /* [TOC] is measured like any other laid-out block now (one placeholder
+     * line here because the fixture has no headings), and its neighbours lay
+     * out around its measured height. */
     {
         yamd_lazy_doc *with_math =
             lazy_text(&doc, "before\n\n[TOC]\n\nafter\n", 400.0, viewport);
@@ -1876,11 +1870,9 @@ static void case_layout_lazy(void) {
         if (with_math) {
             YAMD_CHECK_INT(yamd_lazy_block_count(with_math), 3);
             YAMD_CHECK(yamd_lazy_block_box(with_math, 0) != NULL);
-            YAMD_CHECK(yamd_lazy_block_box(with_math, 1) == NULL);
-            YAMD_CHECK_INT(yamd_lazy_block_measured(with_math, 1), 0);
+            YAMD_CHECK(yamd_lazy_block_box(with_math, 1) != NULL);
+            YAMD_CHECK_INT(yamd_lazy_block_measured(with_math, 1), 1);
             YAMD_CHECK(yamd_lazy_block_box(with_math, 2) != NULL);
-            /* The estimate is whatever the source lines say; the point is that it
-             * is not replaced when the next update retries the block. */
             estimate = yamd_lazy_block_height(with_math, 1);
             YAMD_CHECK(estimate > 0.0);
             YAMD_CHECK_INT(yamd_lazy_scroll(with_math, 10.0), 0);
@@ -3515,6 +3507,104 @@ static void case_layout_inline_math(void) {
     }
 }
 
+static int lay_p0_run_flags(const yamd_box *b, int *flags, int *alpha_runs) {
+    const yamd_box *c;
+    if (!b) return 0;
+    if (b->type == YAMD_BOX_RUN && b->text) {
+        if (strcmp(b->text, "del") == 0 && (b->style & YAMD_FONT_STRIKE)) *flags |= 1 << 0;
+        if (strcmp(b->text, "sub") == 0 && (b->style & YAMD_FONT_SUB) && b->size < 16.0)
+            *flags |= 1 << 1;
+        if (strcmp(b->text, "sup") == 0 && (b->style & YAMD_FONT_SUP) && b->size < 16.0)
+            *flags |= 1 << 2;
+        if (strcmp(b->text, "1") == 0 && (b->style & YAMD_FONT_SUP)) *flags |= 1 << 3;
+        if (strcmp(b->text, "ul") == 0 && (b->style & YAMD_FONT_UNDERLINE)) *flags |= 1 << 4;
+        if (strcmp(b->text, "K") == 0 && (b->style & YAMD_FONT_MONO)) *flags |= 1 << 5;
+        if (strcmp(b->text, "AlphaHeading") == 0) (*alpha_runs)++;
+        if (strstr(b->text, "foot body text") != NULL) *flags |= 1 << 6;
+        if (strcmp(b->text, "[TOC]") == 0) *flags |= 1 << 7;
+    }
+    for (c = b->first_child; c; c = c->next) lay_p0_run_flags(c, flags, alpha_runs);
+    return *flags;
+}
+
+static int lay_p0_line_has(const yamd_box *b, const char *needle) {
+    const yamd_box *c;
+    if (!b) return 0;
+    if (b->type == YAMD_BOX_LINE) {
+        char *t = yamd_layout_line_text(b);
+        int hit = t && strstr(t, needle) != NULL;
+        free(t);
+        if (hit) return 1;
+    }
+    for (c = b->first_child; c; c = c->next)
+        if (lay_p0_line_has(c, needle)) return 1;
+    return 0;
+}
+
+static void case_layout_p0_inline_and_blocks(void) {
+    const char *src =
+        "# AlphaHeading\n\n## BetaHeading\n\n[TOC]\n\n"
+        "~~del~~ H~sub~O x^sup^ a[^note] <u>ul</u> <kbd>K</kbd> <span>raw</span>\n\n"
+        "[^note]: foot body text\n";
+    yamd_md_options md_options;
+    yamd_layout_options options;
+    yamd_md_document *doc;
+    yamd_box *column;
+    size_t src_len = 0, u_off;
+    const char *dbsrc;
+
+    yamd_md_options_typora(&md_options);
+    doc = yamd_md_parse(src, strlen(src), &md_options);
+    YAMD_CHECK(doc != NULL);
+    if (!doc) return;
+    dbsrc = yamd_md_source(doc, &src_len);
+    YAMD_CHECK(src_len == strlen(src) && memcmp(dbsrc, src, src_len) == 0);
+
+    yamd_layout_options_init(&options);
+    options.width = 600.0;
+    column = yamd_layout_document(doc, &options);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        int flags = 0, alpha_runs = 0;
+        lay_p0_run_flags(column, &flags, &alpha_runs);
+        YAMD_CHECK_INT(flags & 1, 1); /* strike */
+        YAMD_CHECK_INT((flags >> 1) & 1, 1); /* sub visible, 0.75x */
+        YAMD_CHECK_INT((flags >> 2) & 1, 1); /* sup visible, 0.75x */
+        YAMD_CHECK_INT((flags >> 3) & 1, 1); /* footnote ref number superscript */
+        YAMD_CHECK_INT((flags >> 4) & 1, 1); /* <u> underline */
+        YAMD_CHECK_INT((flags >> 5) & 1, 1); /* <kbd> mono */
+        YAMD_CHECK_INT((flags >> 6) & 1, 1); /* footnote definition body laid out */
+        YAMD_CHECK(alpha_runs >= 2); /* heading itself and its [TOC] entry */
+        YAMD_CHECK(lay_p0_line_has(column, "<span>")); /* non-whitelist HTML raw text */
+        yamd_box_free(column);
+    }
+
+    /* Caret inside [TOC] expands it to its source without editing the tree. */
+    options.expand_show = 1;
+    options.expand_caret = (size_t)(strstr(src, "[TOC]") - src) + 1;
+    column = yamd_layout_document(doc, &options);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        int flags = 0, alpha_runs = 0;
+        lay_p0_run_flags(column, &flags, &alpha_runs);
+        YAMD_CHECK_INT((flags >> 7) & 1, 1); /* [TOC] source run shown */
+        yamd_box_free(column);
+    }
+
+    /* Caret inside <u>...</u> shows <u> and </u> around the underlined word. */
+    options.expand_caret = (size_t)(strstr(src, "<u>") - src) + 5;
+    u_off = options.expand_caret;
+    (void)u_off;
+    column = yamd_layout_document(doc, &options);
+    YAMD_CHECK(column != NULL);
+    if (column) {
+        YAMD_CHECK(lay_p0_line_has(column, "<u>"));
+        YAMD_CHECK(lay_p0_line_has(column, "</u>"));
+        yamd_box_free(column);
+    }
+    yamd_md_free(doc);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -3534,7 +3624,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-016", "TTC 字体集合与 run 字号：ttcf 提取首面为独立 sfnt、度量/字形/光栅与单面一致、坏集合不越界、行内 run 记录字号而非回退到 ascent+descent", 4, case_font_ttc_and_run_size },
     { "TC-LAY-017", "中文标点邻接强调排版：**产品结论：**后续 生成粗体 run 无字面星号、括号内强调生效、ASCII 标点接拉丁词保持字面", 4, case_layout_cjk_emphasis },
     { "TC-LAY-018", "行内公式：数学盒树进入行内、基线随公式抬高、展开编辑显示源码、坏公式回退源码", 4,
-      case_layout_inline_math }
+      case_layout_inline_math },
+    { "TC-LAY-019", "P0 行内与块显示：删除线/上下标/脚注编号/<u>/<kbd>样式与标签显隐、非白名单HTML原样、脚注定义有盒、[TOC]目录与展开源码且源不变", 4,
+      case_layout_p0_inline_and_blocks }
 };
 
 const yamd_test_suite yamd_suite_layout = { "layout", k_cases,

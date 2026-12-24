@@ -498,6 +498,30 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
     if (a < leaf->start || b > leaf->end) goto done;
     if (yamd_md_ensure_inlines(md, leaf) != 0) goto done;
 
+    if (collapsed && kind == YAMD_FORMAT_BOLD) {
+        size_t cs = 0, ce = 0;
+        if (doc->pending_bold) {
+            /* Pressing Ctrl+B again disarms bold input without touching text. */
+            doc->pending_bold = 0;
+            changed = 1;
+            goto done;
+        }
+        doc->pending_bold = 0;
+        if (fmt_remove_empty(doc, src, len, a, kind)) {
+            changed = 1;
+            goto done;
+        }
+        /* Only a caret inside the bold content unwraps it; a caret right next
+         * to `**` (at node->start / node->end) must not tear the word apart. */
+        node = fmt_find_style(leaf, type, a, b, 1);
+        if (node && fmt_style_bounds(node, type, src, len, &cs, &ce) && a >= cs && a <= ce) {
+            changed = fmt_unwrap(doc, node, type, src, len, 1);
+        } else {
+            doc->pending_bold = 1;
+            changed = 1;
+        }
+        goto done;
+    }
     if (collapsed && fmt_remove_empty(doc, src, len, a, kind)) {
         changed = 1;
         goto done;
@@ -511,6 +535,30 @@ int yamd_format_toggle_inline(yamd_doc *doc, yamd_format_inline kind) {
 done:
     yamd_md_free(md);
     return changed;
+}
+
+int yamd_format_insert_text(yamd_doc *doc, const char *text, size_t len) {
+    size_t start;
+    char *buf;
+    int ok;
+
+    if (!doc || (!text && len)) return 0;
+    if (!doc->pending_bold) return yamd_doc_insert(doc, text, len);
+    doc->pending_bold = 0;
+    if (len == 0) return 1;
+    start = doc->caret < doc->anchor ? doc->caret : doc->anchor;
+    buf = (char *)malloc(len + 5);
+    if (!buf) return 0;
+    buf[0] = '*';
+    buf[1] = '*';
+    memcpy(buf + 2, text, len);
+    buf[len + 2] = '*';
+    buf[len + 3] = '*';
+    buf[len + 4] = '\0';
+    ok = yamd_doc_insert(doc, buf, len + 4);
+    free(buf);
+    if (ok) doc->caret = doc->anchor = start + 2 + len;
+    return ok;
 }
 
 /* The address part of an inline link `[text](url)`: the bytes between the

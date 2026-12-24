@@ -78,7 +78,7 @@ static void svg_math_walk(yamd_md_buf *out, const yamd_box *box, double ox, doub
     if (box->type == YAMD_BOX_RULE) {
         char col[8];
         if (box->w > 0.0 && box->h > 0.0) {
-            svg_hex(col, sizeof col, rule_color);
+            svg_hex(col, sizeof col, box->role == YAMD_BOX_ROLE_NONE ? ink : rule_color);
             svg_printf(out,
                        "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"%s\"/>",
                        ax, ay, box->w, box->h, col);

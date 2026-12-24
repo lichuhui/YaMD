@@ -7,6 +7,7 @@
 #include "core/grapheme.h"
 #include "core/raster.h"
 #include "core/utf8.h"
+#include "service/search.h"
 
 #include <math.h>
 #include <string.h>
@@ -177,29 +178,33 @@ static void ren_copy_icon(const render_ctx *ctx, double x, double y, double size
  * into the run's own text. A run whose source range is as long as its text (no
  * folded escape or entity) maps byte for byte; a run that folded something maps
  * proportionally, which is the same bound the caret's own placement documents. */
-static void ren_run_selection(const render_ctx *ctx, const yamd_box *run, size_t len, size_t *ts,
-                              size_t *te) {
+static void ren_span_run_bytes(const yamd_box *run, size_t len, size_t s, size_t e,
+                               size_t *ts, size_t *te) {
     size_t src_len;
     *ts = 0;
     *te = 0;
-    if (ctx->options->sel_end <= ctx->options->sel_start) return;
-    if (run->src_end <= run->src_start) return;
-    if (ctx->options->sel_start >= run->src_end || ctx->options->sel_end <= run->src_start) return;
+    if (e <= s || run->src_end <= run->src_start) return;
+    if (s >= run->src_end || e <= run->src_start) return;
     src_len = run->src_end - run->src_start;
     if (src_len == len) {
-        size_t a = ctx->options->sel_start > run->src_start ? ctx->options->sel_start - run->src_start : 0;
-        size_t b = ctx->options->sel_end < run->src_end ? ctx->options->sel_end - run->src_start : len;
+        size_t a = s > run->src_start ? s - run->src_start : 0;
+        size_t b = e < run->src_end ? e - run->src_start : len;
         *ts = a;
         *te = b;
         return;
     }
     {
-        size_t a = ctx->options->sel_start > run->src_start ? ctx->options->sel_start - run->src_start : 0;
-        size_t b = ctx->options->sel_end < run->src_end ? ctx->options->sel_end - run->src_start : src_len;
+        size_t a = s > run->src_start ? s - run->src_start : 0;
+        size_t b = e < run->src_end ? e - run->src_start : src_len;
         *ts = a * len / src_len;
         *te = b * len / src_len;
         if (*te > len) *te = len;
     }
+}
+
+static void ren_run_selection(const render_ctx *ctx, const yamd_box *run, size_t len, size_t *ts,
+                              size_t *te) {
+    ren_span_run_bytes(run, len, ctx->options->sel_start, ctx->options->sel_end, ts, te);
 }
 
 /* The selection background, painted before any ink of the run reaches the
@@ -339,6 +344,23 @@ static void ren_spell_underlines(render_ctx *ctx, const yamd_box *run, const cha
     }
 }
 
+static void ren_match_highlights(render_ctx *ctx, const yamd_box *run, double ax, double ay,
+                                 size_t len) {
+    size_t m;
+    yamd_rgba bg;
+    if (!ctx->options->match_count || !ctx->options->match_spans) return;
+    if (run->src_end <= run->src_start) return;
+    bg = yamd_theme_color(ctx->theme, YAMD_THEME_HIGHLIGHT_BACKGROUND);
+    for (m = 0; m < ctx->options->match_count; m++) {
+        const struct yamd_text_span *sp = &ctx->options->match_spans[m];
+        size_t ts, te;
+        if (sp->end <= run->src_start) continue;
+        if (sp->start >= run->src_end) break;
+        ren_span_run_bytes(run, len, sp->start, sp->end, &ts, &te);
+        if (te > ts) ren_fill_selection(ctx, run, ax, ay, len, ts, te, bg);
+    }
+}
+
 static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double ay,
                          yamd_theme_place place) {
     const char *text = run->text;
@@ -354,16 +376,28 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         ink = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
 
     if (!text || size <= 0.0) return;
+    if (ctx->options->text_opacity < 0.999) {
+        /* Focus mode: mix non-focused ink toward page background rather than
+         * lowering alpha, so nothing shows through and layout never moves. */
+        yamd_rgba page = yamd_theme_color(ctx->theme, YAMD_THEME_BACKGROUND);
+        double op = ctx->options->text_opacity;
+        ink.r = (unsigned char)((double)page.r + ((double)ink.r - (double)page.r) * op);
+        ink.g = (unsigned char)((double)page.g + ((double)ink.g - (double)page.g) * op);
+        ink.b = (unsigned char)((double)page.b + ((double)ink.b - (double)page.b) * op);
+    }
     len = strlen(text);
     ren_run_selection(ctx, run, len, &ts, &te);
-    /* The highlight goes down first, then the glyphs on top of it. */
+    /* The highlight goes down first, then the glyphs on top of it. Find
+     * matches go down before the selection so the selected current match
+     * reads in the selection colour over the match colour. */
+    ren_match_highlights(ctx, run, ax, ay, len);
     if (te > ts) ren_fill_selection(ctx, run, ax, ay, len, ts, te, sel);
     pen = ren_draw_glyphs(ctx, run, ax, baseline, size, ink);
     if (pen > ax) {
         double w = pen - ax;
         if (run->style & YAMD_FONT_STRIKE)
             ren_fill(ctx, ax, baseline - size * REN_STRIKE_OFFSET, w, REN_LINE, ink);
-        if (run->style & YAMD_FONT_LINK)
+        if (run->style & (YAMD_FONT_LINK | YAMD_FONT_UNDERLINE))
             ren_fill(ctx, ax, baseline + REN_UNDERLINE_OFFSET, w, REN_LINE, ink);
     }
     if (place != YAMD_PLACE_CODE)
@@ -824,8 +858,13 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
         return;
     }
     if (box->type == YAMD_BOX_RULE) {
-        yamd_rgba rule = yamd_theme_color(ctx->theme, YAMD_THEME_RULE);
-        ren_fill(ctx, ax, ay, box->w, box->h, rule);
+        /* Fraction bars (role NONE) draw in text ink; horizontal rules (ROLE_RULE)
+         * keep the theme's lighter divider colour. */
+        yamd_rgba rule = box->role == YAMD_BOX_ROLE_NONE
+                             ? yamd_theme_foreground(ctx->theme, box, inner)
+                             : yamd_theme_color(ctx->theme, YAMD_THEME_RULE);
+        double th = box->h < 1.2 ? 1.2 : box->h;
+        ren_fill(ctx, ax, ay, box->w, th, rule);
         return;
     }
     if (box->type == YAMD_BOX_RUN) {
@@ -850,6 +889,7 @@ void yamd_render_options_init(yamd_render_options *options) {
     memset(options, 0, sizeof *options);
     options->scale = 1.0;
     options->draw_text = 1;
+    options->text_opacity = 1.0;
 }
 
 int yamd_render_fill_page(const yamd_theme *theme, yamd_canvas *canvas) {

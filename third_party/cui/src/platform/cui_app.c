@@ -206,6 +206,17 @@ static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__curr
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
+void cui_app_set_close_handler(cui_app *app, cui_close_request_fn fn, void *user) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    app->close_fn = fn;
+    app->close_user = user;
+}
+bool cui__app_request_close(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    return app->close_fn ? app->close_fn(app->close_user) : true;
+}
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
@@ -542,7 +553,9 @@ void cui__app_window_button(void *user, cui_window_button button) {
     case CUI_WINDOW_BUTTON_MINIMIZE: cui_app_minimize(app); break;
     case CUI_WINDOW_BUTTON_MAXIMIZE: cui_app_maximize(app); break;
     case CUI_WINDOW_BUTTON_RESTORE: cui_app_restore(app); break;
-    case CUI_WINDOW_BUTTON_CLOSE: cui_app_quit(app); break;   /* as the system's close button */
+    case CUI_WINDOW_BUTTON_CLOSE:
+        if (cui__app_request_close(app)) cui_app_quit(app);   /* as the system's close button */
+        break;
     }
 }
 

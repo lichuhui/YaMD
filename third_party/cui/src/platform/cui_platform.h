@@ -28,6 +28,8 @@ struct cui_app {
     int sw_w, sw_h;
     bool software;
     bool running;
+    cui_close_request_fn close_fn;
+    void *close_user;
     bool in_frame;
     bool presented_once;
     bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
@@ -84,6 +86,7 @@ void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
 /* cui_platform_iface hooks of cui_title_bar, for backends that can drop the system's title bar */
 bool cui__app_window_frame(void *user, cui_window_frame *frame);
 void cui__app_window_button(void *user, cui_window_button button);
+bool cui__app_request_close(cui_app *app);
 
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);

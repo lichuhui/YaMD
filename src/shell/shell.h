@@ -97,6 +97,16 @@ typedef enum yamd_close_choice {
     YAMD_CLOSE_CANCEL
 } yamd_close_choice;
 
+/* Find bar button / key requests drained by the app after the frame
+ * (docs/03 §3.9.8). */
+typedef enum yamd_find_action {
+    YAMD_FIND_ACT_NONE = 0,
+    YAMD_FIND_ACT_NEXT,
+    YAMD_FIND_ACT_PREV,
+    YAMD_FIND_ACT_REPLACE_ONE,
+    YAMD_FIND_ACT_REPLACE_ALL
+} yamd_find_action;
+
 #define YAMD_SHELL_MAX_TABS 64
 
 /* Sidebar state (docs/03 §3.4.1, FR-FILE-011): the panels the sidebar shows,
@@ -222,6 +232,7 @@ typedef struct yamd_shell {
     int tab_move_from;
     int tab_move_to;
     bool close_prompt_open;
+    int close_prompt_for_window; /* 1: window-quit prompt, 0: single-tab close */
     yamd_close_choice close_choice;
     /* Sidebar state copied from the frame for the menu check marks and the
      * test seam, and a panel clicked in the nav strip for the app to apply after
@@ -278,6 +289,23 @@ typedef struct yamd_shell {
     int quick_open_focus;
     int quick_open_built;
     char quick_open_root[1024];
+    /* In-document find / replace bar (docs/03 §3.9.8): floats at the canvas's
+     * top-right corner, non-modal. Inputs set find_count_dirty / find_action;
+     * the app recomputes matches and updates doc selection after the frame. */
+    bool find_open;
+    int find_replace_mode;      /* 0: query row only, 1: replace row shown */
+    char find_query[256];
+    char find_replacement[256];
+    int find_case_sensitive;
+    int find_whole_word;
+    int find_focus_pending;     /* focus the query input next frame */
+    int find_count_dirty;       /* query/options edited: recompute matches */
+    int find_action;            /* yamd_find_action, one-shot request */
+    struct yamd_text_span *find_matches;
+    int find_match_count;
+    int find_match_index;       /* 0-based current match, -1 when none */
+    unsigned find_last_rev;     /* doc revision the match list came from */
+    float find_bar_x, find_bar_y, find_bar_w, find_bar_h;
     /* Open and Save As dialogs (FR-FILE-001): CUI's file picker, one per
      * command. A chosen path is handed to the app as a pending request. */
     bool open_picker_open;
@@ -287,6 +315,13 @@ typedef struct yamd_shell {
     char save_as_picker_name[256];
     int save_as_pending;
     char save_as_path[1024];
+    /* Synchronous confirm hooks for the Open / Save As pickers: when set, the
+     * picker runs the action itself and keeps the dialog open with the returned
+     * error text on failure. */
+    bool (*save_as_confirm)(void *user, const char *path, char *err, size_t err_cap);
+    void *save_as_confirm_user;
+    bool (*open_confirm)(void *user, const char *path, char *err, size_t err_cap);
+    void *open_confirm_user;
     /* Export dialog (FR-IO-002/008, docs/03 §3.9.11): formats on the left,
      * the selected format's options on the right. `export_work` is a working
      * copy of the saved last export, loaded when the dialog opens; Export

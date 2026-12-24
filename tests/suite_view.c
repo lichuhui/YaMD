@@ -951,6 +951,81 @@ static void case_view_adapter_scale(void) {
     yamd_ui_destroy(owner);
 }
 
+static void case_footnote_end_reach(void) {
+    const char *src =
+        "para one\n\npara two\n\npara three\n\npara four\n\npara five\n\n"
+        "para six\n\npara seven\n\npara eight\n\nref[^n]\n\n[^n]: footnote tail words\n";
+    size_t len = strlen(src);
+    yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
+    yamd_doc_view view;
+    double x = 0.0, y = 0.0, h = 0.0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_view_init(&view);
+    view.follow = 1; /* editing canvas: reveal/follow and marker expansion */
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, len), 0);
+    yamd_doc_view_set_theme(&view, YAMD_THEME_LIGHT);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    YAMD_CHECK(yamd_doc_view_total_height(&view) > 300.0);
+
+    view.caret = len;
+    view.sel_start = len;
+    view.sel_end = len;
+    yamd_doc_view_reveal(&view);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, len, &x, &y, &h), 0);
+    YAMD_CHECK(y >= view.scroll_y - 1.0);
+    YAMD_CHECK(y + h <= view.scroll_y + view.height + 2.0);
+
+    /* Scroll back to the top while leaving caret at len, then reveal again:
+     * the caret value did not change, so reveal alone must bring it back. */
+    yamd_doc_view_scroll_to(&view, 0.0);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&view) < 50.0);
+    yamd_doc_view_reveal(&view);
+    paint_view(&view, ui, 400.0f, 300.0f);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&view) > 50.0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, len, &x, &y, &h), 0);
+    YAMD_CHECK(y >= view.scroll_y - 1.0 && y + h <= view.scroll_y + view.height + 2.0);
+
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
+static void case_front_matter_caret_escape(void) {
+    const char *src =
+        "---\ntitle: Demo\nauthor: QA\n---\n\n# First Visible Heading\n\n"
+        "first body paragraph text\n\nsecond body paragraph text\n";
+    size_t len = strlen(src), next = 0, paged = 0;
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_doc_view view;
+    double x = 0.0, y = 0.0, h = 0.0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_view_init(&view);
+    view.follow = 1;
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, len), 0);
+    yamd_doc_view_set_theme(&view, YAMD_THEME_LIGHT);
+    paint_view(&view, ui, 800.0f, 600.0f);
+
+    {
+        size_t start_at = 0;
+        YAMD_CHECK_INT(yamd_doc_view_start_offset(&view, &start_at), 1);
+        YAMD_CHECK(start_at > 0);
+        YAMD_CHECK_INT(yamd_doc_view_caret(&view, start_at, &x, &y, &h), 0);
+        YAMD_CHECK(y > 10.0); /* on the visible heading, not hidden front matter */
+    }
+    YAMD_CHECK_INT(yamd_doc_view_move_line(&view, 0, 1, &next), 0);
+    YAMD_CHECK(next > 0);
+    YAMD_CHECK_INT(yamd_doc_view_page(&view, 0, 1, &paged), 0);
+    YAMD_CHECK(paged > next);
+
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
@@ -963,7 +1038,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-VIEW-006", "字形缓存扩容：跨过 512 槽表的 3/4 扩容后重查早先字形返回新槽位图与相同像素、原有点/原点不变", 4,
       case_glyph_cache_rehash },
     { "TC-VIEW-007", "窗口适配器缩放：create_for_ctx 取上下文 DPI（2.0），cui_set_viewport 改缩放后 yamd_ui_scale 实时跟随（1.25/1.5/2.0），不再固定 1.0", 4,
-      case_view_adapter_scale }
+      case_view_adapter_scale },
+    { "TC-VIEW-008", "文末脚注定义与滚动可达：文末脚注定义渲染可见，caret 在 doc->len 时 reveal 滚入视口，滚走后重复 reveal 仍回到底部", 4,
+      case_footnote_end_reach },
+    { "TC-VIEW-009", "front matter 隐藏块中光标不消失且可跨块移动：caret=0 映射到可见标题行，Down 与 PageDown 可离开 front matter 下移", 4,
+      case_front_matter_caret_escape }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,

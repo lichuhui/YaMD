@@ -49,6 +49,10 @@ typedef enum yamd_font_style {
  * `**`, a `#`, a fence, laid out as text so the caret can sit in them, drawn in
  * the muted ink. Decoration only - the marker is the face's ordinary glyphs. */
 #define YAMD_FONT_MARK (1u << 7)
+/* Subscript / superscript: drawn at 0.75x on a shifted baseline. Layout sets
+ * run->size and run->y from them; they never select a face. */
+#define YAMD_FONT_SUB (1u << 8)
+#define YAMD_FONT_SUP (1u << 9)
 
 /* Bits that select a different face. */
 #define YAMD_FONT_FACE_MASK (YAMD_FONT_BOLD | YAMD_FONT_ITALIC | YAMD_FONT_MONO)

@@ -82,6 +82,14 @@ typedef struct yamd_render_options {
      * when spell checking is off. */
     const yamd_spell_span *spell_spans;
     size_t spell_count;
+    /* In-document find matches in source bytes (docs/03 §3.9.8.2): painted
+     * behind the glyphs before the selection so the current match (which is
+     * selected) stands out from the other matches. */
+    const struct yamd_text_span *match_spans;
+    size_t match_count;
+    /* Text ink strength 0..1 against page background (default 1.0); used by
+     * focus mode to fade non-focused blocks without changing layout. */
+    double text_opacity;
     /* The shell is drawing its own interactive language field and copy button
      * over the code block's header this frame, so the renderer leaves the
      * static label and copy glyph out and the two do not print on each other. */

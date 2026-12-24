@@ -6260,6 +6260,8 @@ static void case_spell_check(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_window_quit_and_save_p0(void);
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -6310,11 +6312,117 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-032", "文件选择器打开期间键盘属于选择器：Ctrl+V/B/Z 不触发文档命令、保存对话框粘贴不会改写文档，关闭后快捷键恢复", 3, case_picker_modal_shortcuts },
     { "TC-FILE-033", "Ctrl+Click 链接：命中渲染链接、外链确认后打开、#锚点跳转、缺失文件确认创建、相对文件带锚点打开", 3, case_link_click },
     { "TC-FILE-034", "拼写检查：Hunspell 词缀/大小写/建议/学习、Markdown 跳过代码公式HTML链接、设置持久化、视图波浪线与替换撤销", 2, case_spell_check },
+    { "TC-FILE-035", "P0 保存与关闭策略：无路径Ctrl+S走另存、写入失败回调留弹窗并报错、窗口关闭逐个询问脏标签且Cancel中止/Don't Save不残留", 3,
+      case_window_quit_and_save_p0 },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)
     { "TC-TXT-014-WINAPI", "Win32 API 失败：第二次转换与空结果错误被清理", 1, case_winapi_failures }
 #endif
 };
+
+static void case_window_quit_and_save_p0(void) {
+    char dir[512], a[600], b[600], bad[900];
+    char err[512];
+    yamd_app app;
+    yamd_ui *ui;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(bad, sizeof bad, "%s/no_such_subdir/file.md", dir);
+    file_write_text(a, "alpha\n");
+    file_write_text(b, "beta\n");
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.session_path[0] = '\0';
+    ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_app_free(&app);
+        yamd_test_temp_cleanup(dir);
+        return;
+    }
+
+    /* Pathless Ctrl+S opens Save As instead of failing with a "no path" note. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "untitled body\n", 14), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SAVE), 1);
+    YAMD_CHECK_INT(app.shell.save_as_picker_open, 1);
+    YAMD_CHECK_STR(app.message, "");
+
+    /* A failed write through the picker's confirm hook returns false and hands
+     * an error message back for display inside the dialog; path is unchanged. */
+    err[0] = '\0';
+    YAMD_CHECK(app.shell.save_as_confirm != NULL);
+    if (app.shell.save_as_confirm) {
+        int ok = app.shell.save_as_confirm(app.shell.save_as_confirm_user, bad, err,
+                                           sizeof err);
+        YAMD_CHECK(!ok);
+        YAMD_CHECK(err[0] != '\0');
+        YAMD_CHECK(app.doc.path == NULL);
+    }
+    app.shell.save_as_picker_open = false;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+
+    /* Two dirty tabs: window quit asks one by one, Cancel keeps everything. */
+    {
+        yamd_app app2;
+        yamd_ui *ui2;
+
+        yamd_app_init(&app2);
+        app2.settings_path[0] = '\0';
+        app2.session_path[0] = '\0';
+        YAMD_CHECK_INT(yamd_app_start(&app2, a), 1);
+        ui2 = yamd_ui_create(800, 600, 1.0f);
+        YAMD_CHECK(ui2 != NULL);
+        if (!ui2) {
+            yamd_app_free(&app2);
+            yamd_test_temp_cleanup(dir);
+            return;
+        }
+        file_frame_n(&app2, ui2, 2);
+        yamd_doc_to_end(&app2.doc);
+        YAMD_CHECK(yamd_doc_insert(&app2.doc, " dirty-a", 8));
+        YAMD_CHECK_INT(yamd_app_open(&app2, b), 1);
+        file_frame_n(&app2, ui2, 2);
+        yamd_doc_to_end(&app2.doc);
+        YAMD_CHECK(yamd_doc_insert(&app2.doc, " dirty-b", 8));
+        YAMD_CHECK_INT(yamd_app_tab_count(&app2), 2);
+
+        YAMD_CHECK_INT(yamd_app_request_quit(&app2), 1);
+        YAMD_CHECK_FALSE(app2.quit);
+        YAMD_CHECK(app2.shell.close_prompt_open);
+        YAMD_CHECK(app2.shell.close_prompt_for_window == 1);
+        YAMD_CHECK_INT(app2.close_pending_tab, 0);
+
+        app2.shell.close_choice = YAMD_CLOSE_CANCEL;
+        file_frame_n(&app2, ui2, 1);
+        YAMD_CHECK_FALSE(app2.quit);
+        YAMD_CHECK_FALSE(app2.shell.close_prompt_open);
+
+        /* Quit again, Don't Save on both prompts -> window quits, edits marked
+         * clean so closing never leaves a recovery snapshot behind. */
+        YAMD_CHECK_INT(yamd_app_request_quit(&app2), 1);
+        YAMD_CHECK(app2.shell.close_prompt_open);
+        app2.shell.close_choice = YAMD_CLOSE_DISCARD;
+        file_frame_n(&app2, ui2, 1);
+        YAMD_CHECK_FALSE(app2.quit);
+        YAMD_CHECK(app2.shell.close_prompt_open);
+        YAMD_CHECK_INT(app2.close_pending_tab, 1);
+        app2.shell.close_choice = YAMD_CLOSE_DISCARD;
+        file_frame_n(&app2, ui2, 1);
+        YAMD_CHECK(app2.quit);
+        YAMD_CHECK_FALSE(app2.shell.close_prompt_open);
+        YAMD_CHECK_INT(app2.doc.modified, 0);
+        YAMD_CHECK(file_has_text(a, "alpha\n"));
+        YAMD_CHECK(file_has_text(b, "beta\n"));
+
+        yamd_app_free(&app2);
+        yamd_ui_destroy(ui2);
+    }
+    yamd_test_temp_cleanup(dir);
+}
 
 const yamd_test_suite yamd_suite_file = { "file", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

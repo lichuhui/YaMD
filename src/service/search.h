@@ -49,4 +49,20 @@ int yamd_search_run_interruptible(const char *root, const char *query, int case_
                                   int whole_word, yamd_search_results *out,
                                   const volatile int *cancel);
 
+/* One literal match range in a source buffer, byte offsets. */
+typedef struct yamd_text_span {
+    size_t start;
+    size_t end;
+} yamd_text_span;
+
+/* Finds non-overlapping literal occurrences of `query` in `text` (first
+ * `len` bytes). `case_sensitive` folds ASCII only; `whole_word` requires
+ * non-word bytes around a match (ASCII letters, digits and '_' are word
+ * bytes). Returns the match count (0 for an empty query, and *out is NULL),
+ * or -1 on allocation failure (then *out is NULL too). The caller frees
+ * *out with free(). */
+int yamd_search_text_find(const char *text, size_t len, const char *query,
+                          int case_sensitive, int whole_word,
+                          yamd_text_span **out);
+
 #endif /* YAMD_SERVICE_SEARCH_H */

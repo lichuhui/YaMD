@@ -4906,7 +4906,7 @@ static void case_image_export(void) {
             const char *markdown;
             int min_text, min_rule, min_border, min_fill, min_edge;
         } k_visuals[] = {
-            {"$$\nA^B + \\frac{A}{B}\n$$\n", 1, 1, 1, 0, 0},
+            {"$$\nA^B + \\frac{A}{B}\n$$\n", 1, 0, 0, 0, 0}, /* fraction bar uses text ink */
             {"```mermaid\ngraph TD\nA[ABC] --> B[ABCD]\n```\n", 1, 0, 500, 100, 50},
             {"```mermaid\nsequenceDiagram\nparticipant A as ABC\nparticipant B as ABCD\n"
              "A->>B: ABCD\n```\n",
@@ -5624,8 +5624,8 @@ static void case_pdf_math_diagrams(void) {
     if (pdf.data) {
         YAMD_CHECK_INT(io_pdf_page_text(&pdf, 0, text, sizeof text), 1);
         YAMD_CHECK_STR(text, "A\nB\nPDF Hello\n");
-        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.816 0.843 0.871 rg"), 1);
-        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.141 0.161 0.184 rg"), 3);
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.816 0.843 0.871 rg"), 0); /* fraction bar uses text ink */
+        YAMD_CHECK_INT(io_pdf_count(&pdf, "0.141 0.161 0.184 rg"), 4); /* A, B and the fraction bar */
         YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 0);
         io_pdf_free(&pdf);
     }
@@ -5947,7 +5947,7 @@ static void case_pdf_math_diagrams(void) {
                        1);
         YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
         if (pdf.data) {
-            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.188 0.212 0.239 rg"), 9); /* rule + borders */
+            YAMD_CHECK_INT(io_pdf_count(&pdf, "0.188 0.212 0.239 rg"), 8); /* borders (bar uses text ink) */
             YAMD_CHECK_INT(io_pdf_count(&pdf, "0.165 0.188 0.227 rg"), 2);  /* node fills */
             YAMD_CHECK_INT(io_pdf_count(&pdf, "0.545 0.580 0.620 RG"), 3);  /* edge strokes */
             YAMD_CHECK_INT(io_pdf_count(&pdf, " l S Q"), 3);
@@ -5992,7 +5992,7 @@ static void case_html_visual_svg(void) {
         YAMD_CHECK(io_has(out, "font-family=\"Cambria Math, STIX Two Math, Latin Modern Math, "
                                "serif\""));
         YAMD_CHECK(io_has(out, "style=\"max-width:100%;height:auto\">"));
-        YAMD_CHECK(io_has(out, "fill=\"#d0d7de\""));
+        YAMD_CHECK_FALSE(io_has(out, "fill=\"#d0d7de\"")); /* fraction bar uses text ink */
         YAMD_CHECK(io_has(out, ">A</text>"));
         YAMD_CHECK(io_has(out, ">B</text>"));
         YAMD_CHECK(io_has(out, "<div class=\"diagram mermaid\"><svg "
@@ -6011,8 +6011,8 @@ static void case_html_visual_svg(void) {
         YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#57606a\""), 13);
         YAMD_CHECK_INT(io_count_substr(out, "fill=\"#eff1f3\""), 5);
         YAMD_CHECK_INT(io_count_substr(out, "stroke=\"#d0d7de\""), 5);
-        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#d0d7de\""), 1);
-        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#24292f\""), 9);
+        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#d0d7de\""), 0);
+        YAMD_CHECK_INT(io_count_substr(out, "fill=\"#24292f\""), 10); /* 9 labels + fraction bar */
         YAMD_CHECK_INT(io_count_substr(out, "text-anchor=\"middle\""), 7);
         YAMD_CHECK_FALSE(io_has(out, "currentColor"));
         YAMD_CHECK_FALSE(io_has(out, "fill-opacity"));
@@ -6040,8 +6040,8 @@ static void case_html_visual_svg(void) {
                        1);
         YAMD_CHECK(dout != NULL);
         if (dout) {
-            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#c9d1d9\""), 4);
-            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#30363d\""), 1);
+            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#c9d1d9\""), 5); /* labels + fraction bar */
+            YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#30363d\""), 0);
             YAMD_CHECK_INT(io_count_substr(dout, "fill=\"#2a303a\""), 2);
             YAMD_CHECK_INT(io_count_substr(dout, "stroke=\"#30363d\""), 2);
             YAMD_CHECK_INT(io_count_substr(dout, "stroke=\"#8b949e\""), 3);

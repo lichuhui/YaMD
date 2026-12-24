@@ -30,7 +30,7 @@ const yamd_cmd_entry yamd_cmd_table[] = {
     { YAMD_CMD_REOPEN_CLOSED, "Reopen closed tab", "Ctrl+Shift+T", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE, "Save", "Ctrl+S", YAMD_CMD_MENU_FILE,
-      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_PATH, YAMD_CMD_CHECK_NONE, 0 },
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_EXPORT, "Export...", NULL, YAMD_CMD_MENU_FILE,
@@ -58,7 +58,13 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 2, YAMD_CMD_AVAIL_CLIPBOARD, YAMD_CMD_CHECK_NONE,
       ANY_CTX },
     { YAMD_CMD_FIND, "Find...", "Ctrl+F", YAMD_CMD_MENU_EDIT,
-      YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_LATER, YAMD_CMD_CHECK_NONE, 0 },
+      YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_FIND_NEXT, "Find next", "F3", YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_FIND_PREV, "Find previous", "Shift+F3", YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_REPLACE, "Replace...", "Ctrl+H", YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
     /* View. The sidebar entries follow docs/03 §3.7: outline, file list,
      * file tree, then show/hide. The search panel has its documented shortcut
@@ -76,6 +82,12 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SOURCE_MODE, "Source mode", "Ctrl+/", YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SOURCE_MODE, 0 },
+    { YAMD_CMD_FOCUS_MODE, "Focus mode", "F8", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_FOCUS_MODE, 0 },
+    { YAMD_CMD_TYPEWRITER_MODE, "Typewriter mode", "F9", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_TYPEWRITER_MODE, 0 },
+    { YAMD_CMD_TYPEWRITER_STRICT, "Strict typewriter centering", "Shift+F9", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_TYPEWRITER_STRICT, 0 },
     { YAMD_CMD_READ_ONLY, "Read only mode", "Ctrl+Alt+R", YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_READ_ONLY, 0 },
     { YAMD_CMD_TOGGLE_DARK, "Dark mode", NULL, YAMD_CMD_MENU_VIEW,
@@ -255,7 +267,13 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_COPY: return "copy";
     case YAMD_CMD_PASTE: return "paste";
     case YAMD_CMD_FIND: return "find";
+    case YAMD_CMD_REPLACE: return "replace";
+    case YAMD_CMD_FIND_NEXT: return "find-next";
+    case YAMD_CMD_FIND_PREV: return "find-previous";
     case YAMD_CMD_SOURCE_MODE: return "source-mode";
+    case YAMD_CMD_FOCUS_MODE: return "focus-mode";
+    case YAMD_CMD_TYPEWRITER_MODE: return "typewriter-mode";
+    case YAMD_CMD_TYPEWRITER_STRICT: return "typewriter-strict";
     case YAMD_CMD_READ_ONLY: return "read-only";
     case YAMD_CMD_SIDEBAR_TOGGLE: return "sidebar-toggle";
     case YAMD_CMD_SIDEBAR_OUTLINE: return "sidebar-outline";

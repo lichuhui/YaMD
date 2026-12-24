@@ -46,6 +46,9 @@ typedef struct yamd_doc {
     size_t caret;        /* byte offset; always a character boundary */
     size_t anchor;       /* the other end of the selection; == caret when none */
     int modified;        /* changed since the last save */
+    /* Ctrl+B with no selection arms a bold-input state instead of inserting a
+     * bare "****"; the next text typed wraps in **...** cleanly. */
+    int pending_bold;
     /* Read-only mode (docs/03 §3.4.2, FR-FILE-010, FR-WYS-019): the file on
      * disk is not writable (file_readonly), or the user turned the mode on
      * (readonly_user). Either one disables every edit command and input. */

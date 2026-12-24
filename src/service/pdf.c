@@ -1177,7 +1177,7 @@ static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
     if (box->type == YAMD_BOX_RULE && box->role == YAMD_BOX_ROLE_NONE) {
         /* A fraction bar inside a formula; horizontal rules are block surfaces
          * and were already painted by pdf_surface. */
-        yamd_rgba rule = yamd_theme_color(&ctx->theme, YAMD_THEME_RULE);
+        yamd_rgba rule = yamd_theme_foreground(&ctx->theme, box, inner);
         if (!pdf_add_fill(ctx, ax, ay, box->w, box->h, rule)) return 0;
         return 1;
     }

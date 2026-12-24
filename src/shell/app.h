@@ -82,6 +82,7 @@ typedef struct yamd_app {
     char title[512];
     int quit;
     int trace;
+    int dark_synced; /* last shell.dark value pushed to CUI theme (-1 = never) */
     char message[256];   /* the status message of the last failed action */
     /* The user's image settings and the config.jsonc they are saved to. */
     yamd_settings settings;
@@ -121,6 +122,11 @@ typedef struct yamd_app {
     int active_tab;
     unsigned next_tab_id;
     int close_pending_tab;   /* tab the close prompt is about, or -1 */
+    int quit_requested;      /* window close / File>Exit asked to quit */
+    int close_for_quit;      /* active close prompt belongs to window quit */
+    int close_save_after_index; /* tab that opened Save As from a close prompt (-1) */
+    int close_save_was_quit; /* resume window quit once that Save As succeeds */
+    int quit_cursor;         /* next tab index to inspect during a window quit */
     int started;             /* yamd_app_start ran; app_free may save the session */
     char session_path[1024]; /* <config dir>/session, "" when disabled */
     /* Session fields beyond tabs (docs/04 §4.4.8): the window's place/size
@@ -257,6 +263,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui);
  * with `app->message` set. */
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
 
+/* Rebuilds the in-document find match list for `app->shell.find_query` and
+ * current options. `mode`: 0 refresh list only (keep index clamped, do not
+ * touch doc caret/selection), 1 select first match, 2 next match (wraps),
+ * 3 previous match (wraps). Selection places caret/anchor on the match so
+ * markers expand and the view scrolls it into view. */
+void yamd_app_find_refresh(yamd_app *app, int mode);
+
 /* Save As: writes the active document to `path` and makes that path the
  * document's path (title, identity, saved state, recovery snapshot). Returns 1
  * on success, 0 with `app->message` set. */
@@ -307,6 +320,9 @@ int yamd_app_move_tab(yamd_app *app, int from, int to);
  * unsaved changes opens the shell's close prompt and returns 0 until the user
  * chooses Save / Don't Save / Cancel. */
 int yamd_app_request_close_tab(yamd_app *app, int index);
+/* Asks to close the window: every modified tab gets the same Save / Don't Save
+ * prompt, one after another. Cancel (or a failed save) stops the quit. */
+int yamd_app_request_quit(yamd_app *app);
 int yamd_app_tab_count(const yamd_app *app);
 int yamd_app_active_tab(const yamd_app *app);
 

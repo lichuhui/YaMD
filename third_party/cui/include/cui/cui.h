@@ -1833,6 +1833,12 @@ typedef struct cui_file_picker_opts {
     const char *filter_label;  /* e.g. "Images" */
     bool all_files_toggle;     /* open: an "All files" checkbox in the footer that drops `filter` */
     bool confirm_overwrite;    /* save: an existing target needs a second press (button reads Replace) */
+    /* Called before the dialog closes on confirmation. Return true to accept
+     * (close the dialog, write `path` to `out`), or false to keep it open and
+     * show `err` inside it. NULL keeps the default close-on-confirm behaviour.
+     * Open mode also accepts a typed full/relative path in its name field. */
+    bool (*on_confirm)(void *user, const char *path, char *err, size_t err_cap);
+    void *confirm_user;        /* passed to `on_confirm` as its first argument */
     cui_file_list_fn list;     /* function that lists a folder (the local disk unless set); default `cui_fs_list` */
     void *list_user;           /* passed to `list` as its first argument */
 } cui_file_picker_opts;

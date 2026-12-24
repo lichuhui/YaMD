@@ -1669,9 +1669,10 @@ static void case_keymap_defaults(void) {
                            yamd_cmd_name((yamd_command)cmd), (int)got, cmd);
         YAMD_CHECK_INT(got, cmd);
     }
-    /* Documentation-only commands with no keymap default do not fire. */
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F8, 0), YAMD_CMD_NONE);
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F9, 0), YAMD_CMD_NONE);
+    /* Focus mode and typewriter mode now ship default F8 / F9 / Shift+F9 bindings. */
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F8, 0), YAMD_CMD_FOCUS_MODE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F9, 0), YAMD_CMD_TYPEWRITER_MODE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_F9, CUI_MOD_SHIFT), YAMD_CMD_TYPEWRITER_STRICT);
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
 }
@@ -3569,6 +3570,55 @@ static void case_i18n_ui_and_errors(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* View > Dark mode switches the CUI chrome theme (menus, tabs, sidebar, dialogs,
+ * status bar background tokens) together with the canvas, and back again. */
+static void case_dark_chrome_sync(void) {
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1000, 700, 1.0f);
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_color bg;
+    int f;
+
+    YAMD_CHECK(ui != NULL && ctx != NULL);
+    if (!ui || !ctx) return;
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0'; /* do not write the user's config during the test */
+
+    for (f = 0; f < 20; f++) {
+        yamd_ui_begin(ui, 0.05f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    bg = cui_color_of(ctx, CUI_COLOR_BACKGROUND);
+    YAMD_CHECK_INT((int)cui_get_theme_mode(ctx), (int)CUI_THEME_LIGHT);
+    YAMD_CHECK(app.shell.dark == 0 && bg.r > 200);
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TOGGLE_DARK), 1);
+    YAMD_CHECK_INT(app.shell.dark, 1);
+    for (f = 0; f < 40; f++) {
+        yamd_ui_begin(ui, 0.05f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    bg = cui_color_of(ctx, CUI_COLOR_BACKGROUND);
+    YAMD_CHECK_INT((int)cui_get_theme_mode(ctx), (int)CUI_THEME_DARK);
+    YAMD_CHECK(bg.r < 80 && bg.g < 80 && bg.b < 80);
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_TOGGLE_DARK), 1);
+    YAMD_CHECK_INT(app.shell.dark, 0);
+    for (f = 0; f < 40; f++) {
+        yamd_ui_begin(ui, 0.05f);
+        (void)yamd_app_frame(&app, ui);
+        yamd_ui_end(ui);
+    }
+    bg = cui_color_of(ctx, CUI_COLOR_BACKGROUND);
+    YAMD_CHECK_INT((int)cui_get_theme_mode(ctx), (int)CUI_THEME_LIGHT);
+    YAMD_CHECK(bg.r > 200);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -3580,6 +3630,8 @@ static const yamd_test_case k_cases[] = {
       case_pref_app_startup },
     { "TC-PREF-003", "偏好设置八个分区：控件存在、Close/Esc 丢弃、Save 校验持久化并实时生效、深色菜单切换写配置、状态栏显隐", 4,
       case_pref_dialog_pages },
+    { "TC-PREF-003b", "深色界面主题：视图深色模式同步切换 CUI 外壳与菜单/对话框主题 token，切回浅色恢复", 4,
+      case_dark_chrome_sync },
     { "TC-PREF-004", "偏好设置滚动与适配：左右栏结构（左侧导航列、右侧正文）、对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
       case_pref_scroll_body },
     { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包与未配置时按系统语言回退/自动选择（含语言包）", 4,

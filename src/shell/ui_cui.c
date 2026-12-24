@@ -294,6 +294,7 @@ int yamd_ui_window_geometry(const yamd_ui *ui, yamd_window_geometry *out) {
 }
 
 void yamd_ui_set_dark(yamd_ui *ui, int dark) {
+    if (!ui || !ui->ctx) return;
     cui_set_theme(ui->ctx, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
 }
 

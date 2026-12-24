@@ -110,6 +110,7 @@ const char *yamd_math_type_name(yamd_math_type type) {
     case YAMD_MATH_DELIM: return "delim";
     case YAMD_MATH_MATRIX: return "matrix";
     case YAMD_MATH_LABEL: return "label";
+    case YAMD_MATH_SPACE: return "space";
     default: return "?";
     }
 }
@@ -414,9 +415,23 @@ static yamd_math_node *parse_atom(math_parser *p) {
         size_t name_start, name_len;
         size_t command_start = p->pos;
         p->pos++;
+        if (p->pos < p->len && (p->s[p->pos] == ',' || p->s[p->pos] == ':' ||
+                                p->s[p->pos] == ';' || p->s[p->pos] == '!')) {
+            char sc = p->s[p->pos++];
+            node = node_new(YAMD_MATH_SPACE);
+            if (!node) return NULL;
+            node->space_em = sc == ',' ? 0.1667 : sc == ':' ? 0.2222 : sc == ';' ? 0.2778 : 0.0;
+            return node;
+        }
         if (!read_command_name(p, &name_start, &name_len)) {
             node = node_new(YAMD_MATH_SYMBOL);
-            if (node) node->text = math_strndup("\\", 1);
+            if (!node) return NULL;
+            if (p->pos < p->len) {
+                char ch = p->s[p->pos++];
+                node->text = math_strndup(&ch, 1);
+            } else {
+                node->text = math_strndup("\\", 1);
+            }
             return node;
         }
         if (name_len == 4 && memcmp(p->s + name_start, "frac", 4) == 0) {
@@ -485,6 +500,12 @@ static yamd_math_node *parse_atom(math_parser *p) {
                 return NULL;
             }
             node_append(node, content);
+            return node;
+        }
+        if ((name_len == 4 && memcmp(p->s + name_start, "quad", 4) == 0) ||
+            (name_len == 5 && memcmp(p->s + name_start, "qquad", 5) == 0)) {
+            node = node_new(YAMD_MATH_SPACE);
+            if (node) node->space_em = name_len == 4 ? 1.0 : 2.0;
             return node;
         }
         if (name_len == 5 && memcmp(p->s + name_start, "label", 5) == 0) {
@@ -700,11 +721,47 @@ static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
                            const yamd_math_node *sub_node, double scale,
                            const yamd_font_chain *fonts);
 
+static int math_is_rel(const char *s) {
+    if (!s || !s[0]) return 0;
+    return strcmp(s, "=") == 0 || strcmp(s, "<") == 0 || strcmp(s, ">") == 0 ||
+           strcmp(s, "≤") == 0 || strcmp(s, "≥") == 0 || strcmp(s, "≠") == 0 ||
+           strcmp(s, "→") == 0 || strcmp(s, "←") == 0;
+}
+
+static int math_is_bin(const char *s) {
+    if (!s || !s[0]) return 0;
+    return strcmp(s, "+") == 0 || strcmp(s, "-") == 0 || strcmp(s, "×") == 0 ||
+           strcmp(s, "÷") == 0 || strcmp(s, "·") == 0 || strcmp(s, "±") == 0;
+}
+
+static int math_is_open_or_sep(const char *s) {
+    if (!s || !s[0]) return 0;
+    return strcmp(s, "(") == 0 || strcmp(s, "[") == 0 || strcmp(s, "{") == 0 ||
+           strcmp(s, ",") == 0;
+}
+
+/* TeX-style inter-atom spacing: a relation or binary operator separates from its
+ * neighbours (except a unary leading sign right after an open or relation), and
+ * an explicit \quad/\, space never gets an extra automatic gap on top of it. */
+static double math_gap_between(const yamd_box *prev, const yamd_box *cur, double scale) {
+    const char *pt = prev && prev->type == YAMD_BOX_TEXT ? prev->text : NULL;
+    const char *ct = cur && cur->type == YAMD_BOX_TEXT ? cur->text : NULL;
+    if (!prev || !cur) return 0.0;
+    if ((prev->type == YAMD_BOX_ROW && !prev->first_child && prev->w > 0.0) ||
+        (cur->type == YAMD_BOX_ROW && !cur->first_child && cur->w > 0.0))
+        return 0.0;
+    if (math_is_rel(ct) || math_is_rel(pt)) return 4.5 * scale;
+    if (math_is_bin(ct)) return math_is_bin(pt) || math_is_rel(pt) || math_is_open_or_sep(pt)
+                                   ? 0.0 : 3.5 * scale;
+    if (math_is_bin(pt)) return 3.5 * scale;
+    return 0.0;
+}
+
 static yamd_box *layout_row(const yamd_math_node *node, double scale,
                             const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_ROW);
     const yamd_math_node *mchild;
-    yamd_box *bchild;
+    yamd_box *bchild, *prev = NULL;
     double x = 0.0, above = 0.0, below = 0.0;
     if (!box) return NULL;
     for (mchild = node->first_child; mchild; mchild = mchild->next) {
@@ -714,7 +771,8 @@ static yamd_box *layout_row(const yamd_math_node *node, double scale,
         if (part->baseline > above) above = part->baseline;
         if (part->h - part->baseline > below) below = part->h - part->baseline;
     }
-    for (bchild = box->first_child; bchild; bchild = bchild->next) {
+    for (bchild = box->first_child; bchild; prev = bchild, bchild = bchild->next) {
+        x += math_gap_between(prev, bchild, scale);
         bchild->x = x;
         x += bchild->w;
     }
@@ -780,7 +838,7 @@ static yamd_box *layout_frac(const yamd_math_node *node, double scale,
     yamd_box *num = child ? layout_node(child, scale * 0.85, fonts) : NULL;
     yamd_box *den = child && child->next ? layout_node(child->next, scale * 0.85, fonts) : NULL;
     yamd_box *rule;
-    double width, above, below, gap = 3.0, thickness = 1.0;
+    double width, above, below, gap = 5.0 * scale, thickness = 1.5 * scale;
     if (!box) return NULL;
     width = num ? num->w : 0.0;
     if (den && den->w > width) width = den->w;
@@ -844,40 +902,66 @@ static yamd_box *bigop_box(const char *symbol, const yamd_math_node *sup_node,
                            const yamd_font_chain *fonts) {
     yamd_box *box = yamd_box_new(YAMD_BOX_BIGOP);
     const char *name = symbol ? symbol : "sum";
+    int side_limits = strcmp(name, "int") == 0; /* TeX places \int limits at the right */
     yamd_box *main;
     yamd_box *sup = NULL;
     yamd_box *sub = NULL;
-    double above;
-    double below;
+    double above, below;
     if (!box) return NULL;
-    main = math_text_box(strcmp(name, "sum") == 0 ? "∑"
-                          : strcmp(name, "int") == 0 ? "∫"
-                                                     : "∏",
-                         fonts);
-    if (sup_node) sup = layout_node(sup_node, scale * 0.7, fonts);
-    if (sub_node) sub = layout_node(sub_node, scale * 0.7, fonts);
-    above = sup ? sup->h + 2.0 : 0.0;
-    below = sub ? sub->h + 2.0 : 0.0;
-    if (main) {
-        scale_box(main, scale * 1.4);
+    main = math_text_box(side_limits ? "∫" : strcmp(name, "sum") == 0 ? "∑" : "∏", fonts);
+    if (main) scale_box(main, scale * (side_limits ? 1.55 : 1.45));
+    if (sup_node) sup = layout_node(sup_node, scale * (side_limits ? 0.68 : 0.72), fonts);
+    if (sub_node) sub = layout_node(sub_node, scale * (side_limits ? 0.68 : 0.72), fonts);
+    if (side_limits && main) {
+        double side_x = main->w + 2.0 * scale;
+        double script_w = 0.0;
+        above = main->baseline;
+        below = main->h - main->baseline;
+        if (sup && sup->h + 2.0 * scale > above) above = sup->h + 2.0 * scale;
+        if (sub && sub->h + 2.0 * scale > below) below = sub->h + 2.0 * scale;
         main->x = 0.0;
+        main->y = above - main->baseline;
+        yamd_box_append(box, main);
+        if (sup) {
+            sup->x = side_x;
+            sup->y = 0.0;
+            yamd_box_append(box, sup);
+            if (sup->w > script_w) script_w = sup->w;
+        }
+        if (sub) {
+            sub->x = side_x;
+            sub->y = above + 1.5 * scale;
+            yamd_box_append(box, sub);
+            if (sub->w > script_w) script_w = sub->w;
+            if (sub->y + sub->h > above + below) below = sub->y + sub->h - above;
+        }
+        box->w = side_x + script_w;
+        box->h = above + below;
+        box->baseline = above;
+        return box;
+    }
+    above = sup ? sup->h + 1.5 * scale : 0.0;
+    below = sub ? sub->h + 1.5 * scale : 0.0;
+    if (main) {
+        main->x = 0.0; /* centred after width is known */
         main->y = above;
         yamd_box_append(box, main);
     }
     if (sup) {
-        sup->x = 0.0;
         sup->y = 0.0;
         yamd_box_append(box, sup);
     }
     if (sub) {
-        sub->x = 0.0;
-        sub->y = above + (main ? main->h : 0.0) + 2.0;
+        sub->y = above + (main ? main->h : 0.0) + 1.5 * scale;
         yamd_box_append(box, sub);
     }
     box->w = main ? main->w : 0.0;
     if (sup && sup->w > box->w) box->w = sup->w;
     if (sub && sub->w > box->w) box->w = sub->w;
-    box->h = above + (main ? main->h : YAMD_BOX_FONT_SIZE) + below;
+    if (main) main->x = (box->w - main->w) * 0.5;
+    if (sup) sup->x = (box->w - sup->w) * 0.5;
+    if (sub) sub->x = (box->w - sub->w) * 0.5;
+    box->h = sub ? sub->y + sub->h : above + (main ? main->h : YAMD_BOX_FONT_SIZE);
     box->baseline = above + (main ? main->baseline : YAMD_BOX_FONT_SIZE * 0.75);
     return box;
 }
@@ -998,6 +1082,15 @@ static yamd_box *layout_node(const yamd_math_node *node, double scale,
     case YAMD_MATH_BIGOP: return layout_bigop(node, scale, fonts);
     case YAMD_MATH_DELIM: return layout_delim(node, scale, fonts);
     case YAMD_MATH_MATRIX: return layout_matrix(node, scale, fonts);
+    case YAMD_MATH_SPACE: {
+        yamd_box *box = yamd_box_new(YAMD_BOX_ROW);
+        double h = YAMD_BOX_FONT_SIZE * scale;
+        if (!box) return NULL;
+        box->w = node->space_em * YAMD_BOX_FONT_SIZE * scale;
+        box->h = h > 0.0 ? h : YAMD_BOX_FONT_SIZE;
+        box->baseline = box->h * 0.75;
+        return box;
+    }
     /* A label has no width: layout_row skips the NULL it gets back, so the
      * formula's shape is the same with or without `\label`. */
     case YAMD_MATH_LABEL: return NULL;

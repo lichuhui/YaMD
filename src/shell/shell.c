@@ -382,6 +382,9 @@ void yamd_shell_init(yamd_shell *shell) {
 void yamd_shell_free(yamd_shell *shell) {
     if (!shell) return;
     shell_tasks_shutdown(shell);
+    free(shell->find_matches);
+    shell->find_matches = NULL;
+    shell->find_match_count = 0;
     shell_outline_free(shell);
     shell_search_panel_free(shell);
     shell_quick_index_free(shell);
@@ -484,6 +487,9 @@ static int cmd_disabled(const yamd_shell *shell, const yamd_ui *ui, const yamd_d
 static int cmd_checked(yamd_shell *shell, const yamd_doc *doc, const yamd_cmd_entry *entry) {
     switch (entry->checked) {
     case YAMD_CMD_CHECK_SOURCE_MODE: return shell->render == 0;
+    case YAMD_CMD_CHECK_FOCUS_MODE: return shell->view.focus_mode != 0;
+    case YAMD_CMD_CHECK_TYPEWRITER_MODE: return shell->view.typewriter != 0;
+    case YAMD_CMD_CHECK_TYPEWRITER_STRICT: return shell->view.typewriter_strict != 0;
     case YAMD_CMD_CHECK_DARK_MODE: return shell->dark != 0;
     case YAMD_CMD_CHECK_REMOTE_IMAGES:
         return yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&shell->view));
@@ -558,6 +564,12 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_COPY: return CUI_ICON_COPY;
     case YAMD_CMD_PASTE: return CUI_ICON_CLIPBOARD;
     case YAMD_CMD_FIND: return CUI_ICON_SEARCH;
+    case YAMD_CMD_REPLACE: return CUI_ICON_SEARCH;
+    case YAMD_CMD_FIND_NEXT: return CUI_ICON_ARROW_DOWN;
+    case YAMD_CMD_FIND_PREV: return CUI_ICON_ARROW_UP;
+    case YAMD_CMD_FOCUS_MODE: return CUI_ICON_TARGET;
+    case YAMD_CMD_TYPEWRITER_MODE: return CUI_ICON_ALIGN_LEFT;
+    case YAMD_CMD_TYPEWRITER_STRICT: return CUI_ICON_BOOKMARK;
     /* View */
     case YAMD_CMD_SOURCE_MODE: return CUI_ICON_TERMINAL;
     case YAMD_CMD_READ_ONLY: return CUI_ICON_LOCK;
@@ -2020,7 +2032,8 @@ static void build_close_dialog(yamd_shell *shell, yamd_ui *ui) {
     opts.width = 480;
     opts.no_close_button = true;
     opts.description = YAMD_T("This document has unsaved changes. Save them before closing?");
-    if (!cui_dialog_begin(ctx, YAMD_T("Close Tab"), &shell->close_prompt_open, &opts))
+    if (!cui_dialog_begin(ctx, shell->close_prompt_for_window ? YAMD_T("Close Window") : YAMD_T("Close Tab"),
+                          &shell->close_prompt_open, &opts))
         return;
     if (!shell->close_prompt_open && shell->close_choice == YAMD_CLOSE_NONE)
         shell->close_choice = YAMD_CLOSE_CANCEL;
@@ -4712,6 +4725,183 @@ static void table_toolbar_divider(cui_ctx *ctx) {
  * danger block. The card is a compact 640pt centred over the table, tall
  * enough to hold its 24pt buttons (the overlay rectangle and the card agree,
  * so a pointer on any part of a button stays on the toolbar). */
+static void find_btn_opt(cui_button_opts *cb, const char *tip) {
+    memset(cb, 0, sizeof *cb);
+    cb->size = CUI_SIZE_SM;
+    cb->tooltip = tip;
+}
+
+/* Floating find/replace bar at the canvas's top-right corner (docs/03 §3.9.8).
+ * Non-modal: canvas keys keep working while the bar is open, and Esc closes
+ * the bar leaving the current match selected. All document mutations and
+ * match-list rebuilds happen in the app after the frame. */
+static void build_find_bar(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    cui_box outer, row, optrow;
+    cui_input_opts io;
+    cui_button_opts cb;
+    double w = 680.0, h, x, y;
+    char count_text[64];
+    bool v;
+    int input_flags;
+    int want_focus;
+
+    if (!shell->find_open) {
+        shell->find_bar_x = shell->find_bar_y = shell->find_bar_w = shell->find_bar_h = 0.0f;
+        return;
+    }
+    if ((double)shell->canvas_w - 24.0 < w) w = (double)shell->canvas_w - 24.0;
+    if (w < 340.0) w = 340.0;
+    x = (double)shell->canvas_x + (double)shell->canvas_w - w - 14.0;
+    if (x < (double)shell->canvas_x + 6.0) x = (double)shell->canvas_x + 6.0;
+    y = (double)shell->canvas_y + 10.0;
+    h = 8.0 * 2.0 + 30.0 + 6.0 + 26.0 + (shell->find_replace_mode ? 6.0 + 30.0 : 0.0);
+
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "find-bar", (float)x, (float)y, (float)w, (float)h, &oo);
+    memset(&outer, 0, sizeof outer);
+    outer.id = "find-bar-card";
+    outer.dir = CUI_COLUMN;
+    outer.gap = 6.0f;
+    outer.pad = 8.0f;
+    outer.bg = CUI_COLOR_SURFACE;
+    outer.border = 1.0f;
+    outer.border_color = CUI_COLOR_BORDER;
+    outer.radius = 10.0f;
+    outer.elevation = CUI_ELEVATION_FLOATING;
+    outer.width = CUI_FILL;
+    outer.height = CUI_FILL;
+    cui_box_begin(ctx, &outer);
+    cui_push_id(ctx, "find-bar");
+
+    want_focus = shell->find_focus_pending;
+    if (want_focus) shell->find_focus_pending = 0;
+
+    memset(&row, 0, sizeof row);
+    row.id = "find-bar-row";
+    row.dir = CUI_ROW;
+    row.width = CUI_FILL;
+    row.height = CUI_PX(30);
+    row.gap = 4.0f;
+    row.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &row);
+
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.selected = shell->find_replace_mode != 0;
+    cb.tooltip = YAMD_T("Replace...");
+    if (cui_button_ex(ctx, YAMD_T("Replace"), &cb))
+        shell->find_replace_mode = !shell->find_replace_mode;
+
+    memset(&io, 0, sizeof io);
+    io.placeholder = YAMD_T("Find...");
+    io.size = CUI_SIZE_SM;
+    io.width = CUI_GROW(1);
+    io.autofocus = want_focus != 0;
+    input_flags = cui_input_ex(ctx, "find-query", shell->find_query,
+                               sizeof shell->find_query, &io);
+    if (want_focus) cui_focus_id(ctx, cui_make_id(ctx, "find-query"));
+    if (input_flags & CUI_CHANGED) shell->find_count_dirty = 1;
+    if (input_flags & CUI_SUBMITTED)
+        shell->find_action = (cui_key_mods(ctx) & CUI_MOD_SHIFT)
+                                 ? YAMD_FIND_ACT_PREV
+                                 : YAMD_FIND_ACT_NEXT;
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE)) {
+        shell->find_open = false;
+        shell->canvas_focus_pending = 1;
+    }
+
+    if (shell->find_match_count > 0 && shell->find_match_index >= 0)
+        snprintf(count_text, sizeof count_text, "%d/%d", shell->find_match_index + 1,
+                 shell->find_match_count);
+    else
+        snprintf(count_text, sizeof count_text, "0/%d", shell->find_match_count);
+    cui_muted(ctx, count_text);
+
+    find_btn_opt(&cb, YAMD_T("Find previous"));
+    cb.disabled = shell->find_match_count <= 0;
+    if (cui_button_ex(ctx, YAMD_T("Previous"), &cb)) {
+        shell->find_action = YAMD_FIND_ACT_PREV;
+        shell->find_focus_pending = 1;
+    }
+    find_btn_opt(&cb, YAMD_T("Find next"));
+    cb.disabled = shell->find_match_count <= 0;
+    if (cui_button_ex(ctx, YAMD_T("Next"), &cb)) {
+        shell->find_action = YAMD_FIND_ACT_NEXT;
+        shell->find_focus_pending = 1;
+    }
+    find_btn_opt(&cb, YAMD_T("Close"));
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) {
+        shell->find_open = false;
+        shell->canvas_focus_pending = 1;
+    }
+    cui_box_end(ctx);
+
+    memset(&optrow, 0, sizeof optrow);
+    optrow.id = "find-bar-opts";
+    optrow.dir = CUI_ROW;
+    optrow.width = CUI_FILL;
+    optrow.height = CUI_PX(26);
+    optrow.gap = 12.0f;
+    optrow.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &optrow);
+    v = shell->find_case_sensitive != 0;
+    if (cui_checkbox_ex(ctx, YAMD_T("Case sensitive"), &v, NULL)) {
+        shell->find_case_sensitive = v ? 1 : 0;
+        shell->find_count_dirty = 1;
+    }
+    v = shell->find_whole_word != 0;
+    if (cui_checkbox_ex(ctx, YAMD_T("Whole word"), &v, NULL)) {
+        shell->find_whole_word = v ? 1 : 0;
+        shell->find_count_dirty = 1;
+    }
+    cui_box_end(ctx);
+
+    if (shell->find_replace_mode) {
+        cui_box rrow;
+        int rflags;
+        memset(&rrow, 0, sizeof rrow);
+        rrow.id = "find-bar-replace-row";
+        rrow.dir = CUI_ROW;
+        rrow.width = CUI_FILL;
+        rrow.height = CUI_PX(30);
+        rrow.gap = 6.0f;
+        rrow.align = CUI_ALIGN_CENTER;
+        cui_box_begin(ctx, &rrow);
+
+        memset(&io, 0, sizeof io);
+        io.placeholder = YAMD_T("Replace");
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_GROW(1);
+        rflags = cui_input_ex(ctx, "find-replace-input", shell->find_replacement,
+                              sizeof shell->find_replacement, &io);
+        if (rflags & CUI_SUBMITTED) shell->find_action = YAMD_FIND_ACT_REPLACE_ONE;
+
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.disabled = !shell->find_query[0] || shell->find_match_count <= 0;
+        if (cui_button_ex(ctx, YAMD_T("Replace"), &cb)) {
+            shell->find_action = YAMD_FIND_ACT_REPLACE_ONE;
+            shell->find_focus_pending = 1;
+        }
+        cb.variant = CUI_BUTTON_PRIMARY;
+        if (cui_button_ex(ctx, YAMD_T("Replace all"), &cb)) {
+            shell->find_action = YAMD_FIND_ACT_REPLACE_ALL;
+            shell->find_focus_pending = 1;
+        }
+        cui_box_end(ctx);
+    }
+
+    cui_pop_id(ctx);
+    cui_box_end(ctx);
+    cui_overlay_end(ctx);
+    shell->find_bar_x = (float)x;
+    shell->find_bar_y = (float)y;
+    shell->find_bar_w = (float)w;
+    shell->find_bar_h = (float)h;
+}
+
 static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
@@ -5261,6 +5451,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         shell->view.caret = frame->doc->caret;
         if (!yamd_doc_selection(frame->doc, &shell->view.sel_start, &shell->view.sel_end))
             shell->view.sel_start = shell->view.sel_end = 0;
+        shell->view.match_spans = shell->find_open ? shell->find_matches : NULL;
+        shell->view.match_count =
+            shell->find_open && shell->find_match_count > 0 ? (size_t)shell->find_match_count : 0;
         shell->view.follow = 1;
     }
 
@@ -5350,6 +5543,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     build_table_heads(shell, ui, frame->doc);
     build_table_toolbar(shell, ui, frame->doc);
     build_code_controls(shell, ui, frame);
+    build_find_bar(shell, ui);
     /* The narrow sidebar overlays the canvas after the canvas (and its
      * right-click popup anchor) so it paints and hit-tests above it. */
     if (sidebar_overlay)
@@ -5697,8 +5891,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                                       "*.xhtml;*.docx;*.tex;*.latex;*.opml;*.epub;*.rst;"
                                       "*.rest;*.org;*.mediawiki;*.wiki;*.dokuwiki;*.doku;"
                                       "*.textile",
-                            .filter_label = YAMD_T("Markdown / Import"), .all_files_toggle = true) &&
-            picked[0]) {
+                            .filter_label = YAMD_T("Markdown / Import"), .all_files_toggle = true,
+                            .on_confirm = shell->open_confirm,
+                            .confirm_user = shell->open_confirm_user) &&
+            picked[0] && !shell->open_confirm) {
             snprintf(shell->file_open_path, sizeof shell->file_open_path, "%s", picked);
             shell->file_open_offset = 0;
             shell->file_open_has_offset = 0;
@@ -5713,8 +5909,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                             .start = shell->save_as_picker_start,
                             .name = shell->save_as_picker_name,
                             .filter = "*.md;*.markdown;*.mdown;*.mkd;*.qmd",
-                            .filter_label = YAMD_T("Markdown"), .confirm_overwrite = true) &&
-            picked[0]) {
+                            .filter_label = YAMD_T("Markdown"), .confirm_overwrite = true,
+                            .on_confirm = shell->save_as_confirm,
+                            .confirm_user = shell->save_as_confirm_user) &&
+            picked[0] && !shell->save_as_confirm) {
             snprintf(shell->save_as_path, sizeof shell->save_as_path, "%s", picked);
             shell->save_as_pending = 1;
         }
@@ -5842,7 +6040,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         cui_focused_id(ctx) != (cui_id)shell->canvas_id)
         shell->canvas_focus_pending = 1;
     if (shell->canvas_focus_pending && !shell_table_modal(shell) && !shell_picker_open(shell) &&
-        !cui_wants_keyboard(ctx)) {
+        !shell->find_open && !cui_wants_keyboard(ctx)) {
         shell->canvas_focus_pending = 0;
         if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);
     }

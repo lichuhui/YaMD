@@ -24,7 +24,8 @@ typedef enum yamd_math_type {
     YAMD_MATH_BIGOP,
     YAMD_MATH_DELIM,
     YAMD_MATH_MATRIX,
-    YAMD_MATH_LABEL
+    YAMD_MATH_LABEL,
+    YAMD_MATH_SPACE
 } yamd_math_type;
 
 typedef struct yamd_math_node yamd_math_node;
@@ -40,6 +41,7 @@ struct yamd_math_node {
     yamd_math_node **cells;
     int rows;
     int cols;
+    double space_em; /* YAMD_MATH_SPACE width in em of the surrounding size */
 };
 
 typedef struct yamd_math_error {
