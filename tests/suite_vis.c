@@ -15,8 +15,11 @@
 
 #include "font_fixture.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "m7_reference_fixture.h"
 
 static const yamd_box *find_box(const yamd_box *box, yamd_box_type type, int *index) {
     const yamd_box *child;
@@ -623,7 +626,9 @@ static void case_math_label_refs(void) {
     case_math_numbering();
 }
 
-/* TC-MATH-010: a formula laid out for a real font takes its symbol widths
+/* TC-MATH-014 (font-chain measurement, originally numbered TC-MATH-010 before
+ * the spec's loop-10 reference corpus reclaimed the TC-MATH-010 id): a formula
+ * laid out for a real font takes its symbol widths
  * from that face, the same advances the renderer steps the pen by. The
  * fixture's A is half an em at 16pt (8 points) like the reference metric, but
  * its D is a quarter em (4 points): laid out with reference widths only, a
@@ -856,6 +861,163 @@ static void case_math_frac_bar_and_spacing(void) {
     }
 }
 
+
+static unsigned long long m7_snapshot_hash(const char *s) {
+    unsigned long long h = 14695981039346656037ull;
+    while (s && *s) {
+        h ^= (unsigned char)*s++;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static int m7_box_tree_valid(const yamd_box *b) {
+    const yamd_box *c;
+    if (!b) return 0;
+    if (!isfinite(b->x) || !isfinite(b->y) || !isfinite(b->w) || !isfinite(b->h) ||
+        !isfinite(b->baseline) || b->w < 0.0 || b->h < 0.0) return 0;
+    for (c = b->first_child; c; c = c->next)
+        if (!m7_box_tree_valid(c)) return 0;
+    return 1;
+}
+
+/* TC-MATH-010: the 300-formula reference corpus (docs/06 §6.5.8 loop 10). Every
+ * formula must parse with the kernel's command set, lay out to finite positive
+ * geometry with no stray backslash glyph, satisfy the structural invariants of
+ * the constructs it contains, and reproduce its reviewed box snapshot
+ * byte for byte across two layouts. */
+static void case_math_reference_300(void) {
+    int i;
+    YAMD_CHECK_INT(YAMD_MATH_REF_COUNT, 300);
+    for (i = 0; i < YAMD_MATH_REF_COUNT; i++) {
+        const yamd_math_ref_item *it = &k_math_reference[i];
+        yamd_math_error error;
+        yamd_math_node *node;
+        yamd_box *box, *box2;
+        char *snap, *snap2;
+        unsigned long long hash;
+        memset(&error, 0, sizeof error);
+        node = yamd_math_parse(it->tex, strlen(it->tex), &error);
+        if (!node) {
+            yamd_test_note("math ref %d parse failed: %s (%s at %u)", i, it->tex,
+                           error.message ? error.message : "?", (unsigned)error.position);
+            YAMD_CHECK(node != NULL);
+            continue;
+        }
+        box = yamd_math_layout(node);
+        box2 = yamd_math_layout(node);
+        snap = box ? yamd_box_snapshot(box) : NULL;
+        snap2 = box2 ? yamd_box_snapshot(box2) : NULL;
+        if (!box || !m7_box_tree_valid(box)) {
+            yamd_test_note("math ref %d invalid box tree: %s", i, it->tex);
+        }
+        YAMD_CHECK(box != NULL && m7_box_tree_valid(box) && box->w > 0.0 && box->h > 0.0);
+        if (box && !math_text_clean_of(box, '\\')) {
+            yamd_test_note("math ref %d literal backslash glyph: %s", i, it->tex);
+        }
+        YAMD_CHECK(math_text_clean_of(box, '\\') == 1);
+        if (strstr(it->tex, "\\frac")) {
+            YAMD_CHECK(count_boxes(box, YAMD_BOX_FRAC) >= 1);
+            YAMD_CHECK(count_boxes(box, YAMD_BOX_RULE) >= 1);
+        }
+        if (strstr(it->tex, "\\sqrt")) YAMD_CHECK(count_boxes(box, YAMD_BOX_SQRT) >= 1);
+        if (strstr(it->tex, "\\sum") || strstr(it->tex, "\\int") || strstr(it->tex, "\\prod"))
+            YAMD_CHECK(count_boxes(box, YAMD_BOX_BIGOP) >= 1);
+        if (strstr(it->tex, "\\begin{matrix}")) YAMD_CHECK(count_boxes(box, YAMD_BOX_MATRIX) >= 1);
+        if (strstr(it->tex, "\\left(") || strstr(it->tex, "\\left[") ||
+            strstr(it->tex, "\\left\\{") || strstr(it->tex, "\\left|"))
+            YAMD_CHECK(count_boxes(box, YAMD_BOX_DELIM) >= 1);
+        YAMD_CHECK(snap != NULL && snap2 != NULL && strcmp(snap, snap2) == 0);
+        hash = m7_snapshot_hash(snap);
+        if (hash != it->snapshot_hash)
+            yamd_test_note("math ref %d snapshot drift: %s", i, it->tex);
+        YAMD_CHECK(hash == it->snapshot_hash);
+        YAMD_CHECK_NEAR(box->w, it->width, 0.051);
+        YAMD_CHECK_NEAR(box->h, it->height, 0.051);
+        free(snap);
+        free(snap2);
+        yamd_box_free(box);
+        yamd_box_free(box2);
+        yamd_math_free(node);
+    }
+}
+
+/* TC-DIA-004: 60 reference diagram samples (spec asks for >= 50), pinning
+ * flow node/edge and sequence actor/message counts plus reviewed layout
+ * snapshots, and checking that Mermaid decorative directives do not change
+ * layout. */
+static void case_diag_reference_60(void) {
+    int i;
+    YAMD_CHECK_INT(YAMD_DIAG_REF_COUNT, 60);
+    for (i = 0; i < YAMD_DIAG_REF_COUNT; i++) {
+        const yamd_diag_ref_item *it = &k_diag_reference[i];
+        yamd_diag *diag = yamd_diag_parse(it->source, strlen(it->source), 0);
+        yamd_box *box, *box2;
+        char *snap, *snap2;
+        int c1, c2;
+        unsigned long long hash;
+        if (!diag) {
+            YAMD_CHECK(diag != NULL);
+            continue;
+        }
+        YAMD_CHECK_INT((int)yamd_diag_get_kind(diag), it->kind);
+        box = yamd_diag_layout(diag);
+        box2 = yamd_diag_layout(diag);
+        snap = box ? yamd_box_snapshot(box) : NULL;
+        snap2 = box2 ? yamd_box_snapshot(box2) : NULL;
+        YAMD_CHECK(box != NULL && m7_box_tree_valid(box) && box->w > 0.0 && box->h > 0.0);
+        if (it->kind == YAMD_DIAG_SEQUENCE) {
+            c1 = count_boxes(box, YAMD_BOX_DIAGRAM_ACTOR);
+            c2 = count_boxes(box, YAMD_BOX_DIAGRAM_MESSAGE);
+        } else {
+            c1 = count_boxes(box, YAMD_BOX_DIAGRAM_NODE);
+            c2 = count_boxes(box, YAMD_BOX_DIAGRAM_EDGE);
+        }
+        if (c1 != it->count1 || c2 != it->count2) {
+            yamd_test_note("diag ref %d counts got (%d,%d) expected (%d,%d): %s", i, c1, c2,
+                           it->count1, it->count2, it->source);
+        }
+        YAMD_CHECK_INT(c1, it->count1);
+        YAMD_CHECK_INT(c2, it->count2);
+        YAMD_CHECK(snap != NULL && snap2 != NULL && strcmp(snap, snap2) == 0);
+        hash = m7_snapshot_hash(snap);
+        if (hash != it->snapshot_hash)
+            yamd_test_note("diag ref %d snapshot drift: %s", i, it->source);
+        YAMD_CHECK(hash == it->snapshot_hash);
+        free(snap);
+        free(snap2);
+        yamd_box_free(box);
+        yamd_box_free(box2);
+        yamd_diag_free(diag);
+    }
+
+    {
+        const char *clean = "graph TD\nA[Start] --> B[Work]\nB --> C[Done]\n";
+        const char *decorated =
+            "graph TD\n%% comment ignored\nsubgraph Group\nA[Start] --> B[Work]\nend\n"
+            "style A fill:#fff\nclassDef hot fill:#f00\nclass A hot\n"
+            "linkStyle 0 stroke:#000\nclick B \"https://example.com\"\nB --> C[Done]\n";
+        yamd_diag *a = yamd_diag_parse(clean, strlen(clean), 0);
+        yamd_diag *b = yamd_diag_parse(decorated, strlen(decorated), 0);
+        yamd_box *ba = a ? yamd_diag_layout(a) : NULL;
+        yamd_box *bb = b ? yamd_diag_layout(b) : NULL;
+        char *da = a ? yamd_diag_dump(a) : NULL;
+        char *db = b ? yamd_diag_dump(b) : NULL;
+        char *sa = ba ? yamd_box_snapshot(ba) : NULL;
+        char *sb = bb ? yamd_box_snapshot(bb) : NULL;
+        YAMD_CHECK(da && db && strcmp(da, db) == 0);
+        YAMD_CHECK(sa && sb && strcmp(sa, sb) == 0);
+        free(da);
+        free(db);
+        free(sa);
+        free(sb);
+        yamd_box_free(ba);
+        yamd_box_free(bb);
+        yamd_diag_free(a);
+        yamd_diag_free(b);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MATH-001", "公式解析：x 的平方与 a/b 分式的结构", 1, case_math_parse },
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
@@ -866,13 +1028,17 @@ static const yamd_test_case k_cases[] = {
     { "TC-MATH-007", "矩阵：三行三列并对齐各列", 4, case_math_matrix },
     { "TC-MATH-008", "公式编号：标签记录与引用得到一致编号", 4, case_math_label_refs },
     { "TC-MATH-009", "公式错误：未闭合花括号报告位置", 1, case_math_parse },
-    { "TC-MATH-010", "公式按字体链量宽：符号盒宽等于实际字形步进（不再用 0.5em 参考宽度导致 m/c 重叠）", 4,
+    { "TC-MATH-010", "对照公式集：300 个常用命令公式的布局快照、确定性与结构不变量", 4,
+      case_math_reference_300 },
+    { "TC-MATH-014", "公式按字体链量宽：符号盒宽等于实际字形步进（不再用 0.5em 参考宽度导致 m/c 重叠）", 4,
       case_math_layout_fonts },
     { "TC-MATH-010b", "分式横线间距与墨色标识、\\int 右侧上下限、\\, 与 \\quad 间距、等号间距", 4,
       case_math_frac_bar_and_spacing },
     { "TC-DIA-001", "流程图：三个节点的分层布局", 4, case_flow_layout },
     { "TC-DIA-002", "时序图：三个参与者与两条消息", 4, case_sequence_layout },
-    { "TC-DIA-003", "Mermaid 兼容：graph 与 flowchart 结果一致", 4, case_mermaid_compat }
+    { "TC-DIA-003", "Mermaid 兼容：graph 与 flowchart 结果一致", 4, case_mermaid_compat },
+    { "TC-DIA-004", "图表对照样例：60 个流程图与时序图的布局快照、结构计数与装饰忽略", 4,
+      case_diag_reference_60 }
 };
 
 const yamd_test_suite yamd_suite_vis = { "vis", k_cases,

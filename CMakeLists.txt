@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(yamd
-    VERSION 0.3.4
+    VERSION 0.3.5
     DESCRIPTION "YaMD: a Markdown editor for the desktop, built in C on CUI"
     LANGUAGES C)
 

@@ -372,7 +372,8 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
     yamd_rgba sel = yamd_theme_color(ctx->theme, YAMD_THEME_SELECTION_BACKGROUND);
     /* The line-number gutter is laid out as a run with no source range; it is
      * chrome, not code, so it takes the muted ink instead of the code ink. */
-    if (place == YAMD_PLACE_CODE && run->src_start == run->src_end && text && text[0])
+    if (place == YAMD_PLACE_CODE && run->src_start == run->src_end && text && text[0] &&
+        run->role != YAMD_BOX_ROLE_ERROR)
         ink = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
 
     if (!text || size <= 0.0) return;

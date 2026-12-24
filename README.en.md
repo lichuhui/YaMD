@@ -7,7 +7,7 @@
 Open and write; markup hides itself; files stay plain Markdown.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.4-blue)
+![Version](https://img.shields.io/badge/version-0.3.5-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Open and write; markup hides itself; files stay plain Markdown.
 </div>
 
 > [!WARNING]
-> **Early development (v0.3.4, status as of 2026-12-24).** A Windows x64 installer is available; core editing, workspace, export/import, preferences and auto-update are usable. M7 formula/diagram editing interactions, M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
+> **Early development (v0.3.5, status as of 2026-12-24).** A Windows x64 installer is available; core editing, workspace, export/import, preferences and auto-update are usable. M7 formula/diagram source editing and reference layout snapshots are done (final human reference sign-off pending); M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
 
 ## Download and install
 
@@ -24,10 +24,10 @@ Get the latest build from [GitHub Releases](https://github.com/lichuhui/YaMD/rel
 
 | File | Description |
 |---|---|
-| `YaMD-0.3.4-win64-setup.exe` | Windows 10 1809+ / 11 x64 installer: installs to `%LOCALAPPDATA%\Programs\YaMD` (no admin rights), creates Start Menu shortcut, optional desktop shortcut and uninstaller; does not register `.md` associations |
-| `YaMD-0.3.4-win64-portable.zip` | Portable build: extract and run `yamd.exe` |
+| `YaMD-0.3.5-win64-setup.exe` | Windows 10 1809+ / 11 x64 installer: installs to `%LOCALAPPDATA%\Programs\YaMD` (no admin rights), creates Start Menu shortcut, optional desktop shortcut and uninstaller; does not register `.md` associations |
+| `YaMD-0.3.5-win64-portable.zip` | Portable build: extract and run `yamd.exe` |
 
-Both packages bundle `vcruntime140.dll`. v0.1.0 has no updater, so upgrading to 0.3.4 is manual; starting with 0.2.0, updates can be checked and installed in-app. macOS / Linux currently build and test in CI only, with no packages provided yet.
+Both packages bundle `vcruntime140.dll`. v0.1.0 has no updater, so upgrading to 0.3.5 is manual; starting with 0.2.0, updates can be checked and installed in-app. macOS / Linux currently build and test in CI only, with no packages provided yet.
 
 ## What is YaMD
 
@@ -69,7 +69,7 @@ It ships no browser engine, runs no background daemon and collects no telemetry;
 
 ## Quality and verification
 
-- Test suite: local `yamd_tests` **384 cases / 31,337 assertions, all passing** (counts change during development).
+- Test suite: local `yamd_tests` **388 cases / 33,999 assertions, all passing** (counts change during development).
 - Parsing: CommonMark 0.31.2 **652/652**; UAX #29 grapheme tests; 10 million text fuzz iterations and 1 million edit-model fuzz iterations; 24-hour ASan soak (86,503.7 s cumulative / 163.15 million operations, no failed assertions, no sanitizer reports).
 - Performance: numeric gates for warm start, first frame, large-document edit/open/save, export and scrolling; harnesses and baselines live in `tools/bench/` and `tests/data/`.
 - CI: Windows MSVC, Linux GCC/Clang and macOS Clang build and test, plus sanitizer builds and performance gates.
@@ -115,7 +115,7 @@ Third-party components are pinned under `third_party/`; versions, licenses and b
 |---|---|
 | M0 baseline · M1 text core · M2 Markdown parsing | Done (M1 functionality and verification done, pending final acceptance) |
 | M3 layout/render · M4 WYSIWYG · M5 files/workspace · M6 tables/code/images/preferences | Main body complete: text layout and image rendering, editing state machine, command and IME commit path, file/workspace loops, tables/code highlighting/image interactions, nine preference sections and i18n |
-| M7 math/diagrams · M8 editing efficiency | M7 typesetting core and reading-view/export rendering done; editing interactions and reference acceptance in progress. M8 auto-pair and smart punctuation done |
+| M7 math/diagrams · M8 editing efficiency | M7 typesetting core, source editing with live preview, error hints and 300/60 reference snapshots done (human reference sign-off pending). M8 auto-pair and smart punctuation done |
 | M9 import/export · M10 customization | Nine export formats (including images), ten built-in import formats, external-command export, custom keybindings, UI languages and language packs done; M9 manual reference-software review in progress |
 | M11 hardening and release | Windows installer/portable packages, app icon/About dialog and in-app auto-update done; macOS/Linux packages and remaining hardening to do |
 

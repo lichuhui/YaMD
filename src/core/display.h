@@ -60,7 +60,8 @@ typedef enum yamd_box_role {
     YAMD_BOX_ROLE_TABLE_HEAD,
     YAMD_BOX_ROLE_TABLE_ROW,
     YAMD_BOX_ROLE_TABLE_CELL,
-    YAMD_BOX_ROLE_RULE
+    YAMD_BOX_ROLE_RULE,
+    YAMD_BOX_ROLE_ERROR
 } yamd_box_role;
 
 typedef struct yamd_box yamd_box;

@@ -132,6 +132,7 @@ yamd_rgba yamd_theme_foreground(const yamd_theme *theme, const yamd_box *box,
     if (!theme) return k_transparent;
     /* A shown marker is always muted, even inside a link or a code span: it is
      * source the reader is editing, not the document's own text. */
+    if (box && box->role == YAMD_BOX_ROLE_ERROR) return theme->token[YAMD_THEME_SPELL_ERROR];
     if (box && (box->style & YAMD_FONT_MARK)) return theme->token[YAMD_THEME_TEXT_MUTED];
     if (box && (box->style & YAMD_FONT_LINK)) return theme->token[YAMD_THEME_LINK];
     if (box && box->syntax != YAMD_SYNTAX_TEXT) {

@@ -9,7 +9,7 @@
 打开即写，标记自动隐藏，文件始终是普通 Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.4-blue)
+![Version](https://img.shields.io/badge/version-0.3.5-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -18,7 +18,7 @@
 </div>
 
 > [!WARNING]
-> **项目处于早期开发阶段（v0.3.4，状态截至 2026-12-24）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表编辑交互、M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
+> **项目处于早期开发阶段（v0.3.5，状态截至 2026-12-24）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表源码编辑交互与对照快照已落地（最终人工对照签核留待收尾），M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
 
 ## 下载与安装
 
@@ -26,10 +26,10 @@
 
 | 文件 | 说明 |
 |---|---|
-| `YaMD-0.3.4-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
-| `YaMD-0.3.4-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
+| `YaMD-0.3.5-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
+| `YaMD-0.3.5-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
 
-两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.4；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
+两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.5；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
 
 ## YaMD 是什么
 
@@ -71,7 +71,7 @@ YaMD 是一款用 C99 编写、基于 [CUI](https://github.com/yappologistic/CUI
 
 ## 质量与验证
 
-- 测试套件：本地 `yamd_tests` **384 个用例 / 31,337 个断言全部通过**（测试数随开发变化）。
+- 测试套件：本地 `yamd_tests` **388 个用例 / 33,999 个断言全部通过**（测试数随开发变化）。
 - 解析：CommonMark 0.31.2 规范测试 **652/652** 通过；UAX #29 字素簇测试；1000 万次文本模糊测试与 100 万次编辑模型模糊测试；24 小时 ASan 浸泡（累计 86,503.7 秒 / 1.63 亿次操作，无断言失败、无消毒器报告）。
 - 性能：热启动、首帧、大文档编辑/打开/保存、导出、滚动等带数值门禁；测量工具与基线位于 `tools/bench/` 与 `tests/data/`。
 - CI：Windows MSVC、Linux GCC/Clang、macOS Clang 三平台构建与测试，另含消毒器构建与性能门禁。
@@ -117,7 +117,7 @@ YaMD 是一款用 C99 编写、基于 [CUI](https://github.com/yappologistic/CUI
 |---|---|
 | M0 工程基线 · M1 文本内核 · M2 Markdown 解析 | 完成（M1 功能与验证完成，待最终验收） |
 | M3 排版与渲染 · M4 所见即所得 · M5 文件与工作区 · M6 表格/代码/图片/偏好设置 | 主体完成：文本布局与图片渲染、编辑状态机、命令/输入法提交、文件与工作区循环、表格/代码高亮/图片交互、偏好设置九个分区与 i18n 已落地 |
-| M7 公式与图表 · M8 编辑效率 | M7 排版内核与阅读视图/导出渲染已落地，编辑交互与对照验收进行中；M8 自动配对与智能标点已落地 |
+| M7 公式与图表 · M8 编辑效率 | M7 排版内核、源码编辑与实时预览、错误位置提示及 300 公式/60 图表对照快照已落地（人工对照签核收尾中）；M8 自动配对与智能标点已落地 |
 | M9 导入导出 · M10 定制 | 导出九类格式（含图片）与内置十种格式导入、外部命令导出、自定义键位、界面语言与语言包已落地；M9 参考软件人工抽检进行中 |
 | M11 加固与发布 | Windows 安装包/便携包、应用图标/关于弹窗、应用内自动更新已落地；macOS/Linux 安装包与其余加固项待做 |
 

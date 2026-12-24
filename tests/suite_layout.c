@@ -3605,6 +3605,150 @@ static void case_layout_p0_inline_and_blocks(void) {
     yamd_md_free(doc);
 }
 
+
+static const yamd_box *lay20_find_error_run(const yamd_box *b) {
+    const yamd_box *c;
+    if (!b) return NULL;
+    if (b->type == YAMD_BOX_RUN && b->role == YAMD_BOX_ROLE_ERROR) return b;
+    for (c = b->first_child; c; c = c->next) {
+        const yamd_box *hit = lay20_find_error_run(c);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+/* Block math/diagram source+preview expansion and FR-WYS-023 diagnostics. */
+static void case_layout_visual_edit_and_error(void) {
+    yamd_md_options mdopts;
+    yamd_layout_options opts;
+    yamd_md_document *doc;
+    yamd_box *col;
+    const yamd_box *block, *src, *prev;
+    const yamd_md_node *node;
+    yamd_theme theme, spell_theme;
+
+    yamd_md_options_typora(&mdopts);
+    yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+    yamd_theme_init(&spell_theme, YAMD_THEME_LIGHT);
+    yamd_layout_options_init(&opts);
+    opts.width = 400.0;
+
+    /* Block math: collapsed preview -> expanded source + live preview -> collapsed. */
+    {
+        const char *md = "$$\nx^2 + \\frac{a}{b}\n$$\n\nTail text\n";
+        doc = yamd_md_parse(md, strlen(md), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        if (!doc) return;
+        node = yamd_md_block_at(doc, 0, NULL, NULL);
+        YAMD_CHECK(node != NULL && node->type == YAMD_MD_MATH_BLOCK);
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        YAMD_CHECK(block != NULL && block->role == YAMD_BOX_ROLE_NONE);
+        YAMD_CHECK(count_type(block, YAMD_BOX_RUN) == 0);
+        YAMD_CHECK(find_type_box(block, YAMD_BOX_FRAC) != NULL);
+        yamd_box_free(col);
+
+        YAMD_CHECK(opts.expand_show == 0);
+        opts.expand_show = 1;
+        opts.expand_caret = node->content_start + 1;
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        YAMD_CHECK(block != NULL);
+        src = block ? block->first_child : NULL;
+        prev = src ? src->next : NULL;
+        YAMD_CHECK(src != NULL && src->role == YAMD_BOX_ROLE_CODE);
+        YAMD_CHECK(prev != NULL && find_type_box(prev, YAMD_BOX_FRAC) != NULL);
+        YAMD_CHECK(count_type(src, YAMD_BOX_RUN) > 0);
+        yamd_box_free(col);
+
+        /* Caret outside collapses it back to result-only. */
+        opts.expand_caret = strlen(md);
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        YAMD_CHECK(block != NULL && count_type(block, YAMD_BOX_RUN) == 0);
+        YAMD_CHECK(block && find_type_box(block, YAMD_BOX_FRAC) != NULL);
+        yamd_box_free(col);
+        yamd_md_free(doc);
+    }
+
+    /* `sequence` fenced body without a sequenceDiagram header uses hint=2. */
+    {
+        const char *md = "```sequence\nAlice->>Bob: hi\nBob->>Alice: yo\n```\n";
+        doc = yamd_md_parse(md, strlen(md), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        if (!doc) return;
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        YAMD_CHECK(block != NULL);
+        YAMD_CHECK_INT((int)count_type(block, YAMD_BOX_DIAGRAM_ACTOR), 2);
+        YAMD_CHECK_INT((int)count_type(block, YAMD_BOX_DIAGRAM_MESSAGE), 2);
+        yamd_box_free(col);
+        yamd_md_free(doc);
+    }
+
+    /* FR-WYS-023: unclosed TeX shows reason and position under the source
+     * (collapsed: pinned at the bottom of the fallback code card; expanded:
+     * directly below the editable source card) and paints in error ink. */
+    {
+        const char *md = "$$\n\\frac{a}{b\n$$\n";
+        doc = yamd_md_parse(md, strlen(md), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        if (!doc) return;
+        node = yamd_md_block_at(doc, 0, NULL, NULL);
+        opts.expand_show = 0;
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        YAMD_CHECK(block != NULL && block->role == YAMD_BOX_ROLE_CODE);
+        {
+            const yamd_box *erun = lay20_find_error_run(block);
+            yamd_rgba ink, want;
+            YAMD_CHECK(erun != NULL && erun->text != NULL);
+            if (erun && erun->text) {
+                YAMD_CHECK(strstr(erun->text, "Formula error at line ") != NULL);
+                YAMD_CHECK(strstr(erun->text, "column ") != NULL);
+                YAMD_CHECK(strstr(erun->text, "unclosed group") != NULL);
+            }
+            ink = erun ? yamd_theme_foreground(&theme, erun, YAMD_PLACE_CODE) : theme.token[0];
+            want = yamd_theme_color(&spell_theme, YAMD_THEME_SPELL_ERROR);
+            YAMD_CHECK(ink.r == want.r && ink.g == want.g && ink.b == want.b);
+        }
+        yamd_box_free(col);
+
+        opts.expand_show = 1;
+        opts.expand_caret = node->content_start + 2;
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        src = block ? block->first_child : NULL;
+        prev = src ? src->next : NULL;
+        YAMD_CHECK(src != NULL && src->role == YAMD_BOX_ROLE_CODE);
+        YAMD_CHECK(prev != NULL && prev->type == YAMD_BOX_LINE &&
+                   prev->role == YAMD_BOX_ROLE_ERROR && prev->y >= src->h - 0.01);
+        YAMD_CHECK(lay20_find_error_run(prev) != NULL);
+        yamd_box_free(col);
+        yamd_md_free(doc);
+    }
+
+    /* Empty diagram: error position and reason reported below source. */
+    {
+        const char *md = "```mermaid\n\n```\n";
+        doc = yamd_md_parse(md, strlen(md), &mdopts);
+        YAMD_CHECK(doc != NULL);
+        if (!doc) return;
+        opts.expand_show = 0;
+        col = yamd_layout_document(doc, &opts);
+        block = nth_child(col, 0);
+        {
+            const yamd_box *erun = lay20_find_error_run(block);
+            YAMD_CHECK(block != NULL && block->role == YAMD_BOX_ROLE_CODE);
+            YAMD_CHECK(erun != NULL && erun->text != NULL);
+            if (erun && erun->text)
+                YAMD_CHECK(strstr(erun->text, "diagram has no nodes or participants") != NULL);
+        }
+        yamd_box_free(col);
+        yamd_md_free(doc);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
@@ -3625,6 +3769,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-LAY-017", "中文标点邻接强调排版：**产品结论：**后续 生成粗体 run 无字面星号、括号内强调生效、ASCII 标点接拉丁词保持字面", 4, case_layout_cjk_emphasis },
     { "TC-LAY-018", "行内公式：数学盒树进入行内、基线随公式抬高、展开编辑显示源码、坏公式回退源码", 4,
       case_layout_inline_math },
+    { "TC-LAY-020", "块级公式/图表源码加预览编辑部件、sequence 提示与 FR-WYS-023 错误位置提示", 4,
+      case_layout_visual_edit_and_error },
     { "TC-LAY-019", "P0 行内与块显示：删除线/上下标/脚注编号/<u>/<kbd>样式与标签显隐、非白名单HTML原样、脚注定义有盒、[TOC]目录与展开源码且源不变", 4,
       case_layout_p0_inline_and_blocks }
 };

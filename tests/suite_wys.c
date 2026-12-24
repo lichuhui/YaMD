@@ -5958,6 +5958,236 @@ static void case_find_regex_pathological(void) {
     free(text);
 }
 
+
+static const yamd_box *m12_find_type(const yamd_box *b, yamd_box_type t) {
+    const yamd_box *c;
+    if (!b) return NULL;
+    if (b->type == t) return b;
+    for (c = b->first_child; c; c = c->next) {
+        const yamd_box *hit = m12_find_type(c, t);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+static const yamd_box *m12_find_role(const yamd_box *b, yamd_box_role r) {
+    const yamd_box *c;
+    if (!b) return NULL;
+    if (b->role == r) return b;
+    for (c = b->first_child; c; c = c->next) {
+        const yamd_box *hit = m12_find_role(c, r);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+static const yamd_box *m12_find_error_run(const yamd_box *b) {
+    const yamd_box *c;
+    if (!b) return NULL;
+    if (b->type == YAMD_BOX_RUN && b->role == YAMD_BOX_ROLE_ERROR) return b;
+    for (c = b->first_child; c; c = c->next) {
+        const yamd_box *hit = m12_find_error_run(c);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+static int m12_count_type(const yamd_box *b, yamd_box_type t) {
+    const yamd_box *c;
+    int n = (b && b->type == t) ? 1 : 0;
+    if (!b) return 0;
+    for (c = b->first_child; c; c = c->next) n += m12_count_type(c, t);
+    return n;
+}
+
+static int m12_lines_contain(const yamd_box *box, const char *needle) {
+    const yamd_box *line;
+    for (line = box ? box->first_child : NULL; line; line = line->next) {
+        char *txt = yamd_layout_line_text(line);
+        int ok = txt && strstr(txt, needle) != NULL;
+        free(txt);
+        if (ok) return 1;
+    }
+    return 0;
+}
+
+/* TC-MATH-012 (L3): click a collapsed formula to enter source editing with a
+ * live preview underneath, edit TeX and see the preview update, see a
+ * positioned error message while the TeX is broken, and collapse back to
+ * result-only when the caret leaves. Also exercises the shared source+preview
+ * component on a diagram block. */
+static void case_math_edit_state(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    yamd_doc_view *view;
+    const char *src_md =
+        "Intro\n\n$$\nx^2 + 1\n$$\n\n```mermaid\ngraph TD\nA-->B\n```\n\nOutro\n";
+    const yamd_md_node *mnode, *dnode;
+    const yamd_box *box, *src, *prev, *erun, *preview;
+    size_t intro, outro, a, at;
+    double top;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    view = &app.shell.view;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src_md, strlen(src_md)), 1);
+    intro = (size_t)(strstr(yamd_doc_text(&app.doc), "Intro") - yamd_doc_text(&app.doc));
+    outro = (size_t)(strstr(yamd_doc_text(&app.doc), "Outro") - yamd_doc_text(&app.doc));
+    app.doc.caret = app.doc.anchor = intro + 1;
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_view_block_count(view), 4);
+    mnode = yamd_md_block_at(view->md, 1, NULL, NULL);
+    YAMD_CHECK(mnode != NULL && mnode->type == YAMD_MD_MATH_BLOCK);
+
+    /* Collapsed: formula preview only, no source card or source runs. */
+    box = yamd_doc_view_block_box(view, 1);
+    YAMD_CHECK(box != NULL && m12_find_type(box, YAMD_BOX_SCRIPT) != NULL);
+    YAMD_CHECK(m12_find_role(box, YAMD_BOX_ROLE_CODE) == NULL);
+    YAMD_CHECK_INT(m12_count_type(box, YAMD_BOX_RUN), 0);
+
+    /* Click the formula preview: caret lands in its TeX body and the shared
+     * source+preview component appears. */
+    top = yamd_doc_view_block_top(view, 1);
+    wys_click_window(&app, ui, 24.0 + 30.0, top + (box ? box->h : 20.0) * 0.5);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    mnode = yamd_md_block_at(view->md, 1, NULL, NULL);
+    YAMD_CHECK(mnode != NULL);
+    if (mnode)
+        YAMD_CHECK(app.doc.caret >= mnode->content_start && app.doc.caret < mnode->content_end);
+    box = yamd_doc_view_block_box(view, 1);
+    src = box ? box->first_child : NULL;
+    prev = src ? src->next : NULL;
+    YAMD_CHECK(src != NULL && src->role == YAMD_BOX_ROLE_CODE);
+    YAMD_CHECK(m12_lines_contain(src, "x^2"));
+    YAMD_CHECK(prev != NULL && m12_find_type(prev, YAMD_BOX_SCRIPT) != NULL);
+
+    /* Modify the TeX source: the preview updates to show a fraction. */
+    {
+        const char *ntex = "\\frac{m}{n}+7";
+        const char *full = yamd_doc_text(&app.doc);
+        const char *hit = strstr(full, "x^2 + 1");
+        YAMD_CHECK(hit != NULL);
+        a = hit ? (size_t)(hit - full) : 0;
+        YAMD_CHECK_INT(yamd_doc_replace(&app.doc, a, a + strlen("x^2 + 1"), ntex, strlen(ntex)), 1);
+        app.doc.caret = app.doc.anchor = a + 2;
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        box = yamd_doc_view_block_box(view, 1);
+        src = box ? box->first_child : NULL;
+        preview = src ? src->next : NULL;
+        YAMD_CHECK(src != NULL && src->role == YAMD_BOX_ROLE_CODE);
+        YAMD_CHECK(preview != NULL && m12_find_type(preview, YAMD_BOX_FRAC) != NULL);
+
+        /* Break the TeX: an error line with position appears under the source,
+         * and disappears again once the TeX is fixed. */
+        {
+            const char *bad = "\\frac{a}{b";
+            const char *cur = strstr(yamd_doc_text(&app.doc), ntex);
+            YAMD_CHECK(cur != NULL);
+            at = cur ? (size_t)(cur - yamd_doc_text(&app.doc)) : a;
+            YAMD_CHECK_INT(yamd_doc_replace(&app.doc, at, at + strlen(ntex), bad, strlen(bad)), 1);
+            app.doc.caret = app.doc.anchor = at + 2;
+            wys_frame(&app, ui);
+            wys_frame(&app, ui);
+            wys_frame(&app, ui);
+            box = yamd_doc_view_block_box(view, 1);
+            src = box ? box->first_child : NULL;
+            erun = m12_find_error_run(src ? src->next : NULL);
+            YAMD_CHECK(src != NULL && src->role == YAMD_BOX_ROLE_CODE);
+            YAMD_CHECK(src && src->next && src->next->type == YAMD_BOX_LINE &&
+                       src->next->role == YAMD_BOX_ROLE_ERROR && src->next->y >= src->h - 0.01);
+            YAMD_CHECK(erun != NULL && erun->text != NULL);
+            if (erun && erun->text) {
+                YAMD_CHECK(strstr(erun->text, "Formula error at line ") != NULL);
+                YAMD_CHECK(strstr(erun->text, "column ") != NULL);
+                YAMD_CHECK(strstr(erun->text, "unclosed group") != NULL);
+            }
+        }
+        {
+            const char *good = "\\frac{a}{b}";
+            const char *cur = strstr(yamd_doc_text(&app.doc), "\\frac{a}{b");
+            at = cur ? (size_t)(cur - yamd_doc_text(&app.doc)) : a;
+            YAMD_CHECK_INT(yamd_doc_replace(&app.doc, at, at + strlen("\\frac{a}{b"),
+                                           good, strlen(good)), 1);
+            app.doc.caret = app.doc.anchor = at + 3;
+            wys_frame(&app, ui);
+            wys_frame(&app, ui);
+            wys_frame(&app, ui);
+            box = yamd_doc_view_block_box(view, 1);
+            src = box ? box->first_child : NULL;
+            prev = src ? src->next : NULL;
+            YAMD_CHECK(prev != NULL && prev->role != YAMD_BOX_ROLE_ERROR);
+            YAMD_CHECK(prev != NULL && m12_find_type(prev, YAMD_BOX_FRAC) != NULL);
+        }
+    }
+
+    /* Move the caret out: source card hides, only the updated formula remains. */
+    {
+        const char *full = yamd_doc_text(&app.doc);
+        outro = (size_t)(strstr(full, "Outro") - full);
+        app.doc.caret = app.doc.anchor = outro + 1;
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        box = yamd_doc_view_block_box(view, 1);
+        YAMD_CHECK(box != NULL && m12_find_type(box, YAMD_BOX_FRAC) != NULL);
+        YAMD_CHECK(m12_find_role(box, YAMD_BOX_ROLE_CODE) == NULL);
+        YAMD_CHECK_INT(m12_count_type(box, YAMD_BOX_RUN), 0);
+    }
+
+    /* Diagram shares the same source+preview component (TC-MATH-012 refactor). */
+    dnode = yamd_md_block_at(view->md, 2, NULL, NULL);
+    YAMD_CHECK(dnode != NULL && dnode->type == YAMD_MD_DIAGRAM_BLOCK);
+    box = yamd_doc_view_block_box(view, 2);
+    YAMD_CHECK(box != NULL && m12_count_type(box, YAMD_BOX_DIAGRAM_NODE) == 2);
+    top = yamd_doc_view_block_top(view, 2);
+    wys_click_window(&app, ui, 24.0 + 30.0, top + (box ? box->h : 40.0) * 0.5);
+    wys_frame(&app, ui);
+    wys_frame(&app, ui);
+    box = yamd_doc_view_block_box(view, 2);
+    src = box ? box->first_child : NULL;
+    prev = src ? src->next : NULL;
+    YAMD_CHECK(src != NULL && src->role == YAMD_BOX_ROLE_CODE);
+    YAMD_CHECK(prev != NULL && m12_count_type(prev, YAMD_BOX_DIAGRAM_NODE) == 2);
+
+    {
+        const char *full = yamd_doc_text(&app.doc);
+        const char *hit = strstr(full, "A-->B");
+        const char *nline = "A-->B\nB-->C";
+        YAMD_CHECK(hit != NULL);
+        at = hit ? (size_t)(hit - full) : 0;
+        YAMD_CHECK_INT(yamd_doc_replace(&app.doc, at, at + 5, nline, strlen(nline)), 1);
+        app.doc.caret = app.doc.anchor = at + 3;
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        box = yamd_doc_view_block_box(view, 2);
+        src = box ? box->first_child : NULL;
+        prev = src ? src->next : NULL;
+        YAMD_CHECK(prev != NULL && m12_count_type(prev, YAMD_BOX_DIAGRAM_NODE) == 3);
+    }
+
+    {
+        const char *full = yamd_doc_text(&app.doc);
+        intro = (size_t)(strstr(full, "Intro") - full);
+        app.doc.caret = app.doc.anchor = intro + 1;
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        wys_frame(&app, ui);
+        box = yamd_doc_view_block_box(view, 2);
+        YAMD_CHECK(box != NULL && m12_count_type(box, YAMD_BOX_DIAGRAM_NODE) == 3);
+        YAMD_CHECK(m12_find_role(box, YAMD_BOX_ROLE_CODE) == NULL);
+        YAMD_CHECK_INT(m12_count_type(box, YAMD_BOX_RUN), 0);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -5976,6 +6206,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-026", "HOME/END/翻页：渲染态按显示行，END 是行尾不是段尾，Ctrl 才是文档两端", 5, case_render_home_page },
     { "TC-WYS-027", "渲染态的光标滚出视野也不画：画布顶上不留半截横条", 4, case_render_caret_offscreen },
     { "TC-WYS-028", "渲染态选区：Shift 沿可见位置扩展，高亮在墨迹之下且只落在选中字上", 5, case_render_selection },
+    { "TC-MATH-012", "编辑状态：点击公式进入源码编辑、改源码预览更新、错误提示位置、移出只显示结果，图表共用部件", 3,
+      case_math_edit_state },
     { "TC-WYS-029", "标记展开：光标所在节点显示标记（灰色、可停、可逐字走过），离开即隐藏", 5, case_marker_expand },
     { "TC-WYS-030", "样式内输入：在粗体/斜体/行内代码内部打字保持样式，标记位置不变，样式外是普通字", 5, case_style_input },
     { "TC-WYS-031", "行内命令：Ctrl+B/I/Shift+` 包裹选区、再按取消；空样式与光标在样式内也能取消", 5, case_inline_commands },

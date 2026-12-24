@@ -1806,32 +1806,205 @@ static yamd_box *lay_visual_block(yamd_box *root, const yamd_md_node *node, doub
     return block;
 }
 
+/* One error line carrying the cause and source position in the theme's error
+ * ink. Its run has no source range and non-empty text, so neither hit testing
+ * nor caret placement ever stops on it (FR-WYS-023 / FR-MATH-006). */
+static yamd_box *lay_visual_error_line(const char *kind, const char *lit, size_t lit_len,
+                                       size_t pos, const char *message, const lay_context *ctx) {
+    char buf[512];
+    size_t i, line = 1, col = 1, mlen;
+    yamd_layout_options opts = *ctx->options;
+    yamd_box *line_box = yamd_box_new(YAMD_BOX_LINE);
+    yamd_box *run;
+    yamd_font_metrics vertical;
+    double size = ctx->options->font_size * 0.875;
+    double line_h, leading, adv;
+
+    if (size < 10.0) size = 10.0;
+    if (pos > lit_len) pos = lit_len;
+    for (i = 0; lit && i < pos; i++) {
+        if (lit[i] == '\n') {
+            line++;
+            col = 1;
+        } else {
+            col++;
+        }
+    }
+    snprintf(buf, sizeof buf, "%s error at line %u, column %u (offset %u): %s", kind,
+             (unsigned)line, (unsigned)col, (unsigned)pos, message ? message : "invalid syntax");
+    if (!line_box) return NULL;
+    opts.font_size = size;
+    vertical = yamd_font_vertical(opts.fonts, size);
+    line_h = opts.line_height * size;
+    leading = line_h - (vertical.ascent + vertical.descent);
+    if (leading < 0.0) leading = 0.0;
+    mlen = strlen(buf);
+    adv = yamd_font_advance(opts.fonts, buf, mlen, YAMD_FONT_REGULAR, size);
+    run = lay_run(buf, mlen, YAMD_FONT_REGULAR, YAMD_CODE_PAD_X, adv, leading / 2.0, 0, 0, &opts);
+    if (!run) {
+        yamd_box_free(line_box);
+        return NULL;
+    }
+    run->role = YAMD_BOX_ROLE_ERROR;
+    line_box->role = YAMD_BOX_ROLE_ERROR;
+    line_box->w = run->x + adv;
+    line_box->h = line_h;
+    line_box->baseline = leading / 2.0 + vertical.ascent;
+    yamd_box_append(line_box, run);
+    return line_box;
+}
+
+/* Collapsed invalid formula/diagram: keep the source as a code card (role stays
+ * CODE) and pin the diagnostic row to the bottom of the card. */
+static yamd_box *lay_visual_fallback_code(const yamd_md_node *node, const lay_context *ctx,
+                                          const char *kind, size_t pos, const char *message) {
+    yamd_box *code = lay_code_block(node, ctx);
+    yamd_box *err;
+    double base_y;
+    if (!code) return NULL;
+    if (!kind) return code;
+    err = lay_visual_error_line(kind, node->literal ? node->literal : "",
+                                node->literal ? node->literal_len : 0, pos, message, ctx);
+    if (!err) return code;
+    base_y = code->last_child ? code->last_child->y + code->last_child->h
+                              : YAMD_CODE_HEADER_HEIGHT + YAMD_CODE_PAD_Y;
+    err->x = 0.0;
+    err->y = base_y + 2.0;
+    yamd_box_append(code, err);
+    code->h = err->y + err->h + YAMD_CODE_PAD_Y;
+    if (err->w + YAMD_CODE_PAD_X > code->w) code->w = err->w + YAMD_CODE_PAD_X;
+    return code;
+}
+
+/* Shared "source plus preview" editor part for block formulas and diagrams
+ * (TC-MATH-012): the editable source card on top, the live preview below when
+ * the source parses, otherwise the error row underneath the source. Caller
+ * gives ownership of `preview` (a laid-out visual wrapper block, or NULL). */
+static yamd_box *lay_visual_edit_container(const yamd_md_node *node, double width,
+                                           const lay_context *ctx, yamd_box *preview,
+                                           const char *kind, size_t pos, const char *message) {
+    yamd_box *source = lay_code_block(node, ctx);
+    yamd_box *container;
+    double cursor, widest;
+    if (!source) {
+        yamd_box_free(preview);
+        return NULL;
+    }
+    container = yamd_box_new(YAMD_BOX_BLOCK);
+    if (!container) {
+        yamd_box_free(source);
+        yamd_box_free(preview);
+        return NULL;
+    }
+    container->role = YAMD_BOX_ROLE_NONE;
+    source->x = 0.0;
+    source->y = 0.0;
+    source->margin_top = 0.0;
+    source->margin_bottom = 0.0;
+    yamd_box_append(container, source);
+    cursor = source->h;
+    widest = source->w > width ? source->w : width;
+    if (preview) {
+        preview->x = 0.0;
+        preview->y = cursor + YAMD_CODE_GAP;
+        preview->margin_top = 0.0;
+        preview->margin_bottom = 0.0;
+        yamd_box_append(container, preview);
+        cursor = preview->y + preview->h;
+        if (preview->w > widest) widest = preview->w;
+    } else if (kind) {
+        yamd_box *err = lay_visual_error_line(kind, node->literal ? node->literal : "",
+                                              node->literal ? node->literal_len : 0, pos, message, ctx);
+        if (err) {
+            err->x = 0.0;
+            err->y = cursor + 4.0;
+            yamd_box_append(container, err);
+            cursor = err->y + err->h;
+            if (err->w > widest) widest = err->w;
+        }
+    }
+    container->w = widest;
+    container->h = cursor;
+    container->baseline = source->baseline;
+    lay_space(container, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
+    return container;
+}
+
+static int lay_visual_is_editing(const yamd_md_node *node, const lay_context *ctx) {
+    return ctx->options->expand_show && ctx->options->expand_caret >= node->start &&
+           ctx->options->expand_caret <= node->end;
+}
+
 static yamd_box *lay_math_block(const yamd_md_node *node, double width, const lay_context *ctx) {
     const char *src = node->literal ? node->literal : "";
     size_t len = node->literal ? node->literal_len : 0;
+    int editing = lay_visual_is_editing(node, ctx);
     yamd_math_error error;
     yamd_math_node *parsed;
     yamd_box *root;
     memset(&error, 0, sizeof error);
     parsed = yamd_math_parse(src, len, &error);
-    if (!parsed) return lay_code_block(node, ctx);
+    if (!parsed) {
+        if (!editing)
+            return lay_visual_fallback_code(node, ctx, "Formula", error.position, error.message);
+        return lay_visual_edit_container(node, width, ctx, NULL, "Formula", error.position,
+                                         error.message);
+    }
     root = yamd_math_layout_fonts(parsed, ctx->options->fonts);
     yamd_math_free(parsed);
-    if (!root) return NULL;
-    return lay_visual_block(root, node, width, ctx);
+    if (!root || !root->first_child) {
+        yamd_box_free(root);
+        if (!editing) return lay_code_block(node, ctx);
+        return lay_visual_edit_container(node, width, ctx, NULL, NULL, 0, NULL);
+    }
+    if (!editing) return lay_visual_block(root, node, width, ctx);
+    {
+        yamd_box *preview = lay_visual_block(root, node, width, ctx);
+        return lay_visual_edit_container(node, width, ctx, preview, preview ? NULL : "Formula",
+                                         0, "preview unavailable");
+    }
+}
+
+static int lay_diagram_hint(const yamd_md_node *node) {
+    const char *s = node->info;
+    size_t a = 0, b = node->info ? node->info_len : 0;
+    if (!s) return 0;
+    while (a < b && (s[a] == ' ' || s[a] == '\t')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) b--;
+    if (b - a == 8 && memcmp(s + a, "sequence", 8) == 0) return 2;
+    if (b - a == 4 && memcmp(s + a, "flow", 4) == 0) return 1;
+    return 0;
 }
 
 static yamd_box *lay_diagram_block(const yamd_md_node *node, double width,
                                    const lay_context *ctx) {
     const char *src = node->literal ? node->literal : "";
     size_t len = node->literal ? node->literal_len : 0;
-    yamd_diag *diag = yamd_diag_parse(src, len, 0);
+    int editing = lay_visual_is_editing(node, ctx);
+    yamd_diag *diag = yamd_diag_parse(src, len, lay_diagram_hint(node));
     yamd_box *root;
-    if (!diag) return lay_code_block(node, ctx);
+    if (!diag) {
+        if (!editing)
+            return lay_visual_fallback_code(node, ctx, "Diagram", 0, "could not parse diagram");
+        return lay_visual_edit_container(node, width, ctx, NULL, "Diagram", 0,
+                                         "could not parse diagram");
+    }
     root = yamd_diag_layout(diag);
     yamd_diag_free(diag);
-    if (!root) return NULL;
-    return lay_visual_block(root, node, width, ctx);
+    if (!root || !root->first_child) {
+        yamd_box_free(root);
+        if (!editing)
+            return lay_visual_fallback_code(node, ctx, "Diagram", 0,
+                                            "diagram has no nodes or participants");
+        return lay_visual_edit_container(node, width, ctx, NULL, "Diagram", 0,
+                                         "diagram has no nodes or participants");
+    }
+    if (!editing) return lay_visual_block(root, node, width, ctx);
+    {
+        yamd_box *preview = lay_visual_block(root, node, width, ctx);
+        return lay_visual_edit_container(node, width, ctx, preview, preview ? NULL : "Diagram",
+                                         0, "preview unavailable");
+    }
 }
 
 /* Shows a block's source bytes line by line (HTML blocks outside the image and

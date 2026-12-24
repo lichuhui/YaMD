@@ -123,6 +123,7 @@ const char *yamd_box_role_name(yamd_box_role role) {
     case YAMD_BOX_ROLE_TABLE_ROW: return "table-row";
     case YAMD_BOX_ROLE_TABLE_CELL: return "table-cell";
     case YAMD_BOX_ROLE_RULE: return "rule";
+    case YAMD_BOX_ROLE_ERROR: return "error";
     default: return "?";
     }
 }

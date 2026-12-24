@@ -7,7 +7,7 @@
 Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown puro.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.4-blue)
+![Version](https://img.shields.io/badge/version-0.3.5-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown
 </div>
 
 > [!WARNING]
-> **Desarrollo temprano (v0.3.4, estado a 2026-12-24).** Hay instalador para Windows x64; la edición principal, el espacio de trabajo, la exportación/importación, las preferencias y la actualización automática ya se pueden usar. Siguen en curso la interacción de edición de fórmulas/diagramas (M7), la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
+> **Desarrollo temprano (v0.3.5, estado a 2026-12-24).** Hay instalador para Windows x64; la edición principal, el espacio de trabajo, la exportación/importación, las preferencias y la actualización automática ya se pueden usar. La edición de código fuente y las instantáneas de referencia de fórmulas/diagramas (M7) están listas (pendiente la aprobación visual final); siguen en curso la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
 
 ## Descarga e instalación
 
@@ -24,10 +24,10 @@ Descarga la última versión desde [GitHub Releases](https://github.com/lichuhui
 
 | Archivo | Descripción |
 |---|---|
-| `YaMD-0.3.4-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala en `%LOCALAPPDATA%\Programs\YaMD` (sin permisos de administrador), crea acceso directo en el menú Inicio, acceso directo opcional en el escritorio y desinstalador; no registra asociación con `.md` |
-| `YaMD-0.3.4-win64-portable.zip` | Versión portable: descomprime y ejecuta `yamd.exe` directamente |
+| `YaMD-0.3.5-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala en `%LOCALAPPDATA%\Programs\YaMD` (sin permisos de administrador), crea acceso directo en el menú Inicio, acceso directo opcional en el escritorio y desinstalador; no registra asociación con `.md` |
+| `YaMD-0.3.5-win64-portable.zip` | Versión portable: descomprime y ejecuta `yamd.exe` directamente |
 
-Ambos paquetes incluyen `vcruntime140.dll`. v0.1.0 no tiene actualizador, así que pasar a 0.3.4 es manual; desde 0.2.0 las actualizaciones se pueden comprobar e instalar dentro de la aplicación. macOS / Linux solo se compilan y prueban en CI por ahora, sin paquetes disponibles.
+Ambos paquetes incluyen `vcruntime140.dll`. v0.1.0 no tiene actualizador, así que pasar a 0.3.5 es manual; desde 0.2.0 las actualizaciones se pueden comprobar e instalar dentro de la aplicación. macOS / Linux solo se compilan y prueban en CI por ahora, sin paquetes disponibles.
 
 ## Qué es YaMD
 
@@ -69,7 +69,7 @@ No incluye motor de navegador, no permanece en segundo plano ni recopila telemet
 
 ## Calidad y verificación
 
-- Suite de pruebas: `yamd_tests` local **384 casos / 31.337 aserciones, todas correctas** (las cifras cambian durante el desarrollo).
+- Suite de pruebas: `yamd_tests` local **388 casos / 33.999 aserciones, todas correctas** (las cifras cambian durante el desarrollo).
 - Análisis: CommonMark 0.31.2 **652/652**; pruebas de grupos de grafemas UAX #29; 10 millones de iteraciones de fuzzing de texto y 1 millón de fuzzing del modelo de edición; inmersión ASan de 24 h (86.503,7 s acumulados / 163,15 millones de operaciones, sin aserciones fallidas ni informes del sanitizador).
 - Rendimiento: umbrales numéricos para arranque en caliente, primer fotograma, edición/apertura/guardado de documentos grandes, exportación y desplazamiento; herramientas y líneas base en `tools/bench/` y `tests/data/`.
 - CI: compilación y pruebas en Windows MSVC, Linux GCC/Clang y macOS Clang, además de compilaciones con sanitizadores y umbrales de rendimiento.
@@ -115,7 +115,7 @@ Los componentes de terceros están fijados en `third_party/`; versiones, licenci
 |---|---|
 | M0 base · M1 núcleo de texto · M2 análisis Markdown | Terminado (M1 funciones y verificación terminadas, aceptación final pendiente) |
 | M3 composición y render · M4 WYSIWYG · M5 archivos y espacio de trabajo · M6 tablas/código/imágenes/preferencias | Parte principal terminada: composición de texto y render de imágenes, máquina de estados de edición, ruta de comandos e IME, bucles de archivos/espacio de trabajo, tablas/resaltado de código/interacciones de imagen, nueve secciones de preferencias e i18n |
-| M7 fórmulas y diagramas · M8 eficiencia de edición | Núcleo de composición M7 y render en lectura/exportación terminados; edición interactiva y aceptación de referencia en curso. M8 emparejamiento automático y puntuación inteligente terminados |
+| M7 fórmulas y diagramas · M8 eficiencia de edición | Núcleo M7, edición de código con vista previa en vivo, avisos de error y snapshots de referencia (300/60) listos (pendiente aprobación visual humana). M8 emparejamiento automático y puntuación inteligente terminados |
 | M9 importación/exportación · M10 personalización | Nueve formatos de exportación (incluidas imágenes), diez formatos de importación integrados, exportación por comando externo, atajos personalizados, idiomas de interfaz y paquetes de idioma terminados; revisión manual M9 con software de referencia en curso |
 | M11 endurecimiento y publicación | Instalador/portable de Windows, icono de la aplicación/diálogo Acerca de y actualización automática integrada terminados; paquetes macOS/Linux y el resto de endurecimiento pendientes |
 

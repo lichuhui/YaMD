@@ -7,7 +7,7 @@
 Öffnen und loslegen, Auszeichnungen blenden sich selbst aus, Dateien bleiben reines Markdown.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.4-blue)
+![Version](https://img.shields.io/badge/version-0.3.5-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **Frühe Entwicklungsphase (v0.3.4, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Die Bearbeitungsinteraktion für Formeln/Diagramme (M7), die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
+> **Frühe Entwicklungsphase (v0.3.5, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Quelltext-Bearbeitung und Layout-Referenzsnapshots für Formeln/Diagramme (M7) sind fertig (finale manuelle Referenzabnahme offen); die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
 
 ## Download und Installation
 
@@ -24,10 +24,10 @@ Die neueste Version gibt es bei [GitHub Releases](https://github.com/lichuhui/Ya
 
 | Datei | Beschreibung |
 |---|---|
-| `YaMD-0.3.4-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
-| `YaMD-0.3.4-win64-portable.zip` | Portable Version: entpacken und `yamd.exe` direkt starten |
+| `YaMD-0.3.5-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
+| `YaMD-0.3.5-win64-portable.zip` | Portable Version: entpacken und `yamd.exe` direkt starten |
 
-Beide Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.4 aktualisiert werden; ab 0.2.0 lassen sich Updates in der App prüfen und installieren. macOS / Linux werden derzeit nur in CI gebaut und getestet, Pakete gibt es noch nicht.
+Beide Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.5 aktualisiert werden; ab 0.2.0 lassen sich Updates in der App prüfen und installieren. macOS / Linux werden derzeit nur in CI gebaut und getestet, Pakete gibt es noch nicht.
 
 ## Was ist YaMD
 
@@ -69,7 +69,7 @@ YaMD enthält keine Browser-Engine, läuft nicht im Hintergrund und sammelt kein
 
 ## Qualität und Verifikation
 
-- Testsuite: lokal `yamd_tests` **384 Fälle / 31.337 Prüfungen, alle bestanden** (Zahlen ändern sich im Verlauf der Entwicklung).
+- Testsuite: lokal `yamd_tests` **388 Fälle / 33.999 Prüfungen, alle bestanden** (Zahlen ändern sich im Verlauf der Entwicklung).
 - Parsing: CommonMark 0.31.2 **652/652**; UAX-#29-Graphemtests; 10 Mio. Text-Fuzz-Iterationen und 1 Mio. Edit-Modell-Fuzz-Iterationen; 24-Stunden-ASan-Soak (kumuliert 86.503,7 s / 163,15 Mio. Operationen, keine fehlgeschlagenen Prüfungen, keine Sanitizer-Meldungen).
 - Leistung: numerische Schwellen für Warmstart, erstes Bild, Bearbeiten/Öffnen/Speichern großer Dokumente, Export und Scrollen; Messwerkzeuge und Baselines in `tools/bench/` und `tests/data/`.
 - CI: Windows MSVC, Linux GCC/Clang und macOS Clang bauen und testen, dazu Sanitizer-Builds und Leistungsschwellen.
@@ -115,7 +115,7 @@ Drittanbieter-Komponenten sind in `third_party/` festgelegt; Versionen, Lizenzen
 |---|---|
 | M0 Basis · M1 Textkern · M2 Markdown-Parsing | Abgeschlossen (M1 Funktion und Verifikation fertig, finale Abnahme ausstehend) |
 | M3 Satz/Rendering · M4 WYSIWYG · M5 Dateien/Arbeitsbereich · M6 Tabellen/Code/Bilder/Einstellungen | Hauptteil fertig: Textsatz und Bildrendering, Bearbeitungszustandsautomat, Befehls- und IME-Commit-Pfad, Datei-/Arbeitsbereichsschleifen, Tabellen/Code-Hervorhebung/Bildinteraktion, neun Einstellungsbereiche und i18n |
-| M7 Formeln/Diagramme · M8 Bearbeitungseffizienz | M7 Satzkern und Rendering in Leseansicht/Export fertig; Bearbeitungsinteraktion und Referenzabnahme laufen. M8 Klammerpaare und intelligente Satzzeichen fertig |
+| M7 Formeln/Diagramme · M8 Bearbeitungseffizienz | M7 Satzkern, Quelltext-Bearbeitung mit Live-Vorschau, Fehlerhinweise und 300/60-Referenz-Snapshots fertig (manuelle Referenzabnahme offen). M8 Klammerpaare und intelligente Satzzeichen fertig |
 | M9 Import/Export · M10 Anpassung | Neun Exportformate (inkl. Bild), zehn eingebaute Importformate, Export über externe Befehle, eigene Tastenkürzel, UI-Sprachen und Sprachpakete fertig; M9 manuelle Prüfung mit Referenzsoftware läuft |
 | M11 Härtung und Release | Windows-Installer/Portable, App-Symbol/About-Dialog und In-App-Auto-Update fertig; macOS/Linux-Pakete und restliche Härtung ausstehend |
 

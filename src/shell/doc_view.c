@@ -1839,6 +1839,17 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
         if (*offset < start) *offset = start;
         if (*offset > end) *offset = end;
     }
+    if (!best.found && view->md) {
+        const yamd_md_node *vnode = yamd_md_block_at(view->md, index, NULL, NULL);
+        if (vnode && (vnode->type == YAMD_MD_MATH_BLOCK ||
+                      vnode->type == YAMD_MD_DIAGRAM_BLOCK)) {
+            /* A click on a collapsed formula/diagram preview enters its body
+             * source, where the expanded source card places the caret. */
+            *offset = vnode->content_start;
+            if (*offset < start) *offset = start;
+            if (*offset > end) *offset = end;
+        }
+    }
     doc_view_table_cell_hit(view, index, x, y, start, end, offset);
     return 0;
 }
@@ -2828,6 +2839,10 @@ static unsigned long long expand_signature(yamd_doc_view *view, size_t caret) {
     if (index < 0) return 0;
     block = yamd_md_block_at(view->md, index, &s, &e);
     if (!block) return 0;
+    if (block->type == YAMD_MD_MATH_BLOCK || block->type == YAMD_MD_DIAGRAM_BLOCK) {
+        h ^= (unsigned long long)(uintptr_t)block;
+        h *= 1099511628211ull;
+    }
     (void)yamd_md_ensure_inlines(view->md, block);
     yamd_atoms_init(&atoms);
     if (yamd_model_block(view->md, block, &atoms) == 0) {
