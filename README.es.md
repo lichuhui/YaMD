@@ -16,7 +16,7 @@ Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown
 </div>
 
 > [!WARNING]
-> **Desarrollo temprano (v0.3.6, estado a 2026-12-24).** Hay instalador para Windows x64; la edición principal, el espacio de trabajo, la exportación/importación, las preferencias y la actualización automática ya se pueden usar. La edición de código fuente y las instantáneas de referencia de fórmulas/diagramas (M7) están listas (pendiente la aprobación visual final); siguen en curso la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
+> **Desarrollo temprano (v0.3.6, estado a 2026-12-24).** Hay instalador para Windows x64; la edición principal, el espacio de trabajo, la exportación/importación, las preferencias y la actualización automática ya se pueden usar. La edición de código fuente, las instantáneas de referencia, las pruebas de fuzzing de 100 millones de casos y la aprobación visual de fórmulas/diagramas (M7) están completas; siguen en curso la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
 
 ## Descarga e instalación
 
@@ -115,7 +115,7 @@ Los componentes de terceros están fijados en `third_party/`; versiones, licenci
 |---|---|
 | M0 base · M1 núcleo de texto · M2 análisis Markdown | Terminado (M1 funciones y verificación terminadas, aceptación final pendiente) |
 | M3 composición y render · M4 WYSIWYG · M5 archivos y espacio de trabajo · M6 tablas/código/imágenes/preferencias | Parte principal terminada: composición de texto y render de imágenes, máquina de estados de edición, ruta de comandos e IME, bucles de archivos/espacio de trabajo, tablas/resaltado de código/interacciones de imagen, nueve secciones de preferencias e i18n |
-| M7 fórmulas y diagramas · M8 eficiencia de edición | Núcleo M7, edición de código con vista previa en vivo, avisos de error y snapshots de referencia (300/60) listos (pendiente aprobación visual humana). M8 emparejamiento automático y puntuación inteligente terminados |
+| M7 fórmulas y diagramas · M8 eficiencia de edición | Núcleo M7, edición de código con vista previa en vivo, avisos de error, snapshots (300/60), 100 millones de fuzzing y aprobación visual humana completados. M8 emparejamiento automático y puntuación inteligente terminados |
 | M9 importación/exportación · M10 personalización | Nueve formatos de exportación (incluidas imágenes), diez formatos de importación integrados, exportación por comando externo, atajos personalizados, idiomas de interfaz y paquetes de idioma terminados; revisión manual M9 con software de referencia en curso |
 | M11 endurecimiento y publicación | Instalador/portable de Windows, icono de la aplicación/diálogo Acerca de y actualización automática integrada terminados; paquetes macOS/Linux y el resto de endurecimiento pendientes |
 

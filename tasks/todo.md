@@ -3853,3 +3853,9 @@ sanitizer + 两个 bench 任务）：
 - [x] 2. AC-M7-3 对照评审图册准备：用临时 C 生成器链接 `yamd_core.lib` 走真实 Markdown 排版与 `yamd_export_image` 导出路径（系统字体链 `msyh.ttc`/`seguisym.ttf`/`cambria.ttc`/`arial.ttf`，无裁切单页导出），把夹具 `tests/m7_reference_fixture.h` 中全部 300 条公式与 60 张图表渲染成 22 页 PNG（公式 12 页 × 25 条，编号 M001–M300；图表 10 页 × 6 张，编号 D001–D060）以及可浏览器整册翻阅的 `index.html`，保存于 `$env:TEMP/m7_review/`。已抽检确认希腊字母/运算符/公式与流程图节点连线文字正常出字形。
 - [x] 3. 文档同步与签核边界：`docs/verification/m7-progress.md` 更新 AC-M7-4 为已通过、模糊测试表 1 亿行改为实测值、`TC-MATH-013` 状态更新。按规范 `AC-M7-3`（对照公式显示结果经人工评审）保留给最终人工确认：评审确认后再收口像素参考图入库与 AC-M7-3 关闭，本轮不虚报人工签核完成。
 
+## 第一百七十七轮：AC-M7-3 人工签核通过与参考图入库，M7 验收全部收口
+
+- [x] 1. 用户通过评审问题选项明确确认「评审通过 + 参考图入库」，人工对照评审结论为无排版错误，正式签核关闭 `AC-M7-3`（日期 2026-12-24）。
+- [x] 2. 参考图入库：把 22 张无裁切对照 PNG（`math_01.png`–`math_12.png`、`diag_01.png`–`diag_10.png`）与浏览器整册索引 `index.html` 提交到 `docs/verification/m7_reference/`（合计 23 个文件，约 3.05 MB）。`docs/verification/m7-progress.md` 追加「AC-M7-3 人工对照签核记录」，写明字体链来源、入库路径与「像素基线供视觉留档、自动回归继续用布局快照哈希避免跨机器字体像素漂移」原则，状态更新为 AC-M7-1～AC-M7-4 全部通过。
+- [x] 3. 同步十份多语种 README 顶部状态说明与路线图 M7 行：去掉「最终人工对照签核留待收尾 / human reference sign-off pending」等字样，改为 M7 排版内核、实时预览、错误提示、300/60 对照快照、1 亿次模糊测试与人工对照签核均已完成（M9 人工抽检与 1.0 性能/稳定性门槛验收仍如实保留为进行中）。
+

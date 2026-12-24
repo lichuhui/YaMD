@@ -16,7 +16,7 @@ Ouvrir et écrire, le balisage s'efface tout seul, les fichiers restent du Markd
 </div>
 
 > [!WARNING]
-> **Développement précoce (v0.3.6, état au 2026-12-24).** Un installateur Windows x64 est disponible ; l'édition principale, l'espace de travail, l'export/import, les préférences et la mise à jour automatique sont utilisables. L'édition source et les instantanés de référence des formules/diagrammes (M7) sont livrés (validation humaine finale à faire) ; la vérification manuelle avec les logiciels de référence (M9) et la validation des objectifs de performance/stabilité 1.0 restent en cours. Les fonctions et le comportement peuvent évoluer.
+> **Développement précoce (v0.3.6, état au 2026-12-24).** Un installateur Windows x64 est disponible ; l'édition principale, l'espace de travail, l'export/import, les préférences et la mise à jour automatique sont utilisables. L'édition source, les instantanés de référence, les tests de fuzzing sur 100 millions de cas et la validation visuelle des formules/diagrammes (M7) sont terminés ; la vérification manuelle avec les logiciels de référence (M9) et la validation des objectifs de performance/stabilité 1.0 restent en cours. Les fonctions et le comportement peuvent évoluer.
 
 ## Téléchargement et installation
 
@@ -115,7 +115,7 @@ Les composants tiers sont figés dans `third_party/` ; versions, licences et cib
 |---|---|
 | M0 base · M1 cœur texte · M2 analyse Markdown | Terminé (M1 fonctions et vérification terminées, acceptation finale en attente) |
 | M3 composition/rendu · M4 WYSIWYG · M5 fichiers/espace de travail · M6 tableaux/code/images/préférences | L'essentiel est livré : composition de texte et rendu d'images, automate d'édition, chemin de commande et de validation IME, boucles fichiers/espace de travail, tableaux/coloration de code/interactions images, neuf sections de préférences et i18n |
-| M7 formules/diagrammes · M8 efficacité d'édition | Noyau M7, édition source avec aperçu en direct, messages d'erreur et instantanés de référence (300/60) livrés (validation humaine à faire). M8 paires automatiques et ponctuation intelligente livrées |
+| M7 formules/diagrammes · M8 efficacité d'édition | Noyau M7, édition source avec aperçu en direct, messages d'erreur, instantanés (300/60), 100 millions de fuzzing et validation visuelle humaine terminés. M8 paires automatiques et ponctuation intelligente livrées |
 | M9 import/export · M10 personnalisation | Neuf formats d'export (images inclus), dix formats d'import intégrés, export par commande externe, raccourcis personnalisés, langues d'interface et packs de langue livrés ; revue manuelle M9 avec logiciels de référence en cours |
 | M11 durcissement et publication | Installateur/portable Windows, icône d'application/boîte À propos et mise à jour automatique intégrée livrés ; paquets macOS/Linux et durcissement restant à faire |
 

@@ -16,7 +16,7 @@ Open and write; markup hides itself; files stay plain Markdown.
 </div>
 
 > [!WARNING]
-> **Early development (v0.3.6, status as of 2026-12-24).** A Windows x64 installer is available; core editing, workspace, export/import, preferences and auto-update are usable. M7 formula/diagram source editing and reference layout snapshots are done (final human reference sign-off pending); M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
+> **Early development (v0.3.6, status as of 2026-12-24).** A Windows x64 installer is available; core editing, workspace, export/import, preferences and auto-update are usable. M7 formula/diagram source editing, reference layout snapshots, 100-million-iteration fuzzing and human reference review are all complete; M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
 
 ## Download and install
 
@@ -115,7 +115,7 @@ Third-party components are pinned under `third_party/`; versions, licenses and b
 |---|---|
 | M0 baseline · M1 text core · M2 Markdown parsing | Done (M1 functionality and verification done, pending final acceptance) |
 | M3 layout/render · M4 WYSIWYG · M5 files/workspace · M6 tables/code/images/preferences | Main body complete: text layout and image rendering, editing state machine, command and IME commit path, file/workspace loops, tables/code highlighting/image interactions, nine preference sections and i18n |
-| M7 math/diagrams · M8 editing efficiency | M7 typesetting core, source editing with live preview, error hints and 300/60 reference snapshots done (human reference sign-off pending). M8 auto-pair and smart punctuation done |
+| M7 math/diagrams · M8 editing efficiency | M7 typesetting core, source editing with live preview, error hints, 300/60 reference snapshots, 100M fuzz iterations and human reference sign-off all complete. M8 auto-pair and smart punctuation done |
 | M9 import/export · M10 customization | Nine export formats (including images), ten built-in import formats, external-command export, custom keybindings, UI languages and language packs done; M9 manual reference-software review in progress |
 | M11 hardening and release | Windows installer/portable packages, app icon/About dialog and in-app auto-update done; macOS/Linux packages and remaining hardening to do |
 

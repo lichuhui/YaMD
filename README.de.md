@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **Frühe Entwicklungsphase (v0.3.6, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Quelltext-Bearbeitung und Layout-Referenzsnapshots für Formeln/Diagramme (M7) sind fertig (finale manuelle Referenzabnahme offen); die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
+> **Frühe Entwicklungsphase (v0.3.6, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
 
 ## Download und Installation
 
@@ -115,7 +115,7 @@ Drittanbieter-Komponenten sind in `third_party/` festgelegt; Versionen, Lizenzen
 |---|---|
 | M0 Basis · M1 Textkern · M2 Markdown-Parsing | Abgeschlossen (M1 Funktion und Verifikation fertig, finale Abnahme ausstehend) |
 | M3 Satz/Rendering · M4 WYSIWYG · M5 Dateien/Arbeitsbereich · M6 Tabellen/Code/Bilder/Einstellungen | Hauptteil fertig: Textsatz und Bildrendering, Bearbeitungszustandsautomat, Befehls- und IME-Commit-Pfad, Datei-/Arbeitsbereichsschleifen, Tabellen/Code-Hervorhebung/Bildinteraktion, neun Einstellungsbereiche und i18n |
-| M7 Formeln/Diagramme · M8 Bearbeitungseffizienz | M7 Satzkern, Quelltext-Bearbeitung mit Live-Vorschau, Fehlerhinweise und 300/60-Referenz-Snapshots fertig (manuelle Referenzabnahme offen). M8 Klammerpaare und intelligente Satzzeichen fertig |
+| M7 Formeln/Diagramme · M8 Bearbeitungseffizienz | M7 Satzkern, Quelltext-Bearbeitung mit Live-Vorschau, Fehlerhinweise, 300/60-Referenz-Snapshots, 100 Mio. Fuzz-Iterationen und manuelle Referenzabnahme vollständig fertig. M8 Klammerpaare und intelligente Satzzeichen fertig |
 | M9 Import/Export · M10 Anpassung | Neun Exportformate (inkl. Bild), zehn eingebaute Importformate, Export über externe Befehle, eigene Tastenkürzel, UI-Sprachen und Sprachpakete fertig; M9 manuelle Prüfung mit Referenzsoftware läuft |
 | M11 Härtung und Release | Windows-Installer/Portable, App-Symbol/About-Dialog und In-App-Auto-Update fertig; macOS/Linux-Pakete und restliche Härtung ausstehend |
 
