@@ -1210,6 +1210,49 @@ static int line_index_build(yamd_doc *doc) {
 
     if (!doc->materialized && !materialize(doc)) return 0;
     text = doc->buf ? doc->buf : "";
+    /* Fast path for LF and CRLF documents (no bare CR line breaks): memchr uses
+     * vectorized scans, avoiding a scalar per-byte walk of a 10 MB buffer in the
+     * first status-bar line/col query (~50 ms -> ~5 ms, TC-LAY-014). Falls back
+     * to the exact byte walk if any bare CR is present. */
+    if (doc->len > 4096) {
+        const char *p = text;
+        const char *end = text + doc->len;
+        const char *nl;
+        int has_bare_cr = 0;
+        while ((p = (const char *)memchr(p, '\r', (size_t)(end - p))) != NULL) {
+            if (p + 1 >= end || p[1] != '\n') { has_bare_cr = 1; break; }
+            p++;
+        }
+        if (!has_bare_cr) {
+            size_t *fast = (size_t *)malloc((doc->len / 32 + 64) * sizeof(size_t));
+            size_t fcap = doc->len / 32 + 64, fcount = 1;
+            if (fast) {
+                const char *cur = text;
+                fast[0] = 0;
+                while ((nl = (const char *)memchr(cur, '\n', (size_t)(end - cur))) != NULL) {
+                    if (nl + 1 < end) {
+                        if (fcount == fcap) {
+                            size_t ncap = fcap * 2;
+                            size_t *grown = (size_t *)realloc(fast, ncap * sizeof(size_t));
+                            if (!grown) { free(fast); fast = NULL; break; }
+                            fast = grown;
+                            fcap = ncap;
+                        }
+                        fast[fcount++] = (size_t)(nl + 1 - text);
+                    }
+                    cur = nl + 1;
+                }
+                if (fast) {
+                    free(doc->line_starts);
+                    doc->line_starts = fast;
+                    doc->line_count = fcount;
+                    doc->line_cap = fcap;
+                    doc->line_valid = 1;
+                    return 1;
+                }
+            }
+        }
+    }
     starts = (size_t *)malloc(starts_cap * sizeof *starts);
     if (!starts) return 0;
     starts[count++] = 0;

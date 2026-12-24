@@ -4856,6 +4856,12 @@ static void build_find_bar(yamd_shell *shell, yamd_ui *ui) {
         shell->find_whole_word = v ? 1 : 0;
         shell->find_count_dirty = 1;
     }
+    v = shell->find_regex != 0;
+    if (cui_checkbox_ex(ctx, YAMD_T("Regex"), &v, NULL)) {
+        shell->find_regex = v ? 1 : 0;
+        shell->find_count_dirty = 1;
+    }
+    if (shell->find_regex_error) cui_muted(ctx, YAMD_T("Invalid regex"));
     cui_box_end(ctx);
 
     if (shell->find_replace_mode) {

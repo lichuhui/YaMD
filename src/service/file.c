@@ -172,9 +172,17 @@ static const char *result_text(yamd_fs_result r) {
 
 uint64_t yamd_file_digest(const char *data, size_t len) {
     uint64_t h = 1469598103934665603ull;
-    size_t i;
-    for (i = 0; i < len; i++) {
-        h ^= (unsigned char)data[i];
+    const unsigned char *p = (const unsigned char *)data;
+    const unsigned char *end = p + len;
+    while ((size_t)(end - p) >= 4) {
+        h ^= p[0]; h *= 1099511628211ull;
+        h ^= p[1]; h *= 1099511628211ull;
+        h ^= p[2]; h *= 1099511628211ull;
+        h ^= p[3]; h *= 1099511628211ull;
+        p += 4;
+    }
+    while (p < end) {
+        h ^= *p++;
         h *= 1099511628211ull;
     }
     return h;

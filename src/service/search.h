@@ -65,4 +65,30 @@ int yamd_search_text_find(const char *text, size_t len, const char *query,
                           int case_sensitive, int whole_word,
                           yamd_text_span **out);
 
+#define YAMD_REGEX_MAX_GROUPS 32
+
+typedef struct yamd_regex yamd_regex;
+
+/* Compiles a linear-time regex (supports . [] | * + ? {m,n} ^ $ \b \B, capturing
+ * and (?:...) groups, (?i) / (?-i) / (?i:...) flags, and greedy/lazy suffixes).
+ * Runs in O(text length * program size) without backtracking. Returns NULL on
+ * invalid syntax or allocation failure and writes a short reason into err. */
+yamd_regex *yamd_regex_compile(const char *pattern, int case_sensitive,
+                               char *err, size_t err_cap);
+void yamd_regex_free(yamd_regex *re);
+
+/* Finds non-overlapping leftmost-first matches in text[0..len) as UTF-8-aligned
+ * byte spans. Returns match count (0 -> *out = NULL) or -1 on allocation
+ * failure. The caller frees *out with free(). */
+int yamd_regex_find(yamd_regex *re, const char *text, size_t len, int whole_word,
+                    yamd_text_span **out);
+
+/* Expands `repl` ($1..$N, $0/$& whole match, $$ literal '$', \1..\9) for the
+ * leftmost-first match starting exactly at `match_start`. Writes a
+ * NUL-terminated result and returns the full byte count excluding NUL (which
+ * may exceed out_cap), or -1 if no match starts at match_start. */
+int yamd_regex_expand_at(yamd_regex *re, const char *text, size_t len,
+                         size_t match_start, int whole_word,
+                         const char *repl, char *out, size_t out_cap);
+
 #endif /* YAMD_SERVICE_SEARCH_H */

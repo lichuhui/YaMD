@@ -298,6 +298,8 @@ typedef struct yamd_shell {
     char find_replacement[256];
     int find_case_sensitive;
     int find_whole_word;
+    int find_regex;             /* query is a regular expression */
+    int find_regex_error;       /* last regex compile failed (UI hint) */
     int find_focus_pending;     /* focus the query input next frame */
     int find_count_dirty;       /* query/options edited: recompute matches */
     int find_action;            /* yamd_find_action, one-shot request */

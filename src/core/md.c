@@ -58,7 +58,9 @@ void *md_arena_alloc(md_arena *arena, size_t size) {
     size = (size + align - 1) & ~(align - 1);
     block = arena->head;
     if (!block || block->used + size > block->cap) {
-        size_t cap = size > MD_ARENA_BLOCK ? size : MD_ARENA_BLOCK;
+        yamd_md_document *owner_doc = (yamd_md_document *)((char *)arena - offsetof(yamd_md_document, arena));
+        size_t min_cap = owner_doc->source_len >= 4u * 1024u * 1024u ? 1048576u : (size_t)MD_ARENA_BLOCK;
+        size_t cap = size > min_cap ? size : min_cap;
         block = (md_arena_block *)malloc(offsetof(md_arena_block, data) + cap);
         if (!block) return NULL;
         block->next = arena->head;

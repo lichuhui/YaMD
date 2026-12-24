@@ -951,6 +951,12 @@ int yamd_theme_load_cascade(yamd_theme *theme, const char *themes_dir,
     int total = 0, n;
 
     if (!theme || !themes_dir || !themes_dir[0]) return 0;
+    {
+        yamd_path_stat_info dir_st;
+        /* A missing themes directory makes all three CSS file reads fail; one
+         * directory stat avoids three file-open round trips on every open. */
+        if (yamd_path_stat(themes_dir, &dir_st) != 0 || !dir_st.is_dir) return 0;
+    }
     if (theme_name && theme_name[0]) {
         if (!css_safe_theme_name(theme_name)) return 0;
         name = theme_name;

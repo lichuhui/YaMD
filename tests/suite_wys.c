@@ -27,6 +27,7 @@
 #include "support/clock.h"
 #include "wys_fuzz.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5752,6 +5753,211 @@ static void case_typewriter_centering(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-FIND-002: regular-expression search matches and groups, Regex option in
+ * the find bar, $1 group replacement (one undo restores all), and invalid
+ * patterns reporting an error without touching the document. */
+static void case_find_regex_search(void) {
+    const char *sample = "id=12 item-345 end\n中文abc 中文 1234 abc ABC\n";
+    yamd_text_span *sp = NULL;
+    char err[128];
+    char repl[256];
+    yamd_regex *re;
+    int n;
+
+    /* \d+ finds all digit runs with exact UTF-8-aligned byte spans. */
+    re = yamd_regex_compile("\\d+", 1, err, sizeof err);
+    YAMD_CHECK(re != NULL);
+    if (!re) return;
+    n = yamd_regex_find(re, sample, strlen(sample), 0, &sp);
+    YAMD_CHECK_INT(n, 3);
+    YAMD_CHECK(n == 3 && sp[0].end - sp[0].start == 2 && sp[1].end - sp[1].start == 3);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    /* Capturing groups and $1/$2/$$/$0 expansion. */
+    re = yamd_regex_compile("([a-z]+)-(\\d+)", 1, err, sizeof err);
+    YAMD_CHECK(re != NULL);
+    if (!re) return;
+    n = yamd_regex_find(re, "item-345 other-7", 16, 0, &sp);
+    YAMD_CHECK_INT(n, 2);
+    YAMD_CHECK_INT(yamd_regex_expand_at(re, "item-345 other-7", 16, sp[0].start, 0,
+                                       "$2:$1/$0/$$", repl, sizeof repl), 19);
+    YAMD_CHECK_STR(repl, "345:item/item-345/$");
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    /* Greedy vs lazy quantifiers and leftmost-first alternation. */
+    re = yamd_regex_compile("a.*b", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "ab ab", 5, 0, &sp) : -1;
+    YAMD_CHECK_INT(n, 1);
+    if (n == 1) YAMD_CHECK(sp[0].start == 0 && sp[0].end == 5);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    re = yamd_regex_compile("a.*?b", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "ab ab", 5, 0, &sp) : -1;
+    YAMD_CHECK_INT(n, 2);
+    if (n == 2) YAMD_CHECK(sp[0].start == 0 && sp[0].end == 2 && sp[1].start == 3 && sp[1].end == 5);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    re = yamd_regex_compile("(?:ab|cd)+", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "zabcdaby", 8, 0, &sp) : -1;
+    YAMD_CHECK_INT(n, 1);
+    if (n == 1) YAMD_CHECK(sp[0].start == 1 && sp[0].end == 7);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    /* Inline (?i) flag and non-participating group expands to empty. */
+    re = yamd_regex_compile("(?i:ab)c|(x)", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "ABc ABC x", 9, 0, &sp) : -1;
+    YAMD_CHECK_INT(n, 2);
+    if (n == 2) {
+        YAMD_CHECK_INT(yamd_regex_expand_at(re, "ABc ABC x", 9, sp[0].start, 0,
+                                            "<$1>", repl, sizeof repl), 2);
+        YAMD_CHECK_STR(repl, "<>");
+        YAMD_CHECK_INT(yamd_regex_expand_at(re, "ABc ABC x", 9, sp[1].start, 0,
+                                            "<$1>", repl, sizeof repl), 3);
+        YAMD_CHECK_STR(repl, "<x>");
+    }
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    /* Dot and character classes consume whole UTF-8 characters. */
+    re = yamd_regex_compile(".", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "中文", 6, 0, &sp) : -1;
+    YAMD_CHECK_INT(n, 2);
+    if (n == 2) YAMD_CHECK(sp[0].start == 0 && sp[0].end == 3 && sp[1].start == 3 && sp[1].end == 6);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    re = yamd_regex_compile("[中文]+", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "中文ab中", 11, 0, &sp) : -1;
+    YAMD_CHECK_INT(n, 2);
+    if (n == 2) YAMD_CHECK(sp[0].start == 0 && sp[0].end == 6 && sp[1].start == 8 && sp[1].end == 11);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    re = yamd_regex_compile("\\bfoo\\b", 1, err, sizeof err);
+    n = re ? yamd_regex_find(re, "foo food foo", 12, 1, &sp) : -1;
+    YAMD_CHECK_INT(n, 2);
+    free(sp);
+    sp = NULL;
+    yamd_regex_free(re);
+
+    /* Invalid syntax returns NULL with a diagnostic. */
+    YAMD_CHECK(yamd_regex_compile("(", 1, err, sizeof err) == NULL);
+    YAMD_CHECK(err[0] != '\0');
+    YAMD_CHECK(yamd_regex_compile("[a-", 1, err, sizeof err) == NULL);
+    YAMD_CHECK(yamd_regex_compile("a{5,2}", 1, err, sizeof err) == NULL);
+    YAMD_CHECK(yamd_regex_compile("*abc", 1, err, sizeof err) == NULL);
+
+    /* End-to-end find bar with Regex flag + $1 Replace All in one undo. */
+    {
+        yamd_app app;
+        yamd_ui *ui = yamd_ui_create(1100, 800, 1.0f);
+        const char *src = "v1=10 v2=20\n";
+        YAMD_CHECK(ui != NULL);
+        if (!ui) return;
+        yamd_app_init(&app);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        wys_warm(&app, ui);
+        YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_FIND), 1);
+        snprintf(app.shell.find_query, sizeof app.shell.find_query, "v(\\d)=(\\d+)");
+        app.shell.find_regex = 1;
+        app.shell.find_count_dirty = 1;
+        (void)wys_frame_cmd(&app, ui);
+        YAMD_CHECK_INT(app.shell.find_match_count, 2);
+        YAMD_CHECK_FALSE(app.shell.find_regex_error);
+
+        /* Invalid regex clears highlights and shows error, never mutates doc. */
+        snprintf(app.shell.find_query, sizeof app.shell.find_query, "(unclosed");
+        app.shell.find_count_dirty = 1;
+        (void)wys_frame_cmd(&app, ui);
+        YAMD_CHECK_INT(app.shell.find_match_count, 0);
+        YAMD_CHECK(app.shell.find_regex_error != 0);
+        YAMD_CHECK_INT(app.shell.view.match_count, 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+        app.shell.find_action = YAMD_FIND_ACT_REPLACE_ALL;
+        (void)wys_frame_cmd(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+        /* Valid regex replacement with group references, one undo restores. */
+        snprintf(app.shell.find_query, sizeof app.shell.find_query, "v(\\d)=(\\d+)");
+        snprintf(app.shell.find_replacement, sizeof app.shell.find_replacement, "$2:$1");
+        app.shell.find_replace_mode = 1;
+        app.shell.find_count_dirty = 1;
+        (void)wys_frame_cmd(&app, ui);
+        YAMD_CHECK_FALSE(app.shell.find_regex_error);
+        YAMD_CHECK_INT(app.shell.find_match_count, 2);
+        app.shell.find_action = YAMD_FIND_ACT_REPLACE_ALL;
+        (void)wys_frame_cmd(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "10:1 20:2\n");
+        YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+    }
+}
+
+/* TC-FIND-003: pathological nested quantifiers over a long non-matching string
+ * finish within 100 ms (linear-time NFA, no exponential backtracking). */
+static void case_find_regex_pathological(void) {
+    size_t alen = 40000;
+    char *text = (char *)malloc(alen + 8);
+    yamd_text_span *sp = NULL;
+    yamd_regex *re;
+    char err[128];
+    double t0, t1;
+    int n;
+
+    YAMD_CHECK(text != NULL);
+    if (!text) return;
+    memset(text, 'a', alen);
+    text[alen] = 'X';
+    text[alen + 1] = '\0';
+
+    re = yamd_regex_compile("(a+)+$", 1, err, sizeof err);
+    YAMD_CHECK(re != NULL);
+    if (!re) { free(text); return; }
+    t0 = yamd_clock_system();
+    n = yamd_regex_find(re, text, alen + 1, 0, &sp);
+    t1 = yamd_clock_system();
+    free(sp);
+    sp = NULL;
+    yamd_test_note("pathological (a+)+$ over %u bytes: %.2f ms, matches=%d",
+                   (unsigned)(alen + 1), (t1 - t0) * 1000.0, n);
+    YAMD_CHECK_INT(n, 0);
+    YAMD_CHECK((t1 - t0) * 1000.0 < 100.0);
+    yamd_regex_free(re);
+
+    /* Second classic ReDoS shape with alternation overlap. */
+    re = yamd_regex_compile("^(a|aa)+b", 1, err, sizeof err);
+    YAMD_CHECK(re != NULL);
+    if (re) {
+        t0 = yamd_clock_system();
+        n = yamd_regex_find(re, text, alen + 1, 0, &sp);
+        t1 = yamd_clock_system();
+        free(sp);
+        yamd_test_note("pathological ^(a|aa)+b: %.2f ms, matches=%d",
+                       (t1 - t0) * 1000.0, n);
+        YAMD_CHECK_INT(n, 0);
+        YAMD_CHECK((t1 - t0) * 1000.0 < 100.0);
+        yamd_regex_free(re);
+    }
+    free(text);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-WYS-012", "原子覆盖：已知文档的原子形状，以及 I3 在全部块上成立", 2, case_atom_shape },
     { "TC-WYS-012b", "原子覆盖：I3 在 22 篇手写文档与 1000 篇随机文档上成立", 2, case_atom_cover },
@@ -5787,6 +5993,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FIND-001", "字面查找：匹配总数与高亮、Ctrl+F 打开查找条、输入即查、F3/Shift+F3 跳转、Esc 留选区", 3, case_find_literal_bar },
     { "TC-FIND-004", "全部替换与替换当前：全部替换为一个事务、零残留、一次撤销全部恢复、只读拦截", 3, case_find_replace_transaction },
     { "TC-FIND-005", "隐藏标记中的匹配：匹配落在链接隐藏 URL 中时展开链接源文本并高亮", 3, case_find_hidden_url_expands },
+    { "TC-FIND-002", "正则查找：正则与分组匹配、查找条 Regex 开关、$1 分组替换一次撤销、无效正则安全报错", 3, case_find_regex_search },
+    { "TC-FIND-003", "病态表达式：嵌套量词与重叠分支在长非匹配文本上 100ms 内线性返回", 1, case_find_regex_pathological },
     { "TC-FIND-009", "专注模式：F8 开启后当前块以外文字淡化、当前块保持清晰且排版不变", 3, case_focus_mode_dimming },
     { "TC-FIND-010", "打字机模式：F9 开启后当前行保持在视口中线，严格居中下滚轮后也回中", 3, case_typewriter_centering },
     { "TC-WYS-017", "命令入口：菜单栏与右键菜单的每个命令经真实菜单触发，结果与直接执行命令一致", 3, case_menu_commands },

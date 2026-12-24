@@ -6196,14 +6196,34 @@ void yamd_app_find_refresh(yamd_app *app, int mode) {
     old_idx = sh->find_match_index;
     free(sh->find_matches);
     sh->find_matches = NULL;
-    n = yamd_search_text_find(yamd_doc_text(&app->doc), app->doc.len, sh->find_query,
-                              sh->find_case_sensitive, sh->find_whole_word, &sh->find_matches);
+    if (sh->find_regex && sh->find_query[0]) {
+        char rerr[128];
+        yamd_regex *re = yamd_regex_compile(sh->find_query, sh->find_case_sensitive,
+                                            rerr, sizeof rerr);
+        if (!re) {
+            sh->find_regex_error = 1;
+            n = 0;
+        } else {
+            sh->find_regex_error = 0;
+            n = yamd_regex_find(re, yamd_doc_text(&app->doc), app->doc.len,
+                                sh->find_whole_word, &sh->find_matches);
+            yamd_regex_free(re);
+            if (n < 0) n = 0;
+        }
+    } else {
+        sh->find_regex_error = 0;
+        n = yamd_search_text_find(yamd_doc_text(&app->doc), app->doc.len, sh->find_query,
+                                  sh->find_case_sensitive, sh->find_whole_word,
+                                  &sh->find_matches);
+        if (n < 0) n = 0;
+    }
     sh->find_match_count = n > 0 ? n : 0;
     sh->find_count_dirty = 0;
     sh->find_last_rev = app->doc.revision;
     if (sh->find_match_count <= 0) {
         sh->find_match_index = -1;
         sh->view.match_count = 0;
+        sh->view.match_spans = NULL;
         return;
     }
     sh->view.match_spans = sh->find_matches;
@@ -6267,10 +6287,47 @@ static void app_find_prefill_selection(yamd_app *app) {
     }
 }
 
+/* Expands a regex replacement for [s, e) into a reusable growable buffer and
+ * replaces that span. Returns 1 when the document was changed. */
+static int app_regex_replace_span(yamd_app *app, yamd_regex *re, size_t s, size_t e,
+                                  char **buf, size_t *cap) {
+    size_t need;
+    char *grown;
+    int needed = yamd_regex_expand_at(re, yamd_doc_text(&app->doc), app->doc.len, s,
+                                      app->shell.find_whole_word,
+                                      app->shell.find_replacement, NULL, 0);
+    if (needed < 0) return 0;
+    need = (size_t)needed;
+    if (need + 1 > *cap) {
+        size_t ncap = need + 64;
+        grown = (char *)malloc(ncap);
+        if (!grown) return 0;
+        free(*buf);
+        *buf = grown;
+        *cap = ncap;
+    }
+    {
+        int wlen = yamd_regex_expand_at(re, yamd_doc_text(&app->doc), app->doc.len, s,
+                                        app->shell.find_whole_word,
+                                        app->shell.find_replacement, *buf, *cap);
+        if (wlen < 0) return 0;
+        return yamd_doc_replace(&app->doc, s, e, *buf, (size_t)wlen);
+    }
+}
+
+static yamd_regex *app_find_compile_regex(yamd_app *app) {
+    char rerr[128];
+    yamd_regex *re = yamd_regex_compile(app->shell.find_query,
+                                        app->shell.find_case_sensitive,
+                                        rerr, sizeof rerr);
+    if (!re) app->shell.find_regex_error = 1;
+    return re;
+}
+
 static void app_find_replace_one(yamd_app *app) {
     yamd_shell *sh = &app->shell;
     size_t start, end, rlen;
-    int i, pick = 0;
+    int i, pick = 0, replaced = 0;
     if (yamd_doc_readonly(&app->doc)) {
         snprintf(app->message, sizeof app->message, "%s",
                  YAMD_T("Read-only mode: this command is unavailable"));
@@ -6281,8 +6338,20 @@ static void app_find_replace_one(yamd_app *app) {
         return;
     start = sh->find_matches[sh->find_match_index].start;
     end = sh->find_matches[sh->find_match_index].end;
-    rlen = strlen(sh->find_replacement);
-    if (!yamd_doc_replace(&app->doc, start, end, sh->find_replacement, rlen)) return;
+    if (sh->find_regex) {
+        yamd_regex *re = app_find_compile_regex(app);
+        if (re) {
+            char *buf = NULL;
+            size_t cap = 0;
+            replaced = app_regex_replace_span(app, re, start, end, &buf, &cap);
+            free(buf);
+            yamd_regex_free(re);
+        }
+        if (!replaced) return;
+    } else {
+        rlen = strlen(sh->find_replacement);
+        if (!yamd_doc_replace(&app->doc, start, end, sh->find_replacement, rlen)) return;
+    }
     yamd_app_title(app);
     yamd_app_find_refresh(app, 0);
     if (sh->find_match_count > 0) {
@@ -6304,17 +6373,33 @@ static void app_find_replace_all(yamd_app *app) {
         return;
     }
     if (!sh->find_query[0] || sh->find_match_count <= 0 || !sh->find_matches) return;
-    rlen = strlen(sh->find_replacement);
-    /* One transaction for every replacement, applied back to front over the
-     * snapshot's spans so offsets never shift under a later edit and inserted
-     * text is never matched again (docs/03 §3.9.8.4). */
-    yamd_doc_begin_transaction(&app->doc);
-    for (i = sh->find_match_count - 1; i >= 0; i--) {
-        if (yamd_doc_replace(&app->doc, sh->find_matches[i].start, sh->find_matches[i].end,
-                             sh->find_replacement, rlen))
-            done++;
+    if (sh->find_regex) {
+        yamd_regex *re = app_find_compile_regex(app);
+        char *buf = NULL;
+        size_t cap = 0;
+        if (!re) return;
+        /* Back to front over the snapshot's spans inside one transaction, so
+         * offsets never shift and expanded captures never re-match. */
+        yamd_doc_begin_transaction(&app->doc);
+        for (i = sh->find_match_count - 1; i >= 0; i--) {
+            if (app_regex_replace_span(app, re, sh->find_matches[i].start,
+                                       sh->find_matches[i].end, &buf, &cap))
+                done++;
+        }
+        yamd_doc_end_transaction(&app->doc);
+        free(buf);
+        yamd_regex_free(re);
+        yamd_app_title(app);
+    } else {
+        rlen = strlen(sh->find_replacement);
+        yamd_doc_begin_transaction(&app->doc);
+        for (i = sh->find_match_count - 1; i >= 0; i--) {
+            if (yamd_doc_replace(&app->doc, sh->find_matches[i].start, sh->find_matches[i].end,
+                                 sh->find_replacement, rlen))
+                done++;
+        }
+        yamd_doc_end_transaction(&app->doc);
     }
-    yamd_doc_end_transaction(&app->doc);
     yamd_app_find_refresh(app, 0);
     if (sh->find_match_count > 0) app_find_select_match(app, 0);
     snprintf(app->message, sizeof app->message, YAMD_T("Replaced %d"), done);

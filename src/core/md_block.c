@@ -251,25 +251,26 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
     size_t raw_len = 0;
 
     if (p->content_node == node) {
-        raw = md_arena_strndup(&p->doc->arena, p->content.data ? p->content.data : "",
-                               p->content.len);
+        size_t seg_bytes = p->seg_count * sizeof(md_seg);
+        size_t total = seg_bytes + p->content.len + 1;
+        char *block_mem = (char *)md_arena_alloc(&p->doc->arena, total);
         raw_len = p->content.len;
-        if (p->seg_count) {
-            md_seg *copy = (md_seg *)md_arena_alloc(&p->doc->arena,
-                                                    p->seg_count * sizeof *copy);
-            if (copy) {
-                memcpy(copy, p->segs, p->seg_count * sizeof *copy);
-                node->inline_segs = copy;
+        if (!block_mem) {
+            p->doc->failed = 1;
+            raw = (char *)"";
+            raw_len = 0;
+        } else {
+            raw = block_mem + seg_bytes;
+            if (raw_len) memcpy(raw, p->content.data ? p->content.data : "", raw_len);
+            raw[raw_len] = '\0';
+            if (p->seg_count) {
+                memcpy(block_mem, p->segs, seg_bytes);
+                node->inline_segs = block_mem;
                 node->inline_seg_count = p->seg_count;
             }
         }
         p->content_node = NULL;
         p->content.len = 0;
-        if (!raw) {
-            p->doc->failed = 1;
-            raw = (char *)"";
-            raw_len = 0;
-        }
     }
     node->literal = raw;
     node->literal_len = raw_len;
@@ -354,7 +355,14 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
     }
     case YAMD_MD_PARAGRAPH:
         if (raw) {
-            size_t consumed = md_parse_reference_definitions(p, node);
+            size_t consumed = 0;
+            size_t ri = 0, rsp = 0;
+            /* md_parse_one_definition returns 0 at once unless the paragraph
+             * opens with up to 3 spaces and '['. Skip the two cross-TU calls
+             * (and label scan setup) for ordinary paragraphs. */
+            while (ri < raw_len && raw[ri] == ' ' && rsp < 4) { ri++; rsp++; }
+            if (rsp <= 3 && ri < raw_len && raw[ri] == '[')
+                consumed = md_parse_reference_definitions(p, node);
             node->inline_offset = consumed;
             if (consumed >= raw_len) md_node_unlink(node);
         }
@@ -1177,7 +1185,7 @@ static int md_table_add_seg(md_seg **segs, size_t *count, size_t *cap, size_t ra
     return 1;
 }
 
-static int md_parse_table_cell(md_parser *p, yamd_md_node *cell, const char *s, size_t start,
+static int md_parse_table_cell_slow(md_parser *p, yamd_md_node *cell, const char *s, size_t start,
                                size_t end, size_t base, const md_seg *segs,
                                size_t seg_count) {
     yamd_md_buf text;
@@ -1236,6 +1244,98 @@ static int md_parse_table_cell(md_parser *p, yamd_md_node *cell, const char *s, 
     free(local);
     if (!ok) p->doc->failed = 1;
     return ok;
+}
+
+/* Fast path for the common unescaped cell: direct slice copy and source runs
+ * from intersecting input segments, avoiding per-byte lookups and temporary
+ * heap buffers. Escaped cells fall back to md_parse_table_cell_slow. */
+#define MD_CELL_STACK_SEGS 128
+static int md_parse_table_cell(md_parser *p, yamd_md_node *cell, const char *s, size_t start,
+                               size_t end, size_t base, const md_seg *segs,
+                               size_t seg_count) {
+    md_seg stack_segs[MD_CELL_STACK_SEGS];
+    size_t count = 0, k, n;
+    size_t raw_lo, raw_hi;
+    size_t seg_bytes, total;
+    char *mem;
+    md_seg *segs_copy;
+    char *copy;
+
+    if (end < start || (end - start) > 65536 ||
+        (end > start && memchr(s + start, '\\', end - start) != NULL)) {
+        return md_parse_table_cell_slow(p, cell, s, start, end, base, segs, seg_count);
+    }
+
+    raw_lo = base + start;
+    raw_hi = base + end;
+    n = end - start;
+    /* Most cells lie inside one contiguous segment: check that first, then
+     * only intersect segments overlapping [raw_lo, raw_hi) (skip before, stop after). */
+    if (raw_lo < raw_hi) {
+        for (k = 0; k < seg_count; k++) {
+            size_t sr0 = segs[k].raw_start, sr1 = sr0 + segs[k].len;
+            if (sr1 <= raw_lo) continue;
+            if (sr0 >= raw_hi) break;
+            if (sr0 <= raw_lo && sr1 >= raw_hi) {
+                stack_segs[0].raw_start = 0;
+                stack_segs[0].src_start = segs[k].src_start + (raw_lo - sr0);
+                stack_segs[0].len = n;
+                count = 1;
+                break;
+            }
+        }
+    }
+    if (count == 0) {
+        size_t covered = raw_lo;
+        for (k = 0; k < seg_count; k++) {
+            size_t sr0 = segs[k].raw_start;
+            size_t sr1 = sr0 + segs[k].len;
+            size_t lo, hi;
+            if (sr1 <= covered) continue;
+            if (sr0 >= raw_hi) break;
+            lo = sr0 > covered ? sr0 : covered;
+            hi = sr1 < raw_hi ? sr1 : raw_hi;
+            if (lo < hi) {
+                size_t cell_raw = lo - base;
+                size_t src0 = segs[k].src_start + (lo - sr0);
+                if (count > 0 &&
+                    stack_segs[count - 1].raw_start + stack_segs[count - 1].len == cell_raw &&
+                    stack_segs[count - 1].src_start + stack_segs[count - 1].len == src0) {
+                    stack_segs[count - 1].len += hi - lo;
+                } else {
+                    if (count == MD_CELL_STACK_SEGS)
+                        return md_parse_table_cell_slow(p, cell, s, start, end, base, segs, seg_count);
+                    stack_segs[count].raw_start = cell_raw;
+                    stack_segs[count].src_start = src0;
+                    stack_segs[count].len = hi - lo;
+                    count++;
+                }
+                covered = hi;
+            }
+        }
+        if (covered != raw_hi)
+            return md_parse_table_cell_slow(p, cell, s, start, end, base, segs, seg_count);
+    }
+
+    seg_bytes = count * sizeof(md_seg);
+    total = seg_bytes + n + 1;
+    mem = (char *)md_arena_alloc(&p->doc->arena, total);
+    if (!mem) {
+        p->doc->failed = 1;
+        return 0;
+    }
+    segs_copy = (md_seg *)mem;
+    copy = mem + seg_bytes;
+    if (count) memcpy(segs_copy, stack_segs, seg_bytes);
+    if (n) memcpy(copy, s + start, n);
+    copy[n] = '\0';
+    cell->start = md_raw_to_source(segs, seg_count, raw_lo, raw_hi);
+    cell->end = md_raw_to_source(segs, seg_count, raw_hi, raw_hi);
+    cell->literal = copy;
+    cell->literal_len = n;
+    cell->inline_segs = count ? segs_copy : NULL;
+    cell->inline_seg_count = count;
+    return 1;
 }
 
 static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, size_t len,
@@ -1598,21 +1698,65 @@ static int md_maybe_special(const md_parser *p) {
            c == '$' || md_is_digit(c);
 }
 
+/* Per-first-byte bitmask of the block-start scanners that can possibly accept
+ * the line (each scanner's first-byte guard verified in its entry check).
+ * Indented code is enabled separately only when indent >= 4, since all other
+ * non-HTML scanners and list items return 0 immediately at indent >= 4. */
+#define MD_ST_FRONT_MATTER 0x0001u
+#define MD_ST_TOC          0x0002u
+#define MD_ST_MATH         0x0004u
+#define MD_ST_FOOTNOTE     0x0008u
+#define MD_ST_QUOTE        0x0010u
+#define MD_ST_ATX          0x0020u
+#define MD_ST_FENCE        0x0040u
+#define MD_ST_HTML         0x0080u
+#define MD_ST_TABLE        0x0100u
+#define MD_ST_SETEXT       0x0200u
+#define MD_ST_TB           0x0400u
+#define MD_ST_LIST         0x0800u
+#define MD_ST_INDENTED     0x1000u
+
+static const unsigned short k_md_start_mask[256] = {
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0020u, 0x0004u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0c00u, 0x0800u, 0x0000u, 0x0f01u, 0x0000u, 0x0000u,
+    0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0100u, 0x0000u, 0x0080u, 0x0200u, 0x0010u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x000au, 0x0000u, 0x0000u, 0x0000u, 0x0400u,
+    0x0040u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0100u, 0x0000u, 0x0040u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+};
+
 static int md_try_starts(md_parser *p, yamd_md_node *container) {
+    unsigned int m = p->next_nonspace < p->line_end
+        ? k_md_start_mask[(unsigned char)p->doc->source[p->next_nonspace]]
+        : 0x0FFFu;
     int result;
-    if ((result = md_start_front_matter(p)) != 0) return result;
-    if ((result = md_start_toc(p)) != 0) return result;
-    if ((result = md_start_math_block(p)) != 0) return result;
-    if ((result = md_start_footnote_def(p)) != 0) return result;
-    if ((result = md_start_block_quote(p)) != 0) return result;
-    if ((result = md_start_atx_heading(p)) != 0) return result;
-    if ((result = md_start_fenced_code(p)) != 0) return result;
-    if ((result = md_start_html_block(p)) != 0) return result;
-    if ((result = md_start_table(p, container)) != 0) return result;
-    if ((result = md_start_setext_heading(p, container)) != 0) return result;
-    if ((result = md_start_thematic_break(p)) != 0) return result;
-    if ((result = md_start_list_item(p, container)) != 0) return result;
-    if ((result = md_start_indented_code(p)) != 0) return result;
+    if (p->indent >= 4)
+        m = MD_ST_INDENTED | (m & MD_ST_HTML);
+    if (container->type != YAMD_MD_PARAGRAPH) m &= ~(MD_ST_TABLE | MD_ST_SETEXT);
+    if (p->line_start != 0 || p->root->first_child != NULL) m &= ~MD_ST_FRONT_MATTER;
+    if ((m & MD_ST_FRONT_MATTER) && (result = md_start_front_matter(p)) != 0) return result;
+    if ((m & MD_ST_TOC) && (result = md_start_toc(p)) != 0) return result;
+    if ((m & MD_ST_MATH) && (result = md_start_math_block(p)) != 0) return result;
+    if ((m & MD_ST_FOOTNOTE) && (result = md_start_footnote_def(p)) != 0) return result;
+    if ((m & MD_ST_QUOTE) && (result = md_start_block_quote(p)) != 0) return result;
+    if ((m & MD_ST_ATX) && (result = md_start_atx_heading(p)) != 0) return result;
+    if ((m & MD_ST_FENCE) && (result = md_start_fenced_code(p)) != 0) return result;
+    if ((m & MD_ST_HTML) && (result = md_start_html_block(p)) != 0) return result;
+    if ((m & MD_ST_TABLE) && (result = md_start_table(p, container)) != 0) return result;
+    if ((m & MD_ST_SETEXT) && (result = md_start_setext_heading(p, container)) != 0) return result;
+    if ((m & MD_ST_TB) && (result = md_start_thematic_break(p)) != 0) return result;
+    if ((m & MD_ST_LIST) && (result = md_start_list_item(p, container)) != 0) return result;
+    if ((m & MD_ST_INDENTED) && (result = md_start_indented_code(p)) != 0) return result;
     return 0;
 }
 

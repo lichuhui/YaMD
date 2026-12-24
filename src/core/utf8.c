@@ -70,9 +70,36 @@ int yamd_utf8_valid(const char *s, size_t len) {
             continue;
         }
         {
-            int n = yamd_utf8_decode(s, len, i, NULL);
-            if (n == 0) return 0;
-            i += (size_t)n;
+            /* Same acceptance rules as yamd_utf8_decode, inlined so CJK text
+             * does not pay a cross-translation-unit call per code point. */
+            unsigned char c = p[i];
+            uint32_t v;
+            if ((c & 0xE0) == 0xC0) {
+                unsigned char c1;
+                if (i + 1 >= len) return 0;
+                c1 = p[i + 1];
+                if ((c1 & 0xC0) != 0x80) return 0;
+                v = ((uint32_t)(c & 0x1Fu) << 6) | (c1 & 0x3Fu);
+                if (v < 0x80) return 0;
+                i += 2;
+            } else if ((c & 0xF0) == 0xE0) {
+                unsigned char c1, c2;
+                if (i + 2 >= len) return 0;
+                c1 = p[i + 1]; c2 = p[i + 2];
+                if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return 0;
+                v = ((uint32_t)(c & 0x0Fu) << 12) | ((uint32_t)(c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
+                if (v < 0x800 || (v >= 0xD800 && v <= 0xDFFF)) return 0;
+                i += 3;
+            } else if ((c & 0xF8) == 0xF0) {
+                unsigned char c1, c2, c3;
+                if (i + 3 >= len) return 0;
+                c1 = p[i + 1]; c2 = p[i + 2]; c3 = p[i + 3];
+                if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return 0;
+                v = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(c1 & 0x3Fu) << 12) |
+                    ((uint32_t)(c2 & 0x3Fu) << 6) | (c3 & 0x3Fu);
+                if (v < 0x10000 || v > 0x10FFFF) return 0;
+                i += 4;
+            } else return 0;
         }
     }
     return 1;

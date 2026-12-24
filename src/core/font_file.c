@@ -5,6 +5,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  include <windows.h>
+#else
+#  include <pthread.h>
+#endif
+
 /* ---------- big-endian reads ----------
  *
  * Every read goes through one of these, and every one of them takes the whole
@@ -56,6 +65,7 @@ typedef struct face_table {
 } face_table;
 
 struct yamd_face {
+    int refs;
     unsigned char *data;
     size_t len;
 
@@ -687,7 +697,7 @@ static void face_clear(yamd_face *face) {
     free(face);
 }
 
-void yamd_face_free(yamd_face *face) { face_clear(face); }
+void yamd_face_free(yamd_face *face) { if (!face) return; if (--face->refs <= 0) face_clear(face); }
 
 const unsigned char *yamd_face_bytes(const yamd_face *face) {
     return face ? face->data : NULL;
@@ -809,6 +819,7 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
     if (!out) return -1;
 
     face = (yamd_face *)calloc(1, sizeof(*face));
+    if (face) face->refs = 1;
     if (!face) {
         if (status) *status = YAMD_FACE_OUT_OF_MEMORY;
         return -1;
@@ -982,7 +993,7 @@ fail:
     return -1;
 }
 
-int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *status) {
+static int face_load_file_uncached(const char *path, yamd_face **out, yamd_face_status *status) {
     FILE *f;
     unsigned char *buf = NULL;
     long size;
@@ -1018,6 +1029,93 @@ int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *sta
     rc = yamd_face_load_memory(buf, got, out, status);
     free(buf);
     return rc;
+}
+
+
+/* Immutable faces are shared between font chains (each chain drops its own
+ * reference through yamd_face_free). An 8-slot LRU keeps the default primary,
+ * fallback and emoji faces warm across document opens and export jobs. */
+#define FACE_FILE_CACHE_SLOTS 8
+typedef struct face_cache_entry {
+    char path[1024];
+    yamd_face *face;    /* cache owns one reference */
+    unsigned long long used;
+} face_cache_entry;
+
+static face_cache_entry g_face_cache[FACE_FILE_CACHE_SLOTS];
+static unsigned long long g_face_cache_tick = 0;
+
+#if defined(_WIN32)
+static CRITICAL_SECTION g_face_cache_lock;
+static INIT_ONCE g_face_cache_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK face_cache_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_face_cache_lock);
+    return TRUE;
+}
+static void face_cache_lock(void) {
+    InitOnceExecuteOnce(&g_face_cache_once, face_cache_init_once, NULL, NULL);
+    EnterCriticalSection(&g_face_cache_lock);
+}
+static void face_cache_unlock(void) { LeaveCriticalSection(&g_face_cache_lock); }
+#else
+static pthread_mutex_t g_face_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static void face_cache_lock(void) { pthread_mutex_lock(&g_face_cache_lock); }
+static void face_cache_unlock(void) { pthread_mutex_unlock(&g_face_cache_lock); }
+#endif
+
+int yamd_face_load_file(const char *path, yamd_face **out, yamd_face_status *status) {
+    yamd_face *loaded = NULL;
+    int i, best = 0;
+    int rc;
+
+    if (!out) return -1;
+    if (!path) return face_load_file_uncached(path, out, status);
+
+    face_cache_lock();
+    for (i = 0; i < FACE_FILE_CACHE_SLOTS; i++) {
+        if (g_face_cache[i].face && strcmp(g_face_cache[i].path, path) == 0) {
+            g_face_cache[i].face->refs++;
+            g_face_cache[i].used = ++g_face_cache_tick;
+            *out = g_face_cache[i].face;
+            face_cache_unlock();
+            if (status) *status = YAMD_FACE_OK;
+            return 0;
+        }
+    }
+    face_cache_unlock();
+
+    rc = face_load_file_uncached(path, &loaded, status);
+    if (rc != 0 || !loaded) return rc;
+
+    face_cache_lock();
+    /* Another thread may have loaded and cached the same file meanwhile. */
+    for (i = 0; i < FACE_FILE_CACHE_SLOTS; i++) {
+        if (g_face_cache[i].face && strcmp(g_face_cache[i].path, path) == 0) {
+            yamd_face *cached = g_face_cache[i].face;
+            cached->refs++;
+            g_face_cache[i].used = ++g_face_cache_tick;
+            face_cache_unlock();
+            yamd_face_free(loaded);
+            *out = cached;
+            if (status) *status = YAMD_FACE_OK;
+            return 0;
+        }
+    }
+    best = -1;
+    for (i = 0; i < FACE_FILE_CACHE_SLOTS; i++) {
+        if (!g_face_cache[i].face) { best = i; break; }
+        if (best < 0 || g_face_cache[i].used < g_face_cache[best].used) best = i;
+    }
+    if (g_face_cache[best].face) yamd_face_free(g_face_cache[best].face);
+    loaded->refs++;     /* one reference for the caller, one for the cache */
+    g_face_cache[best].face = loaded;
+    g_face_cache[best].used = ++g_face_cache_tick;
+    snprintf(g_face_cache[best].path, sizeof g_face_cache[best].path, "%s", path);
+    face_cache_unlock();
+
+    *out = loaded;
+    return 0;
 }
 
 /* Extract one `name` record into `out` as UTF-8. Returns 1 when a record was

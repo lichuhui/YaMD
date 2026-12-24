@@ -953,6 +953,12 @@ static unsigned long long doc_view_theme_stamp(const yamd_doc_view *view,
     unsigned long long hash = 1469598103934665603ull;
     const char *name;
     if (!view || !view->theme_dir[0]) return 0;
+    {
+        yamd_path_stat_info dir_st;
+        /* Missing theme folder means all three cascade file stats fail too;
+         * return the unchanged hash after one stat instead of four. */
+        if (yamd_path_stat(view->theme_dir, &dir_st) != 0) return hash;
+    }
     name = doc_view_theme_name_for(view, kind);
     if (!name) name = yamd_theme_default_name(kind);
     snprintf(path, sizeof path, "%s/%s.css", view->theme_dir, name);

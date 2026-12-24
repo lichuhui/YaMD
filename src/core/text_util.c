@@ -1,4 +1,6 @@
 #include "core/text_util.h"
+#include <stdint.h>
+#include <string.h>
 #include "core/utf8.h"
 
 /* A line break is CRLF, LF or CR. CRLF is one break, not two. */
@@ -28,15 +30,23 @@ int yamd_text_line_count(const char *text, size_t len) {
 }
 
 yamd_eol yamd_text_detect_eol(const char *text, size_t len) {
-    size_t i;
     size_t lf = 0, crlf = 0, cr = 0;
-    for (i = 0; i < len; i++) {
-        if (text[i] == '\r') {
-            if (i + 1 < len && text[i + 1] == '\n') { crlf++; i++; }
-            else cr++;
-        } else if (text[i] == '\n') {
-            lf++;
-        }
+    const char *cur = text, *end = text + len;
+    /* Two vectorized memchr passes beat restarting a scalar/SWAR loop at every
+     * line ending: LF and CR counts are exact for CR, LF and CRLF mixtures. */
+    while (cur < end) {
+        const char *nl = (const char *)memchr(cur, '\n', (size_t)(end - cur));
+        if (!nl) break;
+        if (nl > text && nl[-1] == '\r') crlf++;
+        else lf++;
+        cur = nl + 1;
+    }
+    cur = text;
+    while (cur < end) {
+        const char *crp = (const char *)memchr(cur, '\r', (size_t)(end - cur));
+        if (!crp) break;
+        if (crp + 1 >= end || crp[1] != '\n') cr++;
+        cur = crp + 1;
     }
     if (crlf > lf && crlf >= cr) return YAMD_EOL_CRLF;
     if (cr > lf && cr > crlf) return YAMD_EOL_CR;
