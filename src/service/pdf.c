@@ -9,6 +9,7 @@
 #include "core/zlib.h"
 #include "core/utf8.h"
 #include "service/image.h"
+#include "service/image_jpeg.h"
 #include "service/io.h"
 #include "service/theme.h"
 
@@ -22,6 +23,12 @@
  * when that actually shrinks them; tiny streams keep their raw bytes. */
 #define PDF_CONTENT_COMPRESS_MIN 256u
 #define PDF_CONTENT_COMPRESS_EFFORT 2
+
+/* Embedded pictures are scaled down (never up) to fit this DPI at their
+ * largest on-page size in points, then encoded as lossless Flate or JPEG
+ * (JPEG only when it saves at least 25% over the lossless candidate). */
+#define PDF_IMAGE_DPI 200.0
+#define PDF_IMAGE_JPEG_QUALITY 85
 
 /* --------------------------------------------------------------------------
  * Small helpers
@@ -317,6 +324,7 @@ typedef struct pdf_font {
 typedef struct pdf_image {
     char *url;
     int width, height;
+    double disp_w, disp_h; /* largest drawn size in PDF points */
     unsigned char *rgb;
     int res_no; /* 0 when unavailable */
     int obj_id;
@@ -808,6 +816,9 @@ static int pdf_add_image(pdf_ctx *ctx, const yamd_box *box, double ax, double ay
     int idx = pdf_image_index(ctx, box->text);
     if (idx >= 0 && ctx->image_list[idx].rgb) {
         pdf_item *it;
+        pdf_image *im = &ctx->image_list[idx];
+        if (box->w > im->disp_w) im->disp_w = box->w;
+        if (box->h > im->disp_h) im->disp_h = box->h;
         if (ctx->item_count == ctx->item_cap) {
             int next = ctx->item_cap ? ctx->item_cap * 2 : 256;
             pdf_item *grown = (pdf_item *)realloc(ctx->items, (size_t)next * sizeof *grown);
@@ -2185,6 +2196,448 @@ static int pdf_write_stream(pdf_doc *doc, int id, const void *data, size_t len,
     return pdf_set_buf(doc, id, &b);
 }
 
+/* --------------------------------------------------------------------------
+ * TrueType subsetting and image compression for FontFile2 / Image XObjects
+ * -------------------------------------------------------------------------- */
+
+static uint16_t pdf_rd_u16(const unsigned char *p) {
+    return (uint16_t)(((unsigned)p[0] << 8) | (unsigned)p[1]);
+}
+
+static uint32_t pdf_rd_u32(const unsigned char *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static void pdf_wr_u16(unsigned char *p, uint16_t v) {
+    p[0] = (unsigned char)(v >> 8);
+    p[1] = (unsigned char)v;
+}
+
+static void pdf_wr_u32(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+static int pdf_sfnt_table(const unsigned char *src, size_t srclen, unsigned num_tables,
+                          const char tag[4], size_t *out_off, size_t *out_len) {
+    unsigned i;
+    for (i = 0; i < num_tables; i++) {
+        size_t rec = 12u + (size_t)i * 16u;
+        uint32_t off, n;
+        if (rec + 16u > srclen) return 0;
+        if (memcmp(src + rec, tag, 4) != 0) continue;
+        off = pdf_rd_u32(src + rec + 8);
+        n = pdf_rd_u32(src + rec + 12);
+        if ((size_t)off > srclen || (size_t)n > srclen - (size_t)off) return 0;
+        *out_off = (size_t)off;
+        *out_len = (size_t)n;
+        return 1;
+    }
+    return 0;
+}
+
+static uint32_t pdf_sfnt_checksum(const unsigned char *data, size_t len) {
+    uint32_t sum = 0;
+    size_t i = 0;
+    for (; i + 4 <= len; i += 4) sum += pdf_rd_u32(data + i);
+    if (i < len) {
+        unsigned char tail[4] = {0, 0, 0, 0};
+        size_t k;
+        for (k = 0; i + k < len && k < 4; k++) tail[k] = data[i + k];
+        sum += pdf_rd_u32(tail);
+    }
+    return sum;
+}
+
+struct pdf_cmap_pair { uint32_t cp, gid; };
+
+static int pdf_cmap_pair_cmp(const void *a, const void *b) {
+    uint32_t ca = ((const struct pdf_cmap_pair *)a)->cp;
+    uint32_t cb = ((const struct pdf_cmap_pair *)b)->cp;
+    return ca < cb ? -1 : (ca > cb ? 1 : 0);
+}
+
+/* Compact cmap format 12 covering the used codepoint->gid mappings so the
+ * embedded TrueType font is complete for FreeType and strict sfnt loaders. */
+static unsigned char *pdf_build_cmap12(const pdf_font *f, uint32_t num_glyphs, size_t *out_len) {
+    struct pdf_cmap_pair *pairs;
+    unsigned char *buf = NULL;
+    size_t i, count = 0, gcount = 0, start_idx = 0;
+    if (f->map_count <= 0) return NULL;
+    pairs = (struct pdf_cmap_pair *)malloc((size_t)f->map_count * sizeof(*pairs));
+    if (!pairs) return NULL;
+    for (i = 0; i < (size_t)f->map_count; i++) {
+        uint32_t cp = f->maps[i].cp, gid = f->maps[i].gid;
+        if (cp == 0 || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu) || gid >= num_glyphs) continue;
+        pairs[count].cp = cp;
+        pairs[count].gid = gid;
+        count++;
+    }
+    if (count == 0) { free(pairs); return NULL; }
+    qsort(pairs, count, sizeof(*pairs), pdf_cmap_pair_cmp);
+    /* Deduplicate cps and build group boundaries in place: reuse pairs to hold
+     * (start_cp, end_cp, start_gid) triplets is not wide enough, so count groups
+     * and emit directly into a malloc'd max-size buffer. */
+    buf = (unsigned char *)calloc(20u + 16u + count * 12u, 1);
+    if (!buf) { free(pairs); return NULL; }
+    for (i = 1; i < count; i++) {
+        if (pairs[i].cp == pairs[i - 1].cp) pairs[i].cp = 0; /* mark duplicate */
+    }
+    /* Compact deduplicated pairs */
+    {
+        size_t w = 0;
+        for (i = 0; i < count; i++) {
+            if (pairs[i].cp == 0) continue;
+            pairs[w++] = pairs[i];
+        }
+        count = w;
+    }
+    for (i = 1; i < count; i++) {
+        if (pairs[i].cp == pairs[i - 1].cp + 1u && pairs[i].gid == pairs[i - 1].gid + 1u) continue;
+        gcount++;
+    }
+    gcount++;
+    pdf_wr_u16(buf, 0);
+    pdf_wr_u16(buf + 2, 2); /* two encoding records share one format-12 subtable */
+    /* record 0: platform 3 (Microsoft), encoding 10 (UCS-4); offset 20 */
+    pdf_wr_u16(buf + 4, 3);
+    pdf_wr_u16(buf + 6, 10);
+    pdf_wr_u32(buf + 8, 20u);
+    /* record 1: platform 0 (Unicode), encoding 4 (BMP+SMP); offset 20 */
+    pdf_wr_u16(buf + 12, 0);
+    pdf_wr_u16(buf + 14, 4);
+    pdf_wr_u32(buf + 16, 20u);
+
+    {
+        unsigned char *sub = buf + 20u;
+        pdf_wr_u16(sub, 12);
+        pdf_wr_u16(sub + 2, 0);
+        pdf_wr_u32(sub + 4, (uint32_t)(16u + gcount * 12u));
+        pdf_wr_u32(sub + 8, 0);
+        pdf_wr_u32(sub + 12, (uint32_t)gcount);
+        {
+            size_t gpos = 0;
+            for (i = 1; i <= count; i++) {
+                if (i < count && pairs[i].cp == pairs[i - 1].cp + 1u &&
+                    pairs[i].gid == pairs[i - 1].gid + 1u) continue;
+                        pdf_wr_u32(sub + 16u + gpos * 12u, pairs[start_idx].cp);
+                pdf_wr_u32(sub + 20u + gpos * 12u, pairs[i - 1].cp);
+                pdf_wr_u32(sub + 24u + gpos * 12u, pairs[start_idx].gid);
+                gpos++;
+                start_idx = i;
+            }
+        }
+    }
+    free(pairs);
+    *out_len = 20u + 16u + gcount * 12u;
+    return buf;
+}
+
+/* Builds a standalone TrueType font containing only `used` glyph ids (plus
+ * their composite components), keeping original GID numbers unchanged so
+ * Identity-H text strings, /W widths and ToUnicode mappings stay valid.
+ * Returns 1 on success with a malloc'd buffer in *out. */
+static int pdf_subset_font(const yamd_face *face, const pdf_font *f, unsigned char **out,
+                           size_t *out_len) {
+    const unsigned char *src = yamd_face_bytes(face);
+    size_t srclen = yamd_face_bytes_len(face);
+    unsigned num_tables;
+    size_t head_off = 0, head_len = 0, maxp_off = 0, maxp_len = 0;
+    size_t hhea_off = 0, hhea_len = 0, hmtx_off = 0, hmtx_len = 0;
+    size_t loca_off = 0, loca_len = 0, glyf_off = 0, glyf_len = 0;
+    size_t name_off = 0, name_len = 0, post_off = 0, post_len = 0;
+    uint32_t num_glyphs = 0, i;
+    int loc_fmt = 0;
+    uint32_t *orig_off = NULL;
+    uint32_t *new_loca = NULL;
+    uint32_t *queue = NULL;
+    unsigned char *used = NULL, *done = NULL;
+    size_t qhead = 0, qtail = 0;
+    yamd_md_buf new_glyf;
+    unsigned char *loca_bytes = NULL;
+    size_t loca_bytes_len = 0;
+    unsigned char *cmap_bytes = NULL;
+    size_t cmap_bytes_len = 0;
+    unsigned char head_buf[64];
+    unsigned char post_buf[32];
+    int loc_fmt_out = 1;
+    struct {
+        const char *tag;
+        const unsigned char *data;
+        size_t len;
+    } tabs[9];
+    unsigned nt = 0;
+    int ok = 0;
+    unsigned char *file_buf = NULL;
+    size_t file_len = 0, cursor;
+    unsigned j;
+
+    memset(&new_glyf, 0, sizeof new_glyf);
+    yamd_md_buf_init(&new_glyf);
+    *out = NULL;
+    *out_len = 0;
+    if (!src || srclen < 12) return 0;
+    num_tables = pdf_rd_u16(src + 4);
+    if (num_tables == 0 || num_tables > 512u || 12u + (size_t)num_tables * 16u > srclen) return 0;
+    if (!pdf_sfnt_table(src, srclen, num_tables, "head", &head_off, &head_len) || head_len < 54u)
+        return 0;
+    if (!pdf_sfnt_table(src, srclen, num_tables, "maxp", &maxp_off, &maxp_len) || maxp_len < 6u)
+        return 0;
+    if (!pdf_sfnt_table(src, srclen, num_tables, "hhea", &hhea_off, &hhea_len) || hhea_len < 36u)
+        return 0;
+    if (!pdf_sfnt_table(src, srclen, num_tables, "hmtx", &hmtx_off, &hmtx_len) || hmtx_len < 4u)
+        return 0;
+    if (!pdf_sfnt_table(src, srclen, num_tables, "loca", &loca_off, &loca_len) ||
+        !pdf_sfnt_table(src, srclen, num_tables, "glyf", &glyf_off, &glyf_len))
+        return 0;
+    (void)pdf_sfnt_table(src, srclen, num_tables, "name", &name_off, &name_len);
+    (void)pdf_sfnt_table(src, srclen, num_tables, "post", &post_off, &post_len);
+
+    num_glyphs = pdf_rd_u16(src + maxp_off + 4);
+    loc_fmt = (int)(int16_t)pdf_rd_u16(src + head_off + 50);
+    if (num_glyphs == 0 || (loc_fmt != 0 && loc_fmt != 1)) return 0;
+    if (loc_fmt == 0) {
+        if (loca_len < (size_t)(num_glyphs + 1u) * 2u) return 0;
+    } else {
+        if (loca_len < (size_t)(num_glyphs + 1u) * 4u) return 0;
+    }
+
+    orig_off = (uint32_t *)malloc((size_t)(num_glyphs + 1u) * sizeof(uint32_t));
+    new_loca = (uint32_t *)malloc((size_t)(num_glyphs + 1u) * sizeof(uint32_t));
+    queue = (uint32_t *)malloc((size_t)(num_glyphs + 1u) * sizeof(uint32_t));
+    used = (unsigned char *)calloc((size_t)num_glyphs + 1u, 1);
+    done = (unsigned char *)calloc((size_t)num_glyphs + 1u, 1);
+    if (!orig_off || !new_loca || !queue || !used || !done) goto done_cleanup;
+
+    for (i = 0; i <= num_glyphs; i++) {
+        uint32_t v = loc_fmt == 0 ? (uint32_t)pdf_rd_u16(src + loca_off + i * 2u) * 2u
+                                  : pdf_rd_u32(src + loca_off + i * 4u);
+        if (v > glyf_len) goto done_cleanup;
+        orig_off[i] = v;
+    }
+    for (i = 1; i <= num_glyphs; i++) {
+        if (orig_off[i] < orig_off[i - 1]) goto done_cleanup;
+    }
+
+    used[0] = 1;
+    queue[qtail++] = 0;
+    for (j = 0; j < (unsigned)f->map_count; j++) {
+        uint32_t gid = f->maps[j].gid;
+        if (gid < num_glyphs && !used[gid]) {
+            used[gid] = 1;
+            queue[qtail++] = gid;
+        }
+    }
+
+    /* Composite glyphs reference component glyph indices in glyf; keep them. */
+    while (qhead < qtail) {
+        uint32_t g = queue[qhead++];
+        size_t s, e, p;
+        int ncont;
+        if (done[g]) continue;
+        done[g] = 1;
+        s = orig_off[g];
+        e = orig_off[g + 1];
+        if (e <= s) continue;
+        if (e - s < 10u) continue;
+        ncont = (int)(int16_t)pdf_rd_u16(src + glyf_off + s);
+        if (ncont >= 0) continue;
+        p = s + 10u;
+        for (;;) {
+            unsigned flags;
+            uint32_t comp;
+            size_t need = 4u;
+            if (p + 4u > e) goto done_cleanup;
+            flags = pdf_rd_u16(src + glyf_off + p);
+            comp = pdf_rd_u16(src + glyf_off + p + 2u);
+            p += 4u;
+            if (comp < num_glyphs && !used[comp]) {
+                used[comp] = 1;
+                if (qtail > num_glyphs) goto done_cleanup;
+                queue[qtail++] = comp;
+            }
+            need = (flags & 0x0001u) ? 4u : 2u; /* ARG_1_AND_2_ARE_WORDS */
+            if (flags & 0x0008u) need += 2u;      /* WE_HAVE_A_SCALE */
+            else if (flags & 0x0040u) need += 4u; /* X_AND_Y_SCALE */
+            else if (flags & 0x0080u) need += 8u; /* TWO_BY_TWO */
+            if (p + need > e) goto done_cleanup;
+            p += need;
+            if (!(flags & 0x0020u)) break; /* MORE_COMPONENTS */
+        }
+    }
+
+    for (i = 0; i < num_glyphs; i++) {
+        size_t s = orig_off[i], e = orig_off[i + 1];
+        if (new_glyf.len > 0x7FFFFFFFu - (e - s) - 4u) goto done_cleanup;
+        new_loca[i] = (uint32_t)new_glyf.len;
+        if (used[i] && e > s) {
+            if (!pdf_append(&new_glyf, src + glyf_off + s, e - s)) goto done_cleanup;
+            if (new_glyf.len & 1u) {
+                char zero = 0;
+                if (!pdf_append(&new_glyf, &zero, 1)) goto done_cleanup;
+            }
+        }
+    }
+    new_loca[num_glyphs] = (uint32_t)new_glyf.len;
+    loc_fmt_out = new_loca[num_glyphs] <= 131070u ? 0 : 1;
+    loca_bytes_len = (size_t)(num_glyphs + 1u) * (loc_fmt_out == 0 ? 2u : 4u);
+    loca_bytes = (unsigned char *)calloc(loca_bytes_len ? loca_bytes_len : 4u, 1);
+    if (!loca_bytes) goto done_cleanup;
+    for (i = 0; i <= num_glyphs; i++) {
+        if (loc_fmt_out == 0) pdf_wr_u16(loca_bytes + (size_t)i * 2u, (uint16_t)(new_loca[i] / 2u));
+        else pdf_wr_u32(loca_bytes + (size_t)i * 4u, new_loca[i]);
+    }
+
+    cmap_bytes = pdf_build_cmap12(f, num_glyphs, &cmap_bytes_len);
+    if (!cmap_bytes) goto done_cleanup;
+
+    memset(head_buf, 0, sizeof head_buf);
+    memcpy(head_buf, src + head_off, 54);
+    pdf_wr_u32(head_buf + 8, 0); /* checkSumAdjustment filled after assembly */
+    pdf_wr_u16(head_buf + 50, (uint16_t)loc_fmt_out);
+
+    memset(post_buf, 0, sizeof post_buf);
+    pdf_wr_u32(post_buf, 0x00030000u); /* format 3: no glyph names */
+    if (post_len >= 32u) memcpy(post_buf + 4, src + post_off + 4, 4); /* italicAngle */
+    pdf_wr_u16(post_buf + 8, (uint16_t)(int16_t)-75);
+    pdf_wr_u16(post_buf + 10, 50);
+
+    tabs[nt].tag = "cmap"; tabs[nt].data = cmap_bytes; tabs[nt].len = cmap_bytes_len; nt++;
+    tabs[nt].tag = "glyf"; tabs[nt].data = (const unsigned char *)(new_glyf.data ? new_glyf.data : "");
+    tabs[nt].len = new_glyf.len; nt++;
+    tabs[nt].tag = "head"; tabs[nt].data = head_buf; tabs[nt].len = 54; nt++;
+    tabs[nt].tag = "hhea"; tabs[nt].data = src + hhea_off; tabs[nt].len = hhea_len; nt++;
+    tabs[nt].tag = "hmtx"; tabs[nt].data = src + hmtx_off; tabs[nt].len = hmtx_len; nt++;
+    tabs[nt].tag = "loca"; tabs[nt].data = loca_bytes; tabs[nt].len = loca_bytes_len; nt++;
+    tabs[nt].tag = "maxp"; tabs[nt].data = src + maxp_off; tabs[nt].len = maxp_len; nt++;
+    if (name_len > 0) {
+        tabs[nt].tag = "name"; tabs[nt].data = src + name_off; tabs[nt].len = name_len;
+        nt++;
+    }
+    tabs[nt].tag = "post"; tabs[nt].data = post_buf; tabs[nt].len = 32; nt++;
+
+    cursor = (12u + (size_t)nt * 16u + 3u) & ~(size_t)3u;
+    for (j = 0; j < nt; j++) {
+        cursor = (cursor + tabs[j].len + 3u) & ~(size_t)3u;
+    }
+    file_len = cursor;
+    file_buf = (unsigned char *)calloc(file_len, 1);
+    if (!file_buf) goto done_cleanup;
+
+    pdf_wr_u32(file_buf, 0x00010000u);
+    pdf_wr_u16(file_buf + 4, (uint16_t)nt);
+    {
+        unsigned maxpow = 1, selector = 0;
+        while (maxpow * 2u <= nt) { maxpow *= 2u; selector++; }
+        pdf_wr_u16(file_buf + 6, (uint16_t)(maxpow * 16u));
+        pdf_wr_u16(file_buf + 8, (uint16_t)selector);
+        pdf_wr_u16(file_buf + 10, (uint16_t)(nt * 16u - maxpow * 16u));
+    }
+    cursor = (12u + (size_t)nt * 16u + 3u) & ~(size_t)3u;
+    for (j = 0; j < nt; j++) {
+        size_t rec = 12u + (size_t)j * 16u;
+        memcpy(file_buf + rec, tabs[j].tag, 4);
+        pdf_wr_u32(file_buf + rec + 4, pdf_sfnt_checksum(tabs[j].data, tabs[j].len));
+        pdf_wr_u32(file_buf + rec + 8, (uint32_t)cursor);
+        pdf_wr_u32(file_buf + rec + 12, (uint32_t)tabs[j].len);
+        memcpy(file_buf + cursor, tabs[j].data, tabs[j].len);
+        cursor = (cursor + tabs[j].len + 3u) & ~(size_t)3u;
+    }
+    /* find head offset in written directory to set checkSumAdjustment */
+    for (j = 0; j < nt; j++) {
+        size_t rec = 12u + (size_t)j * 16u;
+        if (memcmp(file_buf + rec, "head", 4) == 0) {
+            size_t ho = pdf_rd_u32(file_buf + rec + 8);
+            uint32_t total_sum;
+            pdf_wr_u32(file_buf + ho + 8, 0);
+            total_sum = pdf_sfnt_checksum(file_buf, file_len);
+            pdf_wr_u32(file_buf + ho + 8, 0xB1B0AFBAu - total_sum);
+            break;
+        }
+    }
+
+    *out = file_buf;
+    *out_len = file_len;
+    file_buf = NULL;
+    ok = 1;
+
+done_cleanup:
+    free(file_buf);
+    free(orig_off);
+    free(new_loca);
+    free(queue);
+    free(used);
+    free(done);
+    free(loca_bytes);
+    free(cmap_bytes);
+    yamd_md_buf_free(&new_glyf);
+    return ok;
+}
+
+static unsigned char *pdf_downsample_rgb(const unsigned char *src, int w, int h,
+                                         int *tw_out, int *th_out, double max_disp_w,
+                                         double max_disp_h) {
+    double s = 1.0, sx, sy;
+    int tw, th, x, y;
+    unsigned char *dst;
+    if (max_disp_w > 0.0 && max_disp_h > 0.0 && w > 0 && h > 0) {
+        sx = (max_disp_w * PDF_IMAGE_DPI / 72.0) / (double)w;
+        sy = (max_disp_h * PDF_IMAGE_DPI / 72.0) / (double)h;
+        s = sx < sy ? sx : sy;
+        if (s > 1.0) s = 1.0;
+    }
+    if (s >= 0.95) {
+        *tw_out = w;
+        *th_out = h;
+        return NULL;
+    }
+    tw = (int)((double)w * s + 0.5);
+    th = (int)((double)h * s + 0.5);
+    if (tw < 1) tw = 1;
+    if (th < 1) th = 1;
+    dst = (unsigned char *)malloc((size_t)tw * (size_t)th * 3u);
+    if (!dst) {
+        *tw_out = w;
+        *th_out = h;
+        return NULL;
+    }
+    for (y = 0; y < th; y++) {
+        double fy = (((double)y + 0.5) * (double)h / (double)th) - 0.5;
+        int y0 = (int)floor(fy);
+        double wy = fy - (double)y0;
+        int y1;
+        if (y0 < 0) y0 = 0;
+        if (y0 >= h) y0 = h - 1;
+        y1 = y0 + 1 < h ? y0 + 1 : h - 1;
+        for (x = 0; x < tw; x++) {
+            double fx = (((double)x + 0.5) * (double)w / (double)tw) - 0.5;
+            int x0 = (int)floor(fx);
+            double wx = fx - (double)x0;
+            int x1, c;
+            const unsigned char *p00, *p10, *p01, *p11;
+            unsigned char *o = dst + ((size_t)y * (size_t)tw + (size_t)x) * 3u;
+            if (x0 < 0) x0 = 0;
+            if (x0 >= w) x0 = w - 1;
+            x1 = x0 + 1 < w ? x0 + 1 : w - 1;
+            p00 = src + ((size_t)y0 * (size_t)w + (size_t)x0) * 3u;
+            p10 = src + ((size_t)y0 * (size_t)w + (size_t)x1) * 3u;
+            p01 = src + ((size_t)y1 * (size_t)w + (size_t)x0) * 3u;
+            p11 = src + ((size_t)y1 * (size_t)w + (size_t)x1) * 3u;
+            for (c = 0; c < 3; c++) {
+                double v0 = (double)p00[c] * (1.0 - wx) + (double)p10[c] * wx;
+                double v1 = (double)p01[c] * (1.0 - wx) + (double)p11[c] * wx;
+                int v = (int)(v0 * (1.0 - wy) + v1 * wy + 0.5);
+                o[c] = (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v));
+            }
+        }
+    }
+    *tw_out = tw;
+    *th_out = th;
+    return dst;
+}
+
 static int pdf_write_fonts(pdf_ctx *ctx) {
     int i;
     for (i = 0; i < ctx->font_count; i++) {
@@ -2263,9 +2716,39 @@ static int pdf_write_fonts(pdf_ctx *ctx) {
             if (!pdf_set_buf(&ctx->doc, f->obj_desc, &b)) return 0;
 
             {
-                char extra[64];
-                snprintf(extra, sizeof extra, " /Length1 %lu", (unsigned long)blen);
-                if (!pdf_write_stream(&ctx->doc, f->obj_file, bytes, blen, extra)) return 0;
+                char extra[80];
+                unsigned char *sub = NULL, *packed = NULL;
+                size_t sub_len = 0, packed_len = 0;
+                const void *payload = bytes;
+                size_t payload_len = blen;
+                const char *filter = NULL;
+
+                if (pdf_subset_font(f->face, f, &sub, &sub_len)) {
+                    payload = sub;
+                    payload_len = sub_len;
+                }
+                if (yamd_zlib_compress(payload, payload_len, PDF_CONTENT_COMPRESS_EFFORT,
+                                      &packed, &packed_len) == 0 &&
+                    packed_len < payload_len) {
+                    filter = " /Filter /FlateDecode";
+                    snprintf(extra, sizeof extra, " /Length1 %lu%s",
+                             (unsigned long)payload_len, filter);
+                    if (!pdf_write_stream(&ctx->doc, f->obj_file, packed, packed_len, extra)) {
+                        free(packed);
+                        free(sub);
+                        return 0;
+                    }
+                    free(packed);
+                    free(sub);
+                } else {
+                    free(packed);
+                    snprintf(extra, sizeof extra, " /Length1 %lu", (unsigned long)payload_len);
+                    if (!pdf_write_stream(&ctx->doc, f->obj_file, payload, payload_len, extra)) {
+                        free(sub);
+                        return 0;
+                    }
+                    free(sub);
+                }
             }
 
             yamd_md_buf_init(&b);
@@ -2327,19 +2810,81 @@ static int pdf_write_images(pdf_ctx *ctx) {
     int i;
     for (i = 0; i < ctx->image_count; i++) {
         pdf_image *img = &ctx->image_list[i];
-        int id;
-        char extra[160];
+        int id, w, h;
+        char extra[224];
+        unsigned char *scaled = NULL, *flated = NULL, *jpeg = NULL, *rgba = NULL;
+        const unsigned char *rgb;
+        const void *payload;
+        size_t raw_len, payload_len, flated_len = 0, jpeg_len = 0;
+        const char *filter = NULL;
+        int ok;
+
         if (!img->rgb) continue;
         id = pdf_reserve(&ctx->doc);
         if (!id) return 0;
         img->obj_id = id;
+
+        scaled = pdf_downsample_rgb(img->rgb, img->width, img->height, &w, &h,
+                                    img->disp_w, img->disp_h);
+        rgb = scaled ? scaled : img->rgb;
+        raw_len = (size_t)w * (size_t)h * 3u;
+        payload = rgb;
+        payload_len = raw_len;
+
+        if (raw_len >= 512u) {
+            int do_flate = raw_len < 262144u;
+            unsigned char *sample_z = NULL;
+            size_t sample_z_len = 0, sample_n = raw_len < 131072u ? raw_len : 131072u;
+            if (!do_flate &&
+                yamd_zlib_compress(rgb, sample_n, PDF_CONTENT_COMPRESS_EFFORT, &sample_z,
+                                   &sample_z_len) == 0) {
+                /* Lossless only pays off (and looks better than JPEG) when the
+                 * picture is flat-color/screenshot-like: sample compresses <60%. */
+                if (sample_z_len * 5u < sample_n * 3u) do_flate = 1;
+            }
+            free(sample_z);
+            if (do_flate &&
+                yamd_zlib_compress(rgb, raw_len, PDF_CONTENT_COMPRESS_EFFORT, &flated,
+                                   &flated_len) == 0 &&
+                flated_len < raw_len) {
+                payload = flated;
+                payload_len = flated_len;
+                filter = " /Filter /FlateDecode";
+            }
+        }
+
+        /* Photos and complex renders compress far smaller as JPEG; flat-color
+         * diagrams and screenshots keep lossless Flate when Flate is close. */
+        if (w >= 32 && h >= 32 && (size_t)w * (size_t)h <= 67108864u) {
+            size_t px, pn = (size_t)w * (size_t)h;
+            rgba = (unsigned char *)malloc(pn * 4u);
+            if (rgba) {
+                for (px = 0; px < pn; px++) {
+                    rgba[px * 4u] = rgb[px * 3u];
+                    rgba[px * 4u + 1u] = rgb[px * 3u + 1u];
+                    rgba[px * 4u + 2u] = rgb[px * 3u + 2u];
+                    rgba[px * 4u + 3u] = 255u;
+                }
+                if (yamd_jpeg_encode(rgba, (uint32_t)w, (uint32_t)h, PDF_IMAGE_JPEG_QUALITY,
+                                     &jpeg, &jpeg_len) == 0 &&
+                    jpeg_len > 0 && jpeg_len * 4u < payload_len * 3u) {
+                    payload = jpeg;
+                    payload_len = jpeg_len;
+                    filter = " /Filter /DCTDecode";
+                }
+            }
+        }
+
         snprintf(extra, sizeof extra,
                  " /Type /XObject /Subtype /Image /Width %d /Height %d "
-                 "/ColorSpace /DeviceRGB /BitsPerComponent 8",
-                 img->width, img->height);
-        if (!pdf_write_stream(&ctx->doc, id, img->rgb, (size_t)img->width * (size_t)img->height * 3,
-                              extra))
-            return 0;
+                 "/ColorSpace /DeviceRGB /BitsPerComponent 8%s",
+                 w, h, filter ? filter : "");
+        ok = pdf_write_stream(&ctx->doc, id, payload, payload_len, extra);
+        free(scaled);
+        free(flated);
+        free(jpeg);
+        free(rgba);
+        if (!ok) return 0;
     }
     return 1;
 }

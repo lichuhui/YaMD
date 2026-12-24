@@ -6,6 +6,7 @@
 #include "test.h"
 
 #include "core/font_chain.h"
+#include "service/image_jpeg.h"
 #include "core/font_file.h"
 #include "core/canvas.h"
 #include "core/md.h"
@@ -3221,7 +3222,30 @@ static void case_pdf_structure(void) {
             YAMD_CHECK(io_pdf_obj_has(&pdf, type0, "/DescendantFonts"));
         }
         if (cid) YAMD_CHECK(io_pdf_obj_has(&pdf, cid, "/CIDToGIDMap /Identity >>"));
-        if (file) YAMD_CHECK(io_pdf_obj_has(&pdf, file, "stream"));
+        if (file) {
+            size_t ol = 0, sp = 0, ln1 = 0;
+            const unsigned char *od = io_pdf_obj(&pdf, file, &ol);
+            const char *lp, *stp;
+            yamd_face *sface = NULL;
+            YAMD_CHECK(io_pdf_obj_has(&pdf, file, "stream"));
+            YAMD_CHECK(io_pdf_obj_has(&pdf, file, "/Filter /FlateDecode"));
+            stp = od ? strstr((const char *)od, "\nstream\n") : NULL;
+            if (stp) sp = (size_t)(stp - (const char *)od) + 8u;
+            lp = od ? strstr((const char *)od, "/Length1 ") : NULL;
+            if (lp) ln1 = (size_t)strtoul(lp + 9, NULL, 10);
+            YAMD_CHECK(sp > 0 && ln1 > 0 && sp + ln1 <= ol);
+            if (sp > 0 && ln1 > 0 && sp + ln1 <= ol) {
+                YAMD_CHECK(od[sp] == 0 && od[sp + 1] == 1 && od[sp + 2] == 0 && od[sp + 3] == 0);
+                YAMD_CHECK_INT(yamd_face_load_memory(od + sp, ln1, &sface, NULL), 0);
+            }
+            if (sface) {
+                YAMD_CHECK_INT(yamd_face_glyph_count(sface), yamd_face_glyph_count(face));
+                YAMD_CHECK_INT((int)yamd_face_glyph(sface, 'A'), (int)yamd_face_glyph(face, 'A'));
+                YAMD_CHECK(yamd_face_glyph(sface, 'A') > 0);
+                YAMD_CHECK_INT(yamd_face_has_outlines(sface), 1);
+                yamd_face_free(sface);
+            }
+        }
         if (tu) YAMD_CHECK(io_pdf_obj_has(&pdf, tu, "beginbfchar"));
         YAMD_CHECK(io_pdf_has(&pdf, "trailer\n<< /Size "));
         YAMD_CHECK(io_pdf_has(&pdf, "/Root 1 0 R /Info 3 0 R"));
@@ -3989,6 +4013,70 @@ static void case_pdf_extras(void) {
         io_pdf_free(&pdf);
     }
     free(out);
+
+    /* Oversized photos are downsampled to their drawn size at ~200 DPI and
+     * embedded as DCTDecode JPEG streams that decode at the declared size. */
+    {
+        unsigned char *rgba = (unsigned char *)malloc(2400u * 1600u * 4u);
+        unsigned char *jpg = NULL;
+        size_t jlen = 0;
+        uint32_t seed = 7u;
+        char photo_path[1100], md_src[256];
+        if (rgba) {
+            size_t k;
+            for (k = 0; k < 2400u * 1600u; k++) {
+                seed = seed * 1664525u + 1013904223u;
+                rgba[k * 4u] = (unsigned char)(seed >> 24);
+                rgba[k * 4u + 1] = (unsigned char)(seed >> 16);
+                rgba[k * 4u + 2] = (unsigned char)(seed >> 8);
+                rgba[k * 4u + 3u] = 255u;
+            }
+            YAMD_CHECK_INT(yamd_jpeg_encode(rgba, 2400, 1600, 90, &jpg, &jlen), 0);
+            free(rgba);
+        }
+        snprintf(photo_path, sizeof photo_path, "%s/photo.jpg", dir);
+        if (jpg) YAMD_CHECK_INT(io_write_bytes(photo_path, jpg, jlen), 1);
+        free(jpg);
+        snprintf(md_src, sizeof md_src, "# Photo\n\n![p](photo.jpg)\n");
+        opts.base_dir = dir;
+        out = NULL;
+        out_len = 0;
+        YAMD_CHECK_INT(yamd_export_pdf(md_src, strlen(md_src), &opts, chain, cache, NULL, NULL,
+                                       &out, &out_len, err, sizeof err), 1);
+        YAMD_CHECK(io_pdf_load(&pdf, out, out_len));
+        if (pdf.data) {
+            int big_obj = io_pdf_find_obj(&pdf, "/Subtype /Image");
+            int w = 0, h = 0;
+            YAMD_CHECK(big_obj > 0);
+            if (big_obj) {
+                size_t ol = 0;
+                const unsigned char *od = io_pdf_obj(&pdf, big_obj, &ol);
+                const char *wd = od ? strstr((const char *)od, "/Width ") : NULL;
+                const char *hd = od ? strstr((const char *)od, "/Height ") : NULL;
+                YAMD_CHECK(io_pdf_obj_has(&pdf, big_obj, "/Filter /DCTDecode"));
+                YAMD_CHECK_FALSE(io_pdf_obj_has(&pdf, big_obj, "/Filter /FlateDecode"));
+                if (wd) w = atoi(wd + 7);
+                if (hd) h = atoi(hd + 8);
+                YAMD_CHECK(w > 0 && w < 2400 && h > 0 && h < 1600);
+                if (od && w > 0 && h > 0) {
+                    const char *stp = strstr((const char *)od, "\nstream\n");
+                    const char *lp = strstr((const char *)od, "/Length ");
+                    if (stp && lp) {
+                        size_t ln = (size_t)strtoul(lp + 8, NULL, 10);
+                        size_t start = (size_t)(stp - (const char *)od) + 8u;
+                        double jw = 0, jh = 0;
+                        YAMD_CHECK(ln > 0 && start + ln <= ol);
+                        if (ln > 0 && start + ln <= ol) {
+                            YAMD_CHECK_INT(yamd_jpeg_probe(od + start, ln, &jw, &jh), 1);
+                            YAMD_CHECK((int)jw == w && (int)jh == h);
+                        }
+                    }
+                }
+            }
+            io_pdf_free(&pdf);
+        }
+        free(out);
+    }
     yamd_image_cache_free(cache);
     yamd_test_temp_cleanup(dir);
     yamd_font_chain_free(chain);

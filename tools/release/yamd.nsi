@@ -10,7 +10,7 @@ Unicode true
 !include "FileFunc.nsh"
 
 !define APP_NAME "YaMD"
-!define APP_VERSION "0.3.3"
+!define APP_VERSION "0.3.4"
 !define APP_PUBLISHER "lichuhui"
 !define APP_EXE "yamd.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\YaMD"
