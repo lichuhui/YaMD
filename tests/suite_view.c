@@ -1026,6 +1026,45 @@ static void case_front_matter_caret_escape(void) {
     yamd_ui_destroy(ui);
 }
 
+static void case_view_stale_ui_texture_lifetime(void) {
+    const char *src = "# Title\n\nbody text for stale ui texture lifetime\n";
+    size_t len = strlen(src);
+    yamd_ui *ui1 = yamd_ui_create(800, 600, 1.0f);
+    yamd_ui *ui2 = NULL;
+    yamd_doc_view view;
+
+    YAMD_CHECK(ui1 != NULL);
+    if (!ui1) return;
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, len), 0);
+    paint_view(&view, ui1, 800.0f, 600.0f);
+    /* A window closes (its ui is destroyed) while the view still holds the
+     * texture created on it. Painting next onto a different-sized ui must not
+     * touch the freed ui through view->image_ui. */
+    yamd_ui_destroy(ui1);
+    ui2 = yamd_ui_create(900, 650, 1.0f);
+    YAMD_CHECK(ui2 != NULL);
+    if (ui2) {
+        paint_view(&view, ui2, 900.0f, 650.0f);
+        YAMD_CHECK(view.image_ui == ui2);
+        yamd_ui_destroy(ui2);
+    }
+    /* Freeing the view after that ui is gone must not dereference stale
+     * image_ui either. */
+    yamd_doc_view_free(&view);
+
+    /* Direct free without an intervening repaint on another ui. */
+    ui1 = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui1 != NULL);
+    if (ui1) {
+        yamd_doc_view_init(&view);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, len), 0);
+        paint_view(&view, ui1, 800.0f, 600.0f);
+        yamd_ui_destroy(ui1);
+        yamd_doc_view_free(&view);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
@@ -1042,7 +1081,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-VIEW-008", "文末脚注定义与滚动可达：文末脚注定义渲染可见，caret 在 doc->len 时 reveal 滚入视口，滚走后重复 reveal 仍回到底部", 4,
       case_footnote_end_reach },
     { "TC-VIEW-009", "front matter 隐藏块中光标不消失且可跨块移动：caret=0 映射到可见标题行，Down 与 PageDown 可离开 front matter 下移", 4,
-      case_front_matter_caret_escape }
+      case_front_matter_caret_escape },
+    { "TC-VIEW-010", "阅读视图纹理生命周期：旧 ui 先销毁后换尺寸重绘或直接释放视图都不再访问已释放 ui", 3,
+      case_view_stale_ui_texture_lifetime }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,

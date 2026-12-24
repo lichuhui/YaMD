@@ -8,6 +8,7 @@
 
 #include "core/cmd.h"
 #include "core/doc.h"
+#include "core/grapheme.h"
 #include "core/md.h"
 #include "core/table.h"
 #include "core/utf8.h"
@@ -2717,9 +2718,46 @@ static void case_table_cell_space_caret(void) {
     yamd_ui_destroy(ui);
 }
 
+static void case_table_pipe_enter_nonzero_offset(void) {
+    /* Enter on a pipe header that is NOT at byte 0, preceded by multi-byte emoji:
+     * the caret after conversion must land inside the first body cell, on a
+     * grapheme boundary, not at a buffer-relative offset. */
+    const char *src = "# 前文👍🏽\n\nlead paragraph\n\n| ] | a | b | ， |";
+    size_t len = strlen(src);
+    size_t pipe_ls = (size_t)(strstr(src, "| ]") - src);
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, len), 1);
+    app.doc.caret = app.doc.anchor = len;
+    table_frame(&app, ui);
+    table_tap(ui, YAMD_UI_KEY_ENTER, 0);
+    table_frame(&app, ui);
+    {
+        const char *txt = yamd_doc_text(&app.doc);
+        const char *body = strstr(txt, "\n|  |");
+        YAMD_CHECK(body != NULL);
+        if (body) {
+            size_t expect_caret = (size_t)(body - txt) + 1 + 2;
+            YAMD_CHECK(app.doc.caret > pipe_ls);
+            YAMD_CHECK_INT((int)app.doc.caret, (int)expect_caret);
+            YAMD_CHECK_INT((int)app.doc.anchor, (int)expect_caret);
+            YAMD_CHECK(yamd_grapheme_is_boundary(txt, app.doc.len, app.doc.caret));
+            YAMD_CHECK_INT(yamd_doc_insert(&app.doc, "x", 1), 1);
+            YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "| x |") != NULL);
+        }
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
+    { "TC-TBL-001-PIPEPOS", "管道行回车转表格：表头不在文件开头且前文含多字节 emoji 时光标落在首个正文格", 5,
+      case_table_pipe_enter_nonzero_offset },
     { "TC-TBL-002", "单元格导航：Tab 依次经过全部单元格并在末尾新增一行，Shift+Tab 反向", 5,
       case_table_navigation },
     { "TC-TBL-003", "单元格编辑：输入只改该单元格源码，其余单元格与分隔行不变", 5,

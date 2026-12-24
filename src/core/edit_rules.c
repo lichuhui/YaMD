@@ -759,7 +759,8 @@ static int enter_pipe_table(yamd_doc *doc, yamd_md_node *para, const char *src) 
     }
     memcpy(buf + n, brk, bl);
     n += bl;
-    caret = body_start + 2; /* after "| " in the first cell of the body row */
+    /* replace_with takes a document offset; body_start is relative to buf. */
+    caret = ls + body_start + 2; /* after "| " in the first cell of the body row */
     end = para->end;
     if (end < pe) end = pe;
     if (end > doc->len) end = doc->len;

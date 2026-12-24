@@ -70,6 +70,14 @@ static void unregister_context(yamd_ui *ui) {
         if (g_contexts[i] == ui) g_contexts[i] = NULL;
 }
 
+int yamd_ui_is_registered(yamd_ui *ui) {
+    int i;
+    if (!ui) return 0;
+    for (i = 0; i < YAMD_UI_MAX_CONTEXTS; i++)
+        if (g_contexts[i] == ui) return 1;
+    return 0;
+}
+
 yamd_ui *yamd_ui_from_ctx(cui_ctx *ctx) {
     int i;
     for (i = 0; i < YAMD_UI_MAX_CONTEXTS; i++)

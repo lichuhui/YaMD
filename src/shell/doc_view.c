@@ -689,7 +689,8 @@ void yamd_doc_view_init(yamd_doc_view *view) {
 void yamd_doc_view_free(yamd_doc_view *view) {
     if (!view) return;
     doc_view_syntax_free(view);
-    if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui)
+    if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui &&
+        yamd_ui_is_registered(view->image_ui))
         yamd_ui_image_destroy(view->image_ui, view->image);
     yamd_glyph_cache_free(view->glyphs);
     yamd_canvas_free(&view->canvas);
@@ -3141,7 +3142,7 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
     ph = (int)floor((double)h * scale + 0.5);
     if (pw <= 0 || ph <= 0) return -1;
     if (view->canvas.width != pw || view->canvas.height != ph) {
-        if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui) {
+        if (view->image != YAMD_UI_IMAGE_NONE && view->image_ui == ui) {
             yamd_ui_image_destroy(view->image_ui, view->image);
             view->image = YAMD_UI_IMAGE_NONE;
         }

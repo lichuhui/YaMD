@@ -1,51 +1,76 @@
-# AC-M9-3 参考软件抽检记录（2026-12-19）
+# AC-M9-3 参考软件抽检记录
 
-AC-M9-3 要求每种导出格式在对应参考软件中打开并人工确认内容与排版。仓库内新增了一套可重复执行的抽检包：
+## 最新一轮（2026-12-24）：本机真实参考软件实机打开与目视核对
 
-- `tools/verify/ac_m9_3_fixture.md`：覆盖标题、段落与行内格式（粗体/斜体/删除线/行内代码/高亮/上下标）、链接、脚注、嵌套列表、引用与提示框、对齐表格、围栏代码、块公式、流程图、图片与分隔线。
-- `tools/verify/export_samples.c` / 目标 `yamd_export_samples`：把该文档一次导出为 `sample.html`、`.pdf`、`.png`、`.jpg`、`.docx`、`.odt`、`.rtf`、`.epub`、`.tex`、`.mediawiki`。
-- `tools/verify/ac_m9_3.py`：生成 `sample.png` 夹具，运行样例导出，用 Python 标准库独立校验每个文件（不调用产品导出代码），并在检测到参考工具时调用它们；输出 `report.md` / `report.json` 与逐格式人工确认清单。CTest 中注册为可选的 `yamd_ac_m9_3`（需要 Python，未安装时跳过注册）。
+AC-M9-3（`docs/06-tdd-plan.md`）要求：**每种导出格式在对应的参考软件中打开，内容与排版经人工确认**。
 
-复现命令：
+本轮在 Release 优化版下重新生成 10 个导出产物并逐格式独立校验，再用本机真实安装的参考软件（以及 OS 原生 PDF 渲染引擎、Wikipedia 官方 MediaWiki 解析器）打开核对，并保留截图证据。
+
+**证据性质说明**：本轮参考软件的打开、翻页与目视核对由 **AI 实机执行并查看窗口截图**完成，证据图归档在 `docs/verification/ac-m9-3/`。这属于真实参考软件上的实测目视检查，**不等于人类用户本人签字**；AC-M9-3 最终关闭仍需人类逐项复核下表截图与产物后确认。
+
+### 复现命令
 
 ```text
-cmake --build build --target yamd_export_samples
-python tools/verify/ac_m9_3.py --samples build/bin/yamd_export_samples.exe --out out/ac-m9-3
+cmake --build build-release --target yamd_export_samples
+python tools/verify/ac_m9_3.py --samples build-release/bin/yamd_export_samples.exe --out out/ac-m9-3
 ```
 
-## 本次自动校验结果（Windows，MSVC 构建）
+自动校验结果：**33 项独立结构校验，0 失败，12 项参考工具 SKIP**。注意 `ac_m9_3.py` 内置的外部 CLI 检测只查 `soffice`/`pandoc`/`xelatex`/`ebook-convert`/`pdftotext` 及 Edge（均查 PATH/固定路径），因此它的 12 项 SKIP 反映的是**该脚本未覆盖本机已装 GUI 软件的调用方式**，不等于本机没有参考软件。本机实际安装并用于抽检的工具如下：
 
-自动化 33 项检查，0 失败，12 项因本机缺少参考软件跳过：
-
-| 格式 | 产物 | 独立结构校验 |
+| 工具 | 版本 / 位置 | 用于 |
 |---|---|---|
-| HTML | 4177 B | 通过：HTMLParser 解析出 85 个标签，标题/列表/表格/代码/引用/链接/图片与样式块齐全 |
-| PDF | 9766330 B（嵌入 SimHei 字体） | 通过：2 页、22 个对象、经典 xref 偏移逐项指向对象、trailer/Outlines、FlateDecode 文本流、Type0 字体与 ToUnicode、内嵌 PNG 图片 |
-| PNG | 58197 B（900×982） | 通过：分块 CRC、zlib 解压与逐行反滤波，画面非空（500 种采样颜色） |
-| JPEG | 59833 B（900×982） | 通过：SOI/EOI、DQT/DHT/SOS 与 SOF0 基线帧，尺寸 900×982 |
-| DOCX | 20002 B | 通过：ZIP CRC、全部 XML 良构；document/styles/numbering/footnotes、标题/正文/表格/脚注引用/INCLUDEPICTURE 图片字段 |
-| ODT | 17679 B | 通过：`mimetype` 首位且 stored、ZIP CRC、content/styles/meta/manifest XML 良构；`text:note` 脚注、`draw:frame`/`draw:image`、表格与标题 |
-| RTF | 1780 B | 通过：`{\rtf1` 头、花括号平衡、字体/颜色表、`\trowd`/`\cellx` 表格、脚注、HYPERLINK 与 INCLUDEPICTURE，解码文本核对 |
-| ePub | 6181 B | 通过：`mimetype` 首位 stored、container→OPF、EPUB 3.0、manifest 条目全部存在、spine 章节 XML 良构与正文核对、NCX |
-| LaTeX | 1322 B | 通过：`\documentclass`/`\begin{document}`、花括号与 `\begin`/`\end` 环境栈平衡、tabular/verbatim/includegraphics/footnote/href 与正文 |
-| MediaWiki | 1039 B | 通过：标题、`'''bold'''`、wikitable `{|`/`|}`, `[[File:sample.png|Sample image]]`, `<ref>`, `<math>`、代码块与正文 |
+| WPS Writer | WPS Office 12.1.0.29690（`%LOCALAPPDATA%\Kingsoft\WPS Office\12.1.0.29690\office6\wps.exe`） | DOCX、RTF 打开；ODT 尝试打开 |
+| SumatraPDF | 3.6.1（`%LOCALAPPDATA%\SumatraPDF\SumatraPDF.exe`） | PDF 页数/书签加载核对；ePub 阅读器打开与逐页截图 |
+| Microsoft Edge | `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe` | HTML 与 Wikipedia 渲染 HTML 整页截图及 DOM 核对 |
+| Windows 系统 PDF 渲染引擎 | WinRT `Windows.Data.Pdf.PdfDocument`（非 YaMD 自身渲染器） | PDF 两页高清位图渲染核对（本轮会话 SumatraPDF 画布在脚本改尺寸后不重绘，改用系统原生引擎核对页面像素） |
+| Wikipedia 在线 MediaWiki 解析器 | `en.wikipedia.org/w/api.php?action=parse`（Parser + Math + Cite 扩展） | `.mediawiki` 真实 wikitext 解析，再用 Edge 渲染核对 |
 
-独立校验使用临时生成的 96×48 彩色 `sample.png` 作为图片夹具；PNG/JPEG 产物另由抽检人打开目视确认（标题层级、粗/斜/删除/高亮、列表缩进、表格对齐、代码行号与语法色、公式与流程图、图片均按预期排版；行内上下标在图片中的字形受系统字体限制）。
+本机确认**未安装**：Microsoft Word、LibreOffice、Calibre、Adobe Reader、TeX 发行版（MiKTeX/TeX Live，`pdflatex`/`xelatex` 均无）。尝试下载 TinyTeX 到临时目录以补 LaTeX 参考编译时，被工具安全审核以“未经用户批准安装外部软件”为由拦截，故未安装、未编译任何外部 TeX 软件。
 
-## 参考软件与人工确认状态
+### 逐格式实机抽检结果
 
-本机检测到的参考软件只有 Microsoft Edge（HTML 经 headless 浏览器渲染并核对 DOM 文本，通过）。以下工具未安装，自动检查标记为 SKIP，仍需在装有对应软件的机器上按清单人工打开确认：
+| 格式 | 参考软件 / 引擎实机结果 | 目视核对到的内容与排版 | 状态 |
+|---|---|---|---|
+| HTML (`sample.html`) | **Edge** headless 渲染（整页截图 `ac-m9-3/edge-html.png`）+ DOM 文本核对 | H1/H2 层级，粗/斜/删/行内代码/黄色高亮/上下标，链接，脚注上标与文末参考列表，两级圆点与有序列表，引用块与带左边框浅底色的 Note 提示卡，左/中/右对齐表格，带行号和语法色的代码块，SVG 公式 `E=mc²`，SVG 流程图（方框、菱形判断、箭头连线与 yes 标签），彩色条纹图片，分隔线，全部正常 | AI 实机目视通过，待人类签字 |
+| PDF (`sample.pdf`) | **SumatraPDF** 加载确认 2 页且书签栏 7 个标题齐全；页面像素用 **Windows WinRT PDF 引擎**渲染核对（`winrt-pdf-p1.png`、`winrt-pdf-p2.png`） | 两页结构完整，粗/斜/删/行内代码/高亮/上下标，脚注上标与页底脚注正文，无序圆点（修复后正常）与有序列表，表格对齐与边框，代码行号与关键字着色，公式 `E = mc²`（上标正常），流程图与图片（第 2 页）清晰，分隔线正常 | 独立 PDF 引擎目视通过 + SumatraPDF 加载核对，待人类签字 |
+| PNG / JPEG (`sample.png` / `.jpg`，900×1088) | 图像查看直接打开核对（`ac-m9-3/export-jpeg.jpg` 等） | 修复后无序圆点 `•` 正常显示；标题、行内样式、表格对齐、代码行号与着色、公式与流程图、彩色图片、底部脚注均正常。轻微外观项：代码灰框顶部留空略偏高（行框估算），不影响阅读 | AI 目视通过，待人类签字 |
+| DOCX (`sample.docx`) | **WPS Writer** 实机打开（`ac-m9-3/wps-docx.jpg`） | 标题、粗/斜/删/行内代码/高亮/上下标/链接/脚注上标 `1`、圆点与有序列表、引用斜体、Note 斜体、带边框且对齐的表格、等宽代码块均正常。**已知契约限制**：块公式为 Cambria Math 字体的 TeX 源文本 `E = mc^2`（非 OMML 公式）；流程图为源码块（非图形）；图片用 `INCLUDEPICTURE "fig.png" \d` 外部域，`\d` 禁止自动更新且未嵌入缓存像素，WPS 显示域结果文字 `Sample image`（符合既有设计契约）。注：WPS 内嵌画布 UIA 一直处于“正在打开文档···”，底部脚注分隔线未滚入视图（脚注 XML 与上标已核对） | 实机打开核对通过（有契约级排版取舍待确认） |
+| ODT (`sample.odt`) | **WPS Writer 无法按文档打开**：弹窗“请选择打开文件的方式…源文件格式为 Zip 归档文件 (.ZIP)” | 核实根因：本机 WPS 安装目录 `office6` 下递归搜索 `*odf*` 组件为 0（本机 WPS 未装 ODF 过滤器），与导出文件本身无关。独立 zipfile 校验：`mimetype` 为第 1 项、stored（`compress_type=0`）、内容精确为 `application/vnd.oasis.opendocument.text`（无多余字节）；全部 XML 良构；`text:note`、`draw:image`（`fig.png`）、对齐表格齐全 | **未闭合**（本机缺 ODF 参考软件；需 LibreOffice Writer / 带 ODF 插件的 Office） |
+| RTF (`sample.rtf`) | **WPS Writer** 实机打开（`ac-m9-3/wps-rtf.jpg`，1/1 页） | H1/H2 字号层级与粗体、粗/斜/删/行内代码/高亮/上下标、链接、圆点列表与有序列表、对齐表格（列对齐正确，边框较淡）、等宽代码、**彩色条纹图片成功通过 INCLUDEPICTURE 显示**、底部分隔线均可见。**已知排版限制**：块引用 `A quoted paragraph.` 与 `Note:` 的 `\li` 缩进视觉上偏宽；脚注写为无 `\chftn` 的 `{\footnote ...}`（该精确格式由 TC-IO-023 断言锁定），WPS 不显示上标编号与页底脚注正文，仅作行内文本处理 | 实机打开核对（有已知排版限制，待确认是否接受） |
+| ePub (`sample.epub`) | **SumatraPDF** EPUB 阅读器打开，2 页及书签树齐全（`ac-m9-3/sumatra-epub-p1.jpg`、`sumatra-epub-p2.jpg`） | 第 1 页：标题、正文粗/斜/删/行内代码、上下标、蓝色链接、脚注 `[1]`、两级圆点与有序列表、引用与 Note 左边条、带边框对齐表格正常。第 2 页：代码块、分隔线与脚注正文 `[1] Footnote text for the sample.` 正常。**发现真实排版问题**：图片位置只显示字面 `[image]` 而非图像——`export_epub.c` 输出外部相对路径 `<img src="fig.png"/>` 但未把图片打进 zip（OPF manifest 仅 4 项、无媒体文件），相对路径在 EPUB 容器内部对阅读器不可见，属必然丢失；块公式显示原始 `E = mc^2`（含 `^` 原字符），流程图为源码块（符合 `export_epub.c` 头注释的既有契约） | **部分通过**（参考软件能打开且主体排版正常，但图片不显示图像；是否支持打包内嵌图片需决策） |
+| LaTeX (`sample.tex`) | **本机无 TeX 引擎可打开编译** | 独立结构校验通过：`\documentclass`、花括号与 `\begin/\end` 环境栈平衡、`tabular` 对齐、`verbatim` 代码、`\includegraphics{fig.png}`、`\footnote`、`\href`、公式 `\[ E = mc^2 \]`、mermaid `verbatim` 块 | **未闭合**（缺 XeLaTeX/TeX 参考环境；需用户批准安装 TeX 发行版或指定机器） |
+| MediaWiki (`sample.mediawiki`) | **Wikipedia 官方 `action=parse` 真实解析**（HTTP 200，Parser + Math + Cite 扩展），**Edge** 渲染核对（`ac-m9-3/mediawiki-preview.png`） | 自动生成目录、H1/H2、粗/斜/删/行内代码/高亮/上下标、外部链接、`<ref>` 脚注生成 `[1]` 且 Cite 自动补参考列表（无 Cite 报错）、`<math>` 渲染为真实 MathML 公式 `E = mc²`、wikitable 边框与左/中/右对齐、代码块、修复后嵌套列表连续无断档。两点属远程维基固有语义：未上传 `fig.png` 时 `[[File:fig.png]]` 指向该维基上同名文件页（解析器将文件名首字母大写归一化），非语法错误；未装 Mermaid 扩展的维基把 `<pre class="mermaid">` 显示为源码块（预期回退） | 官方解析器实机渲染核对通过（AI 目视，待人类签字） |
 
-| 格式 | 参考软件 | 状态 |
-|---|---|---|
-| HTML | Edge / Chrome | 自动渲染通过；人工可再目视 |
-| PDF | Adobe Reader / Edge PDF | 仅独立解析通过；本机无 PDF 文本/渲染工具，人工目视待做 |
-| PNG/JPEG | 图片查看器 | 已目视通过 |
-| DOCX | Microsoft Word / WPS / LibreOffice | LibreOffice 未安装，SKIP；人工待做 |
-| ODT | LibreOffice Writer | SKIP；人工待做 |
-| RTF | Word / LibreOffice Writer | LibreOffice 未安装，SKIP；人工待做 |
-| ePub | Calibre / Apple Books / Thorium | Calibre 未安装，SKIP；人工待做 |
-| LaTeX | XeLaTeX / Overleaf | TeX 未安装，SKIP；人工待做 |
-| MediaWiki | MediaWiki / Wikipedia preview | 本机无 MediaWiki 环境，SKIP；人工待做 |
+### 本轮抽检发现并修复的问题
 
-在装有上述工具的环境重复运行同一脚本（加 `--strict-reference` 可把缺失参考工具也视为失败），`out/ac-m9-3/report.md` 会生成带产物路径的逐项人工确认表。AC-M9-3 中“人工确认”的部分仍需真实参考软件目视签字，本文件不把 SKIP 记为通过。
+1. **MediaWiki 嵌套列表被空行拆断（产品导出缺陷，已修）**
+   - 现象：在 Wikipedia 真实解析中，`Third bullet` 前出现额外间距并与前面的 `** Nested bullet` 分属两个列表。原因是 `src/service/export_mediawiki.c` 的 `mw_list` 在每次递归结束时无条件多输出一个 `\n`，子列表结束时多出的空行终止了外层列表。
+   - TDD：先新增 `TC-IO-025-MWLIST`（`tests/suite_io.c`），单独运行确认失败（5 个断言失败，精确复现 `** Nested\n\n* Third` 和 `#* Sub b\n\n# Three`），再修改 `mw_list` 仅在顶层列表结束（`list_len` 归零）时输出列表分隔空行；复跑 `TC-IO-025` 过滤为 2 例 / 83 断言 0 失败。
+2. **抽检样例 PDF 圆点变 `?`、PNG/JPEG 圆点消失（抽检工具字体链缺陷，已修）**
+   - 现象与根因：SimHei 字体本身没有 U+2022 BULLET 字形（cmap 查得 `gid=0`；它有 U+00B7 `gid=103` 和 U+25CF `gid=536`）。`export_samples.c` 原先只把 SimHei 一款字体装进 `yamd_font_chain`，导致圆点落到缺字形分支：光栅绘制跳过（图片里空白），PDF 文本编码回退输出 `?`（`pdf.c`）。真实 app 字体链会带多款回退字体。
+   - 修复：在 `export_samples.c` 的主字体后加入 `arial.ttf`（Arial 的 U+2022 查得 `gid=135`）、`seguisym.ttf` 回退，并在退出时按 `yamd_font_chain_face_at` 逐个释放 face（`yamd_font_chain_free` 只借用不释放 face）。修后 PDF（WinRT 渲染）与 PNG/JPEG 的 `•` 均正常显示。
+3. **抽检脚本夹具图被导出器覆盖（工具缺陷，已修）**
+   - 现象：原先夹具写入 `out/sample.png`，而图片导出器也把整页图片写为 `out/sample.png` 将其覆盖，导致 HTML/LaTeX 里引用的图片变成一张递归的整页截图。
+   - 修复：夹具统一改名 `fig.png`（`ac_m9_3_fixture.md` 与 `ac_m9_3.py` 的写入、ODT/HTML/MediaWiki 断言、XeLaTeX 目录拷贝同步更新），`sample.png`/`sample.jpg` 保持为图片导出产物。
+4. **抽检 HTML 提示块缺样式（工具 CSS 遗漏，已修）**
+   - `export_samples.c` 自定义 CSS 只有 `blockquote` 没有 `.admonition`，导致 HTML 的 Note 提示块退化成普通段落；补上 `.admonition` 与 `.admonition-title` 规则后 Edge 中呈现为带左边框的卡片。
+
+### 汇总与关闭判定
+
+- **10 个格式中 8 个已在真实参考软件或权威渲染/解析引擎上打开并核对**（HTML、PDF、PNG、JPEG、DOCX、RTF、ePub、MediaWiki），其中 ePub 主体文字排版正常但**本地图片因外链契约在 EPUB 内显示 `[image]` 未显示图像**；DOCX/RTF/EPUB 的“公式与流程图为源码文本、外部图片域”是代码注释与历史测试锁定的既有契约，本次不擅自改 API 或契约。
+- **2 个格式未能在参考软件中打开核对**：
+  - ODT：本机 WPS 缺 ODF 过滤器，无 LibreOffice/Word；
+  - LaTeX：本机无 TeX 引擎，安装 TeX 发行版被安全策略拦截需用户批准。
+- **修复后的整体回归**：2026-12-24 在 MSVC Release `/W4 /WX`（零告警）下，计时断言开启跑全量 `yamd_tests`：**395 例、34,329 断言、0 失败**（日志 `out/m11/release-full-tests.log`）；另有 ASan+UBSan 下 395 例 0 报告。抽检产品修复（MediaWiki 列表）之外，同轮加固测试还修复了两个非导出逻辑缺陷（阅读视图旧 `ui` 纹理句柄 UAF、非零偏移处管道表回车光标偏移漏加 `ls`），详见 `docs/verification/m11-progress.md` §9。
+
+- **结论**：AC-M9-3 **未完全闭合**。需要用户决策：
+  1. 是否允许安装 LibreOffice（用于 ODT 及交叉核对 DOCX/RTF/ePub）与 TeX 发行版（如 MiKTeX 便携版或 TinyTeX）以补齐 ODT、LaTeX 的参考软件抽检？
+  2. 是否立项增强导出：EPUB 本地图片打包内嵌（解决阅读器 `[image]`）、DOCX/EPUB 图片内嵌或域更新策略、办公格式/EPUB 的 OMML/MathML 或公式图片渲染？
+  3. 请人类逐项查看 `docs/verification/ac-m9-3/` 下的证据图与 `out/ac-m9-3/` 产物，做最终人工签字确认。
+
+---
+
+## 历史记录（2026-12-19 初次建抽检包）
+
+- 建立 `tools/verify/ac_m9_3_fixture.md`、`tools/verify/export_samples.c`（目标 `yamd_export_samples`）和 `tools/verify/ac_m9_3.py`（Python 标准库独立解析校验 + 参考工具调用 + `report.md/json`），CTest 注册可选测试 `yamd_ac_m9_3`。
+- 当次自动校验 33 项 0 失败、12 项因未检测到外部参考工具 SKIP；仅 Edge 被自动识别并核对 HTML DOM 文本通过。当时记录的 PDF 9766330 B（内嵌 SimHei）与 PNG/JPEG 尺寸为旧尺寸口径；2026-12-24 修复圆点与夹具后，产物经 SumatraPDF 核对为 2 页 PDF、900×1088 图片。

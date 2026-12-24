@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
     }
 
     yamd_app_init(&app);
+    app.settings_path[0] = '\0'; /* no session/recovery writes in this bench */
     {
         double open_start = yamd_clock_system();
         if (!yamd_app_start(&app, path)) {

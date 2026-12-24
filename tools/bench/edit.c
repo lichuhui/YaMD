@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
     }
 
     yamd_app_init(&app);
+    app.settings_path[0] = '\0'; /* no session/recovery writes in this bench */
     if (!yamd_app_start(&app, path)) {
         fprintf(stderr, "yamd_edit_bench: %s\n", app.message);
         yamd_app_free(&app);

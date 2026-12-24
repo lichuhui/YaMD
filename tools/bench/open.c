@@ -59,6 +59,7 @@ static int run_once(const char *path, int width, int height, sample *out) {
     memset(out, 0, sizeof *out);
     t0 = yamd_clock_system();
     yamd_app_init(&app);
+    app.settings_path[0] = '\0'; /* no session/recovery writes in this bench */
     if (!yamd_app_start(&app, path)) {
         fprintf(stderr, "yamd_open_bench: %s\n", app.message);
         yamd_app_free(&app);

@@ -50,7 +50,7 @@ flowchart LR
 
 ## Image
 
-![Sample image](sample.png)
+![Sample image](fig.png)
 
 ---
 

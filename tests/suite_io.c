@@ -7780,6 +7780,54 @@ static void case_export_rtf(void) {
  * footnotes, lists, quotes/admonitions, preformatted code/mermaid/HTML,
  * tables, thematic breaks, TOC, strict mode and atomic file writing; the
  * Export dialog and worker write a .mediawiki file and remember the format. */
+/* AC-M9-3 reference spot check on Wikipedia's parser: a blank line between a
+ * nested list and its next sibling item terminates the outer list in
+ * MediaWiki (Wikipedia renders two separate lists with a vertical gap).
+ * Items end with a single newline, so only the top-level list adds one more
+ * newline after its last item to separate the list block from what follows. */
+static void case_export_mediawiki_list_continuity(void) {
+    static const char *const k_md =
+        "- First\n"
+        "- Second\n"
+        "  - Nested\n"
+        "- Third\n"
+        "\n"
+        "1. One\n"
+        "2. Two\n"
+        "   - Sub a\n"
+        "   - Sub b\n"
+        "3. Three\n"
+        "\n"
+        "End paragraph.\n";
+    static const char *const k_expected =
+        "* First\n"
+        "* Second\n"
+        "** Nested\n"
+        "* Third\n"
+        "\n"
+        "# One\n"
+        "# Two\n"
+        "#* Sub a\n"
+        "#* Sub b\n"
+        "# Three\n"
+        "\n"
+        "End paragraph.\n\n";
+    char err[256];
+    char *out = NULL;
+    size_t out_len = 0;
+    int ok = yamd_export_mediawiki(k_md, strlen(k_md), 0, &out, &out_len, err, sizeof err);
+    YAMD_CHECK_INT(ok, 1);
+    YAMD_CHECK(out != NULL);
+    if (ok && out) {
+        YAMD_CHECK_STR(out, k_expected);
+        YAMD_CHECK_INT(io_count_substr(out, "** Nested\n* Third"), 1);
+        YAMD_CHECK_INT(io_count_substr(out, "#* Sub b\n# Three"), 1);
+        YAMD_CHECK_FALSE(io_has(out, "** Nested\n\n* Third"));
+        YAMD_CHECK_FALSE(io_has(out, "#* Sub b\n\n# Three"));
+    }
+    free(out);
+}
+
 static void case_export_mediawiki(void) {
     static const char *const k_doc =
         "---\n"
@@ -11144,6 +11192,8 @@ static const yamd_test_case k_cases[] = {
       case_export_rtf },
     { "TC-IO-025", "MediaWiki 导出：维基标记与 HTML 转义、标题/行内格式/链接文件/公式/脚注/列表/引用提示/代码与图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
       case_export_mediawiki },
+    { "TC-IO-025-MWLIST", "MediaWiki 列表连续性：嵌套列表后不加空行拆断外层列表，顶层列表结束保留单个空行分隔", 1,
+      case_export_mediawiki_list_continuity },
     { "TC-IO-026", "DOCX 导出：OOXML 包结构、WordprocessingML 标题/行内格式/链接字段/图片字段/脚注/列表与编号/引用提示/代码公式图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,
       case_export_docx },
     { "TC-IO-027", "ODT 导出：ODF 包结构、mimetype 首位、manifest/styles/meta、标题/行内格式/链接图片框/脚注/列表与起始样式/引用提示/预格式化代码公式图表/表格/分隔线/TOC/严格模式与对话框、选择器、后台写盘、记忆", 3,

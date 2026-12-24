@@ -110,6 +110,10 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app);
 /* Wraps a context the window owns, for a frame callback that is handed one. */
 yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx);
 void yamd_ui_destroy(yamd_ui *ui);
+/* Non-zero iff `ui` is still a live adapter context registered by a
+ * yamd_ui_create* call. Compares pointers without dereferencing `ui`, so it is
+ * safe on a cached pointer whose owner window has already been destroyed. */
+int yamd_ui_is_registered(yamd_ui *ui);
 
 cui_ctx *yamd_ui_ctx(yamd_ui *ui);
 

@@ -334,10 +334,10 @@ def check_odt(data_path: Path):
             if token not in c:
                 raise ValueError(f"missing {token}")
         media = [n for n in names if n.startswith("Pictures/")]
-        if not media and "sample.png" not in c:
+        if not media and "fig.png" not in c:
             raise ValueError("image reference missing from content.xml")
         return {"parts": len(names), "media": len(media),
-                "image_ref": "sample.png" in c}
+                "image_ref": "fig.png" in c}
 
 
 def check_epub(data_path: Path):
@@ -465,7 +465,7 @@ def check_latex(text: str):
 
 def check_mediawiki(text: str):
     for token in ("= AC-M9-3 Sample Document =", "{|", "|}", "{| class=",
-                  "[[File:sample.png|Sample image]]", "<ref>", "'''bold'''", "<math"):
+                  "[[File:fig.png|Sample image]]", "<ref>", "'''bold'''", "<math"):
         if token not in text:
             raise ValueError(f"missing MediaWiki token {token}")
     for needle in ("First bullet", "alpha", "def greet", "Footnote text"):
@@ -516,7 +516,7 @@ def check_html(data: bytes):
             raise ValueError(f"text missing: {needle}")
     if "https://example.com" not in p.hrefs:
         raise ValueError("link missing")
-    if not any("sample.png" in src for src in p.imgs):
+    if not any("fig.png" in src for src in p.imgs):
         raise ValueError("image reference missing")
     # Layout/style hooks: CSS is embedded, table has header cells, content is escaped.
     if "<style" not in text or "max-width:760px" not in text:
@@ -605,8 +605,8 @@ def run_external(checks, out: Path, samples):
         texdir = out / "_latex"
         texdir.mkdir(exist_ok=True)
         shutil.copyfile(out / "sample.tex", texdir / "sample.tex")
-        if (out / "sample.png").exists():
-            shutil.copyfile(out / "sample.png", texdir / "sample.png")
+        if (out / "fig.png").exists():
+            shutil.copyfile(out / "fig.png", texdir / "fig.png")
         code, log = run([tools["xelatex"], "-interaction=nonstopmode", "-halt-on-error",
                          "sample.tex"], cwd=str(texdir), timeout=120)
         pdf = texdir / "sample.pdf"
@@ -643,13 +643,13 @@ def run_external(checks, out: Path, samples):
 
 MANUAL_TARGETS = [
     ("HTML", "Edge / Chrome", "sample.html"),
-    ("PDF", "Adobe Reader / Edge PDF", "sample.pdf"),
+    ("PDF", "Adobe Reader / Edge PDF / SumatraPDF", "sample.pdf"),
     ("PNG", "Photos / image viewer", "sample.png"),
     ("JPEG", "Photos / image viewer", "sample.jpg"),
-    ("DOCX", "Microsoft Word / WPS / LibreOffice", "sample.docx"),
-    ("ODT", "LibreOffice Writer", "sample.odt"),
-    ("RTF", "Word / LibreOffice Writer", "sample.rtf"),
-    ("ePub", "Calibre / Apple Books / Thorium", "sample.epub"),
+    ("DOCX", "Microsoft Word / WPS Writer / LibreOffice", "sample.docx"),
+    ("ODT", "LibreOffice Writer / ODF-enabled Writer", "sample.odt"),
+    ("RTF", "Word / WPS Writer / LibreOffice Writer", "sample.rtf"),
+    ("ePub", "Calibre / SumatraPDF / Apple Books / Thorium", "sample.epub"),
     ("LaTeX", "XeLaTeX (compile) / Overleaf", "sample.tex"),
     ("MediaWiki", "MediaWiki / Wikipedia preview", "sample.mediawiki"),
 ]
@@ -670,7 +670,10 @@ def main():
     out.mkdir(parents=True)
     fixture = Path(args.fixture)
     shutil.copyfile(fixture, out / "sample.md")
-    make_sample_png(out / "sample.png")
+    # Keep the embedded figure fixture separate from sample.png, which is the
+    # exported full-page PNG image; otherwise the PNG export overwrites the
+    # fixture and HTML/LaTeX end up displaying a recursive page screenshot.
+    make_sample_png(out / "fig.png")
 
     code, log = run([args.samples, str(out / "sample.md"), str(out)], timeout=120)
     exported = []

@@ -218,7 +218,8 @@ static void mw_list(mw_ctx *ctx, const yamd_md_node *node) {
         for (child = node->first_child; child; child = child->next) {
             if (child->type == YAMD_MD_ITEM) mw_item_html(ctx, child);
         }
-        mw_puts(ctx, "</ol>\n\n");
+        mw_puts(ctx, "</ol>\n");
+        if (ctx->list_len == 0) mw_puts(ctx, "\n");
         return;
     }
     if (ctx->list_len + 1 < sizeof ctx->list_prefix) {
@@ -243,7 +244,10 @@ static void mw_list(mw_ctx *ctx, const yamd_md_node *node) {
     }
     if (ctx->list_len > 0) ctx->list_len--;
     ctx->list_prefix[ctx->list_len] = '\0';
-    mw_puts(ctx, "\n");
+    /* Items already end with a newline. Add the list-block separator blank
+     * line only after the outermost list; a blank line after a nested list
+     * would terminate the enclosing list in MediaWiki's parser. */
+    if (ctx->list_len == 0) mw_puts(ctx, "\n");
 }
 
 static void mw_table(mw_ctx *ctx, const yamd_md_node *node) {

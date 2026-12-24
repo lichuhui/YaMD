@@ -55,6 +55,8 @@ static const char k_sample_css[] =
     "code{background:#f2f2f2;padding:.1em .3em;border-radius:3px}"
     "pre{background:#f6f8fa;padding:1em;overflow:auto}"
     "blockquote{border-left:4px solid #ccc;margin-left:0;padding-left:1em;color:#555}"
+    ".admonition{border-left:4px solid #6a8caf;background:#f4f8fc;margin:1em 0;padding:.4em 1em}"
+    ".admonition-title{margin:.2em 0;font-weight:600}"
     "img{max-width:100%}";
 
 static char *read_file(const char *path, size_t *len_out) {
@@ -88,30 +90,45 @@ static char *read_file(const char *path, size_t *len_out) {
     return data;
 }
 
-static yamd_font_chain *load_fonts(const char *explicit_font, const char **used,
-                                   yamd_face **face_keep) {
+/* Secondary faces cover glyphs missing from the primary CJK font (for
+ * example SimHei has no U+2022 bullet and falls back to gid 0 otherwise). */
+static const char *const k_fallback_font_candidates[] = {
+#if defined(_WIN32)
+    "C:/Windows/Fonts/arial.ttf",
+    "C:/Windows/Fonts/seguisym.ttf",
+#elif defined(__APPLE__)
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+#else
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+#endif
+    NULL
+};
+
+static yamd_font_chain *load_fonts(const char *explicit_font, const char **used) {
     int i;
+    yamd_font_chain *chain;
     *used = NULL;
-    *face_keep = NULL;
     if (explicit_font && strcmp(explicit_font, "-") == 0) return NULL;
+    chain = yamd_font_chain_new();
+    if (!chain) return NULL;
     for (i = 0; i < (explicit_font ? 1 : (int)(sizeof k_font_candidates / sizeof k_font_candidates[0])); i++) {
         const char *path = explicit_font ? explicit_font : k_font_candidates[i];
-        yamd_face_status status = YAMD_FACE_OK;
-        yamd_face *face = NULL;
-        yamd_font_chain *chain;
         if (!path) continue;
-        if (yamd_face_load_file(path, &face, &status) != 0 || !face) continue;
-        chain = yamd_font_chain_new();
-        if (!chain || yamd_font_chain_add(chain, face) != 0) {
-            yamd_font_chain_free(chain);
-            yamd_face_free(face);
-            continue;
+        if (yamd_font_chain_add_file(chain, path) == 0) {
+            *used = path;
+            break;
         }
-        *face_keep = face;
-        *used = path;
-        return chain;
     }
-    return NULL;
+    if (!*used) {
+        yamd_font_chain_free(chain);
+        return NULL;
+    }
+    for (i = 0; k_fallback_font_candidates[i]; i++) {
+        (void)yamd_font_chain_add_file(chain, k_fallback_font_candidates[i]);
+    }
+    return chain;
 }
 
 static int write_out(const char *out_dir, const char *name, const void *data, size_t len,
@@ -127,7 +144,6 @@ int main(int argc, char **argv) {
     char *text;
     size_t len = 0;
     yamd_font_chain *fonts;
-    yamd_face *font_face = NULL;
     yamd_image_cache *images;
     int failures = 0;
     const char *slash, *bslash, *sep;
@@ -155,7 +171,7 @@ int main(int argc, char **argv) {
         memcpy(base_dir, in_path, n);
         base_dir[n] = '\0';
     }
-    fonts = load_fonts(font_arg, &used_font, &font_face);
+    fonts = load_fonts(font_arg, &used_font);
     images = yamd_image_cache_new();
     if (images) yamd_image_cache_set_base_dir(images, base_dir);
 
@@ -302,8 +318,13 @@ int main(int argc, char **argv) {
 #undef SAMPLE_CHECK
 
     yamd_image_cache_free(images);
+    if (fonts) {
+        int i;
+        for (i = 0; i < yamd_font_chain_count(fonts); i++) {
+            yamd_face_free((yamd_face *)yamd_font_chain_face_at(fonts, i));
+        }
+    }
     yamd_font_chain_free(fonts);
-    yamd_face_free(font_face);
     free(text);
     return failures ? 1 : 0;
 }
