@@ -2102,6 +2102,7 @@ static char *lay_toc_heading_text(yamd_md_document *md, const yamd_md_node *h, s
                 buf = nb;
                 cap = nc;
             }
+            if (!buf) break;
             if (!got) {
                 *sa = a->start;
                 got = 1;

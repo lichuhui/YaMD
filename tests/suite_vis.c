@@ -277,6 +277,7 @@ static void case_math_matrix(void) {
 }
 
 static void case_flow_layout(void) {
+    /* FR-DIA-003 */
     const char *source = "graph TD\nA[Start] --> B[Work]\nB --> C[Done]\n";
     yamd_diag *diag = yamd_diag_parse(source, strlen(source), 0);
     yamd_box *box;
@@ -314,6 +315,7 @@ static void case_flow_layout(void) {
 }
 
 static void case_sequence_layout(void) {
+    /* FR-DIA-002, FR-DIA-003 */
     const char *source =
         "sequenceDiagram\nparticipant A as Alice\nparticipant B as Bob\n"
         "participant C as Carol\nA->>B: hello\nB->>C: world\n";
@@ -333,6 +335,7 @@ static void case_sequence_layout(void) {
 }
 
 static void case_mermaid_compat(void) {
+    /* FR-DIA-003, FR-MD-023 */
     const char *graph = "graph LR\nA-->B\nB-->C\n";
     const char *flowchart = "flowchart LR\nA-->B\nB-->C\n";
     yamd_diag *a = yamd_diag_parse(graph, strlen(graph), 0);
@@ -624,6 +627,7 @@ static void case_math_numbering(void) {
  * and gives the label no width, the renderer hands out the numbers and resolves
  * the references. Splitting them would leave the interesting half untested. */
 static void case_math_label_refs(void) {
+    /* FR-MATH-004 */
     case_math_label();
     case_math_numbering();
 }
@@ -949,6 +953,7 @@ static void case_math_reference_300(void) {
  * snapshots, and checking that Mermaid decorative directives do not change
  * layout. */
 static void case_diag_reference_60(void) {
+    /* FR-DIA-003 */
     int i;
     YAMD_CHECK_INT(YAMD_DIAG_REF_COUNT, 60);
     for (i = 0; i < YAMD_DIAG_REF_COUNT; i++) {
@@ -1479,7 +1484,37 @@ static void case_math_radical_and_delim_variants(void) {
     }
 }
 
+/* SA OOM regression (math.c parse_matrix): when math_strndup fails for a
+ * non-"matrix" environment (e.g. pmatrix), parse_matrix previously set
+ * matrix = NULL and then unconditionally wrote matrix->rows/cols. Sweep an
+ * allocation-failure point across every allocation of matrix environments so
+ * each OOM branch returns NULL cleanly without NULL dereference or bad free. */
+static void case_math_matrix_oom_sweep(void) {
+    static const char *const k_tex[] = {
+        "\\begin{pmatrix}a\\end{pmatrix}",
+        "\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}",
+        "\\begin{cases}x&1\\\\y&2\\end{cases}"
+    };
+    size_t i;
+    int n;
+    for (i = 0; i < sizeof k_tex / sizeof k_tex[0]; i++) {
+        yamd_math_node *ctrl = yamd_math_parse(k_tex[i], strlen(k_tex[i]), NULL);
+        YAMD_CHECK(ctrl != NULL);
+        yamd_math_free(ctrl);
+        for (n = 0; n < 160; n++) {
+            yamd_math_node *node;
+            yamd_math_test_fail_alloc_after(n);
+            node = yamd_math_parse(k_tex[i], strlen(k_tex[i]), NULL);
+            yamd_math_test_fail_alloc_after(-1);
+            yamd_math_free(node);
+        }
+        YAMD_CHECK(1);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
+    { "TC-MATH-OOM-SWEEP", "公式环境分配失败注入：pmatrix/bmatrix/cases 逐分配点失败返回 NULL 不崩溃", 1,
+      case_math_matrix_oom_sweep },
     { "TC-MATH-001", "公式解析：x 的平方与 a/b 分式的结构", 1, case_math_parse },
     { "TC-MATH-002", "公式基础排版：字母、上标与下标的相对位置", 4, case_math_layout },
     { "TC-MATH-003", "分式：横线宽度等于分子分母中较宽者", 4, case_math_frac },

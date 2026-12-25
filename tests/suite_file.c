@@ -25,6 +25,7 @@
 #include "shell/doc_view.h"
 #include "shell/ui_cui.h"
 #include "support/clock.h"
+#include "support/log.h"
 #include "support/path.h"
 
 #include <errno.h>
@@ -40,10 +41,13 @@
 #include <io.h>
 #include <process.h>
 #include <windows.h>
+#include <aclapi.h>
 #include <sys/stat.h>
 #include <sys/utime.h>
 #else
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <utime.h>
 #endif
 
@@ -68,6 +72,7 @@ static void case_round_trip(void) {
 }
 
 static void case_bom_round_trip(void) {
+    /* FR-FILE-003 */
     yamd_doc doc;
     yamd_doc_init(&doc);
     char err[256];
@@ -184,6 +189,7 @@ static char *read_all_bytes(const char *path, size_t *out_len) {
 /* TC-TXT-014: a file in each supported non-UTF-8 encoding opens to the same
  * text and saves back to the same bytes. */
 static void case_encoding_roundtrip(void) {
+    /* FR-FILE-003 */
     static const struct {
         const char *file;
         yamd_encoding encoding;
@@ -578,6 +584,7 @@ static void case_winapi_failures(void) {
 /* TC-FILE-001: a file with mixed line endings is saved with the style that
  * occurs most often; CRLF is one break, not a CR followed by an LF. */
 static void case_eol_majority(void) {
+    /* FR-FILE-004 */
     char dir[512], path[600], err[256];
     size_t len = 0;
     char *bytes;
@@ -665,6 +672,7 @@ static void case_eol_majority(void) {
 /* TC-FILE-002: open, do not modify, save: the file is byte-identical for
  * three encodings times three newline styles (NFR-PERF-036, NFR-STAB-012). */
 static void case_lossless_matrix(void) {
+    /* FR-FILE-003, FR-FILE-004 */
     static const struct {
         yamd_encoding encoding;
         const char *text;
@@ -1005,6 +1013,7 @@ static void file_settle(yamd_app *app, yamd_ui *ui) {
  * digest check on the memory file system, the second runs the poll on a real
  * file and a clock the test advances by hand (fixture clock). */
 static void case_external_autoreload(void) {
+    /* FR-FILE-007 */
     char dir[512], path[600], err[256];
     yamd_doc doc;
     yamd_app app;
@@ -1137,6 +1146,7 @@ static void file_conflict_choose(yamd_app *app, yamd_ui *ui, int button_index) {
  * cancels; each of the three choices does what it says; a save never silently
  * overwrites the external version. */
 static void case_external_conflict(void) {
+    /* FR-FILE-007 */
     char dir[512], path[600];
     yamd_app app;
     yamd_ui *ui;
@@ -1267,6 +1277,7 @@ static int file_snapshot_text(const char *recovery_dir, const char *path, char *
  * the user's file untouched, and a fresh start recovers the snapshot, marks it
  * recovered, and clears it once the user saves. Drafts with no path recover too. */
 static void case_recovery_snapshot(void) {
+    /* FR-FILE-005, FR-FILE-006 */
     char dir[512], cfg[600], path[600], recdir[700], err[256];
     char snap_text[512];
     yamd_app app;
@@ -1445,6 +1456,7 @@ static void case_recovery_snapshot(void) {
  * snapshot on success, never overwrites an externally changed file, and an
  * interval of 0 disables it. The clock is advanced by hand. */
 static void case_autosave_interval(void) {
+    /* FR-FILE-005 */
     char dir[512], cfg[600], path[600], recdir[700], snap_text[512];
     yamd_app app;
     yamd_ui *ui;
@@ -1561,6 +1573,7 @@ static void case_autosave_interval(void) {
  * cancels, Don't Save closes without writing, Save writes and closes. Closing
  * the last tab leaves a fresh untitled one. */
 static void case_tabs(void) {
+    /* FR-FILE-001, FR-FILE-015 */
     char dir[512], dir2[512], a[600], b[600], c[600], n1[600], n2[600];
     yamd_app app;
     yamd_ui *ui;
@@ -1781,6 +1794,7 @@ static void file_drag_tab(yamd_app *app, yamd_ui *ui, const char *from_title,
  * their own scroll offsets. The direct API also moves the active slot and an
  * inactive slot across the active one. */
 static void case_tab_drag_reorder(void) {
+    /* FR-FILE-015 */
     char dir[512], a[600], b[600], c[600];
     yamd_app app;
     yamd_ui *ui;
@@ -1946,6 +1960,7 @@ static int path_exists_dir(const char *path) {
  * ignored; starting with a path opens that path and does not restore the old
  * session. */
 static void case_session_restore(void) {
+    /* FR-FILE-019 */
     char dir[512], cfg[600], sesspath[700];
     char p1[600], p2[600], p3[600], other[600];
     char err[256], scratch[700];
@@ -2488,6 +2503,7 @@ static void file_write_sections(const char *path) {
  * caret, clicks beside the sidebar still reach the canvas, and toggling the
  * sidebar off restores the canvas width. */
 static void case_sidebar_controls(void) {
+    /* FR-FILE-011, FR-FIND-003 */
     char dir[512], cfg[600], sesspath[700], path[600];
     yamd_app app;
     yamd_ui *ui;
@@ -2792,6 +2808,7 @@ static cui_rect sidebar_check_rect(yamd_ui *ui, const char *label) {
  * expands a folder, opens a file inside it, switches to the flat file list,
  * toggles Hidden, and filters by typing into the filter field. */
 static void case_workspace_tree(void) {
+    /* FR-FILE-002, FR-FILE-012, FR-FILE-013, FR-FILE-021 */
     char dir[512], sub[600], deep[600], empty[600], nm[600], p[700];
     yamd_workspace ws;
     yamd_app app;
@@ -3120,6 +3137,7 @@ static void file_write_outline_doc(const char *path) {
  * so the heading is at the top; editing the document adds a heading on the
  * next frame; the same jump works in source mode (scrolls the source line). */
 static void case_outline_panel(void) {
+    /* FR-FILE-023 */
     char dir[512], path[600];
     yamd_app app;
     yamd_ui *ui;
@@ -3233,6 +3251,7 @@ static void case_outline_panel(void) {
  * file counts, and clicking a result opens/switches to the file and places the
  * caret at the match. The service caps results and marks truncation. */
 static void case_search_panel(void) {
+    /* FR-FIND-003 */
     char dir[512], sdir[512], path[600], p[700], label[512];
     yamd_app app;
     yamd_ui *ui;
@@ -3386,6 +3405,7 @@ static void file_chmod_readonly(const char *path, int on) {
  * tab, Esc closes without opening anything, Down moves the selection, and a
  * click on a result opens that file too. */
 static void case_quick_open(void) {
+    /* FR-FILE-017 */
     char dir[512], sub[600], alpha[700], notes[700], readme[700], deep[700];
     yamd_app app;
     yamd_ui *ui;
@@ -3519,6 +3539,7 @@ static void case_quick_open(void) {
  * saved session; --reopen-file reads a named file from disk and ignores a
  * recovery snapshot for it. */
 static void case_command_line_start(void) {
+    /* FR-FILE-020 */
     char dir[512], cfg[600], rd[700], existing[700], missing[700], re[700], err[256];
     yamd_app app;
 
@@ -3618,6 +3639,7 @@ static void case_command_line_start(void) {
  * On a writable document Ctrl+Alt+R turns the mode on (editing is blocked) and
  * off again (typing works). */
 static void case_read_only_mode(void) {
+    /* FR-FILE-010, FR-WYS-019 */
     char dir[512], ro[700], rw[700];
     yamd_app app;
     yamd_ui *ui;
@@ -3750,6 +3772,7 @@ static void case_read_only_mode(void) {
  * that file, leaves the original untouched, updates path/title/saved state,
  * and later saves keep writing the new path. */
 static void case_open_save_as_dialogs(void) {
+    /* FR-FILE-001 */
     char dir[512], a[700], z[700], saved[700];
     yamd_app app;
     yamd_ui *ui;
@@ -4017,6 +4040,7 @@ static int file_fake_spawn(void *user, const char *path, char *err, size_t err_c
  * untouched. The child window (--new-window) starts fresh and leaves the first
  * window's session file alone. */
 static void case_new_window(void) {
+    /* FR-FILE-016 */
     char dir[512], a[700], cfg[700], sesspath[800];
     yamd_app app, win;
     yamd_ui *ui, *wui;
@@ -4151,6 +4175,7 @@ static int file_fake_reveal(void *user, const char *path, char *err, size_t err_
  * copy path / reveal / open in new window to the clipboard and launchers, and
  * the real panel buttons and Actions menu drive New file and Undo. */
 static void case_file_tree_operations(void) {
+    /* FR-FILE-012 */
     char dir[512], cfg[700], a[700], notes[700], renamed[700], copy[700];
     char sub[700], subcopy[700], nested[800], out[800], err[256];
     yamd_app app, win;
@@ -4585,6 +4610,7 @@ static void case_file_dialog_extras(void) {
  * tab beside the open documents instead of discarding the active one, so
  * unsaved edits in the first tab survive and can be switched back to. */
 static void case_new_tab_command(void) {
+    /* FR-FILE-001 */
     char dir[512], a[700];
     yamd_app app;
     yamd_ui *ui;
@@ -4926,6 +4952,7 @@ static void case_save_fault_lock_and_disconnect(void) {
  * document, changing one position and saving leaves every other byte (BOM,
  * encoding bytes, CRLF/LF bytes) exactly as it was. */
 static void case_one_edit_round_trip(void) {
+    /* FR-FILE-004 */
     char dir[512], path[700], err[256];
     yamd_doc doc;
     const char *utf8_src = "# \xE6\xA0\x87\xE9\xA2\x98\r\n\r\n\xE6\xAE\xB5\xE8\x90\xBD\xE4\xB8\x80\r\n\r\n\xE6\xAE\xB5\xE8\x90\xBD\xE4\xBA\x8C\r\n";
@@ -5490,6 +5517,7 @@ static void outline_drag_row(yamd_app *app, yamd_ui *ui, const char *from_label,
  * undoable edit and places the caret on the moved heading; dropping after
  * another places it after that section; readonly documents refuse the move. */
 static void case_outline_collapse_flat_drag(void) {
+    /* FR-FILE-023 */
     char dir[512], a[700], b[700], c[700], d[700], e[700];
     const char *orig = "# Alpha\n\nalpha body line\n\n## Beta\n\nbeta body line\n\n"
                        "### Gamma\n\ngamma body line\n\n## Delta\n\ndelta body line\n\n"
@@ -5912,6 +5940,7 @@ static void case_picker_modal_shortcuts(void) {
  * opens an existing relative Markdown file, and honours a #fragment across
  * files. */
 static void case_link_click(void) {
+    /* FR-MD-007, FR-MD-016 */
     char dir[512], cfg[600], main_md[700], other_md[700], new_md[700];
     char main_text[512], other_text[256];
     char out[2048];
@@ -6050,6 +6079,7 @@ static void case_link_click(void) {
  * folding, suggestions, learned words, Markdown exclusions, settings
  * persistence, and the reading view's underline/replace/learn path. */
 static void case_spell_check(void) {
+    /* FR-FIND-005 */
     static const char kAff[] =
         "SET UTF-8\n"
         "PFX A Y 1\n"
@@ -6256,6 +6286,248 @@ static void case_spell_check(void) {
 
 static void case_window_quit_and_save_p0(void);
 
+#if defined(_WIN32)
+static int sec_everyone_sid(unsigned char *buf, DWORD *size) {
+    *size = 64;
+    return CreateWellKnownSid(WinWorldSid, NULL, buf, size) ? 1 : 0;
+}
+
+static int sec_current_user_sid(unsigned char *buf, DWORD *size) {
+    HANDLE tok = NULL;
+    DWORD len = 0;
+    TOKEN_USER *tu;
+    BOOL ok = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+    GetTokenInformation(tok, TokenUser, NULL, 0, &len);
+    if (len >= 512) { CloseHandle(tok); return 0; }
+    ok = GetTokenInformation(tok, TokenUser, buf, 512, &len);
+    CloseHandle(tok);
+    if (!ok) return 0;
+    tu = (TOKEN_USER *)buf;
+    *size = GetLengthSid(tu->User.Sid);
+    if (*size > 512) return 0;
+    memmove(buf, tu->User.Sid, *size);
+    return 1;
+}
+
+static int sec_apply_test_dacl(const char *path, int allow_everyone) {
+    unsigned char user_buf[512], everyone_sid[64];
+    DWORD user_len = 0, everyone_len = 0, acl_size;
+    ACL *acl;
+    SIZE_T sid_off;
+    wchar_t wpath[1024];
+    DWORD rc;
+    PSID user_sid = NULL;
+
+    if (!sec_current_user_sid(user_buf, &user_len)) return 0;
+    if (!sec_everyone_sid(everyone_sid, &everyone_len)) return 0;
+    user_sid = (PSID)user_buf;
+    acl_size = (DWORD)sizeof(ACL) + (allow_everyone ? 2u : 1u) * (DWORD)sizeof(ACCESS_ALLOWED_ACE) +
+               user_len + everyone_len;
+    acl = (ACL *)malloc(acl_size);
+    if (!acl || !InitializeAcl(acl, acl_size, ACL_REVISION)) { free(acl); return 0; }
+    if (!AddAccessAllowedAceEx(acl, ACL_REVISION,
+                               allow_everyone ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE) : 0,
+                               FILE_ALL_ACCESS, user_sid)) { free(acl); return 0; }
+    (void)sid_off;
+    if (allow_everyone &&
+        !AddAccessAllowedAceEx(acl, ACL_REVISION, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                               GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, (PSID)everyone_sid)) {
+        free(acl);
+        return 0;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024);
+    rc = SetNamedSecurityInfoW(wpath, SE_FILE_OBJECT,
+                               DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                               NULL, NULL, acl, NULL);
+    free(acl);
+    return rc == ERROR_SUCCESS;
+}
+
+static int sec_dacl_allows_everyone(const char *path) {
+    unsigned char everyone_sid[64];
+    DWORD everyone_len = 0;
+    wchar_t wpath[1024];
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL dacl = NULL;
+    DWORD rc, i;
+    int allows = 1;
+
+    if (!sec_everyone_sid(everyone_sid, &everyone_len)) return 1;
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024);
+    rc = GetNamedSecurityInfoW(wpath, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                               NULL, NULL, &dacl, NULL, &sd);
+    if (rc != ERROR_SUCCESS || dacl == NULL) {
+        if (sd) LocalFree(sd);
+        return 1;
+    }
+    allows = 0;
+    for (i = 0; i < dacl->AceCount; i++) {
+        void *p = NULL;
+        ACE_HEADER *hdr;
+        if (GetAce(dacl, i, &p) && p) {
+            hdr = (ACE_HEADER *)p;
+            if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+                ACCESS_ALLOWED_ACE *aa = (ACCESS_ALLOWED_ACE *)p;
+                if (EqualSid((PSID)&aa->SidStart, (PSID)everyone_sid)) { allows = 1; break; }
+            }
+        }
+    }
+    LocalFree(sd);
+    return allows;
+}
+#endif
+
+/* TC-SEC-006 (NFR-SEC-006): saving a document preserves its permission bits
+ * (POSIX mode / Windows DACL), and conflict backup copies plus recovery
+ * snapshots stay readable only by the current user even in a shared folder. */
+static void case_sec_file_permissions(void) {
+    char dir[512], shared[600], orig[700], copy[700], rec[700], snap[800];
+    char err[256];
+    yamd_doc doc;
+    yamd_doc_init(&doc);
+    (void)yamd_fs_set(NULL);
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(shared, sizeof shared, "%s/shared", dir);
+    snprintf(orig, sizeof orig, "%s/secret.md", shared);
+    snprintf(copy, sizeof copy, "%s/secret (copy).md", shared);
+    snprintf(rec, sizeof rec, "%s/shared/recovery", dir);
+#if defined(_WIN32)
+    YAMD_CHECK_INT(yamd_path_mkdir(shared), 0);
+    YAMD_CHECK_INT(sec_apply_test_dacl(shared, 1), 1);
+#else
+    YAMD_CHECK_INT(mkdir(shared, 0777), 0);
+#endif
+    file_write_text(orig, "secret body\n");
+    YAMD_CHECK_INT(yamd_file_open(&doc, orig, err, sizeof err), 1);
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, "secret body edited\n", 19), 1);
+
+#if defined(_WIN32)
+    YAMD_CHECK_INT(sec_apply_test_dacl(orig, 0), 1);
+    YAMD_CHECK_INT(sec_dacl_allows_everyone(orig), 0);
+    YAMD_CHECK_INT(yamd_file_save(&doc, err, sizeof err), 1);
+    YAMD_CHECK_INT(sec_dacl_allows_everyone(orig), 0);
+#else
+    {
+        static const mode_t modes[] = { 0640, 0600, 0755 };
+        size_t mi;
+        mode_t old_umask = umask(022);
+        for (mi = 0; mi < sizeof modes / sizeof modes[0]; mi++) {
+            struct stat st;
+            YAMD_CHECK_INT(chmod(orig, modes[mi]), 0);
+            YAMD_CHECK_INT(yamd_doc_set_text(&doc, "mode preserve body\n", 19), 1);
+            YAMD_CHECK_INT(yamd_file_save(&doc, err, sizeof err), 1);
+            YAMD_CHECK_INT(stat(orig, &st), 0);
+            YAMD_CHECK_INT((int)(st.st_mode & 0777), (int)modes[mi]);
+        }
+        umask(old_umask);
+    }
+#endif
+
+    /* Conflict backup copy (save a copy): must be user-only. */
+    YAMD_CHECK_INT(yamd_file_save_copy(&doc, copy, err, sizeof err), 1);
+#if defined(_WIN32)
+    YAMD_CHECK_INT(sec_dacl_allows_everyone(copy), 0);
+#else
+    {
+        struct stat st;
+        mode_t old_umask = umask(022);
+        YAMD_CHECK_INT(yamd_file_save_copy(&doc, copy, err, sizeof err), 1);
+        umask(old_umask);
+        YAMD_CHECK_INT(stat(copy, &st), 0);
+        YAMD_CHECK_INT((int)(st.st_mode & 077), 0);
+    }
+#endif
+
+    /* Recovery snapshot: must be user-only. */
+    YAMD_CHECK_INT(yamd_recovery_write(rec, &doc, 123.0, err, sizeof err), 1);
+    YAMD_CHECK_INT(yamd_recovery_file_path(rec, orig, snap, sizeof snap), 1);
+#if defined(_WIN32)
+    YAMD_CHECK_INT(sec_dacl_allows_everyone(snap), 0);
+#else
+    {
+        struct stat st;
+        YAMD_CHECK_INT(stat(snap, &st), 0);
+        YAMD_CHECK_INT((int)(st.st_mode & 077), 0);
+    }
+#endif
+
+    yamd_fixture_doc_dispose(&doc);
+    yamd_test_temp_cleanup(dir);
+}
+
+/* TC-SEC-005 (NFR-SEC-005): run logs and crash notes written while opening,
+ * editing and opening links in a document never contain body text or link URL
+ * strings from the document. */
+static void case_sec_log_no_content(void) {
+    static const char kBodyCanary[] = "CANARY_BODY_7F3A9C4E";
+    static const char kUrlCanary[] = "CANARY_URL_2B8D5F1A";
+    static const char kUrl[] = "https://example.invalid/CANARY_URL_2B8D5F1A";
+    char dir[512], cfg[600], mdpath[700], logp[700], err[256], *buf = NULL;
+    long size = 0;
+    FILE *f = NULL;
+    yamd_app app;
+    yamd_ui *ui = NULL;
+
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    snprintf(mdpath, sizeof mdpath, "%s/note.md", dir);
+    snprintf(logp, sizeof logp, "%s/run.log", dir);
+    file_write_text(cfg, "{\n  \"auto_save_interval\": 0\n}\n");
+    {
+        char md[1024];
+        snprintf(md, sizeof md, "# Secret\n\n%s private sentence\n\n[go](%s)\n", kBodyCanary, kUrl);
+        file_write_text(mdpath, md);
+    }
+
+    YAMD_CHECK_INT(yamd_log_open(logp), 1);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    YAMD_CHECK_INT(yamd_app_start(&app, mdpath), 1);
+    ui = yamd_ui_create(900, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        file_frame(&app, ui);
+        file_frame(&app, ui);
+        app.shell.link_open_pending = 1;
+        snprintf(app.shell.link_open_target, sizeof app.shell.link_open_target, "%s", kUrl);
+        file_frame(&app, ui);
+        YAMD_CHECK_STR(yamd_ui_opened_url(ui), kUrl);
+        YAMD_CHECK_STR(app.message, "Opened link");
+    }
+    yamd_log_write(YAMD_LOG_INFO, "save: duration_ms=3 error=0");
+    yamd_log_crash_note("Save", "errno=5");
+    yamd_app_free(&app);
+    if (ui) yamd_ui_destroy(ui);
+    yamd_log_close();
+
+    f = yamd_path_fopen(logp, "rb");
+    YAMD_CHECK(f != NULL);
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        size = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (size > 0 && size < 16 * 1024 * 1024) {
+            buf = (char *)malloc((size_t)size + 1);
+            if (buf && fread(buf, 1, (size_t)size, f) == (size_t)size) {
+                buf[size] = '\0';
+                YAMD_CHECK(strstr(buf, "link:") != NULL);
+                YAMD_CHECK(strstr(buf, "crash: version=") != NULL);
+                YAMD_CHECK(strstr(buf, kBodyCanary) == NULL);
+                YAMD_CHECK(strstr(buf, kUrlCanary) == NULL);
+            } else {
+                YAMD_CHECK(0);
+            }
+        } else {
+            YAMD_CHECK(0);
+        }
+        free(buf);
+        fclose(f);
+    }
+    (void)err;
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-FILE-M0-001", "往返：打开、不修改、保存后逐字节一致", 1, case_round_trip },
     { "TC-FILE-M0-002", "BOM：读入时剥离，保存时回到原位", 1, case_bom_round_trip },
@@ -6308,6 +6580,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-FILE-034", "拼写检查：Hunspell 词缀/大小写/建议/学习、Markdown 跳过代码公式HTML链接、设置持久化、视图波浪线与替换撤销", 2, case_spell_check },
     { "TC-FILE-035", "P0 保存与关闭策略：无路径Ctrl+S走另存、写入失败回调留弹窗并报错、窗口关闭逐个询问脏标签且Cancel中止/Don't Save不残留", 3,
       case_window_quit_and_save_p0 },
+    { "TC-SEC-006", "安全-权限：保存不改文档权限位/DACL，备份与恢复快照仅当前用户可读（NFR-SEC-006）", 5, case_sec_file_permissions },
+    { "TC-SEC-005", "安全-日志：运行日志与崩溃备注不含文档正文或链接 URL 内容（NFR-SEC-005）", 3, case_sec_log_no_content },
     { "TC-TXT-014-EDGE", "编码边界：空输入、非法字节与不可映射字符都被拒绝", 1, case_encoding_errors },
     { "TC-TXT-014-OOM", "编码分配失败：部分缓冲区释放，输出保持为空", 1, case_encoding_oom },
 #if defined(_WIN32)

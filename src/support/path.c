@@ -9,12 +9,14 @@
 #    define _WIN32_WINNT 0x0600
 #  endif
 #  include <windows.h>
+#  include <aclapi.h>
 #  include <direct.h>
 #  include <fcntl.h>
 #  include <io.h>
 #  include <sys/stat.h>
 #else
 #  include <fcntl.h>
+#  include <sys/types.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -304,3 +306,93 @@ int yamd_path_stat(const char *path, yamd_path_stat_info *out) {
     return 0;
 }
 #endif
+
+int yamd_path_copy_permissions(const char *src, const char *dst) {
+    if (!src || !dst) return 0;
+#if defined(_WIN32)
+    {
+        wchar_t *ws = path_wide(src), *wd = path_wide(dst);
+        PSECURITY_DESCRIPTOR sd = NULL;
+        PACL dacl = NULL;
+        SECURITY_DESCRIPTOR_CONTROL control = 0;
+        DWORD rev = 0, rc, flags = DACL_SECURITY_INFORMATION;
+        int ok;
+
+        if (!ws || !wd) {
+            free(ws);
+            free(wd);
+            if (sd) LocalFree(sd);
+            return 0;
+        }
+        rc = GetNamedSecurityInfoW(ws, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                   NULL, NULL, &dacl, NULL, &sd);
+        if (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND) {
+            free(ws);
+            free(wd);
+            if (sd) LocalFree(sd);
+            return 1;
+        }
+        if (rc != ERROR_SUCCESS || !sd) {
+            free(ws);
+            free(wd);
+            if (sd) LocalFree(sd);
+            return 0;
+        }
+        GetSecurityDescriptorControl(sd, &control, &rev);
+        if (control & SE_DACL_PROTECTED) flags |= PROTECTED_DACL_SECURITY_INFORMATION;
+        rc = SetNamedSecurityInfoW(wd, SE_FILE_OBJECT, flags, NULL, NULL, dacl, NULL);
+        free(ws);
+        free(wd);
+        LocalFree(sd);
+        ok = (rc == ERROR_SUCCESS);
+        return ok;
+    }
+#else
+    {
+        struct stat st;
+        if (stat(src, &st) != 0) return errno == ENOENT;
+        return chmod(dst, st.st_mode & 07777) == 0;
+    }
+#endif
+}
+
+int yamd_path_restrict_user_only(const char *path) {
+    if (!path || !path[0]) return 0;
+#if defined(_WIN32)
+    {
+        HANDLE tok = NULL;
+        DWORD len = 0, acl_size, rc = ERROR_INVALID_PARAMETER;
+        char token_buf[512];
+        TOKEN_USER *tu;
+        ACL *acl;
+        wchar_t *w;
+        int ok = 0;
+
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            if (GetTokenInformation(tok, TokenUser, token_buf, (DWORD)sizeof token_buf, &len)) {
+                tu = (TOKEN_USER *)token_buf;
+                acl_size = (DWORD)sizeof(ACL) + (DWORD)sizeof(ACCESS_ALLOWED_ACE) - 1u +
+                           GetLengthSid(tu->User.Sid);
+                acl = (ACL *)malloc(acl_size);
+                if (acl && InitializeAcl(acl, acl_size, ACL_REVISION) &&
+                    AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, tu->User.Sid)) {
+                    w = path_wide(path);
+                    if (w) {
+                        rc = SetNamedSecurityInfoW(
+                            w, SE_FILE_OBJECT,
+                            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                            NULL, NULL, acl, NULL);
+                        free(w);
+                        ok = (rc == ERROR_SUCCESS);
+                    }
+                }
+                free(acl);
+            }
+            CloseHandle(tok);
+        }
+        return ok;
+    }
+#else
+    return chmod(path, 0600) == 0;
+#endif
+}

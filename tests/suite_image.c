@@ -196,6 +196,7 @@ static void case_image_probe(void) {
 /* ---- TC-IMG-002: filters, bit depths, colour types ---- */
 
 static void case_image_samples(void) {
+    /* FR-IMG-009 */
     /* Every filter, one per row, on RGB data that changes in every byte.
      *
      * Three channels on purpose: `Sub` and `Paeth` predict from the byte one
@@ -711,6 +712,7 @@ static int image_cache_fake_fetch(void *user, const char *url, unsigned char **d
  * from disk. Missing, corrupt and non-PNG responses are reported unavailable
  * without writing a cache file. */
 static void case_image_cache(void) {
+    /* FR-IMG-003 */
     char dir[1024], cache_dir[1100], pic_path[1100], bad_path[1100];
     unsigned char *png, *bad_png;
     size_t png_len = 0, bad_len = 0;
@@ -885,6 +887,7 @@ static void case_image_cache(void) {
  * through the fetch/cache path and then decodes; text that is not an image
  * still fails. */
 static void case_image_formats(void) {
+    /* FR-IMG-009 */
     static const unsigned char k_jpg[] = {
         0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
         0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x84,
@@ -1129,6 +1132,7 @@ static int rgb_near(const unsigned char *rgba, int r, int g, int b, int tol) {
  * fake fetcher goes through the same cache and lands on disk, and an SVG
  * without a declared size is unavailable rather than guessed. */
 static void case_image_webp_avif_svg(void) {
+    /* FR-IMG-009 */
     static const char k_svg[] =
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
         "<rect width=\"40\" height=\"20\" fill=\"#c81e28\"/>"

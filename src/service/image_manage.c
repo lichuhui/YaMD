@@ -142,7 +142,10 @@ static int im_normalize(const char *in, char *out, size_t cap) {
     if (!in || !out || cap == 0) return 0;
     len = strlen(in);
     if (len >= sizeof buf) return 0;
-    for (i = 0; i <= len; i++) buf[i] = im_is_sep(in[i]) ? '/' : in[i];
+    memcpy(buf, in, len + 1);
+    for (i = 0; i < len; i++) {
+        if (im_is_sep(buf[i])) buf[i] = '/';
+    }
     if (isalpha((unsigned char)buf[0]) && buf[1] == ':' && (buf[2] == '/' || buf[2] == '\0')) {
         drive = 1;
         abs = 1;
@@ -1048,7 +1051,10 @@ int yamd_image_set_doc_settings(yamd_doc *doc, const yamd_image_doc_settings *ov
         clean_folder[flen] = '\0';
     }
     src = yamd_doc_text(doc);
-    if (doc->len && !src) return -1;
+    if (!src) {
+        if (doc->len) return -1;
+        src = "";
+    }
     if (doc->eol == YAMD_EOL_CRLF) snprintf(brk, sizeof brk, "\r\n");
     else if (doc->eol == YAMD_EOL_CR) snprintf(brk, sizeof brk, "\r");
     else snprintf(brk, sizeof brk, "\n");

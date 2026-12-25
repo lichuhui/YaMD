@@ -531,6 +531,7 @@ static const code_sample k_samples[] = {
  * while an unlabelled fence stays one plain run; switching theme changes ink
  * only - the geometry (line widths, block height) is identical. */
 static void case_code_core_languages(void) {
+    /* FR-CODE-002, FR-CODE-008, FR-MD-012 */
     static const char k_markdown[] = "```c\n"
                                      "int x = 1; // c\n"
                                      "```\n";
@@ -659,6 +660,7 @@ static void case_code_core_languages(void) {
  * of `*.lang` files register the same way; clearing removes only user
  * definitions. */
 static void case_code_custom_syntax(void) {
+    /* FR-CODE-002 */
     static const char k_grammar[] =
         "# a tiny demo language built on C's comments\n"
         "name: mylang\n"
@@ -798,6 +800,7 @@ static const char *const k_typora_languages[] = {
     "systemverilog", "sv", "vhdl", "vhd", "pl", "pm"};
 
 static void case_code_language_list(void) {
+    /* FR-CODE-001 */
     size_t i, n = sizeof k_typora_languages / sizeof k_typora_languages[0];
     int count = yamd_syntax_alias_count();
     char buf[128];
@@ -947,6 +950,7 @@ static int code_sessions_equal(yamd_syntax_session *a, yamd_syntax_session *b) {
  * incremental result is token-for-token equal to a fresh full scan after every
  * edit, and lines before the edit keep their cached spans. */
 static void case_code_incremental(void) {
+    /* FR-CODE-009 */
     const yamd_syntax_definition *def = code_lang("c");
     yamd_syntax_session *inc, *fresh;
     char base[8192], *edited, *edited2 = NULL;
@@ -1765,6 +1769,7 @@ static cui_rect code_ctrl_rect(yamd_ui *ui, const char *id_str) {
  * literal on the clipboard; read-only blocks keep the field disabled; the
  * controls appear only over the hovered/active block. */
 static void case_code_block_controls(void) {
+    /* FR-CODE-001, FR-CODE-005 */
     const char *md = "# Title\n\n```python\nprint(\"hi\")\n```\n\nTail\n";
     char tmp[512];
     yamd_app app;
@@ -1995,6 +2000,7 @@ static void code_row_text(const yamd_box *line, char *out, size_t cap) {
  * use the configured default language, falling back to the last language used
  * in a block; a read-only document refuses the command. */
 static void case_code_insert_default_language(void) {
+    /* FR-CODE-007 */
     char dir[512], cfg[600];
     yamd_doc doc;
     yamd_settings st, loaded;
@@ -2124,6 +2130,7 @@ static cui_rect code_suggest_rect(yamd_ui *ui, const char *name) {
  * it as the last language (persisted in config.jsonc). Unmatched or empty text
  * shows no list; an unfocused field shows no list. */
 static void case_code_language_completion(void) {
+    /* FR-CODE-001, FR-CODE-007 */
     const char *md = "```js\nx\n```\n";
     char tmp[512], cfg[600];
     yamd_app app;
@@ -2221,6 +2228,7 @@ static void case_code_language_completion(void) {
  * numbers off compose. The window loads both switches from config.jsonc and
  * applies them to the reading view. */
 static void case_code_layout_options(void) {
+    /* FR-CODE-003, FR-CODE-004 */
     char dir[512], cfg[600], view_md[300];
     const char *long_code =
         "```\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n```\n";
@@ -2823,6 +2831,7 @@ static void case_code_deeper_lexing(void) {
  * applies it at startup, follows dark-mode switches and reloads it on
  * Preferences Save. */
 static void case_code_theme_colors(void) {
+    /* FR-CODE-008, FR-UI-002, FR-UI-003 */
     yamd_theme t;
     yamd_rgba base_heading;
 
@@ -3774,6 +3783,7 @@ static void case_code_empty_hit(void) {
 /* FR-UI-001 / S4: six built-in named themes exist without external CSS files,
  * have opaque tokens and readable text, and compose with the user cascade. */
 static void case_theme_builtin_six(void) {
+    /* FR-UI-001, FR-UI-004 */
     static const char *const names[6] = { "github", "newsprint", "night",
                                           "pixyll", "whitey", "gothic" };
     yamd_theme themes[6];
@@ -3863,6 +3873,7 @@ static void case_theme_builtin_six(void) {
 }
 
 static void case_theme_typora_css_subset(void) {
+    /* FR-UI-002 */
     static const char k_typora_css[] =
         "#write { background: #f3f2ee; color: #1f0909; font-size: 16px; line-height: 1.6; "
         "max-width: 860px; margin: 0 auto; }\n"

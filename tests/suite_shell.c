@@ -719,6 +719,7 @@ static void case_real_window_wheel(void) {
  * it is that the canvas must *not* take the key: the capture runs in front of
  * CUI's own input handling, so a key it takes is a key no shortcut can see. */
 static void case_shortcuts(void) {
+    /* FR-WYS-003 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     char dir[512], path[600];
@@ -1295,6 +1296,7 @@ static void press_key(yamd_ui *ui, cui_key key, int mods) {
  * of "the end of the line": END on "ccccc\n" stops before the newline, or the
  * caret would sit on the next line after a key that promised it would not. */
 static void case_source_home_page(void) {
+    /* FR-FIND-006 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     char text[4096];
@@ -1777,6 +1779,7 @@ static void case_selection_mouse(void) {
  * view's own rule table does it for paragraphs). And a cell taller than one display line
  * keeps the caret inside it while Down walks its own lines. */
 static void case_table_tab(void) {
+    /* FR-TBL-002 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| - | - |\n| c | d |\n";
@@ -1929,6 +1932,7 @@ static yamd_shell_command accel_cmd(yamd_app *app, yamd_ui *ui, cui_key key) {
  * pastes nothing. The menu greys Cut and Copy out when nothing is selected,
  * which the command's own no-op keeps consistent. */
 static void case_clipboard(void) {
+    /* FR-WYS-003 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *text = "alpha beta gamma\n";

@@ -264,7 +264,7 @@ static void doc_view_hl_run(void *user) {
 static int doc_view_count_lines(const char *s, size_t len) {
     size_t i;
     int lines = 1;
-    if (len == 0) return 0;
+    if (!s || len == 0) return 0;
     for (i = 0; i < len; i++) {
         if (s[i] == '\n' || (s[i] == '\r' && (i + 1 >= len || s[i + 1] != '\n'))) lines++;
     }
@@ -298,7 +298,7 @@ static int doc_view_code_session(void *ctx, const yamd_md_node *node,
     if (top_index < 0) return 0;
     if (yamd_md_block_peek(view->md, top_index, &s, &e) != top) return 0;
     text = node->literal ? node->literal : "";
-    len = node->literal_len;
+    len = node->literal ? node->literal_len : 0;
 
     ei = doc_view_find_syntax(view, top_index, path, path_len);
     if (ei >= 0) {
@@ -318,15 +318,22 @@ static int doc_view_code_session(void *ctx, const yamd_md_node *node,
         doc_view_syntax_drop_index(view, ei);
     }
 
+    if (view->syntax_count < 0) view->syntax_count = 0;
+    if (view->syntax_cap < view->syntax_count) view->syntax_cap = view->syntax_count;
     if (view->syntax_count == view->syntax_cap) {
-        int nc = view->syntax_cap ? view->syntax_cap * 2 : 8;
-        doc_view_syntax_entry *grown =
-            (doc_view_syntax_entry *)realloc(view->syntax_entries,
-                                             (size_t)nc * sizeof *grown);
+        int nc = view->syntax_cap > 0 ? view->syntax_cap * 2 : 8;
+        doc_view_syntax_entry *grown;
+        if (nc <= view->syntax_count) nc = view->syntax_count + 1;
+        if (nc <= view->syntax_count) return 1;
+        grown = (doc_view_syntax_entry *)realloc(view->syntax_entries,
+                                                 (size_t)nc * sizeof *grown);
         if (!grown) return 1;
         view->syntax_entries = grown;
         view->syntax_cap = nc;
     }
+    if (!view->syntax_entries || view->syntax_count < 0 ||
+        view->syntax_count >= view->syntax_cap)
+        return 1;
     entry = &view->syntax_entries[view->syntax_count++];
     memset(entry, 0, sizeof *entry);
     entry->top_index = top_index;
@@ -423,6 +430,7 @@ static int doc_view_syntax_line_of(const char *s, size_t len, size_t off) {
     size_t i = 0;
     int line = 0;
     if (off > len) off = len;
+    if (!s || off == 0) return 0;
     while (i < off) {
         if (s[i] == '\r') {
             line++;
@@ -469,7 +477,7 @@ static int doc_view_syntax_pending_edit(yamd_doc_view *view, int index,
     doc_view_hl_job *job = entry->job;
     yamd_syntax_session *session = NULL;
     const char *lit = node->literal ? node->literal : "";
-    size_t len = node->literal_len;
+    size_t len = node->literal ? node->literal_len : 0;
     int rescanned = 0, changed_line = 0, line_count;
     int removed_from_queue = 0;
 
@@ -592,7 +600,7 @@ static void doc_view_syntax_on_edit(yamd_doc_view *view, size_t edit_start) {
         }
         entry->top_index = top_ix;
         lit = node->literal ? node->literal : "";
-        len = node->literal_len;
+        len = node->literal ? node->literal_len : 0;
         if (entry->session) {
             if (yamd_syntax_session_matches(entry->session, lang, lit, len)) {
                 i++;

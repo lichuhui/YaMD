@@ -782,6 +782,7 @@ static int pdf_image_index(pdf_ctx *ctx, const char *url) {
         ctx->image_list = grown;
         ctx->image_cap = next;
     }
+    if (!ctx->image_list || ctx->image_count < 0 || ctx->image_count >= ctx->image_cap) return -1;
     img = &ctx->image_list[ctx->image_count];
     memset(img, 0, sizeof *img);
     img->url = pdf_strdup0(url);
@@ -1319,6 +1320,7 @@ static int pdf_font_get(pdf_ctx *ctx, const yamd_face *face) {
         ctx->font_list = grown;
         ctx->font_cap = next;
     }
+    if (!ctx->font_list || ctx->font_count < 0 || ctx->font_count >= ctx->font_cap) return -1;
     memset(&ctx->font_list[ctx->font_count], 0, sizeof ctx->font_list[ctx->font_count]);
     ctx->font_list[ctx->font_count].face = face;
     ctx->font_list[ctx->font_count].res_no = ctx->font_count + 1;
@@ -1346,6 +1348,7 @@ static int pdf_font_get_symbol(pdf_ctx *ctx) {
         ctx->font_list = grown;
         ctx->font_cap = next;
     }
+    if (!ctx->font_list || ctx->font_count < 0 || ctx->font_count >= ctx->font_cap) return -1;
     memset(&ctx->font_list[ctx->font_count], 0, sizeof ctx->font_list[ctx->font_count]);
     ctx->font_list[ctx->font_count].symbol = 1;
     ctx->font_list[ctx->font_count].res_no = ctx->font_count + 1;
@@ -2923,7 +2926,7 @@ static int pdf_write_outlines(pdf_ctx *ctx) {
     res = 0;
     for (i = 0; i < ctx->heading_count; i++) {
         if (ctx->headings[i].top < 0.0) continue;
-        index[res++] = i;
+        if (res < count) index[res++] = i;
     }
     first = ids[0];
     last = ids[count - 1];

@@ -843,7 +843,8 @@ static int fmt_line_list_op(yamd_doc *doc, int ordered) {
     char *buf;
     int all_target = 1, changed, forward = doc->caret >= doc->anchor;
 
-    if (!src || !yamd_doc_selection(doc, &a, &b)) a = b = doc->caret;
+    if (!src) return 0;
+    if (!yamd_doc_selection(doc, &a, &b)) a = b = doc->caret;
     fmt_line_span(src, len, a, b, &ls, &le);
     if (le < ls) return 0;
     seg_len = le - ls;

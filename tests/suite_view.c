@@ -646,6 +646,7 @@ static int view_fake_fetch(void *user, const char *url, unsigned char **data, si
  * cache directory paints the same colour without calling the fetcher. The
  * application turns remote caching on when it starts. */
 static void case_view_images(void) {
+    /* FR-IMG-003 */
     static const char k_local_md[] = "![pic](pic.png)\n";
     static const char k_remote_md[] = "![r](https://img.shields.io/badge/x-y-green)\n";
     char dir[1024], cache_dir[1100], md_path[1100], pic_path[1100];
@@ -952,6 +953,7 @@ static void case_view_adapter_scale(void) {
 }
 
 static void case_footnote_end_reach(void) {
+    /* FR-FIND-006, FR-MD-015 */
     const char *src =
         "para one\n\npara two\n\npara three\n\npara four\n\npara five\n\n"
         "para six\n\npara seven\n\npara eight\n\nref[^n]\n\n[^n]: footnote tail words\n";

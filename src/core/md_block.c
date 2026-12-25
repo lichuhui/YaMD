@@ -326,12 +326,13 @@ static void md_finalize(md_parser *p, yamd_md_node *node) {
         }
         break;
     case YAMD_MD_TABLE: {
-        int aligns[MD_TABLE_MAX_COLUMNS];
+        int aligns[MD_TABLE_MAX_COLUMNS] = {0};
         size_t c;
         for (c = 0; c < (size_t)node->columns && c < MD_TABLE_MAX_COLUMNS; c++) aligns[c] = 0;
         if (node->first_child) {
             const yamd_md_node *cell = node->first_child->first_child;
-            for (c = 0; c < (size_t)node->columns && cell; c++, cell = cell->next) {
+            for (c = 0; c < (size_t)node->columns && c < MD_TABLE_MAX_COLUMNS && cell;
+                 c++, cell = cell->next) {
                 aligns[c] = cell->align;
             }
         }
@@ -1345,6 +1346,9 @@ static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, s
     size_t ends[MD_TABLE_MAX_COLUMNS];
     size_t count = 0, c;
     yamd_md_node *row;
+    int columns = table->columns;
+    if (columns < 0) columns = 0;
+    if (columns > MD_TABLE_MAX_COLUMNS) columns = MD_TABLE_MAX_COLUMNS;
     if (!md_split_cells(s, len, starts, ends, MD_TABLE_MAX_COLUMNS, &count)) return 0;
     row = md_node_new(p->doc, YAMD_MD_TABLE_ROW,
                       md_raw_to_source(segs, seg_count, base, base + len));
@@ -1355,7 +1359,7 @@ static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, s
     row->header = header;
     row->open = 0;
     md_node_append(table, row);
-    for (c = 0; c < (size_t)table->columns; c++) {
+    for (c = 0; c < (size_t)columns; c++) {
         yamd_md_node *cell = md_node_new(p->doc, YAMD_MD_TABLE_CELL, row->start);
         size_t a = len, b = len;
         if (!cell) return 0;
@@ -1363,7 +1367,7 @@ static int md_make_table_row(md_parser *p, yamd_md_node *table, const char *s, s
             a = starts[c];
             b = ends[c];
         }
-        cell->align = (int)c < table->columns ? aligns[c] : 0;
+        cell->align = aligns[c];
         cell->open = 0;
         /* Same deferral as a paragraph's: the cell holds text, not children. */
         cell->inlines_pending = p->doc->options.defer_inlines ? 1 : 0;
@@ -1417,7 +1421,7 @@ static int md_start_table(md_parser *p, yamd_md_node *container) {
     size_t header_len, header_count, delimiter_count;
     size_t hstarts[MD_TABLE_MAX_COLUMNS];
     size_t hends[MD_TABLE_MAX_COLUMNS];
-    int aligns[MD_TABLE_MAX_COLUMNS];
+    int aligns[MD_TABLE_MAX_COLUMNS] = {0};
     int dashes[MD_TABLE_MAX_COLUMNS];
     yamd_md_node *node;
     size_t i;
@@ -1870,14 +1874,20 @@ static void md_process_line(md_parser *p, size_t line_start, size_t line_end, si
  * used (a footnote definition's `[^x]: `), and `segs` maps content bytes back
  * to source bytes. */
 static int md_parse_leaf_inlines(md_parser *p, yamd_md_node *node) {
+    const char *literal = node->literal;
     size_t consumed = node->inline_offset;
-    size_t len = node->literal_len - consumed;
-    const char *text = node->literal ? node->literal + consumed : "";
-    if (len > 0 && node->literal[node->literal_len - 1] == 10) len--;
-    if (node->type == YAMD_MD_HEADING) {
-        while (len > consumed &&
-               (node->literal[consumed + len - 1] == ' ' || node->literal[consumed + len - 1] == '	'))
-            len--;
+    size_t len = 0;
+    const char *text = "";
+    if (literal) {
+        if (consumed > node->literal_len) consumed = node->literal_len;
+        len = node->literal_len - consumed;
+        if (len > 0 && literal[node->literal_len - 1] == 10) len--;
+        if (node->type == YAMD_MD_HEADING) {
+            while (len > consumed &&
+                   (literal[consumed + len - 1] == ' ' || literal[consumed + len - 1] == '\t'))
+                len--;
+        }
+        text = literal + consumed;
     }
     /* Cleared before parsing, not after: md_parse_inlines appends children to
      * the same node it takes its text from, and a second call would append a
@@ -1974,6 +1984,7 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
     md_parser parser;
     size_t i = from;
 
+    if (!doc || !root) return 0;
     memset(&parser, 0, sizeof parser);
     parser.doc = doc;
     parser.root = root;
@@ -2051,6 +2062,7 @@ int md_parse_region(yamd_md_document *doc, size_t from, size_t to, yamd_md_node 
 }
 
 int md_parse_blocks(yamd_md_document *doc) {
+    if (!doc) return 0;
     return md_parse_region(doc, 0, doc->source_len, doc->root);
 }
 
@@ -2286,7 +2298,7 @@ int md_test_block_guard_site(int site) {
         /* 表格行的三处分配返回：行、单元格、单元格行内解析。逐次注入，
          * 每一步都必须报告失败。 */
         yamd_md_node *table;
-        int aligns[2];
+        int aligns[MD_TABLE_MAX_COLUMNS] = {0};
         int n, fails = 0, seen_ok = 0;
         memset(&p, 0, sizeof p);
         doc = yamd_md_parse("", 0, NULL);

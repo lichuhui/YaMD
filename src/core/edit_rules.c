@@ -1623,6 +1623,7 @@ int yamd_edit_insert_table(yamd_doc *doc, int rows, int cols) {
 
     if (!doc || rows < 1 || rows > 64 || cols < 1 || cols > 32) return 0;
     src = yamd_doc_text(doc);
+    if (!src) return 0;
     brk = doc_break(doc, &bl);
 
     /* The table text, joined by the document's own line break:
@@ -1750,6 +1751,7 @@ int yamd_edit_insert_code_block(yamd_doc *doc, const char *language) {
     if (!edit_code_language_token(language, lang, sizeof lang)) return 0;
     lang_len = strlen(lang);
     src = yamd_doc_text(doc);
+    if (!src) return 0;
     brk = doc_break(doc, &bl);
 
     yamd_md_options_typora(&options);
@@ -2181,7 +2183,7 @@ int yamd_edit_smart_punct_md(yamd_doc *doc, const char *text, size_t len, int fl
         return 0;
     }
     src = yamd_doc_text(doc);
-    if (!src) src = "";
+    if (!src) return 0;
     selected = yamd_doc_selection(doc, &start, &end);
     at = doc->caret > doc->len ? doc->len : doc->caret;
     if (smart_in_code(doc, src, doc->len, selected ? start : at, md)) return 0;

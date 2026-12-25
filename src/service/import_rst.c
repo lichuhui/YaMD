@@ -693,7 +693,7 @@ int yamd_import_rst_to_markdown(const char *text, size_t len, char **out, size_t
                 yamd_import_finish_block(&buf);
                 (void)yamd_md_buf_append(&buf, "$$\n", 3);
                 (void)yamd_md_buf_append(&buf, body.data ? body.data : "", body.len);
-                if (body.len == 0 || body.data[body.len - 1] != '\n')
+                if (body.len == 0 || !body.data || body.data[body.len - 1] != '\n')
                     (void)yamd_md_buf_append(&buf, "\n", 1);
                 (void)yamd_md_buf_append(&buf, "$$\n\n", 4);
                 yamd_md_buf_free(&body);

@@ -100,6 +100,12 @@ static yamd_fs_result disk_write_temp(void *user, const char *path, const char *
     if (fsync(fileno(f)) != 0) { fclose(f); yamd_path_remove(temp_path); return YAMD_FS_IO; }
 #endif
     if (fclose(f) != 0) { yamd_path_remove(temp_path); return YAMD_FS_IO; }
+    /* The temp file inherits directory defaults; restore the target's own
+     * permission bits / DACL before replacing it (NFR-SEC-006). */
+    if (!yamd_path_copy_permissions(path, temp_path)) {
+        yamd_path_remove(temp_path);
+        return YAMD_FS_ACCESS;
+    }
     return YAMD_FS_OK;
 }
 
@@ -413,6 +419,7 @@ static int build_payload(yamd_doc *doc, char **out, size_t *out_len, char *err, 
     size_t offset = 0;
     size_t payload_len;
 
+    if (!out || !out_len) return 0;
     *out = NULL;
     *out_len = 0;
     if (!yamd_encoding_encode(doc->encoding, yamd_doc_text(doc), doc->len, &encoded, &encoded_len)) {
@@ -431,6 +438,11 @@ static int build_payload(yamd_doc *doc, char **out, size_t *out_len, char *err, 
     if (doc->bom) {
 #if defined(_WIN32)
         unsigned char *bytes = (unsigned char *)payload;
+        if (payload_len < 3) {
+            free(payload);
+            free(encoded);
+            return 0;
+        }
         bytes[0] = 0xEFu;
         bytes[1] = 0xBBu;
         bytes[2] = 0xBFu;
@@ -450,8 +462,8 @@ static int build_payload(yamd_doc *doc, char **out, size_t *out_len, char *err, 
 
 /* Temporary file next to `target`, then replace. The original is untouched on
  * any failure; a half-written temporary file is removed on a write failure. */
-static int write_atomic(const char *target, const char *payload, size_t payload_len, char *err,
-                        size_t err_cap) {
+static int write_atomic(const char *target, const char *payload, size_t payload_len, int user_only,
+                        char *err, size_t err_cap) {
     char temp[1024];
     yamd_fs_result r;
 
@@ -464,6 +476,12 @@ static int write_atomic(const char *target, const char *payload, size_t payload_
          * (NFR-STAB-009, TC-FILE-004/005). */
         if (temp[0] && g_active->discard) g_active->discard(g_active->user, temp);
         if (err) snprintf(err, err_cap, YAMD_T("cannot write %s: %s"), target, result_text(r));
+        return 0;
+    }
+    if (user_only && g_active->write_temp == disk_write_temp &&
+        !yamd_path_restrict_user_only(temp)) {
+        if (g_active->discard) g_active->discard(g_active->user, temp);
+        if (err) snprintf(err, err_cap, YAMD_T("cannot write %s: %s"), target, result_text(YAMD_FS_ACCESS));
         return 0;
     }
     r = g_active->replace(g_active->user, temp, target);
@@ -496,7 +514,7 @@ static int save_document(yamd_doc *doc, int overwrite_external, char *err, size_
         }
     }
     if (!build_payload(doc, &payload, &payload_len, err, err_cap)) return 0;
-    if (!write_atomic(doc->path, payload, payload_len, err, err_cap)) {
+    if (!write_atomic(doc->path, payload, payload_len, 0, err, err_cap)) {
         free(payload);
         return 0;
     }
@@ -529,7 +547,7 @@ int yamd_file_save_copy(yamd_doc *doc, const char *copy_path, char *err, size_t 
         return 0;
     }
     if (!build_payload(doc, &payload, &payload_len, err, err_cap)) return 0;
-    ok = write_atomic(copy_path, payload, payload_len, err, err_cap);
+    ok = write_atomic(copy_path, payload, payload_len, 1, err, err_cap);
     free(payload);
     return ok;
 }
@@ -554,7 +572,7 @@ int yamd_file_save_as(yamd_doc *doc, const char *path, char *err, size_t err_cap
         free(copy);
         return 0;
     }
-    if (write_atomic(copy, payload, payload_len, err, err_cap)) {
+    if (write_atomic(copy, payload, payload_len, 0, err, err_cap)) {
         int64_t mtime = 0;
         int have_mtime = query_stat(copy, &mtime);
         int read_only = yamd_file_path_readonly(copy);
@@ -778,7 +796,7 @@ static void *save_writer_thread(void *user)
 
         memset(&res, 0, sizeof res);
         snprintf(res.path, sizeof res.path, "%s", j->path);
-        ok = write_atomic(j->path, j->payload, j->len, res.err, sizeof res.err);
+        ok = write_atomic(j->path, j->payload, j->len, 0, res.err, sizeof res.err);
         res.ok = ok;
         if (ok) {
             res.size = (uint64_t)j->len;

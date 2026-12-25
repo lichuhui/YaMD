@@ -663,7 +663,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
             DWORD want = avail < (DWORD)sizeof buf ? avail : (DWORD)sizeof buf;
             DWORD got = 0;
             if (!ReadFile(rd, buf, want, &got, NULL) || got == 0) break;
-            if (used + 1 < out_cap) {
+            if (out && used + 1 < out_cap) {
                 size_t n = (size_t)got;
                 if (n > out_cap - 1 - used) n = out_cap - 1 - used;
                 memcpy(out + used, buf, n);
@@ -681,7 +681,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
                         DWORD want = avail2 < (DWORD)sizeof buf ? avail2 : (DWORD)sizeof buf;
                         DWORD got = 0;
                         if (!ReadFile(rd, buf, want, &got, NULL) || got == 0) break;
-                        if (used + 1 < out_cap) {
+                        if (out && used + 1 < out_cap) {
                             size_t n = (size_t)got;
                             if (n > out_cap - 1 - used) n = out_cap - 1 - used;
                             memcpy(out + used, buf, n);

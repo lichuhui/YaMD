@@ -368,6 +368,7 @@ typedef struct tx_cell {
 static int tx_table_cells(const char *line, size_t len, tx_cell *cells, int *count, tx_ctx *ctx) {
     size_t p = 0;
     int n = 0;
+    *count = 0;
     if (len == 0 || line[0] != '|') return 0;
     p = 1;
     while (p < len && n < 32) {
@@ -575,7 +576,7 @@ int yamd_import_textile_to_markdown(const char *text, size_t len, char **out, si
         /* Tables. */
         if (t[0] == '|') {
             tx_cell rows[64][32];
-            int row_count = 0, row_cells[64], maxc = 0, r, c;
+            int row_count = 0, row_cells[64] = {0}, maxc = 0, r, c;
             size_t p2 = pos;
             if (para.len > 0) {
                 yamd_import_finish_block(&para);

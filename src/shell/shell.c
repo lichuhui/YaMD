@@ -984,16 +984,26 @@ static char *outline_heading_title(yamd_md_document *md, yamd_md_node *node) {
     if (yamd_model_block(md, node, &atoms) == 0) {
         for (i = 0; i < atoms.count; i++) {
             const yamd_atom *a = &atoms.items[i];
+            size_t need;
             if (a->kind != YAMD_ATOM_TEXT || !a->text || a->text_len == 0) continue;
-            if (len + a->text_len + 1 > cap) {
-                size_t nc = cap ? cap * 2 : 32;
+            if (len >= (size_t)-1 || a->text_len > (size_t)-1 - len - 1) break;
+            need = len + a->text_len + 1;
+            if (need > cap) {
+                size_t nc = cap ? (cap > (size_t)-1 / 2 ? need : cap * 2) : 32;
                 char *nb;
-                while (nc < len + a->text_len + 1) nc *= 2;
+                while (nc < need) {
+                    if (nc > (size_t)-1 / 2) {
+                        nc = need;
+                        break;
+                    }
+                    nc *= 2;
+                }
                 nb = (char *)realloc(buf, nc);
                 if (!nb) break;
                 buf = nb;
                 cap = nc;
             }
+            if (!buf) break;
             memcpy(buf + len, a->text, a->text_len);
             len += a->text_len;
         }

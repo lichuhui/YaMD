@@ -326,7 +326,7 @@ static void latex_block(latex_ctx *ctx, const yamd_md_node *node) {
         latex_puts(ctx, "\\[\n");
         if (node->literal && node->literal_len)
             (void)yamd_md_buf_append(&ctx->out, node->literal, node->literal_len);
-        if (!node->literal_len || node->literal[node->literal_len - 1] != '\n')
+        if (!node->literal || !node->literal_len || node->literal[node->literal_len - 1] != '\n')
             latex_putc(ctx, '\n');
         latex_puts(ctx, "\\]\n\n");
         break;

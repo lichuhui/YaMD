@@ -648,6 +648,7 @@ static void case_run_ranges(void) {
  * gives one run over [2,6), so a caret offset of 0 or 1 has nowhere of its own
  * to go and will be snapped to the run's edge (TC-WYS-021). */
 static void case_run_shape(void) {
+    /* FR-MD-009, FR-MD-012, FR-MD-025, FR-WYS-001 */
     static const struct {
         const char *src;
         int count;
@@ -1196,6 +1197,7 @@ static void case_move_line(void) {
  * paragraphs down, and back up again by the same number. The app routes the
  * keys by view, so END there is the line's end and Ctrl+END the document's. */
 static void case_render_home_page(void) {
+    /* FR-FIND-006 */
     yamd_ui *ui = yamd_ui_create(400, 300, 1.0f);
     yamd_doc_view view;
     char text[4096];
@@ -1586,6 +1588,7 @@ static const yamd_box *find_mark_run(const yamd_box *box) {
  * the margin. The theme gives the marker run the muted token, not the text
  * ink. */
 static void case_marker_expand(void) {
+    /* FR-WYS-001, FR-WYS-002 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *doc = "**bold** plain\n\n# Title\n";
@@ -1742,6 +1745,7 @@ static yamd_shell_command wys_accel(yamd_app *app, yamd_ui *ui, cui_key key, int
  * typed. At the end of the content the same holds; after the closing marker
  * the new character is plain. Inline code keeps its mono bit the same way. */
 static void case_style_input(void) {
+    /* FR-WYS-001 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const yamd_box *block, *run;
@@ -2089,6 +2093,7 @@ static void case_inline_commands(void) {
  * place in the text, shifted by the marker's change; a code block is left
  * alone. */
 static void case_heading_commands(void) {
+    /* FR-WYS-010 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     yamd_shell_command cmd;
@@ -2761,6 +2766,7 @@ static void case_table_cross_cell_styles(void) {
     } while (0)
 
 static void case_enter_rules(void) {
+    /* FR-CODE-006, FR-MD-003, FR-WYS-009 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
 
@@ -3425,6 +3431,7 @@ static int wys_nested_items(const char *src) {
  * Shift+Tab is a no-op; code blocks insert two spaces and outdent the current
  * line. */
 static void case_indent_rules(void) {
+    /* FR-CODE-006, FR-WYS-011 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
 
@@ -3606,6 +3613,7 @@ static void wys_click_window(yamd_app *app, yamd_ui *ui, double x_doc, double y_
 }
 
 static void case_task_toggle(void) {
+    /* FR-WYS-013 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const yamd_box *block, *box;
@@ -4222,6 +4230,7 @@ static void case_menu_overflow(void) {
  * other row is selected through the menu and then carried out, and the app
  * state must equal a fresh app given the same command directly. */
 static void case_menu_commands(void) {
+    /* FR-CMD-003 */
     char tmp[512];
     size_t i;
     int tested = 0, later = 0;
@@ -4457,6 +4466,7 @@ static void case_menu_commands(void) {
  * paragraph is chosen through that menu and must match the command executed
  * directly. Cut/Copy keep their selection because the click lands inside it. */
 static void case_context_menu_commands(void) {
+    /* FR-CMD-004 */
     char tmp[512];
     size_t i;
     int tested = 0;
@@ -4512,6 +4522,7 @@ static void case_context_menu_commands(void) {
  * Right clicking outside the selection moves the caret there; inside it keeps
  * the selection. */
 static void case_context_menu_blocks(void) {
+    /* FR-CMD-004 */
     char tmp[512];
     yamd_app app;
     yamd_ui *ui;
@@ -5420,6 +5431,7 @@ static int wys_find_key(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
  * canvas, Ctrl+F opens the bar, typing in the field finds immediately, F3 /
  * Shift+F3 cycle, Esc closes the bar leaving the current match selected. */
 static void case_find_literal_bar(void) {
+    /* FR-FIND-001 */
     yamd_app app;
     yamd_ui *ui = yamd_ui_create(1100, 800, 1.0f);
     cui_ctx *ctx = ui ? yamd_ui_ctx(ui) : NULL;
@@ -5500,6 +5512,7 @@ static void case_find_literal_bar(void) {
  * and restoring every original byte with a single undo. Replace One replaces
  * only the selected match. */
 static void case_find_replace_transaction(void) {
+    /* FR-FIND-002 */
     yamd_app app;
     yamd_ui *ui = yamd_ui_create(1100, 800, 1.0f);
     const char *src = "foo food foo foo\n";
@@ -5618,6 +5631,7 @@ static long long wys_line_darkness(const yamd_canvas *cv, double y_doc, double h
 /* TC-FIND-009: focus mode fades text in blocks other than the caret's block,
  * leaves the focused block unchanged, and never alters layout geometry. */
 static void case_focus_mode_dimming(void) {
+    /* FR-WYS-004 */
     yamd_app app;
     yamd_ui *ui = yamd_ui_create(1200, 900, 1.0f);
     char md[2048];
@@ -5684,6 +5698,7 @@ static void case_focus_mode_dimming(void) {
 /* TC-FIND-010: typewriter mode keeps the caret's line at the viewport's middle
  * as the caret moves; strict mode also re-centres after wheel scrolling. */
 static void case_typewriter_centering(void) {
+    /* FR-WYS-005 */
     yamd_app app;
     yamd_ui *ui = yamd_ui_create(1200, 900, 1.0f);
     char md[4096];
@@ -5756,6 +5771,7 @@ static void case_typewriter_centering(void) {
  * the find bar, $1 group replacement (one undo restores all), and invalid
  * patterns reporting an error without touching the document. */
 static void case_find_regex_search(void) {
+    /* FR-FIND-002 */
     const char *sample = "id=12 item-345 end\n中文abc 中文 1234 abc ABC\n";
     yamd_text_span *sp = NULL;
     char err[128];
@@ -6016,6 +6032,7 @@ static int m12_lines_contain(const yamd_box *box, const char *needle) {
  * result-only when the caret leaves. Also exercises the shared source+preview
  * component on a diagram block. */
 static void case_math_edit_state(void) {
+    /* FR-DIA-006, FR-MATH-001, FR-MATH-006, FR-WYS-023 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     yamd_doc_view *view;
@@ -6262,6 +6279,7 @@ static yamd_shell_command typo_accel(yamd_app *app, yamd_ui *ui, cui_key key, in
 }
 
 static void case_typora_default_format_commands(void) {
+    /* FR-CMD-001, FR-FIND-006, FR-MD-019, FR-WYS-007, FR-WYS-010, FR-WYS-011, FR-WYS-012, FR-WYS-014, FR-WYS-015 */
     yamd_doc doc;
     size_t a, b;
     /* Core format functions on plain documents. */

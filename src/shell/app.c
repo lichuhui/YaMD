@@ -611,7 +611,9 @@ int yamd_app_select_tab(yamd_app *app, int index) {
     yamd_app_tab *cur, *dst;
     yamd_doc old_active, empty;
 
-    if (!app || index < 0 || index >= app->tab_count) return 0;
+    if (!app || index < 0 || index >= app->tab_count ||
+        app->active_tab < 0 || app->active_tab >= app->tab_count)
+        return 0;
     app->shell.canvas_focus_pending = 1;
     if (index == app->active_tab) return 1;
     app_active_to_slot(app);
@@ -2753,7 +2755,7 @@ static void app_upload_apply(yamd_app *app, const yamd_upload_job *job) {
         ends = (size_t *)calloc((size_t)refs.count, sizeof *ends);
         if (!dests || !starts || !ends) ok = 0;
     }
-    if (ok) {
+    if (ok && refs.count > 0 && starts && ends && dests) {
         for (i = refs.count - 1; i >= 0; i--) {
             const yamd_image_ref *ref = &refs.items[i];
             int found = -1;
@@ -3843,7 +3845,9 @@ static int app_update_start_download(yamd_app *app) {
 }
 
 static void app_update_apply_result(yamd_app *app, yamd_update_job *job) {
-    yamd_shell *sh = &app->shell;
+    yamd_shell *sh;
+    if (!app || !job) return;
+    sh = &app->shell;
     if (job->kind == 0) {
         if (!job->ok) {
             app_update_ui(app, YAMD_UPDATE_UI_ERROR,
@@ -3910,6 +3914,7 @@ static void app_update_poll(yamd_app *app) {
     if (app->update_tasks) {
         while (yamd_task_queue_poll(app->update_tasks, &user)) {
             yamd_update_job *job = (yamd_update_job *)user;
+            if (!job) continue;
             if (job == app->update_job) {
                 app->update_job = NULL;
                 app_update_apply_result(app, job);
@@ -4972,6 +4977,7 @@ static void app_workspace_poll(yamd_app *app) {
     if (!app || !app->tasks) return;
     while (yamd_task_queue_poll(app->tasks, &user)) {
         yamd_ws_job *job = (yamd_ws_job *)user;
+        if (!job) continue;
         if (job == app->ws_job) {
             if (!job->cancelled && job->scanned.root[0] &&
                 strcmp(job->scanned.root, app->workspace.root) == 0)
@@ -5628,9 +5634,10 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->shell.link_open_pending = 0;
         app->shell.link_open_target[0] = '\0';
         if (target[0]) {
-            if (yamd_ui_open_url(app->ui, target) == 0) {
+            if (yamd_ui_open_url(app->ui, target) != 0) {
                 snprintf(app->message, sizeof app->message, "%s", YAMD_T("Opened link"));
-                yamd_log_write(YAMD_LOG_INFO, "link: %s", target);
+                /* Log only the operation, never the URL from the document (NFR-SEC-005). */
+                yamd_log_write(YAMD_LOG_INFO, "link: opened external url");
             } else {
                 snprintf(app->message, sizeof app->message, "%s", YAMD_T("Could not open link"));
             }
@@ -6200,9 +6207,10 @@ static void app_find_select_match(yamd_app *app, int index) {
 }
 
 void yamd_app_find_refresh(yamd_app *app, int mode) {
-    yamd_shell *sh = &app->shell;
+    yamd_shell *sh;
     int n, idx = -1, old_idx;
     if (!app) return;
+    sh = &app->shell;
     old_idx = sh->find_match_index;
     free(sh->find_matches);
     sh->find_matches = NULL;
@@ -6227,6 +6235,7 @@ void yamd_app_find_refresh(yamd_app *app, int mode) {
                                   &sh->find_matches);
         if (n < 0) n = 0;
     }
+    if (!sh->find_matches) n = 0;
     sh->find_match_count = n > 0 ? n : 0;
     sh->find_count_dirty = 0;
     sh->find_last_rev = app->doc.revision;

@@ -575,7 +575,7 @@ static int byte_at(const yamd_doc *doc, size_t at, unsigned char *out) {
 }
 
 static int is_boundary(const yamd_doc *doc, size_t at) {
-    unsigned char c;
+    unsigned char c = 0;
     if (at > doc->len) return 0;
     if (at == 0 || at == doc->len) return 1;
     if (!byte_at(doc, at, &c)) return 0;
@@ -1209,6 +1209,7 @@ static int line_index_build(yamd_doc *doc) {
     const char *text;
 
     if (!doc->materialized && !materialize(doc)) return 0;
+    if (!doc->buf) return 0;
     text = doc->buf ? doc->buf : "";
     /* Fast path for LF and CRLF documents (no bare CR line breaks): memchr uses
      * vectorized scans, avoiding a scalar per-byte walk of a 10 MB buffer in the

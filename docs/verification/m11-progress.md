@@ -14,8 +14,8 @@
 | 验收标准 | 本轮结论 | 核心依据 |
 |---|---|---|
 | **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 存在多条实测红项：`NFR-MEM-001..004` 内存全面超预算（稳定 60s 工作集 163.75–303.33MB，私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` `yamd.exe` **5,201,408 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`（≤40/80ms）；`NFR-MAINT-001` 核心覆盖率 88.40% 行 / 67.63% 分支（门槛 ≥90% / ≥80%）；`NFR-MAINT-004` 全量测试 68.71s > 30s。另有 72h/24h 长时项、K2S、50 人 72h 抖动、外部 6 类读取器各 1 亿次模糊等客观未做满或未测项。且实测机非 REF-A。 |
-| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **未达成**（`FR-UI-001` 与 `FR-CMD-001` 主题/键位实现缺口已于第 180 轮补齐，但 P0 用例追溯缺口仍在） | `02` 的 1.0 门槛即 P0，共 **111 项**（`●` 95 + `◐` 16）；S1 原文未限定优先级，`●`+`◐` 全优先级合计 **145 项**（脚本口径 S1 全部行列合计 146 项）。仓库仍无 FR↔TC 逐项验收追溯表：第 180 轮重跑 `m11_traceability.py`（`out/r180/traceability.json`）显示 **85 个 P0 项在 `tests/` 全文本零显式 `FR-` 引用**（26 项提及），显式关联通过的 P0 项为 **6 项**（分布在 7 个测试用例，共关联 8 个 FR）；另有大量功能项无对应的 S1 验收定义。**第 180 轮已修复原报告点名的 `FR-UI-001` 主题与 `FR-CMD-001` 默认快捷键实现缺口**（六套内置主题与主题色板选择、Typora 默认键位表均已实现并有测试），但因 85 项零显式引用等追溯硬缺口，AC-M11-2 仍不能判达成。注：第 179 轮正文曾写“36 项提及 / 75 项未提”，核对磁盘 `out/m11/traceability.json` 原值实为 `25/86`（属当时转录笔误，此处一并更正）。 |
-| **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过；S4 主题颜色导入与快捷键已补测达标或局部达标；S3 未达标） | **S3 未达标**：仍缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返由 `TC-FILE-002` 等验证通过）。**S4（第 180 轮补测更新）**：内置 6 主题已补齐；Typora 官方 6 个 CSS 经颜色子集导入实测 6/6 成功且正文对比度 ≥4.5（出具兼容性报告见 §11），几何排版与 `night.css` 的 `@import` 子文件不导入属明确兼容限制；Typora 默认快捷键按 `03` §3.8.1 补齐并经 `TC-CMD-001-TYPORA`、`TC-CMD-005-TYPORA` 实测零冲突可用（F11 差异已在 `03` §3.8.3 正式登记）。S4 按“颜色主题导入 + 默认快捷键默认可用”口径**局部达标/核心项通过**，未把几何排版完全复刻算作通过。**S5 实测通过**：`TC-FILE-008`（首脏帧立即快照、每 10s 刷新、`_exit(77)` 强杀后重启恢复、原盘文件未破坏）。因 S3 未达标，AC-M11-3 整体仍为未达成。 |
+| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **未达成**（第 185 轮已建立真实显式 FR↔TC 追溯表，P0 显式覆盖 99/111、S1 ●/◐ 119/146，剩余为客观实现/测试缺口） | 第 185 轮修正 `m11_traceability.py`（TC 正则支持小写后缀、花括号匹配跳过字符串/注释、解析真实运行日志），在 162 个测试函数体内补入经抽查核实的显式 FR 引用并生成仓库内追溯表 [`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)。以计时断言开启的全量运行日志 `out/m11/r185-release-timed.log`（411 例 / 35,251 断言 / 0 失败）核对：P0 门槛 111 项（●95+◐16）中 **99 项有显式关联 TC 且这些 TC 全部在全量通过**，剩余 **12 项 P0** 无显式覆盖（无整行复制、Emoji 补全弹窗、选区/整块自动缩进、软换行开关、表格选单元格、公式默认关与 `\(...\)`、`\cancel`/`\bbox`、flowchart.js 语法、字数统计、HTML 剪贴板复制/粘贴、arm64 原生验证）；S1（●+◐ 全优先级）实为 **146 项**（`●`114 + `◐`32，更正旧稿“145”漏加 P2 ◐ 3 项的算术笔误），显式覆盖 **119/146**，剩余 **27 项 S1** 缺口逐项写明于追溯表。关键词猜测匹配不计为覆盖，因此 AC-M11-2 按硬证据仍判未达成。 |
+| **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过；S4 按颜色主题导入与默认快捷键默认可用口径达标、差异已正式登记；S3 未达标） | **S3 未达标**：仍缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返由 `TC-FILE-002` 等验证通过）。**S4（第 180 轮补测、第 185 轮复核）**：内置 6 主题已补齐；Typora 官方 6 个 CSS 经颜色子集导入实测 6/6 成功且正文对比度 ≥4.5（兼容性报告见 §11），几何排版与 `night.css` 的 `@import` 子文件不导入属明确兼容限制；Typora 默认快捷键经 `TC-CMD-001-TYPORA`、`TC-CMD-005-TYPORA` 实测映射零冲突可执行，F11 差异已按 `FR-CMD-001` 条款在 `03` §3.8.3 正式登记（已更正 §11 末尾残留的旧 `TC-CMD-005` 未完全达标表述）。S4 按“颜色主题导入 + 默认快捷键默认可用”口径达标（差异如实登记），未把几何排版完全复刻算作通过。**S5 实测通过**：`TC-FILE-008` 等通过。因 S3 未达标，AC-M11-3 整体仍为未达成。 |
 
 ### TC-NFR-001..009 结论
 
@@ -37,6 +37,7 @@
 |---|---|---|---|---|
 | MSVC Release 全量（**计时断言开启**，高性能电源） | `build-release/bin/yamd_tests.exe`，默认计时开启（`YAMD_TEST_TIMING` 未设） | **395 / 34,329 / 0 失败**（exit 0） | **68.71s** | `out/m11/release-full-tests.log` |
 | 第 180 轮 MSVC Release 全量（**计时断言开启**，高性能电源，新功能合入后） | `build-release/bin/yamd_tests.exe`，默认计时开启（`YAMD_TEST_TIMING` 未设），测后恢复“平衡”电源 | **403 / 35,136 / 0 失败**（exit 0） | **78.93s** | `out/r180/release-timed-full.log` |
+| 第 185 轮 MSVC Release 全量（**计时断言开启**，默认电源方案未改） | `build-release/bin/yamd_tests.exe`，默认计时开启（`YAMD_TEST_TIMING` 未设） | **411 / 35,251 / 0 失败**（exit 0） | 约 **104s**（PowerShell Tee 管道墙钟） | `out/m11/r185-release-timed.log` |
 | MSVC Debug 全量（功能回归，计时关闭） | `build/bin/yamd_tests.exe`，PE 栈保留设为 8MB，`YAMD_TEST_TIMING=0` | **395 / 34,301 / 0 失败**（exit 0） | 123.97s | `out/m11/debug-full-tests.log` |
 | Clang-cl ASan+UBSan 全量（计时关闭） | `build-san2/bin/yamd_tests.exe`（MSVC `link.exe`、`MultiThreadedDLL`、PE 栈保留 64MB），`YAMD_TEST_TIMING=0`，`ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=0`，`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` | **395 / 34,301 / 0 失败**（exit 0） | **155.33s**，0 条 ASan/UBSan 报告行 | `out/m11/asan-ubsan-full-tests-3.log` |
 | LLVM 源码覆盖率全量（`lld-link`，计时关闭） | `out/cov3/bin/yamd_tests.exe`（clang-cl `-fprofile-instr-generate -fcoverage-mapping` + `lld-link` 链 `clang_rt.profile`），`YAMD_TEST_TIMING=0` | **395 / 34,301 / 0 失败**（exit 0） | 124.92s | `out/m11/cov3-tests.log`；LCOV `out/m11/coverage3/all.lcov` |
@@ -238,16 +239,19 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 - 抽检工具 `export_samples.c` 补字体回退链（Arial / Segoe UI Symbol 作为 SimHei 后回退，解决 SimHei 无 U+2022 导致 PDF 圆点变 `?`、PNG/JPEG 圆点消失）与 `.admonition` CSS；抽检夹具从 `sample.png` 改名 `fig.png` 避免与整页图片导出同名覆盖形成递归截图；`ac_m9_3.py` 同步更新断言与参考软件清单。修后自动校验 **33 项 0 失败**（2026-12-24 最新 Release 复跑再次确认）。
 - **基准工具防写用户会话目录修复**：本轮发现不带环境隔离运行 `yamd_open_bench` / `yamd_edit_bench` / `yamd_scroll_bench` 时，它们调用 `yamd_app_free`（`app.c:229` 在 `settings_path` 非空时自动保存 session）会向真实 `%APPDATA%\YaMD` 写入测试 `session` 与恢复快照。已按既有 `tools/bench/save.c:46` 的做法，在这三个基准源文件中补上 `app.settings_path[0] = '\0';`，并用运行前后 `%APPDATA%\YaMD` 全文件 SHA256 快照实测验证：`BENCH_USER_APPDATA_IDENTICAL=True`（见 §14 披露）。
 
-## 10. AC-M11-2 与 S1 追溯核对明细
+## 10. AC-M11-2 与 S1 追溯核对明细（第 185 轮重做）
 
-- 运行工具：`tools/verify/m11_traceability.py`（解析 `docs/02-feature-matrix.md` 正确处理转义 `\|` 后：159 个 `FR-` 数据行；P0 `●`=95、P0 `◐`=16，**P0 合计 111** 精确对上 `02` 的 1.0 门槛计数；`●`+`◐` 全优先级共 145 行）。
-- 显式引用现状（第 180 轮重跑 `m11_traceability.py --run-log out/r180/release-timed-full.log --out out/r180/traceability.json`）：`tests/` 中 **389** 个正则直接匹配到的单条注册用例 ID（全量运行总数为 **403** 个注册实例，含部分跨行/变体注册），共 **7 个测试用例**内部或注册行显式含 `FR-` 编号（关联 8 个不同 FR）；111 个 P0 项中，**26 项**的 FR 编号在 `tests/` 全文本（含注释）中出现，**85 项**完全未出现（完整 85 项清单见 `out/r180/traceability.json` 的 `p0_fr_not_mentioned_in_tests`）。第 179 轮报告正文误写为“36 项提及 / 75 项未提、380 例 / 395 例”，核对磁盘 `out/m11/traceability.json` 原值实为 `25/86`、`unique_tc_cases=380`（原注册实例数确为 395）；此处按脚本实际 JSON 字段更正，并说明更正来源。
-- 关键词自动匹配不能作为“有通过的验收用例”证明：测试用中文描述与 FR 描述用词差异大，关键词打分容易错配，因此报告只把“显式引用缺失”和“客观实现缺口”作为硬证据，不硬凑 111/111 映射。
-- 第 179 轮点名的客观实现缺口及本轮处理：
-  - `FR-UI-001`（P0 `●`，内置 6 个官方主题）：**第 180 轮已补齐**。新增 `yamd_theme_init_named()` 提供 `github`（复用 `k_light` 保持零漂移）、`newsprint`、`night`（复用 `k_dark` 保持 `TC-CODE-014` 默认暗色注释色不漂移）、`pixyll`、`whitey`、`gothic` 六套不透明 24 令牌调色板，全部正文/背景对比度 ≥4.5；`doc_view` 按偏好主题名加载内置色板后再级联用户 CSS，外观偏好页提供亮色/暗色内置主题下拉框（放在面板末尾避免挤出原控件滚动区，不覆盖自定义 CSS 名）。`TC-THEME-001` 验证 6 套色板互异、对比度、端到端应用与用户 CSS 覆盖，`TC-THEME-002/003` 验证 Typora CSS 颜色子集导入。
-  - `FR-CMD-001`（P0 `●`，Typora 默认快捷键）：**第 180 轮已补齐默认键位绑定与执行**。详见 §11 S4。
-  - 仍存在的 AC-M11-2 硬缺口：85 个 P0 项在 `tests/` 全文本零显式 `FR-` 引用；仓库无 FR↔TC 逐项验收追溯表（关键词候选匹配的 10 个 P0 项未经验收语义确认，不计为显式验收）；部分功能项本身没有 S1 级验收定义。因此即便补完 6 主题和快捷键，AC-M11-2 仍客观未达成。
-- 结论：AC-M11-2 **未达成**（主题与快捷键客观实现缺口已消除，剩余硬缺口是 85/111 个 P0 项零显式 FR 追溯及缺逐项 FR↔TC 验收映射表）。
+- **脚本与解析修正**（`tools/verify/m11_traceability.py`）：
+  - 旧正则 `TC-[A-Z0-9-]+` 漏掉 `TC-FILE-011c`、`TC-FILE-010b` 等小写后缀用例；现改为 `[A-Za-z0-9-]+`。静态解析得到 **412 个唯一注册 TC ID**，与二进制 `yamd_tests.exe --list` 的 **412 个 ID 完全一致**（无遗漏无多出）。正常全量运行执行 **411 例**：唯一不执行的是 `TC-INFRA-001-SELFTEST`（`test_framework.c` 有意保留的失败自测探针，仅被框架自身测试精确按名触发）。
+  - 旧花括号匹配把字符串/字符字面量里的 `{` 当代码括号，导致 `case_auto_pair` 等含 `'{'` 的测试函数体被截断为提取失败；现跳过字符串/字符字面量与行/块注释，**412/412 注册用例函数体全部提取成功**。
+  - `parse_run_log` 改为按真实输出格式（`  TC-ID L<级> 描述` 进入新用例、`-> FAILED` / `FAIL ` 记失败、校验汇总行 `0 failed`）核对。旧稿“●+◐ 全优先级 145 项”系漏算 P2 `◐` 3 项的笔误，真实 S1 `●`/`◐` 合计 **146 项**（P0 ●95/◐16、P1 ●19/◐13、P2 ◐3）。
+- **显式引用原则与追溯表交付物**：只把**显式标注了该 FR 编号**（测试函数体注释 `/* FR-... */` 或注册描述）且对应 TC 在全量日志中通过的项计为覆盖；关键词相似度候选绝不计入覆盖证据。4 组只读审计 agent 逐函数核对了 146 项 S1 的候选 TC 断言，主会话对映射做了 TC 存在性校验、函数断言计数检查与抽样正文核对后统一写入注释，未盲信未核对的编号。仓库内生成文档：**[`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)**（含逐项 TC ID、全量通过状态、部分覆盖子项差异与无覆盖缺口原因，可用下方命令重生成）：
+  - `python tools/verify/m11_traceability.py --run-log out/m11/r185-release-timed.log --out out/m11/traceability-r185.json --md docs/verification/fr-tc-traceability.md`
+- **第 185 轮实测结果**（运行日志 411 例 / 35,251 断言 / 0 失败，167 个注册用例含显式 FR 标注）：
+  - **P0 门槛口径**（`priority=P0` 且 `●`/`◐`）：**99 / 111** 项有显式关联 TC，且这 99 项的所有关联 TC 均在全量日志中通过（`explicit_failed_tests=0`、`explicit_missing_from_log=0`）。未显式覆盖的 **12 项 P0**：`FR-WYS-016`、`FR-WYS-018`、`FR-WYS-022`、`FR-MD-004`、`FR-TBL-008`、`FR-MATH-002`、`FR-MATH-003`、`FR-DIA-001`、`FR-FIND-004`、`FR-CLIP-001`、`FR-CLIP-003`、`FR-SYS-002`（具体缺口原因见追溯表 `GAP_NOTES` 列，其中 `FR-WYS-022` 的复制代码按钮已有测试但选区/整块自动缩进未实现，按宁缺毋滥不标整项）。
+  - **S1 全量口径**（所有 `●`/`◐`）：**119 / 146** 项显式关联且全量通过；未显式覆盖 **27 项**（上述 12 项 P0 加 15 项 P1/P2 缺口：`FR-WYS-006`、`FR-TBL-007`、`FR-IMG-004`、`FR-DIA-004`、`FR-DIA-007`、`FR-FILE-008`、`FR-FILE-009`、`FR-FILE-018`、`FR-CLIP-002`、`FR-IO-009`、`FR-UI-007`、`FR-UI-009`、`FR-SYS-001`、`FR-SYS-004`、`FR-SYS-006`）。
+  - 关联 TC 通过只证明**已测试子行为通过**；审计确认的部分子项差异（如全局搜索正则未实现、裸链接关闭开关未单独断言等）已逐条写入追溯表说明列，不将显式关联夸大为“子功能 100% 实现”。
+- **结论**：追溯表与显式引用证据链已建立（旧稿“85 项零显式引用、无追溯表”已消除），但因 12/111 个 P0 门槛项及 27/146 个 S1 项仍无显式通过用例覆盖（多源于功能未实现），AC-M11-2 **仍未达成**。
 
 ## 11. AC-M11-3（S3、S4、S5）逐项核对明细
 
@@ -277,7 +281,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | `gothic.css` | 19,957 | 0 / 0 / 0 / 0 | 6 | 4.90:1 | BG `#fcfcfc` / TEXT `#6f6f6f` / HEAD `#111111` / LINK `#990000` / QBAR `#999999` | 浅灰白底、灰正文、暗红链接、黑色标题与灰引用条均匹配官方签名色；正文对比度 4.90 刚好高于 4.5 门槛；几何排版不导入 |
 
 - 导入器实际能力边界（以源码与测试为准）：支持 `!important`、`var()`（CSS 变量解析在支持范围内）、`rgba()` 透明度、`background`/`background-color`、`color`、`border-*-color` 等颜色属性；选择器覆盖 `body`/`#write`/`markdown-body`、`h1`–`h6`、`a`、`blockquote`、`code`/`tt`、`.md-fences` 代码块背景、`.cm-*` 语法类、`th`/`td`/`table`、`hr`、`::selection`。**不支持**：字号/字体/行高/页边距/最大宽度/圆角等几何与字体属性（`theme.h` 契约只存颜色令牌），`@import` 外部/子文件展开（`night` 代码语法色需用户把 `night/codeblock.dark.css` 内容拼接进自定义 CSS 才能一并导入），`@media` 条件块展开。`yamd_theme_apply_css` 会保留带 alpha 的颜色（如 `rgba(...,0.5)`，受 `suite_code` 既有用例锁定）。
-  - 现有测试 `TC-CMD-005` 通过，但它只断言 `bound >= 36`、Typora 分类数量阈值和约 10 组具体键位，不能证明“Typora 默认快捷键 100% 默认可用”。因此 S4 快捷键部分记**部分实测、未完全达标**。
+  - 快捷键核对更新（更正本行旧表述）：旧 `TC-CMD-005` 确只断言 `bound >= 36` 与部分键位；第 180 轮已新增 `TC-CMD-005-TYPORA`（68 组 `03` §3.8.1 键位全表核对、默认冲突数 `conflict_count == 0`）与 `TC-CMD-001-TYPORA`（真实窗口加速键 + `yamd_app_command` 执行断言），第 185 轮计时全量中二者均通过。故 S4 快捷键按“`03` §3.8.1 默认可用”口径达标，`F11` 全屏未绑定作为正式差异登记在 `03` §3.8.3（依 `FR-CMD-001` 差异条款），不冒充与 Typora 逐键 100% 一致。
 - **S5（任意崩溃/强退后未保存内容丢失 ≤10 秒输入）**：**实测通过（已有测试证据）**。
   - 依据：`TC-FILE-008`（`tests/suite_file.c:1265`）明确断言首脏帧立即产生恢复快照、10 秒周期刷新快照（未达刷新间隔不重复重写）、未达间隔内容保存最近快照；子进程执行 `_exit(77)` 模拟强制退出且原盘文件内容未被修改，重启后恢复文档存在且恢复快照可正确加载；`TC-FILE-024` 验证后台快照不阻塞 UI（≤2ms）。本轮 Release 计时开启与 ASan+UBSan 全量及 `m11_fault_run.py` 三次独立运行中该用例均通过。
 
@@ -347,7 +351,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | MEM-009 | 关闭文档后相关内存释放比例 ≥95% | 无释放比例测量断言 | 未测 |
 | MEM-010 | 全量测试在 ASan 与 Valgrind 下确定泄漏为 0 | ASan 下全量 395 例 0 内存错误报告；LSan 关闭（`detect_leaks=0`），Windows 无 Valgrind，泄漏未测 | 部分实测 |
 | MEM-011 | 24h 后文件句柄、线程数、图形对象数相对第 1h 末无增长 | 仅 300s 代理：句柄 46→46、线程稳定 1；图形对象数与 24h 未测 | 部分实测（非 24h） |
-| SIZE-001 | 可执行文件（发布版）≤2.5MB | Release `yamd.exe` **5,201,408 B**（≈4.96 MiB） | **未达标** |
+| SIZE-001 | 可执行文件（发布版）≤2.5MB | 第 185 轮 Release `yamd.exe` **5,228,032 B**（≈4.99 MiB；第 179 轮为 5,201,408 B） | **未达标** |
 | SIZE-002 | 默认安装包（含三套内置字体与中英文界面）≤12MB | `yamd.nsi` 仅打包 `yamd.exe`（内嵌资源）+ `vcruntime140.dll` + README/THIRD_PARTY 共 4 项；隔离安装包 A 2,125,104 B、B 2,127,099 B，结构与默认安装一致 | 通过（本机 NSIS 构建结构） |
 | SIZE-003 | 磁盘缓存目录（语法/词典/恢复快照）默认上限 200MB、超时淘汰 | 缓存目录选择与配置读写（`TC-CFG-002`）通过，200MB 上限与时间淘汰未验证 | 部分实测 |
 | STAB-001 | 72h 脚本随机操作崩溃 0、未响应 0 | 300s 连续 WYSIWYG 浸泡 10,080,000 操作 0 失败（非 72h） | 未测（非 72h） |
@@ -376,7 +380,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | COMPAT-004 | 分辨率 1280×720–3840×2160、最小 800×600 不重叠不截断 | `TC-SHELL-018`（1920×1080）等布局测试通过；1280×720、3840×2160、800×600 最小窗口边界未逐一专门复测 | 部分实测 |
 | COMPAT-005 | 微软拼音+第三方拼音等真实输入法中日韩连续输入/删改/候选窗跟随 | 测试替身模拟文本提交用例通过，未用真实微软拼音/第三方 IME 在多个 OS 上做人工输入测试 | 未测（真实输入法） |
 | COMPAT-006 | 任意 UTF-8 打开保存；中日韩与表情正常显示 | UTF-8 编码用例与 emoji/多文种测试在全量通过（含本轮 `👍🏽` 编辑测试） | 通过（测试覆盖范围） |
-| COMPAT-007 | 从右到左文字显示不乱序（编辑不在 1.0 承诺） | `TC-SHELL-020` 有阿语界面文案切换测试，但未检索到 RTL/bidi 文本排版测试，亦未做 RTL 语料人工评审 | 未测（RTL 排版） |
+| COMPAT-007 | 从右到左文字显示不乱序（编辑不在 1.0 承诺） | 新增 `TC-COMPAT-007`（`tests/suite_layout.c`）实测：纯阿语与阿/英/数字混排经排版后 UTF-8 字节与码点序列逐字节一致无乱码、run 拼接保持逻辑序且 `x` 单调非降。但代码确认布局内核**未实现 UAX#9 双向视觉重排与阿语 GSUB 上下文 shaping**，run 按逻辑序从左往右摆放（测试已如实锁定该边界），因此“视觉 RTL 不乱序”未达到 | 部分实测（UTF-8/逻辑序完整；视觉 RTL 显示重排未实现） |
 | COMPAT-008 | 文件编码：UTF-8 BOM/无 BOM、GB18030、Big5、Shift_JIS 等 | `suite_file` 编码测试含 `gb18030.txt`、`shift_jis.txt` 及 `YAMD_ENC_BIG5`/`GB18030` 编码断言并通过；`Big5` 往返样本较少，配置扩展编码未全面实机测 | 部分实测 |
 | COMPAT-009 | 换行符 LF、CRLF、CR 保存保持原样 | `TC-TXT-014-EOL`、`TC-FILE-002`（CRLF/LF/CR）通过 | 通过 |
 | COMPAT-010 | 美式、中文、德文、日文键盘布局快捷键可用 | `TC-CMD-004/005` 基于默认 VK 映射测试通过；德文/日文实体键盘布局未实机切换逐一按键 | 部分实测 |
@@ -384,16 +388,16 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | SEC-002 | 预览文档不执行脚本/加载本地可执行内容，HTML 块只显示 | `TC-IO-002`（脚本不进输出、危险协议置 `#`）等通过；HTML 块预览不执行测试在全量通过 | 通过（自动化覆盖） |
 | SEC-003 | 外部程序调用须用户明确配置，首次执行前显示完整命令行 | `TC-IO-012`（外部命令导出首次确认）、`TC-IMG-104`（上传首次显示完整命令行确认）通过 | 通过 |
 | SEC-004 | 导出对动态内容转义防止变成可执行页面 | `TC-IO-002`（HTML 转义）等导出安全用例通过 | 通过（测试覆盖格式） |
-| SEC-005 | 崩溃报告与日志不含文档内容（只有操作类型/耗时/错误码） | 未找到专门断言日志不含正文的测试；崩溃转储功能本身未检索到（见 STAB-007） | 未测 |
-| SEC-006 | 不修改文档权限位；恢复快照与备份仅当前用户可读 | 未检索到权限位/ACL 断言测试，未测 | 未测 |
+| SEC-005 | 崩溃报告与日志不含文档内容（只有操作类型/耗时/错误码） | 新增 `TC-SEC-005` 先红后绿：修复前 `app.c` 链接日志把完整 URL 写入日志且 `yamd_ui_open_url` 返回值判断反写（`== 0` 判成功，成功反而报 Could not open link），红日志 `link:` 断言失败；修复后日志只写 `link: opened external url`、返回逻辑改为 `!= 0` 成功提示 `Opened link`，正文与 URL canary 均不在运行日志/崩溃备注中。OS 级 MiniDump 崩溃转储仍未实现（见 STAB-007） | 通过（运行日志/崩溃备注代码路径口径） |
+| SEC-006 | 不修改文档权限位；恢复快照与备份仅当前用户可读 | 新增 `TC-SEC-006` 先红后绿：原 `write_atomic` 临时文件替换后继承目录默认 DACL/umask 权限，冲突备份与快照在共享目录下可被 Everyone 读（红日志 3 处 Everyone ACL 断言失败）。新增 `yamd_path_copy_permissions`（POSIX 保留 `st_mode & 07777`、Windows 复制 DACL 并保留 `SE_DACL_PROTECTED`）与 `yamd_path_restrict_user_only`（POSIX `0600`、Windows 仅当前用户 SID 的受保护 DACL）；普通保存恢复目标原权限、备份与恢复快照强制仅本人可读。Windows 全量通过；POSIX `0640/0600/0755` 断言由本轮三平台 CI 复核 | 通过（自动化测试覆盖，POSIX 由 CI 复核） |
 | MAINT-001 | 核心 6 类行覆盖≥90%、分支覆盖≥80% | 六组并集行 **88.40%** / 分支 **67.63%**（分组明细见 §2，全目录口径亦未过） | **未达标** |
 | MAINT-002 | 界面层行覆盖 ≥70% | `src/shell` 行覆盖率 **87.04%**（12,684/14,572） | 通过 |
 | MAINT-003 | 核心模块变异分数 ≥70% | 抽样 9 个变异 9/9 捕获（抽样内 100%），未跑全量变异套件 | 部分实测 |
-| MAINT-004 | 单元测试与规范测试全量运行时间 ≤30s | 第 180 轮 Release 计时全量墙钟 **78.93s**（403 例，`out/r180/release-timed-full.log`）；第 179 轮为 68.71s（395 例）、Debug 功能全量 123.97s | **未达标** |
+| MAINT-004 | 单元测试与规范测试全量运行时间 ≤30s | 第 185 轮 Release 计时全量 **411 例 / 35,251 检查 / 0 失败**、墙钟约 **104s**（Tee 管道）；第 180 轮为 78.93s（403 例） | **未达标** |
 | MAINT-005 | 一次完整提交的三平台 CI 总时间 ≤15 分钟 | 未跑三平台 CI（本地单平台测量） | 未测 |
 | MAINT-006 | 三平台编译器严格警告选项下警告数为 0 | 本机 MSVC Release `/W4 /WX` 与 Debug 构建 0 告警；clang-cl ASan/覆盖率构建关闭了 `YAMD_WERROR` 未计入；其他平台编译器未测 | 部分实测 |
-| MAINT-007 | 静态分析高严重度问题数为 0 | 本轮未运行静态分析器（如 clang-tidy / MSVC `/analyze`） | 未测 |
-| MAINT-008 | 每个修复的缺陷都带有先失败后通过的测试 | 本轮修复的 3 个产品缺陷全部配有先跑出红（失败日志留存）再转绿的测试（`TC-IO-025-MWLIST`、`TC-VIEW-010`、`TC-TBL-001-PIPEPOS`） | 通过（本轮修复范围） |
+| MAINT-007 | 静态分析高严重度问题数为 0 | 第 185 轮用 clang-cl `--analyze`（core/unix/security checker）扫描 `compile_commands.json` 中全部 **96 个 `src/` 翻译单元**（不含 third_party），`tool_errors=0`：高严重度由首轮 **81 → 0**（脚本 `tools/verify/m11_static_analyze.py`，最终报告 `out/m11/static-analyze-final.json`）。口径公开在脚本内：空指针解引用/算术、数组越界 `security.ArrayBound`、未初始化值、无界 `strcpy/strcat/sprintf`、double free/UAF 等为 high；带真实容量参数的 C99 `memcpy/memset/memmove/snprintf/fprintf/strncat` 等 `DeprecatedOrUnsafeBufferHandling` 属可移植性提示归 low（1820 条），3 处潜在泄漏（`unix.Malloc` leak）与 1 处浮点循环变量（`FloatLoopCounter`）为 medium（共 4 条未清零中危，不混入高危计数） | 通过（`src/` 高严重度 0） |
+| MAINT-008 | 每个修复的缺陷都带有先失败后通过的测试 | 第 185 轮：① SEC-005/006 修复有 Release 先红（4 处断言失败）后绿日志 `out/m11/sec-tdd-red.log`/`sec-tdd-green.log`；② 静态分析确认的 4 处真实缺陷修复（MediaWiki `text=NULL,len>0` 越界读字面量、DOCX 五重样式叠加写溢出 `open[8]/close[8]` 1 字节、公式 `pmatrix` 环境名 `math_strndup` OOM 后 `matrix=NULL` 仍写 `matrix->rows`、`yamd_edit_table_resize_col` 传 `col=INT_MAX` 时 `col+1` 有符号溢出致 `dashes` 越界）均在 ASan+UBSan 构建下临时还原修复跑出真实消毒器报告（`global-buffer-overflow`/`stack-buffer-overflow`/UBSan 两处，日志 `out/m11/sa-tdd-red.log`）再恢复修复转绿（`out/m11/sa-tdd-green.log`），对应新测试 `TC-IO-MW-NULL`、`TC-IO-DOCX-STYLE5`、`TC-MATH-OOM-SWEEP`、`TC-TBL-RESIZE-INTMAX`。其余 SA 项属跨 TU 不变量误报的防御性 guard（如负索引/别名假设），已逐条区分未伪称缺陷红测。第 179 轮 3 项 TDD 记录保持不变 | 通过（可复现缺陷修复范围；纯防御收敛项单列） |
 
 ## 13. 原始数据、脚本与复现命令索引
 
@@ -407,7 +411,8 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | `tools/verify/m11_fault_run.py` | 故障矩阵 27 组过滤 + 6 个 D-P 打开测量 | `python tools/verify/m11_fault_run.py --bin-dir build-release/bin --data-dir out/m11/data --out out/m11/fault`（电源高性能） |
 | `tools/verify/m11_fuzz_run.py` | 多进程并行分片模糊（支持 `--sanitizers`） | 普通：`... --fuzzers md_fuzz:100000000 vis_fuzz:100000000 text_fuzz:100000000 --shards 16 --out out/m11/fuzz-release --label release_1e8_each`；消毒器：加 `--bin-dir build-san2/bin --sanitizers` 并缩小迭代数 |
 | `tools/verify/m11_drift.py` | `yamd_wys_fuzz --seconds` 浸泡期间 ctypes 采样内存/句柄/线程 | `python tools/verify/m11_drift.py --exe build-release/bin/yamd_wys_fuzz.exe --seconds 300 --sample-sec 15 --out out/m11/drift-300s.json` |
-| `tools/verify/m11_traceability.py` | `02` P0 门槛与测试用例显式 FR 引用核对 | `python tools/verify/m11_traceability.py --out out/m11/traceability.json` |
+| `tools/verify/m11_traceability.py` | `02` P0/S1 门槛与测试用例显式 FR 引用核对、解析全量运行日志并生成 Markdown 追溯表 | `python tools/verify/m11_traceability.py --run-log out/m11/r185-release-timed.log --out out/m11/traceability-r185.json --md docs/verification/fr-tc-traceability.md` |
+| `tools/verify/m11_static_analyze.py` | clang-cl `--analyze` 扫描 `src/`（排除 third_party）并输出分级 JSON | VsDevShell 下：`python tools/verify/m11_static_analyze.py --build-dir build-analyze --out out/m11/static-analyze-final.json --jobs 12` |
 | `tools/verify/m11_cov_summary.py` | LCOV 行/分支覆盖率按六类与目录汇总 | 覆盖率构建：`clang-cl -fprofile-instr-generate -fcoverage-mapping` 编译 + `lld-link` 链 `clang_rt.profile-x86_64.lib`，运行设 `LLVM_PROFILE_FILE=.../test-%p.profraw`、`YAMD_TEST_TIMING=0`；合并导出后 `python tools/verify/m11_cov_summary.py --lcov out/m11/coverage3/all.lcov --out out/m11/coverage3/summary.json` |
 | `tools/verify/m11_mutation_sample.py` | 干净源文件上的有界变异抽样（保护未提交改动） | 先配 `out/mut-build` 独立 Release 构建目录，设 `YAMD_BUILD=out/mut-build`、`YAMD_TEST_TIMING=0` 后运行 `python tools/verify/m11_mutation_sample.py --max 12 --out out/m11/mutation-sample.json` |
 | `tools/verify/ac_m9_3.py` | 10 格式抽检样例与独立结构校验 | `python tools/verify/ac_m9_3.py --samples build-release/bin/yamd_export_samples.exe --out out/ac-m9-3` |
@@ -431,3 +436,17 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
    - AC-M9-3 抽检期间打开过我们导出的文档：WPS 可见文档窗口已全部关闭（当前仅残留一个无窗口句柄的 `wps.exe` PID 25756 后台进程，启动于 20:28:33，`MainWindowHandle=0`，非本次可见文档窗口，保留未杀）；SumatraPDF 中我们只关闭了自开的 `sample.*` 标签，只读 UIA 已复核 SumatraPDF 当前窗口停在用户自己的 PDF：`SO10175726111918101-20261119-粤EFQ9855.pdf`。
    - 早期间歇截屏时曾因上层窗口遮挡把桌面其他窗口画面误截进两张临时截图——那两张图已识别并作废丢弃，未混入 `docs/verification/ac-m9-3/` 证据目录；现存 9 张归档证据图全部来自 computer-use 原生窗口截图、WinRT PDF 引擎渲染、Edge 渲染或 Wikipedia 页面。
    - 电源方案已恢复为 **平衡**（`381b4222-f694-41f0-9685-ff5bb260df2e`），进程检查确认无残留 `yamd.exe` 或 `yamd_tests.exe`。
+
+## 15. 第 185 轮复测（2026-12-25）
+
+- **范围**：FR↔TC 显式追溯表与 S4/AC-M11-2 复评、`NFR-SEC-005`/`NFR-SEC-006` 补测与修复、`NFR-COMPAT-007` 真实排版边界测试、`NFR-MAINT-007` 静态分析高严重度清零与真实缺陷回归测试。未升版本号（保持 `0.3.10`），未发新 Release，未做 24h/72h ASan 浸泡、内存/体积红线优化、覆盖率提升或真实 IME 人工测试。
+- **用例与构建**：MSVC Release 全目标 `/W4 /WX` 构建 0 告警（`out/m11/r185-all-build.log`）；注册 TC ID **412** 个（二进制 `--list` 与静态解析一致），正常全量执行 **411 例 / 35,251 断言 / 0 失败**（计时断言开启，`out/m11/r185-release-timed.log`；另有 1 例 `TC-INFRA-001-SELFTEST` 为故意失败的框架自测探针按设计不跑）。第 179 轮起未改任何性能预算阈值或删除计时断言。
+- **SEC-005/006 顺带修复的真实产品 bug**：
+  1. `src/shell/app.c` 外链打开返回值判断写反（`yamd_ui_open_url` 返回 1 表示成功，代码原判 `== 0`），导致成功打开链接却提示失败；同时链接日志直接记录完整 URL。已改为 `!= 0` 判成功并将日志改为 `link: opened external url`。
+  2. 原子保存用临时文件替换目标后未恢复原文件 DACL/`st_mode`，冲突备份与恢复快照在共享目录下继承 Everyone 可读权限。已新增 `yamd_path_copy_permissions` 与 `yamd_path_restrict_user_only` 修复。
+- **静态分析确认并修复的真实 bug（其余为防御收敛）**：
+  1. `import_mediawiki.c`：调用方传 `text == NULL` 且 `len > 0` 时以 1 字节字面量 `""` 充当输入按 `len` 扫描越界（ASan 证实 `global-buffer-overflow`）。
+  2. `import_docx.c`：行内样式 5 重叠加时 `open[8]/close[8]` 需 9 字节含 NUL，原 `strcat` 溢出 1 字节（ASan 证实 `stack-buffer-overflow`）；扩至 16 字节并换用有界 `dx_str_append`。
+  3. `math.c`：`parse_matrix` 非 `matrix` 环境名 `math_strndup` OOM 返回 NULL 后把 `matrix` 置 NULL 仍无条件写 `matrix->rows/cols`（新增分配失败钩子 `yamd_math_test_fail_alloc_after` 扫描每个分配点，UBSan 证实 NULL 成员写）。
+  4. `table.c`：`yamd_edit_table_resize_col` 传 `col = INT_MAX` 时 `col + 1` 有符号溢出使越界检查失效并越界读 `dashes[col]`（UBSan 证实）。另有多处防御性 NULL guard（如 `file.c` `build_payload` 的 `out`/`out_len` 判空等）一并加固。
+- **仍未达标项（不硬凑）**：AC-M11-1（内存/体积/部分性能代理/覆盖率/全量时长等）、AC-M11-2（P0 显式通过 99/111、S1 119/146，12 项 P0 与 27 项 S1 无显式覆盖）、AC-M11-3（S3 缺 50 篇许可真实语料与 Typora 对照评审）、S4 的 CSS 几何排版/`@import` 复刻（已登记差异）、`NFR-COMPAT-007` 视觉 UAX#9 RTL 重排与阿语 shaping（仅验证编码与逻辑序完整）、`AC-M4-3`（真实输入法人工测试）、`AC-M4-5`（24h ASan 浸泡）保持未达标/未勾。

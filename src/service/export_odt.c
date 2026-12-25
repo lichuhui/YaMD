@@ -75,6 +75,10 @@ static const odt_img_item *odt_embed_image(odt_ctx *ctx, const char *url) {
         ctx->media = grown;
         ctx->media_cap = next;
     }
+    if (!ctx->media || ctx->media_count < 0 || ctx->media_count >= ctx->media_cap) {
+        yamd_export_image_data_free(&im);
+        return NULL;
+    }
     slot = &ctx->media[ctx->media_count];
     memset(slot, 0, sizeof *slot);
     slot->url = (char *)malloc(strlen(url) + 1);

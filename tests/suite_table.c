@@ -97,6 +97,7 @@ static int table_shape(const char *src, int *columns, int *rows) {
  * inserts nothing. All of it is one undo step, and read-only documents refuse
  * the command. */
 static void case_table_create(void) {
+    /* FR-TBL-001 */
 #if defined(__APPLE__)
     const int t_mods = CUI_MOD_PRIMARY | CUI_MOD_ALT;
 #else
@@ -308,6 +309,7 @@ static void case_table_create(void) {
  * the previous cell and stops in the first cell. Moving never edits the
  * source; adding the row is one undo step. */
 static void case_table_navigation(void) {
+    /* FR-TBL-002 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
@@ -391,6 +393,7 @@ static void case_table_navigation(void) {
  * cells and the delimiter row stay byte for byte, the table keeps its shape,
  * and undo restores the original cell. */
 static void case_table_cell_edit(void) {
+    /* FR-TBL-002 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
@@ -533,6 +536,7 @@ static yamd_shell_command table_context_pick(yamd_app *app, yamd_ui *ui, size_t 
  * preserved, each edit is one undo step, and the caret lands in the affected
  * row's cell. */
 static void case_table_row_col_ops(void) {
+    /* FR-TBL-004 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
@@ -798,6 +802,7 @@ static void table_drag_mouse(yamd_app *app, yamd_ui *ui, float wx, float wy, flo
  * one dash per column, a click without travel changes nothing, alignment
  * colons survive, and the edit is one undo step. Read-only refuses. */
 static void case_table_col_resize(void) {
+    /* FR-TBL-003, FR-TBL-005 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
@@ -939,6 +944,7 @@ static void case_table_col_resize(void) {
  * moving past the first/last body row is a no-op, and each move is one undo
  * step. */
 static void case_table_move_row(void) {
+    /* FR-TBL-006 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n| g | h |\n";
@@ -1098,6 +1104,7 @@ static void table_hover_cell(yamd_app *app, yamd_ui *ui, int row, int col) {
  * the hovered cell, and Delete table removes the table. Every action is one
  * undo step; leaving the table hides the toolbar; read-only hides it. */
 static void case_table_hover_toolbar(void) {
+    /* FR-TBL-003 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
@@ -1331,6 +1338,7 @@ static void table_drag_col(yamd_app *app, yamd_ui *ui, int from_col, int to_col)
  * included). Each drag is one undo step and puts the caret in the moved cell;
  * a press without travel, a header-row row drag, and read-only change nothing. */
 static void case_table_drag_reorder(void) {
+    /* FR-TBL-006 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n| g | h |\n";
@@ -1776,6 +1784,7 @@ static void case_table_head_buttons(void) {
  * tables still add one directly, the two limits are independent, and other
  * commands are blocked while the dialog is open. */
 static void case_table_count_dialog(void) {
+    /* FR-TBL-004 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     char src[4096], original[4096];
@@ -2077,6 +2086,7 @@ static int table_glide_lost(yamd_app *app, yamd_ui *ui, float x0, float y0, floa
  * floating cards with equal square head buttons, and the delete actions are
  * ghost buttons with a red icon/label rather than solid red blocks. */
 static void case_table_hover_controls(void) {
+    /* FR-TBL-003 */
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     const char *table = "| a | b |\n| --- | --- |\n| c | d |\n";
@@ -2725,6 +2735,7 @@ static void case_table_cell_space_caret(void) {
 }
 
 static void case_table_pipe_enter_nonzero_offset(void) {
+    /* FR-TBL-001 */
     /* Enter on a pipe header that is NOT at byte 0, preceded by multi-byte emoji:
      * the caret after conversion must land inside the first body cell, on a
      * grapheme boundary, not at a buffer-relative offset. */
@@ -2759,7 +2770,24 @@ static void case_table_pipe_enter_nonzero_offset(void) {
     yamd_ui_destroy(ui);
 }
 
+/* SA regression (table.c yamd_edit_table_resize_col): col = INT_MAX overflowed
+ * `col + 1` so the range check passed and dashes[col] read far out of bounds. */
+static void case_table_resize_col_int_max(void) {
+    static const char k_md[] = "| a | b |\n| --- | --- |\n| c | d |\n";
+    yamd_doc doc;
+    yamd_doc_init(&doc);
+    YAMD_CHECK_INT(yamd_doc_set_text(&doc, k_md, strlen(k_md)), 1);
+    doc.caret = doc.anchor = 18;
+    YAMD_CHECK_INT(yamd_edit_table_resize_col(&doc, 0, 2147483647, 10.0, 500.0), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), k_md);
+    YAMD_CHECK_INT(yamd_edit_table_resize_col(&doc, 0, -1, 10.0, 500.0), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&doc), k_md);
+    yamd_doc_free(&doc);
+}
+
 static const yamd_test_case k_cases[] = {
+    { "TC-TBL-RESIZE-INTMAX", "表格列宽调整边界：col=INT_MAX 不触发整数溢出与 dashes 越界读、负列拒绝且源码不变", 1,
+      case_table_resize_col_int_max },
     { "TC-TBL-001", "创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销", 5,
       case_table_create },
     { "TC-TBL-001-PIPEPOS", "管道行回车转表格：表头不在文件开头且前文含多字节 emoji 时光标落在首个正文格", 5,

@@ -66,6 +66,7 @@ static void case_no_arguments(void) {
 }
 
 static void case_new_flag(void) {
+    /* FR-FILE-020 */
     const char *argv[] = { "yamd", "--new", NULL };
     yamd_cli cli = yamd_cli_parse(2, (char **)argv);
     YAMD_CHECK_INT(cli.action, YAMD_CLI_RUN);
@@ -81,6 +82,7 @@ static void case_new_flag(void) {
 }
 
 static void case_reopen_flag(void) {
+    /* FR-FILE-020 */
     const char *argv[] = { "yamd", "--reopen-file", "notes.md", NULL };
     yamd_cli cli = yamd_cli_parse(3, (char **)argv);
     YAMD_CHECK_INT(cli.action, YAMD_CLI_RUN);
@@ -106,6 +108,7 @@ static void case_reopen_flag(void) {
 }
 
 static void case_new_window_flag(void) {
+    /* FR-FILE-016 */
     const char *argv[] = { "yamd", "--new-window", NULL };
     yamd_cli cli = yamd_cli_parse(2, (char **)argv);
     YAMD_CHECK_INT(cli.action, YAMD_CLI_RUN);

@@ -22,12 +22,26 @@ typedef struct text_buf {
     size_t cap;
 } text_buf;
 
+static int g_math_fail_after = -1;
+
+void yamd_math_test_fail_alloc_after(int n) { g_math_fail_after = n; }
+
+static int math_test_alloc_fails(void) {
+    if (g_math_fail_after < 0) return 0;
+    if (g_math_fail_after == 0) {
+        g_math_fail_after = -1;
+        return 1;
+    }
+    g_math_fail_after--;
+    return 0;
+}
+
 static void *math_alloc(size_t size) {
-    return calloc(1, size);
+    return math_test_alloc_fails() ? NULL : calloc(1, size);
 }
 
 static char *math_strndup(const char *s, size_t len) {
-    char *copy = (char *)malloc(len + 1);
+    char *copy = (char *)(math_test_alloc_fails() ? NULL : malloc(len + 1));
     if (!copy) return NULL;
     if (len) memcpy(copy, s, len);
     copy[len] = '\0';
@@ -426,6 +440,8 @@ static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
         free(row_counts);
         return NULL;
     }
+    matrix->rows = rows;
+    matrix->cols = cols;
     if (strcmp(env, "matrix") != 0) {
         matrix->text = math_strndup(env, env_len);
         if (!matrix->text) {
@@ -433,8 +449,6 @@ static yamd_math_node *parse_matrix(math_parser *p, size_t command_start) {
             matrix = NULL;
         }
     }
-    matrix->rows = rows;
-    matrix->cols = cols;
     if (matrix && rows > 0 && cols > 0) {
         matrix->cells = (yamd_math_node **)math_alloc((size_t)rows * (size_t)cols *
                                                       sizeof *matrix->cells);

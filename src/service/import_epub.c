@@ -416,7 +416,7 @@ int yamd_import_epub_to_markdown(const unsigned char *data, size_t len, char **o
             strstr(ctx.items[i].media_type, "xml") == NULL)
             continue;
         {
-            char path[1024];
+            char path[1024] = {0};
             unsigned char *chapter = NULL;
             size_t clen = 0;
             char *ch_md = NULL;

@@ -511,13 +511,13 @@ int yamd_edit_table_insert_cols(yamd_doc *doc, int right, int count) {
     }
     for (l = 0; l < t.lines; l++) {
         int delim = l == 1;
-        for (j = 0; j < new_cols; j++) {
+        for (j = 0; j < new_cols && j < TBL_MAX_COLS; j++) {
             if (j >= p && j < p + count) {
                 out[l].cell[j].ptr = delim ? k_dashes : k_empty;
                 out[l].cell[j].len = delim ? sizeof k_dashes - 1 : 0;
             } else {
                 int src_c = j < p ? j : j - count;
-                if (src_c < t.line[l].count) {
+                if (src_c >= 0 && src_c < t.line[l].count && src_c < TBL_MAX_COLS) {
                     out[l].cell[j].ptr = t.src + t.line[l].cell[src_c].start;
                     out[l].cell[j].len = t.line[l].cell[src_c].len;
                 } else {
@@ -686,13 +686,14 @@ fail:
 int yamd_edit_table_resize_col(yamd_doc *doc, size_t table_pos, int col, double dx,
                                double width) {
     tbl_ctx t;
-    int dashes[TBL_MAX_COLS], left[TBL_MAX_COLS], right[TBL_MAX_COLS];
+    int dashes[TBL_MAX_COLS] = {0}, left[TBL_MAX_COLS], right[TBL_MAX_COLS];
     int i, total = 0, d0, d1, new0, new1, ok;
     double delta;
 
-    if (!doc || col < 0 || !(width > 0.0)) return 0;
+    if (!doc || col < 0 || col >= TBL_MAX_COLS - 1 || !(width > 0.0)) return 0;
     if (!tbl_load(doc, table_pos, &t)) return 0;
-    if (col + 1 >= t.cols || !tbl_load_delim(&t, dashes, left, right)) {
+    if (t.cols < 2 || t.cols > TBL_MAX_COLS || col >= t.cols - 1 ||
+        !tbl_load_delim(&t, dashes, left, right)) {
         tbl_free(&t);
         return 0;
     }

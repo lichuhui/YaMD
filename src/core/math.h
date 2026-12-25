@@ -64,6 +64,9 @@ typedef struct yamd_math_error {
 /* Parses a formula. Returns NULL and fills `error` on a syntax error. */
 yamd_math_node *yamd_math_parse(const char *tex, size_t len, yamd_math_error *error);
 void yamd_math_free(yamd_math_node *node);
+/* Test-only allocation failure hook: fail the allocation after `n` successes
+ * (-1 disables). Used to exercise OOM cleanup paths in formula parsing. */
+void yamd_math_test_fail_alloc_after(int n);
 
 /* The `\label{name}` of a formula, or NULL. `\label` produces a node so that
  * the tree records it, but that node has no width: it disappears in layout and

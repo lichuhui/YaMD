@@ -752,7 +752,7 @@ int yamd_import_mediawiki_to_markdown(const char *text, size_t len, char **out, 
     size_t pos = 0;
     int list_depth = 0;
 
-    if (!out || !out_len) {
+    if (!out || !out_len || (!text && len > 0)) {
         yamd_import_error(err, err_cap, "invalid input");
         return 0;
     }

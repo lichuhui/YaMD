@@ -166,6 +166,7 @@ static void case_layout_paragraph(void) {
  * four letters take in the body face - the case asserts that difference, not
  * just the flag, because a flag alone would pass with the wrong metric. */
 static void case_layout_inline_style(void) {
+    /* FR-MD-005 */
     yamd_box *column = layout_text("a **bold** and `code` run\n", 400.0);
     const yamd_box *line;
     const yamd_box *run;
@@ -460,6 +461,7 @@ static void case_layout_break_all(void) {
  * this case does not name.
  */
 static void case_layout_blocks(void) {
+    /* FR-MD-022, FR-MD-023 */
     const char *markdown = "para one\n\n# Title\n\n> quoted\n\n- alpha\n- beta\n\n***\n\nlast\n";
     yamd_box *column = layout_text(markdown, 400.0);
     const yamd_box *para, *heading, *quote, *list, *rule, *last, *block;
@@ -1414,6 +1416,7 @@ static const yamd_box *table_cell(const yamd_box *row, size_t index) {
  * cell could not tell right-alignment from a narrower column.
  */
 static void case_layout_table(void) {
+    /* FR-MD-013, FR-TBL-005 */
     const char *markdown = "| a | b | c |\n|----|--:|--|\n| xx | yyyy | zz |\n";
     yamd_box *column = layout_text(markdown, 400.0);
     const yamd_box *table, *row0, *row1, *cell, *line;
@@ -2507,6 +2510,7 @@ static const yamd_box *find_first(const yamd_box *box, yamd_box_type type) {
 }
 
 static void case_layout_image(void) {
+    /* FR-MD-008 */
     /* The byte counts come from `sizeof`, never from counting characters by
      * hand: two of these were one and three bytes too long, which a normal run
      * reads from the next literal and ASan calls what it is. */
@@ -3362,6 +3366,7 @@ static void case_font_ttc_and_run_size(void) {
  * run with no literal asterisks, parentheses inside strong work too, and an
  * ASCII punctuation + Latin neighbour stays literal (CommonMark unchanged). */
 static void case_layout_cjk_emphasis(void) {
+    /* FR-MD-024 */
     yamd_box *column = layout_text("**产品结论：**后续\n", 400.0);
     const yamd_box *line;
     const yamd_box *run;
@@ -3542,6 +3547,7 @@ static int lay_p0_line_has(const yamd_box *b, const char *needle) {
 }
 
 static void case_layout_p0_inline_and_blocks(void) {
+    /* FR-MD-015, FR-MD-016, FR-MD-019, FR-MD-021, FR-WYS-002 */
     const char *src =
         "# AlphaHeading\n\n## BetaHeading\n\n[TOC]\n\n"
         "~~del~~ H~sub~O x^sup^ a[^note] <u>ul</u> <kbd>K</kbd> <span>raw</span>\n\n"
@@ -3619,6 +3625,7 @@ static const yamd_box *lay20_find_error_run(const yamd_box *b) {
 
 /* Block math/diagram source+preview expansion and FR-WYS-023 diagnostics. */
 static void case_layout_visual_edit_and_error(void) {
+    /* FR-DIA-002, FR-DIA-006, FR-MATH-001, FR-MATH-006, FR-MD-022, FR-MD-023 */
     yamd_md_options mdopts;
     yamd_layout_options opts;
     yamd_md_document *doc;
@@ -3749,7 +3756,81 @@ static void case_layout_visual_edit_and_error(void) {
     }
 }
 
+/* NFR-COMPAT-007 / TC-COMPAT-007: Arabic RTL text through the layout kernel.
+ * Verified capability: UTF-8 Arabic bytes and codepoint sequences survive
+ * shaping-free layout without mojibake or dropped characters, and runs keep
+ * their logical sequence with non-decreasing x positions.
+ * Documented boundary: the layout kernel has no UAX#9 bidi algorithm and no
+ * GSUB Arabic contextual shaping; runs are placed left-to-right in logical
+ * order (this test pins x order to prove what the engine really does).
+ * NFR-COMPAT-007's visual "display not out of order" requirement therefore
+ * remains NOT met and is reported as a known gap in m11-progress.md. */
+static void case_compat_rtl_arabic(void) {
+    static const char *k_arabic =
+        "\xd8\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd8\xa8\xd8\xa7\xd9\x84\xd8\xb9\xd8\xa7\xd9\x84\xd9\x85";
+    static const char *k_mixed =
+        "\xd8\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 world 123";
+    const char *inputs[2];
+    const char *expected[2];
+    size_t idx;
+    inputs[0] = k_arabic;
+    inputs[1] = k_mixed;
+    expected[0] = k_arabic;
+    expected[1] = k_mixed;
+
+    for (idx = 0; idx < 2; idx++) {
+        char md[128];
+        yamd_box *column = NULL;
+        const yamd_box *line = NULL, *run = NULL;
+        char *joined = NULL, *concat = NULL;
+        size_t off = 0, cplen = 0, i, expected_cps = 0;
+        double prev_x = -1.0;
+        int x_nondecreasing = 1;
+
+        snprintf(md, sizeof md, "%s\n", inputs[idx]);
+        for (i = 0; inputs[idx][i]; i++) {
+            if (((unsigned char)md[i] & 0xc0u) != 0x80u) expected_cps++;
+        }
+        column = layout_text(md, 640.0);
+        YAMD_CHECK(column != NULL);
+        line = nth_child(nth_child(column, 0), 0);
+        YAMD_CHECK(line != NULL);
+        joined = line ? yamd_layout_line_text(line) : NULL;
+        YAMD_CHECK(joined != NULL);
+        if (joined) {
+            YAMD_CHECK(strcmp(joined, expected[idx]) == 0);
+            for (i = 0; joined[i]; i++) {
+                if (((unsigned char)joined[i] & 0xc0u) != 0x80u) cplen++;
+            }
+            YAMD_CHECK(cplen == expected_cps);
+        }
+        concat = (char *)malloc(strlen(expected[idx]) + 1);
+        YAMD_CHECK(concat != NULL);
+        for (run = line ? line->first_child : NULL; run; run = run->next) {
+            size_t n;
+            if (!run->text) continue;
+            if (run->x < prev_x - 0.001) x_nondecreasing = 0;
+            prev_x = run->x;
+            n = strlen(run->text);
+            if (concat) {
+                memcpy(concat + off, run->text, n);
+                off += n;
+            }
+        }
+        if (concat) {
+            concat[off] = '\0';
+            YAMD_CHECK(strcmp(concat, expected[idx]) == 0);
+        }
+        YAMD_CHECK(x_nondecreasing);
+        free(concat);
+        free(joined);
+        yamd_box_free(column);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
+    { "TC-COMPAT-007", "RTL 阿语混排边界：UTF-8 码点序列不丢不乱码、run 逻辑序与 x 单调（未实现 UAX#9 视觉重排，如实锁定边界）", 4,
+      case_compat_rtl_arabic },
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },
     { "TC-LAY-002", "行内样式：粗体与行内代码的片段字体与宽度", 4, case_layout_inline_style },

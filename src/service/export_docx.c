@@ -131,6 +131,7 @@ static int docx_link_id(docx_ctx *ctx, const char *url) {
         ctx->links = grown;
         ctx->link_cap = next;
     }
+    if (!ctx->links || ctx->link_count < 0 || ctx->link_count >= ctx->link_cap) return 0;
     len = strlen(url);
     ctx->links[ctx->link_count].url = (char *)malloc(len + 1);
     if (!ctx->links[ctx->link_count].url) return 0;
@@ -234,6 +235,10 @@ static const docx_img_item *docx_embed_image(docx_ctx *ctx, const char *url) {
         }
         ctx->media = grown;
         ctx->media_cap = next;
+    }
+    if (!ctx->media || ctx->media_count < 0 || ctx->media_count >= ctx->media_cap) {
+        yamd_export_image_data_free(&im);
+        return NULL;
     }
     slot = &ctx->media[ctx->media_count];
     memset(slot, 0, sizeof *slot);

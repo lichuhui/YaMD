@@ -44,6 +44,7 @@ static bool win_close_cb(void *user) {
 static void window_frame(cui_ctx *ctx, void *user) {
     yamd_run_state *st = (yamd_run_state *)user;
     yamd_shell_command cmd;
+    if (!st || !st->app) return;
     if (!st->ui) {
         st->ui = yamd_ui_create_for_ctx(ctx);
         if (!st->ui) {
@@ -70,7 +71,7 @@ static void window_frame(cui_ctx *ctx, void *user) {
      * external reloads; keep the window title in step every frame. */
     cui_app_set_title(NULL, yamd_app_title(st->app));
     yamd_trace_end_frame();
-    if (st->app->quit) cui_app_quit(NULL);
+    if (st->app && st->app->quit) cui_app_quit(NULL);
 }
 
 static int yamd_main(int argc, char **argv) {

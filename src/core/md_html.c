@@ -225,7 +225,7 @@ static void md_number_formulas(const yamd_md_node *node, int mode) {
     if (node->type == YAMD_MD_FOOTNOTE_DEF) return;
     if (node->type == YAMD_MD_MATH_BLOCK) {
         const char *s = node->literal ? node->literal : "";
-        size_t len = node->literal_len;
+        size_t len = node->literal ? node->literal_len : 0;
         size_t i;
         unsigned int number = 0;
         for (i = 0; i < len; i++) {
@@ -261,6 +261,7 @@ static void md_number_formulas(const yamd_md_node *node, int mode) {
  * straight at it. */
 static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_labels) {
     size_t i = 0, run = 0;
+    if (!s || len == 0) return;
     if (g_eq_mode == YAMD_MD_MATH_NUMBER_NONE) {
         md_buf_put_escaped_html(out, s, len);
         return;
@@ -316,6 +317,7 @@ static int md_url_safe(const char *s, size_t len, int image) {
     static const char *const ok_types[] = {"png", "jpeg", "jpg", "gif", "webp", "bmp", "avif"};
     size_t k;
 
+    if (!s || len == 0) return 1;
     while (i < len && (unsigned char)s[i] <= 0x20) i++;
     start = i;
     while (i < len) {
@@ -363,7 +365,7 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
     const yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
         if (child->type == YAMD_MD_TEXT) {
-            md_put_tex(out, child->literal ? child->literal : "", child->literal_len, 0);
+            md_put_tex(out, child->literal ? child->literal : "", child->literal ? child->literal_len : 0, 0);
         } else if (child->type == YAMD_MD_SOFTBREAK) {
             yamd_md_buf_puts(out, "\n");
         } else if (child->type == YAMD_MD_LINEBREAK) {
@@ -403,7 +405,7 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             yamd_md_buf_puts(out, "</sup>");
         } else if (child->type == YAMD_MD_MATH_INLINE) {
             yamd_md_buf_puts(out, "<span class=\"math\">");
-            md_put_tex(out, child->literal ? child->literal : "", child->literal_len, 1);
+            md_put_tex(out, child->literal ? child->literal : "", child->literal ? child->literal_len : 0, 1);
             yamd_md_buf_puts(out, "</span>");
         } else if (child->type == YAMD_MD_FOOTNOTE_REF) {
             const char *label = child->label ? child->label : "";
@@ -435,7 +437,8 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
                 yamd_md_buf rewritten;
                 yamd_md_buf_init(&rewritten);
                 if (g_image_url(g_image_user, img_url, img_len, &rewritten)) {
-                    md_put_url(out, rewritten.data ? rewritten.data : "", rewritten.len, 1);
+                    md_put_url(out, rewritten.data ? rewritten.data : "",
+                               rewritten.data ? rewritten.len : 0, 1);
                 } else {
                     md_put_url(out, img_url, img_len, 1);
                 }
@@ -914,7 +917,7 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         }
         md_buf_putc(out, '>');
         if (!md_export_math_svg(node, out))
-            md_put_tex(out, node->literal ? node->literal : "", node->literal_len, 1);
+            md_put_tex(out, node->literal ? node->literal : "", node->literal ? node->literal_len : 0, 1);
         if (number) {
             yamd_md_buf_puts(out, "<span class=\"eqno\">(");
             md_buf_put_uint(out, number);

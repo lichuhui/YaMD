@@ -213,7 +213,7 @@ static int i18n_os_locale(char *out, size_t cap) {
 }
 
 const char *yamd_i18n_match_locale(const char *locale) {
-    char norm[I18N_LOCALE_MAX], base[I18N_LOCALE_MAX];
+    char norm[I18N_LOCALE_MAX] = {0}, base[I18N_LOCALE_MAX] = {0};
     const char *hit;
     size_t i, len;
     if (!g_ready) i18n_reset();

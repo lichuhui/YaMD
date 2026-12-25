@@ -42,6 +42,15 @@ typedef struct yamd_path_stat_info {
 /* 0 on success; -1 with errno set (ENOENT, EACCES, EIO) on failure. */
 int yamd_path_stat(const char *path, yamd_path_stat_info *out);
 
+/* Copies `src`'s permission bits (POSIX mode) or DACL (Windows) onto `dst`.
+ * Missing `src` is not an error (new file keeps its default permissions).
+ * Returns 1 on success, 0 on failure. */
+int yamd_path_copy_permissions(const char *src, const char *dst);
+/* Makes `path` readable/writable only by the current user (POSIX 0600,
+ * Windows protected DACL with the current user SID only). Returns 1 on
+ * success, 0 on failure. */
+int yamd_path_restrict_user_only(const char *path);
+
 #if defined(_WIN32)
 /* Directory pattern iteration (`dir\*` or `dir\*.md`) returning UTF-8 names.
  * Returns an opaque handle on the first match, NULL when none matched. */

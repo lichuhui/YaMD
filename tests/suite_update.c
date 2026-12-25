@@ -165,6 +165,7 @@ static void upd_fake_release(upd_fake *f, const char *tag, const char *asset_nam
 /* ---- case 1: SHA-256 and version comparison ----------------------------- */
 
 static void case_sha_and_version(void) {
+    /* FR-SYS-005 */
     yamd_sha256_ctx ctx;
     char hex[65];
 
@@ -516,6 +517,7 @@ static int upd_web_fake_get(void *user, const char *url, unsigned long long max_
 }
 
 static void case_check_and_download(void) {
+    /* FR-SYS-005 */
     char dir[1024], dest[1200], part[1300], out[512], err[256], sha[65], path_out[1200];
     char json[2048];
     yamd_update_info info, parsed;
@@ -947,6 +949,7 @@ static void upd_app_start(yamd_app *app, const char *cfg) {
 }
 
 static void case_app_update_flow(void) {
+    /* FR-SYS-005 */
     char dir[1024], cfg[1100], sha[65], expected_dest[1200], out[512], text[4096];
     size_t n = 0;
     yamd_ui *ui;

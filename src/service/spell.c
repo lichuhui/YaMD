@@ -244,7 +244,10 @@ static int sp_cond_match(const char *cond, const char *word, size_t word_len, in
 /* Applies one rule to `word`; the product is appended to the checker. */
 static int sp_apply_rule(yamd_spell *spell, const char *word, size_t len, const spell_rule *rule) {
     char out[256];
-    size_t sl = strlen(rule->strip), al = strlen(rule->add), blen, n = 0;
+    size_t sl, al, blen, n = 0;
+    if (!rule || !rule->strip || !rule->add || (!word && len > 0)) return 1;
+    sl = strlen(rule->strip);
+    al = strlen(rule->add);
     if (!sp_cond_match(rule->cond, word, len, rule->prefix)) return 1;
     if (sl > len) return 1;
     if (rule->prefix) {

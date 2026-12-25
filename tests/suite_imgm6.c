@@ -387,6 +387,7 @@ static int imgm6_async_run(void *user, const char *command, const char *path, ch
  * image picker at the document folder; a dropped image file is inserted; the
  * config file carries the new image settings round trip. */
 static void case_img_insert(void) {
+    /* FR-CLIP-004, FR-FILE-014, FR-IMG-001, FR-IMG-002 */
     char dir[1024], doc_path[1100], cfg[1100], source[1200], folder[1200], target[1300];
     char expected[1300];
     unsigned char *png, *filtered = NULL;
@@ -603,6 +604,7 @@ static void case_img_insert(void) {
  * only its width/height attributes; each resize is one undo step and the
  * layout uses the new box size; a read-only document refuses the drag. */
 static void case_img_scale(void) {
+    /* FR-IMG-005 */
     char dir[1024], doc_path[1100], image_path[1200];
     unsigned char *png, *filtered = NULL;
     size_t png_len = 0, tag_len;
@@ -739,6 +741,7 @@ static void case_img_scale(void) {
  * original path style; the edit is one undo step and undoing the file rename
  * restores the old references too. */
 static void case_img_rename_refs(void) {
+    /* FR-IMG-007 */
     char dir[1024], doc_path[1100], old_path[1200], new_path[1200], out_path[1300];
     unsigned char *png, *filtered = NULL;
     size_t png_len = 0;
@@ -797,6 +800,7 @@ static void case_img_rename_refs(void) {
  * and raw <img src>; undoing the trash restores both the file and the
  * references. */
 static void case_img_trash_refs(void) {
+    /* FR-IMG-007 */
     char dir[1024], doc_path[1100], doc2_path[1100], cfg[1100], image_path[1200];
     char other_path[1200], trashed[1300];
     unsigned char *png, *filtered = NULL;
@@ -875,6 +879,7 @@ static void case_img_trash_refs(void) {
  * command leaves the source unchanged; a configured command runs without a
  * second prompt once confirmed. */
 static void case_img_upload(void) {
+    /* FR-IMG-008 */
     char dir[1024], doc_path[1100], image_path[1200], cfg[1100], cfg_text[2048];
     unsigned char *png, *filtered = NULL;
     size_t png_len = 0;
@@ -1074,6 +1079,7 @@ static void case_img_broken(void) {
  * root and re-resolves when the key is edited, and inserting a picture writes
  * its destination relative to the root. */
 static void case_img_root_url(void) {
+    /* FR-IMG-006, FR-MD-014 */
     char dir[1024], doc_path[1100], pic_path[1200], alt_path[1200], source[1200], expected[1200];
     char buf[1024];
     unsigned char *png;
@@ -1269,6 +1275,7 @@ static void case_img_root_url(void) {
  * (Esc closes it); "Close" closes the panel; read-only disables the editing
  * buttons. */
 static void case_img_ops_panel(void) {
+    /* FR-IMG-001 */
     char dir[1024], doc_path[1100], folder[1200], target[1200], cfg[1100];
     unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL;
     size_t png_len = 0, png2_len = 0;
@@ -1456,6 +1463,7 @@ static void case_img_ops_panel(void) {
  * relative path root makes destinations relative to the root; an image already
  * in the target folder is left alone. */
 static void case_img_relocate_all(void) {
+    /* FR-IMG-007 */
     char dir[1024], doc_path[1100], pics[1100], target[1100], source[1200], dest[1300];
     char base[1200], root[1024], expected[1200];
     unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL, *got = NULL;
@@ -1645,6 +1653,7 @@ static void case_img_relocate_all(void) {
  * first and replaces it when the background command answers; the first-run
  * confirmation still guards an upload-rule insert. */
 static void case_img_upload_background(void) {
+    /* FR-CLIP-004, FR-IMG-008 */
     char dir[1024], doc_path[1100], img_a[1200], img_b[1200], source[1200], cfg[1100];
     unsigned char *png, *png2, *filtered = NULL, *filtered2 = NULL;
     size_t png_len = 0, png2_len = 0;
@@ -1818,6 +1827,7 @@ static void case_img_upload_background(void) {
  * the confirmed command succeeds without asking; choosing Custom keeps the
  * edited command; the dialog stays available in read-only documents. */
 static void case_img_upload_presets(void) {
+    /* FR-IMG-008 */
     char dir[1024], doc_path[1100], cfg[1100], bad_cfg[1100], test_path[1300];
     char expected_msg[1300];
     unsigned char *got = NULL;
@@ -2575,6 +2585,7 @@ static int imgm6_ipic_launch(void *user, const char *url, char *err, size_t err_
  * command field, previews the iPic URL and uploads through the default runner
  * end to end with a fake launcher. */
 static void case_img_ipic_bridge(void) {
+    /* FR-IMG-008 */
     char enc[512], url[2048], out[512], err[256], dir[1024], doc_path[1100], cfg[1100];
     char launched_url[4096];
     imgm6_ipic_fake fake;
@@ -2796,6 +2807,7 @@ static int imgm6_remote_fetch(void *user, const char *url, unsigned char **data,
 }
 
 static void case_img_download_remote(void) {
+    /* FR-IMG-007 */
     char dir[1024], doc_path[1100], assets[1200], dest[1300], target[1200], err[256];
     char local_path[1300];
     static const unsigned char gif[] = {
@@ -3164,6 +3176,7 @@ static void case_img_preferences_page(void) {
  * uses the effective document settings (copy into the document folder with ./
  * prefix) and falls back to global settings after clearing. */
 static void case_img_doc_overrides(void) {
+    /* FR-IMG-002, FR-MD-014 */
     char dir[1024], cfg[1100], doc_path[1100], folder[1200], global_folder[1200];
     char src_a[1200], src_b[1200], docpic_a[1300], docpic_b[1300], gpic_a[1300], gpic_b[1300];
     char want[4096], clear_want[2048];

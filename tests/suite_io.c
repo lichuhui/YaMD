@@ -24,6 +24,7 @@
 #include "service/import_epub.h"
 #include "service/import_html.h"
 #include "service/import_latex.h"
+#include "service/import_mediawiki.h"
 #include "service/import_opml.h"
 #include "service/export_latex.h"
 #include "service/export_mediawiki.h"
@@ -1086,6 +1087,7 @@ static yamd_fs_result io_fake_stat(void *user, const char *path, uint64_t *size,
 }
 
 static void case_html_export(void) {
+    /* FR-IO-002 */
     static const char *const k_md =
         "---\n"
         "title: ignored front matter\n"
@@ -1786,6 +1788,7 @@ static void case_export_command(void) {
  * picker does not remember the options; unavailable formats are refused by
  * the app. */
 static void case_export_dialog(void) {
+    /* FR-IO-002, FR-IO-008 */
     char dir[1024], themes[1100], note[1100], cfg[1100], pic[1100];
     char out1[1100], out3[1100], out4[1100], out5[1100], out_bad[1100];
     static const char *const k_doc =
@@ -3112,6 +3115,7 @@ static void case_export_front_matter(void) {
  * Identity-H and a ToUnicode map. Paper and margin parsing, custom paper
  * sizes, error reporting, atomic file output and cancellation are covered. */
 static void case_pdf_structure(void) {
+    /* FR-IO-001, FR-IO-008 */
     char dir[1024], path[1100], err[256];
     yamd_face *face;
     yamd_font_chain *chain;
@@ -3740,6 +3744,7 @@ static void case_pdf_text(void) {
  * {pages}; the level-1 heading page break option moves each h1 (and what
  * follows) onto a new page while h2 and body text stay in flow. */
 static void case_pdf_pagination(void) {
+    /* FR-IO-001 */
     char err[256], *doc, *p;
     size_t doc_len = 0;
     unsigned char *out = NULL;
@@ -3889,6 +3894,7 @@ static void case_pdf_pagination(void) {
  * destinations at the heading; unsafe schemes are dropped; bookmarks list the
  * headings with titles and destinations. */
 static void case_pdf_extras(void) {
+    /* FR-IO-001 */
     char dir[1024], pic[1100], err[256], text[2048];
     unsigned char pixels[4 * 4 * 3];
     unsigned char *filtered = NULL, *png = NULL;
@@ -4091,6 +4097,7 @@ static void case_pdf_extras(void) {
  * are reported by the worker without writing; front matter PDF overrides
  * reach the dialog and the exported file. */
 static void case_export_pdf_dialog(void) {
+    /* FR-IO-001 */
     char dir[1024], docs[1100], note[1200], cfg[1100], out_pdf[1300], direct[1300], bad[1300];
     char fm_pdf[1300], themes[1100], tcss[1200];
     static const char *const k_note = "# PDF Title\n\nHello PDF\n\n# Second\n\nMore PDF\n";
@@ -4489,6 +4496,7 @@ static int io_image_token_max_x(const char *markdown, yamd_font_chain *chain, in
  * file/strict mode change the result, invalid options report their reason, and
  * cancellation and the atomic file writer leave no partial target. */
 static void case_image_export(void) {
+    /* FR-IO-003, FR-IO-008, FR-MATH-005 */
     char dir[1024], path[1100], themes[1100], css_path[1200], err[256];
     yamd_face *face;
     yamd_font_chain *chain;
@@ -5339,6 +5347,7 @@ static void io_export_number(yamd_app *app, yamd_ui *ui, const char *id_str, con
  * Export with last settings writes the sibling .png directly; front matter
  * image overrides reach the dialog and the exported file. */
 static void case_export_image_dialog(void) {
+    /* FR-IO-003 */
     char dir[1024], docs[1100], note[1200], cfg[1100], themes[1100], css[1200], out_png[1300];
     char direct[1300], fm_png[1300], big_png[1300], pic_path[1200];
     char out_jpg[1300], direct_jpg[1300];
@@ -6652,6 +6661,7 @@ static void case_export_latex(void) {
  * quotes/admonitions, code/math/diagram blocks, tables, thematic breaks, TOC,
  * strict mode and atomic writing; the dialog and worker write .docx files. */
 static void case_export_docx(void) {
+    /* FR-IO-004 */
     char dir[1024], docs[1100], note[1200], cfg[1100], out_docx[1300], direct_docx[1300];
     char dlg_docx[1300], err[256], *disk;
     size_t disk_len = 0;
@@ -6983,6 +6993,7 @@ static void case_export_docx(void) {
  * blocks, tables, thematic breaks, TOC, strict mode and atomic writing; the
  * dialog and worker write .odt files. */
 static void case_export_odt(void) {
+    /* FR-IO-004 */
     char dir[1024], docs[1100], note[1200], cfg[1100], out_odt[1300], direct_odt[1300];
     char dlg_odt[1300], err[256], *disk;
     size_t disk_len = 0;
@@ -7271,6 +7282,7 @@ static void case_export_odt(void) {
  * quotes/admonitions, code/math/diagram blocks, tables, thematic breaks,
  * strict mode and atomic writing; the dialog and worker write .epub files. */
 static void case_export_epub(void) {
+    /* FR-IO-004 */
     char dir[1024], docs[1100], note[1200], cfg[1100], out_epub[1300], direct_epub[1300];
     char dlg_epub[1300], err[256], *disk;
     size_t disk_len = 0;
@@ -7567,6 +7579,7 @@ static void case_export_epub(void) {
  * thematic breaks, TOC, strict mode and atomic file writing; the Export
  * dialog and worker write a .rtf file and remember the format. */
 static void case_export_rtf(void) {
+    /* FR-IO-004 */
     static const char *const k_doc =
         "---\n"
         "title: Ignored\n"
@@ -8163,6 +8176,7 @@ static void case_import_html(void) {
  * footnotes, quote/itemize/enumerate (with start counter), verbatim, display
  * math, aligned tabular and rule; preamble/comments are skipped. */
 static void case_import_latex(void) {
+    /* FR-IO-006 */
     static const char k_tex[] =
         "\\documentclass{article}\n\\title{Ignored}\n\\begin{document}\n\\tableofcontents\n"
         "\\section{Main Title}\n\n"
@@ -8279,6 +8293,7 @@ static void case_import_opml(void) {
  * INCLUDEPICTURE fields, footnotes, numbering starts, tables, code/math/diagram
  * and TOC fields; invalid archives are refused. */
 static void case_import_docx(void) {
+    /* FR-IO-006 */
     unsigned char *docx = NULL;
     size_t docx_len = 0;
     char err[128], *out = NULL;
@@ -8383,6 +8398,7 @@ static void case_import_docx(void) {
  * spine, resolves relative chapter paths, converts each XHTML chapter to
  * Markdown and joins them; supports custom OPF paths and rejects non-ePubs. */
 static void case_import_epub(void) {
+    /* FR-IO-006 */
     unsigned char *epub = NULL;
     size_t epub_len = 0;
     char err[128], *out = NULL;
@@ -8493,6 +8509,7 @@ static void case_import_epub(void) {
  * `yamd_app_start` and `yamd_app_open` into untitled modified documents, and
  * refuses corrupt import files without opening a tab. */
 static void case_import_files_app(void) {
+    /* FR-IO-006 */
     static const unsigned char k_deflate_raw[] = {
         0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0xd7, 0x51, 0x48, 0x49, 0x4d, 0xcb, 0x49,
         0x2c, 0x49, 0x55, 0x54, 0xf0, 0x40, 0xe5, 0x73, 0x01, 0x00,
@@ -8814,6 +8831,7 @@ static int io_ext_stub_run(void *user, const char *cmdline, const char *input_pa
  * runs after confirmation (persisted), later runs skip it, and the runner seam
  * receives the exact paths. */
 static void case_external_command(void) {
+    /* FR-IO-007 */
     char dir[1024], work[1200], docs[1200], doc_path[1300], cfg[1200];
     char out1[1400], out_nodir[1400], out_fail[1400], out_none[1400], out_sleep[1400];
     char out_cancel[1400];
@@ -9963,6 +9981,7 @@ static void io_check_selection_crop_semantics(void) {
  * result is cropped to the selected pixels (narrow and short), not the whole
  * line-expanded width. */
 static void case_image_selection_export(void) {
+    /* FR-MATH-005 */
     static const char k_sel[] = "# Title\n\nAAA\n\nBBB\n\nCCC\n";
     char dir[1024], cfg[1100], note[1200], out_whole[1300], out_sel[1300];
     yamd_app app;
@@ -10694,6 +10713,7 @@ static yamd_shell_command io_menu_pick(yamd_app *app, yamd_ui *ui, yamd_cmd_menu
 }
 
 static void case_export_menu(void) {
+    /* FR-IO-010 */
     char dir[1024], cfg[1100], kb[1100], note[1100], outdir[1100], fwd_out[1100];
     char config_text[2048], order[256], sub[600];
     yamd_export_menu menu;
@@ -11336,6 +11356,48 @@ static void case_odt_pack_local_images(void) {
     free(legacy);
 }
 
+/* SA regression (import_mediawiki.c): passing text == NULL with len > 0 used
+ * to run mw_preprocess on the 1-byte literal "" for len bytes. */
+static void case_import_mediawiki_null_guard(void) {
+    char err[128] = {0};
+    char *out = NULL;
+    size_t out_len = 99;
+    YAMD_CHECK_INT(yamd_import_mediawiki_to_markdown(NULL, 16, &out, &out_len, err, sizeof err), 0);
+    out = NULL;
+    out_len = 0;
+    YAMD_CHECK_INT(yamd_import_mediawiki_to_markdown(NULL, 0, &out, &out_len, err, sizeof err), 1);
+    YAMD_CHECK_INT(out_len, 0);
+    free(out);
+}
+
+/* SA regression (import_docx.c): bold+italic+strike+highlight+subscript writes
+ * 8 visible delimiter bytes + NUL into what used to be char open[8]/close[8]. */
+static void case_import_docx_five_styles(void) {
+    static const char k_doc_xml[] =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+        "<w:body><w:p><w:r><w:rPr><w:b/><w:i/><w:strike/>"
+        "<w:highlight w:val=\"yellow\"/><w:vertAlign w:val=\"subscript\"/></w:rPr>"
+        "<w:t>x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>";
+    yamd_zip *zip = yamd_zip_create();
+    unsigned char *bytes = NULL;
+    size_t bytes_len = 0;
+    char err[128] = {0}, *out = NULL;
+    size_t out_len = 0;
+    YAMD_CHECK(zip != NULL);
+    if (!zip) return;
+    YAMD_CHECK_INT(yamd_zip_add(zip, "word/document.xml", k_doc_xml, strlen(k_doc_xml)), 1);
+    YAMD_CHECK_INT(yamd_zip_finish(zip, &bytes, &bytes_len), 1);
+    if (bytes) {
+        YAMD_CHECK_INT(yamd_import_docx_to_markdown(bytes, bytes_len, &out, &out_len, err, sizeof err), 1);
+        YAMD_CHECK(out != NULL);
+        if (out) YAMD_CHECK(strstr(out, "***~~==~x~~***==~") != NULL);
+    }
+    free(out);
+    free(bytes);
+    yamd_zip_free(zip);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-IO-001", "HTML 导出：全部块类型、文档壳、主题 CSS、大纲侧栏、head/body 附加、严格模式与图片内嵌/相对路径、原子写文件", 1,
       case_html_export },
@@ -11424,7 +11486,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-IO-028-IMG", "ePub 本地图片内嵌：base_dir 解析图片打包到 OEBPS/images 并写入 OPF manifest、同图去重引用、远端/缺失回退原 src，旧接口不变", 5,
       case_epub_embed_local_images },
     { "TC-IO-027-IMG", "ODT 本地图片打包：base_dir 解析图片打包到 Pictures/ 并声明进 manifest、content.xml 包内引用，远端/缺失回退原 href，旧接口不变", 5,
-      case_odt_pack_local_images }
+      case_odt_pack_local_images },
+    { "TC-IO-MW-NULL", "MediaWiki 导入边界：NULL 指针配非零长度拒绝且不读空字面量越界，NULL+0 空文档正常返回", 1,
+      case_import_mediawiki_null_guard },
+    { "TC-IO-DOCX-STYLE5", "DOCX 导入行内样式叠加：粗斜体+删除线+高亮+下标五重叠加不溢出栈缓冲且标记完整", 1,
+      case_import_docx_five_styles }
 };
 
 const yamd_test_suite yamd_suite_io = { "io", k_cases,

@@ -168,6 +168,7 @@ static void case_line_index(void) {
 /* TC-TXT-006: two edits in one transaction; undo and redo restore both the
  * bytes and the selection. */
 static void case_transaction_undo(void) {
+    /* FR-WYS-008 */
     yamd_doc doc;
     yamd_doc_init(&doc);
     YAMD_CHECK(yamd_doc_set_text(&doc, "abcdef", 6));
@@ -193,6 +194,7 @@ static void case_transaction_undo(void) {
 
 /* TC-TXT-007: five characters typed 100 ms apart are one undo step. */
 static void case_input_merge(void) {
+    /* FR-WYS-008 */
     yamd_doc doc;
     int i;
     yamd_fixture_clock_install();
@@ -232,6 +234,7 @@ static void case_position_mapping(void) {
 /* TC-TXT-009: the oldest transaction is dropped at the limit; the rest still
  * undo in order. */
 static void case_undo_limit(void) {
+    /* FR-WYS-008 */
     yamd_doc doc;
     int i;
     yamd_fixture_clock_install();

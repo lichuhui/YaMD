@@ -1013,6 +1013,13 @@ int yamd_theme_read_cascade(const char *themes_dir, const char *theme_name, char
             acc = grown;
             acc_cap = cap;
         }
+        if (!acc || (len > 0 && !buf) || acc_len + len + 1 >= acc_cap) {
+            free(buf);
+            free(acc);
+            *out = NULL;
+            *out_len = 0;
+            return 0;
+        }
         if (acc_len > 0) acc[acc_len++] = '\n';
         if (len > 0) memcpy(acc + acc_len, buf, len);
         acc_len += len;

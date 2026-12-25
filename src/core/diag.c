@@ -171,7 +171,9 @@ static int find_actor(const yamd_diag *diag, const char *id, size_t id_len) {
 
 static int add_actor(yamd_diag *diag, const char *id, size_t id_len, const char *label,
                      size_t label_len) {
-    int index = find_actor(diag, id, id_len);
+    int index;
+    if (diag->actor_count < 0) return -1;
+    index = find_actor(diag, id, id_len);
     if (index >= 0) return index;
     if (diag->actor_count == diag->actor_cap) {
         int next = diag->actor_cap ? diag->actor_cap * 2 : 8;

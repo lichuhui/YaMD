@@ -356,6 +356,7 @@ static void case_spec_first(void) {
 }
 
 static void case_spec_all(void) {
+    /* FR-MD-001, FR-MD-002, FR-MD-003, FR-MD-005, FR-MD-006, FR-MD-008, FR-MD-009, FR-MD-010, FR-MD-011, FR-MD-012, FR-MD-025 */
     const md_spec *spec = md_get_spec();
     int passed = 0;
     int i;
@@ -387,6 +388,7 @@ static void case_spec_all(void) {
 }
 
 static void case_emphasis_section(void) {
+    /* FR-MD-005 */
     const md_spec *spec = md_get_spec();
     int passed = 0;
     int total = 0;
@@ -411,6 +413,7 @@ static void case_emphasis_section(void) {
 }
 
 static void case_chinese_emphasis(void) {
+    /* FR-MD-024 */
     static const struct {
         const char *markdown;
         const char *html;
@@ -506,6 +509,7 @@ static int md_gfm_section_wanted(const char *section) {
 }
 
 static void case_gfm_extensions(void) {
+    /* FR-MD-001, FR-MD-005, FR-MD-006, FR-MD-009, FR-MD-013, FR-MD-021 */
     const md_spec *spec = md_get_gfm_spec();
     yamd_md_options options;
     int passed = 0;
@@ -601,6 +605,7 @@ static const yamd_md_node *md_find_type(const yamd_md_node *node, yamd_md_type t
 
 
 static void case_inline_mutation_guards(void) {
+    /* FR-MD-018, FR-MD-025 */
     yamd_md_options options;
     yamd_md_document *doc;
     char *long_label;
@@ -727,6 +732,7 @@ static yamd_md_document *md_parse_ref_label(size_t n, const yamd_md_options *opt
 }
 
 static void case_link_autolink_edges(void) {
+    /* FR-MD-006 */
     yamd_md_options options;
     yamd_md_document *doc;
     const yamd_md_node *link;
@@ -961,6 +967,7 @@ static void case_alloc_return_edges(void) {
 }
 
 static void case_block_edges(void) {
+    /* FR-MD-011 */
     yamd_md_options options;
     char why[128];
     size_t i;
@@ -1317,6 +1324,7 @@ static void case_inline_guard_edges(void) {
 }
 
 static void case_front_matter(void) {
+    /* FR-MD-011, FR-MD-014 */
     const char *text = "---\ntitle: Test\ntags:\n  - a\n---\n# Hello\n";
     yamd_md_options options;
     yamd_md_document *doc;
@@ -1346,6 +1354,7 @@ static void case_front_matter(void) {
 }
 
 static void case_admonitions(void) {
+    /* FR-MD-017 */
     md_check_typora("> [!NOTE]\n> Useful information.\n",
                     "<div class=\"admonition note\">\n"
                     "<p class=\"admonition-title\">Note</p>\n"
@@ -1364,6 +1373,7 @@ static void case_admonitions(void) {
 }
 
 static void case_inline_extensions(void) {
+    /* FR-MD-018, FR-MD-020 */
     md_check_typora("H~2~O\n", "<p>H<sub>2</sub>O</p>\n", "下标");
     md_check_typora("X^2^\n", "<p>X<sup>2</sup></p>\n", "上标");
     md_check_typora("这是==高亮==文字\n", "<p>这是<mark>高亮</mark>文字</p>\n", "高亮");
@@ -1374,6 +1384,7 @@ static void case_inline_extensions(void) {
 }
 
 static void case_footnotes(void) {
+    /* FR-MD-015 */
     md_check_typora(
         "正文[^1]与[^note]。\n\n[^1]: 第一条脚注\n[^note]: 第二条脚注\n",
         "<p>正文<sup><a href=\"#fn:1\" id=\"fnref:1\">1</a></sup>与"
@@ -1394,6 +1405,7 @@ static void case_footnotes(void) {
 }
 
 static void case_toc(void) {
+    /* FR-MD-016 */
     md_check_typora(
         "[TOC]\n\n# 一级标题\n## 二级 A\n### 三级\n## 二级 B\n",
         "<ul>\n"
@@ -1426,6 +1438,7 @@ static void case_toc(void) {
 }
 
 static void case_math(void) {
+    /* FR-MD-018, FR-MD-022 */
     md_check_typora("质能方程 $E=mc^2$。\n",
                     "<p>质能方程 <span class=\"math\">E=mc^2</span>。</p>\n",
                     "行内公式");
@@ -1439,6 +1452,7 @@ static void case_math(void) {
 }
 
 static void case_diagrams(void) {
+    /* FR-MD-023 */
     md_check_typora("```mermaid\ngraph TD; A-->B;\n```\n",
                     "<div class=\"diagram mermaid\">graph TD; A--&gt;B;\n</div>\n",
                     "mermaid 图表块");
@@ -1453,6 +1467,7 @@ static void case_diagrams(void) {
 }
 
 static void case_strict_mode(void) {
+    /* FR-WYS-020 */
     const char *markdown =
         "---\ntitle: x\n...\n\n# 标题\n\n[TOC]\n\n==高亮== 和 :smile:\n\n"
         "> [!NOTE]\n> 提示\n";
@@ -1485,6 +1500,7 @@ static void case_strict_mode(void) {
 }
 
 static void case_typora_suite(void) {
+    /* FR-MD-017, FR-MD-019, FR-MD-020, FR-MD-021 */
     const md_spec *spec = md_get_typora_spec();
     yamd_md_options options;
     int passed = 0;
@@ -1522,6 +1538,7 @@ static void case_typora_suite(void) {
 }
 
 static void case_tree_shape(void) {
+    /* FR-MD-002 */
     const char *text = "# 标题\n\n> 引用\n\n- a\n- b\n\n[x](https://example.com \"t\")\n";
     yamd_md_options options;
     yamd_md_document *doc;
@@ -2059,6 +2076,7 @@ static int md_expected_contain(int parent, int child) {
 }
 
 static void case_can_contain_matrix(void) {
+    /* FR-MD-010 */
     int parent;
     int child;
     int bad = 0;
@@ -2244,6 +2262,7 @@ static void case_update_differential(void) {
 }
 
 static void case_marker_indent_edges(void) {
+    /* FR-MD-002 */
     static const struct {
         const char *markdown;
         yamd_md_type absent;
@@ -2398,6 +2417,7 @@ static void case_marker_indent_edges(void) {
 }
 
 static void case_table_syntax_edges(void) {
+    /* FR-MD-013 */
     yamd_md_options options;
     static const struct {
         const char *markdown;
@@ -2508,6 +2528,7 @@ static void case_table_syntax_edges(void) {
  * 否则重复标题的后缀会停留在旧编号上。这里直接比对增量与全量解析的树和
  * HTML（HTML 里带 id，能看见锚点。）。 */
 static void case_update_global_features(void) {
+    /* FR-MD-016 */
     yamd_md_options toc_only;
     const char *unit = "## dup\n\nbody text here\n\n";
     size_t unit_len = strlen(unit);

@@ -75,6 +75,7 @@ static void settings_restore_env(const char *name, const char *old) {
  * cache directory resolved against the config directory, environment and
  * default-path override, and malformed files falling back safely. */
 static void case_settings_file(void) {
+    /* FR-PREF-002 */
     char dir[1024], cfg[1100], alt[1100], esc[2200], text[4096], out_cfg[1100];
     char rel_cfg[1100], expected[1200], eff[1200], def[1100], envcfg[1100];
     char old_env[1024], old_cfg[1024];
@@ -371,6 +372,7 @@ static void pref_set_custom_theme(yamd_app *app, yamd_ui *ui, int dark, const ch
  * range font sizes and unknown line-ending names fall back to defaults without
  * rejecting the file. */
 static void case_pref_settings_file(void) {
+    /* FR-PREF-002, FR-UI-005 */
     char dir[1024], cfg[1100], cfg2[1100], text[4096];
     char saved_font[YAMD_FONT_FAMILY_MAX];
     yamd_settings s;
@@ -785,6 +787,7 @@ static void case_pref_settings_file(void) {
  * line ending) and honours restore_session: a saved session is skipped when
  * it is off and restored when it is on. */
 static void case_pref_app_startup(void) {
+    /* FR-FILE-004, FR-FILE-019, FR-UI-006 */
     char dir[1024], cfg[1100], scfg[1200], doc_path[1200];
     char text[2048];
     yamd_app app;
@@ -896,6 +899,7 @@ static void case_pref_app_startup(void) {
  * strict mode, autosave timer), the View > Dark mode command persists its
  * choice, and Esc discards. */
 static void case_pref_dialog_pages(void) {
+    /* FR-CODE-003, FR-CODE-004, FR-PREF-001, FR-UI-004, FR-UI-005, FR-UI-006, FR-WYS-020 */
     char dir[1024], cfg[1100], doc_path[1200];
     char picked_font[YAMD_FONT_FAMILY_MAX];
     yamd_app app;
@@ -1314,6 +1318,7 @@ static void pref_record_combo(yamd_app *app, yamd_ui *ui, const char *id_str, cu
  * detection, persistence and malformed-input safety (FR-CMD-002, docs/03
  * §3.8.4). */
 static void case_keymap_conflicts(void) {
+    /* FR-CMD-002 */
     char dir[1024], cfg[1100], kb[1100], kb2[1100], text[2048], sub[600];
     yamd_keymap km, fresh;
     yamd_hotkey hk, def, list[2];
@@ -1625,6 +1630,7 @@ static void case_keymap_conflicts(void) {
  * map and triggers that command through the real window accelerator path
  * (FR-CMD-001, docs/03 §3.8.1/3.8.2). */
 static void case_keymap_defaults(void) {
+    /* FR-CMD-001, FR-FIND-002 */
     yamd_app app;
     yamd_ui *ui;
     int cmd, bound = 0;
@@ -1706,6 +1712,7 @@ static void case_keymap_defaults(void) {
 }
 
 static void case_keymap_typora_coverage(void) {
+    /* FR-CMD-001 */
     static const struct { const char *combo; int cmd; } k_expect[] = {
         { "Ctrl+N", YAMD_CMD_NEW }, { "Ctrl+Shift+N", YAMD_CMD_NEW_WINDOW },
         { "Ctrl+O", YAMD_CMD_OPEN }, { "Ctrl+P", YAMD_CMD_QUICK_OPEN },
@@ -1804,6 +1811,7 @@ static void case_keymap_typora_coverage(void) {
  * conflicts are marked live and resolved, clearing unbinds, and a malformed
  * file falls back to defaults. */
 static void case_keymap_rebind_ui(void) {
+    /* FR-CMD-002 */
     char dir[1024], cfg[1100], kb[1100], text[2048];
     yamd_app app;
     yamd_ui *ui;
@@ -2035,6 +2043,7 @@ static void case_keymap_rebind_ui(void) {
  * Preferences switches persist in config.jsonc and apply to real typing
  * immediately and across a restart. */
 static void case_auto_pair(void) {
+    /* FR-WYS-017 */
     static const struct {
         const char *in;
         const char *out;
@@ -3124,6 +3133,7 @@ static void case_pref_scroll_body(void) {
  * <config dir>/lang/<id>.json (BOM, unicode escapes, unknown fields, invalid
  * entries and duplicate ids skipped) and ui_language config read/write. */
 static void case_i18n_language_packs(void) {
+    /* FR-PREF-003 */
     char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300];
     char clean[YAMD_UI_LANGUAGE_MAX], raw[64], old_lang[128];
     const char *old_lang_p = getenv("YAMD_LANG");
@@ -3378,6 +3388,7 @@ static cui_rect pref_rect_titled(yamd_ui *ui, const char *title, const char *id_
  * nothing matches), and without a saved ui_language the app starts in the
  * system language including an installed pack it selects. */
 static void case_pref_language_ui(void) {
+    /* FR-PREF-003 */
     char dir[1024], lang[1100], cfg[1100], cfg2[1100], path[1300], old_lang[128];
     const char *old_lang_p = getenv("YAMD_LANG");
     yamd_app app, app2, app3;
@@ -3738,6 +3749,7 @@ static void case_dark_chrome_sync(void) {
 }
 
 static void case_pref_builtin_theme_selectors(void) {
+    /* FR-UI-002 */
     char dir[1024], cfg[1100];
     yamd_app app;
     yamd_ui *ui = yamd_ui_create(900, 720, 1.0f);

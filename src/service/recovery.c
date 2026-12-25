@@ -235,6 +235,9 @@ static int write_atomic_file(const char *file, const unsigned char *data, size_t
     ok = len == 0 || fwrite(data, 1, len, f) == len;
     if (ok) ok = sync_file(f);
     if (fclose(f) != 0) ok = 0;
+    /* Snapshots hold document text: user-only on every platform, also when the
+     * recovery directory itself sits under a shared parent (NFR-SEC-006). */
+    if (ok) ok = yamd_path_restrict_user_only(temp);
     if (!ok) {
         yamd_path_remove(temp);
         if (err) snprintf(err, err_cap, YAMD_T("cannot write %s"), temp);

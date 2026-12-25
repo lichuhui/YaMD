@@ -91,6 +91,15 @@ static char *dx_strndup(const char *s, size_t len) {
     return p;
 }
 
+static void dx_str_append(char *dst, size_t cap, const char *src) {
+    size_t used, n;
+    if (!dst || cap == 0 || !src) return;
+    used = strlen(dst);
+    n = strlen(src);
+    if (used >= cap || n >= cap - used) return;
+    memcpy(dst + used, src, n + 1);
+}
+
 static unsigned char dx_lower(unsigned char c) {
     return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c;
 }
@@ -541,6 +550,7 @@ static const dxabs_level *dx_abs_find(const dximp *imp, int abs_id, int ilvl) {
 
 static void dx_num_add(dximp *imp, int num_id, int ilvl, int ordered, int start) {
     int i;
+    if (imp->num_count < 0) return;
     for (i = 0; i < imp->num_count; i++) {
         if (imp->num_levels[i].num_id == num_id && imp->num_levels[i].ilvl == ilvl) {
             imp->num_levels[i].ordered = ordered;
@@ -644,7 +654,7 @@ static void dx_add_note(dximp *imp, int id, const char *md) {
 /* ---- Markdown emission -------------------------------------------------- */
 
 static void dx_md_ensure_blank(yamd_md_buf *out) {
-    if (!out || out->len == 0) return;
+    if (!out || !out->data || out->len == 0) return;
     while (out->len > 0 && (out->data[out->len - 1] == ' ' || out->data[out->len - 1] == '\t'))
         out->len--;
     {
@@ -930,21 +940,22 @@ static void dx_render_run(dximp *imp, const dxnode *r, yamd_md_buf *out, dxfield
             if (lead) (void)yamd_md_buf_append(out, txt, lead);
             yamd_md_buf_init(&trimmed);
             (void)yamd_md_buf_append(&trimmed, txt + lead, trail - lead);
-            dx_append_code_span(out, trimmed.data ? trimmed.data : "", trimmed.len);
+            dx_append_code_span(out, trimmed.data ? trimmed.data : "",
+                                trimmed.data ? trimmed.len : 0);
             yamd_md_buf_free(&trimmed);
             if (trail < len) (void)yamd_md_buf_append(out, txt + trail, len - trail);
         } else {
-            char open[8] = "", close[8] = "";
-            if (st.bold) strcat(open, "**");
-            if (st.italic) strcat(open, "*");
-            if (st.strike) strcat(open, "~~");
-            if (st.highlight) strcat(open, "==");
-            if (st.sub || st.sup) strcat(open, st.sub ? "~" : "^");
-            if (st.strike) strcat(close, "~~");
-            if (st.italic) strcat(close, "*");
-            if (st.bold) strcat(close, "**");
-            if (st.highlight) strcat(close, "==");
-            if (st.sub || st.sup) strcat(close, st.sub ? "~" : "^");
+            char open[16] = "", close[16] = "";
+            if (st.bold) dx_str_append(open, sizeof open, "**");
+            if (st.italic) dx_str_append(open, sizeof open, "*");
+            if (st.strike) dx_str_append(open, sizeof open, "~~");
+            if (st.highlight) dx_str_append(open, sizeof open, "==");
+            if (st.sub || st.sup) dx_str_append(open, sizeof open, st.sub ? "~" : "^");
+            if (st.strike) dx_str_append(close, sizeof close, "~~");
+            if (st.italic) dx_str_append(close, sizeof close, "*");
+            if (st.bold) dx_str_append(close, sizeof close, "**");
+            if (st.highlight) dx_str_append(close, sizeof close, "==");
+            if (st.sub || st.sup) dx_str_append(close, sizeof close, st.sub ? "~" : "^");
             if (open[0]) dx_trim_and_wrap(out, txt, len, open, close, 1);
             else (void)yamd_md_buf_append(out, txt, len);
         }
@@ -1330,7 +1341,8 @@ static void dx_render_blocks(dximp *imp, const dxnode *node, yamd_md_buf *out) {
                     }
                     q = q->next;
                 }
-                dx_append_fenced(out, lines.data ? lines.data : "", lines.len, NULL);
+                dx_append_fenced(out, lines.data ? lines.data : "",
+                                 lines.data ? lines.len : 0, NULL);
                 yamd_md_buf_free(&lines);
                 c = q;
                 continue;
@@ -1529,7 +1541,7 @@ int yamd_import_docx_to_markdown(const unsigned char *data, size_t len, char **o
             }
         }
     }
-    while (md.len > 0 && (md.data[md.len - 1] == '\n' || md.data[md.len - 1] == ' '))
+    while (md.data && md.len > 0 && (md.data[md.len - 1] == '\n' || md.data[md.len - 1] == ' '))
         md.len--;
     if (md.data) md.data[md.len] = '\0';
     (void)yamd_md_buf_append(&md, "\n", 1);

@@ -878,7 +878,8 @@ static void latex_handle_command(latex_ctx *ctx, const char *s, size_t *pos, siz
             yamd_md_buf raw;
             yamd_md_buf_init(&raw);
             latex_unescape_group(s, gs, gs + gl, &raw);
-            latex_append_code_span(out, raw.data ? raw.data : "", raw.len);
+            latex_append_code_span(out, raw.data ? raw.data : "",
+                                   raw.data ? raw.len : 0);
             yamd_md_buf_free(&raw);
             *pos = q;
         }

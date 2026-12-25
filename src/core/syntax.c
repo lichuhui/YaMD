@@ -2248,7 +2248,7 @@ int yamd_syntax_session_set_text(yamd_syntax_session *s, const char *text, size_
 
 int yamd_syntax_session_update(yamd_syntax_session *s, const char *text, size_t len,
                                int changed_line, int *rescanned) {
-    int old_lines, old_scanned, old_complete, count = 0, i, start;
+    int old_lines, old_scanned, old_complete, count = 0, i, start, cap_lines;
     size_t *starts = NULL, *lens = NULL;
     yamd_syntax_state state;
     int scanned = 0, stopped = 0;
@@ -2275,19 +2275,26 @@ int yamd_syntax_session_update(yamd_syntax_session *s, const char *text, size_t 
     /* A partial session scanned only the prefix; an edit below that prefix
      * still leaves the unscanned lines between it and the edit needing work,
      * so scanning starts at the earliest line that is not known to be valid. */
+    cap_lines = s->cap_lines;
+    if (cap_lines < 0) cap_lines = 0;
     start = changed_line;
     if (!old_complete && start > old_scanned) start = old_scanned;
-    if (start == 0) {
+    if (start < 0) start = 0;
+    if (start > count) start = count;
+    if (start > cap_lines) start = cap_lines;
+    if (start <= 0) {
         yamd_syntax_state_init(&state);
-    } else if (start - 1 < old_lines && (old_complete || start - 1 < old_scanned)) {
+    } else if (start - 1 < old_lines && start - 1 < cap_lines && s->end_state &&
+               (old_complete || start - 1 < old_scanned)) {
         state = s->end_state[start - 1];
     } else {
         yamd_syntax_state_init(&state);
     }
-    for (i = start; i < count; i++) {
+    for (i = start; i < count && i < cap_lines && s->tokens && s->end_state; i++) {
         yamd_syntax_state old_end;
+        int had_old;
         memset(&old_end, 0, sizeof old_end);
-        int had_old = i < old_lines && (old_complete || i < old_scanned);
+        had_old = i >= 0 && i < old_lines && i < cap_lines && (old_complete || i < old_scanned);
         if (had_old) old_end = s->end_state[i];
         s->tokens[i].count = 0;
         s->start_state[i] = state;

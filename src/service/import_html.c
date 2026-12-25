@@ -492,6 +492,7 @@ static void md_ensure_blank(yamd_md_buf *out) {
 
 static void md_append_block(yamd_md_buf *out, const char *s, size_t len) {
     size_t i = 0;
+    if (!s || len == 0) return;
     while (i < len && html_is_space((unsigned char)s[i])) i++;
     while (len > i && html_is_space((unsigned char)s[len - 1])) len--;
     if (len <= i) return;
@@ -502,13 +503,14 @@ static void md_append_block(yamd_md_buf *out, const char *s, size_t len) {
 }
 
 static void md_append_space(yamd_md_buf *out) {
-    if (out->len == 0) return;
+    if (!out || !out->data || out->len == 0) return;
     if (out->data[out->len - 1] == ' ' || out->data[out->len - 1] == '\n') return;
     (void)yamd_md_buf_append(out, " ", 1);
 }
 
 static void md_append_collapsed(yamd_md_buf *out, const char *s, size_t len) {
     size_t i = 0;
+    if (!s || len == 0) return;
     while (i < len) {
         if (html_is_space((unsigned char)s[i])) {
             while (i < len && html_is_space((unsigned char)s[i])) i++;
@@ -600,7 +602,7 @@ static void html_render_inline(const hnode *n, yamd_md_buf *out) {
     const char *tag;
     if (!n) return;
     if (n->is_text) {
-        md_append_collapsed(out, n->text ? n->text : "", n->text_len);
+        md_append_collapsed(out, n->text, n->text_len);
         return;
     }
     tag = n->tag ? n->tag : "";
@@ -837,7 +839,7 @@ static void html_render_list(const hnode *list, int indent, yamd_md_buf *out) {
         for (i = 0; i < (size_t)indent; i++) (void)yamd_md_buf_append(out, " ", 1);
         (void)yamd_md_buf_puts(out, marker);
         {
-            size_t start = 0, len = inner.len;
+            size_t start = 0, len = inner.data ? inner.len : 0;
             const char *s = inner.data ? inner.data : "";
             int first_line = 1;
             while (start <= len) {
@@ -1049,7 +1051,7 @@ static void html_render_block(const hnode *n, yamd_md_buf *out) {
         yamd_md_buf inner;
         yamd_md_buf_init(&inner);
         html_render_inline(n, &inner);
-        md_append_block(out, inner.data ? inner.data : "", inner.len);
+        md_append_block(out, inner.data, inner.len);
         yamd_md_buf_free(&inner);
     }
 }
@@ -1061,7 +1063,7 @@ static void html_render_flow(const hnode *node, yamd_md_buf *out) {
     for (c = node ? node->first : NULL; c; c = c->next) {
         if (!c->is_text && html_is_block_tag(c->tag)) {
             if (acc.len > 0) {
-                md_append_block(out, acc.data ? acc.data : "", acc.len);
+                md_append_block(out, acc.data, acc.len);
                 acc.len = 0;
                 if (acc.data) acc.data[0] = '\0';
             }
@@ -1070,7 +1072,7 @@ static void html_render_flow(const hnode *node, yamd_md_buf *out) {
             html_render_inline(c, &acc);
         }
     }
-    if (acc.len > 0) md_append_block(out, acc.data ? acc.data : "", acc.len);
+    if (acc.len > 0) md_append_block(out, acc.data, acc.len);
     yamd_md_buf_free(&acc);
 }
 
