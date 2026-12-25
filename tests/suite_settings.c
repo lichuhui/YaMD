@@ -1792,7 +1792,7 @@ static void case_keymap_rebind_ui(void) {
     YAMD_CHECK_INT(settings_write_text(kb,
                                        "{\n"
                                        "  // user overrides\n"
-                                       "  \"bold\": \"Ctrl+Alt+B\",\n"
+                                       "  \"bold\": \"Ctrl+Alt+V\",\n"
                                        "  \"save\": \"\",\n"
                                        "  \"redo\": \"Ctrl+Shift+R\"\n"
                                        "}\n"),
@@ -1813,12 +1813,12 @@ static void case_keymap_rebind_ui(void) {
     /* The file overrides are live: old keys dead, new keys fire. */
     live = yamd_shell_keymap(&app.shell);
     YAMD_CHECK(live != NULL);
-    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).key, YAMD_HOTKEY_KEY_B);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).key, YAMD_HOTKEY_KEY_V);
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).mods,
                    YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_NONE);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT),
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_V, CUI_MOD_PRIMARY | CUI_MOD_ALT),
                    YAMD_CMD_BOLD);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_S, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_Z, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
@@ -1829,7 +1829,7 @@ static void case_keymap_rebind_ui(void) {
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY), YAMD_CMD_NEW);
     /* The menu label follows the binding. */
     YAMD_CHECK(app.shell.cmd_shortcut_show[YAMD_CMD_BOLD]);
-    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_BOLD], "Ctrl+Alt+B");
+    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_BOLD], "Ctrl+Alt+V");
     YAMD_CHECK(!app.shell.cmd_shortcut_show[YAMD_CMD_SAVE]);
 
     /* Open Preferences > Shortcuts: reflects the current map. Rows near the
@@ -1910,7 +1910,7 @@ static void case_keymap_rebind_ui(void) {
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NEW);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_P, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_OPEN);
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT),
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_V, CUI_MOD_PRIMARY | CUI_MOD_ALT),
                    YAMD_CMD_BOLD);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
                    YAMD_CMD_REDO);
@@ -1938,7 +1938,7 @@ static void case_keymap_rebind_ui(void) {
             text[got] = '\0';
             YAMD_CHECK(strstr(text, "\"new\": \"Ctrl+Alt+N\"") != NULL);
             YAMD_CHECK(strstr(text, "\"open\": \"Ctrl+Alt+P\"") != NULL);
-            YAMD_CHECK(strstr(text, "\"bold\": \"Ctrl+Alt+B\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"bold\": \"Ctrl+Alt+V\"") != NULL);
             YAMD_CHECK(strstr(text, "\"save\": \"\"") != NULL);
             YAMD_CHECK(strstr(text, "\"redo\": \"Ctrl+Shift+R\"") != NULL);
             YAMD_CHECK(strstr(text, "\"copy\"") == NULL);
