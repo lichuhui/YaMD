@@ -720,10 +720,11 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len &&
                 yamd_settings_clean_theme_name(raw, cleaned, sizeof cleaned)) {
-                if (key[1] == 'i')
-                    do { char *dst_p = parsed.light_theme; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.light_theme) mn = sizeof parsed.light_theme - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
-                else
-                    do { char *dst_p = parsed.dark_theme; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.dark_theme) mn = sizeof parsed.dark_theme - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
+                if (key[1] == 'i') {
+                    snprintf(parsed.light_theme, sizeof parsed.light_theme, "%s", cleaned);
+                } else {
+                    snprintf(parsed.dark_theme, sizeof parsed.dark_theme, "%s", cleaned);
+                }
             }
         } else if (strcmp(key, "default_eol") == 0) {
             char raw[16];
@@ -781,10 +782,11 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len &&
                 yamd_settings_clean_language(raw, cleaned, sizeof cleaned)) {
-                if (key[5] == 'd')
-                    do { char *dst_p = parsed.code_default_language; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.code_default_language) mn = sizeof parsed.code_default_language - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
-                else
-                    do { char *dst_p = parsed.code_last_language; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.code_last_language) mn = sizeof parsed.code_last_language - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
+                if (key[5] == 'd') {
+                    snprintf(parsed.code_default_language, sizeof parsed.code_default_language, "%s", cleaned);
+                } else {
+                    snprintf(parsed.code_last_language, sizeof parsed.code_last_language, "%s", cleaned);
+                }
             }
         } else if (strcmp(key, "image_insert_rule") == 0) {
             char raw[64];

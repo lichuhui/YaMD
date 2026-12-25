@@ -606,6 +606,24 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_TABLE_DELETE_COL: return CUI_ICON_MINUS;
     case YAMD_CMD_TABLE_MOVE_ROW_UP: return CUI_ICON_ARROW_UP;
     case YAMD_CMD_TABLE_MOVE_ROW_DOWN: return CUI_ICON_ARROW_DOWN;
+    case YAMD_CMD_UNDERLINE: return CUI_ICON_TYPE;
+    case YAMD_CMD_QUOTE: return CUI_ICON_ALIGN_LEFT;
+    case YAMD_CMD_MATH_BLOCK: return CUI_ICON_CODE;
+    case YAMD_CMD_ORDERED_LIST: return CUI_ICON_LIST;
+    case YAMD_CMD_UNORDERED_LIST: return CUI_ICON_LIST;
+    case YAMD_CMD_INDENT: return CUI_ICON_ARROW_DOWN;
+    case YAMD_CMD_OUTDENT: return CUI_ICON_ARROW_UP;
+    case YAMD_CMD_HEADING_PROMOTE: return CUI_ICON_HASH;
+    case YAMD_CMD_HEADING_DEMOTE: return CUI_ICON_HASH;
+    case YAMD_CMD_CLEAR_FORMAT: return CUI_ICON_TYPE;
+    case YAMD_CMD_SELECT_LINE: return CUI_ICON_FILE_TEXT;
+    case YAMD_CMD_SELECT_WORD: return CUI_ICON_TYPE;
+    case YAMD_CMD_DELETE_WORD: return CUI_ICON_MINUS;
+    case YAMD_CMD_SELECT_STYLE_RANGE: return CUI_ICON_TYPE;
+    case YAMD_CMD_JUMP_TO_SELECTION: return CUI_ICON_TARGET;
+    case YAMD_CMD_ZOOM_RESET: return CUI_ICON_SEARCH;
+    case YAMD_CMD_ZOOM_IN: return CUI_ICON_PLUS;
+    case YAMD_CMD_ZOOM_OUT: return CUI_ICON_MINUS;
     /* Help */
     case YAMD_CMD_ABOUT: return CUI_ICON_INFO;
     case YAMD_CMD_CHECK_UPDATE: return CUI_ICON_REFRESH_CW;
@@ -1709,8 +1727,8 @@ static void fs_prompt_open_for(yamd_shell *shell, yamd_workspace *ws, const yamd
     snprintf(shell->fs_prompt_target, sizeof shell->fs_prompt_target, "%s", target);
     if (kind == YAMD_FSOP_RENAME) {
         snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s", YAMD_T("Rename"));
-        snprintf(shell->fs_prompt_value, sizeof shell->fs_prompt_value, "%s",
-                 shell_base_name(target));
+        snprintf(shell->fs_prompt_value, sizeof shell->fs_prompt_value, "%.200s",
+             shell_base_name(target));
     } else {
         snprintf(shell->fs_prompt_title, sizeof shell->fs_prompt_title, "%s",
                  kind == YAMD_FSOP_NEW_FILE ? YAMD_T("New file") : YAMD_T("New folder"));
@@ -5324,7 +5342,7 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
             for (si = 0; si < sn; si++) {
                 char label[160];
                 cui_button_opts cb;
-                snprintf(label, sizeof label, "%s###code-suggest-%s", sug[si], sug[si]);
+                snprintf(label, sizeof label, "%.60s###code-suggest-%.80s", sug[si], sug[si]);
                 memset(&cb, 0, sizeof cb);
                 cb.size = CUI_SIZE_SM;
                 cb.variant = CUI_BUTTON_GHOST;
@@ -5335,8 +5353,12 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
                 if (cui_button_ex(ctx, label, &cb)) {
                     shell->code_lang_pending = 1;
                     shell->code_lang_pending_block = target;
-                    snprintf(shell->code_lang_pending_value,
-                             sizeof shell->code_lang_pending_value, "%s", sug[si]);
+                    do { char *dst_p = shell->code_lang_pending_value;
+                         size_t mn = strlen(sug[si]);
+                         if (mn >= sizeof shell->code_lang_pending_value)
+                             mn = sizeof shell->code_lang_pending_value - 1;
+                         memcpy(dst_p, sug[si], mn);
+                         dst_p[mn] = '\0'; } while (0);
                     shell->code_suggest_suppress = 1;
                 }
             }

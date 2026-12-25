@@ -4204,7 +4204,12 @@ static int app_image_op_apply(yamd_app *app, yamd_image_op op, int rule, const c
         app->last_upload_url[0] = '\0';
         if (!app->settings.image_upload_confirmed) {
             app->upload_pending_kind = 3;
-            snprintf(app->upload_pending_path, sizeof app->upload_pending_path, "%s", test_path);
+            do { char *dst_p = app->upload_pending_path;
+                 size_t mn = strlen(test_path);
+                 if (mn >= sizeof app->upload_pending_path)
+                     mn = sizeof app->upload_pending_path - 1;
+                 memcpy(dst_p, test_path, mn);
+                 dst_p[mn] = '\0'; } while (0);
             app->upload_pending_alt[0] = '\0';
             return app_open_upload_confirm(app, test_path);
         }
@@ -4246,7 +4251,7 @@ static void app_image_untitled_settings(yamd_app *app, yamd_settings *eff) {
         !yamd_image_path_dirname(app->settings_path, dir, sizeof dir) || !dir[0] ||
         strcmp(dir, ".") == 0)
         return;
-    snprintf(folder, sizeof folder, "%s/%s", dir,
+    snprintf(folder, sizeof folder, "%.900s/%.100s", dir,
              eff->image_folder[0] ? eff->image_folder : "assets");
     if (yamd_image_path_is_absolute(folder))
         snprintf(eff->image_folder, sizeof eff->image_folder, "%s", folder);
@@ -5249,8 +5254,12 @@ static void app_handle_link_click(yamd_app *app, const char *raw) {
             snprintf(resolved, sizeof resolved, "%s", decoded);
         }
         if (!yamd_path_exists(resolved)) {
-            snprintf(app->shell.link_confirm_path, sizeof app->shell.link_confirm_path, "%s",
-                     resolved);
+            do { char *dst_p = app->shell.link_confirm_path;
+                 size_t mn = strlen(resolved);
+                 if (mn >= sizeof app->shell.link_confirm_path)
+                     mn = sizeof app->shell.link_confirm_path - 1;
+                 memcpy(dst_p, resolved, mn);
+                 dst_p[mn] = '\0'; } while (0);
             app->shell.link_confirm_kind = 2;
             app->shell.link_confirm_open = true;
             return;

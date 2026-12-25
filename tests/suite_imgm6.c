@@ -2175,15 +2175,23 @@ static int imgm6_cancel_cb(void *user) {
  * CREATE_BREAKAWAY_FROM_JOB; hosted CI runners place steps in Jobs without
  * JOB_OBJECT_LIMIT_BREAKAWAY_OK, where breakaway falls back to a normal child. */
 static int imgm6_job_breakaway_allowed(void) {
-    BOOL in_job = FALSE;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION ji;
-    if (!IsProcessInJob(GetCurrentProcess(), NULL, &in_job)) return 0;
-    if (!in_job) return 1;
-    memset(&ji, 0, sizeof ji);
-    if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &ji,
-                                   sizeof ji, NULL))
-        return 0;
-    return (ji.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) != 0;
+    static int cached = -1;
+    char cmdline[] = "cmd.exe /c exit 0";
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    if (cached >= 0) return cached;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    cached = 0;
+    if (CreateProcessA(NULL, cmdline, NULL, NULL, FALSE,
+                       CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi)) {
+        cached = 1;
+        (void)WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return cached;
 }
 
 static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *marker,
