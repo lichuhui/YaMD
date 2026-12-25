@@ -2220,6 +2220,14 @@ static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *ma
     }
     YAMD_CHECK(imgm6_file_exists(marker));
     YAMD_CHECK(yamd_clock_system() < deadline);
+    if (expect_escaped > 0) {
+        /* Child writes `started` and fixture parent writes `escaped`
+         * concurrently; give the parent a bounded window to finish writing
+         * the marker before cancellation on loaded hosts. */
+        double ed = yamd_clock_system() + 2.0;
+        while (!imgm6_file_exists(escaped_path) && yamd_clock_system() < ed) {
+        }
+    }
     YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
     t0 = yamd_clock_system();
     yamd_app_flush_upload(&app);
