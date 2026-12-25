@@ -2408,7 +2408,7 @@ static void case_export_background(void) {
      * file behind (Export with last settings to a missing export folder). */
     memset(&gate, 0, sizeof gate);
     gate.release = 1;
-    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%s/no_such_dir", dir);
+    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%.950s/no_such_dir", dir);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
