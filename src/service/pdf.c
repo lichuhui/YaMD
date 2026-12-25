@@ -3166,10 +3166,12 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     ctx.err_cap = err_cap;
     if (!yamd_pdf_paper_size(opt->paper, &ctx.page_w, &ctx.page_h)) {
         pdf_error(err, err_cap, "invalid PDF paper");
+        pdf_ctx_free(&ctx);
         return 0;
     }
     if (!yamd_pdf_parse_margins(opt->margins, ctx.margin)) {
         pdf_error(err, err_cap, "invalid PDF margins");
+        pdf_ctx_free(&ctx);
         return 0;
     }
     ctx.content_left = ctx.margin[3];
@@ -3178,6 +3180,7 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     ctx.content_h = ctx.page_h - ctx.margin[0] - ctx.margin[2];
     if (!(ctx.content_w > 10.0) || !(ctx.content_h > 10.0)) {
         pdf_error(err, err_cap, "invalid PDF margins");
+        pdf_ctx_free(&ctx);
         return 0;
     }
     ctx.body_size = 11.0;
@@ -3185,6 +3188,7 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
 
     if (pdf_is_cancelled(&ctx)) {
         pdf_error(err, err_cap, "cancelled");
+        pdf_ctx_free(&ctx);
         return 0;
     }
     yamd_md_options_typora(&mopts);
@@ -3199,6 +3203,7 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     ctx.md = yamd_md_parse(markdown ? markdown : "", len, &mopts);
     if (!ctx.md) {
         pdf_error(err, err_cap, "cannot parse markdown");
+        pdf_ctx_free(&ctx);
         return 0;
     }
     if (yamd_md_ensure_inlines(ctx.md, NULL) != 0) {

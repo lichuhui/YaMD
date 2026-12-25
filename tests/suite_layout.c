@@ -3327,7 +3327,7 @@ static void case_font_ttc_and_run_size(void) {
         YAMD_CHECK(chain != NULL);
         if (chain) {
             YAMD_CHECK_INT(yamd_font_chain_add(chain, plain), 0);
-            plain = NULL; /* owned by chain now */
+            /* font_chain borrows faces; plain stays owned and freed below. */
             yamd_md_options_typora(&mdopts);
             yamd_layout_options_init(&options);
             options.width = 400.0;

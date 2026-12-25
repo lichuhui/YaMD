@@ -1004,6 +1004,8 @@ static void case_code_incremental(void) {
     YAMD_CHECK_STR(after_behind, before_0);
     YAMD_CHECK(code_line_digest(inc, 100, after_behind, sizeof after_behind) > 0);
     YAMD_CHECK_STR(after_behind, behind);
+    free(edited);
+    edited = NULL;
 
     /* A line edit inside a block comment: state at line end is unchanged, so
      * only that line is scanned. */
