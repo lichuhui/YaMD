@@ -172,25 +172,25 @@ int yamd_recovery_serialize(const yamd_doc *doc, double now, unsigned char **out
     if (out) *out = NULL;
     if (len) *len = 0;
     if (!doc) {
-        if (err) snprintf(err, err_cap, YAMD_T("no document"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no document"));
         return 0;
     }
     text = yamd_doc_text(doc);
     if (!text && doc->len) {
-        if (err) snprintf(err, err_cap, YAMD_T("no document text"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no document text"));
         return 0;
     }
     path = doc->path ? doc->path : "";
     path_len = strlen(path);
     text_len = doc->len;
     if (path_len > RECOVERY_MAX_PATH || text_len > RECOVERY_MAX_TEXT) {
-        if (err) snprintf(err, err_cap, YAMD_T("document too large for a recovery snapshot"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("document too large for a recovery snapshot"));
         return 0;
     }
     total = (size_t)RECOVERY_HEADER + path_len + text_len;
     buf = (unsigned char *)malloc(total ? total : 1);
     if (!buf) {
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     memset(header, 0, sizeof header);
@@ -256,7 +256,7 @@ int yamd_recovery_write(const char *dir, const yamd_doc *doc, double now, char *
     int ok;
 
     if (!dir || !dir[0] || !doc) {
-        if (err) snprintf(err, err_cap, YAMD_T("no recovery directory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no recovery directory"));
         return 0;
     }
     if (!yamd_recovery_serialize(doc, now, &data, &len, err, err_cap)) return 0;
@@ -639,7 +639,7 @@ int yamd_recovery_writer_submit(yamd_recovery_writer *w, const char *file_path,
     recovery_job *j;
     char *copy;
     if (!w || !file_path || !file_path[0]) {
-        if (err) snprintf(err, err_cap, YAMD_T("invalid recovery writer arguments"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("invalid recovery writer arguments"));
         return 0;
     }
     j = (recovery_job *)calloc(1, sizeof *j);
@@ -647,7 +647,7 @@ int yamd_recovery_writer_submit(yamd_recovery_writer *w, const char *file_path,
     if (!j || !copy) {
         free(j);
         free(copy);
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     memcpy(copy, file_path, strlen(file_path) + 1);

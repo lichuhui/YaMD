@@ -1190,7 +1190,7 @@ int yamd_face_probe_file(const char *path, char *family, size_t family_cap, char
         if (face_u32(hdr, 12, 8, &nfonts) || nfonts == 0) goto done;
         if (face_probe_read(f, 12, rec, 4)) goto done;
         if (face_u32(rec, 4, 0, &base)) goto done;
-        if ((long)base < 0 || (long)base > size - 12) goto done;
+        if ((uint64_t)base > (uint64_t)(size - 12)) goto done;
         if (face_probe_read(f, base, hdr, 12)) goto done;
     }
     {

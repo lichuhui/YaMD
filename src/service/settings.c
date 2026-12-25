@@ -687,7 +687,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
              * the app also falls back when a saved pack is no longer installed. */
             if (strlen(raw) == raw_len &&
                 yamd_settings_clean_ui_language(raw, cleaned, sizeof cleaned))
-                snprintf(parsed.ui_language, sizeof parsed.ui_language, "%s", cleaned);
+                do { char *dst_p = parsed.ui_language; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.ui_language) mn = sizeof parsed.ui_language - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "dark_mode") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -708,7 +708,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
                 int choice = yamd_font_choice_index(cleaned);
                 if (choice >= 0 &&
                     (choice == 0 || yamd_font_choice_available(choice)))
-                    snprintf(parsed.font_family, sizeof parsed.font_family, "%s", cleaned);
+                    do { char *dst_p = parsed.font_family; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.font_family) mn = sizeof parsed.font_family - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
             }
         } else if (strcmp(key, "show_status_bar") == 0) {
             int value = 0;
@@ -721,9 +721,9 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (strlen(raw) == raw_len &&
                 yamd_settings_clean_theme_name(raw, cleaned, sizeof cleaned)) {
                 if (key[1] == 'i')
-                    snprintf(parsed.light_theme, sizeof parsed.light_theme, "%s", cleaned);
+                    do { char *dst_p = parsed.light_theme; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.light_theme) mn = sizeof parsed.light_theme - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
                 else
-                    snprintf(parsed.dark_theme, sizeof parsed.dark_theme, "%s", cleaned);
+                    do { char *dst_p = parsed.dark_theme; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.dark_theme) mn = sizeof parsed.dark_theme - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
             }
         } else if (strcmp(key, "default_eol") == 0) {
             char raw[16];
@@ -773,7 +773,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len)
-                snprintf(parsed.spell_dictionary, sizeof parsed.spell_dictionary, "%s", raw);
+                do { char *dst_p = parsed.spell_dictionary; size_t mn = strlen(raw); if (mn >= sizeof parsed.spell_dictionary) mn = sizeof parsed.spell_dictionary - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "code_default_language") == 0 ||
                    strcmp(key, "code_last_language") == 0) {
             char raw[256], cleaned[64];
@@ -782,11 +782,9 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (strlen(raw) == raw_len &&
                 yamd_settings_clean_language(raw, cleaned, sizeof cleaned)) {
                 if (key[5] == 'd')
-                    snprintf(parsed.code_default_language, sizeof parsed.code_default_language,
-                             "%s", cleaned);
+                    do { char *dst_p = parsed.code_default_language; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.code_default_language) mn = sizeof parsed.code_default_language - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
                 else
-                    snprintf(parsed.code_last_language, sizeof parsed.code_last_language, "%s",
-                             cleaned);
+                    do { char *dst_p = parsed.code_last_language; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.code_last_language) mn = sizeof parsed.code_last_language - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
             }
         } else if (strcmp(key, "image_insert_rule") == 0) {
             char raw[64];
@@ -814,7 +812,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             char raw[1024];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
-            snprintf(parsed.image_upload_command, sizeof parsed.image_upload_command, "%s", raw);
+            do { char *dst_p = parsed.image_upload_command; size_t mn = strlen(raw); if (mn >= sizeof parsed.image_upload_command) mn = sizeof parsed.image_upload_command - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "image_upload_preset") == 0) {
             char raw[64];
             size_t raw_len = 0;
@@ -854,15 +852,13 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.head_extra)
-                snprintf(parsed.export_opts.head_extra,
-                         sizeof parsed.export_opts.head_extra, "%s", raw);
+                do { char *dst_p = parsed.export_opts.head_extra; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.head_extra) mn = sizeof parsed.export_opts.head_extra - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_body_extra") == 0) {
             char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.body_extra)
-                snprintf(parsed.export_opts.body_extra,
-                         sizeof parsed.export_opts.body_extra, "%s", raw);
+                do { char *dst_p = parsed.export_opts.body_extra; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.body_extra) mn = sizeof parsed.export_opts.body_extra - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_image_width") == 0) {
             int value = 0;
             if (!sj_int(&j, &value)) goto fail;
@@ -893,8 +889,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_paper &&
                 yamd_pdf_paper_size(raw, &w, &h))
-                snprintf(parsed.export_opts.pdf_paper, sizeof parsed.export_opts.pdf_paper, "%s",
-                         raw);
+                do { char *dst_p = parsed.export_opts.pdf_paper; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_paper) mn = sizeof parsed.export_opts.pdf_paper - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_margins") == 0) {
             char raw[4096];
             size_t raw_len = 0;
@@ -902,8 +897,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_margins &&
                 yamd_pdf_parse_margins(raw, m))
-                snprintf(parsed.export_opts.pdf_margins,
-                         sizeof parsed.export_opts.pdf_margins, "%s", raw);
+                do { char *dst_p = parsed.export_opts.pdf_margins; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_margins) mn = sizeof parsed.export_opts.pdf_margins - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_page_break_h1") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;
@@ -917,43 +911,37 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_header)
-                snprintf(parsed.export_opts.pdf_header, sizeof parsed.export_opts.pdf_header,
-                         "%s", raw);
+                do { char *dst_p = parsed.export_opts.pdf_header; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_header) mn = sizeof parsed.export_opts.pdf_header - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_footer") == 0) {
             char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_footer)
-                snprintf(parsed.export_opts.pdf_footer, sizeof parsed.export_opts.pdf_footer,
-                         "%s", raw);
+                do { char *dst_p = parsed.export_opts.pdf_footer; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_footer) mn = sizeof parsed.export_opts.pdf_footer - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_title") == 0) {
             char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_title)
-                snprintf(parsed.export_opts.pdf_title, sizeof parsed.export_opts.pdf_title, "%s",
-                         raw);
+                do { char *dst_p = parsed.export_opts.pdf_title; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_title) mn = sizeof parsed.export_opts.pdf_title - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_author") == 0) {
             char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_author)
-                snprintf(parsed.export_opts.pdf_author, sizeof parsed.export_opts.pdf_author,
-                         "%s", raw);
+                do { char *dst_p = parsed.export_opts.pdf_author; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_author) mn = sizeof parsed.export_opts.pdf_author - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_subject") == 0) {
             char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_subject)
-                snprintf(parsed.export_opts.pdf_subject, sizeof parsed.export_opts.pdf_subject,
-                         "%s", raw);
+                do { char *dst_p = parsed.export_opts.pdf_subject; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_subject) mn = sizeof parsed.export_opts.pdf_subject - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_pdf_keywords") == 0) {
             char raw[4096];
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_opts.pdf_keywords)
-                snprintf(parsed.export_opts.pdf_keywords, sizeof parsed.export_opts.pdf_keywords,
-                         "%s", raw);
+                do { char *dst_p = parsed.export_opts.pdf_keywords; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_opts.pdf_keywords) mn = sizeof parsed.export_opts.pdf_keywords - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_theme") == 0) {
             char raw[256], cleaned[64];
             size_t raw_len = 0;
@@ -962,8 +950,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
                 parsed.export_opts.theme[0] = '\0';
             } else if (strlen(raw) == raw_len &&
                        yamd_settings_clean_theme_name(raw, cleaned, sizeof cleaned)) {
-                snprintf(parsed.export_opts.theme, sizeof parsed.export_opts.theme, "%s",
-                         cleaned);
+                do { char *dst_p = parsed.export_opts.theme; size_t mn = strlen(cleaned); if (mn >= sizeof parsed.export_opts.theme) mn = sizeof parsed.export_opts.theme - 1; memcpy(dst_p, cleaned, mn); dst_p[mn] = '\0'; } while (0);
             }
         } else if (strcmp(key, "export_dir") == 0) {
             char raw[2048];
@@ -977,7 +964,7 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
             size_t raw_len = 0;
             if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
             if (strlen(raw) == raw_len && raw_len < sizeof parsed.export_command)
-                snprintf(parsed.export_command, sizeof parsed.export_command, "%s", raw);
+                do { char *dst_p = parsed.export_command; size_t mn = strlen(raw); if (mn >= sizeof parsed.export_command) mn = sizeof parsed.export_command - 1; memcpy(dst_p, raw, mn); dst_p[mn] = '\0'; } while (0);
         } else if (strcmp(key, "export_command_confirmed") == 0) {
             int value = 0;
             if (!sj_bool(&j, &value)) goto fail;

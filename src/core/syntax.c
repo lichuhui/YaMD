@@ -2286,6 +2286,7 @@ int yamd_syntax_session_update(yamd_syntax_session *s, const char *text, size_t 
     }
     for (i = start; i < count; i++) {
         yamd_syntax_state old_end;
+        memset(&old_end, 0, sizeof old_end);
         int had_old = i < old_lines && (old_complete || i < old_scanned);
         if (had_old) old_end = s->end_state[i];
         s->tokens[i].count = 0;

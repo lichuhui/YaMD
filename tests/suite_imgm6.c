@@ -2171,6 +2171,21 @@ static int imgm6_cancel_cb(void *user) {
  * the late `done` marker must never appear because the snapshot tree sweep
  * terminates the escaped descendant. `expect_escaped` = -1 skips the marker
  * check, 1 requires it (breakaway actually left the Job). */
+/* Whether the current process's outer Job (if any) permits
+ * CREATE_BREAKAWAY_FROM_JOB; hosted CI runners place steps in Jobs without
+ * JOB_OBJECT_LIMIT_BREAKAWAY_OK, where breakaway falls back to a normal child. */
+static int imgm6_job_breakaway_allowed(void) {
+    BOOL in_job = FALSE;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION ji;
+    if (!IsProcessInJob(GetCurrentProcess(), NULL, &in_job)) return 0;
+    if (!in_job) return 1;
+    memset(&ji, 0, sizeof ji);
+    if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &ji,
+                                   sizeof ji, NULL))
+        return 0;
+    return (ji.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) != 0;
+}
+
 static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *marker,
                                   char *done_path, char *escaped_path, int expect_escaped) {
     char cmd[1800];
@@ -2397,7 +2412,8 @@ static void case_img_upload_process(void) {
         YAMD_CHECK_INT(yamd_process_set_job_object(1), 1);
         imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, -1);
         YAMD_CHECK_INT(yamd_process_set_job_object(0), 1);
-        imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, 1);
+        imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path,
+                              imgm6_job_breakaway_allowed() ? 1 : 0);
         YAMD_CHECK_INT(yamd_process_set_job_object(1), 0);
 
         /* Parent PID spoof + inherited Job escape: the child is outside the

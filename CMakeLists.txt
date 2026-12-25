@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(yamd
-    VERSION 0.3.7
+    VERSION 0.3.8
     DESCRIPTION "YaMD: a Markdown editor for the desktop, built in C on CUI"
     LANGUAGES C)
 
@@ -212,7 +212,7 @@ add_dependencies(yamd_core yamd_libjpeg_build yamd_resvg_build)
 # Encoding conversion: iconv on POSIX, the Win32 code-page API on Windows.
 if(NOT WIN32)
     find_package(Iconv REQUIRED)
-    target_link_libraries(yamd_core PUBLIC Iconv::Iconv)
+    target_link_libraries(yamd_core PUBLIC Iconv::Iconv m)
 endif()
 
 # The command line, parsed before any window exists.

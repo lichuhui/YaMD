@@ -749,8 +749,7 @@ static const i18n_pair k_zh_pairs[] = {
     { "Actual size", "实际大小" },
     { "Zoom in", "放大" },
     { "Zoom out", "缩小" },
-    { "Built-in light theme", "内置亮色主题" },
-    { "Built-in dark theme", "内置暗色主题" },
+    { "Built-in preset", "内置预设" },
     { "Custom CSS theme", "自定义 CSS 主题" },
     { "Built-in presets work without CSS files; a themes-folder CSS file of the same name overrides them.", "内置预设无需 CSS 文件即可生效；主题目录下同名 CSS 文件会覆盖它。" },
 };

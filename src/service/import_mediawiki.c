@@ -173,7 +173,7 @@ static void mw_html_tag(mw_ctx *ctx, const char *s, size_t len, size_t *io, yamd
         if (strcmp(name, "b") == 0 || strcmp(name, "strong") == 0 || strcmp(name, "i") == 0 ||
             strcmp(name, "em") == 0 || strcmp(name, "s") == 0 || strcmp(name, "del") == 0 ||
             strcmp(name, "u") == 0 || strcmp(name, "sub") == 0 || strcmp(name, "sup") == 0) {
-            char close_tag[32];
+            char close_tag[40];
             size_t clen, close;
             snprintf(close_tag, sizeof close_tag, "</%s>", name);
             clen = strlen(close_tag);

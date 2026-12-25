@@ -262,7 +262,7 @@ static void html_set_attr(hnode *n, const char *name, const char *val) {
 }
 
 static int html_skip_to_close(const char *s, size_t len, size_t *pos, const char *tag) {
-    char pat[40];
+    char pat[96];
     size_t hit;
     snprintf(pat, sizeof pat, "</%s", tag);
     hit = html_find_ci(s, len, *pos, pat);

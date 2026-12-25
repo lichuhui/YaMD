@@ -403,7 +403,9 @@ int yamd_png_encode(const unsigned char *pixels, uint32_t width, uint32_t height
     if (out) *out = NULL;
     if (out_len) *out_len = 0;
     if (!pixels || !out || !out_len || width == 0 || height == 0) return -1;
-    if ((uint64_t)width > (uint64_t)(SIZE_MAX / 4u - 1u)) return -1;
+#if SIZE_MAX <= UINT32_MAX
+    if (width > (SIZE_MAX - 1u) / 4u) return -1;
+#endif
     rowbytes = (size_t)width * 4u;
     if ((uint64_t)height > (uint64_t)(SIZE_MAX / (rowbytes + 1u))) return -1;
     raw_len = (size_t)height * (rowbytes + 1u);

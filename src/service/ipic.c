@@ -67,7 +67,7 @@ static int ipic_wsa_ready(char *err, size_t err_cap) {
     if (!started) {
         WSADATA wsa;
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-            if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot start the local socket service"));
+            if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot start the local socket service"));
             return 0;
         }
         started = 1;
@@ -212,16 +212,16 @@ static int ipic_default_launch(const char *url, char *err, size_t err_cap) {
     }
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) {
-            if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot start iPic"));
+            if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot start iPic"));
             return -1;
         }
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
-    if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot open the iPic URL scheme"));
+    if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot open the iPic URL scheme"));
     return -1;
 #else
     (void)url;
-    if (err && err_cap) snprintf(err, err_cap, YAMD_T("iPic is only available on macOS"));
+    if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("iPic is only available on macOS"));
     return -1;
 #endif
 }
@@ -243,13 +243,13 @@ int yamd_ipic_upload(const char *file_path, char *out, size_t out_cap, char *err
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (!file_path || !file_path[0]) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no image path"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("no image path"));
         return -1;
     }
     if (!ipic_wsa_ready(err, err_cap)) return -1;
     server = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (server == IPIC_INVALID) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot create the iPic callback socket"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot create the iPic callback socket"));
         return -1;
     }
     {
@@ -262,20 +262,20 @@ int yamd_ipic_upload(const char *file_path, char *out, size_t out_cap, char *err
     addr.sin_port = 0;
     if (bind(server, (struct sockaddr *)&addr, (int)sizeof addr) != 0 || listen(server, 4) != 0 ||
         getsockname(server, (struct sockaddr *)&addr, &addr_len) != 0) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot listen for the iPic callback"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot listen for the iPic callback"));
         ipic_close(server);
         return -1;
     }
     port = (int)ntohs(addr.sin_port);
     snprintf(callback, sizeof callback, "http://127.0.0.1:%d/ipic-result", port);
     if (!yamd_ipic_build_url(file_path, callback, url, sizeof url)) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the image path is too long for iPic"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("the image path is too long for iPic"));
         ipic_close(server);
         return -1;
     }
     if (g_ipic_launch) {
         if (g_ipic_launch(g_ipic_launch_user, url, err, err_cap) != 0) {
-            if (err && err_cap && !err[0]) snprintf(err, err_cap, YAMD_T("cannot start iPic"));
+            if (err && err_cap && !err[0]) snprintf(err, err_cap, "%s", YAMD_T("cannot start iPic"));
             ipic_close(server);
             return -1;
         }
@@ -288,7 +288,7 @@ int yamd_ipic_upload(const char *file_path, char *out, size_t out_cap, char *err
     deadline = timeout_ms > 0 ? start_ms + timeout_ms : 0;
     for (;;) {
         if (cancelled && cancelled(cancel_user)) {
-            if (err && err_cap) snprintf(err, err_cap, YAMD_T("iPic upload cancelled"));
+            if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("iPic upload cancelled"));
             goto done;
         }
         if (ipic_wait_readable(server, 20)) {
@@ -296,7 +296,7 @@ int yamd_ipic_upload(const char *file_path, char *out, size_t out_cap, char *err
             if (client != IPIC_INVALID) break;
         }
         if (deadline && ipic_now_ms() >= deadline) {
-            if (err && err_cap) snprintf(err, err_cap, YAMD_T("iPic upload timed out"));
+            if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("iPic upload timed out"));
             goto done;
         }
     }
@@ -311,12 +311,12 @@ int yamd_ipic_upload(const char *file_path, char *out, size_t out_cap, char *err
         ssize_t got;
 #endif
         if (cancelled && cancelled(cancel_user)) {
-            if (err && err_cap) snprintf(err, err_cap, YAMD_T("iPic upload cancelled"));
+            if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("iPic upload cancelled"));
             goto done;
         }
         if (!ipic_wait_readable(client, 20)) {
             if (deadline && ipic_now_ms() >= deadline) {
-                if (err && err_cap) snprintf(err, err_cap, YAMD_T("iPic upload timed out"));
+                if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("iPic upload timed out"));
                 goto done;
             }
             continue;
@@ -338,7 +338,7 @@ int yamd_ipic_upload(const char *file_path, char *out, size_t out_cap, char *err
     client = IPIC_INVALID;
     if (!ipic_extract_url(request, used, out, out_cap)) {
         if (out && out_cap) out[0] = '\0';
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("iPic did not return an image address"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("iPic did not return an image address"));
         goto done;
     }
     rc = 0;

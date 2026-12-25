@@ -481,7 +481,7 @@ int yamd_image_markdown_path_from(const char *base_dir, const char *target_path,
                 strncmp(rel, "./", 2) != 0) {
                 char dotted[2050];
                 snprintf(dotted, sizeof dotted, "./%s", rel);
-                snprintf(rel, sizeof rel, "%s", dotted);
+                do { char *dst_p = rel; size_t mn = strlen(dotted); if (mn >= sizeof rel) mn = sizeof rel - 1; memcpy(dst_p, dotted, mn); dst_p[mn] = '\0'; } while (0);
             }
             if (!yamd_image_url_escape(rel, esc, sizeof esc)) return 0;
             if (strlen(esc) >= cap) return 0;
@@ -1262,7 +1262,7 @@ int yamd_image_prepare_with_base(const char *doc_path, const char *base_dir,
             snprintf(candidate, sizeof candidate, "%s/%s-%d%s", folder, base, n, ext);
             n++;
         }
-        snprintf(out->path, sizeof out->path, "%s", candidate);
+        do { char *dst_p = out->path; size_t mn = strlen(candidate); if (mn >= sizeof out->path) mn = sizeof out->path - 1; memcpy(dst_p, candidate, mn); dst_p[mn] = '\0'; } while (0);
         if (source_path && yamd_image_path_equal(out->path, source_path)) {
             /* Inserting a file already in the destination folder: link it. */
         } else {
@@ -1824,7 +1824,7 @@ int yamd_image_relocate_all_ex(yamd_doc *doc, const char *doc_path, const char *
             src->state = 1;
             if (report) report->copied++;
         }
-        snprintf(src->new_path, sizeof src->new_path, "%s", candidate);
+        do { char *dst_p = src->new_path; size_t mn = strlen(candidate); if (mn >= sizeof src->new_path) mn = sizeof src->new_path - 1; memcpy(dst_p, candidate, mn); dst_p[mn] = '\0'; } while (0);
     }
 
     /* Remote images: fetch once per unique URL and save the raw bytes under a
@@ -1875,7 +1875,7 @@ int yamd_image_relocate_all_ex(yamd_doc *doc, const char *doc_path, const char *
             goto done;
         }
         free(bytes);
-        snprintf(src->new_path, sizeof src->new_path, "%s", candidate);
+        do { char *dst_p = src->new_path; size_t mn = strlen(candidate); if (mn >= sizeof src->new_path) mn = sizeof src->new_path - 1; memcpy(dst_p, candidate, mn); dst_p[mn] = '\0'; } while (0);
         src->state = 5;
         if (report) report->downloaded++;
     }

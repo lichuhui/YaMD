@@ -3700,6 +3700,56 @@ static void case_dark_chrome_sync(void) {
     yamd_ui_destroy(ui);
 }
 
+static void case_pref_builtin_theme_selectors(void) {
+    char dir[1024], cfg[1100];
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(900, 720, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    yamd_settings_defaults(&app.settings);
+    YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
+    YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
+    pref_frame_n(&app, ui, 2);
+    pref_page(&app, ui, YAMD_PREF_PAGE_APPEARANCE);
+    pref_frame_n(&app, ui, 2);
+    YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "dark-theme").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "font-family").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "font-size").w > 0.0f);
+    {
+        cui_rect br = pref_rect(ui, "preferences-body");
+        cui_rect rl = pref_rect(ui, "builtin-light-theme");
+        cui_rect rd = pref_rect(ui, "builtin-dark-theme");
+        YAMD_CHECK(rl.w > 0.0f && rd.w > 0.0f);
+        YAMD_CHECK(rl.y >= br.y - 0.5f && rl.y + rl.h <= br.y + br.h + 0.5f);
+        YAMD_CHECK(rd.y >= br.y - 0.5f && rd.y + rd.h <= br.y + br.h + 0.5f);
+        pref_click(&app, ui, "builtin-light-theme");
+        pref_key(&app, ui, CUI_KEY_DOWN);
+        pref_key(&app, ui, CUI_KEY_ENTER);
+        pref_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.shell.preferences_light_theme, "newsprint");
+        pref_click(&app, ui, "builtin-dark-theme");
+        pref_key(&app, ui, CUI_KEY_DOWN);
+        pref_key(&app, ui, CUI_KEY_ENTER);
+        pref_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.shell.preferences_dark_theme, "pixyll");
+        {
+            int prev_sb = app.shell.preferences_show_status_bar;
+            pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
+            YAMD_CHECK_INT(app.shell.preferences_show_status_bar, !prev_sb);
+        }
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CFG-001", "配置读写：JSONC 注释/尾逗号/转义、缓存目录相对与环境变量展开、坏文件回退默认", 4,
       case_settings_file },
@@ -3713,6 +3763,8 @@ static const yamd_test_case k_cases[] = {
       case_pref_dialog_pages },
     { "TC-PREF-003b", "深色界面主题：视图深色模式同步切换 CUI 外壳与菜单/对话框主题 token，切回浅色恢复", 4,
       case_dark_chrome_sync },
+    { "TC-PREF-THEME-UI", "外观页内置主题选择：六套内置主题下拉框位于 Appearance 首屏可见、不在 Editor 页，选择预设更新主题名且不挤掉现有控件", 4,
+      case_pref_builtin_theme_selectors },
     { "TC-PREF-004", "偏好设置滚动与适配：左右栏结构（左侧导航列、右侧正文）、对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
       case_pref_scroll_body },
     { "TC-PREF-005", "界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包与未配置时按系统语言回退/自动选择（含语言包）", 4,

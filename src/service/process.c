@@ -115,7 +115,7 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
     if (err && err_cap) err[0] = '\0';
     n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
     if (n == 0 || n >= (DWORD)sizeof exe) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot find the YaMD executable"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot find the YaMD executable"));
         return 0;
     }
     if (path && path[0])
@@ -123,7 +123,7 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
     else
         len = snprintf(cmd, sizeof cmd, "\"%s\" --new-window", exe);
     if (len < 0 || (size_t)len >= sizeof cmd) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the executable path is too long"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("the executable path is too long"));
         return 0;
     }
     memset(&si, 0, sizeof si);
@@ -147,12 +147,12 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     PROCESS_INFORMATION pi;
     if (err && err_cap) err[0] = '\0';
     if (!path || !path[0]) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no file selected"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("no file selected"));
         return 0;
     }
     len = snprintf(cmd, sizeof cmd, "explorer.exe /select,\"%s\"", path);
     if (len < 0 || (size_t)len >= sizeof cmd) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the path is too long"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("the path is too long"));
         return 0;
     }
     memset(&si, 0, sizeof si);
@@ -590,7 +590,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     if (err && err_cap) err[0] = '\0';
     mutable_cmdline = (char *)malloc(strlen(cmdline) + 1);
     if (!mutable_cmdline) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return -1;
     }
     memcpy(mutable_cmdline, cmdline, strlen(cmdline) + 1);
@@ -598,7 +598,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     sa.nLength = sizeof sa;
     sa.bInheritHandle = TRUE;
     if (!CreatePipe(&rd, &wr, &sa, 0)) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot create the command pipe"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot create the command pipe"));
         free(mutable_cmdline);
         return -1;
     }
@@ -746,7 +746,7 @@ int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
 
     if (err && err_cap) err[0] = '\0';
     if (!self_executable(exe, sizeof exe)) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot find the YaMD executable"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot find the YaMD executable"));
         return 0;
     }
     pid = fork();
@@ -770,7 +770,7 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     size_t n;
     if (err && err_cap) err[0] = '\0';
     if (!path || !path[0]) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no file selected"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("no file selected"));
         return 0;
     }
     for (p = path; *p; p++)
@@ -778,7 +778,7 @@ int yamd_process_reveal(const char *path, char *err, size_t err_cap) {
     if (slash) {
         n = slash == path ? 1 : (size_t)(slash - path);
         if (n >= sizeof dir) {
-            if (err && err_cap) snprintf(err, err_cap, YAMD_T("the path is too long"));
+            if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("the path is too long"));
             return 0;
         }
         memcpy(dir, path, n);
@@ -828,7 +828,7 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (pipe(fds) != 0) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("cannot create the command pipe"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("cannot create the command pipe"));
         return -1;
     }
     pid = fork();
@@ -941,11 +941,11 @@ int yamd_process_capture_ex(const char *command, const char *argument, char *out
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (!command || !command[0]) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no upload command configured"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("no upload command configured"));
         return -1;
     }
     if (!yamd_process_format_command(command, argument, cmdline, sizeof cmdline)) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("the upload command is too long"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("the upload command is too long"));
         return -1;
     }
     return process_capture_line(cmdline, "upload", out, out_cap, err, err_cap, timeout_ms,
@@ -958,7 +958,7 @@ int yamd_process_run_line(const char *cmdline, char *out, size_t out_cap, char *
     if (out && out_cap) out[0] = '\0';
     if (err && err_cap) err[0] = '\0';
     if (!cmdline || !cmdline[0]) {
-        if (err && err_cap) snprintf(err, err_cap, YAMD_T("no external command configured"));
+        if (err && err_cap) snprintf(err, err_cap, "%s", YAMD_T("no external command configured"));
         return -1;
     }
     return process_capture_line(cmdline, "external", out, out_cap, err, err_cap, timeout_ms,

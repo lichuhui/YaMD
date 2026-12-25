@@ -804,7 +804,7 @@ static void docx_document_rels_xml(docx_ctx *ctx, yamd_md_buf *out) {
         (void)yamd_md_buf_puts(out, "\" TargetMode=\"External\"/>\n");
     }
     for (i = 0; i < ctx->media_count; i++) {
-        char head[192];
+        char head[256];
         snprintf(head, sizeof head,
                  "<Relationship Id=\"%s\" Type=\"http://schemas.openxmlformats.org/"
                  "officeDocument/2006/relationships/image\" Target=\"%s\"/>\n",

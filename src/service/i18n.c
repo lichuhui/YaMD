@@ -12,6 +12,8 @@
 #    define _WIN32_WINNT 0x0600
 #  endif
 #  include <windows.h>
+#else
+#  include <dirent.h>
 #endif
 
 #define I18N_NAME_MAX 64
@@ -823,37 +825,61 @@ static int i18n_has_json_ext(const char *name) {
            (name[n - 1] == 'n' || name[n - 1] == 'N');
 }
 
+static int i18n_collect_name(char ***names_io, int *count, int *cap, const char *name) {
+    char *copy;
+    size_t n;
+    if (*count >= *cap) {
+        int next = *cap ? *cap * 2 : 8;
+        char **grown = (char **)realloc(*names_io, (size_t)next * sizeof **names_io);
+        if (!grown) return 0;
+        *names_io = grown;
+        *cap = next;
+    }
+    n = strlen(name);
+    copy = (char *)malloc(n + 1);
+    if (!copy) return 0;
+    memcpy(copy, name, n + 1);
+    (*names_io)[(*count)++] = copy;
+    return 1;
+}
+
 int yamd_i18n_load_packs(const char *config_path) {
-    char dir[1024], pattern[1100], name[512], full[1600];
+    char dir[1024], full[1600];
     char **names = NULL;
     int count = 0, cap = 0, i, loaded = 0;
-    void *h;
-    int is_dir = 0;
     if (!g_ready) i18n_reset();
     if (!i18n_lang_dir(config_path, dir, sizeof dir)) return 0;
-    if (snprintf(pattern, sizeof pattern, "%s/*", dir) >= (int)sizeof pattern) return 0;
-    h = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
-    if (!h) return 0;
-    do {
-        if (!is_dir && strcmp(name, ".") != 0 && strcmp(name, "..") != 0 &&
-            i18n_has_json_ext(name)) {
-            if (count >= cap) {
-                int next = cap ? cap * 2 : 8;
-                char **grown = (char **)realloc(names, (size_t)next * sizeof *grown);
-                if (!grown) break;
-                names = grown;
-                cap = next;
+#if defined(_WIN32)
+    {
+        char pattern[1100], name[512];
+        void *h;
+        int is_dir = 0;
+        if (snprintf(pattern, sizeof pattern, "%s/*", dir) >= (int)sizeof pattern) return 0;
+        h = yamd_path_find_first(pattern, name, sizeof name, &is_dir);
+        if (!h) return 0;
+        do {
+            if (!is_dir && strcmp(name, ".") != 0 && strcmp(name, "..") != 0 &&
+                i18n_has_json_ext(name)) {
+                if (!i18n_collect_name(&names, &count, &cap, name)) break;
             }
-            {
-                size_t n = strlen(name);
-                char *copy = (char *)malloc(n + 1);
-                if (!copy) break;
-                memcpy(copy, name, n + 1);
-                names[count++] = copy;
-            }
+        } while (yamd_path_find_next(h, name, sizeof name, &is_dir));
+        yamd_path_find_close(h);
+    }
+#else
+    {
+        DIR *d = opendir(dir);
+        struct dirent *ent;
+        if (!d) return 0;
+        while ((ent = readdir(d)) != NULL) {
+            const char *name = ent->d_name;
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+                !i18n_has_json_ext(name))
+                continue;
+            if (!i18n_collect_name(&names, &count, &cap, name)) break;
         }
-    } while (yamd_path_find_next(h, name, sizeof name, &is_dir));
-    yamd_path_find_close(h);
+        closedir(d);
+    }
+#endif
     if (count > 1) qsort(names, (size_t)count, sizeof *names, i18n_name_compare);
     for (i = 0; i < count; i++) {
         size_t len = 0;

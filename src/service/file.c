@@ -261,7 +261,7 @@ static int finish_open(yamd_doc *doc, const char *path, char *err, size_t err_ca
     doc->caret = 0;
     doc->anchor = 0;
     if (!yamd_doc_set_path(doc, path)) {
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     doc->modified = 0;
@@ -310,7 +310,7 @@ static int open_encoded_data(yamd_doc *doc, const char *path, const char *data, 
     }
     if (!yamd_doc_set_text(doc, utf8, utf8_len)) {
         free(utf8);
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     free(utf8);
@@ -332,7 +332,7 @@ int yamd_file_open_encoding(yamd_doc *doc, const char *path, yamd_encoding encod
     yamd_fs_result r;
 
     if (!path || !path[0]) {
-        if (err) snprintf(err, err_cap, YAMD_T("no path given"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no path given"));
         return 0;
     }
     doc->identity.valid = 0;
@@ -361,7 +361,7 @@ int yamd_file_open(yamd_doc *doc, const char *path, char *err, size_t err_cap) {
     size_t i;
 
     if (!path || !path[0]) {
-        if (err) snprintf(err, err_cap, YAMD_T("no path given"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no path given"));
         return 0;
     }
     doc->identity.valid = 0;
@@ -425,7 +425,7 @@ static int build_payload(yamd_doc *doc, char **out, size_t *out_len, char *err, 
     payload = (char *)malloc(payload_len ? payload_len : 1);
     if (!payload) {
         free(encoded);
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     if (doc->bom) {
@@ -481,7 +481,7 @@ static int save_document(yamd_doc *doc, int overwrite_external, char *err, size_
     int changed = 0;
 
     if (!doc->path) {
-        if (err) snprintf(err, err_cap, YAMD_T("the document has no path"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("the document has no path"));
         return 0;
     }
     if (!overwrite_external) {
@@ -525,7 +525,7 @@ int yamd_file_save_copy(yamd_doc *doc, const char *copy_path, char *err, size_t 
 
     if (!doc) return 0;
     if (!copy_path || !copy_path[0]) {
-        if (err) snprintf(err, err_cap, YAMD_T("no copy path given"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no copy path given"));
         return 0;
     }
     if (!build_payload(doc, &payload, &payload_len, err, err_cap)) return 0;
@@ -541,12 +541,12 @@ int yamd_file_save_as(yamd_doc *doc, const char *path, char *err, size_t err_cap
     int ok = 0;
 
     if (!doc || !path || !path[0]) {
-        if (err) snprintf(err, err_cap, YAMD_T("no path given"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no path given"));
         return 0;
     }
     copy = (char *)malloc(strlen(path) + 1);
     if (!copy) {
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     memcpy(copy, path, strlen(path) + 1);
@@ -565,7 +565,7 @@ int yamd_file_save_as(yamd_doc *doc, const char *path, char *err, size_t err_cap
             doc->readonly_user = 0;
             ok = 1;
         } else if (err) {
-            snprintf(err, err_cap, YAMD_T("out of memory"));
+            snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         }
     }
     free(payload);
@@ -579,7 +579,7 @@ int yamd_file_reload(yamd_doc *doc, char *err, size_t err_cap) {
     int ok;
 
     if (!doc || !doc->path) {
-        if (err) snprintf(err, err_cap, YAMD_T("the document has no path"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("the document has no path"));
         return 0;
     }
     caret = doc->caret;
@@ -665,7 +665,7 @@ int yamd_file_prepare_payload(yamd_doc *doc, char **out, size_t *out_len, char *
     if (out) *out = NULL;
     if (out_len) *out_len = 0;
     if (!doc) {
-        if (err) snprintf(err, err_cap, YAMD_T("no document"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("no document"));
         return 0;
     }
     return build_payload(doc, out, out_len, err, err_cap);
@@ -880,7 +880,7 @@ int yamd_save_writer_submit(yamd_save_writer *w, const char *path, char *payload
     save_job *j;
     char *copy;
     if (!w || !path || !path[0]) {
-        if (err) snprintf(err, err_cap, YAMD_T("invalid save writer arguments"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("invalid save writer arguments"));
         return 0;
     }
     j = (save_job *)calloc(1, sizeof *j);
@@ -888,7 +888,7 @@ int yamd_save_writer_submit(yamd_save_writer *w, const char *path, char *payload
     if (!j || !copy) {
         free(j);
         free(copy);
-        if (err) snprintf(err, err_cap, YAMD_T("out of memory"));
+        if (err) snprintf(err, err_cap, "%s", YAMD_T("out of memory"));
         return 0;
     }
     memcpy(copy, path, strlen(path) + 1);

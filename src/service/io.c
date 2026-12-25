@@ -694,27 +694,27 @@ int yamd_export_apply_front_matter(const char *markdown, size_t len,
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-head-extra", val, sizeof val)) {
         if (strlen(val) <= YAMD_EXPORT_EXTRA_MAX) {
-            snprintf(options->head_extra, sizeof options->head_extra, "%s", val);
+            do { char *dst_p = options->head_extra; size_t mn = strlen(val); if (mn >= sizeof options->head_extra) mn = sizeof options->head_extra - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-body-extra", val, sizeof val)) {
         if (strlen(val) <= YAMD_EXPORT_EXTRA_MAX) {
-            snprintf(options->body_extra, sizeof options->body_extra, "%s", val);
+            do { char *dst_p = options->body_extra; size_t mn = strlen(val); if (mn >= sizeof options->body_extra) mn = sizeof options->body_extra - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-paper", val, sizeof val)) {
         double w = 0.0, h = 0.0;
         if (yamd_pdf_paper_size(val, &w, &h) && strlen(val) < sizeof options->pdf_paper) {
-            snprintf(options->pdf_paper, sizeof options->pdf_paper, "%s", val);
+            do { char *dst_p = options->pdf_paper; size_t mn = strlen(val); if (mn >= sizeof options->pdf_paper) mn = sizeof options->pdf_paper - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-margins", val, sizeof val)) {
         double m[4];
         if (yamd_pdf_parse_margins(val, m) && strlen(val) < sizeof options->pdf_margins) {
-            snprintf(options->pdf_margins, sizeof options->pdf_margins, "%s", val);
+            do { char *dst_p = options->pdf_margins; size_t mn = strlen(val); if (mn >= sizeof options->pdf_margins) mn = sizeof options->pdf_margins - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
@@ -731,37 +731,37 @@ int yamd_export_apply_front_matter(const char *markdown, size_t len,
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-header", val, sizeof val)) {
         if (strlen(val) < sizeof options->pdf_header) {
-            snprintf(options->pdf_header, sizeof options->pdf_header, "%s", val);
+            do { char *dst_p = options->pdf_header; size_t mn = strlen(val); if (mn >= sizeof options->pdf_header) mn = sizeof options->pdf_header - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-footer", val, sizeof val)) {
         if (strlen(val) < sizeof options->pdf_footer) {
-            snprintf(options->pdf_footer, sizeof options->pdf_footer, "%s", val);
+            do { char *dst_p = options->pdf_footer; size_t mn = strlen(val); if (mn >= sizeof options->pdf_footer) mn = sizeof options->pdf_footer - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-title", val, sizeof val)) {
         if (strlen(val) < sizeof options->pdf_title) {
-            snprintf(options->pdf_title, sizeof options->pdf_title, "%s", val);
+            do { char *dst_p = options->pdf_title; size_t mn = strlen(val); if (mn >= sizeof options->pdf_title) mn = sizeof options->pdf_title - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-author", val, sizeof val)) {
         if (strlen(val) < sizeof options->pdf_author) {
-            snprintf(options->pdf_author, sizeof options->pdf_author, "%s", val);
+            do { char *dst_p = options->pdf_author; size_t mn = strlen(val); if (mn >= sizeof options->pdf_author) mn = sizeof options->pdf_author - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-subject", val, sizeof val)) {
         if (strlen(val) < sizeof options->pdf_subject) {
-            snprintf(options->pdf_subject, sizeof options->pdf_subject, "%s", val);
+            do { char *dst_p = options->pdf_subject; size_t mn = strlen(val); if (mn >= sizeof options->pdf_subject) mn = sizeof options->pdf_subject - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }
     if (yamd_doc_front_matter_get(markdown, len, "yamd-export-keywords", val, sizeof val)) {
         if (strlen(val) < sizeof options->pdf_keywords) {
-            snprintf(options->pdf_keywords, sizeof options->pdf_keywords, "%s", val);
+            do { char *dst_p = options->pdf_keywords; size_t mn = strlen(val); if (mn >= sizeof options->pdf_keywords) mn = sizeof options->pdf_keywords - 1; memcpy(dst_p, val, mn); dst_p[mn] = '\0'; } while (0);
             applied++;
         }
     }

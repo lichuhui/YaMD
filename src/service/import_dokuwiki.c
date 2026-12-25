@@ -45,7 +45,7 @@ static void dk_inline(dk_ctx *ctx, const char *s, size_t len, yamd_md_buf *out);
 
 static void dk_add_footnote(dk_ctx *ctx, const char *body, size_t len, yamd_md_buf *out) {
     int n;
-    char mark[16];
+    char mark[24];
     if (ctx->footnote_count >= DK_MAX_FOOTNOTES) {
         yamd_import_text(out, body, len);
         return;

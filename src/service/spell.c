@@ -706,10 +706,10 @@ static int sp_token_at(const char *text, size_t len, size_t offset, size_t *star
     while ((step = sp_word_step(text, len, e)) > 0) e += (size_t)step;
     /* Trim surrounding apostrophes; a trailing one is punctuation. */
     while (e > s && text[e - 1] == '\'') e--;
-    if (e > s && text[e - 1] == 0x99 && e - s >= 3 && text[e - 3] == 0xE2 && text[e - 2] == 0x80)
+    if (e - s >= 3 && memcmp(text + e - 3, "\xE2\x80\x99", 3) == 0)
         e -= 3;
     while (s < e && text[s] == '\'') s++;
-    if (s < e && text[s] == 0xE2 && s + 2 < e && text[s + 1] == 0x80 && text[s + 2] == 0x99) s += 3;
+    if (e - s >= 3 && memcmp(text + s, "\xE2\x80\x99", 3) == 0) s += 3;
     if (e <= s + 1) return 0;
     /* Require at least two ASCII letters and no digits. */
     {
@@ -789,7 +789,7 @@ static void sp_scan_plain(const yamd_spell *spell, const char *text, size_t len,
         }
         if (e - s < 2) continue;
         for (k = s; k < e && wl + 1 < sizeof word; k++) {
-            if (text[k] == 0xE2 && k + 2 < e && text[k + 1] == 0x80 && text[k + 2] == 0x99) {
+            if (e - k >= 3 && memcmp(text + k, "\xE2\x80\x99", 3) == 0) {
                 word[wl++] = '\'';
                 k += 2;
             } else {
@@ -881,7 +881,7 @@ int yamd_spell_word_at(const yamd_spell *spell, const char *text, size_t len, si
     if (!spell || !spell->loaded || !text || !start || !end) return 0;
     if (!sp_token_at(text, len, offset, &s, &e)) return 0;
     for (k = s; k < e && wl + 1 < sizeof word; k++) {
-        if (text[k] == 0xE2 && k + 2 < e && text[k + 1] == 0x80 && text[k + 2] == 0x99) {
+        if (e - k >= 3 && memcmp(text + k, "\xE2\x80\x99", 3) == 0) {
             word[wl++] = '\'';
             k += 2;
         } else {
