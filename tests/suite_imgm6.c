@@ -539,7 +539,7 @@ static void case_img_insert(void) {
     {
         char ex[256];
         FILE *f;
-        snprintf(ex, sizeof ex, "%s/dropped.png", dir);
+        snprintf(ex, sizeof ex, "%.200s/dropped.png", dir);
         f = fopen(ex, "wb");
         YAMD_CHECK(f != NULL);
         if (f) {
