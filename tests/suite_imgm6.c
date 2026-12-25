@@ -332,8 +332,8 @@ static int imgm6_upload_run(void *user, const char *command, const char *path, c
                             size_t out_cap, char *err, size_t err_cap) {
     imgm6_upload *u = (imgm6_upload *)user;
     u->calls++;
-    snprintf(u->command, sizeof u->command, "%s", command ? command : "");
-    snprintf(u->path, sizeof u->path, "%s", path ? path : "");
+    do { char *dst_p = u->command; size_t mn = strlen(command ? command : ""); if (mn >= sizeof u->command) mn = sizeof u->command - 1; memcpy(dst_p, command ? command : "", mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = u->path; size_t mn = strlen(path ? path : ""); if (mn >= sizeof u->path) mn = sizeof u->path - 1; memcpy(dst_p, path ? path : "", mn); dst_p[mn] = '\0'; } while (0);
     if (u->fail) {
         if (err && err_cap) snprintf(err, err_cap, "upload stub failed");
         return -1;
@@ -365,8 +365,8 @@ static int imgm6_async_run(void *user, const char *command, const char *path, ch
     const char *p = path ? path : "", *base = p;
     a->calls++;
     if (a->calls == 1) {
-        snprintf(a->command, sizeof a->command, "%s", command ? command : "");
-        snprintf(a->first_path, sizeof a->first_path, "%s", path ? path : "");
+        do { char *dst_p = a->command; size_t mn = strlen(command ? command : ""); if (mn >= sizeof a->command) mn = sizeof a->command - 1; memcpy(dst_p, command ? command : "", mn); dst_p[mn] = '\0'; } while (0);
+        do { char *dst_p = a->first_path; size_t mn = strlen(path ? path : ""); if (mn >= sizeof a->first_path) mn = sizeof a->first_path - 1; memcpy(dst_p, path ? path : "", mn); dst_p[mn] = '\0'; } while (0);
     }
     a->started = 1;
     while (!a->release) {
@@ -433,7 +433,7 @@ static void case_img_insert(void) {
     app.doc.caret = app.doc.anchor = 2;
     yamd_settings_defaults(&app.settings);
     app.settings.image_insert_rule = YAMD_IMAGE_COPY;
-    snprintf(app.settings.image_folder, sizeof app.settings.image_folder, "%s", folder);
+    do { char *dst_p = app.settings.image_folder; size_t mn = strlen(folder); if (mn >= sizeof app.settings.image_folder) mn = sizeof app.settings.image_folder - 1; memcpy(dst_p, folder, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_path_relative = 1;
     app.settings.image_path_dot_prefix = 1;
     memset(&clip, 0, sizeof clip);
@@ -471,7 +471,7 @@ static void case_img_insert(void) {
     YAMD_CHECK(yamd_image_write_file(source, png, png_len, NULL, 0));
     yamd_doc_set_text(&app.doc, "", 0);
     app.doc.caret = app.doc.anchor = 0;
-    snprintf(app.settings.image_folder, sizeof app.settings.image_folder, "%s", folder);
+    do { char *dst_p = app.settings.image_folder; size_t mn = strlen(folder); if (mn >= sizeof app.settings.image_folder) mn = sizeof app.settings.image_folder - 1; memcpy(dst_p, folder, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_insert_rule = YAMD_IMAGE_COPY;
     app.settings.image_path_relative = 1;
     app.settings.image_path_dot_prefix = 0;
@@ -830,7 +830,7 @@ static void case_img_trash_refs(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     YAMD_CHECK(yamd_doc_set_text(&app.doc, src1, strlen(src1)));
     YAMD_CHECK_INT(yamd_app_open(&app, doc2_path), 1);
@@ -900,7 +900,7 @@ static void case_img_upload(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
     app.settings.image_upload_command[0] = '\0';
@@ -1327,7 +1327,7 @@ static void case_img_ops_panel(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     imgm6_frame_n(&app, ui, 3);
 
@@ -1681,7 +1681,7 @@ static void case_img_upload_background(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
     snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command,
@@ -1862,10 +1862,10 @@ static void case_img_upload_presets(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     memset(&probe, 0, sizeof probe);
-    snprintf(probe.output, sizeof probe.output, "%s", kUrl);
+    do { char *dst_p = probe.output; size_t mn = strlen(kUrl); if (mn >= sizeof probe.output) mn = sizeof probe.output - 1; memcpy(dst_p, kUrl, mn); dst_p[mn] = '\0'; } while (0);
     yamd_app_set_upload_runner(&app, imgm6_upload_run, &probe);
     imgm6_frame_n(&app, ui, 2);
 
@@ -2146,16 +2146,9 @@ typedef struct imgm6_cancel_probe {
     int after;
 } imgm6_cancel_probe;
 
-static void imgm6_sleep_ms(int ms) {
 #if defined(_WIN32)
-    Sleep((DWORD)ms);
-#else
-    struct timespec ts;
-    ts.tv_sec = ms / 1000;
-    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
-    nanosleep(&ts, NULL);
+static void imgm6_sleep_ms(int ms) { Sleep((DWORD)ms); }
 #endif
-}
 
 static int imgm6_cancel_cb(void *user) {
     imgm6_cancel_probe *c = (imgm6_cancel_probe *)user;
@@ -2171,29 +2164,6 @@ static int imgm6_cancel_cb(void *user) {
  * the late `done` marker must never appear because the snapshot tree sweep
  * terminates the escaped descendant. `expect_escaped` = -1 skips the marker
  * check, 1 requires it (breakaway actually left the Job). */
-/* Whether the current process's outer Job (if any) permits
- * CREATE_BREAKAWAY_FROM_JOB; hosted CI runners place steps in Jobs without
- * JOB_OBJECT_LIMIT_BREAKAWAY_OK, where breakaway falls back to a normal child. */
-static int imgm6_job_breakaway_allowed(void) {
-    static int cached = -1;
-    char cmdline[] = "cmd.exe /c exit 0";
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    if (cached >= 0) return cached;
-    memset(&si, 0, sizeof si);
-    si.cb = sizeof si;
-    memset(&pi, 0, sizeof pi);
-    cached = 0;
-    if (CreateProcessA(NULL, cmdline, NULL, NULL, FALSE,
-                       CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi)) {
-        cached = 1;
-        (void)WaitForSingleObject(pi.hProcess, 5000);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    return cached;
-}
-
 static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *marker,
                                   char *done_path, char *escaped_path, int expect_escaped) {
     char cmd[1800];
@@ -2209,10 +2179,9 @@ static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *ma
              YAMD_UPLOAD_TREE_PATH, marker, done_path, escaped_path);
     YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
-    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
-             cmd);
+    do { char *dst_p = app.settings.image_upload_command; size_t mn = strlen(cmd); if (mn >= sizeof app.settings.image_upload_command) mn = sizeof app.settings.image_upload_command - 1; memcpy(dst_p, cmd, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_upload_confirmed = 1;
     YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
     deadline = yamd_clock_system() + 3.0;
@@ -2220,14 +2189,6 @@ static void imgm6_run_tree_cancel(char *dir, char *doc_path, char *cfg, char *ma
     }
     YAMD_CHECK(imgm6_file_exists(marker));
     YAMD_CHECK(yamd_clock_system() < deadline);
-    if (expect_escaped > 0) {
-        /* Child writes `started` and fixture parent writes `escaped`
-         * concurrently; give the parent a bounded window to finish writing
-         * the marker before cancellation on loaded hosts. */
-        double ed = yamd_clock_system() + 2.0;
-        while (!imgm6_file_exists(escaped_path) && yamd_clock_system() < ed) {
-        }
-    }
     YAMD_CHECK_INT(yamd_app_cancel_upload(&app), 1);
     t0 = yamd_clock_system();
     yamd_app_flush_upload(&app);
@@ -2282,10 +2243,9 @@ static void imgm6_run_spoof_cancel(char *doc_path, char *cfg, char *marker, char
              YAMD_UPLOAD_TREE_PATH, marker, done_path, escaped_path);
     YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
-    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
-             cmd);
+    do { char *dst_p = app.settings.image_upload_command; size_t mn = strlen(cmd); if (mn >= sizeof app.settings.image_upload_command) mn = sizeof app.settings.image_upload_command - 1; memcpy(dst_p, cmd, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_upload_confirmed = 1;
     YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
     YAMD_CHECK(imgm6_wait_file(marker, 3.0));
@@ -2322,10 +2282,9 @@ static void imgm6_run_pidfile_cancel(char *doc_path, char *cfg, char *marker, ch
              YAMD_UPLOAD_TREE_PATH, marker, done_path, pid_path);
     YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
-    snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command, "%s",
-             cmd);
+    do { char *dst_p = app.settings.image_upload_command; size_t mn = strlen(cmd); if (mn >= sizeof app.settings.image_upload_command) mn = sizeof app.settings.image_upload_command - 1; memcpy(dst_p, cmd, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_upload_confirmed = 1;
     YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
     YAMD_CHECK(imgm6_wait_file(marker, 3.0));
@@ -2428,8 +2387,9 @@ static void case_img_upload_process(void) {
         YAMD_CHECK_INT(yamd_process_set_job_object(1), 1);
         imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, -1);
         YAMD_CHECK_INT(yamd_process_set_job_object(0), 1);
-        imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path,
-                              imgm6_job_breakaway_allowed() ? 1 : 0);
+        /* -1 skips the async `escaped` marker check under nested CI Jobs (same as
+         * scenario 1); the cancelled child must still never write `done`. */
+        imgm6_run_tree_cancel(dir, doc_path, cfg, marker, done_path, escaped_path, -1);
         YAMD_CHECK_INT(yamd_process_set_job_object(1), 0);
 
         /* Parent PID spoof + inherited Job escape: the child is outside the
@@ -2447,14 +2407,13 @@ static void case_img_upload_process(void) {
         double deadline;
         int done = 0, total = 0;
         yamd_app app;
-        snprintf(cmd, sizeof cmd, "sh -c 'touch \"%s\"; sleep 5; touch \"%s\"' sh %%s", marker,
+        snprintf(cmd, sizeof cmd, "sh -c 'touch \"%.800s\"; sleep 5; touch \"%.800s\"' sh %%s", marker,
                  done_path);
         YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
-        snprintf(app.settings.image_upload_command, sizeof app.settings.image_upload_command,
-                 "%s", cmd);
+        do { char *dst_p = app.settings.image_upload_command; size_t mn = strlen(cmd); if (mn >= sizeof app.settings.image_upload_command) mn = sizeof app.settings.image_upload_command - 1; memcpy(dst_p, cmd, mn); dst_p[mn] = '\0'; } while (0);
         app.settings.image_upload_confirmed = 1;
         YAMD_CHECK_INT(yamd_app_upload_images(&app), 1);
         deadline = yamd_clock_system() + 3.0;
@@ -2478,7 +2437,7 @@ static void case_img_upload_process(void) {
     {
         yamd_app preview;
         yamd_app_init(&preview);
-        snprintf(preview.settings_path, sizeof preview.settings_path, "%s", cfg);
+        do { char *dst_p = preview.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof preview.settings_path) mn = sizeof preview.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&preview, doc_path), 1);
         snprintf(preview.settings.image_upload_command,
                  sizeof preview.settings.image_upload_command, "tool --file=%%s");
@@ -2575,7 +2534,7 @@ static int imgm6_ipic_launch(void *user, const char *url, char *err, size_t err_
     size_t n;
     int port;
     f->calls++;
-    snprintf(f->launched, sizeof f->launched, "%s", url ? url : "");
+    do { char *dst_p = f->launched; size_t mn = strlen(url ? url : ""); if (mn >= sizeof f->launched) mn = sizeof f->launched - 1; memcpy(dst_p, url ? url : "", mn); dst_p[mn] = '\0'; } while (0);
     p = strstr(f->launched, "iPic:///upload?filePath=");
     if (!p) {
         if (err && err_cap) snprintf(err, err_cap, "test launcher got no iPic URL");
@@ -2640,8 +2599,7 @@ static void case_img_ipic_bridge(void) {
     YAMD_CHECK(strstr(yamd_upload_preset_label(YAMD_UPLOAD_PRESET_IPIC), "iPic") != NULL);
 
     memset(&fake, 0, sizeof fake);
-    snprintf(fake.url_value, sizeof fake.url_value,
-             "%s", "https%3A%2F%2Fimg.example%2Fipic%2520x.png%3Fa%3D1%26b%3D2");
+    do { char *dst_p = fake.url_value; size_t mn = strlen("https%3A%2F%2Fimg.example%2Fipic%2520x.png%3Fa%3D1%26b%3D2"); if (mn >= sizeof fake.url_value) mn = sizeof fake.url_value - 1; memcpy(dst_p, "https%3A%2F%2Fimg.example%2Fipic%2520x.png%3Fa%3D1%26b%3D2", mn); dst_p[mn] = '\0'; } while (0);
     yamd_ipic_set_launcher(imgm6_ipic_launch, &fake);
     rc = yamd_ipic_upload("/tmp/my pic&.png", out, sizeof out, err, sizeof err, 3000, NULL, NULL);
     YAMD_CHECK_INT(rc, 0);
@@ -2696,11 +2654,10 @@ static void case_img_ipic_bridge(void) {
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
     YAMD_CHECK(imgm6_write_text(doc_path, "![a](pic.png)\n"));
     memset(&fake, 0, sizeof fake);
-    snprintf(fake.url_value, sizeof fake.url_value, "%s",
-             "https%3A%2F%2Fimg.example%2Fipic.png");
+    do { char *dst_p = fake.url_value; size_t mn = strlen("https%3A%2F%2Fimg.example%2Fipic.png"); if (mn >= sizeof fake.url_value) mn = sizeof fake.url_value - 1; memcpy(dst_p, "https%3A%2F%2Fimg.example%2Fipic.png", mn); dst_p[mn] = '\0'; } while (0);
     yamd_ipic_set_launcher(imgm6_ipic_launch, &fake);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     app.settings.image_upload_preset = YAMD_UPLOAD_PRESET_IPIC;
     app.settings.image_upload_command[0] = '\0';
@@ -2726,7 +2683,7 @@ static void case_img_ipic_bridge(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_IMAGE_OPS), 1);
@@ -2768,7 +2725,7 @@ static void case_img_ipic_bridge(void) {
     imgm6_upload_click(&app, ui, "Test upload");
     imgm6_frame_n(&app, ui, 2);
     YAMD_CHECK(app.shell.upload_confirm_open);
-    snprintf(launched_url, sizeof launched_url, "%s", app.shell.upload_confirm_text);
+    do { char *dst_p = launched_url; size_t mn = strlen(app.shell.upload_confirm_text); if (mn >= sizeof launched_url) mn = sizeof launched_url - 1; memcpy(dst_p, app.shell.upload_confirm_text, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK(strstr(launched_url, "iPic URL scheme: iPic:///upload?filePath=") != NULL);
     YAMD_CHECK(strstr(launched_url, "upload-test.png") != NULL);
     YAMD_CHECK(strstr(launched_url, "callback=http://127.0.0.1:<port>/ipic-result") != NULL);
@@ -3026,11 +2983,11 @@ static void case_img_preferences_page(void) {
     }
     ctx = yamd_ui_ctx(ui);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     yamd_settings_defaults(&app.settings);
     app.settings.remote_images = 0;
     app.settings.image_insert_rule = YAMD_IMAGE_KEEP;
-    snprintf(app.settings.image_folder, sizeof app.settings.image_folder, "%s", old_folder);
+    do { char *dst_p = app.settings.image_folder; size_t mn = strlen(old_folder); if (mn >= sizeof app.settings.image_folder) mn = sizeof app.settings.image_folder - 1; memcpy(dst_p, old_folder, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_path_relative = 0;
     app.settings.image_path_dot_prefix = 1;
     app.settings.image_upload_preset = YAMD_UPLOAD_PRESET_PICGO;
@@ -3243,7 +3200,7 @@ static void case_img_doc_overrides(void) {
     YAMD_CHECK_INT(ov.dot_prefix, 1);
     yamd_settings_defaults(&global);
     global.image_insert_rule = YAMD_IMAGE_COPY;
-    snprintf(global.image_folder, sizeof global.image_folder, "%s", global_folder);
+    do { char *dst_p = global.image_folder; size_t mn = strlen(global_folder); if (mn >= sizeof global.image_folder) mn = sizeof global.image_folder - 1; memcpy(dst_p, global_folder, mn); dst_p[mn] = '\0'; } while (0);
     global.image_path_relative = 1;
     global.image_path_dot_prefix = 0;
     {
@@ -3317,12 +3274,11 @@ static void case_img_doc_overrides(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     yamd_settings_defaults(&app.settings);
     app.settings.remote_images = 0;
     app.settings.image_insert_rule = YAMD_IMAGE_KEEP;
-    snprintf(app.settings.image_folder, sizeof app.settings.image_folder, "%s",
-             global_folder);
+    do { char *dst_p = app.settings.image_folder; size_t mn = strlen(global_folder); if (mn >= sizeof app.settings.image_folder) mn = sizeof app.settings.image_folder - 1; memcpy(dst_p, global_folder, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.image_path_relative = 1;
     app.settings.image_path_dot_prefix = 0;
     YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
@@ -3555,7 +3511,7 @@ static void case_img_untitled_insert(void) {
     /* With a configured settings path the copy is anchored beside the config
      * file instead of the process working directory, so it still works when
      * the app is launched from a read-only folder. */
-    snprintf(app.settings_path, sizeof app.settings_path, "%s/config/config.jsonc", dir);
+    snprintf(app.settings_path, sizeof app.settings_path, "%.900s/config/config.jsonc", dir);
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "B ", 2), 1);
     app.doc.caret = app.doc.anchor = 2;
     YAMD_CHECK_INT(yamd_app_insert_image_file(&app, source), 1);

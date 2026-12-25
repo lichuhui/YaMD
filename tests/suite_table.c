@@ -1853,7 +1853,7 @@ static void case_table_count_dialog(void) {
     /* 6 rows x 6 columns: Add row is still immediate (only 6 rows), while
      * Add column opens the column count dialog; Cancel adds nothing. */
     table_generate(src, sizeof src, 6, 6);
-    snprintf(original, sizeof original, "%s", src);
+    do { char *dst_p = original; size_t mn = strlen(src); if (mn >= sizeof original) mn = sizeof original - 1; memcpy(dst_p, src, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
     app.doc.caret = app.doc.anchor = 26;
     table_frame_n(&app, ui, 3);
@@ -2460,7 +2460,7 @@ static void case_table_hover_scroll(void) {
 
         /* Delete row acts on that newly hovered row. */
         snprintf(label, sizeof label, "r%dc1", row);
-        snprintf(saved, sizeof saved, "%s", yamd_doc_text(&app.doc));
+        do { char *dst_p = saved; size_t mn = strlen(yamd_doc_text(&app.doc)); if (mn >= sizeof saved) mn = sizeof saved - 1; memcpy(dst_p, yamd_doc_text(&app.doc), mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK(strstr(saved, label) != NULL);
         del = table_head_button(ui, "table-row-head", "###row-delete");
         YAMD_CHECK(del.w > 0.0f && del.h > 0.0f);

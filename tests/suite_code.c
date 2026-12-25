@@ -22,6 +22,7 @@
 #include "support/clock.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,7 +111,7 @@ static int code_line_has_kind(const yamd_box *line, const char *text, yamd_synta
 static const yamd_box *code_find_role(const yamd_box *box, int role) {
     const yamd_box *child;
     if (!box) return NULL;
-    if (box->role == role) return box;
+    if ((int)box->role == role) return box;
     for (child = box->first_child; child; child = child->next) {
         const yamd_box *hit = code_find_role(child, role);
         if (hit) return hit;
@@ -2140,7 +2141,7 @@ static void case_code_language_completion(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK(yamd_doc_set_text(&app.doc, md, strlen(md)));
     app.doc.caret = app.doc.anchor = 6; /* inside the js block, on `x` */
     code_frames(&app, ui, 2);
@@ -2361,7 +2362,7 @@ static void case_code_layout_options(void) {
     YAMD_CHECK(ui != NULL);
     if (ui) {
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
         YAMD_CHECK_INT(app.shell.view.layout.code_line_numbers, 0);
         YAMD_CHECK_INT(app.shell.view.layout.code_wrap, 1);
@@ -2973,7 +2974,7 @@ static void case_code_theme_colors(void) {
         YAMD_CHECK(ui != NULL);
         if (ui) {
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_CODE_KEYWORD], 0x65,
                                     0x43, 0x21, 255));
@@ -3111,14 +3112,14 @@ static void case_code_theme_colors(void) {
             YAMD_CHECK(code_write_text(tp2, ".cm-number { color: #654321; }\n"));
             yamd_settings_defaults(&st2);
             st2.auto_save_interval = 0;
-            snprintf(st2.light_theme, sizeof st2.light_theme, "%s", "solar");
-            snprintf(st2.dark_theme, sizeof st2.dark_theme, "%s", "moon");
+            do { char *dst_p = st2.light_theme; size_t mn = strlen("solar"); if (mn >= sizeof st2.light_theme) mn = sizeof st2.light_theme - 1; memcpy(dst_p, "solar", mn); dst_p[mn] = '\0'; } while (0);
+            do { char *dst_p = st2.dark_theme; size_t mn = strlen("moon"); if (mn >= sizeof st2.dark_theme) mn = sizeof st2.dark_theme - 1; memcpy(dst_p, "moon", mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_settings_save(&st2, cfg2), 1);
             ui2 = yamd_ui_create(900, 650, 1.0f);
             YAMD_CHECK(ui2 != NULL);
             if (ui2) {
                 yamd_app_init(&app2);
-                snprintf(app2.settings_path, sizeof app2.settings_path, "%s", cfg2);
+                do { char *dst_p = app2.settings_path; size_t mn = strlen(cfg2); if (mn >= sizeof app2.settings_path) mn = sizeof app2.settings_path - 1; memcpy(dst_p, cfg2, mn); dst_p[mn] = '\0'; } while (0);
                 YAMD_CHECK_INT(yamd_app_start(&app2, NULL), 1);
                 YAMD_CHECK_STR(app2.settings.light_theme, "solar");
                 YAMD_CHECK_STR(app2.settings.dark_theme, "moon");
@@ -3821,14 +3822,14 @@ static void case_theme_builtin_six(void) {
         snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
         yamd_settings_defaults(&st);
         st.auto_save_interval = 0;
-        snprintf(st.light_theme, sizeof st.light_theme, "%s", "newsprint");
-        snprintf(st.dark_theme, sizeof st.dark_theme, "%s", "night");
+        do { char *dst_p = st.light_theme; size_t mn = strlen("newsprint"); if (mn >= sizeof st.light_theme) mn = sizeof st.light_theme - 1; memcpy(dst_p, "newsprint", mn); dst_p[mn] = '\0'; } while (0);
+        do { char *dst_p = st.dark_theme; size_t mn = strlen("night"); if (mn >= sizeof st.dark_theme) mn = sizeof st.dark_theme - 1; memcpy(dst_p, "night", mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
         ui = yamd_ui_create(900, 650, 1.0f);
         YAMD_CHECK(ui != NULL);
         if (ui) {
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             code_frames(&app, ui, 2);
             YAMD_CHECK(code_rgba_is(app.shell.view.theme.token[YAMD_THEME_BACKGROUND],

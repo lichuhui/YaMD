@@ -96,8 +96,8 @@ static void run_case_sandboxed(const yamd_test_case *c) {
     const char *old_lang_p = getenv("YAMD_LANG");
     int have_dir;
 
-    if (old_p) snprintf(old, sizeof old, "%s", old_p);
-    if (old_lang_p) snprintf(old_lang, sizeof old_lang, "%s", old_lang_p);
+    if (old_p) do { char *dst_p = old; size_t mn = strlen(old_p); if (mn >= sizeof old) mn = sizeof old - 1; memcpy(dst_p, old_p, mn); dst_p[mn] = '\0'; } while (0);
+    if (old_lang_p) do { char *dst_p = old_lang; size_t mn = strlen(old_lang_p); if (mn >= sizeof old_lang) mn = sizeof old_lang - 1; memcpy(dst_p, old_lang_p, mn); dst_p[mn] = '\0'; } while (0);
     have_dir = yamd_test_temp_dir(dir, sizeof dir) == 0;
     if (have_dir) {
         snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);

@@ -1596,7 +1596,7 @@ static void case_export_command(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
@@ -1942,7 +1942,7 @@ static void case_export_dialog(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_HTML);
     YAMD_CHECK_INT(app.settings.export_opts.include_theme, 1);
@@ -2162,7 +2162,7 @@ static void case_export_dialog(void) {
     app.doc.modified = 0;
     yamd_app_free(&app);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     YAMD_CHECK_INT(app.settings.export_opts.format, YAMD_EXPORT_HTML);
     YAMD_CHECK_INT(app.settings.export_opts.include_theme, 0);
@@ -2292,7 +2292,7 @@ static void case_export_background(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     yamd_app_set_export_gate(&app, io_export_gate_fn, &gate);
@@ -2487,7 +2487,7 @@ static void case_export_dir_pref(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
@@ -2582,7 +2582,7 @@ static void case_export_dir_pref(void) {
         io_frame_n(&app, ui, 2);
         app.shell.preferences_page = YAMD_PREF_PAGE_EXPORT;
         io_frame_n(&app, ui, 2);
-        snprintf(typed, sizeof typed, "%s", outdir);
+        do { char *dst_p = typed; size_t mn = strlen(outdir); if (mn >= sizeof typed) mn = sizeof typed - 1; memcpy(dst_p, outdir, mn); dst_p[mn] = '\0'; } while (0);
         r = io_pref_rect(ui, "export-dir");
         if (r.w > 0.0f && r.h > 0.0f) {
             io_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -2723,7 +2723,7 @@ static void case_export_dir_pref(void) {
         io_frame_n(&app, ui, 3);
     }
     YAMD_CHECK_FALSE(app.shell.export_picker_open);
-    snprintf(app.workspace.root, sizeof app.workspace.root, "%s", docs);
+    do { char *dst_p = app.workspace.root; size_t mn = strlen(docs); if (mn >= sizeof app.workspace.root) mn = sizeof app.workspace.root - 1; memcpy(dst_p, docs, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
@@ -2740,7 +2740,7 @@ static void case_export_dir_pref(void) {
     YAMD_CHECK(html != NULL);
     if (html) YAMD_CHECK(io_has(html, "<title>Untitled</title>"));
     free(html);
-    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%s", outdir);
+    do { char *dst_p = app.settings.export_dir; size_t mn = strlen(outdir); if (mn >= sizeof app.settings.export_dir) mn = sizeof app.settings.export_dir - 1; memcpy(dst_p, outdir, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK(io_export_click(&app, ui, "Export with last settings"));
@@ -2935,7 +2935,7 @@ static void case_export_front_matter(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
@@ -4149,7 +4149,7 @@ static void case_export_pdf_dialog(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
@@ -5408,7 +5408,7 @@ static void case_export_image_dialog(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
@@ -6600,7 +6600,7 @@ static void case_export_latex(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -6925,7 +6925,7 @@ static void case_export_docx(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -7214,7 +7214,7 @@ static void case_export_odt(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -7508,7 +7508,7 @@ static void case_export_epub(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -7729,7 +7729,7 @@ static void case_export_rtf(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -7985,7 +7985,7 @@ static void case_export_mediawiki(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -8779,10 +8779,10 @@ static int io_ext_stub_run(void *user, const char *cmdline, const char *input_pa
     (void)cancelled;
     (void)cancel_user;
     p->calls++;
-    snprintf(p->cmdline, sizeof p->cmdline, "%s", cmdline);
-    snprintf(p->input, sizeof p->input, "%s", input_path);
-    snprintf(p->output, sizeof p->output, "%s", output_path);
-    snprintf(p->dir, sizeof p->dir, "%s", dir);
+    do { char *dst_p = p->cmdline; size_t mn = strlen(cmdline); if (mn >= sizeof p->cmdline) mn = sizeof p->cmdline - 1; memcpy(dst_p, cmdline, mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = p->input; size_t mn = strlen(input_path); if (mn >= sizeof p->input) mn = sizeof p->input - 1; memcpy(dst_p, input_path, mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = p->output; size_t mn = strlen(output_path); if (mn >= sizeof p->output) mn = sizeof p->output - 1; memcpy(dst_p, output_path, mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = p->dir; size_t mn = strlen(dir); if (mn >= sizeof p->dir) mn = sizeof p->dir - 1; memcpy(dst_p, dir, mn); dst_p[mn] = '\0'; } while (0);
     if (p->return_cancelled) {
         if (err && err_cap) snprintf(err, err_cap, "the external command was cancelled");
         return -1;
@@ -9011,14 +9011,14 @@ static void case_external_command(void) {
         yamd_settings_defaults(&s);
         YAMD_CHECK_STR(s.export_command, "");
         YAMD_CHECK_INT(s.export_command_confirmed, 0);
-        snprintf(s.export_command, sizeof s.export_command, "%s", tmpl);
+        do { char *dst_p = s.export_command; size_t mn = strlen(tmpl); if (mn >= sizeof s.export_command) mn = sizeof s.export_command - 1; memcpy(dst_p, tmpl, mn); dst_p[mn] = '\0'; } while (0);
         s.export_command_confirmed = 1;
         YAMD_CHECK_INT(yamd_settings_save(&s, cfg), 1);
         text_cfg[0] = '\0';
         text = io_read_bytes(cfg, NULL);
         YAMD_CHECK(text != NULL);
         if (text) {
-            snprintf(text_cfg, sizeof text_cfg, "%s", text);
+            do { char *dst_p = text_cfg; size_t mn = strlen(text); if (mn >= sizeof text_cfg) mn = sizeof text_cfg - 1; memcpy(dst_p, text, mn); dst_p[mn] = '\0'; } while (0);
             free(text);
         }
         YAMD_CHECK(strstr(text_cfg, "\"export_command\"") != NULL);
@@ -9037,7 +9037,7 @@ static void case_external_command(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     io_frame_n(&app, ui, 3);
 
@@ -9080,7 +9080,7 @@ static void case_external_command(void) {
     /* Export dialog: with a separate export folder configured, the External
      * command button opens the output picker there with <stem>.out, while the
      * command's {dir} still names the document folder. */
-    snprintf(app.settings.export_dir, sizeof app.settings.export_dir, "%s", work);
+    do { char *dst_p = app.settings.export_dir; size_t mn = strlen(work); if (mn >= sizeof app.settings.export_dir) mn = sizeof app.settings.export_dir - 1; memcpy(dst_p, work, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
     io_frame_n(&app, ui, 3);
     YAMD_CHECK(io_export_click(&app, ui, "External command"));
@@ -9200,7 +9200,7 @@ static void case_external_command(void) {
 
     /* Runner seam: exact command line and paths reach the runner; the stub's
      * output is adopted and taking the cancelled branch reports cancellation. */
-    snprintf(app.settings.export_command, sizeof app.settings.export_command, "%s", tmpl_stub);
+    do { char *dst_p = app.settings.export_command; size_t mn = strlen(tmpl_stub); if (mn >= sizeof app.settings.export_command) mn = sizeof app.settings.export_command - 1; memcpy(dst_p, tmpl_stub, mn); dst_p[mn] = '\0'; } while (0);
     app.settings.export_command_confirmed = 1;
     memset(&stub, 0, sizeof stub);
     yamd_app_set_external_runner(&app, io_ext_stub_run, &stub);
@@ -9988,7 +9988,7 @@ static void case_image_selection_export(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
     io_check_image_range_semantics(app.view_fonts);
@@ -10308,7 +10308,7 @@ static void case_image_slices(void) {
             return;
         }
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
         io_frame_n(&app, ui, 3);
         YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_EXPORT), 1);
@@ -10419,7 +10419,7 @@ static void case_export_visible_range(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
     io_frame_n(&app, ui, 3);
 
@@ -10603,7 +10603,7 @@ static void case_export_visible_range(void) {
         snprintf(outnone, sizeof outnone, "%s/empty.html", dir);
         YAMD_CHECK_INT(io_write_bytes(empty, "", 0), 1);
         yamd_app_init(&eapp);
-        snprintf(eapp.settings_path, sizeof eapp.settings_path, "%s", cfg);
+        do { char *dst_p = eapp.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof eapp.settings_path) mn = sizeof eapp.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&eapp, empty), 1);
         io_frame_n(&eapp, ui, 2);
         YAMD_CHECK_INT(yamd_doc_view_visible_range(&eapp.shell.view, &vs, &ve), 0);
@@ -10882,10 +10882,10 @@ static void case_export_menu(void) {
         {
             char fwd[1100], body[1600];
             size_t k;
-            snprintf(fwd, sizeof fwd, "%s", outdir);
+            do { char *dst_p = fwd; size_t mn = strlen(outdir); if (mn >= sizeof fwd) mn = sizeof fwd - 1; memcpy(dst_p, outdir, mn); dst_p[mn] = '\0'; } while (0);
             for (k = 0; fwd[k]; k++)
                 if (fwd[k] == '\\') fwd[k] = '/';
-            snprintf(fwd_out, sizeof fwd_out, "%s", fwd);
+            do { char *dst_p = fwd_out; size_t mn = strlen(fwd); if (mn >= sizeof fwd_out) mn = sizeof fwd_out - 1; memcpy(dst_p, fwd, mn); dst_p[mn] = '\0'; } while (0);
             snprintf(body, sizeof body,
                      "{\n"
                      "  \"export_menu_order\": \"pdf,html\",\n"
@@ -10909,7 +10909,7 @@ static void case_export_menu(void) {
             return;
         }
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
         io_frame_n(&app, ui, 2);
 
@@ -11028,7 +11028,7 @@ static void case_export_menu(void) {
          * persists and updates the live menu. */
         YAMD_CHECK_INT(io_write_bytes(cfg, "{}\n", 3), 1);
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, note), 1);
         io_frame_n(&app, ui, 2);
         YAMD_CHECK_STR(yamd_export_menu_label(&app.shell.export_menu, YAMD_EXPORT_PDF), "PDF");

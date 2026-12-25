@@ -2296,12 +2296,14 @@ typedef struct titlebar_win_user {
     yamd_ui *ui;
 } titlebar_win_user;
 
+#if defined(_WIN32)
 static void build_titlebar_frame(cui_ctx *ctx, void *user) {
     titlebar_win_user *u = (titlebar_win_user *)user;
     u->ui = u->ui ? u->ui : yamd_ui_create_for_ctx(ctx);
     if (!u->ui) return;
     (void)yamd_app_frame(&u->app, u->ui);
 }
+#endif
 
 #if defined(_WIN32)
 /* What the platform asks when deciding whether a point drags the window, is

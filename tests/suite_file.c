@@ -1282,7 +1282,7 @@ static void case_recovery_snapshot(void) {
 
     yamd_fixture_clock_install();
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     YAMD_CHECK_INT(app.doc.eol, YAMD_EOL_CRLF);
     ui = yamd_ui_create(800, 600, 1.0f);
@@ -1337,7 +1337,7 @@ static void case_recovery_snapshot(void) {
      * recovered, modified document; the title says so and the disk is still
      * untouched until the user saves. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "base\n RECOVERED");
     YAMD_CHECK_INT(app.doc.modified, 1);
@@ -1369,7 +1369,7 @@ static void case_recovery_snapshot(void) {
         file_write_text(untitled_cfg, "{\n  \"auto_save_interval\": 0\n}\n");
         YAMD_CHECK_INT(yamd_recovery_dir_from_config(untitled_cfg, urecdir, sizeof urecdir), 1);
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", untitled_cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(untitled_cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, untitled_cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
         ui = yamd_ui_create(800, 600, 1.0f);
         if (ui) {
@@ -1383,7 +1383,7 @@ static void case_recovery_snapshot(void) {
         yamd_app_free(&app);
         if (ui) yamd_ui_destroy(ui);
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", untitled_cfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(untitled_cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, untitled_cfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
         YAMD_CHECK_STR(yamd_doc_text(&app.doc), "untitled draft");
         YAMD_CHECK(app.doc.path == NULL);
@@ -1407,7 +1407,7 @@ static void case_recovery_snapshot(void) {
         snprintf(named, sizeof named, "%s/named.md", sdir);
         file_write_text(named, "named seed\n");
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(scfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, scfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, named), 1);
         YAMD_CHECK_INT(yamd_app_open(&app, NULL), 1);
         ui = yamd_ui_create(800, 600, 1.0f);
@@ -1422,7 +1422,7 @@ static void case_recovery_snapshot(void) {
         if (ui) yamd_ui_destroy(ui);
 
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(scfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, scfg, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
         YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
         YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
@@ -1461,7 +1461,7 @@ static void case_autosave_interval(void) {
 
     yamd_fixture_clock_install();
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     YAMD_CHECK_INT(app.settings.auto_save_interval, 4);
     ui = yamd_ui_create(800, 600, 1.0f);
@@ -1530,7 +1530,7 @@ static void case_autosave_interval(void) {
         snprintf(path0, sizeof path0, "%s/off.md", dir);
         file_write_text(path0, "base\n");
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg0);
+        do { char *dst_p = app.settings_path; size_t mn = strlen(cfg0); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg0, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_app_start(&app, path0), 1);
         YAMD_CHECK_INT(app.settings.auto_save_interval, 0);
         ui = yamd_ui_create(800, 600, 1.0f);
@@ -2117,7 +2117,7 @@ static void case_session_restore(void) {
     file_write_text(other, "other\n");
 
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, p1), 1);
     ui = yamd_ui_create(800, 600, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -2196,7 +2196,7 @@ static void case_session_restore(void) {
     /* A fresh start with no path restores the three documents, the active
      * middle tab, its content and each tab's scroll offset. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 3);
     YAMD_CHECK_INT(yamd_app_active_tab(&app), 1);
@@ -2224,7 +2224,7 @@ static void case_session_restore(void) {
 
     /* Starting with a path ignores the saved session and opens just that file. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, other), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
@@ -2235,7 +2235,7 @@ static void case_session_restore(void) {
     /* A damaged session file is ignored: the app opens as a fresh untitled. */
     file_write_text(sesspath, "YAMDSES1\x01\x00\x00\x00\xff\xff\xff\xff");
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
@@ -2298,7 +2298,7 @@ static void case_session_delayed_write(void) {
 
     yamd_fixture_clock_install();
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
     ui = yamd_ui_create(800, 600, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -2407,7 +2407,7 @@ static void case_session_delayed_write(void) {
     /* A fresh start restores the tabs, active tab, window placement and
      * sidebar state together. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
     YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
@@ -2507,7 +2507,7 @@ static void case_sidebar_controls(void) {
 
     /* ---- wide window: split sidebar ---- */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     ui = yamd_ui_create(1200, 700, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -2614,7 +2614,7 @@ static void case_sidebar_controls(void) {
 
     /* ---- narrow window: sidebar overlays the canvas ---- */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     /* With no path on the command line the start restores the session: the
      * document, its tab and the sidebar state. */
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
@@ -3533,7 +3533,7 @@ static void case_command_line_start(void) {
 
     /* An existing path opens its file. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, existing), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
@@ -3545,14 +3545,14 @@ static void case_command_line_start(void) {
 
     /* With no path the saved session comes back; --new skips it. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_STR(app.doc.path, existing);
     yamd_app_free(&app);
 
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start_mode(&app, NULL, YAMD_START_NEW), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_INT(yamd_app_active_tab(&app), 0);
@@ -3566,7 +3566,7 @@ static void case_command_line_start(void) {
      * written until the user saves. */
     YAMD_CHECK_FALSE(file_exists_path(missing));
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, missing), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_STR(app.doc.path, missing);
@@ -3593,13 +3593,13 @@ static void case_command_line_start(void) {
         yamd_doc_free(&draft);
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, re), 1);
     YAMD_CHECK_INT(app.recovered, 1);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "recovered draft\n");
     yamd_app_free(&app);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start_mode(&app, re, YAMD_START_REOPEN), 1);
     YAMD_CHECK_INT(app.recovered, 0);
     YAMD_CHECK_INT(app.doc.modified, 0);
@@ -4043,7 +4043,7 @@ static void case_new_window(void) {
     file_write_text(a, "# A\n");
 
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
     /* The first window owns the session; write it so the new window's exit
      * could be seen clobbering it. */
@@ -4089,7 +4089,7 @@ static void case_new_window(void) {
     before = read_all_bytes(sesspath, &before_len);
     YAMD_CHECK(before != NULL && before_len > 0);
     yamd_app_init(&win);
-    snprintf(win.settings_path, sizeof win.settings_path, "%s", cfg);
+    do { char *dst_p = win.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof win.settings_path) mn = sizeof win.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start_mode(&win, NULL, YAMD_START_WINDOW), 1);
     YAMD_CHECK_STR(yamd_app_title(&win), "Untitled - YaMD");
     YAMD_CHECK_INT(yamd_app_tab_count(&win), 1);
@@ -4125,7 +4125,7 @@ typedef struct file_launch_probe {
 static int file_fake_spawn_path(void *user, const char *path, char *err, size_t err_cap) {
     file_launch_probe *p = (file_launch_probe *)user;
     p->spawn_calls++;
-    snprintf(p->spawn_path, sizeof p->spawn_path, "%s", path ? path : "");
+    do { char *dst_p = p->spawn_path; size_t mn = strlen(path ? path : ""); if (mn >= sizeof p->spawn_path) mn = sizeof p->spawn_path - 1; memcpy(dst_p, path ? path : "", mn); dst_p[mn] = '\0'; } while (0);
     if (p->fail) {
         snprintf(err, err_cap, "cannot start a window for test");
         return 0;
@@ -4136,7 +4136,7 @@ static int file_fake_spawn_path(void *user, const char *path, char *err, size_t 
 static int file_fake_reveal(void *user, const char *path, char *err, size_t err_cap) {
     file_launch_probe *p = (file_launch_probe *)user;
     p->reveal_calls++;
-    snprintf(p->reveal_path, sizeof p->reveal_path, "%s", path ? path : "");
+    do { char *dst_p = p->reveal_path; size_t mn = strlen(path ? path : ""); if (mn >= sizeof p->reveal_path) mn = sizeof p->reveal_path - 1; memcpy(dst_p, path ? path : "", mn); dst_p[mn] = '\0'; } while (0);
     if (p->fail) {
         snprintf(err, err_cap, "cannot open the file manager for test");
         return 0;
@@ -4273,7 +4273,7 @@ static void case_file_tree_operations(void) {
 
     /* ---- app + real panel ---- */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
     YAMD_CHECK(app.trash_dir[0] != '\0');
     ui = yamd_ui_create(1200, 700, 1.0f);
@@ -4414,7 +4414,7 @@ static void case_file_tree_operations(void) {
     /* A child window started with a file opens that file and stays off the
      * shared session file. */
     yamd_app_init(&win);
-    snprintf(win.settings_path, sizeof win.settings_path, "%s", cfg);
+    do { char *dst_p = win.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof win.settings_path) mn = sizeof win.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start_mode(&win, notes, YAMD_START_WINDOW), 1);
     YAMD_CHECK_STR(yamd_app_title(&win), "a.md - YaMD");
     YAMD_CHECK_STR(yamd_doc_text(&win.doc), "# A\nEDIT");
@@ -4704,7 +4704,7 @@ static void case_recovery_writer(void) {
 
     /* Two dirty tabs: both snapshots are queued by their frames. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
     ui = yamd_ui_create(800, 600, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -5051,7 +5051,7 @@ static void case_background_save(void) {
     }
 
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, path), 1);
     ui = yamd_ui_create(900, 600, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -5937,7 +5937,7 @@ static void case_link_click(void) {
     file_write_text(other_md, other_text);
 
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, main_md), 1);
     ui = yamd_ui_create(900, 700, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -5994,8 +5994,7 @@ static void case_link_click(void) {
 
     /* External URL: a confirmation is required; only accepting opens it. */
     app.shell.link_click_pending = 1;
-    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
-             "https://example.com/path?a=1");
+    do { char *dst_p = app.shell.link_click_target; size_t mn = strlen("https://example.com/path?a=1"); if (mn >= sizeof app.shell.link_click_target) mn = sizeof app.shell.link_click_target - 1; memcpy(dst_p, "https://example.com/path?a=1", mn); dst_p[mn] = '\0'; } while (0);
     app.shell.link_confirm_open = false;
     file_frame(&app, ui);
     YAMD_CHECK(app.shell.link_confirm_open);
@@ -6004,16 +6003,14 @@ static void case_link_click(void) {
     YAMD_CHECK_STR(app.shell.link_confirm_url, "https://example.com/path?a=1");
     app.shell.link_confirm_open = false;
     app.shell.link_open_pending = 1;
-    snprintf(app.shell.link_open_target, sizeof app.shell.link_open_target, "%s",
-             "https://example.com/path?a=1");
+    do { char *dst_p = app.shell.link_open_target; size_t mn = strlen("https://example.com/path?a=1"); if (mn >= sizeof app.shell.link_open_target) mn = sizeof app.shell.link_open_target - 1; memcpy(dst_p, "https://example.com/path?a=1", mn); dst_p[mn] = '\0'; } while (0);
     file_frame(&app, ui);
     YAMD_CHECK_STR(yamd_ui_opened_url(ui), "https://example.com/path?a=1");
 
     /* #heading anchor jumps within the active document. */
     yamd_doc_to_end(&app.doc);
     app.shell.link_click_pending = 1;
-    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
-             "#secondary-heading");
+    do { char *dst_p = app.shell.link_click_target; size_t mn = strlen("#secondary-heading"); if (mn >= sizeof app.shell.link_click_target) mn = sizeof app.shell.link_click_target - 1; memcpy(dst_p, "#secondary-heading", mn); dst_p[mn] = '\0'; } while (0);
     file_frame(&app, ui);
     YAMD_CHECK_INT((int)app.doc.caret,
                    (int)(strstr(main_text, "## Secondary Heading") - main_text));
@@ -6021,16 +6018,14 @@ static void case_link_click(void) {
     /* Missing relative target asks before creating; accepting opens a new tab
      * at that path with an empty document. */
     app.shell.link_click_pending = 1;
-    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
-             "new-note.md#part");
+    do { char *dst_p = app.shell.link_click_target; size_t mn = strlen("new-note.md#part"); if (mn >= sizeof app.shell.link_click_target) mn = sizeof app.shell.link_click_target - 1; memcpy(dst_p, "new-note.md#part", mn); dst_p[mn] = '\0'; } while (0);
     file_frame(&app, ui);
     YAMD_CHECK(app.shell.link_confirm_open);
     YAMD_CHECK_INT(app.shell.link_confirm_kind, 2);
     YAMD_CHECK(strstr(app.shell.link_confirm_path, "new-note.md") != NULL);
     app.shell.link_confirm_open = false;
     app.shell.link_create_pending = 1;
-    snprintf(app.shell.link_create_path, sizeof app.shell.link_create_path, "%s",
-             app.shell.link_confirm_path);
+    do { char *dst_p = app.shell.link_create_path; size_t mn = strlen(app.shell.link_confirm_path); if (mn >= sizeof app.shell.link_create_path) mn = sizeof app.shell.link_create_path - 1; memcpy(dst_p, app.shell.link_confirm_path, mn); dst_p[mn] = '\0'; } while (0);
     file_frame(&app, ui);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 2);
     YAMD_CHECK_STR(app.doc.path, new_md);
@@ -6039,8 +6034,7 @@ static void case_link_click(void) {
     /* Existing relative file opens in its own tab and jumps to the fragment. */
     YAMD_CHECK_INT(yamd_app_select_tab(&app, 0), 1);
     app.shell.link_click_pending = 1;
-    snprintf(app.shell.link_click_target, sizeof app.shell.link_click_target, "%s",
-             "other.md#details");
+    do { char *dst_p = app.shell.link_click_target; size_t mn = strlen("other.md#details"); if (mn >= sizeof app.shell.link_click_target) mn = sizeof app.shell.link_click_target - 1; memcpy(dst_p, "other.md#details", mn); dst_p[mn] = '\0'; } while (0);
     file_frame(&app, ui);
     YAMD_CHECK_INT(app.tab_count >= 2, 1);
     YAMD_CHECK_STR(app.doc.path, other_md);
@@ -6182,7 +6176,7 @@ static void case_spell_check(void) {
     yamd_settings_defaults(&st);
     st.auto_save_interval = 0;
     st.spell_check = 1;
-    snprintf(st.spell_dictionary, sizeof st.spell_dictionary, "%s", dic);
+    do { char *dst_p = st.spell_dictionary; size_t mn = strlen(dic); if (mn >= sizeof st.spell_dictionary) mn = sizeof st.spell_dictionary - 1; memcpy(dst_p, dic, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_settings_save(&st, cfg), 1);
     YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
     YAMD_CHECK_INT(loaded.spell_check, 1);
@@ -6191,7 +6185,7 @@ static void case_spell_check(void) {
     snprintf(doc_path, sizeof doc_path, "%s/main.md", dir);
     file_write_text(doc_path, "Hello mispell\n");
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     YAMD_CHECK_INT(app.spell_loaded, 1);
     ui = yamd_ui_create(900, 700, 1.0f);
@@ -6229,8 +6223,8 @@ static void case_spell_check(void) {
     YAMD_CHECK_INT(got, 1);
 
     /* Replace through the pending request the context menu fills, then undo. */
-    snprintf(app.shell.spell_replace_word, sizeof app.shell.spell_replace_word, "%s", "mispell");
-    snprintf(app.shell.spell_replace_with, sizeof app.shell.spell_replace_with, "%s", "misspell");
+    do { char *dst_p = app.shell.spell_replace_word; size_t mn = strlen("mispell"); if (mn >= sizeof app.shell.spell_replace_word) mn = sizeof app.shell.spell_replace_word - 1; memcpy(dst_p, "mispell", mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = app.shell.spell_replace_with; size_t mn = strlen("misspell"); if (mn >= sizeof app.shell.spell_replace_with) mn = sizeof app.shell.spell_replace_with - 1; memcpy(dst_p, "misspell", mn); dst_p[mn] = '\0'; } while (0);
     app.shell.spell_replace_start = 6;
     app.shell.spell_replace_end = 13;
     app.shell.spell_replace_pending = 1;
@@ -6246,7 +6240,7 @@ static void case_spell_check(void) {
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Hello mispell\n");
 
     /* Learn word: persists to the learned file and clears the underline. */
-    snprintf(app.shell.spell_learn_word, sizeof app.shell.spell_learn_word, "%s", "mispell");
+    do { char *dst_p = app.shell.spell_learn_word; size_t mn = strlen("mispell"); if (mn >= sizeof app.shell.spell_learn_word) mn = sizeof app.shell.spell_learn_word - 1; memcpy(dst_p, "mispell", mn); dst_p[mn] = '\0'; } while (0);
     app.shell.spell_learn_pending = 1;
     file_frame(&app, ui);
     file_frame(&app, ui);

@@ -2924,8 +2924,7 @@ static void case_caret_properties(void) {
         "abc\n\n",
         "abc\n\n\n",
         "abc\n\n\n\ndef\n",
-        "This is a fairly long paragraph that should wrap across several display lines in an eight "
-        "hundred pixel wide window so that the sweep has multiple lines inside one block.\n",
+        "This is a fairly long paragraph that should wrap across several display lines in an eight hundred pixel wide window so that the sweep has multiple lines inside one block.\n",
         "# Title\n",
         "# Title\n\nbody text\n",
         "# Title\n\n\n\nbody\n",
@@ -3771,7 +3770,7 @@ static int wys_update_stub(void *user, const char *url, unsigned long long max_b
 static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *s) {
     const char *clip;
     memset(s, 0, sizeof *s);
-    snprintf(s->text, sizeof s->text, "%s", yamd_doc_text(&app->doc));
+    do { char *dst_p = s->text; size_t mn = strlen(yamd_doc_text(&app->doc)); if (mn >= sizeof s->text) mn = sizeof s->text - 1; memcpy(dst_p, yamd_doc_text(&app->doc), mn); dst_p[mn] = '\0'; } while (0);
     s->caret = app->doc.caret;
     s->anchor = app->doc.anchor;
     s->modified = app->doc.modified;
@@ -3781,14 +3780,14 @@ static void wys_take_snapshot(yamd_app *app, yamd_ui *ui, int rc, wys_snapshot *
     s->can_undo = yamd_doc_can_undo(&app->doc);
     s->can_redo = yamd_doc_can_redo(&app->doc);
     s->settings_remote = app->settings.remote_images;
-    snprintf(s->settings_cache_dir, sizeof s->settings_cache_dir, "%s", app->settings.cache_dir);
+    do { char *dst_p = s->settings_cache_dir; size_t mn = strlen(app->settings.cache_dir); if (mn >= sizeof s->settings_cache_dir) mn = sizeof s->settings_cache_dir - 1; memcpy(dst_p, app->settings.cache_dir, mn); dst_p[mn] = '\0'; } while (0);
     s->view_remote = yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app->shell.view));
-    snprintf(s->message, sizeof s->message, "%s", app->message);
-    snprintf(s->title, sizeof s->title, "%s", app->title);
+    do { char *dst_p = s->message; size_t mn = strlen(app->message); if (mn >= sizeof s->message) mn = sizeof s->message - 1; memcpy(dst_p, app->message, mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = s->title; size_t mn = strlen(app->title); if (mn >= sizeof s->title) mn = sizeof s->title - 1; memcpy(dst_p, app->title, mn); dst_p[mn] = '\0'; } while (0);
     s->picker_open = app->shell.cache_picker_open ? 1 : 0;
-    snprintf(s->picker_start, sizeof s->picker_start, "%s", app->shell.cache_picker_start);
+    do { char *dst_p = s->picker_start; size_t mn = strlen(app->shell.cache_picker_start); if (mn >= sizeof s->picker_start) mn = sizeof s->picker_start - 1; memcpy(dst_p, app->shell.cache_picker_start, mn); dst_p[mn] = '\0'; } while (0);
     clip = yamd_ui_clipboard(ui);
-    snprintf(s->clipboard, sizeof s->clipboard, "%s", clip ? clip : "");
+    do { char *dst_p = s->clipboard; size_t mn = strlen(clip ? clip : ""); if (mn >= sizeof s->clipboard) mn = sizeof s->clipboard - 1; memcpy(dst_p, clip ? clip : "", mn); dst_p[mn] = '\0'; } while (0);
     s->readonly = yamd_doc_readonly(&app->doc);
     s->quick_open = app->shell.quick_open_open ? 1 : 0;
     s->open_picker = app->shell.open_picker_open ? 1 : 0;
@@ -3872,7 +3871,7 @@ static void wys_cmd_prepare(yamd_app *app, yamd_ui *ui, const char *tmp,
     yamd_app_set_window_spawner(app, wys_fake_spawn, &wys_spawn_calls);
     yamd_app_set_update_net(app, wys_update_stub, NULL);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", tmp);
-    snprintf(app->settings_path, sizeof app->settings_path, "%s", cfg);
+    do { char *dst_p = app->settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app->settings_path) mn = sizeof app->settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     snprintf(path, sizeof path, "%s/doc.md", tmp);
     if (!context_mode && (entry->avail == YAMD_CMD_AVAIL_PATH || entry->id == YAMD_CMD_NEW ||
                           entry->id == YAMD_CMD_SAVE))
@@ -5515,8 +5514,8 @@ static void case_find_replace_transaction(void) {
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_REPLACE), 1);
     YAMD_CHECK(app.shell.find_open);
     YAMD_CHECK_INT(app.shell.find_replace_mode, 1);
-    snprintf(app.shell.find_query, sizeof app.shell.find_query, "%s", "foo");
-    snprintf(app.shell.find_replacement, sizeof app.shell.find_replacement, "%s", "bar");
+    do { char *dst_p = app.shell.find_query; size_t mn = strlen("foo"); if (mn >= sizeof app.shell.find_query) mn = sizeof app.shell.find_query - 1; memcpy(dst_p, "foo", mn); dst_p[mn] = '\0'; } while (0);
+    do { char *dst_p = app.shell.find_replacement; size_t mn = strlen("bar"); if (mn >= sizeof app.shell.find_replacement) mn = sizeof app.shell.find_replacement - 1; memcpy(dst_p, "bar", mn); dst_p[mn] = '\0'; } while (0);
     app.shell.find_whole_word = 1;
     app.shell.find_count_dirty = 1;
     (void)wys_frame_cmd(&app, ui);
@@ -5547,7 +5546,7 @@ static void case_find_replace_transaction(void) {
 
     /* The read-only guard blocks replacement. */
     app.doc.readonly_user = 1;
-    snprintf(app.shell.find_query, sizeof app.shell.find_query, "%s", "foo");
+    do { char *dst_p = app.shell.find_query; size_t mn = strlen("foo"); if (mn >= sizeof app.shell.find_query) mn = sizeof app.shell.find_query - 1; memcpy(dst_p, "foo", mn); dst_p[mn] = '\0'; } while (0);
     app.shell.find_count_dirty = 1;
     (void)wys_frame_cmd(&app, ui);
     YAMD_CHECK(app.shell.find_match_count > 0);
@@ -5583,7 +5582,7 @@ static void case_find_hidden_url_expands(void) {
     wys_block_run_text(yamd_doc_view_block_box(&app.shell.view, 0), shown, sizeof shown);
     YAMD_CHECK(strstr(shown, needle) == NULL);
 
-    snprintf(app.shell.find_query, sizeof app.shell.find_query, "%s", needle);
+    do { char *dst_p = app.shell.find_query; size_t mn = strlen(needle); if (mn >= sizeof app.shell.find_query) mn = sizeof app.shell.find_query - 1; memcpy(dst_p, needle, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_FIND), 1);
     YAMD_CHECK_INT(app.shell.find_match_count, 1);
     YAMD_CHECK_INT((int)app.doc.anchor, (int)pos);

@@ -67,7 +67,7 @@ static int upd_fake_get(void *user, const char *url, unsigned long long max_byte
     int waited;
 
     f->calls++;
-    snprintf(f->seen_url, sizeof f->seen_url, "%s", url ? url : "");
+    do { char *dst_p = f->seen_url; size_t mn = strlen(url ? url : ""); if (mn >= sizeof f->seen_url) mn = sizeof f->seen_url - 1; memcpy(dst_p, url ? url : "", mn); dst_p[mn] = '\0'; } while (0);
     f->max_bytes = max_bytes;
     if (err && err_cap) err[0] = '\0';
     if (f->fail || (f->fail_asset && strcmp(url, f->asset_url) == 0)) {
@@ -155,7 +155,7 @@ static void upd_fake_release(upd_fake *f, const char *tag, const char *asset_nam
     memset(f, 0, sizeof *f);
     f->asset = (const unsigned char *)k_asset;
     f->asset_len = sizeof k_asset - 1;
-    snprintf(f->asset_url, sizeof f->asset_url, "%s", asset_url ? asset_url : "");
+    do { char *dst_p = f->asset_url; size_t mn = strlen(asset_url ? asset_url : ""); if (mn >= sizeof f->asset_url) mn = sizeof f->asset_url - 1; memcpy(dst_p, asset_url ? asset_url : "", mn); dst_p[mn] = '\0'; } while (0);
     upd_release_json(f->release_json, sizeof f->release_json, tag, "## Changes\\n- Faster\\n- Fixed **bugs**",
                      asset_name ? asset_name : "YaMD-9.9.9-win64-setup.exe",
                      asset_url ? asset_url : "https://example.invalid/setup.exe", sha,
@@ -856,7 +856,7 @@ typedef struct upd_apply_probe {
 static int upd_apply_stub(void *user, const char *installer, char *err, size_t err_cap) {
     upd_apply_probe *p = (upd_apply_probe *)user;
     p->calls++;
-    snprintf(p->installer, sizeof p->installer, "%s", installer ? installer : "");
+    do { char *dst_p = p->installer; size_t mn = strlen(installer ? installer : ""); if (mn >= sizeof p->installer) mn = sizeof p->installer - 1; memcpy(dst_p, installer ? installer : "", mn); dst_p[mn] = '\0'; } while (0);
     if (err && err_cap) err[0] = '\0';
     return 1;
 }
@@ -864,7 +864,7 @@ static int upd_apply_stub(void *user, const char *installer, char *err, size_t e
 static int upd_apply_fail_stub(void *user, const char *installer, char *err, size_t err_cap) {
     upd_apply_probe *p = (upd_apply_probe *)user;
     p->calls++;
-    snprintf(p->installer, sizeof p->installer, "%s", installer ? installer : "");
+    do { char *dst_p = p->installer; size_t mn = strlen(installer ? installer : ""); if (mn >= sizeof p->installer) mn = sizeof p->installer - 1; memcpy(dst_p, installer ? installer : "", mn); dst_p[mn] = '\0'; } while (0);
     if (err && err_cap) snprintf(err, err_cap, "cannot start the update installer");
     return 0;
 }
@@ -942,7 +942,7 @@ static void upd_write_file(const char *path, const char *text) {
 static void upd_app_start(yamd_app *app, const char *cfg) {
     yamd_app_init(app);
     app->shell.render = 0;
-    snprintf(app->settings_path, sizeof app->settings_path, "%s", cfg);
+    do { char *dst_p = app->settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app->settings_path) mn = sizeof app->settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(app, NULL), 1);
 }
 

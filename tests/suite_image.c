@@ -691,7 +691,7 @@ static int image_cache_fake_fetch(void *user, const char *url, unsigned char **d
     image_cache_fake_net *net = (image_cache_fake_net *)user;
     unsigned char *copy;
     net->calls++;
-    snprintf(net->url, sizeof net->url, "%s", url);
+    do { char *dst_p = net->url; size_t mn = strlen(url); if (mn >= sizeof net->url) mn = sizeof net->url - 1; memcpy(dst_p, url, mn); dst_p[mn] = '\0'; } while (0);
     if (net->fail || !net->bytes || net->len == 0) return -1;
     copy = (unsigned char *)malloc(net->len);
     if (!copy) return -1;

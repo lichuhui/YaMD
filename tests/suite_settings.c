@@ -91,7 +91,7 @@ static void case_settings_file(void) {
 
     /* Default path is a config.jsonc somewhere, and YAMD_CONFIG overrides it. */
     old_cfg_p = getenv("YAMD_CONFIG");
-    if (old_cfg_p) snprintf(old_cfg, sizeof old_cfg, "%s", old_cfg_p);
+    if (old_cfg_p) do { char *dst_p = old_cfg; size_t mn = strlen(old_cfg_p); if (mn >= sizeof old_cfg) mn = sizeof old_cfg - 1; memcpy(dst_p, old_cfg_p, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_settings_default_path(def, sizeof def), 1);
     YAMD_CHECK(strstr(def, "config.jsonc") != NULL);
     YAMD_CHECK_INT(settings_test_setenv("YAMD_CONFIG", cfg), 1);
@@ -133,7 +133,7 @@ static void case_settings_file(void) {
 
     /* %VAR% and $VAR references expand. */
     old_env_p = getenv("YAMD_TEST_CACHE");
-    if (old_env_p) snprintf(old_env, sizeof old_env, "%s", old_env_p);
+    if (old_env_p) do { char *dst_p = old_env; size_t mn = strlen(old_env_p); if (mn >= sizeof old_env) mn = sizeof old_env - 1; memcpy(dst_p, old_env_p, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(settings_test_setenv("YAMD_TEST_CACHE", alt), 1);
     YAMD_CHECK_INT(settings_write_text(
                        rel_cfg, "{ \"image_cache_dir\": \"%YAMD_TEST_CACHE%/envcache\" }\n"),
@@ -514,8 +514,8 @@ static void case_pref_settings_file(void) {
         int fi;
         for (fi = 1; fi < yamd_font_choice_count(); fi++) {
             if (!yamd_font_choice_available(fi)) continue;
-            snprintf(saved_font, sizeof saved_font, "%s", yamd_font_choice_id(fi));
-            snprintf(s.font_family, sizeof s.font_family, "%s", saved_font);
+            do { char *dst_p = saved_font; size_t mn = strlen(yamd_font_choice_id(fi)); if (mn >= sizeof saved_font) mn = sizeof saved_font - 1; memcpy(dst_p, yamd_font_choice_id(fi), mn); dst_p[mn] = '\0'; } while (0);
+            do { char *dst_p = s.font_family; size_t mn = strlen(saved_font); if (mn >= sizeof s.font_family) mn = sizeof s.font_family - 1; memcpy(dst_p, saved_font, mn); dst_p[mn] = '\0'; } while (0);
             break;
         }
     }
@@ -645,8 +645,8 @@ static void case_pref_settings_file(void) {
         char multi_head[] = "<meta name=\"a\">\n<meta name=\"b\">";
         char multi_body[] = "<footer>\n  <p>x</p>\n</footer>";
         yamd_settings_defaults(&s);
-        snprintf(s.export_opts.head_extra, sizeof s.export_opts.head_extra, "%s", multi_head);
-        snprintf(s.export_opts.body_extra, sizeof s.export_opts.body_extra, "%s", multi_body);
+        do { char *dst_p = s.export_opts.head_extra; size_t mn = strlen(multi_head); if (mn >= sizeof s.export_opts.head_extra) mn = sizeof s.export_opts.head_extra - 1; memcpy(dst_p, multi_head, mn); dst_p[mn] = '\0'; } while (0);
+        do { char *dst_p = s.export_opts.body_extra; size_t mn = strlen(multi_body); if (mn >= sizeof s.export_opts.body_extra) mn = sizeof s.export_opts.body_extra - 1; memcpy(dst_p, multi_body, mn); dst_p[mn] = '\0'; } while (0);
         YAMD_CHECK_INT(yamd_settings_save(&s, cfg2), 1);
         yamd_settings_defaults(&s);
         YAMD_CHECK_INT(yamd_settings_load(&s, cfg2), 1);
@@ -787,7 +787,7 @@ static void case_pref_app_startup(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(app.shell.dark, 1);
     YAMD_CHECK_INT(app.shell.view.theme.kind, YAMD_THEME_DARK);
@@ -820,7 +820,7 @@ static void case_pref_app_startup(void) {
     st.restore_session = 1;
     YAMD_CHECK_INT(yamd_settings_save(&st, scfg), 1);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(scfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, scfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, doc_path), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_STR(app.doc.path, doc_path);
@@ -830,7 +830,7 @@ static void case_pref_app_startup(void) {
     YAMD_CHECK_INT(yamd_settings_load(&st, scfg), 1);
     YAMD_CHECK_INT(st.restore_session, 1);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(scfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, scfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK_STR(app.doc.path, doc_path);
@@ -841,7 +841,7 @@ static void case_pref_app_startup(void) {
     st.restore_session = 0;
     YAMD_CHECK_INT(yamd_settings_save(&st, scfg), 1);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", scfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(scfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, scfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(yamd_app_tab_count(&app), 1);
     YAMD_CHECK(app.doc.path == NULL);
@@ -890,7 +890,7 @@ static void case_pref_dialog_pages(void) {
     }
     ctx = yamd_ui_ctx(ui);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     yamd_settings_defaults(&app.settings);
     app.settings.auto_save_interval = 300;
     YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
@@ -1019,7 +1019,7 @@ static void case_pref_dialog_pages(void) {
         int fi;
         for (fi = 1; fi < yamd_font_choice_count(); fi++) {
             if (!yamd_font_choice_available(fi)) continue;
-            snprintf(picked_font, sizeof picked_font, "%s", yamd_font_choice_id(fi));
+            do { char *dst_p = picked_font; size_t mn = strlen(yamd_font_choice_id(fi)); if (mn >= sizeof picked_font) mn = sizeof picked_font - 1; memcpy(dst_p, yamd_font_choice_id(fi), mn); dst_p[mn] = '\0'; } while (0);
             break;
         }
         if (picked_font[0]) {
@@ -1792,7 +1792,7 @@ static void case_keymap_rebind_ui(void) {
     }
     ctx = yamd_ui_ctx(ui);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     yamd_doc_set_text(&app.doc, "hello world\n", 12);
     pref_frame_n(&app, ui, 2);
@@ -1955,7 +1955,7 @@ static void case_keymap_rebind_ui(void) {
 
     /* Esc also discards an in-dialog recording. */
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
@@ -1977,7 +1977,7 @@ static void case_keymap_rebind_ui(void) {
     /* A malformed keybindings.jsonc leaves all defaults in place. */
     YAMD_CHECK_INT(settings_write_text(kb, "{ \"bold\": \"Ctrl+Alt+B\" "), 1);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     yamd_app_start(&app, NULL);
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY), YAMD_CMD_BOLD);
@@ -2200,7 +2200,7 @@ static void case_auto_pair(void) {
         if (ui) {
             YAMD_CHECK_INT(settings_write_text(cfg, "{\n}\n"), 1);
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             YAMD_CHECK_INT(app.settings.auto_pair_brackets, 1);
             YAMD_CHECK_INT(app.settings.auto_pair_markdown, 1);
@@ -2287,7 +2287,7 @@ static void case_auto_pair(void) {
 
             /* Restart: the toggles load from config.jsonc and apply. */
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             YAMD_CHECK_INT(app.settings.auto_pair_brackets, 1);
             YAMD_CHECK_INT(app.settings.auto_pair_markdown, 0);
@@ -2674,7 +2674,7 @@ static void case_smart_punct(void) {
         if (ui) {
             YAMD_CHECK_INT(settings_write_text(cfg, "{\n}\n"), 1);
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             YAMD_CHECK_INT(app.settings.smart_quotes, 0);
             YAMD_CHECK_INT(app.settings.smart_dashes, 0);
@@ -2790,7 +2790,7 @@ static void case_smart_punct(void) {
 
             /* Restart: both toggles load from config.jsonc and apply. */
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             YAMD_CHECK_INT(app.settings.smart_quotes, 1);
             YAMD_CHECK_INT(app.settings.smart_dashes, 1);
@@ -2832,7 +2832,7 @@ static void case_smart_punct(void) {
                                cfg, "{ \"smart_quotes\": true, \"smart_dashes\": false }\n"),
                            1);
             yamd_app_init(&app);
-            snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+            do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
             YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
             YAMD_CHECK_INT(app.settings.smart_quotes, 1);
             YAMD_CHECK_INT(app.settings.smart_dashes, 0);
@@ -3090,7 +3090,7 @@ static void case_i18n_language_packs(void) {
     const char *sys;
     yamd_settings s;
 
-    if (old_lang_p) snprintf(old_lang, sizeof old_lang, "%s", old_lang_p);
+    if (old_lang_p) do { char *dst_p = old_lang; size_t mn = strlen(old_lang_p); if (mn >= sizeof old_lang) mn = sizeof old_lang - 1; memcpy(dst_p, old_lang_p, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(lang, sizeof lang, "%s/lang", dir);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
@@ -3345,7 +3345,7 @@ static void case_pref_language_ui(void) {
     yamd_settings loaded;
     int ok = 1;
 
-    if (old_lang_p) snprintf(old_lang, sizeof old_lang, "%s", old_lang_p);
+    if (old_lang_p) do { char *dst_p = old_lang; size_t mn = strlen(old_lang_p); if (mn >= sizeof old_lang) mn = sizeof old_lang - 1; memcpy(dst_p, old_lang_p, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(lang, sizeof lang, "%s/lang", dir);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
@@ -3372,7 +3372,7 @@ static void case_pref_language_ui(void) {
         return;
     }
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     yamd_settings_defaults(&app.settings);
     YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
@@ -3408,7 +3408,7 @@ static void case_pref_language_ui(void) {
 
     /* Restart with the same config: the pack language is active again. */
     yamd_app_init(&app2);
-    snprintf(app2.settings_path, sizeof app2.settings_path, "%s", cfg);
+    do { char *dst_p = app2.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app2.settings_path) mn = sizeof app2.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app2, NULL), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "de");
     YAMD_CHECK_STR(app2.settings.ui_language, "de");
@@ -3420,8 +3420,7 @@ static void case_pref_language_ui(void) {
 
     /* Switch to the built-in Chinese through the apply path: all UI text
      * switches in the same save, including the saved message and title. */
-    snprintf(app2.shell.preferences_language, sizeof app2.shell.preferences_language, "%s",
-             "zh-CN");
+    do { char *dst_p = app2.shell.preferences_language; size_t mn = strlen("zh-CN"); if (mn >= sizeof app2.shell.preferences_language) mn = sizeof app2.shell.preferences_language - 1; memcpy(dst_p, "zh-CN", mn); dst_p[mn] = '\0'; } while (0);
     app2.shell.preferences_open = false;
     app2.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
     app2.shell.preferences_save_pending = 1;
@@ -3444,8 +3443,7 @@ static void case_pref_language_ui(void) {
     app2.shell.preferences_open = false;
 
     /* Unknown id rejected: language and saved settings stay unchanged. */
-    snprintf(app2.shell.preferences_language, sizeof app2.shell.preferences_language, "%s",
-             "xx-unknown");
+    do { char *dst_p = app2.shell.preferences_language; size_t mn = strlen("xx-unknown"); if (mn >= sizeof app2.shell.preferences_language) mn = sizeof app2.shell.preferences_language - 1; memcpy(dst_p, "xx-unknown", mn); dst_p[mn] = '\0'; } while (0);
     app2.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
     app2.shell.preferences_save_pending = 1;
     pref_frame_n(&app2, ui, 2);
@@ -3454,8 +3452,7 @@ static void case_pref_language_ui(void) {
     YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
 
     /* Back to English. */
-    snprintf(app2.shell.preferences_language, sizeof app2.shell.preferences_language, "%s",
-             "en");
+    do { char *dst_p = app2.shell.preferences_language; size_t mn = strlen("en"); if (mn >= sizeof app2.shell.preferences_language) mn = sizeof app2.shell.preferences_language - 1; memcpy(dst_p, "en", mn); dst_p[mn] = '\0'; } while (0);
     app2.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
     app2.shell.preferences_save_pending = 1;
     pref_frame_n(&app2, ui, 2);
@@ -3475,7 +3472,7 @@ static void case_pref_language_ui(void) {
         ok = 0;
     YAMD_CHECK(ok);
     yamd_app_init(&app3);
-    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    do { char *dst_p = app3.settings_path; size_t mn = strlen(cfg2); if (mn >= sizeof app3.settings_path) mn = sizeof app3.settings_path - 1; memcpy(dst_p, cfg2, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "en");
     YAMD_CHECK_STR(app3.settings.ui_language, "en");
@@ -3488,7 +3485,7 @@ static void case_pref_language_ui(void) {
     snprintf(cfg2, sizeof cfg2, "%s/system.jsonc", dir);
     YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "zh_CN.UTF-8"), 1);
     yamd_app_init(&app3);
-    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    do { char *dst_p = app3.settings_path; size_t mn = strlen(cfg2); if (mn >= sizeof app3.settings_path) mn = sizeof app3.settings_path - 1; memcpy(dst_p, cfg2, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
     YAMD_CHECK_STR(app3.settings.ui_language, "zh-CN");
@@ -3503,7 +3500,7 @@ static void case_pref_language_ui(void) {
     /* A saved ui_language overrides the system language. */
     YAMD_CHECK_INT(settings_write_text(cfg2, "{ \"ui_language\": \"en\" }\n"), 1);
     yamd_app_init(&app3);
-    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    do { char *dst_p = app3.settings_path; size_t mn = strlen(cfg2); if (mn >= sizeof app3.settings_path) mn = sizeof app3.settings_path - 1; memcpy(dst_p, cfg2, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "en");
     YAMD_CHECK_STR(app3.settings.ui_language, "en");
@@ -3513,7 +3510,7 @@ static void case_pref_language_ui(void) {
     /* An unknown saved id falls back to the system language. */
     YAMD_CHECK_INT(settings_write_text(cfg2, "{ \"ui_language\": \"xx-unknown\" }\n"), 1);
     yamd_app_init(&app3);
-    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    do { char *dst_p = app3.settings_path; size_t mn = strlen(cfg2); if (mn >= sizeof app3.settings_path) mn = sizeof app3.settings_path - 1; memcpy(dst_p, cfg2, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
     YAMD_CHECK_STR(app3.settings.ui_language, "zh-CN");
@@ -3525,7 +3522,7 @@ static void case_pref_language_ui(void) {
     YAMD_CHECK_INT(settings_test_setenv("YAMD_LANG", "de_DE.UTF-8"), 1);
     snprintf(cfg2, sizeof cfg2, "%s/packed.jsonc", dir);
     yamd_app_init(&app3);
-    snprintf(app3.settings_path, sizeof app3.settings_path, "%s", cfg2);
+    do { char *dst_p = app3.settings_path; size_t mn = strlen(cfg2); if (mn >= sizeof app3.settings_path) mn = sizeof app3.settings_path - 1; memcpy(dst_p, cfg2, mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app3, NULL), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "de");
     YAMD_CHECK_STR(app3.settings.ui_language, "de");
@@ -3606,7 +3603,7 @@ static void case_i18n_ui_and_errors(void) {
      * titles rather than CUI's English defaults. */
     yamd_app_init(&app);
     app.settings_path[0] = '\0';
-    snprintf(app.settings.ui_language, sizeof app.settings.ui_language, "%s", "zh-CN");
+    do { char *dst_p = app.settings.ui_language; size_t mn = strlen("zh-CN"); if (mn >= sizeof app.settings.ui_language) mn = sizeof app.settings.ui_language - 1; memcpy(dst_p, "zh-CN", mn); dst_p[mn] = '\0'; } while (0);
     YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
     YAMD_CHECK_STR(yamd_i18n_language(), "zh-CN");
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_OPEN), 1);
@@ -3709,7 +3706,7 @@ static void case_pref_builtin_theme_selectors(void) {
     YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
     snprintf(cfg, sizeof cfg, "%s/config.jsonc", dir);
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    do { char *dst_p = app.settings_path; size_t mn = strlen(cfg); if (mn >= sizeof app.settings_path) mn = sizeof app.settings_path - 1; memcpy(dst_p, cfg, mn); dst_p[mn] = '\0'; } while (0);
     yamd_settings_defaults(&app.settings);
     YAMD_CHECK_INT(yamd_settings_save(&app.settings, cfg), 1);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
