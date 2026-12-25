@@ -1808,7 +1808,7 @@ static void case_code_block_controls(void) {
     code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
     YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
     YAMD_CHECK_STR(app.shell.code_ui_lang, "python");
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     YAMD_CHECK_STR(app.shell.code_ui_lang, "python");
     cui_input_text(yamd_ui_ctx(ui), "rust");
     code_frames(&app, ui, 2);
@@ -1915,7 +1915,7 @@ static void case_code_block_controls(void) {
     YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
     code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
     YAMD_CHECK(!cui_wants_keyboard(yamd_ui_ctx(ui)));
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     cui_input_text(yamd_ui_ctx(ui), "c");
     code_frames(&app, ui, 2);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "# Title\n\n```python\nprint(\"hi\")\n```\n\nTail\n");
@@ -2152,7 +2152,7 @@ static void case_code_language_completion(void) {
     YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
     code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
     YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     cui_input_text(yamd_ui_ctx(ui), "py");
     code_frames(&app, ui, 2);
     YAMD_CHECK_STR(app.shell.code_ui_lang, "py");
@@ -2183,14 +2183,14 @@ static void case_code_language_completion(void) {
     YAMD_CHECK(in.w > 0.0f && in.h > 0.0f);
     code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
     YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     cui_input_text(yamd_ui_ctx(ui), "zzz");
     code_frames(&app, ui, 2);
     YAMD_CHECK_STR(app.shell.code_ui_lang, "zzz");
     YAMD_CHECK_INT(app.shell.code_suggest_shown, 0);
 
     /* A case-insensitive prefix still offers the canonical spelling. */
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     cui_input_text(yamd_ui_ctx(ui), "Py");
     code_frames(&app, ui, 2);
     YAMD_CHECK_STR(app.shell.code_ui_lang, "Py");
@@ -2199,7 +2199,7 @@ static void case_code_language_completion(void) {
     YAMD_CHECK(py.w > 0.0f && py.h > 0.0f);
 
     /* Clearing the field hides the list. */
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     code_tap_key(&app, ui, CUI_KEY_BACKSPACE, 0);
     code_frames(&app, ui, 2);
     YAMD_CHECK_STR(app.shell.code_ui_lang, "");
@@ -3343,7 +3343,7 @@ static void case_code_input_presentation(void) {
 
     code_click_at(&app, ui, in.x + in.w * 0.5f, in.y + in.h * 0.5f);
     YAMD_CHECK(cui_wants_keyboard(yamd_ui_ctx(ui)));
-    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_CTRL);
+    code_tap_key(&app, ui, CUI_KEY_A, CUI_MOD_PRIMARY);
     cui_input_text(yamd_ui_ctx(ui), "p");
     code_frames(&app, ui, 2);
     YAMD_CHECK_INT(app.shell.code_suggest_shown, 1);

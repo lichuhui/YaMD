@@ -915,7 +915,13 @@ static int process_capture_line(const char *cmdline, const char *label, char *ou
     close(fds[0]);
     if (finished) {
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0) ok = 1;
-        else if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command failed"), YAMD_T(label));
+        else if (err && err_cap) {
+            if (WIFEXITED(status))
+                snprintf(err, err_cap, YAMD_T("the %s command failed (exit code %lu)"),
+                         YAMD_T(label), (unsigned long)WEXITSTATUS(status));
+            else
+                snprintf(err, err_cap, YAMD_T("the %s command failed"), YAMD_T(label));
+        }
     } else if (was_cancelled) {
         if (err && err_cap) snprintf(err, err_cap, YAMD_T("the %s command was cancelled"), YAMD_T(label));
     } else if (timed_out) {

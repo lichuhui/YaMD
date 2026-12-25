@@ -37,6 +37,11 @@ static void run_case_scaled(const char *name, bench_fn fn, void *user, int round
     double samples[16];
     int r;
     if (rounds > 16) rounds = 16;
+    /* Warmup: bring frequency/caches to steady state before timed rounds. */
+    {
+        int i;
+        for (i = 0; i < iterations; i++) fn(user);
+    }
     for (r = 0; r < rounds; r++) {
         double t0 = yamd_clock_system();
         int i;
@@ -192,14 +197,14 @@ int main(int argc, char **argv) {
      * only, as TC-TXT-012 specifies. */
     (void)yamd_doc_line_count(&large->doc);
 
-    run_case("utf8_valid_10k", case_utf8_valid, small, 5, 50);
+    run_case("utf8_valid_10k", case_utf8_valid, small, 5, 20000);
     run_case("utf8_valid_1m", case_utf8_valid, medium, 5, 5);
-    run_case("line_count_10k", case_line_count, small, 5, 200);
+    run_case("line_count_10k", case_line_count, small, 5, 2000);
     run_case("line_count_1m", case_line_count, medium, 5, 20);
     run_case_scaled("line_lookup_10m", case_line_lookup, large, 5, 1000, 100.0);
     run_case("edit_random_1m", case_random_edit, medium, 5, 10000);
     run_case("insert_1m", case_insert, medium, 5, 300);
-    run_case("utf8_count_200", case_measure_prefix, medium, 5, 2000);
+    run_case("utf8_count_200", case_measure_prefix, medium, 5, 20000);
 
     free_input(small);
     free_input(medium);

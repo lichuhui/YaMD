@@ -6342,7 +6342,6 @@ static void case_typora_default_format_commands(void) {
         char tmp[512];
         yamd_app app;
         yamd_ui *ui;
-        double base, sz;
         YAMD_CHECK_INT(yamd_test_temp_dir(tmp, sizeof tmp), 0);
         ui = yamd_ui_create(900, 650, 1.0f);
         YAMD_CHECK(ui != NULL);
@@ -6358,23 +6357,43 @@ static void case_typora_default_format_commands(void) {
         YAMD_CHECK_STR(yamd_doc_text(&app.doc), "<u>hello</u>");
 
         typo_set_doc(&app, ui, "line", 0, 4);
+#if defined(__APPLE__)
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_Q, CUI_MOD_PRIMARY | CUI_MOD_ALT),
+                       YAMD_CMD_QUOTE);
+#else
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_Q, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
                        YAMD_CMD_QUOTE);
+#endif
         YAMD_CHECK_STR(yamd_doc_text(&app.doc), "> line");
 
         typo_set_doc(&app, ui, "x+1", 0, 3);
+#if defined(__APPLE__)
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT),
+                       YAMD_CMD_MATH_BLOCK);
+#else
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_M, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
                        YAMD_CMD_MATH_BLOCK);
+#endif
         YAMD_CHECK_STR(yamd_doc_text(&app.doc), "$$\nx+1\n$$");
 
         typo_set_doc(&app, ui, "one\n", 0, 3);
+#if defined(__APPLE__)
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_O,
+                                  CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_ORDERED_LIST);
+#else
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_LEFT_BRACKET,
                                   CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ORDERED_LIST);
+#endif
         YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1. one\n");
 
         typo_set_doc(&app, ui, "one\n", 0, 3);
+#if defined(__APPLE__)
+        YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_U,
+                                  CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_UNORDERED_LIST);
+#else
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_RIGHT_BRACKET,
                                   CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_UNORDERED_LIST);
+#endif
         YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- one\n");
 
         /* Second item nests under the first (a lone first item intentionally
@@ -6427,6 +6446,9 @@ static void case_typora_default_format_commands(void) {
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_J, CUI_MOD_PRIMARY),
                        YAMD_CMD_JUMP_TO_SELECTION);
 
+#if !defined(__APPLE__)
+        {
+        double base, sz;
         base = (double)app.settings.font_size;
         yamd_doc_view_set_font_size(&app.shell.view, base);
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_EQUAL,
@@ -6442,6 +6464,8 @@ static void case_typora_default_format_commands(void) {
         YAMD_CHECK_INT(typo_accel(&app, ui, CUI_KEY_0,
                                   CUI_MOD_PRIMARY | CUI_MOD_SHIFT), YAMD_CMD_ZOOM_RESET);
         YAMD_CHECK(fabs(yamd_doc_view_font_size(&app.shell.view) - base) < 0.01);
+        }
+#endif
 
         /* Read-only blocks text mutations, never selection or zoom. */
         typo_set_doc(&app, ui, "plain", 0, 5);

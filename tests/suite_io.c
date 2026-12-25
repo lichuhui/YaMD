@@ -11207,8 +11207,8 @@ static const char k_img_embed_md[] =
 
 static void case_docx_embed_local_images(void) {
     char dir[1024], path[1100], err[256];
-    unsigned char p1[40], p2[40], *out = NULL;
-    size_t p1n = 0, p2n = 0, out_len = 0;
+    unsigned char p1[40], p2[40], *out = NULL, *legacy = NULL;
+    size_t p1n = 0, p2n = 0, out_len = 0, legacy_len = 0;
     int ok = 0;
     io_zip z, legacy_z;
 
@@ -11218,8 +11218,6 @@ static void case_docx_embed_local_images(void) {
                                            &out, &out_len, err, sizeof err), 1);
     YAMD_CHECK(out != NULL && out_len > 0);
     YAMD_CHECK_INT(io_zip_load(&z, out, out_len), 1);
-    free(out);
-    out = NULL;
 
     const io_zip_entry *e1 = io_zip_find(&z, "word/media/image1.png");
     const io_zip_entry *e2 = io_zip_find(&z, "word/media/image2.png");
@@ -11242,22 +11240,24 @@ static void case_docx_embed_local_images(void) {
     YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "Extension=\"png\""));
     YAMD_CHECK(io_zip_has(&z, "[Content_Types].xml", "image/png"));
 
-    YAMD_CHECK_INT(yamd_export_docx(k_img_embed_md, strlen(k_img_embed_md), 0, &out, &out_len,
+    YAMD_CHECK_INT(yamd_export_docx(k_img_embed_md, strlen(k_img_embed_md), 0, &legacy, &legacy_len,
                                     err, sizeof err), 1);
-    YAMD_CHECK_INT(io_zip_load(&legacy_z, out, out_len), 1);
-    free(out);
+    YAMD_CHECK_INT(io_zip_load(&legacy_z, legacy, legacy_len), 1);
     YAMD_CHECK(io_zip_find(&legacy_z, "word/media/image1.png") == NULL);
     YAMD_CHECK(io_zip_has(&legacy_z, "word/document.xml", "INCLUDEPICTURE"));
 
     snprintf(path, sizeof path, "%s/out-embed.docx", dir);
     YAMD_CHECK_INT(yamd_export_docx_in_dir_file(k_img_embed_md, strlen(k_img_embed_md), 0, dir,
                                                 path, err, sizeof err), 1);
+
+    free(out);
+    free(legacy);
 }
 
 static void case_epub_embed_local_images(void) {
     char dir[1024], err[256];
-    unsigned char p1[40], p2[40], *out = NULL;
-    size_t p1n = 0, p2n = 0, out_len = 0;
+    unsigned char p1[40], p2[40], *out = NULL, *legacy = NULL;
+    size_t p1n = 0, p2n = 0, out_len = 0, legacy_len = 0;
     int ok = 0;
     io_zip z, legacy_z;
 
@@ -11267,8 +11267,6 @@ static void case_epub_embed_local_images(void) {
                                            &out, &out_len, err, sizeof err), 1);
     YAMD_CHECK(out != NULL && out_len > 0);
     YAMD_CHECK_INT(io_zip_load(&z, out, out_len), 1);
-    free(out);
-    out = NULL;
 
     const io_zip_entry *e1 = io_zip_find(&z, "OEBPS/images/image1.png");
     const io_zip_entry *e2 = io_zip_find(&z, "OEBPS/images/image2.png");
@@ -11288,18 +11286,20 @@ static void case_epub_embed_local_images(void) {
     YAMD_CHECK_INT(io_zip_count(&z, "OEBPS/content.opf", "media-type=\"image/png\""), 2);
     YAMD_CHECK(io_zip_has(&z, "OEBPS/content.opf", "id=\"img1\""));
 
-    YAMD_CHECK_INT(yamd_export_epub(k_img_embed_md, strlen(k_img_embed_md), 0, &out, &out_len,
+    YAMD_CHECK_INT(yamd_export_epub(k_img_embed_md, strlen(k_img_embed_md), 0, &legacy, &legacy_len,
                                     err, sizeof err), 1);
-    YAMD_CHECK_INT(io_zip_load(&legacy_z, out, out_len), 1);
-    free(out);
+    YAMD_CHECK_INT(io_zip_load(&legacy_z, legacy, legacy_len), 1);
     YAMD_CHECK(io_zip_find(&legacy_z, "OEBPS/images/image1.png") == NULL);
     YAMD_CHECK(io_zip_has(&legacy_z, "OEBPS/chapter1.xhtml", "src=\"pic.png\""));
+
+    free(out);
+    free(legacy);
 }
 
 static void case_odt_pack_local_images(void) {
     char dir[1024], err[256];
-    unsigned char p1[40], p2[40], *out = NULL;
-    size_t p1n = 0, p2n = 0, out_len = 0;
+    unsigned char p1[40], p2[40], *out = NULL, *legacy = NULL;
+    size_t p1n = 0, p2n = 0, out_len = 0, legacy_len = 0;
     int ok = 0;
     io_zip z, legacy_z;
 
@@ -11309,8 +11309,6 @@ static void case_odt_pack_local_images(void) {
                                           &out, &out_len, err, sizeof err), 1);
     YAMD_CHECK(out != NULL && out_len > 0);
     YAMD_CHECK_INT(io_zip_load(&z, out, out_len), 1);
-    free(out);
-    out = NULL;
 
     const io_zip_entry *e1 = io_zip_find(&z, "Pictures/image1.png");
     const io_zip_entry *e2 = io_zip_find(&z, "Pictures/image2.png");
@@ -11328,12 +11326,14 @@ static void case_odt_pack_local_images(void) {
     YAMD_CHECK(io_zip_has(&z, "META-INF/manifest.xml",
                           "manifest:full-path=\"Pictures/image2.png\" manifest:media-type=\"image/png\""));
 
-    YAMD_CHECK_INT(yamd_export_odt(k_img_embed_md, strlen(k_img_embed_md), 0, &out, &out_len,
+    YAMD_CHECK_INT(yamd_export_odt(k_img_embed_md, strlen(k_img_embed_md), 0, &legacy, &legacy_len,
                                    err, sizeof err), 1);
-    YAMD_CHECK_INT(io_zip_load(&legacy_z, out, out_len), 1);
-    free(out);
+    YAMD_CHECK_INT(io_zip_load(&legacy_z, legacy, legacy_len), 1);
     YAMD_CHECK(io_zip_find(&legacy_z, "Pictures/image1.png") == NULL);
     YAMD_CHECK(io_zip_has(&legacy_z, "content.xml", "xlink:href=\"pic.png\""));
+
+    free(out);
+    free(legacy);
 }
 
 static const yamd_test_case k_cases[] = {

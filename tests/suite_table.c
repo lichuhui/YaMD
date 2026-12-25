@@ -97,6 +97,12 @@ static int table_shape(const char *src, int *columns, int *rows) {
  * inserts nothing. All of it is one undo step, and read-only documents refuse
  * the command. */
 static void case_table_create(void) {
+#if defined(__APPLE__)
+    const int t_mods = CUI_MOD_PRIMARY | CUI_MOD_ALT;
+#else
+    const int t_mods = CUI_MOD_PRIMARY;
+#endif
+
     yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
     yamd_app app;
     cui_ctx *ctx;
@@ -180,9 +186,9 @@ static void case_table_create(void) {
     table_frame_n(&app, ui, 2);
     {
         yamd_shell_command cmd;
-        cui_input_key(ctx, CUI_KEY_T, true, CUI_MOD_PRIMARY);
+        cui_input_key(ctx, CUI_KEY_T, true, t_mods);
         cmd = table_frame(&app, ui);
-        cui_input_key(ctx, CUI_KEY_T, false, CUI_MOD_PRIMARY);
+        cui_input_key(ctx, CUI_KEY_T, false, t_mods);
         cui_input_key(ctx, CUI_KEY_NONE, false, 0);
         YAMD_CHECK_INT(cmd, YAMD_CMD_TABLE);
         YAMD_CHECK_INT(app.shell.table_dialog_open, 0);

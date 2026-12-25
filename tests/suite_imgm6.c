@@ -258,8 +258,8 @@ static void imgm6_pref_replace(yamd_app *app, yamd_ui *ui, const char *id_str,
                                const char *text) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     imgm6_pref_click(app, ui, id_str);
-    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_CTRL);
-    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_CTRL);
+    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_PRIMARY);
+    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_PRIMARY);
     imgm6_frame_n(app, ui, 1);
     cui_input_key(ctx, CUI_KEY_NONE, false, 0);
     cui_input_text(ctx, text);
@@ -517,9 +517,15 @@ static void case_img_insert(void) {
     imgm6_frame_n(&app, ui, 2);
     {
         cui_ctx *ctx = yamd_ui_ctx(ui);
+#if defined(__APPLE__)
+        cui_input_key(ctx, CUI_KEY_I, true, CUI_MOD_PRIMARY | CUI_MOD_CTRL);
+        cmd = imgm6_frame(&app, ui);
+        cui_input_key(ctx, CUI_KEY_I, false, CUI_MOD_PRIMARY | CUI_MOD_CTRL);
+#else
         cui_input_key(ctx, CUI_KEY_I, true, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
         cmd = imgm6_frame(&app, ui);
         cui_input_key(ctx, CUI_KEY_I, false, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+#endif
         cui_input_key(ctx, CUI_KEY_NONE, false, 0);
         YAMD_CHECK_INT(cmd, YAMD_CMD_IMAGE);
         YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);

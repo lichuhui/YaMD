@@ -316,8 +316,8 @@ static void pref_page(yamd_app *app, yamd_ui *ui, int page) {
 static void pref_replace(yamd_app *app, yamd_ui *ui, const char *id_str, const char *text) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     pref_click(app, ui, id_str);
-    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_CTRL);
-    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_CTRL);
+    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_PRIMARY);
+    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_PRIMARY);
     pref_frame(app, ui);
     cui_input_key(ctx, CUI_KEY_NONE, false, 0);
     cui_input_text(ctx, text);
@@ -328,8 +328,8 @@ static void pref_replace(yamd_app *app, yamd_ui *ui, const char *id_str, const c
 static void pref_set_number(yamd_app *app, yamd_ui *ui, const char *id_str, const char *text) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     pref_click(app, ui, id_str);
-    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_CTRL);
-    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_CTRL);
+    cui_input_key(ctx, CUI_KEY_A, true, CUI_MOD_PRIMARY);
+    cui_input_key(ctx, CUI_KEY_A, false, CUI_MOD_PRIMARY);
     pref_frame(app, ui);
     cui_input_key(ctx, CUI_KEY_NONE, false, 0);
     cui_input_text(ctx, text);
@@ -1696,21 +1696,34 @@ static void case_keymap_typora_coverage(void) {
         { "Ctrl+5", YAMD_CMD_HEADING_5 }, { "Ctrl+6", YAMD_CMD_HEADING_6 },
         { "Ctrl+0", YAMD_CMD_PARAGRAPH },
         { "Ctrl+=", YAMD_CMD_HEADING_PROMOTE }, { "Ctrl+-", YAMD_CMD_HEADING_DEMOTE },
-        { "Ctrl+T", YAMD_CMD_TABLE }, { "Ctrl+Shift+K", YAMD_CMD_CODE_BLOCK },
+#if defined(__APPLE__)
+        { "Cmd+Alt+T", YAMD_CMD_TABLE },
+        { "Cmd+Alt+B", YAMD_CMD_MATH_BLOCK }, { "Cmd+Alt+Q", YAMD_CMD_QUOTE },
+        { "Cmd+Alt+O", YAMD_CMD_ORDERED_LIST }, { "Cmd+Alt+U", YAMD_CMD_UNORDERED_LIST },
+#else
+        { "Ctrl+T", YAMD_CMD_TABLE },
         { "Ctrl+Shift+M", YAMD_CMD_MATH_BLOCK }, { "Ctrl+Shift+Q", YAMD_CMD_QUOTE },
         { "Ctrl+Shift+[", YAMD_CMD_ORDERED_LIST }, { "Ctrl+Shift+]", YAMD_CMD_UNORDERED_LIST },
+#endif
+        { "Ctrl+Shift+K", YAMD_CMD_CODE_BLOCK },
         { "Ctrl+[", YAMD_CMD_INDENT }, { "Ctrl+]", YAMD_CMD_OUTDENT },
         { "Ctrl+B", YAMD_CMD_BOLD }, { "Ctrl+I", YAMD_CMD_ITALIC },
         { "Ctrl+U", YAMD_CMD_UNDERLINE }, { "Ctrl+Shift+`", YAMD_CMD_CODE },
-        { "Alt+Shift+5", YAMD_CMD_STRIKE }, { "Ctrl+K", YAMD_CMD_LINK },
-        { "Ctrl+Shift+I", YAMD_CMD_IMAGE }, { "Ctrl+\\", YAMD_CMD_CLEAR_FORMAT },
+#if defined(__APPLE__)
+        { "Control+Shift+`", YAMD_CMD_STRIKE }, { "Cmd+Control+I", YAMD_CMD_IMAGE },
+#else
+        { "Alt+Shift+5", YAMD_CMD_STRIKE }, { "Ctrl+Shift+I", YAMD_CMD_IMAGE },
+#endif
+        { "Ctrl+K", YAMD_CMD_LINK }, { "Ctrl+\\", YAMD_CMD_CLEAR_FORMAT },
         { "Ctrl+Shift+L", YAMD_CMD_SIDEBAR_TOGGLE },
         { "Ctrl+Shift+1", YAMD_CMD_SIDEBAR_OUTLINE }, { "Ctrl+Shift+2", YAMD_CMD_SIDEBAR_FILES },
         { "Ctrl+Shift+3", YAMD_CMD_SIDEBAR_TREE }, { "Ctrl+Shift+F", YAMD_CMD_SIDEBAR_SEARCH },
         { "Ctrl+/", YAMD_CMD_SOURCE_MODE }, { "F8", YAMD_CMD_FOCUS_MODE },
         { "F9", YAMD_CMD_TYPEWRITER_MODE },
+#if !defined(__APPLE__)
         { "Ctrl+Shift+0", YAMD_CMD_ZOOM_RESET },
         { "Ctrl+Shift+=", YAMD_CMD_ZOOM_IN }, { "Ctrl+Shift+-", YAMD_CMD_ZOOM_OUT }
+#endif
     };
     static const char *const k_native[] = {
         "Ctrl+W", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+Home", "Ctrl+End", "F11"
@@ -1872,7 +1885,7 @@ static void case_keymap_rebind_ui(void) {
     /* Resolve the conflict by moving Open, then Save: persists the whole
      * working map (including earlier file overrides) and applies live. */
     pref_record_combo(&app, ui, "shortcut-new", CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT);
-    pref_record_combo(&app, ui, "shortcut-open", CUI_KEY_O, CUI_MOD_PRIMARY | CUI_MOD_ALT);
+    pref_record_combo(&app, ui, "shortcut-open", CUI_KEY_P, CUI_MOD_PRIMARY | CUI_MOD_ALT);
     YAMD_CHECK_INT(yamd_keymap_conflict_partner(&app.shell.preferences_keymap, YAMD_CMD_OPEN),
                    YAMD_CMD_NONE);
     pref_frame_n(&app, ui, 1);
@@ -1886,17 +1899,17 @@ static void case_keymap_rebind_ui(void) {
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_NEW).key, YAMD_HOTKEY_KEY_N);
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_OPEN).mods,
                    YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
-    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_OPEN).key, YAMD_HOTKEY_KEY_O);
+    YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_OPEN).key, YAMD_HOTKEY_KEY_P);
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_BOLD).mods,
                    YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_NONE);
     YAMD_CHECK_INT(yamd_keymap_binding(live, YAMD_CMD_REDO).key, YAMD_HOTKEY_KEY_R);
     YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_NEW], "Ctrl+Alt+N");
-    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_OPEN], "Ctrl+Alt+O");
+    YAMD_CHECK_STR(app.shell.cmd_shortcut_label[YAMD_CMD_OPEN], "Ctrl+Alt+P");
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_N, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NEW);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY), YAMD_CMD_NONE);
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_OPEN);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_P, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_OPEN);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT),
                    YAMD_CMD_BOLD);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_R, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
@@ -1910,7 +1923,7 @@ static void case_keymap_rebind_ui(void) {
     YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_N);
     YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
     hk = yamd_keymap_binding(&km, YAMD_CMD_OPEN);
-    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_O);
+    YAMD_CHECK_INT(hk.key, YAMD_HOTKEY_KEY_P);
     YAMD_CHECK_INT(hk.mods, YAMD_HOTKEY_MOD_PRIMARY | YAMD_HOTKEY_MOD_ALT);
     YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_SAVE).key, YAMD_HOTKEY_KEY_NONE);
     hk = yamd_keymap_binding(&km, YAMD_CMD_REDO);
@@ -1924,7 +1937,7 @@ static void case_keymap_rebind_ui(void) {
             fclose(f);
             text[got] = '\0';
             YAMD_CHECK(strstr(text, "\"new\": \"Ctrl+Alt+N\"") != NULL);
-            YAMD_CHECK(strstr(text, "\"open\": \"Ctrl+Alt+O\"") != NULL);
+            YAMD_CHECK(strstr(text, "\"open\": \"Ctrl+Alt+P\"") != NULL);
             YAMD_CHECK(strstr(text, "\"bold\": \"Ctrl+Alt+B\"") != NULL);
             YAMD_CHECK(strstr(text, "\"save\": \"\"") != NULL);
             YAMD_CHECK(strstr(text, "\"redo\": \"Ctrl+Shift+R\"") != NULL);
@@ -1932,7 +1945,7 @@ static void case_keymap_rebind_ui(void) {
         }
     }
 
-    /* Clear a binding through the recorder (Backspace) and Save: Ctrl+Alt+O
+    /* Clear a binding through the recorder (Backspace) and Save: Ctrl+Alt+P
      * stops firing and the file records the empty combination. */
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PREFERENCES), 1);
     pref_frame_n(&app, ui, 2);
@@ -1947,7 +1960,7 @@ static void case_keymap_rebind_ui(void) {
     pref_click(&app, ui, "Save");
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_STR(app.message, "Preferences saved");
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_O, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_P, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
     yamd_keymap_init(&km);
     YAMD_CHECK_INT(yamd_keymap_load_file(&km, kb), 1);
     YAMD_CHECK_INT(yamd_keymap_binding(&km, YAMD_CMD_OPEN).key, YAMD_HOTKEY_KEY_NONE);
@@ -1981,7 +1994,7 @@ static void case_keymap_rebind_ui(void) {
     yamd_app_start(&app, NULL);
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY), YAMD_CMD_BOLD);
-    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
+    YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_P, CUI_MOD_PRIMARY | CUI_MOD_ALT), YAMD_CMD_NONE);
     yamd_app_free(&app);
 
     yamd_ui_destroy(ui);
