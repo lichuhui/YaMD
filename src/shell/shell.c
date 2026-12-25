@@ -3341,20 +3341,16 @@ static void pref_theme_preset_row(yamd_shell *shell, cui_ctx *ctx, int dark) {
     memset(&row, 0, sizeof row);
     row.dir = CUI_ROW;
     row.width = CUI_FILL;
-    row.gap = 10.0f;
-    row.align = CUI_ALIGN_CENTER;
+    row.gap = 12.0f;
+    row.align = CUI_ALIGN_START;
     cui_box_begin(ctx, &row);
     memset(&io, 0, sizeof io);
     io.label = YAMD_T(dark ? "Dark theme" : "Light theme");
     io.placeholder = YAMD_T(dark ? "night" : "github");
-    io.hint = YAMD_T(dark
-        ? "Theme file name in the themes folder (without .css) used in dark mode."
-        : "Theme file name in the themes folder (without .css) used in light mode.");
-    io.size = CUI_SIZE_SM;
     io.width = CUI_FILL;
     (void)cui_input_ex(ctx, id, buf, sizeof shell->preferences_light_theme, &io);
     memset(&so, 0, sizeof so);
-    so.width = CUI_PX(200.0f);
+    so.width = CUI_PX(210.0f);
     so.label = YAMD_T("Built-in preset");
     so.placeholder = YAMD_T("Built-in preset");
     if (cui_select_ex(ctx, pid, (const char *const *)k_presets, 6, &sel, &so) &&
@@ -3372,6 +3368,8 @@ static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
     (void)cui_switch_ex(ctx, YAMD_T("Dark mode"), &shell->preferences_dark, NULL);
     pref_theme_preset_row(shell, ctx, 0);
     pref_theme_preset_row(shell, ctx, 1);
+    cui_muted(ctx,
+              YAMD_T("Theme names are CSS file stems in themes/; same-named CSS files override presets."));
     font_items[font_n] = YAMD_T("System default");
     font_map[font_n++] = 0;
     for (i = 1; i < yamd_font_choice_count() && font_n < YAMD_FONT_CHOICE_MAX; i++) {

@@ -7,7 +7,7 @@
 開いてすぐ書ける。マークアップは自動で隠れ、ファイルは常にプレーンな Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.8-blue)
+![Version](https://img.shields.io/badge/version-0.3.9-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **早期開発段階です（v0.3.8、2026-12-24 時点）。** Windows x64 向けインストーラーを提供しています。主要な編集、ワークスペース、エクスポート/インポート、環境設定、自動更新は利用可能です。M7 の数式/図表のソース編集、参照レイアウトスナップショット、1 億回のファジング、目視照合承認はすべて完了しています。M9 の参照ソフトによる目視確認、1.0 の性能/安定性の受け入れ基準の検証は進行中です。機能や挙動は変わる可能性があります。
+> **早期開発段階です（v0.3.9、2026-12-24 時点）。** Windows x64 向けインストーラーを提供しています。主要な編集、ワークスペース、エクスポート/インポート、環境設定、自動更新は利用可能です。M7 の数式/図表のソース編集、参照レイアウトスナップショット、1 億回のファジング、目視照合承認はすべて完了しています。M9 の参照ソフトによる目視確認、1.0 の性能/安定性の受け入れ基準の検証は進行中です。機能や挙動は変わる可能性があります。
 
 ## ダウンロードとインストール
 
@@ -24,10 +24,10 @@
 
 | ファイル | 説明 |
 |---|---|
-| `YaMD-0.3.8-win64-setup.exe` | Windows 10 1809+ / 11 x64 用インストーラー：`%LOCALAPPDATA%\Programs\YaMD` にインストール（管理者権限不要）、スタートメニュー ショートカット、任意のデスクトップ ショートカット、アンインストーラーを作成。`.md` 関連付けは登録しません |
-| `YaMD-0.3.8-win64-portable.zip` | ポータブル版：展開して `yamd.exe` を直接実行 |
+| `YaMD-0.3.9-win64-setup.exe` | Windows 10 1809+ / 11 x64 用インストーラー：`%LOCALAPPDATA%\Programs\YaMD` にインストール（管理者権限不要）、スタートメニュー ショートカット、任意のデスクトップ ショートカット、アンインストーラーを作成。`.md` 関連付けは登録しません |
+| `YaMD-0.3.9-win64-portable.zip` | ポータブル版：展開して `yamd.exe` を直接実行 |
 
-どちらにも `vcruntime140.dll` を同梱しています。v0.1.0 には更新機能がないため 0.3.8 へは手動アップグレードが必要です。0.2.0 以降はアプリ内で更新を確認・インストールできます。macOS / Linux は CI でビルドとテストのみ行い、パッケージは未提供です。
+どちらにも `vcruntime140.dll` を同梱しています。v0.1.0 には更新機能がないため 0.3.9 へは手動アップグレードが必要です。0.2.0 以降はアプリ内で更新を確認・インストールできます。macOS / Linux は CI でビルドとテストのみ行い、パッケージは未提供です。
 
 ## YaMD とは
 

@@ -2,6 +2,8 @@
  * (TC-CFG-001) and the window applying/toggling/saving them (TC-CFG-002). */
 #include "test.h"
 
+#include <math.h>
+
 #include "core/edit_rules.h"
 #include "core/md.h"
 #include "service/file.h"
@@ -3728,6 +3730,29 @@ static void case_pref_builtin_theme_selectors(void) {
     pref_frame_n(&app, ui, 2);
     pref_page(&app, ui, YAMD_PREF_PAGE_APPEARANCE);
     pref_frame_n(&app, ui, 2);
+    {
+        char prev_lang[32];
+        snprintf(prev_lang, sizeof prev_lang, "%s", yamd_i18n_language());
+        YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+        pref_frame_n(&app, ui, 3);
+        YAMD_CHECK_STR(YAMD_T("Built-in preset"), "内置预设");
+        YAMD_CHECK_STR(YAMD_T("Quote"), "引用");
+        YAMD_CHECK_STR(YAMD_T("Math block"), "数学块");
+        YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
+        {
+            cui_rect il = pref_rect(ui, "light-theme");
+            cui_rect idl = pref_rect(ui, "dark-theme");
+            cui_rect rl = pref_rect(ui, "builtin-light-theme");
+            cui_rect rd = pref_rect(ui, "builtin-dark-theme");
+            YAMD_CHECK(fabsf(il.y - rl.y) <= 0.5f);
+            YAMD_CHECK(fabsf(il.h - rl.h) <= 0.5f);
+            YAMD_CHECK(fabsf(idl.y - rd.y) <= 0.5f);
+            YAMD_CHECK(fabsf(idl.h - rd.h) <= 0.5f);
+            YAMD_CHECK(rl.w >= 180.0f);
+        }
+        YAMD_CHECK_INT(yamd_i18n_set_language(prev_lang), 1);
+        pref_frame_n(&app, ui, 2);
+    }
     YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "dark-theme").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "font-family").w > 0.0f);
@@ -3739,6 +3764,10 @@ static void case_pref_builtin_theme_selectors(void) {
         YAMD_CHECK(rl.w > 0.0f && rd.w > 0.0f);
         YAMD_CHECK(rl.y >= br.y - 0.5f && rl.y + rl.h <= br.y + br.h + 0.5f);
         YAMD_CHECK(rd.y >= br.y - 0.5f && rd.y + rd.h <= br.y + br.h + 0.5f);
+        {
+            cui_rect sb = pref_rect_xor(ui, "Show status bar", 0x5D17C002u);
+            YAMD_CHECK(sb.y >= br.y - 0.5f && sb.y + sb.h <= br.y + br.h + 0.5f);
+        }
         pref_click(&app, ui, "builtin-light-theme");
         pref_key(&app, ui, CUI_KEY_DOWN);
         pref_key(&app, ui, CUI_KEY_ENTER);
@@ -3773,7 +3802,7 @@ static const yamd_test_case k_cases[] = {
       case_pref_dialog_pages },
     { "TC-PREF-003b", "深色界面主题：视图深色模式同步切换 CUI 外壳与菜单/对话框主题 token，切回浅色恢复", 4,
       case_dark_chrome_sync },
-    { "TC-PREF-THEME-UI", "外观页内置主题选择：六套内置主题下拉框位于 Appearance 首屏可见、不在 Editor 页，选择预设更新主题名且不挤掉现有控件", 4,
+    { "TC-PREF-THEME-UI", "外观页内置主题选择：六套内置主题下拉框位于 Appearance 首屏可见、不在 Editor 页，与主题输入框同行同高对齐且内置预设中文完整翻译，选择预设更新主题名且不挤掉现有控件", 4,
       case_pref_builtin_theme_selectors },
     { "TC-PREF-004", "偏好设置滚动与适配：左右栏结构（左侧导航列、右侧正文）、对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
       case_pref_scroll_body },
