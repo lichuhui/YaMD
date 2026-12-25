@@ -340,6 +340,31 @@ static void pref_set_number(yamd_app *app, yamd_ui *ui, const char *id_str, cons
     pref_frame_n(app, ui, 1);
 }
 
+/* Picks the dropdown's last "Custom CSS file name..." item (monotonic steps from
+ * the current preset index so wrap behaviour never matters) and types `text`
+ * into the custom theme filename input that expands below the dropdown. */
+static void pref_set_custom_theme(yamd_app *app, yamd_ui *ui, int dark, const char *text) {
+    static const char *const k_presets[] = {
+        "github", "newsprint", "night", "pixyll", "whitey", "gothic"
+    };
+    const char *cur = dark ? app->shell.preferences_dark_theme : app->shell.preferences_light_theme;
+    const char *cid = dark ? "dark-theme-custom" : "light-theme-custom";
+    int s0 = 0, p, steps, k;
+    for (p = 0; p < 6; p++) {
+        if (strcmp(cur, k_presets[p]) == 0) { s0 = p; break; }
+    }
+    if (!app->shell.preferences_theme_custom_ui[dark]) {
+        steps = 6 - s0;
+        pref_click(app, ui, dark ? "dark-theme" : "light-theme");
+        for (k = 0; k < steps; k++) pref_key(app, ui, CUI_KEY_DOWN);
+        pref_key(app, ui, CUI_KEY_ENTER);
+        pref_frame_n(app, ui, 2);
+    }
+    YAMD_CHECK(app->shell.preferences_theme_custom_ui[dark]);
+    pref_replace(app, ui, cid, text);
+    pref_frame_n(app, ui, 2);
+}
+
 /* TC-PREF-001: the Preferences pages' settings in config.jsonc: defaults for
  * session restore, dark mode, body font size, status bar, default line ending,
  * code highlighting, strict Markdown and autosave; JSONC round trip; out-of-
@@ -981,7 +1006,7 @@ static void case_pref_dialog_pages(void) {
     pref_click_xor(&app, ui, "Dark mode", 0x5D17C002u);
     pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
     pref_set_number(&app, ui, "font-size", "20");
-    pref_replace(&app, ui, "light-theme", "discarded");
+    pref_set_custom_theme(&app, ui, 0, "discarded");
     YAMD_CHECK_STR(app.shell.preferences_light_theme, "discarded");
     YAMD_CHECK(app.shell.preferences_dark);
     YAMD_CHECK_FALSE(app.shell.preferences_show_status_bar);
@@ -1013,8 +1038,8 @@ static void case_pref_dialog_pages(void) {
     pref_click_xor(&app, ui, "Dark mode", 0x5D17C002u);
     pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
     pref_set_number(&app, ui, "font-size", "20");
-    pref_replace(&app, ui, "light-theme", "solar");
-    pref_replace(&app, ui, "dark-theme", "moon");
+    pref_set_custom_theme(&app, ui, 0, "solar");
+    pref_set_custom_theme(&app, ui, 1, "moon");
     YAMD_CHECK_STR(app.shell.preferences_light_theme, "solar");
     YAMD_CHECK_STR(app.shell.preferences_dark_theme, "moon");
     {
@@ -3735,49 +3760,85 @@ static void case_pref_builtin_theme_selectors(void) {
         snprintf(prev_lang, sizeof prev_lang, "%s", yamd_i18n_language());
         YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
         pref_frame_n(&app, ui, 3);
-        YAMD_CHECK_STR(YAMD_T("Built-in preset"), "内置预设");
+        YAMD_CHECK_STR(YAMD_T("Custom CSS file name..."), "自定义 CSS 文件名...");
+        YAMD_CHECK_STR(YAMD_T("Light theme"), "浅色主题");
         YAMD_CHECK_STR(YAMD_T("Quote"), "引用");
         YAMD_CHECK_STR(YAMD_T("Math block"), "数学块");
-        YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
-        {
-            cui_rect il = pref_rect(ui, "light-theme");
-            cui_rect idl = pref_rect(ui, "dark-theme");
-            cui_rect rl = pref_rect(ui, "builtin-light-theme");
-            cui_rect rd = pref_rect(ui, "builtin-dark-theme");
-            YAMD_CHECK(fabsf(il.y - rl.y) <= 0.5f);
-            YAMD_CHECK(fabsf(il.h - rl.h) <= 0.5f);
-            YAMD_CHECK(fabsf(idl.y - rd.y) <= 0.5f);
-            YAMD_CHECK(fabsf(idl.h - rd.h) <= 0.5f);
-            YAMD_CHECK(rl.w >= 180.0f);
-        }
         YAMD_CHECK_INT(yamd_i18n_set_language(prev_lang), 1);
         pref_frame_n(&app, ui, 2);
     }
-    YAMD_CHECK(pref_rect(ui, "light-theme").w > 0.0f);
-    YAMD_CHECK(pref_rect(ui, "dark-theme").w > 0.0f);
-    YAMD_CHECK(pref_rect(ui, "font-family").w > 0.0f);
-    YAMD_CHECK(pref_rect(ui, "font-size").w > 0.0f);
     {
         cui_rect br = pref_rect(ui, "preferences-body");
-        cui_rect rl = pref_rect(ui, "builtin-light-theme");
-        cui_rect rd = pref_rect(ui, "builtin-dark-theme");
+        cui_rect rl = pref_rect(ui, "light-theme");
+        cui_rect rd = pref_rect(ui, "dark-theme");
+        cui_rect ff = pref_rect(ui, "font-family");
+        cui_rect fs = pref_rect(ui, "font-size");
+        cui_rect sb = pref_rect_xor(ui, "Show status bar", 0x5D17C002u);
         YAMD_CHECK(rl.w > 0.0f && rd.w > 0.0f);
         YAMD_CHECK(rl.y >= br.y - 0.5f && rl.y + rl.h <= br.y + br.h + 0.5f);
         YAMD_CHECK(rd.y >= br.y - 0.5f && rd.y + rd.h <= br.y + br.h + 0.5f);
-        {
-            cui_rect sb = pref_rect_xor(ui, "Show status bar", 0x5D17C002u);
-            YAMD_CHECK(sb.y >= br.y - 0.5f && sb.y + sb.h <= br.y + br.h + 0.5f);
-        }
-        pref_click(&app, ui, "builtin-light-theme");
+        YAMD_CHECK(sb.y >= br.y - 0.5f && sb.y + sb.h <= br.y + br.h + 0.5f);
+        /* Built-in presets need no second input or duplicate dropdown beside them. */
+        YAMD_CHECK(pref_rect(ui, "builtin-light-theme").w == 0.0f);
+        YAMD_CHECK(pref_rect(ui, "builtin-dark-theme").w == 0.0f);
+        YAMD_CHECK(pref_rect(ui, "light-theme-custom").w == 0.0f);
+        YAMD_CHECK(pref_rect(ui, "dark-theme-custom").w == 0.0f);
+        YAMD_CHECK(!app.shell.preferences_theme_custom_ui[0]);
+        YAMD_CHECK(!app.shell.preferences_theme_custom_ui[1]);
+        /* Font family and font size share one row: aligned tops and equal heights. */
+        YAMD_CHECK(fs.y >= br.y - 0.5f && fs.y + fs.h <= br.y + br.h + 0.5f);
+        YAMD_CHECK(fabsf(ff.y - fs.y) <= 0.5f);
+        YAMD_CHECK(fabsf(ff.h - fs.h) <= 0.5f);
+        YAMD_CHECK(fs.x >= ff.x + ff.w - 1.0f);
+
+        /* Preset selection updates the theme name without showing an input. */
+        pref_click(&app, ui, "light-theme");
         pref_key(&app, ui, CUI_KEY_DOWN);
         pref_key(&app, ui, CUI_KEY_ENTER);
         pref_frame_n(&app, ui, 2);
         YAMD_CHECK_STR(app.shell.preferences_light_theme, "newsprint");
-        pref_click(&app, ui, "builtin-dark-theme");
+        YAMD_CHECK(!app.shell.preferences_theme_custom_ui[0]);
+
+        /* Custom item expands a single input directly below the dropdown. */
+        pref_click(&app, ui, "light-theme");
+        {
+            int k;
+            for (k = 0; k < 5; k++) pref_key(&app, ui, CUI_KEY_DOWN);
+        }
+        pref_key(&app, ui, CUI_KEY_ENTER);
+        pref_frame_n(&app, ui, 2);
+        YAMD_CHECK(app.shell.preferences_theme_custom_ui[0]);
+        {
+            cui_rect ci = pref_rect(ui, "light-theme-custom");
+            YAMD_CHECK(ci.w > 0.0f);
+            YAMD_CHECK(ci.y >= pref_rect(ui, "light-theme").y + pref_rect(ui, "light-theme").h - 0.5f);
+        }
+        pref_replace(&app, ui, "light-theme-custom", "my-paper");
+        pref_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.shell.preferences_light_theme, "my-paper");
+
+        /* Picking a preset again collapses the custom input (UP from custom idx 6 to idx 1). */
+        pref_click(&app, ui, "light-theme");
+        {
+            int k;
+            for (k = 0; k < 5; k++) pref_key(&app, ui, CUI_KEY_UP);
+        }
+        pref_key(&app, ui, CUI_KEY_ENTER);
+        pref_frame_n(&app, ui, 2);
+        YAMD_CHECK_STR(app.shell.preferences_light_theme, "newsprint");
+        YAMD_CHECK(!app.shell.preferences_theme_custom_ui[0]);
+
+        /* Dark theme dropdown selection (night idx 2 -> whitey idx 4). */
+        pref_click(&app, ui, "dark-theme");
+        pref_key(&app, ui, CUI_KEY_DOWN);
         pref_key(&app, ui, CUI_KEY_DOWN);
         pref_key(&app, ui, CUI_KEY_ENTER);
         pref_frame_n(&app, ui, 2);
-        YAMD_CHECK_STR(app.shell.preferences_dark_theme, "pixyll");
+        YAMD_CHECK_STR(app.shell.preferences_dark_theme, "whitey");
+
+        pref_set_number(&app, ui, "font-size", "20");
+        YAMD_CHECK(app.shell.preferences_font_size == 20.0);
+
         {
             int prev_sb = app.shell.preferences_show_status_bar;
             pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
@@ -3802,7 +3863,7 @@ static const yamd_test_case k_cases[] = {
       case_pref_dialog_pages },
     { "TC-PREF-003b", "深色界面主题：视图深色模式同步切换 CUI 外壳与菜单/对话框主题 token，切回浅色恢复", 4,
       case_dark_chrome_sync },
-    { "TC-PREF-THEME-UI", "外观页内置主题选择：六套内置主题下拉框位于 Appearance 首屏可见、不在 Editor 页，与主题输入框同行同高对齐且内置预设中文完整翻译，选择预设更新主题名且不挤掉现有控件", 4,
+    { "TC-PREF-THEME-UI", "外观页主题选择：每种模式单一主题下拉框（内置预设直接选、自定义文件名按需展开输入，无重复控件），中文词条完整翻译，字体与字号同行同高且首屏无挤压", 4,
       case_pref_builtin_theme_selectors },
     { "TC-PREF-004", "偏好设置滚动与适配：左右栏结构（左侧导航列、右侧正文）、对话框不超出窗口且页脚留在面板内、所有页共享固定正文高度（切页不改变对话框大小不跳动）、Image/Export 长页在受限高度下出现常显滚动条、滚轮可达底部字段与末行菜单按钮并生效、切页回到顶部、短页无滚动条", 4,
       case_pref_scroll_body },

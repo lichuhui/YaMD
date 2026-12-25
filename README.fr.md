@@ -7,7 +7,7 @@
 Ouvrir et écrire, le balisage s'efface tout seul, les fichiers restent du Markdown brut.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.9-blue)
+![Version](https://img.shields.io/badge/version-0.3.10-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Ouvrir et écrire, le balisage s'efface tout seul, les fichiers restent du Markd
 </div>
 
 > [!WARNING]
-> **Développement précoce (v0.3.9, état au 2026-12-24).** Un installateur Windows x64 est disponible ; l'édition principale, l'espace de travail, l'export/import, les préférences et la mise à jour automatique sont utilisables. L'édition source, les instantanés de référence, les tests de fuzzing sur 100 millions de cas et la validation visuelle des formules/diagrammes (M7) sont terminés ; la vérification manuelle avec les logiciels de référence (M9) et la validation des objectifs de performance/stabilité 1.0 restent en cours. Les fonctions et le comportement peuvent évoluer.
+> **Développement précoce (v0.3.10, état au 2026-12-24).** Un installateur Windows x64 est disponible ; l'édition principale, l'espace de travail, l'export/import, les préférences et la mise à jour automatique sont utilisables. L'édition source, les instantanés de référence, les tests de fuzzing sur 100 millions de cas et la validation visuelle des formules/diagrammes (M7) sont terminés ; la vérification manuelle avec les logiciels de référence (M9) et la validation des objectifs de performance/stabilité 1.0 restent en cours. Les fonctions et le comportement peuvent évoluer.
 
 ## Téléchargement et installation
 
@@ -24,10 +24,10 @@ Récupérez la dernière version dans [GitHub Releases](https://github.com/lichu
 
 | Fichier | Description |
 |---|---|
-| `YaMD-0.3.9-win64-setup.exe` | Installateur Windows 10 1809+ / 11 x64 : installe dans `%LOCALAPPDATA%\Programs\YaMD` (sans droits administrateur), crée un raccourci menu Démarrer, un raccourci bureau optionnel et un désinstalleur ; n'enregistre pas d'association `.md` |
-| `YaMD-0.3.9-win64-portable.zip` | Version portable : dézippez et lancez `yamd.exe` directement |
+| `YaMD-0.3.10-win64-setup.exe` | Installateur Windows 10 1809+ / 11 x64 : installe dans `%LOCALAPPDATA%\Programs\YaMD` (sans droits administrateur), crée un raccourci menu Démarrer, un raccourci bureau optionnel et un désinstalleur ; n'enregistre pas d'association `.md` |
+| `YaMD-0.3.10-win64-portable.zip` | Version portable : dézippez et lancez `yamd.exe` directement |
 
-Les deux paquets embarquent `vcruntime140.dll`. v0.1.0 n'a pas de mécanisme de mise à jour, il faut passer manuellement à 0.3.9 ; depuis 0.2.0, les mises à jour se vérifient et s'installent dans l'application. macOS / Linux ne sont pour l'instant compilés et testés qu'en CI, sans paquet fourni.
+Les deux paquets embarquent `vcruntime140.dll`. v0.1.0 n'a pas de mécanisme de mise à jour, il faut passer manuellement à 0.3.10 ; depuis 0.2.0, les mises à jour se vérifient et s'installent dans l'application. macOS / Linux ne sont pour l'instant compilés et testés qu'en CI, sans paquet fourni.
 
 ## Qu'est-ce que YaMD
 

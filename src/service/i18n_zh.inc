@@ -112,6 +112,7 @@ static const i18n_pair k_zh_pairs[] = {
     { "Created", "创建时间" },
     { "Created %s", "已创建 %s" },
     { "Current theme", "当前主题" },
+    { "Custom CSS file name...", "自定义 CSS 文件名..." },
     { "Custom command", "自定义命令" },
     { "Cut", "剪切" },
     { "Dark mode", "深色模式" },

@@ -633,6 +633,8 @@ typedef struct yamd_shell {
     bool preferences_show_status_bar;
     char preferences_light_theme[64];
     char preferences_dark_theme[64];
+    /* Appearance custom-theme filename input expanded (light/dark). */
+    bool preferences_theme_custom_ui[2];
     int preferences_default_eol;
     bool preferences_auto_pair_brackets;
     bool preferences_auto_pair_markdown;

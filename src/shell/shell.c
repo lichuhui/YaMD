@@ -3324,50 +3324,60 @@ static void pref_page_general(yamd_shell *shell, cui_ctx *ctx) {
               "installed without asking."));
 }
 
-static void pref_theme_preset_row(yamd_shell *shell, cui_ctx *ctx, int dark) {
+/* One selector per theme mode: the six built-in presets plus a custom entry.
+ * The custom filename input only expands under the dropdown when a non-preset
+ * name is active or the user picks the custom item, so the UI never shows two
+ * controls repeating the same theme name side by side. */
+static void pref_theme_selector(yamd_shell *shell, cui_ctx *ctx, int dark) {
     static const char *const k_presets[] = {
         "github", "newsprint", "night", "pixyll", "whitey", "gothic"
     };
     const char *cur = dark ? shell->preferences_dark_theme : shell->preferences_light_theme;
-    cui_box row;
+    const char *items[7];
+    char *buf = dark ? shell->preferences_dark_theme : shell->preferences_light_theme;
     cui_input_opts io;
     cui_select_opts so;
-    int sel = -1, p;
-    char *buf = dark ? shell->preferences_dark_theme : shell->preferences_light_theme;
-    const char *id = dark ? "dark-theme" : "light-theme";
-    const char *pid = dark ? "builtin-dark-theme" : "builtin-light-theme";
-    for (p = 0; p < 6; p++)
+    int sel = 6, p;
+    bool custom_ui;
+    for (p = 0; p < 6; p++) {
+        items[p] = k_presets[p];
         if (strcmp(cur, k_presets[p]) == 0) sel = p;
-    memset(&row, 0, sizeof row);
-    row.dir = CUI_ROW;
-    row.width = CUI_FILL;
-    row.gap = 12.0f;
-    row.align = CUI_ALIGN_START;
-    cui_box_begin(ctx, &row);
-    memset(&io, 0, sizeof io);
-    io.label = YAMD_T(dark ? "Dark theme" : "Light theme");
-    io.placeholder = YAMD_T(dark ? "night" : "github");
-    io.width = CUI_FILL;
-    (void)cui_input_ex(ctx, id, buf, sizeof shell->preferences_light_theme, &io);
+    }
+    items[6] = YAMD_T("Custom CSS file name...");
+    custom_ui = shell->preferences_theme_custom_ui[dark];
+    if (custom_ui) sel = 6;
     memset(&so, 0, sizeof so);
-    so.width = CUI_PX(210.0f);
-    so.label = YAMD_T("Built-in preset");
-    so.placeholder = YAMD_T("Built-in preset");
-    if (cui_select_ex(ctx, pid, (const char *const *)k_presets, 6, &sel, &so) &&
-        sel >= 0 && sel < 6)
-        snprintf(buf, sizeof shell->preferences_light_theme, "%s", k_presets[sel]);
-    cui_box_end(ctx);
+    so.width = CUI_FILL;
+    so.label = YAMD_T(dark ? "Dark theme" : "Light theme");
+    so.searchable = true;
+    if (cui_select_ex(ctx, dark ? "dark-theme" : "light-theme", items, 7, &sel, &so)) {
+        if (sel >= 0 && sel < 6) {
+            snprintf(buf, sizeof shell->preferences_light_theme, "%s", k_presets[sel]);
+            custom_ui = false;
+        } else if (sel == 6) {
+            custom_ui = true;
+        }
+        shell->preferences_theme_custom_ui[dark] = custom_ui;
+    }
+    if (sel == 6) {
+        memset(&io, 0, sizeof io);
+        io.placeholder = dark ? "night" : "github";
+        io.width = CUI_FILL;
+        (void)cui_input_ex(ctx, dark ? "dark-theme-custom" : "light-theme-custom",
+                           buf, sizeof shell->preferences_light_theme, &io);
+    }
 }
 
 static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
     const char *font_items[YAMD_FONT_CHOICE_MAX];
     int font_map[YAMD_FONT_CHOICE_MAX];
     int font_n = 0, font_sel = 0, font_cur, i;
+    cui_box row;
     cui_select_opts so;
     cui_number_opts no;
     (void)cui_switch_ex(ctx, YAMD_T("Dark mode"), &shell->preferences_dark, NULL);
-    pref_theme_preset_row(shell, ctx, 0);
-    pref_theme_preset_row(shell, ctx, 1);
+    pref_theme_selector(shell, ctx, 0);
+    pref_theme_selector(shell, ctx, 1);
     cui_muted(ctx,
               YAMD_T("Theme names are CSS file stems in themes/; same-named CSS files override presets."));
     font_items[font_n] = YAMD_T("System default");
@@ -3387,6 +3397,12 @@ static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
             font_sel = i;
             break;
         }
+    memset(&row, 0, sizeof row);
+    row.dir = CUI_ROW;
+    row.width = CUI_FILL;
+    row.gap = 12.0f;
+    row.align = CUI_ALIGN_START;
+    cui_box_begin(ctx, &row);
     memset(&so, 0, sizeof so);
     so.label = YAMD_T("Body font");
     so.width = CUI_FILL;
@@ -3396,17 +3412,17 @@ static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
         snprintf(shell->preferences_font_family, sizeof shell->preferences_font_family, "%s",
                  yamd_font_choice_id(font_map[font_sel]));
     }
-    cui_muted(ctx,
-              YAMD_T("Typeface for document text. System default follows the platform UI font."));
     memset(&no, 0, sizeof no);
     no.label = YAMD_T("Body font size");
     no.step = 1.0;
     no.decimals = 0;
     no.suffix = "pt";
-    no.width = CUI_FILL;
+    no.width = CUI_PX(170.0f);
     (void)cui_number_ex(ctx, "font-size", &shell->preferences_font_size,
                         (double)YAMD_FONT_SIZE_MIN, (double)YAMD_FONT_SIZE_MAX, &no);
-    cui_muted(ctx, YAMD_T("Body text size in points; applies to every theme."));
+    cui_box_end(ctx);
+    cui_muted(ctx,
+              YAMD_T("Typeface for document text. System default follows the platform UI font."));
     (void)cui_switch_ex(ctx, YAMD_T("Show status bar"), &shell->preferences_show_status_bar, NULL);
 }
 

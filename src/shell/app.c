@@ -6876,6 +6876,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                  "%s", app->settings.light_theme);
         snprintf(app->shell.preferences_dark_theme, sizeof app->shell.preferences_dark_theme,
                  "%s", app->settings.dark_theme);
+        memset(app->shell.preferences_theme_custom_ui, 0,
+               sizeof app->shell.preferences_theme_custom_ui);
         app->shell.preferences_default_eol = app->settings.default_eol;
         if (app->shell.preferences_default_eol < YAMD_DEFAULT_EOL_LF ||
             app->shell.preferences_default_eol > YAMD_DEFAULT_EOL_CR)
