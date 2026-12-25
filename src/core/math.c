@@ -287,8 +287,21 @@ static void split_matrix_rows(const char *s, size_t len, size_t ***row_starts,
     (void)row_cap;
     rs = (size_t **)math_alloc(sizeof *rs);
     re = (size_t **)math_alloc(sizeof *re);
-    if (rs) *rs = starts;
-    if (re) *re = ends;
+    if (!rs || !re) {
+        /* Free directly instead of orphaning buffers behind NULL box pointers. */
+        free(rs);
+        free(re);
+        free(starts);
+        free(ends);
+        free(counts);
+        *row_starts = NULL;
+        *row_ends = NULL;
+        *row_counts = NULL;
+        *rows_out = 0;
+        return;
+    }
+    *rs = starts;
+    *re = ends;
     *row_starts = rs;
     *row_ends = re;
     *row_counts = counts;
