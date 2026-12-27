@@ -305,9 +305,9 @@ macOS 上 Ctrl 对应 Cmd 键，具体键位见 3.8 节。
 
 ### 3.8.3 键位表达的限制
 
-当前 vendored CUI 1.5.0（`third_party/cui/include/cui/cui.h`）已提供方括号、反引号、反斜杠、等号、减号和 F11 等按键常量，`src/shell/shell.c` 已完成全部转换，上表 Ctrl+[、Ctrl+]、Ctrl+Shift+[、Ctrl+Shift+]、Ctrl+\、Ctrl+Shift+` 等组合键均可表达并默认绑定。
+当前 vendored CUI 1.6.0（`third_party/cui/include/cui/cui.h`）已提供方括号、反引号、反斜杠、等号、减号和 F11 等按键常量，`src/shell/shell.c` 已完成全部转换，上表 Ctrl+[、Ctrl+]、Ctrl+Shift+[、Ctrl+Shift+]、Ctrl+\、Ctrl+Shift+` 等组合键均可表达并默认绑定。
 
-按 `FR-CMD-001`（差异见 §3.8）在此登记原生按键处理项与剩余绑定差异：`F11` 已默认绑定到 `fullscreen`（全屏由 YaMD 平台层 `yamd_ui_set_fullscreen` 实现，Windows 使用原生无边框窗口与显示器区域切换；macOS 全屏系统快捷键差异另行登记）；`Ctrl+Shift+V` 默认绑定到独立的 `paste-plain` 命令（绕过剪贴板 HTML flavor 只插入纯文本），普通 `paste` 在所见即所得视图优先把剪贴板 HTML 转成 Markdown。`Ctrl+Shift+C` 仍作为 `copy` 的别名保留，`copy-markdown`（复制 Markdown 源码）、`copy-html`、`copy-unstyled`、`copy-plain` 作为独立命令提供菜单项并支持在 `keybindings.jsonc` 自定义快捷键；`revert`（回到最后保存的版本）、`always-on-top`（Windows 窗口置顶）、`code-indent`（代码块自动缩进）亦已默认入命令表。`Ctrl+W`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、`Enter`/`Shift+Enter`、`Tab`/`Shift+Tab` 与 `Ctrl+Home`/`Ctrl+End` 由标签栏、编辑视图与原生光标移动路径直接处理，不经命令键位表映射。
+按 `FR-CMD-001`（差异见 §3.8）在此登记原生按键处理项与剩余绑定差异：`F11` 已默认绑定到 `fullscreen`，由 CUI 1.6.0 的 `cui_app_fullscreen` / `cui_app_restore` 实现（三平台统一，退出全屏恢复原尺寸、位置与最大化状态）；`Ctrl+Shift+V` 默认绑定到独立的 `paste-plain` 命令（绕过剪贴板 HTML flavor 只插入纯文本），普通 `paste` 在所见即所得视图优先把剪贴板 HTML 转成 Markdown。`Ctrl+Shift+C` 仍作为 `copy` 的别名保留，`copy-markdown`（复制 Markdown 源码）、`copy-html`、`copy-unstyled`、`copy-plain` 作为独立命令提供菜单项并支持在 `keybindings.jsonc` 自定义快捷键；`revert`（回到最后保存的版本）、`always-on-top`（Windows 窗口置顶）、`code-indent`（代码块自动缩进）亦已默认入命令表。`Ctrl+W`、`Ctrl+Tab`/`Ctrl+Shift+Tab`、`Enter`/`Shift+Enter`、`Tab`/`Shift+Tab` 与 `Ctrl+Home`/`Ctrl+End` 由标签栏、编辑视图与原生光标移动路径直接处理，不经命令键位表映射。
 
 ### 3.8.4 自定义键位
 

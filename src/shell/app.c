@@ -5743,6 +5743,9 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         if (app_try_jump_scroll(app, app->jump_offset)) app->jump_pending = 0;
     }
     app_workspace_tick(app);
+    /* The title bar's restore button or the OS can leave fullscreen without
+     * the command; the shell checkbox follows the window's actual state. */
+    if (ui) app->shell.fullscreen = yamd_ui_fullscreen(ui) ? 1 : 0;
     app->ui = ui;
     if (!app->settings.emoji_autocomplete) app->shell.emoji_open = 0;
     app->shell.status_reading_wpm = app->settings.reading_wpm;

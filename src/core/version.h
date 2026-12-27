@@ -5,12 +5,12 @@
 
 #define YAMD_VERSION_MAJOR 0
 #define YAMD_VERSION_MINOR 3
-#define YAMD_VERSION_PATCH 12
-#define YAMD_VERSION_STRING "0.3.12"
+#define YAMD_VERSION_PATCH 13
+#define YAMD_VERSION_STRING "0.3.13"
 
 /* The CUI release YaMD is pinned to (docs/05 NFR-STAB-014). Keep in step with
  * third_party/cui/CMakeLists.txt. */
-#define YAMD_CUI_VERSION_STRING "1.5.0"
+#define YAMD_CUI_VERSION_STRING "1.6.0"
 
 /* The public source repository, shown as a link in Help > About YaMD. */
 #define YAMD_REPO_URL "https://github.com/lichuhui/YaMD"

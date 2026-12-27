@@ -28,8 +28,8 @@ struct cui_app {
     int sw_w, sw_h;
     bool software;
     bool running;
-    cui_close_request_fn close_fn;
-    void *close_user;
+bool intercept_close;      /* cui_app_set_intercept_close: a close request sets close_requested */
+    bool close_requested;
     bool in_frame;
     bool presented_once;
     bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
@@ -44,15 +44,31 @@ struct cui_app {
     void (*frame_cb)(cui_ctx *ui, void *user);
     void *frame_user;
     bool in_live_resize;
+    long wake_posted;          /* cui_app_wake told the backend since this frame began */
     void *plat;                /* backend state */
     bool title_bar;            /* the app draws the caption instead of the system */
     bool (*set_custom_title_bar)(cui_app *app, bool custom);   /* optional window-thread frame change */
+    void *(*sw_surface)(cui_app *app, int width, int height, int *stride);   /* optional zero-copy software surface */
     char *clipboard;           /* last clipboard string handed to CUI */
     const char *screenshot_path;  /* CUI_SCREENSHOT: save a PNG and quit */
     int screenshot_frames;
     int frames;
     cui_window_placement placement;   /* the copy desc.placement points to, when one was given */
 };
+
+/* A burst of results must not fill the window's event queue. Only the first
+ * caller posts. Clear the flag before the loop reads the results so that a
+ * later publication gets its own frame. The reset is an exchange, as on MSVC,
+ * and not a store: it reads what the last caller wrote, so the frame sees what
+ * every caller published before its call, even through relaxed atomics. */
+#ifdef _MSC_VER
+#include <intrin.h>
+static inline bool cui__app_wake_claim(cui_app *app) { return _InterlockedExchange(&app->wake_posted, 1) == 0; }
+static inline void cui__app_wake_reset(cui_app *app) { _InterlockedExchange(&app->wake_posted, 0); }
+#else
+static inline bool cui__app_wake_claim(cui_app *app) { return __atomic_exchange_n(&app->wake_posted, 1, __ATOMIC_SEQ_CST) == 0; }
+static inline void cui__app_wake_reset(cui_app *app) { (void)__atomic_exchange_n(&app->wake_posted, 0, __ATOMIC_SEQ_CST); }
+#endif
 
 /* Implemented by each backend. */
 bool cui__plat_init(cui_app *app);
@@ -67,11 +83,13 @@ void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride)
  * backend cannot, and the whole buffer is shown instead */
 bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
 void cui__plat_wait(cui_app *app, double timeout);   /* < 0 waits for the next event */
+void cui__plat_wake(cui_app *app);                   /* ends cui__plat_wait; called from any thread */
 void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
 void cui__plat_set_title(cui_app *app, const char *title);
 void cui__plat_set_size(cui_app *app, int w, int h);
 void cui__plat_show(cui_app *app);
 void *cui__plat_native(cui_app *app);
+void *cui__plat_native_display(cui_app *app);   /* Display * or wl_display *; NULL where the window needs none */
 const char *cui__plat_name(void);
 double cui__plat_now(void);
 int cui__plat_system_dark(void);                      /* -1 unknown, 0 light, 1 dark */
@@ -82,20 +100,25 @@ bool cui__plat_open_url(const char *url);
 void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role);
 void cui__app_render(cui_app *app);                   /* end frame (if open), render, present */
 void cui__app_live_frame(cui_app *app);               /* run one frame from inside a resize loop */
+void cui__app_request_close(cui_app *app);            /* the user asked to close the window */
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
 /* cui_platform_iface hooks of cui_title_bar, for backends that can drop the system's title bar */
 bool cui__app_window_frame(void *user, cui_window_frame *frame);
 void cui__app_window_button(void *user, cui_window_button button);
-bool cui__app_request_close(cui_app *app);
 
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);
 void cui__plat_restore(cui_app *app);
-cui_window_state cui__plat_window_state(cui_app *app);
+cui_window_state cui__plat_window_state(cui_app *app);   /* leaves fullscreen to cui__plat_is_fullscreen */
+/* Enters or leaves fullscreen. cui_app.c calls it only for a change, and enters only from a window
+ * that is not minimized. Leaving goes back to the size, place and maximized state before. */
+void cui__plat_set_fullscreen(cui_app *app, bool on);
+bool cui__plat_is_fullscreen(cui_app *app);              /* also while a fullscreen window is minimized */
 void cui__plat_set_position(cui_app *app, int x, int y);
-/* Fills in the normal size and place, and the state: maximized also for a minimized window that
- * comes back maximized. desc.placement, when set, has already set desc.width and desc.height;
- * cui__plat_init places the window and cui__plat_show opens it maximized. */
+/* Fills in the normal size and place, and the state: maximized also for a minimized or a
+ * fullscreen window that goes back to maximized. desc.placement, when set, has already set
+ * desc.width and desc.height; cui__plat_init places the window and cui__plat_show opens it
+ * maximized, and fullscreen for desc.fullscreen. */
 void cui__plat_placement(cui_app *app, cui_window_placement *out);
 
 #endif

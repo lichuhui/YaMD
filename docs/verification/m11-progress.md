@@ -369,8 +369,8 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | STAB-011 | 外部修改保护：保存前检测询问不覆盖外部修改 | `TC-FILE-006`、`TC-FILE-007` 通过 | 通过 |
 | STAB-012 | 无损往返：不改逐字节一致；改一处未编辑部分逐字节一致 | `TC-FILE-002` 等无损往返用例通过；单处编辑逐字节比对由 `TC-FILE-M0-001` 等往返测试覆盖 | 通过（测试覆盖口径） |
 | STAB-013 | 导出失败/中断不留残缺目标文件 | `TC-IO-001`、`TC-IO-003`、`TC-IO-007`（原子写/失败/取消清理）通过 | 通过 |
-| STAB-014 | CUI 固定到经全量测试的发行版 | `yamd.exe --version` = `CUI 1.5.0` 与 vendored `CUI_VERSION_STRING "1.5.0"` 一致；本轮基于当前固定版本跑全量通过 | 通过 |
-| STAB-015 | 每个第三方组件登记来源/版本/许可证/用途，清单 100% | `third_party/THIRD_PARTY.md` 覆盖全部 9 个顶层组件目录；`cui` 版本列写 `vendored copy` 未写数字版本（建议补 `1.5.0`），resvg 子依赖许可证见各自 vendor 目录 | 部分实测（9/9 目录已登记，细节小改进项见注） |
+| STAB-014 | CUI 固定到经全量测试的发行版 | 第 189 轮升级至 vendored CUI 1.6.0（提交 `29d34e4`）：`yamd.exe --version` = `CUI 1.6.0` 与 vendored `CUI_VERSION_STRING "1.6.0"` 一致，基于该固定版本全量测试通过 | 通过 |
+| STAB-015 | 每个第三方组件登记来源/版本/许可证/用途，清单 100% | `third_party/THIRD_PARTY.md` 覆盖全部 9 个顶层组件目录；第 189 轮已将 `cui` 版本列补为 `1.6.0（上游提交 29d34e4）` 并更新本地补丁说明，resvg 子依赖许可证见各自 vendor 目录 | 通过（9/9 目录已登记且版本齐全） |
 
 ### 兼容性、安全、维护性（NFR-COMPAT / SEC / MAINT）
 

@@ -9,7 +9,7 @@
 打开即写，标记自动隐藏，文件始终是普通 Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.12-blue)
+![Version](https://img.shields.io/badge/version-0.3.13-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -18,7 +18,7 @@
 </div>
 
 > [!WARNING]
-> **项目处于早期开发阶段（v0.3.12，状态截至 2026-12-24）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表源码编辑交互、对照快照、1 亿次模糊测试与人工对照签核均已通过，M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
+> **项目处于早期开发阶段（v0.3.13，状态截至 2026-12-24）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表源码编辑交互、对照快照、1 亿次模糊测试与人工对照签核均已通过，M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
 
 ## 下载与安装
 
@@ -26,10 +26,10 @@
 
 | 文件 | 说明 |
 |---|---|
-| `YaMD-0.3.12-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
-| `YaMD-0.3.12-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
+| `YaMD-0.3.13-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
+| `YaMD-0.3.13-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
 
-两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.12；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
+两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.13；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
 
 ## YaMD 是什么
 
@@ -180,7 +180,7 @@ src/
 tests/        单元、集成、规范、交互测试与夹具
   data/       CommonMark 0.31.2、UAX #29、性能基线
 tools/        基准、数据集、模糊测试、发布打包（NSIS）与变异测试
-third_party/  CUI 1.5.0 与图片解码器（固定版本）
+third_party/  CUI 1.6.0 与图片解码器（固定版本）
 docs/         产品、功能矩阵、交互、架构、NFR、TDD、风险与验证报告
 ```
 
@@ -209,7 +209,7 @@ docs/         产品、功能矩阵、交互、架构、NFR、TDD、风险与验
 
 ## 许可
 
-YaMD 自身的许可证尚未确定。仓库内 `third_party/cui/` 是 CUI 1.5.0（固定提交 `5f1f2f0`），MIT 许可；第三方组件的来源、版本与许可证见 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)。
+YaMD 自身的许可证尚未确定。仓库内 `third_party/cui/` 是 CUI 1.6.0（固定提交 `29d34e4`），MIT 许可；第三方组件的来源、版本与许可证见 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)。
 
 ## 参考
 

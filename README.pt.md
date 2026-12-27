@@ -7,7 +7,7 @@
 Abra e escreva; a marcação se esconde sozinha; os arquivos continuam sendo Markdown puro.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.12-blue)
+![Version](https://img.shields.io/badge/version-0.3.13-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@ Abra e escreva; a marcação se esconde sozinha; os arquivos continuam sendo Mar
 </div>
 
 > [!WARNING]
-> **Desenvolvimento inicial (v0.3.12, estado em 2026-12-24).** Há instalador para Windows x64; edição principal, área de trabalho, exportação/importação, preferências e atualização automática já podem ser usadas. A edição de código-fonte, os snapshots de referência, os testes de fuzzing de 100 milhões de casos e a aprovação visual de fórmulas/diagramas (M7) estão concluídos; a revisão manual com softwares de referência (M9) e a validação dos critérios de desempenho/estabilidade 1.0 ainda estão em andamento. Recursos e comportamento podem mudar.
+> **Desenvolvimento inicial (v0.3.13, estado em 2026-12-24).** Há instalador para Windows x64; edição principal, área de trabalho, exportação/importação, preferências e atualização automática já podem ser usadas. A edição de código-fonte, os snapshots de referência, os testes de fuzzing de 100 milhões de casos e a aprovação visual de fórmulas/diagramas (M7) estão concluídos; a revisão manual com softwares de referência (M9) e a validação dos critérios de desempenho/estabilidade 1.0 ainda estão em andamento. Recursos e comportamento podem mudar.
 
 ## Download e instalação
 
@@ -24,10 +24,10 @@ Baixe a versão mais recente em [GitHub Releases](https://github.com/lichuhui/Ya
 
 | Arquivo | Descrição |
 |---|---|
-| `YaMD-0.3.12-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala em `%LOCALAPPDATA%\Programs\YaMD` (sem privilégios de administrador), cria atalho no Menu Iniciar, atalho opcional na área de trabalho e desinstalador; não registra associação para `.md` |
-| `YaMD-0.3.12-win64-portable.zip` | Versão portátil: descompacte e execute `yamd.exe` diretamente |
+| `YaMD-0.3.13-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala em `%LOCALAPPDATA%\Programs\YaMD` (sem privilégios de administrador), cria atalho no Menu Iniciar, atalho opcional na área de trabalho e desinstalador; não registra associação para `.md` |
+| `YaMD-0.3.13-win64-portable.zip` | Versão portátil: descompacte e execute `yamd.exe` diretamente |
 
-Os dois pacotes incluem `vcruntime140.dll`. A v0.1.0 não tem atualizador; a atualização para 0.3.12 é manual; a partir da 0.2.0 é possível verificar e instalar atualizações dentro do aplicativo. macOS / Linux hoje só são compilados e testados na CI, sem pacotes disponíveis.
+Os dois pacotes incluem `vcruntime140.dll`. A v0.1.0 não tem atualizador; a atualização para 0.3.13 é manual; a partir da 0.2.0 é possível verificar e instalar atualizações dentro do aplicativo. macOS / Linux hoje só são compilados e testados na CI, sem pacotes disponíveis.
 
 ## O que é o YaMD
 
@@ -178,7 +178,7 @@ src/
 tests/        testes unitários, de integração, de especificação, de interação e fixtures
   data/       CommonMark 0.31.2, UAX #29, linhas de base de desempenho
 tools/        benchmarks, conjuntos de dados, fuzzing, empacotamento de release (NSIS) e suítes de mutação
-third_party/  CUI 1.5.0 e decodificadores de imagem (versões fixas)
+third_party/  CUI 1.6.0 e decodificadores de imagem (versões fixas)
 docs/         produto, matriz de recursos, interação, arquitetura, NFR, TDD, riscos e relatórios de verificação
 ```
 
@@ -207,7 +207,7 @@ O projeto é jovem e interfaces e documentação mudam rápido. Antes de enviar,
 
 ## Licença
 
-A licença do próprio YaMD ainda não foi definida. `third_party/cui/` no repositório é o CUI 1.5.0 (commit fixo `5f1f2f0`), licença MIT; origem, versões e licenças de componentes de terceiros estão em [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md).
+A licença do próprio YaMD ainda não foi definida. `third_party/cui/` no repositório é o CUI 1.6.0 (commit fixo `29d34e4`), licença MIT; origem, versões e licenças de componentes de terceiros estão em [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md).
 
 ## Referências
 

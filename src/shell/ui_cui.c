@@ -42,12 +42,6 @@ struct yamd_ui {
     cui_app *app;          /* borrowed when in a window */
     int fullscreen;
     int always_on_top;
-#if defined(_WIN32)
-    int fs_saved;
-    LONG_PTR fs_style;
-    LONG_PTR fs_exstyle;
-    RECT fs_rect;
-#endif
     int width, height;
     float scale;
 
@@ -369,45 +363,30 @@ static void ui_set_str_field(char **field, const char *value) {
     *field = copy;
 }
 
+/* The window adapter can hold the real app or the sentinel 1 used when the
+ * window owns the context; CUI's NULL means the running app. */
+static cui_app *ui_app(const yamd_ui *ui) {
+    return ui && ui->app && ui->app != (cui_app *)1 ? ui->app : NULL;
+}
+
 int yamd_ui_set_fullscreen(yamd_ui *ui, int on) {
     if (!ui) return 0;
     on = on ? 1 : 0;
     ui->fullscreen = on;
-#if defined(_WIN32)
     if (ui->app) {
-        HWND hwnd = (HWND)cui_app_native_window(ui->app);
-        if (hwnd) {
-            if (on && !ui->fs_saved) {
-                MONITORINFO mi;
-                memset(&mi, 0, sizeof mi);
-                mi.cbSize = sizeof mi;
-                ui->fs_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                ui->fs_exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                (void)GetWindowRect(hwnd, &ui->fs_rect);
-                (void)GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
-                ui->fs_saved = 1;
-                (void)SetWindowLongPtrW(hwnd, GWL_STYLE, (LONG_PTR)(WS_POPUP | WS_VISIBLE));
-                (void)SetWindowPos(hwnd, NULL, mi.rcMonitor.left, mi.rcMonitor.top,
-                                   (int)(mi.rcMonitor.right - mi.rcMonitor.left),
-                                   (int)(mi.rcMonitor.bottom - mi.rcMonitor.top),
-                                   SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_FRAMECHANGED);
-            } else if (!on && ui->fs_saved) {
-                (void)SetWindowLongPtrW(hwnd, GWL_STYLE, ui->fs_style);
-                (void)SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ui->fs_exstyle);
-                (void)SetWindowPos(hwnd, NULL, ui->fs_rect.left, ui->fs_rect.top,
-                                   (int)(ui->fs_rect.right - ui->fs_rect.left),
-                                   (int)(ui->fs_rect.bottom - ui->fs_rect.top),
-                                   SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_FRAMECHANGED);
-                ui->fs_saved = 0;
-            }
-        }
+        /* CUI 1.6 fills the window's display on every desktop backend; its
+         * title bar turns maximize into restore while fullscreen. */
+        if (on) cui_app_fullscreen(ui_app(ui));
+        else if (cui_app_window_state(ui_app(ui)) == CUI_WINDOW_FULLSCREEN)
+            cui_app_restore(ui_app(ui));
     }
-#endif
     return 1;
 }
 
 int yamd_ui_fullscreen(const yamd_ui *ui) {
-    return ui ? ui->fullscreen : 0;
+    if (!ui) return 0;
+    if (ui->app) return cui_app_window_state(ui_app(ui)) == CUI_WINDOW_FULLSCREEN ? 1 : 0;
+    return ui->fullscreen;
 }
 
 int yamd_ui_set_always_on_top(yamd_ui *ui, int on) {
@@ -416,7 +395,7 @@ int yamd_ui_set_always_on_top(yamd_ui *ui, int on) {
     ui->always_on_top = on;
 #if defined(_WIN32)
     if (ui->app) {
-        HWND hwnd = (HWND)cui_app_native_window(ui->app);
+        HWND hwnd = (HWND)cui_app_native_window(ui_app(ui));
         if (hwnd)
             (void)SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

@@ -15,7 +15,7 @@ GCC/Clang) applies only to YaMD's own sources.
 | Wuffs | 0.3.6 (release `wuffs-v0.3.c`, `WUFFS_VERSION 0.3.6+3407.20261020`) | <https://github.com/google/wuffs> | Apache-2.0 (`LICENSE`) | `third_party/wuffs/wuffs-v0.3.c` | `yamd_wuffs` |
 | resvg | 0.51.0 | <https://github.com/linebender/resvg> | Apache-2.0 OR MIT (`LICENSE-APACHE`, `LICENSE-MIT`, `AUTHORS`) | `third_party/resvg/` (crates `resvg`, `usvg`, `svgtypes`); Rust dependencies in `third_party/resvg-capi/vendor/` | Cargo staticlib → `yamd_resvg` → `yamd_svg` |
 | stb_image | 2.30 | <https://github.com/nothings/stb> | Public domain / MIT (header text) | `third_party/stb/stb_image.h` | `yamd_stb_image` (GIF/BMP/TGA only) |
-| CUI | vendored copy | in-tree library, no external fetch | see `third_party/cui/LICENSE`, `third_party/cui/THIRD_PARTY.md` | `third_party/cui/` | `cui::cui` |
+| CUI | 1.6.0（上游提交 `29d34e4`） | <https://github.com/yappologistic/CUI> | MIT (`LICENSE`); bundled components in `THIRD_PARTY.md` | `third_party/cui/` | `cui::cui` |
 
 Notes on modifications and build details:
 
@@ -58,21 +58,27 @@ Notes on modifications and build details:
   `height`, and un-premultiplies tiny-skia's RGBA output before returning it.
 - **stb_image** is kept only for GIF (first frame), BMP and TGA. Its JPEG branch
   is not compiled; JPEG goes through libjpeg-turbo's TurboJPEG API.
-- **CUI** is kept as a vendored copy with four YaMD local patches on top of
-  the pinned release: Win32 clipboard line-ending/retry handling, a public
+- **CUI** is vendored from the 1.6.0 release (commit `29d34e4`) with YaMD
+  local patches on top: a translator hook (`cui_set_translator` /
+  `cui_translate` with the return value of `cui__tr`) for built-in component
+  strings; Win32 clipboard line-ending/retry handling; a public
   `cui_set_text_input_rect()` that lets a self-drawn canvas tell the platform
   where the IME candidate window belongs (CUI's own text fields still call the
-  same platform hook themselves), public overlay support for the
+  same platform hook themselves); public overlay support for the
   narrow-window sidebar covering the canvas (docs/03 §3.2): `cui_overlay_begin/end()`
-  (an absolutely positioned container above the flow) and the `first_hit_opaque`
+  (an absolutely positioned container above the flow), the `first_hit_opaque`
   option on `cui_split` (its first pane catches clicks in its rectangle, so the
-  sidebar pane can overlay the canvas while clicks beside it reach the canvas),
-  and two file-picker options on `cui_file_picker` (`cui_file_picker_opts`):
-  `all_files_toggle` (an "All files" checkbox in the open dialog's footer that
-  drops the filter, FR-FILE-021) and `confirm_overwrite` (saving over an
-  existing file needs a second press, the button reading Replace, so Save As
-  never silently replaces a file). Both default to false, leaving other callers
-  unchanged.
+  sidebar pane can overlay the canvas while clicks beside it reach the canvas)
+  and `always_bar` on scroll options; button options `align_start`, `height`
+  and `cui_icon_button_id_ex`; and file-picker options on `cui_file_picker`
+  (`all_files_toggle`, `confirm_overwrite`, `on_confirm`, `confirm_user` and
+  typed-path handling in the open dialog: an "All files" checkbox in the
+  footer drops the filter, saving over an existing file needs a second press
+  reading Replace, and the open dialog accepts a path). The default for every
+  new option leaves other callers unchanged. Window close interception and
+  fullscreen now use CUI 1.6.0's own `cui_app_set_intercept_close` /
+  `cui_app_close_requested` and `cui_app_fullscreen` / `cui_app_restore` APIs
+  instead of local patches.
 - **nanosvg** (used in the previous round) was removed together with
   `src/service/image_wic.c`; Windows Imaging Component is no longer linked or
   used by YaMD.

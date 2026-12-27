@@ -97,6 +97,12 @@ typedef struct {
         bool updating;
         int inset[CUI__WIN32_MAX_CORNER];   /* how far each corner row is clipped at both ends */
     } shape;
+    struct {
+        bool on, leaving;          /* leaving: the placement below is already in its monitor's pixels */
+        LONG_PTR style;            /* the style, placement and saved placement of the window underneath */
+        WINDOWPLACEMENT placement;
+        cui_window_placement saved;
+    } full;
     HANDLE timer;          /* timed waits: high resolution where Windows has it (10 1803 and later) */
     int frame_dark;        /* the theme the system's frame was last set to: 1 dark, 0 light, -1 not yet */
 } cui__win32;
@@ -112,6 +118,8 @@ static uint8_t *cui__win32_scratch(cui__win32 *w, size_t size);
 static bool cui__win32_alpha_dib(cui_app *app, int width, int height);
 static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width, int height, int stride);
 static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material);
+static void *cui__win32_sw_surface(cui_app *app, int width, int height, int *stride);
+static bool cui__win32_sw_surface_holds(cui_app *app, int width, int height);
 
 double cui__plat_now(void) {
     static LARGE_INTEGER freq;
@@ -146,7 +154,9 @@ static void cui__win32_dpi_awareness(void) {
     HMODULE shcore = LoadLibraryW(L"shcore.dll");
     if (shcore) {
         PFN_SetProcessDpiAwareness f = (PFN_SetProcessDpiAwareness)(void *)GetProcAddress(shcore, "SetProcessDpiAwareness");
-        if (f && SUCCEEDED(f(2))) return;
+        bool ok = f && SUCCEEDED(f(2));
+        FreeLibrary(shcore);
+        if (ok) return;
     }
     SetProcessDPIAware();
 }
@@ -533,6 +543,11 @@ static int cui__win32_visible_border(HWND hwnd) {
     return 1;
 }
 
+/* The window's style, or while it is fullscreen the style it goes back to. */
+static LONG_PTR cui__win32_window_style(cui__win32 *w) {
+    return w->full.on ? w->full.style : GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+}
+
 /* The frame around the window's content at its DPI, in the normal state. */
 static RECT cui__win32_frame(cui_app *app, HWND hwnd) {
     if (cui__win32_layered(hwnd)) return (RECT){0};
@@ -572,11 +587,17 @@ static LONG_PTR cui__win32_caption_style(LONG_PTR style, bool custom, bool glass
 static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material) {
     cui__win32 *w = cui__w(app);
     HWND hwnd = w->hwnd;
-    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    LONG_PTR style = cui__win32_window_style(w);
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     LONG_PTR wanted_style = app->title_bar ? cui__win32_caption_style(style, true, material) : style;
     LONG_PTR wanted_ex = layered ? ex | WS_EX_LAYERED : ex & ~(LONG_PTR)WS_EX_LAYERED;
     if (wanted_style == style && wanted_ex == ex) return true;
+    if (w->full.on) {   /* the frame is the window's underneath: change it there */
+        cui__plat_set_fullscreen(app, false);
+        bool changed = cui__win32_set_backdrop_frame(app, layered, material);
+        cui__plat_set_fullscreen(app, true);
+        return changed;
+    }
 
     /* DWM recomposes from the old client image. Replay a completed software
      * picture if it still fits; GL already has a front image. Neither path
@@ -584,6 +605,8 @@ static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool mater
     int width = w->width, height = w->height;
     if (!app->discard_frame && app->sw_pixels && width == app->sw_w && height == app->sw_h)
         cui__plat_present(app, app->sw_pixels, width, height, width * 4);
+    else if (!app->discard_frame && !app->sw_pixels && app->presented_once && cui__win32_sw_surface_holds(app, width, height))
+        cui__plat_present(app, w->alpha_bits, width, height, width * 4);   /* the renderer drew into the DIB */
     RECT before = cui__win32_frame(app, hwnd), outer;
     if (!GetWindowRect(hwnd, &outer)) return false;
     WINDOWPLACEMENT saved = { .length = sizeof saved };
@@ -640,9 +663,14 @@ static bool cui__win32_set_custom_title_bar(cui_app *app, bool custom) {
     if (!custom && layered) return false;
     if (custom == app->title_bar) return true;
 
-    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    LONG_PTR style = cui__win32_window_style(w);
     bool glass = !w->composition && !layered && app->backdrop.active != CUI_BACKDROP_NONE;
     LONG_PTR wanted = cui__win32_caption_style(style, custom, glass);
+    if (w->full.on) {   /* no caption shows now: the window goes back to the new one */
+        w->full.style = wanted;
+        app->title_bar = custom;
+        return true;
+    }
     if (wanted != style && !cui__win32_set_style(hwnd, GWL_STYLE, wanted)) return false;
 
     /* Keep the same outer rectangle and window state; only the client/caption
@@ -729,7 +757,9 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
     }
     case WM_NCCALCSIZE: {
         RECT *r = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
-        if (layered) {
+        if (w->full.on) {
+            /* all content */
+        } else if (layered) {
             if (IsZoomed(hwnd)) {
                 /* Maximized outer bounds still include the resize frame that hangs
                  * off-screen. Use the work area, not that frame, for content. */
@@ -749,6 +779,7 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
         return true;
     }
     case WM_NCHITTEST: {
+        if (w->full.on) { *out = HTCLIENT; return true; }   /* the app's bar neither moves the window nor offers snap layouts */
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         if (w->composition && !IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
             RECT r;
@@ -824,6 +855,15 @@ static void cui__win32_transition(cui_app *app) {
     if (!w->swap_fast) { w->set_swap_interval(0); w->swap_fast = true; app->present_fast = true; }
 }
 
+/* Puts the window over the whole of the monitor it is on. */
+static void cui__win32_cover_monitor(HWND hwnd) {
+    MONITORINFO mi = { .cbSize = sizeof mi };
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT r = mi.rcMonitor;
+    SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+}
+
+/** Dispatch Win32 window messages and let the app handle WM_CLOSE. */
 static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     cui_app *app = (cui_app *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (!app) {
@@ -840,7 +880,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     if (cui__win32_frame_message(app, hwnd, msg, wp, lp, &frame_result)) return frame_result;
     switch (msg) {
     case WM_CLOSE:
-        if (cui__app_request_close(app)) app->running = false;
+cui__app_request_close(app);
         return 0;
     case WM_SIZE:
         if (w) {
@@ -854,6 +894,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_ENTERSIZEMOVE: if (w) w->in_size_move = true; return 0;
     case WM_SYSCOMMAND: {   /* the title bar's buttons and double-click, the taskbar */
         UINT cmd = (UINT)wp & 0xFFF0;
+        if (w && w->full.on && (cmd == SC_MAXIMIZE || cmd == SC_MOVE || cmd == SC_SIZE)) return 0;   /* from the Alt+Space menu */
         if (cmd == SC_MAXIMIZE || cmd == SC_MINIMIZE || cmd == SC_RESTORE) cui__win32_transition(app);
         break;   /* DefWindowProc runs the command */
     }
@@ -872,12 +913,18 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_DPICHANGED: {
         if (w) w->scale = (float)HIWORD(wp) / 96.0f;
         RECT *r = (RECT *)lp;
-        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (w && w->full.on) cui__win32_cover_monitor(hwnd);
+        else if (!w || !w->full.leaving)
+            SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         cui_request_redraw(ui);
         return 0;
     }
+    case WM_DISPLAYCHANGE:   /* another resolution, or a monitor less */
+        if (w && w->full.on && !IsIconic(hwnd)) cui__win32_cover_monitor(hwnd);
+        break;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mm = (MINMAXINFO *)lp;
+        if (w && w->full.on) return 0;   /* the monitor's size, also below the app's smallest */
         if (app->title_bar || cui__win32_layered(hwnd)) {
             float tsc = w && w->scale > 0 ? w->scale : cui__win32_window_scale(hwnd);
             RECT f = cui__win32_frame(app, hwnd);
@@ -964,7 +1011,6 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             cp = 0x10000 + (((uint32_t)w->high_surrogate - 0xD800) << 10) + ((uint32_t)c - 0xDC00);
             w->high_surrogate = 0;
         }
-        if (cp < 32 || cp == 127) return 0;
         char buf[8];
         int n = cui__utf8_encode(cp, buf);
         buf[n] = 0;
@@ -1126,13 +1172,24 @@ bool cui__plat_init(cui_app *app) {
     cui_set_platform(app->ui, &pi);
     app->backdrop.apply = cui__win32_set_backdrop;
     app->set_custom_title_bar = cui__win32_set_custom_title_bar;
+    app->sw_surface = cui__win32_sw_surface;
     return true;
 }
 
 void cui__plat_show(cui_app *app) {
     cui__win32 *w = cui__w(app);
     const cui_window_placement *pl = app->desc.placement;
-    ShowWindow(w->hwnd, pl && pl->state == CUI_WINDOW_MAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    bool maximized = pl && pl->state == CUI_WINDOW_MAXIMIZED;
+    if (app->desc.fullscreen) {
+        cui__plat_set_fullscreen(app, true);
+        if (maximized) {   /* still hidden, the window underneath was not */
+            w->full.saved.state = CUI_WINDOW_MAXIMIZED;
+            w->full.placement.showCmd = SW_SHOWMAXIMIZED;
+        }
+        ShowWindow(w->hwnd, SW_SHOW);
+    } else {
+        ShowWindow(w->hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    }
     UpdateWindow(w->hwnd);
 }
 
@@ -1387,7 +1444,7 @@ static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width
     cui__win32 *w = cui__w(app);
     int ox, oy, ww, wh;
     if (IsIconic(w->hwnd) || !cui__win32_layered_geometry(w, &ox, &oy, &ww, &wh)) return false;
-    bool maximized = IsZoomed(w->hwnd) != FALSE;
+    bool maximized = IsZoomed(w->hwnd) || w->full.on;   /* square corners, no outline */
     cui__win32_layered_shape(w, ww, wh, maximized);
     if (!cui__win32_alpha_dib(app, ww, wh)) return false;
     uint32_t *bits = w->alpha_bits;
@@ -1424,7 +1481,7 @@ void cui__plat_present(cui_app *app, const void *bgra, int width, int height, in
         if (width != w->width || height != w->height || IsIconic(w->hwnd)) return;
         UINT dpi = cui__win32_dpi(w->hwnd);
         int radius = MulDiv(CUI__WIN32_CORNER_DIP, dpi ? (int)dpi : 96, 96) - cui__win32_visible_border(w->hwnd);
-        if (IsZoomed(w->hwnd)) radius = 0;
+        if (IsZoomed(w->hwnd) || w->full.on) radius = 0;
         if (!cui__win32_comp_present(w->composition, bgra, width, height, stride,
                                      CUI_MAX(0, CUI_MIN(radius, CUI__WIN32_MAX_CORNER)), app->title_bar)) {
             app->force_present = true;
@@ -1448,6 +1505,19 @@ void cui__plat_present(cui_app *app, const void *bgra, int width, int height, in
     }
     if (app->backdrop.active != CUI_BACKDROP_NONE) {   /* a DWM material shows through the frame's alpha */
         cui__win32_present_alpha(app, bgra, width, height, stride);
+        return;
+    }
+    if (cui__win32_alpha_dib(app, width, height)) {
+        if (bgra != w->alpha_bits) {
+            if (stride == width * 4) memcpy(w->alpha_bits, bgra, (size_t)stride * (size_t)height);
+            else {
+                const uint8_t *src = bgra;
+                uint8_t *dst = w->alpha_bits;
+                for (int y = 0; y < height; y++) memcpy(dst + (size_t)y * (size_t)width * 4, src + (size_t)y * (size_t)stride, (size_t)width * 4);
+            }
+        }
+        BitBlt(w->hdc, 0, 0, width, height, w->alpha_dc, 0, 0, SRCCOPY);
+        GdiFlush();   /* GDI may batch the copy; the next frame draws straight into alpha_bits */
         return;
     }
     BITMAPINFO *bmi = &w->bmi;
@@ -1489,6 +1559,11 @@ void cui__plat_set_size(cui_app *app, int width, int height) {
 }
 
 void *cui__plat_native(cui_app *app) { return cui__w(app)->hwnd; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
+
+void cui__plat_wake(cui_app *app) {
+    PostMessageW(cui__w(app)->hwnd, WM_NULL, 0, 0);
+}
 
 void cui__plat_wait(cui_app *app, double timeout) {
     cui__win32_sync_frame_theme(app);
@@ -1518,9 +1593,45 @@ void cui__plat_wait(cui_app *app, double timeout) {
     }
 }
 
-bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
-    (void)app; (void)bgra; (void)w; (void)h; (void)stride; (void)x; (void)y; (void)pw; (void)ph;
-    return false;   /* the whole buffer is shown each time */
+static void *cui__win32_sw_surface(cui_app *app, int width, int height, int *stride) {
+    cui__win32 *w = app ? cui__w(app) : NULL;
+    if (!w || w->composition || app->backdrop.active != CUI_BACKDROP_NONE || width <= 0 || height <= 0)
+        return NULL;
+    if (!cui__win32_alpha_dib(app, width, height)) return NULL;
+    if (stride) *stride = width * 4;
+    return w->alpha_bits;
+}
+
+/* True when the software renderer draws into the DIB section, which then holds the last
+ * complete frame: the window is opaque, software rendered, and the DIB has its size. */
+static bool cui__win32_sw_surface_holds(cui_app *app, int width, int height) {
+    cui__win32 *w = cui__w(app);
+    return w && app->software && !app->gl && !app->gpu && !w->composition && app->backdrop.active == CUI_BACKDROP_NONE &&
+           w->alpha_dc && w->alpha_bits && w->alpha_width == width && w->alpha_height == height;
+}
+
+bool cui__plat_present_part(cui_app *app, const void *bgra, int width, int height, int stride, int x, int y, int pw, int ph) {
+    cui__win32 *w = cui__w(app);
+    if (!w || w->composition || cui__win32_is_layered_backdrop(app->backdrop.active)) return false;
+    if (x < 0) { pw += x; x = 0; }
+    if (y < 0) { ph += y; y = 0; }
+    if (x + pw > width) pw = width - x;
+    if (y + ph > height) ph = height - y;
+    if (pw <= 0 || ph <= 0) return true;
+    if (!w->alpha_dc || !w->alpha_bits || w->alpha_width != width || w->alpha_height != height) return false;
+    if (bgra != w->alpha_bits) {
+        const uint8_t *src = bgra;
+        uint8_t *dst = w->alpha_bits;
+        size_t row_bytes = (size_t)pw * 4;
+        size_t dst_stride = (size_t)width * 4;
+        for (int r = 0; r < ph; r++) {
+            size_t sy = (size_t)(y + r);
+            memcpy(dst + sy * dst_stride + (size_t)x * 4, src + sy * (size_t)stride + (size_t)x * 4, row_bytes);
+        }
+    }
+    BitBlt(w->hdc, x, y, pw, ph, w->alpha_dc, x, y, SRCCOPY);
+    GdiFlush();   /* as in cui__plat_present: the next frame writes alpha_bits */
+    return true;
 }
 
 double cui__plat_refresh_hz(cui_app *app) {
@@ -1607,8 +1718,47 @@ void cui__plat_set_position(cui_app *app, int x, int y) {
     SetWindowPlacement(hwnd, &wp);
 }
 
+/* What fullscreen takes from the window's style. WS_MAXIMIZE goes too: a maximized window would be
+ * fitted to the work area again. The system menu and the minimize box stay, for the taskbar. */
+#define CUI__WIN32_FRAME_STYLE ((LONG_PTR)(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX))
+
+/* Fullscreen is a window without a frame that covers its monitor; Windows then keeps the taskbar
+ * behind it. The display's mode stays. */
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__win32 *w = cui__w(app);
+    HWND hwnd = w->hwnd;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (on) {
+        WINDOWPLACEMENT placement = { .length = sizeof placement };
+        if (!GetWindowPlacement(hwnd, &placement)) return;
+        cui__plat_placement(app, &w->full.saved);
+        placement.flags = 0;
+        placement.showCmd = IsZoomed(hwnd) ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        w->full.placement = placement;
+        w->full.style = style;
+        w->full.on = true;   /* the messages below ask for it */
+        cui__win32_transition(app);
+        (void)cui__win32_set_style(hwnd, GWL_STYLE, style & ~(CUI__WIN32_FRAME_STYLE | (LONG_PTR)WS_MAXIMIZE));
+        cui__win32_cover_monitor(hwnd);
+    } else {
+        w->full.on = false;
+        w->full.leaving = true;
+        cui__win32_transition(app);
+        (void)cui__win32_set_style(hwnd, GWL_STYLE, (style & ~CUI__WIN32_FRAME_STYLE) | (w->full.style & CUI__WIN32_FRAME_STYLE));
+        if (!IsWindowVisible(hwnd)) w->full.placement.showCmd = SW_HIDE;
+        SetWindowPlacement(hwnd, &w->full.placement);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        w->full.leaving = false;
+    }
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) { return cui__w(app)->full.on; }
+
 void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     cui__win32 *w = cui__w(app);
+    if (w->full.on) { *out = w->full.saved; return; }
     /* the normal rectangle, which also outlasts a snap to half the screen, as Windows' own
      * windows remember it */
     WINDOWPLACEMENT wp;
