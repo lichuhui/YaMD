@@ -3947,3 +3947,44 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 版本升级、CI 与 `v0.3.10` 发布：版本号统一升至 `0.3.10`（`version.h` PATCH 10、CMake、NSIS、10 份 README），MSVC Release `/W4 /WX` 零告警构建 `YaMD 0.3.10 (CUI 1.5.0)`，本地全量 `YAMD_TEST_TIMING=0` **404 例 / 35,156 检查 / 0 失败**。提交 **`a68ddc2`** 推送 `main`；GitHub Actions run **`51743735644`** **7/7 任务一次性全部 `success`（无重跑）**，含 macOS（排队后一次通过）、Windows MSVC、Linux GCC/Clang、sanitizer 与双平台性能门禁。
   - 附注标签 `v0.3.10` 指向 `a68ddc2` 已推送；正式 Release **ID `497048802`**（`YaMD 0.3.10`，非 draft/prerelease）URL `https://github.com/lichuhui/YaMD/releases/tag/v0.3.10`。资产 `YaMD-0.3.10-win64-setup.exe`（2,136,975 B，SHA-256 `277f4e482a90f57a9d7ea3b60fdbd8bd8de4dfe536f7d51dd4298c86d35d6bf6`）与 `YaMD-0.3.10-win64-portable.zip`（2,624,521 B，SHA-256 `353499f749bc9283e578e49f02619150c309b12b5434512ef40a6e7816b1bd0d`）`digest_match=True`。`/releases/latest` 实测 `v0.3.10`，公开 `expanded_assets/v0.3.10` 含两个 `sha256:`，安装包公开直链 HTTP 200。用户可在应用内「帮助 → 检查更新」从 0.3.7~0.3.9 自动升级到 `0.3.10`（本机运行实例未强制覆盖）。本条记录作为后续 `docs(tasks)` 提交推送（标签 `v0.3.10` 保留在全绿提交 `a68ddc2`）。
 
+
+## 第一百八十五轮：SEC-005/006、静态分析高危清零与 FR↔TC 显式追溯表（2026-12-25）
+
+### 本轮范围（用户确认单选只做这几项）
+- 做：FR↔TC 真实显式追溯表与 S4 / AC-M11-2 复评；`NFR-SEC-005` / `NFR-SEC-006` 先红后绿补测；`NFR-COMPAT-007` 按真实排版能力补测；`NFR-MAINT-007` `src/` 静态分析高严重度清零及 `MAINT-008` 真实缺陷先红后绿。
+- 不做：24h/72h ASan 浸泡、内存与可执行体积红线优化、测试覆盖率指标提升、真实输入法人工测试。不升版本号（保持 `0.3.10`）、不发新 Release。
+
+### 实测数据与构建验证
+- **MSVC Release 全目标构建**：`cmake --build build-release --config Release --parallel 12`（含 `/W4 /WX`）0 告警 0 错误（`out/m11/r185-all-build.log`）。
+- **MSVC Release 计时断言开启全量**：`yamd_tests.exe`（`YAMD_TEST_TIMING` 未设）**411 例 / 35,251 检查 / 0 失败**（exit 0，墙钟约 104s；日志 `out/m11/r185-release-timed.log`）。二进制 `--list` 与静态解析均为 **412 个唯一 TC ID**；正常全量少跑的 1 例是 `TC-INFRA-001-SELFTEST`（`test_framework.c` 故意保留的失败自测探针，按设计仅被精确按名触发）。
+- **本地 ASan+UBSan 全量**：`build-san2`（clang-cl ASan+UBSan，`YAMD_TEST_TIMING=0`）**411 例 / 35,223 检查 / 0 失败**（`out/m11/r185-asan-full.log`）。注：Windows 默认 1MB 栈保留在 ASan 插桩下不足以容纳 `TC-CODE-017` 的大栈局部 `yamd_doc_view`，用 `link /EDITBIN /STACK:16777216` 提高测试 exe 栈保留后单例与全量均全绿（属本地栈上限，非产品堆栈破坏；CI Linux sanitizer 默认 8MB 栈无此现象）。
+- **静态分析（`NFR-MAINT-007`）**：脚本 `tools/verify/m11_static_analyze.py`（clang-cl `--analyze`，core/unix/security checker，读 `build-analyze/compile_commands.json`）扫描 `src/`（不含 third_party）**96 个翻译单元，tool_errors=0，高严重度 81 → 0**（最终报告 `out/m11/static-analyze-final.json`）。高/低危口径公开写于脚本：空指针解引用/算术、数组越界 `security.ArrayBound`、未初始化、无界 `strcpy/strcat`、UB 二元运算等归 high；有真实容量参数的 C99 `memcpy/memset/memmove/snprintf` 等 `DeprecatedOrUnsafeBufferHandling`（1820 条）及 11 条 `DeadStores` 归 low（共 1831 低危），另保留 medium 4 条（3 条 `unix.Malloc` 潜在泄漏 + 1 条 `FloatLoopCounter`）不隐藏也不计入高危。修复过程中产生的 1 处固定数组字段多余指针判空（`spell.c`）被 Linux clang `-Wpointer-bool-conversion` 抓到并已清理。
+- **先红后绿证据（`NFR-MAINT-008`）**：
+  - SEC：`out/m11/sec-tdd-red.log`（4 处断言失败）→ `out/m11/sec-tdd-green.log`（2 例 31 检查全过）；相关用例 `TC-SEC-005`、`TC-SEC-006`。
+  - 静态分析 4 处缺陷：ASan/UBSan 下临时还原修复跑红 `out/m11/sa-tdd-red.log`（`global-buffer-overflow`、`stack-buffer-overflow`、UBSan 两处），恢复修复转绿 `out/m11/sa-tdd-green.log`；对应用例 `TC-IO-MW-NULL`、`TC-IO-DOCX-STYLE5`、`TC-MATH-OOM-SWEEP`、`TC-TBL-RESIZE-INTMAX`。
+  - 第 5 处静态分析/OOM 相关泄漏：`TC-MATH-OOM-SWEEP` 在 CI `sanitizer` 的 LSan 下报 `split_matrix_rows` 包装数组分配失败泄漏 80B / 6 块（run `51771210967` 红），修复后 run `51772198898` `sanitizer` 绿。
+
+### 修掉的真实产品 bug（共 7 项）
+1. 外链 `yamd_ui_open_url` 返回值判断反写（成功提示失败），且链接日志写入完整 URL（`src/shell/app.c`）。
+2. 原子保存临时文件替换后未恢复原文件 DACL / `st_mode`，冲突备份与恢复快照在共享目录下可被 Everyone 读取（新增 `yamd_path_copy_permissions`、`yamd_path_restrict_user_only`；普通保存恢复原权限，备份与快照仅本人可读，`recovery.c` 写前即 `chmod 0600` 消除写入窗口）。
+3. `import_mediawiki.c`：`text == NULL` 且 `len > 0` 时对 1 字节字面量 `""` 按 `len` 越界读。
+4. `import_docx.c`：粗/斜/删/高亮/下标 5 重叠加需 9 字节含 NUL，原 `char open[8]/close[8]` 加 `strcat` 栈溢出 1 字节；扩为 16 字节并改有界 `dx_str_append`。
+5. `math.c` `parse_matrix`：非 `"matrix"` 环境名 `math_strndup` OOM 置 `matrix = NULL` 后仍写 `matrix->rows/cols`（把赋值移到判空之后，并新增测试钩子 `yamd_math_test_fail_alloc_after` 做逐分配点注入）。
+6. `table.c` `yamd_edit_table_resize_col`：`col = INT_MAX` 使 `col + 1` 有符号溢出绕过检查并越界读 `dashes[col]`（改为 `col >= TBL_MAX_COLS - 1` 等无加法溢出判断）。
+7. `math.c` `split_matrix_rows`：包装数组 `rs`/`re` 分配失败导致内部 `starts`/`ends` 缓冲泄漏（改为盒子分配失败直接释放全部缓冲并清空输出）。
+
+### FR↔TC 追溯、S4 与 AC-M11-2/3 复评（诚实结论）
+- **脚本修正**：`tools/verify/m11_traceability.py` 修正 TC 正则支持小写后缀（此前漏 15 个用例）、花括号匹配跳过字符串/字符字面量与注释（此前含 `'{'` 的测试函数体提取失败）、`parse_run_log` 适配真实输出格式；并更正旧文档 `●`+`◐` 共 145 项的算术笔误，S1 实为 **146 项**（`●` 114 + `◐` 32；P0 门槛 ●95+◐16 = **111 项**）。
+- **真实引用与交付文档**：4 组审计核对候选函数断言，主会话做 TC 存在性校验、断言数检查与抽样正文核对后，为 **162 个测试函数体**写入显式 `/* FR-... */` 注释（共 **167 个注册用例**含显式 FR），绝不以关键词猜测充当覆盖。仓库内追溯表文档：`docs/verification/fr-tc-traceability.md`（由脚本 `--md` 生成，含全量通过状态、部分覆盖子项差异与无覆盖原因）。重生成命令：
+  `python tools/verify/m11_traceability.py --run-log out/m11/r185-release-timed.log --out out/m11/traceability-r185.json --md docs/verification/fr-tc-traceability.md`
+- **AC-M11-2：仍未达成**。以 411 例全量通过日志核对，显式关联且关联 TC 全过的：P0 **99/111**，S1（●/◐）**119/146**。未覆盖 **12 项 P0**（`FR-WYS-016`、`FR-WYS-018`、`FR-WYS-022`、`FR-MD-004`、`FR-TBL-008`、`FR-MATH-002`、`FR-MATH-003`、`FR-DIA-001`、`FR-FIND-004`、`FR-CLIP-001`、`FR-CLIP-003`、`FR-SYS-002`）和 **27 项 S1** 均有明确未实现/未测原因（如全局搜索正则、软换行保留开关、Emoji 补全弹窗、整行复制、HTML 剪贴板复制/粘贴、字数统计、公式默认关与 `\(...\)` 等）。关联 TC 只证明已测子行为通过，部分子项差异也已写入追溯表。
+- **S4**：按“颜色主题导入 + 默认快捷键默认可用”口径达标（Typora 官方 6 CSS 颜色子集导入 6/6 成功且对比度 ≥4.5；默认快捷键经 `TC-CMD-005-TYPORA` 68 组键位表与 `TC-CMD-001-TYPORA` 验证）；CSS 几何排版、`@import` 子文件、`F11` 差异已按 `FR-CMD-001` 正式登记于 `03` §3.8.3（并更正了 `m11-progress.md` §11 残留的旧 `TC-CMD-005` 未达标表述）。
+- **AC-M11-3：仍未达成**（S3 仍缺 ≥50 篇许可真实用户语料及 Typora 对照评审）。
+
+### COMPAT-007 真实边界与早期遗留勾选核对
+- **`NFR-COMPAT-007`（部分实测，视觉 RTL 未达标）**：新增 `TC-COMPAT-007`（`tests/suite_layout.c`）实测纯阿语与阿/英/数字混排的 UTF-8 字节/码点完整不丢不乱码、run 保持逻辑序且 x 单调非降。代码确认排版内核**未实现 UAX#9 双向视觉重排和阿拉伯文 GSUB 上下文 shaping**，因此“从右到左文字显示不乱序”要求仍未满足，在 `m11-progress.md` 如实记为部分实测，未伪造通过。
+- **早期遗留 `- [ ]` 勾选核对结论**：核对了 `tasks/todo.md` L438–L708 等早期遗留项及 L1132（`yamd_model_hit`/`yamd_model_pos`）——这些均为各轮当时的“未做”历史记录而非独立待办，其中部分列举的测试 ID 现已重编号（如 `TC-LAY-012` 不在当前 412 个注册 ID 中），而 `yamd_model_hit`/`yamd_model_pos` 在 `src/` 中至今仍不存在。为不篡改历史轮次记录也不虚假勾项，**不将这些历史 `- [ ]` 批量改勾**；`AC-M4-3`（真实输入法人工测试）与 `AC-M4-5`（24h ASan 浸泡）继续保持未勾/未达标。
+
+### CI 结果与剩余未达标项
+- 代码提交链：`f7e3b36`（run `51770236954` linux-clang 告警失败）→ `38b90ea`（run `51771210967` 6/7 通过、LSan 报泄漏、`macos-clang` 通过）→ **`89a060d` CI run `51772198898` 最终 7/7 全部 success**：<https://github.com/lichuhui/YaMD/actions/runs/51772198898>（windows-msvc、linux-gcc、linux-clang、macos-clang、sanitizer、performance gate linux/windows 全绿；`macos-clang` 首轮因 GitHub 15 分钟未分配 runner 被自动取消，`rerun-failed-jobs` 仅重跑该项拿到 runner 后 `success`，未改代码或测试阈值）。本轮收尾 `docs(tasks)` 提交仅更新文档与记录，其触发的新 CI run 亦需确认全绿。
+- **仍诚实保留未达标/未勾**：`AC-M11-1`（内存/体积/性能代理/覆盖率/全量时长等）、`AC-M11-2`（P0 显式 99/111、S1 119/146）、`AC-M11-3`（S3 缺语料）、`AC-M4-3`（真实输入法人工测试）、`AC-M4-5`（24h ASan 浸泡）、`NFR-COMPAT-007` 视觉 UAX#9 RTL 重排与阿语 shaping、静态分析 medium 4 条与低危卫生项（超出本轮“高危清零”范围但已如实公开记录）。
