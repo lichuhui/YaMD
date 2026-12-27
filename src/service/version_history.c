@@ -164,8 +164,11 @@ int yamd_version_history_record(const char *store_root, const char *doc_path,
     char dir[YAMD_VERSION_HISTORY_PATH_MAX];
     char path[YAMD_VERSION_HISTORY_PATH_MAX];
     char name[VH_NAME_MAX];
+    char prefix[32];
+    char names[VH_NAMES_CAP][VH_NAME_MAX];
+    unsigned long next_seq = 0;
     unsigned long long ts_ms;
-    unsigned seq;
+    int existing, k;
     FILE *f = NULL;
     int wrote;
 
@@ -179,12 +182,24 @@ int yamd_version_history_record(const char *store_root, const char *doc_path,
     if (!vh_mkdirs(dir)) return 0;
 
     ts_ms = (unsigned long long)(yamd_clock_system() * 1000.0);
-    for (seq = 0; seq < 1000; seq++) {
-        snprintf(name, sizeof name, "%020llu_%03u.md", ts_ms, seq);
+    /* Sequence numbers within one millisecond must never be reused after
+     * oldest-first pruning removes earlier slots; otherwise a new snapshot
+     * could land on seq 0 and be pruned immediately as "oldest". */
+    snprintf(prefix, sizeof prefix, "%020llu_", ts_ms);
+    existing = vh_list_dir(dir, names);
+    if (existing > VH_NAMES_CAP) existing = VH_NAMES_CAP;
+    for (k = 0; k < existing; k++) {
+        if (strncmp(names[k], prefix, 21) == 0) {
+            unsigned long v = strtoul(names[k] + 21, NULL, 10);
+            if (v >= next_seq) next_seq = v + 1;
+        }
+    }
+    for (k = 0; k < 100000; k++, next_seq++) {
+        snprintf(name, sizeof name, "%020llu_%06lu.md", ts_ms, next_seq);
         if (!vh_join3(path, sizeof path, dir, "/", name)) return 0;
         if (!vh_file_exists(path)) break;
     }
-    if (seq == 1000) return 0;
+    if (k == 100000) return 0;
 
     f = fopen(path, "wb");
     if (!f) return 0;
