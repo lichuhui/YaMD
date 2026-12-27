@@ -502,3 +502,14 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 - **Linux gcc / ASan 仅剩 `TC-M11A-016` 失败并已定位真因**（`VH-DIAG` 日志显示 `v5` 落进 `_000.md`、`paths[0]` 为 `..._003.md` 内容 `v4`）：`version_history_record` 在同一毫秒 `ts_ms` 下每次从 `seq=0` 找第一个不存在文件名；第 4 份写入触发最旧淘汰删掉 `_000` 后，第 5 份（最新 `v5`）复用了空出来的 `_000` 序号，随即被 `vh_prune` 当作最小（最旧）文件名删掉，留下 v4/v3/v2。属于真实业务 bug（负载不同导致毫秒边界分布不同，解释了跨平台偶发/时有时无）。修复为统计目录中该时间戳前缀已有最大序号，新序号从 `max_seq + 1` 单调递增分配、不复用被淘汰的槽位。
 - 同时把测试文件两处 `snprintf("%s", cfg)` 改为 `%.1000s` 有界精度（MinGW GCC 本机 `-O2 -Wall -Wextra -Werror` 全部相关文件 0 告警）。
 - 修复后本机最终重测：MSVC Release `/W4 /WX` 全量 **498 例 / 42,393 检查 / 0 失败（86.280s）**，L1+L2 **201 例 / 16,335 检查 / 0 失败（2.181s）**，本地 ASan+UBSan 全量 **498 例 / 42,365 检查 / 0 失败、消毒器报告 0**，追溯 P0 **111/111**、S1 **146/146**。
+
+### 第 186 轮最终 GitHub Actions CI 验收（commit `9ebeb68`，[run 52082865371](https://github.com/lichuhui/YaMD/actions/runs/52082865371)）
+
+- **结果：7/7 全部通过（`run_conclusion=success`）**，对应远端 `origin/main` HEAD `9ebeb68a4f9040b76829da567c360e3795c4e8a8`：
+  - [`build (windows-msvc)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484283)：MSVC 构建与全量测试通过，`Verify Windows NSIS silent install and uninstall` 真实执行通过（NSIS 编译、HKCU 免管理员 `/S` 安装、`yamd.exe --version` 输出 `YaMD 0.3.10`、`/S _?=` 卸载清理断言）。
+  - [`build (linux-clang)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484302)：Clang 全量测试通过；`dpkg -i` 日志显示 `Unpacking yamd (0.3.10)` / `Setting up yamd (0.3.10)`，随后 `/usr/bin/yamd --version` 输出 `YaMD 0.3.10`，`Removing yamd (0.3.10)` 卸载且 `/usr/bin/yamd` 消失断言通过；tar.gz 解包运行亦通过。
+  - [`build (linux-gcc)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484252)：GCC `-Wall -Wextra -Werror` 构建与全量测试通过。
+  - [`build (macos-clang)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043483980)：实测 `uname -m: arm64`，`lipo` 确认 `yamd` 与 `yamd_tests` 均为纯 `arm64` 切片，`--version` 输出 `YaMD 0.3.10` 且全量测试在真 Apple Silicon 上通过。
+  - [`sanitizer`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484329)：Linux ASan+LSan+UBSan 全量测试通过，无消毒器报告。
+  - [`performance gate (linux)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484387) 与 [`performance gate (windows)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484368)：性能门禁均通过。
+- 追溯表 `docs/verification/fr-tc-traceability.md` 基于与代码最终状态一致的本机全量 498 例 / 0 失败日志生成，P0 111/111、S1 146/146（`AC-M11-2` 达成）。本文件末尾的 CI 结果补记为纯文档记录，未单独推送以免触发无代码变更的重复 CI（远端 `origin/main` 保持 `9ebeb68`）。
