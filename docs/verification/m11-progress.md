@@ -545,3 +545,18 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - `YaMD-0.3.11-win64-portable.zip`：2,201,939 B，SHA256 `baf6fde41b63d2d6749d86153411ff618047105fb5dd70412a8ca72326e08210`（[下载](https://github.com/lichuhui/YaMD/releases/download/v0.3.11/YaMD-0.3.11-win64-portable.zip)）。
   - 免认证公网端到端复核：`curl -fL` 从公开 Release 下载 URL 下载便携 zip（2,201,939 B，SHA256 与上述值逐字节一致），解压后以隔离 APPDATA 运行 `yamd.exe --version`，退出码 0，输出 `YaMD 0.3.11 (CUI 1.5.0)`。
   - 本节 CI/Release 结果补记作为纯文档提交追加推送至 `main`（不改变 `v0.3.11` tag 指向的已全绿代码提交）。
+
+---
+
+## 18. 第 188 轮：大纲层级标线与折叠/展开图标并发布 v0.3.12
+
+- **缺陷根因**：大纲折叠列原为固定 22px 的文字按钮（`▸/▾`），但 CUI 按钮自带左右各 11px 内边距，内容宽度被压为 0，导致字符三角不渲染；列表仅按标题 level 缩进，没有竖向层级标线。
+- **实现**：`src/shell/shell.c` 改为 CUI Lucide 折叠/展开图标按钮（`CUI_ICON_CHEVRON_RIGHT` / `CUI_ICON_CHEVRON_DOWN`，22×22，保留原 `###fold<i>` ID 与折叠状态语义，悬停提示折叠/展开）；按真实祖先栈计算树深度（兼容 H1→H3 跳级），每个祖先栏位绘制 1pt 竖向标线，与父级图标中心精确对齐、相邻可见行首尾相接，折叠子树后对应标线同步隐藏；叶子标题保留同宽占位使同级文字左对齐；Flat 平铺模式无标线、无折叠列、无缩进。
+- **测试与真机**：`tests/suite_file.c` 扩展 `TC-FILE-030`（按钮矩形、1pt 标线宽度/中心对齐/行间连续、平铺无缩进标线、跳级标题局部折叠与标线连续断言）。MSVC Release `/W4 /WX` 全量 **498 例 / 42,416 检查 / 0 失败**（首轮与 GUI 并行时 `TC-LAY-014` 首屏计时抖动一次，单独与无并行全量复跑均通过）。已在 Windows 真机用 `gcu` 驱动 `build-release/bin/yamd.exe` 逐项点击验证顶层折叠/展开、二级嵌套折叠/展开、Flat 切换与标题跳转高亮。`docs/03-interaction-layout.md` 同步说明。
+- **代码提交与 CI 证据**：`main` 推送并打 tag 于提交 [`4707b50`](https://github.com/lichuhui/YaMD/commit/4707b500b14c45204620097d3befcde08ca4b370)（`4707b500b14c45204620097d3befcde08ca4b370`）。远端 CI [run 52104879844](https://github.com/lichuhui/YaMD/actions/runs/52104879844) 一次性通过，最终 **`run_conclusion=success`，7/7 全部通过**：`windows-msvc`（含 NSIS `/DYAMD_VERSION=0.3.12` 编译与 `/S` 实装/卸载断言）、`linux-clang`（含 `dpkg -i` 实装/卸载）、`linux-gcc`、`macos-clang`（arm64 原生构建与全量测试）、`sanitizer`（Linux ASan+LSan+UBSan）、`performance gate (linux)` 与 `performance gate (windows)` 全部 success。CI 日志本地备份 `out/m11/r188-ci-watch.log`。
+- **v0.3.12 Release 已发布并实测**：带注释 tag `v0.3.12`（tag 对象 `cce85150cff28d5cfce5d6246e85f4be7e19a343`，指向 CI 全绿提交 `4707b50`）已同步 `origin`，本地与远端对象 SHA 一致。非草稿、非预发布正式 Release：[https://github.com/lichuhui/YaMD/releases/tag/v0.3.12](https://github.com/lichuhui/YaMD/releases/tag/v0.3.12)（`/releases/latest` 返回 `v0.3.12`）。两个产物远端 `digest` 与本地 SHA256 完全一致：
+  - `YaMD-0.3.12-win64-setup.exe`：1,908,507 B，SHA256 `cf4e785bcd4dabfe40801abe46a7185b0dcb6ef5a674a8a659ce8f7216765ea2`（[下载](https://github.com/lichuhui/YaMD/releases/download/v0.3.12/YaMD-0.3.12-win64-setup.exe)）。发布版 `yamd.exe` 为 4,459,008 B（较 v0.3.11 +0.02%，`NFR-SIZE-001` 仍未达标）。
+  - `YaMD-0.3.12-win64-portable.zip`：2,208,994 B，SHA256 `ee6f5c7dd1c0472ad7e53303ffdd8f2f7154723649a24ec69db2e923bec272c3`（[下载](https://github.com/lichuhui/YaMD/releases/download/v0.3.12/YaMD-0.3.12-win64-portable.zip)）。
+  - 免认证公网端到端复核：不带凭证 `curl -fL` 分别下载安装包与便携 zip，字节数和 SHA256 与上述值完全一致；解压便携包后以隔离 APPDATA 运行 `yamd.exe --version`，退出码 0，输出 `YaMD 0.3.12 (CUI 1.5.0)`（复核脚本 `out/m11/r188_verify_public_dl.py`）。本机未做临时目录 `/S` 卸载，避免误删用户既有安装的开始菜单/桌面快捷方式；`/S` 实装与卸载已由 CI Windows runner 在干净环境实测通过。
+  - 本节 CI/Release 结果补记作为纯文档提交追加推送至 `main`（不改变 `v0.3.12` tag 指向的已全绿代码提交）。
+

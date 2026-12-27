@@ -4011,3 +4011,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 本地验证全绿：MSVC Release `/W4 /WX` 全量 **498 例 / 42,393 检查 / 0 失败**（82.812s）；L1+L2 **201/16,335/0（2.178s）**；ASan+UBSan **498/42,366/0、0 消毒器报告**；静态分析首跑抓出 1 处新 high 后修复至 **high=0 / medium=3 / tool_errors=0**（不回增）。FR↔TC 追溯保持 P0 111/111、S1 146/146。
 - [x] 推送 `main`（`39dcd50`）并等 CI 全绿后打带注释 tag `v0.3.11`、发布正式 GitHub Release：CI [run 52092074913](https://github.com/lichuhui/YaMD/actions/runs/52092074913) **7/7 全绿**（macOS 因平台排队两次无 runner 自动取消后由 `watch_ci.py` 自动重跑拿到 runner 通过，代码未改）。Release https://github.com/lichuhui/YaMD/releases/tag/v0.3.11 非草稿非预发布，安装包 1,907,859 B（SHA256 `afc0c5c8…`）与便携包 2,201,939 B（SHA256 `baf6fde4…`）远端 digest 与本地完全一致；公网免认证下载便携包实测 SHA256 匹配且 `yamd.exe --version` 输出 `YaMD 0.3.11 (CUI 1.5.0)`。
 - [ ] 继续保持未达标/未勾（不虚报）：`AC-M11-1`（默认 OpenGL 在本机非 REF-A AMD 独显驱动下内存仍超预算；`NFR-SIZE-001` 4.46MB 仍 >2.5MB；覆盖率沿用第 186 轮 88.50%/67.64% 未达标；部分性能代理、72h/24h 浸泡、外部设备与人工 IME 项仍未做满）。
+
+## 第一百八十八轮：大纲层级标线与折叠/展开图标并发布 v0.3.12
+
+- [x] 修复大纲折叠图标不显示（22px 按钮左右各 11px 内边距导致内容宽为 0），改用 CUI Lucide 折叠/展开图标按钮；新增与父级图标中心对齐的 1pt 连续层级标线，按真实树深度缩进兼容跳级，叶子同宽占位对齐，Flat 模式无标线无缩进。
+- [x] 扩展 `TC-FILE-030` 覆盖图标/标线/平铺/跳级折叠回归断言；更新 `docs/03-interaction-layout.md`；MSVC Release `/W4 /WX` 全量 **498 例 / 42,416 检查 / 0 失败**；Windows 真机逐项验证顶层/二级折叠展开、Flat 切换与跳转高亮。
+- [x] 版本 `0.3.11` → `0.3.12` 同步（version.h/CMake/CI NSIS/两份 nsi/10 个 README），提交 `4707b50` 推送 `main`，CI [run 52104879844](https://github.com/lichuhui/YaMD/actions/runs/52104879844) **7/7 全绿**。
+- [x] 打带注释 tag `v0.3.12`（对象 `cce8515` → `4707b50`）并发布正式 GitHub Release：https://github.com/lichuhui/YaMD/releases/tag/v0.3.12 非草稿非预发布且为 `/releases/latest`，安装包 1,908,507 B（SHA256 `cf4e785b…`）与便携包 2,208,994 B（SHA256 `ee6f5c7d…`）远端 digest 与本地一致；公网免认证下载两个资产 SHA256 均匹配，便携包实跑 `--version` 输出 `YaMD 0.3.12 (CUI 1.5.0)`。
+
