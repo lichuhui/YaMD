@@ -209,6 +209,7 @@ cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ?
 /* A worker cannot safely read cui__current_app, even to resolve NULL. */
 void cui_app_wake(cui_app *app) { if (app && cui__app_wake_claim(app)) cui__plat_wake(app); }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
+
 /** Turns close interception on or off; off drops a pending request. */
 void cui_app_set_intercept_close(cui_app *app, bool intercept) {
     app = cui__app_or_current(app);
@@ -622,7 +623,7 @@ void cui__app_window_button(void *user, cui_window_button button) {
     case CUI_WINDOW_BUTTON_MINIMIZE: cui_app_minimize(app); break;
     case CUI_WINDOW_BUTTON_MAXIMIZE: cui_app_maximize(app); break;
     case CUI_WINDOW_BUTTON_RESTORE: cui_app_restore(app); break;
-case CUI_WINDOW_BUTTON_CLOSE: cui__app_request_close(app); break;   /* as the system's close button */
+    case CUI_WINDOW_BUTTON_CLOSE: cui__app_request_close(app); break;   /* as the system's close button */
     }
 }
 
