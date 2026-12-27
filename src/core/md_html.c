@@ -16,6 +16,10 @@
 static int g_tagfilter;
 /* Export mode: raw HTML is escaped and URL schemes are checked. */
 static int g_export;
+/* FR-MD-004: set per render from export options (export) or doc->options
+ * (yamd_md_render_html); default output is byte-identical when both are 0. */
+static int g_preserve_softbreak;
+static int g_preserve_spaces;
 static int (*g_image_url)(void *user, const char *url, size_t len, yamd_md_buf *out);
 static void *g_image_user;
 static const yamd_theme *g_svg_theme;
@@ -250,6 +254,37 @@ static void md_number_formulas(const yamd_md_node *node, int mode) {
     for (child = node->first_child; child; child = child->next) md_number_formulas(child, mode);
 }
 
+/* Escapes ordinary text for HTML. With `preserve_spaces` on, runs of N >= 2
+ * ASCII spaces emit `' '` and `"&nbsp;"` alternately (N=2 -> `" &nbsp;"`), so
+ * browsers cannot fold the run and every space still has one space of width;
+ * N=1 stays a plain `' '`. `&nbsp;` is appended literally, never re-escaped,
+ * and `&`, `<`, `>` and `"` outside space runs still go through HTML escaping.
+ * Code spans, `<pre>` and TeX pass preserve_spaces = 0. */
+static void md_put_escaped_text(yamd_md_buf *out, const char *s, size_t len,
+                                int preserve_spaces) {
+    size_t i = 0;
+    if (!preserve_spaces) {
+        md_buf_put_escaped_html(out, s, len);
+        return;
+    }
+    while (i < len) {
+        if (s[i] == ' ') {
+            size_t end = i;
+            size_t k;
+            while (end < len && s[end] == ' ') end++;
+            for (k = i; k < end; k++) {
+                if ((k - i) % 2 == 0) md_buf_putc(out, ' ');
+                else yamd_md_buf_puts(out, "&nbsp;");
+            }
+            i = end;
+        } else {
+            size_t start = i;
+            while (i < len && s[i] != ' ') i++;
+            md_buf_put_escaped_html(out, s + start, i - start);
+        }
+    }
+}
+
 /* Writes TeX into the output. With numbering on, `\ref{name}` becomes the number
  * of the formula it names and `\label{...}` is dropped from a formula: a label is
  * metadata, the layout gives it zero width, and MathJax would print it. Outside a
@@ -259,11 +294,12 @@ static void md_number_formulas(const yamd_md_node *node, int mode) {
  * An unresolved name is left exactly as written. A silent "?" hides the typo at
  * the place where the author is not looking; `\ref{eq:typo}` in the output points
  * straight at it. */
-static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_labels) {
+static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_labels,
+                       int preserve_spaces) {
     size_t i = 0, run = 0;
     if (!s || len == 0) return;
     if (g_eq_mode == YAMD_MD_MATH_NUMBER_NONE) {
-        md_buf_put_escaped_html(out, s, len);
+        md_put_escaped_text(out, s, len, preserve_spaces);
         return;
     }
     while (i < len) {
@@ -273,7 +309,7 @@ static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_la
             continue;
         }
         if (strip_labels && md_eq_command(s, len, i, "\\label", &name_start, &name_len, &after)) {
-            if (run < i) md_buf_put_escaped_html(out, s + run, i - run);
+            if (run < i) md_put_escaped_text(out, s + run, i - run, preserve_spaces);
             i = after;
             run = i;
             continue;
@@ -281,7 +317,7 @@ static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_la
         if (md_eq_command(s, len, i, "\\ref", &name_start, &name_len, &after)) {
             const unsigned int *number = md_eq_lookup(s + name_start, name_len);
             if (number) {
-                if (run < i) md_buf_put_escaped_html(out, s + run, i - run);
+                if (run < i) md_put_escaped_text(out, s + run, i - run, preserve_spaces);
                 md_buf_putc(out, '(');
                 md_buf_put_uint(out, *number);
                 md_buf_putc(out, ')');
@@ -294,7 +330,7 @@ static void md_put_tex(yamd_md_buf *out, const char *s, size_t len, int strip_la
         }
         i++;
     }
-    if (run < len) md_buf_put_escaped_html(out, s + run, len - run);
+    if (run < len) md_put_escaped_text(out, s + run, len - run, preserve_spaces);
 }
 
 static int md_ascii_ieq(const char *s, size_t len, const char *lower) {
@@ -365,9 +401,10 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
     const yamd_md_node *child;
     for (child = node->first_child; child; child = child->next) {
         if (child->type == YAMD_MD_TEXT) {
-            md_put_tex(out, child->literal ? child->literal : "", child->literal ? child->literal_len : 0, 0);
+            md_put_tex(out, child->literal ? child->literal : "",
+                       child->literal ? child->literal_len : 0, 0, g_preserve_spaces);
         } else if (child->type == YAMD_MD_SOFTBREAK) {
-            yamd_md_buf_puts(out, "\n");
+            yamd_md_buf_puts(out, g_preserve_softbreak ? "<br>\n" : "\n");
         } else if (child->type == YAMD_MD_LINEBREAK) {
             yamd_md_buf_puts(out, "<br />\n");
         } else if (child->type == YAMD_MD_CODE) {
@@ -405,7 +442,8 @@ static void md_render_children(const yamd_md_node *node, yamd_md_buf *out) {
             yamd_md_buf_puts(out, "</sup>");
         } else if (child->type == YAMD_MD_MATH_INLINE) {
             yamd_md_buf_puts(out, "<span class=\"math\">");
-            md_put_tex(out, child->literal ? child->literal : "", child->literal ? child->literal_len : 0, 1);
+            md_put_tex(out, child->literal ? child->literal : "",
+                       child->literal ? child->literal_len : 0, 1, 0);
             yamd_md_buf_puts(out, "</span>");
         } else if (child->type == YAMD_MD_FOOTNOTE_REF) {
             const char *label = child->label ? child->label : "";
@@ -917,7 +955,8 @@ static void md_render_block(const yamd_md_node *node, yamd_md_buf *out) {
         }
         md_buf_putc(out, '>');
         if (!md_export_math_svg(node, out))
-            md_put_tex(out, node->literal ? node->literal : "", node->literal ? node->literal_len : 0, 1);
+            md_put_tex(out, node->literal ? node->literal : "",
+                       node->literal ? node->literal_len : 0, 1, 0);
         if (number) {
             yamd_md_buf_puts(out, "<span class=\"eqno\">(");
             md_buf_put_uint(out, number);
@@ -1084,6 +1123,10 @@ static void md_render_html_impl(const yamd_md_document *doc, yamd_md_buf *out,
     yamd_md_settle((yamd_md_document *)doc);
     g_tagfilter = doc->options.tagfilter;
     g_export = export_opts != NULL;
+    g_preserve_softbreak = export_opts ? export_opts->preserve_softbreak
+                                       : doc->options.preserve_softbreak;
+    g_preserve_spaces = export_opts ? export_opts->preserve_spaces
+                                    : doc->options.preserve_spaces;
     g_image_url = export_opts ? export_opts->image_url : NULL;
     g_image_user = export_opts ? export_opts->image_user : NULL;
     g_svg_theme = export_opts ? export_opts->theme : NULL;
@@ -1143,6 +1186,8 @@ static void md_render_html_impl(const yamd_md_document *doc, yamd_md_buf *out,
     g_anchors = NULL;
     g_anchor_count = 0;
     g_heading_cursor = 0;
+    g_preserve_softbreak = 0;
+    g_preserve_spaces = 0;
 }
 
 void yamd_md_render_html(const yamd_md_document *doc, yamd_md_buf *out) {

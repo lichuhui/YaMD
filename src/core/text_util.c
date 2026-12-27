@@ -72,3 +72,123 @@ void yamd_text_line_col(const char *text, size_t len, size_t offset, int *line, 
     if (line) *line = line_no;
     if (col) *col = (int)yamd_utf8_count(text + line_start, offset - line_start) + 1;
 }
+
+/* Decodes the code point at byte offset `i` with CR/CRLF normalized to '\n';
+ * returns the source bytes consumed (1..4, or 0 at end of input). */
+static size_t stats_next_cp(const char *text, size_t len, size_t i, uint32_t *cp) {
+    int n;
+    if (i >= len) {
+        if (cp) *cp = 0;
+        return 0;
+    }
+    if (text[i] == '\r') {
+        if (cp) *cp = '\n';
+        return (i + 1 < len && text[i + 1] == '\n') ? 2 : 1;
+    }
+    if (text[i] == '\n') {
+        if (cp) *cp = '\n';
+        return 1;
+    }
+    n = yamd_utf8_decode(text, len, i, cp);
+    if (n <= 0) {
+        if (cp) *cp = (uint32_t)(unsigned char)text[i];
+        return 1;
+    }
+    return (size_t)n;
+}
+
+static int stats_is_space(uint32_t cp) {
+    if (cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == 0x0Bu || cp == 0x0Cu)
+        return 1;
+    if (cp == 0x00A0u || cp == 0x1680u || cp == 0x2028u || cp == 0x2029u ||
+        cp == 0x202Fu || cp == 0x205Fu || cp == 0x3000u || cp == 0xFEFFu)
+        return 1;
+    return cp >= 0x2000u && cp <= 0x200Au;
+}
+
+static int stats_is_cjk(uint32_t cp) {
+    if (cp >= 0x3040u && cp <= 0x30FFu) return 1; /* Hiragana + Katakana */
+    if (cp >= 0x3400u && cp <= 0x4DBFu) return 1; /* CJK Extension A */
+    if (cp >= 0x4E00u && cp <= 0x9FFFu) return 1; /* CJK Unified Ideographs */
+    if (cp >= 0xAC00u && cp <= 0xD7A3u) return 1; /* Hangul syllables */
+    if (cp >= 0xF900u && cp <= 0xFAFFu) return 1; /* CJK Compatibility */
+    if (cp >= 0x20000u && cp <= 0x2FA1Fu) return 1; /* CJK extensions B.. */
+    return 0;
+}
+
+static int stats_is_latin_alnum(uint32_t cp) {
+    if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+        (cp >= 'a' && cp <= 'z'))
+        return 1;
+    if (cp >= 0x00C0u && cp <= 0x02AFu && cp != 0x00D7u && cp != 0x00F7u)
+        return 1;
+    return 0;
+}
+
+static int stats_effective_wpm(int wpm) {
+    if (wpm <= 0) return 400;
+    if (wpm < 50) return 50;
+    if (wpm > 2000) return 2000;
+    return wpm;
+}
+
+int yamd_text_count_stats(const char *text, size_t len, int wpm, yamd_text_stats *out) {
+    yamd_text_stats st;
+    size_t i = 0;
+    int in_latin = 0;
+
+    if (!out || (!text && len > 0)) return 0;
+    memset(&st, 0, sizeof st);
+    while (i < len) {
+        uint32_t cp = 0;
+        size_t step = stats_next_cp(text, len, i, &cp);
+        if (step == 0) break;
+        st.chars++;
+        if (stats_is_space(cp)) {
+            in_latin = 0;
+        } else {
+            st.chars_no_space++;
+            if (stats_is_cjk(cp)) {
+                st.words++;
+                in_latin = 0;
+            } else if (stats_is_latin_alnum(cp)) {
+                if (!in_latin) st.words++;
+                in_latin = 1;
+            } else if ((cp == '\'' || cp == 0x2019u || cp == '-') && in_latin) {
+                uint32_t next = 0;
+                size_t nstep = stats_next_cp(text, len, i + step, &next);
+                if (nstep == 0 || !stats_is_latin_alnum(next)) in_latin = 0;
+            } else {
+                in_latin = 0;
+            }
+        }
+        i += step;
+    }
+    st.lines = len == 0 ? 0 : (size_t)yamd_text_line_count(text, len);
+    st.reading_minutes = (double)st.words / (double)stats_effective_wpm(wpm);
+    *out = st;
+    return 1;
+}
+
+int yamd_text_stats_doc(const yamd_doc *doc, int selection_only, int wpm, yamd_text_stats *out) {
+    const char *text;
+    size_t a = 0, b;
+
+    if (!doc || !out) return 0;
+    b = doc->len;
+    text = yamd_doc_text(doc);
+    if (!text && doc->len > 0) return 0;
+    if (selection_only && yamd_doc_has_selection(doc)) {
+        if (yamd_doc_selection(doc, &a, &b)) {
+            if (a > doc->len) a = doc->len;
+            if (b > doc->len) b = doc->len;
+            if (b < a) b = a;
+        } else {
+            a = 0;
+            b = doc->len;
+        }
+    } else {
+        b = doc->len;
+    }
+    return yamd_text_count_stats(text ? text + a : NULL, b - a, wpm, out);
+}

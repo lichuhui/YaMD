@@ -11,6 +11,8 @@
 #include "service/task.h"
 #include "service/workspace.h"
 #include "core/cmd.h"
+#include "core/text_util.h"
+#include "support/clock.h"
 #include "core/md.h"
 #include "core/model.h"
 #include "core/syntax.h"
@@ -374,6 +376,7 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->render = 1;
     shell->dark = 0;
     shell->show_status_bar = 1;
+    shell->status_reading_wpm = 400;
     shell->view.overlay = paint_caret;
     shell->view.overlay_user = shell;
     shell->caret_blink_on = 1;
@@ -502,6 +505,9 @@ static int cmd_checked(yamd_shell *shell, const yamd_doc *doc, const yamd_cmd_en
         return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_TREE;
     case YAMD_CMD_CHECK_READ_ONLY:
         return yamd_doc_readonly(doc);
+    case YAMD_CMD_CHECK_FULLSCREEN: return shell->fullscreen != 0;
+    case YAMD_CMD_CHECK_ALWAYS_ON_TOP: return shell->always_on_top != 0;
+    case YAMD_CMD_CHECK_DOC_REMOTE_IMAGES: return shell->doc_remote_images != 0;
     case YAMD_CMD_CHECK_NONE:
     default: return 0;
     }
@@ -624,6 +630,16 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_ZOOM_RESET: return CUI_ICON_SEARCH;
     case YAMD_CMD_ZOOM_IN: return CUI_ICON_PLUS;
     case YAMD_CMD_ZOOM_OUT: return CUI_ICON_MINUS;
+    case YAMD_CMD_PASTE_PLAIN: return CUI_ICON_CLIPBOARD;
+    case YAMD_CMD_COPY_MARKDOWN: return CUI_ICON_COPY;
+    case YAMD_CMD_COPY_HTML: return CUI_ICON_CODE;
+    case YAMD_CMD_COPY_UNSTYLED: return CUI_ICON_COPY;
+    case YAMD_CMD_COPY_PLAIN: return CUI_ICON_COPY;
+    case YAMD_CMD_REVERT: return CUI_ICON_HISTORY;
+    case YAMD_CMD_FULLSCREEN: return CUI_ICON_MAXIMIZE_2;
+    case YAMD_CMD_ALWAYS_ON_TOP: return CUI_ICON_LAYERS;
+    case YAMD_CMD_CODE_INDENT: return CUI_ICON_CODE;
+    case YAMD_CMD_DOC_REMOTE_IMAGES: return CUI_ICON_GLOBE;
     /* Help */
     case YAMD_CMD_ABOUT: return CUI_ICON_INFO;
     case YAMD_CMD_CHECK_UPDATE: return CUI_ICON_REFRESH_CW;
@@ -4264,6 +4280,47 @@ static void build_upload_result_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+static void build_emoji_popup(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    char label[160];
+    float w = 220.0f, row_h = 22.0f;
+    float x = shell->canvas_x + 24.0f, y = shell->canvas_y + 64.0f;
+    float h;
+    int i;
+    if (shell->emoji_count <= 0) return;
+    h = row_h * (float)shell->emoji_count + 8.0f;
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "emoji-completion", x, y, w, h, &oo);
+    for (i = 0; i < shell->emoji_count; i++) {
+        snprintf(label, sizeof label, "%s  :%s:", shell->emoji_utf8[i], shell->emoji_names[i]);
+        cui_label(ctx, label);
+        yamd_ui_record_text(ui, label, strlen(label), x + 8.0f,
+                            y + 6.0f + (float)i * row_h, 13.0f);
+    }
+    cui_overlay_end(ctx);
+}
+
+static void build_selection_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    float x = shell->canvas_x + 24.0f, y = shell->canvas_y + 8.0f;
+    if (!shell->selection_toolbar_on || !doc || !yamd_doc_has_selection(doc) ||
+        yamd_doc_readonly(doc)) {
+        shell->toolbar_visible = 0;
+        return;
+    }
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "selection-toolbar", x, y, 120.0f, 172.0f, &oo);
+    if (cui_button(ctx, "Bold")) shell->toolbar_cmd = YAMD_CMD_BOLD;
+    if (cui_button(ctx, "Italic")) shell->toolbar_cmd = YAMD_CMD_ITALIC;
+    if (cui_button(ctx, "Strike")) shell->toolbar_cmd = YAMD_CMD_STRIKE;
+    if (cui_button(ctx, "Code")) shell->toolbar_cmd = YAMD_CMD_CODE;
+    if (cui_button(ctx, "Link")) shell->toolbar_cmd = YAMD_CMD_LINK;
+    cui_overlay_end(ctx);
+    shell->toolbar_visible = 1;
+}
+
 static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const yamd_doc *doc = frame->doc;
@@ -4280,6 +4337,40 @@ static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     cui_status_bar_begin(ctx, "status", NULL);
     cui_status_bar_text_ex(ctx, left, NULL);
     cui_status_bar_text_ex(ctx, status && status[0] ? status : "", NULL);
+    {
+        int wpm = shell->status_reading_wpm > 0 ? shell->status_reading_wpm : 400;
+        double now = yamd_clock_now();
+        int dirty = (shell->stats_wpm != wpm || shell->stats_serial != doc->edit_serial ||
+                     shell->stats_len != doc->len || shell->stats_caret != doc->caret ||
+                     shell->stats_anchor != doc->anchor || !shell->stats_label[0]);
+        /* Trailing-idle debounce: while typing continues, every edit re-arms
+         * the timer so no 10MB full-document scan lands on a keystroke frame.
+         * The first label and selection-only stats compute immediately. */
+        if (dirty) {
+            shell->stats_dirty = 1;
+            shell->stats_next_due = now + 0.4;
+        }
+        if (shell->stats_dirty &&
+            (yamd_doc_has_selection(doc) || !shell->stats_label[0] ||
+             now >= shell->stats_next_due)) {
+            yamd_text_stats st;
+            shell->stats_wpm = wpm;
+            shell->stats_serial = doc->edit_serial;
+            shell->stats_len = doc->len;
+            shell->stats_caret = doc->caret;
+            shell->stats_anchor = doc->anchor;
+            if (yamd_text_stats_doc(doc, 1, wpm, &st)) {
+                snprintf(shell->stats_label, sizeof shell->stats_label,
+                         YAMD_T("words: %zu, chars: %zu"), st.words, st.chars);
+            } else {
+                shell->stats_label[0] = '\0';
+            }
+            shell->stats_next_due = now + 0.4;
+            shell->stats_dirty = 0;
+        }
+        if (shell->stats_label[0])
+            cui_status_bar_text_ex(ctx, shell->stats_label, NULL);
+    }
     cui_status_bar_spacer(ctx);
     cui_status_bar_text_ex(ctx, "UTF-8", NULL);
     cui_status_bar_text_ex(ctx, doc->eol == YAMD_EOL_CRLF ? "CRLF" : doc->eol == YAMD_EOL_CR ? "CR" : "LF", NULL);
@@ -6099,6 +6190,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_status_bar(shell, ui, frame);
         shell->status_bar_built = 1;
     }
+    if (shell->emoji_open && shell->emoji_count > 0) build_emoji_popup(shell, ui);
+    build_selection_toolbar(shell, ui, frame->doc);
     if (shell->preferences_refocus && !shell_table_modal(shell)) {
         shell->preferences_refocus = 0;
         if (shell->canvas_id) cui_request_component_focus(ctx, (cui_id)shell->canvas_id);

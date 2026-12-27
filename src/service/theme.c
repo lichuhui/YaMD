@@ -2,6 +2,7 @@
 #include "support/path.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -475,30 +476,47 @@ static int css_resolve_color(const css_vars *vars, const char *s, size_t len, ya
     return css_parse_gradient(s, len, out);
 }
 
-static void css_var_set(css_vars *vars, const char *name, size_t nlen, const char *value,
-                        size_t vlen) {
+static int css_var_set(css_vars *vars, const char *name, size_t nlen, const char *value,
+                       size_t vlen) {
     size_t vs = 0, ve = 0;
     int i;
-    if (!vars || nlen == 0 || nlen >= CSS_VAR_NAME) return;
+    if (!vars || nlen == 0 || nlen >= CSS_VAR_NAME) return 0;
     css_trim(value, 0, vlen, &vs, &ve);
-    if (ve <= vs || ve - vs >= CSS_VAR_VALUE) return;
+    if (ve <= vs || ve - vs >= CSS_VAR_VALUE) return 0;
     for (i = 0; i < vars->count; i++) {
         if (strlen(vars->item[i].name) == nlen &&
             memcmp(vars->item[i].name, name, nlen) == 0) {
             memcpy(vars->item[i].value, value + vs, ve - vs);
             vars->item[i].value[ve - vs] = '\0';
-            return;
+            return 1;
         }
     }
-    if (vars->count >= CSS_MAX_VARS) return;
+    if (vars->count >= CSS_MAX_VARS) return 0;
     memcpy(vars->item[vars->count].name, name, nlen);
     vars->item[vars->count].name[nlen] = '\0';
     memcpy(vars->item[vars->count].value, value + vs, ve - vs);
     vars->item[vars->count].value[ve - vs] = '\0';
     vars->count++;
+    return 1;
 }
 
 enum { CSS_PROP_COLOR = 0, CSS_PROP_BACKGROUND = 1, CSS_PROP_BORDER = 2 };
+
+/* Classifies a trimmed property name (`CSS_PROP_*`, or -1 when the importer
+ * ignores this property). Shared by the importer and the compatibility report. */
+static int css_prop_kind(const char *prop, size_t len) {
+    if (css_ci_equal(prop, len, "color", 5)) return CSS_PROP_COLOR;
+    if (css_ci_equal(prop, len, "background", 10) ||
+        css_ci_equal(prop, len, "background-color", 16))
+        return CSS_PROP_BACKGROUND;
+    if (css_ci_equal(prop, len, "border-color", 12) ||
+        css_ci_equal(prop, len, "border-left-color", 17) ||
+        css_ci_equal(prop, len, "border-top-color", 16) ||
+        css_ci_equal(prop, len, "border-right-color", 18) ||
+        css_ci_equal(prop, len, "border-bottom-color", 19))
+        return CSS_PROP_BORDER;
+    return -1;
+}
 
 /* The token a selector targets for a colour property (`color`, `background`
  * or a border colour), or -1 when the selector names nothing this module
@@ -660,29 +678,44 @@ static int css_selector_is_root(const char *sel, size_t len) {
     return 0;
 }
 
+/* Splits a comma-separated selector list on top-level commas (ignoring commas
+ * inside parentheses). Returns 1 and advances `*pos` on each sub-selector. */
+static int css_next_subselector(const char *sel, size_t len, size_t *pos, size_t *out_start,
+                                size_t *out_end) {
+    size_t i = *pos, start, end, par = 0;
+    while (i < len && (css_is_space(sel[i]) || sel[i] == ',')) i++;
+    if (i >= len) {
+        *pos = i;
+        return 0;
+    }
+    start = i;
+    while (i < len) {
+        if (sel[i] == '(') par++;
+        else if (sel[i] == ')' && par > 0) par--;
+        else if (sel[i] == ',' && par == 0) break;
+        i++;
+    }
+    end = i;
+    *pos = i;
+    *out_start = start;
+    *out_end = end;
+    return 1;
+}
+
 /* Applies one declaration to every selector in a comma-separated list that
  * names a theme token. Returns 1 when at least one token was set. */
 static int css_apply_rule(yamd_theme *theme, const char *sel, size_t len, int prop_kind,
                           yamd_rgba color) {
-    size_t i = 0;
+    size_t pos = 0;
     int hit = 0;
-    while (i < len) {
-        size_t start, end, par = 0;
-        while (i < len && (css_is_space(sel[i]) || sel[i] == ',')) i++;
-        start = i;
-        while (i < len) {
-            if (sel[i] == '(') par++;
-            else if (sel[i] == ')' && par > 0) par--;
-            else if (sel[i] == ',' && par == 0) break;
-            i++;
-        }
-        end = i;
-        {
-            int token = css_selector_token(sel + start, end - start, prop_kind);
-            if (token >= 0 && token < YAMD_THEME_TOKEN_COUNT) {
-                theme->token[token] = color;
-                hit = 1;
-            }
+    for (;;) {
+        size_t start = 0, end = 0;
+        int token;
+        if (!css_next_subselector(sel, len, &pos, &start, &end)) break;
+        token = css_selector_token(sel + start, end - start, prop_kind);
+        if (token >= 0 && token < YAMD_THEME_TOKEN_COUNT) {
+            theme->token[token] = color;
+            hit = 1;
         }
     }
     return hit;
@@ -846,24 +879,14 @@ static int css_apply_pass(yamd_theme *theme, const char *css, size_t len, css_va
             if (pe <= ps || ve <= vs) continue;
             if (is_root) {
                 if (collect_only && pe - ps > 2 && css[ps] == '-' && css[ps + 1] == '-')
-                    css_var_set(vars, css + ps, pe - ps, css + vs, ve - vs);
+                    (void)css_var_set(vars, css + ps, pe - ps, css + vs, ve - vs);
                 continue;
             }
             if (collect_only) continue;
             {
-                int kind;
+                int kind = css_prop_kind(css + ps, pe - ps);
                 yamd_rgba color;
-                if (css_ci_equal(css + ps, pe - ps, "color", 5)) kind = CSS_PROP_COLOR;
-                else if (css_ci_equal(css + ps, pe - ps, "background", 10) ||
-                         css_ci_equal(css + ps, pe - ps, "background-color", 16))
-                    kind = CSS_PROP_BACKGROUND;
-                else if (css_ci_equal(css + ps, pe - ps, "border-color", 12) ||
-                         css_ci_equal(css + ps, pe - ps, "border-left-color", 17) ||
-                         css_ci_equal(css + ps, pe - ps, "border-top-color", 16) ||
-                         css_ci_equal(css + ps, pe - ps, "border-right-color", 18) ||
-                         css_ci_equal(css + ps, pe - ps, "border-bottom-color", 19))
-                    kind = CSS_PROP_BORDER;
-                else continue;
+                if (kind < 0) continue;
                 if (!css_resolve_color(vars, css + vs, ve - vs, &color, 0)) continue;
                 if (theme && css_apply_rule(theme, css + sel_start, sel_end - sel_start, kind,
                                             color))
@@ -880,6 +903,474 @@ int yamd_theme_apply_css(yamd_theme *theme, const char *css, size_t len) {
     memset(&vars, 0, sizeof vars);
     (void)css_apply_pass(NULL, css, len, &vars, 1);
     return css_apply_pass(theme, css, len, &vars, 0);
+}
+
+/* ---- Compatibility report (FR-UI-009) ---- */
+
+static void css_compat_copy(char *dst, size_t cap, const char *src, size_t len) {
+    size_t n = len;
+    if (!dst || cap == 0) return;
+    if (n >= cap) n = cap - 1;
+    if (src && n > 0) memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void css_compat_copy_lower(char *dst, size_t cap, const char *src, size_t len) {
+    size_t n = len, i;
+    if (!dst || cap == 0) return;
+    if (n >= cap) n = cap - 1;
+    for (i = 0; src && i < n; i++) dst[i] = (char)css_ascii_lower((unsigned char)src[i]);
+    dst[n] = '\0';
+}
+
+static int css_line_at(const char *s, size_t len, size_t pos) {
+    size_t i, line = 1;
+    size_t limit = pos < len ? pos : len;
+    for (i = 0; i < limit; i++)
+        if (s[i] == '\n') line++;
+    return line > (size_t)INT_MAX ? INT_MAX : (int)line;
+}
+
+/* Records one not-applied detail: updates the per-reason counters on every
+ * call, stores inline while capacity remains and counts overflow otherwise. */
+static void css_compat_add_detail(yamd_theme_compat_report *out, const char *css, size_t len,
+                                  size_t line_pos, yamd_theme_compat_reason reason,
+                                  const char *sel, size_t sel_len,
+                                  const char *prop, size_t prop_len,
+                                  const char *val, size_t val_len) {
+    yamd_theme_compat_item *it;
+    if (!out || reason == YAMD_THEME_COMPAT_APPLIED) return;
+    switch (reason) {
+    case YAMD_THEME_COMPAT_UNSUPPORTED_SELECTOR: out->unsupported_selector_count++; break;
+    case YAMD_THEME_COMPAT_UNSUPPORTED_PROPERTY: out->unsupported_property_count++; break;
+    case YAMD_THEME_COMPAT_UNSUPPORTED_AT_RULE: out->at_rule_count++; break;
+    case YAMD_THEME_COMPAT_INVALID_VALUE: out->invalid_value_count++; break;
+    default: break;
+    }
+    if (out->item_count >= YAMD_THEME_COMPAT_REPORT_CAPACITY) {
+        out->overflow_count++;
+        return;
+    }
+    it = &out->items[out->item_count];
+    memset(it, 0, sizeof *it);
+    it->reason = reason;
+    it->line = css_line_at(css, len, line_pos);
+    while (sel_len > 0 && (sel[0] == ' ' || sel[0] == '\t' || sel[0] == '\r' || sel[0] == '\n')) {
+        sel++;
+        sel_len--;
+    }
+    while (sel_len > 0 && (sel[sel_len - 1] == ' ' || sel[sel_len - 1] == '\t' ||
+                           sel[sel_len - 1] == '\r' || sel[sel_len - 1] == '\n'))
+        sel_len--;
+    css_compat_copy(it->selector, sizeof it->selector, sel, sel_len);
+    css_compat_copy_lower(it->property, sizeof it->property, prop, prop_len);
+    css_compat_copy(it->value, sizeof it->value, val, val_len);
+    out->item_count++;
+}
+
+/* Skips and records one at-rule starting at `css[*pos] == '@'`. */
+static void css_compat_analyze_at_rule(yamd_theme_compat_report *out, const char *css,
+                                       size_t len, size_t *pos_io) {
+    size_t at_start = *pos_io, after = at_start, h, par = 0, n, hs = 0, he = 0, ps = 0, pe = 0;
+    int is_import;
+    css_skip_at_rule(css, len, &after);
+    if (after <= at_start) after = at_start + 1 < len ? at_start + 1 : len;
+
+    h = at_start;
+    while (h < after) {
+        if (css[h] == '/' && h + 1 < after && css[h + 1] == '*') {
+            size_t q = h + 2;
+            while (q + 1 < after && !(css[q] == '*' && css[q + 1] == '/')) q++;
+            h = (q + 1 < after) ? q + 2 : after;
+            continue;
+        }
+        if (css[h] == '"' || css[h] == '\'') {
+            size_t q = h;
+            css_skip_quoted(css, after, &q);
+            h = q;
+            continue;
+        }
+        if (css[h] == '(') par++;
+        else if (css[h] == ')' && par > 0) par--;
+        else if ((css[h] == '{' || css[h] == ';') && par == 0) break;
+        h++;
+    }
+    css_trim(css, at_start, h, &hs, &he);
+    n = hs;
+    while (n < he && (css[n] == '@' || (css[n] >= 'a' && css[n] <= 'z') ||
+                      (css[n] >= 'A' && css[n] <= 'Z') || (css[n] >= '0' && css[n] <= '9') ||
+                      css[n] == '-' || css[n] == '_'))
+        n++;
+    css_trim(css, n, he, &ps, &pe);
+    is_import = (n - hs == 7 && css_ci_equal(css + hs, n - hs, "@import", 7));
+
+    out->total_rules++;
+    out->not_applied_rules++;
+    if (is_import) out->import_count++;
+    css_compat_add_detail(out, css, len, at_start, YAMD_THEME_COMPAT_UNSUPPORTED_AT_RULE,
+                          css + hs, he - hs, css + hs, n - hs, css + ps, pe - ps);
+    *pos_io = after;
+}
+
+/* Analyses the declarations of a style rule whose `{` has just been consumed
+ * (`*pos_io` points just after `{`). Mirrors `css_apply_pass` token for token. */
+static void css_compat_analyze_decls(yamd_theme_compat_report *out, const char *css, size_t len,
+                                     size_t *pos_io, size_t sel_start, size_t sel_end,
+                                     int is_root, css_vars *vars) {
+    size_t pos = *pos_io;
+    size_t rule_sel_len = sel_end - sel_start;
+    int r_app = 0, r_na = 0, sel_miss = 0;
+
+    while (pos < len) {
+        size_t prop_start, prop_end, val_start, val_end, ps = 0, pe = 0, vs = 0, ve = 0;
+        size_t p;
+        int has_colon = 0;
+
+        css_skip_ws(css, len, &pos);
+        if (pos >= len) break;
+        if (css[pos] == '}') {
+            pos++;
+            break;
+        }
+        if (css[pos] == ';') {
+            pos++;
+            continue;
+        }
+        prop_start = pos;
+        p = pos;
+        while (p < len) {
+            if (css[p] == '/' && p + 1 < len && css[p + 1] == '*') {
+                size_t q = p + 2;
+                while (q + 1 < len && !(css[q] == '*' && css[q + 1] == '/')) q++;
+                p = (q + 1 < len) ? q + 2 : len;
+                continue;
+            }
+            if (css[p] == '"' || css[p] == '\'') {
+                css_skip_quoted(css, len, &p);
+                continue;
+            }
+            if (css[p] == ':') {
+                has_colon = 1;
+                break;
+            }
+            if (css[p] == ';' || css[p] == '}') break;
+            p++;
+        }
+        if (!has_colon) {
+            if (p < len && css[p] == ';') pos = p + 1;
+            else if (p < len) pos = p;
+            else pos = len;
+            continue;
+        }
+        prop_end = p;
+        val_start = p + 1;
+        p = val_start;
+        {
+            int par = 0;
+            while (p < len) {
+                if (css[p] == '/' && p + 1 < len && css[p + 1] == '*') {
+                    size_t q = p + 2;
+                    while (q + 1 < len && !(css[q] == '*' && css[q + 1] == '/')) q++;
+                    p = (q + 1 < len) ? q + 2 : len;
+                    continue;
+                }
+                if (css[p] == '"' || css[p] == '\'') {
+                    css_skip_quoted(css, len, &p);
+                    continue;
+                }
+                if (css[p] == '(') par++;
+                else if (css[p] == ')' && par > 0) par--;
+                else if ((css[p] == ';' || css[p] == '}') && par == 0) break;
+                p++;
+            }
+        }
+        val_end = p;
+        if (p < len && css[p] == ';') pos = p + 1;
+        else pos = p;
+
+        css_trim(css, prop_start, prop_end, &ps, &pe);
+        css_trim(css, val_start, val_end, &vs, &ve);
+        if (pe <= ps || ve <= vs) continue;
+
+        out->total_declarations++;
+
+        if (is_root) {
+            if (pe - ps > 2 && css[ps] == '-' && css[ps + 1] == '-') {
+                if (css_var_set(vars, css + ps, pe - ps, css + vs, ve - vs)) {
+                    out->applied_declarations++;
+                    r_app++;
+                } else {
+                    out->not_applied_declarations++;
+                    r_na++;
+                    css_compat_add_detail(out, css, len, prop_start,
+                                          YAMD_THEME_COMPAT_INVALID_VALUE,
+                                          css + sel_start, rule_sel_len, css + ps, pe - ps,
+                                          css + vs, ve - vs);
+                }
+            } else {
+                out->not_applied_declarations++;
+                r_na++;
+                css_compat_add_detail(out, css, len, prop_start,
+                                      YAMD_THEME_COMPAT_UNSUPPORTED_SELECTOR,
+                                      css + sel_start, rule_sel_len, css + ps, pe - ps,
+                                      css + vs, ve - vs);
+            }
+            continue;
+        }
+
+        {
+            int kind = css_prop_kind(css + ps, pe - ps);
+            if (kind < 0) {
+                out->not_applied_declarations++;
+                r_na++;
+                css_compat_add_detail(out, css, len, prop_start,
+                                      YAMD_THEME_COMPAT_UNSUPPORTED_PROPERTY,
+                                      css + sel_start, rule_sel_len, css + ps, pe - ps,
+                                      css + vs, ve - vs);
+            } else {
+                size_t sub_pos = 0;
+                int matched = 0, unmatched = 0;
+                for (;;) {
+                    size_t ss = 0, se = 0, ts = 0, te = 0;
+                    int token;
+                    if (!css_next_subselector(css + sel_start, rule_sel_len, &sub_pos, &ss, &se))
+                        break;
+                    token = css_selector_token(css + sel_start + ss, se - ss, kind);
+                    if (token >= 0 && token < YAMD_THEME_TOKEN_COUNT) {
+                        matched = 1;
+                    } else {
+                        unmatched++;
+                        css_trim(css, sel_start + ss, sel_start + se, &ts, &te);
+                        css_compat_add_detail(out, css, len, sel_start + ss,
+                                              YAMD_THEME_COMPAT_UNSUPPORTED_SELECTOR,
+                                              css + ts, te - ts, css + ps, pe - ps,
+                                              css + vs, ve - vs);
+                    }
+                }
+                if (unmatched > 0) sel_miss = 1;
+                {
+                    yamd_rgba color;
+                    int color_ok = css_resolve_color(vars, css + vs, ve - vs, &color, 0);
+                    if (matched && color_ok) {
+                        out->applied_declarations++;
+                        r_app++;
+                    } else {
+                        out->not_applied_declarations++;
+                        r_na++;
+                        if (!color_ok && matched) {
+                            css_compat_add_detail(out, css, len, prop_start,
+                                                  YAMD_THEME_COMPAT_INVALID_VALUE,
+                                                  css + sel_start, rule_sel_len,
+                                                  css + ps, pe - ps, css + vs, ve - vs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    *pos_io = pos;
+    if (r_app > 0) {
+        if (r_na == 0 && !sel_miss) out->applied_rules++;
+        else out->partial_rules++;
+    } else {
+        out->not_applied_rules++;
+    }
+}
+
+void yamd_theme_compat_report_init(yamd_theme_compat_report *r) {
+    if (r) memset(r, 0, sizeof *r);
+}
+
+int yamd_theme_analyze_css(const char *css, size_t len, yamd_theme_compat_report *out) {
+    css_vars vars;
+    size_t pos = 0;
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!css) return 0;
+
+    /* Reuse the importer's own pass 1 so `var()` resolves against the exact
+     * same `:root` custom property table as `yamd_theme_apply_css`. */
+    memset(&vars, 0, sizeof vars);
+    (void)css_apply_pass(NULL, css, len, &vars, 1);
+
+    while (pos < len) {
+        size_t sel_start, sel_end, p;
+        int is_root, found = 0;
+
+        css_skip_ws(css, len, &pos);
+        if (pos >= len) break;
+        if (css[pos] == '}') {
+            pos++;
+            continue;
+        }
+        if (css[pos] == '@') {
+            css_compat_analyze_at_rule(out, css, len, &pos);
+            continue;
+        }
+        sel_start = pos;
+        p = pos;
+        while (p < len) {
+            if (css[p] == '/' && p + 1 < len && css[p + 1] == '*') {
+                size_t q = p + 2;
+                while (q + 1 < len && !(css[q] == '*' && css[q + 1] == '/')) q++;
+                p = (q + 1 < len) ? q + 2 : len;
+                continue;
+            }
+            if (css[p] == '"' || css[p] == '\'') {
+                css_skip_quoted(css, len, &p);
+                continue;
+            }
+            if (css[p] == '{') {
+                found = 1;
+                break;
+            }
+            if (css[p] == '}' || css[p] == ';') break;
+            p++;
+        }
+        if (!found) {
+            if (p < len && css[p] == '}') pos = p;
+            else if (p < len) pos = p + 1;
+            else pos = len;
+            continue;
+        }
+        sel_end = p;
+        pos = p + 1;
+        is_root = css_selector_is_root(css + sel_start, sel_end - sel_start);
+        out->total_rules++;
+        css_compat_analyze_decls(out, css, len, &pos, sel_start, sel_end, is_root, &vars);
+    }
+    return 1;
+}
+
+typedef struct css_fmt_writer {
+    char *buf;
+    size_t cap;
+    size_t len;
+} css_fmt_writer;
+
+static void css_fmt_nputs(css_fmt_writer *w, const char *s, size_t max_len) {
+    size_t i = 0;
+    if (!w || !s) return;
+    for (i = 0; i < max_len && s[i] != '\0'; i++) {
+        size_t idx = w->len + i;
+        if (w->buf && w->cap > 0 && idx < w->cap - 1) w->buf[idx] = s[i];
+    }
+    w->len += i;
+}
+
+static void css_fmt_puts(css_fmt_writer *w, const char *s) {
+    if (s) css_fmt_nputs(w, s, strlen(s));
+}
+
+static void css_fmt_int(css_fmt_writer *w, int value) {
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "%d", value);
+    css_fmt_puts(w, tmp);
+}
+
+int yamd_theme_compat_report_format(const yamd_theme_compat_report *r, char *buf,
+                                    size_t cap) {
+    css_fmt_writer w;
+    int n, i;
+    w.buf = buf;
+    w.cap = cap;
+    w.len = 0;
+    if (!r) {
+        if (buf && cap > 0) buf[0] = '\0';
+        return 0;
+    }
+    if (!buf) return 0;
+
+    css_fmt_puts(&w, "Theme CSS compatibility report\nRules: total=");
+    css_fmt_int(&w, r->total_rules);
+    css_fmt_puts(&w, " applied=");
+    css_fmt_int(&w, r->applied_rules);
+    css_fmt_puts(&w, " partial=");
+    css_fmt_int(&w, r->partial_rules);
+    css_fmt_puts(&w, " not_applied=");
+    css_fmt_int(&w, r->not_applied_rules);
+    css_fmt_puts(&w, "\nDeclarations: total=");
+    css_fmt_int(&w, r->total_declarations);
+    css_fmt_puts(&w, " applied=");
+    css_fmt_int(&w, r->applied_declarations);
+    css_fmt_puts(&w, " not_applied=");
+    css_fmt_int(&w, r->not_applied_declarations);
+    css_fmt_puts(&w, "\nAt-rules skipped: ");
+    css_fmt_int(&w, r->at_rule_count);
+    css_fmt_puts(&w, " (imports ignored: ");
+    css_fmt_int(&w, r->import_count);
+    css_fmt_puts(&w, ")\nDetails: stored=");
+    css_fmt_int(&w, r->item_count);
+    css_fmt_puts(&w, " overflow=");
+    css_fmt_int(&w, r->overflow_count);
+    css_fmt_puts(&w, " (selector=");
+    css_fmt_int(&w, r->unsupported_selector_count);
+    css_fmt_puts(&w, " property=");
+    css_fmt_int(&w, r->unsupported_property_count);
+    css_fmt_puts(&w, " value=");
+    css_fmt_int(&w, r->invalid_value_count);
+    css_fmt_puts(&w, " at-rule=");
+    css_fmt_int(&w, r->at_rule_count);
+    css_fmt_puts(&w, ")\n");
+
+    n = r->item_count;
+    if (n < 0) n = 0;
+    if (n > YAMD_THEME_COMPAT_REPORT_CAPACITY) n = YAMD_THEME_COMPAT_REPORT_CAPACITY;
+    for (i = 0; i < n; i++) {
+        const yamd_theme_compat_item *it = &r->items[i];
+        css_fmt_puts(&w, "- [line ");
+        css_fmt_int(&w, it->line);
+        css_fmt_puts(&w, "] ");
+        switch (it->reason) {
+        case YAMD_THEME_COMPAT_UNSUPPORTED_SELECTOR:
+            css_fmt_puts(&w, "unsupported selector: ");
+            css_fmt_nputs(&w, it->selector, sizeof it->selector);
+            css_fmt_puts(&w, " (property: ");
+            css_fmt_nputs(&w, it->property, sizeof it->property);
+            css_fmt_puts(&w, ")");
+            break;
+        case YAMD_THEME_COMPAT_UNSUPPORTED_PROPERTY:
+            css_fmt_puts(&w, "unsupported property: ");
+            css_fmt_nputs(&w, it->property, sizeof it->property);
+            css_fmt_puts(&w, " (selector: ");
+            css_fmt_nputs(&w, it->selector, sizeof it->selector);
+            css_fmt_puts(&w, ")");
+            break;
+        case YAMD_THEME_COMPAT_UNSUPPORTED_AT_RULE:
+            css_fmt_puts(&w, "unsupported at-rule: ");
+            css_fmt_nputs(&w, it->property, sizeof it->property);
+            css_fmt_puts(&w, " (selector: ");
+            css_fmt_nputs(&w, it->selector, sizeof it->selector);
+            css_fmt_puts(&w, ")");
+            break;
+        case YAMD_THEME_COMPAT_INVALID_VALUE:
+            css_fmt_puts(&w, "invalid value: ");
+            css_fmt_nputs(&w, it->value, sizeof it->value);
+            css_fmt_puts(&w, " (property: ");
+            css_fmt_nputs(&w, it->property, sizeof it->property);
+            css_fmt_puts(&w, ", selector: ");
+            css_fmt_nputs(&w, it->selector, sizeof it->selector);
+            css_fmt_puts(&w, ")");
+            break;
+        default:
+            css_fmt_puts(&w, "detail: ");
+            css_fmt_nputs(&w, it->property, sizeof it->property);
+            break;
+        }
+        css_fmt_puts(&w, "\n");
+    }
+    if (r->overflow_count > 0) {
+        css_fmt_puts(&w, "- ... and ");
+        css_fmt_int(&w, r->overflow_count);
+        css_fmt_puts(&w, " more unapplied detail(s) omitted at capacity\n");
+    }
+
+    if (cap > 0) {
+        size_t last = w.len < cap - 1 ? w.len : cap - 1;
+        buf[last] = '\0';
+    }
+    return w.len > (size_t)INT_MAX ? INT_MAX : (int)w.len;
 }
 
 static int css_read_file(const char *path, char **out, size_t *out_len) {

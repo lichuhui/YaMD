@@ -124,6 +124,25 @@ cui_ctx *yamd_ui_ctx(yamd_ui *ui);
  * and the returned pointer is the adapter's until the next set. */
 void yamd_ui_clipboard_set(yamd_ui *ui, const char *text);
 const char *yamd_ui_clipboard(const yamd_ui *ui);
+
+/* Multi-format clipboard (FR-CLIP-001, FR-CLIP-002, FR-CLIP-003).
+ * `html` is an HTML *fragment* (not a full CF_HTML byte stream: on Windows with a
+ * window, the adapter wraps it via yamd_cf_html_wrap). `text`, `html` and `rtf`
+ * are placed into the clipboard together in one transaction (CF_UNICODETEXT,
+ * registered "HTML Format", registered "Rich Text Format"). Pass NULL for
+ * `html` or `rtf` to omit that format; `text == NULL` writes empty plain text.
+ * On headless contexts and non-Windows platforms all three are kept in the
+ * adapter's clipboard cache. A later plain yamd_ui_clipboard_set replaces the
+ * clipboard with plain text only and clears HTML/RTF formats and caches.
+ *
+ * yamd_ui_clipboard_html returns the NUL-terminated HTML fragment or NULL when
+ * none is available. The returned pointer is owned by `ui` and stays valid until
+ * the next clipboard set on `ui` or yamd_ui_destroy. yamd_ui_clipboard_rtf follows
+ * the same rule for RTF. Both return NULL for `ui == NULL`. */
+void yamd_ui_clipboard_set_html_rtf(yamd_ui *ui, const char *text, const char *html,
+                                   const char *rtf);
+const char *yamd_ui_clipboard_html(yamd_ui *ui);
+const char *yamd_ui_clipboard_rtf(yamd_ui *ui);
 /* Opens a URL with the desktop's default handler (the system browser). A
  * headless context launches nothing and only records the request for
  * `yamd_ui_opened_url`, so tests can verify links without a browser window.
@@ -249,5 +268,12 @@ void yamd_ui_image_destroy(yamd_ui *ui, yamd_ui_image image);
 /* The device scale the context draws at: points to pixels. A view that paints
  * its own pixels uses it to stay sharp on a high-density screen. */
 float yamd_ui_scale(yamd_ui *ui);
+
+/* Borderless monitor-filling window and always-on-top state (FR-WYS-006).
+ * Win32 applies to the native HWND; headless and other backends keep the flag. */
+int yamd_ui_set_fullscreen(yamd_ui *ui, int on);
+int yamd_ui_fullscreen(const yamd_ui *ui);
+int yamd_ui_set_always_on_top(yamd_ui *ui, int on);
+int yamd_ui_always_on_top(const yamd_ui *ui);
 
 #endif /* YAMD_SHELL_UI_CUI_H */

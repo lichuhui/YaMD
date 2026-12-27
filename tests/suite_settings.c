@@ -89,7 +89,7 @@ static void case_settings_file(void) {
     settings_json_escape(alt, esc, sizeof esc);
 
     yamd_settings_defaults(&s);
-    YAMD_CHECK_INT(s.remote_images, 1);
+    YAMD_CHECK_INT(s.remote_images, 0);
     YAMD_CHECK_STR(s.cache_dir, "");
 
     /* Default path is a config.jsonc somewhere, and YAMD_CONFIG overrides it. */
@@ -163,15 +163,15 @@ static void case_settings_file(void) {
 
     /* Missing files keep defaults; malformed ones fall back to defaults. */
     YAMD_CHECK_INT(yamd_settings_load(&s, envcfg), 1);
-    YAMD_CHECK_INT(s.remote_images, 1);
+    YAMD_CHECK_INT(s.remote_images, 0);
     YAMD_CHECK_STR(s.cache_dir, "");
     YAMD_CHECK_INT(settings_write_text(rel_cfg, "{ \"remote_images\": tru }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, rel_cfg), 0);
-    YAMD_CHECK_INT(s.remote_images, 1);
+    YAMD_CHECK_INT(s.remote_images, 0);
     YAMD_CHECK_STR(s.cache_dir, "");
     YAMD_CHECK_INT(settings_write_text(rel_cfg, "{ \"remote_images\": false } trailing\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, rel_cfg), 0);
-    YAMD_CHECK_INT(s.remote_images, 1);
+    YAMD_CHECK_INT(s.remote_images, 0);
 
     yamd_test_temp_cleanup(dir);
 }
@@ -197,9 +197,9 @@ static void case_app_settings(void) {
     YAMD_CHECK_INT(settings_write_text(cfg, text), 1);
 
     yamd_app_init(&app);
-    YAMD_CHECK_INT(app.settings.remote_images, 1);
+    YAMD_CHECK_INT(app.settings.remote_images, 0);
     YAMD_CHECK(yamd_doc_view_image_cache(&app.shell.view) != NULL);
-    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 1);
+    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 0);
     snprintf(app.settings_path, sizeof app.settings_path, "%.1023s", cfg);
     YAMD_CHECK_INT(yamd_app_start(&app, NULL), 1);
     YAMD_CHECK_INT(app.settings.remote_images, 0);
@@ -1718,7 +1718,7 @@ static void case_keymap_typora_coverage(void) {
         { "Ctrl+O", YAMD_CMD_OPEN }, { "Ctrl+P", YAMD_CMD_QUICK_OPEN },
         { "Ctrl+Shift+T", YAMD_CMD_REOPEN_CLOSED }, { "Ctrl+S", YAMD_CMD_SAVE },
         { "Ctrl+Shift+S", YAMD_CMD_SAVE_AS }, { "Ctrl+,", YAMD_CMD_PREFERENCES },
-        { "Ctrl+Shift+C", YAMD_CMD_COPY }, { "Ctrl+Shift+V", YAMD_CMD_PASTE },
+        { "Ctrl+Shift+C", YAMD_CMD_COPY }, { "Ctrl+Shift+V", YAMD_CMD_PASTE_PLAIN },
         { "Ctrl+L", YAMD_CMD_SELECT_LINE },
         { "Ctrl+Shift+Backspace", YAMD_CMD_TABLE_DELETE_ROW },
         { "Ctrl+E", YAMD_CMD_SELECT_STYLE_RANGE }, { "Ctrl+D", YAMD_CMD_SELECT_WORD },
@@ -1760,7 +1760,7 @@ static void case_keymap_typora_coverage(void) {
 #endif
     };
     static const char *const k_native[] = {
-        "Ctrl+W", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+Home", "Ctrl+End", "F11"
+        "Ctrl+W", "Ctrl+Tab", "Ctrl+Shift+Tab", "Ctrl+Home", "Ctrl+End"
     };
     yamd_keymap km;
     yamd_hotkey hk;
@@ -1779,12 +1779,14 @@ static void case_keymap_typora_coverage(void) {
         YAMD_CHECK_INT(yamd_keymap_lookup(&km, hk), k_expect[i].cmd);
         YAMD_CHECK_INT(yamd_keymap_has_hotkey(&km, hk), 1);
     }
-    /* Keys deliberately owned by the native tab strip / canvas or deferred by
-     * CUI 1.5.0 (F11 fullscreen, docs/03 §3.8.3) stay unbound in the keymap. */
+    /* Keys owned by the native tab strip stay unbound; F11 fullscreen is
+     * implemented in the platform layer (FR-WYS-006, docs/03 §3.8.3). */
     for (i = 0; i < sizeof k_native / sizeof k_native[0]; i++) {
         YAMD_CHECK_INT(yamd_keymap_parse_combo(k_native[i], &hk), 1);
         YAMD_CHECK_INT(yamd_keymap_lookup(&km, hk), YAMD_CMD_NONE);
     }
+    YAMD_CHECK_INT(yamd_keymap_parse_combo("F11", &hk), 1);
+    YAMD_CHECK_INT(yamd_keymap_lookup(&km, hk), YAMD_CMD_FULLSCREEN);
 
     ui = yamd_ui_create(900, 650, 1.0f);
     YAMD_CHECK(ui != NULL);
@@ -1799,7 +1801,7 @@ static void case_keymap_typora_coverage(void) {
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_C, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
                    YAMD_CMD_COPY);
     YAMD_CHECK_INT(key_cmd(&app, ui, CUI_KEY_V, CUI_MOD_PRIMARY | CUI_MOD_SHIFT),
-                   YAMD_CMD_PASTE);
+                   YAMD_CMD_PASTE_PLAIN);
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
     if (tmp[0]) yamd_test_temp_cleanup(tmp);

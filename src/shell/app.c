@@ -13,6 +13,7 @@
 #include "service/export_mediawiki.h"
 #include "service/export_odt.h"
 #include "service/export_rtf.h"
+#include "service/clipboard_html.h"
 #include "service/file.h"
 #include "service/i18n.h"
 #include "service/image.h"
@@ -20,6 +21,11 @@
 #include "service/image_manage.h"
 #include "service/import.h"
 #include "service/io.h"
+#include "service/version_history.h"
+#if defined(_WIN32)
+#  include <windows.h>
+#  include <shlobj.h>
+#endif
 #include "service/ipic.h"
 #include "service/pdf.h"
 #include "service/keymap.h"
@@ -159,12 +165,37 @@ static void app_slot_to_active(yamd_app *app) {
     app->recovered = t->recovered;
 }
 
+int yamd_app_remote_images_active(const yamd_app *app) {
+    int mode;
+    if (!app) return 0;
+    mode = app->doc.remote_images_mode;
+    return mode >= 0 ? (mode != 0) : (app->settings.remote_images != 0);
+}
+
+static void app_record_saved_version(yamd_app *app, const yamd_doc *doc) {
+    char store[1024];
+    size_t n, i, slash = 0;
+    if (!app || !doc || !doc->path || !doc->path[0]) return;
+    if (!app->settings_path[0]) return;
+    n = strlen(app->settings_path);
+    for (i = 0; i < n; i++)
+        if (app->settings_path[i] == '/' || app->settings_path[i] == '\x5c') slash = i + 1;
+    if (slash == 0 || slash >= sizeof store - 10) return;
+    memcpy(store, app->settings_path, slash);
+    store[slash] = '\0';
+    strncat(store, "versions", sizeof store - strlen(store) - 1);
+    (void)yamd_version_history_record(store, doc->path, yamd_doc_text(doc),
+                                      doc->len, YAMD_VERSION_HISTORY_DEFAULT_KEEP);
+}
+
 void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
     app->dark_synced = -1;
     yamd_doc_init(&app->doc);
+    yamd_recent_files_init(&app->recent);
     yamd_shell_init(&app->shell);
     yamd_settings_defaults(&app->settings);
+    yamd_recent_files_set_save_history(&app->recent, app->settings.recent_save_history);
     (void)yamd_settings_default_path(app->settings_path, sizeof app->settings_path);
     /* One implicit untitled tab until yamd_app_start opens a path or the
      * session: its active slot's doc is the empty placeholder. */
@@ -197,7 +228,7 @@ void yamd_app_init(yamd_app *app) {
     app->sidebar.outline_flat = 0;
     app_refresh_dirs(app);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
-    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    yamd_doc_view_set_remote_images(&app->shell.view, yamd_app_remote_images_active(app));
     app->spell = yamd_spell_new();
     if (app->spell) yamd_spell_load(app->spell, "", NULL, NULL, 0);
     yamd_doc_view_set_spell_checker(&app->shell.view, app->spell, 0);
@@ -416,7 +447,7 @@ const char *yamd_app_load_fonts(yamd_app *app) {
 }
 
 static void app_apply_image_settings(yamd_app *app) {
-    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    yamd_doc_view_set_remote_images(&app->shell.view, yamd_app_remote_images_active(app));
     yamd_doc_view_set_image_cache_dir(&app->shell.view,
                                       app->settings.cache_dir[0] ? app->settings.cache_dir : NULL);
 }
@@ -445,6 +476,15 @@ static void app_apply_display_settings(yamd_app *app) {
     yamd_doc_view_set_code_line_numbers(view, app->settings.code_line_numbers != 0);
     yamd_doc_view_set_code_wrap(view, app->settings.code_wrap != 0);
     yamd_doc_view_set_markdown_strict(view, app->settings.markdown_strict != 0);
+    yamd_doc_view_set_md_math(view, app->settings.markdown_inline_math != 0,
+                              app->settings.math_paren != 0);
+    yamd_doc_view_set_preserve_breaks_spaces(view, app->settings.edit_preserve_softbreak != 0,
+                                             app->settings.edit_preserve_spaces != 0);
+    app->shell.status_reading_wpm = app->settings.reading_wpm;
+    app->shell.selection_toolbar_on = app->settings.selection_toolbar != 0;
+    app->shell.doc_remote_images = yamd_app_remote_images_active(app);
+    yamd_doc_view_set_remote_images(&app->shell.view, app->shell.doc_remote_images);
+    yamd_recent_files_set_save_history(&app->recent, app->settings.recent_save_history);
 }
 
 /* Reloads the Hunspell dictionary chosen in Preferences and tells the reading
@@ -710,6 +750,23 @@ static int app_import_into_doc(yamd_doc *doc, const char *path, char *err, size_
     return 1;
 }
 
+static void app_record_recent(yamd_app *app, const char *path) {
+    if (!app || !path || !path[0]) return;
+    if (!yamd_recent_files_add(&app->recent, path)) return;
+    if (yamd_recent_files_serialize(&app->recent, app->settings.recent_files_json,
+                                    sizeof app->settings.recent_files_json) &&
+        app->settings_path[0]) {
+        (void)yamd_settings_save(&app->settings, app->settings_path);
+    }
+#if defined(_WIN32)
+    {
+        wchar_t wpath[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024) > 0)
+            SHAddToRecentDocs(SHARD_PATHW, wpath);
+    }
+#endif
+}
+
 int yamd_app_open(yamd_app *app, const char *path) {
     char err[256];
     int i, idx;
@@ -743,6 +800,7 @@ int yamd_app_open(yamd_app *app, const char *path) {
         (void)yamd_app_select_tab(app, idx);
         snprintf(app->message, sizeof app->message, YAMD_T("Imported %s"),
                  yamd_file_base_name(path));
+        app_record_recent(app, app->doc.path ? app->doc.path : path);
         return 1;
     }
     if (path && path[0]) {
@@ -765,7 +823,12 @@ int yamd_app_open(yamd_app *app, const char *path) {
         app->message[0] = '\0';
     }
     app->tab_count = idx + 1;
-    return yamd_app_select_tab(app, idx);
+    {
+        int sel_ok = yamd_app_select_tab(app, idx);
+        if (sel_ok && path && path[0])
+            app_record_recent(app, app->doc.path ? app->doc.path : path);
+        return sel_ok;
+    }
 }
 
 /* Pushes a closed tab's path for Reopen closed tab (newest last); duplicates
@@ -1606,6 +1669,8 @@ int yamd_app_start_mode(yamd_app *app, const char *path, yamd_start_mode mode) {
     yamd_i18n_init();
     if (app->settings_path[0]) (void)yamd_i18n_load_packs(app->settings_path);
     if (app->settings_path[0]) (void)yamd_settings_load(&app->settings, app->settings_path);
+    (void)yamd_recent_files_deserialize(&app->recent, app->settings.recent_files_json);
+    yamd_recent_files_set_save_history(&app->recent, app->settings.recent_save_history);
     if (!yamd_i18n_has_language(app->settings.ui_language)) {
         snprintf(app->settings.ui_language, sizeof app->settings.ui_language, "%s",
                  yamd_i18n_system_language());
@@ -1808,18 +1873,6 @@ static int append_table_row(yamd_app *app, size_t start, size_t end) {
 /* The selected bytes, copied into a fresh NUL-terminated buffer: what Cut and
  * Copy put on the clipboard. Returns NULL when there is no selection or no
  * memory for the copy. */
-static char *selected_bytes(const yamd_doc *doc, size_t *len) {
-    size_t a = 0, b = 0;
-    char *buf;
-    if (!yamd_doc_selection(doc, &a, &b)) return NULL;
-    buf = (char *)malloc(b - a + 1);
-    if (!buf) return NULL;
-    memcpy(buf, yamd_doc_text(doc) + a, b - a);
-    buf[b - a] = '\0';
-    *len = b - a;
-    return buf;
-}
-
 /* The clipboard's text with its line breaks in the document's style: CRLF and
  * a lone CR both count as one break, and the break written is the document's
  * own EOL. Pasting from another app must not leave mixed endings behind. */
@@ -1847,21 +1900,104 @@ static char *paste_newlines(const char *text, size_t len, yamd_eol eol, size_t *
 }
 
 /* Copy or Cut: the selection goes to the clipboard, and Cut then removes it. */
+static char *range_copy_bytes(const yamd_doc *doc, size_t a, size_t b, size_t *out_len) {
+    const char *src;
+    char *buf;
+    size_t n;
+    if (!doc || !out_len) return NULL;
+    n = doc->len;
+    if (a > b || b > n) return NULL;
+    src = yamd_doc_text(doc);
+    if (!src && b > a) return NULL;
+    buf = (char *)malloc((b - a) + 1);
+    if (!buf) return NULL;
+    if (b > a) memcpy(buf, src + a, b - a);
+    buf[b - a] = '\0';
+    *out_len = b - a;
+    return buf;
+}
+
+static void line_bounds_for_clip(const yamd_doc *doc, size_t *out_s, size_t *out_e) {
+    const char *src = yamd_doc_text(doc);
+    size_t len = doc->len, p = doc->caret, s0, e0;
+    if (p > len) p = len;
+    s0 = p;
+    while (s0 > 0 && src[s0 - 1] != '\n') s0--;
+    e0 = p;
+    while (e0 < len && src[e0] != '\n') e0++;
+    if (e0 < len) e0++;
+    *out_s = s0;
+    *out_e = e0;
+}
+
 static int clipboard_take(yamd_app *app, int cut) {
-    size_t len = 0;
-    char *buf = selected_bytes(&app->doc, &len);
-    if (!buf) return 1; /* nothing selected: nothing to do */
+    size_t len = 0, a = 0, b = 0;
+    int whole = !yamd_doc_has_selection(&app->doc);
+    char *buf, *html = NULL, *rtf = NULL;
+    size_t html_len = 0;
+    if (whole) line_bounds_for_clip(&app->doc, &a, &b);
+    else if (!yamd_doc_selection(&app->doc, &a, &b)) return 1;
+    buf = range_copy_bytes(&app->doc, a, b, &len);
+    if (!buf) return 1;
     if (!app->ui) {
         free(buf);
         snprintf(app->message, sizeof app->message, "%s", YAMD_T("no window to reach the clipboard through"));
         return 0;
     }
-    yamd_ui_clipboard_set(app->ui, buf);
+    /* FR-CLIP-001: plain text, HTML fragment and RTF in one clipboard put. */
+    if (yamd_clipboard_markdown_to_html(buf, len, &html, &html_len, &rtf) && html) {
+        yamd_ui_clipboard_set_html_rtf(app->ui, buf, html, rtf);
+    } else {
+        yamd_ui_clipboard_set(app->ui, buf);
+    }
+    free(html);
+    free(rtf);
     free(buf);
     if (cut) {
-        if (!yamd_doc_backspace(&app->doc)) return 0;
+        int ok;
+        if (whole) {
+            ok = yamd_doc_replace(&app->doc, a, b, "", 0);
+            if (ok) {
+                size_t now = app->doc.len;
+                app->doc.caret = app->doc.anchor = a <= now ? a : now;
+            }
+        } else {
+            ok = yamd_doc_backspace(&app->doc);
+        }
+        if (!ok) return 0;
         yamd_app_title(app);
     }
+    return 1;
+}
+
+/* FR-CLIP-002: 0 Markdown source, 1 HTML code text, 2 unstyled HTML+plain, 3 plain only. */
+static int clipboard_copy_as(yamd_app *app, int kind) {
+    size_t len = 0, a = 0, b = 0;
+    char *buf;
+    if (!yamd_doc_has_selection(&app->doc)) line_bounds_for_clip(&app->doc, &a, &b);
+    else if (!yamd_doc_selection(&app->doc, &a, &b)) return 1;
+    buf = range_copy_bytes(&app->doc, a, b, &len);
+    if (!buf) return 1;
+    if (!app->ui) {
+        free(buf);
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("no window to reach the clipboard through"));
+        return 0;
+    }
+    if (kind == 1 || kind == 2) {
+        char *html = NULL, *rtf = NULL;
+        size_t html_len = 0;
+        if (yamd_clipboard_markdown_to_html(buf, len, &html, &html_len, &rtf) && html) {
+            if (kind == 1) yamd_ui_clipboard_set(app->ui, html);
+            else yamd_ui_clipboard_set_html_rtf(app->ui, buf, html, rtf);
+        } else {
+            yamd_ui_clipboard_set(app->ui, buf);
+        }
+        free(html);
+        free(rtf);
+    } else {
+        yamd_ui_clipboard_set(app->ui, buf);
+    }
+    free(buf);
     return 1;
 }
 
@@ -2256,7 +2392,7 @@ static int app_preferences_apply(yamd_app *app) {
     (void)yamd_i18n_set_language(app->settings.ui_language);
     yamd_app_title(app);
     yamd_shell_set_export_menu(sh, &app->settings.export_menu);
-    yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+    yamd_doc_view_set_remote_images(&app->shell.view, yamd_app_remote_images_active(app));
     app_apply_display_settings(app);
     app_spell_sync(app, 1);
     if (app->settings.spell_check && !app->spell_loaded) return 0;
@@ -3272,6 +3408,10 @@ static void app_export_work(void *user) {
     ho.outline = job->opts.outline ? 1 : 0;
     ho.embed_images = job->opts.embed_images ? 1 : 0;
     ho.strict = job->opts.strict ? 1 : 0;
+    ho.preserve_softbreak = job->opts.preserve_softbreak ? 1 : 0;
+    ho.preserve_spaces = job->opts.preserve_spaces ? 1 : 0;
+    ho.inline_math_off = job->opts.inline_math_off ? 1 : 0;
+    ho.math_paren = job->opts.math_paren ? 1 : 0;
     ho.head_extra = job->opts.head_extra[0] ? job->opts.head_extra : NULL;
     ho.body_extra = job->opts.body_extra[0] ? job->opts.body_extra : NULL;
     {
@@ -3377,6 +3517,10 @@ static yamd_export_job *app_export_job_new(yamd_app *app, const char *path,
         }
     }
     job->opts = *o;
+    job->opts.preserve_softbreak = app->settings.export_preserve_softbreak ? 1 : 0;
+    job->opts.preserve_spaces = app->settings.export_preserve_spaces ? 1 : 0;
+    job->opts.inline_math_off = app->settings.markdown_inline_math ? 0 : 1;
+    job->opts.math_paren = app->settings.math_paren ? 1 : 0;
     job->remember = remember ? 1 : 0;
     base = app->doc.path ? yamd_file_base_name(app->doc.path) : YAMD_T("Untitled");
     snprintf(job->title, sizeof job->title, "%s", base);
@@ -4387,12 +4531,12 @@ int yamd_app_update_image_refs(yamd_app *app, const char *old_path, const char *
 }
 
 /* Paste: the clipboard replaces the selection, or goes in at the caret. */
-static int clipboard_paste(yamd_app *app) {
+static int clipboard_paste(yamd_app *app, int plain_only) {
     const char *clip;
     size_t len = 0, n = 0;
     char *buf;
 
-    if (app->clipboard_image) {
+    if (!plain_only && app->clipboard_image) {
         unsigned char *img = NULL;
         size_t ilen = 0;
         char name[128];
@@ -4408,6 +4552,35 @@ static int clipboard_paste(yamd_app *app) {
     if (!app->ui) {
         snprintf(app->message, sizeof app->message, "%s", YAMD_T("no window to reach the clipboard through"));
         return 0;
+    }
+    /* FR-CLIP-003: rich paste prefers HTML converted to Markdown in the
+     * rendered view; Ctrl+Shift+V and source mode keep plain text. */
+    if (!plain_only && app->shell.render) {
+        const char *html = yamd_ui_clipboard_html(app->ui);
+        if (html && html[0]) {
+            char *md = NULL;
+            size_t md_len = 0;
+            if (yamd_clipboard_html_to_markdown(html, strlen(html), &md, &md_len) && md) {
+                const char *plain_c = yamd_ui_clipboard(app->ui);
+                int plain_ends_nl = plain_c && plain_c[0] &&
+                    (plain_c[strlen(plain_c) - 1] == '\n' || plain_c[strlen(plain_c) - 1] == '\r');
+                char *pbuf = NULL;
+                size_t pn = 0;
+                while (!plain_ends_nl && md_len > 0 &&
+                       (md[md_len - 1] == '\n' || md[md_len - 1] == '\r')) md_len--;
+                md[md_len] = '\0';
+                if (md_len > 0) pbuf = paste_newlines(md, md_len, app->doc.eol, &pn);
+                free(md);
+                if (pbuf) {
+                    int ok = yamd_doc_insert(&app->doc, pbuf, pn);
+                    free(pbuf);
+                    if (ok) {
+                        yamd_app_title(app);
+                        return 1;
+                    }
+                }
+            }
+        }
     }
     clip = yamd_ui_clipboard(app->ui);
     len = clip ? strlen(clip) : 0;
@@ -4446,6 +4619,76 @@ static struct yamd_md_document *rendered_md(yamd_app *app) {
 /* The editor's route: every event the canvas can use is handled here, and
  * anything it declines falls through to CUI so menus and fields keep working
  * (docs/04 §4.3 step 2). */
+static void emoji_refresh(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    const char *src;
+    size_t caret, a, qlen;
+    int n;
+    const char *names[8];
+    const char *utf8s[8];
+    sh->emoji_open = 0;
+    sh->emoji_count = 0;
+    if (!app->settings.emoji_autocomplete || yamd_doc_readonly(&app->doc)) return;
+    if (yamd_doc_has_selection(&app->doc)) return;
+    caret = app->doc.caret;
+    if (caret == 0 || caret > app->doc.len) return;
+    src = yamd_doc_text(&app->doc);
+    if (!src) return;
+    a = caret;
+    while (a > 0 && caret - a < 31) {
+        unsigned char c = (unsigned char)src[a - 1];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '-') a--;
+        else break;
+    }
+    if (a == 0 || src[a - 1] != ':') return;
+    if (a >= 2) {
+        unsigned char prev = (unsigned char)src[a - 2];
+        int prev_ok = (prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' ||
+                       prev == '(' || prev == '[' || prev == '{' || prev == '<' || prev == '>');
+        if (!prev_ok) return;
+    }
+    qlen = caret - a;
+    if (yamd_md_emoji_count_prefix(src + a, qlen) <= 0) return;
+    n = yamd_md_emoji_prefix(src + a, qlen, 0, names, utf8s, 8);
+    if (n <= 0) return;
+    {
+        int i;
+        sh->emoji_count = n > 8 ? 8 : n;
+        sh->emoji_sel = 0;
+        sh->emoji_start = a - 1;
+        sh->emoji_open = 1;
+        for (i = 0; i < sh->emoji_count; i++) {
+            snprintf(sh->emoji_names[i], sizeof sh->emoji_names[i], "%s",
+                     names[i] ? names[i] : "");
+            snprintf(sh->emoji_utf8[i], sizeof sh->emoji_utf8[i], "%s",
+                     utf8s[i] ? utf8s[i] : "");
+        }
+    }
+}
+
+static int emoji_apply_selection(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    const char *u;
+    size_t ulen, end;
+    if (!sh->emoji_open || sh->emoji_sel < 0 || sh->emoji_sel >= sh->emoji_count) return 0;
+    u = sh->emoji_utf8[sh->emoji_sel];
+    ulen = strlen(u);
+    end = app->doc.caret;
+    if (sh->emoji_start >= end || end > app->doc.len) {
+        sh->emoji_open = 0;
+        sh->emoji_count = 0;
+        return 1;
+    }
+    if (yamd_doc_replace(&app->doc, sh->emoji_start, end, u, ulen)) {
+        app->doc.caret = app->doc.anchor = sh->emoji_start + ulen;
+        yamd_app_title(app);
+    }
+    sh->emoji_open = 0;
+    sh->emoji_count = 0;
+    return 1;
+}
+
 static int route_input(void *user, const yamd_ui_event *ev) {
     yamd_app *app = (yamd_app *)user;
     /* Keep the parse current between queued events, not only between frames. */
@@ -4463,6 +4706,25 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (ev->key == YAMD_UI_KEY_TAB) return 0; /* focus navigation */
             if (!nav) return 1;
         }
+        if (app->shell.emoji_open) {
+            if (ev->key == YAMD_UI_KEY_ESCAPE) {
+                app->shell.emoji_open = 0;
+                app->shell.emoji_count = 0;
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt && app->shell.emoji_count > 0 &&
+                (ev->key == YAMD_UI_KEY_UP || ev->key == YAMD_UI_KEY_DOWN)) {
+                int cnt = app->shell.emoji_count;
+                int d = ev->key == YAMD_UI_KEY_DOWN ? 1 : cnt - 1;
+                app->shell.emoji_sel = (app->shell.emoji_sel + d) % cnt;
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt &&
+                (ev->key == YAMD_UI_KEY_ENTER || ev->key == YAMD_UI_KEY_TAB))
+                return emoji_apply_selection(app);
+            if (ev->key != YAMD_UI_KEY_BACKSPACE) app->shell.emoji_open = 0;
+        }
+
         /* Shift turns every movement into an extension of the selection: the
          * caret moves, the anchor stays. The movement functions below move the
          * caret (and by default drop the selection), so the anchor is saved
@@ -4638,13 +4900,16 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (extend) app->doc.anchor = anchor;
             else app->doc.anchor = app->doc.caret;
         }
+        if (ev->key == YAMD_UI_KEY_BACKSPACE) emoji_refresh(app);
         return handled;
     }
     case YAMD_UI_EVENT_TEXT:
         if (yamd_doc_readonly(&app->doc)) return 1;
         if (app->doc.pending_bold) {
-            if (yamd_format_insert_text(&app->doc, ev->text, ev->text_len))
+            if (yamd_format_insert_text(&app->doc, ev->text, ev->text_len)) {
                 yamd_app_title(app);
+                emoji_refresh(app);
+            }
             return 1;
         }
         if (app->shell.render && (app->settings.smart_quotes || app->settings.smart_dashes)) {
@@ -4654,6 +4919,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (yamd_edit_smart_punct_md(&app->doc, ev->text, ev->text_len, smart_flags,
                                          app->settings.auto_pair_brackets, rendered_md(app))) {
                 yamd_app_title(app);
+                emoji_refresh(app);
                 return 1;
             }
         }
@@ -4661,10 +4927,12 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                                 app->settings.auto_pair_brackets,
                                 app->settings.auto_pair_markdown)) {
             yamd_app_title(app);
+            emoji_refresh(app);
             return 1;
         }
         if (yamd_editor_text(&app->doc, ev->text, ev->text_len)) {
             yamd_app_title(app);
+            emoji_refresh(app);
             return 1;
         }
         return 0;
@@ -5433,6 +5701,7 @@ static void app_save_poll(yamd_app *app) {
             }
         }
     }
+    if (idx >= 0) app_record_saved_version(app, app->active_tab == idx ? &app->doc : &app->tabs[idx].doc);
     snprintf(app->message, sizeof app->message, YAMD_T("Saved %s"), yamd_file_base_name(res.path));
 }
 
@@ -5475,6 +5744,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     }
     app_workspace_tick(app);
     app->ui = ui;
+    if (!app->settings.emoji_autocomplete) app->shell.emoji_open = 0;
+    app->shell.status_reading_wpm = app->settings.reading_wpm;
+    app->shell.selection_toolbar_on = app->settings.selection_toolbar != 0;
+    app->shell.doc_remote_images = yamd_app_remote_images_active(app);
+    yamd_doc_view_set_remote_images(&app->shell.view, app->shell.doc_remote_images);
     ntabs = app->tab_count;
     if (ntabs < 1) ntabs = 1;
     if (ntabs > YAMD_APP_MAX_TABS) ntabs = YAMD_APP_MAX_TABS;
@@ -5519,6 +5793,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             frame.export_name = ename;
         }
         cmd = yamd_shell_build(&app->shell, ui, &frame);
+    }
+    if (app->shell.toolbar_cmd != 0) {
+        yamd_command tc = (yamd_command)app->shell.toolbar_cmd;
+        app->shell.toolbar_cmd = 0;
+        if (yamd_app_command(app, tc)) yamd_app_title(app);
     }
     if (app->shell.find_open) {
         int action;
@@ -6173,6 +6452,7 @@ int yamd_app_save_as(yamd_app *app, const char *path) {
         yamd_log_write(YAMD_LOG_ERROR, "%s", err);
         return 0;
     }
+    app_record_saved_version(app, &app->doc);
     if (app->snapshot_active && app->recovery_dir[0])
         app_snapshot_remove(app, app->recovery_dir, old_key);
     app->snapshot_active = 0;
@@ -6620,6 +6900,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             yamd_log_write(YAMD_LOG_ERROR, "%s", err);
             return 0;
         }
+        app_record_saved_version(app, &app->doc);
         app_recovery_clear(app, 1);
         app->recovered = 0;
         app->autosave_armed = 0;
@@ -6631,7 +6912,17 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_CUT:
         return clipboard_take(app, 1);
     case YAMD_CMD_PASTE:
-        return clipboard_paste(app);
+        return clipboard_paste(app, 0);
+    case YAMD_CMD_PASTE_PLAIN:
+        return clipboard_paste(app, 1);
+    case YAMD_CMD_COPY_MARKDOWN:
+        return clipboard_copy_as(app, 0);
+    case YAMD_CMD_COPY_HTML:
+        return clipboard_copy_as(app, 1);
+    case YAMD_CMD_COPY_UNSTYLED:
+        return clipboard_copy_as(app, 2);
+    case YAMD_CMD_COPY_PLAIN:
+        return clipboard_copy_as(app, 3);
     case YAMD_CMD_BOLD:
         if (yamd_format_toggle_inline(&app->doc, YAMD_FORMAT_BOLD)) yamd_app_title(app);
         return 1;
@@ -6767,11 +7058,15 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return 1;
     case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
         app->settings.remote_images = !app->settings.remote_images;
-        yamd_doc_view_set_remote_images(&app->shell.view, app->settings.remote_images);
+        yamd_doc_view_set_remote_images(&app->shell.view, yamd_app_remote_images_active(app));
         if (!yamd_settings_save(&app->settings, app->settings_path)) {
             snprintf(app->message, sizeof app->message, YAMD_T("cannot write %.230s"), app->settings_path);
             return 0;
         }
+        return 1;
+    case YAMD_CMD_DOC_REMOTE_IMAGES:
+        app->doc.remote_images_mode = yamd_app_remote_images_active(app) ? 0 : 1;
+        yamd_doc_view_set_remote_images(&app->shell.view, yamd_app_remote_images_active(app));
         return 1;
     case YAMD_CMD_CHOOSE_CACHE_DIR:
         /* The menu item asks for the folder picker; the shell builds the
@@ -7009,6 +7304,14 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_SELECT_LINE: {
         const char *src = yamd_doc_text(&app->doc);
         size_t len = app->doc.len, ls = app->doc.caret, le;
+        {
+            size_t rs = 0, re = 0;
+            if (yamd_table_row_range(&app->doc, app->doc.caret, &rs, &re)) {
+                app->doc.anchor = rs;
+                app->doc.caret = re;
+                return 1;
+            }
+        }
         if (ls > len) ls = len;
         while (ls > 0 && src[ls - 1] != '\n') ls--;
         le = ls;
@@ -7038,7 +7341,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     }
     case YAMD_CMD_SELECT_STYLE_RANGE: {
         size_t ss = 0, se = 0;
-        if (yamd_format_style_range(&app->doc, &ss, &se)) {
+        if (yamd_table_cell_range(&app->doc, app->doc.caret, &ss, &se) ||
+            yamd_format_style_range(&app->doc, &ss, &se)) {
             app->doc.anchor = ss;
             app->doc.caret = se;
         }
@@ -7064,6 +7368,28 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         yamd_doc_view_set_font_size(&app->shell.view, next);
         return 1;
     }
+    case YAMD_CMD_REVERT: {
+        char rerr[256];
+        if (!app->doc.path || !app->doc.path[0]) return 0;
+        if (!yamd_file_reload(&app->doc, rerr, sizeof rerr)) {
+            snprintf(app->message, sizeof app->message, "%s", rerr);
+            return 0;
+        }
+        yamd_app_title(app);
+        return 1;
+    }
+    case YAMD_CMD_FULLSCREEN:
+        app->shell.fullscreen = !app->shell.fullscreen;
+        yamd_ui_set_fullscreen(app->ui, app->shell.fullscreen);
+        return 1;
+    case YAMD_CMD_ALWAYS_ON_TOP:
+        app->shell.always_on_top = !app->shell.always_on_top;
+        yamd_ui_set_always_on_top(app->ui, app->shell.always_on_top);
+        return 1;
+    case YAMD_CMD_CODE_INDENT:
+        if (yamd_edit_code_autoindent(&app->doc, 0, !yamd_doc_has_selection(&app->doc)))
+            yamd_app_title(app);
+        return 1;
     case YAMD_CMD_EXIT:
         return yamd_app_request_quit(app);
     default: {

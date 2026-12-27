@@ -106,5 +106,25 @@ int yamd_table_cell_position(const yamd_doc *doc, size_t table_pos, int row, int
  * column count. Returns 0 when `table_pos` is not inside a top-level table. */
 int yamd_table_shape_at(const yamd_doc *doc, size_t table_pos, int *rows, int *cols);
 
+/* FR-TBL-008 (Ctrl+L): range of the header or body source row containing `pos`
+ * in a top-level GFM table. The range is [line_start, line_end), i.e. the whole
+ * physical source line including outer pipes and surrounding spaces but
+ * excluding CR/LF. Byte offset `pos` in [line_start, line_end] (so the caret at
+ * line end right before the break) belongs to that row; an offset between CR
+ * and LF of a CRLF pair, outside a table, or on the delimiter row (| --- |)
+ * returns 0. On failure returns 0 and writes 0 to both outputs (nothing
+ * written when a pointer is NULL). */
+int yamd_table_row_range(const yamd_doc *doc, size_t pos, size_t *start, size_t *end);
+
+/* FR-TBL-008 (Ctrl+E): range of the trimmed content of the cell containing
+ * `pos` on a header or body row of a top-level GFM table: outer pipes and
+ * surrounding padding spaces/tabs are excluded. Escaped pipes (`\|`) and pipes
+ * inside code spans (`` `a|b` ``) do not split cells. A cell is chosen by its
+ * raw segment between delimiters; `pos` on a delimiter pipe selects the cell
+ * to its left (a leading pipe selects the first cell). An empty cell yields
+ * start == end just before its closing `|`. The delimiter row and positions not
+ * on a header/body row return 0 and write 0 to both outputs (NULL pointers
+ * return 0 with no write). */
+int yamd_table_cell_range(const yamd_doc *doc, size_t pos, size_t *start, size_t *end);
 
 #endif /* YAMD_CORE_TABLE_H */

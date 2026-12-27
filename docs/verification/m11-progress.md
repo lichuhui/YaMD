@@ -13,8 +13,8 @@
 
 | 验收标准 | 本轮结论 | 核心依据 |
 |---|---|---|
-| **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 存在多条实测红项：`NFR-MEM-001..004` 内存全面超预算（稳定 60s 工作集 163.75–303.33MB，私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` `yamd.exe` **5,201,408 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`（≤40/80ms）；`NFR-MAINT-001` 核心覆盖率 88.40% 行 / 67.63% 分支（门槛 ≥90% / ≥80%）；`NFR-MAINT-004` 全量测试 68.71s > 30s。另有 72h/24h 长时项、K2S、50 人 72h 抖动、外部 6 类读取器各 1 亿次模糊等客观未做满或未测项。且实测机非 REF-A。 |
-| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **未达成**（第 185 轮已建立真实显式 FR↔TC 追溯表，P0 显式覆盖 99/111、S1 ●/◐ 119/146，剩余为客观实现/测试缺口） | 第 185 轮修正 `m11_traceability.py`（TC 正则支持小写后缀、花括号匹配跳过字符串/注释、解析真实运行日志），在 162 个测试函数体内补入经抽查核实的显式 FR 引用并生成仓库内追溯表 [`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)。以计时断言开启的全量运行日志 `out/m11/r185-release-timed.log`（411 例 / 35,251 断言 / 0 失败）核对：P0 门槛 111 项（●95+◐16）中 **99 项有显式关联 TC 且这些 TC 全部在全量通过**，剩余 **12 项 P0** 无显式覆盖（无整行复制、Emoji 补全弹窗、选区/整块自动缩进、软换行开关、表格选单元格、公式默认关与 `\(...\)`、`\cancel`/`\bbox`、flowchart.js 语法、字数统计、HTML 剪贴板复制/粘贴、arm64 原生验证）；S1（●+◐ 全优先级）实为 **146 项**（`●`114 + `◐`32，更正旧稿“145”漏加 P2 ◐ 3 项的算术笔误），显式覆盖 **119/146**，剩余 **27 项 S1** 缺口逐项写明于追溯表。关键词猜测匹配不计为覆盖，因此 AC-M11-2 按硬证据仍判未达成。 |
+| **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 仍存在实测红项与未做满长时项：`NFR-MEM-001..004` 内存超预算（工作集 163.75–303.33MB、私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` 重链 Release `yamd.exe` **5,310,976 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`；`NFR-MAINT-001` 核心覆盖率第 186 轮同口径重测为 **88.50% 行 / 67.64% 分支**（40,645/45,929 与 26,593/39,318，门槛 ≥90% / ≥80%，`out/m11/coverage-r186/summary.json`），仍未达标；72h/24h 浸泡、K2S 外部设备、外部读取器模糊、非 REF-A 基准机等边界不变。子项进展：`NFR-MAINT-004`（“单元测试与规范测试”即 L1+L2，`--max-level 2`）第 186 轮实测 **201 例 / 16,335 断言 / 0 失败，墙钟 2.185s ≤ 30s（该子项达标）**；全量 L1–L6（含基准/模糊/IO 大用例）498 例 / 42,393 断言 / 0 失败墙钟 **86.101s**（若按全量口径解释仍 >30s，两种口径均如实列出，未删任何计时断言）。 |
+| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **达成（第 186 轮闭环）** | 第 185 轮基线为 P0 99/111、S1 119/146；第 186 轮以真实代码与真实断言测试补齐全部剩余缺口后，用最终源码在计时断言开启的 Release 全量日志 `out/m11/r186-release-timed.log`（**498 例 / 42,393 检查 / 0 失败**，MSVC `/W4 /WX` 0 告警，墙钟 86.101s）核对：**P0 门槛 111/111（100%）显式关联且通过；S1（全部 `●`/`◐`，146 项）146/146（100%）显式关联且通过，`s1_full_no_candidate` 为空，全文提及 P0 亦达 111/111**（`out/m11/trace-r186-final.json`，追溯表 [`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)）。关键词猜测不计覆盖；关联通过只证明已测子行为通过，残余子项差异（如部分数学重音命令、偏好面板内嵌报告页 UI、CSS 几何复刻限制等）逐条写入追溯表说明列，平台级项 `FR-SYS-001/002/004` 明确区分本地结构/编译/配置断言与 CI 实装、Apple Silicon arm64 原生和 `dpkg -i` 实装证据（不虚报本机跑过 macOS/Linux）。 |
 | **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过；S4 按颜色主题导入与默认快捷键默认可用口径达标、差异已正式登记；S3 未达标） | **S3 未达标**：仍缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返由 `TC-FILE-002` 等验证通过）。**S4（第 180 轮补测、第 185 轮复核）**：内置 6 主题已补齐；Typora 官方 6 个 CSS 经颜色子集导入实测 6/6 成功且正文对比度 ≥4.5（兼容性报告见 §11），几何排版与 `night.css` 的 `@import` 子文件不导入属明确兼容限制；Typora 默认快捷键经 `TC-CMD-001-TYPORA`、`TC-CMD-005-TYPORA` 实测映射零冲突可执行，F11 差异已按 `FR-CMD-001` 条款在 `03` §3.8.3 正式登记（已更正 §11 末尾残留的旧 `TC-CMD-005` 未完全达标表述）。S4 按“颜色主题导入 + 默认快捷键默认可用”口径达标（差异如实登记），未把几何排版完全复刻算作通过。**S5 实测通过**：`TC-FILE-008` 等通过。因 S3 未达标，AC-M11-3 整体仍为未达成。 |
 
 ### TC-NFR-001..009 结论
@@ -239,7 +239,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 - 抽检工具 `export_samples.c` 补字体回退链（Arial / Segoe UI Symbol 作为 SimHei 后回退，解决 SimHei 无 U+2022 导致 PDF 圆点变 `?`、PNG/JPEG 圆点消失）与 `.admonition` CSS；抽检夹具从 `sample.png` 改名 `fig.png` 避免与整页图片导出同名覆盖形成递归截图；`ac_m9_3.py` 同步更新断言与参考软件清单。修后自动校验 **33 项 0 失败**（2026-12-24 最新 Release 复跑再次确认）。
 - **基准工具防写用户会话目录修复**：本轮发现不带环境隔离运行 `yamd_open_bench` / `yamd_edit_bench` / `yamd_scroll_bench` 时，它们调用 `yamd_app_free`（`app.c:229` 在 `settings_path` 非空时自动保存 session）会向真实 `%APPDATA%\YaMD` 写入测试 `session` 与恢复快照。已按既有 `tools/bench/save.c:46` 的做法，在这三个基准源文件中补上 `app.settings_path[0] = '\0';`，并用运行前后 `%APPDATA%\YaMD` 全文件 SHA256 快照实测验证：`BENCH_USER_APPDATA_IDENTICAL=True`（见 §14 披露）。
 
-## 10. AC-M11-2 与 S1 追溯核对明细（第 185 轮重做）
+## 10. AC-M11-2 与 S1 追溯核对明细（第 185 轮建链、第 186 轮闭环）
 
 - **脚本与解析修正**（`tools/verify/m11_traceability.py`）：
   - 旧正则 `TC-[A-Z0-9-]+` 漏掉 `TC-FILE-011c`、`TC-FILE-010b` 等小写后缀用例；现改为 `[A-Za-z0-9-]+`。静态解析得到 **412 个唯一注册 TC ID**，与二进制 `yamd_tests.exe --list` 的 **412 个 ID 完全一致**（无遗漏无多出）。正常全量运行执行 **411 例**：唯一不执行的是 `TC-INFRA-001-SELFTEST`（`test_framework.c` 有意保留的失败自测探针，仅被框架自身测试精确按名触发）。
@@ -247,11 +247,13 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - `parse_run_log` 改为按真实输出格式（`  TC-ID L<级> 描述` 进入新用例、`-> FAILED` / `FAIL ` 记失败、校验汇总行 `0 failed`）核对。旧稿“●+◐ 全优先级 145 项”系漏算 P2 `◐` 3 项的笔误，真实 S1 `●`/`◐` 合计 **146 项**（P0 ●95/◐16、P1 ●19/◐13、P2 ◐3）。
 - **显式引用原则与追溯表交付物**：只把**显式标注了该 FR 编号**（测试函数体注释 `/* FR-... */` 或注册描述）且对应 TC 在全量日志中通过的项计为覆盖；关键词相似度候选绝不计入覆盖证据。4 组只读审计 agent 逐函数核对了 146 项 S1 的候选 TC 断言，主会话对映射做了 TC 存在性校验、函数断言计数检查与抽样正文核对后统一写入注释，未盲信未核对的编号。仓库内生成文档：**[`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)**（含逐项 TC ID、全量通过状态、部分覆盖子项差异与无覆盖缺口原因，可用下方命令重生成）：
   - `python tools/verify/m11_traceability.py --run-log out/m11/r185-release-timed.log --out out/m11/traceability-r185.json --md docs/verification/fr-tc-traceability.md`
+   - 第 186 轮最终重生成命令：`python tools/verify/m11_traceability.py --run-log out/m11/r186-release-timed.log --out out/m11/trace-r186-final.json --md docs/verification/fr-tc-traceability.md`
 - **第 185 轮实测结果**（运行日志 411 例 / 35,251 断言 / 0 失败，167 个注册用例含显式 FR 标注）：
   - **P0 门槛口径**（`priority=P0` 且 `●`/`◐`）：**99 / 111** 项有显式关联 TC，且这 99 项的所有关联 TC 均在全量日志中通过（`explicit_failed_tests=0`、`explicit_missing_from_log=0`）。未显式覆盖的 **12 项 P0**：`FR-WYS-016`、`FR-WYS-018`、`FR-WYS-022`、`FR-MD-004`、`FR-TBL-008`、`FR-MATH-002`、`FR-MATH-003`、`FR-DIA-001`、`FR-FIND-004`、`FR-CLIP-001`、`FR-CLIP-003`、`FR-SYS-002`（具体缺口原因见追溯表 `GAP_NOTES` 列，其中 `FR-WYS-022` 的复制代码按钮已有测试但选区/整块自动缩进未实现，按宁缺毋滥不标整项）。
   - **S1 全量口径**（所有 `●`/`◐`）：**119 / 146** 项显式关联且全量通过；未显式覆盖 **27 项**（上述 12 项 P0 加 15 项 P1/P2 缺口：`FR-WYS-006`、`FR-TBL-007`、`FR-IMG-004`、`FR-DIA-004`、`FR-DIA-007`、`FR-FILE-008`、`FR-FILE-009`、`FR-FILE-018`、`FR-CLIP-002`、`FR-IO-009`、`FR-UI-007`、`FR-UI-009`、`FR-SYS-001`、`FR-SYS-004`、`FR-SYS-006`）。
   - 关联 TC 通过只证明**已测试子行为通过**；审计确认的部分子项差异（如全局搜索正则未实现、裸链接关闭开关未单独断言等）已逐条写入追溯表说明列，不将显式关联夸大为“子功能 100% 实现”。
 - **结论**：追溯表与显式引用证据链已建立（旧稿“85 项零显式引用、无追溯表”已消除），但因 12/111 个 P0 门槛项及 27/146 个 S1 项仍无显式通过用例覆盖（多源于功能未实现），AC-M11-2 **仍未达成**。
+- **第 186 轮闭环结论**：上述 12 项 P0 与 15 项其余 S1 缺口已全部以真实实现和显式测试补齐（另含原无显式 TC 的 `FR-IMG-004`、`FR-FILE-009`、`FR-UI-007`、`FR-SYS-001`、`FR-SYS-004`），最终 P0 **111/111**、S1 **146/146** 显式通过且无候选缺失（`GAP_NOTES` 已清空，`COVERAGE_NOTES` 如实保留子项边界）。AC-M11-2 **达成**。
 
 ## 11. AC-M11-3（S3、S4、S5）逐项核对明细
 
@@ -451,4 +453,33 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   4. `table.c`：`yamd_edit_table_resize_col` 传 `col = INT_MAX` 时 `col + 1` 有符号溢出使越界检查失效并越界读 `dashes[col]`（UBSan 证实）。另有多处防御性 NULL guard（如 `file.c` `build_payload` 的 `out`/`out_len` 判空等）一并加固。
   5. `math.c` `split_matrix_rows`：末尾包装数组 `rs`/`re` 用 `math_alloc` 分配失败时把 `*row_starts`/`*row_ends` 写成 NULL，调用方无法释放里面的 `starts`/`ends` 堆块。被 CI Linux LeakSanitizer 在 `TC-MATH-OOM-SWEEP` 下抓出（80 B / 6 次分配），改为盒子分配不全时直接释放全部缓冲并清空输出，修复后 CI `sanitizer` 通过。
 - **代码提交与 CI 证据**：代码修复分三次提交推送至 `main`：`f7e3b36`（首次代码/测试/追溯表，CI run `51770236954` 中 linux-clang 因 `spell.c` 固定数组多余判空报 `-Werror,-Wpointer-bool-conversion` 失败，Windows MSVC、Linux GCC 含 SEC-006 POSIX 权限断言与性能门禁已过）、`38b90ea`（移除该数组判空，CI run `51771210967` 6/7 通过，含 `sanitizer` 报上述 LSan 泄漏、`macos-clang` 通过）、`89a060d`（修复矩阵行指针包装泄漏；CI run [`51772198898`](https://github.com/lichuhui/YaMD/actions/runs/51772198898) 最终结果 **7/7 success**——其中 `macos-clang` 首次因平台 15 分钟未分配 runner 被自动取消（`runner_name` 为空无 step），通过 GitHub `rerun-failed-jobs` 仅重跑该项拿到 runner 后 `success`，未改动代码或测试阈值）。
-- **仍未达标项（不硬凑）**：AC-M11-1（内存/体积/部分性能代理/覆盖率/全量时长等）、AC-M11-2（P0 显式通过 99/111、S1 119/146，12 项 P0 与 27 项 S1 无显式覆盖）、AC-M11-3（S3 缺 50 篇许可真实语料与 Typora 对照评审）、S4 的 CSS 几何排版/`@import` 复刻（已登记差异）、`NFR-COMPAT-007` 视觉 UAX#9 RTL 重排与阿语 shaping（仅验证编码与逻辑序完整）、`AC-M4-3`（真实输入法人工测试）、`AC-M4-5`（24h ASan 浸泡）保持未达标/未勾。
+- **第 185 轮结束时的未达标项（历史快照，后续变化见 §16）**：AC-M11-1（内存/体积/部分性能代理/覆盖率/全量时长等）、AC-M11-2（P0 显式通过 99/111、S1 119/146，12 项 P0 与 27 项 S1 无显式覆盖）、AC-M11-3（S3 缺 50 篇许可真实语料与 Typora 对照评审）、S4 的 CSS 几何排版/`@import` 复刻（已登记差异）、`NFR-COMPAT-007` 视觉 UAX#9 RTL 重排与阿语 shaping（仅验证编码与逻辑序完整）、`AC-M4-3`（真实输入法人工测试）、`AC-M4-5`（24h ASan 浸泡）保持未达标/未勾。
+
+## 16. 第 186 轮攻坚（2026-12-27）：S1 显式用例 146/146、RTL 视觉重排与测试时长
+
+- **范围与纪律**：本轮针对上一轮未达标/未勾项中能真实编码、自动化测试与 CI 验收的部分集中攻坚。未升版本号（保持 `0.3.10`），未发布新 Release，未删计时断言，未调性能/内存/覆盖率预算阈值，未把人工/许可/超长时浸泡项伪报通过。
+- **AC-M11-2 闭环（P0 111/111、S1 146/146）**：在上一轮 99/111、119/146 基础上，补齐 25 个 S1 缺口功能并全部附带显式 `/* FR-... */` 断言用例：
+  - **编辑/排版/视图**：无选区整行复制剪切、状态栏词/字/阅读时间与尾随 0.4s 空闲防抖（消除 10MB 文档输入期全量扫描的 p99 尖刺，测试 `TC-WYS-018` 22/22 过）、选区悬浮工具栏（`selection_toolbar` 配置，CUI overlay 按钮+真实鼠标点击加粗验证）、网络图片默认关闭与按文档三态覆盖（`doc->remote_images_mode` + 菜单 `Document remote images`）、Emoji 前缀补全弹窗与键盘交互、全屏（无边框 `WS_POPUP`）与窗口置顶（`HWND_TOPMOST`）。
+  - **剪贴板与表格/代码**：多格式剪贴板（纯文本/CF_HTML/RTF）、4 种“复制为…”命令、粘贴 HTML 优先转 Markdown 与纯文本粘贴 `Ctrl+Shift+V` 分离、HTML 表格转 GFM 表格、表格选行 `Ctrl+L`/选单元格 `Ctrl+E`、代码块自动缩进。
+  - **解析/数学/图表/导出**：`inline_math`/`math_paren` 选项与导出独立开关、软换行/连续空格保留选项、`\cancel`/`\bcancel`/`\bbox`/`\binom`/`\overline`/`\underline` 绘制、flowchart.js 语法及类图/状态图/甘特图/饼图/ER 图解析绘制、图表另存 SVG/PNG/JPG、PDF 与 HTML 强制分页（`page-break`/`break-*`）。
+  - **文件/配置/日志/系统**：跨保存本地版本快照库（`version_history.c`，`versions/<hash>/` 保留最新 20 份）、最近文件持久化与 Windows 跳转列表 `SHAddToRecentDocs(SHARD_PATHW)`、Revert 回到已保存版本、主题 CSS 兼容性分析 API（`theme_analyze_css`）、调试日志导出与脱敏（`yamd_log_export`）、UAX#9 bidi 视觉重排（`layout.c` 行内 L2 交换与原子逻辑索引映射，`TC-COMPAT-007` 40 组混排断言全过；**注：无 GSUB 字形连写，阿语连字字形差异不在本实现内**）。
+  - **平台安装与打包**：`packaging/windows/yamd.nsi`（`RequestExecutionLevel user`、HKCU 可选文件关联与 `ShellNew`、标准 `/S` 静默安装卸载）；macOS CI 固定 `macos-14` arm64 并用 `uname -m`+`lipo` 断言 `yamd` 与 `yamd_tests` 仅含 arm64 切片；Linux CI 生成 `TGZ;DEB` 并实跑 `sudo dpkg -i` + `/usr/bin/yamd --version` + `dpkg -r` 卸载断言，tar.gz 解包运行；Windows CI 用 `makensis` 编译安装包并以 `Start-Process -Wait` 实跑 `/S` 安装、`yamd.exe --version` 与 `/S _?=` 同步卸载验证。对应显式 TC `TC-M11S-001..003`（本机未安装 NSIS，单测做脚本结构与 CPack 配置断言，平台实装以 CI 步骤为凭）。
+- **顺带修复的真实核心 bug**：
+  1. `src/core/math.c` `\underline` 名称长度误写 10（实际 9 字节），导致全部落入 `symbol` 分支。
+  2. `src/service/clipboard_html.c` `find_body_tag` 对 `"<body"` / `"</body"` 前缀长度误写 5（实际 5/6），导致 `<body>` 回退查找失败。
+  3. `src/service/theme.c` CSS 兼容性分析 selector 未 trim 首尾空白导致精确 `strcmp` 查不到规则。
+  4. `app.c` `SELECT_LINE` 把表格行查询失败时的出参清零覆盖到了已取出的逻辑行 `ls`。
+  5. `yamd_app`/`yamd_settings` 扩容后默认 1MB 栈在 `TC-PREF-005` 爆栈（`0xC00000FD`）——已把 `/STACK:16777216` 永久写入根与 `tests/` CMakeLists 的 MSVC 链接配置（纯 `clang` 覆盖率构建本地用 `editbin` 同步，不改变预算）。
+  6. `tests/test_framework.c` 临时目录清理改为原生 Win32 `remove_tree_win`（去掉每次拉起 `cmd.exe rmdir` 的进程开销）。
+- **最终源码实测验证矩阵（本机 Ryzen 7 6800H / Win11，非 REF-A）**：
+  - **MSVC Release `/W4 /WX` 全量（计时断言开启）**：**498 例 / 42,393 检查 / 0 失败**，墙钟 **86.101s**，日志 `out/m11/r186-release-timed.log`。
+  - **L1+L2（`NFR-MAINT-004` 单元+规范测试口径，`--max-level 2`）**：**201 例 / 16,335 检查 / 0 失败**，墙钟 **2.185s ≤ 30s**，日志 `out/m11/r186-l1l2-timed.log`。
+  - **ASan+UBSan 全量（`build-san2`，`YAMD_TEST_TIMING=0`，16MB 栈）**：**498 例 / 42,365 检查 / 0 失败**，`AddressSanitizer`/`LeakSanitizer`/`runtime error` 日志命中 **0**，日志 `out/m11/r186-asan-full.log`。
+  - **静态分析 `m11_static_analyze.py`（VsDevShell 环境，100 TU 含新增 `version_history.c`）**：`high=0`、`medium=3`（与基线相同：`unix.Malloc` 2 + `security.FloatLoopCounter` 1）、`low=1916`、`tool_errors=0`，结果 `out/m11/static-r186-final.json`。
+  - **覆盖率同口径重测（`llvm-cov export --format=lcov` + `m11_cov_summary.py`）**：六组并集行 **88.50%**（40,645/45,929）/ 分支 **67.64%**（26,593/39,318），仍低于 90%/80% 门槛；`src/shell` 行 **86.93%**（≥70% `NFR-MAINT-002` 达标）。结果 `out/m11/coverage-r186/summary.json`。
+  - **体积与 `--version`**：`build-release/bin/yamd.exe` **5,310,976 B**（>2.5MB 红线仍不达标）；`yamd.exe --version` 退出码 0，输出 `YaMD 0.3.10 (CUI 1.5.0)`。
+- **第 186 轮后仍诚实保留未达标/未勾的项目（不硬凑、不虚报）**：
+  - `AC-M11-1` 整体仍未达标：内存红线、`NFR-SIZE-001` 体积 5.31MB、`NFR-MAINT-001` 覆盖率 88.50%/67.64%、部分性能代理指标、72h/24h 长时浸泡与外部设备测试、非 REF-A 机器；若按全量 L1–L6 口径解释 `NFR-MAINT-004`，86.101s 也仍 >30s（L1+L2 口径已达标 2.185s）。
+  - `AC-M11-3` 整体仍未达成：S3 仍缺 ≥50 篇许可确认的真实用户语料与 Typora 人工对照评审；S4 CSS 几何复刻与 `@import` 等已登记差异保留。
+  - `AC-M4-3`（三平台真实输入法人工确认候选窗）、`AC-M4-5`（连续 24h ASan 浸泡，超过单次会话与 GitHub Actions 单 job 6h 上限）保持未勾。
+  - `NFR-COMPAT-007` 已实现 UAX#9 行内视觉重排并通过 `TC-COMPAT-007`，但阿语 GSUB 上下文连写字形尚未实现；追溯表 `COVERAGE_NOTES` 中列明的子项差异（如 `\hat`/`\vec` 未实现、主题报告页未做面板 UI、悬浮工具栏/数学开关在 `config.jsonc` 配置而偏好面板未加复选框等）不抹除。

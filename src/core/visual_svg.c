@@ -85,6 +85,43 @@ static void svg_math_walk(yamd_md_buf *out, const yamd_box *box, double ox, doub
         }
         return;
     }
+    if (box->type == YAMD_BOX_FRAME) {
+        char col[8];
+        double limit = box->w < box->h ? box->w : box->h;
+        double th = box->size > 0.0 ? box->size : 1.0;
+        if (th > limit) th = limit;
+        svg_hex(col, sizeof col, ink);
+        if (box->w > 0.0 && box->h > 0.0) {
+            svg_printf(out,
+                       "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"%s\"/>",
+                       ax, ay, box->w, th, col);
+            svg_printf(out,
+                       "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"%s\"/>",
+                       ax, ay + box->h - th, box->w, th, col);
+            svg_printf(out,
+                       "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"%s\"/>",
+                       ax, ay, th, box->h, col);
+            svg_printf(out,
+                       "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"%s\"/>",
+                       ax + box->w - th, ay, th, box->h, col);
+        }
+        /* Fall through so the framed formula is drawn inside its border. */
+    }
+    if (box->type == YAMD_BOX_LINE_SEG) {
+        char col[8];
+        double th = box->size > 0.0 ? box->size : 1.2;
+        svg_hex(col, sizeof col, ink);
+        if (box->checked) {
+            svg_printf(out,
+                       "<line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke=\"%s\" stroke-width=\"%.2f\"/>",
+                       ax, ay + box->h, ax + box->w, ay, col, th);
+        } else {
+            svg_printf(out,
+                       "<line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke=\"%s\" stroke-width=\"%.2f\"/>",
+                       ax, ay, ax + box->w, ay + box->h, col, th);
+        }
+        return;
+    }
     for (child = box->first_child; child; child = child->next)
         svg_math_walk(out, child, ax, ay, ink, rule_color);
 }

@@ -36,7 +36,13 @@ typedef enum yamd_box_type {
     YAMD_BOX_IMAGE,
     /* A task item's checkbox: one square the reader can click, with its checked
      * state. Its src_start/src_end are the `[ ]`/`[x]` bytes it stands for. */
-    YAMD_BOX_CHECKBOX
+    YAMD_BOX_CHECKBOX,
+    /* Formula extensions (FR-MATH-003): a rectangular border around its child
+     * boxes (`size` = stroke width, `role` = NONE), and a straight segment
+     * inside the non-negative box (`size` = stroke width, `checked` = 1 draws
+     * bottom-left to top-right `/`, 0 draws top-left to bottom-right `\`). */
+    YAMD_BOX_FRAME,
+    YAMD_BOX_LINE_SEG
 } yamd_box_type;
 
 /* What a document box is, structurally - not how it looks. The renderer needs

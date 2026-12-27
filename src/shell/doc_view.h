@@ -80,6 +80,9 @@ typedef struct yamd_doc_view {
      * Typora dialect additions. Changing it drops the parse identity so the
      * next sync re-parses. */
     int md_strict;
+    /* FR-MATH-002: inline `$...$` and `\(...\)` / `\[...\]` parsing in the view. */
+    int md_inline_math;
+    int md_math_paren;
     /* Local and cached-remote pictures: layout asks it for sizes and render
      * asks it for pixels. The view owns it and frees it before the canvas. */
     struct yamd_image_cache *images;
@@ -245,6 +248,9 @@ void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on);
 void yamd_doc_view_set_code_line_numbers(yamd_doc_view *view, int on);
 void yamd_doc_view_set_code_wrap(yamd_doc_view *view, int on);
 void yamd_doc_view_set_markdown_strict(yamd_doc_view *view, int on);
+void yamd_doc_view_set_md_math(yamd_doc_view *view, int inline_math, int math_paren);
+void yamd_doc_view_set_preserve_breaks_spaces(yamd_doc_view *view, int preserve_softbreak,
+                                              int preserve_spaces);
 
 /* Image loading (service/image.h). The document's directory is picked up from
  * `sync()`; these let a view fed by `set_source` point at a directory, give

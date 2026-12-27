@@ -868,6 +868,27 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
         ren_fill(ctx, ax, ay, box->w, th, rule);
         return;
     }
+    if (box->type == YAMD_BOX_FRAME) {
+        /* BBox border: four filled edges inside the outer box, then the
+         * container's children are painted on top as usual. */
+        yamd_rgba border = yamd_theme_foreground(ctx->theme, box, inner);
+        double limit = box->w < box->h ? box->w : box->h;
+        double th = box->size > 0.0 ? box->size : 1.0;
+        if (th > limit) th = limit;
+        ren_fill(ctx, ax, ay, box->w, th, border);
+        ren_fill(ctx, ax, ay + box->h - th, box->w, th, border);
+        ren_fill(ctx, ax, ay, th, box->h, border);
+        ren_fill(ctx, ax + box->w - th, ay, th, box->h, border);
+    }
+    if (box->type == YAMD_BOX_LINE_SEG) {
+        yamd_rgba ink = yamd_theme_foreground(ctx->theme, box, inner);
+        double th = box->size > 0.0 ? box->size : 1.2;
+        if (box->checked)
+            ren_stroke_line(ctx, ax, ay + box->h, ax + box->w, ay, th, ink);
+        else
+            ren_stroke_line(ctx, ax, ay, ax + box->w, ay + box->h, th, ink);
+        return;
+    }
     if (box->type == YAMD_BOX_RUN) {
         yamd_rgba surface = yamd_theme_background(ctx->theme, box, inner);
         if (surface.a != 0) ren_fill(ctx, ax, ay, box->w, box->h, surface);

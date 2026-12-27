@@ -864,3 +864,67 @@ int yamd_table_shape_at(const yamd_doc *doc, size_t table_pos, int *rows, int *c
     tbl_free(&t);
     return 1;
 }
+
+/* Source line index for `pos` on a header or body row; -1 on the delimiter
+ * row, on line-break bytes or outside the table's lines. */
+static int tbl_selectable_line(const tbl_ctx *t, size_t pos) {
+    int i;
+    for (i = 0; i < t->lines; i++) {
+        if (pos >= t->line[i].start && pos <= t->line[i].end) {
+            return i == 1 ? -1 : i;
+        }
+    }
+    return -1;
+}
+
+int yamd_table_row_range(const yamd_doc *doc, size_t pos, size_t *start, size_t *end) {
+    tbl_ctx t;
+    int li;
+
+    if (!doc || !start || !end) return 0;
+    *start = 0;
+    *end = 0;
+    if (pos > doc->len || !tbl_load(doc, pos, &t)) return 0;
+    li = tbl_selectable_line(&t, pos);
+    if (li < 0 || li >= t.lines) {
+        tbl_free(&t);
+        return 0;
+    }
+    *start = t.line[li].start;
+    *end = t.line[li].end;
+    tbl_free(&t);
+    return 1;
+}
+
+int yamd_table_cell_range(const yamd_doc *doc, size_t pos, size_t *start, size_t *end) {
+    tbl_ctx t;
+    const tbl_line *ln;
+    int li, i, c = 0;
+
+    if (!doc || !start || !end) return 0;
+    *start = 0;
+    *end = 0;
+    if (pos > doc->len || !tbl_load(doc, pos, &t)) return 0;
+    li = tbl_selectable_line(&t, pos);
+    if (li < 0 || li >= t.lines) {
+        tbl_free(&t);
+        return 0;
+    }
+    ln = &t.line[li];
+    if (ln->count <= 0) {
+        tbl_free(&t);
+        return 0;
+    }
+    for (i = 0; i < ln->count; i++) {
+        if (pos >= ln->cell[i].seg_start && pos <= ln->cell[i].seg_end) {
+            c = i;
+            break;
+        }
+        if (pos > ln->cell[i].seg_end) c = i;
+    }
+    if (c >= ln->count) c = ln->count - 1;
+    *start = ln->cell[c].start;
+    *end = ln->cell[c].start + ln->cell[c].len;
+    tbl_free(&t);
+    return 1;
+}

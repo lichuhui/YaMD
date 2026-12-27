@@ -28,7 +28,7 @@ static int settings_dup_into(char *out, size_t cap, const char *s, size_t len) {
 void yamd_settings_defaults(yamd_settings *settings) {
     if (!settings) return;
     memset(settings, 0, sizeof *settings);
-    settings->remote_images = 1;
+    settings->remote_images = 0;
     settings->cache_dir[0] = '\0';
     settings->auto_save_interval = 300;
     settings->restore_session = 1;
@@ -69,6 +69,17 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->export_command[0] = '\0';
     settings->export_command_confirmed = 0;
     yamd_export_menu_init(&settings->export_menu);
+    settings->markdown_inline_math = 0;
+    settings->math_paren = 0;
+    settings->edit_preserve_softbreak = 0;
+    settings->edit_preserve_spaces = 0;
+    settings->export_preserve_softbreak = 0;
+    settings->export_preserve_spaces = 0;
+    settings->emoji_autocomplete = 1;
+    settings->selection_toolbar = 0;
+    settings->reading_wpm = 400;
+    settings->recent_save_history = 1;
+    (void)snprintf(settings->recent_files_json, sizeof settings->recent_files_json, "[]");
 }
 
 int yamd_settings_clean_ui_language(const char *raw, char *out, size_t cap) {
@@ -988,6 +999,36 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
                  * rejecting the whole configuration file. */
                 yamd_export_menu_set_label(&parsed.export_menu, fmt, cleaned);
             }
+        } else if (strcmp(key, "markdown_inline_math") == 0) {
+            if (!sj_bool(&j, &parsed.markdown_inline_math)) goto fail;
+        } else if (strcmp(key, "math_paren") == 0) {
+            if (!sj_bool(&j, &parsed.math_paren)) goto fail;
+        } else if (strcmp(key, "edit_preserve_softbreak") == 0) {
+            if (!sj_bool(&j, &parsed.edit_preserve_softbreak)) goto fail;
+        } else if (strcmp(key, "edit_preserve_spaces") == 0) {
+            if (!sj_bool(&j, &parsed.edit_preserve_spaces)) goto fail;
+        } else if (strcmp(key, "export_preserve_softbreak") == 0) {
+            if (!sj_bool(&j, &parsed.export_preserve_softbreak)) goto fail;
+        } else if (strcmp(key, "export_preserve_spaces") == 0) {
+            if (!sj_bool(&j, &parsed.export_preserve_spaces)) goto fail;
+        } else if (strcmp(key, "emoji_autocomplete") == 0) {
+            if (!sj_bool(&j, &parsed.emoji_autocomplete)) goto fail;
+        } else if (strcmp(key, "selection_toolbar") == 0) {
+            if (!sj_bool(&j, &parsed.selection_toolbar)) goto fail;
+        } else if (strcmp(key, "recent_save_history") == 0) {
+            if (!sj_bool(&j, &parsed.recent_save_history)) goto fail;
+        } else if (strcmp(key, "reading_wpm") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            if (value < 50) value = 50;
+            if (value > 2000) value = 2000;
+            parsed.reading_wpm = value;
+        } else if (strcmp(key, "recent_files_json") == 0) {
+            char raw[16384] = {0};
+            size_t raw_len = 0;
+            if (!sj_string(&j, raw, sizeof raw, &raw_len)) goto fail;
+            if (strlen(raw) != raw_len || raw_len >= sizeof parsed.recent_files_json) goto fail;
+            memcpy(parsed.recent_files_json, raw, raw_len + 1);
         } else {
             if (!sj_skip_value(&j)) goto fail;
         }
@@ -1309,10 +1350,24 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
     }
     if (ok)
         ok = fputs(settings->export_command_confirmed
-                       ? ",\n  \"export_command_confirmed\": true\n"
-                       : ",\n  \"export_command_confirmed\": false\n",
+                       ? ",\n  \"export_command_confirmed\": true,\n"
+                       : ",\n  \"export_command_confirmed\": false,\n",
                    f) >= 0;
-    if (ok) ok = fputs("}\n", f) >= 0;
+    if (ok) ok = fprintf(f, "  \"markdown_inline_math\": %s,\n", settings->markdown_inline_math ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"math_paren\": %s,\n", settings->math_paren ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"edit_preserve_softbreak\": %s,\n", settings->edit_preserve_softbreak ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"edit_preserve_spaces\": %s,\n", settings->edit_preserve_spaces ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"export_preserve_softbreak\": %s,\n", settings->export_preserve_softbreak ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"export_preserve_spaces\": %s,\n", settings->export_preserve_spaces ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"emoji_autocomplete\": %s,\n", settings->emoji_autocomplete ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"selection_toolbar\": %s,\n", settings->selection_toolbar ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"recent_save_history\": %s,\n", settings->recent_save_history ? "true" : "false") > 0;
+    if (ok) ok = fprintf(f, "  \"reading_wpm\": %d,\n", settings->reading_wpm) > 0;
+    if (ok) {
+        ok = fputs("  \"recent_files_json\": ", f) >= 0 &&
+             settings_put_escaped(f, settings->recent_files_json);
+    }
+    if (ok) ok = fputs("\n}\n", f) >= 0;
     if (ok) {
         if (fclose(f) != 0) ok = 0;
     } else {

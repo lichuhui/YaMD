@@ -1402,6 +1402,168 @@ static int shift_item_lines(yamd_doc *doc, const yamd_md_node *item, int add, si
     return changed;
 }
 
+/* Finds the fenced code block whose node range holds `pos`, via the top-level
+ * dense block at `pos`. Indented (non-fenced) code blocks return NULL. */
+static yamd_md_node *fenced_code_at(yamd_md_document *md, size_t pos) {
+    yamd_md_node *root = edit_block_at(md, pos);
+    yamd_md_node *b;
+    if (!root) return NULL;
+    b = find_type(root, pos, YAMD_MD_CODE_BLOCK);
+    if (!b || !b->fenced) return NULL;
+    return b;
+}
+
+/* Source bounds of a fenced code block's content lines:
+ * [lo, hi) spans complete physical content lines, so the opening fence line is
+ * entirely below `lo` and the closing fence line is at or after `hi`.
+ * `*first_ls` / `*last_ls` are the first and last content line starts.
+ * Returns 0 when the block is not fenced code or has no content lines. */
+static int code_content_bounds(const yamd_md_node *block, const char *src, size_t len,
+                               size_t *first_ls, size_t *last_ls, size_t *lo, size_t *hi) {
+    size_t open_ls = 0, open_le = 0, open_next = 0;
+    size_t region_end = 0, last_content_ls = 0, le = 0, next = 0, probe;
+
+    if (!block || block->type != YAMD_MD_CODE_BLOCK || !block->fenced || !src ||
+        !first_ls || !last_ls || !lo || !hi)
+        return 0;
+    line_at(src, len, block->start < len ? block->start : len, &open_ls, &open_le, &open_next);
+    (void)open_ls;
+    (void)open_le;
+    if (block->fence_close_end > 0) {
+        size_t p = block->fence_close_end > len ? len : block->fence_close_end;
+        size_t q = p, cls = 0, cle = 0, cnext = 0;
+        if (q > 0 && src[q - 1] == '\n') q--;
+        if (q > 0 && src[q - 1] == '\r') q--;
+        line_at(src, len, q, &cls, &cle, &cnext);
+        (void)cnext;
+        (void)cle;
+        if (cls > len) return 0;
+        region_end = cls;
+    } else {
+        region_end = block->end > len ? len : block->end;
+    }
+    if (open_next >= region_end) return 0;
+
+    probe = region_end;
+    if (probe > 0 && src[probe - 1] == '\n') probe--;
+    if (probe > 0 && src[probe - 1] == '\r') probe--;
+    line_at(src, len, probe, &last_content_ls, &le, &next);
+    (void)le;
+    (void)next;
+    if (last_content_ls < open_next || last_content_ls >= region_end) return 0;
+    *first_ls = open_next;
+    *last_ls = last_content_ls;
+    *lo = open_next;
+    *hi = region_end;
+    return 1;
+}
+
+/* First and last line starts covered by [a, b): the line holding `b` is
+ * excluded when `b > a` and `b` sits exactly at a physical line start. */
+static int selection_line_bounds(const char *src, size_t len, size_t a, size_t b,
+                                 size_t *first_ls, size_t *last_ls) {
+    size_t le = 0, next = 0, probe = b;
+    if (!src || !first_ls || !last_ls || a > b || b > len) return 0;
+    line_at(src, len, a, first_ls, &le, &next);
+    if (b > a && b > 0 &&
+        (src[b - 1] == '\n' || (src[b - 1] == '\r' && (b >= len || src[b] != '\n')))) {
+        probe = break_before(src, b);
+    }
+    line_at(src, len, probe, last_ls, &le, &next);
+    return *first_ls <= *last_ls;
+}
+
+/* Start of code indentation on a content line [ls, le): for a fenced block
+ * nested in block quotes / list items, skips the container prefix first so
+ * added spaces land inside the container and outdent never eats `> `. */
+static size_t code_line_body(const yamd_md_node *block, const char *src, size_t ls, size_t le) {
+    const yamd_md_node *anc[64];
+    const yamd_md_node *p;
+    size_t body = ls;
+    int n = 0, k;
+
+    for (p = block ? block->parent : NULL; p && n < 64; p = p->parent) {
+        if (p->type == YAMD_MD_DOCUMENT) break;
+        anc[n++] = p;
+    }
+    for (k = n; k > 0; k--) {
+        const yamd_md_node *a = anc[k - 1];
+        if (a->type == YAMD_MD_BLOCK_QUOTE) {
+            int s = 0;
+            while (s < 3 && body < le && src[body] == ' ') {
+                body++;
+                s++;
+            }
+            if (body < le && src[body] == '>') {
+                body++;
+                if (body < le && (src[body] == ' ' || src[body] == '\t')) body++;
+            }
+        } else if (a->type == YAMD_MD_ITEM) {
+            int off = a->marker_offset + a->padding;
+            size_t spaces = off > 0 ? (size_t)off : 0, s = 0;
+            while (s < spaces && body < le && src[body] == ' ') {
+                body++;
+                s++;
+            }
+        }
+    }
+    return body;
+}
+
+/* Applies +4-space indent or up-to-4-space outdent to content lines from line
+ * start `first_ls` through line start `last_ls` (inclusive), bottom-up inside
+ * one transaction. `block` and `first_ls`/`last_ls` must come from the caller's
+ * parse before any edit; only line-prefix bytes change, so line starts above
+ * the current line never move. */
+static int indent_code_lines(yamd_doc *doc, const yamd_md_node *block, size_t first_ls,
+                             size_t last_ls, int outdent) {
+    int changed = 0;
+    size_t ls;
+
+    if (!doc || !block || first_ls > last_ls || first_ls >= doc->len) return 0;
+    ls = last_ls;
+    yamd_doc_begin_transaction(doc);
+    for (;;) {
+        const char *src = yamd_doc_text(doc);
+        size_t lstart = 0, lend = 0, lnext = 0, body;
+        if (!src || ls > doc->len) break;
+        line_at(src, doc->len, ls, &lstart, &lend, &lnext);
+        (void)lnext;
+        if (lstart != ls || lstart < first_ls) break;
+        body = code_line_body(block, src, lstart, lend);
+        if (outdent) {
+            size_t rm = 0;
+            while (rm < 4 && body + rm < lend && src[body + rm] == ' ') rm++;
+            if (rm == 0 && body < lend && src[body] == '\t') rm = 1;
+            if (rm > 0) {
+                if (!yamd_doc_replace(doc, body, body + rm, NULL, 0)) break;
+                changed = 1;
+            }
+        } else {
+            static const char pad4[] = "    ";
+            if (!yamd_doc_replace(doc, body, body, pad4, sizeof pad4 - 1)) break;
+            changed = 1;
+        }
+        if (lstart <= first_ls) break;
+        {
+            size_t prev_end, prev_ls = 0, a = 0, b = 0;
+            src = yamd_doc_text(doc);
+            if (!src) break;
+            prev_end = break_before(src, lstart);
+            if (prev_end >= lstart) break;
+            line_at(src, doc->len, prev_end, &prev_ls, &a, &b);
+            (void)a;
+            (void)b;
+            if (prev_ls >= lstart || prev_ls < first_ls) break;
+            ls = prev_ls;
+        }
+    }
+    yamd_doc_end_transaction(doc);
+    if (doc->caret > doc->len) doc->caret = doc->len;
+    if (doc->anchor > doc->len) doc->anchor = doc->len;
+    return changed;
+}
+
 /* Outdents a code/math/diagram line by one level; returns 1 when it removed
  * something. */
 static int outdent_code_line(yamd_doc *doc, size_t caret) {
@@ -1443,6 +1605,40 @@ static int edit_tab_impl(yamd_doc *doc, int outdent, yamd_md_document *given) {
     }
     if (!md) return -1;
     src = yamd_md_source(md, &len);
+    if (!src) {
+        if (owned) yamd_md_free(md);
+        return -1;
+    }
+    /* FR-WYS-022: a multi-line selection fully inside one fenced code block
+     * shifts all its covered content lines together. Collapsed selections and
+     * selections spanning other blocks keep the legacy path below. */
+    {
+        size_t sel_a = 0, sel_b = 0, k;
+        if (yamd_doc_selection(doc, &sel_a, &sel_b) && sel_a < sel_b && sel_b <= len) {
+            int has_break = 0;
+            for (k = sel_a; k < sel_b; k++) {
+                if (src[k] == '\n' || src[k] == '\r') {
+                    has_break = 1;
+                    break;
+                }
+            }
+            if (has_break) {
+                yamd_md_node *cb = fenced_code_at(md, sel_a);
+                size_t f = 0, l = 0, lo = 0, hi = 0, tf = 0, tl = 0;
+                if (cb && code_content_bounds(cb, src, len, &f, &l, &lo, &hi) &&
+                    sel_a >= lo && sel_b <= hi &&
+                    selection_line_bounds(src, len, sel_a, sel_b, &tf, &tl)) {
+                    if (tf < lo) tf = lo;
+                    if (tl > l) tl = l;
+                    if (tf <= tl && tf >= lo && tl <= l) {
+                        int changed = indent_code_lines(doc, cb, tf, tl, outdent);
+                        if (owned) yamd_md_free(md);
+                        return changed;
+                    }
+                }
+            }
+        }
+    }
     root = edit_block_at(md, caret);
 
     cell = cell_for_pos(root, src, len, caret);
@@ -1582,6 +1778,66 @@ int yamd_edit_tab(yamd_doc *doc, int outdent) {
 
 int yamd_edit_tab_md(yamd_doc *doc, int outdent, struct yamd_md_document *md) {
     return edit_tab_impl(doc, outdent, md);
+}
+
+int yamd_edit_code_autoindent(yamd_doc *doc, int outdent, int whole_block) {
+    yamd_md_options options;
+    yamd_md_document *md;
+    yamd_md_node *block = NULL;
+    const char *src;
+    size_t len = 0, first = 0, last = 0, lo = 0, hi = 0;
+    int changed;
+
+    if (!doc) return 0;
+    src = yamd_doc_text(doc);
+    if (!src && doc->len > 0) return 0;
+
+    yamd_md_options_typora(&options);
+    options.defer_inlines = 1;
+    md = yamd_md_parse(src ? src : "", doc->len, &options);
+    if (!md) return 0;
+    src = yamd_md_source(md, &len);
+    if (!src) {
+        yamd_md_free(md);
+        return 0;
+    }
+
+    if (whole_block) {
+        size_t pos = doc->caret > len ? len : doc->caret;
+        block = fenced_code_at(md, pos);
+        if (!block || !code_content_bounds(block, src, len, &first, &last, &lo, &hi)) {
+            yamd_md_free(md);
+            return 0;
+        }
+        (void)lo;
+        (void)hi;
+    } else {
+        size_t a = 0, b = 0, sf = 0, sl = 0;
+        if (yamd_doc_selection(doc, &a, &b)) {
+            if (a > len) a = len;
+            if (b > len) b = len;
+        } else {
+            a = b = doc->caret > len ? len : doc->caret;
+        }
+        block = fenced_code_at(md, a);
+        if (!block || !code_content_bounds(block, src, len, &first, &last, &lo, &hi) ||
+            !selection_line_bounds(src, len, a, b, &sf, &sl)) {
+            yamd_md_free(md);
+            return 0;
+        }
+        if (sf < lo) sf = lo;
+        if (sl > last) sl = last;
+        if (sf > sl || sf < lo || sl < first || sl >= hi) {
+            yamd_md_free(md);
+            return 0;
+        }
+        first = sf;
+        last = sl;
+    }
+
+    changed = indent_code_lines(doc, block, first, last, outdent);
+    yamd_md_free(md);
+    return changed;
 }
 
 /* ---- task checkbox toggle ---- */

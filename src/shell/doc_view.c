@@ -688,6 +688,8 @@ void yamd_doc_view_init(yamd_doc_view *view) {
     /* A picture with no readable bytes still gets the alt-text label instead
      * of a blank; readable PNG bytes (local or cached remote) replace it. */
     view->layout.image_label_fallback = 1;
+    view->md_inline_math = 1;
+    view->md_math_paren = 0;
     view->images = yamd_image_cache_new();
     yamd_theme_init(&view->theme, YAMD_THEME_LIGHT);
     view->image = YAMD_UI_IMAGE_NONE;
@@ -745,6 +747,8 @@ static int doc_view_parse(yamd_doc_view *view, const char *markdown, size_t len,
     }
     yamd_md_options_typora(&md_options);
     md_options.strict = view->md_strict ? 1 : 0;
+    md_options.inline_math = (view->md_strict || !view->md_inline_math) ? 0 : 1;
+    md_options.math_paren = (view->md_strict || !view->md_math_paren) ? 0 : 1;
     /* Blocks now, their inlines when a box needs them: on the 10 MB document
      * the inlines are two thirds of a parse and all but a hundredth of them are
      * for paragraphs nobody has looked at (TC-LAY-014). */
@@ -1075,6 +1079,38 @@ void yamd_doc_view_set_markdown_strict(yamd_doc_view *view, int on) {
     view->lazy = NULL;
     view->have_index = 0;
     doc_view_syntax_clear(view);
+}
+
+void yamd_doc_view_set_md_math(yamd_doc_view *view, int inline_math, int math_paren) {
+    inline_math = inline_math ? 1 : 0;
+    math_paren = math_paren ? 1 : 0;
+    if (!view) return;
+    if (view->md_inline_math == inline_math && view->md_math_paren == math_paren) return;
+    view->md_inline_math = inline_math;
+    view->md_math_paren = math_paren;
+    view->have_revision = 0;
+    view->synced_edit_valid = 0;
+    free(view->source);
+    view->source = NULL;
+    view->source_len = 0;
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
+    doc_view_syntax_clear(view);
+}
+
+void yamd_doc_view_set_preserve_breaks_spaces(yamd_doc_view *view, int preserve_softbreak,
+                                              int preserve_spaces) {
+    int sb, sp;
+    if (!view) return;
+    sb = preserve_softbreak ? 1 : 0;
+    sp = preserve_spaces ? 1 : 0;
+    if (view->layout.preserve_softbreak == sb && view->layout.preserve_spaces == sp) return;
+    view->layout.preserve_softbreak = sb;
+    view->layout.preserve_spaces = sp;
+    yamd_lazy_free(view->lazy);
+    view->lazy = NULL;
+    view->have_index = 0;
 }
 
 double yamd_doc_view_scroll_y(const yamd_doc_view *view) {

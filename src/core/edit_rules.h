@@ -42,7 +42,10 @@ int yamd_edit_delete_md(yamd_doc *doc, struct yamd_md_document *md);
  * (docs/03 §3.6.2): list items indent/outdent a level (outermost Shift+Tab
  * turns the item into a paragraph); paragraphs and headings insert a tab on
  * Tab and do nothing on Shift+Tab; code/math/diagram blocks insert two spaces
- * or remove the current line's indent. Returns 1 when changed, 0 when the key
+ * or remove the current line's indent. Exception (FR-WYS-022): a non-empty
+ * multi-line selection lying entirely inside one fenced code block's content
+ * indents every covered content line by 4 spaces (or outdents up to 4 leading
+ * spaces) instead of touching fence lines. Returns 1 when changed, 0 when the key
  * is consumed with no edit, -1 when the caret is not in an editable block (the
  * caller may let the key move focus between widgets). */
 int yamd_edit_tab(yamd_doc *doc, int outdent);
@@ -122,5 +125,22 @@ int yamd_edit_smart_punct(yamd_doc *doc, const char *text, size_t len, int flags
  * rendered view's tree); `md` may be NULL, which parses internally. */
 int yamd_edit_smart_punct_md(yamd_doc *doc, const char *text, size_t len, int flags,
                              int pair_quotes, struct yamd_md_document *md);
+
+/* Indents (+4 leading spaces per content line) or, when `outdent` != 0, outdents
+ * (removes up to 4 leading spaces, or one tab when there are no leading spaces;
+ * an empty line removes nothing) lines of a fenced code block
+ * (FR-WYS-022). Fence lines themselves are never modified and the document's
+ * EOL style is preserved. When `whole_block` != 0 every content line of the
+ * fenced code block holding the caret is processed, ignoring any selection.
+ * Otherwise a non-empty selection whose start lies in the block processes the
+ * content lines it covers (half-open line rule: a line whose very first byte
+ * equals the selection end is not included; selection edges touching fence
+ * lines are clipped to content lines), and a collapsed selection processes only
+ * the caret's content line
+ * (a caret on a fence line yields no content lines). Returns 1 when the text
+ * changed, 0 when `doc` is NULL, no fenced code block matches, there are no
+ * target content lines, or an outdent removed nothing; all edits form one undo
+ * transaction and caret/anchor stay valid. */
+int yamd_edit_code_autoindent(yamd_doc *doc, int outdent, int whole_block);
 
 #endif /* YAMD_CORE_EDIT_RULES_H */

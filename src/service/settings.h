@@ -182,6 +182,25 @@ typedef struct yamd_settings {
     /* Custom export menu (FR-IO-010): item order, visibility and custom
      * labels; shortcuts are the export-* commands in keybindings.jsonc. */
     yamd_export_menu export_menu;
+    /* FR-MATH-002: `$...$` inline math is off by default (Typora default);
+     * `\(...\)` and `\[...\]` delimiters have an independent switch. */
+    int markdown_inline_math;
+    int math_paren;
+    /* FR-MD-004: preserve single soft breaks and runs of spaces, set
+     * separately for the editor view and for HTML export. */
+    int edit_preserve_softbreak;
+    int edit_preserve_spaces;
+    int export_preserve_softbreak;
+    int export_preserve_spaces;
+    /* FR-WYS-018: Emoji completion popup after ':' (default on). */
+    int emoji_autocomplete;
+    /* FR-UI-007: floating formatting toolbar on text selection (default off). */
+    int selection_toolbar;
+    /* FR-FIND-004: reading speed in words per minute (50..2000). */
+    int reading_wpm;
+    /* FR-FILE-018: recent-files recording opt-out and persisted JSON. */
+    int recent_save_history;
+    char recent_files_json[16384];
 } yamd_settings;
 
 /* Defaults: remote caching on, built-in cache directory, autosave every 300

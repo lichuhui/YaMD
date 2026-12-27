@@ -134,6 +134,19 @@ typedef enum yamd_command {
     YAMD_CMD_ZOOM_RESET,
     YAMD_CMD_ZOOM_IN,
     YAMD_CMD_ZOOM_OUT,
+    /* Round 186 additions: appended before YAMD_CMD_COUNT so existing ids
+     * stay stable. */
+    YAMD_CMD_PASTE_PLAIN,
+    YAMD_CMD_COPY_MARKDOWN,
+    YAMD_CMD_COPY_HTML,
+    YAMD_CMD_COPY_UNSTYLED,
+    YAMD_CMD_COPY_PLAIN,
+    YAMD_CMD_REVERT,
+    YAMD_CMD_FULLSCREEN,
+    YAMD_CMD_ALWAYS_ON_TOP,
+    YAMD_CMD_CODE_INDENT,
+    /* FR-IMG-004: per-document network image loading toggle. */
+    YAMD_CMD_DOC_REMOTE_IMAGES,
     /* Sentinel: one past the last command, for tables indexed by command id. */
     YAMD_CMD_COUNT
 } yamd_command;
@@ -193,7 +206,10 @@ typedef enum yamd_cmd_checked {
     YAMD_CMD_CHECK_READ_ONLY,
     YAMD_CMD_CHECK_FOCUS_MODE,
     YAMD_CMD_CHECK_TYPEWRITER_MODE,
-    YAMD_CMD_CHECK_TYPEWRITER_STRICT
+    YAMD_CMD_CHECK_TYPEWRITER_STRICT,
+    YAMD_CMD_CHECK_FULLSCREEN,
+    YAMD_CMD_CHECK_ALWAYS_ON_TOP,
+    YAMD_CMD_CHECK_DOC_REMOTE_IMAGES
 } yamd_cmd_checked;
 
 typedef struct yamd_cmd_entry {

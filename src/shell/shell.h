@@ -177,6 +177,26 @@ typedef struct yamd_shell {
     int show_status_bar;
     /* Whether the status bar was built in the last frame (test diagnostic). */
     int status_bar_built;
+    int fullscreen;
+    int always_on_top;
+    int status_reading_wpm;
+    char stats_label[128];
+    unsigned stats_serial;
+    size_t stats_len, stats_caret, stats_anchor;
+    int stats_wpm;
+    double stats_next_due;
+    int stats_dirty;
+    /* FR-WYS-018: ':' emoji completion popup state. */
+    int selection_toolbar_on;
+    int toolbar_visible;
+    int doc_remote_images;
+    int toolbar_cmd;
+    int emoji_open;
+    size_t emoji_start;
+    int emoji_sel;
+    int emoji_count;
+    char emoji_names[8][48];
+    char emoji_utf8[8][16];
     /* What the last frame laid out, for the tests and the report. */
     float canvas_x, canvas_y, canvas_w, canvas_h;
     uint32_t canvas_id;   /* CUI id of the editing canvas, for focus/IME checks */

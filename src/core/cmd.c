@@ -33,6 +33,9 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SAVE_AS, "Save As...", "Ctrl+Shift+S", YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    /* FR-FILE-008: revert to the last saved version on disk. */
+    { YAMD_CMD_REVERT, "Revert to saved", NULL, YAMD_CMD_MENU_FILE,
+      YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_PATH, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_EXPORT, "Export...", NULL, YAMD_CMD_MENU_FILE,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_EXPORT_VISIBLE, "Export visible range...", NULL, YAMD_CMD_MENU_FILE,
@@ -48,15 +51,29 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_UNDO, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_REDO, "Redo", "Ctrl+Shift+Z", YAMD_CMD_MENU_EDIT,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_REDO, YAMD_CMD_CHECK_NONE, 0 },
+    /* FR-WYS-016: Cut/Copy act on the whole line when there is no selection,
+     * so menu items stay enabled without a selection. */
     { YAMD_CMD_CUT, "Cut", "Ctrl+X", YAMD_CMD_MENU_EDIT,
-      YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 2, YAMD_CMD_AVAIL_SELECTION, YAMD_CMD_CHECK_NONE,
+      YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE,
       ANY_CTX },
     { YAMD_CMD_COPY, "Copy", "Ctrl+C", YAMD_CMD_MENU_EDIT,
-      YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 2, YAMD_CMD_AVAIL_SELECTION, YAMD_CMD_CHECK_NONE,
+      YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE,
       ANY_CTX },
     { YAMD_CMD_PASTE, "Paste", "Ctrl+V", YAMD_CMD_MENU_EDIT,
       YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 2, YAMD_CMD_AVAIL_CLIPBOARD, YAMD_CMD_CHECK_NONE,
       ANY_CTX },
+    /* FR-CLIP-003: Ctrl+Shift+V pastes plain text only. */
+    { YAMD_CMD_PASTE_PLAIN, "Paste as plain text", "Ctrl+Shift+V", YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_CLIPBOARD, YAMD_CMD_CHECK_NONE, 0 },
+    /* FR-CLIP-002: copy flavour commands. */
+    { YAMD_CMD_COPY_MARKDOWN, "Copy Markdown source", NULL, YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_COPY_HTML, "Copy as HTML code", NULL, YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_COPY_UNSTYLED, "Copy without theme styles", NULL, YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_COPY_PLAIN, "Copy plain text only", NULL, YAMD_CMD_MENU_EDIT,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_FIND, "Find...", "Ctrl+F", YAMD_CMD_MENU_EDIT,
       YAMD_CMD_IN_MENU, 3, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_FIND_NEXT, "Find next", "F3", YAMD_CMD_MENU_EDIT,
@@ -88,12 +105,18 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_TYPEWRITER_MODE, 0 },
     { YAMD_CMD_TYPEWRITER_STRICT, "Strict typewriter centering", "Shift+F9", YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_TYPEWRITER_STRICT, 0 },
+    { YAMD_CMD_FULLSCREEN, "Fullscreen", "F11", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_FULLSCREEN, 0 },
+    { YAMD_CMD_ALWAYS_ON_TOP, "Always on top", NULL, YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_ALWAYS_ON_TOP, 0 },
     { YAMD_CMD_READ_ONLY, "Read only mode", "Ctrl+Alt+R", YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_READ_ONLY, 0 },
     { YAMD_CMD_TOGGLE_DARK, "Dark mode", NULL, YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_DARK_MODE, 0 },
     { YAMD_CMD_TOGGLE_REMOTE_IMAGES, "Remote images", NULL, YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_REMOTE_IMAGES, 0 },
+    { YAMD_CMD_DOC_REMOTE_IMAGES, "Document remote images", NULL, YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_DOC_REMOTE_IMAGES, 0 },
     { YAMD_CMD_CHOOSE_CACHE_DIR, "Image cache folder...", NULL, YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
 
@@ -180,6 +203,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_CLEAR_FORMAT, "Clear formatting", "Ctrl+\\", YAMD_CMD_MENU_NONE,
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_CODE_INDENT, "Auto indent code", NULL, YAMD_CMD_MENU_FORMAT,
+      YAMD_CMD_IN_MENU, 6, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SELECT_LINE, "Select line", "Ctrl+L", YAMD_CMD_MENU_NONE,
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SELECT_WORD, "Select word", "Ctrl+D", YAMD_CMD_MENU_NONE,
@@ -250,6 +275,9 @@ int yamd_cmd_modifies(yamd_command id) {
     case YAMD_CMD_REDO:
     case YAMD_CMD_CUT:
     case YAMD_CMD_PASTE:
+    case YAMD_CMD_PASTE_PLAIN:
+    case YAMD_CMD_REVERT:
+    case YAMD_CMD_CODE_INDENT:
     case YAMD_CMD_BOLD:
     case YAMD_CMD_ITALIC:
     case YAMD_CMD_STRIKE:
@@ -379,6 +407,16 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_ZOOM_RESET: return "actual-size";
     case YAMD_CMD_ZOOM_IN: return "zoom-in";
     case YAMD_CMD_ZOOM_OUT: return "zoom-out";
+    case YAMD_CMD_PASTE_PLAIN: return "paste-plain";
+    case YAMD_CMD_COPY_MARKDOWN: return "copy-markdown";
+    case YAMD_CMD_COPY_HTML: return "copy-html";
+    case YAMD_CMD_COPY_UNSTYLED: return "copy-unstyled";
+    case YAMD_CMD_COPY_PLAIN: return "copy-plain";
+    case YAMD_CMD_REVERT: return "revert";
+    case YAMD_CMD_FULLSCREEN: return "fullscreen";
+    case YAMD_CMD_ALWAYS_ON_TOP: return "always-on-top";
+    case YAMD_CMD_CODE_INDENT: return "code-indent";
+    case YAMD_CMD_DOC_REMOTE_IMAGES: return "doc-remote-images";
     default: return NULL;
     }
 }

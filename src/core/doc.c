@@ -845,6 +845,7 @@ void yamd_doc_init(yamd_doc *doc) {
     doc->encoding = YAMD_ENC_UTF8;
     doc->undo_limit_steps = 2000;
     doc->undo_limit_bytes = 32u * 1024u * 1024u;
+    doc->remote_images_mode = -1;
 }
 
 void yamd_doc_free(yamd_doc *doc) {

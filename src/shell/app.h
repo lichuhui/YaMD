@@ -10,6 +10,7 @@
 #include "core/font_file.h"
 #include "service/export_external.h"
 #include "service/fileops.h"
+#include "service/recent_files.h"
 #include "service/session.h"
 #include "service/settings.h"
 #include "service/update.h"
@@ -230,6 +231,8 @@ typedef struct yamd_app {
     struct yamd_export_job *external_pending_job;
     yamd_external_run_fn external_run;
     void *external_run_user;
+    /* FR-FILE-018: recent documents list and pin/history settings. */
+    yamd_recent_files recent;
 } yamd_app;
 
 void yamd_app_init(yamd_app *app);
@@ -307,6 +310,7 @@ const char *yamd_app_title(yamd_app *app);
 /* Tabs. `yamd_app_open` opens `path` in a new tab (or switches to the tab that
  * already has that path); a NULL path opens an untitled tab. Returns 1 on
  * success, 0 with `app->message` set. */
+int yamd_app_remote_images_active(const yamd_app *app);
 int yamd_app_open(yamd_app *app, const char *path);
 int yamd_app_select_tab(yamd_app *app, int index);
 /* Moves the tab at `from` to position `to` (drag reordering). Everything the

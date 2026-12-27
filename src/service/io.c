@@ -482,6 +482,10 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
             src_len -= skip;
         }
     }
+    if (options) {
+        if (options->inline_math_off) mopts.inline_math = 0;
+        mopts.math_paren = options->math_paren ? 1 : 0;
+    }
     md = yamd_md_parse(src, src_len, &mopts);
     if (!md) {
         io_error(err, err_cap, "cannot parse markdown");
@@ -490,6 +494,8 @@ int yamd_export_html(const char *markdown, size_t len, const yamd_html_export_op
     memset(&ropts, 0, sizeof ropts);
     if (options) {
         ropts.outline = options->outline ? 1 : 0;
+        ropts.preserve_softbreak = options->preserve_softbreak ? 1 : 0;
+        ropts.preserve_spaces = options->preserve_spaces ? 1 : 0;
         ropts.theme = options->theme;
         if (options->embed_images) {
             ictx.base_dir = options->base_dir;

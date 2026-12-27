@@ -31,6 +31,17 @@ extern const yamd_test_suite yamd_suite_code;
 extern const yamd_test_suite yamd_suite_imgm6;
 extern const yamd_test_suite yamd_suite_io;
 extern const yamd_test_suite yamd_suite_update;
+extern const yamd_test_suite yamd_suite_m11_edit;
+extern const yamd_test_suite yamd_suite_m11_md;
+extern const yamd_test_suite yamd_suite_m11_math;
+extern const yamd_test_suite yamd_suite_m11_diag;
+extern const yamd_test_suite yamd_suite_m11_clip;
+extern const yamd_test_suite yamd_suite_m11_pagebreak;
+extern const yamd_test_suite yamd_suite_m11_log;
+extern const yamd_test_suite yamd_suite_m11_sys;
+extern const yamd_test_suite yamd_suite_m11_recent;
+extern const yamd_test_suite yamd_suite_m11_theme;
+extern const yamd_test_suite yamd_suite_m11_app;
 
 static const yamd_test_suite *const k_suites[] = {
     &yamd_suite_infra,
@@ -53,7 +64,18 @@ static const yamd_test_suite *const k_suites[] = {
     &yamd_suite_code,
     &yamd_suite_imgm6,
     &yamd_suite_io,
-    &yamd_suite_update
+    &yamd_suite_update,
+    &yamd_suite_m11_edit,
+    &yamd_suite_m11_md,
+    &yamd_suite_m11_math,
+    &yamd_suite_m11_diag,
+    &yamd_suite_m11_clip,
+    &yamd_suite_m11_pagebreak,
+    &yamd_suite_m11_log,
+    &yamd_suite_m11_sys,
+    &yamd_suite_m11_recent,
+    &yamd_suite_m11_theme,
+    &yamd_suite_m11_app
 };
 
 int main(int argc, char **argv) {

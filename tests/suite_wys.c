@@ -4379,7 +4379,7 @@ static void case_menu_commands(void) {
             YAMD_CHECK_INT(dapp.sidebar.panel, YAMD_SIDEBAR_TREE);
             break;
         case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
-            YAMD_CHECK_INT(dapp.settings.remote_images, 0);
+            YAMD_CHECK_INT(dapp.settings.remote_images, 1);
             break;
         case YAMD_CMD_SAVE: {
             char buf[64];
@@ -4424,7 +4424,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 62);
+    YAMD_CHECK_INT(tested, 72);
     YAMD_CHECK_INT(later, 0);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

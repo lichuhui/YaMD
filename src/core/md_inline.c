@@ -213,6 +213,34 @@ static int md_handle_math_inline(md_inline *c) {
     return 1;
 }
 
+/* `\(...\)` inline math (FR-MATH-002): same node type and literal field as
+ * `$...$`. Returns 0 without touching output or `c->pos` when unclosed or
+ * empty, so the caller's ordinary backslash-escape path handles `\(` as text. */
+static int md_handle_math_paren_inline(md_inline *c) {
+    size_t start = c->pos;
+    size_t i = start + 2;
+    yamd_md_node *node;
+    if (start + 2 >= c->len || c->text[start] != '\\' || c->text[start + 1] != '(') return 0;
+    while (i < c->len) {
+        if (c->text[i] == '\\') {
+            if (i + 1 >= c->len) return 0;
+            if (c->text[i + 1] == ')') break;
+            i += 2;
+            continue;
+        }
+        if (c->text[i] == '\n' || c->text[i] == '\r') return 0;
+        i++;
+    }
+    if (i + 1 >= c->len || c->text[i] != '\\' || c->text[i + 1] != ')') return 0;
+    if (i == start + 2) return 0;
+    if (!md_flush_text(c)) return 0;
+    node = md_new_inline(c, YAMD_MD_MATH_INLINE, start, i + 2);
+    if (!node) return 0;
+    if (!md_set_literal(c, node, c->text + start + 2, i - (start + 2))) return 0;
+    c->pos = i + 2;
+    return 1;
+}
+
 static int md_handle_emoji(md_inline *c) {
     size_t start = c->pos;
     size_t i = start + 1;
@@ -1212,6 +1240,9 @@ int md_parse_inlines(md_parser *p, yamd_md_node *block, const char *text, size_t
                 node = md_new_inline(&c, YAMD_MD_LINEBREAK, c.pos, c.pos + 2);
                 if (!node) break;
                 c.pos += 2;
+            } else if (p->doc->options.math_paren && c.pos + 1 < c.len &&
+                       text[c.pos + 1] == '(' && md_handle_math_paren_inline(&c)) {
+                /* inline math node is complete */
             } else if (c.pos + 1 < c.len && md_is_ascii_punct((unsigned char)text[c.pos + 1])) {
                 if (!md_ctx_putc(&c, text[c.pos + 1])) break;
                 c.pos += 2;
@@ -1247,7 +1278,7 @@ int md_parse_inlines(md_parser *p, yamd_md_node *block, const char *text, size_t
             /* superscript node is complete */
         } else if (ch == ':' && p->doc->options.emoji && md_handle_emoji(&c)) {
             /* emoji node is complete */
-        } else if (ch == '$' && p->doc->options.math && md_handle_math_inline(&c)) {
+        } else if (ch == '$' && p->doc->options.inline_math && md_handle_math_inline(&c)) {
             /* inline math node is complete */
         } else if (ch == '~' && p->doc->options.strikethrough) {
             md_handle_delimiter(&c, ch);

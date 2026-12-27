@@ -30,6 +30,8 @@ void yamd_layout_options_init(yamd_layout_options *options) {
     options->highlight_code = 1;
     options->code_line_numbers = 1;
     options->code_wrap = 0;
+    options->preserve_softbreak = 0;
+    options->preserve_spaces = 0;
     options->math_diagrams = 1;
     options->max_visual_height = 0.0;
     options->code_session = NULL;
@@ -173,6 +175,16 @@ static int lay_push_text(const char *src, size_t src_len, const yamd_atom *a,
     while ((rc = yamd_atom_next(src, src_len, a, &text_at, &at, &ch)) > 0) {
         uint32_t cp = 0;
         if (yamd_utf8_decode(a->text, a->text_len, ch.text_at, &cp) <= 0) cp = 0xFFFD;
+        if (cp == ' ' && options->preserve_spaces && ch.src_len > 1) {
+            size_t k;
+            for (k = 0; k < ch.src_len; k++) {
+                if (!lay_push_atom(out, a->text + ch.text_at, ch.text_len,
+                                   ch.src_at + k, ch.src_at + k + 1, cp,
+                                   a->style, options))
+                    return 0;
+            }
+            continue;
+        }
         if (!lay_push_atom(out, a->text + ch.text_at, ch.text_len, ch.src_at,
                            ch.src_at + ch.src_len, cp, a->style, options))
             return 0;
@@ -262,13 +274,13 @@ static int lay_push_inline_math(lay_atoms *out, const yamd_atom *a, const char *
     return lay_atoms_push(out, &atom);
 }
 
-static int lay_push_barrier(lay_atoms *out, const yamd_atom *a, double advance) {
+static int lay_push_barrier(lay_atoms *out, const yamd_atom *a, double advance, int hard_break) {
     lay_atom atom;
     memset(&atom, 0, sizeof atom);
     atom.cp = ' ';
     atom.style = a->style;
     atom.barrier = 1;
-    atom.hard = a->node && a->node->type == YAMD_MD_LINEBREAK;
+    atom.hard = (a->node && a->node->type == YAMD_MD_LINEBREAK) || hard_break;
     atom.start = a->start;
     atom.end = a->end;
     atom.advance = advance;
@@ -538,10 +550,11 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
                 /* A soft break: a space's room, no space's character. */
                 if (!lay_push_barrier(out, a,
                                       yamd_font_char_advance(options->fonts, ' ', a->style,
-                                                             options->font_size)))
+                                                             options->font_size),
+                                      options->preserve_softbreak ? 1 : 0))
                     out->failed = 1;
             } else if (a->node && a->node->type == YAMD_MD_LINEBREAK) {
-                if (!lay_push_barrier(out, a, 0.0)) out->failed = 1;
+                if (!lay_push_barrier(out, a, 0.0, 0)) out->failed = 1;
             } else if (options->expand_show && a->node && a->end > a->start &&
                        !lay_mark_is_break(src, src_len, a) &&
                        options->expand_caret >= a->node->start &&
@@ -570,7 +583,7 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
                         if (!lay_push_source_range(out, src, src_len, a->start, a->end,
                                                    a->style | YAMD_FONT_MARK, options))
                             out->failed = 1;
-                    } else if (!lay_push_barrier(out, a, 0.0)) {
+                    } else if (!lay_push_barrier(out, a, 0.0, 0)) {
                         out->failed = 1;
                     }
                 } else {
@@ -637,7 +650,7 @@ static void lay_from_model(yamd_md_document *doc, const yamd_md_node *block,
             } else if (a->node && (a->node->type == YAMD_MD_HTML_INLINE ||
                                    a->node->type == YAMD_MD_HTML_BLOCK)) {
                 if (lay_push_html_image(out, a, src, src_len, options) < 0) out->failed = 1;
-            } else if (!lay_push_barrier(out, a, 0.0)) {
+            } else if (!lay_push_barrier(out, a, 0.0, 0)) {
                 out->failed = 1;
             }
             break;
@@ -741,9 +754,207 @@ static size_t lay_trim_end(const lay_atom *items, size_t from, size_t to) {
     return to;
 }
 
+/* UAX#9 character classes needed by the implicit bidi resolution below. */
+typedef enum lay_bidi_class {
+    LAY_BIDI_NEUT = 0,
+    LAY_BIDI_L,
+    LAY_BIDI_R,
+    LAY_BIDI_EN,
+    LAY_BIDI_AN,
+    LAY_BIDI_NSM
+} lay_bidi_class;
+
+static lay_bidi_class lay_bidi_classify(uint32_t cp) {
+    if (cp >= 'A' && cp <= 'Z') return LAY_BIDI_L;
+    if (cp >= 'a' && cp <= 'z') return LAY_BIDI_L;
+    if (cp >= 0x41u && cp <= 0x5au) return LAY_BIDI_L;
+    if (cp >= 0x61u && cp <= 0x7au) return LAY_BIDI_L;
+    if (cp >= 0x00c0u && cp <= 0x02afu) return LAY_BIDI_L;
+    if (cp >= 0x0370u && cp <= 0x04ffu) return LAY_BIDI_L;
+    if (cp >= 0x3040u && cp <= 0x9fffu) return LAY_BIDI_L;
+    if (cp >= 0xac00u && cp <= 0xd7a3u) return LAY_BIDI_L;
+    if (cp >= 0x20000u && cp <= 0x2ffffu) return LAY_BIDI_L;
+    if (cp == 0x200eu) return LAY_BIDI_L; /* LRM */
+    if (cp >= '0' && cp <= '9') return LAY_BIDI_EN;
+    if (cp >= 0x06f0u && cp <= 0x06f9u) return LAY_BIDI_EN;
+    if (cp >= 0x0660u && cp <= 0x0669u) return LAY_BIDI_AN;
+    if (cp == 0x200fu) return LAY_BIDI_R; /* RLM */
+    if (cp >= 0x05d0u && cp <= 0x05f4u) return LAY_BIDI_R;
+    if (cp >= 0xfb1du && cp <= 0xfb4fu) return LAY_BIDI_R;
+    if (cp >= 0x0620u && cp <= 0x064au) return LAY_BIDI_R;
+    if (cp >= 0x0671u && cp <= 0x06d3u) return LAY_BIDI_R;
+    if (cp == 0x066eu || cp == 0x066fu || cp == 0x06d5u) return LAY_BIDI_R;
+    if (cp == 0x06e5u || cp == 0x06e6u || cp == 0x06eeu || cp == 0x06efu) return LAY_BIDI_R;
+    if (cp == 0x06ffu) return LAY_BIDI_R;
+    if (cp >= 0x06fau && cp <= 0x06fcu) return LAY_BIDI_R;
+    if (cp >= 0x0750u && cp <= 0x077fu) return LAY_BIDI_R;
+    if (cp >= 0x08a0u && cp <= 0x08ffu) return LAY_BIDI_R;
+    if (cp >= 0xfb50u && cp <= 0xfdcfu) return LAY_BIDI_R;
+    if (cp >= 0xfdf0u && cp <= 0xfdffu) return LAY_BIDI_R;
+    if (cp >= 0xfe70u && cp <= 0xfefcu) return LAY_BIDI_R;
+    if (cp >= 0x0300u && cp <= 0x036fu) return LAY_BIDI_NSM;
+    if (cp >= 0x0610u && cp <= 0x061au) return LAY_BIDI_NSM;
+    if (cp >= 0x064bu && cp <= 0x065fu) return LAY_BIDI_NSM;
+    if (cp == 0x0670u) return LAY_BIDI_NSM;
+    if (cp >= 0x06d6u && cp <= 0x06edu) return LAY_BIDI_NSM;
+    return LAY_BIDI_NEUT;
+}
+
+static int lay_bidi_strong_dir(lay_bidi_class c) {
+    if (c == LAY_BIDI_R) return 1;
+    if (c == LAY_BIDI_L) return 0;
+    return -1;
+}
+
+/* Computes one line's visual left-to-right atom order (UAX#9 N1/N2 neutrals,
+ * I1/I2 implicit levels and L2 permutation, run after line breaking as UAX#9 L1
+ * specifies). Returns NULL when the line contains no strong RTL character or on
+ * out-of-memory; the caller then keeps logical order. `perm[k]` receives the
+ * original atom offset (relative to `from`) placed at visual position k. */
+static lay_atom *lay_bidi_reorder_atoms(const lay_atom *src, size_t n, int base_level,
+                                        size_t **out_perm) {
+    lay_bidi_class *types = NULL;
+    int *levels = NULL;
+    size_t *idx = NULL, *perm = NULL;
+    lay_atom *ordered = NULL;
+    size_t i = 0, k = 0;
+    int has_r = 0, max_level = base_level, min_odd = 0;
+
+    *out_perm = NULL;
+    if (!src || n == 0) return NULL;
+    for (i = 0; i < n; i++) {
+        uint32_t cp = src[i].len ? src[i].cp : (src[i].cp ? src[i].cp : (uint32_t)' ');
+        lay_bidi_class c = lay_bidi_classify(cp);
+        if (c == LAY_BIDI_R) has_r = 1;
+    }
+    if (!has_r) return NULL;
+
+    types = (lay_bidi_class *)malloc(n * sizeof(types[0]));
+    levels = (int *)malloc(n * sizeof(levels[0]));
+    idx = (size_t *)malloc(n * sizeof(idx[0]));
+    perm = (size_t *)malloc(n * sizeof(perm[0]));
+    ordered = (lay_atom *)malloc(n * sizeof(ordered[0]));
+    if (!types || !levels || !idx || !perm || !ordered) goto oom;
+
+    for (i = 0; i < n; i++) {
+        uint32_t cp = src[i].len ? src[i].cp : (src[i].cp ? src[i].cp : (uint32_t)' ');
+        types[i] = lay_bidi_classify(cp);
+    }
+    /* N1/N2: neutral runs between two same-direction words take that direction
+     * (EN/AN act as R for neighbour influence); otherwise they take the base
+     * embedding direction (N2). Setting resolved types directly to L or R makes
+     * the I1/I2 pass below give them the exact level. */
+    i = 0;
+    while (i < n) {
+        size_t a, b, j;
+        int prev_dir = -1, next_dir = -1;
+        if (types[i] != LAY_BIDI_NEUT) {
+            i++;
+            continue;
+        }
+        a = i;
+        while (i < n && types[i] == LAY_BIDI_NEUT) i++;
+        b = i;
+        j = a;
+        while (j > 0) {
+            j--;
+            if (types[j] == LAY_BIDI_NSM) continue;
+            if (types[j] == LAY_BIDI_L) { prev_dir = 0; break; }
+            prev_dir = 1; /* R, EN or AN */
+            break;
+        }
+        if (prev_dir < 0) prev_dir = base_level & 1;
+        for (j = b; j < n; j++) {
+            if (types[j] == LAY_BIDI_NSM) continue;
+            if (types[j] == LAY_BIDI_L) { next_dir = 0; break; }
+            next_dir = 1;
+            break;
+        }
+        if (next_dir < 0) next_dir = base_level & 1;
+        for (j = a; j < b; j++)
+            types[j] = (prev_dir == next_dir)
+                           ? (prev_dir == 1 ? LAY_BIDI_R : LAY_BIDI_L)
+                           : (base_level & 1 ? LAY_BIDI_R : LAY_BIDI_L);
+    }
+
+    /* I1/I2 implicit levels relative to the paragraph embedding level. */
+    for (i = 0; i < n; i++) {
+        int lv = base_level;
+        if (types[i] == LAY_BIDI_NSM) continue;
+        if ((base_level & 1) == 0) {
+            if (types[i] == LAY_BIDI_R) lv = base_level + 1;
+            else if (types[i] == LAY_BIDI_AN) lv = base_level + 2;
+        } else {
+            if (types[i] != LAY_BIDI_R) lv = base_level + 1;
+        }
+        levels[i] = lv;
+        if (lv > max_level) max_level = lv;
+    }
+    /* Combining marks stay attached to the character before them. */
+    for (i = 0; i < n; i++) {
+        if (types[i] == LAY_BIDI_NSM) levels[i] = i > 0 ? levels[i - 1] : base_level;
+        if ((levels[i] & 1) && (min_odd == 0 || levels[i] < min_odd)) min_odd = levels[i];
+    }
+    if (min_odd == 0) min_odd = 1;
+
+    for (i = 0; i < n; i++) idx[i] = i;
+    /* L2: from the highest level down to the lowest odd level, reverse every
+     * contiguous sequence whose level is at least L. */
+    {
+        int lv;
+        for (lv = max_level; lv >= min_odd; lv--) {
+            k = 0;
+            while (k < n) {
+                size_t end, a;
+                if (levels[idx[k]] < lv) {
+                    k++;
+                    continue;
+                }
+                a = k;
+                while (k < n && levels[idx[k]] >= lv) k++;
+                end = k;
+                if (end > a + 1) {
+                    size_t lo = a, hi = end - 1;
+                    while (lo < hi) {
+                        size_t tmp = idx[lo];
+                        idx[lo] = idx[hi];
+                        idx[hi] = tmp;
+                        lo++;
+                        hi--;
+                    }
+                }
+            }
+        }
+    }
+
+    for (k = 0; k < n; k++) {
+        ordered[k] = src[idx[k]];
+        perm[k] = idx[k];
+    }
+    *out_perm = perm;
+    free(types);
+    free(levels);
+    free(idx);
+    return ordered;
+
+oom:
+    free(types);
+    free(levels);
+    free(idx);
+    free(perm);
+    free(ordered);
+    return NULL;
+}
+
 /* One run per style, with the bytes of its atoms concatenated. */
-static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
-                               const yamd_layout_options *options, double *out_width) {
+static yamd_box *lay_make_line(const lay_atom *orig_items, size_t range_from, size_t range_to,
+                               const yamd_layout_options *options, double *out_width,
+                               int para_base) {
+    lay_atom *ordered = NULL;
+    size_t *perm = NULL;
+    size_t n = range_to >= range_from ? range_to - range_from : 0;
+    const lay_atom *items = orig_items + range_from;
+    const size_t from = 0, to = n;
     yamd_box *line = yamd_box_new(YAMD_BOX_LINE);
     yamd_font_metrics vertical = yamd_font_vertical(options->fonts, options->font_size);
     double content = vertical.ascent + vertical.descent;
@@ -755,6 +966,10 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
     size_t scan;
 
     if (!line) return NULL;
+    if (n > 0 && para_base >= 0) {
+        ordered = lay_bidi_reorder_atoms(items, n, para_base, &perm);
+        if (ordered) items = ordered;
+    }
     /* A picture's bottom edge sits on the baseline, so a tall picture raises the
      * baseline and carries the whole line up with it - the row keeps its 8-point
      * descent below the last character instead of clipping the text.
@@ -808,15 +1023,11 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         if (items[i].image) {
             yamd_box *pic = yamd_box_new(YAMD_BOX_IMAGE);
             char *url;
-            if (!pic) {
-                yamd_box_free(line);
-                return NULL;
-            }
+            if (!pic) goto fail_line;
             url = (char *)malloc(items[i].url_len + 1);
             if (!url) {
                 yamd_box_free(pic);
-                yamd_box_free(line);
-                return NULL;
+                goto fail_line;
             }
             memcpy(url, items[i].url, items[i].url_len);
             url[items[i].url_len] = '\0';
@@ -826,8 +1037,7 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
                 pic->alt = (char *)malloc(items[i].label_len + 1);
                 if (!pic->alt) {
                     yamd_box_free(pic);
-                    yamd_box_free(line);
-                    return NULL;
+                    goto fail_line;
                 }
                 memcpy(pic->alt, items[i].label, items[i].label_len);
                 pic->alt[items[i].label_len] = '\0';
@@ -859,22 +1069,18 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
             j++;
         }
         text = (char *)malloc(bytes + 1);
-        if (!text) {
-            yamd_box_free(line);
-            return NULL;
-        }
+        if (!text) goto fail_line;
         bytes = 0;
         for (k = i; k < j; k++) {
             if (items[k].len) {
                 memcpy(text + bytes, items[k].src, items[k].len);
                 /* Only atoms with text set the range: a soft break has bytes in
                  * the source and none on the line, and letting it stretch the
-                 * run would hand a caret a position inside the newline. */
-                if (!have_range) {
-                    src_start = items[k].start;
-                    have_range = 1;
-                }
-                src_end = items[k].end;
+                 * run would hand a caret a position inside the newline. Min/max
+                 * keeps the range enclosing after bidi visual reordering. */
+                if (!have_range || items[k].start < src_start) src_start = items[k].start;
+                if (!have_range || items[k].end > src_end) src_end = items[k].end;
+                have_range = 1;
             }
             bytes += items[k].len;
         }
@@ -883,8 +1089,7 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
         run = yamd_box_new(YAMD_BOX_RUN);
         if (!run) {
             free(text);
-            yamd_box_free(line);
-            return NULL;
+            goto fail_line;
         }
         run->text = text;
         run->style = style;
@@ -913,6 +1118,19 @@ static yamd_box *lay_make_line(const lay_atom *items, size_t from, size_t to,
     }
     line->w = lay_measure(items, from, to);
     if (out_width) *out_width = line->w;
+    goto done;
+
+fail_line:
+    yamd_box_free(line);
+    line = NULL;
+done:
+    if (ordered && perm) {
+        size_t r;
+        for (r = 0; r < n; r++)
+            ((lay_atom *)orig_items)[range_from + perm[r]].math_root = ordered[r].math_root;
+    }
+    free(ordered);
+    free(perm);
     return line;
 }
 
@@ -937,12 +1155,21 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
     int have_opportunity = 0;
     double cursor = 0.0;
     double widest = 0.0;
+    int para_base = 0;
 
     if (!block) return NULL;
+    for (i = 0; i < count; i++) {
+        int d = lay_bidi_strong_dir(lay_bidi_classify(items[i].cp));
+        if (d >= 0) {
+            para_base = d;
+            break;
+        }
+    }
+    i = 0;
     while (i < count) {
         if (items[i].hard) {
             yamd_box *line = lay_make_line(items, line_start, lay_trim_end(items, line_start, i),
-                                           options, NULL);
+                                           options, NULL, para_base);
             if (!line) goto fail;
             lay_append_line(block, line);
             i++;
@@ -954,7 +1181,8 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
         if (i > line_start && cursor + items[i].advance > options->width) {
             size_t cut = (have_opportunity && opportunity > line_start) ? opportunity : i;
             yamd_box *line = lay_make_line(items, line_start,
-                                           lay_trim_end(items, line_start, cut), options, NULL);
+                                           lay_trim_end(items, line_start, cut), options, NULL,
+                                           para_base);
             if (!line) goto fail;
             lay_append_line(block, line);
             line_start = cut;
@@ -971,7 +1199,7 @@ static yamd_box *lay_block_from_atoms(lay_atoms *list, const yamd_layout_options
     }
     if (line_start < count || block->last_child == NULL) {
         yamd_box *line = lay_make_line(items, line_start, lay_trim_end(items, line_start, count),
-                                       options, NULL);
+                                       options, NULL, para_base);
         if (!line) goto fail;
         lay_append_line(block, line);
     }

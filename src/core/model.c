@@ -260,6 +260,13 @@ static size_t model_char_src_len(const char *src, size_t src_len, const yamd_ato
         }
     }
     if (src[src_at] == '\\' && src_at + 1 < atom->end) return 2;
+    /* A run of spaces folds to one space in inline text: map that single space
+     * character to the whole source space run. */
+    if (src[src_at] == ' ') {
+        size_t q = src_at + 1;
+        while (q < atom->end && q < src_len && src[q] == ' ') q++;
+        return q - src_at;
+    }
     return text_len;
 }
 

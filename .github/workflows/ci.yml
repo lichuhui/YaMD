@@ -28,12 +28,14 @@ jobs:
             os: windows-2022
             generator: "Visual Studio 17 2022"
             arch: "-A x64"
+            extra_cmake: ""
             config: RelWithDebInfo
             timing: "1"
           - name: linux-gcc
             os: ubuntu-22.04
             generator: "Unix Makefiles"
             arch: ""
+            extra_cmake: ""
             config: RelWithDebInfo
             cc: gcc
             cxx: g++
@@ -42,14 +44,18 @@ jobs:
             os: ubuntu-22.04
             generator: "Unix Makefiles"
             arch: ""
+            extra_cmake: ""
             config: RelWithDebInfo
             cc: clang
             cxx: clang++
             timing: "1"
           - name: macos-clang
-            os: macos-latest
+            # macos-14 standard hosted runners are Apple Silicon (arm64);
+            # pinned explicitly and verified with uname + lipo below (FR-SYS-002).
+            os: macos-14
             generator: "Unix Makefiles"
             arch: ""
+            extra_cmake: "-DCMAKE_OSX_ARCHITECTURES=arm64"
             config: RelWithDebInfo
             # GitHub's virtualized arm64 runner occasionally pauses one frame
             # past 16.7 ms while P99 stays green; keep structural checks and
@@ -80,6 +86,7 @@ jobs:
           cmake -S . -B build
           -G "${{ matrix.generator }}"
           ${{ matrix.arch }}
+          ${{ matrix.extra_cmake }}
           -DCMAKE_BUILD_TYPE=${{ matrix.config }}
       - name: Build
         shell: bash
@@ -99,6 +106,86 @@ jobs:
           echo "::error title=build log::$msg"
       - name: Test
         run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure
+      # FR-SYS-002: prove the macOS binaries are native Apple Silicon slices
+      # built for and executed on an arm64 host, not an x86_64 cross-build.
+      - name: Verify native arm64 binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          for bin in build/bin/yamd build/bin/yamd_tests; do
+            file "$bin"
+            lipo -archs "$bin" | tr ' ' '\n' | grep -qx arm64
+            if lipo -archs "$bin" | tr ' ' '\n' | grep -qx x86_64; then
+              echo "unexpected x86_64 slice in $bin" >&2
+              exit 1
+            fi
+          done
+          ./build/bin/yamd --version
+      # FR-SYS-004: build the real .deb and .tar.gz packages on Linux and verify
+      # their contents and that the packaged binary runs.
+      - name: Verify Linux deb and tar.gz packages
+        if: matrix.name == 'linux-clang'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf cpack-out pkg-extract
+          cpack --config build/CPackConfig.cmake -G "TGZ;DEB" -B cpack-out
+          ls -lh cpack-out
+          tgz=$(find cpack-out -maxdepth 1 -name '*.tar.gz' | head -n 1)
+          deb=$(find cpack-out -maxdepth 1 -name '*.deb' | head -n 1)
+          test -n "$tgz" && test -s "$tgz"
+          test -n "$deb" && test -s "$deb"
+          tar -tzf "$tgz" | grep -E '(^|/)bin/yamd$'
+          dpkg-deb -I "$deb" | grep -E 'Package:|Version:'
+          mkdir -p pkg-extract/deb pkg-extract/tgz
+          dpkg-deb -x "$deb" pkg-extract/deb
+          tar -xzf "$tgz" -C pkg-extract/tgz
+          test -x pkg-extract/deb/usr/bin/yamd
+          test -x pkg-extract/tgz/usr/bin/yamd
+          ./pkg-extract/deb/usr/bin/yamd --version
+          ./pkg-extract/tgz/usr/bin/yamd --version
+          # Real package manager install/uninstall of the .deb (FR-SYS-004).
+          pkgname=$(dpkg-deb -f "$deb" Package)
+          if ! sudo dpkg -i "$deb"; then
+            sudo apt-get update -qq
+            sudo apt-get -f install -y --no-install-recommends
+          fi
+          test -x /usr/bin/yamd
+          /usr/bin/yamd --version
+          sudo dpkg -r "$pkgname"
+          test ! -e /usr/bin/yamd
+      # FR-SYS-001: build the NSIS installer, install per-user without admin
+      # elevation via standard /S, verify installed yamd.exe runs, and
+      # uninstall synchronously via /S with _?= so no files remain.
+      - name: Verify Windows NSIS silent install and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { $nsis = (Get-Command makensis.exe).Source }
+          $bindir = Join-Path $PWD "build/bin/${{ matrix.config }}"
+          if (!(Test-Path (Join-Path $bindir "yamd.exe"))) { $bindir = Join-Path $PWD "build/bin" }
+          $inst = Join-Path $env:RUNNER_TEMP "YaMD-test-setup.exe"
+          $dest = Join-Path $env:RUNNER_TEMP "yamd-nsis-test"
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          if ($dest.Contains(" ")) { throw "test install dir must not contain spaces: $dest" }
+          & $nsis /V2 "/DYAMD_BIN_DIR=$bindir" "/DYAMD_VERSION=0.3.10" "/DYAMD_OUTFILE=$inst" "packaging\windows\yamd.nsi"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path $inst)) { throw "NSIS compilation failed" }
+          $pi = Start-Process -FilePath $inst -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($pi.ExitCode -ne 0) { throw "silent install failed: $($pi.ExitCode)" }
+          $exe = Join-Path $dest "yamd.exe"
+          if (!(Test-Path $exe)) { throw "installed yamd.exe not found at $exe" }
+          $pv = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
+          if ($pv.ExitCode -ne 0) { throw "installed yamd --version exited $($pv.ExitCode)" }
+          $un = Join-Path $dest "uninstall.exe"
+          if (!(Test-Path $un)) { throw "uninstall.exe missing" }
+          $pu = Start-Process -FilePath $un -ArgumentList "/S _?=$dest" -Wait -PassThru
+          if ($pu.ExitCode -ne 0) { throw "silent uninstall failed: $($pu.ExitCode)" }
+          if (Test-Path $exe) { throw "yamd.exe still exists after silent uninstall" }
+          Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
       # Annotations are readable without signing in; the job log on this
       # repository is not. Put the failing assertions where they can be read.
       - name: Annotate the failed tests

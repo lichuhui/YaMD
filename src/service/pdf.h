@@ -11,6 +11,13 @@
  * each level-1 heading, header/footer templates with `{title}`, `{page}` and
  * `{pages}`, metadata, and bookmarks built from the headings. The output is a
  * plain PDF 1.7 file with a classic cross-reference table.
+ *
+ * Pagination (FR-IO-009): besides `page_break_before_h1`, raw HTML blocks that
+ * carry `page-break-before`/`page-break-after: always` or
+ * `break-before`/`break-after: page|always` (case-insensitive, flexible
+ * whitespace) or an `<hr>`/`<div>` with class `page-break` force a page break
+ * before the following content. Such marker blocks are not painted as raw
+ * source text on the page.
  */
 #ifndef YAMD_SERVICE_PDF_H
 #define YAMD_SERVICE_PDF_H
@@ -26,7 +33,9 @@ typedef struct yamd_pdf_options {
     /* "top,right,bottom,left" in points; one value applies to all sides.
      * NULL/empty uses 57 points on every side. */
     const char *margins;
-    /* Start a new page before every level-1 heading. */
+    /* Start a new page before every level-1 heading. An H1 at the very start of
+     * the document (before any content has been placed on the first page) does
+     * not insert a blank leading page. */
     int page_break_before_h1;
     /* Build the document outline (bookmarks) from the headings. */
     int bookmarks;

@@ -357,6 +357,7 @@ typedef struct pdf_flow {
     double top;
     double h;
     int break_before;
+    int hard_break; /* unconditional page break at `top` (FR-IO-009 HTML break) */
 } pdf_flow;
 
 typedef struct pdf_heading {
@@ -423,6 +424,8 @@ typedef struct pdf_ctx {
     int link_count, link_cap;
     double *breaks;
     int page_count, break_cap;
+    double *html_breaks; /* document-space y positions of forced HTML breaks */
+    int html_break_count, html_break_cap;
     pdf_page *pages;
     int obj_catalog, obj_pages, obj_info, obj_resources;
     int outline_root;
@@ -464,6 +467,7 @@ static void pdf_ctx_free(pdf_ctx *ctx) {
     free(ctx->headings);
     free(ctx->links);
     free(ctx->breaks);
+    free(ctx->html_breaks);
     if (ctx->pages) {
         for (i = 0; i < ctx->page_count; i++) {
             yamd_md_buf_free(&ctx->pages[i].content);
@@ -858,6 +862,7 @@ static int pdf_add_flow(pdf_ctx *ctx, double top, double h, int break_before) {
     ctx->flow[ctx->flow_count].top = top;
     ctx->flow[ctx->flow_count].h = h;
     ctx->flow[ctx->flow_count].break_before = break_before;
+    ctx->flow[ctx->flow_count].hard_break = 0;
     ctx->flow_count++;
     return 1;
 }
@@ -1193,6 +1198,26 @@ static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
         if (!pdf_add_fill(ctx, ax, ay, box->w, box->h, rule)) return 0;
         return 1;
     }
+    if (box->type == YAMD_BOX_FRAME) {
+        yamd_rgba border = yamd_theme_foreground(&ctx->theme, box, inner);
+        double limit = box->w < box->h ? box->w : box->h;
+        double th = box->size > 0.0 ? box->size : 1.0;
+        if (th > limit) th = limit;
+        if (box->w > 0.0 && box->h > 0.0) {
+            if (!pdf_add_fill(ctx, ax, ay, box->w, th, border)) return 0;
+            if (!pdf_add_fill(ctx, ax, ay + box->h - th, box->w, th, border)) return 0;
+            if (!pdf_add_fill(ctx, ax, ay, th, box->h, border)) return 0;
+            if (!pdf_add_fill(ctx, ax + box->w - th, ay, th, box->h, border)) return 0;
+        }
+        /* Children are walked below so the framed formula is drawn inside. */
+    }
+    if (box->type == YAMD_BOX_LINE_SEG) {
+        yamd_rgba ink = yamd_theme_foreground(&ctx->theme, box, inner);
+        double th = box->size > 0.0 ? box->size : 1.2;
+        if (box->checked)
+            return pdf_add_line(ctx, ax, ay + box->h, ax + box->w, ay, ink, th);
+        return pdf_add_line(ctx, ax, ay, ax + box->w, ay + box->h, ink, th);
+    }
 
     if (box->type == YAMD_BOX_RUN) {
         yamd_rgba bg = yamd_theme_background(&ctx->theme, box, inner);
@@ -1257,6 +1282,275 @@ static int pdf_add_break(pdf_ctx *ctx, double top) {
     return 1;
 }
 
+/* ---- HTML forced page breaks (FR-IO-009) -------------------------------- */
+
+static int pdf_html_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
+}
+
+static int pdf_html_ident_char(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || c == '-' || c == '_';
+}
+
+static int pdf_html_ci_at(const char *s, size_t len, size_t at, const char *lit) {
+    size_t i;
+    if (at > len) return 0;
+    for (i = 0; lit[i]; i++) {
+        unsigned char a, b;
+        if (i >= len - at) return 0;
+        a = (unsigned char)s[at + i];
+        b = (unsigned char)lit[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* Matches `<prop> : <value>` at `s[i..]`; returns 1 for before, 2 for after. */
+static int pdf_html_break_prop_at(const char *s, size_t len, size_t i) {
+    static const char *const k_props[] = {
+        "page-break-before", "break-before", "page-break-after", "break-after"
+    };
+    size_t p;
+    if (i > 0 && pdf_html_ident_char((unsigned char)s[i - 1])) return 0;
+    for (p = 0; p < sizeof k_props / sizeof k_props[0]; p++) {
+        size_t nlen = strlen(k_props[p]);
+        size_t j;
+        int is_before = (p < 2);
+        if (!pdf_html_ci_at(s, len, i, k_props[p])) continue;
+        j = i + nlen;
+        while (j < len && pdf_html_space(s[j])) j++;
+        if (j >= len || s[j] != ':') continue;
+        j++;
+        while (j < len && pdf_html_space(s[j])) j++;
+        if (pdf_html_ci_at(s, len, j, "always") &&
+            (j + 6 >= len || !pdf_html_ident_char((unsigned char)s[j + 6])))
+            return is_before ? 1 : 2;
+        if (pdf_html_ci_at(s, len, j, "page") &&
+            (j + 4 >= len || !pdf_html_ident_char((unsigned char)s[j + 4])))
+            return is_before ? 1 : 2;
+    }
+    return 0;
+}
+
+/* `<hr>` or `<div>` carrying a `page-break` class token. */
+static int pdf_html_class_page_break(const char *s, size_t len) {
+    size_t i = 0;
+    while (i < len && pdf_html_space(s[i])) i++;
+    if (i >= len || s[i] != '<') return 0;
+    i++;
+    if (i + 2 <= len && (s[i] == 'h' || s[i] == 'H') &&
+        (s[i + 1] == 'r' || s[i + 1] == 'R') &&
+        (i + 2 == len || !pdf_html_ident_char((unsigned char)s[i + 2]))) {
+        i += 2;
+    } else if (i + 3 <= len && (s[i] == 'd' || s[i] == 'D') &&
+               (s[i + 1] == 'i' || s[i + 1] == 'I') &&
+               (s[i + 2] == 'v' || s[i + 2] == 'V') &&
+               (i + 3 == len || !pdf_html_ident_char((unsigned char)s[i + 3]))) {
+        i += 3;
+    } else {
+        return 0;
+    }
+    while (i < len && s[i] != '>') {
+        if (pdf_html_space(s[i])) {
+            size_t ws = i;
+            while (ws < len && pdf_html_space(s[ws])) ws++;
+            if (pdf_html_ci_at(s, len, ws, "class")) {
+                size_t j = ws + 5;
+                while (j < len && pdf_html_space(s[j])) j++;
+                if (j < len && s[j] == '=') {
+                    size_t v, vend, t;
+                    j++;
+                    while (j < len && pdf_html_space(s[j])) j++;
+                    if (j < len && (s[j] == '"' || s[j] == '\'')) {
+                        char q = s[j++];
+                        v = j;
+                        while (j < len && s[j] != q) j++;
+                        vend = j;
+                    } else {
+                        v = j;
+                        while (j < len && !pdf_html_space(s[j]) && s[j] != '>') j++;
+                        vend = j;
+                    }
+                    t = v;
+                    while (t < vend) {
+                        size_t ts;
+                        while (t < vend && pdf_html_space(s[t])) t++;
+                        ts = t;
+                        while (t < vend && !pdf_html_space(s[t])) t++;
+                        if (t - ts == 10 && pdf_html_ci_at(s, len, ts, "page-break"))
+                            return 1;
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i++;
+    }
+    return 0;
+}
+
+static int pdf_html_is_page_break(const char *s, size_t len) {
+    size_t i = 0;
+    if (!s || len == 0) return 0;
+    if (pdf_html_class_page_break(s, len)) return 1;
+    while (i < len) {
+        if (s[i] == '<' && len - i >= 4 && memcmp(s + i, "<!--", 4) == 0) {
+            /* Ignore HTML comments so commented-out CSS never breaks pages. */
+            size_t j = i + 4;
+            while (j + 3 <= len && memcmp(s + j, "-->", 3) != 0) j++;
+            i = (j + 3 <= len) ? j + 3 : len;
+            continue;
+        }
+        if (pdf_html_break_prop_at(s, len, i)) return 1;
+        i++;
+    }
+    return 0;
+}
+
+static void pdf_box_run_range(const yamd_box *box, size_t *min_s, size_t *max_s, int *any) {
+    const yamd_box *c;
+    if (!box) return;
+    if (box->type == YAMD_BOX_RUN && box->src_end > box->src_start) {
+        if (!*any || box->src_start < *min_s) *min_s = box->src_start;
+        if (!*any || box->src_end > *max_s) *max_s = box->src_end;
+        *any = 1;
+    }
+    for (c = box->first_child; c; c = c->next)
+        pdf_box_run_range(c, min_s, max_s, any);
+}
+
+/* Detaches the laid-out box of an HTML block from its parent and closes the
+ * vertical gap so following siblings start at the removed box's top. */
+static int pdf_take_html_box(yamd_box *parent, double parent_y, size_t nstart,
+                             size_t nend, double *out_top) {
+    yamd_box *cur = parent->first_child, *prev = NULL;
+    while (cur) {
+        if (cur->type == YAMD_BOX_BLOCK && cur->first_child &&
+            cur->first_child->type == YAMD_BOX_LINE) {
+            size_t min_s = 0, max_s = 0;
+            int any = 0;
+            pdf_box_run_range(cur, &min_s, &max_s, &any);
+            if (any && min_s >= nstart && max_s <= nend) {
+                double ay = parent_y + cur->y;
+                yamd_box *next = cur->next;
+                if (next) {
+                    double delta = next->y - cur->y;
+                    yamd_box *s;
+                    for (s = next; s; s = s->next) s->y -= delta;
+                }
+                if (prev)
+                    prev->next = next;
+                else
+                    parent->first_child = next;
+                if (parent->last_child == cur) parent->last_child = prev;
+                parent->h = parent->last_child
+                                ? parent->last_child->y + parent->last_child->h
+                                : 0.0;
+                cur->next = NULL;
+                yamd_box_free(cur);
+                *out_top = ay;
+                return 1;
+            }
+        }
+        if (cur->type != YAMD_BOX_LINE &&
+            pdf_take_html_box(cur, parent_y + cur->y, nstart, nend, out_top))
+            return 1;
+        prev = cur;
+        cur = cur->next;
+    }
+    return 0;
+}
+
+static int pdf_add_html_break(pdf_ctx *ctx, double top) {
+    if (ctx->html_break_count == ctx->html_break_cap) {
+        int next = ctx->html_break_cap ? ctx->html_break_cap * 2 : 16;
+        double *grown = (double *)realloc(ctx->html_breaks, (size_t)next * sizeof *grown);
+        if (!grown) return 0;
+        ctx->html_breaks = grown;
+        ctx->html_break_cap = next;
+    }
+    ctx->html_breaks[ctx->html_break_count++] = top;
+    return 1;
+}
+
+static int pdf_collect_html_breaks_walk(pdf_ctx *ctx, const yamd_md_node *node) {
+    const yamd_md_node *child;
+    if (!node) return 1;
+    for (child = node->first_child; child; child = child->next) {
+        if (child->type == YAMD_MD_HTML_BLOCK) {
+            const char *lit = child->literal;
+            size_t lit_len = child->literal_len;
+            if (!lit || !lit_len) {
+                size_t doc_len = 0;
+                const char *src = yamd_md_source(ctx->md, &doc_len);
+                lit = NULL;
+                lit_len = 0;
+                if (src && child->start < doc_len) {
+                    size_t avail = doc_len - child->start;
+                    lit = src + child->start;
+                    lit_len = (child->end > child->start && child->end - child->start < avail)
+                                  ? child->end - child->start
+                                  : avail;
+                }
+            }
+            if (lit && pdf_html_is_page_break(lit, lit_len) && ctx->column) {
+                double top = 0.0;
+                if (pdf_take_html_box(ctx->column, 0.0, child->start, child->end, &top)) {
+                    if (!pdf_add_html_break(ctx, top)) return 0;
+                }
+            }
+        }
+        if (!pdf_collect_html_breaks_walk(ctx, child)) return 0;
+    }
+    return 1;
+}
+
+static int pdf_collect_html_breaks(pdf_ctx *ctx) {
+    if (!ctx->md || !ctx->column) return 1;
+    return pdf_collect_html_breaks_walk(ctx, yamd_md_root_const(ctx->md));
+}
+
+static int pdf_double_cmp(const void *a, const void *b) {
+    double da = *(const double *)a, db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+/* Inserts HTML forced breaks into `ctx->flow` ahead of flow entries starting at
+ * or after the break position (so content at the break's y moves to the new
+ * page and `ctx->flow` stays sorted by `top`). */
+static int pdf_merge_html_breaks(pdf_ctx *ctx) {
+    pdf_flow *merged;
+    int i = 0, j = 0, k = 0, count = ctx->html_break_count;
+    if (count <= 0) return 1;
+    if (ctx->flow_count > 100000000 - count) return 0;
+    qsort(ctx->html_breaks, (size_t)count, sizeof *ctx->html_breaks, pdf_double_cmp);
+    merged = (pdf_flow *)malloc((size_t)(ctx->flow_count + count) * sizeof *merged);
+    if (!merged) return 0;
+    while (i < ctx->flow_count || j < count) {
+        if (j < count && (i >= ctx->flow_count || ctx->html_breaks[j] <= ctx->flow[i].top)) {
+            merged[k].top = ctx->html_breaks[j++];
+            merged[k].h = 0.0;
+            merged[k].break_before = 0;
+            merged[k].hard_break = 1;
+        } else {
+            merged[k] = ctx->flow[i++];
+        }
+        k++;
+    }
+    free(ctx->flow);
+    ctx->flow = merged;
+    ctx->flow_count = k;
+    ctx->flow_cap = k;
+    free(ctx->html_breaks);
+    ctx->html_breaks = NULL;
+    ctx->html_break_count = 0;
+    ctx->html_break_cap = 0;
+    return 1;
+}
+
 static int pdf_paginate(pdf_ctx *ctx) {
     int i, page_has_content = 0;
 
@@ -1265,9 +1559,20 @@ static int pdf_paginate(pdf_ctx *ctx) {
     if (!ctx->breaks) return 0;
     ctx->page_count = 1;
     ctx->breaks[0] = 0.0;
+    if (!pdf_merge_html_breaks(ctx)) return 0;
     for (i = 0; i < ctx->flow_count; i++) {
         const pdf_flow *f = &ctx->flow[i];
         double top;
+        if (f->hard_break) {
+            /* Skip when nothing is on the current page yet or the current page
+             * already starts at this position (marker at document start, or
+             * adjacent markers) so no empty page is inserted. */
+            if (page_has_content && f->top > ctx->breaks[ctx->page_count - 1] + 1e-6) {
+                if (!pdf_add_break(ctx, f->top)) return 0;
+                page_has_content = 0;
+            }
+            continue;
+        }
         if (f->break_before && ctx->opt->page_break_before_h1 && page_has_content) {
             if (!pdf_add_break(ctx, f->top)) return 0;
             page_has_content = 0;
@@ -3247,6 +3552,13 @@ int yamd_export_pdf(const char *markdown, size_t len, const yamd_pdf_options *op
     }
     if (pdf_is_cancelled(&ctx)) {
         pdf_error(err, err_cap, "cancelled");
+        pdf_ctx_free(&ctx);
+        return 0;
+    }
+    /* Remove forced-break HTML marker blocks from the box tree and record their
+     * positions before walking so raw HTML sources are not drawn (FR-IO-009). */
+    if (!pdf_collect_html_breaks(&ctx)) {
+        pdf_error(err, err_cap, "out of memory");
         pdf_ctx_free(&ctx);
         return 0;
     }

@@ -188,6 +188,10 @@ add_library(yamd_core STATIC
     src/service/import_docx.c
     src/service/import_epub.c
     src/service/import_html.c
+    src/service/clipboard_html.c
+    src/service/recent_files.c
+    src/service/version_history.c
+    src/service/diagram_export.c
     src/service/import_latex.c
     src/service/import_opml.c
     src/service/export_rtf.c
@@ -239,6 +243,9 @@ yamd_set_warnings(yamd_shell)
 
 add_executable(yamd src/main.c)
 target_link_libraries(yamd PRIVATE yamd_shell)
+if(MSVC)
+    target_link_options(yamd PRIVATE /STACK:16777216)
+endif()
 yamd_set_warnings(yamd)
 include(third_party/cui/cmake/CuiApp.cmake)
 cui_app_target(yamd)
@@ -421,3 +428,32 @@ if(YAMD_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# ---------------------------------------------------------------------------
+# Packaging (FR-SYS-004): 1.0 ships Linux .deb and .tar.gz (CPack TGZ/DEB).
+# ---------------------------------------------------------------------------
+
+include(GNUInstallDirs)
+install(TARGETS yamd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+set(CPACK_PACKAGE_NAME "YaMD")
+set(CPACK_PACKAGE_VENDOR "YaMD")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "YaMD Markdown editor")
+set(CPACK_PACKAGE_VERSION_MAJOR "${PROJECT_VERSION_MAJOR}")
+set(CPACK_PACKAGE_VERSION_MINOR "${PROJECT_VERSION_MINOR}")
+set(CPACK_PACKAGE_VERSION_PATCH "${PROJECT_VERSION_PATCH}")
+set(CPACK_PACKAGE_FILE_NAME "yamd-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CPACK_GENERATOR "TGZ;DEB")
+    set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "YaMD Contributors")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "editors")
+    set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+elseif(WIN32)
+    set(CPACK_GENERATOR "ZIP")
+else()
+    set(CPACK_GENERATOR "TGZ")
+endif()
+include(CPack)

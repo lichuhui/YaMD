@@ -288,6 +288,55 @@ const char *md_emoji_lookup(const char *name, size_t name_len, size_t *len) {
     return NULL;
 }
 
+static int md_emoji_ascii_lower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+static int md_emoji_has_prefix(const char *name, const char *prefix, size_t prefix_len) {
+    size_t i;
+    for (i = 0; i < prefix_len; i++) {
+        unsigned char nc = (unsigned char)name[i];
+        if (nc == 0) return 0;
+        if (md_emoji_ascii_lower((int)nc) !=
+            md_emoji_ascii_lower((int)(unsigned char)prefix[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int yamd_md_emoji_count_prefix(const char *prefix, size_t prefix_len) {
+    int count = 0;
+    size_t i;
+    if (!prefix && prefix_len > 0) return 0;
+    for (i = 0; i < (size_t)MD_EMOJI_COUNT; i++) {
+        if (md_emoji_has_prefix(k_md_emoji[i].name, prefix, prefix_len)) count++;
+    }
+    return count;
+}
+
+int yamd_md_emoji_prefix(const char *prefix, size_t prefix_len, int start_index,
+                         const char **names, const char **utf8s, int max_out) {
+    int skipped = 0;
+    int written = 0;
+    size_t i;
+    if (max_out <= 0 || !names || !utf8s) return 0;
+    if (!prefix && prefix_len > 0) return 0;
+    if (start_index < 0) start_index = 0;
+    for (i = 0; i < (size_t)MD_EMOJI_COUNT; i++) {
+        if (!md_emoji_has_prefix(k_md_emoji[i].name, prefix, prefix_len)) continue;
+        if (skipped < start_index) {
+            skipped++;
+            continue;
+        }
+        names[written] = k_md_emoji[i].name;
+        utf8s[written] = k_md_emoji[i].utf8;
+        written++;
+        if (written >= max_out) break;
+    }
+    return written;
+}
+
 const char *md_entity_lookup(const char *name, size_t name_len, size_t *len) {
     size_t lo = 0, hi = (size_t)MD_ENTITY_COUNT;
     while (lo < hi) {
@@ -383,6 +432,7 @@ void yamd_md_options_typora(yamd_md_options *options) {
     options->footnotes = 1;
     options->toc = 1;
     options->math = 1;
+    options->inline_math = 1;
     options->diagrams = 1;
     options->marker_space = 1;
     options->no_indented_code = 1;
@@ -577,6 +627,8 @@ yamd_md_document *yamd_md_parse(const char *text, size_t len, const yamd_md_opti
         doc->options.footnotes = 0;
         doc->options.toc = 0;
         doc->options.math = 0;
+        doc->options.inline_math = 0;
+        doc->options.math_paren = 0;
         doc->options.diagrams = 0;
     }
     doc->source = (char *)malloc(len + 1);

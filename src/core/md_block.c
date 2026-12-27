@@ -492,11 +492,27 @@ static int md_continue(md_parser *p, yamd_md_node *node) {
         if (p->indent < 4) {
             size_t i = p->next_nonspace;
             size_t k;
+            if (node->fence_char == '\\') {
+                if (i + 2 <= p->line_end && p->doc->source[i] == '\\' &&
+                    p->doc->source[i + 1] == ']') {
+                    k = i + 2;
+                    while (k < p->line_end && (p->doc->source[k] == ' ' ||
+                                                p->doc->source[k] == '\t')) {
+                        k++;
+                    }
+                    if (k >= p->line_end) {
+                        node->fence_close_end = p->next_line;
+                        md_finalize(p, node);
+                        return 2;
+                    }
+                }
+                return 0;
+            }
             if (i + 2 <= p->line_end && p->doc->source[i] == '$' &&
                 p->doc->source[i + 1] == '$') {
                 k = i + 2;
                 while (k < p->line_end && (p->doc->source[k] == ' ' ||
-                                            p->doc->source[k] == '	')) {
+                                            p->doc->source[k] == '\t')) {
                     k++;
                 }
                 if (k >= p->line_end) {
@@ -824,6 +840,74 @@ static int md_admonition_kind(const md_parser *p) {
     return 0;
 }
 
+/* Single-line `$$...$$` and `\[...\]` closing delimiter on the same line. Only
+ * spaces/tabs may follow it, so `$$ x` or `\[x\] tail` stay ordinary text. An
+ * escaped delimiter or a backslash pair (`\\`) does not close early. Returns
+ * `end` when no standalone closing delimiter is found. */
+static size_t md_find_dollar_block_close(const char *src, size_t start, size_t end) {
+    size_t j = start;
+    while (j + 1 < end) {
+        size_t k;
+        if (src[j] == '\\') {
+            j += 2;
+            continue;
+        }
+        if (src[j] != '$' || src[j + 1] != '$') {
+            j++;
+            continue;
+        }
+        k = j + 2;
+        while (k < end && (src[k] == ' ' || src[k] == '\t')) k++;
+        return k >= end ? j : end;
+    }
+    return end;
+}
+
+static size_t md_find_bracket_block_close(const char *src, size_t start, size_t end) {
+    size_t j = start;
+    while (j + 1 < end) {
+        if (src[j] != '\\') {
+            j++;
+            continue;
+        }
+        if (src[j + 1] == ']') {
+            size_t k = j + 2;
+            while (k < end && (src[k] == ' ' || src[k] == '\t')) k++;
+            return k >= end ? j : end;
+        }
+        j += 2;
+    }
+    return end;
+}
+
+/* A display math block that opens and closes on one line: same
+ * YAMD_MD_MATH_BLOCK node and TeX literal field as `$$\n...\n$$`, already
+ * closed so it never consumes following lines. `content_start`/`content_end`
+ * bracket the TeX bytes in the source so source<->literal mapping is 1:1. */
+static int md_add_closed_math_block(md_parser *p, size_t start, size_t inner_start,
+                                    size_t inner_end, int bracket) {
+    const char *src = p->doc->source;
+    char *tex = md_arena_strndup(&p->doc->arena, src + inner_start, inner_end - inner_start);
+    yamd_md_node *node;
+    if (!tex) {
+        p->doc->failed = 1;
+        return -1;
+    }
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_MATH_BLOCK, start);
+    if (!node) return -1;
+    node->end = p->next_line;
+    node->fence_close_end = p->next_line;
+    if (bracket) node->fence_char = '\\';
+    md_finalize(p, node);
+    node->literal = tex;
+    node->literal_len = inner_end - inner_start;
+    node->content_start = inner_start;
+    node->content_end = inner_end;
+    p->pos = p->line_end;
+    return 2;
+}
+
 static int md_start_math_block(md_parser *p) {
     const char *src = p->doc->source;
     size_t i = p->next_nonspace;
@@ -833,10 +917,42 @@ static int md_start_math_block(md_parser *p) {
     if (i + 2 > p->line_end || src[i] != '$' || src[i + 1] != '$') return 0;
     k = i + 2;
     while (k < p->line_end && (src[k] == ' ' || src[k] == '\t')) k++;
+    if (k < p->line_end) {
+        size_t close = md_find_dollar_block_close(src, i + 2, p->line_end);
+        if (close < p->line_end)
+            return md_add_closed_math_block(p, i, i + 2, close, 0);
+        return 0;
+    }
+    md_close_unmatched(p);
+    node = md_add_child(p, YAMD_MD_MATH_BLOCK, i);
+    if (!node) return -1;
+    node->end = p->next_line;
+    node->content_start = p->next_line;
+    node->content_end = p->next_line;
+    p->pos = p->line_end;
+    return 2;
+}
+
+/* `\[...\]` display math block (FR-MATH-002): gated by `math_paren` alone.
+ * Single-line `\[x\]` closes immediately; a lone `\[` line opens a multi-line
+ * block closed by a `\]` line. An unclosed `\[text` line stays paragraph text. */
+static int md_start_math_paren_block(md_parser *p) {
+    const char *src = p->doc->source;
+    size_t i = p->next_nonspace;
+    size_t k, close;
+    yamd_md_node *node;
+    if (!p->doc->options.math_paren || p->indent >= 4) return 0;
+    if (i + 2 > p->line_end || src[i] != '\\' || src[i + 1] != '[') return 0;
+    close = md_find_bracket_block_close(src, i + 2, p->line_end);
+    if (close < p->line_end)
+        return md_add_closed_math_block(p, i, i + 2, close, 1);
+    k = i + 2;
+    while (k < p->line_end && (src[k] == ' ' || src[k] == '\t')) k++;
     if (k < p->line_end) return 0;
     md_close_unmatched(p);
     node = md_add_child(p, YAMD_MD_MATH_BLOCK, i);
     if (!node) return -1;
+    node->fence_char = '\\';
     node->end = p->next_line;
     node->content_start = p->next_line;
     node->content_end = p->next_line;
@@ -1699,7 +1815,7 @@ static int md_maybe_special(const md_parser *p) {
     if (c < 0) return 0;
     return c == '#' || c == '`' || c == '~' || c == '*' || c == '+' || c == '_' ||
            c == '=' || c == '<' || c == '>' || c == '-' || c == '|' || c == ':' || c == '[' ||
-           c == '$' || md_is_digit(c);
+           c == '$' || (c == '\\' && p->doc->options.math_paren) || md_is_digit(c);
 }
 
 /* Per-first-byte bitmask of the block-start scanners that can possibly accept
@@ -1719,6 +1835,7 @@ static int md_maybe_special(const md_parser *p) {
 #define MD_ST_TB           0x0400u
 #define MD_ST_LIST         0x0800u
 #define MD_ST_INDENTED     0x1000u
+#define MD_ST_MATH_PAREN   0x2000u
 
 static const unsigned short k_md_start_mask[256] = {
     0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
@@ -1726,7 +1843,7 @@ static const unsigned short k_md_start_mask[256] = {
     0x0000u, 0x0000u, 0x0000u, 0x0020u, 0x0004u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0c00u, 0x0800u, 0x0000u, 0x0f01u, 0x0000u, 0x0000u,
     0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0800u, 0x0100u, 0x0000u, 0x0080u, 0x0200u, 0x0010u, 0x0000u,
     0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
-    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x000au, 0x0000u, 0x0000u, 0x0000u, 0x0400u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x000au, 0x2000u, 0x0000u, 0x0000u, 0x0400u,
     0x0040u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
     0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0100u, 0x0000u, 0x0040u, 0x0000u,
     0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
@@ -1751,6 +1868,7 @@ static int md_try_starts(md_parser *p, yamd_md_node *container) {
     if ((m & MD_ST_FRONT_MATTER) && (result = md_start_front_matter(p)) != 0) return result;
     if ((m & MD_ST_TOC) && (result = md_start_toc(p)) != 0) return result;
     if ((m & MD_ST_MATH) && (result = md_start_math_block(p)) != 0) return result;
+    if ((m & MD_ST_MATH_PAREN) && (result = md_start_math_paren_block(p)) != 0) return result;
     if ((m & MD_ST_FOOTNOTE) && (result = md_start_footnote_def(p)) != 0) return result;
     if ((m & MD_ST_QUOTE) && (result = md_start_block_quote(p)) != 0) return result;
     if ((m & MD_ST_ATX) && (result = md_start_atx_heading(p)) != 0) return result;

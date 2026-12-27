@@ -110,6 +110,9 @@ struct yamd_layout_options {
     int (*code_session)(void *ctx, const struct yamd_md_node *node,
                         const struct yamd_syntax_session **session);
     void *code_session_ctx;
+    /* FR-MD-004: editor-view soft-break and space-run preservation. */
+    int preserve_softbreak;
+    int preserve_spaces;
 } yamd_layout_options;
 
 /* Width 640, size 16, line height 1.6, no font chain, no images. */

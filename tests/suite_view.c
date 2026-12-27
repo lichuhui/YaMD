@@ -740,9 +740,11 @@ static void case_view_images(void) {
     YAMD_CHECK(view_canvas_has(canvas, remote_color));
     yamd_doc_view_free(&view2);
 
-    /* The application enables remote caching for the window it opens. */
+    /* Remote images are off by default (FR-IMG-004); enabling is explicit. */
     yamd_app_init(&app);
     YAMD_CHECK(yamd_doc_view_image_cache(&app.shell.view) != NULL);
+    YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 0);
+    yamd_doc_view_set_remote_images(&app.shell.view, 1);
     YAMD_CHECK_INT(yamd_image_cache_remote_allowed(yamd_doc_view_image_cache(&app.shell.view)), 1);
     yamd_app_free(&app);
 
@@ -1072,7 +1074,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
     { "TC-VIEW-003", "阅读视图：居中容器的块落在中间，未知尺寸图片保留 alt 占位", 4,
       case_view_center_label },
-    { "TC-VIEW-004", "阅读视图图片：本地相对路径真像素、远程只下一次后按本地缓存复用、应用默认启用", 4,
+    { "TC-VIEW-004", "阅读视图图片：本地相对路径真像素、远程只下一次后按本地缓存复用、应用默认关闭网络图片可显式开启", 4,
       case_view_images },
     { "TC-VIEW-005", "阅读视图高 DPI 像素对齐：100%/125%/150%/200% 且矩形位置与尺寸带小数时窗口像素与视图画布逐像素一致（无线性采样发虚）", 4,
       case_view_pixel_aligned },

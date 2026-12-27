@@ -203,6 +203,22 @@ typedef struct yamd_md_options {
      * blocks come from fences (Ctrl+Shift+K or ```). Off for CommonMark spec
      * parsing so the reference examples still pass. */
     int no_indented_code;
+    /* Inline `$...$` math switch (FR-MATH-002). `math` controls `$$...$$` and
+     * other display blocks; this flag alone controls `$...$`. Off in init/gfm,
+     * on in typora. */
+    int inline_math;
+    /* `\(...\)` inline and `\[...\]` block math delimiters (FR-MATH-002).
+     * Enables both delimiters regardless of `inline_math` and `math`. Off in
+     * every preset, including typora. */
+    int math_paren;
+    /* Preserve soft line breaks in HTML from yamd_md_render_html as `<br>\n`
+     * instead of `\n` (FR-MD-004). HTML export uses the export options instead,
+     * so the two never affect each other. Off in every preset. */
+    int preserve_softbreak;
+    /* Preserve runs of 2+ ASCII spaces in text runs in HTML from
+     * yamd_md_render_html (alternating space and `&nbsp;`, FR-MD-004). Off in
+     * every preset. */
+    int preserve_spaces;
 } yamd_md_options;
 
 void yamd_md_options_init(yamd_md_options *options);
@@ -297,6 +313,18 @@ const char *yamd_md_source(const yamd_md_document *doc, size_t *len);
 /* The stable name used in diagnostics and tests, e.g. "paragraph". */
 const char *yamd_md_type_name(yamd_md_type type);
 
+/* Emoji name prefix search for completion (FR-WYS-018). Matching is ASCII
+ * case-insensitive and follows the table's lexicographic order. Both return
+ * 0 when `prefix` is NULL with `prefix_len > 0`; `prefix_len == 0` matches all
+ * names (even when `prefix` is NULL). */
+int yamd_md_emoji_count_prefix(const char *prefix, size_t prefix_len);
+/* Skips the first `start_index` matches (negative treated as 0) and writes up
+ * to `max_out` static string pointers to `names` and `utf8s` (never NULL on a
+ * non-zero return; caller does not free them). Returns the number written
+ * (0..max_out), or 0 when `max_out <= 0` or either output array is NULL. */
+int yamd_md_emoji_prefix(const char *prefix, size_t prefix_len, int start_index,
+                         const char **names, const char **utf8s, int max_out);
+
 /* A growable byte buffer, used by the renderer and by tests. */
 typedef struct yamd_md_buf {
     char *data;
@@ -331,6 +359,12 @@ typedef struct yamd_md_html_export_options {
      * appended to `out` (unescaped raw URL), 0 to keep the original. */
     int (*image_url)(void *user, const char *url, size_t len, yamd_md_buf *out);
     void *image_user;
+    /* Export-time FR-MD-004 switches, independent of doc->options: soft breaks
+     * render as `<br>\n` (hard breaks stay `<br />\n`) and runs of 2+ ASCII
+     * spaces in text runs alternate `' '` and `&nbsp;` (code/pre untouched).
+     * Both default to 0. */
+    int preserve_softbreak;
+    int preserve_spaces;
 } yamd_md_html_export_options;
 
 /* Renders the tree as safe HTML for export: raw HTML is escaped, unsafe

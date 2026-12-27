@@ -54,6 +54,9 @@ typedef struct yamd_doc {
      * (readonly_user). Either one disables every edit command and input. */
     int file_readonly;
     int readonly_user;
+    /* FR-IMG-004: remote image loading for this document only:
+     * -1 follows the global setting, 0 forces off, 1 forces on. */
+    int remote_images_mode;
     /* Bumped by every edit, save and undo. A view that re-parses on change
      * compares this number instead of memcmp'ing the buffer: a 10 MB document
      * compared per frame is the whole frame budget spent on "did it change". */

@@ -3988,3 +3988,12 @@ sanitizer + 两个 bench 任务）：
 ### CI 结果与剩余未达标项
 - 代码提交链：`f7e3b36`（run `51770236954` linux-clang 告警失败）→ `38b90ea`（run `51771210967` 6/7 通过、LSan 报泄漏、`macos-clang` 通过）→ **`89a060d` CI run `51772198898` 最终 7/7 全部 success**：<https://github.com/lichuhui/YaMD/actions/runs/51772198898>（windows-msvc、linux-gcc、linux-clang、macos-clang、sanitizer、performance gate linux/windows 全绿；`macos-clang` 首轮因 GitHub 15 分钟未分配 runner 被自动取消，`rerun-failed-jobs` 仅重跑该项拿到 runner 后 `success`，未改代码或测试阈值）。本轮收尾 `docs(tasks)` 提交仅更新文档与记录，其触发的新 CI run 亦需确认全绿。
 - **仍诚实保留未达标/未勾**：`AC-M11-1`（内存/体积/性能代理/覆盖率/全量时长等）、`AC-M11-2`（P0 显式 99/111、S1 119/146）、`AC-M11-3`（S3 缺语料）、`AC-M4-3`（真实输入法人工测试）、`AC-M4-5`（24h ASan 浸泡）、`NFR-COMPAT-007` 视觉 UAX#9 RTL 重排与阿语 shaping、静态分析 medium 4 条与低危卫生项（超出本轮“高危清零”范围但已如实公开记录）。
+
+## 第一百八十六轮：清欠“未达标 / 未勾”项（2026-12-27）
+
+- [x] 1. 真实实现并测试上一轮全部剩余 S1 功能缺口（多格式剪贴板与复制为、HTML 粘贴转 Markdown 与纯文本粘贴、Emoji 补全弹窗、整行复制剪切、选区悬浮工具栏、网络图片默认关+按文档开关、代码缩进、表格选行/选格、字数统计防抖、行内公式默认关与 `\(...\)`、软换行/空格开关、6 类数学命令绘制、flowchart.js 与 5 类 Mermaid 图表及 SVG/PNG/JPG 另存、跨保存版本快照、最近文件持久化与跳转列表、Revert、全屏/置顶、主题兼容性分析、PDF 强制分页、日志导出脱敏、Windows HKCU 免管理员 NSIS 脚本、CPack deb/tar.gz 与 CI 实装验证）。
+- [x] 2. 实现 UAX#9 行内 RTL 视觉重排（L2 反转与源逻辑索引映射），`TC-COMPAT-007` 40 组混排断言全过；如实注明未实现阿拉伯文 GSUB 连字。
+- [x] 3. 修复本轮发现的真实核心 bug：`\underline` 长度 10、CF_HTML `find_body_tag` 长度 5、主题 selector 未 trim、`SELECT_LINE` 出参覆盖、16MB 栈永久链接配置、原生 Win32 临时目录清理；字数统计改尾随空闲防抖消除 `TC-WYS-018` p99 尖刺。
+- [x] 4. 最终源码验证：MSVC Release `/W4 /WX` 全量 **498 例 / 42,393 检查 / 0 失败（86.101s）**；L1+L2 **201 例 / 16,335 检查 / 0 失败（2.185s ≤ 30s，`NFR-MAINT-004` 子项达标）**；ASan+UBSan 全量 **498 例 0 失败、消毒器报告 0**；静态分析 `src/` `high=0`、`medium=3` 不回增、`tool_errors=0`。
+- [x] 5. FR↔TC 追溯闭环：P0 **111/111**、S1 **146/146** 显式关联且全量通过，`no_candidate` 为空，正式更新 `docs/verification/fr-tc-traceability.md` 与 `m11-progress.md`，`AC-M11-2` 达成。同口径重测覆盖率（六组行 88.50% / 分支 67.64%）与 `yamd.exe` 体积（5,310,976 B）如实写入报告。
+- [ ] 6. 继续保持未达标/未勾（不虚报）：`AC-M11-1`（内存红线、体积 5.31MB、覆盖率 88.50%/67.64%、部分性能代理、72h/24h 浸泡与外部设备项、全量 L1–L6 86.101s 口径）、`AC-M11-3`（S3 缺 ≥50 篇许可语料与 Typora 人工对照评审）、`AC-M4-3`（三平台真实输入法人工测试）、`AC-M4-5`（连续 24h ASan 浸泡）、阿语 GSUB 连字与追溯表 `COVERAGE_NOTES` 列出的子项差异。

@@ -30,6 +30,17 @@ add_executable(yamd_tests
     suite_imgm6.c
     suite_io.c
     suite_update.c
+    suite_m11_edit.c
+    suite_m11_md.c
+    suite_m11_math.c
+    suite_m11_diag.c
+    suite_m11_clip.c
+    suite_m11_pagebreak.c
+    suite_m11_log.c
+    suite_m11_sys.c
+    suite_m11_recent.c
+    suite_m11_theme.c
+    suite_m11_app.c
     png_fixture.c
     font_fixture.c
     fixtures/memfs.c
@@ -42,6 +53,9 @@ add_executable(yamd_tests
 )
 target_link_libraries(yamd_tests PRIVATE yamd_test_framework yamd_shell yamd_tool_gate yamd_wys_fuzz_core)
 yamd_set_warnings(yamd_tests)
+if(MSVC)
+    target_link_options(yamd_tests PRIVATE /STACK:16777216)
+endif()
 target_compile_definitions(yamd_tests PRIVATE
     YAMD_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data"
     YAMD_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
@@ -49,7 +63,10 @@ target_compile_definitions(yamd_tests PRIVATE
     YAMD_SAVE_CRASH_PATH="$<TARGET_FILE:yamd_save_crash>"
     YAMD_RECOVERY_CRASH_PATH="$<TARGET_FILE:yamd_recovery_crash>"
     YAMD_UPLOAD_TREE_PATH="$<TARGET_FILE:yamd_upload_tree>"
-    YAMD_EXTERNAL_TOOL_PATH="$<TARGET_FILE:yamd_external_tool>")
+    YAMD_EXTERNAL_TOOL_PATH="$<TARGET_FILE:yamd_external_tool>"
+    YAMD_TEST_CPACK_COMMAND="${CMAKE_CPACK_COMMAND}"
+    YAMD_TEST_CPACK_CONFIG="${CMAKE_BINARY_DIR}/CPackConfig.cmake"
+        YAMD_TEST_BIN_DIR="${CMAKE_BINARY_DIR}/bin")
 add_dependencies(yamd_tests yamd_dataset)
 
 # TC-FILE-003: a child process that dies during a save at a chosen point, so

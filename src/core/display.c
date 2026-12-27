@@ -105,6 +105,8 @@ const char *yamd_box_type_name(yamd_box_type type) {
     case YAMD_BOX_BLOCK: return "block";
     case YAMD_BOX_LINE: return "line";
     case YAMD_BOX_RUN: return "run";
+    case YAMD_BOX_FRAME: return "bbox";
+    case YAMD_BOX_LINE_SEG: return "line_seg";
     default: return "?";
     }
 }
@@ -175,6 +177,9 @@ static void snapshot_walk(const yamd_box *box, snapshot_buf *buf, int depth, dou
      * change hiding from a geometry-only comparison. */
     if (box->role != YAMD_BOX_ROLE_NONE) {
         snapshot_printf(buf, " [%s]", yamd_box_role_name(box->role));
+    }
+    if (box->type == YAMD_BOX_LINE_SEG) {
+        snapshot_printf(buf, " dir=%d", box->checked);
     }
     if (box->text) {
         const char *p;

@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "support/clock.h"
+
 #if defined(_WIN32)
 #  include <direct.h>
 #  include <io.h>
@@ -30,6 +32,8 @@ static int g_checks;
 static int g_failures;
 static int g_case_failures;
 static const char *g_filter;
+static int g_timings;
+static int g_max_level;
 
 int yamd_test_check_count(void) { return g_checks; }
 int yamd_test_failure_count(void) { return g_case_failures; }
@@ -115,10 +119,11 @@ static void run_case_sandboxed(const yamd_test_case *c) {
     }
 }
 
-static int case_selected(const char *id) {
+static int case_selected(const char *id, int level) {
     /* A case marked "-SELFTEST" is written to fail on purpose and is started
      * only by the case that checks the framework's reporting (TC-INFRA-001).
      * A normal run must leave it out, or every run would look red. */
+    if (g_max_level > 0 && level > g_max_level) return 0;
     if (strstr(id, "-SELFTEST") != NULL) {
         return g_filter != NULL && strcmp(g_filter, id) == 0;
     }
@@ -135,6 +140,14 @@ int yamd_test_run_all(const yamd_test_suite *const *suites, int suite_count, int
             g_filter = argv[++i];
         } else if (strcmp(argv[i], "--list") == 0) {
             list_only = 1;
+        } else if (strcmp(argv[i], "--timings") == 0) {
+            g_timings = 1;
+        } else if (strcmp(argv[i], "--max-level") == 0 && i + 1 < argc) {
+            g_max_level = atoi(argv[++i]);
+            if (g_max_level < 0) {
+                printf("unknown argument: %s\n", argv[i - 1]);
+                return 2;
+            }
         } else {
             printf("unknown argument: %s\n", argv[i]);
             return 2;
@@ -153,17 +166,20 @@ int yamd_test_run_all(const yamd_test_suite *const *suites, int suite_count, int
         int suite_run = 0;
         for (j = 0; j < suites[i]->count; j++) {
             const yamd_test_case *c = &suites[i]->cases[j];
-            if (!case_selected(c->id)) continue;
+            if (!case_selected(c->id, c->level)) continue;
             if (!suite_run) {
                 printf("[%s]\n", suites[i]->name);
                 suite_run = 1;
             }
+            double t0 = yamd_clock_system();
             g_case = c;
             g_case_failures = 0;
             g_checks = 0;
             printf("  %s L%d %s\n", c->id, c->level, c->name);
             fflush(stdout);
             run_case_sandboxed(c);
+            if (g_timings)
+                printf("TIMING\t%.3f\t%s\n", (yamd_clock_system() - t0) * 1000.0, c->id);
             run_cases++;
             total_checks += g_checks;
             if (g_case_failures) {
@@ -281,7 +297,45 @@ int yamd_test_temp_dir(char *out, size_t cap) {
     return -1;
 }
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+/* Recursive removal through Win32 directly. Spawning `cmd /c rmdir` per case
+ * started hundreds of shells per full run and dominated wall-clock time. */
+static int remove_tree_win(const char *path) {
+    char pattern[1024];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int failed = 0;
+    if (!path) return 1;
+    if (snprintf(pattern, sizeof pattern, "%s\\*", path) >= (int)sizeof pattern) return 1;
+    h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            char child[1024];
+            DWORD attr;
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            if (snprintf(child, sizeof child, "%s\\%s", path, fd.cFileName) >= (int)sizeof child) {
+                failed++;
+                continue;
+            }
+            attr = GetFileAttributesA(child);
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                failed++;
+                continue;
+            }
+            if (attr & FILE_ATTRIBUTE_READONLY)
+                (void)SetFileAttributesA(child, attr & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+            if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+                failed += remove_tree_win(child);
+            } else if (!DeleteFileA(child)) {
+                failed++;
+            }
+        } while (FindNextFileA(h, &fd));
+        (void)FindClose(h);
+    }
+    if (!RemoveDirectoryA(path)) failed++;
+    return failed;
+}
+#else
 /* Removes a directory and everything below it. Returns the number of entries
  * that could not be removed.
  *
@@ -320,17 +374,8 @@ static int remove_tree(const char *path) {
 
 void yamd_test_temp_cleanup(const char *dir) {
 #if defined(_WIN32)
-    /* Windows has no recursive remove in the C library, so the shell is the
-     * shortest correct way; its exit code is checked rather than cast away. */
-    char cmd[1024];
-    int rc;
-    snprintf(cmd, sizeof cmd, "rmdir /s /q \"%s\"", dir);
-    rc = system(cmd);
-    if (rc != 0) {
-        /* Leaving a temporary directory behind does not fail a test, but it
-         * should be visible when it happens. */
-        fprintf(stderr, "note: could not remove %s (system returned %d)\n", dir, rc);
-    }
+    int failed = remove_tree_win(dir);
+    if (failed != 0) fprintf(stderr, "note: %d entries of %s could not be removed\n", failed, dir ? dir : "(null)");
 #else
     int failed = remove_tree(dir);
     if (failed != 0) fprintf(stderr, "note: %d entries of %s could not be removed\n", failed, dir);

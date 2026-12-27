@@ -41,6 +41,12 @@ typedef struct yamd_export_options {
     int outline;       /* HTML: outline sidebar before the body */
     int embed_images;  /* HTML: inline local images as data: URIs */
     int strict;        /* HTML: parse with strict GFM (FR-WYS-020) */
+    /* FR-MD-004 / FR-MATH-002: HTML export soft-break/space preservation and
+     * inline math overrides (defaults keep Typora HTML export behaviour). */
+    int preserve_softbreak;
+    int preserve_spaces;
+    int inline_math_off;
+    int math_paren;
     /* Theme file name from the themes folder for this export (FR-IO-008);
      * empty follows the active light/dark theme. */
     char theme[64];
@@ -149,6 +155,10 @@ typedef struct yamd_html_export_options {
     const char *base_dir;
     /* Parse with Typora's strict GFM mode (FR-WYS-020). */
     int strict;
+    int preserve_softbreak;
+    int preserve_spaces;
+    int inline_math_off;
+    int math_paren;
 } yamd_html_export_options;
 
 /* Zeroes every option (no style, no outline, relative images, Typora dialect). */

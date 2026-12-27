@@ -1966,14 +1966,13 @@ static void case_clipboard(void) {
     YAMD_CHECK_INT(app.doc.modified, 0);
     YAMD_CHECK_INT((int)app.doc.caret, 10);
 
-    /* Copy with no selection: nothing selected, nothing copied - and the old
-     * clipboard is not wiped. */
+    /* FR-WYS-016: Copy with no selection acts on the whole current line. */
     app.doc.caret = app.doc.anchor = 0;
     frame_once(&app, ui);
     cmd = accel_cmd(&app, ui, CUI_KEY_C);
     YAMD_CHECK_INT(cmd, YAMD_CMD_COPY);
     YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
-    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "beta");
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "alpha beta gamma\n");
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), "alpha beta gamma\n");
 
     /* Cut: the clipboard takes the selection and the selection goes away; the

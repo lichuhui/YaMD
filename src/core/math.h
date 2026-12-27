@@ -28,7 +28,14 @@ typedef enum yamd_math_type {
     YAMD_MATH_MATRIX,
     YAMD_MATH_LABEL,
     YAMD_MATH_SPACE,
-    YAMD_MATH_TEXT /* \text{...}: literal text run, not a sequence of math symbols */
+    YAMD_MATH_TEXT, /* \text{...}: literal text run, not a sequence of math symbols */
+    /* FR-MATH-003 extensions, appended so existing type values stay stable. */
+    YAMD_MATH_CANCEL,
+    YAMD_MATH_BCANCEL,
+    YAMD_MATH_BBOX, /* text: optional bracket option string, or NULL */
+    YAMD_MATH_BINOM,
+    YAMD_MATH_OVERLINE,
+    YAMD_MATH_UNDERLINE
 } yamd_math_type;
 
 /* Math style: display ($$...$$) stacks large-operator limits and uses the

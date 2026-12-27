@@ -3756,36 +3756,39 @@ static void case_layout_visual_edit_and_error(void) {
     }
 }
 
-/* NFR-COMPAT-007 / TC-COMPAT-007: Arabic RTL text through the layout kernel.
- * Verified capability: UTF-8 Arabic bytes and codepoint sequences survive
- * shaping-free layout without mojibake or dropped characters, and runs keep
- * their logical sequence with non-decreasing x positions.
- * Documented boundary: the layout kernel has no UAX#9 bidi algorithm and no
- * GSUB Arabic contextual shaping; runs are placed left-to-right in logical
- * order (this test pins x order to prove what the engine really does).
- * NFR-COMPAT-007's visual "display not out of order" requirement therefore
- * remains NOT met and is reported as a known gap in m11-progress.md. */
+/* NFR-COMPAT-007 / TC-COMPAT-007: Arabic RTL visual order (UAX#9) in layout.
+ * Lines containing strong R characters get paragraph embedding direction from
+ * the first strong character, N1/N2 neutral resolution, I1/I2 implicit levels
+ * and L2 line-level visual permutation. Child boxes are emitted in visual
+ * left-to-right order with non-decreasing x positions (so the LTR glyph painter
+ * draws the leftmost visual character first and the RTL word's last logical
+ * letter sits leftmost on the line). Source ranges stay forward and enclosing,
+ * and pure LTR lines are byte-for-byte untouched. */
 static void case_compat_rtl_arabic(void) {
-    static const char *k_arabic =
-        "\xd8\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd8\xa8\xd8\xa7\xd9\x84\xd8\xb9\xd8\xa7\xd9\x84\xd9\x85";
-    static const char *k_mixed =
-        "\xd8\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 world 123";
-    const char *inputs[2];
-    const char *expected[2];
+    static const char *k_arabic = "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7\x20\xd8\xa8\xd8\xa7\xd9\x84\xd8\xb9\xd8\xa7\xd9\x84\xd9\x85";
+    static const char *k_mixed = "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7\x20\x77\x6f\x72\x6c\x64\x20\x31\x32\x33";
+    static const char *k_ltr_mixed = "\x48\x65\x6c\x6c\x6f\x20\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7";
+    static const char *inputs[4];
+    static const char *expected[4];
     size_t idx;
     inputs[0] = k_arabic;
     inputs[1] = k_mixed;
-    expected[0] = k_arabic;
-    expected[1] = k_mixed;
+    inputs[2] = k_ltr_mixed;
+    inputs[3] = "hello world 123";
+    /* Visual left-to-right sequences (UAX#9 L2 over resolved levels). */
+    expected[0] = "\xd9\x85\xd9\x84\xd8\xa7\xd8\xb9\xd9\x84\xd8\xa7\xd8\xa8\x20\xd8\xa7\xd8\xa8\xd8\xad\xd8\xb1\xd9\x85";
+    expected[1] = "\x31\x32\x33\x20\x77\x6f\x72\x6c\x64\x20\xd8\xa7\xd8\xa8\xd8\xad\xd8\xb1\xd9\x85";
+    expected[2] = "\x48\x65\x6c\x6c\x6f\x20\xd8\xa7\xd8\xa8\xd8\xad\xd8\xb1\xd9\x85";
+    expected[3] = "hello world 123";
 
-    for (idx = 0; idx < 2; idx++) {
-        char md[128];
+    for (idx = 0; idx < 4; idx++) {
+        char md[160];
         yamd_box *column = NULL;
         const yamd_box *line = NULL, *run = NULL;
         char *joined = NULL, *concat = NULL;
-        size_t off = 0, cplen = 0, i, expected_cps = 0;
-        double prev_x = -1.0;
-        int x_nondecreasing = 1;
+        size_t off = 0, cplen = 0, i, expected_cps = 0, line_w_matches = 0;
+        double prev_x = -1.0, sum_run_w = 0.0;
+        int x_nondecreasing = 1, ranges_valid = 1;
 
         snprintf(md, sizeof md, "%s\n", inputs[idx]);
         for (i = 0; inputs[idx][i]; i++) {
@@ -3798,7 +3801,7 @@ static void case_compat_rtl_arabic(void) {
         joined = line ? yamd_layout_line_text(line) : NULL;
         YAMD_CHECK(joined != NULL);
         if (joined) {
-            YAMD_CHECK(strcmp(joined, expected[idx]) == 0);
+            YAMD_CHECK_STR(joined, expected[idx]);
             for (i = 0; joined[i]; i++) {
                 if (((unsigned char)joined[i] & 0xc0u) != 0x80u) cplen++;
             }
@@ -3808,20 +3811,33 @@ static void case_compat_rtl_arabic(void) {
         YAMD_CHECK(concat != NULL);
         for (run = line ? line->first_child : NULL; run; run = run->next) {
             size_t n;
-            if (!run->text) continue;
+            if (run->type != YAMD_BOX_RUN || !run->text) continue;
             if (run->x < prev_x - 0.001) x_nondecreasing = 0;
             prev_x = run->x;
+            sum_run_w += run->w;
+            if (run->src_end > run->src_start &&
+                (run->src_end - run->src_start > strlen(inputs[idx]) ||
+                 run->src_end > strlen(inputs[idx]) + 8))
+                ranges_valid = 0;
+            if (run->src_start > run->src_end) ranges_valid = 0;
             n = strlen(run->text);
-            if (concat) {
+            if (concat && off + n <= strlen(expected[idx])) {
                 memcpy(concat + off, run->text, n);
                 off += n;
             }
         }
         if (concat) {
             concat[off] = '\0';
-            YAMD_CHECK(strcmp(concat, expected[idx]) == 0);
+            YAMD_CHECK_STR(concat, expected[idx]);
         }
-        YAMD_CHECK(x_nondecreasing);
+        if (line && line->w > 0.0) {
+            double diff = sum_run_w - line->w;
+            if (diff < 0.0) diff = -diff;
+            if (diff < 0.01) line_w_matches = 1;
+        }
+        YAMD_CHECK_INT(x_nondecreasing, 1);
+        YAMD_CHECK_INT(ranges_valid, 1);
+        YAMD_CHECK_INT(line_w_matches, 1);
         free(concat);
         free(joined);
         yamd_box_free(column);
@@ -3829,7 +3845,7 @@ static void case_compat_rtl_arabic(void) {
 }
 
 static const yamd_test_case k_cases[] = {
-    { "TC-COMPAT-007", "RTL 阿语混排边界：UTF-8 码点序列不丢不乱码、run 逻辑序与 x 单调（未实现 UAX#9 视觉重排，如实锁定边界）", 4,
+    { "TC-COMPAT-007", "RTL 阿语混排 UAX#9 视觉重排：阿语词与拉丁/数字词视觉顺序正确、子盒视觉序与 x 非降一致、源区间正向且行宽守恒", 4,
       case_compat_rtl_arabic },
     { "TC-LAY-001", "段落排版：400 点内排成 3 行，行高为字号的 1.6 倍", 4,
       case_layout_paragraph },

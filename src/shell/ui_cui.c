@@ -1,12 +1,27 @@
 #include "shell/ui_cui.h"
+#include "service/clipboard_html.h"
 #include "service/i18n.h"
 #include "support/path.h"
 
+#include <cui/cui_app.h>
 #include <cui/cui_render.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
 #define YAMD_UI_MAX_EVENTS 256
 #define YAMD_UI_MAX_RUNS 512
@@ -20,6 +35,14 @@ struct yamd_ui {
     cui_ctx *ctx;
     cui_sw_renderer *sw;   /* owned when headless */
     cui_app *app;          /* borrowed when in a window */
+    int fullscreen;
+    int always_on_top;
+#if defined(_WIN32)
+    int fs_saved;
+    LONG_PTR fs_style;
+    LONG_PTR fs_exstyle;
+    RECT fs_rect;
+#endif
     int width, height;
     float scale;
 
@@ -48,6 +71,10 @@ struct yamd_ui {
     char cjk_path[512];
     /* The clipboard of a headless context, which has no platform hooks. */
     char *clipboard;
+    /* Rich clipboard formats cached for headless contexts (and as a fallback on
+     * Windows when the system clipboard cannot be opened transiently). */
+    char *clipboard_html;
+    char *clipboard_rtf;
     /* Last URL a link asked to open; headless tests read it back. */
     char opened_url[512];
 };
@@ -194,6 +221,8 @@ void yamd_ui_destroy(yamd_ui *ui) {
     int i;
     if (!ui) return;
     free(ui->clipboard);
+    free(ui->clipboard_html);
+    free(ui->clipboard_rtf);
     /* A context a window owns outlives this adapter, so the hook must not be
      * left pointing at freed memory: an event after this would call into it. */
     if (ui->key_canvas) cui_set_input_hook(ui->ctx, NULL, NULL);
@@ -247,8 +276,87 @@ yamd_ui *yamd_ui_create_for_ctx(cui_ctx *ctx) {
 
 cui_ctx *yamd_ui_ctx(yamd_ui *ui) { return ui->ctx; }
 
+static char *ui_strdup_copy(const char *s) {
+    char *p;
+    size_t n;
+    if (!s) return NULL;
+    n = strlen(s);
+    p = (char *)malloc(n + 1);
+    if (p) memcpy(p, s, n + 1);
+    return p;
+}
+
+static void ui_set_str_field(char **field, const char *value) {
+    char *copy = ui_strdup_copy(value);
+    free(*field);
+    *field = copy;
+}
+
+int yamd_ui_set_fullscreen(yamd_ui *ui, int on) {
+    if (!ui) return 0;
+    on = on ? 1 : 0;
+    ui->fullscreen = on;
+#if defined(_WIN32)
+    if (ui->app) {
+        HWND hwnd = (HWND)cui_app_native_window(ui->app);
+        if (hwnd) {
+            if (on && !ui->fs_saved) {
+                MONITORINFO mi;
+                memset(&mi, 0, sizeof mi);
+                mi.cbSize = sizeof mi;
+                ui->fs_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                ui->fs_exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                (void)GetWindowRect(hwnd, &ui->fs_rect);
+                (void)GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+                ui->fs_saved = 1;
+                (void)SetWindowLongPtrW(hwnd, GWL_STYLE, (LONG_PTR)(WS_POPUP | WS_VISIBLE));
+                (void)SetWindowPos(hwnd, NULL, mi.rcMonitor.left, mi.rcMonitor.top,
+                                   (int)(mi.rcMonitor.right - mi.rcMonitor.left),
+                                   (int)(mi.rcMonitor.bottom - mi.rcMonitor.top),
+                                   SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_FRAMECHANGED);
+            } else if (!on && ui->fs_saved) {
+                (void)SetWindowLongPtrW(hwnd, GWL_STYLE, ui->fs_style);
+                (void)SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ui->fs_exstyle);
+                (void)SetWindowPos(hwnd, NULL, ui->fs_rect.left, ui->fs_rect.top,
+                                   (int)(ui->fs_rect.right - ui->fs_rect.left),
+                                   (int)(ui->fs_rect.bottom - ui->fs_rect.top),
+                                   SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_FRAMECHANGED);
+                ui->fs_saved = 0;
+            }
+        }
+    }
+#endif
+    return 1;
+}
+
+int yamd_ui_fullscreen(const yamd_ui *ui) {
+    return ui ? ui->fullscreen : 0;
+}
+
+int yamd_ui_set_always_on_top(yamd_ui *ui, int on) {
+    if (!ui) return 0;
+    on = on ? 1 : 0;
+    ui->always_on_top = on;
+#if defined(_WIN32)
+    if (ui->app) {
+        HWND hwnd = (HWND)cui_app_native_window(ui->app);
+        if (hwnd)
+            (void)SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+#endif
+    return 1;
+}
+
+int yamd_ui_always_on_top(const yamd_ui *ui) {
+    return ui ? ui->always_on_top : 0;
+}
+
 void yamd_ui_clipboard_set(yamd_ui *ui, const char *text) {
     if (!ui) return;
+    /* Plain-only set: stale HTML/RTF formats must never survive a plain copy. */
+    ui_set_str_field(&ui->clipboard_html, NULL);
+    ui_set_str_field(&ui->clipboard_rtf, NULL);
     if (ui->app) {
         /* A window: the platform's clipboard (the app's cache on Windows). */
         cui_set_clipboard_text(ui->ctx, text ? text : "");
@@ -268,6 +376,230 @@ const char *yamd_ui_clipboard(const yamd_ui *ui) {
     if (!ui) return "";
     if (ui->app) return cui_get_clipboard_text(ui->ctx);
     return ui->clipboard ? ui->clipboard : "";
+}
+
+#if defined(_WIN32)
+/* Another process (clipboard history tools) can hold the clipboard briefly;
+ * retry like CUI's Win32 backend before giving up. Owner NULL is valid. */
+static int win32_clipboard_open_retry(void) {
+    int tries;
+    for (tries = 0; tries < 10; tries++) {
+        if (OpenClipboard(NULL)) return 1;
+        Sleep(5);
+    }
+    return 0;
+}
+
+/* Caller must hold the clipboard open. Ownership of `h` transfers to the system
+ * only when SetClipboardData succeeds. */
+static void win32_clipboard_put_owned(UINT format, HGLOBAL h) {
+    if (!h) return;
+    if (!SetClipboardData(format, h)) GlobalFree(h);
+}
+
+static void win32_clipboard_put_bytes(UINT format, const void *bytes, size_t size) {
+    HGLOBAL h;
+    void *dst;
+    if (!bytes || size == 0) return;
+    h = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)size);
+    if (!h) return;
+    dst = GlobalLock(h);
+    if (!dst) {
+        GlobalFree(h);
+        return;
+    }
+    memcpy(dst, bytes, size);
+    (void)GlobalUnlock(h);
+    win32_clipboard_put_owned(format, h);
+}
+
+/* Builds a NUL-terminated UTF-16 buffer with CRLF line breaks (the CF_UNICODETEXT
+ * convention, so CUI's reader converts back to the exact LF `text`). */
+static WCHAR *win32_utf8_to_utf16_crlf(const char *text, SIZE_T *out_bytes) {
+    const char *utf8 = text ? text : "";
+    int in_n, i, o = 0;
+    WCHAR *in, *out;
+    *out_bytes = 0;
+    in_n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (in_n <= 0) return NULL;
+    if ((size_t)in_n > (size_t)-1 / (2 * sizeof(WCHAR))) return NULL;
+    in = (WCHAR *)malloc((size_t)in_n * sizeof(WCHAR));
+    out = (WCHAR *)malloc((size_t)in_n * 2 * sizeof(WCHAR));
+    if (!in || !out) {
+        free(in);
+        free(out);
+        return NULL;
+    }
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, in, in_n) != in_n) {
+        free(in);
+        free(out);
+        return NULL;
+    }
+    for (i = 0; i < in_n - 1; i++) {
+        if (in[i] == L'\r') {
+            out[o++] = L'\r';
+            out[o++] = L'\n';
+            if (i + 1 < in_n - 1 && in[i + 1] == L'\n') i++;
+        } else if (in[i] == L'\n') {
+            out[o++] = L'\r';
+            out[o++] = L'\n';
+        } else {
+            out[o++] = in[i];
+        }
+    }
+    out[o] = L'\0';
+    *out_bytes = (SIZE_T)(o + 1) * sizeof(WCHAR);
+    free(in);
+    return out;
+}
+#endif /* _WIN32 */
+
+void yamd_ui_clipboard_set_html_rtf(yamd_ui *ui, const char *text, const char *html,
+                                   const char *rtf) {
+    if (!ui) return;
+#if defined(_WIN32)
+    if (ui->app) {
+        char *cf_html = NULL;
+        size_t cf_len = 0;
+        WCHAR *wide_text = NULL;
+        SIZE_T wide_bytes = 0;
+        int prepared_html = 0;
+        int opened;
+
+        if (html) {
+            prepared_html = yamd_cf_html_wrap(html, strlen(html), &cf_html, &cf_len);
+        }
+        wide_text = win32_utf8_to_utf16_crlf(text, &wide_bytes);
+
+        opened = win32_clipboard_open_retry();
+        if (opened) {
+            if (EmptyClipboard()) {
+                if (wide_text && wide_bytes > 0) {
+                    win32_clipboard_put_bytes(CF_UNICODETEXT, wide_text, (size_t)wide_bytes);
+                }
+                if (html && prepared_html && cf_html) {
+                    UINT fmt_html = RegisterClipboardFormatA("HTML Format");
+                    if (fmt_html != 0) {
+                        /* Include the trailing NUL in the CF_HTML allocation. */
+                        win32_clipboard_put_bytes(fmt_html, cf_html, cf_len + 1);
+                    }
+                }
+                if (rtf) {
+                    UINT fmt_rtf = RegisterClipboardFormatA("Rich Text Format");
+                    if (fmt_rtf != 0) {
+                        win32_clipboard_put_bytes(fmt_rtf, rtf, strlen(rtf) + 1);
+                    }
+                }
+            }
+            (void)CloseClipboard();
+        } else {
+            /* Clipboard temporarily unavailable: still place plain text via CUI. */
+            cui_set_clipboard_text(ui->ctx, text ? text : "");
+        }
+        free(cf_html);
+        free(wide_text);
+        /* Keep the adapter cache in sync as a fallback and for introspection. */
+        ui_set_str_field(&ui->clipboard_html, html);
+        ui_set_str_field(&ui->clipboard_rtf, rtf);
+        return;
+    }
+#endif
+    /* Headless on any OS, or non-Windows windows: yamd_ui_clipboard_set stores
+     * plain text and clears the rich caches, so write rich formats last. */
+    yamd_ui_clipboard_set(ui, text);
+    ui_set_str_field(&ui->clipboard_html, html);
+    ui_set_str_field(&ui->clipboard_rtf, rtf);
+}
+
+const char *yamd_ui_clipboard_html(yamd_ui *ui) {
+    if (!ui) return NULL;
+#if defined(_WIN32)
+    if (ui->app) {
+        UINT fmt_html;
+        char *frag = NULL;
+        size_t frag_len = 0;
+        HANDLE h;
+        SIZE_T size = 0;
+        const char *src;
+
+        /* Transient OpenClipboard failure is the only case where the cached
+         * value may stand in for the system clipboard. */
+        if (!win32_clipboard_open_retry()) return ui->clipboard_html;
+
+        fmt_html = RegisterClipboardFormatA("HTML Format");
+        if (fmt_html == 0 || !IsClipboardFormatAvailable(fmt_html)) {
+            (void)CloseClipboard();
+            ui_set_str_field(&ui->clipboard_html, NULL);
+            return NULL;
+        }
+        h = GetClipboardData(fmt_html);
+        if (!h) {
+            (void)CloseClipboard();
+            ui_set_str_field(&ui->clipboard_html, NULL);
+            return NULL;
+        }
+        size = GlobalSize(h);
+        src = (const char *)GlobalLock(h);
+        if (src && yamd_cf_html_extract(src, (size_t)size, &frag, &frag_len)) {
+            free(ui->clipboard_html);
+            ui->clipboard_html = frag;
+            frag = NULL;
+        } else {
+            ui_set_str_field(&ui->clipboard_html, NULL);
+        }
+        free(frag);
+        if (src) (void)GlobalUnlock(h);
+        (void)CloseClipboard();
+        return ui->clipboard_html;
+    }
+#endif
+    return ui->clipboard_html;
+}
+
+const char *yamd_ui_clipboard_rtf(yamd_ui *ui) {
+    if (!ui) return NULL;
+#if defined(_WIN32)
+    if (ui->app) {
+        UINT fmt_rtf;
+        HANDLE h;
+        SIZE_T size = 0;
+        const char *src = NULL;
+        char *copy = NULL;
+        size_t n = 0;
+
+        if (!win32_clipboard_open_retry()) return ui->clipboard_rtf;
+        fmt_rtf = RegisterClipboardFormatA("Rich Text Format");
+        if (fmt_rtf == 0 || !IsClipboardFormatAvailable(fmt_rtf)) {
+            (void)CloseClipboard();
+            ui_set_str_field(&ui->clipboard_rtf, NULL);
+            return NULL;
+        }
+        h = GetClipboardData(fmt_rtf);
+        if (!h) {
+            (void)CloseClipboard();
+            ui_set_str_field(&ui->clipboard_rtf, NULL);
+            return NULL;
+        }
+        size = GlobalSize(h);
+        src = (const char *)GlobalLock(h);
+        if (src) {
+            while ((SIZE_T)n < size && src[n] != '\0') n++;
+            copy = (char *)malloc(n + 1);
+            if (copy) {
+                if (n > 0) memcpy(copy, src, n);
+                copy[n] = '\0';
+            }
+            (void)GlobalUnlock(h);
+        }
+        (void)CloseClipboard();
+        if (copy) {
+            free(ui->clipboard_rtf);
+            ui->clipboard_rtf = copy;
+        }
+        return ui->clipboard_rtf;
+    }
+#endif
+    return ui->clipboard_rtf;
 }
 
 int yamd_ui_open_url(yamd_ui *ui, const char *url) {
