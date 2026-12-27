@@ -4019,3 +4019,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 版本 `0.3.11` → `0.3.12` 同步（version.h/CMake/CI NSIS/两份 nsi/10 个 README），提交 `4707b50` 推送 `main`，CI [run 52104879844](https://github.com/lichuhui/YaMD/actions/runs/52104879844) **7/7 全绿**。
 - [x] 打带注释 tag `v0.3.12`（对象 `cce8515` → `4707b50`）并发布正式 GitHub Release：https://github.com/lichuhui/YaMD/releases/tag/v0.3.12 非草稿非预发布且为 `/releases/latest`，安装包 1,908,507 B（SHA256 `cf4e785b…`）与便携包 2,208,994 B（SHA256 `ee6f5c7d…`）远端 digest 与本地一致；公网免认证下载两个资产 SHA256 均匹配，便携包实跑 `--version` 输出 `YaMD 0.3.12 (CUI 1.5.0)`。
 
+## 第一百八十九轮：升级 CUI 1.6.0、应用新特性并发布 v0.3.13
+
+- [x] 将 vendored CUI 由固定提交 `5f1f2f0`（1.5.0 开发基线）升级至 1.6.0（`29d34e4`），三路合并重放全部 YaMD 本地补丁（翻译钩子、候选窗定位、浮层/滚动/按钮/文件选择器扩展、Win32 剪贴板、绘制栈与弹层滚动修复），并把 `CUI_VERSION_STRING`、`docs/01/03/04/07`、10 份 README、`THIRD_PARTY.md` 同步到 1.6.0。
+- [x] 应用 1.6.0 新特性：`F11` 全屏改用跨平台 `cui_app_fullscreen`/`cui_app_restore`/`CUI_WINDOW_FULLSCREEN` 并每帧同步真实状态；关闭窗口拦截改用 `cui_app_set_intercept_close`/`cui_app_close_requested`，删除本地 `cui_app_set_close_handler` 补丁；修正窗口适配器 `ui->app` 哨兵传入 CUI 应用的潜在问题。自动获得 1.6.0 软件渲染器滚动/DIB/线程复用优化。
+- [x] 本地验证：MSVC Release `/W4 /WX` 重建 `build-release/bin/yamd.exe` 4,480,512 B，`--version` = `YaMD 0.3.13 (CUI 1.6.0)`；`YAMD_TEST_TIMING=0` 全量 **498 例 / 42,388 检查 / 0 失败**（95.2s）；Windows 真机隔离配置验证 F11 全屏 `(74,74)-(1167,801)` ↔ `(0,0)-(1600,1000)` 精确往返，未保存文档（标题 `hello.md * - YaMD`）收到 `WM_CLOSE` 后被拦截保持运行并弹出保存提示，干净文档正常退出。
+- [x] 版本 `0.3.12` → `0.3.13` 同步（version.h/CMake/CI NSIS/两份 nsi/10 个 README）；提交 `8a03316` + `19bfcec` 推送 `main`；GitHub Actions [run 52113190341](https://github.com/lichuhui/YaMD/actions/runs/52113190341) **7/7 全绿**（`macos-clang` 首轮队列超时取消，仅重跑该失败 job 后通过）。
+- [x] 打带注释 tag `v0.3.13`（对象 `809de085…` → `19bfcec`）并发布正式 GitHub Release [v0.3.13](https://github.com/lichuhui/YaMD/releases/tag/v0.3.13)（ID `499582606`，非草稿非预发布，`/releases/latest`）：安装包 1,887,229 B（SHA256 `5d82d5b8…`）、便携包 2,292,706 B（SHA256 `8a7d1025…`）远端 digest 与本地一致，公网免认证下载便携包 SHA256 匹配且实跑 `--version` = `YaMD 0.3.13 (CUI 1.6.0)`。
+

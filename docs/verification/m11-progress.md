@@ -560,3 +560,24 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - 免认证公网端到端复核：不带凭证 `curl -fL` 分别下载安装包与便携 zip，字节数和 SHA256 与上述值完全一致；解压便携包后以隔离 APPDATA 运行 `yamd.exe --version`，退出码 0，输出 `YaMD 0.3.12 (CUI 1.5.0)`（复核脚本 `out/m11/r188_verify_public_dl.py`）。本机未做临时目录 `/S` 卸载，避免误删用户既有安装的开始菜单/桌面快捷方式；`/S` 实装与卸载已由 CI Windows runner 在干净环境实测通过。
   - 本节 CI/Release 结果补记作为纯文档提交追加推送至 `main`（不改变 `v0.3.12` tag 指向的已全绿代码提交）。
 
+---
+
+## 19. 第 189 轮：升级 CUI 1.6.0、接入新特性并发布 v0.3.13（2026-12-27）
+
+- **依赖升级**：vendored `third_party/cui` 由 1.5.0（此前固定提交 `5f1f2f0`）整体升级至 **CUI 1.6.0**（上游提交 `29d34e4ba6194511325eec8626993536b2118cc8`，2026-12-24 发布）；`CUI_VERSION_STRING`、`YAMD_CUI_VERSION_STRING`、CMake 选项版本及 `docs`/`README` 10 语言版本引用同步为 1.6.0；`third_party/THIRD_PARTY.md` 补齐 CUI 数字版本、上游地址与本地补丁说明。
+- **本地补丁重放与收敛**：在 v1.6.0 上重新应用 YaMD 全部本地补丁（内置文本翻译钩子 `cui_set_translator`/`cui_translate`/`cui__tr`、`cui_set_text_input_rect` 输入法候选窗定位、`cui_overlay_begin/end` 与 `cui_split.first_hit_opaque` 浮层侧栏、滚动 `always_bar`、按钮 `align_start`/`height`/`cui_icon_button_id_ex`、文件选择器 `all_files_toggle`/`confirm_overwrite`/`on_confirm`/`confirm_user` 与手输路径、Win32 剪贴板换行/重试处理、绘制栈初始化与弹出层滚动钳制）；原本地“关闭前回调”补丁删除，改用 CUI 1.6.0 上游接口。
+- **应用 CUI 1.6.0 新特性**：
+  1. `F11` 全屏由原 Windows `WS_POPUP` 平台代码改为跨平台 `cui_app_fullscreen` / `cui_app_restore` / `cui_app_window_state == CUI_WINDOW_FULLSCREEN`；`src/shell/app.c` 每帧同步窗口真实全屏状态（标题栏恢复按钮或系统退出全屏时菜单勾选同步）。
+  2. 关闭窗口拦截改用 `cui_app_set_intercept_close(NULL, true)` + `cui_app_close_requested(NULL)`，标题栏关闭按钮、Alt+F4 与系统 `WM_CLOSE` 统一进入 `yamd_app_request_quit` 未保存提示流程；干净文档直接退出。
+  3. 自动获得 1.6.0 的软件渲染器优化（滚动区域像素平移复用、Windows 持久 32bpp DIB 局部 `BitBlt` 呈现、渲染线程跨帧复用）、输入法/焦点/文件对话框/选择器等修复；已核对输入钩子变更（文本事件不再携带控制字符）不影响画布按键路径。
+  4. 未强行套用与 YaMD 当前界面无关的 Board、窗口背景材质、标签徽标等能力，避免增加未验证复杂度；`yamd_ui` 同时修正窗口适配器把哨兵指针 `(cui_app*)1` 传给 CUI 接口的潜在问题，统一经 `ui_app()` 映射为当前应用指针。
+- **本地验证**：MSVC Release `/W4 /WX`（`build-release`）重建通过，`build-release/bin/yamd.exe` **4,480,512 B**，`yamd.exe --version` 输出 `YaMD 0.3.13 (CUI 1.6.0)`；`YAMD_TEST_TIMING=0` 全量 **498 例 / 42,388 检查 / 0 失败**（95.2s）。
+- **Windows 真机验证**（隔离 APPDATA/LOCALAPPDATA，`build-release/bin/yamd.exe`）：
+  - `F11` 全屏：窗口矩形 `(74,74)-(1167,801)` → `(0,0)-(1600,1000)`（铺满 1600×1000 显示器）；再次 `F11` 精确恢复原矩形 `(74,74)-(1167,801)`。
+  - 关闭拦截：编辑后标题变为 `hello.md * - YaMD`，发送 `WM_CLOSE` 后 900ms 进程仍存活且窗口可见（未保存提示已打开）；未修改文档发送 `WM_CLOSE` 正常退出。
+- **CI 证据**：最终代码提交 `19bfcecd0f11aa54cb3edd38c39864d4227e5f4e`（含前序 `8a03316` CUI 升级与 `19bfcec` 缩进对齐）对应 GitHub Actions [run 52113190341](https://github.com/lichuhui/YaMD/actions/runs/52113190341) 最终 **7/7 全部 success**：`windows-msvc`、`linux-gcc`、`linux-clang`、`macos-clang`、`sanitizer`、`performance gate (linux)`、`performance gate (windows)`。说明：首次运行 `macos-clang` 因 GitHub 队列超时被取消（其余 6 项已成功），对同一 run 执行一次 `rerun-failed-jobs` 仅重跑 macOS job 后通过，代码与阈值未改动。
+- **v0.3.13 Release**：带注释 tag `v0.3.13`（对象 `809de085082e721eedcd16bc88c224c17185d9d8` → `19bfcec`）已推送；正式 Release [v0.3.13](https://github.com/lichuhui/YaMD/releases/tag/v0.3.13)（ID `499582606`，非 draft/非 prerelease，`/releases/latest` 返回 `v0.3.13`）。资产远端 digest 与本地 SHA256 一致：
+  - `YaMD-0.3.13-win64-setup.exe`：1,887,229 B，SHA256 `5d82d5b85b79ee5cab0beb8b3a7a15154261982f8b301b71cb823804a7aa6251`。
+  - `YaMD-0.3.13-win64-portable.zip`：2,292,706 B，SHA256 `8a7d1025d4af19f637d0a68ddb813c99cf59d43e29725c7c7107beb64a09e18a`。
+  - 公网免认证下载便携包 SHA256 匹配，解压实跑 `yamd.exe --version` 输出 `YaMD 0.3.13 (CUI 1.6.0)`。
+
