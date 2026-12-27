@@ -13,7 +13,12 @@ name = "resvg"
 crate-type = ["staticlib"]
 
 [dependencies]
-resvg = { path = "../resvg/crates/resvg", default-features = false, features = ["svgz"] }
+resvg = { path = "../resvg/crates/resvg", default-features = false }
 roxmltree = "0.21.3"
 
 [workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

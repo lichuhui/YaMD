@@ -48,6 +48,13 @@ set(WEBP_LINK_STATIC ON CACHE BOOL "" FORCE)
 add_subdirectory(libwebp EXCLUDE_FROM_ALL)
 foreach(t webpdecoder webpdecode webpdspdecode webputilsdecode)
     yamd_third_party_quiet(${t})
+    if(TARGET ${t})
+        if(MSVC)
+            target_compile_options(${t} PRIVATE /O1)
+        elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+            target_compile_options(${t} PRIVATE -Os)
+        endif()
+    endif()
 endforeach()
 add_library(yamd_webp INTERFACE)
 target_include_directories(yamd_webp INTERFACE
@@ -182,6 +189,11 @@ foreach(t yamd_dav1d_8 yamd_dav1d_16)
         "${DAV1D_GEN}" "${DAV1D_DIR}/src" "${DAV1D_DIR}/include" "${DAV1D_DIR}"
         "${DAV1D_COMPAT_INCLUDE}")
     yamd_third_party_quiet(${t})
+    if(MSVC)
+        target_compile_options(${t} PRIVATE /O1)
+    elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        target_compile_options(${t} PRIVATE -Os)
+    endif()
 endforeach()
 
 add_library(yamd_dav1d STATIC ${DAV1D_SOURCES}
@@ -190,6 +202,11 @@ target_include_directories(yamd_dav1d PUBLIC "${DAV1D_DIR}/include" "${DAV1D_GEN
 target_include_directories(yamd_dav1d PRIVATE "${DAV1D_DIR}/src" "${DAV1D_DIR}"
     "${DAV1D_COMPAT_INCLUDE}")
 yamd_third_party_quiet(yamd_dav1d)
+if(MSVC)
+    target_compile_options(yamd_dav1d PRIVATE /O1)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    target_compile_options(yamd_dav1d PRIVATE -Os)
+endif()
 if(WIN32)
     target_sources(yamd_dav1d PRIVATE "${DAV1D_DIR}/src/win32/thread.c")
     target_compile_definitions(yamd_dav1d PRIVATE _WIN32_WINNT=0x0601 UNICODE _UNICODE)
@@ -235,6 +252,11 @@ if(NOT MSVC)
     yamd_third_party_quiet(avif_obj)
 endif()
 yamd_third_party_quiet(yamd_avif)
+if(MSVC)
+    target_compile_options(yamd_avif PRIVATE /O1)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    target_compile_options(yamd_avif PRIVATE -Os)
+endif()
 if(UNIX)
     target_link_libraries(yamd_avif PUBLIC m Threads::Threads ${CMAKE_DL_LIBS})
 endif()
@@ -273,6 +295,11 @@ set(JPEG_CMAKE_ARGS
     -DWITH_CRT_DLL=ON
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 )
+if(MSVC)
+    list(APPEND JPEG_CMAKE_ARGS "-DCMAKE_C_FLAGS_RELEASE=/O1 /Ob1 /DNDEBUG")
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    list(APPEND JPEG_CMAKE_ARGS "-DCMAKE_C_FLAGS_RELEASE=-Os -DNDEBUG")
+endif()
 if(CMAKE_GENERATOR MATCHES "Visual Studio")
     # ExternalProject inherits the parent generator and platform; passing -G/-A
     # again makes CMake reject the configure step ("Multiple -A options").
@@ -308,8 +335,26 @@ endif()
 
 add_library(yamd_wuffs STATIC "${CMAKE_CURRENT_SOURCE_DIR}/wuffs/wuffs-v0.3.c")
 target_include_directories(yamd_wuffs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/wuffs")
-target_compile_definitions(yamd_wuffs PRIVATE WUFFS_IMPLEMENTATION)
+target_compile_definitions(yamd_wuffs
+    PUBLIC
+        # Only the PNG decoder is called by src/ (GIF/BMP/TGA use stb_image);
+        # keep both the implementation and png.c's header view on this set.
+        WUFFS_CONFIG__MODULES=1
+        WUFFS_CONFIG__MODULE__BASE=1
+        WUFFS_CONFIG__MODULE__PNG=1
+        WUFFS_CONFIG__MODULE__ZLIB=1
+        WUFFS_CONFIG__MODULE__DEFLATE=1
+        WUFFS_CONFIG__MODULE__ADLER32=1
+        WUFFS_CONFIG__MODULE__CRC32=1
+    PRIVATE WUFFS_IMPLEMENTATION)
 yamd_third_party_quiet(yamd_wuffs)
+
+# Image decoders run outside the hot Markdown/layout loop: size-optimize them.
+if(MSVC)
+    target_compile_options(yamd_wuffs PRIVATE /O1)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    target_compile_options(yamd_wuffs PRIVATE -Os)
+endif()
 
 # ---------------------------------------------------------------------------
 # stb_image 2.30 (public domain / MIT): GIF, BMP and TGA only.

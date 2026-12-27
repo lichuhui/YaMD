@@ -4001,3 +4001,12 @@ sanitizer + 两个 bench 任务）：
 
 - [x] 第三轮 CI `e949d58`（run 52081202097）5/7 通过：`linux-clang`（含 `dpkg -i` 实装/卸载）、`macos-clang`（实测 arm64 宿主纯 arm64 二进制全量原生运行）、`windows-msvc`（含 NSIS `/S` 实装/卸载）、两个性能门禁全过；ASan 作业零消毒器报告。唯一失败 `linux-gcc` 与 `sanitizer` 同因 `TC-M11A-016` 暴露 `version_history.c` 同毫秒序号复用被删槽位的真实业务 bug（新快照 v5 复用 `_000` 被当最旧删除），已改为同时间戳 `max_seq+1` 单调分配，本地 MSVC 全量（86.280s）与 ASan 全量（0 报告）全绿。
 - [x] 第 186 轮 CI 最终闭环：远端 `9ebeb68` 对应 GitHub Actions [run 52082865371](https://github.com/lichuhui/YaMD/actions/runs/52082865371) **7/7 全绿**（Windows NSIS `/S` 实装卸载、Linux `dpkg -i`/`dpkg -r` 实装卸载、macOS 真 `arm64` 宿主纯 arm64 双二进制全量原生测试、Linux ASan+LSan+UBSan、Windows/Linux 性能门禁全部实测通过）。CI 记录纯文档补记仅在本地 commit，远端保持 `9ebeb68`。
+
+## 第一百八十七轮：字体零拷贝内存映射、二进制瘦身并发布 v0.3.11
+
+- [x] 定位内存/体积真因：字体文件被 `font_file.c`（TTC 抽取再复制）和 `ui_cui.c` 的 `cui_font_load_file` 重复整份读入私有堆（CJK 约 37MB 私有页），OpenGL 默认路径另有 AMD `atio6axx.dll` 约 90MB 驱动私有缓冲；体积大头为 resvg（无 LTO、带未用 `svgz`）、Wuffs 全模块与 `/O2` 静态解码库。
+- [x] 实施真实优化：`font_file.c` 只读 OS 文件映射 + TTC 目录零拷贝定位（PDF 独立 SFNT 延迟按需合成，`face_wr32` 边界检查）与映射失败回退；`ui_cui.c` CJK 回退字体只读映射借用给 CUI（不改 vendored CUI，销毁后安全解除映射）；Cargo `opt-level="z", lto=true, codegen-units=1`、去 `svgz`（更新 `Cargo.lock`）、Wuffs PNG-only 模块裁剪、dav1d/avif/webp/wuffs/libjpeg-turbo 体积优化编译；热路径 `yamd_core`/`cui` 保持 `/O2`。
+- [x] 版本 `0.3.10` → `0.3.11` 全仓同步（version.h/CMake/CI NSIS/两份 nsi/10 个 README），历史文档轮次不改；`m11_mem_nfr.py` 真实 PWS（`Working Set - Private`）测量工具入库。
+- [x] 实测达标项：软件渲染 5×60s PWS 中位 **6.60 / 6.79 / 20.86 / 145.10 MiB** 全部通过 `NFR-MEM-001..004`（WS 亦过 001–003）；`yamd.exe` **5,310,976 → 4,457,984 B（-16.06%）**；安装包 **1,907,859 B**、便携 zip **2,201,939 B**（均缩小 10–16%）。发布安装包与便携包解包 `--version` 均验证输出 `YaMD 0.3.11 (CUI 1.5.0)`。
+- [x] 本地验证全绿：MSVC Release `/W4 /WX` 全量 **498 例 / 42,393 检查 / 0 失败**（82.812s）；L1+L2 **201/16,335/0（2.178s）**；ASan+UBSan **498/42,366/0、0 消毒器报告**；静态分析首跑抓出 1 处新 high 后修复至 **high=0 / medium=3 / tool_errors=0**（不回增）。FR↔TC 追溯保持 P0 111/111、S1 146/146。
+- [ ] 继续保持未达标/未勾（不虚报）：`AC-M11-1`（默认 OpenGL 在本机非 REF-A AMD 独显驱动下内存仍超预算；`NFR-SIZE-001` 4.46MB 仍 >2.5MB；覆盖率沿用第 186 轮 88.50%/67.64% 未达标；部分性能代理、72h/24h 浸泡、外部设备与人工 IME 项仍未做满）。

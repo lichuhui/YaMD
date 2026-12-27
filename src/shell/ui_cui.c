@@ -21,6 +21,11 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 
 #define YAMD_UI_MAX_EVENTS 256
@@ -69,6 +74,8 @@ struct yamd_ui {
 
     cui_font document_font;
     char cjk_path[512];
+    void *cjk_map;          /* borrowed OS file mapping behind CUI's CJK font */
+    size_t cjk_map_size;
     /* The clipboard of a headless context, which has no platform hooks. */
     char *clipboard;
     /* Rich clipboard formats cached for headless contexts (and as a fallback on
@@ -140,6 +147,75 @@ static int file_exists(const char *path) {
     return 1;
 }
 
+static void unmap_cjk_font(yamd_ui *ui) {
+    if (!ui || !ui->cjk_map) return;
+#if defined(_WIN32)
+    UnmapViewOfFile(ui->cjk_map);
+#else
+    munmap(ui->cjk_map, ui->cjk_map_size);
+#endif
+    ui->cjk_map = NULL;
+    ui->cjk_map_size = 0;
+}
+
+/* CUI's cui_font_load_file keeps the whole 19 MB TTC in a private malloc block
+ * and frees it on destroy. Mapping the font read-only and lending it with
+ * copy=false (owned=false) lets CUI's stb_truetype read glyph outlines from
+ * demand-paged OS pages instead; the mapping outlives the borrowed font. */
+static cui_font load_cjk_font_mapped(yamd_ui *ui, const char *path) {
+    size_t size = 0;
+    void *view = NULL;
+#if defined(_WIN32)
+    wchar_t *wp = NULL;
+    HANDLE h, hm;
+    LARGE_INTEGER fsz;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    UINT cp = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if (n <= 0) { cp = CP_ACP; flags = 0; n = MultiByteToWideChar(cp, flags, path, -1, NULL, 0); }
+    if (n <= 0) return -1;
+    wp = (wchar_t *)malloc((size_t)n * sizeof *wp);
+    if (!wp) return -1;
+    if (MultiByteToWideChar(cp, flags, path, -1, wp, n) != n) { free(wp); return -1; }
+    h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wp);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart <= 0) { CloseHandle(h); return -1; }
+    hm = CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!hm) { CloseHandle(h); return -1; }
+    view = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(hm);
+    CloseHandle(h);
+    if (!view) return -1;
+    size = (size_t)fsz.QuadPart;
+#else
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return -1; }
+    view = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED) return -1;
+    size = (size_t)st.st_size;
+#endif
+    {
+        cui_font f = cui_font_load_memory(ui->ctx, view, size, false);
+        if (f < 0) {
+#if defined(_WIN32)
+            UnmapViewOfFile(view);
+#else
+            munmap(view, size);
+#endif
+            return -1;
+        }
+        unmap_cjk_font(ui);
+        ui->cjk_map = view;
+        ui->cjk_map_size = size;
+        return f;
+    }
+}
+
 static void load_fonts(yamd_ui *ui) {
     int i;
     ui->document_font = CUI_FONT_BODY;
@@ -147,7 +223,7 @@ static void load_fonts(yamd_ui *ui) {
     for (i = 0; k_cjk_candidates[i]; i++) {
         cui_font f;
         if (!file_exists(k_cjk_candidates[i])) continue;
-        f = cui_font_load_file(ui->ctx, k_cjk_candidates[i]);
+        f = load_cjk_font_mapped(ui, k_cjk_candidates[i]);
         if (f < 0) continue;
         cui_font_add_fallback(ui->ctx, CUI_FONT_BODY, f);
         cui_font_add_fallback(ui->ctx, CUI_FONT_MEDIUM, f);
@@ -235,6 +311,7 @@ void yamd_ui_destroy(yamd_ui *ui) {
         if (ui->ctx) cui_destroy(ui->ctx);
         if (ui->sw) cui_sw_destroy(ui->sw);
     }
+    unmap_cjk_font(ui);
     free(ui);
 }
 

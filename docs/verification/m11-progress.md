@@ -13,7 +13,7 @@
 
 | 验收标准 | 本轮结论 | 核心依据 |
 |---|---|---|
-| **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 仍存在实测红项与未做满长时项：`NFR-MEM-001..004` 内存超预算（工作集 163.75–303.33MB、私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` 重链 Release `yamd.exe` **5,310,976 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`；`NFR-MAINT-001` 核心覆盖率第 186 轮同口径重测为 **88.50% 行 / 67.64% 分支**（40,645/45,929 与 26,593/39,318，门槛 ≥90% / ≥80%，`out/m11/coverage-r186/summary.json`），仍未达标；72h/24h 浸泡、K2S 外部设备、外部读取器模糊、非 REF-A 基准机等边界不变。子项进展：`NFR-MAINT-004`（“单元测试与规范测试”即 L1+L2，`--max-level 2`）第 186 轮实测 **201 例 / 16,335 断言 / 0 失败，墙钟 2.181s ≤ 30s（该子项达标）**；全量 L1–L6（含基准/模糊/IO 大用例）498 例 / 42,393 断言 / 0 失败墙钟 **86.280s**（若按全量口径解释仍 >30s，两种口径均如实列出，未删任何计时断言）。 |
+| **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 仍存在实测红项与未做满长时项：`NFR-MEM-001..004` 在软件渲染器私有工作集口径下第 187 轮 5×60s 实测全部达标（中位 6.60/6.79/20.86/145.10 MiB，门槛 25/35/60/150 MiB），但本机默认 OpenGL 路径因 AMD 独显驱动私有缓冲仍超预算（PWS 中位 94.95/94.10/109.09/233.42 MiB，非 REF-A 机器）；`NFR-SIZE-001` 0.3.11 Release `yamd.exe` 已由 5,310,976 B 瘦身至 **4,457,984 B**（-16.06%）仍 > 2.5MB（见 §17）；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`；`NFR-MAINT-001` 核心覆盖率第 186 轮同口径重测为 **88.50% 行 / 67.64% 分支**（40,645/45,929 与 26,593/39,318，门槛 ≥90% / ≥80%，`out/m11/coverage-r186/summary.json`），仍未达标；72h/24h 浸泡、K2S 外部设备、外部读取器模糊、非 REF-A 基准机等边界不变。子项进展：`NFR-MAINT-004`（“单元测试与规范测试”即 L1+L2，`--max-level 2`）第 186 轮实测 **201 例 / 16,335 断言 / 0 失败，墙钟 2.181s ≤ 30s（该子项达标）**；全量 L1–L6（含基准/模糊/IO 大用例）498 例 / 42,393 断言 / 0 失败墙钟 **86.280s**（若按全量口径解释仍 >30s，两种口径均如实列出，未删任何计时断言）。 |
 | **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **达成（第 186 轮闭环）** | 第 185 轮基线为 P0 99/111、S1 119/146；第 186 轮以真实代码与真实断言测试补齐全部剩余缺口后，用最终源码在计时断言开启的 Release 全量日志 `out/m11/r186-release-timed.log`（**498 例 / 42,393 检查 / 0 失败**，MSVC `/W4 /WX` 0 告警，墙钟 86.280s）核对：**P0 门槛 111/111（100%）显式关联且通过；S1（全部 `●`/`◐`，146 项）146/146（100%）显式关联且通过，`s1_full_no_candidate` 为空，全文提及 P0 亦达 111/111**（`out/m11/trace-r186-final.json`，追溯表 [`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)）。关键词猜测不计覆盖；关联通过只证明已测子行为通过，残余子项差异（如部分数学重音命令、偏好面板内嵌报告页 UI、CSS 几何复刻限制等）逐条写入追溯表说明列，平台级项 `FR-SYS-001/002/004` 明确区分本地结构/编译/配置断言与 CI 实装、Apple Silicon arm64 原生和 `dpkg -i` 实装证据（不虚报本机跑过 macOS/Linux）。 |
 | **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过；S4 按颜色主题导入与默认快捷键默认可用口径达标、差异已正式登记；S3 未达标） | **S3 未达标**：仍缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返由 `TC-FILE-002` 等验证通过）。**S4（第 180 轮补测、第 185 轮复核）**：内置 6 主题已补齐；Typora 官方 6 个 CSS 经颜色子集导入实测 6/6 成功且正文对比度 ≥4.5（兼容性报告见 §11），几何排版与 `night.css` 的 `@import` 子文件不导入属明确兼容限制；Typora 默认快捷键经 `TC-CMD-001-TYPORA`、`TC-CMD-005-TYPORA` 实测映射零冲突可执行，F11 差异已按 `FR-CMD-001` 条款在 `03` §3.8.3 正式登记（已更正 §11 末尾残留的旧 `TC-CMD-005` 未完全达标表述）。S4 按“颜色主题导入 + 默认快捷键默认可用”口径达标（差异如实登记），未把几何排版完全复刻算作通过。**S5 实测通过**：`TC-FILE-008` 等通过。因 S3 未达标，AC-M11-3 整体仍为未达成。 |
 
@@ -342,10 +342,10 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 
 | 编号 | 门槛摘要 | 本轮实测与口径 | 状态 |
 |---|---|---|---|
-| MEM-001 | 空文档：中位≤25MB、上限≤30MB（私有工作集） | 60s 稳定私有字节 157.70MB（工作集 163.75MB） | **未达标** |
-| MEM-002 | 打开 D-S ≤35MB | 私有字节 157.84MB（工作集 164.36MB） | **未达标** |
-| MEM-003 | 打开 D-M ≤60MB | 私有字节 171.69MB（工作集 178.76MB） | **未达标** |
-| MEM-004 | 打开 D-L ≤文件大小 15 倍且 ≤200MB | 预算 150MB；实测私有字节 311.83MB（工作集 303.33MB） | **未达标** |
+| MEM-001 | 空文档：中位≤25MB、上限≤30MB（私有工作集） | 第 187 轮 5×60s `Working Set - Private`（`m11_mem_nfr.py`）：软件渲染中位 **6.60 MiB** / 上限 **6.62 MiB**（WS 17.09 MiB，达标）；默认 OpenGL（本机 AMD 独显驱动 `atio6axx.dll`）PWS 中位 94.95 MiB / 上限 95.98 MiB（WS 124.79 MiB，未达标）。注：早期轮次该列写的是私有字节 PagefileUsage（157.70MB），非 PWS | 软件渲染 **通过**；默认 OpenGL（非 REF-A 独显）未达标 |
+| MEM-002 | 打开 D-S ≤35MB | 第 187 轮 5×60s PWS：软件渲染中位 **6.79 MiB** / 最大 6.81 MiB（WS 17.37 MiB，达标）；默认 OpenGL PWS 中位 94.10 MiB（WS 123.98 MiB，未达标） | 软件渲染 **通过**；默认 OpenGL 未达标 |
+| MEM-003 | 打开 D-M ≤60MB | 第 187 轮 5×60s PWS：软件渲染中位 **20.86 MiB** / 最大 20.88 MiB（WS 31.44 MiB，亦达标）；默认 OpenGL PWS 中位 109.09 MiB（WS 138.97 MiB，未达标） | 软件渲染 **通过**；默认 OpenGL 未达标 |
+| MEM-004 | 打开 D-L ≤文件大小 15 倍且 ≤200MB | 第 187 轮 5×60s PWS：软件渲染中位 **145.10 MiB**（=152.19 MB 十进制，≤15×D-L 文件 157.29 MB 与 ≤150 MiB，亦 ≤200MB）达标；WS 中位 155.67 MiB（WS 口径略超 150 MiB）。默认 OpenGL PWS 中位 233.42 MiB（WS 263.30 MiB，未达标） | 软件渲染 **PWS 通过**（WS 略超）；默认 OpenGL 未达标 |
 | MEM-005 | 同时打开 10 个 D-M 标签页 ≤300MB | 未做 10 标签 D-M 内存预算测量 | 未测 |
 | MEM-006 | 图片缓存默认预算 128MB（可配 32MB–1GB），超出 LRU 淘汰 | `TC-IMG-005` 图片缓存落地测试通过，但未检索到预算 LRU 淘汰与 128MB 阈值断言 | 部分实测 |
 | MEM-007 | D-L 每秒 10 键编辑 1h，内存增长≤10% | 300s `wys_fuzz` 代理（非 D-L 固定文档、速率不同）：WS +0.98%、私有 +9.29%（绝对 +0.086MB） | 部分实测（非 1h） |
@@ -353,7 +353,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | MEM-009 | 关闭文档后相关内存释放比例 ≥95% | 无释放比例测量断言 | 未测 |
 | MEM-010 | 全量测试在 ASan 与 Valgrind 下确定泄漏为 0 | ASan 下全量 395 例 0 内存错误报告；LSan 关闭（`detect_leaks=0`），Windows 无 Valgrind，泄漏未测 | 部分实测 |
 | MEM-011 | 24h 后文件句柄、线程数、图形对象数相对第 1h 末无增长 | 仅 300s 代理：句柄 46→46、线程稳定 1；图形对象数与 24h 未测 | 部分实测（非 24h） |
-| SIZE-001 | 可执行文件（发布版）≤2.5MB | 第 185 轮 Release `yamd.exe` **5,228,032 B**（≈4.99 MiB；第 179 轮为 5,201,408 B） | **未达标** |
+| SIZE-001 | 可执行文件（发布版）≤2.5MB | 0.3.11 Release `yamd.exe` **4,457,984 B**（≈4.25 MiB；较第 186 轮 5,310,976 B 减少 852,992 B / -16.06%，仍 >2.5MB） | **未达标** |
 | SIZE-002 | 默认安装包（含三套内置字体与中英文界面）≤12MB | `yamd.nsi` 仅打包 `yamd.exe`（内嵌资源）+ `vcruntime140.dll` + README/THIRD_PARTY 共 4 项；隔离安装包 A 2,125,104 B、B 2,127,099 B，结构与默认安装一致 | 通过（本机 NSIS 构建结构） |
 | SIZE-003 | 磁盘缓存目录（语法/词典/恢复快照）默认上限 200MB、超时淘汰 | 缓存目录选择与配置读写（`TC-CFG-002`）通过，200MB 上限与时间淘汰未验证 | 部分实测 |
 | STAB-001 | 72h 脚本随机操作崩溃 0、未响应 0 | 300s 连续 WYSIWYG 浸泡 10,080,000 操作 0 失败（非 72h） | 未测（非 72h） |
@@ -479,7 +479,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - **覆盖率同口径重测（`llvm-cov export --format=lcov` + `m11_cov_summary.py`）**：六组并集行 **88.50%**（40,645/45,929）/ 分支 **67.64%**（26,593/39,318），仍低于 90%/80% 门槛；`src/shell` 行 **86.93%**（≥70% `NFR-MAINT-002` 达标）。结果 `out/m11/coverage-r186/summary.json`。
   - **体积与 `--version`**：`build-release/bin/yamd.exe` **5,310,976 B**（>2.5MB 红线仍不达标）；`yamd.exe --version` 退出码 0，输出 `YaMD 0.3.10 (CUI 1.5.0)`。
 - **第 186 轮后仍诚实保留未达标/未勾的项目（不硬凑、不虚报）**：
-  - `AC-M11-1` 整体仍未达标：内存红线、`NFR-SIZE-001` 体积 5.31MB、`NFR-MAINT-001` 覆盖率 88.50%/67.64%、部分性能代理指标、72h/24h 长时浸泡与外部设备测试、非 REF-A 机器；若按全量 L1–L6 口径解释 `NFR-MAINT-004`，86.101s 也仍 >30s（L1+L2 口径已达标 2.181s）。
+  - `AC-M11-1` 整体仍未达标（第 187 轮内存与体积最新实测见 §17）：内存红线（指当时默认渲染路径）、`NFR-SIZE-001` 体积（第 187 轮已降至 4.46MB，仍未达 2.5MB）、`NFR-MAINT-001` 覆盖率 88.50%/67.64%、部分性能代理指标、72h/24h 长时浸泡与外部设备测试、非 REF-A 机器；若按全量 L1–L6 口径解释 `NFR-MAINT-004`，86.101s 也仍 >30s（L1+L2 口径已达标 2.181s）。
   - `AC-M11-3` 整体仍未达成：S3 仍缺 ≥50 篇许可确认的真实用户语料与 Typora 人工对照评审；S4 CSS 几何复刻与 `@import` 等已登记差异保留。
   - `AC-M4-3`（三平台真实输入法人工确认候选窗）、`AC-M4-5`（连续 24h ASan 浸泡，超过单次会话与 GitHub Actions 单 job 6h 上限）保持未勾。
   - `NFR-COMPAT-007` 已实现 UAX#9 行内视觉重排并通过 `TC-COMPAT-007`，但阿语 GSUB 上下文连写字形尚未实现；追溯表 `COVERAGE_NOTES` 中列明的子项差异（如 `\hat`/`\vec` 未实现、主题报告页未做面板 UI、悬浮工具栏/数学开关在 `config.jsonc` 配置而偏好面板未加复选框等）不抹除。
@@ -513,3 +513,28 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - [`sanitizer`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484329)：Linux ASan+LSan+UBSan 全量测试通过，无消毒器报告。
   - [`performance gate (linux)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484387) 与 [`performance gate (windows)`](https://github.com/lichuhui/YaMD/actions/runs/52082865371/job/161043484368)：性能门禁均通过。
 - 追溯表 `docs/verification/fr-tc-traceability.md` 基于与代码最终状态一致的本机全量 498 例 / 0 失败日志生成，P0 111/111、S1 146/146（`AC-M11-2` 达成）。本文件末尾的 CI 结果补记为纯文档记录，未单独推送以免触发无代码变更的重复 CI（远端 `origin/main` 保持 `9ebeb68`）。
+## 17. 第 187 轮（2026-12-27）：字体零拷贝内存映射、二进制瘦身与 v0.3.11 发布
+
+- **任务与纪律**：用户明确指令「提交并推送，发布新release；AC-M11-1 进一步解决内存和体积问题」。版本由 `0.3.10` 升至 **`0.3.11`**（`src/core/version.h`、`CMakeLists.txt`、CI NSIS `/DYAMD_VERSION`、`packaging/windows/yamd.nsi`、`tools/release/yamd.nsi` 与 10 个 README 同步更新，历史轮次文字不改）。未改任何 NFR 阈值、未删任何计时断言、未裁剪产品功能特性（AVIF/JPEG/WebP/PNG/SVG 全部保留，Rust panic `catch_unwind` 保护保留，未启用 `panic=abort`）。本轮实测机器仍为 Ryzen 7 6800H / 15.19GB / Win11 Build 26300（**非 REF-A**，OpenGL 走 AMD 独显驱动 `atio6axx.dll`）。
+- **根因定位（VirtualQueryEx 实测定量）**：
+  1. 空文档内存大户不是堆碎片而是**整份字体文件被多次复制进私有堆**：`font_file.c` 用 `fopen`/`fread` 把 19.7MB `msyh.ttc` 读进 `malloc` 缓冲，TTC 再经 `face_from_ttc` 抽取复制一份独立 TTF（加载瞬间 2 倍占用、常驻 1 份）；同时 `ui_cui.c` 的 `load_fonts` 调用 CUI `cui_font_load_file` 把同一 CJK 字体又 `fread` 进 CUI 自己的私有堆（`owned=true`）。仅 CJK 字体就吃去约 **37MB 私有提交页**（Glyph 光栅化只访问少量字形页，却把所有页都 `memcpy` 进了工作集与私有提交）。OpenGL 路径额外约 90MB 来自 AMD 独显 ICD（`atio6axx.dll` 的 WRITE_COMBINE 上传堆与私有驱动堆，`VirtualQueryEx` `aprot=0x404` 区域实测）。
+  2. 体积构成（map 文件实测）：`yamd.exe` 5,310,976 B 中 `.text` 约 3.88MB、`.rdata` 约 1.24MB。大头包括 Rust `resvg` 静态库（`opt-level` 默认 O、无 LTO，且开了 YaMD 从不支持的 `svgz` 特性引入 `flate2`/`miniz_oxide`——YaMD `image_is_svg` 只接受未压缩 XML/`<svg`，`src/` 无任何 `.svgz` 入口）、Wuffs 全模块（只调用了 `wuffs_png`，却编译了 GIF/BMP/TGA/WBMP 等模块）以及按 `/O2` 编译的静态图像解码库（dav1d、libavif、libjpeg-turbo、libwebp）。
+- **真实工程优化（不改阈值、不砍特性）**：
+  1. `src/core/font_file.c`：新增只读文件映射加载（Windows `CreateFileMappingW`/`MapViewOfFile` `PAGE_READONLY`，POSIX `open`/`fstat`/`mmap` `PROT_READ, MAP_PRIVATE`；映射成功后立即关闭文件与映射句柄，`face_clear` 在最后一个引用释放时 `UnmapViewOfFile`/`munmap`）。TTC 不抽取复制：目录指针直接落在映射内第一个 sfnt 目录偏移，表项 offset 保持文件内绝对偏移（符合 TTC 规范，所有 `face_require` 边界检查直接对映射长度生效），光栅化/cmap/度量按需换入文件页。映射不可用时回退原 `fread` 路径。`yamd_face_bytes`/`_len`（仅 PDF `FontFile2` 子集/嵌入使用）在首次调用时按需合成一次独立 SFNT（跳过超出文件范围的表项、写表目录用带长度检查的 `face_wr32`），非映射路径行为与 `suite_layout` 的 TTC 断言完全不变。
+  2. `src/shell/ui_cui.c`：编辑器 CJK 回退字体改用 OS 只读映射并以 `cui_font_load_memory(ui->ctx, view, size, false)` 借用给 CUI（`owned=false` 使 CUI 析构不 free 映射内存），在 `yamd_ui_destroy`（窗口路径此时 `cui_app_run` 已销毁 context；无头路径在 `cui_destroy` 之后）解除映射。**零改动 vendored CUI 源码**。剩余 2.4MB 私有块来自 CUI emoji 按需读表（非整文件常驻）。
+  3. 体积：`third_party/resvg-capi/Cargo.toml` 增加 `[profile.release] opt-level = "z", lto = true, codegen-units = 1`，去掉 `svgz` feature 并离线 `cargo generate-lockfile --offline`（`Cargo.lock` 仅减 1 行 `resvg`→`flate2` 依赖记录，vendor 目录零改动，`--locked --offline` 可复现）；Wuffs 只编译 `PNG/BASE/ZLIB/DEFLATE/ADLER32/CRC32` 模块（`target_compile_definitions(yamd_wuffs PUBLIC ...)` 保证 `png.c` 头视图与实现一致，GCC/MSVC/clang-cl 均验证编译）；`yamd_wuffs`、`yamd_dav1d`、`yamd_dav1d_8/16`、`yamd_avif`、libwebp decoder 库和 libjpeg-turbo ExternalProject 启用体积优化（MSVC `/O1`，GCC/Clang `-Os`）。YaMD 自身 `yamd_core`/`yamd_shell`/`cui` 保持 `/O2`（不影响 CI `bench` 核心解析/排版基准）。
+- **体积与安装包实测对比**：
+  - `build-release/bin/yamd.exe`：**5,310,976 B → 4,457,984 B**（减少 **852,992 B / -16.06%**）；`yamd.exe --version` 输出 `YaMD 0.3.11 (CUI 1.5.0)`。`NFR-SIZE-001`（≤2.5MB）**仍未达标**（超约 1.96MB）：剩余体积主要是 resvg/tiny-skia/filtra 静态 Rust 代码与只读表（约 1MB）、C 静态图像解码器（dav1d/libjpeg/webp/wuffs/avif 约 0.8MB）与 YaMD/CUI 核心（约 2.2MB）；在不砍功能的前提下压到 2.5MB 需把解码器/SVG 引擎改为外置动态组件或更换后端，会改变部署形态（并增加外部文件），本轮未做此激进架构变更。
+  - 官方发布安装包 `YaMD-0.3.11-win64-setup.exe`：**1,907,859 B**（v0.3.10 为 2,136,975 B，缩小约 10.7%）；便携包 `YaMD-0.3.11-win64-portable.zip`：**2,201,939 B**（v0.3.10 为 2,624,521 B，缩小约 16.1%，便携包本身已 <2.5MB）。`NFR-SIZE-002` ≤12MB 继续达标。
+- **内存实测（新工具 `tools/verify/m11_mem_nfr.py`，已提交仓库）**：
+  - 口径修正与说明：早期轮次把 `GetProcessMemoryInfo` 的 `PagefileUsage`（私有字节）写进了“私有工作集”列。本轮工具通过 CIM `Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate`（按精确 PID 匹配）测 NFR 5.2.3 指定的 **私有工作集（PWS，`Working Set - Private`）**，同时记录总工作集 `WS` 和私有字节 `PrivB`；每轮同时起 4 个隔离 APPDATA/工作目录、最小化不抢焦点的进程，稳定 **60s** 后采样，连续 **5 轮**取中位数（附最大值），日志 JSON 在 `out/m11/mem_nfr_sw.json` 与 `out/m11/mem_nfr_auto.json`（单位为 1024² 字节 MiB）。
+  - 结果汇总（PWS 中位/最大 MiB；WS 中位 MiB）：
+    - **软件渲染器**（`CUI_RENDERER=software`）：空文档 PWS **6.60 / 6.62**（WS 17.09，PrivB 7.51）→ **过 ≤25 中位 / ≤30 上限**（WS 也过 25）；D-S PWS **6.79 / 6.81**（WS 17.37）→ **过 ≤35**；D-M PWS **20.86 / 20.88**（WS 31.44）→ **过 ≤60**；D-L PWS **145.10 / 145.19**（=152.19 MB 十进制，WS 155.67 MiB = 163.23 MB 十进制）→ **PWS 过 ≤15× 文件大小（157.29 MB / 150 MiB）与 ≤200MB**；WS 若按 150 MiB 解释则略超约 5.7 MiB，如实并列记录。
+    - **默认 OpenGL 路径**（`CUI_RENDERER` 未设，`CUI_RENDERER_AUTO` → AMD `atio6axx.dll`）：空文档 PWS **94.95 / 95.98**（WS 124.79，PrivB 117.35），D-S PWS **94.10**（WS 123.98），D-M PWS **109.09**（WS 138.97），D-L PWS **233.42**（WS 263.30，PrivB 271.42）。对比第 186 轮默认路径（20s 稳定私有字节 157.70/157.84/171.69/311.83 MB、WS 163.75/164.36/178.76/303.33 MB），总 WS 与私有字节均显著下降（如 D-L 私有字节 311.83→271.42 MiB、空文档 WS 163.75→124.79 MiB），但在本机 AMD 独显 OpenGL 驱动约 90MB 私有驱动缓冲之上，默认路径 4 项内存预算**仍全部未达标**。非 REF-A 硬件，REF-A Intel 核显驱动表现需到 REF-A 实机另测；不据此把 `NFR-MEM` 整体标为通过。
+- **验证矩阵（0.3.11 最终源码，本地非 REF-A）**：
+  - MSVC Release `/W4 /WX` 全量（计时断言开启）：**498 例 / 42,393 检查 / 0 失败**，墙钟 **82.812s**，日志 `out/m11/r187-release-timed.log`（FR↔TC 关联未变，仍为 P0 111/111、S1 146/146 全过）。
+  - L1+L2（`--max-level 2`）：**201 例 / 16,335 检查 / 0 失败**，墙钟 **2.178s ≤ 30s**，日志 `out/m11/r187-l1l2.log`。
+  - ASan+UBSan（`build-san2` clang-cl，`editbin /STACK:16777216`，`ASAN_OPTIONS=detect_leaks=0`）：**498 例 / 42,366 检查 / 0 失败**，AddressSanitizer/UBSan 报告 **0**，墙钟 165.2s，日志 `out/m11/r187-asan-tests.log`（Linux CI `sanitizer` 作业另带 LSan 复核 POSIX mmap 释放路径）。
+  - 静态分析（`m11_static_analyze.py` 100 TU）：首轮分析在 `face_build_standalone` 新写的表目录序列化处报出 **1 条 high `security.ArrayBound`**（未做表范围保护的裸写 `face_put_u32`），随即改为带长度检查的 `face_wr32` 并在重建独立 SFNT 时跳过越界表记录、加 `table_count` 上限保护；修复后实测 **high=0、medium=3（与基线相同）、low=1918、tool_errors=0**，结果 `out/m11/static-analyze-r187c.json`。Windows 分支另过 MinGW GCC `-Wall -Wextra -Werror` 语法检查。
+- **第 187 轮后 `AC-M11-1` 仍诚实保持未达成/未勾**：默认 OpenGL 在本机非 REF-A AMD 独显驱动下内存超预算、`NFR-SIZE-001` 4.46MB > 2.5MB、`NFR-MAINT-001` 覆盖率（本轮未重测，沿用第 186 轮同口径 88.50%/67.64%，未达标）、部分性能代理指标、72h/24h 浸泡与外部设备/Valgrind 项。FR↔TC 覆盖（`AC-M11-2`）不受影响仍为达成。
+- **CI 与新 Release**：远端推送与 `v0.3.11` Release 构建/产物校验结果见下文补记（CI run、Release URL 与远端资产 SHA256 核对）。

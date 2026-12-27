@@ -11,7 +11,11 @@
 #  endif
 #  include <windows.h>
 #else
+#  include <fcntl.h>
 #  include <pthread.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 
 /* ---------- big-endian reads ----------
@@ -60,6 +64,7 @@ static uint32_t face_tag(const unsigned char *d, size_t off) {
 
 typedef struct face_table {
     uint32_t tag;
+    uint32_t checksum;
     size_t offset;
     size_t length;
 } face_table;
@@ -68,6 +73,10 @@ struct yamd_face {
     int refs;
     unsigned char *data;
     size_t len;
+    int mapped;                 /* data is a read-only OS file mapping */
+    size_t dir_off;             /* offset of the sfnt directory in data */
+    unsigned char *standalone;  /* lazy standalone sfnt for PDF embedding */
+    size_t standalone_len;
 
     face_table *tables;
     int table_count;
@@ -689,9 +698,23 @@ static int face_outline_depth(const yamd_face *face, uint32_t gid, yamd_path *pa
 
 /* ---------- load ---------- */
 
+static void face_unmap_view(void *view, size_t len) {
+    if (!view) return;
+#if defined(_WIN32)
+    (void)len;
+    UnmapViewOfFile(view);
+#else
+    munmap(view, len);
+#endif
+}
+
 static void face_clear(yamd_face *face) {
     if (!face) return;
-    free(face->data);
+    if (face->mapped)
+        face_unmap_view(face->data, face->len);
+    else
+        free(face->data);
+    free(face->standalone);
     free(face->tables);
     free(face->family);
     free(face);
@@ -699,11 +722,71 @@ static void face_clear(yamd_face *face) {
 
 void yamd_face_free(yamd_face *face) { if (!face) return; if (--face->refs <= 0) face_clear(face); }
 
-const unsigned char *yamd_face_bytes(const yamd_face *face) {
-    return face ? face->data : NULL;
+static void face_put_u32(unsigned char *d, uint32_t v);
+static void face_wr32(unsigned char *d, size_t len, size_t off, uint32_t v);
+
+/* PDF's FontFile2 embedder and subsetter read a standalone sfnt (directory
+ * offsets relative to byte 0, never a `ttcf` header). Mapped faces keep table
+ * offsets as absolute file offsets for direct on-demand rasterization, so
+ * materialize the standalone sfnt once on demand. */
+static int face_build_standalone(yamd_face *face) {
+    size_t total, at, i, nt;
+    unsigned char *dst;
+    if (!face || !face->data || face->table_count <= 0 || face->table_count > 4096)
+        return -1;
+    if (face->dir_off > face->len || face->len - face->dir_off < 12)
+        return -1;
+    nt = (size_t)face->table_count;
+    total = 12u + nt * 16u;
+    for (i = 0; i < nt; i++) {
+        size_t n = face->tables[i].length;
+        /* Skip directory records whose range falls outside the file. */
+        if (face->tables[i].offset > face->len || n > face->len - face->tables[i].offset)
+            continue;
+        if (n > (size_t)256u * 1024u * 1024u - total)
+            return -1;
+        total += (n + 3u) & ~(size_t)3u;
+    }
+    dst = (unsigned char *)calloc(total, 1);
+    if (!dst) return -1;
+    memcpy(dst, face->data + face->dir_off, 12);
+    at = 12u + nt * 16u;
+    for (i = 0; i < nt; i++) {
+        size_t rec = 12u + i * 16u;
+        size_t n = face->tables[i].length;
+        if (face->tables[i].offset > face->len || n > face->len - face->tables[i].offset) {
+            face_wr32(dst, total, rec + 8, 0);
+            face_wr32(dst, total, rec + 12, 0);
+            continue;
+        }
+        face_wr32(dst, total, rec, face->tables[i].tag);
+        face_wr32(dst, total, rec + 4, face->tables[i].checksum);
+        face_wr32(dst, total, rec + 8, (uint32_t)at);
+        face_wr32(dst, total, rec + 12, (uint32_t)n);
+        if (n && at <= total && n <= total - at)
+            memcpy(dst + at, face->data + face->tables[i].offset, n);
+        at += (n + 3u) & ~(size_t)3u;
+    }
+    free(face->standalone);
+    face->standalone = dst;
+    face->standalone_len = total;
+    return 0;
 }
 
-size_t yamd_face_bytes_len(const yamd_face *face) { return face ? face->len : 0; }
+const unsigned char *yamd_face_bytes(const yamd_face *face) {
+    yamd_face *mut = (yamd_face *)face;
+    if (!face) return NULL;
+    if (!face->mapped) return face->data;
+    if (!face->standalone && face_build_standalone(mut) != 0) return NULL;
+    return face->standalone;
+}
+
+size_t yamd_face_bytes_len(const yamd_face *face) {
+    if (!face) return 0;
+    if (!face->mapped) return face->len;
+    if (!face->standalone && face_build_standalone((yamd_face *)face) != 0) return 0;
+    return face->standalone_len;
+}
 
 static int face_require(yamd_face *face, uint32_t tag, const face_table **out) {
     const face_table *t = face_find(face, tag);
@@ -730,6 +813,14 @@ static void face_put_u32(unsigned char *d, uint32_t v) {
     d[1] = (unsigned char)(v >> 16);
     d[2] = (unsigned char)(v >> 8);
     d[3] = (unsigned char)v;
+}
+
+static void face_wr32(unsigned char *d, size_t len, size_t off, uint32_t v) {
+    if (!d || off > len || len - off < 4) return;
+    d[off] = (unsigned char)(v >> 24);
+    d[off + 1] = (unsigned char)(v >> 16);
+    d[off + 2] = (unsigned char)(v >> 8);
+    d[off + 3] = (unsigned char)v;
 }
 
 static int face_from_ttc(const unsigned char *src, size_t len, unsigned char **out,
@@ -806,10 +897,17 @@ static int face_from_ttc(const unsigned char *src, size_t len, unsigned char **o
     return 0;
 }
 
-int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
-                          yamd_face_status *status) {
+/* `mapped != 0` borrows a read-only OS file mapping of size `len` whose first
+ * font directory sits at `dir_off` (0 for TTF/OTF, first face for TTC). Table
+ * offsets in both cases are absolute from the start of `bytes`, so glyph and
+ * cmap lookups read straight out of demand-paged file pages without copying
+ * a 15-20 MB CJK font into private heap memory. */
+static int face_load_view(const unsigned char *bytes, size_t len, size_t dir_off,
+                          int mapped, yamd_face **out, yamd_face_status *status) {
     yamd_face *face;
     const face_table *t;
+    const unsigned char *dir;
+    size_t dir_len;
     uint32_t version;
     unsigned num_tables = 0;
     unsigned i;
@@ -825,17 +923,29 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
         return -1;
     }
     face->family = NULL;
-    if (!bytes || len < 12) {
+    if (mapped) {
+        face->data = (unsigned char *)bytes;
+        face->len = len;
+        face->mapped = 1;
+        face->dir_off = dir_off;
+    }
+    if (!bytes || len < 12 || dir_off > len - 12) {
         local = YAMD_FACE_TOO_SHORT;
         goto fail;
     }
-    if (len >= 4 && face_tag((const unsigned char *)bytes, 0) == FACE_TAG('t', 't', 'c', 'f')) {
+    if (mapped) {
+        dir = bytes + dir_off;
+        dir_len = len - dir_off;
+    } else if (len >= 4 && face_tag(bytes, 0) == FACE_TAG('t', 't', 'c', 'f')) {
         unsigned char *single = NULL;
         size_t single_len = 0;
-        if (face_from_ttc((const unsigned char *)bytes, len, &single, &single_len, &local) != 0)
+        if (face_from_ttc(bytes, len, &single, &single_len, &local) != 0)
             goto fail;
         face->data = single;
         face->len = single_len;
+        face->dir_off = 0;
+        dir = single;
+        dir_len = single_len;
     } else {
         face->data = (unsigned char *)malloc(len);
         if (!face->data) {
@@ -844,15 +954,18 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
         }
         memcpy(face->data, bytes, len);
         face->len = len;
+        face->dir_off = 0;
+        dir = face->data;
+        dir_len = len;
     }
 
-    version = face_tag(face->data, 0);
+    version = face_tag(dir, 0);
     if (version != 0x00010000u && version != FACE_TAG('t', 'r', 'u', 'e') &&
         version != FACE_TAG('O', 'T', 'T', 'O')) {
         local = YAMD_FACE_NOT_SFNT;
         goto fail;
     }
-    if (face_u16(face->data, len, 4, &num_tables)) {
+    if (face_u16(dir, dir_len, 4, &num_tables)) {
         local = YAMD_FACE_TOO_SHORT;
         goto fail;
     }
@@ -860,7 +973,7 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
         local = YAMD_FACE_NOT_SFNT;
         goto fail;
     }
-    if ((size_t)num_tables * 16 + 12 > len) {
+    if ((size_t)num_tables * 16 + 12 > dir_len) {
         local = YAMD_FACE_TOO_SHORT;
         goto fail;
     }
@@ -872,16 +985,15 @@ int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
     face->table_count = (int)num_tables;
     for (i = 0; i < num_tables; i++) {
         size_t rec = 12 + (size_t)i * 16;
-        uint32_t offset, length;
-        face->tables[i].tag = face_tag(face->data, rec);
-        if (face_u32(face->data, len, rec + 8, &offset)) {
+        uint32_t offset, length, checksum = 0;
+        face->tables[i].tag = face_tag(dir, rec);
+        if (face_u32(dir, dir_len, rec + 4, &checksum) ||
+            face_u32(dir, dir_len, rec + 8, &offset) ||
+            face_u32(dir, dir_len, rec + 12, &length)) {
             local = YAMD_FACE_TOO_SHORT;
             goto fail;
         }
-        if (face_u32(face->data, len, rec + 12, &length)) {
-            local = YAMD_FACE_TOO_SHORT;
-            goto fail;
-        }
+        face->tables[i].checksum = checksum;
         face->tables[i].offset = (size_t)offset;
         face->tables[i].length = (size_t)length;
     }
@@ -993,15 +1105,81 @@ fail:
     return -1;
 }
 
+int yamd_face_load_memory(const void *bytes, size_t len, yamd_face **out,
+                          yamd_face_status *status) {
+    return face_load_view(bytes, len, 0, 0, out, status);
+}
+
+static void *face_map_file(const char *path, size_t *size_out) {
+    *size_out = 0;
+#if defined(_WIN32)
+    wchar_t *wp = NULL;
+    HANDLE h = INVALID_HANDLE_VALUE, hm = NULL;
+    LARGE_INTEGER fsz;
+    void *view = NULL;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    UINT cp = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if (n <= 0) { cp = CP_ACP; flags = 0; n = MultiByteToWideChar(cp, flags, path, -1, NULL, 0); }
+    if (n <= 0) return NULL;
+    wp = (wchar_t *)malloc((size_t)n * sizeof *wp);
+    if (!wp) return NULL;
+    if (MultiByteToWideChar(cp, flags, path, -1, wp, n) != n) { free(wp); return NULL; }
+    h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wp);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart <= 0 || (unsigned long long)fsz.QuadPart > (unsigned long long)SIZE_MAX) {
+        CloseHandle(h);
+        return NULL;
+    }
+    hm = CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!hm) { CloseHandle(h); return NULL; }
+    view = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
+    /* The mapped view stays valid after both handles are closed. */
+    CloseHandle(hm);
+    CloseHandle(h);
+    if (!view) return NULL;
+    *size_out = (size_t)fsz.QuadPart;
+    return view;
+#else
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    void *view;
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return NULL; }
+    view = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (view == MAP_FAILED) return NULL;
+    *size_out = (size_t)st.st_size;
+    return view;
+#endif
+}
+
 static int face_load_file_uncached(const char *path, yamd_face **out, yamd_face_status *status) {
     FILE *f;
     unsigned char *buf = NULL;
     long size;
-    size_t got;
+    size_t got, msize = 0, dir_off = 0;
     int rc;
+    void *mview;
 
     if (out) *out = NULL;
     if (!path || !out) return -1;
+
+    mview = face_map_file(path, &msize);
+    if (mview) {
+        const unsigned char *mv = (const unsigned char *)mview;
+        if (msize >= 12 && face_tag(mv, 0) == FACE_TAG('t', 't', 'c', 'f')) {
+            uint32_t base = 0;
+            if (face_u32(mv, msize, 12, &base) == 0 && (size_t)base <= msize - 12)
+                dir_off = (size_t)base;
+            else
+                dir_off = SIZE_MAX;  /* invalid TTC header: fail validation */
+        }
+        return face_load_view(mv, msize, dir_off, 1, out, status);
+    }
+
     f = yamd_path_fopen(path, "rb");
     if (!f) {
         if (status) *status = YAMD_FACE_TOO_SHORT;
@@ -1029,6 +1207,7 @@ static int face_load_file_uncached(const char *path, yamd_face **out, yamd_face_
     rc = yamd_face_load_memory(buf, got, out, status);
     free(buf);
     return rc;
+
 }
 
 
