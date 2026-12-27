@@ -4,6 +4,7 @@
 
 #include <math.h>
 
+#include "core/cmd.h"
 #include "core/edit_rules.h"
 #include "core/md.h"
 #include "service/file.h"
@@ -3701,6 +3702,51 @@ static void case_i18n_ui_and_errors(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-I18N-003: every command that appears in a menu has a Chinese label
+ * (export-format proper names such as HTML/PDF keep their own spelling), the
+ * menu-bar titles and every hand-written menu row (spelling "Learn word")
+ * are translated too. Guards against adding a command row without a zh-CN
+ * entry: the sorted table would silently fall back to English. */
+static void case_i18n_menu_labels(void) {
+    static const struct {
+        const char *src;
+        const char *zh;
+    } k_menu_rows[] = {
+        { "File", "文件" }, { "Edit", "编辑" }, { "View", "视图" },
+        { "Format", "格式" }, { "Export", "导出" }, { "Help", "帮助" },
+        { "Revert to saved", "恢复到已保存版本" },
+        { "Paste as plain text", "粘贴为纯文本" },
+        { "Copy Markdown source", "复制 Markdown 源码" },
+        { "Copy as HTML code", "复制为 HTML 代码" },
+        { "Copy without theme styles", "复制时不带主题样式" },
+        { "Copy plain text only", "仅复制纯文本" },
+        { "Fullscreen", "全屏" },
+        { "Always on top", "窗口置顶" },
+        { "Document remote images", "本文档远程图片" },
+        { "Auto indent code", "代码自动缩进" },
+        { "Learn word", "学习单词" }
+    };
+    size_t i;
+    int menu_cmds = 0;
+
+    yamd_i18n_init();
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    for (i = 0; i < sizeof k_menu_rows / sizeof k_menu_rows[0]; i++)
+        YAMD_CHECK_STR(yamd_i18n_tr(k_menu_rows[i].src), k_menu_rows[i].zh);
+    for (i = 0; i < yamd_cmd_table_count; i++) {
+        const yamd_cmd_entry *e = &yamd_cmd_table[i];
+        const char *tr;
+        if (!(e->place & YAMD_CMD_IN_MENU)) continue;
+        if (yamd_cmd_export_format(e->id) >= 0) continue;
+        tr = yamd_i18n_tr(e->label);
+        YAMD_CHECK(tr != e->label && strcmp(tr, e->label) != 0);
+        menu_cmds++;
+    }
+    YAMD_CHECK(menu_cmds > 0);
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    YAMD_CHECK_STR(yamd_i18n_tr("Fullscreen"), "Fullscreen");
+}
+
 /* View > Dark mode switches the CUI chrome theme (menus, tabs, sidebar, dialogs,
  * status bar background tokens) together with the canvas, and back again. */
 static void case_dark_chrome_sync(void) {
@@ -3887,6 +3933,8 @@ static const yamd_test_case k_cases[] = {
       case_i18n_language_packs },
     { "TC-I18N-002", "i18n 覆盖 CUI 内建文案与服务错误：文件选择器按钮/占位符/列标题随语言切换、切换即时生效、服务层 err 按当前语言格式化且 cancelled 哨兵保持英文", 3,
       case_i18n_ui_and_errors },
+    { "TC-I18N-003", "菜单项中文翻译完整：全部菜单命令标签、菜单栏标题与右键菜单“学习单词”均有中文译文，导出格式专名保持原样", 3,
+      case_i18n_menu_labels },
     { "TC-CMD-003", "自定义快捷键：keybindings.jsonc 与偏好 Shortcuts 页改绑、旧键失效、Save 持久化并立即生效、Close/Esc 丢弃、清除绑定、坏文件回退默认", 4,
       case_keymap_rebind_ui },
     { "TC-CMD-004", "快捷键冲突检测：重复组合报告冲突并在偏好页标出、解析忽略非法项、保存回读与特殊字符转义", 4,
