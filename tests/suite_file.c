@@ -5480,6 +5480,13 @@ static cui_rect outline_fold_rect(yamd_ui *ui, int index) {
     return cui_get_rect(ctx, cui_make_id(ctx, key));
 }
 
+static cui_rect outline_guide_rect(yamd_ui *ui, int item_index, int slot_index) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    char key[64];
+    snprintf(key, sizeof key, "outline-guide-%d-%d", item_index, slot_index);
+    return cui_get_rect(ctx, cui_make_id(ctx, key));
+}
+
 /* Drags an outline row onto another: press on the centre of `from_label`, move
  * to the upper quarter of `to_label` (drop before) or lower quarter (drop
  * after), release. Frames run between each step like a real pointer. */
@@ -5518,7 +5525,7 @@ static void outline_drag_row(yamd_app *app, yamd_ui *ui, const char *from_label,
  * another places it after that section; readonly documents refuse the move. */
 static void case_outline_collapse_flat_drag(void) {
     /* FR-FILE-023 */
-    char dir[512], a[700], b[700], c[700], d[700], e[700];
+    char dir[512], a[700], b[700], c[700], d[700], e[700], f[700];
     const char *orig = "# Alpha\n\nalpha body line\n\n## Beta\n\nbeta body line\n\n"
                        "### Gamma\n\ngamma body line\n\n## Delta\n\ndelta body line\n\n"
                        "# Omega\n\nomega body line\n";
@@ -5543,6 +5550,8 @@ static void case_outline_collapse_flat_drag(void) {
     file_write_text(d, "# One\n\nbody\n\n## Two\n\ntwo body\n\n### Three\n\nthree\n\n"
                       "## Four\n\nfour\n");
     file_write_text(e, orig_q);
+    snprintf(f, sizeof f, "%s/f.md", dir);
+    file_write_text(f, "# Root\n\n### Jump\n\n#### Deep\n\n## Sibling\n");
 
     yamd_app_init(&app);
     app.settings_path[0] = '\0';
@@ -5559,6 +5568,25 @@ static void case_outline_collapse_flat_drag(void) {
     file_settle(&app, ui);
     YAMD_CHECK_INT(app.shell.outline_count, 5);
     YAMD_CHECK_INT(app.shell.outline_visible, 5);
+    {
+        /* Parent headings own a disclosure icon button; leaf headings do not.
+         * Vertical guide lines sit under the ancestor chevron centres and join
+         * continuously between adjacent visible rows. */
+        cui_rect fa = outline_fold_rect(ui, 0);
+        cui_rect fb = outline_fold_rect(ui, 1);
+        cui_rect leaf_fold = outline_fold_rect(ui, 3); /* Delta is a leaf */
+        cui_rect gb1 = outline_guide_rect(ui, 1, 0);
+        cui_rect gg0 = outline_guide_rect(ui, 2, 0);
+        cui_rect gg1 = outline_guide_rect(ui, 2, 1);
+        YAMD_CHECK(fa.w > 0.0f && fa.h > 0.0f && fb.w > 0.0f);
+        YAMD_CHECK(leaf_fold.w == 0.0f);
+        YAMD_CHECK(gb1.w > 0.0f && gb1.w <= 1.5f && gb1.h > 0.0f);
+        YAMD_CHECK_NEAR(gb1.x + gb1.w * 0.5, fa.x + fa.w * 0.5, 1.0);
+        YAMD_CHECK_NEAR(gg0.x + gg0.w * 0.5, gb1.x + gb1.w * 0.5, 1.0);
+        YAMD_CHECK_NEAR(gg1.x + gg1.w * 0.5, fb.x + fb.w * 0.5, 1.0);
+        YAMD_CHECK_NEAR(gg0.y, gb1.y + gb1.h, 1.0);
+        YAMD_CHECK(gg0.x < outline_fold_rect(ui, 1).x); /* guide left of child chevron */
+    }
 
     /* Fold Beta (index 1): Gamma hides, the cache still holds 5 headings. */
     r = outline_fold_rect(ui, 1);
@@ -5601,7 +5629,9 @@ static void case_outline_collapse_flat_drag(void) {
         cui_rect rb = sidebar_nav_rect(ui, "Beta##o1");
         cui_rect rg = sidebar_nav_rect(ui, "Gamma##o2");
         YAMD_CHECK(rb.w > 0.0f && rg.w > 0.0f);
+        cui_rect ra = sidebar_nav_rect(ui, "Alpha##o0");
         YAMD_CHECK(fabs(rg.x - rb.x) < 0.5f);
+        YAMD_CHECK(fabs(rb.x - ra.x) < 0.5f); /* no indent/guide columns in Flat */
     }
     r = sidebar_check_rect(ui, "Flat");
     file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -5720,6 +5750,41 @@ static void case_outline_collapse_flat_drag(void) {
     file_frame(&app, ui);
     file_settle(&app, ui);
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), orig_q);
+
+    /* Skipped heading levels (H1 -> H3 -> H4 -> H2): indentation follows tree
+     * depth, sibling levels share guide lines, and folding the H3 hides only
+     * its own subtree without disturbing the following H2. */
+    YAMD_CHECK_INT(yamd_app_open(&app, f), 1);
+    file_frame(&app, ui);
+    file_settle(&app, ui);
+    YAMD_CHECK_INT(app.shell.outline_count, 4);
+    {
+        cui_rect f_root = outline_fold_rect(ui, 0);
+        cui_rect f_jump = outline_fold_rect(ui, 1);
+        cui_rect jg0 = outline_guide_rect(ui, 1, 0);
+        cui_rect dg1 = outline_guide_rect(ui, 2, 1);
+        cui_rect sg0 = outline_guide_rect(ui, 3, 0);
+        YAMD_CHECK(f_root.w > 0.0f && f_jump.w > 0.0f);
+        YAMD_CHECK_NEAR(jg0.x + jg0.w * 0.5, f_root.x + f_root.w * 0.5, 1.0);
+        YAMD_CHECK_NEAR(dg1.x + dg1.w * 0.5, f_jump.x + f_jump.w * 0.5, 1.0);
+        YAMD_CHECK_NEAR(sg0.x + sg0.w * 0.5, f_root.x + f_root.w * 0.5, 1.0);
+        YAMD_CHECK(sidebar_nav_rect(ui, "Deep##o2").x > sidebar_nav_rect(ui, "Jump##o1").x + 5.0f);
+        YAMD_CHECK_NEAR(sidebar_nav_rect(ui, "Sibling##o3").x,
+                        sidebar_nav_rect(ui, "Jump##o1").x, 0.5);
+        r = outline_fold_rect(ui, 1);
+        file_click_at(&app, ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        file_frame_n(&app, ui, 2);
+        YAMD_CHECK_INT(app.shell.outline_visible, 3); /* Root, Jump, Sibling */
+        {
+            cui_rect j_row = sidebar_nav_rect(ui, "Jump##o1");
+            cui_rect s_row = sidebar_nav_rect(ui, "Sibling##o3");
+            cui_rect jg_after = outline_guide_rect(ui, 1, 0);
+            cui_rect sg_after = outline_guide_rect(ui, 3, 0);
+            YAMD_CHECK(s_row.w > 0.0f && s_row.y > j_row.y);
+            YAMD_CHECK_NEAR(s_row.y - j_row.y, 32.0, 1.0); /* Deep skipped between them */
+            YAMD_CHECK_NEAR(sg_after.y, jg_after.y + jg_after.h, 1.0); /* guides still continuous */
+        }
+    }
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);

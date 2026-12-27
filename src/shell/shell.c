@@ -1475,12 +1475,43 @@ static void outline_handle_drag(yamd_shell *shell, cui_ctx *ctx,
     }
 }
 
+/* Each outline tree depth owns one 22pt column: ancestor columns draw a 1pt
+ * vertical guide line down the centre (aligned with the parent chevron above),
+ * and the row's own last column holds its disclosure chevron or a same-width
+ * spacer so sibling labels line up. */
+#define OUTLINE_INDENT_STEP 22.0f
+#define OUTLINE_ROW_HEIGHT 32.0f
+
+static void outline_add_guide_line(cui_ctx *ctx, int item_index, int slot_index) {
+    char slot_id[64], line_id[64];
+    cui_box slot, line;
+    snprintf(slot_id, sizeof slot_id, "outline-guide-slot-%d-%d", item_index, slot_index);
+    snprintf(line_id, sizeof line_id, "outline-guide-%d-%d", item_index, slot_index);
+    memset(&slot, 0, sizeof slot);
+    slot.id = slot_id;
+    slot.width = CUI_PX(OUTLINE_INDENT_STEP);
+    slot.height = CUI_PX(OUTLINE_ROW_HEIGHT);
+    slot.dir = CUI_COLUMN;
+    slot.align = CUI_ALIGN_CENTER;
+    cui_box_begin(ctx, &slot);
+    memset(&line, 0, sizeof line);
+    line.id = line_id;
+    line.width = CUI_PX(1.0f);
+    line.height = CUI_PX(OUTLINE_ROW_HEIGHT);
+    line.bg = cui_mix(cui_color_of(ctx, CUI_COLOR_BORDER),
+                      cui_color_of(ctx, CUI_COLOR_BORDER_STRONG), 0.25f);
+    cui_box_begin(ctx, &line);
+    cui_box_end(ctx);
+    cui_box_end(ctx);
+}
+
 static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_outline_cache *c;
     cui_box body;
     cui_vec2 mp = cui_mouse_pos(ctx);
     int active = -1, i, hide_level = 0, visible = 0;
+    int level_stack[16], stack_top = 0;
     int hover_item = -1, hover_after = 0;
     int show_flat = shell->outline_flat != 0;
     int readonly = yamd_doc_readonly(frame->doc) ? 1 : 0;
@@ -1513,14 +1544,21 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
     cui_box_begin(ctx, &body);
     for (i = 0; i < c->count; i++) {
         yamd_outline_item *item = &c->items[i];
-        char shown[260], label[320], flabel[48];
+        char shown[260], label[320], fold_id[40];
         cui_box rowbox;
         cui_nav_opts opts;
         const char *title = item->title ? item->title : "";
         int has_children = i + 1 < c->count && c->items[i + 1].level > item->level;
-        int collapsed = 0;
+        int collapsed = 0, depth = 0, k;
         cui_id nav_id;
         cui_rect nr;
+
+        /* Tree depth counts ancestor headings with a shallower level, so an
+         * H1 -> H3 jump indents one tree level rather than leaving a gap. */
+        while (stack_top > 0 && item->level <= level_stack[stack_top - 1]) stack_top--;
+        depth = stack_top;
+        if (stack_top < (int)(sizeof level_stack / sizeof level_stack[0]))
+            level_stack[stack_top++] = item->level;
 
         if (!show_flat && hide_level > 0 && item->level > hide_level) continue;
         if (!show_flat && hide_level > 0 && item->level <= hide_level) hide_level = 0;
@@ -1533,26 +1571,30 @@ static void build_outline_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell
         rowbox.width = CUI_FILL;
         rowbox.align = CUI_ALIGN_CENTER;
         rowbox.gap = 0;
-        rowbox.pad_left = show_flat ? 0.0f : (float)(item->level > 1 ? (item->level - 1) * 12 : 0);
+        rowbox.pad_left = 0.0f;
         cui_box_begin(ctx, &rowbox);
         if (!show_flat) {
+            for (k = 0; k < depth; k++) outline_add_guide_line(ctx, i, k);
             if (has_children) {
                 cui_button_opts bo;
                 memset(&bo, 0, sizeof bo);
                 bo.variant = CUI_BUTTON_GHOST;
                 bo.size = CUI_SIZE_SM;
-                bo.width = CUI_PX(22);
+                bo.width = CUI_PX(OUTLINE_INDENT_STEP);
+                bo.height = CUI_PX(22);
                 bo.tooltip = collapsed ? YAMD_T("Expand") : YAMD_T("Collapse");
-                snprintf(flabel, sizeof flabel, "%s###fold%d", collapsed ? "▸" : "▾", i);
-                if (cui_button_ex(ctx, flabel, &bo)) {
+                snprintf(fold_id, sizeof fold_id, "###fold%d", i);
+                if (cui_icon_button_id_ex(ctx, fold_id,
+                                          collapsed ? CUI_ICON_CHEVRON_RIGHT : CUI_ICON_CHEVRON_DOWN,
+                                          &bo)) {
                     outline_set_collapsed(shell, c, i, !collapsed);
                     collapsed = outline_is_collapsed(shell, c, i);
                 }
             } else {
                 cui_box spacer;
                 memset(&spacer, 0, sizeof spacer);
-                spacer.width = CUI_PX(22);
-                spacer.height = CUI_PX(1);
+                spacer.width = CUI_PX(OUTLINE_INDENT_STEP);
+                spacer.height = CUI_PX(OUTLINE_ROW_HEIGHT);
                 cui_box_begin(ctx, &spacer);
                 cui_box_end(ctx);
             }
