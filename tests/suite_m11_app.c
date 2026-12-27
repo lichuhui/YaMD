@@ -321,7 +321,7 @@ static void case_recent_files_integration(void) {
     YAMD_CHECK_INT(write_disk_text(fb, "beta file\n"), 1);
 
     yamd_app_init(&app);
-    snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg);
+    snprintf(app.settings_path, sizeof app.settings_path, "%.1000s", cfg);
     app.settings.recent_save_history = 1;
     yamd_recent_files_set_save_history(&app.recent, 1);
 
@@ -684,6 +684,12 @@ static void case_version_history_local(void) {
         char *b0 = read_small_file(paths[0]);
         char *b1 = read_small_file(paths[1]);
         char *b2 = read_small_file(paths[2]);
+        if (!b0 || !b1 || !b2 || strcmp(b0, "v5\n") != 0 || strcmp(b1, "v4\n") != 0 || strcmp(b2, "v3\n") != 0) {
+            fprintf(stderr, "VH-DIAG p0=%s b0=[%s] | p1=%s b1=[%s] | p2=%s b2=[%s]\n",
+                    paths[0], b0 ? b0 : "<null>", paths[1], b1 ? b1 : "<null>",
+                    paths[2], b2 ? b2 : "<null>");
+            fflush(stderr);
+        }
         YAMD_CHECK(b0 && strcmp(b0, "v5\n") == 0);
         YAMD_CHECK(b1 && strcmp(b1, "v4\n") == 0);
         YAMD_CHECK(b2 && strcmp(b2, "v3\n") == 0);
@@ -700,7 +706,7 @@ static void case_version_history_local(void) {
         snprintf(docp, sizeof docp, "%s/doc.md", dir);
         YAMD_CHECK(ui != NULL);
         yamd_app_init(&app);
-        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfgp);
+        snprintf(app.settings_path, sizeof app.settings_path, "%.1000s", cfgp);
         YAMD_CHECK(write_disk_text(docp, "base\n"));
         YAMD_CHECK_INT(yamd_app_open(&app, docp), 1);
 
