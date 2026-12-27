@@ -4027,3 +4027,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 版本 `0.3.12` → `0.3.13` 同步（version.h/CMake/CI NSIS/两份 nsi/10 个 README）；提交 `8a03316` + `19bfcec` 推送 `main`；GitHub Actions [run 52113190341](https://github.com/lichuhui/YaMD/actions/runs/52113190341) **7/7 全绿**（`macos-clang` 首轮队列超时取消，仅重跑该失败 job 后通过）。
 - [x] 打带注释 tag `v0.3.13`（对象 `809de085…` → `19bfcec`）并发布正式 GitHub Release [v0.3.13](https://github.com/lichuhui/YaMD/releases/tag/v0.3.13)（ID `499582606`，非草稿非预发布，`/releases/latest`）：安装包 1,887,229 B（SHA256 `5d82d5b8…`）、便携包 2,292,706 B（SHA256 `8a7d1025…`）远端 digest 与本地一致，公网免认证下载便携包 SHA256 匹配且实跑 `--version` = `YaMD 0.3.13 (CUI 1.6.0)`。
 
+## 第一百九十轮：补全菜单项 i18n 并发布 v0.3.14
+
+- [x] 定位缺失菜单译文 11 项：`Revert to saved`、`Paste as plain text`、`Copy Markdown source`、`Copy as HTML code`、`Copy without theme styles`、`Copy plain text only`、`Fullscreen`、`Always on top`、`Document remote images`、`Auto indent code`、右键菜单 `Learn word`。
+- [x] 按排序向 `src/service/i18n_zh.inc` 补齐 11 条 zh-CN 译文（748→759，无重复/乱序）；新增 `TC-I18N-003` 回归测试，自动遍历命令表断言所有菜单命令均有中文译文，并校验菜单栏标题/手写菜单行精确译文与 en 回退。
+- [x] 全量测试 **499 例 / 42,472 检查 / 0 失败**；Release 重建 `build-release/bin/yamd.exe` 4,480,512 B，`--version` = `YaMD 0.3.14 (CUI 1.6.0)`。
+- [x] 版本 `0.3.13` → `0.3.14` 同步并提交 `8849d5c` 推送 `main`；GitHub Actions [run 52117903627](https://github.com/lichuhui/YaMD/actions/runs/52117903627) **7/7 全绿**。
+- [x] 打带注释 tag `v0.3.14`（对象 `797305fb…` → `8849d5c`）并发布正式 Release [v0.3.14](https://github.com/lichuhui/YaMD/releases/tag/v0.3.14)（ID `499611548`）：安装包 1,887,100 B（SHA256 `1897fcb7…`）、便携包 2,292,725 B（SHA256 `1dd41b58…`），远端 digest 与公网下载复验一致，实跑 `--version` = `YaMD 0.3.14 (CUI 1.6.0)`。
+

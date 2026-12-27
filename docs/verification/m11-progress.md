@@ -581,3 +581,15 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - `YaMD-0.3.13-win64-portable.zip`：2,292,706 B，SHA256 `8a7d1025d4af19f637d0a68ddb813c99cf59d43e29725c7c7107beb64a09e18a`。
   - 公网免认证下载便携包 SHA256 匹配，解压实跑 `yamd.exe --version` 输出 `YaMD 0.3.13 (CUI 1.6.0)`。
 
+---
+
+## 20. 第 190 轮：补全菜单项 i18n、新增回归测试并发布 v0.3.14（2026-12-27）
+
+- **问题定位**：用脚本比对 `src/core/cmd.c` 命令表标签、菜单栏标题与手写菜单行对 `src/service/i18n_zh.inc` 的覆盖，发现 11 个菜单项没有中文译文（缺失时回退英文）：`Revert to saved`、`Paste as plain text`、`Copy Markdown source`、`Copy as HTML code`、`Copy without theme styles`、`Copy plain text only`、`Fullscreen`、`Always on top`、`Document remote images`、`Auto indent code`，以及右键菜单手写行 `Learn word`。导出格式专名（HTML/PDF/Word (DOCX)/ODF/RTF/ePub/LaTeX/MediaWiki）按原样保留。
+- **修复**：按 `strcmp` 字节序向 `src/service/i18n_zh.inc` 插入 11 条 zh-CN 译文（表项 748 → 759，校验无重复、无乱序）：`恢复到已保存版本`、`粘贴为纯文本`、`复制 Markdown 源码`、`复制为 HTML 代码`、`复制时不带主题样式`、`仅复制纯文本`、`全屏`、`窗口置顶`、`本文档远程图片`、`代码自动缩进`、`学习单词`。
+- **回归测试**：`tests/suite_settings.c` 新增 `TC-I18N-003`：在 zh-CN 下逐条校验菜单栏标题与 11 个菜单行的精确译文；遍历 `yamd_cmd_table` 中所有 `YAMD_CMD_IN_MENU` 命令（跳过导出格式专名），断言 `yamd_i18n_tr(label)` 与英文标签不同，覆盖率为全部菜单命令；切回 en 后断言回退英文。全量 **499 例 / 42,472 检查 / 0 失败**（新增 1 例 / 84 检查，原 498 例 / 42,388 检查）。
+- **版本与发布**：`0.3.13` → `0.3.14`（version.h/CMake/CI NSIS/两份 nsi/10 个 README）；Release 构建 `build-release/bin/yamd.exe` 4,480,512 B，`--version` = `YaMD 0.3.14 (CUI 1.6.0)`。提交 `8849d5cb48766fba3649f6710cc0aa1f094ad6c4` 推送 `main`，GitHub Actions [run 52117903627](https://github.com/lichuhui/YaMD/actions/runs/52117903627) **7/7 全绿**（`windows-msvc`、`linux-gcc`、`linux-clang`、`macos-clang`、`sanitizer`、`performance gate (linux)`、`performance gate (windows)`）。
+- **v0.3.14 Release**：带注释 tag `v0.3.14`（对象 `797305fb6e785583bb682c61342a664e98d014f4` → `8849d5c`）已推送；正式 Release [v0.3.14](https://github.com/lichuhui/YaMD/releases/tag/v0.3.14)（ID `499611548`，非 draft/非 prerelease，`/releases/latest` 返回 `v0.3.14`）：
+  - `YaMD-0.3.14-win64-setup.exe`：1,887,100 B，SHA256 `1897fcb7b1d8956152ac564afd27cac87f25d9bc5c51e22b815edc2877fd4513`（远端 digest 一致）。
+  - `YaMD-0.3.14-win64-portable.zip`：2,292,725 B，SHA256 `1dd41b58abfaf816e6113b36bfca2fbd28f4b13d76836b13f45fca9902d8d7d6`（远端 digest 一致；公网免认证下载 SHA256 匹配、解压实跑 `--version` = `YaMD 0.3.14 (CUI 1.6.0)`）。
+
