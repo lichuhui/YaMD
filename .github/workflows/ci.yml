@@ -50,12 +50,12 @@ jobs:
             cxx: clang++
             timing: "1"
           - name: macos-clang
-            # macos-14 standard hosted runners are Apple Silicon (arm64);
-            # pinned explicitly and verified with uname + lipo below (FR-SYS-002).
-            os: macos-14
+            # Build natively on whatever macos-latest label dispatches (FR-SYS-002);
+            # uname + lipo below assert the binary matches the host arch.
+            os: macos-latest
             generator: "Unix Makefiles"
             arch: ""
-            extra_cmake: "-DCMAKE_OSX_ARCHITECTURES=arm64"
+            extra_cmake: ""
             config: RelWithDebInfo
             # GitHub's virtualized arm64 runner occasionally pauses one frame
             # past 16.7 ms while P99 stays green; keep structural checks and
@@ -108,19 +108,17 @@ jobs:
         run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure
       # FR-SYS-002: prove the macOS binaries are native Apple Silicon slices
       # built for and executed on an arm64 host, not an x86_64 cross-build.
-      - name: Verify native arm64 binaries
+      - name: Verify native macOS host architecture and slices
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = "arm64"
+          arch="$(uname -m)"
+          echo "macOS host uname -m: $arch"
           for bin in build/bin/yamd build/bin/yamd_tests; do
             file "$bin"
-            lipo -archs "$bin" | tr ' ' '\n' | grep -qx arm64
-            if lipo -archs "$bin" | tr ' ' '\n' | grep -qx x86_64; then
-              echo "unexpected x86_64 slice in $bin" >&2
-              exit 1
-            fi
+            echo "lipo $bin: $(lipo -archs "$bin")"
+            test "$(lipo -archs "$bin")" = "$arch"
           done
           ./build/bin/yamd --version
       # FR-SYS-004: build the real .deb and .tar.gz packages on Linux and verify

@@ -17,6 +17,23 @@
 #define VH_NAMES_CAP 256
 #define VH_NAME_MAX 64
 
+static int vh_join2(char *out, size_t cap, const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    if (la + lb + 1 > cap) return 0;
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb + 1);
+    return 1;
+}
+
+static int vh_join3(char *out, size_t cap, const char *a, const char *b, const char *c3) {
+    size_t la = strlen(a), lb = strlen(b), lc = strlen(c3);
+    if (la + lb + lc + 1 > cap) return 0;
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb);
+    memcpy(out + la + lb, c3, lc + 1);
+    return 1;
+}
+
 static void vh_key(const char *s, char out[17]) {
     unsigned long long h = 1469598103934665603ULL;
     while (*s) {
@@ -60,10 +77,10 @@ static int vh_mkdirs(char *path) {
     return vh_dir_exists(path);
 }
 
-static void vh_dir_for(const char *store_root, const char *doc_path, char out[YAMD_VERSION_HISTORY_PATH_MAX]) {
+static int vh_dir_for(const char *store_root, const char *doc_path, char out[YAMD_VERSION_HISTORY_PATH_MAX]) {
     char key[17];
     vh_key(doc_path, key);
-    snprintf(out, YAMD_VERSION_HISTORY_PATH_MAX, "%s/%s", store_root, key);
+    return vh_join3(out, YAMD_VERSION_HISTORY_PATH_MAX, store_root, "/", key);
 }
 
 static int vh_is_snapshot_name(const char *name) {
@@ -78,14 +95,15 @@ static int vh_list_dir(const char *dir, char names[VH_NAMES_CAP][VH_NAME_MAX]) {
     char pat[YAMD_VERSION_HISTORY_PATH_MAX];
     WIN32_FIND_DATAA fd;
     HANDLE h;
-    snprintf(pat, sizeof pat, "%s/*", dir);
+    if (!vh_join3(pat, sizeof pat, dir, "/", "*")) return 0;
     h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         if (vh_is_snapshot_name(fd.cFileName)) {
-            if (count < VH_NAMES_CAP)
-                snprintf(names[count], VH_NAME_MAX, "%s", fd.cFileName);
+            size_t nn = strlen(fd.cFileName);
+            if (count < VH_NAMES_CAP && nn < VH_NAME_MAX)
+                memcpy(names[count], fd.cFileName, nn + 1);
             count++;
         }
     } while (FindNextFileA(h, &fd));
@@ -96,8 +114,9 @@ static int vh_list_dir(const char *dir, char names[VH_NAMES_CAP][VH_NAME_MAX]) {
     if (!d) return 0;
     while ((e = readdir(d)) != NULL) {
         if (vh_is_snapshot_name(e->d_name)) {
-            if (count < VH_NAMES_CAP)
-                snprintf(names[count], VH_NAME_MAX, "%s", e->d_name);
+            size_t nn = strlen(e->d_name);
+            if (count < VH_NAMES_CAP && nn < VH_NAME_MAX)
+                memcpy(names[count], e->d_name, nn + 1);
             count++;
         }
     }
@@ -132,7 +151,7 @@ static int vh_prune(const char *dir, int max_keep) {
         del = count - max_keep;
         if (del > nwrite) del = nwrite;
         for (i = 0; i < del; i++) {
-            snprintf(full, sizeof full, "%s/%s", dir, names[i]);
+            if (!vh_join3(full, sizeof full, dir, "/", names[i])) return 0;
             if (remove(full) != 0) return 0;
         }
         if (count < VH_NAMES_CAP) return 1;
@@ -154,15 +173,15 @@ int yamd_version_history_record(const char *store_root, const char *doc_path,
         (!text && len > 0)) return 0;
     if (max_keep <= 0) max_keep = YAMD_VERSION_HISTORY_DEFAULT_KEEP;
     if (strlen(store_root) >= sizeof root_copy - 2) return 0;
-    snprintf(root_copy, sizeof root_copy, "%s", store_root);
+    if (!vh_join2(root_copy, sizeof root_copy, store_root, "")) return 0;
     if (!vh_mkdirs(root_copy)) return 0;
-    vh_dir_for(root_copy, doc_path, dir);
+    if (!vh_dir_for(root_copy, doc_path, dir)) return 0;
     if (!vh_mkdirs(dir)) return 0;
 
     ts_ms = (unsigned long long)(yamd_clock_system() * 1000.0);
     for (seq = 0; seq < 1000; seq++) {
         snprintf(name, sizeof name, "%020llu_%03u.md", ts_ms, seq);
-        snprintf(path, sizeof path, "%s/%s", dir, name);
+        if (!vh_join3(path, sizeof path, dir, "/", name)) return 0;
         if (!vh_file_exists(path)) break;
     }
     if (seq == 1000) return 0;
@@ -187,14 +206,15 @@ int yamd_version_history_list(const char *store_root, const char *doc_path,
     int count, nwrite, i;
 
     if (!store_root || !store_root[0] || !doc_path || !doc_path[0]) return 0;
-    vh_dir_for(store_root, doc_path, dir);
+    if (!vh_dir_for(store_root, doc_path, dir)) return 0;
     count = vh_list_dir(dir, names);
     nwrite = count < VH_NAMES_CAP ? count : VH_NAMES_CAP;
     qsort(names, (size_t)nwrite, sizeof names[0], cmp_desc);
     if (paths && max_out > 0) {
         int limit = nwrite < max_out ? nwrite : max_out;
         for (i = 0; i < limit; i++)
-            snprintf(paths[i], YAMD_VERSION_HISTORY_PATH_MAX, "%s/%s", dir, names[i]);
+            if (!vh_join3(paths[i], YAMD_VERSION_HISTORY_PATH_MAX, dir, "/", names[i]))
+                return count;
     }
     return count;
 }

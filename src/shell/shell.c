@@ -4312,11 +4312,11 @@ static void build_selection_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_d
     }
     memset(&oo, 0, sizeof oo);
     cui_overlay_begin(ctx, "selection-toolbar", x, y, 120.0f, 172.0f, &oo);
-    if (cui_button(ctx, "Bold")) shell->toolbar_cmd = YAMD_CMD_BOLD;
-    if (cui_button(ctx, "Italic")) shell->toolbar_cmd = YAMD_CMD_ITALIC;
-    if (cui_button(ctx, "Strike")) shell->toolbar_cmd = YAMD_CMD_STRIKE;
-    if (cui_button(ctx, "Code")) shell->toolbar_cmd = YAMD_CMD_CODE;
-    if (cui_button(ctx, "Link")) shell->toolbar_cmd = YAMD_CMD_LINK;
+    if (cui_button(ctx, "Bold", .full_width = true)) shell->toolbar_cmd = YAMD_CMD_BOLD;
+    if (cui_button(ctx, "Italic", .full_width = true)) shell->toolbar_cmd = YAMD_CMD_ITALIC;
+    if (cui_button(ctx, "Strike", .full_width = true)) shell->toolbar_cmd = YAMD_CMD_STRIKE;
+    if (cui_button(ctx, "Code", .full_width = true)) shell->toolbar_cmd = YAMD_CMD_CODE;
+    if (cui_button(ctx, "Link", .full_width = true)) shell->toolbar_cmd = YAMD_CMD_LINK;
     cui_overlay_end(ctx);
     shell->toolbar_visible = 1;
 }

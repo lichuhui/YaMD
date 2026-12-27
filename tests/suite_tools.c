@@ -28,7 +28,7 @@ static void case_ci_config(void) {
      * (§6.7 asks for MSVC and MinGW on Windows, GCC and Clang on Linux), plus
      * the sanitizer job and the performance comparison. */
     static const char *const k_required[] = {
-        "windows-2022", "ubuntu-22.04", "macos-14",
+        "windows-2022", "ubuntu-22.04", "macos-latest",
         "clang", "sanitizer", "bench",
         "YAMD_SANITIZE=ON", "YAMD_SANITIZE=ON",
         "max-regression", "bench-baseline-windows"

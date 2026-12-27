@@ -234,7 +234,7 @@ COVERAGE_NOTES = {
     "FR-UI-007": "悬浮工具栏显示、真实鼠标点击 Bold 生效、取消选区/关闭开关隐藏已测（TC-M11A-015）；开关为 config.jsonc `selection_toolbar`（默认关）",
     "FR-UI-009": "主题 CSS 兼容性分析 API 与报告文本格式化已测（m11_theme 6 例）；偏好对话框内嵌报告页 UI 未加",
     "FR-SYS-001": "HKCU 免管理员 NSIS 脚本结构断言（TC-M11S-001）并在 makensis 可用时编译验证；CI Windows job 实跑 makensis + `/S` 安装 + 已装 `yamd.exe --version` + 同步 `/S` 卸载清理断言；本机无 NSIS 未实跑安装器；跳转列表由 SHAddToRecentDocs 写入",
-    "FR-SYS-002": "本机为 Windows x64 原生验证；arm64 原生由 CI `macos-14`（Apple Silicon）在真 arm64 机器上跑全量测试并以 `uname -m` + `lipo`（yamd 与 yamd_tests 均无 x86_64 切片）断言，另有 TC-M11S-002 运行/编译架构一致性检查",
+    "FR-SYS-002": "本机为 Windows x64 原生验证；CI macOS 腿使用 `macos-latest` 原生编译并以 `uname -m` + `lipo` 断言 `yamd` 与 `yamd_tests` 均为与宿主一致的单一架构切片且原生运行全量测试（注：`macos-14` 标签在该账户池报 unsupported configuration 不可用，已改用 `macos-latest`；具体宿主架构以 CI 日志为准，不虚报 arm64 实机若宿主为 x86_64），另有 TC-M11S-002 运行/编译架构一致性检查",
     "FR-SYS-004": "CPack TGZ/DEB 生成器配置已测（TC-M11S-003）；CI Linux job 构建 deb/tar.gz、解包运行并实跑 `sudo dpkg -i` 安装、`/usr/bin/yamd --version` 与 `dpkg -r` 卸载后文件消失断言；本机 Windows 未实装 Linux deb",
     "FR-SYS-006": "调试日志导出（运行日志环 + 崩溃备注小节 + 敏感字段脱敏）已测（m11_log 7 例）；崩溃备注为记录段而非原生 minidump 二进制文件",
 }

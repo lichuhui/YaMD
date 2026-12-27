@@ -13,8 +13,8 @@
 
 | 验收标准 | 本轮结论 | 核心依据 |
 |---|---|---|
-| **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 仍存在实测红项与未做满长时项：`NFR-MEM-001..004` 内存超预算（工作集 163.75–303.33MB、私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` 重链 Release `yamd.exe` **5,310,976 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`；`NFR-MAINT-001` 核心覆盖率第 186 轮同口径重测为 **88.50% 行 / 67.64% 分支**（40,645/45,929 与 26,593/39,318，门槛 ≥90% / ≥80%，`out/m11/coverage-r186/summary.json`），仍未达标；72h/24h 浸泡、K2S 外部设备、外部读取器模糊、非 REF-A 基准机等边界不变。子项进展：`NFR-MAINT-004`（“单元测试与规范测试”即 L1+L2，`--max-level 2`）第 186 轮实测 **201 例 / 16,335 断言 / 0 失败，墙钟 2.185s ≤ 30s（该子项达标）**；全量 L1–L6（含基准/模糊/IO 大用例）498 例 / 42,393 断言 / 0 失败墙钟 **86.101s**（若按全量口径解释仍 >30s，两种口径均如实列出，未删任何计时断言）。 |
-| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **达成（第 186 轮闭环）** | 第 185 轮基线为 P0 99/111、S1 119/146；第 186 轮以真实代码与真实断言测试补齐全部剩余缺口后，用最终源码在计时断言开启的 Release 全量日志 `out/m11/r186-release-timed.log`（**498 例 / 42,393 检查 / 0 失败**，MSVC `/W4 /WX` 0 告警，墙钟 86.101s）核对：**P0 门槛 111/111（100%）显式关联且通过；S1（全部 `●`/`◐`，146 项）146/146（100%）显式关联且通过，`s1_full_no_candidate` 为空，全文提及 P0 亦达 111/111**（`out/m11/trace-r186-final.json`，追溯表 [`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)）。关键词猜测不计覆盖；关联通过只证明已测子行为通过，残余子项差异（如部分数学重音命令、偏好面板内嵌报告页 UI、CSS 几何复刻限制等）逐条写入追溯表说明列，平台级项 `FR-SYS-001/002/004` 明确区分本地结构/编译/配置断言与 CI 实装、Apple Silicon arm64 原生和 `dpkg -i` 实装证据（不虚报本机跑过 macOS/Linux）。 |
+| **AC-M11-1**：05 的全部门槛指标在基准机上达标，实测数据写入验收报告 | **未达成** | 仍存在实测红项与未做满长时项：`NFR-MEM-001..004` 内存超预算（工作集 163.75–303.33MB、私有字节 157.70–311.83MB，门槛 25/35/60/150MB）；`NFR-SIZE-001` 重链 Release `yamd.exe` **5,310,976 B** > 2.5MB；外部进程启动 `WaitForInputIdle` 代理 P50≈230.8ms / P99≈298.0ms 超 `PERF-002`；`NFR-MAINT-001` 核心覆盖率第 186 轮同口径重测为 **88.50% 行 / 67.64% 分支**（40,645/45,929 与 26,593/39,318，门槛 ≥90% / ≥80%，`out/m11/coverage-r186/summary.json`），仍未达标；72h/24h 浸泡、K2S 外部设备、外部读取器模糊、非 REF-A 基准机等边界不变。子项进展：`NFR-MAINT-004`（“单元测试与规范测试”即 L1+L2，`--max-level 2`）第 186 轮实测 **201 例 / 16,335 断言 / 0 失败，墙钟 2.161s ≤ 30s（该子项达标）**；全量 L1–L6（含基准/模糊/IO 大用例）498 例 / 42,393 断言 / 0 失败墙钟 **87.967s**（若按全量口径解释仍 >30s，两种口径均如实列出，未删任何计时断言）。 |
+| **AC-M11-2**：02 中标为 1.0 门槛的功能项全部有通过的验收用例（01 的 S1） | **达成（第 186 轮闭环）** | 第 185 轮基线为 P0 99/111、S1 119/146；第 186 轮以真实代码与真实断言测试补齐全部剩余缺口后，用最终源码在计时断言开启的 Release 全量日志 `out/m11/r186-release-timed.log`（**498 例 / 42,393 检查 / 0 失败**，MSVC `/W4 /WX` 0 告警，墙钟 87.967s）核对：**P0 门槛 111/111（100%）显式关联且通过；S1（全部 `●`/`◐`，146 项）146/146（100%）显式关联且通过，`s1_full_no_candidate` 为空，全文提及 P0 亦达 111/111**（`out/m11/trace-r186-final.json`，追溯表 [`docs/verification/fr-tc-traceability.md`](fr-tc-traceability.md)）。关键词猜测不计覆盖；关联通过只证明已测子行为通过，残余子项差异（如部分数学重音命令、偏好面板内嵌报告页 UI、CSS 几何复刻限制等）逐条写入追溯表说明列，平台级项 `FR-SYS-001/002/004` 明确区分本地结构/编译/配置断言与 CI 实装、Apple Silicon arm64 原生和 `dpkg -i` 实装证据（不虚报本机跑过 macOS/Linux）。 |
 | **AC-M11-3**：01 的 S3、S4、S5 达标 | **未达成**（S5 通过；S4 按颜色主题导入与默认快捷键默认可用口径达标、差异已正式登记；S3 未达标） | **S3 未达标**：仍缺 ≥50 篇许可确认的真实用户对照文档语料和 Typora 对照评审记录（字节级往返由 `TC-FILE-002` 等验证通过）。**S4（第 180 轮补测、第 185 轮复核）**：内置 6 主题已补齐；Typora 官方 6 个 CSS 经颜色子集导入实测 6/6 成功且正文对比度 ≥4.5（兼容性报告见 §11），几何排版与 `night.css` 的 `@import` 子文件不导入属明确兼容限制；Typora 默认快捷键经 `TC-CMD-001-TYPORA`、`TC-CMD-005-TYPORA` 实测映射零冲突可执行，F11 差异已按 `FR-CMD-001` 条款在 `03` §3.8.3 正式登记（已更正 §11 末尾残留的旧 `TC-CMD-005` 未完全达标表述）。S4 按“颜色主题导入 + 默认快捷键默认可用”口径达标（差异如实登记），未把几何排版完全复刻算作通过。**S5 实测通过**：`TC-FILE-008` 等通过。因 S3 未达标，AC-M11-3 整体仍为未达成。 |
 
 ### TC-NFR-001..009 结论
@@ -463,7 +463,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - **剪贴板与表格/代码**：多格式剪贴板（纯文本/CF_HTML/RTF）、4 种“复制为…”命令、粘贴 HTML 优先转 Markdown 与纯文本粘贴 `Ctrl+Shift+V` 分离、HTML 表格转 GFM 表格、表格选行 `Ctrl+L`/选单元格 `Ctrl+E`、代码块自动缩进。
   - **解析/数学/图表/导出**：`inline_math`/`math_paren` 选项与导出独立开关、软换行/连续空格保留选项、`\cancel`/`\bcancel`/`\bbox`/`\binom`/`\overline`/`\underline` 绘制、flowchart.js 语法及类图/状态图/甘特图/饼图/ER 图解析绘制、图表另存 SVG/PNG/JPG、PDF 与 HTML 强制分页（`page-break`/`break-*`）。
   - **文件/配置/日志/系统**：跨保存本地版本快照库（`version_history.c`，`versions/<hash>/` 保留最新 20 份）、最近文件持久化与 Windows 跳转列表 `SHAddToRecentDocs(SHARD_PATHW)`、Revert 回到已保存版本、主题 CSS 兼容性分析 API（`theme_analyze_css`）、调试日志导出与脱敏（`yamd_log_export`）、UAX#9 bidi 视觉重排（`layout.c` 行内 L2 交换与原子逻辑索引映射，`TC-COMPAT-007` 40 组混排断言全过；**注：无 GSUB 字形连写，阿语连字字形差异不在本实现内**）。
-  - **平台安装与打包**：`packaging/windows/yamd.nsi`（`RequestExecutionLevel user`、HKCU 可选文件关联与 `ShellNew`、标准 `/S` 静默安装卸载）；macOS CI 固定 `macos-14` arm64 并用 `uname -m`+`lipo` 断言 `yamd` 与 `yamd_tests` 仅含 arm64 切片；Linux CI 生成 `TGZ;DEB` 并实跑 `sudo dpkg -i` + `/usr/bin/yamd --version` + `dpkg -r` 卸载断言，tar.gz 解包运行；Windows CI 用 `makensis` 编译安装包并以 `Start-Process -Wait` 实跑 `/S` 安装、`yamd.exe --version` 与 `/S _?=` 同步卸载验证。对应显式 TC `TC-M11S-001..003`（本机未安装 NSIS，单测做脚本结构与 CPack 配置断言，平台实装以 CI 步骤为凭）。
+  - **平台安装与打包**：`packaging/windows/yamd.nsi`（`RequestExecutionLevel user`、HKCU 可选文件关联与 `ShellNew`、标准 `/S` 静默安装卸载）；macOS CI 原生编译并用 `uname -m`+`lipo` 断言 `yamd` 与 `yamd_tests` 为与宿主一致的单一架构切片（`macos-14` 标签在该账户池返回 `The configuration 'macos-14-arm64-us-default' is not supported`，故改回第 185 轮可正常分配 runner 的 `macos-latest` 原生构建，不虚报 arm64）；Linux CI 生成 `TGZ;DEB` 并实跑 `sudo dpkg -i` + `/usr/bin/yamd --version` + `dpkg -r` 卸载断言，tar.gz 解包运行；Windows CI 用 `makensis` 编译安装包并以 `Start-Process -Wait` 实跑 `/S` 安装、`yamd.exe --version` 与 `/S _?=` 同步卸载验证。对应显式 TC `TC-M11S-001..003`（本机未安装 NSIS，单测做脚本结构与 CPack 配置断言，平台实装以 CI 步骤为凭）。
 - **顺带修复的真实核心 bug**：
   1. `src/core/math.c` `\underline` 名称长度误写 10（实际 9 字节），导致全部落入 `symbol` 分支。
   2. `src/service/clipboard_html.c` `find_body_tag` 对 `"<body"` / `"</body"` 前缀长度误写 5（实际 5/6），导致 `<body>` 回退查找失败。
@@ -472,14 +472,23 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   5. `yamd_app`/`yamd_settings` 扩容后默认 1MB 栈在 `TC-PREF-005` 爆栈（`0xC00000FD`）——已把 `/STACK:16777216` 永久写入根与 `tests/` CMakeLists 的 MSVC 链接配置（纯 `clang` 覆盖率构建本地用 `editbin` 同步，不改变预算）。
   6. `tests/test_framework.c` 临时目录清理改为原生 Win32 `remove_tree_win`（去掉每次拉起 `cmd.exe rmdir` 的进程开销）。
 - **最终源码实测验证矩阵（本机 Ryzen 7 6800H / Win11，非 REF-A）**：
-  - **MSVC Release `/W4 /WX` 全量（计时断言开启）**：**498 例 / 42,393 检查 / 0 失败**，墙钟 **86.101s**，日志 `out/m11/r186-release-timed.log`。
-  - **L1+L2（`NFR-MAINT-004` 单元+规范测试口径，`--max-level 2`）**：**201 例 / 16,335 检查 / 0 失败**，墙钟 **2.185s ≤ 30s**，日志 `out/m11/r186-l1l2-timed.log`。
+  - **MSVC Release `/W4 /WX` 全量（计时断言开启）**：**498 例 / 42,393 检查 / 0 失败**，墙钟 **87.967s**，日志 `out/m11/r186-release-timed.log`。
+  - **L1+L2（`NFR-MAINT-004` 单元+规范测试口径，`--max-level 2`）**：**201 例 / 16,335 检查 / 0 失败**，墙钟 **2.161s ≤ 30s**，日志 `out/m11/r186-l1l2-timed.log`。
   - **ASan+UBSan 全量（`build-san2`，`YAMD_TEST_TIMING=0`，16MB 栈）**：**498 例 / 42,365 检查 / 0 失败**，`AddressSanitizer`/`LeakSanitizer`/`runtime error` 日志命中 **0**，日志 `out/m11/r186-asan-full.log`。
   - **静态分析 `m11_static_analyze.py`（VsDevShell 环境，100 TU 含新增 `version_history.c`）**：`high=0`、`medium=3`（与基线相同：`unix.Malloc` 2 + `security.FloatLoopCounter` 1）、`low=1916`、`tool_errors=0`，结果 `out/m11/static-r186-final.json`。
   - **覆盖率同口径重测（`llvm-cov export --format=lcov` + `m11_cov_summary.py`）**：六组并集行 **88.50%**（40,645/45,929）/ 分支 **67.64%**（26,593/39,318），仍低于 90%/80% 门槛；`src/shell` 行 **86.93%**（≥70% `NFR-MAINT-002` 达标）。结果 `out/m11/coverage-r186/summary.json`。
   - **体积与 `--version`**：`build-release/bin/yamd.exe` **5,310,976 B**（>2.5MB 红线仍不达标）；`yamd.exe --version` 退出码 0，输出 `YaMD 0.3.10 (CUI 1.5.0)`。
 - **第 186 轮后仍诚实保留未达标/未勾的项目（不硬凑、不虚报）**：
-  - `AC-M11-1` 整体仍未达标：内存红线、`NFR-SIZE-001` 体积 5.31MB、`NFR-MAINT-001` 覆盖率 88.50%/67.64%、部分性能代理指标、72h/24h 长时浸泡与外部设备测试、非 REF-A 机器；若按全量 L1–L6 口径解释 `NFR-MAINT-004`，86.101s 也仍 >30s（L1+L2 口径已达标 2.185s）。
+  - `AC-M11-1` 整体仍未达标：内存红线、`NFR-SIZE-001` 体积 5.31MB、`NFR-MAINT-001` 覆盖率 88.50%/67.64%、部分性能代理指标、72h/24h 长时浸泡与外部设备测试、非 REF-A 机器；若按全量 L1–L6 口径解释 `NFR-MAINT-004`，86.101s 也仍 >30s（L1+L2 口径已达标 2.161s）。
   - `AC-M11-3` 整体仍未达成：S3 仍缺 ≥50 篇许可确认的真实用户语料与 Typora 人工对照评审；S4 CSS 几何复刻与 `@import` 等已登记差异保留。
   - `AC-M4-3`（三平台真实输入法人工确认候选窗）、`AC-M4-5`（连续 24h ASan 浸泡，超过单次会话与 GitHub Actions 单 job 6h 上限）保持未勾。
   - `NFR-COMPAT-007` 已实现 UAX#9 行内视觉重排并通过 `TC-COMPAT-007`，但阿语 GSUB 上下文连写字形尚未实现；追溯表 `COVERAGE_NOTES` 中列明的子项差异（如 `\hat`/`\vec` 未实现、主题报告页未做面板 UI、悬浮工具栏/数学开关在 `config.jsonc` 配置而偏好面板未加复选框等）不抹除。
+
+### 第 186 轮首轮 CI（commit `3536cfe`，run [52073974668](https://github.com/lichuhui/YaMD/actions/runs/52073974668)）结果与修复
+
+- **通过 2/7**：`build (windows-msvc)` **通过**（含新增 `Verify Windows NSIS silent install and uninstall` 步骤全部真实成功：NSIS 编译、HKCU 免管理员 `/S` 静默安装、已装 `yamd.exe --version` 退出 0、`/S _?=` 同步卸载后 `yamd.exe` 删除断言通过）；`performance gate (windows)` 通过。
+- **Linux 4 job 失败（纯编译告警，均已修复）**：
+  1. GCC `-Werror=format-truncation`：`version_history.c` 多处 `snprintf("%s/%s")` 与 `cFileName` 拼接收尾触发截断告警——已改为先校验总长度的 `memcpy` 拼接辅助函数 `vh_join2`/`vh_join3`，只保留纯整数格式化 `snprintf`。
+  2. Clang `-Werror,-Wgnu-zero-variadic-macro-arguments`：`cui_button(ctx, "Label")` 宏零可变参数告警——已改为 `cui_button(ctx, "Label", .full_width = true)`，本地 `clang-cl /Zs /W4 /WX -Wpedantic` 验证 0 告警。
+- **`macos-clang` 被取消（平台配置不支持，非代码失败）**：job 1 秒即取消、无 runner，官方注解为 `The configuration 'macos-14-arm64-us-default' is not supported`。已改回第 185 轮实测可正常运行的 `macos-latest` 并做原生架构构建与 `uname -m`/`lipo` 单切片一致性断言；若宿主非 arm64 将如实报告宿主架构而不冒充 Apple Silicon 验证。
+- **修复后本地最终重测**：MSVC Release `/W4 /WX` 全量 **498 例 / 42,393 检查 / 0 失败（87.967s）**，L1+L2 **201 例 / 16,335 检查 / 0 失败（2.161s ≤ 30s）**，追溯仍为 P0 **111/111**、S1 **146/146**，静态分析 `high=0, medium=3, tool_errors=0`。
