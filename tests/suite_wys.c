@@ -4633,6 +4633,58 @@ static void case_context_menu_blocks(void) {
     yamd_test_temp_cleanup(tmp);
 }
 
+/* TC-WYS-017e: the right-click menu hugs its items. Its panel takes the
+ * widest row's natural width (at least the 180pt menu minimum), not the
+ * width of the canvas component that anchors a mouse-positioned popup. */
+static void case_context_menu_width(void) {
+    /* FR-CMD-004 */
+    char tmp[512];
+    yamd_ui *ui;
+    yamd_app app;
+    cui_ctx *ctx;
+    cui_rect menu;
+    cui_id pid;
+    float canvas_w;
+    int i;
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "hello world\n", 12), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    wys_warm(&app, ui);
+    canvas_w = app.shell.canvas_w;
+    YAMD_CHECK(canvas_w > 500.0f);
+    YAMD_CHECK(wys_context_open(&app, ui, 2));
+    /* One settled frame keeps the popup open at rest, then measure it. */
+    (void)wys_frame_cmd(&app, ui);
+    ctx = yamd_ui_ctx(ui);
+    pid = cui_make_id(ctx, "editor-context") ^ 0xC7Cu;
+    menu = cui_get_rect(ctx, pid);
+    YAMD_CHECK(menu.w >= 180.0f);
+    YAMD_CHECK(menu.w < canvas_w - 100.0f);
+    YAMD_CHECK(menu.w <= 320.0f);
+    /* The menu still selects through the real menu after the width change. */
+    for (i = 0; i < 2; i++) {
+        wys_tap_key(ui, CUI_KEY_DOWN);
+        (void)wys_frame_cmd(&app, ui);
+    }
+    wys_tap_key(ui, CUI_KEY_ENTER);
+    YAMD_CHECK_INT(wys_frame_cmd(&app, ui), YAMD_CMD_COPY);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(tmp);
+}
+
 /* TC-WYS-016: the input-method path. Committed text is delivered the way the
  * platform delivers it (`cui_input_text`, not the internal push helper), goes
  * through the canvas capture into the document at the caret, and the candidate
@@ -6251,6 +6303,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-017b", "右键菜单：段落菜单的每个命令经真实右键菜单触发，结果与直接执行命令一致", 3, case_context_menu_commands },
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },
     { "TC-WYS-017d", "菜单图标：菜单栏六个菜单的每个菜单项都在图标列画出 CUI 图标", 3, case_menu_icons },
+    { "TC-WYS-017e", "右键菜单宽度贴合菜单项内容，不继承锚点画布的宽度", 3, case_context_menu_width },
     { "TC-WYS-039", "菜单溢出：长菜单面板覆盖全部菜单项；矮窗口下停在菜单栏下并在面板内滚动，滚轮与键盘可把末项滚入视野", 4, case_menu_overflow },
     { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency },
     { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke },
