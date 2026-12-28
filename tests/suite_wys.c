@@ -3993,6 +3993,24 @@ static void wys_warm(yamd_app *app, yamd_ui *ui) {
     for (i = 0; i < 2; i++) (void)wys_frame_cmd(app, ui);
 }
 
+/* Left-clicks at a document offset (window coordinates), updating hover first
+ * so the canvas is the hit target before the press lands. */
+static int wys_left_click_at(yamd_app *app, yamd_ui *ui, size_t doc_offset) {
+    double x = 0.0, y = 0.0, h = 0.0;
+    float wx, wy;
+    if (yamd_doc_view_caret(&app->shell.view, doc_offset, &x, &y, &h) != 0) return 0;
+    wx = app->shell.canvas_x + (float)x;
+    wy = app->shell.canvas_y +
+         (float)(y - yamd_doc_view_scroll_y(&app->shell.view) + h * 0.5);
+    cui_input_mouse_move(yamd_ui_ctx(ui), wx, wy);
+    (void)wys_frame_cmd(app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+    (void)wys_frame_cmd(app, ui);
+    cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+    (void)wys_frame_cmd(app, ui);
+    return 1;
+}
+
 /* TC-WYS-017d: the menu bar's items carry icons from CUI's set. Every row
  * the table places in a menu draws ink in the 16pt icon column to the left of
  * its label; the rect is read back through the same id scopes the menu bar
@@ -4678,6 +4696,55 @@ static void case_context_menu_width(void) {
         wys_tap_key(ui, CUI_KEY_DOWN);
         (void)wys_frame_cmd(&app, ui);
     }
+    wys_tap_key(ui, CUI_KEY_ENTER);
+    YAMD_CHECK_INT(wys_frame_cmd(&app, ui), YAMD_CMD_COPY);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(tmp);
+}
+
+/* TC-WYS-017f: a left click back on the editor canvas dismisses the right-click
+ * menu. The canvas is only the anchor the popup was opened through, not a menu
+ * trigger that keeps the panel alive. */
+static void case_context_menu_dismiss_click(void) {
+    /* FR-CMD-004 */
+    char tmp[512];
+    yamd_ui *ui;
+    yamd_app app;
+    int i;
+
+    if (yamd_test_temp_dir(tmp, sizeof tmp) != 0) {
+        YAMD_CHECK(0);
+        return;
+    }
+    ui = yamd_ui_create(1000, 700, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) {
+        yamd_test_temp_cleanup(tmp);
+        return;
+    }
+    yamd_app_init(&app);
+    snprintf(app.settings_path, sizeof app.settings_path, "%s/config.jsonc", tmp);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "hello world\n", 12), 1);
+    app.doc.caret = app.doc.anchor = 2;
+    wys_warm(&app, ui);
+    YAMD_CHECK(wys_context_open(&app, ui, 2));
+    (void)wys_frame_cmd(&app, ui);
+    YAMD_CHECK(wys_left_click_at(&app, ui, 9));
+    for (i = 0; i < 30; i++) (void)wys_frame_cmd(&app, ui);
+    /* With the menu dismissed, Down/Enter is ordinary editing and chooses no
+     * command; a still-open menu would answer them with an item. */
+    wys_tap_key(ui, CUI_KEY_DOWN);
+    (void)wys_frame_cmd(&app, ui);
+    wys_tap_key(ui, CUI_KEY_ENTER);
+    YAMD_CHECK_INT(wys_frame_cmd(&app, ui), YAMD_CMD_NONE);
+    /* The next right-click still opens the menu fresh. */
+    YAMD_CHECK(wys_context_open(&app, ui, 2));
+    (void)wys_frame_cmd(&app, ui);
+    wys_tap_key(ui, CUI_KEY_DOWN);
+    (void)wys_frame_cmd(&app, ui);
+    wys_tap_key(ui, CUI_KEY_DOWN);
+    (void)wys_frame_cmd(&app, ui);
     wys_tap_key(ui, CUI_KEY_ENTER);
     YAMD_CHECK_INT(wys_frame_cmd(&app, ui), YAMD_CMD_COPY);
     yamd_app_free(&app);
@@ -6304,6 +6371,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-WYS-017c", "右键菜单按块类型过滤：代码块只显示 Cut/Copy/Paste，复制仍取选中代码，右键移动光标", 3, case_context_menu_blocks },
     { "TC-WYS-017d", "菜单图标：菜单栏六个菜单的每个菜单项都在图标列画出 CUI 图标", 3, case_menu_icons },
     { "TC-WYS-017e", "右键菜单宽度贴合菜单项内容，不继承锚点画布的宽度", 3, case_context_menu_width },
+    { "TC-WYS-017f", "右键菜单打开后左键点击编辑区画布即关闭，不影响下一次右键打开", 3, case_context_menu_dismiss_click },
     { "TC-WYS-039", "菜单溢出：长菜单面板覆盖全部菜单项；矮窗口下停在菜单栏下并在面板内滚动，滚轮与键盘可把末项滚入视野", 4, case_menu_overflow },
     { "TC-WYS-018", "编辑延迟：D-L 上 1 万次按键，P50≤6、P99≤8、P99.9≤16.7 毫秒且不触发全量重解析", 6, case_edit_latency },
     { "TC-WYS-019-SMOKE", "模糊测试烟测：2 万次随机按键与编辑命令，I1/I3/I5/I8 保持（完整 100 万次由 yamd_wys_fuzz 运行）", 2, case_wys_fuzz_smoke },

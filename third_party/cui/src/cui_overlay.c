@@ -178,7 +178,10 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
         if (top && cui_key_pressed(ui, CUI_KEY_ESCAPE)) { p->open = false; ui->kpressed[CUI_KEY_ESCAPE] = 0; }
         if (ui->mpressed[0] || ui->mpressed[1]) {
             bool inside = ui->hot_layer == id || cui__layer_is_open_popup_after(ui, ui->hot_layer, p);
-            bool on_anchor = anchor && ui->hot == anchor;
+            /* A popup opened at the mouse pointer has no trigger to toggle: its
+             * anchor is just the component it was opened through, so a press
+             * anywhere else — including back on that component — dismisses it. */
+            bool on_anchor = !p->at_mouse && anchor && ui->hot == anchor;
             if (!inside && !on_anchor && ui->frame > p->opened_frame) p->open = false;
         }
     }
