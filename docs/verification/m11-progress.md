@@ -593,3 +593,16 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
   - `YaMD-0.3.14-win64-setup.exe`：1,887,100 B，SHA256 `1897fcb7b1d8956152ac564afd27cac87f25d9bc5c51e22b815edc2877fd4513`（远端 digest 一致）。
   - `YaMD-0.3.14-win64-portable.zip`：2,292,725 B，SHA256 `1dd41b58abfaf816e6113b36bfca2fbd28f4b13d76836b13f45fca9902d8d7d6`（远端 digest 一致；公网免认证下载 SHA256 匹配、解压实跑 `--version` = `YaMD 0.3.14 (CUI 1.6.0)`）。
 
+
+---
+
+## 21. 第 191 轮：修复右键菜单继承画布宽度导致过宽并发布 v0.3.15（2026-12-28）
+
+- **问题定位**：`third_party/cui/src/cui_overlay.c` 的 `cui__popup_begin` 在 `width <= 0` 时会把锚点组件上一帧的宽度写入弹层 `min_w`。右键菜单由 `cui_context_menu_begin` 以 `at_mouse = true` 在鼠标位置弹出，但锚点仍传入编辑区画布，导致 1000×700 测试窗口中菜单最小宽度继承约 700pt 以上的画布宽度，面板被撑得接近整窗宽。
+- **修复**：宽度继承条件增加 `!p->at_mouse`，仅非鼠标定位的锚定弹层继承锚点宽度；上下文菜单保持原有 180pt 最小宽度并按最宽菜单项内容自适应。菜单关闭判定、键盘导航与点击行为不变。
+- **回归测试**：`tests/suite_wys.c` 新增 `TC-WYS-017e`：在 1000×700 窗口打开段落右键菜单，断言面板宽度 180–320pt 且小于画布宽度 100pt 以上，并用 Down×2 + Enter 验证仍能经真实菜单选中 `Copy`。全量 **500 例 / 42,508 检查 / 0 失败**（`YAMD_TEST_TIMING=0`，新增 1 例）。
+- **真机验证**：以 `build-release/bin/yamd.exe --version` = `YaMD 0.3.15 (CUI 1.6.0)` 启动应用，在编辑区右键打开菜单，面板紧贴菜单项内容宽度展开，不再横跨画布；Esc 关闭正常。
+- **版本与发布**：`0.3.14` → `0.3.15`（version.h/CMake/CI NSIS/两份 nsi/10 个 README）；提交 `bdb67f32423f4b11ca1ef5c2d6ebdcfebe41ed2e` 推送 `main`，GitHub Actions [run 52246531684](https://github.com/lichuhui/YaMD/actions/runs/52246531684) **7/7 全绿**（首轮 run 52236655136 的 Windows runner 测试阶段长时间无响应被取消，重新 `workflow_dispatch` 后通过，代码未改动）。
+- **v0.3.15 Release**：带注释 tag `v0.3.15`（对象 `d27c700f1666cba1a2904a5c4ddc6dab781df654` → `bdb67f3`）已推送；正式 Release [v0.3.15](https://github.com/lichuhui/YaMD/releases/tag/v0.3.15)（ID `500502222`，非 draft/非 prerelease，`/releases/latest` 返回 `v0.3.15`）：
+  - `YaMD-0.3.15-win64-setup.exe`：1,919,020 B，SHA256 `1b61daa552c0c8f1cd096d3ae986600b60213ee1e52e3bfac7f38ed826724963`（远端 digest 一致）。
+  - `YaMD-0.3.15-win64-portable.zip`：2,222,734 B，SHA256 `a0a8fb8d28078ba940d548ef48577442857aa1506f7d5102a1aea76965f7d4c5`（远端 digest 一致；公网免认证下载 SHA256 匹配、解压实跑 `--version` = `YaMD 0.3.15 (CUI 1.6.0)`）。

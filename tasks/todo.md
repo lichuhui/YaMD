@@ -4035,3 +4035,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 版本 `0.3.13` → `0.3.14` 同步并提交 `8849d5c` 推送 `main`；GitHub Actions [run 52117903627](https://github.com/lichuhui/YaMD/actions/runs/52117903627) **7/7 全绿**。
 - [x] 打带注释 tag `v0.3.14`（对象 `797305fb…` → `8849d5c`）并发布正式 Release [v0.3.14](https://github.com/lichuhui/YaMD/releases/tag/v0.3.14)（ID `499611548`）：安装包 1,887,100 B（SHA256 `1897fcb7…`）、便携包 2,292,725 B（SHA256 `1dd41b58…`），远端 digest 与公网下载复验一致，实跑 `--version` = `YaMD 0.3.14 (CUI 1.6.0)`。
 
+
+## 第一百九十一轮：修复右键菜单过宽并发布 v0.3.15
+
+- [x] 定位根因：`cui__popup_begin` 对鼠标定位的右键菜单仍继承锚点画布宽度作为 `min_w`；改为 `at_mouse` 弹层不继承锚点宽度，按菜单内容自适应（下限 180pt）。
+- [x] 新增 `TC-WYS-017e` 回归测试断言 1000×700 下菜单宽度 180–320pt 且显著小于画布宽度，并验证 Down×2 + Enter 仍选中 `Copy`；`YAMD_TEST_TIMING=0` 全量 **500 例 / 42,508 检查 / 0 失败**。
+- [x] 真机启动 v0.3.15 右键实测菜单宽度贴合内容、不再撑满画布，Esc 正常关闭；Release `build-release/bin/yamd.exe` `--version` = `YaMD 0.3.15 (CUI 1.6.0)`。
+- [x] 版本 `0.3.14` → `0.3.15` 同步并提交 `bdb67f3` 推送 `main`；GitHub Actions [run 52246531684](https://github.com/lichuhui/YaMD/actions/runs/52246531684) **7/7 全绿**（首轮 Windows runner 卡死已取消后重新 dispatch 通过）。
+- [x] 打带注释 tag `v0.3.15`（对象 `d27c700f…` → `bdb67f3`）并发布正式 Release [v0.3.15](https://github.com/lichuhui/YaMD/releases/tag/v0.3.15)（ID `500502222`）：安装包 1,919,020 B（SHA256 `1b61daa5…`）、便携包 2,222,734 B（SHA256 `a0a8fb8d…`），远端 digest 与公网下载复验一致，实跑 `--version` = `YaMD 0.3.15 (CUI 1.6.0)`。
