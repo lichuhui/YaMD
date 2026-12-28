@@ -4043,3 +4043,11 @@ sanitizer + 两个 bench 任务）：
 - [x] 真机启动 v0.3.15 右键实测菜单宽度贴合内容、不再撑满画布，Esc 正常关闭；Release `build-release/bin/yamd.exe` `--version` = `YaMD 0.3.15 (CUI 1.6.0)`。
 - [x] 版本 `0.3.14` → `0.3.15` 同步并提交 `bdb67f3` 推送 `main`；GitHub Actions [run 52246531684](https://github.com/lichuhui/YaMD/actions/runs/52246531684) **7/7 全绿**（首轮 Windows runner 卡死已取消后重新 dispatch 通过）。
 - [x] 打带注释 tag `v0.3.15`（对象 `d27c700f…` → `bdb67f3`）并发布正式 Release [v0.3.15](https://github.com/lichuhui/YaMD/releases/tag/v0.3.15)（ID `500502222`）：安装包 1,919,020 B（SHA256 `1b61daa5…`）、便携包 2,222,734 B（SHA256 `a0a8fb8d…`），远端 digest 与公网下载复验一致，实跑 `--version` = `YaMD 0.3.15 (CUI 1.6.0)`。
+
+## 第一百九十二轮：修复左键不关闭右键菜单并发布 v0.3.16
+
+- [x] 定位根因：`cui__popup_begin` 的 `on_anchor` 豁免把编辑区画布当作菜单触发按钮；改为仅非 `at_mouse` 弹层生效，鼠标定位的右键菜单点击画布即关闭。
+- [x] 新增 `TC-WYS-017f` 回归测试（修复前失败：Down/Enter 仍选中菜单命令 24；修复后通过）；`YAMD_TEST_TIMING=0` 全量 **501 例 / 42,487 检查 / 0 失败**。
+- [x] 真机启动 v0.3.16 在表格右键菜单上左键点击正文区，菜单立即消失并恢复编辑光标；Release `build-release/bin/yamd.exe` `--version` = `YaMD 0.3.16 (CUI 1.6.0)`。
+- [x] 版本 `0.3.15` → `0.3.16` 同步并提交 `33a2e1a` 推送 `main`；GitHub Actions [run 52251352201](https://github.com/lichuhui/YaMD/actions/runs/52251352201) **7/7 全绿**。
+- [x] 打带注释 tag `v0.3.16`（对象 `5afa2241…` → `33a2e1a`）并发布正式 Release [v0.3.16](https://github.com/lichuhui/YaMD/releases/tag/v0.3.16)（ID `500532767`）：安装包 1,918,939 B（SHA256 `2b9b7b67…`）、便携包 2,222,740 B（SHA256 `113698cd…`），远端 digest 与公网下载复验一致，实跑 `--version` = `YaMD 0.3.16 (CUI 1.6.0)`。

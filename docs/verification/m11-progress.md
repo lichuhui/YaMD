@@ -606,3 +606,16 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 - **v0.3.15 Release**：带注释 tag `v0.3.15`（对象 `d27c700f1666cba1a2904a5c4ddc6dab781df654` → `bdb67f3`）已推送；正式 Release [v0.3.15](https://github.com/lichuhui/YaMD/releases/tag/v0.3.15)（ID `500502222`，非 draft/非 prerelease，`/releases/latest` 返回 `v0.3.15`）：
   - `YaMD-0.3.15-win64-setup.exe`：1,919,020 B，SHA256 `1b61daa552c0c8f1cd096d3ae986600b60213ee1e52e3bfac7f38ed826724963`（远端 digest 一致）。
   - `YaMD-0.3.15-win64-portable.zip`：2,222,734 B，SHA256 `a0a8fb8d28078ba940d548ef48577442857aa1506f7d5102a1aea76965f7d4c5`（远端 digest 一致；公网免认证下载 SHA256 匹配、解压实跑 `--version` = `YaMD 0.3.15 (CUI 1.6.0)`）。
+
+---
+
+## 22. 第 192 轮：修复左键点击编辑区不关闭右键菜单并发布 v0.3.16（2026-12-28）
+
+- **问题定位**：`third_party/cui/src/cui_overlay.c` 的 `cui__popup_begin` 用 `on_anchor = anchor && ui->hot == anchor` 豁免“点击锚点不关闭”，以支持按钮触发的下拉菜单切换；右键菜单是 `at_mouse` 弹层，锚点只是打开它的编辑区画布，左键点击画布被误判为点击触发按钮，菜单保持打开。
+- **修复**：`on_anchor` 仅对非鼠标定位弹层生效（`!p->at_mouse`）。左键点击画布任意位置（以及其它菜单外区域）都关闭右键菜单；点击菜单项、Esc、再次右键与普通按钮下拉行为不变。
+- **回归测试**：`tests/suite_wys.c` 新增 `TC-WYS-017f`：右键打开菜单后左键点击编辑区另一位置，等待退出动画后按 Down/Enter 断言不产生任何菜单命令；再次右键仍能打开并选中 `Copy`。已验证修复前该用例失败（Down/Enter 返回菜单命令 24），修复后通过；全量 **501 例 / 42,487 检查 / 0 失败**（`YAMD_TEST_TIMING=0`）。
+- **真机验证**：以 `build-release/bin/yamd.exe`（`--version` = `YaMD 0.3.16 (CUI 1.6.0)`）启动，在表格单元格上右键打开菜单，左键点击正文区后菜单立即消失，编辑区恢复光标；Alt+F4 干净退出。
+- **版本与发布**：`0.3.15` → `0.3.16`（version.h/CMake/CI NSIS/两份 nsi/10 个 README）；提交 `33a2e1a252647e5d74e152db4d759190d0ff9c29` 推送 `main`，GitHub Actions [run 52251352201](https://github.com/lichuhui/YaMD/actions/runs/52251352201) **7/7 全绿**。
+- **v0.3.16 Release**：带注释 tag `v0.3.16`（对象 `5afa2241656e7386d0f4c4412f1e4b9c137166df` → `33a2e1a`）已推送；正式 Release [v0.3.16](https://github.com/lichuhui/YaMD/releases/tag/v0.3.16)（ID `500532767`，非 draft/非 prerelease，`/releases/latest` 返回 `v0.3.16`）：
+  - `YaMD-0.3.16-win64-setup.exe`：1,918,939 B，SHA256 `2b9b7b67bca1196af48e72865c8df859dde96f8cdb043699278a633d02627798`（远端 digest 一致）。
+  - `YaMD-0.3.16-win64-portable.zip`：2,222,740 B，SHA256 `113698cdae6306bcc6a477f0ba57516423f7c27e7f3ca56d52908d0e063267f9`（远端 digest 一致；公网免认证下载 SHA256 匹配、解压实跑 `--version` = `YaMD 0.3.16 (CUI 1.6.0)`）。
