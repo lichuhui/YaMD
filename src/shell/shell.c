@@ -8089,7 +8089,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 if (bs && (!base || bs > base)) base = bs;
             }
             base = base ? base + 1 : epath;
-            snprintf(shell->enlarge_export_msg, sizeof shell->enlarge_export_msg, "%s %s",
+            snprintf(shell->enlarge_export_msg, sizeof shell->enlarge_export_msg, "%s %.200s",
                      YAMD_T("Saved:"), base);
         } else {
             snprintf(shell->enlarge_export_msg, sizeof shell->enlarge_export_msg, "%s: %s",
