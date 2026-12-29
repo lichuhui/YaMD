@@ -740,6 +740,19 @@ int yamd_edit_table_set_align(yamd_doc *doc, size_t table_pos, int col, int alig
     return ok;
 }
 
+int yamd_table_col_align(const yamd_doc *doc, size_t table_pos, int col) {
+    tbl_ctx t;
+    int dashes[TBL_MAX_COLS], left[TBL_MAX_COLS], right[TBL_MAX_COLS];
+    int result = -1;
+
+    if (!doc || col < 0) return -1;
+    if (!tbl_load(doc, table_pos, &t)) return -1;
+    if (col < t.cols && tbl_load_delim(&t, dashes, left, right))
+        result = left[col] ? (right[col] ? 2 : 1) : (right[col] ? 3 : 0);
+    tbl_free(&t);
+    return result;
+}
+
 int yamd_edit_table_delete_table(yamd_doc *doc, size_t table_pos) {
     tbl_ctx t;
     size_t new_len, caret;

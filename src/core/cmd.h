@@ -147,6 +147,8 @@ typedef enum yamd_command {
     YAMD_CMD_CODE_INDENT,
     /* FR-IMG-004: per-document network image loading toggle. */
     YAMD_CMD_DOC_REMOTE_IMAGES,
+    /* Interactive CUI board viewer for a flowchart diagram block. */
+    YAMD_CMD_DIAGRAM_BOARD,
     /* Sentinel: one past the last command, for tables indexed by command id. */
     YAMD_CMD_COUNT
 } yamd_command;
@@ -177,7 +179,8 @@ typedef enum yamd_cmd_context {
     YAMD_CMD_CTX_TEXT = 1u << 0,   /* top-level paragraph or heading */
     YAMD_CMD_CTX_INLINE = 1u << 1, /* list or quote: inline commands only */
     YAMD_CMD_CTX_CLIP = 1u << 2,   /* code and other blocks: clipboard only */
-    YAMD_CMD_CTX_TABLE = 1u << 3   /* table: inline commands plus row/column edits */
+    YAMD_CMD_CTX_TABLE = 1u << 3,  /* table: inline commands plus row/column edits */
+    YAMD_CMD_CTX_DIAGRAM = 1u << 4 /* diagram code block: open on interactive board */
 } yamd_cmd_context;
 
 /* Enabled state: ALWAYS is unconditional; the others ask the document, the

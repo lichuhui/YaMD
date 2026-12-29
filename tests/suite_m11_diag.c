@@ -3,11 +3,17 @@
 #include "test.h"
 
 #include "core/diag.h"
+#include "core/diagram_board.h"
+#include "core/cmd.h"
 #include "core/display.h"
 #include "core/png.h"
 #include "core/theme.h"
 #include "service/diagram_export.h"
 #include "service/image_jpeg.h"
+#include "shell/app.h"
+#include "shell/ui_cui.h"
+
+#include <cui/cui.h>
 
 #include <math.h>
 #include <stdint.h>
@@ -1612,6 +1618,625 @@ static void case_diag004_hints_regression(void) {
     yamd_diag_free(NULL);
 }
 
+static int flow_node_boxes_disjoint(const yamd_box *root) {
+    const yamd_box *a, *b;
+    if (!root) return 0;
+    for (a = root->first_child; a != NULL; a = a->next) {
+        if (a->type != YAMD_BOX_DIAGRAM_NODE) continue;
+        for (b = a->next; b != NULL; b = b->next) {
+            if (b->type != YAMD_BOX_DIAGRAM_NODE) continue;
+            if (a->x < b->x + b->w && a->x + a->w > b->x &&
+                a->y < b->y + b->h && a->y + a->h > b->y) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static const yamd_box *find_group_box(const yamd_box *root, const char *sub_id) {
+    const yamd_box *c;
+    if (!root || !sub_id) return NULL;
+    for (c = root->first_child; c != NULL; c = c->next) {
+        if (c->type == YAMD_BOX_DIAGRAM_GROUP && c->alt != NULL &&
+            strcmp(c->alt, sub_id) == 0) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+static const char k_mermaid_complex_source[] =
+    "flowchart TB\n"
+    "    subgraph SRC[\"事件来源（外部世界）\"]\n"
+    "        U[\"用户（IM / App / Web）\"]\n"
+    "        WH[\"Webhook（GitHub / 邮件 / 日历）\"]\n"
+    "        BG[\"后台任务完成回调\"]\n"
+    "    end\n"
+    "    subgraph START[\"What starts a run（触发层）\"]\n"
+    "        H[\"Inbox Handler<br/>（轻量 HTTP/渠道接入端点，快速 ACK）\"]\n"
+    "        SCH[\"Scheduler<br/>（轮询 Timers 表）\"]\n"
+    "        TIM[(\"Timers 表<br/>follow-up / schedule\")]\n"
+    "        INB[(\"Event Inbox 表<br/>pending / processing / done\")]\n"
+    "    end\n"
+    "    subgraph CORE[\"What a run works with（执行层）\"]\n"
+    "        W[\"Worker（单活 + 租约）<br/>AgentRuntimeBridge：批处理预占 / 对账 / 审批代执行\"]\n"
+    "        RUN[\"Run（Pi Durable Generation Loop）<br/>会话转录持久化于 pi_entries\"]\n"
+    "        MEM[(\"Memory Store<br/>instructions.md / index.md<br/>reported.md / notes/ / progress/\")]\n"
+    "        PERM{\"Permission Gate<br/>策略规则 → Auto Classifier<br/>→ Deferred Tool Call\"}\n"
+    "        VAULT[\"Credential Proxy（Egress Proxy）<br/>沙箱外注入真实 Token/密码\"]\n"
+    "        SBOX[\"Tool Sandbox<br/>Shell / Browser / MCP Tools\"]\n"
+    "    end\n"
+    "    subgraph LEAVE[\"What leaves a run（输出层）\"]\n"
+    "        OUT[(\"Outbox 表<br/>pending / sent / suppressed\")]\n"
+    "        DISP[\"Dispatcher（后台投递服务）<br/>节流 / 合并 / 渠道路由 / 免打扰\"]\n"
+    "        UI[\"用户界面 / IM 交互卡片<br/>（含审批按钮）\"]\n"
+    "    end\n"
+    "    subgraph DREAM[\"离线记忆整理（可选低峰任务）\"]\n"
+    "        DRM[\"Dreaming Job<br/>回顾历史 Session → 去旧/归纳/合并 notes\"]\n"
+    "    end\n"
+    "    U & WH & BG --> H\n"
+    "    H -->|\"1. 追加事件（去重键）\"| INB\n"
+    "    H -.->|\"2. 唤醒信号（仅提示，非事实来源）\"| W\n"
+    "    RUN -->|\"设置定时器\"| TIM\n"
+    "    TIM --> SCH\n"
+    "    SCH -->|\"3. 到期扫描→推进 next_due/标记 done<br/>4. 写入 Inbox\"| INB\n"
+    "    INB -->|\"5. 拉取 pending 事件\"| W\n"
+    "    W -->|\"6. 开启新 Session 或恢复已有 Session\"| RUN\n"
+    "    RUN <-->|\"启动加载 / Run 中写入 / 按需读取\"| MEM\n"
+    "    RUN --> PERM\n"
+    "    PERM -->|\"允许\"| SBOX\n"
+    "    PERM -->|\"挂起审批：写审批单+占位结果并结束 Run\"| OUT\n"
+    "    SBOX -.->|\"不带凭据的出站请求\"| VAULT\n"
+    "    VAULT -->|\"注入凭据后转发\"| SRC\n"
+    "    RUN -->|\"三种结局之一：发消息 / 无话可说 / 请求审批\"| OUT\n"
+    "    OUT --> DISP --> UI\n"
+    "    UI -->|\"用户的回复/审批决定，作为新事件回到 Inbox\"| H\n"
+    "    MEM & RUN -.->|\"定期回顾\"| DRM --> MEM\n";
+
+static void case_mermaid_subgraph_amp_cycles(void) {
+    /* Complex subgraph + `&` multi-endpoint + `<-->` / `-.->` + cycle graph that
+     * previously exploded layer relaxation to >130 layers (canvas height
+     * ~13196px), dropped `&` branches, mangled `[("...")]` / quoted labels and
+     * invented a bogus node for the `SRC` subgraph target. */
+    yamd_diag *d;
+    yamd_box *root;
+    char *svg = NULL, *dump = NULL;
+    size_t svg_len = 0;
+    unsigned char *png = NULL;
+    size_t png_len = 0;
+    yamd_png_info info;
+    int i, dashed_edges = 0, bidir_edges = 0, review_edges = 0;
+
+    d = yamd_diag_parse(k_mermaid_complex_source, strlen(k_mermaid_complex_source), 0);
+    YAMD_CHECK(d != NULL);
+    if (!d) return;
+    YAMD_CHECK_INT(yamd_diag_get_kind(d), YAMD_DIAG_FLOW);
+    YAMD_CHECK_INT(yamd_diag_node_count(d), 17);
+    YAMD_CHECK_INT(yamd_diag_edge_count(d), 23);
+    YAMD_CHECK_INT(find_node_index(d, "SRC"), -1);
+    YAMD_CHECK_INT(find_node_index(d, "DREAM"), -1);
+
+    for (i = 0; i < yamd_diag_node_count(d); i++) {
+        const char *label = NULL;
+        YAMD_CHECK_INT(yamd_diag_node_at(d, i, NULL, &label), 1);
+        YAMD_CHECK(label != NULL);
+        if (!label) continue;
+        YAMD_CHECK(label[0] != '"');
+        YAMD_CHECK(strstr(label, "<br") == NULL);
+        YAMD_CHECK(strstr(label, "<b>") == NULL);
+    }
+    for (i = 0; i < yamd_diag_edge_count(d); i++) {
+        const char *el = yamd_diag_edge_label_at(d, i);
+        if (el && strcmp(el, "定期回顾") == 0) review_edges++;
+    }
+    YAMD_CHECK_INT(review_edges, 2);
+
+    {
+        int h_idx = find_node_index(d, "H");
+        const char *hl = NULL;
+        YAMD_CHECK(h_idx >= 0);
+        yamd_diag_node_at(d, h_idx, NULL, &hl);
+        YAMD_CHECK(hl != NULL && strcmp(hl, "Inbox Handler\n（轻量 HTTP/渠道接入端点，快速 ACK）") == 0);
+    }
+    YAMD_CHECK_INT(yamd_diag_node_shape_at(d, find_node_index(d, "TIM")),
+                   YAMD_DIAG_SHAPE_CYLINDER);
+    YAMD_CHECK_INT(yamd_diag_node_shape_at(d, find_node_index(d, "MEM")),
+                   YAMD_DIAG_SHAPE_CYLINDER);
+    YAMD_CHECK_INT(yamd_diag_node_shape_at(d, find_node_index(d, "PERM")),
+                   YAMD_DIAG_SHAPE_DIAMOND);
+
+    dump = yamd_diag_dump(d);
+    YAMD_CHECK(dump != NULL);
+    /* dump escapes embedded newlines as literal backslash-n on one line */
+    YAMD_CHECK(dump != NULL && strstr(dump, "node H \"Inbox Handler\\n") != NULL);
+    free(dump);
+
+    root = yamd_diag_layout(d);
+    YAMD_CHECK(root != NULL);
+    if (root) {
+        const yamd_box *c, *src_grp;
+        YAMD_CHECK_INT(box_tree_sane(root), 1);
+        YAMD_CHECK_INT(count_box_type(root, YAMD_BOX_DIAGRAM_NODE), 17);
+        YAMD_CHECK_INT(count_box_type(root, YAMD_BOX_DIAGRAM_GROUP), 5);
+        YAMD_CHECK_INT(count_box_type(root, YAMD_BOX_DIAGRAM_EDGE), 23);
+        YAMD_CHECK(find_node_box(root, "SRC") == NULL);
+        src_grp = find_group_box(root, "SRC");
+        YAMD_CHECK(src_grp != NULL);
+        if (src_grp) {
+            YAMD_CHECK(src_grp->text != NULL && strstr(src_grp->text, "事件来源") != NULL);
+            YAMD_CHECK(src_grp->w > 100.0 && src_grp->h > 60.0);
+        }
+        YAMD_CHECK(find_group_box(root, "CORE") != NULL);
+        YAMD_CHECK(find_group_box(root, "DREAM") != NULL);
+        if (find_node_box(root, "PERM")) {
+            YAMD_CHECK_INT(find_node_box(root, "PERM")->shape, YAMD_DIAG_SHAPE_DIAMOND);
+        }
+        if (find_node_box(root, "TIM")) {
+            YAMD_CHECK_INT(find_node_box(root, "TIM")->shape, YAMD_DIAG_SHAPE_CYLINDER);
+        }
+        for (c = root->first_child; c != NULL; c = c->next) {
+            if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
+            if (c->style & YAMD_DIAG_EDGE_DASHED) dashed_edges++;
+            if (c->style & YAMD_DIAG_EDGE_BIDIR) bidir_edges++;
+            YAMD_CHECK(c->text == NULL || strstr(c->text, "<br") == NULL);
+        }
+        /* H->W, SBOX->VAULT, MEM->DRM, RUN->DRM = 4 dashed edges */
+        YAMD_CHECK_INT(dashed_edges, 4);
+        YAMD_CHECK_INT(bidir_edges, 1); /* RUN <-> MEM */
+        YAMD_CHECK(flow_node_boxes_disjoint(root));
+        /* Cyclic graph must stay compact instead of unbounded layer relaxation. */
+        YAMD_CHECK(root->h > 500.0 && root->h < 3000.0);
+        YAMD_CHECK(root->w > 300.0 && root->w < 1500.0);
+    }
+    yamd_box_free(root);
+
+    YAMD_CHECK_INT(yamd_diagram_export_svg(k_mermaid_complex_source, strlen(k_mermaid_complex_source), 0, NULL, &svg, &svg_len), 1);
+    if (svg) {
+        YAMD_CHECK(strstr(svg, "事件来源") != NULL);
+        YAMD_CHECK(strstr(svg, "Inbox Handler") != NULL);
+        YAMD_CHECK(strstr(svg, "&lt;br") == NULL);
+        YAMD_CHECK(strstr(svg, "<br/>") == NULL);
+    }
+    free(svg);
+
+    /* Previously failed because canvas height exceeded YAMD_DIAGRAM_EXPORT_MAX_SIDE. */
+    YAMD_CHECK_INT(yamd_diagram_export_png(k_mermaid_complex_source, strlen(k_mermaid_complex_source), 0, 1, &png, &png_len), 1);
+    if (png) {
+        YAMD_CHECK_INT(yamd_png_probe(png, png_len, &info), YAMD_PNG_OK);
+        YAMD_CHECK(info.height < YAMD_DIAGRAM_EXPORT_MAX_SIDE);
+        YAMD_CHECK(info.width < YAMD_DIAGRAM_EXPORT_MAX_SIDE);
+    }
+    free(png);
+    yamd_diag_free(d);
+}
+
+static int board_rects_overlap(const yamd_diag_board_item *a, const yamd_diag_board_item *b) {
+    return (double)a->x < (double)b->x + (double)b->w - 0.5 &&
+           (double)a->x + (double)a->w > (double)b->x + 0.5 &&
+           (double)a->y < (double)b->y + (double)b->h - 0.5 &&
+           (double)a->y + (double)a->h > (double)b->y + 0.5;
+}
+
+static int board_has_item_id(const yamd_diag_board_model *m, const char *id) {
+    int i;
+    for (i = 0; i < m->item_count; i++)
+        if (m->items[i].id_text && strcmp(m->items[i].id_text, id) == 0) return 1;
+    return 0;
+}
+
+static void case_board_model_from_mermaid(void) {
+    static const char k_doc[] =
+        "# Board 测试\n\n"
+        "```mermaid\n"
+        "flowchart TB\n"
+        "    subgraph SRC[\"事件来源（外部世界）\"]\n"
+        "        U[\"用户（IM / App / Web）\"]\n"
+        "        WH[\"Webhook（GitHub / 邮件 / 日历）\"]\n"
+        "        BG[\"后台任务完成回调\"]\n"
+        "    end\n"
+        "    subgraph START[\"What starts a run（触发层）\"]\n"
+        "        H[\"Inbox Handler<br/>（轻量 HTTP/渠道接入端点，快速 ACK）\"]\n"
+        "        SCH[\"Scheduler<br/>（轮询 Timers 表）\"]\n"
+        "        TIM[(\"Timers 表<br/>follow-up / schedule\")]\n"
+        "        INB[(\"Event Inbox 表<br/>pending / processing / done\")]\n"
+        "    end\n"
+        "    subgraph CORE[\"What a run works with（执行层）\"]\n"
+        "        W[\"Worker（单活 + 租约）<br/>AgentRuntimeBridge：批处理预占 / 对账 / 审批代执行\"]\n"
+        "        RUN[\"Run（Pi Durable Generation Loop）<br/>会话转录持久化于 pi_entries\"]\n"
+        "        MEM[(\"Memory Store<br/>instructions.md / index.md<br/>reported.md / notes/ / progress/\")]\n"
+        "        PERM{\"Permission Gate<br/>策略规则 → Auto Classifier<br/>→ Deferred Tool Call\"}\n"
+        "        VAULT[\"Credential Proxy（Egress Proxy）<br/>沙箱外注入真实 Token/密码\"]\n"
+        "        SBOX[\"Tool Sandbox<br/>Shell / Browser / MCP Tools\"]\n"
+        "    end\n"
+        "    subgraph LEAVE[\"What leaves a run（输出层）\"]\n"
+        "        OUT[(\"Outbox 表<br/>pending / sent / suppressed\")]\n"
+        "        DISP[\"Dispatcher（后台投递服务）<br/>节流 / 合并 / 渠道路由 / 免打扰\"]\n"
+        "        UI[\"用户界面 / IM 交互卡片<br/>（含审批按钮）\"]\n"
+        "    end\n"
+        "    subgraph DREAM[\"离线记忆整理（可选低峰任务）\"]\n"
+        "        DRM[\"Dreaming Job<br/>回顾历史 Session → 去旧/归纳/合并 notes\"]\n"
+        "    end\n"
+        "    U & WH & BG --> H\n"
+        "    H -->|\"1. 追加事件（去重键）\"| INB\n"
+        "    H -.->|\"2. 唤醒信号（仅提示，非事实来源）\"| W\n"
+        "    RUN -->|\"设置定时器\"| TIM\n"
+        "    TIM --> SCH\n"
+        "    SCH -->|\"3. 到期扫描→推进 next_due/标记 done<br/>4. 写入 Inbox\"| INB\n"
+        "    INB -->|\"5. 拉取 pending 事件\"| W\n"
+        "    W -->|\"6. 开启新 Session 或恢复已有 Session\"| RUN\n"
+        "    RUN <-->|\"启动加载 / Run 中写入 / 按需读取\"| MEM\n"
+        "    RUN --> PERM\n"
+        "    PERM -->|\"允许\"| SBOX\n"
+        "    PERM -->|\"挂起审批：写审批单+占位结果并结束 Run\"| OUT\n"
+        "    SBOX -.->|\"不带凭据的出站请求\"| VAULT\n"
+        "    VAULT -->|\"注入凭据后转发\"| SRC\n"
+        "    RUN -->|\"三种结局之一：发消息 / 无话可说 / 请求审批\"| OUT\n"
+        "    OUT --> DISP --> UI\n"
+        "    UI -->|\"用户的回复/审批决定，作为新事件回到 Inbox\"| H\n"
+        "    MEM & RUN -.->|\"定期回顾\"| DRM --> MEM\n"
+        "```\n\n"
+        "中间普通段落 plain paragraph。\n\n"
+        "```mermaid\n"
+        "sequenceDiagram\n"
+        "    A->>B: seq only\n"
+        "```\n\n"
+        "```mermaid\n"
+        "flowchart LR\n"
+        "    SecondSrc --> SecondDst\n"
+        "```\n";
+    size_t first_pos = strstr(k_doc, "```mermaid") - k_doc + 12;
+    size_t second_pos = strstr(k_doc, "SecondSrc") - k_doc;
+    size_t seq_pos = strstr(k_doc, "seq only") - k_doc;
+    size_t plain_pos = strstr(k_doc, "plain paragraph") - k_doc;
+    yamd_diag_board_model m;
+    int i, j, normals = 0, pins = 0, dashed = 0, bidir = 0, bad_labels = 0;
+    const yamd_diag_board_link *wake = NULL, *bi_link = NULL, *vault_link = NULL;
+
+    /* Context-menu semantics: only the block at preferred_offset. */
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), first_pos, 1, &m), 1);
+    for (i = 0; i < m.item_count; i++) {
+        if (m.items[i].is_group_pin) pins++; else normals++;
+        if (m.items[i].id < 1) bad_labels++;
+        for (j = i + 1; j < m.item_count; j++)
+            YAMD_CHECK(!board_rects_overlap(&m.items[i], &m.items[j]));
+    }
+    for (i = 0; i < m.link_count; i++) {
+        const yamd_diag_board_link *lk = &m.links[i];
+        if (lk->dashed) dashed++;
+        if (lk->start_arrow) bidir++;
+        YAMD_CHECK(lk->from >= 0 && lk->from < m.item_count);
+        YAMD_CHECK(lk->to >= 0 && lk->to < m.item_count);
+        YAMD_CHECK(lk->from != lk->to);
+        if (lk->label && (strchr(lk->label, '\n') || strchr(lk->label, '\r') || strstr(lk->label, "<br")))
+            bad_labels++;
+        if (lk->label && strcmp(lk->label, "2. 唤醒信号（仅提示，非事实来源）") == 0) wake = lk;
+        if (lk->label && strcmp(lk->label, "启动加载 / Run 中写入 / 按需读取") == 0) bi_link = lk;
+        if (lk->label && strcmp(lk->label, "注入凭据后转发") == 0) vault_link = lk;
+    }
+    YAMD_CHECK_INT(normals, 17);
+    YAMD_CHECK_INT(pins, 1);           /* SRC is the only subgraph id edge target */
+    YAMD_CHECK_INT(m.link_count, 23);  /* all 23 expanded edges survive */
+    YAMD_CHECK_INT(dashed, 4);
+    YAMD_CHECK_INT(bidir, 1);
+    YAMD_CHECK_INT(bad_labels, 0);
+    YAMD_CHECK(wake != NULL && wake->dashed == 1 && wake->end_arrow == 1);
+    YAMD_CHECK(bi_link != NULL && bi_link->start_arrow == 1 && bi_link->end_arrow == 1);
+    YAMD_CHECK(vault_link != NULL && m.items[vault_link->to].is_group_pin == 1);
+    if (vault_link)
+        YAMD_CHECK_STR(m.items[vault_link->to].text, "事件来源（外部世界）");
+    YAMD_CHECK(board_has_item_id(&m, "U"));
+    {
+        int normal_src = 0;
+        for (i = 0; i < m.item_count; i++)
+            if (!m.items[i].is_group_pin && strcmp(m.items[i].id_text, "SRC") == 0)
+                normal_src = 1;
+        YAMD_CHECK(!normal_src); /* no bogus node card for subgraph id SRC */
+    }
+    YAMD_CHECK(m.max_x > m.min_x && m.max_y > m.min_y);
+    /* Multi-line node text is preserved for board card bodies. */
+    {
+        int found_multiline = 0;
+        for (i = 0; i < m.item_count; i++)
+            if (m.items[i].text && strchr(m.items[i].text, '\n')) found_multiline = 1;
+        YAMD_CHECK(found_multiline);
+    }
+    /* Reset restores original positions after interactive drags. */
+    {
+        float ox = m.items[0].x, oy = m.items[0].y;
+        m.items[0].x += 123.0f;
+        m.items[0].y -= 77.0f;
+        yamd_diag_board_recompute_bounds(&m);
+        yamd_diag_board_reset_positions(&m);
+        YAMD_CHECK(fabs((double)m.items[0].x - (double)ox) < 1e-4);
+        YAMD_CHECK(fabs((double)m.items[0].y - (double)oy) < 1e-4);
+    }
+    yamd_diag_board_free(&m);
+    YAMD_CHECK(m.items == NULL && m.item_count == 0 && m.links == NULL);
+    yamd_diag_board_free(&m); /* idempotent */
+
+    /* Right-click on the second diagram targets the second diagram only. */
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), second_pos, 1, &m), 1);
+    YAMD_CHECK(board_has_item_id(&m, "SecondSrc") && !board_has_item_id(&m, "U"));
+    yamd_diag_board_free(&m);
+
+    /* Context-menu on sequence diagram or plain text does not fall back. */
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), seq_pos, 1, &m), 0);
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), plain_pos, 1, &m), 0);
+
+    /* View menu semantics: offset outside any diagram falls back to first flow. */
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), plain_pos, 0, &m), 1);
+    YAMD_CHECK(board_has_item_id(&m, "U") && !board_has_item_id(&m, "SecondSrc"));
+    yamd_diag_board_free(&m);
+
+    /* A document with only sequence diagrams or plain text yields 0 cleanly. */
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md("plain only\n", 11, 0, 0, &m), 0);
+    yamd_diag_board_free(&m);
+}
+
+static void case_board_fit_and_draw(void) {
+    yamd_ui *ui;
+    float out[3], content[4] = { 0.0f, 0.0f, 2000.0f, 1200.0f };
+    yamd_ui_board_item items[2];
+    yamd_ui_board_link links[1];
+    yamd_ui_board_opts bo;
+    unsigned char *rgba;
+    int i, non_bg = 0;
+
+    /* Large graph fits within viewport with margin and at most 100% zoom. */
+    yamd_ui_board_compute_fit(1000.0f, 600.0f, content, 0.06f, 4.0f, out);
+    YAMD_CHECK(out[2] >= 0.06f && out[2] <= 1.0f);
+    YAMD_CHECK(out[0] + content[2] * out[2] <= 1000.0f);
+    YAMD_CHECK(out[1] + content[3] * out[2] <= 600.0f);
+    YAMD_CHECK(fabs((double)(out[0] + 1000.0f * out[2]) - 500.0) < 1.0);
+    YAMD_CHECK(fabs((double)(out[1] + 600.0f * out[2]) - 300.0) < 1.0);
+
+    /* Tiny graph never exceeds 100% zoom under fit. */
+    content[2] = 80.0f; content[3] = 50.0f;
+    yamd_ui_board_compute_fit(1000.0f, 600.0f, content, 0.06f, 4.0f, out);
+    YAMD_CHECK(fabs((double)out[2] - 1.0) < 1e-5);
+
+    /* Huge content clamps to min_zoom. */
+    content[2] = 1000000.0f; content[3] = 1000000.0f;
+    yamd_ui_board_compute_fit(1000.0f, 600.0f, content, 0.06f, 4.0f, out);
+    YAMD_CHECK(fabs((double)out[2] - 0.06) < 1e-6);
+
+    ui = yamd_ui_create(1280, 800, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    rgba = (unsigned char *)calloc((size_t)1280 * 800u * 4u, 1);
+    YAMD_CHECK(rgba != NULL);
+    if (!rgba) {
+        yamd_ui_destroy(ui);
+        return;
+    }
+
+    memset(items, 0, sizeof items);
+    memset(links, 0, sizeof links);
+    items[0].id = 1; items[0].x = 40; items[0].y = 40; items[0].w = 180; items[0].h = 64;
+    items[0].text = "第一行标题\n第二行说明"; items[0].font_size = 13.0f; items[0].movable = 1;
+    items[1].id = 2; items[1].x = 380; items[1].y = 220; items[1].w = 170; items[1].h = 56;
+    items[1].text = "目标节点"; items[1].font_size = 13.0f; items[1].shape = 6; items[1].movable = 1;
+    links[0].id = 100001; links[0].from = 0; links[0].to = 1;
+    links[0].label = "路径标签"; links[0].dashed = 1; links[0].end_arrow = 1;
+
+    memset(&bo, 0, sizeof bo);
+    bo.content[0] = 40.0f; bo.content[1] = 40.0f; bo.content[2] = 510.0f; bo.content[3] = 236.0f;
+    bo.min_zoom = 0.06f; bo.max_zoom = 4.0f;
+    bo.minimap = 1;
+    bo.fit_requested = 1;
+
+    for (i = 0; i < 4; i++) {
+        yamd_ui_begin(ui, 1.0f / 60.0f);
+        yamd_ui_board_draw(ui, "board-test-headless", items, 2, links, 1, &bo);
+        yamd_ui_end(ui);
+    }
+    YAMD_CHECK_INT(bo.fit_requested, 0);
+    YAMD_CHECK(bo.view[2] > 0.0f && bo.view[2] <= 1.0f);
+    yamd_ui_render(ui, rgba, 1280, 800);
+    {
+        unsigned char r0 = rgba[0], g0 = rgba[1], b0 = rgba[2];
+        int p;
+        for (p = 0; p < 1280 * 800; p += 7) {
+            unsigned char *px = rgba + (size_t)p * 4u;
+            if (abs((int)px[0] - (int)r0) > 12 || abs((int)px[1] - (int)g0) > 12 ||
+                abs((int)px[2] - (int)b0) > 12)
+                non_bg++;
+        }
+    }
+    YAMD_CHECK(non_bg > 500);
+
+    /* Free function path with NULL/zero model stays safe. */
+    yamd_diag_board_free(NULL);
+    free(rgba);
+    yamd_ui_destroy(ui);
+}
+
+static void board_app_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static void case_board_app_dialog_lifecycle(void) {
+    static const char k_doc[] =
+        "# Doc\n\nplain intro\n\n"
+        "```mermaid\nflowchart LR\n  FirstA --> FirstB\n```\n\n"
+        "middle text\n\n"
+        "```mermaid\nflowchart LR\n  SecondA --> SecondB\n```\n";
+    const char *second_off = strstr(k_doc, "SecondA");
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1280, 900, 1.0f);
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_doc, strlen(k_doc)));
+    for (i = 0; i < 4; i++) board_app_frame(&app, ui);
+
+    /* Caret at document start (not on a diagram): View-menu command falls
+     * back to the first flow diagram. */
+    app.doc.caret = 0;
+    app.doc.anchor = 0;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_DIAGRAM_BOARD), 1);
+    YAMD_CHECK(app.shell.diagram_board_open);
+    YAMD_CHECK(yamd_shell_modal_open(&app.shell));
+    YAMD_CHECK(board_has_item_id(&app.shell.diagram_board, "FirstA") &&
+               !board_has_item_id(&app.shell.diagram_board, "SecondA"));
+    for (i = 0; i < 6; i++) board_app_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.diagram_board_fit_request, 0);
+    YAMD_CHECK(app.shell.diagram_board_view[2] > 0.0f);
+
+    /* Clicking Reset Positions must restore model coordinates (regression:
+     * resetting after snapshotting uitems overwrote m right back with the
+     * stale dragged coordinates). */
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_rect rr;
+        yamd_diag_board_model *bm = &app.shell.diagram_board;
+        bm->items[0].x = bm->items[0].init_x + 260.0f;
+        bm->items[0].y = bm->items[0].init_y + 140.0f;
+        bm->items[1].x = bm->items[1].init_x - 180.0f;
+        for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+        YAMD_CHECK(bm->items[0].x > bm->items[0].init_x + 200.0f);
+
+        rr = cui_get_rect(ctx, (cui_id)app.shell.diagram_board_reset_btn_id);
+        YAMD_CHECK(rr.w > 0.0f && rr.h > 0.0f);
+        if (rr.w > 0.0f && rr.h > 0.0f) {
+            cui_input_mouse_move(ctx, rr.x + rr.w * 0.5f, rr.y + rr.h * 0.5f);
+            for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+            cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+            board_app_frame(&app, ui);
+            cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+            for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(bm->items[0].x == bm->items[0].init_x &&
+                       bm->items[0].y == bm->items[0].init_y);
+            YAMD_CHECK(bm->items[1].x == bm->items[1].init_x);
+            for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(bm->items[0].x == bm->items[0].init_x);
+        }
+    }
+
+    /* Esc closes the modal dialog and frees the board model. */
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, true, 0);
+    board_app_frame(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, false, 0);
+    for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+    YAMD_CHECK(!app.shell.diagram_board_open);
+    YAMD_CHECK(app.shell.diagram_board.items == NULL && app.shell.diagram_board.item_count == 0);
+
+    /* Context-menu pick uses context_offset instead of caret: targets second. */
+    app.doc.caret = 0;
+    app.doc.anchor = 0;
+    app.shell.context_offset = (size_t)(second_off - k_doc);
+    app.shell.context_pick_active = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_DIAGRAM_BOARD), 1);
+    YAMD_CHECK(board_has_item_id(&app.shell.diagram_board, "SecondA") &&
+               !board_has_item_id(&app.shell.diagram_board, "FirstA"));
+    for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, true, 0);
+    board_app_frame(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, false, 0);
+    for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+    YAMD_CHECK(!app.shell.diagram_board_open);
+    YAMD_CHECK(app.shell.diagram_board.items == NULL);
+
+    /* Document with no flowchart: command fails cleanly with status message. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "only plain text\n", 17));
+    app.shell.context_pick_active = 0;
+    for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_DIAGRAM_BOARD), 0);
+    YAMD_CHECK(!app.shell.diagram_board_open);
+    YAMD_CHECK(app.message[0] != '\0');
+
+    /* Context-table wiring: command is context-only for DIAGRAM bit and never
+     * leaks into the clipboard-only context. */
+    {
+        const yamd_cmd_entry *e = yamd_cmd_find(YAMD_CMD_DIAGRAM_BOARD);
+        YAMD_CHECK(e != NULL);
+        if (e) {
+            YAMD_CHECK(yamd_cmd_in_context(e, YAMD_CMD_CTX_DIAGRAM));
+            YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_CLIP));
+            YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_TEXT));
+            YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_TABLE));
+        }
+        YAMD_CHECK(yamd_cmd_name(YAMD_CMD_DIAGRAM_BOARD) != NULL &&
+                   yamd_cmd_from_name("diagram-board") == YAMD_CMD_DIAGRAM_BOARD);
+    }
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+static void case_mermaid_routed_flow_geometry(void) {
+    yamd_diag *d = yamd_diag_parse(k_mermaid_complex_source,
+                                   strlen(k_mermaid_complex_source), 0);
+    yamd_box *root;
+    char *svg = NULL;
+    size_t svg_len = 0;
+    int labelled_edges = 0, routed_edges = 0, route_penetrations = 0;
+
+    YAMD_CHECK(d != NULL);
+    if (!d) return;
+    root = yamd_diag_layout(d);
+    YAMD_CHECK(root != NULL);
+    if (root) {
+        const yamd_box *c;
+        YAMD_CHECK(root->w > 700.0 && root->w < 1500.0);
+        YAMD_CHECK(root->h > 600.0 && root->h < 3000.0);
+        for (c = root->first_child; c != NULL; c = c->next) {
+            if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
+            routed_edges++;
+            YAMD_CHECK(c->route != NULL && c->route_count >= 2);
+            if (c->route && c->route_count >= 2) {
+                int i;
+                for (i = 1; i < c->route_count; i++) {
+                    double x0 = c->route[(i - 1) * 2], y0 = c->route[(i - 1) * 2 + 1];
+                    double x1 = c->route[i * 2], y1 = c->route[i * 2 + 1];
+                    double seg = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+                    int steps = (int)(seg / 6.0) + 1, s;
+                    for (s = 0; s <= steps; s++) {
+                        double f = steps > 0 ? (double)s / (double)steps : 0.0;
+                        double px = x0 + (x1 - x0) * f, py = y0 + (y1 - y0) * f;
+                        const yamd_box *b;
+                        for (b = root->first_child; b != NULL; b = b->next) {
+                            if (b->type != YAMD_BOX_DIAGRAM_NODE) continue;
+                            if (px > b->x + 3.0 && px < b->x + b->w - 3.0 &&
+                                py > b->y + 3.0 && py < b->y + b->h - 3.0) {
+                                route_penetrations++;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (c->text && c->text[0]) {
+                labelled_edges++;
+                YAMD_CHECK_INT(c->has_label_pos, 1);
+                YAMD_CHECK(c->label_x > 12.0 && c->label_x < root->w - 12.0);
+                YAMD_CHECK(c->label_y > 12.0 && c->label_y < root->h - 12.0);
+            }
+        }
+        YAMD_CHECK_INT(routed_edges, 23);
+        YAMD_CHECK_INT(route_penetrations, 0);
+        YAMD_CHECK(labelled_edges >= 12);
+    }
+    yamd_box_free(root);
+
+    YAMD_CHECK_INT(yamd_diagram_export_svg(k_mermaid_complex_source,
+                                           strlen(k_mermaid_complex_source),
+                                           0, NULL, &svg, &svg_len), 1);
+    if (svg) {
+        YAMD_CHECK(strstr(svg, "#ececff") != NULL);
+        YAMD_CHECK(strstr(svg, "<polygon") != NULL);
+        YAMD_CHECK(strstr(svg, "stroke-dasharray") != NULL);
+    }
+    free(svg);
+    yamd_diag_free(d);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-M11D-001", "flowchart.js 六种节点类型定义、链式连接与条件分支标签拓扑（hint=0/1）", 3,
       case_flowchart_parse_topology },
@@ -1639,7 +2264,17 @@ static const yamd_test_case k_cases[] = {
     { "TC-M11D-105", "FR-DIA-004 ER 图实体块字段忽略、实体去重、基数连接与关系标签", 4,
       case_er_fr004 },
     { "TC-M11D-106", "FR-DIA-004 五种图 hint=0/mermaid/hint=2 识别及 flow/flowchart.js/sequence 不回归", 4,
-      case_diag004_hints_regression }
+      case_diag004_hints_regression },
+    { "TC-M11D-107", "Mermaid 非空子图/子图id连线/&多源汇/双向虚线/圆柱换行与循环紧凑布局及导出", 4,
+      case_mermaid_subgraph_amp_cycles },
+    { "TC-M11D-108", "交互画布模型：复杂图17节点23边/分组pin/虚线双向箭头映射与防重叠及偏移定位", 4,
+      case_board_model_from_mermaid },
+    { "TC-M11D-109", "交互画布 fit 视图纯几何计算与 headless board 适配层绘制", 4,
+      case_board_fit_and_draw },
+    { "TC-M11D-110", "交互画布命令打开/Esc关闭释放/右键context_offset路由/无图回退提示", 4,
+      case_board_app_dialog_lifecycle },
+    { "TC-M11D-111", "增强流程图全部23边预计算避障路由/不穿非端点节点/标签锚点边界与SVG配色箭头", 4,
+      case_mermaid_routed_flow_geometry }
 };
 
 const yamd_test_suite yamd_suite_m11_diag = {

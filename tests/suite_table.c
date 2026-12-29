@@ -1073,11 +1073,11 @@ static int table_window_rect(yamd_app *app, float *left, float *top, float *widt
 
 static cui_rect table_toolbar_button(yamd_ui *ui, const char *label) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
-    cui_id id;
-    cui_push_id(ctx, "table-toolbar");
-    id = cui_make_id(ctx, label);
+    cui_rect r = { 0, 0, 0, 0 };
+    cui_push_id(ctx, "table-toolbar-bar");
+    cui_widget_rect(ctx, cui_make_id(ctx, label), &r);
     cui_pop_id(ctx);
-    return cui_get_rect(ctx, id);
+    return r;
 }
 
 static void table_click_at(yamd_app *app, yamd_ui *ui, float wx, float wy) {
@@ -1140,7 +1140,12 @@ static void case_table_hover_toolbar(void) {
     YAMD_CHECK_STR(yamd_doc_text(&app.doc), table);
     table_frame_n(&app, ui, 2);
 
-    /* Center and Right on the same hovered column. */
+    /* Center and Right on the same hovered column; divider source -> yamd_table_col_align. */
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, 0), 0);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, 1), 0);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, 2), -1);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, -1), -1);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, 99), -1);
     table_hover_cell(&app, ui, 1, 0);
     r = table_toolbar_button(ui, "Center");
     YAMD_CHECK(r.w > 0.0f && r.h > 0.0f);
@@ -1259,7 +1264,14 @@ static void case_table_hover_toolbar(void) {
         table_hover_cell(&app, ui, 1, 0);
         YAMD_CHECK(table_window_rect(&app, &tl, &tt, NULL, NULL));
         YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
-        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5);
+        {
+            float th = 0.0f, tby0 = (float)app.shell.table_toolbar_y;
+            float tby1 = tby0 + (float)app.shell.table_toolbar_h;
+            table_window_rect(&app, NULL, &tt, NULL, &th);
+            YAMD_CHECK(tby1 <= tt + 0.5f || tby0 >= tt + th - 0.5f);
+            YAMD_CHECK(tby0 >= (float)app.shell.canvas_y + 1.0f);
+            YAMD_CHECK(tby1 <= (float)(app.shell.canvas_y + app.shell.canvas_h) - 1.0f);
+        }
         cui_input_mouse_move(yamd_ui_ctx(ui), app.shell.canvas_x + 10.0f,
                              app.shell.canvas_y + 5.0f);
         table_frame_n(&app, ui, 2);
@@ -2164,7 +2176,15 @@ static void case_table_hover_controls(void) {
                    app.shell.table_toolbar_x + app.shell.table_toolbar_w + 0.5f);
         YAMD_CHECK(btns[i].y + btns[i].h <=
                    app.shell.table_toolbar_y + app.shell.table_toolbar_h + 0.5f);
+        /* Compact icon-only buttons are square 30pt targets. */
+        YAMD_CHECK_NEAR(btns[i].w, 30.0, 0.6);
+        YAMD_CHECK_NEAR(btns[i].h, 30.0, 0.6);
+        YAMD_CHECK_NEAR(btns[i].w, btns[i].h, 0.1);
     }
+    /* Four raised groups: inner steps are tighter than the gaps between groups. */
+    YAMD_CHECK(btns[1].x - btns[0].x < btns[3].x - btns[2].x - 5.0f);
+    YAMD_CHECK(btns[4].x - btns[3].x < btns[5].x - btns[4].x - 5.0f);
+    YAMD_CHECK(btns[6].x - btns[5].x < btns[7].x - btns[6].x - 5.0f);
     /* The compact card hugs its content and is centred over the wider table. */
     YAMD_CHECK(app.shell.table_toolbar_w < app.shell.table_hover_w);
     YAMD_CHECK(fabs((app.shell.table_toolbar_x + app.shell.table_toolbar_w * 0.5) -
@@ -2785,6 +2805,207 @@ static void case_table_resize_col_int_max(void) {
     yamd_doc_free(&doc);
 }
 
+/* Grouped-toolbar icon actions, current-column alignment highlight from the
+ * delimiter row, and narrow-window folding into the overflow menu. */
+static cui_id table_overflow_id(yamd_ui *ui, int index, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_id bar_id, pid, id;
+    bar_id = cui_make_id(ctx, "table-toolbar-bar");
+    pid = bar_id ^ (cui_id)0x0F10Fu;
+    cui_push_id(ctx, "table-toolbar-bar");
+    cui_push_id_int(ctx, (int)pid);
+    cui_push_id_int(ctx, index);
+    id = cui_make_id(ctx, label);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    cui_pop_id(ctx);
+    return id;
+}
+
+static cui_rect table_overflow_item(yamd_ui *ui, int index, const char *label) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_rect r = { 0, 0, 0, 0 };
+    cui_widget_rect(ctx, table_overflow_id(ui, index, label), &r);
+    return r;
+}
+
+static void case_table_grouped_toolbar(void) {
+    static const char *const k_align_labels[3] = { "Left", "Center", "Right" };
+    static const char k_md[] =
+        "| a | b | c | d |\n"
+        "| :--- | :---: | ---: | --- |\n"
+        "| e | f | g | h |\n";
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    unsigned char *fb = (unsigned char *)malloc(800 * 600 * 4);
+    int col, i;
+    YAMD_CHECK(ui != NULL && fb != NULL);
+    if (!ui || !fb) {
+        if (fb) free(fb);
+        if (ui) yamd_ui_destroy(ui);
+        return;
+    }
+    yamd_app_init(&app);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, k_md, strlen(k_md)), 1);
+    app.doc.caret = app.doc.anchor = 40;
+    table_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, 0, 0), 1);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, 0, 1), 2);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, 0, 2), 3);
+    YAMD_CHECK_INT(yamd_table_col_align(&app.doc, 0, 3), 0);
+
+    /* Hovering each column highlights its alignment toggle and only that one.
+     * Alignment 0 (plain `---`) leaves all three toggles unlit. */
+    for (col = 0; col < 4; col++) {
+        uint32_t bg[3];
+        int expect = col < 3 ? col : -1;
+        table_hover_cell(&app, ui, 1, col);
+        table_frame_n(&app, ui, 18);
+        yamd_ui_render(ui, fb, 800, 600);
+        for (i = 0; i < 3; i++) {
+            cui_rect r = table_toolbar_button(ui, k_align_labels[i]);
+            YAMD_CHECK(r.w > 0.0f);
+            bg[i] = table_pixel(fb, 800, (int)(r.x + 5), (int)(r.y + 5));
+        }
+        if (expect < 0) {
+            YAMD_CHECK(bg[0] == bg[1] && bg[1] == bg[2]);
+        } else {
+            for (i = 0; i < 3; i++)
+                YAMD_CHECK(i == expect ? bg[i] != bg[(expect + 1) % 3]
+                                       : bg[i] == bg[(expect + 1) % 3]);
+        }
+        YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, col),
+                       expect + 1);
+    }
+
+    /* Clicking Center on the plain `---` fourth column updates the delimiter
+     * and moves the highlight to Center on the next settled frames. */
+    {
+        cui_rect rc = table_toolbar_button(ui, "Center");
+        YAMD_CHECK(rc.w > 0.0f);
+        if (rc.w > 0.0f)
+            table_click_at(&app, ui, rc.x + rc.w * 0.5f, rc.y + rc.h * 0.5f);
+        table_hover_cell(&app, ui, 1, 3);
+        table_frame_n(&app, ui, 18);
+        {
+            uint32_t l_bg, c_bg, r_bg;
+            cui_rect rl = table_toolbar_button(ui, "Left");
+            cui_rect rr = table_toolbar_button(ui, "Right");
+            yamd_ui_render(ui, fb, 800, 600);
+            l_bg = table_pixel(fb, 800, (int)(rl.x + 5), (int)(rl.y + 5));
+            c_bg = table_pixel(fb, 800, (int)(rc.x + 5), (int)(rc.y + 5));
+            r_bg = table_pixel(fb, 800, (int)(rr.x + 5), (int)(rr.y + 5));
+            YAMD_CHECK(c_bg != l_bg && c_bg != r_bg && l_bg == r_bg);
+        }
+        YAMD_CHECK_INT(yamd_table_col_align(&app.doc, app.shell.table_hover_start, 3), 2);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "| :---: |") != NULL);
+    }
+
+    /* At 350pt viewport width — inside the real desktop reachable range
+     * (sidebar min_second = 320pt) — only the trailing destructive group folds
+     * while alignment and row/column groups stay intact. */
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_rect last, add_col;
+        cui_set_viewport(ctx, 350.0f, 600.0f, 1.0f);
+        yamd_ui_render(ui, fb, 800, 600);
+        table_frame_n(&app, ui, 4);
+        table_hover_cell(&app, ui, 1, 0);
+        table_frame_n(&app, ui, 6);
+        YAMD_CHECK(app.shell.table_toolbar_shown == 1);
+        last = table_toolbar_button(ui, "Delete table");
+        add_col = table_toolbar_button(ui, "Add column");
+        YAMD_CHECK(last.w == 0.0f);    /* trailing group folded at 350pt */
+        YAMD_CHECK(add_col.w > 0.0f);  /* column group still fully visible */
+    }
+
+    /* Narrow viewport folds trailing buttons into More; the popup renders
+     * outside (below) the toolbar card without clipping and preserves the
+     * red danger tone of destructive entries, and an overflow click edits. */
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        cui_rect pill, item;
+        cui_id pill_id;
+        float mx, my;
+        cui_set_viewport(ctx, 272.0f, 600.0f, 1.0f);
+        yamd_ui_render(ui, fb, 800, 600); /* paint_document updates canvas_w */
+        table_frame_n(&app, ui, 4);
+        table_hover_cell(&app, ui, 1, 0);
+        table_frame_n(&app, ui, 6);
+        YAMD_CHECK(app.shell.table_toolbar_shown == 1);
+        YAMD_CHECK(app.shell.table_toolbar_w < 299.0);
+        {
+            cui_rect last = table_toolbar_button(ui, "Delete table");
+            cui_rect first = table_toolbar_button(ui, "Left");
+            YAMD_CHECK(last.w == 0.0f);   /* folded: not in the current frame */
+            YAMD_CHECK(first.w > 0.0f);   /* leading buttons stay visible */
+        }
+        pill_id = cui_make_id(ctx, "table-toolbar-bar");
+        pill = cui_get_rect(ctx, pill_id);
+        YAMD_CHECK(pill.w > 100.0f && pill.w < 299.0f);
+        mx = pill.x + pill.w - 23.0f;
+        my = pill.y + pill.h * 0.5f;
+        table_click_at(&app, ui, mx, my);
+        table_frame_n(&app, ui, 12);
+
+        item = table_overflow_item(ui, 7, "Delete table");
+        YAMD_CHECK(item.w > 0.0f && item.h > 0.0f);
+        YAMD_CHECK(item.y >= pill.y + pill.h - 1.0f); /* menu not clipped to 46pt card */
+        YAMD_CHECK(item.x >= 0.0f && item.x + item.w <= 272.0f);
+        if (item.w > 0.0f) {
+            yamd_ui_render(ui, fb, 800, 600);
+            YAMD_CHECK(table_red_pixels(fb, 800, item) > 0); /* danger stays red */
+        }
+
+        /* Trigger "Add column right" (index 5) from the overflow menu. */
+        item = table_overflow_item(ui, 5, "Add column right");
+        YAMD_CHECK(item.w > 0.0f);
+        {
+            const char *before = yamd_doc_text(&app.doc);
+            int before_pipes = 0;
+            size_t k;
+            for (k = 0; before[k]; k++) if (before[k] == '|') before_pipes++;
+            if (item.w > 0.0f)
+                table_click_at(&app, ui, item.x + item.w * 0.5f, item.y + item.h * 0.5f);
+            table_frame_n(&app, ui, 12);
+            {
+                const char *after = yamd_doc_text(&app.doc);
+                int after_pipes = 0;
+                for (k = 0; after[k]; k++) if (after[k] == '|') after_pipes++;
+                YAMD_CHECK_INT(after_pipes, before_pipes + 3); /* one extra pipe on each of the 3 table lines */
+            }
+        }
+    }
+
+    /* Overlay sidebar (viewport < 900pt) covers the left strip of the full-window
+     * canvas: toolbar must sit to the right of the sidebar and still fold its
+     * trailing group rather than centering beneath the sidebar. */
+    {
+        cui_ctx *ctx = yamd_ui_ctx(ui);
+        float side_w;
+        cui_set_viewport(ctx, 800.0f, 600.0f, 1.0f);
+        yamd_ui_render(ui, fb, 800, 600);
+        app.sidebar.ratio = 0.60f;
+        yamd_app_command(&app, YAMD_CMD_SIDEBAR_TOGGLE);
+        table_frame_n(&app, ui, 4);
+        table_hover_cell(&app, ui, 1, 0);
+        table_frame_n(&app, ui, 6);
+        side_w = 0.60f * 799.0f;
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+        YAMD_CHECK(app.shell.table_toolbar_x >= (double)app.shell.canvas_x + (double)side_w - 2.0);
+        YAMD_CHECK(app.shell.table_toolbar_x + app.shell.table_toolbar_w <=
+                   (double)app.shell.canvas_x + (double)app.shell.canvas_w + 0.5);
+        YAMD_CHECK(table_toolbar_button(ui, "Delete table").w == 0.0f);
+        YAMD_CHECK(table_toolbar_button(ui, "Left").w > 0.0f);
+        yamd_app_command(&app, YAMD_CMD_SIDEBAR_TOGGLE);
+        table_frame_n(&app, ui, 4);
+    }
+
+    free(fb);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-TBL-RESIZE-INTMAX", "表格列宽调整边界：col=INT_MAX 不触发整数溢出与 dashes 越界读、负列拒绝且源码不变", 1,
       case_table_resize_col_int_max },
@@ -2819,7 +3040,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-TBL-014", "点击空单元格：光标落在该格管道之间而非相邻格，可直接输入且不影响其余单元格，非空格仍按格内边界", 4,
       case_table_empty_cell_click },
     { "TC-TBL-015", "单元格空格：空格键在单元格正文末尾与空白格内都按一个空格宽度推进光标", 4,
-      case_table_cell_space_caret }
+      case_table_cell_space_caret },
+    { "TC-TBL-016", "分组图标工具栏：列对齐高亮随分隔行同步、窄窗折叠进溢出菜单且保留危险红色、菜单项触发编辑", 4,
+      case_table_grouped_toolbar }
 };
 
 const yamd_test_suite yamd_suite_table = { "table", k_cases,

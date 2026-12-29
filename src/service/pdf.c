@@ -6,6 +6,7 @@
 #include "core/layout.h"
 #include "core/md.h"
 #include "core/theme.h"
+#include "core/diag.h"
 #include "core/zlib.h"
 #include "core/utf8.h"
 #include "service/image.h"
@@ -922,16 +923,48 @@ static double pdf_text_width(pdf_ctx *ctx, const char *text, double size) {
 
 static int pdf_diagram_text_centered(pdf_ctx *ctx, const char *text, double x, double y,
                                      double w, double h, double size, yamd_rgba ink) {
-    double tw = pdf_text_width(ctx, text, size);
-    double ascent = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, size) : size * 0.8;
-    double descent = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, size) : size * 0.2;
-    double tx = x + (w - tw) / 2.0;
-    double ty = y + (h - (ascent + descent)) / 2.0 + ascent;
+    double tw, ascent, descent, tx, ty;
     if (!text || !text[0]) return 1;
+    ascent = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, size) : size * 0.8;
+    descent = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, size) : size * 0.2;
+    if (strchr(text, '\n')) {
+        size_t len = strlen(text), i, start = 0;
+        char *copy = (char *)malloc(len + 1u);
+        int nlines = 1, li = 0, ok = 1;
+        double lh = size * 1.4, ty0;
+        if (!copy) return 0;
+        for (i = 0; i < len; i++) if (text[i] == '\n') nlines++;
+        memcpy(copy, text, len + 1);
+        ty0 = y + (h - (double)nlines * lh) * 0.5 + (lh - (ascent + descent)) * 0.5 + ascent;
+        for (i = 0; i <= len; i++) {
+            if (i == len || copy[i] == '\n') {
+                double lw, ltx, lty;
+                copy[i] = '\0';
+                lw = pdf_text_width(ctx, copy + start, size);
+                ltx = x + (w - lw) / 2.0;
+                lty = ty0 + (double)li * lh;
+                if (ltx < x + 2.0) ltx = x + 2.0;
+                if (!pdf_add_run(ctx, ltx, lty - size, lw, size, copy + start, strlen(copy + start),
+                                 0, size, size, ink, 0, 0))
+                    ok = 0;
+                li++;
+                start = i + 1;
+            }
+        }
+        free(copy);
+        return ok;
+    }
+    tw = pdf_text_width(ctx, text, size);
+    tx = x + (w - tw) / 2.0;
+    ty = y + (h - (ascent + descent)) / 2.0 + ascent;
     if (tx < x + 2.0) tx = x + 2.0;
     return pdf_add_run(ctx, tx, ty - size, tw, size, text, strlen(text), 0, size, size, ink, 0,
                        0);
 }
+
+static const yamd_box *pdf_diagram_endpoint(const yamd_box *canvas, const char *id,
+                                            size_t idlen);
+
 
 static const yamd_box *pdf_diagram_find(const yamd_box *canvas, yamd_box_type type,
                                         const char *id, size_t idlen) {
@@ -941,6 +974,12 @@ static const yamd_box *pdf_diagram_find(const yamd_box *canvas, yamd_box_type ty
         if (strlen(c->alt) == idlen && memcmp(c->alt, id, idlen) == 0) return c;
     }
     return NULL;
+}
+
+static const yamd_box *pdf_diagram_endpoint(const yamd_box *canvas, const char *id,
+                                            size_t idlen) {
+    const yamd_box *b = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, id, idlen);
+    return b ? b : pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_GROUP, id, idlen);
 }
 
 static void pdf_diagram_split_ids(const char *text, const char **a, size_t *alen, const char **b,
@@ -966,11 +1005,15 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
     yamd_rgba fill = yamd_theme_color(&ctx->theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
     yamd_rgba ink = yamd_theme_foreground(&ctx->theme, canvas, place);
     yamd_rgba edge = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT_MUTED);
-    int sequence = 0;
+    int sequence = 0, enhanced = 0;
+    yamd_diag_flow_palette pal;
 
+    yamd_diag_flow_palette_for(&ctx->theme, &pal);
     for (c = canvas->first_child; c; c = c->next) {
         if (c->type == YAMD_BOX_DIAGRAM_MESSAGE || c->type == YAMD_BOX_DIAGRAM_ACTOR)
             sequence = 1;
+        if (c->type == YAMD_BOX_DIAGRAM_EDGE && (c->style & YAMD_DIAG_EDGE_ENHANCED))
+            enhanced = 1;
     }
     if (sequence) {
         for (c = canvas->first_child; c; c = c->next) {
@@ -1029,6 +1072,23 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
         }
     } else {
         for (c = canvas->first_child; c; c = c->next) {
+            double x, y;
+            if (c->type != YAMD_BOX_DIAGRAM_GROUP) continue;
+            x = ax + c->x;
+            y = ay + c->y;
+            if (!pdf_add_fill(ctx, x, y, c->w, c->h, enhanced ? pal.group_fill : fill)) return 0;
+            {
+                yamd_rgba gbc = enhanced ? pal.group_stroke : border;
+                if (!pdf_add_fill(ctx, x, y, c->w, 1.0, gbc)) return 0;
+                if (!pdf_add_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, gbc)) return 0;
+                if (!pdf_add_fill(ctx, x, y, 1.0, c->h, gbc)) return 0;
+                if (!pdf_add_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, gbc)) return 0;
+            }
+            if (!pdf_diagram_text_centered(ctx, c->text, x + 8.0, y + 3.0, c->w - 16.0, 28.0,
+                                           13.0, ink))
+                return 0;
+        }
+        for (c = canvas->first_child; c; c = c->next) {
             const yamd_box *from, *to;
             const char *fid, *tid;
             size_t flen, tlen;
@@ -1036,10 +1096,119 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
             double ex, ey, cx, cy, lx, ly;
             int curved;
             if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
+            if (enhanced && c->route && c->route_count >= 2) {
+                int ri, dashed = (c->style & YAMD_DIAG_EDGE_DASHED) != 0u;
+                int bidir = (c->style & YAMD_DIAG_EDGE_BIDIR) != 0u;
+                double phase = 0.0;
+                yamd_rgba ec = pal.edge;
+                for (ri = 1; ri < c->route_count; ri++) {
+                    double rx0 = ax + c->route[(ri - 1) * 2], ry0 = ay + c->route[(ri - 1) * 2 + 1];
+                    double rx1 = ax + c->route[ri * 2], ry1 = ay + c->route[ri * 2 + 1];
+                    double sdx = rx1 - rx0, sdy = ry1 - ry0;
+                    double slen = sqrt(sdx * sdx + sdy * sdy), pos = 0.0;
+                    if (slen < 1e-6) continue;
+                    if (!dashed) {
+                        if (!pdf_add_line(ctx, rx0, ry0, rx1, ry1, ec, 1.1)) return 0;
+                    } else {
+                        while (pos < slen) {
+                            double cyc = fmod(phase + pos, 15.0);
+                            double span = (cyc < 9.0) ? (9.0 - cyc) : (15.0 - cyc);
+                            double endp = pos + span;
+                            if (endp > slen) endp = slen;
+                            if (cyc < 9.0 && endp > pos) {
+                                double ta = pos / slen, tb = endp / slen;
+                                if (!pdf_add_line(ctx, rx0 + sdx * ta, ry0 + sdy * ta,
+                                                  rx0 + sdx * tb, ry0 + sdy * tb, ec, 1.1))
+                                    return 0;
+                            }
+                            pos = endp;
+                        }
+                        phase = fmod(phase + slen, 15.0);
+                    }
+                }
+                /* End arrowhead (small V bars matching screen direction). */
+                {
+                    double xt = ax + c->route[(c->route_count - 1) * 2];
+                    double yt = ay + c->route[(c->route_count - 1) * 2 + 1];
+                    int k = c->route_count - 2;
+                    while (k > 0 && hypot(xt - (ax + c->route[k * 2]), yt - (ay + c->route[k * 2 + 1])) < 7.0)
+                        k--;
+                    {
+                        double bxp = ax + c->route[k * 2], byp = ay + c->route[k * 2 + 1];
+                        double ddx = xt - bxp, ddy = yt - byp, dl = sqrt(ddx * ddx + ddy * ddy);
+                        if (dl > 1e-6) {
+                            double aux0 = ddx / dl, auy0 = ddy / dl;
+                            double abx = xt - aux0 * 8.5, aby = yt - auy0 * 8.5;
+                            if (!pdf_add_line(ctx, xt, yt, abx - auy0 * 3.2, aby + aux0 * 3.2, ec, 1.1) ||
+                                !pdf_add_line(ctx, xt, yt, abx + auy0 * 3.2, aby - aux0 * 3.2, ec, 1.1))
+                                return 0;
+                        }
+                    }
+                }
+                if (bidir) {
+                    double x0 = ax + c->route[0], y0 = ay + c->route[1];
+                    int k = 1;
+                    while (k < c->route_count - 1 &&
+                           hypot(x0 - (ax + c->route[k * 2]), y0 - (ay + c->route[k * 2 + 1])) < 7.0)
+                        k++;
+                    {
+                        double bxp = ax + c->route[k * 2], byp = ay + c->route[k * 2 + 1];
+                        double ddx = x0 - bxp, ddy = y0 - byp, dl = sqrt(ddx * ddx + ddy * ddy);
+                        if (dl > 1e-6) {
+                            double aux0 = ddx / dl, auy0 = ddy / dl;
+                            double abx = x0 - aux0 * 8.5, aby = y0 - auy0 * 8.5;
+                            if (!pdf_add_line(ctx, x0, y0, abx - auy0 * 3.2, aby + aux0 * 3.2, ec, 1.1) ||
+                                !pdf_add_line(ctx, x0, y0, abx + auy0 * 3.2, aby - aux0 * 3.2, ec, 1.1))
+                                return 0;
+                        }
+                    }
+                }
+                if (c->text && c->text[0] && c->has_label_pos) {
+                    double lsize = c->size > 0.0 ? c->size : 12.0;
+                    int nlines = 1;
+                    const char *pc;
+                    double mlw = 0.0, blw, blh;
+                    for (pc = c->text; *pc; pc++) {
+                        if (*pc == '\n') nlines++;
+                        mlw += 0.0;
+                    }
+                    /* Width estimate consistent with pdf text helper: CJK ~lsize, ASCII ~0.55*lsize. */
+                    {
+                        const char *q = c->text, *ls0 = c->text;
+                        while (1) {
+                            if (*q == '\n' || *q == '\0') {
+                                double wsum = 0.0;
+                                const char *rptr = ls0;
+                                while (rptr < q) {
+                                    unsigned char cc = (unsigned char)*rptr;
+                                    int nb = cc < 0x80 ? 1 : (cc < 0xE0 ? 2 : (cc < 0xF0 ? 3 : 4));
+                                    wsum += nb > 1 ? lsize * 0.95 : lsize * 0.56;
+                                    rptr += nb;
+                                }
+                                if (wsum > mlw) mlw = wsum;
+                                if (*q == '\0') break;
+                                ls0 = q + 1;
+                            }
+                            q++;
+                        }
+                    }
+                    blw = mlw + 12.0; if (blw < 28.0) blw = 28.0;
+                    blh = (double)nlines * (lsize * 1.4) + 6.0;
+                    if (!pdf_add_fill(ctx, ax + c->label_x - blw * 0.5, ay + c->label_y - blh * 0.5,
+                                      blw, blh, pal.label_fill))
+                        return 0;
+                    if (!pdf_diagram_text_centered(ctx, c->text,
+                                                   ax + c->label_x - blw * 0.5,
+                                                   ay + c->label_y - blh * 0.5,
+                                                   blw, blh, lsize, ink))
+                        return 0;
+                }
+                continue;
+            }
             pdf_diagram_split_ids(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid,
                                   &tlen);
-            from = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, fid, flen);
-            to = pdf_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, tid, tlen);
+            from = pdf_diagram_endpoint(canvas, fid, flen);
+            to = pdf_diagram_endpoint(canvas, tid, tlen);
             if (!from || !to) continue;
             x1 = ax + from->x + from->w / 2.0;
             y1 = ay + from->y + from->h / 2.0;
@@ -1069,7 +1238,60 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
                                             : (fabs(dx) > 200.0 || dx <= 0.0);
             lx = (x1 + ex) / 2.0;
             ly = (y1 + ey) / 2.0;
-            if (curved) {
+            if (c->style != 0u || from->type == YAMD_BOX_DIAGRAM_GROUP ||
+                to->type == YAMD_BOX_DIAGRAM_GROUP) {
+                double sw = from->w * 0.5 + 2.0, sh = from->h * 0.5 + 2.0, st;
+                int dashed = (c->style & YAMD_DIAG_EDGE_DASHED) != 0u;
+                int bidir = (c->style & YAMD_DIAG_EDGE_BIDIR) != 0u;
+                double sx, sy;
+                st = 1.0e9;
+                if (fabs(ux) > 1e-9) {
+                    double v = sw / fabs(ux);
+                    if (v < st) st = v;
+                }
+                if (fabs(uy) > 1e-9) {
+                    double v = sh / fabs(uy);
+                    if (v < st) st = v;
+                }
+                if (st > len) st = 0.0;
+                sx = x1 + ux * st;
+                sy = y1 + uy * st;
+                curved = 0;
+                if (dashed) {
+                    double total = sqrt((ex - sx) * (ex - sx) + (ey - sy) * (ey - sy));
+                    double t = 0.0;
+                    while (total > 1.0 && t < total - 6.0) {
+                        double e = t + 6.0 < total ? t + 6.0 : total;
+                        if (!pdf_add_line(ctx, sx + (ex - sx) * (t / total),
+                                          sy + (ey - sy) * (t / total),
+                                          sx + (ex - sx) * (e / total),
+                                          sy + (ey - sy) * (e / total), edge, 1.0))
+                            return 0;
+                        t += 10.0;
+                    }
+                    if (!pdf_add_line(ctx, ex, ey, ex - ux * 7.0 + uy * 4.2,
+                                      ey - uy * 7.0 - ux * 4.2, edge, 1.0) ||
+                        !pdf_add_line(ctx, ex, ey, ex - ux * 7.0 - uy * 4.2,
+                                      ey - uy * 7.0 + ux * 4.2, edge, 1.0))
+                        return 0;
+                    if (bidir && (!pdf_add_line(ctx, sx, sy, sx + ux * 7.0 - uy * 4.2,
+                                                sy + uy * 7.0 + ux * 4.2, edge, 1.0) ||
+                                  !pdf_add_line(ctx, sx, sy, sx + ux * 7.0 + uy * 4.2,
+                                                sy + uy * 7.0 - ux * 4.2, edge, 1.0)))
+                        return 0;
+                } else if (bidir) {
+                    if (!pdf_diagram_arrow(ctx, sx, sy, ex, ey, edge)) return 0;
+                    if (!pdf_add_line(ctx, sx, sy, sx + ux * 7.0 - uy * 4.2,
+                                      sy + uy * 7.0 + ux * 4.2, edge, 1.0) ||
+                        !pdf_add_line(ctx, sx, sy, sx + ux * 7.0 + uy * 4.2,
+                                      sy + uy * 7.0 - ux * 4.2, edge, 1.0))
+                        return 0;
+                } else {
+                    if (!pdf_diagram_arrow(ctx, sx, sy, ex, ey, edge)) return 0;
+                }
+                lx = (sx + ex) * 0.5;
+                ly = (sy + ey) * 0.5;
+            } else if (curved) {
                 double c1x, c1y, c2x, c2y, tx, ty, tl;
                 cx = (x1 + ex) / 2.0;
                 cy = (y1 + ey) / 2.0;
@@ -1120,12 +1342,74 @@ static int pdf_add_diagram(pdf_ctx *ctx, const yamd_box *canvas, double ax, doub
         if (c->type != YAMD_BOX_DIAGRAM_NODE && c->type != YAMD_BOX_DIAGRAM_ACTOR) continue;
         x = ax + c->x;
         y = ay + c->y;
+        if (enhanced && c->type == YAMD_BOX_DIAGRAM_NODE) {
+            yamd_rgba nf = pal.node_fill, nb = pal.node_stroke;
+            size = c->size > 0.0 ? c->size : 14.0;
+            if (c->shape == 2) {
+                /* Diamond: scanline fill inside |dx|/hw + |dy|/hh <= 1 and 4 stroked edges. */
+                int s;
+                double hw = c->w * 0.5, hh = c->h * 0.5, cy0 = y + hh, cx0 = x + hw;
+                for (s = 1; s < (int)hh * 2; s++) {
+                    double dy0 = (s + 0.5) - hh;
+                    double half = hw * (1.0 - fabs(dy0) / hh);
+                    if (half > 0.2 && !pdf_add_fill(ctx, cx0 - half, y + (double)s, half * 2.0, 1.05, nf))
+                        return 0;
+                }
+                if (!pdf_add_line(ctx, cx0, y, x + c->w, cy0, nb, 1.0) ||
+                    !pdf_add_line(ctx, x + c->w, cy0, cx0, y + c->h, nb, 1.0) ||
+                    !pdf_add_line(ctx, cx0, y + c->h, x, cy0, nb, 1.0) ||
+                    !pdf_add_line(ctx, x, cy0, cx0, y, nb, 1.0))
+                    return 0;
+            } else if (c->shape == 6) {
+                double eh = c->h * 0.30;
+                if (eh > 22.0) eh = 22.0;
+                if (eh < 10.0) eh = 10.0;
+                if (!pdf_add_fill(ctx, x, y + eh * 0.5, c->w, c->h - eh * 0.5, nf)) return 0;
+                if (!pdf_add_fill(ctx, x, y, c->w, eh * 0.5, nf)) return 0;
+                if (!pdf_add_curve(ctx, x, y + eh * 0.5, x, y, x + c->w, y, x + c->w, y + eh * 0.5,
+                                   nb, 1.0))
+                    return 0;
+                if (!pdf_add_curve(ctx, x, y + c->h - eh * 0.5, x, y + c->h,
+                                   x + c->w, y + c->h, x + c->w, y + c->h - eh * 0.5, nb, 1.0))
+                    return 0;
+                if (!pdf_add_line(ctx, x, y + eh * 0.5, x, y + c->h - eh * 0.5, nb, 1.0) ||
+                    !pdf_add_line(ctx, x + c->w, y + eh * 0.5, x + c->w, y + c->h - eh * 0.5, nb, 1.0))
+                    return 0;
+            } else {
+                if (!pdf_add_fill(ctx, x, y, c->w, c->h, nf)) return 0;
+                if (!pdf_add_fill(ctx, x, y, c->w, 1.0, nb) ||
+                    !pdf_add_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, nb) ||
+                    !pdf_add_fill(ctx, x, y, 1.0, c->h, nb) ||
+                    !pdf_add_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, nb))
+                    return 0;
+            }
+            if (!pdf_diagram_text_centered(ctx, c->text, x, y, c->w, c->h, size, ink)) return 0;
+            continue;
+        }
         if (!pdf_add_fill(ctx, x, y, c->w, c->h, fill)) return 0;
         if (!pdf_add_fill(ctx, x, y, c->w, 1.0, border)) return 0;
         if (!pdf_add_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border)) return 0;
         if (!pdf_add_fill(ctx, x, y, 1.0, c->h, border)) return 0;
         if (!pdf_add_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border)) return 0;
         size = c->size > 0.0 ? c->size : 14.0;
+        if (c->type == YAMD_BOX_DIAGRAM_NODE && c->shape == 6) {
+            /* Cylinder: body fill + side walls + top ellipse approximation. */
+            double eh = c->h * 0.30;
+            if (eh > 22.0) eh = 22.0;
+            if (eh < 10.0) eh = 10.0;
+            if (!pdf_add_fill(ctx, x + 1.0, y + eh * 0.5, c->w - 2.0, c->h - eh, fill)) return 0;
+            if (!pdf_add_curve(ctx, x, y + eh * 0.5, x, y, x + c->w, y, x + c->w, y + eh * 0.5,
+                               border, 1.0))
+                return 0;
+            if (!pdf_add_curve(ctx, x, y + c->h - eh * 0.5, x, y + c->h,
+                               x + c->w, y + c->h, x + c->w, y + c->h - eh * 0.5, border,
+                               1.0))
+                return 0;
+            if (!pdf_add_line(ctx, x, y + eh * 0.5, x, y + c->h - eh * 0.5, border, 1.0) ||
+                !pdf_add_line(ctx, x + c->w, y + eh * 0.5, x + c->w, y + c->h - eh * 0.5, border,
+                              1.0))
+                return 0;
+        }
         if (!pdf_diagram_text_centered(ctx, c->text, x, y, c->w, c->h, size, ink)) return 0;
     }
     return 1;

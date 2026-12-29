@@ -1,5 +1,6 @@
 #include "core/render.h"
 
+#include "core/diag.h"
 #include "core/font.h"
 #include "core/layout.h"
 #include "core/font_chain.h"
@@ -10,6 +11,7 @@
 #include "service/search.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The quote's left bar. Four points: wide enough to read as a rule at 100% and
@@ -627,16 +629,43 @@ static double ren_text_width(render_ctx *ctx, const char *text, double size) {
     return yamd_box_text_width(text) * size / YAMD_BOX_FONT_SIZE;
 }
 
-/* Centers text inside a box (x, y, w, h) in document coordinates. */
+/* Centers single- or multi-line text (separated by '\n') inside (x, y, w, h). */
 static void ren_text_centered(render_ctx *ctx, const char *text, double x, double y, double w,
                               double h, double size, yamd_rgba ink) {
-    double tw = ren_text_width(ctx, text, size);
     double ascent = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, size) : size * 0.8;
     double descent = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, size) : size * 0.2;
-    double tx = x + (w - tw) / 2.0;
-    double ty = y + (h - (ascent + descent)) / 2.0 + ascent;
-    if (tx < x + 2.0) tx = x + 2.0;
-    ren_text_at(ctx, text, tx, ty, size, ink);
+    if (!text || !text[0]) return;
+    if (strchr(text, '\n')) {
+        size_t len = strlen(text), i, start = 0;
+        char *copy = (char *)malloc(len + 1u);
+        int nlines = 1, li = 0;
+        double lh = size * 1.4, block_h, ty0;
+        if (!copy) return;
+        for (i = 0; i < len; i++) if (text[i] == '\n') nlines++;
+        memcpy(copy, text, len + 1);
+        block_h = (double)nlines * lh;
+        ty0 = y + (h - block_h) / 2.0 + (lh - (ascent + descent)) / 2.0 + ascent;
+        for (i = 0; i <= len; i++) {
+            if (i == len || copy[i] == '\n') {
+                double tw, tx;
+                copy[i] = '\0';
+                tw = ren_text_width(ctx, copy + start, size);
+                tx = x + (w - tw) / 2.0;
+                if (tx < x + 2.0) tx = x + 2.0;
+                ren_text_at(ctx, copy + start, tx, ty0 + (double)li * lh, size, ink);
+                li++;
+                start = i + 1;
+            }
+        }
+        free(copy);
+        return;
+    } else {
+        double tw = ren_text_width(ctx, text, size);
+        double tx = x + (w - tw) / 2.0;
+        double ty = y + (h - (ascent + descent)) / 2.0 + ascent;
+        if (tx < x + 2.0) tx = x + 2.0;
+        ren_text_at(ctx, text, tx, ty, size, ink);
+    }
 }
 
 static const yamd_box *ren_diagram_find(const yamd_box *canvas, yamd_box_type type,
@@ -663,6 +692,293 @@ static void ren_split_ids(const char *text, const char **a, size_t *alen, const 
     *alen = (size_t)(sep - text);
     *b = sep + 2;
     *blen = strlen(sep + 2);
+}
+
+static const yamd_box *ren_diagram_endpoint(const yamd_box *canvas, const char *id,
+                                            size_t idlen) {
+    const yamd_box *b = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, id, idlen);
+    return b ? b : ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_GROUP, id, idlen);
+}
+
+/* Point on (or slightly outside) the rectangle border along unit direction
+ * (ux, uy) from its center; avoids long shafts starting in the box interior. */
+static void ren_rect_edge_point(double cx, double cy, double w, double h, double ux,
+                                double uy, double *ox, double *oy) {
+    double hw = w * 0.5 + 2.0, hh = h * 0.5 + 2.0, t;
+    if (fabs(ux) < 1e-6 && fabs(uy) < 1e-6) {
+        *ox = cx;
+        *oy = cy;
+        return;
+    }
+    if (fabs(ux) > 1e-9 && fabs(uy) > 1e-9)
+        t = (hw / fabs(ux)) < (hh / fabs(uy)) ? (hw / fabs(ux)) : (hh / fabs(uy));
+    else if (fabs(ux) > 1e-9)
+        t = hw / fabs(ux);
+    else
+        t = hh / fabs(uy);
+    *ox = cx + ux * t;
+    *oy = cy + uy * t;
+}
+
+static void ren_arrow_bars(render_ctx *ctx, double tx, double ty, double ux, double uy,
+                           yamd_rgba color) {
+    double head = 7.0;
+    ren_line_px(ctx, tx, ty, tx - ux * head + uy * head * 0.6,
+                ty - uy * head - ux * head * 0.6, color, 1);
+    ren_line_px(ctx, tx, ty, tx - ux * head - uy * head * 0.6,
+                ty - uy * head + ux * head * 0.6, color, 1);
+}
+
+static void ren_dashed_shaft(render_ctx *ctx, double x0, double y0, double x1, double y1,
+                             double ux, double uy, yamd_rgba color) {
+    double total = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+    double t = 0.0;
+    const double dash = 6.0, gap = 4.0;
+    (void)ux;
+    (void)uy;
+    while (t < total - 6.0) {
+        double e = t + dash;
+        if (e > total) e = total;
+        ren_line_px(ctx, x0 + (x1 - x0) * (t / total), y0 + (y1 - y0) * (t / total),
+                    x0 + (x1 - x0) * (e / total), y0 + (y1 - y0) * (e / total), color, 1);
+        t += dash + gap;
+    }
+}
+
+static double ren_text_max_line_width(render_ctx *ctx, const char *text, double size) {
+    double mw = 0.0;
+    const char *p = text ? text : "";
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        char stackbuf[512];
+        char *buf = n < sizeof stackbuf ? stackbuf : (char *)malloc(n + 1u);
+        if (buf) {
+            double w;
+            memcpy(buf, p, n);
+            buf[n] = '\0';
+            w = ren_text_width(ctx, buf, size);
+            if (w > mw) mw = w;
+            if (buf != stackbuf) free(buf);
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return mw;
+}
+
+static yamd_rgba ren_mix_color(yamd_rgba a, yamd_rgba b, double t) {
+    yamd_rgba r;
+    r.r = (unsigned char)((double)a.r * (1.0 - t) + (double)b.r * t);
+    r.g = (unsigned char)((double)a.g * (1.0 - t) + (double)b.g * t);
+    r.b = (unsigned char)((double)a.b * (1.0 - t) + (double)b.b * t);
+    r.a = 255;
+    return r;
+}
+
+/* Renders one flow node with its shape (rect, round, diamond, cylinder). */
+static void ren_flow_node_box(render_ctx *ctx, const yamd_box *c, double x, double y,
+                              yamd_rgba fill, yamd_rgba border, yamd_rgba ink) {
+    int shape = c->shape;
+    if (shape == 1) { /* rounded */
+        ren_fill_round_rect(ctx, x, y, c->w, c->h, 12, 12, 12, 12, border);
+        ren_fill_round_rect(ctx, x + 1, y + 1, c->w - 2, c->h - 2, 11, 11, 11, 11, fill);
+    } else if (shape == 2) { /* diamond */
+        int rows = (int)(c->h + 0.5), iy;
+        double cx = x + c->w * 0.5, cy = y + c->h * 0.5;
+        for (iy = 0; iy < rows; iy++) {
+            double fy = ((double)iy + 0.5) / (double)rows;
+            double span = 1.0 - fabs(2.0 * fy - 1.0);
+            double rw = c->w * span;
+            ren_fill(ctx, cx - rw * 0.5, y + (double)iy, rw, 1.0, fill);
+        }
+        ren_line_px(ctx, cx, y, x + c->w, cy, border, 1);
+        ren_line_px(ctx, x + c->w, cy, cx, y + c->h, border, 1);
+        ren_line_px(ctx, cx, y + c->h, x, cy, border, 1);
+        ren_line_px(ctx, x, cy, cx, y, border, 1);
+    } else if (shape == 6) { /* cylinder */
+        double eh = c->h * 0.30;
+        if (eh > 22.0) eh = 22.0;
+        if (eh < 10.0) eh = 10.0;
+        ren_fill(ctx, x, y + eh * 0.5, c->w, c->h - eh, fill);
+        {
+            int r, rrows = (int)(eh + 0.5);
+            for (r = 0; r < rrows; r++) {
+                double fy = ((double)r + 0.5) / (double)rrows * 2.0 - 1.0;
+                double hw = c->w * 0.5 * sqrt(fmax(0.0, 1.0 - fy * fy));
+                ren_fill(ctx, x + c->w * 0.5 - hw, y + (double)r, hw * 2.0, 1.0, fill);
+            }
+        }
+        {
+            int i, segs = 32;
+            for (i = 0; i < segs; i++) {
+                double a0 = (double)i * 6.283185307179586 / (double)segs;
+                double a1 = (double)(i + 1) * 6.283185307179586 / (double)segs;
+                ren_line_px(ctx, x + c->w * 0.5 + cos(a0) * c->w * 0.5,
+                            y + eh * 0.5 + sin(a0) * eh * 0.5,
+                            x + c->w * 0.5 + cos(a1) * c->w * 0.5,
+                            y + eh * 0.5 + sin(a1) * eh * 0.5, border, 1);
+            }
+            for (i = segs / 2; i < segs; i++) {
+                double a0 = (double)i * 6.283185307179586 / (double)segs;
+                double a1 = (double)(i + 1) * 6.283185307179586 / (double)segs;
+                ren_line_px(ctx, x + c->w * 0.5 + cos(a0) * c->w * 0.5,
+                            y + c->h - eh * 0.5 + sin(a0) * eh * 0.5,
+                            x + c->w * 0.5 + cos(a1) * c->w * 0.5,
+                            y + c->h - eh * 0.5 + sin(a1) * eh * 0.5, border, 1);
+            }
+        }
+        ren_line_px(ctx, x, y + eh * 0.5, x, y + c->h - eh * 0.5, border, 1);
+        ren_line_px(ctx, x + c->w, y + eh * 0.5, x + c->w, y + c->h - eh * 0.5, border, 1);
+    } else {
+        ren_fill(ctx, x, y, c->w, c->h, fill);
+        ren_fill(ctx, x, y, c->w, 1.0, border);
+        ren_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border);
+        ren_fill(ctx, x, y, 1.0, c->h, border);
+        ren_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border);
+    }
+    ren_text_centered(ctx, c->text, x + 6.0, y, c->w - 12.0, c->h, c->size > 0.0 ? c->size : 14.0,
+                      ink);
+}
+
+/* Draws a precomputed enhanced edge polyline (canvas-local coords + ax/ay) with
+ * continuous phase for dashed strokes so corners never break into odd dots. */
+static void ren_draw_precomputed_route(render_ctx *ctx, const double *rp, int rn,
+                                       double ax, double ay, yamd_rgba color, int dashed) {
+    int i;
+    double phase = 0.0;
+    if (!rp || rn < 2) return;
+    for (i = 1; i < rn; i++) {
+        double x0 = ax + rp[(i - 1) * 2], y0 = ay + rp[(i - 1) * 2 + 1];
+        double x1 = ax + rp[i * 2], y1 = ay + rp[i * 2 + 1];
+        double dx = x1 - x0, dy = y1 - y0;
+        double seg = sqrt(dx * dx + dy * dy);
+        double pos = 0.0;
+        if (seg < 1e-6) continue;
+        if (!dashed) {
+            ren_line_px(ctx, x0, y0, x1, y1, color, 1);
+            continue;
+        }
+        while (pos < seg) {
+            double cyc = fmod(phase + pos, 15.0);
+            double span = (cyc < 9.0) ? (9.0 - cyc) : (15.0 - cyc);
+            double end = pos + span;
+            if (end > seg) end = seg;
+            if (cyc < 9.0 && end > pos) {
+                double ta = pos / seg, tb = end / seg;
+                ren_line_px(ctx, x0 + dx * ta, y0 + dy * ta, x0 + dx * tb, y0 + dy * tb, color, 1);
+            }
+            pos = end;
+        }
+        phase = fmod(phase + seg, 15.0);
+    }
+}
+
+/* Solid filled arrowhead at (xt,yt) pointing from (x0,y0) to (xt,yt). */
+static void ren_filled_arrowhead(render_ctx *ctx, double x0, double y0, double xt, double yt,
+                                 yamd_rgba color) {
+    double dx = xt - x0, dy = yt - y0;
+    double len = sqrt(dx * dx + dy * dy);
+    double ux, uy, bx, by;
+    int k;
+    if (len < 1e-6) return;
+    ux = dx / len; uy = dy / len;
+    bx = xt - ux * 9.5; by = yt - uy * 9.5;
+    for (k = 0; k <= 24; k++) {
+        double off = -3.5 + (7.0 * (double)k) / 24.0;
+        ren_line_px(ctx, xt, yt, bx + (-uy) * off, by + ux * off, color, 1);
+    }
+}
+
+/* Computes shaft endpoints and quadratic control/midpoints for a flow edge so
+ * the line pass and the top label pass agree on geometry. */
+static void ren_flow_edge_geom(const yamd_box *from, const yamd_box *to, double ax, double ay,
+                               double *sx, double *sy, double *ex, double *ey, double *cx,
+                               double *cy, double *lx, double *ly, int *curved) {
+    double x1 = ax + from->x + from->w * 0.5, y1 = ay + from->y + from->h * 0.5;
+    double x2 = ax + to->x + to->w * 0.5, y2 = ay + to->y + to->h * 0.5;
+    double dx = x2 - x1, dy = y2 - y1, len = sqrt(dx * dx + dy * dy);
+    double ux = len > 1e-9 ? dx / len : 0.0, uy = len > 1e-9 ? dy / len : -1.0;
+    ren_rect_edge_point(x1, y1, from->w, from->h, ux, uy, sx, sy);
+    ren_rect_edge_point(x2, y2, to->w, to->h, -ux, -uy, ex, ey);
+    *curved = (fabs(dy) >= fabs(dx)) ? (dy > 110.0 || dy <= 0.0) : (fabs(dx) > 200.0 || dx <= 0.0);
+    if (*curved) {
+        *cx = (*sx + *ex) * 0.5;
+        *cy = (*sy + *ey) * 0.5;
+        if (fabs(dy) >= fabs(dx)) {
+            double bow = dy <= 0.0 ? 0.36 * fmin(fabs(dy), 900.0) : -48.0;
+            *cx -= bow;
+        } else {
+            *cy += dx <= 0.0 ? -56.0 : 48.0;
+        }
+        *lx = 0.25 * (*sx) + 0.5 * (*cx) + 0.25 * (*ex);
+        *ly = 0.25 * (*sy) + 0.5 * (*cy) + 0.25 * (*ey);
+    } else {
+        *cx = *lx = (*sx + *ex) * 0.5;
+        *cy = *ly = (*sy + *ey) * 0.5;
+    }
+}
+
+static double ren_overlap_area(double ax, double ay, double aw, double ah, double bx, double by,
+                               double bw, double bh) {
+    double ox = (ax + aw < bx + bw ? ax + aw : bx + bw) - (ax > bx ? ax : bx);
+    double oy = (ay + ah < by + bh ? ay + ah : by + bh) - (ay > by ? ay : by);
+    return (ox > 0.0 && oy > 0.0) ? ox * oy : 0.0;
+}
+
+/* Picks a label position near the quadratic (sx,sy)->(cx,cy)->(ex,ey) that
+ * minimizes overlap with node boxes, group title strips and already placed
+ * label rectangles; the first zero-overlap candidate wins. */
+static void ren_pick_label_pos(const yamd_box *canvas, double ax, double ay, double sx,
+                               double sy, double cx, double cy, double ex, double ey,
+                               double lw, double lh, const double *placed, int placed_count,
+                               double *out_lx, double *out_ly) {
+    static const double ts[6] = {0.5, 0.34, 0.66, 0.22, 0.78, 0.12};
+    static const double xoff[7] = {0.0, -0.35, 0.35, -0.65, 0.65, -1.0, 1.0};
+    static const double yoff[3] = {0.0, -1.0, 1.0};
+    double best_score = -1.0, best_x = 0.5 * (sx + ex), best_y = 0.5 * (sy + ey);
+    int ti, xi, yi;
+    for (ti = 0; ti < 6; ti++) {
+        for (xi = 0; xi < 7; xi++) {
+            for (yi = 0; yi < (xi == 0 ? 3 : 1); yi++) {
+                double t = ts[ti], u = 1.0 - t;
+                double qx = u * u * sx + 2.0 * u * t * cx + t * t * ex;
+                double qy = u * u * sy + 2.0 * u * t * cy + t * t * ey;
+                double cand_x = qx + xoff[xi] * lw;
+                double cand_y = qy + yoff[yi] * (lh + 14.0);
+                if (cand_x < ax + lw * 0.5 + 6.0) cand_x = ax + lw * 0.5 + 6.0;
+                if (cand_x > ax + canvas->w - lw * 0.5 - 6.0)
+                    cand_x = ax + canvas->w - lw * 0.5 - 6.0;
+                if (cand_y < ay + lh * 0.5 + 4.0) cand_y = ay + lh * 0.5 + 4.0;
+                double rx = cand_x - lw * 0.5, ry = cand_y - lh * 0.5;
+                double score = 0.0;
+                int k;
+                const yamd_box *c;
+                for (c = canvas->first_child; c; c = c->next) {
+                    if (c->type == YAMD_BOX_DIAGRAM_NODE) {
+                        score += 10.0 * ren_overlap_area(rx, ry, lw, lh, ax + c->x, ay + c->y,
+                                                         c->w, c->h);
+                    } else if (c->type == YAMD_BOX_DIAGRAM_GROUP) {
+                        score += 50.0 * ren_overlap_area(rx, ry, lw, lh, ax + c->x, ay + c->y,
+                                                         c->w, 34.0);
+                    }
+                }
+                for (k = 0; k < placed_count; k++) {
+                    const double *p = placed + k * 4;
+                    score += 5.0 * ren_overlap_area(rx, ry, lw, lh, p[0], p[1], p[2], p[3]);
+                }
+                if (best_score < 0.0 || score < best_score) {
+                    best_score = score;
+                    best_x = cand_x;
+                    best_y = cand_y;
+                    if (score <= 0.0) goto found;
+                }
+            }
+        }
+    }
+found:
+    *out_lx = best_x;
+    *out_ly = best_y;
 }
 
 /* Draws a diagram canvas: boxes and actors with their labels, edges and
@@ -731,88 +1047,114 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
             ren_text_centered(ctx, c->text, mid - 80.0, ay + c->y, 160.0, c->h - 6.0, size, ink);
         }
     } else {
+        yamd_rgba page_bg = yamd_theme_color(ctx->theme, YAMD_THEME_BACKGROUND);
+        yamd_rgba group_fill = ren_mix_color(fill, page_bg, 0.45);
+        yamd_diag_flow_palette pal;
+        int enhanced = 0;
+        yamd_diag_flow_palette_for(ctx->theme, &pal);
+        for (c = canvas->first_child; c; c = c->next) {
+            if (c->type == YAMD_BOX_DIAGRAM_EDGE &&
+                (c->style & YAMD_DIAG_EDGE_ENHANCED)) { enhanced = 1; break; }
+        }
+        if (enhanced) {
+            border = pal.node_stroke;
+            edge = pal.edge;
+            group_fill = pal.group_fill;
+        }
+        /* Subgraph frames first so their fills sit under all edges. */
+        for (c = canvas->first_child; c; c = c->next) {
+            double x, y;
+            if (c->type != YAMD_BOX_DIAGRAM_GROUP) continue;
+            x = ax + c->x;
+            y = ay + c->y;
+            if (enhanced) {
+                yamd_rgba gf = pal.group_fill;
+                ren_fill(ctx, x, y, c->w, c->h, gf);
+                ren_fill(ctx, x, y, c->w, 1.4, pal.group_stroke);
+                ren_fill(ctx, x, y + c->h - 1.4, c->w, 1.4, pal.group_stroke);
+                ren_fill(ctx, x, y, 1.4, c->h, pal.group_stroke);
+                ren_fill(ctx, x + c->w - 1.4, y, 1.4, c->h, pal.group_stroke);
+            } else {
+                ren_fill(ctx, x, y, c->w, c->h, group_fill);
+                ren_fill(ctx, x, y, c->w, 1.0, border);
+                ren_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border);
+                ren_fill(ctx, x, y, 1.0, c->h, border);
+                ren_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border);
+            }
+        }
         for (c = canvas->first_child; c; c = c->next) {
             const yamd_box *from, *to;
             const char *fid, *tid;
             size_t flen, tlen;
-            double x1, y1, x2, y2, dx, dy, len, ux, uy, r, hw, hh;
-            double ex, ey, cx, cy, lx, ly;
-            int curved;
+            double sx, sy, ex, ey, cx, cy, lx, ly, ux, uy, len;
+            int curved, dashed, bidir;
             if (c->type != YAMD_BOX_DIAGRAM_EDGE) continue;
+            if (c->route_count >= 2 && c->route) {
+                int last = c->route_count - 1, k;
+                double tx = ax + c->route[last * 2], ty = ay + c->route[last * 2 + 1];
+                double rx = ax + c->route[0], ry = ay + c->route[1];
+                dashed = (c->style & YAMD_DIAG_EDGE_DASHED) != 0u;
+                bidir = (c->style & YAMD_DIAG_EDGE_BIDIR) != 0u;
+                ren_draw_precomputed_route(ctx, c->route, c->route_count, ax, ay, edge, dashed);
+                k = last - 1;
+                while (k > 0 && sqrt(pow(c->route[last * 2] - c->route[k * 2], 2) +
+                                     pow(c->route[last * 2 + 1] - c->route[k * 2 + 1], 2)) < 9.0)
+                    k--;
+                ren_filled_arrowhead(ctx, ax + c->route[k * 2], ay + c->route[k * 2 + 1], tx, ty, edge);
+                if (bidir) {
+                    k = 1;
+                    while (k < last && sqrt(pow(c->route[k * 2] - c->route[0], 2) +
+                                            pow(c->route[k * 2 + 1] - c->route[1], 2)) < 9.0)
+                        k++;
+                    ren_filled_arrowhead(ctx, ax + c->route[k * 2], ay + c->route[k * 2 + 1], rx, ry, edge);
+                }
+                continue;
+            }
             ren_split_ids(c->alt ? c->alt : c->text ? c->text : "", &fid, &flen, &tid, &tlen);
-            from = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, fid, flen);
-            to = ren_diagram_find(canvas, YAMD_BOX_DIAGRAM_NODE, tid, tlen);
-            if (!from || !to) continue;
-            x1 = ax + from->x + from->w / 2.0;
-            y1 = ay + from->y + from->h / 2.0;
-            x2 = ax + to->x + to->w / 2.0;
-            y2 = ay + to->y + to->h / 2.0;
-            dx = x2 - x1;
-            dy = y2 - y1;
-            len = sqrt(dx * dx + dy * dy);
+            from = ren_diagram_endpoint(canvas, fid, flen);
+            to = ren_diagram_endpoint(canvas, tid, tlen);
+            if (!from || !to || from == to) continue;
+            ren_flow_edge_geom(from, to, ax, ay, &sx, &sy, &ex, &ey, &cx, &cy, &lx, &ly,
+                               &curved);
+            ux = ex - sx;
+            uy = ey - sy;
+            len = sqrt(ux * ux + uy * uy);
             if (len < 1e-6) continue;
-            ux = dx / len;
-            uy = dy / len;
-            hw = to->w / 2.0 + 2.0;
-            hh = to->h / 2.0 + 2.0;
-            r = 1.0e9;
-            if (fabs(ux) > 1e-9) {
-                double v = hw / fabs(ux);
-                if (v < r) r = v;
-            }
-            if (fabs(uy) > 1e-9) {
-                double v = hh / fabs(uy);
-                if (v < r) r = v;
-            }
-            if (r > len) r = 0.0;
-            ex = x2 - ux * r;
-            ey = y2 - uy * r;
-            curved = (fabs(dy) >= fabs(dx)) ? (dy > 110.0 || dy <= 0.0)
-                                            : (fabs(dx) > 200.0 || dx <= 0.0);
-            lx = (x1 + ex) / 2.0;
-            ly = (y1 + ey) / 2.0;
+            ux /= len;
+            uy /= len;
+            dashed = (c->style & YAMD_DIAG_EDGE_DASHED) != 0u;
+            bidir = (c->style & YAMD_DIAG_EDGE_BIDIR) != 0u;
             if (curved) {
                 int si;
-                double prevx = 0.0, prevy = 0.0;
-                cx = (x1 + ex) / 2.0;
-                cy = (y1 + ey) / 2.0;
-                if (fabs(dy) >= fabs(dx))
-                    cx += 48.0;
-                else
-                    cy += 48.0;
-                for (si = 0; si <= 16; si++) {
-                    double t = (double)si / 16.0, u = 1.0 - t;
-                    double px = u * u * x1 + 2.0 * u * t * cx + t * t * ex;
-                    double py = u * u * y1 + 2.0 * u * t * cy + t * t * ey;
-                    if (si > 0) ren_line_px(ctx, prevx, prevy, px, py, edge, 1);
+                double prevx = 0.0, prevy = 0.0, end_dx, end_dy, end_len;
+                for (si = 0; si <= 24; si++) {
+                    double t = (double)si / 24.0, u = 1.0 - t;
+                    double px = u * u * sx + 2.0 * u * t * cx + t * t * ex;
+                    double py = u * u * sy + 2.0 * u * t * cy + t * t * ey;
+                    if (si > 0 && (!dashed || (si % 5 < 3)))
+                        ren_line_px(ctx, prevx, prevy, px, py, edge, 1);
                     prevx = px;
                     prevy = py;
                 }
-                {
-                    double tx = ex - cx, ty = ey - cy;
-                    double tl = sqrt(tx * tx + ty * ty);
-                    if (tl > 1e-6) {
-                        tx /= tl;
-                        ty /= tl;
-                        ren_line_px(ctx, ex, ey, ex - tx * 6.0 + ty * 3.6,
-                                    ey - ty * 6.0 - tx * 3.6, edge, 1);
-                        ren_line_px(ctx, ex, ey, ex - tx * 6.0 - ty * 3.6,
-                                    ey - ty * 6.0 + tx * 3.6, edge, 1);
+                end_dx = ex - cx;
+                end_dy = ey - cy;
+                end_len = sqrt(end_dx * end_dx + end_dy * end_dy);
+                if (end_len > 1e-6) {
+                    ren_arrow_bars(ctx, ex, ey, end_dx / end_len, end_dy / end_len, edge);
+                    if (bidir) {
+                        double bdx = 2.0 * (cx - sx), bdy = 2.0 * (cy - sy);
+                        double bl = sqrt(bdx * bdx + bdy * bdy);
+                        if (bl > 1e-6)
+                            ren_arrow_bars(ctx, sx, sy, bdx / bl, bdy / bl, edge);
                     }
                 }
-                lx = 0.25 * x1 + 0.5 * cx + 0.25 * ex;
-                ly = 0.25 * y1 + 0.5 * cy + 0.25 * ey;
             } else {
-                ren_arrow(ctx, x1, y1, ex, ey, edge);
-            }
-            if (c->text && c->text[0]) {
-                double lsize = c->size > 0.0 ? c->size : 12.0;
-                if (fabs(uy) >= fabs(ux))
-                    ren_text_centered(ctx, c->text, lx - 40.0, ly - lsize * 0.5, 120.0, lsize,
-                                      lsize, ink);
+                if (dashed)
+                    ren_dashed_shaft(ctx, sx, sy, ex, ey, ux, uy, edge);
                 else
-                    ren_text_centered(ctx, c->text, lx - 60.0, ly - lsize * 0.5 - 8.0, 120.0,
-                                      lsize, lsize, ink);
+                    ren_line_px(ctx, sx, sy, ex, ey, edge, 1);
+                ren_arrow_bars(ctx, ex, ey, ux, uy, edge);
+                if (bidir) ren_arrow_bars(ctx, sx, sy, -ux, -uy, edge);
             }
         }
     }
@@ -822,13 +1164,129 @@ static void ren_diagram(render_ctx *ctx, const yamd_box *canvas, double ax, doub
         if (c->type != YAMD_BOX_DIAGRAM_NODE && c->type != YAMD_BOX_DIAGRAM_ACTOR) continue;
         x = ax + c->x;
         y = ay + c->y;
-        ren_fill(ctx, x, y, c->w, c->h, fill);
-        ren_fill(ctx, x, y, c->w, 1.0, border);
-        ren_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border);
-        ren_fill(ctx, x, y, 1.0, c->h, border);
-        ren_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border);
         size = c->size > 0.0 ? c->size : 14.0;
-        ren_text_centered(ctx, c->text, x, y, c->w, c->h, size, ink);
+        if (c->type == YAMD_BOX_DIAGRAM_NODE) {
+            int enhanced_node = 0;
+            const yamd_box *it;
+            for (it = canvas->first_child; it; it = it->next) {
+                if (it->type == YAMD_BOX_DIAGRAM_EDGE &&
+                    (it->style & YAMD_DIAG_EDGE_ENHANCED)) { enhanced_node = 1; break; }
+            }
+            if (enhanced_node) {
+                yamd_diag_flow_palette pal;
+                yamd_diag_flow_palette_for(ctx->theme, &pal);
+                ren_flow_node_box(ctx, c, x, y, pal.node_fill, pal.node_stroke, ink);
+            } else {
+                ren_flow_node_box(ctx, c, x, y, fill, border, ink);
+            }
+        } else {
+            ren_fill(ctx, x, y, c->w, c->h, fill);
+            ren_fill(ctx, x, y, c->w, 1.0, border);
+            ren_fill(ctx, x, y + c->h - 1.0, c->w, 1.0, border);
+            ren_fill(ctx, x, y, 1.0, c->h, border);
+            ren_fill(ctx, x + c->w - 1.0, y, 1.0, c->h, border);
+            ren_text_centered(ctx, c->text, x, y, c->w, c->h, size, ink);
+        }
+    }
+    if (!sequence) {
+        /* Labels and group titles on the very top pass so lines and node fills
+         * never cut through label text. */
+        yamd_rgba page_bg = yamd_theme_color(ctx->theme, YAMD_THEME_BACKGROUND);
+        yamd_rgba group_fill = ren_mix_color(fill, page_bg, 0.45);
+        yamd_diag_flow_palette pal;
+        yamd_diag_flow_palette_for(ctx->theme, &pal);
+        for (c = canvas->first_child; c; c = c->next) {
+            if (c->type == YAMD_BOX_DIAGRAM_EDGE &&
+                (c->style & YAMD_DIAG_EDGE_ENHANCED)) { group_fill = pal.group_fill; break; }
+        }
+        int edge_cap = 0, placed_count = 0;
+        double *placed;
+        for (c = canvas->first_child; c; c = c->next)
+            if (c->type == YAMD_BOX_DIAGRAM_EDGE) edge_cap++;
+        placed = (double *)calloc((size_t)(edge_cap > 0 ? edge_cap : 1) * 4u, sizeof(double));
+        for (c = canvas->first_child; c; c = c->next) {
+            if (c->type == YAMD_BOX_DIAGRAM_GROUP && c->text && c->text[0]) {
+                double tw = ren_text_width(ctx, c->text, 13.0);
+                double pw = tw + 12.0;
+                if (pw > c->w - 12.0) pw = c->w - 12.0;
+                ren_fill(ctx, ax + c->x + (c->w - pw) * 0.5, ay + c->y + 5.0, pw, 26.0, group_fill);
+                ren_text_centered(ctx, c->text, ax + c->x + 4.0, ay + c->y + 5.0, c->w - 8.0,
+                                  26.0, 13.0, ink);
+            } else if (c->type == YAMD_BOX_DIAGRAM_EDGE && c->has_label_pos && c->text &&
+                       c->text[0]) {
+                double lsize = c->size > 0.0 ? c->size : 12.0;
+                double mlw = ren_text_max_line_width(ctx, c->text, lsize);
+                int nl = 1;
+                double lw, lh, lx = ax + c->label_x, ly = ay + c->label_y;
+                const char *p;
+                for (p = c->text; *p; p++) if (*p == '\n') nl++;
+                lw = mlw + 12.0;
+                if (lw < 28.0) lw = 28.0;
+                lh = (double)nl * (lsize * 1.4) + 6.0;
+                ren_fill(ctx, lx - lw * 0.5, ly - lh * 0.5, lw, lh, pal.label_fill);
+                ren_text_centered(ctx, c->text, lx - lw * 0.5, ly - lh * 0.5, lw, lh, lsize, ink);
+            } else if (c->type == YAMD_BOX_DIAGRAM_EDGE && c->text && c->text[0]) {
+                const yamd_box *from, *to;
+                const char *fid, *tid;
+                size_t flen, tlen;
+                double sx, sy, ex, ey, cx, cy, lx, ly, lsize, mlw, lw, lh;
+                int nl = 1, curved;
+                const char *p;
+                ren_split_ids(c->alt ? c->alt : c->text, &fid, &flen, &tid, &tlen);
+                from = ren_diagram_endpoint(canvas, fid, flen);
+                to = ren_diagram_endpoint(canvas, tid, tlen);
+                if (!from || !to || from == to) continue;
+                ren_flow_edge_geom(from, to, ax, ay, &sx, &sy, &ex, &ey, &cx, &cy, &lx, &ly,
+                                   &curved);
+                lsize = c->size > 0.0 ? c->size : 12.0;
+                if (!(c->style & YAMD_DIAG_EDGE_ENHANCED)) {
+                    /* Legacy flowcharts keep their historical label position. */
+                    double x1 = from->x + from->w * 0.5 + ax, y1 = from->y + from->h * 0.5 + ay;
+                    double x2 = to->x + to->w * 0.5 + ax, y2 = to->y + to->h * 0.5 + ay;
+                    double ldx = x2 - x1, ldy = y2 - y1, llen = sqrt(ldx * ldx + ldy * ldy);
+                    double lux = ldx / (llen > 1e-6 ? llen : 1.0), luy = ldy / (llen > 1e-6 ? llen : 1.0);
+                    double r = 1.0e9, hw = to->w / 2.0 + 2.0, hh = to->h / 2.0 + 2.0;
+                    if (fabs(lux) > 1e-9 && hw / fabs(lux) < r) r = hw / fabs(lux);
+                    if (fabs(luy) > 1e-9 && hh / fabs(luy) < r) r = hh / fabs(luy);
+                    if (r > llen) r = 0.0;
+                    sx = x1; sy = y1;
+                    ex = x2 - lux * r; ey = y2 - luy * r;
+                    lx = (x1 + ex) * 0.5; ly = (y1 + ey) * 0.5;
+                    if (curved) {
+                        double lcx = (x1 + ex) * 0.5, lcy = (y1 + ey) * 0.5;
+                        if (fabs(ldy) >= fabs(ldx)) lcx += 48.0;
+                        else lcy += 48.0;
+                        lx = 0.25 * x1 + 0.5 * lcx + 0.25 * ex;
+                        ly = 0.25 * y1 + 0.5 * lcy + 0.25 * ey;
+                    }
+                    if (fabs(luy) >= fabs(lux))
+                        ren_text_centered(ctx, c->text, lx - 40.0, ly - lsize * 0.5, 120.0,
+                                          lsize, lsize, ink);
+                    else
+                        ren_text_centered(ctx, c->text, lx - 60.0, ly - lsize * 0.5 - 8.0, 120.0,
+                                          lsize, lsize, ink);
+                    continue;
+                }
+                mlw = ren_text_max_line_width(ctx, c->text, lsize);
+                for (p = c->text; *p; p++) if (*p == '\n') nl++;
+                lw = mlw + 12.0;
+                lh = (double)nl * (lsize * 1.4) + 6.0;
+                if (lw < 28.0) lw = 28.0;
+                ren_pick_label_pos(canvas, ax, ay, sx, sy, cx, cy, ex, ey, lw, lh, placed,
+                                   placed_count, &lx, &ly);
+                if (placed && placed_count < edge_cap) {
+                    double *r = placed + placed_count * 4;
+                    r[0] = lx - lw * 0.5;
+                    r[1] = ly - lh * 0.5;
+                    r[2] = lw;
+                    r[3] = lh;
+                    placed_count++;
+                }
+                ren_fill(ctx, lx - lw * 0.5, ly - lh * 0.5, lw, lh, page_bg);
+                ren_text_centered(ctx, c->text, lx - lw * 0.5, ly - lh * 0.5, lw, lh, lsize, ink);
+            }
+        }
+        free(placed);
     }
 }
 

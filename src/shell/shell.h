@@ -6,6 +6,7 @@
 #define YAMD_SHELL_SHELL_H
 
 #include "core/cmd.h"
+#include "core/diagram_board.h"
 #include "core/doc.h"
 #include "service/fileops.h"
 #include "service/io.h"
@@ -239,6 +240,9 @@ typedef struct yamd_shell {
      * remembered while CUI keeps the popup. */
     size_t context_offset;
     yamd_cmd_context context_kind;
+    /* 1 on the frame when the command being returned came from the context
+     * menu (so its handler uses context_offset rather than doc caret). */
+    int context_pick_active;
     /* Modal dialog for a save that found the file changed on disk while the
      * document has unsaved edits. `conflict_choice` is set once by a button
      * and drained by the app after the frame. */
@@ -695,6 +699,14 @@ typedef struct yamd_shell {
     yamd_ui_image about_logo;
     yamd_ui *about_logo_ui;
     int about_logo_dark; /* theme of the cached mark: 0 light, 1 dark, -1 none */
+    /* Interactive CUI board viewer for a flowchart (plan A): the persistent
+     * board model (cards keep their positions while dragged) and view state. */
+    bool diagram_board_open;
+    bool diagram_board_allow_move;
+    int diagram_board_fit_request;
+    float diagram_board_view[3];
+    unsigned long long diagram_board_reset_btn_id;
+    yamd_diag_board_model diagram_board;
     /* Help > Check for Updates...: the modal, its state (yamd_update_ui_state),
      * the newest version and release notes, the status or error sentence, the
      * download progress (0..1, negative while unknown) and whether a verified
@@ -727,6 +739,11 @@ typedef struct yamd_shell {
      * the dialog opens). Kept at the end so appending never moves earlier
      * fields. */
     int export_body_format;
+    /* Overflow popup (`…`) rectangle while open (and a brief close hold so an
+     * item chosen from the menu still fires on the next frame): keeps the hover
+     * bridge over the menu instead of dropping the table under the pointer. */
+    int table_toolbar_overflow_open, table_toolbar_overflow_hold;
+    double table_toolbar_overflow_x, table_toolbar_overflow_y, table_toolbar_overflow_w, table_toolbar_overflow_h;
 } yamd_shell;
 
 typedef struct yamd_shell_frame {

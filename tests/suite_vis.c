@@ -1001,7 +1001,7 @@ static void case_diag_reference_60(void) {
     {
         const char *clean = "graph TD\nA[Start] --> B[Work]\nB --> C[Done]\n";
         const char *decorated =
-            "graph TD\n%% comment ignored\nsubgraph Group\nA[Start] --> B[Work]\nend\n"
+            "graph TD\n%% comment ignored\nA[Start] --> B[Work]\n"
             "style A fill:#fff\nclassDef hot fill:#f00\nclass A hot\n"
             "linkStyle 0 stroke:#000\nclick B \"https://example.com\"\nB --> C[Done]\n";
         yamd_diag *a = yamd_diag_parse(clean, strlen(clean), 0);

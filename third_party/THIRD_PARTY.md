@@ -74,7 +74,16 @@ Notes on modifications and build details:
   (`all_files_toggle`, `confirm_overwrite`, `on_confirm`, `confirm_user` and
   typed-path handling in the open dialog: an "All files" checkbox in the
   footer drops the filter, saving over an existing file needs a second press
-  reading Replace, and the open dialog accepts a path). The default for every
+  reading Replace, and the open dialog accepts a path); grouped toolbar
+  options `compact` (30pt square icon items) and `id` (`cui_tool_opts.id`)
+  for stable non-label widget IDs, `cui_button_id_ex` for stable IDs with
+  text labels, `cui_widget_rect` / `cui_widget_built` (current-frame node
+  lookup so folded toolbar items never return stale rects), keeping
+  `CUI_TONE_DANGER` on overflow menu items, and four extra official Lucide
+  icons (`align-center`, `align-right`, `rows-2-plus-bottom`,
+  `columns-2-plus-right` from `lucide-static@1.96.0`) appended to
+  `Lucide-CUI.ttf` (172 glyphs total), `cui_icons.h` and `cui_font_data.c`
+  by `third_party/cui/tools/build_icons.py`. The default for every
   new option leaves other callers unchanged. Window close interception and
   fullscreen now use CUI 1.6.0's own `cui_app_set_intercept_close` /
   `cui_app_close_requested` and `cui_app_fullscreen` / `cui_app_restore` APIs

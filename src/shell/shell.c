@@ -396,6 +396,7 @@ void yamd_shell_free(yamd_shell *shell) {
     shell->about_logo = YAMD_UI_IMAGE_NONE;
     shell->about_logo_ui = NULL;
     shell->about_logo_dark = -1;
+    yamd_diag_board_free(&shell->diagram_board);
     /* The view holds a picture in the context it last painted into, so it has
      * to go before the window's context does. */
     yamd_doc_view_free(&shell->view);
@@ -640,6 +641,7 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_ALWAYS_ON_TOP: return CUI_ICON_LAYERS;
     case YAMD_CMD_CODE_INDENT: return CUI_ICON_CODE;
     case YAMD_CMD_DOC_REMOTE_IMAGES: return CUI_ICON_GLOBE;
+    case YAMD_CMD_DIAGRAM_BOARD: return CUI_ICON_LAYERS;
     /* Help */
     case YAMD_CMD_ABOUT: return CUI_ICON_INFO;
     case YAMD_CMD_CHECK_UPDATE: return CUI_ICON_REFRESH_CW;
@@ -827,6 +829,13 @@ static yamd_cmd_context shell_context_kind(const yamd_doc *doc, size_t offset) {
             case YAMD_MD_LIST:
             case YAMD_MD_BLOCK_QUOTE: kind = YAMD_CMD_CTX_INLINE; break;
             case YAMD_MD_TABLE: kind = YAMD_CMD_CTX_TABLE; break;
+            case YAMD_MD_DIAGRAM_BLOCK: kind = YAMD_CMD_CTX_DIAGRAM; break;
+            case YAMD_MD_CODE_BLOCK:
+                kind = yamd_diag_board_node_is_flow_candidate(node->type, node->fenced,
+                                                              node->info, node->info_len,
+                                                              node->literal, node->literal_len)
+                           ? YAMD_CMD_CTX_DIAGRAM : YAMD_CMD_CTX_CLIP;
+                break;
             default: kind = YAMD_CMD_CTX_CLIP; break;
             }
             break;
@@ -4171,6 +4180,146 @@ static void build_about_dialog(yamd_shell *shell, yamd_ui *ui) {
     cui_dialog_end(ctx);
 }
 
+/* View > Open Diagram in Board / diagram block right-click: opens a flowchart
+ * on CUI's interactive board for pan/zoom/minimap browsing of large graphs. */
+static void build_diagram_board_dialog(yamd_shell *shell, yamd_ui *ui) {
+    enum { MAX_B_ITEMS = 512, MAX_B_LINKS = 1024 };
+    yamd_ui_board_item uitems[MAX_B_ITEMS];
+    yamd_ui_board_link ulinks[MAX_B_LINKS];
+    yamd_diag_board_model *m = &shell->diagram_board;
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_button_opts cb;
+    cui_box bar;
+    yamd_ui_board_opts bo;
+    float vw, content_w, content_h;
+    int nitems, nlinks, i, want_reset = 0, want_fit = 0, want_close = 0;
+    cui_vec2 vps;
+
+    if (!shell->diagram_board_open) return;
+    vps = cui_viewport_size(ctx);
+    vw = vps.x - 120.0f;
+    if (vw > 1200.0f) vw = 1200.0f;
+    if (vw < 280.0f) vw = 280.0f;
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = vw + 48.0f;
+    if (!cui_dialog_begin(ctx, YAMD_T("Diagram Board"), &shell->diagram_board_open, &opts)) {
+        if (!shell->diagram_board_open) yamd_diag_board_free(m);
+        return;
+    }
+    if (!shell->diagram_board_open) {
+        cui_dialog_end(ctx);
+        yamd_diag_board_free(m);
+        return;
+    }
+    if (m->item_count <= 0) {
+        shell->diagram_board_open = false;
+        cui_dialog_end(ctx);
+        yamd_diag_board_free(m);
+        return;
+    }
+
+    /* Toolbar first: it decides want_reset/want_fit for this frame, so both
+     * the position reset and the uitems snapshot must come after it. */
+    memset(&bar, 0, sizeof bar);
+    bar.id = "diagram-board-bar";
+    bar.dir = CUI_ROW;
+    bar.align = CUI_ALIGN_CENTER;
+    bar.gap = 14;
+    bar.width = CUI_FILL;
+    cui_box_begin(ctx, &bar);
+    {
+        bool am = shell->diagram_board_allow_move;
+        if (cui_checkbox_ex(ctx, YAMD_T("Allow Moving Nodes"), &am, NULL))
+            shell->diagram_board_allow_move = am ? 1 : 0;
+    }
+    memset(&cb, 0, sizeof cb);
+    cb.variant = CUI_BUTTON_SECONDARY;
+    if (cui_button_ex(ctx, YAMD_T("Fit to Window"), &cb)) want_fit = 1;
+    memset(&cb, 0, sizeof cb);
+    cb.variant = CUI_BUTTON_SECONDARY;
+    if (cui_button_ex(ctx, YAMD_T("Reset Positions"), &cb)) want_reset = 1;
+    shell->diagram_board_reset_btn_id = (unsigned long long)cui_last_id(ctx);
+    cui_muted(ctx, YAMD_T("Scroll to zoom, drag canvas to pan"));
+    cui_box_end(ctx);
+
+    /* Apply reset before snapshotting positions into uitems and computing the
+     * content bounds; otherwise the stale uitems below would overwrite m right
+     * back with the dragged positions on the same frame. */
+    if (want_reset) {
+        yamd_diag_board_reset_positions(m);
+        want_fit = 1;
+    }
+
+    yamd_diag_board_recompute_bounds(m);
+    nitems = m->item_count < MAX_B_ITEMS ? m->item_count : MAX_B_ITEMS;
+    nlinks = m->link_count < MAX_B_LINKS ? m->link_count : MAX_B_LINKS;
+    for (i = 0; i < nitems; i++) {
+        memset(&uitems[i], 0, sizeof uitems[i]);
+        uitems[i].id = m->items[i].id;
+        uitems[i].x = m->items[i].x;
+        uitems[i].y = m->items[i].y;
+        uitems[i].w = m->items[i].w;
+        uitems[i].h = m->items[i].h;
+        uitems[i].text = m->items[i].text;
+        uitems[i].font_size = m->items[i].font_size;
+        uitems[i].shape = m->items[i].shape;
+        uitems[i].is_group_pin = m->items[i].is_group_pin;
+        uitems[i].movable = 1;
+    }
+    for (i = 0; i < nlinks; i++) {
+        memset(&ulinks[i], 0, sizeof ulinks[i]);
+        ulinks[i].id = m->links[i].id;
+        ulinks[i].from = m->links[i].from;
+        ulinks[i].to = m->links[i].to;
+        ulinks[i].label = m->links[i].label;
+        ulinks[i].dashed = m->links[i].dashed;
+        ulinks[i].start_arrow = m->links[i].start_arrow;
+        ulinks[i].end_arrow = m->links[i].end_arrow;
+    }
+
+    content_w = m->max_x - m->min_x;
+    content_h = m->max_y - m->min_y;
+    if (content_w < 1.0f) content_w = 1.0f;
+    if (content_h < 1.0f) content_h = 1.0f;
+
+    memset(&bo, 0, sizeof bo);
+    bo.content[0] = m->min_x;
+    bo.content[1] = m->min_y;
+    bo.content[2] = content_w;
+    bo.content[3] = content_h;
+    bo.view[0] = shell->diagram_board_view[0];
+    bo.view[1] = shell->diagram_board_view[1];
+    bo.view[2] = shell->diagram_board_view[2];
+    bo.min_zoom = 0.06f;
+    bo.max_zoom = 4.0f;
+    bo.allow_move = shell->diagram_board_allow_move ? 1 : 0;
+    bo.minimap = 1;
+    bo.fit_requested = shell->diagram_board_fit_request || want_fit;
+
+    yamd_ui_board_draw(ui, "yamd-diagram-board", uitems, nitems, ulinks, nlinks, &bo);
+
+    shell->diagram_board_view[0] = bo.view[0];
+    shell->diagram_board_view[1] = bo.view[1];
+    shell->diagram_board_view[2] = bo.view[2];
+    shell->diagram_board_fit_request = bo.fit_requested;
+    for (i = 0; i < nitems; i++) {
+        m->items[i].x = uitems[i].x;
+        m->items[i].y = uitems[i].y;
+    }
+
+    cui_dialog_footer_begin(ctx);
+    memset(&cb, 0, sizeof cb);
+    cb.variant = CUI_BUTTON_PRIMARY;
+    if (cui_button_ex(ctx, YAMD_T("Close"), &cb)) want_close = 1;
+    cui_dialog_footer_end(ctx);
+    cui_dialog_end(ctx);
+
+    if (want_close) shell->diagram_board_open = false;
+    if (!shell->diagram_board_open) yamd_diag_board_free(m);
+}
+
 /* Help > Check for Updates...: mirrors the app's update job. Checking shows
  * a spinner; an available release shows its notes and a Download Update
  * button; downloading shows the transfer progress with Cancel; a verified
@@ -4529,7 +4678,7 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->upload_settings_open || shell->upload_result_open ||
            shell->about_open || shell->update_open ||
            shell->preferences_open || shell->export_dialog_open ||
-           shell->export_picker_open;
+           shell->export_picker_open || shell->diagram_board_open;
 }
 
 int yamd_shell_modal_open(const yamd_shell *shell) {
@@ -4559,9 +4708,8 @@ static int shell_picker_open(const yamd_shell *shell) {
 #define TABLE_HEAD_OFFSET 2.0  /* card edge to the table edge */
 #define TABLE_HEAD_SHORT (TABLE_HEAD_BTN + 2.0 * TABLE_HEAD_PAD)
 #define TABLE_HEAD_LONG (2.0 * TABLE_HEAD_BTN + TABLE_HEAD_GAP + 2.0 * TABLE_HEAD_PAD)
-#define TABLE_TOOLBAR_H 30.0
-#define TABLE_TOOLBAR_W 640.0  /* fits the eight labelled actions and separators */
-#define TABLE_TOOLBAR_BTN_H 24.0
+#define TABLE_TOOLBAR_H 46.0   /* CUI compact grouped pill: 30pt buttons + group/pill pads */
+#define TABLE_TOOLBAR_W 308.0  /* natural compact pill outer width: 298pt content + 2x5pt pad */
 #define TABLE_TOOLBAR_OFFSET 4.0
 #define TABLE_HOVER_BRIDGE 8.0 /* keeps the controls while crossing the gaps */
 
@@ -4581,6 +4729,16 @@ static int table_hover_bridge(const yamd_shell *shell, double mx, double my) {
             x1 = shell->table_toolbar_x + shell->table_toolbar_w;
         if (shell->table_toolbar_y + shell->table_toolbar_h > y1)
             y1 = shell->table_toolbar_y + shell->table_toolbar_h;
+    }
+    if (shell->table_toolbar_overflow_open && shell->table_toolbar_overflow_w > 0.0) {
+        double ox0 = shell->table_toolbar_overflow_x;
+        double oy0 = shell->table_toolbar_overflow_y;
+        double ox1 = ox0 + shell->table_toolbar_overflow_w;
+        double oy1 = oy0 + shell->table_toolbar_overflow_h;
+        if (ox0 < x0) x0 = ox0;
+        if (oy0 < y0) y0 = oy0;
+        if (ox1 > x1) x1 = ox1;
+        if (oy1 > y1) y1 = oy1;
     }
     if (shell->table_row_head_shown) {
         if (shell->table_row_head_x < x0) x0 = shell->table_row_head_x;
@@ -4894,36 +5052,14 @@ static void build_table_heads(yamd_shell *shell, yamd_ui *ui, const yamd_doc *do
     }
 }
 
-static int table_toolbar_action(cui_ctx *ctx, const char *id, const char *tooltip, int danger) {
-    cui_button_opts cb;
-    memset(&cb, 0, sizeof cb);
-    cb.size = CUI_SIZE_SM;
-    cb.height = CUI_PX(TABLE_TOOLBAR_BTN_H);
-    cb.variant = CUI_BUTTON_GHOST;
-    cb.tooltip = tooltip;
-    if (danger) cb.color = CUI_COLOR_DANGER;
-    return cui_button_ex(ctx, id, &cb) ? 1 : 0;
-}
-
-static void table_toolbar_divider(cui_ctx *ctx) {
-    cui_box sep;
-    memset(&sep, 0, sizeof sep);
-    sep.width = CUI_PX(1.0f);
-    sep.height = CUI_PX(16.0f);
-    sep.bg = CUI_COLOR_BORDER;
-    sep.radius = 0.5f;
-    cui_box_begin(ctx, &sep);
-    cui_box_end(ctx);
-}
-
 /* The floating toolbar above a hovered table (FR-TBL-003, docs/03 §3.9.3):
  * left/center/right alignment for the hovered column, row and column
  * insertion/deletion for the hovered cell, and Delete table. The eight
- * actions sit as ghost buttons inside one bordered surface card, split into
- * groups by hairline dividers; Delete table is red text rather than a solid
- * danger block. The card is a compact 640pt centred over the table, tall
- * enough to hold its 24pt buttons (the overlay rectangle and the card agree,
- * so a pointer on any part of a button stays on the toolbar). */
+ * actions are icon-only CUI grouped-toolbar buttons in four raised group wells
+ * (alignment, row ops, column ops, delete table) inside one compact muted pill
+ * (300x46pt, centred over the table). Every button has an explicit stable id
+ * and a localized tooltip; Delete actions keep the danger colour. Narrow
+ * canvases fold trailing items into CUI's overflow menu. */
 static void find_btn_opt(cui_button_opts *cb, const char *tip) {
     memset(cb, 0, sizeof *cb);
     cb->size = CUI_SIZE_SM;
@@ -5107,7 +5243,8 @@ static void build_find_bar(yamd_shell *shell, yamd_ui *ui) {
     shell->find_bar_h = (float)h;
 }
 
-static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
+static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc,
+                                double vis_x, double vis_w) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
     cui_box box;
@@ -5116,15 +5253,25 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *
     shell->table_toolbar_shown = 0;
     if (!shell->table_hover_valid || shell->table_resize_active || shell->table_drag_armed)
         return;
-    max_w = (double)shell->canvas_w - 4.0;
+    if (vis_w <= 0.0) return;
+    max_w = vis_w - 4.0;
     if (max_w < 200.0) max_w = 200.0;
-    w = TABLE_TOOLBAR_W;
+    /* Sidebar split min_second is 320 and narrow windows can be partly covered
+     * by the overlay sidebar, so the visible canvas can be ~320pt wide; without
+     * extra side margin the fold threshold (~310pt offered width) would never
+     * be reached. Reserve 24pt per side on narrow visible canvases (monotonic
+     * w = vis_w - 48, floored at 200 and capped at pill natural width + 16):
+     * below ~358pt trailing groups fold into More instead of crowding edges.
+     * Center on the visible canvas rather than table_hover_x/w because wide
+     * tables scroll horizontally or extend beneath the overlay sidebar. */
+    w = vis_w - 48.0;
+    if (w < 200.0) w = 200.0;
+    if (w > TABLE_TOOLBAR_W + 16.0) w = TABLE_TOOLBAR_W + 16.0;
     if (w > max_w) w = max_w;
-    x = shell->table_hover_x + (shell->table_hover_w - w) * 0.5;
-    if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
-    if (x + w > (double)shell->canvas_x + (double)shell->canvas_w - 2.0)
-        x = (double)shell->canvas_x + (double)shell->canvas_w - 2.0 - w;
-    if (x < (double)shell->canvas_x + 2.0) x = (double)shell->canvas_x + 2.0;
+    x = vis_x + (vis_w - w) * 0.5;
+    if (x < vis_x + 2.0) x = vis_x + 2.0;
+    if (x + w > vis_x + vis_w - 2.0) x = vis_x + vis_w - 2.0 - w;
+    if (x < vis_x + 2.0) x = vis_x + 2.0;
     h = TABLE_TOOLBAR_H;
     /* Above the table when there is room; otherwise just below it, so the
      * toolbar never covers the header row's drag strip or a right click on
@@ -5146,50 +5293,96 @@ static void build_table_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *
         y = (double)shell->canvas_y + (double)shell->canvas_h - h - 2.0;
     if (y < (double)shell->canvas_y + 2.0) y = (double)shell->canvas_y + 2.0;
 
+    shell->table_toolbar_overflow_open = 0;
     memset(&oo, 0, sizeof oo);
+    oo.transparent = true; /* only the pill's buttons catch the pointer */
     cui_overlay_begin(ctx, "table-toolbar", (float)x, (float)y, (float)w, (float)h, &oo);
     memset(&box, 0, sizeof box);
-    box.id = "table-toolbar-box";
+    box.id = "table-toolbar-center";
     box.dir = CUI_ROW;
-    box.gap = 2.0f;
-    box.pad = 3.0f;
-    box.bg = CUI_COLOR_SURFACE;
-    box.border = 1.0f;
-    box.border_color = CUI_COLOR_BORDER;
-    box.radius = 10.0f;
-    box.elevation = CUI_ELEVATION_RAISED;
     box.width = CUI_FILL;
     box.height = CUI_FILL;
     box.align = CUI_ALIGN_CENTER;
+    box.justify = CUI_JUSTIFY_CENTER;
     cui_box_begin(ctx, &box);
-    cui_push_id(ctx, "table-toolbar");
-    if (table_toolbar_action(ctx, YAMD_T("Left"), YAMD_T("Align column left"), 0))
-        table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_LEFT, 1);
-    if (table_toolbar_action(ctx, YAMD_T("Center"), YAMD_T("Align column center"), 0))
-        table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_CENTER, 2);
-    if (table_toolbar_action(ctx, YAMD_T("Right"), YAMD_T("Align column right"), 0))
-        table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_RIGHT, 3);
-    table_toolbar_divider(ctx);
-    if (table_toolbar_action(ctx, YAMD_T("Add row"), YAMD_T("Add row below"), 0))
-        table_add_request(shell, doc, 0);
-    if (table_toolbar_action(ctx, YAMD_T("Delete row"), YAMD_T("Delete row"), 1))
-        table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
-    table_toolbar_divider(ctx);
-    if (table_toolbar_action(ctx, YAMD_T("Add column"), YAMD_T("Add column right"), 0))
-        table_add_request(shell, doc, 1);
-    if (table_toolbar_action(ctx, YAMD_T("Delete column"), YAMD_T("Delete column"), 1))
-        table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
-    table_toolbar_divider(ctx);
-    if (table_toolbar_action(ctx, YAMD_T("Delete table"), YAMD_T("Delete table"), 1))
-        table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_TABLE, 0);
-    cui_pop_id(ctx);
+    {
+        int col_align = doc ? yamd_table_col_align(doc, shell->table_hover_start,
+                                                   shell->table_hover_col) : -1;
+        /* Toggle values mirror the delimiter state for rendering only; the
+         * document is updated from the returned click, never from *toggle. */
+        bool al_l = col_align == 1, al_c = col_align == 2, al_r = col_align == 3;
+        cui_toolbar(ctx, "table-toolbar-bar", .style = CUI_TOOLBAR_GROUPED, .compact = true) {
+            cui_toolbar_group(ctx) {
+                if (cui_toolbar_button(ctx, CUI_ICON_ALIGN_LEFT,
+                                       .tooltip = YAMD_T("Align column left"),
+                                       .toggle = &al_l, .id = "Left"))
+                    table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_LEFT, 1);
+                if (cui_toolbar_button(ctx, CUI_ICON_ALIGN_CENTER,
+                                       .tooltip = YAMD_T("Align column center"),
+                                       .toggle = &al_c, .id = "Center"))
+                    table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_CENTER, 2);
+                if (cui_toolbar_button(ctx, CUI_ICON_ALIGN_RIGHT,
+                                       .tooltip = YAMD_T("Align column right"),
+                                       .toggle = &al_r, .id = "Right"))
+                    table_toolbar_request(shell, YAMD_TABLE_OP_ALIGN_RIGHT, 3);
+            }
+            cui_toolbar_group(ctx) {
+                if (cui_toolbar_button(ctx, CUI_ICON_ROWS_2_PLUS_BOTTOM,
+                                       .tooltip = YAMD_T("Add row below"), .id = "Add row"))
+                    table_add_request(shell, doc, 0);
+                if (cui_toolbar_button(ctx, CUI_ICON_MINUS,
+                                       .tooltip = YAMD_T("Delete row"),
+                                       .tone = CUI_TONE_DANGER, .id = "Delete row"))
+                    table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_ROW, 0);
+            }
+            cui_toolbar_group(ctx) {
+                if (cui_toolbar_button(ctx, CUI_ICON_COLUMNS_2_PLUS_RIGHT,
+                                       .tooltip = YAMD_T("Add column right"), .id = "Add column"))
+                    table_add_request(shell, doc, 1);
+                if (cui_toolbar_button(ctx, CUI_ICON_MINUS,
+                                       .tooltip = YAMD_T("Delete column"),
+                                       .tone = CUI_TONE_DANGER, .id = "Delete column"))
+                    table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_COL, 0);
+            }
+            cui_toolbar_group(ctx) {
+                if (cui_toolbar_button(ctx, CUI_ICON_TRASH_2,
+                                       .tooltip = YAMD_T("Delete table"),
+                                       .tone = CUI_TONE_DANGER, .id = "Delete table"))
+                    table_toolbar_request(shell, YAMD_TABLE_OP_DELETE_TABLE, 0);
+            }
+        }
+    }
     cui_box_end(ctx);
     cui_overlay_end(ctx);
-    shell->table_toolbar_x = x;
+    {
+        double bw = w >= TABLE_TOOLBAR_W + 16.0 ? TABLE_TOOLBAR_W : w;
+        shell->table_toolbar_x = x + (w - bw) * 0.5;
+        shell->table_toolbar_w = bw;
+    }
     shell->table_toolbar_y = y;
-    shell->table_toolbar_w = w;
     shell->table_toolbar_h = h;
     shell->table_toolbar_shown = 1;
+    {
+        /* `cui_toolbar_end` places the overflow popup at pid = b->id ^ 0x0F10Fu.
+         * Its laid-out rect comes from the frame just ended; only trust it
+         * while the popup node was actually built in the current frame. */
+        cui_id bar_id, pid;
+        cui_rect pr;
+        bar_id = cui_make_id(ctx, "table-toolbar-bar");
+        pid = bar_id ^ (cui_id)0x0F10Fu;
+        pr = cui_get_rect(ctx, pid);
+        if (cui_widget_built(ctx, pid) && pr.w > 0.0f && pr.h > 0.0f) {
+            shell->table_toolbar_overflow_x = pr.x;
+            shell->table_toolbar_overflow_y = pr.y;
+            shell->table_toolbar_overflow_w = pr.w;
+            shell->table_toolbar_overflow_h = pr.h;
+            shell->table_toolbar_overflow_hold = 30; /* ~0.5s bridge after menu closes */
+        }
+        if (shell->table_toolbar_overflow_hold > 0 && shell->table_toolbar_overflow_w > 0.0) {
+            shell->table_toolbar_overflow_hold--;
+            shell->table_toolbar_overflow_open = 1;
+        }
+    }
 }
 
 /* The known language names (canonical names and aliases) whose ASCII
@@ -5744,13 +5937,34 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         }
         if (shell->context_kind != 0) {
             yamd_shell_command context_cmd = build_context_menu(shell, ui, frame->doc);
-            if (context_cmd != YAMD_CMD_NONE) chosen = context_cmd;
+            shell->context_pick_active = 0;
+            if (context_cmd != YAMD_CMD_NONE) {
+                chosen = context_cmd;
+                shell->context_pick_active = 1;
+            }
+        } else {
+            shell->context_pick_active = 0;
         }
     }
     /* The table hover toolbar floats over the canvas once the canvas and its
      * right-click anchor are built. */
     build_table_heads(shell, ui, frame->doc);
-    build_table_toolbar(shell, ui, frame->doc);
+    {
+        /* Under the narrow sidebar overlay the document canvas spans the full
+         * window and the sidebar paints over its left strip; pass the uncovered
+         * visible rectangle so the toolbar centers and folds within it. */
+        double vis_x = shell->canvas_x, vis_w = shell->canvas_w;
+        if (sidebar_overlay && sb && shell->canvas_w > 0.0f) {
+            double avail = (double)viewport.x - 1.0;
+            double side_w = (sb->ratio ? *sb->ratio : (double)shell->sidebar_ratio_fallback) * avail;
+            if (side_w < 160.0) side_w = 160.0;
+            if (side_w > avail - 320.0) side_w = avail - 320.0;
+            if (side_w < 0.0) side_w = 0.0;
+            vis_x += side_w;
+            vis_w -= side_w;
+        }
+        build_table_toolbar(shell, ui, frame->doc, vis_x, vis_w);
+    }
     build_code_controls(shell, ui, frame);
     build_find_bar(shell, ui);
     /* The narrow sidebar overlays the canvas after the canvas (and its
@@ -6227,6 +6441,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_update_dialog(shell, ui);
         build_export_dialog(shell, ui);
     }
+    if (shell->diagram_board_open) build_diagram_board_dialog(shell, ui);
     shell->status_bar_built = 0;
     if (shell->show_status_bar) {
         build_status_bar(shell, ui, frame);
@@ -6267,6 +6482,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->upload_settings_open && !shell->upload_result_open &&
                !shell->about_open && !shell->update_open &&
                !shell->preferences_open && !shell->export_dialog_open &&
+               !shell->diagram_board_open &&
                !shell->export_picker_open && !shell_picker_open(shell)) {
         chosen = take_shortcut(ui, shell);
     }

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(yamd
-    VERSION 0.3.16
+    VERSION 0.3.17
     DESCRIPTION "YaMD: a Markdown editor for the desktop, built in C on CUI"
     LANGUAGES C)
 
@@ -143,6 +143,7 @@ add_library(yamd_core STATIC
     src/core/render.c
     src/core/math.c
     src/core/diag.c
+    src/core/diagram_board.c
     src/core/visual_svg.c
     src/support/arena.c
     src/support/clock.c

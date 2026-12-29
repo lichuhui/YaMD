@@ -1110,3 +1110,187 @@ float yamd_ui_scale(yamd_ui *ui) {
     }
     return ui->scale > 0.0f ? ui->scale : 1.0f;
 }
+
+void yamd_ui_board_compute_fit(float vw, float vh, const float content[4],
+                               float min_zoom, float max_zoom, float out_view[3]) {
+    float bw, bh, z, zmin, zmax;
+    if (!out_view) return;
+    out_view[0] = 0.0f;
+    out_view[1] = 0.0f;
+    out_view[2] = 1.0f;
+    if (!content || !(vw > 0.0f) || !(vh > 0.0f)) return;
+    zmin = min_zoom > 0.0f ? min_zoom : 0.06f;
+    zmax = max_zoom >= zmin ? max_zoom : 4.0f;
+    if (zmax > 1.0f) zmax = 1.0f;   /* frame at natural size at most, like CUI's F */
+    bw = content[2] > 1.0f ? content[2] : 1.0f;
+    bh = content[3] > 1.0f ? content[3] : 1.0f;
+    {
+        float uw = vw - 88.0f > 60.0f ? vw - 88.0f : 60.0f;
+        float uh = vh - 88.0f > 60.0f ? vh - 88.0f : 60.0f;
+        float zx = uw / bw, zy = uh / bh;
+        z = zx < zy ? zx : zy;
+    }
+    if (z < zmin) z = zmin;
+    if (z > zmax) z = zmax;
+    out_view[2] = z;
+    out_view[0] = vw * 0.5f - (content[0] + bw * 0.5f) * z;
+    out_view[1] = vh * 0.5f - (content[1] + bh * 0.5f) * z;
+}
+
+static void board_draw_item_content(cui_ctx *ctx, const yamd_ui_board_item *it, float rw) {
+    cui_text_opts to;
+    float fsize = it->font_size > 0.0f ? it->font_size : 13.0f;
+    const char *s = it->text ? it->text : "";
+    const char *p;
+    int lines = 1;
+    float est_h, inner_h, sh, pad = 8.0f;
+    cui_box sp;
+
+    for (p = s; *p; p++) if (*p == '\n') lines++;
+    est_h = (float)lines * fsize * 1.3f;
+    inner_h = (it->h > 2.0f * pad) ? it->h - 2.0f * pad : 0.0f;
+    if (inner_h > est_h + 4.0f) {
+        sh = (inner_h - est_h) * 0.5f - 3.0f;
+        if (sh > 1.0f) {
+            memset(&sp, 0, sizeof sp);
+            sp.id = "sp";
+            sp.height = CUI_PX(sh);
+            sp.width = CUI_PX(1.0f);
+            cui_box_begin(ctx, &sp);
+            cui_box_end(ctx);
+        }
+    }
+    memset(&to, 0, sizeof to);
+    to.size = fsize;
+    to.align = CUI_TEXT_CENTER;
+    to.width = CUI_PX(rw - 2.0f * pad > 16.0f ? rw - 2.0f * pad : 16.0f);
+    to.line_height = 1.3f;
+    cui_text_ex(ctx, s, &to);
+}
+
+void yamd_ui_board_draw(yamd_ui *ui, const char *id_str,
+                        yamd_ui_board_item *items, int item_count,
+                        const yamd_ui_board_link *links, int link_count,
+                        yamd_ui_board_opts *opts) {
+    static const float k_steps[] = { 0.1f, 0.2f, 0.33f, 0.5f, 0.67f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f };
+    cui_ctx *ctx;
+    cui_vec2 vp;
+    cui_board_opts bo;
+    cui_node_view view;
+    float min_z, max_z;
+    int i, del_id;
+
+    if (!ui || !(ctx = ui->ctx) || !opts) return;
+
+    vp = cui_viewport_size(ctx);
+    if (opts->width <= 0.0f) {
+        float w = vp.x - 112.0f;
+        if (w > 1200.0f) w = 1200.0f;
+        if (w < 300.0f) w = 300.0f;
+        opts->width = w;
+    }
+    if (opts->height <= 0.0f) {
+        float h = vp.y - 210.0f;
+        if (h > 740.0f) h = 740.0f;
+        if (h < 220.0f) h = 220.0f;
+        opts->height = h;
+    }
+    min_z = opts->min_zoom > 0.0f ? opts->min_zoom : 0.06f;
+    max_z = opts->max_zoom > min_z ? opts->max_zoom : 4.0f;
+
+    view.x = opts->view[0];
+    view.y = opts->view[1];
+    view.zoom = opts->view[2] > 0.0f ? opts->view[2] : 1.0f;
+
+    if (opts->fit_requested) {
+        yamd_ui_board_compute_fit(opts->width, opts->height, opts->content, min_z, max_z, opts->view);
+        view.x = opts->view[0];
+        view.y = opts->view[1];
+        view.zoom = opts->view[2];
+        opts->fit_requested = 0;
+    }
+
+    memset(&bo, 0, sizeof bo);
+    bo.width = CUI_PX(opts->width);
+    bo.height = CUI_PX(opts->height);
+    bo.min_zoom = min_z;
+    bo.max_zoom = max_z;
+    bo.minimap = opts->minimap != 0;
+    bo.no_grid = false;
+    bo.read_only = opts->allow_move == 0;
+    bo.no_connect = true;       /* a viewer never draws new lines by hand */
+    bo.drag_selects = false;    /* dragging empty canvas pans instead */
+
+    if (!cui_board_begin_ex(ctx, id_str ? id_str : "diagram-board", &view, &bo)) return;
+
+    /* Consume (and ignore) destructive edit events: the model is read-only
+     * apart from card positions. */
+    while (cui_board_item_deleted(ctx, &del_id)) { }
+    while (cui_board_link_removed(ctx, &del_id)) { }
+
+    for (i = 0; i < item_count; i++) {
+        const yamd_ui_board_item *it = &items[i];
+        cui_board_item_opts io;
+        cui_rect r = { it->x, it->y, it->w > 4.0f ? it->w : 4.0f, it->h > 4.0f ? it->h : 4.0f };
+
+        memset(&io, 0, sizeof io);
+        io.fixed_size = true;
+        io.locked = !(opts->allow_move != 0 && it->movable);
+        io.pad = 8.0f;
+        if (it->is_group_pin || it->shape == 1) io.radius = -1.0f; /* pill */
+        else if (it->shape == 2 || it->shape == 6) io.radius = 12.0f;
+        else io.radius = 7.0f;
+        if (it->is_group_pin) io.tone = CUI_TONE_ACCENT;
+        else if (it->shape == 6) io.tone = CUI_TONE_INFO;
+        else if (it->shape == 2) io.tone = CUI_TONE_WARNING;
+        else io.tone = CUI_TONE_NEUTRAL;
+
+        if (cui_board_item_begin_ex(ctx, it->id, &r, &io)) {
+            board_draw_item_content(ctx, it, r.w);
+            cui_board_item_end(ctx);
+        }
+        if (it->movable && opts->allow_move != 0) {
+            items[i].x = r.x;
+            items[i].y = r.y;
+        }
+    }
+
+    for (i = 0; i < link_count; i++) {
+        const yamd_ui_board_link *lk = &links[i];
+        cui_board_link_opts lo;
+        if (lk->from < 0 || lk->from >= item_count || lk->to < 0 || lk->to >= item_count)
+            continue;
+        memset(&lo, 0, sizeof lo);
+        lo.path = CUI_BOARD_CURVE;
+        lo.dash = lk->dashed ? CUI_BOARD_DASHED : CUI_BOARD_SOLID;
+        lo.start_cap = lk->start_arrow ? CUI_BOARD_CAP_ARROW : CUI_BOARD_CAP_NONE;
+        lo.end_cap = lk->end_arrow ? CUI_BOARD_CAP_ARROW : CUI_BOARD_CAP_NONE;
+        lo.label = (lk->label && lk->label[0]) ? lk->label : NULL;
+        lo.width = 1.5f;
+        (void)cui_board_link_ex(ctx, lk->id, items[lk->from].id, items[lk->to].id, &lo);
+    }
+    cui_board_end(ctx);
+
+    /* Native CUI zoom in/out/fit rail, anchored on the board's left edge away
+     * from the bottom-right minimap. */
+    {
+        cui_canvas_controls_opts co;
+        char ctrl_id[128];
+        const char *base = id_str ? id_str : "diagram-board";
+        snprintf(ctrl_id, sizeof ctrl_id, "%s-controls", base);
+        memset(&co, 0, sizeof co);
+        co.steps = k_steps;
+        co.step_count = (int)(sizeof k_steps / sizeof k_steps[0]);
+        co.content.x = opts->content[0];
+        co.content.y = opts->content[1];
+        co.content.w = opts->content[2];
+        co.content.h = opts->content[3];
+        co.start_side = true;
+        (void)cui_canvas_controls_ex(ctx, ctrl_id, &view, &co);
+    }
+
+    opts->view[0] = view.x;
+    opts->view[1] = view.y;
+    opts->view[2] = view.zoom;
+}
+

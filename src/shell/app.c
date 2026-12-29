@@ -7264,6 +7264,32 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (yamd_shell_modal_open(&app->shell)) return 0;
         app_update_start_check(app, 1);
         return 1;
+    case YAMD_CMD_DIAGRAM_BOARD: {
+        size_t offset;
+        yamd_diag_board_model model;
+        if (app->shell.diagram_board_open) return 1;
+        if (yamd_shell_modal_open(&app->shell) || app->shell.image_picker_open ||
+            app->shell.export_picker_open || app->shell.open_picker_open)
+            return 0;
+        offset = app->shell.context_pick_active
+                     ? app->shell.context_offset
+                     : app->doc.caret;
+        if (!yamd_diag_board_build_from_md(yamd_doc_text(&app->doc), app->doc.len,
+                                           offset, app->shell.context_pick_active, &model)) {
+            snprintf(app->message, sizeof app->message, "%s",
+                     YAMD_T("No flowchart diagram to view on the board"));
+            return 0;
+        }
+        yamd_diag_board_free(&app->shell.diagram_board);
+        app->shell.diagram_board = model;
+        app->shell.diagram_board_view[0] = 0.0f;
+        app->shell.diagram_board_view[1] = 0.0f;
+        app->shell.diagram_board_view[2] = 0.0f;
+        app->shell.diagram_board_allow_move = false;
+        app->shell.diagram_board_fit_request = 1;
+        app->shell.diagram_board_open = true;
+        return 1;
+    }
     case YAMD_CMD_ABOUT:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
             app->shell.quick_open_open || app->shell.fs_prompt_open ||
@@ -7274,7 +7300,7 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
             app->shell.upload_result_open || app->shell.update_open ||
             app->shell.preferences_open ||
             app->shell.export_dialog_open || app->shell.export_picker_open ||
-            app->shell.about_open)
+            app->shell.diagram_board_open || app->shell.about_open)
             return 0;
         app->shell.about_open = true;
         return 1;

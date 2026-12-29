@@ -437,6 +437,12 @@ bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *o) {
     return cui__button_impl(ui, cui_make_id(ui, label), label, NULL, o);
 }
 
+/* YaMD local patch: a text or icon button whose id does not depend on its label. */
+bool cui_button_id_ex(cui_ctx *ui, const char *id_str, const char *label,
+                      const cui_button_opts *o) {
+    return cui__button_impl(ui, cui_make_id(ui, id_str ? id_str : ""), label, NULL, o);
+}
+
 bool cui__icon_button_id(cui_ctx *ui, cui_id id, const char *icon, const cui_button_opts *o) {
     return cui__button_impl(ui, id, NULL, icon, o);
 }

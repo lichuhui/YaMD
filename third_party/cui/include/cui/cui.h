@@ -670,6 +670,12 @@ CUI_API cui_id cui_last_id(cui_ctx *ui);
 CUI_API cui_rect cui_last_rect(cui_ctx *ui);
 /* Rectangle of any component or box id from the latest layout. */
 CUI_API cui_rect cui_get_rect(cui_ctx *ui, cui_id id);
+/* YaMD local patch: laid-out rect from the frame just ended; returns false when
+ * the id was not built in that frame (cui_get_rect retains last-seen rects). */
+CUI_API bool cui_widget_rect(cui_ctx *ui, cui_id id, cui_rect *out);
+/* YaMD local patch: true when the id's node was built in the current frame
+ * (usable mid-frame before layout; unlike cui_get_rect never reads stale nodes). */
+CUI_API bool cui_widget_built(cui_ctx *ui, cui_id id);
 CUI_API bool cui_last_hovered(cui_ctx *ui);
 CUI_API bool cui_is_disabled(cui_ctx *ui);
 /* Disable the following widgets until the matching cui_pop_disabled (or use
@@ -771,6 +777,9 @@ CUI_API bool cui_icon_button_ex(cui_ctx *ui, const char *icon, const cui_button_
  * and tests can look it up). The label is NULL, so it lays out icon-only. */
 CUI_API bool cui_icon_button_id_ex(cui_ctx *ui, const char *id, const char *icon,
                                    const cui_button_opts *opts);
+/* YaMD local patch: button (icon-only or labelled) with an explicit id string. */
+CUI_API bool cui_button_id_ex(cui_ctx *ui, const char *id, const char *label,
+                              const cui_button_opts *opts);
 
 /* Segmented control: a row of options with a gliding highlight. */
 typedef struct cui_segmented_opts { int _; cui_control_size size; bool full_width; const char *const *icons; } cui_segmented_opts;
@@ -3625,6 +3634,7 @@ typedef struct cui_toolbar_opts {
     int _;
     bool no_border;            /* plain style: no hairline under the strip */
     cui_toolbar_style style;
+    bool compact;              /* YaMD local patch: grouped/floating with 30pt SM buttons and square icon items */
 } cui_toolbar_opts;
 CUI_API void cui_toolbar_begin(cui_ctx *ui, const char *id, const cui_toolbar_opts *opts);
 CUI_API void cui_toolbar_end(cui_ctx *ui);
@@ -3637,6 +3647,7 @@ typedef struct cui_tool_opts {
     bool disabled;
     cui_tone tone;             /* icon and label color: always on a plain button (CUI_TONE_DANGER for delete), only while on for a toggle */
     bool flyout;               /* the corner mark that says the button opens more options (cui_flyout_mark) */
+    const char *id;            /* YaMD local patch: explicit widget id string (defaults to label or icon+tooltip) */
 } cui_tool_opts;
 CUI_API bool cui_toolbar_button_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *opts);
 CUI_API void cui_toolbar_separator(cui_ctx *ui);

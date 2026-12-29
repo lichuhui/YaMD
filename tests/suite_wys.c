@@ -4442,7 +4442,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 72);
+    YAMD_CHECK_INT(tested, 73);
     YAMD_CHECK_INT(later, 0);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and

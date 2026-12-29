@@ -276,4 +276,48 @@ int yamd_ui_fullscreen(const yamd_ui *ui);
 int yamd_ui_set_always_on_top(yamd_ui *ui, int on);
 int yamd_ui_always_on_top(const yamd_ui *ui);
 
+/* --- Interactive diagram board adapter (the only CUI board calls live in ui_cui.c) --- */
+
+typedef struct yamd_ui_board_item {
+    int id;
+    float x, y, w, h;     /* in/out: current canvas rect (updated when dragged) */
+    const char *text;     /* UTF-8 label, '\n' breaks lines */
+    float font_size;      /* <=0 defaults to 13pt */
+    int shape;            /* core yamd_diag_shape: affects radius/accent tone */
+    int is_group_pin;     /* 1: compact subgraph endpoint pill */
+    int movable;          /* 1: draggable when opts->allow_move is non-zero */
+} yamd_ui_board_item;
+
+typedef struct yamd_ui_board_link {
+    int id;
+    int from, to;         /* indices into the items array */
+    const char *label;    /* single-line midpoint pill, NULL/empty for none */
+    int dashed;
+    int start_arrow;
+    int end_arrow;
+} yamd_ui_board_link;
+
+typedef struct yamd_ui_board_opts {
+    float width, height;  /* in/out: viewport size in points (<=0 derives from window) */
+    float content[4];     /* x, y, w, h content bounds for the fit control */
+    float view[3];        /* in/out: pan x, pan y, zoom (zoom <=0 defaults to 1) */
+    int fit_requested;    /* in/out: non-zero computes a fit view and resets to 0 */
+    int allow_move;       /* 1: nodes may be dragged; 0: read-only pan/zoom */
+    int minimap;          /* non-zero shows the minimap */
+    float min_zoom, max_zoom; /* <=0 defaults to 0.06 and 4.0 */
+} yamd_ui_board_opts;
+
+/* Pure geometry helper: fills out_view[0..2] (pan x, pan y, zoom) so content
+ * [x, y, w, h] is centred in a vw x vh viewport with margin, at most 100% zoom,
+ * clamped to [min_zoom, max_zoom]. Exported for unit tests. */
+void yamd_ui_board_compute_fit(float vw, float vh, const float content[4],
+                               float min_zoom, float max_zoom, float out_view[3]);
+
+/* Draws the board with a left-edge zoom/fit rail and updates opts->view and
+ * item positions in place. Items and links are re-submitted every frame. */
+void yamd_ui_board_draw(yamd_ui *ui, const char *id_str,
+                        yamd_ui_board_item *items, int item_count,
+                        const yamd_ui_board_link *links, int link_count,
+                        yamd_ui_board_opts *opts);
+
 #endif /* YAMD_SHELL_UI_CUI_H */

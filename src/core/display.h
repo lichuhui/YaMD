@@ -42,8 +42,16 @@ typedef enum yamd_box_type {
      * inside the non-negative box (`size` = stroke width, `checked` = 1 draws
      * bottom-left to top-right `/`, 0 draws top-left to bottom-right `\`). */
     YAMD_BOX_FRAME,
-    YAMD_BOX_LINE_SEG
+    YAMD_BOX_LINE_SEG,
+    /* Subgraph container frame (Mermaid `subgraph ... end`): `text` is the
+     * group title, `alt` the optional subgraph id for group-targeted edges. */
+    YAMD_BOX_DIAGRAM_GROUP
 } yamd_box_type;
+
+/* `yamd_box.style` bits for YAMD_BOX_DIAGRAM_EDGE (0 = solid one-way arrow). */
+#define YAMD_DIAG_EDGE_DASHED 1u
+#define YAMD_DIAG_EDGE_BIDIR 2u
+#define YAMD_DIAG_EDGE_ENHANCED 4u
 
 /* What a document box is, structurally - not how it looks. The renderer needs
  * this to know which surface a block owns (a code block has a background, a
@@ -107,9 +115,20 @@ struct yamd_box {
      * is 1 em only for a face whose ascent and descent add up to the em; the
      * renderer needs the size itself to place glyphs, so it is kept. */
     double size;
+    /* DIAGRAM_NODE shape (yamd_diag_shape: rect=0, round=1, diamond=2, cylinder=6);
+     * 0 on other boxes. Purely visual: not part of yamd_box_snapshot(). */
+    int shape;
     int rows;
     int cols;
     int checked;     /* CHECKBOX: 1 when the task item is done */
+    /* Enhanced flowchart precomputed edge route (canvas-local point pairs
+     * x0,y0,x1,y1,... in route[0..2*route_count-1]) and label anchor centre.
+     * Shared by screen, SVG and PDF renderers so all three draw identical lines. */
+    double *route;
+    int route_count;
+    double label_x;
+    double label_y;
+    int has_label_pos;
     yamd_box *first_child;
     /* Maintained by yamd_box_append. A paragraph with a thousand runs would
      * otherwise cost a list walk per append, which is the whole cost of

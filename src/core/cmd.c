@@ -119,6 +119,9 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_DOC_REMOTE_IMAGES, 0 },
     { YAMD_CMD_CHOOSE_CACHE_DIR, "Image cache folder...", NULL, YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_DIAGRAM_BOARD, "Open Diagram in Board", NULL, YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU | YAMD_CMD_IN_CONTEXT, 3, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE,
+      YAMD_CMD_CTX_DIAGRAM },
 
     /* Format */
     { YAMD_CMD_BOLD, "Bold", "Ctrl+B", YAMD_CMD_MENU_FORMAT,
@@ -417,6 +420,7 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_ALWAYS_ON_TOP: return "always-on-top";
     case YAMD_CMD_CODE_INDENT: return "code-indent";
     case YAMD_CMD_DOC_REMOTE_IMAGES: return "doc-remote-images";
+    case YAMD_CMD_DIAGRAM_BOARD: return "diagram-board";
     default: return NULL;
     }
 }

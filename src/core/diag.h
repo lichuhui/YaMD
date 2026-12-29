@@ -11,6 +11,7 @@
 #include <stddef.h>
 
 #include "core/display.h"
+#include "core/theme.h"
 
 typedef enum yamd_diag_kind {
     YAMD_DIAG_FLOW = 1,
@@ -34,15 +35,17 @@ typedef enum yamd_diag_subtype {
     YAMD_DIAG_SUB_ER = 5
 } yamd_diag_subtype;
 
-/* Flowchart node shapes (FR-DIA-001). Mermaid flow nodes keep RECT; flowchart.js
- * `id=>type:` definitions record the shape matching their `type` keyword. */
+/* Flowchart node shapes (FR-DIA-001). Mermaid flow supports RECT, ROUND `(...)`
+ * (`[(...)]` maps to CYLINDER) and DIAMOND `{...}`; flowchart.js `id=>type:`
+ * definitions record the shape matching their `type` keyword. */
 typedef enum yamd_diag_shape {
     YAMD_DIAG_SHAPE_RECT = 0,         /* operation */
     YAMD_DIAG_SHAPE_ROUND = 1,        /* start / end (terminator capsule) */
     YAMD_DIAG_SHAPE_DIAMOND = 2,      /* condition */
     YAMD_DIAG_SHAPE_PARALLELOGRAM = 3, /* inputoutput */
     YAMD_DIAG_SHAPE_SUBROUTINE = 4,   /* subroutine */
-    YAMD_DIAG_SHAPE_PARALLEL = 5      /* parallel */
+    YAMD_DIAG_SHAPE_PARALLEL = 5,     /* parallel */
+    YAMD_DIAG_SHAPE_CYLINDER = 6      /* Mermaid database `[(Label)]` */
 } yamd_diag_shape;
 
 typedef struct yamd_diag yamd_diag;
@@ -68,6 +71,19 @@ const char *yamd_diag_title(const yamd_diag *diag);
 double yamd_diag_node_value_at(const yamd_diag *diag, int idx);
 char *yamd_diag_dump(const yamd_diag *diag);
 yamd_box *yamd_diag_layout(const yamd_diag *diag);
+
+/* Mermaid-inspired palette for enhanced flowcharts (subgraphs, shapes and
+ * obstacle-routed edges). Shared by screen, SVG and PDF renderers. */
+typedef struct yamd_diag_flow_palette {
+    yamd_rgba node_fill;
+    yamd_rgba node_stroke;
+    yamd_rgba group_fill;
+    yamd_rgba group_stroke;
+    yamd_rgba edge;
+    yamd_rgba label_fill;
+} yamd_diag_flow_palette;
+
+void yamd_diag_flow_palette_for(const yamd_theme *theme, yamd_diag_flow_palette *out);
 
 /* Read-only structural queries for tests and exporters. Count queries return 0
  * for a NULL diagram; `*_at` accessors return 0 (or NULL) on out-of-range index

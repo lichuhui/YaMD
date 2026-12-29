@@ -512,6 +512,25 @@ void cui_pop_id(cui_ctx *ui) {
 cui_id cui_last_id(cui_ctx *ui) { return ui->last_id; }
 cui_rect cui_last_rect(cui_ctx *ui) { return cui__prev_rect(ui, ui->last_id); }
 cui_rect cui_get_rect(cui_ctx *ui, cui_id id) { return cui__prev_rect(ui, id); }
+
+/* YaMD local patch: current frame's nodes only, never a stale cached rectangle. */
+bool cui_widget_rect(cui_ctx *ui, cui_id id, cui_rect *out) {
+    if (!ui || !id) return false;
+    for (int i = ui->node_count - 1; i >= 0; i--) {
+        if (ui->nodes[i].id == id) {
+            if (ui->nodes[i].rect.w <= 0.0f || ui->nodes[i].rect.h <= 0.0f) return false;
+            if (out) *out = ui->nodes[i].rect;
+            return true;
+        }
+    }
+    return false;
+}
+bool cui_widget_built(cui_ctx *ui, cui_id id) {
+    if (!ui || !id) return false;
+    for (int i = ui->node_count - 1; i >= 0; i--)
+        if (ui->nodes[i].id == id) return true;
+    return false;
+}
 bool cui_last_hovered(cui_ctx *ui) { return ui->last_id && ui->hot == ui->last_id; }
 
 bool cui_is_disabled(cui_ctx *ui) { return ui->disabled_depth > 0; }

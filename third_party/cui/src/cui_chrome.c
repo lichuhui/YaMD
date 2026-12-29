@@ -352,13 +352,14 @@ void cui_menu_bar_menu_end(cui_ctx *ui) {
 
 typedef struct { float total; int fire; float avail; } cui__toolbar_state;
 typedef struct { float hover, focus; } cui__cycle_state;
-typedef struct { const char *label, *icon; bool disabled, checked, sep; int index; } cui__tool_entry;
+typedef struct { const char *label, *icon; bool disabled, checked, sep; int index; cui_tone tone; } cui__tool_entry;
 
 struct cui__toolbar_build {
     cui_id id;
     cui__toolbar_state *st;
     float x, budget, h;
     bool hiding, any;
+    bool compact;          /* YaMD local patch: SM controls in grouped/floating pill */
     int index;
     cui__tool_entry over[CUI__TOOL_OVERFLOW_MAX];
     int over_count;
@@ -384,7 +385,7 @@ static bool cui__tool_place(cui__toolbar_build *b, float w) {
 
 /* the width of a text button in the toolbar, measured the way the button lays itself out */
 static float cui__tool_text_w(cui_ctx *ui, cui__toolbar_build *b, const char *label, bool icon) {
-    bool roomy = b && b->style != CUI_TOOLBAR_PLAIN;
+    bool roomy = b && b->style != CUI_TOOLBAR_PLAIN && !b->compact;
     float pad = roomy ? 14 : 11, fs = roomy ? ui->theme.text_body : ui->theme.text_sm;
     float w = 2 * pad + cui__text_width(ui, CUI_FONT_MEDIUM, cui__fs(ui, fs), label, cui__display_len(label), false);
     if (icon) w += (roomy ? 16 : 14) + 6;
@@ -392,7 +393,7 @@ static float cui__tool_text_w(cui_ctx *ui, cui__toolbar_build *b, const char *la
 }
 
 static cui_control_size cui__tool_size(cui__toolbar_build *b) {
-    return b && b->style != CUI_TOOLBAR_PLAIN ? CUI_SIZE_MD : CUI_SIZE_SM;
+    return b && b->style != CUI_TOOLBAR_PLAIN && !b->compact ? CUI_SIZE_MD : CUI_SIZE_SM;
 }
 
 /* A pill as wide as its items cannot tell from its own width that it ran out of
@@ -416,8 +417,9 @@ void cui_toolbar_begin(cui_ctx *ui, const char *id_str, const cui_toolbar_opts *
     b->id = cui_make_id(ui, id_str);
     b->st = cui_state(ui, b->id, sizeof(cui__toolbar_state));
     b->style = o->style;
-    b->h = b->style == CUI_TOOLBAR_PLAIN ? ui->theme.control_sm : ui->theme.control_md;
-    b->item_w = b->style == CUI_TOOLBAR_GROUPED ? CUI__TOOL_GROUPED_W : b->h;
+    b->compact = o->compact && o->style != CUI_TOOLBAR_PLAIN;
+    b->h = (b->style == CUI_TOOLBAR_PLAIN || b->compact) ? ui->theme.control_sm : ui->theme.control_md;
+    b->item_w = b->style == CUI_TOOLBAR_GROUPED ? (b->compact ? b->h : CUI__TOOL_GROUPED_W) : b->h;
     float pad_x = 6;
     b->budget = 1e9f;
     int row;
@@ -450,11 +452,12 @@ void cui_toolbar_begin(cui_ctx *ui, const char *id_str, const cui_toolbar_opts *
     cui__slots(ui)->tb = b;
 }
 
-static void cui__tool_overflow(cui_ctx *ui, cui__toolbar_build *b, const char *label, const char *icon, bool disabled, bool checked, bool sep, int index) {
+static void cui__tool_overflow(cui_ctx *ui, cui__toolbar_build *b, const char *label, const char *icon, bool disabled, bool checked, bool sep, int index, cui_tone tone) {
     if (b->over_count >= CUI__TOOL_OVERFLOW_MAX) return;
     cui__tool_entry *e = &b->over[b->over_count++];
     e->label = label ? cui__frame_strdup(ui, label, -1) : NULL;   /* the caller's buffer may be reused before the menu is built */
     e->icon = icon; e->disabled = disabled; e->checked = checked; e->sep = sep; e->index = index;
+    e->tone = tone;
 }
 
 /* the next item's index, and whether it was chosen from the overflow menu last frame */
@@ -491,16 +494,18 @@ bool cui_toolbar_button_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *o
         else if (o->tone != CUI_TONE_NEUTRAL && (!o->toggle || on)) bo.color = cui__tone_color(ui, o->tone);
         if (has_label) {
             bo.icon = icon;
-            clicked = cui_button_ex(ui, o->label, &bo);
+            clicked = o->id && o->id[0] ? cui_button_id_ex(ui, o->id, o->label, &bo)
+                                        : cui_button_ex(ui, o->label, &bo);
         } else {
             if (!bo.tooltip) bo.tooltip = o->label;
             if (b && b->item_w != b->h) bo.width = CUI_PX(b->item_w);
-            clicked = cui_icon_button_ex(ui, icon ? icon : CUI_ICON_CIRCLE, &bo);
+            clicked = o->id && o->id[0] ? cui_icon_button_id_ex(ui, o->id, icon ? icon : CUI_ICON_CIRCLE, &bo)
+                                        : cui_icon_button_ex(ui, icon ? icon : CUI_ICON_CIRCLE, &bo);
         }
         if (o->flyout) cui_flyout_mark(ui);
     } else {
         const char *name = has_label ? o->label : o->tooltip ? o->tooltip : "";
-        cui__tool_overflow(ui, b, name, icon, disabled, on, false, index);
+        cui__tool_overflow(ui, b, name, icon, disabled, on, false, index, o->tone);
     }
     if (fired && !disabled) clicked = true;
     if (clicked && o->toggle) *o->toggle = !*o->toggle;
@@ -523,7 +528,7 @@ static void cui__paint_tool_divider(cui_ctx *ui, cui_node *n, void *data) {
 void cui_toolbar_separator(cui_ctx *ui) {
     cui__toolbar_build *b = cui__slots(ui)->tb;
     float h = b ? b->h : ui->theme.control_sm;
-    if (b && !cui__tool_place(b, 1 + 2 * 5)) { cui__tool_overflow(ui, b, NULL, NULL, false, false, true, -1); return; }
+    if (b && !cui__tool_place(b, 1 + 2 * 5)) { cui__tool_overflow(ui, b, NULL, NULL, false, false, true, -1, CUI_TONE_NEUTRAL); return; }
     int box = cui__node_new(ui, 0);
     ui->nodes[box].pad[1] = ui->nodes[box].pad[3] = 5;
     ui->nodes[box].self_align = CUI_ALIGN_CENTER;
@@ -560,7 +565,7 @@ void cui_toolbar_group_begin(cui_ctx *ui) {
     if (!b->hiding && b->x > b->budget) b->hiding = true;
     b->any = false;
     b->in_group = true;
-    if (b->hiding) { cui__tool_overflow(ui, b, NULL, NULL, false, false, true, -1); return; }
+    if (b->hiding) { cui__tool_overflow(ui, b, NULL, NULL, false, false, true, -1, CUI_TONE_NEUTRAL); return; }
     int g = cui__node_new(ui, 0);
     cui_node *n = &ui->nodes[g];
     n->dir = CUI_ROW;
@@ -609,7 +614,7 @@ bool cui_toolbar_radio_ex(cui_ctx *ui, const char *id_str, const char *const *ic
     } else {
         bool disabled = cui_is_disabled(ui);
         for (int k = 0; k < count; k++)
-            cui__tool_overflow(ui, b, o->labels ? o->labels[k] : "", icons ? icons[k] : NULL, disabled, k == *index, false, base + k);
+            cui__tool_overflow(ui, b, o->labels ? o->labels[k] : "", icons ? icons[k] : NULL, disabled, k == *index, false, base + k, CUI_TONE_NEUTRAL);
     }
     return *index != old;
 }
@@ -622,7 +627,7 @@ bool cui_toolbar_primary_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *
     bool fired;
     int index = cui__tool_index(b, &fired);
     bool grouped = b && b->style == CUI_TOOLBAR_GROUPED;
-    cui_control_size size = grouped ? CUI_SIZE_LG : cui__tool_size(b);
+    cui_control_size size = b && b->compact ? CUI_SIZE_SM : (grouped ? CUI_SIZE_LG : cui__tool_size(b));
     bool has_label = o->label && cui__display_len(o->label) > 0;
     float w = has_label ? cui__tool_text_w(ui, b, o->label, icon != NULL) + (grouped ? 8 : 0) : cui__control_height(ui, size);
     bool disabled = o->disabled || cui_is_disabled(ui);
@@ -636,8 +641,14 @@ bool cui_toolbar_primary_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *
         bo.tooltip = o->tooltip ? o->tooltip : has_label ? NULL : o->label;
         bo.shortcut = o->shortcut;
         bo.color = CUI_C(ui, BACKGROUND);
-        if (has_label) { bo.icon = icon; clicked = cui_button_ex(ui, o->label, &bo); }
-        else clicked = cui_icon_button_ex(ui, icon ? icon : CUI_ICON_SPARKLES, &bo);
+        if (has_label) {
+            bo.icon = icon;
+            clicked = o->id && o->id[0] ? cui_button_id_ex(ui, o->id, o->label, &bo)
+                                        : cui_button_ex(ui, o->label, &bo);
+        } else {
+            clicked = o->id && o->id[0] ? cui_icon_button_id_ex(ui, o->id, icon ? icon : CUI_ICON_SPARKLES, &bo)
+                                        : cui_icon_button_ex(ui, icon ? icon : CUI_ICON_SPARKLES, &bo);
+        }
         /* filled with the text color rather than the accent: the one solid thing on the bar */
         cui_node *n = &ui->nodes[ui->last_node];
         cui_color fg = CUI_C(ui, FOREGROUND), bg = CUI_C(ui, BACKGROUND);
@@ -645,7 +656,7 @@ bool cui_toolbar_primary_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *
         if (grouped) n->radius = CUI_CORNERS(ui->theme.radius_surface - CUI__TOOL_PILL_PAD);
         if (o->flyout) cui_flyout_mark(ui);
     } else {
-        cui__tool_overflow(ui, b, has_label ? o->label : o->tooltip ? o->tooltip : "", icon, disabled, false, false, index);
+        cui__tool_overflow(ui, b, has_label ? o->label : o->tooltip ? o->tooltip : "", icon, disabled, false, false, index, o->tone);
     }
     return (clicked || fired) && !disabled;
 }
@@ -699,7 +710,7 @@ bool cui_toolbar_cycle_ex(cui_ctx *ui, const char *id_str, const char *const *it
         if (o->flyout) cui_flyout_mark(ui);
     } else {
         const char *name = o->tooltip ? cui__frame_printf(ui, "%s: %s", o->tooltip, cur) : cur;
-        cui__tool_overflow(ui, b, name, NULL, disabled, false, false, idx);
+        cui__tool_overflow(ui, b, name, NULL, disabled, false, false, idx, o->tone);
     }
     if ((clicked || fired) && !disabled) { *index = (*index + 1) % count; return true; }
     return false;
@@ -773,6 +784,7 @@ void cui_toolbar_end(cui_ctx *ui) {
                 mo.icon = e->icon;
                 mo.disabled = e->disabled;
                 mo.checked = e->checked;
+                mo.danger = e->tone == CUI_TONE_DANGER; /* YaMD local patch: keep destructive overflow items red */
                 cui_push_id_int(ui, e->index);
                 if (cui_menu_item_ex(ui, e->label && e->label[0] ? e->label : cui__tr(ui, "Tool"), &mo)) b->st->fire = e->index + 1;
                 cui_pop_id(ui);

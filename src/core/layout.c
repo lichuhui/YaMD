@@ -1985,6 +1985,7 @@ static yamd_box *lay_list(const yamd_md_node *node, double width, const lay_cont
  * relative to the parent, so every coordinate and the text size scale with it. */
 static void lay_scale_visual(yamd_box *box, double scale) {
     yamd_box *child;
+    int i;
     if (!box || scale == 1.0) return;
     box->x *= scale;
     box->y *= scale;
@@ -1992,6 +1993,13 @@ static void lay_scale_visual(yamd_box *box, double scale) {
     box->h *= scale;
     box->baseline *= scale;
     if (box->size > 0.0) box->size *= scale;
+    if (box->route && box->route_count > 0) {
+        for (i = 0; i < box->route_count * 2; i++) box->route[i] *= scale;
+    }
+    if (box->has_label_pos) {
+        box->label_x *= scale;
+        box->label_y *= scale;
+    }
     for (child = box->first_child; child; child = child->next) lay_scale_visual(child, scale);
 }
 

@@ -60,6 +60,7 @@ void yamd_box_free(yamd_box *box) {
         yamd_box_free(box->first_child);
         free(box->text);
         free(box->alt);
+        free(box->route);
         free(box);
         box = next;
     }
@@ -101,6 +102,7 @@ const char *yamd_box_type_name(yamd_box_type type) {
     case YAMD_BOX_DIAGRAM_ACTOR: return "diagram_actor";
     case YAMD_BOX_DIAGRAM_MESSAGE: return "diagram_message";
     case YAMD_BOX_DIAGRAM_ACTIVATION: return "diagram_activation";
+    case YAMD_BOX_DIAGRAM_GROUP: return "diagram_group";
     case YAMD_BOX_COLUMN: return "column";
     case YAMD_BOX_BLOCK: return "block";
     case YAMD_BOX_LINE: return "line";

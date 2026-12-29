@@ -79,6 +79,10 @@ int yamd_edit_table_resize_col(yamd_doc *doc, size_t table_pos, int col, double 
  * Returns 1 when the alignment changed. */
 int yamd_edit_table_set_align(yamd_doc *doc, size_t table_pos, int col, int align);
 
+/* Reads the delimiter row's explicit alignment for column `col` (0 none/`---`,
+ * 1 left, 2 center, 3 right). Returns -1 when unavailable. Pure read. */
+int yamd_table_col_align(const yamd_doc *doc, size_t table_pos, int col);
+
 /* Deletes the whole table block at `table_pos` in one transaction; the caret
  * stays at the table's old start (clamped to the new document length).
  * Returns 1 when the table was removed. */
