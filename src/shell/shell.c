@@ -381,6 +381,10 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->view.overlay = paint_caret;
     shell->view.overlay_user = shell;
     shell->caret_blink_on = 1;
+    shell->enlarge_width_idx = 1;
+    shell->enlarge_tool_key_pending = -1;
+    yamd_an_cache_init(&shell->enlarge_an_cache);
+    yamd_an_overlay_reset(&shell->enlarge_an_overlay);
 }
 
 void yamd_shell_free(yamd_shell *shell) {
@@ -398,6 +402,14 @@ void yamd_shell_free(yamd_shell *shell) {
     shell->about_logo_ui = NULL;
     shell->about_logo_dark = -1;
     yamd_shell_enlarge_close(shell);
+    if (shell->enlarge_hook_installed && yamd_ui_is_registered(shell->enlarge_ui_ptr))
+        yamd_ui_set_modal_key_hook(shell->enlarge_ui_ptr, NULL, NULL);
+    shell->enlarge_hook_installed = false;
+    if (shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr))
+        yamd_ui_set_ime_enabled((yamd_ui *)shell->enlarge_ui_ptr, 1);
+    free(shell->enlarge_draft_pts);
+    shell->enlarge_draft_pts = NULL;
+    yamd_an_cache_free(&shell->enlarge_an_cache);
     yamd_diag_board_free(&shell->diagram_board);
     /* The view holds a picture in the context it last painted into, so it has
      * to go before the window's context does. */
@@ -4690,7 +4702,8 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->upload_settings_open || shell->upload_result_open ||
            shell->about_open || shell->update_open ||
            shell->preferences_open || shell->export_dialog_open ||
-           shell->export_picker_open || shell->diagram_board_open || shell->enlarge_open;
+           shell->export_picker_open || shell->diagram_board_open || shell->enlarge_open ||
+           shell->enlarge_png_picker_open;
 }
 
 int yamd_shell_modal_open(const yamd_shell *shell) {
@@ -4705,7 +4718,7 @@ static int shell_picker_open(const yamd_shell *shell) {
     return shell->cache_picker_open || shell->open_picker_open ||
            shell->save_as_picker_open || shell->export_picker_open ||
            shell->image_picker_open || shell->image_ops_folder_picker_open ||
-           shell->spell_picker_open;
+           shell->spell_picker_open || shell->enlarge_png_picker_open;
 }
 
 /* Sizes and gaps of the table hover controls (FR-TBL-003/004): the row head
@@ -5786,14 +5799,69 @@ static void shell_enlarge_free_texture(yamd_shell *shell) {
     shell->enlarge_tex_ui = NULL;
     shell->enlarge_tex_w = shell->enlarge_tex_h = 0;
     shell->enlarge_img_w = shell->enlarge_img_h = 0;
+    free(shell->enlarge_base_rgba);
+    shell->enlarge_base_rgba = NULL;
+    shell->enlarge_base_w = shell->enlarge_base_h = 0;
+}
+
+static void shell_enlarge_text_clear(yamd_shell *shell) {
+    shell->enlarge_text_editing = false;
+    shell->enlarge_text_input_focused = false;
+    shell->enlarge_text_focus_request = false;
+    shell->enlarge_text_buf[0] = '\0';
+    shell->enlarge_text_box_screen[0] = shell->enlarge_text_box_screen[1] = 0.0f;
+    shell->enlarge_text_box_screen[2] = shell->enlarge_text_box_screen[3] = 0.0f;
+    shell->enlarge_text_submit_pending = false;
+}
+
+static void shell_enlarge_draft_reset(yamd_shell *shell) {
+    if (shell->enlarge_erasing && shell->enlarge_an) {
+        yamd_an_doc_end_batch(shell->enlarge_an);
+    }
+    shell->enlarge_drafting = false;
+    shell->enlarge_draft_n = 0;
+    shell->enlarge_moving_item = false;
+    shell->enlarge_move_total_dx = shell->enlarge_move_total_dy = 0.0f;
+    shell->enlarge_erasing = false;
+    shell->enlarge_manual_pan = false;
+}
+
+static void shell_enlarge_restore_fs(yamd_shell *shell) {
+    if (shell->enlarge_os_fs_owned) {
+        if (shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr)) {
+            yamd_ui_set_fullscreen(shell->enlarge_ui_ptr, 0);
+        }
+        shell->enlarge_os_fs_owned = false;
+    }
+    shell->enlarge_present = false;
 }
 
 void yamd_shell_enlarge_close(yamd_shell *shell) {
     if (!shell) return;
+    shell_enlarge_draft_reset(shell);
+    shell_enlarge_text_clear(shell);
+    shell_enlarge_restore_fs(shell);
     shell_enlarge_free_texture(shell);
+    shell->enlarge_an = NULL;
+    shell->enlarge_selected_id = 0;
+    shell->enlarge_erase_hover_id = 0;
+    shell->enlarge_color_pop = false;
+    shell->enlarge_png_picker_open = false;
+    shell->enlarge_export_pending = 0;
+    yamd_an_overlay_reset(&shell->enlarge_an_overlay);
     shell->enlarge_open = false;
     shell->enlarge_dirty = 0;
     shell->enlarge_zoom = shell->enlarge_cx = shell->enlarge_cy = 0.0f;
+    shell->enlarge_space_down = false;
+    shell->enlarge_esc_pending = false;
+    shell->enlarge_tool_key_pending = -1;
+    shell->enlarge_zoom_key_pending = 0;
+    shell->enlarge_undo_pending = shell->enlarge_redo_pending = false;
+    shell->enlarge_delete_pending = shell->enlarge_fs_key_pending = false;
+    memset(shell->enlarge_mdown_prev, 0, sizeof shell->enlarge_mdown_prev);
+    if (shell->enlarge_hook_installed && yamd_ui_is_registered(shell->enlarge_ui_ptr))
+        yamd_ui_set_modal_key_hook(shell->enlarge_ui_ptr, NULL, NULL);
+    shell->enlarge_hook_installed = false;
 }
 
 void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
@@ -5803,10 +5871,31 @@ void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
         shell->diagram_board_open = false;
         yamd_diag_board_free(&shell->diagram_board);
     }
+    shell_enlarge_draft_reset(shell);
+    shell_enlarge_text_clear(shell);
+    shell_enlarge_restore_fs(shell);
     shell->enlarge_kind = kind;
     shell->enlarge_block = block_index;
     shell->enlarge_src_start = src_start;
     shell->enlarge_src_end = src_end;
+    shell->enlarge_an = NULL;
+    shell->enlarge_doc_key[0] = '\0';
+    shell->enlarge_selected_id = 0;
+    shell->enlarge_erase_hover_id = 0;
+    shell->enlarge_color_pop = false;
+    shell->enlarge_tool = YAMD_AN_TOOL_SELECT;
+    shell->enlarge_export_msg[0] = '\0';
+    shell->enlarge_export_msg_frames = 0;
+    shell->enlarge_toolbar_rect[0] = shell->enlarge_toolbar_rect[1] = 0.0f;
+    shell->enlarge_toolbar_rect[2] = shell->enlarge_toolbar_rect[3] = 0.0f;
+    yamd_an_overlay_reset(&shell->enlarge_an_overlay);
+    shell->enlarge_space_down = false;
+    shell->enlarge_esc_pending = false;
+    shell->enlarge_tool_key_pending = -1;
+    shell->enlarge_zoom_key_pending = 0;
+    shell->enlarge_undo_pending = shell->enlarge_redo_pending = false;
+    shell->enlarge_delete_pending = shell->enlarge_fs_key_pending = false;
+    memset(shell->enlarge_mdown_prev, 0, sizeof shell->enlarge_mdown_prev);
     shell->enlarge_zoom = shell->enlarge_cx = shell->enlarge_cy = 0.0f;
     shell->enlarge_dirty = 1;
     shell->enlarge_open = true;
@@ -5853,6 +5942,20 @@ int yamd_shell_enlarge_open_at(yamd_shell *shell, size_t offset) {
  * zooming in keeps text and lines sharp. For code blocks the render column is
  * widened to the natural longest-line width so an unwrapped long line is fully
  * visible inside the card when panned. */
+static int shell_enlarge_save_base(yamd_shell *shell, const unsigned char *px, int w, int h) {
+    size_t bytes;
+    unsigned char *copy;
+    if (!px || w <= 0 || h <= 0) return 0;
+    bytes = (size_t)w * (size_t)h * 4u;
+    copy = (unsigned char *)malloc(bytes);
+    if (!copy) return 0;
+    memcpy(copy, px, bytes);
+    shell->enlarge_base_rgba = copy;
+    shell->enlarge_base_w = w;
+    shell->enlarge_base_h = h;
+    return 1;
+}
+
 static int shell_enlarge_build_texture(yamd_shell *shell, yamd_ui *ui) {
     const yamd_box *box = NULL, *target = NULL;
     yamd_render_options ropts;
@@ -5874,6 +5977,7 @@ static int shell_enlarge_build_texture(yamd_shell *shell, yamd_ui *ui) {
             return 0;
         tex = yamd_ui_image_create(ui, iw, ih, rgba);
         if (tex == YAMD_UI_IMAGE_NONE) return 0;
+        (void)shell_enlarge_save_base(shell, rgba, iw, ih);
         shell->enlarge_tex = tex;
         shell->enlarge_tex_ui = ui;
         shell->enlarge_tex_w = shell->enlarge_img_w = iw;
@@ -5923,6 +6027,7 @@ static int shell_enlarge_build_texture(yamd_shell *shell, yamd_ui *ui) {
     (void)yamd_render_block(&shell->view.theme, target, pad, pad, shell->view.fonts, &ropts,
                             &canvas);
     tex = yamd_ui_image_create(ui, pw, ph, canvas.pixels);
+    if (tex != YAMD_UI_IMAGE_NONE) (void)shell_enlarge_save_base(shell, canvas.pixels, pw, ph);
     yamd_canvas_free(&canvas);
     if (tex == YAMD_UI_IMAGE_NONE) return 0;
     shell->enlarge_tex = tex;
@@ -5934,37 +6039,986 @@ static int shell_enlarge_build_texture(yamd_shell *shell, yamd_ui *ui) {
     return 1;
 }
 
-static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui) {
+/* ------------------------------------------------------------------------ */
+/* Enlarge annotations and presentation helpers                             */
+/* ------------------------------------------------------------------------ */
+
+static bool shell_enlarge_rect_has(const float r[4], float x, float y) {
+    return r[2] > 0.0f && r[3] > 0.0f && x >= r[0] && x <= r[0] + r[2] &&
+           y >= r[1] && y <= r[1] + r[3];
+}
+
+static bool shell_enlarge_cui_rect_has(cui_rect r, float x, float y) {
+    return r.w > 0.0f && r.h > 0.0f && x >= r.x && x <= r.x + r.w &&
+           y >= r.y && y <= r.y + r.h;
+}
+
+static bool shell_enlarge_text_is_blank(const char *s) {
+    if (!s) return true;
+    while (*s) {
+        char c = *s++;
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return false;
+    }
+    return true;
+}
+
+static void shell_enlarge_commit_text(yamd_shell *shell) {
+    if (!shell || !shell->enlarge_text_editing) return;
+    if (shell->enlarge_an && !shell_enlarge_text_is_blank(shell->enlarge_text_buf)) {
+        yamd_an_item it;
+        yamd_an_item_init(&it);
+        it.kind = YAMD_AN_KIND_TEXT;
+        it.r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
+        it.g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
+        it.b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        it.a = 255;
+        it.width = yamd_an_width_step(shell->enlarge_width_idx);
+        it.font_size = YAMD_AN_FONT_SIZE;
+        it.x0 = shell->enlarge_text_lx;
+        it.y0 = shell->enlarge_text_ly;
+        it.text = shell->enlarge_text_buf;
+        (void)yamd_an_doc_add(shell->enlarge_an, &it);
+    }
+    shell_enlarge_text_clear(shell);
+}
+
+static void shell_enlarge_start_text(yamd_shell *shell, float lx, float ly) {
+    if (shell->enlarge_text_editing) shell_enlarge_commit_text(shell);
+    shell->enlarge_text_editing = true;
+    shell->enlarge_text_buf[0] = '\0';
+    shell->enlarge_text_lx = lx;
+    shell->enlarge_text_ly = ly;
+    shell->enlarge_text_focus_request = true;
+}
+
+void yamd_shell_enlarge_set_tool(yamd_shell *shell, int tool) {
+    if (!shell || tool < 0 || tool >= YAMD_AN_TOOL_COUNT) return;
+    shell_enlarge_draft_reset(shell);
+    shell->enlarge_tool = tool;
+    shell->enlarge_color_pop = false;
+    shell->enlarge_erase_hover_id = 0;
+    if (tool != YAMD_AN_TOOL_SELECT) shell->enlarge_selected_id = 0;
+}
+
+static void shell_enlarge_set_present(yamd_shell *shell, yamd_ui *ui, bool on) {
+    if (!shell) return;
+    on = on ? true : false;
+    if (shell->enlarge_present == on) return;
+    shell->enlarge_present = on;
+    shell->enlarge_present_toolbar_idle = 0;
+    shell->enlarge_color_pop = false;
+    if (on) {
+        if (ui && !yamd_ui_fullscreen(ui)) {
+            if (yamd_ui_set_fullscreen(ui, 1)) shell->enlarge_os_fs_owned = true;
+        }
+    } else {
+        shell_enlarge_restore_fs(shell);
+    }
+}
+
+int yamd_shell_enlarge_export_png(yamd_shell *shell, const char *path, char *err, size_t err_cap) {
+    if (!shell || !shell->enlarge_an || !shell->enlarge_base_rgba) {
+        if (err && err_cap > 0) {
+            snprintf(err, err_cap, "%s", YAMD_T("Preview is not available for this item"));
+        }
+        return 0;
+    }
+    return yamd_an_export_png(shell->enlarge_an, shell->enlarge_base_rgba,
+                              shell->enlarge_base_w, shell->enlarge_base_h,
+                              shell->enlarge_img_w, shell->enlarge_img_h,
+                              path, err, err_cap);
+}
+
+static bool shell_enlarge_modal_key(void *user, int key, bool down, int mods) {
+    yamd_shell *shell = (yamd_shell *)user;
+    int tool, zoom;
+    if (!shell || !shell->enlarge_open || shell->enlarge_png_picker_open) return false;
+    if (shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
+        shell->fs_prompt_open || shell->export_dialog_open || shell->preferences_open ||
+        shell->about_open)
+        return false;
+
+    if (key == CUI_KEY_SPACE) {
+        if (shell->enlarge_text_editing) return false;
+        shell->enlarge_space_down = down;
+        return true;
+    }
+    if (key == CUI_KEY_ESCAPE) {
+        if (down) shell->enlarge_esc_pending = true;
+        return true;
+    }
+    if (shell->enlarge_text_editing) {
+        if (key == CUI_KEY_ENTER && !(mods & CUI_MOD_SHIFT)) {
+            if (down) shell->enlarge_text_submit_pending = true;
+            return true;
+        }
+        return false;
+    }
+    if (key == CUI_KEY_F11) {
+        if (down) shell->enlarge_fs_key_pending = true;
+        return true;
+    }
+    if (mods & (CUI_MOD_CTRL | CUI_MOD_SUPER)) {
+        if (key == CUI_KEY_Z) {
+            if (down) {
+                if (mods & CUI_MOD_SHIFT) shell->enlarge_redo_pending = true;
+                else shell->enlarge_undo_pending = true;
+            }
+            return true;
+        }
+        if (key == CUI_KEY_Y) {
+            if (down) shell->enlarge_redo_pending = true;
+            return true;
+        }
+        return false;
+    }
+    if (mods & CUI_MOD_ALT) return false;
+    if (key == CUI_KEY_DELETE || key == CUI_KEY_BACKSPACE) {
+        if (shell->enlarge_selected_id != 0) {
+            if (down) shell->enlarge_delete_pending = true;
+            return true;
+        }
+        return false;
+    }
+    tool = yamd_an_key_to_tool(key, mods, false);
+    if (tool != YAMD_AN_TOOL_COUNT) {
+        if (down) shell->enlarge_tool_key_pending = tool;
+        return true;
+    }
+    zoom = yamd_an_key_to_zoom(key, mods, false);
+    if (zoom != 0) {
+        if (down) shell->enlarge_zoom_key_pending = zoom;
+        return true;
+    }
+    return false;
+}
+
+static void shell_enlarge_attach_cache(yamd_shell *shell, const yamd_shell_frame *frame) {
+    char key[1024];
+    long long key_index;
+    const char *path = NULL;
+    if (!shell) return;
+    if (frame && frame->doc && frame->doc->path && frame->doc->path[0]) {
+        path = frame->doc->path;
+        snprintf(key, sizeof key, "%s", path);
+    } else {
+        snprintf(key, sizeof key, "#tab:%u", frame ? (unsigned)frame->active_tab_id : 0u);
+    }
+    if (shell->enlarge_an && strcmp(shell->enlarge_doc_key, key) == 0) return;
+    key_index = shell->enlarge_kind == YAMD_ENLARGE_IMAGE
+                    ? (long long)shell->enlarge_src_start
+                    : (long long)shell->enlarge_block;
+    shell->enlarge_an =
+        yamd_an_cache_attach(&shell->enlarge_an_cache, key, shell->enlarge_kind, key_index,
+                             shell->enlarge_src_end);
+    snprintf(shell->enlarge_doc_key, sizeof shell->enlarge_doc_key, "%s", key);
+    shell->enlarge_selected_id = 0;
+    shell->enlarge_color_pop = false;
+    shell_enlarge_text_clear(shell);
+
+    /* Default PNG export folder and file name come from the document name. */
+    if (path) {
+        const char *slash = strrchr(path, '/');
+        const char *bslash = strrchr(path, '\\');
+        const char *sep = slash;
+        const char *base, *dot;
+        size_t dlen, blen;
+        if (bslash && (!sep || bslash > sep)) sep = bslash;
+        if (sep) {
+            dlen = (size_t)(sep - path);
+            if (dlen >= sizeof(shell->enlarge_png_dir)) dlen = sizeof(shell->enlarge_png_dir) - 1;
+            memcpy(shell->enlarge_png_dir, path, dlen);
+            shell->enlarge_png_dir[dlen] = '\0';
+            base = sep + 1;
+        } else {
+            shell->enlarge_png_dir[0] = '\0';
+            base = path;
+        }
+        blen = strlen(base);
+        dot = strrchr(base, '.');
+        if (dot && dot > base) blen = (size_t)(dot - base);
+        if (blen == 0) snprintf(shell->enlarge_png_name, sizeof shell->enlarge_png_name, "annotated.png");
+        else
+            snprintf(shell->enlarge_png_name, sizeof shell->enlarge_png_name, "%.*s-annotated.png",
+                     (int)blen, base);
+    } else if (!shell->enlarge_png_name[0]) {
+        snprintf(shell->enlarge_png_name, sizeof shell->enlarge_png_name, "annotated.png");
+    }
+}
+
+static void shell_enlarge_apply_zoom_key(yamd_shell *shell) {
+    int zk = shell->enlarge_zoom_key_pending;
+    float vw, vh, fit, zmin, zmax, zcur, nz;
+    shell->enlarge_zoom_key_pending = 0;
+    if (zk == 0 || shell->enlarge_img_w <= 0 || shell->enlarge_img_h <= 0) return;
+    vw = shell->enlarge_an_overlay.view_rect[2];
+    vh = shell->enlarge_an_overlay.view_rect[3];
+    if (vw < 40.0f || vh < 40.0f) return;
+    fit = vw / (float)shell->enlarge_img_w;
+    if (vh / (float)shell->enlarge_img_h < fit) fit = vh / (float)shell->enlarge_img_h;
+    zmin = fit < 1.0f ? fit : 1.0f;
+    zmax = fit > 16.0f ? fit : 16.0f;
+    if (zk == 2) { /* fit */
+        shell->enlarge_zoom = 0.0f;
+        return;
+    }
+    zcur = shell->enlarge_zoom > 0.0f ? shell->enlarge_zoom : fit;
+    nz = zk == 3 ? 1.0f : (zk == 1 ? zcur * 1.25f : zcur / 1.25f);
+    if (nz < zmin) nz = zmin;
+    if (nz > zmax) nz = zmax;
+    shell->enlarge_zoom = nz;
+}
+
+static void shell_enlarge_process_pending(yamd_shell *shell, cui_ctx *ctx, yamd_ui *ui) {
+    int act, tool = shell->enlarge_tool_key_pending;
+    shell->enlarge_tool_key_pending = -1;
+    if (shell->enlarge_fs_key_pending) {
+        shell->enlarge_fs_key_pending = false;
+        shell_enlarge_set_present(shell, ui, !shell->enlarge_present);
+    }
+    if (shell->enlarge_esc_pending) {
+        shell->enlarge_esc_pending = false;
+        if (shell->enlarge_text_editing) {
+            shell_enlarge_text_clear(shell);
+            cui_focus_id(ctx, 0);
+            return;
+        }
+        if (shell->enlarge_drafting || shell->enlarge_manual_pan) {
+            shell->enlarge_drafting = false;
+            shell->enlarge_draft_n = 0;
+            shell->enlarge_manual_pan = false;
+            return;
+        }
+        if (shell->enlarge_moving_item) {
+            if (shell->enlarge_an)
+                yamd_an_doc_move(shell->enlarge_an, shell->enlarge_move_id,
+                                 -shell->enlarge_move_total_dx, -shell->enlarge_move_total_dy);
+            shell->enlarge_moving_item = false;
+            shell->enlarge_move_total_dx = shell->enlarge_move_total_dy = 0.0f;
+            return;
+        }
+        if (shell->enlarge_erasing) {
+            if (shell->enlarge_an) yamd_an_doc_end_batch(shell->enlarge_an);
+            shell->enlarge_erasing = false;
+            return;
+        }
+        act = yamd_an_escape_action(false, false, shell->enlarge_present, shell->enlarge_tool,
+                                    shell->enlarge_selected_id != 0);
+        if (act == YAMD_AN_ESC_EXIT_PRESENT) {
+            shell_enlarge_set_present(shell, ui, false);
+            return;
+        }
+        if (act == YAMD_AN_ESC_TO_SELECT) {
+            yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_SELECT);
+            return;
+        }
+        if (act == YAMD_AN_ESC_CLEAR_SELECTION) {
+            shell->enlarge_selected_id = 0;
+            return;
+        }
+        yamd_shell_enlarge_close(shell);
+        return;
+    }
+    if (shell->enlarge_text_submit_pending) {
+        shell->enlarge_text_submit_pending = false;
+        shell_enlarge_commit_text(shell);
+        cui_focus_id(ctx, 0);
+    }
+    if (tool >= 0) {
+        if (shell->enlarge_text_editing) shell_enlarge_commit_text(shell);
+        yamd_shell_enlarge_set_tool(shell, tool);
+    }
+    if (shell->enlarge_undo_pending) {
+        shell->enlarge_undo_pending = false;
+        if (shell->enlarge_an) yamd_an_doc_undo(shell->enlarge_an);
+        shell->enlarge_selected_id = 0;
+    }
+    if (shell->enlarge_redo_pending) {
+        shell->enlarge_redo_pending = false;
+        if (shell->enlarge_an) yamd_an_doc_redo(shell->enlarge_an);
+        shell->enlarge_selected_id = 0;
+    }
+    if (shell->enlarge_delete_pending) {
+        shell->enlarge_delete_pending = false;
+        if (shell->enlarge_an && shell->enlarge_selected_id != 0) {
+            yamd_an_doc_remove(shell->enlarge_an, shell->enlarge_selected_id);
+        }
+        shell->enlarge_selected_id = 0;
+    }
+    if (shell->enlarge_zoom_key_pending) shell_enlarge_apply_zoom_key(shell);
+}
+
+static void shell_enlarge_draft_push(yamd_shell *shell, float lx, float ly) {
+    if (shell->enlarge_draft_n >= 8192) return;
+    if (shell->enlarge_draft_n == shell->enlarge_draft_cap) {
+        int ncap = shell->enlarge_draft_cap > 0 ? shell->enlarge_draft_cap * 2 : 256;
+        float *np;
+        if (ncap > 8192) ncap = 8192;
+        np = (float *)realloc(shell->enlarge_draft_pts, (size_t)ncap * 2u * sizeof(float));
+        if (!np) return;
+        shell->enlarge_draft_pts = np;
+        shell->enlarge_draft_cap = ncap;
+    }
+    shell->enlarge_draft_pts[(size_t)shell->enlarge_draft_n * 2u] = lx;
+    shell->enlarge_draft_pts[(size_t)shell->enlarge_draft_n * 2u + 1u] = ly;
+    shell->enlarge_draft_n++;
+}
+
+static void shell_enlarge_commit_stroke(yamd_shell *shell) {
+    if (shell->enlarge_an && shell->enlarge_draft_n >= 2) {
+        yamd_an_item it;
+        yamd_an_item_init(&it);
+        it.kind = YAMD_AN_KIND_STROKE;
+        it.highlighter = shell->enlarge_tool == YAMD_AN_TOOL_HIGHLIGHTER;
+        it.r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
+        it.g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
+        it.b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        it.a = 255;
+        it.width = yamd_an_width_step(shell->enlarge_width_idx);
+        it.pts = shell->enlarge_draft_pts;
+        it.npts = shell->enlarge_draft_n;
+        (void)yamd_an_doc_add(shell->enlarge_an, &it);
+    }
+    shell->enlarge_drafting = false;
+    shell->enlarge_draft_n = 0;
+}
+
+static void shell_enlarge_commit_shape(yamd_shell *shell) {
+    float x0 = shell->enlarge_shape_x0, y0 = shell->enlarge_shape_y0;
+    float x1 = shell->enlarge_shape_x1, y1 = shell->enlarge_shape_y1;
+    int kind = shell->enlarge_tool == YAMD_AN_TOOL_RECT ? YAMD_AN_KIND_RECT
+               : shell->enlarge_tool == YAMD_AN_TOOL_ELLIPSE ? YAMD_AN_KIND_ELLIPSE
+                                                            : YAMD_AN_KIND_ARROW;
+    bool ok;
+    if (kind == YAMD_AN_KIND_ARROW) {
+        float dx = x1 - x0, dy = y1 - y0;
+        ok = sqrtf(dx * dx + dy * dy) >= 5.0f;
+    } else {
+        ok = fabsf(x1 - x0) >= 3.0f && fabsf(y1 - y0) >= 3.0f;
+    }
+    if (ok && shell->enlarge_an) {
+        yamd_an_item it;
+        yamd_an_item_init(&it);
+        it.kind = kind;
+        it.r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
+        it.g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
+        it.b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        it.a = 255;
+        it.width = yamd_an_width_step(shell->enlarge_width_idx);
+        if (kind == YAMD_AN_KIND_ARROW) {
+            it.x0 = x0; it.y0 = y0; it.x1 = x1; it.y1 = y1;
+        } else {
+            it.x0 = x0 < x1 ? x0 : x1;
+            it.y0 = y0 < y1 ? y0 : y1;
+            it.x1 = x0 > x1 ? x0 : x1;
+            it.y1 = y0 > y1 ? y0 : y1;
+        }
+        (void)yamd_an_doc_add(shell->enlarge_an, &it);
+    }
+    shell->enlarge_drafting = false;
+}
+
+static void shell_enlarge_sync_mdown(yamd_shell *shell, cui_ctx *ctx) {
+    shell->enlarge_mdown_prev[CUI_MOUSE_LEFT] = cui_mouse_down(ctx, CUI_MOUSE_LEFT);
+    shell->enlarge_mdown_prev[CUI_MOUSE_RIGHT] = cui_mouse_down(ctx, CUI_MOUSE_RIGHT);
+    shell->enlarge_mdown_prev[CUI_MOUSE_MIDDLE] = cui_mouse_down(ctx, CUI_MOUSE_MIDDLE);
+}
+
+static void shell_enlarge_gestures(yamd_shell *shell, cui_ctx *ctx) {
+    yamd_an_overlay *ov = &shell->enlarge_an_overlay;
+    cui_rect img_rect, view_r;
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    float z_eff, lx = 0.0f, ly = 0.0f, tol;
+    bool l_down = cui_mouse_down(ctx, CUI_MOUSE_LEFT);
+    bool m_down = cui_mouse_down(ctx, CUI_MOUSE_MIDDLE);
+    bool l_press = l_down && !shell->enlarge_mdown_prev[CUI_MOUSE_LEFT];
+    bool m_press = m_down && !shell->enlarge_mdown_prev[CUI_MOUSE_MIDDLE];
+    bool in_view, in_toolbar, in_color_pop, in_text_box, on_overlay, swallow_l = false;
+    uint64_t hit_id = 0;
+
+    if (shell->enlarge_tex == YAMD_UI_IMAGE_NONE || ov->image_rect[2] <= 0.0f ||
+        ov->view_rect[2] <= 0.0f || shell->enlarge_img_w <= 0 || shell->enlarge_img_h <= 0) {
+        shell_enlarge_sync_mdown(shell, ctx);
+        return;
+    }
+    img_rect = (cui_rect){ ov->image_rect[0], ov->image_rect[1], ov->image_rect[2], ov->image_rect[3] };
+    view_r = (cui_rect){ ov->view_rect[0], ov->view_rect[1], ov->view_rect[2], ov->view_rect[3] };
+    in_view = shell_enlarge_cui_rect_has(view_r, mp.x, mp.y);
+    in_toolbar = shell_enlarge_rect_has(shell->enlarge_toolbar_rect, mp.x, mp.y);
+    in_color_pop = shell->enlarge_color_pop &&
+                   shell_enlarge_rect_has(shell->enlarge_color_pop_rect, mp.x, mp.y);
+    in_text_box = shell->enlarge_text_editing &&
+                  shell_enlarge_rect_has(shell->enlarge_text_box_screen, mp.x, mp.y);
+    on_overlay = in_toolbar || in_color_pop || in_text_box;
+    z_eff = img_rect.w / (float)shell->enlarge_img_w;
+    if (z_eff < 0.01f) z_eff = 1.0f;
+    yamd_an_to_logical(img_rect, (float)shell->enlarge_img_w, (float)shell->enlarge_img_h,
+                       mp.x, mp.y, &lx, &ly);
+    tol = 6.0f / z_eff;
+
+    if (shell->enlarge_color_pop && l_press && !in_color_pop && !in_toolbar) {
+        shell->enlarge_color_pop = false;
+        swallow_l = true;
+    }
+    if (shell->enlarge_text_editing && l_press && !in_text_box) {
+        shell_enlarge_commit_text(shell);
+        if (on_overlay || shell->enlarge_tool != YAMD_AN_TOOL_TEXT || !in_view) swallow_l = true;
+    }
+
+    /* Manual pan: middle drag, Space+left drag, or SELECT empty-area left drag. */
+    if (!shell->enlarge_manual_pan && !shell->enlarge_drafting && !shell->enlarge_moving_item &&
+        !shell->enlarge_erasing && !in_text_box && !in_color_pop) {
+        if (m_press && in_view && !in_toolbar) {
+            shell->enlarge_manual_pan = true;
+            shell->enlarge_pan_button = CUI_MOUSE_MIDDLE;
+            shell->enlarge_pan_prev_x = mp.x;
+            shell->enlarge_pan_prev_y = mp.y;
+        } else if (l_press && in_view && !in_toolbar && shell->enlarge_space_down) {
+            shell->enlarge_manual_pan = true;
+            shell->enlarge_pan_button = CUI_MOUSE_LEFT;
+            shell->enlarge_pan_prev_x = mp.x;
+            shell->enlarge_pan_prev_y = mp.y;
+        }
+    }
+    if (shell->enlarge_manual_pan) {
+        bool cont = shell->enlarge_pan_button == CUI_MOUSE_MIDDLE ? m_down : l_down;
+        if (cont) {
+            shell->enlarge_cx -= (mp.x - shell->enlarge_pan_prev_x) / z_eff;
+            shell->enlarge_cy -= (mp.y - shell->enlarge_pan_prev_y) / z_eff;
+            shell->enlarge_pan_prev_x = mp.x;
+            shell->enlarge_pan_prev_y = mp.y;
+            cui_set_cursor(ctx, CUI_CURSOR_MOVE);
+        } else {
+            shell->enlarge_manual_pan = false;
+        }
+        shell_enlarge_sync_mdown(shell, ctx);
+        return;
+    }
+
+    switch (shell->enlarge_tool) {
+    case YAMD_AN_TOOL_LASER:
+        if (l_down && in_view && !on_overlay) {
+            yamd_an_laser_push(ov, lx, ly, cui_time(ctx));
+        }
+        shell->enlarge_erase_hover_id = 0;
+        break;
+    case YAMD_AN_TOOL_BRUSH:
+    case YAMD_AN_TOOL_HIGHLIGHTER:
+        shell->enlarge_erase_hover_id = 0;
+        if (l_press && in_view && !on_overlay && !swallow_l) {
+            shell->enlarge_drafting = true;
+            shell->enlarge_draft_n = 0;
+            shell_enlarge_draft_push(shell, lx, ly);
+        }
+        if (shell->enlarge_drafting) {
+            if (l_down) {
+                int n = shell->enlarge_draft_n;
+                if (n > 0) {
+                    float px = shell->enlarge_draft_pts[(size_t)(n - 1) * 2u];
+                    float py = shell->enlarge_draft_pts[(size_t)(n - 1) * 2u + 1u];
+                    float dx = lx - px, dy = ly - py, min_d = 1.2f / z_eff;
+                    if (dx * dx + dy * dy >= min_d * min_d) shell_enlarge_draft_push(shell, lx, ly);
+                } else {
+                    shell_enlarge_draft_push(shell, lx, ly);
+                }
+            } else {
+                shell_enlarge_commit_stroke(shell);
+            }
+        }
+        break;
+    case YAMD_AN_TOOL_RECT:
+    case YAMD_AN_TOOL_ELLIPSE:
+    case YAMD_AN_TOOL_ARROW:
+        shell->enlarge_erase_hover_id = 0;
+        if (l_press && in_view && !on_overlay && !swallow_l) {
+            shell->enlarge_drafting = true;
+            shell->enlarge_shape_x0 = shell->enlarge_shape_x1 = lx;
+            shell->enlarge_shape_y0 = shell->enlarge_shape_y1 = ly;
+        }
+        if (shell->enlarge_drafting) {
+            shell->enlarge_shape_x1 = lx;
+            shell->enlarge_shape_y1 = ly;
+            if (!l_down) shell_enlarge_commit_shape(shell);
+        }
+        break;
+    case YAMD_AN_TOOL_ERASER:
+        if (in_view && shell->enlarge_an &&
+            yamd_an_hit_test(shell->enlarge_an, lx, ly, tol, &hit_id)) {
+            shell->enlarge_erase_hover_id = hit_id;
+        } else {
+            shell->enlarge_erase_hover_id = 0;
+        }
+        if (l_press && in_view && !on_overlay && !swallow_l && shell->enlarge_an) {
+            shell->enlarge_erasing = true;
+            yamd_an_doc_begin_batch(shell->enlarge_an);
+            (void)yamd_an_doc_erase_at(shell->enlarge_an, lx, ly, tol);
+            shell->enlarge_move_last_lx = lx;
+            shell->enlarge_move_last_ly = ly;
+        }
+        if (shell->enlarge_erasing) {
+            if (l_down && shell->enlarge_an) {
+                int k;
+                float px = shell->enlarge_move_last_lx, py = shell->enlarge_move_last_ly;
+                for (k = 1; k <= 4; k++) {
+                    float f = (float)k * 0.25f;
+                    (void)yamd_an_doc_erase_at(shell->enlarge_an, px + (lx - px) * f,
+                                               py + (ly - py) * f, tol);
+                }
+                shell->enlarge_move_last_lx = lx;
+                shell->enlarge_move_last_ly = ly;
+            } else {
+                if (shell->enlarge_an) yamd_an_doc_end_batch(shell->enlarge_an);
+                shell->enlarge_erasing = false;
+            }
+        }
+        break;
+    case YAMD_AN_TOOL_SELECT:
+        shell->enlarge_erase_hover_id = 0;
+        if (l_press && in_view && !on_overlay && !swallow_l) {
+            if (shell->enlarge_an && yamd_an_hit_test(shell->enlarge_an, lx, ly, tol, &hit_id)) {
+                shell->enlarge_selected_id = hit_id;
+                shell->enlarge_moving_item = true;
+                shell->enlarge_move_id = hit_id;
+                shell->enlarge_move_last_lx = lx;
+                shell->enlarge_move_last_ly = ly;
+                shell->enlarge_move_total_dx = shell->enlarge_move_total_dy = 0.0f;
+            } else {
+                shell->enlarge_selected_id = 0;
+                shell->enlarge_manual_pan = true;
+                shell->enlarge_pan_button = CUI_MOUSE_LEFT;
+                shell->enlarge_pan_prev_x = mp.x;
+                shell->enlarge_pan_prev_y = mp.y;
+            }
+        }
+        if (shell->enlarge_moving_item) {
+            if (l_down && shell->enlarge_an) {
+                float dx = lx - shell->enlarge_move_last_lx;
+                float dy = ly - shell->enlarge_move_last_ly;
+                yamd_an_doc_move(shell->enlarge_an, shell->enlarge_move_id, dx, dy);
+                shell->enlarge_move_total_dx += dx;
+                shell->enlarge_move_total_dy += dy;
+                shell->enlarge_move_last_lx = lx;
+                shell->enlarge_move_last_ly = ly;
+            } else {
+                if (shell->enlarge_an && shell->enlarge_move_id)
+                    (void)yamd_an_doc_commit_move(shell->enlarge_an, shell->enlarge_move_id,
+                                                  shell->enlarge_move_total_dx,
+                                                  shell->enlarge_move_total_dy);
+                shell->enlarge_moving_item = false;
+                shell->enlarge_move_total_dx = shell->enlarge_move_total_dy = 0.0f;
+            }
+        }
+        break;
+    case YAMD_AN_TOOL_TEXT:
+        shell->enlarge_erase_hover_id = 0;
+        if (l_press && in_view && !on_overlay && !swallow_l) {
+            shell_enlarge_start_text(shell, lx, ly);
+        }
+        break;
+    default:
+        break;
+    }
+    shell_enlarge_sync_mdown(shell, ctx);
+}
+
+static bool shell_enlarge_tbtn(cui_ctx *ctx, const char *icon, const char *tip, const char *scut,
+                               const char *id, bool is_tool, int tool_id, int cur_tool,
+                               bool disabled, cui_tone tone) {
+    cui_tool_opts to;
+    bool on = is_tool && tool_id == cur_tool;
+    memset(&to, 0, sizeof to);
+    to.tooltip = tip;
+    to.shortcut = scut;
+    to.toggle = is_tool ? &on : NULL;
+    to.disabled = disabled;
+    to.tone = tone;
+    to.id = id;
+    return cui_toolbar_button_ex(ctx, icon, &to);
+}
+
+static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx *ctx) {
+    cui_toolbar_opts tbo;
+    cui_box wrap;
+    cui_id tb_id;
+    cui_rect r;
+    int cur_tool = shell->enlarge_tool;
+    bool can_undo = shell->enlarge_an && yamd_an_can_undo(shell->enlarge_an);
+    bool can_redo = shell->enlarge_an && yamd_an_can_redo(shell->enlarge_an);
+    bool has_items = shell->enlarge_an && shell->enlarge_an->count > 0;
+    const char *width_tip = shell->enlarge_width_idx == 0
+                                ? YAMD_T("Line width: thin (2 pt)")
+                                : shell->enlarge_width_idx == 2 ? YAMD_T("Line width: thick (6 pt)")
+                                                                : YAMD_T("Line width: medium (3.5 pt)");
+    bool present_toggle = shell->enlarge_present;
+
+    memset(&wrap, 0, sizeof wrap);
+    wrap.dir = CUI_ROW;
+    wrap.width = CUI_FILL;
+    wrap.justify = CUI_JUSTIFY_CENTER;
+    cui_box_begin(ctx, &wrap);
+
+    tb_id = cui_make_id(ctx, "enlarge-toolbar");
+    memset(&tbo, 0, sizeof tbo);
+    tbo.style = CUI_TOOLBAR_GROUPED;
+    tbo.compact = true;
+    cui_toolbar_begin(ctx, "enlarge-toolbar", &tbo);
+
+    cui_toolbar_group_begin(ctx);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_MOVE, YAMD_T("Select / Pan"), "V", "AnSelect", true,
+                           YAMD_AN_TOOL_SELECT, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_SELECT);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_PENCIL, YAMD_T("Brush"), "B", "AnBrush", true,
+                           YAMD_AN_TOOL_BRUSH, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_BRUSH);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_SQUARE_PEN, YAMD_T("Highlighter"), "H", "AnHighlight",
+                           true, YAMD_AN_TOOL_HIGHLIGHTER, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_HIGHLIGHTER);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_SQUARE, YAMD_T("Rectangle"), "R", "AnRect", true,
+                           YAMD_AN_TOOL_RECT, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_RECT);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_CIRCLE, YAMD_T("Ellipse"), "O", "AnEllipse", true,
+                           YAMD_AN_TOOL_ELLIPSE, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_ELLIPSE);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_ARROW_UP_RIGHT, YAMD_T("Arrow"), "A", "AnArrow", true,
+                           YAMD_AN_TOOL_ARROW, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_ARROW);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_TYPE, YAMD_T("Text label"), "T", "AnText", true,
+                           YAMD_AN_TOOL_TEXT, cur_tool, false, CUI_TONE_ACCENT)) {
+        if (shell->enlarge_text_editing) shell_enlarge_commit_text(shell);
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_TEXT);
+    }
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_CIRCLE_X, YAMD_T("Eraser"), "E", "AnEraser", true,
+                           YAMD_AN_TOOL_ERASER, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_ERASER);
+    cui_toolbar_group_end(ctx);
+
+    cui_toolbar_group_begin(ctx);
+    {
+        cui_tool_opts to;
+        memset(&to, 0, sizeof to);
+        to.tooltip = YAMD_T("Annotation color");
+        to.toggle = &shell->enlarge_color_pop;
+        to.tone = CUI_TONE_ACCENT;
+        to.id = "AnColor";
+        (void)cui_toolbar_button_ex(ctx, CUI_ICON_PALETTE, &to);
+    }
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_SLIDERS_HORIZONTAL, width_tip, NULL, "AnWidth", false,
+                           0, cur_tool, false, CUI_TONE_NEUTRAL)) {
+        shell->enlarge_width_idx = (shell->enlarge_width_idx + 1) % 3;
+    }
+    cui_toolbar_group_end(ctx);
+
+    cui_toolbar_group_begin(ctx);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_UNDO_2, YAMD_T("Undo"), "Ctrl Z", "AnUndo", false, 0,
+                           cur_tool, !can_undo, CUI_TONE_NEUTRAL)) {
+        if (shell->enlarge_an) yamd_an_doc_undo(shell->enlarge_an);
+        shell->enlarge_selected_id = 0;
+    }
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_REDO_2, YAMD_T("Redo"), "Ctrl Y", "AnRedo", false, 0,
+                           cur_tool, !can_redo, CUI_TONE_NEUTRAL)) {
+        if (shell->enlarge_an) yamd_an_doc_redo(shell->enlarge_an);
+        shell->enlarge_selected_id = 0;
+    }
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_TRASH_2, YAMD_T("Clear all annotations"), NULL, "AnClear",
+                           false, 0, cur_tool, !has_items, CUI_TONE_DANGER)) {
+        if (shell->enlarge_an) yamd_an_doc_clear(shell->enlarge_an);
+        shell->enlarge_selected_id = 0;
+    }
+    cui_toolbar_group_end(ctx);
+
+    cui_toolbar_group_begin(ctx);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_ZAP, YAMD_T("Laser pointer"), "L", "AnLaser", true,
+                           YAMD_AN_TOOL_LASER, cur_tool, false, CUI_TONE_ACCENT))
+        yamd_shell_enlarge_set_tool(shell, YAMD_AN_TOOL_LASER);
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_DOWNLOAD, YAMD_T("Export annotated PNG"), NULL,
+                           "AnExportPng", false, 0, cur_tool, false, CUI_TONE_NEUTRAL)) {
+        shell->enlarge_png_picker_open = true;
+        shell->enlarge_color_pop = false;
+    }
+    {
+        cui_tool_opts to;
+        memset(&to, 0, sizeof to);
+        to.tooltip = YAMD_T("Presentation mode");
+        to.shortcut = "F11";
+        to.toggle = &present_toggle;
+        to.tone = CUI_TONE_ACCENT;
+        to.id = "AnPresent";
+        if (cui_toolbar_button_ex(ctx, shell->enlarge_present ? CUI_ICON_MINIMIZE_2 : CUI_ICON_MAXIMIZE_2, &to)) {
+            shell_enlarge_set_present(shell, ui, !shell->enlarge_present);
+        }
+    }
+    if (shell_enlarge_tbtn(ctx, CUI_ICON_X, YAMD_T("Close"), "Esc", "AnClose", false, 0, cur_tool,
+                           false, CUI_TONE_NEUTRAL)) {
+        yamd_shell_enlarge_close(shell);
+    }
+    cui_toolbar_group_end(ctx);
+
+    cui_toolbar_end(ctx);
+    cui_box_end(ctx);
+    if (!shell->enlarge_open) return;
+    r = cui_get_rect(ctx, tb_id);
+    if (r.w > 0.0f && r.h > 0.0f) {
+        shell->enlarge_toolbar_rect[0] = r.x;
+        shell->enlarge_toolbar_rect[1] = r.y;
+        shell->enlarge_toolbar_rect[2] = r.w;
+        shell->enlarge_toolbar_rect[3] = r.h;
+    }
+}
+
+static void shell_enlarge_color_pop_build(yamd_shell *shell, cui_ctx *ctx, cui_rect panel_prev) {
+    static const char *const ids[8] = {"AnSwatch0", "AnSwatch1", "AnSwatch2", "AnSwatch3",
+                                       "AnSwatch4", "AnSwatch5", "AnSwatch6", "AnSwatch7"};
+    cui_overlay_opts oo;
+    cui_box card, row;
+    float vx = shell->enlarge_an_overlay.view_rect[0], vy = shell->enlarge_an_overlay.view_rect[1];
+    float vw = shell->enlarge_an_overlay.view_rect[2], vh = shell->enlarge_an_overlay.view_rect[3];
+    float sx, sy, fx, fy;
+    int r, c;
+    if (!shell->enlarge_color_pop) {
+        memset(shell->enlarge_color_pop_rect, 0, sizeof shell->enlarge_color_pop_rect);
+        return;
+    }
+    sx = vx + 12.0f;
+    sy = vy + 12.0f;
+    if (vw > 170.0f && sx > vx + vw - 158.0f) sx = vx + vw - 158.0f;
+    if (vh > 100.0f && sy > vy + vh - 86.0f) sy = vy + vh - 86.0f;
+    fx = panel_prev.w > 0.0f ? sx - panel_prev.x : sx;
+    fy = panel_prev.h > 0.0f ? sy - panel_prev.y : sy;
+
+    memset(&oo, 0, sizeof oo);
+    oo.transparent = false;
+    cui_overlay_begin(ctx, "enlarge-color-pop", fx, fy, 150.0f, 78.0f, &oo);
+    memset(&card, 0, sizeof card);
+    card.dir = CUI_COLUMN;
+    card.width = CUI_FILL;
+    card.height = CUI_FILL;
+    card.pad = 8.0f;
+    card.gap = 6.0f;
+    card.bg = CUI_COLOR_SURFACE;
+    card.border = 1.0f;
+    card.border_color = CUI_COLOR_BORDER;
+    card.radius = 10.0f;
+    cui_box_begin(ctx, &card);
+    for (r = 0; r < 2; r++) {
+        memset(&row, 0, sizeof row);
+        row.dir = CUI_ROW;
+        row.width = CUI_FILL;
+        row.gap = 6.0f;
+        cui_box_begin(ctx, &row);
+        for (c = 0; c < 4; c++) {
+            int i = r * 4 + c;
+            cui_button_opts bo;
+            memset(&bo, 0, sizeof bo);
+            bo.variant = CUI_BUTTON_GHOST;
+            bo.size = CUI_SIZE_SM;
+            bo.width = CUI_PX(28.0f);
+            bo.height = CUI_PX(28.0f);
+            bo.selected = shell->enlarge_color_idx == i;
+            bo.tooltip = YAMD_T("Annotation color");
+            bo.color = (cui_color){ yamd_an_palette_rgba(i, 0), yamd_an_palette_rgba(i, 1),
+                                    yamd_an_palette_rgba(i, 2), 255 };
+            if (cui_icon_button_id_ex(ctx, ids[i], CUI_ICON_CIRCLE, &bo)) {
+                shell->enlarge_color_idx = i;
+                shell->enlarge_color_pop = false;
+            }
+        }
+        cui_box_end(ctx);
+    }
+    cui_box_end(ctx);
+    cui_overlay_end(ctx);
+
+    shell->enlarge_color_pop_rect[0] = panel_prev.w > 0.0f ? panel_prev.x + fx : sx;
+    shell->enlarge_color_pop_rect[1] = panel_prev.h > 0.0f ? panel_prev.y + fy : sy;
+    shell->enlarge_color_pop_rect[2] = 150.0f;
+    shell->enlarge_color_pop_rect[3] = 78.0f;
+}
+
+static void shell_enlarge_text_overlay_build(yamd_shell *shell, cui_ctx *ctx, cui_rect panel_prev) {
+    cui_box card;
+    cui_input_opts io;
+    cui_overlay_opts oo;
+    float sx = shell->enlarge_an_overlay.view_rect[0] + 40.0f;
+    float sy = shell->enlarge_an_overlay.view_rect[1] + 40.0f;
+    float vx = shell->enlarge_an_overlay.view_rect[0], vy = shell->enlarge_an_overlay.view_rect[1];
+    float vw = shell->enlarge_an_overlay.view_rect[2], vh = shell->enlarge_an_overlay.view_rect[3];
+    const float tw = 280.0f, th = 108.0f;
+    float fx, fy;
+    if (!shell->enlarge_text_editing) {
+        memset(shell->enlarge_text_box_screen, 0, sizeof shell->enlarge_text_box_screen);
+        return;
+    }
+    if (shell->enlarge_an_overlay.image_rect[2] > 0.0f) {
+        yamd_an_to_screen((cui_rect){ shell->enlarge_an_overlay.image_rect[0],
+                                      shell->enlarge_an_overlay.image_rect[1],
+                                      shell->enlarge_an_overlay.image_rect[2],
+                                      shell->enlarge_an_overlay.image_rect[3] },
+                          (float)shell->enlarge_img_w, (float)shell->enlarge_img_h,
+                          shell->enlarge_text_lx, shell->enlarge_text_ly, &sx, &sy);
+    }
+    if (vw > tw + 16.0f) {
+        if (sx > vx + vw - tw - 8.0f) sx = vx + vw - tw - 8.0f;
+        if (sx < vx + 8.0f) sx = vx + 8.0f;
+    }
+    if (vh > th + 16.0f) {
+        if (sy > vy + vh - th - 8.0f) sy = vy + vh - th - 8.0f;
+        if (sy < vy + 8.0f) sy = vy + 8.0f;
+    }
+    fx = panel_prev.w > 0.0f ? sx - panel_prev.x : sx;
+    fy = panel_prev.h > 0.0f ? sy - panel_prev.y : sy;
+
+    memset(&oo, 0, sizeof oo);
+    oo.transparent = false;
+    cui_overlay_begin(ctx, "enlarge-text-overlay", fx, fy, tw, th, &oo);
+    memset(&card, 0, sizeof card);
+    card.dir = CUI_COLUMN;
+    card.width = CUI_FILL;
+    card.height = CUI_FILL;
+    card.pad = 8.0f;
+    card.bg = CUI_COLOR_SURFACE;
+    card.border = 1.0f;
+    card.border_color = CUI_COLOR_ACCENT;
+    card.radius = 8.0f;
+    cui_box_begin(ctx, &card);
+    memset(&io, 0, sizeof io);
+    io.placeholder = YAMD_T("Enter annotation text");
+    io.autofocus = shell->enlarge_text_focus_request;
+    io.width = CUI_FILL;
+    io.height = 90.0f;
+    (void)cui_textarea_ex(ctx, "enlarge-an-text", shell->enlarge_text_buf,
+                          sizeof shell->enlarge_text_buf, &io);
+    shell->enlarge_text_focus_request = false;
+    cui_box_end(ctx);
+    cui_overlay_end(ctx);
+
+    shell->enlarge_text_box_screen[0] = panel_prev.w > 0.0f ? panel_prev.x + fx : sx;
+    shell->enlarge_text_box_screen[1] = panel_prev.h > 0.0f ? panel_prev.y + fy : sy;
+    shell->enlarge_text_box_screen[2] = tw;
+    shell->enlarge_text_box_screen[3] = th;
+}
+
+static void shell_enlarge_export_msg_build(yamd_shell *shell, cui_ctx *ctx, cui_rect panel_prev) {
+    float vx = shell->enlarge_an_overlay.view_rect[0], vy = shell->enlarge_an_overlay.view_rect[1];
+    float vw = shell->enlarge_an_overlay.view_rect[2], vh = shell->enlarge_an_overlay.view_rect[3];
+    float ow, sx, sy, fx, fy;
+    cui_overlay_opts oo;
+    cui_box card;
+    if (shell->enlarge_export_msg_frames <= 0 || !shell->enlarge_export_msg[0] || vw < 80.0f) return;
+    ow = vw - 210.0f;
+    if (ow < 200.0f) ow = 200.0f;
+    if (ow > 480.0f) ow = 480.0f;
+    if (ow > vw - 24.0f) ow = vw - 24.0f;
+    sx = vx + 12.0f;
+    sy = vy + vh - 50.0f;
+    fx = panel_prev.w > 0.0f ? sx - panel_prev.x : sx;
+    fy = panel_prev.h > 0.0f ? sy - panel_prev.y : sy;
+
+    memset(&oo, 0, sizeof oo);
+    oo.transparent = false;
+    cui_overlay_begin(ctx, "enlarge-export-msg", fx, fy, ow, 34.0f, &oo);
+    memset(&card, 0, sizeof card);
+    card.dir = CUI_ROW;
+    card.width = CUI_FILL;
+    card.height = CUI_FILL;
+    card.pad_x = 12.0f;
+    card.align = CUI_ALIGN_CENTER;
+    card.bg = CUI_COLOR_SURFACE_RAISED;
+    card.border = 1.0f;
+    card.border_color = CUI_COLOR_BORDER;
+    card.radius = 17.0f;
+    cui_box_begin(ctx, &card);
+    cui_label(ctx, shell->enlarge_export_msg);
+    cui_box_end(ctx);
+    cui_overlay_end(ctx);
+}
+
+static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
     cui_image_viewer_opts vo;
     cui_image_view iv;
-    cui_vec2 vps;
-    float vw, avail_h;
+    yamd_an_overlay *ov = &shell->enlarge_an_overlay;
+    cui_vec2 vps, mp;
+    cui_rect panel_prev;
+    float vw, avail_h, ow, fx, fy;
+    bool present, show_tb;
+    cui_overlay_opts oo;
 
     if (!shell->enlarge_open) return;
-    vps = cui_viewport_size(ctx);
-    vw = vps.x - 120.0f;
-    if (vw > 1360.0f) vw = 1360.0f;
-    if (vw < 320.0f) vw = 320.0f;
-    avail_h = vps.y - 200.0f;
-    if (avail_h < 220.0f) avail_h = 220.0f;
-    if (avail_h > 820.0f) avail_h = 820.0f;
+    shell->enlarge_ui_ptr = ui;
+    yamd_ui_set_ime_enabled(ui, (shell->enlarge_text_editing || shell->enlarge_png_picker_open) ? 1 : 0);
+    if (!shell->enlarge_hook_installed) {
+        yamd_ui_set_modal_key_hook(ui, shell_enlarge_modal_key, shell);
+        shell->enlarge_hook_installed = true;
+    }
 
     if (shell->enlarge_dirty || shell->enlarge_tex == YAMD_UI_IMAGE_NONE) {
         (void)shell_enlarge_build_texture(shell, ui);
         shell->enlarge_dirty = 0;
     }
 
+    shell_enlarge_attach_cache(shell, frame);
+    shell_enlarge_process_pending(shell, ctx, ui);
+    if (!shell->enlarge_open) return;
+    shell_enlarge_gestures(shell, ctx);
+    if (!shell->enlarge_open) return;
+
+    present = shell->enlarge_present;
+    vps = cui_viewport_size(ctx);
+    vw = vps.x - 120.0f;
+    if (vw > 1360.0f) vw = 1360.0f;
+    if (vw < 320.0f) vw = 320.0f;
+    avail_h = vps.y - 280.0f;
+    if (avail_h < 180.0f) avail_h = 180.0f;
+    if (avail_h > 760.0f) avail_h = 760.0f;
+    if (shell->enlarge_export_msg_frames > 0) shell->enlarge_export_msg_frames--;
+
     memset(&opts, 0, sizeof opts);
     opts.width = vw + 40.0f;
+    opts.persistent = true;
+    opts.borderless = present;
+    opts.no_close_button = present;
+
+    panel_prev = cui_get_rect(ctx, (cui_make_id(ctx, YAMD_T("View Enlarged")) ^ 0xD1A106u) ^ 0x9A4Eu);
     if (!cui_dialog_begin(ctx, YAMD_T("View Enlarged"), &shell->enlarge_open, &opts)) {
         if (!shell->enlarge_open) shell_enlarge_free_texture(shell);
         return;
     }
     if (!shell->enlarge_open) {
+        yamd_shell_enlarge_close(shell);
         cui_dialog_end(ctx);
-        shell_enlarge_free_texture(shell);
+        return;
+    }
+
+    if (present) {
+        mp = cui_mouse_pos(ctx);
+        if ((mp.y >= 0.0f && mp.y < 64.0f) ||
+            shell_enlarge_rect_has(shell->enlarge_toolbar_rect, mp.x, mp.y) ||
+            shell->enlarge_color_pop || shell->enlarge_text_editing) {
+            shell->enlarge_present_toolbar_idle = 0;
+        } else if (shell->enlarge_present_toolbar_idle < 120) {
+            shell->enlarge_present_toolbar_idle++;
+        }
+        show_tb = shell->enlarge_present_toolbar_idle < 120;
+        if (show_tb) {
+            ow = vps.x - 24.0f;
+            if (ow > 720.0f) ow = 720.0f;
+            fx = (vps.x - ow) * 0.5f;
+            fy = 12.0f;
+            memset(&oo, 0, sizeof oo);
+            oo.transparent = true;
+            cui_overlay_begin(ctx, "enlarge-toolbar-float", fx, fy, ow, 64.0f, &oo);
+            shell_enlarge_build_toolbar(shell, ui, ctx);
+            cui_overlay_end(ctx);
+        } else {
+            shell->enlarge_toolbar_rect[0] = shell->enlarge_toolbar_rect[1] = 0.0f;
+            shell->enlarge_toolbar_rect[2] = shell->enlarge_toolbar_rect[3] = 0.0f;
+        }
+    } else {
+        shell_enlarge_build_toolbar(shell, ui, ctx);
+    }
+    if (!shell->enlarge_open) {
+        yamd_shell_enlarge_close(shell);
+        cui_dialog_end(ctx);
         return;
     }
 
@@ -5975,9 +7029,34 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui) {
         iv.cy = shell->enlarge_cy;
         memset(&vo, 0, sizeof vo);
         vo.width = CUI_FILL;
-        vo.height = CUI_PX(avail_h);
-        vo.max_zoom = 16.0;
+        vo.height = CUI_PX(present ? vps.y : avail_h);
+        vo.max_zoom = 16.0f;
         vo.checkerboard = shell->enlarge_kind == YAMD_ENLARGE_IMAGE;
+        vo.no_pan = true;
+        vo.no_keys = true;
+        vo.pan_snap = shell->enlarge_manual_pan;
+        vo.overlay = yamd_an_viewer_overlay;
+        vo.overlay_user = ov;
+
+        ov->doc = shell->enlarge_an;
+        ov->logical_w = (float)shell->enlarge_img_w;
+        ov->logical_h = (float)shell->enlarge_img_h;
+        ov->selected_id = shell->enlarge_tool == YAMD_AN_TOOL_SELECT ? shell->enlarge_selected_id : 0;
+        ov->erase_hover_id = shell->enlarge_tool == YAMD_AN_TOOL_ERASER ? shell->enlarge_erase_hover_id : 0;
+        ov->tool = shell->enlarge_tool;
+        ov->drafting = shell->enlarge_drafting;
+        ov->draft_x0 = shell->enlarge_shape_x0;
+        ov->draft_y0 = shell->enlarge_shape_y0;
+        ov->draft_x1 = shell->enlarge_shape_x1;
+        ov->draft_y1 = shell->enlarge_shape_y1;
+        ov->draft_pts = shell->enlarge_draft_pts;
+        ov->draft_n = shell->enlarge_draft_n;
+        ov->style_r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
+        ov->style_g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
+        ov->style_b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        ov->style_width = yamd_an_width_step(shell->enlarge_width_idx);
+        ov->style_highlighter = shell->enlarge_tool == YAMD_AN_TOOL_HIGHLIGHTER;
+
         (void)cui_image_viewer_ex(ctx, "enlarge-viewer", (cui_texture)shell->enlarge_tex,
                                   shell->enlarge_img_w, shell->enlarge_img_h, &iv, &vo);
         shell->enlarge_zoom = iv.zoom;
@@ -5986,6 +7065,10 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui) {
     } else {
         cui_label(ctx, YAMD_T("Preview is not available for this item"));
     }
+
+    shell_enlarge_color_pop_build(shell, ctx, panel_prev);
+    shell_enlarge_text_overlay_build(shell, ctx, panel_prev);
+    shell_enlarge_export_msg_build(shell, ctx, panel_prev);
     cui_dialog_end(ctx);
 }
 
@@ -6961,7 +8044,59 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_export_dialog(shell, ui);
     }
     if (shell->diagram_board_open) build_diagram_board_dialog(shell, ui);
-    if (shell->enlarge_open) build_enlarge_dialog(shell, ui);
+    shell->enlarge_ui_ptr = ui;
+    if (shell->enlarge_open) {
+        build_enlarge_dialog(shell, ui, frame);
+    } else {
+        if (shell->enlarge_hook_installed) {
+            yamd_ui_set_modal_key_hook(ui, NULL, NULL);
+            shell->enlarge_hook_installed = false;
+        }
+        if (shell->enlarge_os_fs_owned || shell->enlarge_present) shell_enlarge_restore_fs(shell);
+        if (shell->enlarge_tex != YAMD_UI_IMAGE_NONE) shell_enlarge_free_texture(shell);
+        yamd_ui_set_ime_enabled(ui, 1);
+    }
+    {
+        char picked[1024];
+        cui_file_picker_opts fpo;
+        picked[0] = '\0';
+        memset(&fpo, 0, sizeof fpo);
+        fpo.title = YAMD_T("Export annotated PNG");
+        fpo.save = true;
+        fpo.start = shell->enlarge_png_dir[0] ? shell->enlarge_png_dir : NULL;
+        fpo.name = shell->enlarge_png_name[0] ? shell->enlarge_png_name : "annotated.png";
+        fpo.filter = "*.png";
+        fpo.filter_label = "PNG";
+        fpo.confirm_overwrite = true;
+        if (cui_file_picker_ex(ctx, "enlarge-png-picker", &shell->enlarge_png_picker_open, picked,
+                               sizeof picked, &fpo) &&
+            picked[0]) {
+            snprintf(shell->enlarge_export_path, sizeof shell->enlarge_export_path, "%s", picked);
+            shell->enlarge_export_pending = 1;
+        }
+    }
+    if (shell->enlarge_export_pending) {
+        char ebuf[256];
+        const char *epath;
+        const char *base;
+        ebuf[0] = '\0';
+        shell->enlarge_export_pending = 0;
+        epath = shell->enlarge_export_path;
+        if (yamd_shell_enlarge_export_png(shell, epath, ebuf, sizeof ebuf)) {
+            base = strrchr(epath, '/');
+            {
+                const char *bs = strrchr(epath, '\\');
+                if (bs && (!base || bs > base)) base = bs;
+            }
+            base = base ? base + 1 : epath;
+            snprintf(shell->enlarge_export_msg, sizeof shell->enlarge_export_msg, "%s %s",
+                     YAMD_T("Saved:"), base);
+        } else {
+            snprintf(shell->enlarge_export_msg, sizeof shell->enlarge_export_msg, "%s: %s",
+                     YAMD_T("Export failed"), ebuf[0] ? ebuf : "");
+        }
+        shell->enlarge_export_msg_frames = 360;
+    }
     shell->status_bar_built = 0;
     if (shell->show_status_bar) {
         build_status_bar(shell, ui, frame);

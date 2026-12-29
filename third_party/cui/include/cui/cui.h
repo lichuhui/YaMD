@@ -1019,6 +1019,7 @@ typedef struct cui_dialog_opts {
     bool persistent;           /* clicking outside or Esc does not close */
     bool draggable;            /* the header moves the dialog; it stays inside the window */
     bool resizable;            /* the edges and corners resize it, down to a minimum size; the content is clipped when it no longer fits */
+    bool borderless;           /* YaMD local patch: fill the whole client area, no header/padding/radius/scrim border (presentation mode) */
 } cui_dialog_opts;
 /* Modal dialog. Shown while *open is true; closing sets it to false.
  * Escape leaves a focused text field before it can dismiss the dialog.
@@ -1367,12 +1368,25 @@ typedef struct cui_image_view {
     float zoom;                /* screen points per image pixel; 0 fits the image in the view */
     float cx, cy;              /* the image point at the middle of the view, in pixels */
 } cui_image_view;
+/* YaMD local patch: draws vector overlays in window points on top of the
+ * image, inside the viewer's own rounded clip. `image_rect` is this frame's
+ * painted (spring-eased) image rectangle for logical (0..image_w, 0..image_h),
+ * so overlays stay glued to the picture while zoom/pan springs settle. */
+typedef void (*cui_image_viewer_overlay_fn)(cui_ctx *ui, cui_rect view_rect, cui_rect image_rect, void *user);
 typedef struct cui_image_viewer_opts {
     int _;
     cui_size width, height;    /* default the width it gets and 360 */
     float max_zoom;            /* default 16 (1600%) */
     bool no_toolbar;           /* the zoom buttons and percentage in the corner */
     bool checkerboard;         /* a grid behind transparent images */
+    /* YaMD local patch: no_pan turns off left-drag pan and double-click zoom
+     * (the host drives pan/zoom itself); pan_snap skips x/y spring lag while
+     * the host pans; no_keys turns off the focused + - 0 1 arrow shortcuts. */
+    bool no_pan;
+    bool pan_snap;
+    bool no_keys;
+    cui_image_viewer_overlay_fn overlay;
+    void *overlay_user;
 } cui_image_viewer_opts;
 /* Returns true when the view changed. */
 CUI_API bool cui_image_viewer_ex(cui_ctx *ui, const char *id, cui_texture tex, int image_w, int image_h, cui_image_view *view, const cui_image_viewer_opts *opts);

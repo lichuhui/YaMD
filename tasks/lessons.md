@@ -1343,3 +1343,14 @@ ight]`。
 - **Hunspell .aff 头行与规则行要按第 3 列区分**：`PFX A Y 1` 的第三列是 `Y/N`，规则行 `PFX A 0 re .` 的第三列是去词干（`0` 为空）；误把规则行当计数头会导致所有词缀都不生效。条件匹配还须区分前缀锚定开头、后缀锚定结尾。
 - **标点不能当词字符吞掉**：U+2019（`E2 80 99`）只应作为内部撇号；U+201C 等标点的首字节也是 `E2`，若按单字节视为词字符会把前一个错词的波浪线范围扩到标点并让替换校验失败；扫描和 `word_at` 都要按完整 UTF-8 序列识别 U+2019。
 - **测试里模拟 Ctrl+Click 要注入修饰键状态**：CUI 用 `cui_input_key(ctx, CUI_KEY_NONE, true, CUI_MOD_CTRL)` 保持修饰键，再走 `cui_input_mouse_move/button` 与两帧；且 `yamd_app_frame` 只返回命令，测试必须显式 `yamd_app_command` 执行撤销等命令。GCU 的 `click` 不支持组合键参数，真机可验证普通交互与右键菜单，Ctrl 修饰的完整指针链路由无头 CUI 指针测试覆盖。
+
+## 第一百九十五轮：放大批注与演示辅助实现
+
+- **Ninja `.ninja_deps` 陈旧/缺失时改结构体头文件不会触发重编所有 obj**：本次改 `shell.h` 给 `yamd_shell` 追加字段后，增量 Ninja 只重编了部分 obj，`suite_shell.c.obj` 仍按旧 `sizeof(yamd_shell)` 分配栈内存，被新 `yamd_shell_init` 的 `memset` 越界写触发 `0xC0000409`（bash 表现为 Exit 127）并在 `TC-FILE-022` 出假失败。结构体布局变化或怀疑 `.ninja_deps` 不更新时，必须 `cmake --build build --target clean` → `cmake -S . -B build`（补 `generated/yamd.rc`）→ 全量重建后再判断测试结果。
+- **返回值约定不一致的取反要用独立小测试先打红**：`doc_reserve` 返回 0 成功/-1 失败，调用处写成 `!doc_reserve(...)` 把所有成功当失败，导致 REMOVE/CLEAR 撤销与所有 ADD redo 静默返回 0；MOVE 不依赖它所以部分测试仍能过，只有覆盖「增-删-移-撤销-重做」全链路且断言每一步返回值/数量的用例才抓得到。另外 `doc_insert_take` 用 `memset` 清空命令槽时会连带清掉 `id`，若后续 redo 依赖 `id` 重新定位 item 会失败（`doc_index_of(doc, 0)`）——保留 `id` 字段并补多次 undo/redo 往返断言。
+- **线框图元的命中测试要明确含内部还是仅边沿**：矩形只算四边线段距离导致点击内部选不中、橡皮擦悬停不到；交互工具的选择/橡皮擦命中应含内部区域（笔画线仍按距离阈值）。
+- **WGL 窗口在 OS 全屏切换后 GDI 截屏完全不可信**：本机 AMD OpenGL 下，切到全屏后 `GetPixel`/`BitBlt` 屏幕 DC 读到的是旧客户区冻结镜像加黑边，且之后 `E.find_toolbar_icons`（内部走 GDI）在真实已打开全屏弹窗时返回陈旧坐标；外部进程在窗口客户区 `FillRect` 洋红色块后 OpenGL `SwapBuffers` 也盖不掉它。DXGI Desktop Duplication 才能看到真实 DWM 输出。全屏/演示态真机验证一律用 DDCAP（`ddcap_png.exe`），且对任何帧序都检查全图非零像素（`AccumulatedFrames==0` 首帧常为全 0 空帧），窗口化也统一用同一套 DDCAP 函数避免 GDI/DDCAP 混用。
+- **荧光笔整条折线一次 `cui_draw_polyline`**：按两点短段逐个画半透明线会在每个采样点叠 alpha，密点笔迹变成不透明色块；整条折线单次提交 tessellation 保证单层约 30% 透明度，配 TC-ENA-010 导出像素回归。
+- **中文 IME 打开时会吞弹窗单键工具键**：中文输入态下 `B/H/R` 进入候选词而不产生工具切换；在弹窗打开且非文字输入/非文件选择器期间 `ImmAssociateContext(hwnd, NULL)` 临时摘除 IME（先 `ImmNotifyIME(CPS_CANCEL)` 取消未完成组字并 `ImmReleaseContext`），进入文字编辑或导出文件选择器时挂回原 HIMC，销毁窗口前兜底恢复。
+- **演示态全屏归属必须显式记账**：`enlarge_os_fs_owned` 仅在进入演示前非 OS 全屏、由演示主动切入 OS 全屏时置真；原本已 OS 全屏进入演示时，退出演示或关弹窗都不得还原窗口，避免抢走主窗口自身的全屏状态。Esc 分级中「退出全屏演示」先于「退回选择工具」，演示态悬浮工具条用帧计数（`<120` 帧）自动收起且判定区域同时含逻辑 `mp.y<64` 与工具条矩形。
+- **真机脚本必须防前台串台与假阳性断言**：全屏下置前禁止 `ShowWindow(SW_RESTORE)`（会把 OS 全屏还原成窗口态），须用 `AttachThreadInput + SetForegroundWindow`；每次发键/点击前校验 `GetForegroundWindow()` PID 与 `WindowFromPoint` 根窗口属于测试进程，否则立即中止（绝不把键鼠发给本机安装版或编辑器）。断言要先证明前置状态为真（如点 PRESENT 前先断言非演示 header 像素 >0，点按钮后断言 header 消失而不仅是窗口 rect 未变），坐标定位优先用图像固有特征锚点（蓝块 bbox 反推图像矩形）而非固定屏幕坐标。输出重定向到日志文件落盘，避免并行/中断丢 stdout 后无从复盘。

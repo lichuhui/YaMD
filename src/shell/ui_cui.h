@@ -209,6 +209,20 @@ void yamd_ui_capture_keys(yamd_ui *ui, uint32_t canvas_id);
 typedef int (*yamd_ui_key_filter_fn)(void *user, const yamd_ui_event *ev);
 void yamd_ui_set_key_filter(yamd_ui *ui, yamd_ui_key_filter_fn fn, void *user);
 
+/* Modal dialog key hook (enlarged-viewer annotations): runs inside the window
+ * input capture for both key presses and releases before component-input
+ * checks. Return true to consume the event (CUI never sees key state or text
+ * shortcuts); return false to leave it to CUI. Never build UI inside it. */
+typedef bool (*yamd_ui_modal_key_fn)(void *user, int key, bool down, int mods);
+void yamd_ui_set_modal_key_hook(yamd_ui *ui, yamd_ui_modal_key_fn fn, void *user);
+
+/* Detaches (enabled == 0) or re-attaches (enabled != 0) the native IME input
+ * context on the window. Non-ASCII hotkey tools in a modal viewer detach IME
+ * so Chinese IMEs do not swallow single-letter shortcuts into a composition
+ * buffer; text editing inside the modal re-enables it. Idempotent and a
+ * no-op off Windows. */
+void yamd_ui_set_ime_enabled(yamd_ui *ui, int enabled);
+
 /* The id to mark the canvas's rectangle with from its paint callback
  * (`cui_wheel_region`), and the id `yamd_ui_take_wheel` takes with. Stable for
  * the lifetime of the context. */

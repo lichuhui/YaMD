@@ -4068,3 +4068,19 @@ sanitizer + 两个 bench 任务）：
 - [x] 新增/补强 `TC-M11D-112`～`TC-M11D-115` 等回归测试；`YAMD_TEST_TIMING=0` Release 全量 **514 例 / 43,366 检查 / 0 失败**；真机逐项验证时序图纵向生命线、流程图进画布与放大弹窗、表格/超长代码/图片放大及缩放按钮中文 tooltip 通过，测后还原用户 `%APPDATA%\YaMD` 配置与 session（SHA256 校验一致）。Release `build-release/bin/yamd.exe` 4,654,592 B，`--version` = `YaMD 0.3.18 (CUI 1.6.0)`。
 - [x] 版本 `0.3.17` → `0.3.18` 同步；提交 `d4f87e0`（42 文件，含设计文档）与 `5e9ce98`（修复 `TC-M11D-113` 测试临时路径硬编码 `\` 导致 Linux 建图失败的 3 处路径分隔符为 `/`）推送 `main`；`realtest/` 测试文档与测试图保留本地未入库。CI [run 52522665912](https://github.com/lichuhui/YaMD/actions/runs/52522665912) Linux 两编译器因上述路径问题失败（同 run Windows 通过）；[run 52523493249](https://github.com/lichuhui/YaMD/actions/runs/52523493249) 首轮 6/7 绿、`build (windows-msvc)` 在既有 `TC-IMG-111` 进程树/Job Object 强杀测试中异常中断（无断言失败行、本地该用例连跑 15/15 通过、前 run 同代码 Windows 绿），仅重跑失败 job 后 **7/7 全绿**（run conclusion `success`）。
 - [x] 打带注释 tag `v0.3.18`（对象 `677094dc3d4e5dda091eb0e9bdf1c39929ddcc2e` → `5e9ce98fe8d483cfb43abc2b049cd858b522b67c`）并发布正式 GitHub Release [v0.3.18](https://github.com/lichuhui/YaMD/releases/tag/v0.3.18)（ID `502403401`，非草稿非预发布，`/releases/latest` 已指向）：安装包 1,999,886 B（SHA256 `408d9743c046abea203a055b2480a70d3b570ffa63213d634d3116bb3a6c331e`）、便携包 2,393,890 B（SHA256 `84a0b4f0a2ab0e10701b4ddf5cf22577829920ac0f52b67cd253b1572e4d0dd3`），远端 digest 与公网免认证下载 SHA256 均一致，公网便携包解压实跑 `--version` = `YaMD 0.3.18 (CUI 1.6.0)`。
+
+## 第一百九十五轮：放大弹窗画笔/批注与演示辅助、方案 B 暂存并发布 v0.3.19（计划）
+
+用户已拍板设计稿 §8 开放选项：
+1. 工具范围：核心 9 项 + 导出批注合成 PNG + 激光笔（L）+ 全屏演示模式（F11）全部一次做齐。
+2. 生命周期：方案 B（按文档路径 + `(kind, block_index)` 在本次应用运行期内内存暂存恢复，绝不写 `.md` 或磁盘 sidecar）。
+3. 默认样式与 Esc：默认 `#EF4444`、8 色板、2/3.5/6pt 三档线宽、荧光笔 30% 不透明度；两段式 Esc（取消当前笔画/文字输入 → 退回选择平移工具 → 无编辑无选中时关闭弹窗）。
+4. 验收通过后直接发布正式版 `v0.3.19`（安装包 + 便携包，CI 7/7 全绿后打 tag）。
+
+### 实施计划
+- [x] 1. 调研 CUI viewer/绘制/文本框/键盘钩子/离屏 PNG 编码与全屏接口（子代理并行）。
+- [x] 2. 新增 `src/shell/enlarge_annotate.c/.h`：数据模型、坐标互算、命中测试、200 步撤销重做、方案 B 内存缓存、激光笔尾迹模型、纯 C 软件叠加光栅（供导出合成）。
+- [x] 3. 接入 `shell.c`：纯图标分组工具栏（含色板/线宽/溢出 `…`）、矢量叠加绘制与裁剪、就地文字输入（IME/快捷键隔离）、两段式 Esc、Space+左键/中键平移、激光笔、全屏演示、导出 PNG；补 `i18n_zh.inc`（Ordinal 升序）并强编 `i18n.c.obj`。
+- [x] 4. 更新设计文档状态；补无头回归测试；清理重编 `/W4 /WX` 零警告，`YAMD_TEST_TIMING=0` 全量 0 失败。
+- [x] 5. 真机逐项验证（图片/表格/代码块/时序图弹窗，中文 IME 隔离、缩放平移贴合、方案 B 重开恢复、激光笔、全屏、导出 PNG），测后备份还原 `%APPDATA%\YaMD` 并核对 SHA256。
+- [ ] 6. 同步版本号 `0.3.18` → `0.3.19`（version.h、CMakeLists.txt、ci.yml、两份 nsi、10 个 README），build-release 打包，推 main 等 CI 7/7 全绿，打 tag 发正式 Release，核对远端 digest 与公网下载实跑 `--version`，追加本轮回顾台账。

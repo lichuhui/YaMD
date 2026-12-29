@@ -30,7 +30,7 @@ static void cui__checker(cui_ctx *ui, cui_rect r) {
 /* ------------------------------------------------------------------------ */
 
 typedef struct { cui_spring z, x, y; float press_mx, press_my, press_cx, press_cy; bool init, dragging; } cui__iv_state;
-typedef struct { cui_texture tex; float iw, ih, z, cx, cy; cui_id wheel; bool checker; } cui__iv_paint;
+typedef struct { cui_texture tex; float iw, ih, z, cx, cy; cui_id wheel; bool checker; cui_image_viewer_overlay_fn overlay; void *overlay_user; } cui__iv_paint;
 
 static void cui__paint_viewer(cui_ctx *ui, cui_node *n, void *data) {
     cui__iv_paint *p = data;
@@ -39,6 +39,7 @@ static void cui__paint_viewer(cui_ctx *ui, cui_node *n, void *data) {
     cui_rect dst = { r.x + r.w * 0.5f - p->cx * p->z, r.y + r.h * 0.5f - p->cy * p->z, p->iw * p->z, p->ih * p->z };
     if (p->checker) cui__checker(ui, cui__rect_intersect(dst, r));
     cui__draw_image_part(ui, p->tex, dst, r, ui->theme.radius_control, cui__rgba(255, 255, 255, 255));
+    if (p->overlay) p->overlay(ui, r, dst, p->overlay_user);
 }
 
 /* keep the image over the view: centered when it is smaller, edges outside when larger */
@@ -77,18 +78,18 @@ bool cui_image_viewer_ex(cui_ctx *ui, const char *id_str, cui_texture tex, int i
         CUI__IV_ZOOM(z * powf(1.2f, ui->scroll_dy), at.x, at.y);
         ui->scroll_dy = 0;
     }
-    if (r.double_clicked && pr.w > 0) {
+    if (r.double_clicked && pr.w > 0 && !o->no_pan) {
         if (z < 0.999f || fitted) CUI__IV_ZOOM(1.0f, at.x, at.y);
         else fitted = true;
         st->dragging = false;
-    } else if (r.active && ui->mdown[0] && pr.w > 0) {
+    } else if (r.active && ui->mdown[0] && pr.w > 0 && !o->no_pan) {
         if (ui->mpressed[0] || !st->dragging) { st->press_mx = ui->mx; st->press_my = ui->my; st->press_cx = cx; st->press_cy = cy; st->dragging = true; }
         cx = st->press_cx - (ui->mx - st->press_mx) / z;
         cy = st->press_cy - (ui->my - st->press_my) / z;
         if (cx != before.cx || cy != before.cy) fitted = fitted && cx == iw * 0.5f && cy == ih * 0.5f;
         cui__set_cursor(ui, CUI_CURSOR_MOVE);
     } else st->dragging = false;
-    if (r.focused) {
+    if (r.focused && !o->no_keys) {
         float step = 48 / z;
         if (cui_key_pressed(ui, CUI_KEY_EQUAL)) CUI__IV_ZOOM(z * 1.5f, mcx, mcy);
         if (cui_key_pressed(ui, CUI_KEY_MINUS)) CUI__IV_ZOOM(z / 1.5f, mcx, mcy);
@@ -105,7 +106,7 @@ bool cui_image_viewer_ex(cui_ctx *ui, const char *id_str, cui_texture tex, int i
     else *view = (cui_image_view){ z, cx, cy };
     /* ease toward the view, except while dragging */
     if (!st->init) { st->z.x = z; st->x.x = cx; st->y.x = cy; st->init = true; }
-    if (st->dragging) { st->x.x = cx; st->y.x = cy; st->x.v = st->y.v = 0; cui__spring(ui, &st->z, z, CUI_SPRING_SMOOTH); }
+    if (st->dragging || o->pan_snap) { st->x.x = cx; st->y.x = cy; st->x.v = st->y.v = 0; cui__spring(ui, &st->z, z, CUI_SPRING_SMOOTH); }
     else {
         cui__spring(ui, &st->z, z, 0.28f, 0.0f);
         cui__spring(ui, &st->x, cx, 0.28f, 0.0f);
@@ -125,6 +126,7 @@ bool cui_image_viewer_ex(cui_ctx *ui, const char *id_str, cui_texture tex, int i
     cui__focus_ring(ui, n, r.focus_visible ? 1.0f : 0.0f);
     cui__iv_paint *p = cui__frame_alloc(ui, sizeof *p);
     p->tex = tex; p->iw = iw; p->ih = ih; p->z = st->z.x; p->cx = st->x.x; p->cy = st->y.x; p->wheel = wid; p->checker = o->checkerboard;
+    p->overlay = o->overlay; p->overlay_user = o->overlay_user;
     nd->paint = cui__paint_viewer;
     nd->paint_data = p;
     if (!o->no_toolbar) {

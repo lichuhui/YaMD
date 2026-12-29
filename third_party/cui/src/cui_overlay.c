@@ -820,7 +820,7 @@ static void cui__modal_return_focus(cui_ctx *ui, cui_id modal, cui_id opener) {
 
 
 static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *open, const char *description, float width,
-                             bool persistent, bool close_button, int kind, cui_side side, int grip) {
+                             bool persistent, bool close_button, int kind, cui_side side, int grip, bool borderless) {
     cui__modal_state *st = cui_state(ui, id, sizeof *st);
     bool is_open = open && *open;
     if (is_open && !st->was_open) {
@@ -862,8 +862,12 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     rn->bg = cui_alpha(CUI_C(ui, SCRIM), t);
     rn->flags |= CUI_NF_BLOCKER | CUI_NF_INTERACTIVE;
     rn->dir = CUI_STACK;
-    if (kind == 0) { rn->align = CUI_ALIGN_CENTER; rn->justify = CUI_JUSTIFY_CENTER; }
-    else {
+    if (kind == 0 && borderless) {
+        rn->bg = CUI_C(ui, BACKGROUND);
+        rn->align = CUI_ALIGN_STRETCH; rn->justify = CUI_JUSTIFY_START;
+    }
+    if (kind == 0 && !borderless) { rn->align = CUI_ALIGN_CENTER; rn->justify = CUI_JUSTIFY_CENTER; }
+    else if (kind != 0) {
         rn->pad[0] = rn->pad[1] = rn->pad[2] = rn->pad[3] = 8;
         rn->align = side == CUI_SIDE_LEFT ? CUI_ALIGN_START : CUI_ALIGN_END;
         rn->justify = side == CUI_SIDE_TOP ? CUI_JUSTIFY_START : (side == CUI_SIDE_BOTTOM ? CUI_JUSTIFY_END : CUI_JUSTIFY_START);
@@ -880,7 +884,14 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     pn->pad[0] = pn->pad[1] = pn->pad[2] = pn->pad[3] = 24;
     pn->gap = 16;
     pn->flags |= CUI_NF_HIT_OPAQUE;
-    if (kind == 0) {
+    if (kind == 0 && borderless) {
+        pn->bg = CUI_C(ui, BACKGROUND);
+        pn->w = CUI_PX(ui->vw); pn->h = CUI_PX(ui->vh); pn->max_h = ui->vh;
+        pn->pad[0] = pn->pad[1] = pn->pad[2] = pn->pad[3] = 0;
+        pn->gap = 0; pn->opacity = 1; pn->scale = 1; pn->ty = 0;
+        pn->radius = CUI_CORNERS(0); pn->border = 0;
+        pn->flags |= CUI_NF_CLIP;
+    } else if (kind == 0) {
         pn->w = CUI_PX(st->w > 0 ? st->w : CUI_MIN(width, ui->vw - 32));
         pn->max_h = ui->vh - 48;
         if (st->h > 0) { pn->h = CUI_PX(st->h); pn->flags |= CUI_NF_CLIP; }
@@ -910,6 +921,7 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (ui->dialog_depth < 8) ui->dialog_stack[ui->dialog_depth++] = id;
     cui_push_id_int(ui, (int)id);
     /* header */
+    if (!borderless) {
     int head = cui__node_new(ui, (kind == 0 && (grip & CUI__GRIP_DRAG)) ? id ^ 0xD2A6u : 0);
     if (kind == 0 && (grip & CUI__GRIP_DRAG)) cui__mark_interactive(ui, head, 0);
     ui->nodes[head].dir = CUI_ROW; ui->nodes[head].align = CUI_ALIGN_START; ui->nodes[head].gap = 12;
@@ -934,6 +946,7 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         ui->nodes[ui->last_node].tx = 6;
     }
     cui__close(ui);
+    }
     if (kind == 1) {
         /* sheet content scrolls */
         cui_box sb;
@@ -963,7 +976,7 @@ bool cui_dialog_begin(cui_ctx *ui, const char *title, bool *open, const cui_dial
     if (!o) o = &d;
     cui_id id = cui_make_id(ui, title) ^ 0xD1A106u;
     return cui__modal_begin(ui, id, title, open, o->description, o->width > 0 ? o->width : 440, o->persistent, !o->no_close_button, 0, CUI_SIDE_RIGHT,
-                             (o->draggable ? CUI__GRIP_DRAG : 0) | (o->resizable ? CUI__GRIP_RESIZE : 0));
+                             (o->draggable ? CUI__GRIP_DRAG : 0) | (o->resizable ? CUI__GRIP_RESIZE : 0), o->borderless);
 }
 
 void cui_dialog_end(cui_ctx *ui) { cui__modal_end(ui, 0); }
@@ -991,7 +1004,7 @@ bool cui_sheet_begin(cui_ctx *ui, const char *title, bool *open, const cui_sheet
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     cui_id id = cui_make_id(ui, title) ^ 0x5EE7u;
-    return cui__modal_begin(ui, id, title, open, o->description, o->size > 0 ? o->size : 400, false, true, 1, o->side, 0);
+    return cui__modal_begin(ui, id, title, open, o->description, o->size > 0 ? o->size : 400, false, true, 1, o->side, 0, false);
 }
 
 void cui_sheet_end(cui_ctx *ui) { cui__modal_end(ui, 1); }

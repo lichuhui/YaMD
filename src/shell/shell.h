@@ -13,6 +13,7 @@
 #include "service/keymap.h"
 #include "service/settings.h"
 #include "shell/doc_view.h"
+#include "shell/enlarge_annotate.h"
 #include "shell/editor_view.h"
 #include "shell/ui_cui.h"
 
@@ -776,6 +777,55 @@ typedef struct yamd_shell {
      * bridge over the menu instead of dropping the table under the pointer. */
     int table_toolbar_overflow_open, table_toolbar_overflow_hold;
     double table_toolbar_overflow_x, table_toolbar_overflow_y, table_toolbar_overflow_w, table_toolbar_overflow_h;
+    /* Enlarged viewer annotations & presentation (方案 B in-memory cache).
+     * Appended at the end; `enlarge_an` borrows a heap-stable cache doc. */
+    yamd_an_cache enlarge_an_cache;
+    yamd_an_doc *enlarge_an;
+    yamd_an_overlay enlarge_an_overlay;
+    int enlarge_tool;
+    int enlarge_color_idx;
+    int enlarge_width_idx; /* 0 thin (2), 1 medium (3.5), 2 thick (6); default 1 */
+    uint64_t enlarge_selected_id;
+    uint64_t enlarge_erase_hover_id;
+    float *enlarge_draft_pts;
+    int enlarge_draft_cap, enlarge_draft_n;
+    bool enlarge_drafting;
+    float enlarge_shape_x0, enlarge_shape_y0, enlarge_shape_x1, enlarge_shape_y1;
+    uint64_t enlarge_move_id;
+    float enlarge_move_last_lx, enlarge_move_last_ly;
+    float enlarge_move_total_dx, enlarge_move_total_dy;
+    bool enlarge_moving_item, enlarge_erasing, enlarge_manual_pan;
+    float enlarge_pan_prev_x, enlarge_pan_prev_y;
+    bool enlarge_text_editing, enlarge_text_input_focused, enlarge_text_focus_request;
+    char enlarge_text_buf[2048];
+    float enlarge_text_lx, enlarge_text_ly;
+    float enlarge_text_box_screen[4];
+    bool enlarge_space_down;
+    bool enlarge_esc_pending, enlarge_text_submit_pending;
+    int enlarge_tool_key_pending; /* -1 none, else yamd_an_tool */
+    int enlarge_zoom_key_pending; /* 0 none, 1 in, -1 out, 2 fit, 3 actual 100% */
+    bool enlarge_undo_pending, enlarge_redo_pending, enlarge_delete_pending, enlarge_fs_key_pending;
+    bool enlarge_mdown_prev[3];
+    bool enlarge_hook_installed;
+    bool enlarge_os_fs_owned;
+    bool enlarge_present;
+    int enlarge_present_toolbar_idle;
+    bool enlarge_color_pop, enlarge_width_pop;
+    float enlarge_color_pop_rect[4];
+    float enlarge_swatch_rects[8][4];
+    yamd_ui *enlarge_ui_ptr; /* borrowed; always checked with yamd_ui_is_registered */
+    char enlarge_doc_key[1024];
+    unsigned char *enlarge_base_rgba; /* CPU copy of texture pixels for PNG export */
+    int enlarge_base_w, enlarge_base_h;
+    bool enlarge_png_picker_open;
+    char enlarge_export_path[1024];
+    int enlarge_export_pending;
+    char enlarge_export_msg[256];
+    int enlarge_export_msg_frames;
+    float enlarge_toolbar_rect[4];
+    char enlarge_png_dir[1024];
+    char enlarge_png_name[256];
+    int enlarge_pan_button; /* CUI_MOUSE_LEFT or CUI_MOUSE_MIDDLE */
 } yamd_shell;
 
 typedef struct yamd_shell_frame {
@@ -825,6 +875,11 @@ void yamd_shell_enlarge_close(yamd_shell *shell);
 /* Resolves the element at document source offset `offset` (image, table,
  * code block or diagram preview) and opens its enlarge preview. Returns 1. */
 int yamd_shell_enlarge_open_at(yamd_shell *shell, size_t offset);
+/* Switch active annotation tool (cancels an in-progress draft/batch). */
+void yamd_shell_enlarge_set_tool(yamd_shell *shell, int tool);
+/* Export current base image + vector annotations as a 2x PNG file. Returns 1
+ * on success, 0 on failure; never writes the Markdown source. */
+int yamd_shell_enlarge_export_png(yamd_shell *shell, const char *path, char *err, size_t err_cap);
 
 /* Waits until background search and quick-open jobs have finished (their
  * results are applied by the next frame's poll; used by tests and app flush). */

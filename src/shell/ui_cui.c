@@ -21,6 +21,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <imm.h>
 #else
 #  include <fcntl.h>
 #  include <sys/mman.h>
@@ -47,6 +48,12 @@ struct yamd_ui {
 
     yamd_ui_key_filter_fn key_filter;
     void *key_filter_user;
+    yamd_ui_modal_key_fn modal_key_hook;
+    void *modal_key_hook_user;
+    int ime_detached;
+#if defined(_WIN32)
+    HIMC saved_himc;
+#endif
     yamd_ui_queued queue[YAMD_UI_MAX_EVENTS];
     int queue_count, queue_head;
 
@@ -290,6 +297,7 @@ yamd_ui *yamd_ui_create_in_app(cui_app *app) {
 void yamd_ui_destroy(yamd_ui *ui) {
     int i;
     if (!ui) return;
+    yamd_ui_set_ime_enabled(ui, 1);
     free(ui->clipboard);
     free(ui->clipboard_html);
     free(ui->clipboard_rtf);
@@ -381,6 +389,31 @@ int yamd_ui_set_fullscreen(yamd_ui *ui, int on) {
             cui_app_restore(ui_app(ui));
     }
     return 1;
+}
+
+void yamd_ui_set_ime_enabled(yamd_ui *ui, int enabled) {
+    if (!ui) return;
+    enabled = enabled ? 1 : 0;
+#if defined(_WIN32)
+    if (ui->app) {
+        HWND hwnd = (HWND)cui_app_native_window(ui_app(ui));
+        if (!hwnd) return;
+        if (!enabled && !ui->ime_detached) {
+            HIMC cur = ImmGetContext(hwnd);
+            if (cur) {
+                ImmNotifyIME(cur, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                ImmReleaseContext(hwnd, cur);
+            }
+            ui->saved_himc = ImmAssociateContext(hwnd, NULL);
+            ui->ime_detached = 1;
+        } else if (enabled && ui->ime_detached) {
+            ImmAssociateContext(hwnd, ui->saved_himc);
+            ui->saved_himc = NULL;
+            ui->ime_detached = 0;
+        }
+    }
+#endif
+    (void)enabled;
 }
 
 int yamd_ui_fullscreen(const yamd_ui *ui) {
@@ -847,7 +880,12 @@ static yamd_ui_key from_cui_key(cui_key key) {
 static bool capture_window_input(cui_ctx *ctx, const cui_input_event *ev, void *user) {
     yamd_ui *ui = (yamd_ui *)user;
     yamd_ui_queued *q;
-    if (!ui || ui->injecting || !ui->key_canvas) return false;
+    if (!ui || ui->injecting) return false;
+    if (ui->modal_key_hook && ev->kind == CUI_INPUT_KEY && ev->key != CUI_KEY_NONE) {
+        if (ui->modal_key_hook(ui->modal_key_hook_user, (int)ev->key, ev->down, (int)ev->mods))
+            return true;
+    }
+    if (!ui->key_canvas) return false;
     /* A release is CUI's. It is what clears the physical key state - state this
      * capture keeps from seeing - and the queue has one event per press, not a
      * pair, so a release that arrived twice would edit twice. */
@@ -896,10 +934,21 @@ void yamd_ui_set_key_filter(yamd_ui *ui, yamd_ui_key_filter_fn fn, void *user) {
     ui->key_filter_user = fn ? user : NULL;
 }
 
+void yamd_ui_set_modal_key_hook(yamd_ui *ui, yamd_ui_modal_key_fn fn, void *user) {
+    if (!ui) return;
+    ui->modal_key_hook = fn;
+    ui->modal_key_hook_user = fn ? user : NULL;
+    /* Ensure the capture hook is installed even if a caller never focused a
+     * document canvas; the existing canvas capture is shared, not replaced. */
+    if (fn) cui_set_input_hook(ui->ctx, capture_window_input, ui);
+    else if (ui->key_canvas) cui_set_input_hook(ui->ctx, capture_window_input, ui);
+}
+
 void yamd_ui_capture_keys(yamd_ui *ui, uint32_t canvas_id) {
+    bool keep = (canvas_id != 0 || (ui && ui->modal_key_hook)) ? true : false;
     if (!ui || ui->key_canvas == canvas_id) return;
     ui->key_canvas = canvas_id;
-    cui_set_input_hook(ui->ctx, canvas_id ? capture_window_input : NULL, canvas_id ? ui : NULL);
+    cui_set_input_hook(ui->ctx, keep ? capture_window_input : NULL, keep ? ui : NULL);
 }
 
 uint32_t yamd_ui_wheel_id(yamd_ui *ui) {
