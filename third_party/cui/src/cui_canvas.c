@@ -896,7 +896,7 @@ int cui_canvas_controls_ex(cui_ctx *ui, const char *id_str, cui_node_view *view,
     memset(&bo, 0, sizeof bo);
     bo.variant = CUI_BUTTON_GHOST;
     float target = st->target;
-    bo.tooltip = "Zoom in";
+    bo.tooltip = cui__tr(ui, "Zoom in");
     bo.disabled = target >= zmax - 1e-4f;
     if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) {
         float nz = zmax;
@@ -904,7 +904,7 @@ int cui_canvas_controls_ex(cui_ctx *ui, const char *id_str, cui_node_view *view,
         target = nz;
     }
     if (cui__rail_readout(ui, cui_make_id(ui, "#zoom"), st, z)) target = 1;
-    bo.tooltip = "Zoom out";
+    bo.tooltip = cui__tr(ui, "Zoom out");
     bo.disabled = target <= zmin + 1e-4f;
     if (cui_icon_button_ex(ui, CUI_ICON_MINUS, &bo)) {
         float nz = zmin;
@@ -921,7 +921,7 @@ int cui_canvas_controls_ex(cui_ctx *ui, const char *id_str, cui_node_view *view,
         cui__close(ui);
     }
     if (!o->no_fit) {
-        bo.tooltip = "Fit";
+        bo.tooltip = cui__tr(ui, "Fit");
         if (cui_icon_button_ex(ui, "", &bo)) {
             result |= CUI_CANVAS_FIT;
             cui_rect c = o->content;

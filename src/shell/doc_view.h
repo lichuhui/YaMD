@@ -113,6 +113,10 @@ typedef struct yamd_doc_view {
     double scroll_y;         /* what is in effect */
     double viewport;
     double content_width;
+    /* Preferred maximum body column width (pt, default 760). `col_left` is the
+     * resolved canvas x of the column's left edge after each paint. */
+    double preferred_width;
+    double col_left;
     double total_height;
     double width, height;    /* the canvas rect, in points */
     int have_index;
@@ -244,6 +248,13 @@ void yamd_doc_view_set_theme_files(yamd_doc_view *view, const char *themes_dir,
  * layout index (the parse too for strict mode) when the value changes. */
 void yamd_doc_view_set_font_size(yamd_doc_view *view, double size);
 double yamd_doc_view_font_size(const yamd_doc_view *view);
+/* Preferred maximum body column width in points (defaults to
+ * YAMD_CONTENT_WIDTH_DEFAULT = 760pt). Ignores non-positive values. On paint
+ * the column width becomes min(preferred_width, canvas_width - 48), with a
+ * minimum of 48pt, and `col_left` centers it inside wider canvases. */
+void yamd_doc_view_set_content_width(yamd_doc_view *view, double width);
+double yamd_doc_view_preferred_width(const yamd_doc_view *view);
+double yamd_doc_view_column_left(const yamd_doc_view *view);
 void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on);
 void yamd_doc_view_set_code_line_numbers(yamd_doc_view *view, int on);
 void yamd_doc_view_set_code_wrap(yamd_doc_view *view, int on);
@@ -348,6 +359,18 @@ int yamd_doc_view_page(yamd_doc_view *view, size_t caret, int dir, size_t *out);
 
 /* The box of a top-level block, or NULL when it is outside the kept range. */
 const yamd_box *yamd_doc_view_block_box(const yamd_doc_view *view, int index);
+/* Diagram preview canvas child box for block `index` (NULL when not a
+ * diagram preview or not laid out yet). */
+const yamd_box *yamd_doc_view_diagram_canvas_box(const yamd_doc_view *view, int index);
+/* 1 when block `index`'s laid-out diagram is a sequence diagram (has lifeline
+ * actor boxes / message boxes), 0 for flowcharts or non-diagrams. */
+int yamd_doc_view_diagram_is_sequence(const yamd_doc_view *view, int index);
+/* Original decoded pixels for the image box at source range [src_start,
+ * src_end) from the view's image cache. Returns 1 on success; pixels are
+ * owned by the cache and valid until cache eviction/free. */
+int yamd_doc_view_image_native_pixels(const yamd_doc_view *view, size_t src_start,
+                                      size_t src_end, const unsigned char **rgba,
+                                      int *width, int *height);
 
 /* A top-level block's source range. Returns 0, or -1 when the index is out of
  * range. */
@@ -433,6 +456,22 @@ int yamd_doc_view_table_cell_rect(const yamd_doc_view *view, int index, int row,
  * subtracted). Returns 1 when `index` is a table whose box is laid out. */
 int yamd_doc_view_table_rect(const yamd_doc_view *view, int index, double *left, double *top,
                              double *width, double *height);
+
+/* Geometry and source range of a visible diagram preview canvas (Mermaid
+ * flowchart/sequence preview, both collapsed and the preview part of an
+ * expanded source+preview block). left/top follow the code_block_box
+ * convention: left from the canvas' left edge (DOC_VIEW_PADDING included),
+ * top in document coordinates before scroll subtraction. */
+typedef struct yamd_doc_view_diagram_preview {
+    int index;
+    size_t src_start, src_end;
+    double left, top, width, height;
+} yamd_doc_view_diagram_preview;
+
+/* Fills up to `max_out` visible diagram previews in top-to-bottom block
+ * order and returns how many were written (0 on NULL arguments). */
+int yamd_doc_view_diagram_previews(const yamd_doc_view *view,
+                                   yamd_doc_view_diagram_preview *out, int max_out);
 
 /* Geometry of a top-level fenced code block for its hover controls
  * (FR-CODE-001/005): returns 1 when `index` is a laid-out code block, filling

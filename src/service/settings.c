@@ -41,6 +41,7 @@ void yamd_settings_defaults(yamd_settings *settings) {
     settings->dark_mode = 0;
     settings->font_size = YAMD_FONT_SIZE_DEFAULT;
     settings->font_family[0] = '\0';
+    settings->content_width = YAMD_CONTENT_WIDTH_DEFAULT;
     settings->show_status_bar = 1;
     snprintf(settings->light_theme, sizeof settings->light_theme, "%s", "github");
     snprintf(settings->dark_theme, sizeof settings->dark_theme, "%s", "night");
@@ -710,6 +711,11 @@ int yamd_settings_load(yamd_settings *settings, const char *path) {
              * whole file (docs/04 §4.11.2: invalid values use the default). */
             if (value >= YAMD_FONT_SIZE_MIN && value <= YAMD_FONT_SIZE_MAX)
                 parsed.font_size = value;
+        } else if (strcmp(key, "content_width") == 0) {
+            int value = 0;
+            if (!sj_int(&j, &value)) goto fail;
+            if (value >= YAMD_CONTENT_WIDTH_MIN && value <= YAMD_CONTENT_WIDTH_MAX)
+                parsed.content_width = value;
         } else if (strcmp(key, "font_family") == 0) {
             char raw[YAMD_FONT_FAMILY_MAX * 2] = {0}, cleaned[YAMD_FONT_FAMILY_MAX] = {0};
             size_t raw_len = 0;
@@ -1152,6 +1158,7 @@ int yamd_settings_save(const yamd_settings *settings, const char *path) {
                                        : "  \"dark_mode\": false,\n",
                    f) >= 0;
     if (ok) ok = fprintf(f, "  \"font_size\": %d,\n", settings->font_size) > 0;
+    if (ok) ok = fprintf(f, "  \"content_width\": %d,\n", settings->content_width) > 0;
     if (ok) ok = fputs("  \"font_family\": ", f) >= 0;
     if (ok) ok = settings_put_escaped(f, settings->font_family);
     if (ok) ok = fputs(",\n", f) >= 0;

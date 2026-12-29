@@ -243,7 +243,8 @@ static void case_render_canvas(void) {
         column = NULL;
     }
 
-    /* --- A table: the header has a surface, the body does not; edges are 1pt. */
+    /* --- A table: rounded outer card, tinted header, horizontal hairlines,
+     * and NO vertical grid line between columns. */
     YAMD_CHECK_INT(render_one("| a | b |\n| - | - |\n| 1 | 2 |\n", 240.0, YAMD_THEME_LIGHT, NULL,
                               0, &column, &canvas, &theme),
                    0);
@@ -251,15 +252,20 @@ static void case_render_canvas(void) {
         page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
         head_bg = yamd_theme_color(&theme, YAMD_THEME_TABLE_HEAD_BACKGROUND);
         border = yamd_theme_color(&theme, YAMD_THEME_TABLE_BORDER);
+        YAMD_CHECK(pixel_is(&canvas, 60, 0, border));    /* top frame */
+        YAMD_CHECK(pixel_is(&canvas, 0, 10, border));    /* left frame */
+        YAMD_CHECK(pixel_is(&canvas, 0, 0, page));       /* rounded top-left corner */
         YAMD_CHECK(pixel_is(&canvas, 60, 10, head_bg));
-        /* Two 120-point columns; the body row is the second 33.6-point band. */
+        /* Two 120-point columns; body row is the second 41.6-point band. */
         YAMD_CHECK(pixel_is(&canvas, 60, 50, page));
-        /* The cell's right edge sits inside the column: x = 120 - 1. */
-        YAMD_CHECK(pixel_is(&canvas, 119, 10, border));
-        YAMD_CHECK(pixel_is(&canvas, 118, 10, head_bg));
-        /* And its bottom edge inside the row: y = 33.6 - 1, rounded to 33. */
-        YAMD_CHECK(pixel_is(&canvas, 60, 33, border));
-        YAMD_CHECK(pixel_is(&canvas, 60, 34, page));
+        YAMD_CHECK(pixel_is(&canvas, 119, 10, head_bg)); /* no vertical line */
+        YAMD_CHECK(pixel_is(&canvas, 120, 10, head_bg));
+        YAMD_CHECK(pixel_is(&canvas, 119, 50, page));
+        /* Header bottom hairline: y = 41.6 - 1 = 40.6, rounded to row 41. */
+        YAMD_CHECK(pixel_is(&canvas, 60, 41, border));
+        YAMD_CHECK(pixel_is(&canvas, 60, 42, page));
+        YAMD_CHECK(pixel_is(&canvas, 60, 82, border));   /* card bottom border */
+        YAMD_CHECK(pixel_is(&canvas, 60, 83, page));
         yamd_box_free(column);
         yamd_canvas_free(&canvas);
         column = NULL;
@@ -283,27 +289,32 @@ static void case_render_canvas(void) {
         column = NULL;
     }
 
-    /* --- A quote is a tinted panel spanning the column with a 4-point bar on
-     * its left edge. The panel sits behind the whole line; the bar never
-     * reaches the text at x = 24. ------------------------------------------- */
+    /* --- A quote is a rounded tinted callout panel spanning the column, with a
+     * rounded accent pill floating in its left gutter (10pt inset, 4pt wide)
+     * and 10pt top/bottom inner padding; text stays at x = 24. ------------- */
     YAMD_CHECK_INT(render_one("> q\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas, &theme),
                    0);
     if (column) {
         yamd_rgba quote_bg = yamd_theme_color(&theme, YAMD_THEME_QUOTE_BACKGROUND);
         bar = yamd_theme_color(&theme, YAMD_THEME_QUOTE_BAR);
-        YAMD_CHECK(pixel_is(&canvas, 1, 5, bar));
-        YAMD_CHECK(pixel_is(&canvas, 3, 5, bar));
-        YAMD_CHECK(pixel_is(&canvas, 4, 5, quote_bg));
-        YAMD_CHECK(pixel_is(&canvas, 5, 5, quote_bg));
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        YAMD_CHECK(pixel_is(&canvas, 9, 20, quote_bg));  /* gutter left of bar */
+        YAMD_CHECK(pixel_is(&canvas, 12, 20, bar));      /* bar centre */
+        YAMD_CHECK(pixel_is(&canvas, 13, 20, bar));
+        YAMD_CHECK(pixel_is(&canvas, 14, 20, quote_bg)); /* right of bar */
+        YAMD_CHECK(pixel_is(&canvas, 0, 20, quote_bg));  /* panel left edge */
         /* The tint reaches the column's right edge, not just the text. */
         YAMD_CHECK(pixel_is(&canvas, 100, 5, quote_bg));
-        YAMD_CHECK(pixel_is(&canvas, 235, 5, quote_bg));
+        YAMD_CHECK(pixel_is(&canvas, 235, 20, quote_bg));
+        YAMD_CHECK(pixel_is(&canvas, 100, 44, quote_bg));
+        YAMD_CHECK(pixel_is(&canvas, 100, 46, page));    /* panel bottom is 45.6 */
+        YAMD_CHECK(pixel_is(&canvas, 0, 0, page));       /* rounded corner */
         yamd_box_free(column);
         yamd_canvas_free(&canvas);
         column = NULL;
     }
 
-    /* --- Inline code tints the run's own box and nothing else. -------------- */
+    /* --- Inline code is a rounded pill inset 0.12em from the run's box. ----- */
     YAMD_CHECK_INT(render_one("a `b` c\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas,
                               &theme),
                    0);
@@ -311,15 +322,17 @@ static void case_render_canvas(void) {
         page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
         inline_bg = yamd_theme_color(&theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
         /* "a " is 12 points with the reference metric, "b" is 9.6 wide and
-         * starts at 12; the run's box is one em tall starting at y = 4.8. */
-        YAMD_CHECK(pixel_is(&canvas, 10, 8, page));
-        YAMD_CHECK(pixel_is(&canvas, 12, 8, inline_bg));
-        YAMD_CHECK(pixel_is(&canvas, 21, 8, inline_bg));
-        YAMD_CHECK(pixel_is(&canvas, 22, 8, page));
-        /* The run's box starts at 4.8 and is one em tall: rows 5..20. */
-        YAMD_CHECK(pixel_is(&canvas, 12, 5, inline_bg));
-        YAMD_CHECK(pixel_is(&canvas, 12, 4, page));
-        YAMD_CHECK(pixel_is(&canvas, 12, 21, page));
+         * starts at 12; the run box is 4.8..20.8, painted as a rounded pill
+         * spanning rows 5..20 and columns 12..21. */
+        YAMD_CHECK(pixel_is(&canvas, 10, 12, page));
+        YAMD_CHECK(pixel_is(&canvas, 14, 12, inline_bg));
+        YAMD_CHECK(pixel_is(&canvas, 21, 12, inline_bg));
+        YAMD_CHECK(pixel_is(&canvas, 22, 12, page));
+        YAMD_CHECK(pixel_is(&canvas, 16, 5, inline_bg)); /* centre of top row */
+        YAMD_CHECK(pixel_is(&canvas, 16, 20, inline_bg));
+        YAMD_CHECK(pixel_is(&canvas, 12, 5, page));      /* rounded pill corner */
+        YAMD_CHECK(pixel_is(&canvas, 16, 4, page));      /* above run box */
+        YAMD_CHECK(pixel_is(&canvas, 16, 21, page));     /* below run box */
         yamd_box_free(column);
         yamd_canvas_free(&canvas);
         column = NULL;
@@ -991,6 +1004,169 @@ static void case_render_glyph_gamma(void) {
     yamd_canvas_free(&canvas);
 }
 
+static const yamd_box *find_styled_run(const yamd_box *box, unsigned flag, double oy,
+                                       double *abs_y) {
+    const yamd_box *hit = NULL;
+    double ay = oy + box->y;
+    for (const yamd_box *c = box->first_child; c; c = c->next) {
+        hit = find_styled_run(c, flag, ay, abs_y);
+        if (hit) return hit;
+    }
+    if (box->type == YAMD_BOX_RUN && (box->style & flag)) {
+        *abs_y = ay;
+        return box;
+    }
+    return NULL;
+}
+
+static const yamd_box *find_role(const yamd_box *box, yamd_box_role role, double *abs_y) {
+    double ay = *abs_y + box->y;
+    for (const yamd_box *c = box->first_child; c; c = c->next) {
+        const yamd_box *hit = find_role(c, role, &ay);
+        if (hit) return hit;
+    }
+    if (box->role == role) {
+        *abs_y = ay;
+        return box;
+    }
+    return NULL;
+}
+
+/* TC-REN-007: 文档元素美化回归——斑马纹、引用内边距、超链接下划线避让下行部、
+ * 任务勾选强调色与对勾、六套内置主题的表/引用配色对比度。 */
+static void case_render_style_beautify(void) {
+    yamd_theme theme;
+    yamd_box *column = NULL;
+    yamd_canvas canvas;
+    yamd_rgba page, alt, border, muted, link;
+    const yamd_box *run, *quote;
+
+    /* 1. Alternating body rows carry the zebra tint; header and odd rows do not. */
+    YAMD_CHECK_INT(render_one("| h |\n|-|\n|r1|\n|r2|\n|r3|\n", 240.0, YAMD_THEME_LIGHT, NULL, 0,
+                              &column, &canvas, &theme),
+                   0);
+    page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+    alt = yamd_theme_color(&theme, YAMD_THEME_TABLE_ALT_BACKGROUND);
+    border = yamd_theme_color(&theme, YAMD_THEME_TABLE_BORDER);
+    YAMD_CHECK(pixel_is(&canvas, 60, 20, yamd_theme_color(&theme, YAMD_THEME_TABLE_HEAD_BACKGROUND)));
+    YAMD_CHECK(pixel_is(&canvas, 60, 60, page)); /* body row 1: plain */
+    YAMD_CHECK(pixel_is(&canvas, 60, 90, alt));  /* body row 2: zebra */
+    YAMD_CHECK(pixel_is(&canvas, 60, 130, page));/* body row 3: plain again */
+    YAMD_CHECK(pixel_is(&canvas, 60, 82, border));/* row 1 bottom hairline */
+    yamd_box_free(column);
+    yamd_canvas_free(&canvas);
+
+    /* 2. Quote inner vertical padding places first line's top at LAY_QUOTE_PAD_Y = 10. */
+    YAMD_CHECK_INT(render_one("> hello\n", 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas,
+                              &theme),
+                   0);
+    {
+        double qy = 0.0;
+        quote = find_role(column, YAMD_BOX_ROLE_QUOTE, &qy);
+        YAMD_CHECK(quote != NULL && quote->first_child != NULL);
+        if (quote && quote->first_child) {
+            YAMD_CHECK_NEAR(qy, 0.0, 0.001);
+            YAMD_CHECK_NEAR(quote->first_child->y, 10.0, 0.001);
+            YAMD_CHECK_NEAR(quote->h, 25.6 + 20.0, 0.001);
+        }
+    }
+    yamd_box_free(column);
+    yamd_canvas_free(&canvas);
+
+    /* 3. Link underline sits 0.15em below the baseline (at least 2pt), clear of
+     * descenders, whereas a plain underline sits at +2pt. */
+    YAMD_CHECK_INT(render_one("[g](url)\n", 240.0, YAMD_THEME_LIGHT, NULL, 1, &column, &canvas,
+                              &theme),
+                   0);
+    {
+        double ry = 0.0, baseline, expected_row;
+        run = find_styled_run(column, YAMD_FONT_LINK, 0.0, &ry);
+        YAMD_CHECK(run != NULL);
+        link = yamd_theme_color(&theme, YAMD_THEME_LINK);
+        if (run) {
+            baseline = ry + run->baseline;
+            expected_row = floor(baseline + 0.15 * run->size + 0.5);
+            YAMD_CHECK(count_color(&canvas, 0, (int)expected_row, 240,
+                                   (int)expected_row + 1, link) > 0);
+            YAMD_CHECK(count_color(&canvas, 0, (int)floor(baseline + 0.5),
+                                   240, (int)floor(baseline + 0.5) + 1, link) == 0);
+        }
+    }
+    yamd_box_free(column);
+    yamd_canvas_free(&canvas);
+
+    /* 4. Checkbox: unchecked is a muted rounded outline with a page-coloured
+     * centre; checked fills with LINK accent and draws a contrasting tick. */
+    {
+        yamd_box box;
+        yamd_render_options ropts;
+        yamd_theme_init(&theme, YAMD_THEME_LIGHT);
+        yamd_canvas_init(&canvas, 64, 64);
+        yamd_render_options_init(&ropts);
+        ropts.draw_text = 0;
+        page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+        link = yamd_theme_color(&theme, YAMD_THEME_LINK);
+        yamd_canvas_clear(&canvas, page);
+
+        memset(&box, 0, sizeof box);
+        box.type = YAMD_BOX_CHECKBOX;
+        box.w = 16.0;
+        box.h = 16.0;
+        box.checked = 1;
+        YAMD_CHECK_INT(yamd_render_block(&theme, &box, 8.0, 8.0, NULL, &ropts, &canvas), 0);
+        YAMD_CHECK(count_color(&canvas, 0, 0, 64, 64, link) > 60);
+        {
+            yamd_rgba white = { 255, 255, 255, 255 };
+            YAMD_CHECK(count_color(&canvas, 8, 8, 26, 26, white) >= 6);
+        }
+
+        box.checked = 0;
+        muted = yamd_theme_color(&theme, YAMD_THEME_TEXT_MUTED);
+        yamd_canvas_clear(&canvas, page);
+        YAMD_CHECK_INT(yamd_render_block(&theme, &box, 8.0, 8.0, NULL, &ropts, &canvas), 0);
+        YAMD_CHECK(pixel_is(&canvas, 16, 16, page)); /* empty centre */
+        YAMD_CHECK(count_color(&canvas, 8, 8, 26, 26, muted) >= 20);
+        YAMD_CHECK(count_color(&canvas, 8, 8, 26, 26, link) == 0);
+        yamd_canvas_free(&canvas);
+
+        /* Night theme: bright accent tick flips to dark ink so it stays legible. */
+        yamd_theme_init(&theme, YAMD_THEME_DARK);
+        box.checked = 1;
+        yamd_canvas_init(&canvas, 64, 64);
+        yamd_canvas_clear(&canvas, yamd_theme_color(&theme, YAMD_THEME_BACKGROUND));
+        YAMD_CHECK_INT(yamd_render_block(&theme, &box, 8.0, 8.0, NULL, &ropts, &canvas), 0);
+        {
+            yamd_rgba dark_ink = { 13, 17, 23, 255 };
+            YAMD_CHECK(count_color(&canvas, 8, 8, 26, 26, dark_ink) >= 6);
+        }
+        yamd_canvas_free(&canvas);
+    }
+
+    /* 5. Palette harmony across all six built-in themes: quote bar contrasts
+     * with its panel, zebra is a distinct subtle step from page and header, and
+     * quote body ink (TEXT_MUTED) keeps WCAG AA contrast on its panel. */
+    {
+        static const char *names[6] = { "github", "night", "newsprint", "pixyll", "whitey", "gothic" };
+        size_t i;
+        for (i = 0; i < 6; i++) {
+            yamd_theme t;
+            yamd_rgba bg, head, talt, qbar, qbg, tmuted;
+            YAMD_CHECK_INT(yamd_theme_init_named(&t, names[i]), 1);
+            bg = yamd_theme_color(&t, YAMD_THEME_BACKGROUND);
+            head = yamd_theme_color(&t, YAMD_THEME_TABLE_HEAD_BACKGROUND);
+            talt = yamd_theme_color(&t, YAMD_THEME_TABLE_ALT_BACKGROUND);
+            qbar = yamd_theme_color(&t, YAMD_THEME_QUOTE_BAR);
+            qbg = yamd_theme_color(&t, YAMD_THEME_QUOTE_BACKGROUND);
+            tmuted = yamd_theme_color(&t, YAMD_THEME_TEXT_MUTED);
+            YAMD_CHECK(!rgba_same(talt, bg));
+            YAMD_CHECK(!rgba_same(talt, head));
+            YAMD_CHECK(!rgba_same(qbar, qbg));
+            YAMD_CHECK(yamd_theme_contrast(qbar, qbg) >= 2.0);
+            YAMD_CHECK(yamd_theme_contrast(tmuted, qbg) >= 4.5);
+        }
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
       case_render_canvas },
@@ -1003,7 +1179,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-REN-005", "居中容器与图片占位：居中块的盒子落在中间，无像素的图片画出 alt 标签底色", 4,
       case_render_center_label },
     { "TC-REN-006", "字形 gamma 合成：50% 覆盖按 0.82 曲线变深（145 而非 128）、0/255 覆盖保持页面/墨色、倾斜路径同曲线", 4,
-      case_render_glyph_gamma }
+      case_render_glyph_gamma },
+    { "TC-REN-007", "样式美化：表格斑马纹、引用内边距、链接下划线避让、勾选强调色与六套主题对比度", 4,
+      case_render_style_beautify }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,

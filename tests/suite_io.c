@@ -9025,7 +9025,7 @@ static void case_external_command(void) {
     /* Settings keys persist the template and confirmation flag. */
     {
         yamd_settings s;
-        char text_cfg[2048];
+        char text_cfg[8192];
         yamd_settings_defaults(&s);
         YAMD_CHECK_STR(s.export_command, "");
         YAMD_CHECK_INT(s.export_command_confirmed, 0);

@@ -653,6 +653,7 @@ typedef struct yamd_shell {
     char preferences_language[32];
     bool preferences_dark;
     double preferences_font_size;
+    double preferences_content_width;
     char preferences_font_family[YAMD_FONT_FAMILY_MAX];
     bool preferences_show_status_bar;
     char preferences_light_theme[64];
@@ -707,6 +708,37 @@ typedef struct yamd_shell {
     float diagram_board_view[3];
     unsigned long long diagram_board_reset_btn_id;
     yamd_diag_board_model diagram_board;
+    /* Explicit source offset set by a per-diagram preview button press,
+     * consumed once by YAMD_CMD_DIAGRAM_BOARD (never falls back to the first
+     * flowchart). Last frame's overlay button rects (window coords) are kept
+     * for geometry assertions in tests. */
+    size_t diagram_board_target_offset;
+    int diagram_board_target_valid;
+    int diagram_board_btn_count;
+    float diagram_board_btn_rects[16][4];
+    /* Enlarge preview modal (image / table / code / diagram): shows the item's
+     * original-resolution or 2x supersampled render in a zoomable viewer.
+     * Geometry and state live on the shell so modal flags and cleanup match
+     * the other shell dialogs. */
+    bool enlarge_open;
+    int enlarge_kind; /* YAMD_ENLARGE_* */
+    int enlarge_block;
+    size_t enlarge_src_start, enlarge_src_end;
+    int enlarge_dirty;
+    yamd_ui_image enlarge_tex;
+    yamd_ui *enlarge_tex_ui;
+    int enlarge_tex_w, enlarge_tex_h; /* texture pixel dimensions */
+    int enlarge_img_w, enlarge_img_h; /* logical viewer dimensions */
+    float enlarge_zoom, enlarge_cx, enlarge_cy;
+    int enlarge_img_btn_shown;
+    float enlarge_img_btn_rect[4];
+    size_t enlarge_img_src_start, enlarge_img_src_end;
+    int enlarge_tbl_btn_shown;
+    float enlarge_tbl_btn_rect[4];
+    int enlarge_code_btn_shown;
+    float enlarge_code_btn_rect[4];
+    int enlarge_diag_btn_count;
+    float enlarge_diag_btn_rects[16][4];
     /* Help > Check for Updates...: the modal, its state (yamd_update_ui_state),
      * the newest version and release notes, the status or error sentence, the
      * download progress (0..1, negative while unknown) and whether a verified
@@ -776,6 +808,23 @@ int yamd_shell_modal_open(const yamd_shell *shell);
 
 void yamd_shell_init(yamd_shell *shell);
 void yamd_shell_free(yamd_shell *shell);
+
+/* Enlarge preview modal kinds. */
+enum {
+    YAMD_ENLARGE_IMAGE = 1,
+    YAMD_ENLARGE_TABLE = 2,
+    YAMD_ENLARGE_CODE = 3,
+    YAMD_ENLARGE_DIAGRAM = 4
+};
+/* Opens the enlarge preview modal for an element (texture is built lazily on
+ * the next dialog frame). `block_index` is the lazy view block index for table,
+ * code and diagram; [src_start, src_end) identifies the image for IMAGE. */
+void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
+                             size_t src_start, size_t src_end);
+void yamd_shell_enlarge_close(yamd_shell *shell);
+/* Resolves the element at document source offset `offset` (image, table,
+ * code block or diagram preview) and opens its enlarge preview. Returns 1. */
+int yamd_shell_enlarge_open_at(yamd_shell *shell, size_t offset);
 
 /* Waits until background search and quick-open jobs have finished (their
  * results are applied by the next frame's poll; used by tests and app flush). */

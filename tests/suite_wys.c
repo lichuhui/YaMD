@@ -3618,7 +3618,6 @@ static void case_task_toggle(void) {
     yamd_app app;
     const yamd_box *block, *box;
     double cx = 0.0, cy = 0.0;
-    yamd_rgba before, after;
 
     YAMD_CHECK(ui != NULL);
     if (!ui) return;
@@ -3640,23 +3639,36 @@ static void case_task_toggle(void) {
     YAMD_CHECK_INT((int)box->src_start, 2); /* the `[` byte */
     YAMD_CHECK_INT((int)box->src_end, 5);
     YAMD_CHECK(yamd_doc_view_canvas(&app.shell.view) != NULL);
-    before = yamd_canvas_at(yamd_doc_view_canvas(&app.shell.view), (int)(24.0 + cx),
-                            (int)(cy - yamd_doc_view_scroll_y(&app.shell.view)));
+    {
+        yamd_rgba snap[64];
+        int sx, sy, k = 0, diff = 0;
+        int px0 = (int)(24.0 + cx - 6.0);
+        int py0 = (int)(cy - yamd_doc_view_scroll_y(&app.shell.view)) - 6;
+        const yamd_canvas *cv = yamd_doc_view_canvas(&app.shell.view);
+        for (sy = py0 + 2; sy < py0 + 10; sy++)
+            for (sx = px0 + 2; sx < px0 + 10; sx++) snap[k++] = yamd_canvas_at(cv, sx, sy);
 
-    /* Click the box: the source flips to [x], the caret stays at 6, and the
-     * checked box paints differently at its centre. */
-    wys_click_window(&app, ui, 24.0 + cx, cy);
-    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- [x] task\n");
-    YAMD_CHECK_INT((int)app.doc.caret, 6);
-    YAMD_CHECK(app.doc.modified != 0);
-    block = yamd_doc_view_block_box(&app.shell.view, 0);
-    box = wys_find_checkbox(block, 0.0, 0.0, &cx, &cy);
-    YAMD_CHECK(box != NULL);
-    if (box) YAMD_CHECK_INT(box->checked, 1);
-    after = yamd_canvas_at(yamd_doc_view_canvas(&app.shell.view), (int)(24.0 + cx),
-                           (int)(cy - yamd_doc_view_scroll_y(&app.shell.view)));
-    YAMD_CHECK(before.r != after.r || before.g != after.g || before.b != after.b ||
-               before.a != after.a);
+        /* Click the box: the source flips to [x], the caret stays at 6, and the
+         * checked box paints an accent fill + tick over its interior. */
+        wys_click_window(&app, ui, 24.0 + cx, cy);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "- [x] task\n");
+        YAMD_CHECK_INT((int)app.doc.caret, 6);
+        YAMD_CHECK(app.doc.modified != 0);
+        block = yamd_doc_view_block_box(&app.shell.view, 0);
+        box = wys_find_checkbox(block, 0.0, 0.0, &cx, &cy);
+        YAMD_CHECK(box != NULL);
+        if (box) YAMD_CHECK_INT(box->checked, 1);
+        k = 0;
+        for (sy = py0 + 2; sy < py0 + 10; sy++) {
+            for (sx = px0 + 2; sx < px0 + 10; sx++) {
+                yamd_rgba p = yamd_canvas_at(yamd_doc_view_canvas(&app.shell.view), sx, sy);
+                if (p.r != snap[k].r || p.g != snap[k].g || p.b != snap[k].b || p.a != snap[k].a)
+                    diff++;
+                k++;
+            }
+        }
+        YAMD_CHECK(diff > 16);
+    }
 
     /* Undo restores the source, and the box goes back to unchecked. */
     YAMD_CHECK_INT(yamd_doc_undo(&app.doc), 1);
@@ -4442,7 +4454,7 @@ static void case_menu_commands(void) {
         yamd_ui_destroy(dui);
         yamd_ui_destroy(mui);
     }
-    YAMD_CHECK_INT(tested, 73);
+    YAMD_CHECK_INT(tested, 72);
     YAMD_CHECK_INT(later, 0);
 
     /* The undo/redo commands also have accelerators: Ctrl+Z, Ctrl+Shift+Z and
@@ -5421,11 +5433,11 @@ static void case_empty_marker_lines(void) {
     YAMD_CHECK(b != NULL);
     if (b) {
         YAMD_CHECK_INT((int)b->role, YAMD_BOX_ROLE_QUOTE);
-        YAMD_CHECK_NEAR(b->h, 25.6, 0.01);
+        YAMD_CHECK_NEAR(b->h, 45.6, 0.01); /* 25.6 + 2 x 10 inner vertical padding */
     }
     YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
     YAMD_CHECK_NEAR(x, 48.0, 0.01);
-    YAMD_CHECK(y >= top && y < top + 25.6);
+    YAMD_CHECK(y >= top + 10.0 && y < top + 10.0 + 25.6);
 
     /* Enter in a quote: the new quoted line is inside the quote box, below the
      * first paragraph, so the bar covers the caret's line. */
@@ -5447,8 +5459,8 @@ static void case_empty_marker_lines(void) {
     }
     YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &x, &y, &h), 0);
     YAMD_CHECK_NEAR(x, 48.0, 0.01);
-    YAMD_CHECK(y > top + 25.6);
-    YAMD_CHECK(y + h <= top + 63.2 + 0.01);
+    YAMD_CHECK(y > top + 35.6);
+    YAMD_CHECK(y + h <= top + 10.0 + 63.2 + 0.01);
 
     yamd_app_free(&app);
     yamd_ui_destroy(ui);

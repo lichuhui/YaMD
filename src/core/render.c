@@ -14,11 +14,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The quote's left bar. Four points: wide enough to read as a rule at 100% and
- * still narrower than the 24-point indent the layout reserves for it, so the
- * bar never touches the text it marks. */
+/* The quote's accent bar is a small rounded pill inside the callout panel's
+ * left gutter, so it never collides with the panel's rounded corners or the
+ * text (whose left edge stays at LAY_QUOTE_INDENT = 24pt). */
 #define REN_QUOTE_BAR 4.0
-/* Table and cell edges are one point, same as a thematic break. */
+#define REN_QUOTE_BAR_INSET_X 10.0
+#define REN_QUOTE_BAR_INSET_Y 10.0
+#define REN_QUOTE_RADIUS 8.0
+/* Tables draw as one rounded card with horizontal row hairlines only. */
+#define REN_TABLE_RADIUS 8.0
+/* Table edges are one point, same as a thematic break. */
 #define REN_LINE 1.0
 /* Synthetic bold and italic. A face has no bold or oblique variant in this
  * chain (lookup is by coverage, not by style), so the look is made at the
@@ -27,12 +32,12 @@
  * Neither changes the advance, so the boxes the layout measured stay exact. */
 #define REN_BOLD_STROKE 0.0625
 #define REN_ITALIC_SHEAR 0.21
-/* Decoration rules: a strikethrough crosses the run a third of an em above the
- * baseline (through the body of the letters, below their tops); a link gets
- * its underline just below the baseline. Both are one point, in the run's own
- * ink, so a link's rule takes the link colour and a struck word keeps its ink. */
+/* Decoration rules: a strikethrough crosses the run 0.3 em above the baseline;
+ * an underline sits 2pt below it, and a link's underline drops to 0.15 em (at
+ * least 2pt) so descenders like g/p/y never slice through the rule. */
 #define REN_STRIKE_OFFSET 0.30
-#define REN_UNDERLINE_OFFSET 1.0
+#define REN_UNDERLINE_OFFSET 2.0
+#define REN_LINK_UNDERLINE_RATIO 0.15
 
 typedef struct render_ctx {
     const yamd_theme *theme;
@@ -43,6 +48,9 @@ typedef struct render_ctx {
     /* Canvas row 0 is document y = origin_y: the same number the clip uses, so
      * "visible" and "where it lands" cannot disagree. */
     double origin_y;
+    /* Active right clip edge in canvas points for text and highlight fills
+     * inside a code card (0 = no horizontal clip). */
+    double clip_x1;
 } render_ctx;
 
 static int ren_visible(const render_ctx *ctx, double top, double height) {
@@ -57,6 +65,11 @@ static void ren_text_at(render_ctx *ctx, const char *text, double x, double base
 static void ren_fill(const render_ctx *ctx, double x, double y, double w, double h,
                      yamd_rgba color) {
     if (color.a == 0) return;
+    if (ctx->clip_x1 > 0.0) {
+        if (x >= ctx->clip_x1) return;
+        if (x + w > ctx->clip_x1) w = ctx->clip_x1 - x;
+        if (w <= 0.0) return;
+    }
     yamd_canvas_fill(ctx->canvas, x * ctx->scale, (y - ctx->origin_y) * ctx->scale,
                      w * ctx->scale, h * ctx->scale, color);
 }
@@ -258,10 +271,16 @@ static double ren_draw_glyphs(render_ctx *ctx, const yamd_box *run, double ax,
         size_t next;
         const yamd_face *face = NULL;
         uint32_t gid = 0;
+        double adv;
 
         if (bytes <= 0) bytes = 1;
         next = yamd_grapheme_next(text, len, at);
         if (next <= at) next = at + (size_t)bytes;
+        adv = yamd_font_char_advance(ctx->fonts, cp, run->style, size);
+        /* Never paint a glyph that would cross the code card's inner right
+         * edge: drop whole grapheme clusters so nothing touches the rim or
+         * spills onto the page margin. */
+        if (ctx->clip_x1 > 0.0 && pen + adv > ctx->clip_x1) break;
         {
             const yamd_bitmap *bmp = NULL;
             yamd_bitmap coverage;
@@ -298,7 +317,7 @@ static double ren_draw_glyphs(render_ctx *ctx, const yamd_box *run, double ax,
                 if (owned) yamd_bitmap_free(&coverage);
             }
         }
-        pen += yamd_font_char_advance(ctx->fonts, cp, run->style, size);
+        pen += adv;
         at = next;
     }
     return pen;
@@ -400,8 +419,13 @@ static void ren_run_text(render_ctx *ctx, const yamd_box *run, double ax, double
         double w = pen - ax;
         if (run->style & YAMD_FONT_STRIKE)
             ren_fill(ctx, ax, baseline - size * REN_STRIKE_OFFSET, w, REN_LINE, ink);
-        if (run->style & (YAMD_FONT_LINK | YAMD_FONT_UNDERLINE))
+        if (run->style & YAMD_FONT_LINK) {
+            double off = size * REN_LINK_UNDERLINE_RATIO;
+            if (off < REN_UNDERLINE_OFFSET) off = REN_UNDERLINE_OFFSET;
+            ren_fill(ctx, ax, baseline + off, w, REN_LINE, ink);
+        } else if (run->style & YAMD_FONT_UNDERLINE) {
             ren_fill(ctx, ax, baseline + REN_UNDERLINE_OFFSET, w, REN_LINE, ink);
+        }
     }
     if (place != YAMD_PLACE_CODE)
         ren_spell_underlines(ctx, run, text, len, ax, baseline, size, ctx->scale);
@@ -426,7 +450,7 @@ static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay
             yamd_box run;
             double size = box->size > 0.0 ? box->size : 16.0;
             yamd_rgba bg = yamd_theme_color(ctx->theme, YAMD_THEME_INLINE_CODE_BACKGROUND);
-            ren_fill(ctx, ax, ay, box->w, box->h, bg);
+            ren_fill_round_rect(ctx, ax, ay, box->w, box->h, 4.0, 4.0, 4.0, 4.0, bg);
             memset(&run, 0, sizeof run);
             run.type = YAMD_BOX_RUN;
             run.text = box->alt;
@@ -442,28 +466,57 @@ static void ren_image(render_ctx *ctx, const yamd_box *box, double ax, double ay
                       box->h * ctx->scale);
 }
 
-/* A task item's checkbox: a bordered square with an inner mark when done.
- * The box is one em square; the square is inset so the click target and the
- * ink are not the same edge. */
+/* Inline code and highlight backgrounds are drawn per run as rounded tints
+ * over the run's own box, so adjacent text gets a soft pill shape without
+ * changing line height or selection/crop geometry. */
+static void ren_run_surface(render_ctx *ctx, const yamd_box *box, double ax, double ay,
+                            yamd_theme_place place) {
+    yamd_rgba surface = yamd_theme_background(ctx->theme, box, place);
+    double ph = box->h;
+    double r = 4.0;
+    if (surface.a == 0) return;
+    if ((box->style & YAMD_FONT_HIGHLIGHT) || ((box->style & YAMD_FONT_MONO) && place != YAMD_PLACE_CODE)) {
+        if (box->style & YAMD_FONT_HIGHLIGHT) r = 3.0;
+        if (r > ph * 0.35) r = ph * 0.35;
+        ren_fill_round_rect(ctx, ax, ay, box->w, ph, r, r, r, r, surface);
+    } else {
+        ren_fill(ctx, ax, ay, box->w, box->h, surface);
+    }
+}
+
+/* A task item's checkbox: a rounded square; checked state fills with the
+ * theme's link accent and draws a crisp tick on top (white on dark accents,
+ * near-black on bright accents). The box is one em square and its outer rim is
+ * inset so the click target and the ink are not the same edge. */
 static void ren_checkbox(render_ctx *ctx, const yamd_box *box, double ax, double ay) {
     double size = box->w < box->h ? box->w : box->h;
-    double pad, x, y, s, t = 1.0, inner;
-    yamd_rgba border, mark;
+    double pad, x, y, s, t = 1.2, r;
+    yamd_rgba rim;
 
     if (!(size > 4.0)) return;
-    pad = size * 0.12;
+    pad = size * 0.10;
     x = ax + pad;
     y = ay + pad;
     s = size - 2.0 * pad;
-    border = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
-    ren_fill(ctx, x, y, s, t, border);
-    ren_fill(ctx, x, y + s - t, s, t, border);
-    ren_fill(ctx, x, y, t, s, border);
-    ren_fill(ctx, x + s - t, y, t, s, border);
-    if (box->checked) {
-        mark = yamd_theme_color(ctx->theme, YAMD_THEME_TEXT);
-        inner = s * 0.5;
-        ren_fill(ctx, x + (s - inner) / 2.0, y + (s - inner) / 2.0, inner, inner, mark);
+    r = s * 0.26;
+    rim = box->checked ? yamd_theme_color(ctx->theme, YAMD_THEME_LINK)
+                       : yamd_theme_color(ctx->theme, YAMD_THEME_TEXT_MUTED);
+    ren_fill_round_rect(ctx, x, y, s, s, r, r, r, r, rim);
+    if (!box->checked) {
+        yamd_rgba bg = yamd_theme_color(ctx->theme, YAMD_THEME_BACKGROUND);
+        double ri = r > t ? r - t : 1.0;
+        ren_fill_round_rect(ctx, x + t, y + t, s - 2.0 * t, s - 2.0 * t, ri, ri, ri, ri, bg);
+    } else {
+        yamd_rgba tick;
+        double th = s * 0.14;
+        if (th < 1.5) th = 1.5;
+        if (yamd_theme_luminance(rim) > 0.35) {
+            tick.r = 13; tick.g = 17; tick.b = 23; tick.a = 255;
+        } else {
+            tick.r = 255; tick.g = 255; tick.b = 255; tick.a = 255;
+        }
+        ren_stroke_line(ctx, x + s * 0.23, y + s * 0.53, x + s * 0.43, y + s * 0.73, th, tick);
+        ren_stroke_line(ctx, x + s * 0.43, y + s * 0.73, x + s * 0.78, y + s * 0.30, th, tick);
     }
 }
 
@@ -520,52 +573,85 @@ static void ren_code_block(render_ctx *ctx, const yamd_box *box, double ax, doub
     }
 }
 
+/* Card width for a fenced code block: it always spans the column right edge
+ * (`avail`) and never grows with an overlong line; its text and selection are
+ * clipped to the inner right edge by ren_walk instead. */
+static double ren_code_card_width(const yamd_box *box, double ax, double avail) {
+    double w = avail - ax;
+    if (!(w >= 4.0)) w = box->w;
+    return w;
+}
+
 /* A surface the block owns. Only the three that mean something as a rectangle
  * are painted here; everything else shows the page.
  *
  * `avail` is the right edge of the container, in the same coordinates as `ax`:
- * a code block's own width is its longest line (it never wraps), so painting
- * only that would leave a short block with a short background patch. The card
- * spans the block's column (or its own width when the code is wider) - the box
- * still decides where the card starts and how tall it is. */
+ * a code block's own box width is its longest line (it never wraps), so painting
+ * only that would leave a short block with a short background patch, and painting
+ * `box->w` for an overlong line would push the card outside the configured body
+ * width. The card therefore always spans the column width. */
 static void ren_block_surface(render_ctx *ctx, const yamd_box *box, double ax, double ay,
                               double avail, yamd_theme_place place) {
     switch (box->role) {
     case YAMD_BOX_ROLE_CODE: {
-        double w = avail - ax;
-        if (box->w > w) w = box->w;
+        double w = ren_code_card_width(box, ax, avail);
         ren_code_block(ctx, box, ax, ay, w, place);
         break;
     }
-    case YAMD_BOX_ROLE_TABLE_HEAD:
-        ren_fill(ctx, ax, ay, avail - ax, box->h,
-                 yamd_theme_background(ctx->theme, box, place));
+    case YAMD_BOX_ROLE_TABLE: {
+        /* Outer rounded card: 1pt border ring around a page-coloured interior.
+         * Header, zebra rows and row hairlines are painted by the row and cell
+         * boxes inside this interior, so nothing touches the rim. */
+        double w = box->w > 0.0 ? box->w : (avail - ax);
+        double r = REN_TABLE_RADIUS;
+        if (w <= 2.0 || box->h <= 2.0) break;
+        ren_fill_round_rect(ctx, ax, ay, w, box->h, r, r, r, r,
+                            yamd_theme_color(ctx->theme, YAMD_THEME_TABLE_BORDER));
+        ren_fill_round_rect(ctx, ax + 1.0, ay + 1.0, w - 2.0, box->h - 2.0,
+                            r - 1.0, r - 1.0, r - 1.0, r - 1.0,
+                            yamd_theme_color(ctx->theme, YAMD_THEME_BACKGROUND));
+        break;
+    }
+    case YAMD_BOX_ROLE_TABLE_HEAD: {
+        double w = box->w > 0.0 ? box->w : (avail - ax);
+        double r = REN_TABLE_RADIUS - 1.0;
+        ren_fill_round_rect(ctx, ax + 1.0, ay + 1.0, w - 2.0, box->h - 1.0, r, r, 0.0, 0.0,
+                            yamd_theme_background(ctx->theme, box, place));
+        break;
+    }
+    case YAMD_BOX_ROLE_TABLE_ROW:
+        if (box->shape) {
+            ren_fill(ctx, ax + 1.0, ay, box->w - 2.0, box->h,
+                     yamd_theme_color(ctx->theme, YAMD_THEME_TABLE_ALT_BACKGROUND));
+        }
         break;
     case YAMD_BOX_ROLE_QUOTE: {
-        /* A quote is a callout: a tinted panel the width of the column with a
-         * bar down its left edge, so its content reads as one block instead of
-         * relying on the faint bar alone. The bar sits on top of the panel. */
+        /* A quote is a callout: a soft rounded panel spanning the column with a
+         * floating rounded accent bar in its left gutter. */
         double w = avail - ax;
-        double r = 6.0;
+        double r = REN_QUOTE_RADIUS;
+        double bh = box->h - 2.0 * REN_QUOTE_BAR_INSET_Y;
         if (box->w > w) w = box->w;
         if (box->h > 0.0 && r > box->h * 0.5) r = box->h * 0.5;
         ren_fill_round_rect(ctx, ax, ay, w, box->h, r, r, r, r,
                             yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BACKGROUND));
-        ren_fill(ctx, ax, ay, REN_QUOTE_BAR, box->h,
-                 yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BAR));
+        if (bh < 4.0) bh = box->h * 0.5;
+        if (bh > 0.0)
+            ren_fill_round_rect(ctx, ax + REN_QUOTE_BAR_INSET_X, ay + REN_QUOTE_BAR_INSET_Y,
+                                REN_QUOTE_BAR, bh, 2.0, 2.0, 2.0, 2.0,
+                                yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BAR));
         break;
     }
     case YAMD_BOX_ROLE_RULE:
         ren_fill(ctx, ax, ay, box->w, box->h, yamd_theme_color(ctx->theme, YAMD_THEME_RULE));
         break;
-    case YAMD_BOX_ROLE_TABLE_CELL: {
-        /* The right and bottom edges, drawn inside the cell: a grid line belongs
-         * to the cell that ends at it, so every interior line is painted once. */
-        yamd_rgba border = yamd_theme_color(ctx->theme, YAMD_THEME_TABLE_BORDER);
-        ren_fill(ctx, ax + box->w - REN_LINE, ay, REN_LINE, box->h, border);
-        ren_fill(ctx, ax, ay + box->h - REN_LINE, box->w, REN_LINE, border);
+    case YAMD_BOX_ROLE_TABLE_CELL:
+        /* Horizontal-only hairline at the row's bottom edge (modern borderless-
+         * column tables read cleaner than a full grid); the last row's hairline
+         * coincides with the card's bottom border. */
+        ren_fill(ctx, ax, ay + box->h - REN_LINE, box->w, REN_LINE,
+                 yamd_theme_color(ctx->theme, YAMD_THEME_TABLE_BORDER));
         break;
-    }
     default:
         break;
     }
@@ -1348,8 +1434,7 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
         return;
     }
     if (box->type == YAMD_BOX_RUN) {
-        yamd_rgba surface = yamd_theme_background(ctx->theme, box, inner);
-        if (surface.a != 0) ren_fill(ctx, ax, ay, box->w, box->h, surface);
+        ren_run_surface(ctx, box, ax, ay, inner);
         if (ctx->options->draw_text) ren_run_text(ctx, box, ax, ay, inner);
     } else if (box->type == YAMD_BOX_IMAGE) {
         ren_image(ctx, box, ax, ay, inner);
@@ -1359,8 +1444,18 @@ static void ren_walk(render_ctx *ctx, const yamd_box *box, double ox, double oy,
 
     /* The container's right edge, in `box`'s own coordinates: a child's surface
      * may reach it but not past it. */
-    for (child = box->first_child; child; child = child->next) {
-        ren_walk(ctx, child, ax, ay, inner, avail - box->x);
+    {
+        double saved_clip = ctx->clip_x1;
+        if (box->role == YAMD_BOX_ROLE_CODE) {
+            double cw = ren_code_card_width(box, ax, avail);
+            double edge = ax + cw - YAMD_CODE_PAD_X;
+            if (edge < ax + 4.0) edge = ax + 4.0;
+            if (!(ctx->clip_x1 > 0.0) || edge < ctx->clip_x1) ctx->clip_x1 = edge;
+        }
+        for (child = box->first_child; child; child = child->next) {
+            ren_walk(ctx, child, ax, ay, inner, avail - box->x);
+        }
+        ctx->clip_x1 = saved_clip;
     }
 }
 
@@ -1398,6 +1493,7 @@ int yamd_render_block(const yamd_theme *theme, const yamd_box *box, double x, do
     ctx.canvas = canvas;
     ctx.scale = options->scale;
     ctx.origin_y = options->origin_y;
+    ctx.clip_x1 = 0.0;
     /* `x` and `y` are the block's top-left in document points, and they replace
      * the box's own: a lazy index hands out blocks one at a time with their
      * document top already written into `box->y` (TC-LAY-010 pins that), so

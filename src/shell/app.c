@@ -472,6 +472,7 @@ static void app_apply_display_settings(yamd_app *app) {
                                   app->settings.dark_theme);
     yamd_doc_view_set_theme(view, app->shell.dark ? YAMD_THEME_DARK : YAMD_THEME_LIGHT);
     yamd_doc_view_set_font_size(view, (double)app->settings.font_size);
+    yamd_doc_view_set_content_width(view, (double)app->settings.content_width);
     yamd_doc_view_set_code_highlight(view, app->settings.code_highlight != 0);
     yamd_doc_view_set_code_line_numbers(view, app->settings.code_line_numbers != 0);
     yamd_doc_view_set_code_wrap(view, app->settings.code_wrap != 0);
@@ -2119,7 +2120,7 @@ static int app_preferences_apply(yamd_app *app) {
     yamd_export_menu cleaned_menu;
     const char *f, *c, *p;
     size_t start, len, n;
-    int rule, preset, font_size, eol, autosave, i, fi;
+    int rule, preset, font_size, content_width, eol, autosave, i, fi;
     int autosave_changed;
 
     if (!app) return 0;
@@ -2209,6 +2210,15 @@ static int app_preferences_apply(yamd_app *app) {
         font_size < YAMD_FONT_SIZE_MIN || font_size > YAMD_FONT_SIZE_MAX) {
         snprintf(app->message, sizeof app->message, YAMD_T("Font size must be between %d and %d"),
                  YAMD_FONT_SIZE_MIN, YAMD_FONT_SIZE_MAX);
+        return 0;
+    }
+    content_width = (int)(sh->preferences_content_width + 0.5);
+    if (!(sh->preferences_content_width >= (double)YAMD_CONTENT_WIDTH_MIN - 0.001 &&
+          sh->preferences_content_width <= (double)YAMD_CONTENT_WIDTH_MAX + 0.001) ||
+        content_width < YAMD_CONTENT_WIDTH_MIN || content_width > YAMD_CONTENT_WIDTH_MAX) {
+        snprintf(app->message, sizeof app->message,
+                 YAMD_T("Content width must be between %d and %d"),
+                 YAMD_CONTENT_WIDTH_MIN, YAMD_CONTENT_WIDTH_MAX);
         return 0;
     }
     if (!yamd_settings_clean_language(sh->preferences_font_family, font_family,
@@ -2353,6 +2363,7 @@ static int app_preferences_apply(yamd_app *app) {
     snprintf(next.light_theme, sizeof next.light_theme, "%s", light_theme);
     snprintf(next.dark_theme, sizeof next.dark_theme, "%s", dark_theme);
     next.font_size = font_size;
+    next.content_width = content_width;
     snprintf(next.font_family, sizeof next.font_family, "%s", font_family);
     next.show_status_bar = sh->preferences_show_status_bar ? 1 : 0;
     next.default_eol = eol;
@@ -7176,6 +7187,10 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         if (app->shell.preferences_font_size < (double)YAMD_FONT_SIZE_MIN ||
             app->shell.preferences_font_size > (double)YAMD_FONT_SIZE_MAX)
             app->shell.preferences_font_size = (double)YAMD_FONT_SIZE_DEFAULT;
+        app->shell.preferences_content_width = (double)app->settings.content_width;
+        if (app->shell.preferences_content_width < (double)YAMD_CONTENT_WIDTH_MIN ||
+            app->shell.preferences_content_width > (double)YAMD_CONTENT_WIDTH_MAX)
+            app->shell.preferences_content_width = (double)YAMD_CONTENT_WIDTH_DEFAULT;
         snprintf(app->shell.preferences_font_family,
                  sizeof app->shell.preferences_font_family, "%s", app->settings.font_family);
         app->shell.preferences_show_status_bar = app->settings.show_status_bar != 0;
@@ -7266,19 +7281,35 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return 1;
     case YAMD_CMD_DIAGRAM_BOARD: {
         size_t offset;
+        int prefer_only, use_target;
         yamd_diag_board_model model;
-        if (app->shell.diagram_board_open) return 1;
+        if (app->shell.diagram_board_open) {
+            app->shell.diagram_board_target_valid = 0;
+            return 1;
+        }
         if (yamd_shell_modal_open(&app->shell) || app->shell.image_picker_open ||
-            app->shell.export_picker_open || app->shell.open_picker_open)
+            app->shell.export_picker_open || app->shell.open_picker_open) {
+            app->shell.diagram_board_target_valid = 0;
             return 0;
-        offset = app->shell.context_pick_active
-                     ? app->shell.context_offset
-                     : app->doc.caret;
+        }
+        use_target = app->shell.diagram_board_target_valid;
+        app->shell.diagram_board_target_valid = 0;
+        offset = use_target ? app->shell.diagram_board_target_offset
+                            : (app->shell.context_pick_active ? app->shell.context_offset
+                                                              : app->doc.caret);
+        prefer_only = use_target || app->shell.context_pick_active;
         if (!yamd_diag_board_build_from_md(yamd_doc_text(&app->doc), app->doc.len,
-                                           offset, app->shell.context_pick_active, &model)) {
-            snprintf(app->message, sizeof app->message, "%s",
-                     YAMD_T("No flowchart diagram to view on the board"));
-            return 0;
+                                           offset, 1, &model)) {
+            /* Sequence and other non-flow diagrams at the caret open their
+             * faithful enlarge preview instead of a one-row node board. */
+            if (yamd_shell_enlarge_open_at(&app->shell, offset)) return 1;
+            if (prefer_only ||
+                !yamd_diag_board_build_from_md(yamd_doc_text(&app->doc), app->doc.len,
+                                               offset, 0, &model)) {
+                snprintf(app->message, sizeof app->message, "%s",
+                         YAMD_T("No flowchart diagram to view on the board"));
+                return 0;
+            }
         }
         yamd_diag_board_free(&app->shell.diagram_board);
         app->shell.diagram_board = model;

@@ -15,6 +15,7 @@
 #include "support/clock.h"
 #include "core/md.h"
 #include "core/model.h"
+#include "core/render.h"
 #include "core/syntax.h"
 #include "core/table.h"
 #include "core/text_util.h"
@@ -396,6 +397,7 @@ void yamd_shell_free(yamd_shell *shell) {
     shell->about_logo = YAMD_UI_IMAGE_NONE;
     shell->about_logo_ui = NULL;
     shell->about_logo_dark = -1;
+    yamd_shell_enlarge_close(shell);
     yamd_diag_board_free(&shell->diagram_board);
     /* The view holds a picture in the context it last painted into, so it has
      * to go before the window's context does. */
@@ -829,13 +831,8 @@ static yamd_cmd_context shell_context_kind(const yamd_doc *doc, size_t offset) {
             case YAMD_MD_LIST:
             case YAMD_MD_BLOCK_QUOTE: kind = YAMD_CMD_CTX_INLINE; break;
             case YAMD_MD_TABLE: kind = YAMD_CMD_CTX_TABLE; break;
-            case YAMD_MD_DIAGRAM_BLOCK: kind = YAMD_CMD_CTX_DIAGRAM; break;
-            case YAMD_MD_CODE_BLOCK:
-                kind = yamd_diag_board_node_is_flow_candidate(node->type, node->fenced,
-                                                              node->info, node->info_len,
-                                                              node->literal, node->literal_len)
-                           ? YAMD_CMD_CTX_DIAGRAM : YAMD_CMD_CTX_CLIP;
-                break;
+            case YAMD_MD_DIAGRAM_BLOCK:
+            case YAMD_MD_CODE_BLOCK: kind = YAMD_CMD_CTX_CLIP; break;
             default: kind = YAMD_CMD_CTX_CLIP; break;
             }
             break;
@@ -3497,6 +3494,18 @@ static void pref_page_appearance(yamd_shell *shell, cui_ctx *ctx) {
     no.width = CUI_PX(170.0f);
     (void)cui_number_ex(ctx, "font-size", &shell->preferences_font_size,
                         (double)YAMD_FONT_SIZE_MIN, (double)YAMD_FONT_SIZE_MAX, &no);
+    {
+        cui_number_opts wo;
+        memset(&wo, 0, sizeof wo);
+        wo.label = YAMD_T("Content width");
+        wo.step = 20.0;
+        wo.decimals = 0;
+        wo.suffix = "pt";
+        wo.width = CUI_PX(170.0f);
+        (void)cui_number_ex(ctx, "content-width", &shell->preferences_content_width,
+                            (double)YAMD_CONTENT_WIDTH_MIN, (double)YAMD_CONTENT_WIDTH_MAX,
+                            &wo);
+    }
     cui_box_end(ctx);
     cui_muted(ctx,
               YAMD_T("Typeface for document text. System default follows the platform UI font."));
@@ -3917,6 +3926,9 @@ static void build_preferences_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_
     if (!(shell->preferences_font_size >= (double)YAMD_FONT_SIZE_MIN &&
           shell->preferences_font_size <= (double)YAMD_FONT_SIZE_MAX))
         shell->preferences_font_size = (double)YAMD_FONT_SIZE_DEFAULT;
+    if (!(shell->preferences_content_width >= (double)YAMD_CONTENT_WIDTH_MIN &&
+          shell->preferences_content_width <= (double)YAMD_CONTENT_WIDTH_MAX))
+        shell->preferences_content_width = (double)YAMD_CONTENT_WIDTH_DEFAULT;
     if (!(shell->preferences_autosave_interval >= 0.0 &&
           shell->preferences_autosave_interval <= (double)YAMD_AUTOSAVE_MAX))
         shell->preferences_autosave_interval = 300.0;
@@ -4678,7 +4690,7 @@ static int shell_table_modal(const yamd_shell *shell) {
            shell->upload_settings_open || shell->upload_result_open ||
            shell->about_open || shell->update_open ||
            shell->preferences_open || shell->export_dialog_open ||
-           shell->export_picker_open || shell->diagram_board_open;
+           shell->export_picker_open || shell->diagram_board_open || shell->enlarge_open;
 }
 
 int yamd_shell_modal_open(const yamd_shell *shell) {
@@ -5625,6 +5637,30 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     }
     {
         cui_button_opts cb;
+        memset(&cb, 0, sizeof cb);
+        cb.size = CUI_SIZE_SM;
+        cb.variant = CUI_BUTTON_GHOST;
+        cb.tooltip = YAMD_T("View Enlarged");
+        shell->enlarge_code_btn_shown = 0;
+        if (cui_icon_button_id_ex(ctx, "Enlarge", CUI_ICON_MAXIMIZE_2, &cb)) {
+            yamd_shell_enlarge_open(shell, YAMD_ENLARGE_CODE, target, 0, 0);
+            shell->press_active = 0;
+            shell->press_moved = 0;
+            shell->click_pending = 0;
+        }
+        {
+            cui_rect er = cui_get_rect(ctx, cui_make_id(ctx, "Enlarge"));
+            if (er.w > 0.0f && er.h > 0.0f) {
+                shell->enlarge_code_btn_shown = 1;
+                shell->enlarge_code_btn_rect[0] = er.x;
+                shell->enlarge_code_btn_rect[1] = er.y;
+                shell->enlarge_code_btn_rect[2] = er.w;
+                shell->enlarge_code_btn_rect[3] = er.h;
+            }
+        }
+    }
+    {
+        cui_button_opts cb;
         int copied = shell->code_copy_at > 0.0 && cui_time(ctx) - shell->code_copy_at < 1.2;
         memset(&cb, 0, sizeof cb);
         cb.size = CUI_SIZE_SM;
@@ -5740,6 +5776,486 @@ static void build_code_controls(yamd_shell *shell, yamd_ui *ui,
     shell->code_block_top = gt;
     shell->code_block_height = gh;
     shell->code_block_width = gw;
+}
+
+static void shell_enlarge_free_texture(yamd_shell *shell) {
+    if (shell->enlarge_tex != YAMD_UI_IMAGE_NONE && shell->enlarge_tex_ui) {
+        yamd_ui_image_destroy(shell->enlarge_tex_ui, shell->enlarge_tex);
+    }
+    shell->enlarge_tex = YAMD_UI_IMAGE_NONE;
+    shell->enlarge_tex_ui = NULL;
+    shell->enlarge_tex_w = shell->enlarge_tex_h = 0;
+    shell->enlarge_img_w = shell->enlarge_img_h = 0;
+}
+
+void yamd_shell_enlarge_close(yamd_shell *shell) {
+    if (!shell) return;
+    shell_enlarge_free_texture(shell);
+    shell->enlarge_open = false;
+    shell->enlarge_dirty = 0;
+    shell->enlarge_zoom = shell->enlarge_cx = shell->enlarge_cy = 0.0f;
+}
+
+void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
+                             size_t src_start, size_t src_end) {
+    if (!shell) return;
+    if (shell->diagram_board_open) {
+        shell->diagram_board_open = false;
+        yamd_diag_board_free(&shell->diagram_board);
+    }
+    shell->enlarge_kind = kind;
+    shell->enlarge_block = block_index;
+    shell->enlarge_src_start = src_start;
+    shell->enlarge_src_end = src_end;
+    shell->enlarge_zoom = shell->enlarge_cx = shell->enlarge_cy = 0.0f;
+    shell->enlarge_dirty = 1;
+    shell->enlarge_open = true;
+    shell->press_active = 0;
+    shell->press_moved = 0;
+    shell->click_pending = 0;
+}
+
+int yamd_shell_enlarge_open_at(yamd_shell *shell, size_t offset) {
+    yamd_doc_view *view;
+    int bi, np, i;
+    size_t bs = 0, be = 0;
+    const yamd_md_node *node;
+    const yamd_box *box;
+    yamd_doc_view_diagram_preview previews[16];
+    if (!shell || !shell->render) return 0;
+    view = &shell->view;
+    bi = yamd_doc_view_block_at(view, offset);
+    if (bi < 0 || !yamd_doc_view_block_box(view, bi)) return 0;
+    node = yamd_md_block_at(view->md, bi, &bs, &be);
+    (void)node;
+    np = yamd_doc_view_diagram_previews(view, previews, 16);
+    for (i = 0; i < np; i++) {
+        if (previews[i].index == bi) {
+            yamd_shell_enlarge_open(shell, YAMD_ENLARGE_DIAGRAM, bi, 0, 0);
+            return 1;
+        }
+    }
+    box = yamd_doc_view_block_box(view, bi);
+    if (box && box->role == YAMD_BOX_ROLE_TABLE) {
+        yamd_shell_enlarge_open(shell, YAMD_ENLARGE_TABLE, bi, 0, 0);
+        return 1;
+    }
+    if (yamd_doc_view_code_block_box(view, bi, NULL, NULL, NULL, NULL)) {
+        yamd_shell_enlarge_open(shell, YAMD_ENLARGE_CODE, bi, 0, 0);
+        return 1;
+    }
+    return 0;
+}
+
+/* Renders the target into an offscreen texture for cui_image_viewer_ex:
+ * pictures use their native decoded pixels, blocks use a supersampled vector
+ * render (2x by default, reduced only when texture/memory limits need it) so
+ * zooming in keeps text and lines sharp. For code blocks the render column is
+ * widened to the natural longest-line width so an unwrapped long line is fully
+ * visible inside the card when panned. */
+static int shell_enlarge_build_texture(yamd_shell *shell, yamd_ui *ui) {
+    const yamd_box *box = NULL, *target = NULL;
+    yamd_render_options ropts;
+    yamd_canvas canvas;
+    double rw = 0.0, th = 0.0, pad = 12.0, lw, lh, s;
+    int pw, ph;
+    const unsigned char *rgba = NULL;
+    int iw = 0, ih = 0;
+    yamd_ui_image tex;
+
+    shell_enlarge_free_texture(shell);
+    shell->enlarge_tex = YAMD_UI_IMAGE_NONE;
+    shell->enlarge_tex_ui = NULL;
+
+    if (shell->enlarge_kind == YAMD_ENLARGE_IMAGE) {
+        if (!yamd_doc_view_image_native_pixels(&shell->view, shell->enlarge_src_start,
+                                               shell->enlarge_src_end, &rgba, &iw, &ih) ||
+            iw <= 0 || ih <= 0)
+            return 0;
+        tex = yamd_ui_image_create(ui, iw, ih, rgba);
+        if (tex == YAMD_UI_IMAGE_NONE) return 0;
+        shell->enlarge_tex = tex;
+        shell->enlarge_tex_ui = ui;
+        shell->enlarge_tex_w = shell->enlarge_img_w = iw;
+        shell->enlarge_tex_h = shell->enlarge_img_h = ih;
+        return 1;
+    }
+
+    box = yamd_doc_view_block_box(&shell->view, shell->enlarge_block);
+    if (!box) return 0;
+    if (shell->enlarge_kind == YAMD_ENLARGE_DIAGRAM) {
+        target = yamd_doc_view_diagram_canvas_box(&shell->view, shell->enlarge_block);
+        if (!target) target = box;
+    } else {
+        target = box;
+    }
+    th = target->h;
+    if (shell->enlarge_kind == YAMD_ENLARGE_CODE) {
+        rw = box->w;
+        if (shell->view.content_width > rw) rw = shell->view.content_width;
+    } else {
+        rw = target->w;
+    }
+    if (rw < 120.0) rw = 120.0;
+    if (th < 40.0) th = 40.0;
+    lw = rw + pad * 2.0;
+    lh = th + pad * 2.0;
+    s = 2.0;
+    while (s > 0.5 &&
+           (lw * s > 7800.0 || lh * s > 7800.0 || lw * lh * s * s > 30000000.0))
+        s *= 0.5;
+    pw = (int)(lw * s + 0.5);
+    ph = (int)(lh * s + 0.5);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+
+    memset(&canvas, 0, sizeof canvas);
+    if (yamd_canvas_init(&canvas, pw, ph) != 0) return 0;
+    yamd_render_fill_page(&shell->view.theme, &canvas);
+    yamd_render_options_init(&ropts);
+    ropts.scale = s;
+    ropts.width = rw;
+    ropts.origin_y = 0.0;
+    ropts.viewport = 0.0;
+    ropts.glyph_cache = shell->view.glyphs;
+    ropts.image_pixels = yamd_image_cache_pixels;
+    ropts.image_ctx = yamd_doc_view_image_cache(&shell->view);
+    (void)yamd_render_block(&shell->view.theme, target, pad, pad, shell->view.fonts, &ropts,
+                            &canvas);
+    tex = yamd_ui_image_create(ui, pw, ph, canvas.pixels);
+    yamd_canvas_free(&canvas);
+    if (tex == YAMD_UI_IMAGE_NONE) return 0;
+    shell->enlarge_tex = tex;
+    shell->enlarge_tex_ui = ui;
+    shell->enlarge_tex_w = pw;
+    shell->enlarge_tex_h = ph;
+    shell->enlarge_img_w = (int)(lw + 0.5);
+    shell->enlarge_img_h = (int)(lh + 0.5);
+    return 1;
+}
+
+static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts opts;
+    cui_image_viewer_opts vo;
+    cui_image_view iv;
+    cui_vec2 vps;
+    float vw, avail_h;
+
+    if (!shell->enlarge_open) return;
+    vps = cui_viewport_size(ctx);
+    vw = vps.x - 120.0f;
+    if (vw > 1360.0f) vw = 1360.0f;
+    if (vw < 320.0f) vw = 320.0f;
+    avail_h = vps.y - 200.0f;
+    if (avail_h < 220.0f) avail_h = 220.0f;
+    if (avail_h > 820.0f) avail_h = 820.0f;
+
+    if (shell->enlarge_dirty || shell->enlarge_tex == YAMD_UI_IMAGE_NONE) {
+        (void)shell_enlarge_build_texture(shell, ui);
+        shell->enlarge_dirty = 0;
+    }
+
+    memset(&opts, 0, sizeof opts);
+    opts.width = vw + 40.0f;
+    if (!cui_dialog_begin(ctx, YAMD_T("View Enlarged"), &shell->enlarge_open, &opts)) {
+        if (!shell->enlarge_open) shell_enlarge_free_texture(shell);
+        return;
+    }
+    if (!shell->enlarge_open) {
+        cui_dialog_end(ctx);
+        shell_enlarge_free_texture(shell);
+        return;
+    }
+
+    if (shell->enlarge_tex != YAMD_UI_IMAGE_NONE && shell->enlarge_img_w > 0 &&
+        shell->enlarge_img_h > 0) {
+        iv.zoom = shell->enlarge_zoom;
+        iv.cx = shell->enlarge_cx;
+        iv.cy = shell->enlarge_cy;
+        memset(&vo, 0, sizeof vo);
+        vo.width = CUI_FILL;
+        vo.height = CUI_PX(avail_h);
+        vo.max_zoom = 16.0;
+        vo.checkerboard = shell->enlarge_kind == YAMD_ENLARGE_IMAGE;
+        (void)cui_image_viewer_ex(ctx, "enlarge-viewer", (cui_texture)shell->enlarge_tex,
+                                  shell->enlarge_img_w, shell->enlarge_img_h, &iv, &vo);
+        shell->enlarge_zoom = iv.zoom;
+        shell->enlarge_cx = iv.cx;
+        shell->enlarge_cy = iv.cy;
+    } else {
+        cui_label(ctx, YAMD_T("Preview is not available for this item"));
+    }
+    cui_dialog_end(ctx);
+}
+
+/* Small icon-only zoom button in the top-right corner of a hovered image. The
+ * button sits inside the image rect so moving the pointer onto it keeps the
+ * hover alive without extra bridge state. */
+static void build_image_enlarge_button(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    double lx, ly, doc_y, il = 0.0, it = 0.0, iw = 0.0, ih = 0.0, bx, by;
+    size_t ss = 0, se = 0;
+    int hit = 0;
+    const double bw = 30.0, bh = 30.0;
+    char oid[64];
+    cui_overlay_opts oo;
+    cui_box card;
+    cui_button_opts cb;
+
+    shell->enlarge_img_btn_shown = 0;
+    if (!shell->render || shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
+    if (yamd_shell_modal_open(shell) || shell_picker_open(shell)) return;
+
+    lx = (double)mp.x - (double)shell->canvas_x;
+    ly = (double)mp.y - (double)shell->canvas_y;
+    doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
+    if (lx >= 0.0 && ly >= 0.0 && lx <= (double)shell->canvas_w &&
+        ly <= (double)shell->canvas_h &&
+        yamd_doc_view_image_at(&shell->view, lx, doc_y, &il, &it, &iw, &ih, &ss, &se))
+        hit = 1;
+    if (hit) {
+        bx = (double)shell->canvas_x + il + iw - 40.0;
+        by = (double)shell->canvas_y + it + 8.0;
+        if (by < (double)shell->canvas_y + 4.0) by = (double)shell->canvas_y + 4.0;
+        if (bx < (double)shell->canvas_x + 4.0) bx = (double)shell->canvas_x + 4.0;
+        shell->enlarge_img_src_start = ss;
+        shell->enlarge_img_src_end = se;
+    } else if (shell->enlarge_img_btn_rect[2] > 0.0f) {
+        bx = (double)shell->enlarge_img_btn_rect[0];
+        by = (double)shell->enlarge_img_btn_rect[1];
+        if (!(mp.x >= bx && mp.x <= bx + bw && mp.y >= by && mp.y <= by + bh)) return;
+    } else {
+        return;
+    }
+
+    snprintf(oid, sizeof oid, "image-enlarge-btn");
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, oid, (float)bx, (float)by, (float)bw, (float)bh, &oo);
+    cui_push_id(ctx, oid);
+    memset(&card, 0, sizeof card);
+    card.id = oid;
+    card.dir = CUI_ROW;
+    card.bg = CUI_COLOR_SURFACE;
+    card.border = 1.0f;
+    card.border_color = CUI_COLOR_BORDER;
+    card.radius = 7.0f;
+    card.width = CUI_FILL;
+    card.height = CUI_FILL;
+    card.align = CUI_ALIGN_CENTER;
+    card.justify = CUI_JUSTIFY_CENTER;
+    cui_box_begin(ctx, &card);
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.variant = CUI_BUTTON_GHOST;
+    cb.tooltip = YAMD_T("View Enlarged");
+    if (cui_icon_button_id_ex(ctx, "EnlargeImageBtn", CUI_ICON_MAXIMIZE_2, &cb)) {
+        yamd_shell_enlarge_open(shell, YAMD_ENLARGE_IMAGE, -1,
+                                shell->enlarge_img_src_start, shell->enlarge_img_src_end);
+    }
+    cui_box_end(ctx);
+    cui_pop_id(ctx);
+    cui_overlay_end(ctx);
+    shell->enlarge_img_btn_shown = 1;
+    shell->enlarge_img_btn_rect[0] = (float)bx;
+    shell->enlarge_img_btn_rect[1] = (float)by;
+    shell->enlarge_img_btn_rect[2] = (float)bw;
+    shell->enlarge_img_btn_rect[3] = (float)bh;
+}
+
+/* Zoom button next to the table's hover toolbar so it inherits the toolbar's
+ * visibility, bridge and placement logic without changing toolbar geometry. */
+static void build_table_enlarge_button(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    double bx, by, bw = 32.0, bh = 32.0;
+    double left = 0.0, top = 0.0, w = 0.0, h = 0.0;
+    double cx_mid, doc_mid, scroll_y;
+    int tindex = -1, row = 0, col = 0;
+    char oid[64];
+    cui_overlay_opts oo;
+    cui_box card;
+    cui_button_opts cb;
+
+    shell->enlarge_tbl_btn_shown = 0;
+    if (!shell->render || !shell->table_toolbar_shown || shell->table_toolbar_overflow_open)
+        return;
+    if (shell_table_modal(shell) || shell_picker_open(shell)) return;
+
+    bx = shell->table_toolbar_x + shell->table_toolbar_w + 8.0;
+    if (bx + bw > (double)shell->canvas_x + (double)shell->canvas_w - 4.0)
+        bx = shell->table_toolbar_x - 8.0 - bw;
+    by = shell->table_toolbar_y + (shell->table_toolbar_h - bh) * 0.5;
+    if (bx < (double)shell->canvas_x + 4.0 || by < (double)shell->canvas_y + 2.0) return;
+
+    scroll_y = yamd_doc_view_scroll_y(&shell->view);
+    cx_mid = shell->table_hover_x + shell->table_hover_w * 0.5 - (double)shell->canvas_x;
+    doc_mid = shell->table_hover_y - (double)shell->canvas_y + scroll_y +
+              shell->table_hover_h * 0.25;
+    if (!yamd_doc_view_table_hit(&shell->view, cx_mid, doc_mid, &tindex, &row, &col, &left,
+                                 &top, &w, &h))
+        return;
+
+    snprintf(oid, sizeof oid, "table-enlarge-btn");
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, oid, (float)bx, (float)by, (float)bw, (float)bh, &oo);
+    cui_push_id(ctx, oid);
+    memset(&card, 0, sizeof card);
+    card.id = oid;
+    card.dir = CUI_ROW;
+    card.bg = CUI_COLOR_SURFACE;
+    card.border = 1.0f;
+    card.border_color = CUI_COLOR_BORDER;
+    card.radius = 7.0f;
+    card.width = CUI_FILL;
+    card.height = CUI_FILL;
+    card.align = CUI_ALIGN_CENTER;
+    card.justify = CUI_JUSTIFY_CENTER;
+    cui_box_begin(ctx, &card);
+    memset(&cb, 0, sizeof cb);
+    cb.size = CUI_SIZE_SM;
+    cb.variant = CUI_BUTTON_GHOST;
+    cb.tooltip = YAMD_T("View Enlarged");
+    if (cui_icon_button_id_ex(ctx, "EnlargeTableBtn", CUI_ICON_MAXIMIZE_2, &cb)) {
+        yamd_shell_enlarge_open(shell, YAMD_ENLARGE_TABLE, tindex, 0, 0);
+    }
+    cui_box_end(ctx);
+    cui_pop_id(ctx);
+    cui_overlay_end(ctx);
+    shell->enlarge_tbl_btn_shown = 1;
+    shell->enlarge_tbl_btn_rect[0] = (float)bx;
+    shell->enlarge_tbl_btn_rect[1] = (float)by;
+    shell->enlarge_tbl_btn_rect[2] = (float)bw;
+    shell->enlarge_tbl_btn_rect[3] = (float)bh;
+}
+
+/* Per-diagram buttons at the top-right of each preview:
+ * - every diagram gets "View Enlarged" (放大查看), which opens a faithful
+ *   zoomable preview modal (sequence diagrams included, with lifelines and
+ *   vertical message order intact);
+ * - flowcharts additionally get the interactive node-board button to their
+ *   left. Sequence diagrams no longer enter the node board, whose one-row
+ *   card layout would squeeze all actors onto a single line. */
+static void build_diagram_board_buttons(yamd_shell *shell, yamd_ui *ui,
+                                        const yamd_shell_frame *frame) {
+    yamd_doc_view_diagram_preview previews[16];
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    int n, i;
+    const double bw = 156.0, bh = 30.0;
+    double scroll_y, cx0, cy0, cw, ch;
+    (void)frame;
+
+    shell->diagram_board_btn_count = 0;
+    shell->enlarge_diag_btn_count = 0;
+    if (!shell->render || shell->canvas_w <= 0.0f || shell->canvas_h <= 0.0f) return;
+    if (yamd_shell_modal_open(shell) || shell->open_picker_open ||
+        shell->image_picker_open || shell->export_picker_open ||
+        shell->quick_open_open || shell->preferences_open)
+        return;
+    n = yamd_doc_view_diagram_previews(&shell->view, previews, 16);
+    if (n <= 0) return;
+    scroll_y = yamd_doc_view_scroll_y(&shell->view);
+    cx0 = (double)shell->canvas_x;
+    cy0 = (double)shell->canvas_y;
+    cw = (double)shell->canvas_w;
+    ch = (double)shell->canvas_h;
+    for (i = 0; i < n; i++) {
+        double zbx, bx, by, zw = 104.0;
+        char oid[64], zoid[64];
+        cui_overlay_opts oo;
+        cui_box card;
+        cui_button_opts cb;
+        int is_seq = yamd_doc_view_diagram_is_sequence(&shell->view, previews[i].index);
+        by = cy0 + previews[i].top - scroll_y + 6.0;
+        /* Keep buttons inside the visible canvas band even when only part of
+         * a tall diagram is on screen. */
+        if (by < cy0 + 2.0 || by + bh > cy0 + ch - 2.0) continue;
+        zbx = cx0 + previews[i].left + previews[i].width - zw - 8.0;
+        if (zbx < cx0 + 2.0) zbx = cx0 + 2.0;
+        if (zbx + zw > cx0 + cw - 2.0) zbx = cx0 + cw - 2.0 - zw;
+
+        bx = zbx - 8.0 - bw;
+        if (!is_seq && bx >= cx0 + 2.0) {
+            snprintf(oid, sizeof oid, "diagram-board-btn-%d-%zu",
+                     previews[i].index, previews[i].src_start);
+            memset(&oo, 0, sizeof oo);
+            cui_overlay_begin(ctx, oid, (float)bx, (float)by, (float)bw, (float)bh, &oo);
+            cui_push_id(ctx, oid);
+            memset(&card, 0, sizeof card);
+            card.id = oid;
+            card.dir = CUI_ROW;
+            card.bg = CUI_COLOR_SURFACE;
+            card.border = 1.0f;
+            card.border_color = CUI_COLOR_BORDER;
+            card.radius = 8.0f;
+            card.width = CUI_FILL;
+            card.height = CUI_FILL;
+            card.align = CUI_ALIGN_CENTER;
+            cui_box_begin(ctx, &card);
+            memset(&cb, 0, sizeof cb);
+            cb.variant = CUI_BUTTON_SECONDARY;
+            cb.size = CUI_SIZE_SM;
+            cb.icon = CUI_ICON_LAYERS;
+            cb.height = CUI_PX(24.0);
+            cb.full_width = true;
+            cb.tooltip = YAMD_T("Open Diagram in Board");
+            if (cui_button_ex(ctx, YAMD_T("Open Diagram in Board"), &cb)) {
+                shell->diagram_board_target_offset = previews[i].src_start;
+                shell->diagram_board_target_valid = 1;
+                shell->press_active = 0;
+                shell->press_moved = 0;
+                shell->click_pending = 0;
+                shell->toolbar_cmd = YAMD_CMD_DIAGRAM_BOARD;
+            }
+            cui_box_end(ctx);
+            cui_pop_id(ctx);
+            cui_overlay_end(ctx);
+            if (shell->diagram_board_btn_count < 16) {
+                int k = shell->diagram_board_btn_count++;
+                shell->diagram_board_btn_rects[k][0] = (float)bx;
+                shell->diagram_board_btn_rects[k][1] = (float)by;
+                shell->diagram_board_btn_rects[k][2] = (float)bw;
+                shell->diagram_board_btn_rects[k][3] = (float)bh;
+            }
+        }
+
+        snprintf(zoid, sizeof zoid, "diagram-enlarge-btn-%d-%zu",
+                 previews[i].index, previews[i].src_start);
+        memset(&oo, 0, sizeof oo);
+        cui_overlay_begin(ctx, zoid, (float)zbx, (float)by, (float)zw, (float)bh, &oo);
+        cui_push_id(ctx, zoid);
+        memset(&card, 0, sizeof card);
+        card.id = zoid;
+        card.dir = CUI_ROW;
+        card.bg = CUI_COLOR_SURFACE;
+        card.border = 1.0f;
+        card.border_color = CUI_COLOR_BORDER;
+        card.radius = 8.0f;
+        card.width = CUI_FILL;
+        card.height = CUI_FILL;
+        card.align = CUI_ALIGN_CENTER;
+        cui_box_begin(ctx, &card);
+        memset(&cb, 0, sizeof cb);
+        cb.variant = CUI_BUTTON_SECONDARY;
+        cb.size = CUI_SIZE_SM;
+        cb.icon = CUI_ICON_MAXIMIZE_2;
+        cb.height = CUI_PX(24.0);
+        cb.full_width = true;
+        cb.tooltip = YAMD_T("View Enlarged");
+        if (cui_button_ex(ctx, YAMD_T("View Enlarged"), &cb)) {
+            yamd_shell_enlarge_open(shell, YAMD_ENLARGE_DIAGRAM, previews[i].index, 0, 0);
+        }
+        cui_box_end(ctx);
+        cui_pop_id(ctx);
+        cui_overlay_end(ctx);
+        if (shell->enlarge_diag_btn_count < 16) {
+            int k = shell->enlarge_diag_btn_count++;
+            shell->enlarge_diag_btn_rects[k][0] = (float)zbx;
+            shell->enlarge_diag_btn_rects[k][1] = (float)by;
+            shell->enlarge_diag_btn_rects[k][2] = (float)zw;
+            shell->enlarge_diag_btn_rects[k][3] = (float)bh;
+        }
+    }
 }
 
 /* Caret blink (docs/03 §3.3): a half-second on/off cycle driven by CUI's frame
@@ -5966,6 +6482,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_table_toolbar(shell, ui, frame->doc, vis_x, vis_w);
     }
     build_code_controls(shell, ui, frame);
+    build_diagram_board_buttons(shell, ui, frame);
+    build_image_enlarge_button(shell, ui);
+    build_table_enlarge_button(shell, ui);
     build_find_bar(shell, ui);
     /* The narrow sidebar overlays the canvas after the canvas (and its
      * right-click popup anchor) so it paints and hit-tests above it. */
@@ -6442,6 +6961,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         build_export_dialog(shell, ui);
     }
     if (shell->diagram_board_open) build_diagram_board_dialog(shell, ui);
+    if (shell->enlarge_open) build_enlarge_dialog(shell, ui);
     shell->status_bar_built = 0;
     if (shell->show_status_bar) {
         build_status_bar(shell, ui, frame);
@@ -6482,7 +7002,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                !shell->upload_settings_open && !shell->upload_result_open &&
                !shell->about_open && !shell->update_open &&
                !shell->preferences_open && !shell->export_dialog_open &&
-               !shell->diagram_board_open &&
+               !shell->diagram_board_open && !shell->enlarge_open &&
                !shell->export_picker_open && !shell_picker_open(shell)) {
         chosen = take_shortcut(ui, shell);
     }

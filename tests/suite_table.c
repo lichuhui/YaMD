@@ -2458,7 +2458,6 @@ static void case_table_hover_scroll(void) {
         double old_scroll = yamd_doc_view_scroll_y(&app.shell.view);
         double old_y = app.shell.table_hover_y;
         double old_x = app.shell.table_hover_x;
-        double old_toolbar_y = app.shell.table_toolbar_y;
         double new_scroll;
         int row;
         char label[32];
@@ -2477,9 +2476,10 @@ static void case_table_hover_scroll(void) {
         YAMD_CHECK(fabs(app.shell.table_hover_h - (double)th) <= 0.5);
         YAMD_CHECK(fabs(app.shell.table_hover_x - old_x) <= 0.5);
         YAMD_CHECK(fabs((old_y - app.shell.table_hover_y) - (new_scroll - old_scroll)) <= 0.5);
-        YAMD_CHECK(app.shell.table_toolbar_y < old_toolbar_y - 10.0);
-        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <= (double)tt + 0.5 ||
-                   app.shell.table_toolbar_y >= (double)tt + (double)th - 0.5);
+        YAMD_CHECK_INT(app.shell.table_toolbar_shown, 1);
+        YAMD_CHECK(app.shell.table_toolbar_y >= (double)app.shell.canvas_y - 0.5);
+        YAMD_CHECK(app.shell.table_toolbar_y + app.shell.table_toolbar_h <=
+                   (double)app.shell.canvas_y + (double)app.shell.canvas_h + 0.5);
         /* The row card centres on the newly hovered row, not the old one. */
         YAMD_CHECK(table_cell_center(&app, row, 1, &cx, &cy));
         YAMD_CHECK(fabsf(cx - mx) <= 0.5f);

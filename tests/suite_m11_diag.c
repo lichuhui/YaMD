@@ -9,6 +9,7 @@
 #include "core/png.h"
 #include "core/theme.h"
 #include "service/diagram_export.h"
+#include "service/i18n.h"
 #include "service/image_jpeg.h"
 #include "shell/app.h"
 #include "shell/ui_cui.h"
@@ -17,6 +18,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1973,8 +1975,13 @@ static void case_board_model_from_mermaid(void) {
     YAMD_CHECK(board_has_item_id(&m, "SecondSrc") && !board_has_item_id(&m, "U"));
     yamd_diag_board_free(&m);
 
-    /* Context-menu on sequence diagram or plain text does not fall back. */
+    /* Sequence diagrams do NOT convert to node-board cards (all lifelines sit
+     * on one y row there); offset-only returns 0 and the menu fallback finds
+     * the first flowchart instead. */
     YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), seq_pos, 1, &m), 0);
+    YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), seq_pos, 0, &m), 1);
+    YAMD_CHECK(board_has_item_id(&m, "U"));
+    yamd_diag_board_free(&m);
     YAMD_CHECK_INT(yamd_diag_board_build_from_md(k_doc, strlen(k_doc), plain_pos, 1, &m), 0);
 
     /* View menu semantics: offset outside any diagram falls back to first flow. */
@@ -1985,6 +1992,10 @@ static void case_board_model_from_mermaid(void) {
     /* A document with only sequence diagrams or plain text yields 0 cleanly. */
     YAMD_CHECK_INT(yamd_diag_board_build_from_md("plain only\n", 11, 0, 0, &m), 0);
     yamd_diag_board_free(&m);
+    {
+        const char *seq_only = "```mermaid\nsequenceDiagram\n A->>B: hi\n```\n";
+        YAMD_CHECK_INT(yamd_diag_board_build_from_md(seq_only, strlen(seq_only), 12, 0, &m), 0);
+    }
 }
 
 static void case_board_fit_and_draw(void) {
@@ -2156,6 +2167,24 @@ static void case_board_app_dialog_lifecycle(void) {
     YAMD_CHECK(!app.shell.diagram_board_open);
     YAMD_CHECK(app.shell.diagram_board.items == NULL);
 
+    /* Explicit per-diagram button target offset beats a stale caret at doc
+     * start and never falls back to the first flowchart. */
+    app.doc.caret = 0;
+    app.doc.anchor = 0;
+    app.shell.context_pick_active = 0;
+    app.shell.diagram_board_target_offset = (size_t)(second_off - k_doc);
+    app.shell.diagram_board_target_valid = 1;
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_DIAGRAM_BOARD), 1);
+    YAMD_CHECK_INT(app.shell.diagram_board_target_valid, 0);
+    YAMD_CHECK(board_has_item_id(&app.shell.diagram_board, "SecondA") &&
+               !board_has_item_id(&app.shell.diagram_board, "FirstA"));
+    for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, true, 0);
+    board_app_frame(&app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, false, 0);
+    for (i = 0; i < 2; i++) board_app_frame(&app, ui);
+    YAMD_CHECK(!app.shell.diagram_board_open);
+
     /* Document with no flowchart: command fails cleanly with status message. */
     YAMD_CHECK(yamd_doc_set_text(&app.doc, "only plain text\n", 17));
     app.shell.context_pick_active = 0;
@@ -2164,13 +2193,16 @@ static void case_board_app_dialog_lifecycle(void) {
     YAMD_CHECK(!app.shell.diagram_board_open);
     YAMD_CHECK(app.message[0] != '\0');
 
-    /* Context-table wiring: command is context-only for DIAGRAM bit and never
-     * leaks into the clipboard-only context. */
+    /* Entry lives on per-diagram preview buttons, never in View menu or
+     * right-click context menu; command id/name remain stable. */
     {
         const yamd_cmd_entry *e = yamd_cmd_find(YAMD_CMD_DIAGRAM_BOARD);
         YAMD_CHECK(e != NULL);
         if (e) {
-            YAMD_CHECK(yamd_cmd_in_context(e, YAMD_CMD_CTX_DIAGRAM));
+            YAMD_CHECK(!(e->place & YAMD_CMD_IN_MENU));
+            YAMD_CHECK(!(e->place & YAMD_CMD_IN_CONTEXT));
+            YAMD_CHECK_INT(e->menu, YAMD_CMD_MENU_NONE);
+            YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_DIAGRAM));
             YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_CLIP));
             YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_TEXT));
             YAMD_CHECK(!yamd_cmd_in_context(e, YAMD_CMD_CTX_TABLE));
@@ -2180,6 +2212,463 @@ static void case_board_app_dialog_lifecycle(void) {
     }
 
     yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+static void board_click_btn_index(yamd_app *app, yamd_ui *ui, int btn_index) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    float rx, ry;
+    int i;
+    for (i = 0; i < 3; i++) board_app_frame(app, ui);
+    YAMD_CHECK(btn_index >= 0 && btn_index < app->shell.diagram_board_btn_count);
+    if (btn_index < 0 || btn_index >= app->shell.diagram_board_btn_count) return;
+    rx = app->shell.diagram_board_btn_rects[btn_index][0] +
+         app->shell.diagram_board_btn_rects[btn_index][2] * 0.5f;
+    ry = app->shell.diagram_board_btn_rects[btn_index][1] +
+         app->shell.diagram_board_btn_rects[btn_index][3] * 0.5f;
+    cui_input_mouse_move(ctx, rx, ry);
+    for (i = 0; i < 2; i++) board_app_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    board_app_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    for (i = 0; i < 4; i++) board_app_frame(app, ui);
+}
+
+static void board_esc_close_dialog(yamd_app *app, yamd_ui *ui) {
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, true, 0);
+    board_app_frame(app, ui);
+    cui_input_key(yamd_ui_ctx(ui), CUI_KEY_ESCAPE, false, 0);
+    {
+        int i;
+        for (i = 0; i < 3; i++) board_app_frame(app, ui);
+    }
+}
+
+static void case_diagram_board_preview_buttons(void) {
+    static const char k_doc[] =
+        "# Buttons\n\n"
+        "```mermaid\nflowchart LR\n  AlphaA --> AlphaB\n```\n\n"
+        "分隔段落一 middle one。\n\n"
+        "```mermaid\nflowchart LR\n  BravoA --> BravoB\n```\n\n"
+        "```mermaid\nsequenceDiagram\n  Charlie->>Delta: ping\n```\n\n"
+        "```mermaid\nflowchart LR\n  EchoA --> EchoB\n```\n\n"
+        "```python\nprint(1)\n```\n";
+    size_t expect_s[4];
+    yamd_doc_view_diagram_preview previews[16];
+    yamd_app app;
+    yamd_ui *ui = yamd_ui_create(1280, 1200, 1.0f);
+    const char *scan = k_doc;
+    size_t caret_before, rev_before;
+    int i, n = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    while ((scan = strstr(scan, "```mermaid")) != NULL && n < 4) {
+        expect_s[n++] = (size_t)(scan - k_doc);
+        scan += 10;
+    }
+    YAMD_CHECK_INT(n, 4);
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, k_doc, strlen(k_doc)));
+    app.doc.caret = 2;
+    app.doc.anchor = 2;
+    for (i = 0; i < 8; i++) board_app_frame(&app, ui);
+
+    /* Four diagram previews (and NOT the fenced python code block). */
+    {
+        int pn = yamd_doc_view_diagram_previews(&app.shell.view, previews, 16);
+        YAMD_CHECK_INT(pn, 4);
+        if (pn == 4) {
+            for (i = 0; i < 4; i++) {
+                YAMD_CHECK(previews[i].src_start == expect_s[i]);
+                YAMD_CHECK(previews[i].width > 40.0 && previews[i].height > 10.0);
+                if (i > 0) YAMD_CHECK(previews[i].top > previews[i - 1].top);
+            }
+        }
+    }
+    /* Flowcharts get node-board buttons (3); all four previews get "放大查看". */
+    YAMD_CHECK_INT(app.shell.diagram_board_btn_count, 3);
+    YAMD_CHECK_INT(app.shell.enlarge_diag_btn_count, 4);
+    if (previews[0].index >= 0) {
+        YAMD_CHECK(!yamd_doc_view_diagram_is_sequence(&app.shell.view, previews[0].index));
+        YAMD_CHECK(yamd_doc_view_diagram_is_sequence(&app.shell.view, previews[2].index));
+    }
+    caret_before = app.doc.caret;
+    rev_before = app.doc.revision;
+
+    /* Click #2 (last flowchart's board button; sequence has no board button):
+     * opens EchoA, not AlphaA/BravoA. */
+    board_click_btn_index(&app, ui, 2);
+    YAMD_CHECK(app.shell.diagram_board_open);
+    YAMD_CHECK(board_has_item_id(&app.shell.diagram_board, "EchoA") &&
+               !board_has_item_id(&app.shell.diagram_board, "AlphaA") &&
+               !board_has_item_id(&app.shell.diagram_board, "BravoA"));
+    YAMD_CHECK(app.doc.caret == caret_before && app.doc.revision == rev_before);
+    board_esc_close_dialog(&app, ui);
+    YAMD_CHECK(!app.shell.diagram_board_open && app.shell.diagram_board.items == NULL);
+
+    /* Sequence diagram's "放大查看" button opens the zoom preview modal (not
+     * the squeezed node board), with its original vertical layout intact. */
+    {
+        int k;
+        for (k = 0; k < 3; k++) board_app_frame(&app, ui);
+        {
+            float rx = app.shell.enlarge_diag_btn_rects[2][0] +
+                       app.shell.enlarge_diag_btn_rects[2][2] * 0.5f;
+            float ry = app.shell.enlarge_diag_btn_rects[2][1] +
+                       app.shell.enlarge_diag_btn_rects[2][3] * 0.5f;
+            cui_input_mouse_move(yamd_ui_ctx(ui), rx, ry);
+            for (k = 0; k < 2; k++) board_app_frame(&app, ui);
+            cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+            board_app_frame(&app, ui);
+            cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+            for (k = 0; k < 4; k++) board_app_frame(&app, ui);
+        }
+        YAMD_CHECK(app.shell.enlarge_open);
+        YAMD_CHECK(!app.shell.diagram_board_open);
+        YAMD_CHECK_INT(app.shell.enlarge_kind, YAMD_ENLARGE_DIAGRAM);
+        YAMD_CHECK(app.shell.enlarge_tex != YAMD_UI_IMAGE_NONE);
+        YAMD_CHECK(app.shell.enlarge_img_w > 100 && app.shell.enlarge_img_h > 80);
+        YAMD_CHECK(app.doc.caret == caret_before && app.doc.revision == rev_before);
+
+        /* Wheel over the viewer changes zoom state; Esc closes and frees it. */
+        cui_input_mouse_move(yamd_ui_ctx(ui), 640.0f, 460.0f);
+        board_app_frame(&app, ui);
+        cui_input_scroll(yamd_ui_ctx(ui), 0.0f, -240.0f);
+        for (k = 0; k < 5; k++) board_app_frame(&app, ui);
+        YAMD_CHECK(app.shell.enlarge_zoom > 0.0f);
+        board_esc_close_dialog(&app, ui);
+        YAMD_CHECK(!app.shell.enlarge_open);
+        YAMD_CHECK(app.shell.enlarge_tex == YAMD_UI_IMAGE_NONE);
+    }
+
+    /* Command routing on a sequence diagram falls back to the enlarge modal
+     * instead of building a broken node board or erroring out. */
+    {
+        int ok;
+        app.doc.caret = expect_s[2] + 30;
+        app.doc.anchor = app.doc.caret;
+        ok = yamd_app_command(&app, YAMD_CMD_DIAGRAM_BOARD);
+        YAMD_CHECK_INT(ok, 1);
+        YAMD_CHECK(app.shell.enlarge_open && !app.shell.diagram_board_open);
+        for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+        YAMD_CHECK(app.shell.enlarge_tex != YAMD_UI_IMAGE_NONE);
+        board_esc_close_dialog(&app, ui);
+        app.doc.caret = caret_before;
+        app.doc.anchor = caret_before;
+        YAMD_CHECK(app.doc.revision == rev_before);
+    }
+
+    /* Click board button #1 (second flowchart): opens BravoA. */
+    board_click_btn_index(&app, ui, 1);
+    YAMD_CHECK(app.shell.diagram_board_open);
+    YAMD_CHECK(board_has_item_id(&app.shell.diagram_board, "BravoA") &&
+               !board_has_item_id(&app.shell.diagram_board, "AlphaA") &&
+               !board_has_item_id(&app.shell.diagram_board, "EchoA"));
+    board_esc_close_dialog(&app, ui);
+
+    /* Click board button #0 (first flowchart): opens AlphaA. */
+    board_click_btn_index(&app, ui, 0);
+    YAMD_CHECK(app.shell.diagram_board_open);
+    YAMD_CHECK(board_has_item_id(&app.shell.diagram_board, "AlphaA") &&
+               !board_has_item_id(&app.shell.diagram_board, "BravoA"));
+    board_esc_close_dialog(&app, ui);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+static void enlarge_click_float_rect(yamd_app *app, yamd_ui *ui, const float r[4]) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    float rx = r[0] + r[2] * 0.5f, ry = r[1] + r[3] * 0.5f;
+    int i;
+    cui_input_mouse_move(ctx, rx, ry);
+    for (i = 0; i < 2; i++) board_app_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    board_app_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    for (i = 0; i < 4; i++) board_app_frame(app, ui);
+}
+
+static int enlarge_write_file(const char *path, const void *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    size_t w;
+    if (!f) return 0;
+    w = fwrite(data, 1, len, f);
+    fclose(f);
+    return w == len ? 1 : 0;
+}
+
+/* Enlarge preview modal for table (toolbar button), code (header icon button)
+ * and image (native-pixel corner button). */
+static void case_enlarge_preview_elements(void) {
+    char long_c[240];
+    char md[2048], dir[512], png_path[600], cfg_path[600], md_path[600];
+    unsigned char redpx[16 * 16 * 4], *pic = NULL;
+    size_t pic_len = 0;
+    int k;
+
+    yamd_test_temp_dir(dir, sizeof dir);
+    snprintf(png_path, sizeof png_path, "%s\\enlarge_pic.png", dir);
+    snprintf(cfg_path, sizeof cfg_path, "%s\\config.jsonc", dir);
+    snprintf(md_path, sizeof md_path, "%s\\enlarge.md", dir);
+
+    for (k = 0; k < 16 * 16; k++) {
+        redpx[k * 4] = 220;
+        redpx[k * 4 + 1] = 30;
+        redpx[k * 4 + 2] = 40;
+        redpx[k * 4 + 3] = 255;
+    }
+    YAMD_CHECK_INT(yamd_png_encode(redpx, 16, 16, 90, &pic, &pic_len), 0);
+    YAMD_CHECK(enlarge_write_file(png_path, pic, pic_len));
+    YAMD_CHECK(enlarge_write_file(cfg_path, "{}", 2));
+    free(pic);
+
+    memset(long_c, 'a', sizeof long_c - 1);
+    long_c[sizeof long_c - 1] = '\0';
+    memcpy(long_c, "int total = a", 13);
+    snprintf(md, sizeof md,
+             "# Enlarge elements\n\n"
+             "![redpic](enlarge_pic.png)\n\n"
+             "| Name | Value |\n"
+             "| --- | --- |\n"
+             "| Alpha | 123 |\n"
+             "| Beta | 456 |\n\n"
+             "```c\n%s\nint x = 1;\n```\n",
+             long_c);
+    YAMD_CHECK(enlarge_write_file(md_path, md, strlen(md)));
+
+    {
+        yamd_app app;
+        yamd_ui *ui = yamd_ui_create(1280, 1200, 1.0f);
+        yamd_doc_view *v;
+        int i, bi, tbi = -1, cbi = -1, img_found = 0;
+        double il = 0.0, it = 0.0, iw = 0.0, ih = 0.0;
+        size_t ss = 0, se = 0;
+        const unsigned char *nrgba = NULL;
+        int nw = 0, nh = 0;
+
+        YAMD_CHECK(ui != NULL);
+        if (!ui) {
+            yamd_test_temp_cleanup(dir);
+            return;
+        }
+        yamd_app_init(&app);
+        snprintf(app.settings_path, sizeof app.settings_path, "%s", cfg_path);
+        YAMD_CHECK_INT(yamd_app_start(&app, md_path), 1);
+        for (i = 0; i < 16; i++) board_app_frame(&app, ui);
+        v = &app.shell.view;
+
+        for (bi = 0; bi < 32; bi++) {
+            const yamd_box *b = yamd_doc_view_block_box(v, bi);
+            if (!b) break;
+            if (b->role == YAMD_BOX_ROLE_TABLE) tbi = bi;
+            if (b->role == YAMD_BOX_ROLE_CODE) cbi = bi;
+        }
+        YAMD_CHECK(tbi > 0 && cbi > tbi);
+        for (bi = 0; bi < 3000 && !img_found; bi++) {
+            double doc_y = 2.0 + (double)bi * 1.5;
+            if (yamd_doc_view_image_at(v, v->col_left + 6.0, doc_y, &il, &it, &iw, &ih,
+                                       &ss, &se))
+                img_found = 1;
+        }
+        YAMD_CHECK(img_found);
+        YAMD_CHECK_INT(yamd_doc_view_image_native_pixels(v, ss, se, &nrgba, &nw, &nh), 1);
+        YAMD_CHECK(nw == 16 && nh == 16 && nrgba != NULL);
+
+        /* 1. Table: hover inside a body cell -> table zoom button -> modal. */
+        if (tbi > 0) {
+            double tl = 0.0, tt = 0.0, tw = 0.0, th = 0.0;
+            float rect_copy[4];
+            YAMD_CHECK_INT(yamd_doc_view_table_cell_rect(v, tbi, 1, 0, &tl, &tt, &tw, &th), 1);
+            cui_input_mouse_move(yamd_ui_ctx(ui),
+                                 (float)((double)app.shell.canvas_x + tl + tw * 0.5),
+                                 (float)((double)app.shell.canvas_y + tt + th * 0.5));
+            for (i = 0; i < 10; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(app.shell.enlarge_tbl_btn_shown == 1);
+            memcpy(rect_copy, app.shell.enlarge_tbl_btn_rect, sizeof rect_copy);
+            if (app.shell.enlarge_tbl_btn_shown)
+                enlarge_click_float_rect(&app, ui, rect_copy);
+            YAMD_CHECK(app.shell.enlarge_open &&
+                       app.shell.enlarge_kind == YAMD_ENLARGE_TABLE);
+            for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(app.shell.enlarge_tex != YAMD_UI_IMAGE_NONE);
+            YAMD_CHECK(app.shell.enlarge_img_w > 100 &&
+                       app.shell.enlarge_tex_w > app.shell.enlarge_img_w);
+            board_esc_close_dialog(&app, ui);
+            YAMD_CHECK(!app.shell.enlarge_open &&
+                       app.shell.enlarge_tex == YAMD_UI_IMAGE_NONE);
+        }
+
+        /* 2. Code block: hover body -> header Enlarge icon button -> modal.
+         * Long natural line widens the modal card beyond the 760pt column. */
+        if (cbi > 0) {
+            double cl = 0.0, ct = 0.0, cw = 0.0, ch = 0.0;
+            float rect_copy[4];
+            YAMD_CHECK_INT(yamd_doc_view_code_block_box(v, cbi, &cl, &ct, &cw, &ch), 1);
+            cui_input_mouse_move(yamd_ui_ctx(ui),
+                                 (float)((double)app.shell.canvas_x + cl + 60.0),
+                                 (float)((double)app.shell.canvas_y + ct -
+                                         yamd_doc_view_scroll_y(v) + 64.0));
+            for (i = 0; i < 8; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(app.shell.enlarge_code_btn_shown == 1);
+            memcpy(rect_copy, app.shell.enlarge_code_btn_rect, sizeof rect_copy);
+            if (app.shell.enlarge_code_btn_shown)
+                enlarge_click_float_rect(&app, ui, rect_copy);
+            YAMD_CHECK(app.shell.enlarge_open && app.shell.enlarge_kind == YAMD_ENLARGE_CODE);
+            for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(app.shell.enlarge_tex != YAMD_UI_IMAGE_NONE);
+            YAMD_CHECK(app.shell.enlarge_img_w > v->content_width);
+            board_esc_close_dialog(&app, ui);
+            YAMD_CHECK(!app.shell.enlarge_open &&
+                       app.shell.enlarge_tex == YAMD_UI_IMAGE_NONE);
+        }
+
+        /* 3. Image: hover image -> corner button -> native-pixel modal. */
+        if (img_found) {
+            float rect_copy[4];
+            cui_input_mouse_move(yamd_ui_ctx(ui),
+                                 (float)((double)app.shell.canvas_x + il + iw * 0.5),
+                                 (float)((double)app.shell.canvas_y + it + ih * 0.5));
+            for (i = 0; i < 8; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(app.shell.enlarge_img_btn_shown == 1);
+            memcpy(rect_copy, app.shell.enlarge_img_btn_rect, sizeof rect_copy);
+            if (app.shell.enlarge_img_btn_shown)
+                enlarge_click_float_rect(&app, ui, rect_copy);
+            YAMD_CHECK(app.shell.enlarge_open &&
+                       app.shell.enlarge_kind == YAMD_ENLARGE_IMAGE);
+            for (i = 0; i < 3; i++) board_app_frame(&app, ui);
+            YAMD_CHECK(app.shell.enlarge_tex != YAMD_UI_IMAGE_NONE);
+            YAMD_CHECK(app.shell.enlarge_img_w == 16 && app.shell.enlarge_img_h == 16);
+            board_esc_close_dialog(&app, ui);
+            YAMD_CHECK(!app.shell.enlarge_open &&
+                       app.shell.enlarge_tex == YAMD_UI_IMAGE_NONE);
+        }
+
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        yamd_test_temp_cleanup(dir);
+    }
+}
+
+static void case_sequence_arrow_syntax(void) {
+    static const char k_src[] =
+        "sequenceDiagram\n"
+        "participant U as 用户\n"
+        "participant S as 服务\n"
+        "participant D as 数据库\n"
+        "U->>S: m1\n"
+        "S-->>U: m2\n"
+        "S->D: m3\n"
+        "D-->S: m4\n"
+        "U-xS: m5\n"
+        "S--xU: m6\n"
+        "U-)S: m7\n"
+        "S--)U: m8\n";
+    yamd_diag *d = yamd_diag_parse(k_src, strlen(k_src), 0);
+    char *dump;
+    int actors = 0, messages = 0, pos = 0;
+    const char *p;
+
+    YAMD_CHECK(d != NULL);
+    if (!d) return;
+    YAMD_CHECK(yamd_diag_get_kind(d) == YAMD_DIAG_SEQUENCE);
+    dump = yamd_diag_dump(d);
+    YAMD_CHECK(dump != NULL);
+    if (!dump) {
+        yamd_diag_free(d);
+        return;
+    }
+    p = dump;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t linelen = nl ? (size_t)(nl - p) : strlen(p);
+        if (linelen >= 6 && memcmp(p, "actor ", 6) == 0) actors++;
+        if (linelen >= 8 && memcmp(p, "message ", 8) == 0) messages++;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    YAMD_CHECK_INT(actors, 3);
+    YAMD_CHECK_INT(messages, 8);
+    YAMD_CHECK(strstr(dump, "actor U ") != NULL &&
+               strstr(dump, "actor S ") != NULL &&
+               strstr(dump, "actor D ") != NULL);
+    YAMD_CHECK(strstr(dump, "message U->S \"m1\"") != NULL &&
+               strstr(dump, "message S->U \"m2\"") != NULL &&
+               strstr(dump, "message S->D \"m3\"") != NULL &&
+               strstr(dump, "message D->S \"m4\"") != NULL &&
+               strstr(dump, "message U->S \"m5\"") != NULL &&
+               strstr(dump, "message S->U \"m6\"") != NULL &&
+               strstr(dump, "message U->S \"m7\"") != NULL &&
+               strstr(dump, "message S->U \"m8\"") != NULL);
+    (void)pos;
+    free(dump);
+    yamd_diag_free(d);
+}
+
+static int g_iv_tr_zoom_in = 0, g_iv_tr_zoom_out = 0, g_iv_tr_fit = 0;
+
+static const char *iv_toolbar_spy_translate(const char *english) {
+    if (!english) return "";
+    if (strcmp(english, "Zoom in") == 0) {
+        g_iv_tr_zoom_in++;
+        return "SPY_ZOOM_IN";
+    }
+    if (strcmp(english, "Zoom out") == 0) {
+        g_iv_tr_zoom_out++;
+        return "SPY_ZOOM_OUT";
+    }
+    if (strcmp(english, "Fit") == 0) {
+        g_iv_tr_fit++;
+        return "SPY_FIT";
+    }
+    return english;
+}
+
+static void case_viewer_toolbar_i18n(void) {
+    char prev_lang[32];
+    yamd_ui *ui;
+    cui_ctx *ctx;
+    cui_image_view iv = {0};
+    cui_image_viewer_opts vo;
+    int f;
+
+    snprintf(prev_lang, sizeof prev_lang, "%s", yamd_i18n_language());
+    yamd_i18n_init();
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    YAMD_CHECK(strcmp(yamd_i18n_tr("Zoom out"), "缩小") == 0);
+    YAMD_CHECK(strcmp(yamd_i18n_tr("Zoom in"), "放大") == 0);
+    YAMD_CHECK(strcmp(yamd_i18n_tr("Fit"), "适应窗口") == 0);
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    YAMD_CHECK(strcmp(yamd_i18n_tr("Zoom out"), "Zoom out") == 0);
+    YAMD_CHECK(strcmp(yamd_i18n_tr("Fit"), "Fit") == 0);
+    YAMD_CHECK_INT(yamd_i18n_set_language(prev_lang), 1);
+
+    ui = yamd_ui_create(900, 600, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    ctx = yamd_ui_ctx(ui);
+    g_iv_tr_zoom_in = g_iv_tr_zoom_out = g_iv_tr_fit = 0;
+    cui_set_translator(ctx, iv_toolbar_spy_translate);
+    memset(&vo, 0, sizeof vo);
+    vo.width = CUI_FILL;
+    vo.height = CUI_PX(360.0);
+    for (f = 0; f < 3; f++) {
+        cui_box box;
+        memset(&box, 0, sizeof box);
+        box.dir = CUI_COLUMN;
+        box.width = CUI_FILL;
+        box.height = CUI_FILL;
+        cui_begin_frame(ctx, 1.0f / 60.0f);
+        cui_box_begin(ctx, &box);
+        (void)cui_image_viewer_ex(ctx, "iv-i18n-viewer", 0, 100, 80, &iv, &vo);
+        cui_box_end(ctx);
+        cui_end_frame(ctx);
+    }
+    YAMD_CHECK(g_iv_tr_zoom_out > 0 && g_iv_tr_zoom_in > 0 && g_iv_tr_fit > 0);
+    cui_set_translator(ctx, NULL);
     yamd_ui_destroy(ui);
 }
 
@@ -2284,10 +2773,18 @@ static const yamd_test_case k_cases[] = {
       case_board_model_from_mermaid },
     { "TC-M11D-109", "交互画布 fit 视图纯几何计算与 headless board 适配层绘制", 4,
       case_board_fit_and_draw },
-    { "TC-M11D-110", "交互画布命令打开/Esc关闭释放/右键context_offset路由/无图回退提示", 4,
+    { "TC-M11D-110", "交互画布命令打开/Esc关闭释放/显式target_offset路由/菜单移除与无图提示", 4,
       case_board_app_dialog_lifecycle },
     { "TC-M11D-111", "增强流程图全部23边预计算避障路由/不穿非端点节点/标签锚点边界与SVG配色箭头", 4,
-      case_mermaid_routed_flow_geometry }
+      case_mermaid_routed_flow_geometry },
+    { "TC-M11D-112", "每张图表右上按钮：流程图进画布或放大弹窗/时序图仅放大弹窗/时序图命令路由到放大弹窗", 4,
+      case_diagram_board_preview_buttons },
+    { "TC-M11D-113", "表格/代码/图片悬停放大按钮打开弹窗预览：超宽代码框内完整渲染、图片原生像素、Esc释放纹理", 4,
+      case_enlarge_preview_elements },
+    { "TC-M11D-114", "时序图标准箭头（-->>、-->、-x、--x、-)、--) 等）最长匹配解析，不产生伪参与者", 3,
+      case_sequence_arrow_syntax },
+    { "TC-M11D-115", "查看器弹窗工具栏 Zoom in/Zoom out/Fit 走 i18n 翻译钩子并具备中文词条", 3,
+      case_viewer_toolbar_i18n }
 };
 
 const yamd_test_suite yamd_suite_m11_diag = {

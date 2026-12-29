@@ -531,7 +531,7 @@ static void case_layout_blocks(void) {
         }
         if (content) YAMD_CHECK_NEAR(content->x, 24.0, 0.001);
         YAMD_CHECK_NEAR(list->margin_bottom, 12.0, 0.001);
-        YAMD_CHECK_NEAR(list->y, 150.4, 0.001); /* 112.8 + 25.6 + 12 */
+        YAMD_CHECK_NEAR(list->y, 170.4, 0.001); /* 112.8 + (25.6 + 2 x 10 quote pad) + 12 */
     }
     if (rule) {
         YAMD_CHECK(rule->type == YAMD_BOX_RULE);
@@ -539,8 +539,8 @@ static void case_layout_blocks(void) {
         YAMD_CHECK_NEAR(rule->h, 1.0, 0.001);
         YAMD_CHECK_NEAR(rule->margin_top, 12.0, 0.001);
         YAMD_CHECK_NEAR(rule->margin_bottom, 12.0, 0.001);
-        YAMD_CHECK_NEAR(rule->y, 225.6, 0.001); /* 150.4 + 51.2 + 12 + 12 */
-        if (last) YAMD_CHECK_NEAR(last->y, 238.6, 0.001); /* 225.6 + 1 + 12 */
+        YAMD_CHECK_NEAR(rule->y, 245.6, 0.001); /* 170.4 + 51.2 + 12 (list mb) + 12 (rule mt) */
+        if (last) YAMD_CHECK_NEAR(last->y, 258.6, 0.001); /* 245.6 + 1 + 12 */
     }
     yamd_box_free(column);
 
@@ -1129,34 +1129,34 @@ static void case_layout_blocks(void) {
     if (column) {
         char *snapshot = yamd_box_snapshot(column);
         static const char expected[] =
-            "column 0.0 0.0 400.0 264.2\n"
+            "column 0.0 0.0 400.0 284.2\n"
             "  block 0.0 0.0 60.0 25.6 [paragraph]\n"
             "    line 0.0 0.0 60.0 25.6\n"
             "      run 0.0 4.8 60.0 16.0 \"para one\"\n"
             "  block 0.0 56.8 80.0 51.2 [heading]\n"
             "    line 0.0 56.8 80.0 51.2\n"
             "      run 0.0 66.4 80.0 32.0 \"Title\"\n"
-            "  block 0.0 112.8 72.0 25.6 [quote]\n"
-            "    block 24.0 112.8 48.0 25.6 [paragraph]\n"
-            "      line 24.0 112.8 48.0 25.6\n"
-            "        run 24.0 117.6 48.0 16.0 \"quoted\"\n"
-            "  block 0.0 150.4 64.0 51.2 [list]\n"
-            "    block 0.0 150.4 64.0 25.6 [item]\n"
-            "      run 0.0 155.2 16.0 16.0 \"•\"\n"
-            "      block 24.0 150.4 40.0 25.6\n"
-            "        block 24.0 150.4 40.0 25.6 [paragraph]\n"
-            "          line 24.0 150.4 40.0 25.6\n"
-            "            run 24.0 155.2 40.0 16.0 \"alpha\"\n"
-            "    block 0.0 176.0 56.0 25.6 [item]\n"
-            "      run 0.0 180.8 16.0 16.0 \"•\"\n"
-            "      block 24.0 176.0 32.0 25.6\n"
-            "        block 24.0 176.0 32.0 25.6 [paragraph]\n"
-            "          line 24.0 176.0 32.0 25.6\n"
-            "            run 24.0 180.8 32.0 16.0 \"beta\"\n"
-            "  rule 0.0 225.6 400.0 1.0 [rule]\n"
-            "  block 0.0 238.6 32.0 25.6 [paragraph]\n"
-            "    line 0.0 238.6 32.0 25.6\n"
-            "      run 0.0 243.4 32.0 16.0 \"last\"\n";
+            "  block 0.0 112.8 72.0 45.6 [quote]\n"
+            "    block 24.0 122.8 48.0 25.6 [paragraph]\n"
+            "      line 24.0 122.8 48.0 25.6\n"
+            "        run 24.0 127.6 48.0 16.0 \"quoted\"\n"
+            "  block 0.0 170.4 64.0 51.2 [list]\n"
+            "    block 0.0 170.4 64.0 25.6 [item]\n"
+            "      run 0.0 175.2 16.0 16.0 \"•\"\n"
+            "      block 24.0 170.4 40.0 25.6\n"
+            "        block 24.0 170.4 40.0 25.6 [paragraph]\n"
+            "          line 24.0 170.4 40.0 25.6\n"
+            "            run 24.0 175.2 40.0 16.0 \"alpha\"\n"
+            "    block 0.0 196.0 56.0 25.6 [item]\n"
+            "      run 0.0 200.8 16.0 16.0 \"•\"\n"
+            "      block 24.0 196.0 32.0 25.6\n"
+            "        block 24.0 196.0 32.0 25.6 [paragraph]\n"
+            "          line 24.0 196.0 32.0 25.6\n"
+            "            run 24.0 200.8 32.0 16.0 \"beta\"\n"
+            "  rule 0.0 245.6 400.0 1.0 [rule]\n"
+            "  block 0.0 258.6 32.0 25.6 [paragraph]\n"
+            "    line 0.0 258.6 32.0 25.6\n"
+            "      run 0.0 263.4 32.0 16.0 \"last\"\n";
         yamd_test_count_check();
         if (!snapshot || strcmp(snapshot, expected) != 0) {
             yamd_test_fail(__FILE__, __LINE__, "布局快照", "期望:\n%s实际:\n%s", expected,
@@ -1404,15 +1404,15 @@ static const yamd_box *table_cell(const yamd_box *row, size_t index) {
 /* TC-LAY-007: a table's columns are as wide as the delimiter row says, and the
  * alignment moves the text inside its column without moving the column.
  *
- * Reference metrics (core/layout.c): a cell pads 8 points left and right and 4
- * points above and below, so a row of one text line is 25.6 + 8 = 33.6 tall. The
+ * Reference metrics (core/layout.c): a cell pads 12 points left and right and 8
+ * points above and below, so a row of one text line is 25.6 + 16 = 41.6 tall. The
  * column widths are `width * dashes / total dashes` (FR-TBL-005): with dashes
  * 4:2:2 in 400 points that is 200 / 100 / 100, and with 1:3 it is 100 / 300 -
  * both exact, which is why the fixtures use those ratios.
  *
  * The alignment check is a pair, not a number: the header's "b" and the body's
- * "yyyy" sit in the same column, both end 8 points before the column's right
- * edge (92 from the column's left edge), and start 24 points apart. A single
+ * "yyyy" sit in the same column, both end 12 points before the column's right
+ * edge (88 from the column's left edge), and start 24 points apart. A single
  * cell could not tell right-alignment from a narrower column.
  */
 static void case_layout_table(void) {
@@ -1429,7 +1429,7 @@ static void case_layout_table(void) {
         /* The table spans the column exactly, and the blocks after it start 12
          * points below it. */
         YAMD_CHECK_NEAR(table->w, 400.0, 0.001);
-        YAMD_CHECK_NEAR(table->h, 67.2, 0.001); /* 2 rows of 33.6 */
+        YAMD_CHECK_NEAR(table->h, 83.2, 0.001); /* 2 rows of 41.6 */
         YAMD_CHECK_NEAR(table->margin_bottom, 12.0, 0.001);
         YAMD_CHECK_INT((long long)count_type(table, YAMD_BOX_LINE), 6); /* 2 rows x 3 cells */
 
@@ -1444,8 +1444,8 @@ static void case_layout_table(void) {
             static const double xs[3] = { 0.0, 200.0, 300.0 };
             size_t i;
             YAMD_CHECK_NEAR(row0->y, 0.0, 0.001);
-            YAMD_CHECK_NEAR(row1->y, 33.6, 0.001);
-            YAMD_CHECK_NEAR(row0->h, 33.6, 0.001); /* 25.6 + 2 x 4 */
+            YAMD_CHECK_NEAR(row1->y, 41.6, 0.001);
+            YAMD_CHECK_NEAR(row0->h, 41.6, 0.001); /* 25.6 + 2 x 8 */
             /* Three cells, read as children: count_type would also count the
              * content block inside each cell, because it recurses. */
             YAMD_CHECK(nth_child(row0, 3) == NULL);
@@ -1455,30 +1455,30 @@ static void case_layout_table(void) {
                 if (!cell) continue;
                 YAMD_CHECK_NEAR(cell->x, xs[i], 0.001);
                 YAMD_CHECK_NEAR(cell->w, widths[i], 0.001);
-                YAMD_CHECK_NEAR(cell->h, 33.6, 0.001);
+                YAMD_CHECK_NEAR(cell->h, 41.6, 0.001);
                 /* Coordinates are relative to the parent, so the cell's content
-                 * is 8 points in whatever the cell's own x is. */
-                YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->x : -1.0, 8.0, 0.001);
-                YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->y : -1.0, 4.0, 0.001);
+                 * is 12 points in whatever the cell's own x is. */
+                YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->x : -1.0, 12.0, 0.001);
+                YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->y : -1.0, 8.0, 0.001);
             }
 
-            /* Column 2 is right-aligned: the two cells end at the same 92 points
-             * (8 of pad + 84 of content), and their left edges differ by the
+            /* Column 2 is right-aligned: the two cells end at the same 88 points
+             * (12 of pad + 76 of content), and their left edges differ by the
              * difference in their widths. */
             cell = table_cell(row0, 1);
             line = cell ? nth_child(nth_child(cell, 0), 0) : NULL;
             YAMD_CHECK(line != NULL);
             if (line) {
-                YAMD_CHECK_NEAR(8.0 + line->x + line->w, 92.0, 0.001);
-                YAMD_CHECK_NEAR(line->x, 76.0, 0.001); /* 84 - 8 for "b" */
+                YAMD_CHECK_NEAR(12.0 + line->x + line->w, 88.0, 0.001);
+                YAMD_CHECK_NEAR(line->x, 68.0, 0.001); /* 76 - 8 for "b" */
                 YAMD_CHECK_NEAR(line->w, 8.0, 0.001);
             }
             cell = table_cell(row1, 1);
             line = cell ? nth_child(nth_child(cell, 0), 0) : NULL;
             YAMD_CHECK(line != NULL);
             if (line) {
-                YAMD_CHECK_NEAR(8.0 + line->x + line->w, 92.0, 0.001);
-                YAMD_CHECK_NEAR(line->x, 52.0, 0.001); /* 84 - 32 for "yyyy" */
+                YAMD_CHECK_NEAR(12.0 + line->x + line->w, 88.0, 0.001);
+                YAMD_CHECK_NEAR(line->x, 44.0, 0.001); /* 76 - 32 for "yyyy" */
                 YAMD_CHECK_NEAR(line->w, 32.0, 0.001);
             }
 
@@ -1533,9 +1533,9 @@ static void case_layout_table(void) {
     }
 
     /* A cell whose text does not fit its column wraps inside the column instead
-     * of widening it: 16 characters in the 84 points a 100-point column offers
-     * after the padding break after 10 of them (80 points), and the row grows to
-     * 51.2 + 8 = 59.2. */
+     * of widening it: 16 characters in the 76 points a 100-point column offers
+     * after the padding break after 9 of them (72 points), and the row grows to
+     * 51.2 + 16 = 67.2. */
     column = layout_text("| aaaaaaaaaaaaaaaa | b |\n|-|-|\n| c | d |\n", 200.0);
     YAMD_CHECK(column != NULL);
     if (column) {
@@ -1547,14 +1547,14 @@ static void case_layout_table(void) {
         if (table && cell) {
             const yamd_box *content = nth_child(cell, 0);
             YAMD_CHECK_NEAR(cell->w, 100.0, 0.001); /* the column did not grow */
-            YAMD_CHECK_NEAR(cell->h, 59.2, 0.001);
+            YAMD_CHECK_NEAR(cell->h, 67.2, 0.001);
             YAMD_CHECK_INT((long long)count_type(content, YAMD_BOX_LINE), 2);
             if (content && content->first_child) {
-                YAMD_CHECK_NEAR(content->first_child->w, 80.0, 0.001);
+                YAMD_CHECK_NEAR(content->first_child->w, 72.0, 0.001);
                 YAMD_CHECK_NEAR(content->first_child->next ? content->first_child->next->w : -1.0,
-                                48.0, 0.001);
+                                56.0, 0.001);
             }
-            YAMD_CHECK_NEAR(table->h, 92.8, 0.001); /* 59.2 + 33.6 */
+            YAMD_CHECK_NEAR(table->h, 108.8, 0.001); /* 67.2 + 41.6 */
         }
         yamd_box_free(column);
     }
@@ -1578,11 +1578,11 @@ static void case_layout_table(void) {
             YAMD_CHECK(second != NULL);
             if (first) {
                 YAMD_CHECK_NEAR(first->w, 76.0, 0.001); /* "alpha beta" */
-                YAMD_CHECK_NEAR(8.0 + first->x + first->w, 92.0, 0.001);
+                YAMD_CHECK_NEAR(12.0 + first->x + first->w, 88.0, 0.001);
             }
             if (second) {
-                YAMD_CHECK_NEAR(second->w, 40.0, 0.001); /* "gamma" */
-                YAMD_CHECK_NEAR(8.0 + second->x + second->w, 92.0, 0.001);
+                YAMD_CHECK_NEAR(second->w, 44.0, 0.001); /* "gamma" + trailing space advance */
+                YAMD_CHECK_NEAR(12.0 + second->x + second->w, 88.0, 0.001);
                 /* The shorter line starts further right: both end at the pad,
                  * so their left edges must differ in the direction the width
                  * difference implies. */
@@ -1609,7 +1609,7 @@ static void case_layout_table(void) {
             YAMD_CHECK(line != NULL);
             YAMD_CHECK(content != NULL);
             if (line && content) {
-                double content_w = cell->w - 16.0; /* both pads */
+                double content_w = cell->w - 24.0; /* both pads */
                 /* Both measured inside the content block, which starts at the
                  * left pad: the gap before the text and the gap after it. */
                 double before = line->x;
@@ -1636,8 +1636,8 @@ static void case_layout_table(void) {
         YAMD_CHECK(row1 != NULL);
         YAMD_CHECK(cell != NULL);
         if (row1 && cell) {
-            YAMD_CHECK_NEAR(row1->h, 33.6, 0.001);
-            YAMD_CHECK_NEAR(cell->h, 33.6, 0.001);
+            YAMD_CHECK_NEAR(row1->h, 41.6, 0.001);
+            YAMD_CHECK_NEAR(cell->h, 41.6, 0.001);
             YAMD_CHECK_NEAR(nth_child(cell, 0) ? nth_child(cell, 0)->w : -1.0, 0.0, 0.001);
         }
         yamd_box_free(column);
@@ -1653,7 +1653,7 @@ static void case_layout_table(void) {
     if (column) {
         const yamd_box *after = nth_child(column, 1);
         YAMD_CHECK(after != NULL);
-        if (after) YAMD_CHECK_NEAR(after->y, 79.2, 0.001); /* 67.2 + 12 */
+        if (after) YAMD_CHECK_NEAR(after->y, 95.2, 0.001); /* 83.2 + 12 */
         yamd_box_free(column);
     }
     column = layout_text("- one\n\n  | a |\n  |-|\n  | b |\n\n  two\n", 400.0);
@@ -1667,7 +1667,7 @@ static void case_layout_table(void) {
         YAMD_CHECK(third != NULL);
         if (nested && third) {
             YAMD_CHECK_NEAR(nested->y, 25.6, 0.001);
-            YAMD_CHECK_NEAR(third->y, 25.6 + 67.2, 0.001); /* no 12-point band */
+            YAMD_CHECK_NEAR(third->y, 25.6 + 83.2, 0.001); /* no 12-point band */
         }
         yamd_box_free(column);
     }

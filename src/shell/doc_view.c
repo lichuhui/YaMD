@@ -14,6 +14,7 @@
 #include "service/image.h"
 #include "service/image_manage.h"
 #include "service/spell.h"
+#include "service/settings.h"
 #include "service/task.h"
 #include "service/theme.h"
 #include "support/clock.h"
@@ -681,6 +682,8 @@ static void doc_view_syntax_free(yamd_doc_view *view) {
 
 void yamd_doc_view_init(yamd_doc_view *view) {
     memset(view, 0, sizeof *view);
+    view->preferred_width = YAMD_CONTENT_WIDTH_DEFAULT;
+    view->col_left = DOC_VIEW_PADDING;
     yamd_layout_options_init(&view->layout);
     view->layout.code_session = doc_view_code_session;
     view->layout.code_session_ctx = view;
@@ -1028,6 +1031,28 @@ double yamd_doc_view_font_size(const yamd_doc_view *view) {
     return view ? view->layout.font_size : 0.0;
 }
 
+void yamd_doc_view_set_content_width(yamd_doc_view *view, double width) {
+    if (!view || !(width > 0.0)) return;
+    if (view->preferred_width == width) return;
+    view->preferred_width = width;
+    /* Column width wraps text differently: rebuild the layout index on next
+     * paint (doc_view_build_index frees the previous lazy index). */
+    view->have_index = 0;
+}
+
+double yamd_doc_view_preferred_width(const yamd_doc_view *view) {
+    return (view && view->preferred_width > 0.0) ? view->preferred_width
+                                                : (double)YAMD_CONTENT_WIDTH_DEFAULT;
+}
+
+static double doc_view_col_left(const yamd_doc_view *view) {
+    return (view && view->col_left > 0.0) ? view->col_left : DOC_VIEW_PADDING;
+}
+
+double yamd_doc_view_column_left(const yamd_doc_view *view) {
+    return doc_view_col_left(view);
+}
+
 void yamd_doc_view_set_code_highlight(yamd_doc_view *view, int on) {
     if (!view) return;
     on = on ? 1 : 0;
@@ -1290,7 +1315,7 @@ int yamd_doc_view_start_offset(yamd_doc_view *view, size_t *out) {
         const yamd_box *b = yamd_lazy_block_box(view->lazy, i);
         double y = yamd_lazy_block_top(view->lazy, i) + 2.0;
         if (!b) continue;
-        if (yamd_doc_view_hit(view, DOC_VIEW_PADDING + 2.0, y, out) == 0) return 1;
+        if (yamd_doc_view_hit(view, doc_view_col_left(view) + 2.0, y, out) == 0) return 1;
     }
     return 0;
 }
@@ -1582,7 +1607,7 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
             }
         }
         if (x)
-            *x = DOC_VIEW_PADDING +
+            *x = doc_view_col_left(view) +
                  doc_view_line_space_advance(view, etext, elen, offset, fs);
         if (y) *y = (double)line * line_px + leading * 0.5;
         if (h) *h = content_h;
@@ -1605,7 +1630,7 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
             size_t elen = view->doc ? view->doc->len : view->source_len;
             double fs = view->layout.font_size > 0.0 ? view->layout.font_size : 16.0;
             if (x)
-                *x = DOC_VIEW_PADDING +
+                *x = doc_view_col_left(view) +
                      doc_view_line_space_advance(view, etext, elen, offset, fs);
             if (y) *y = tail.top + (double)k * tail.line_h + tail.leading * 0.5;
             if (h) *h = tail.content_h;
@@ -1630,7 +1655,7 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
             leading = lh * fs - content_h;
             if (leading < 0.0) leading = 0.0;
             gap = box->margin_bottom > 0.0 ? box->margin_bottom : 12.0;
-            if (x) *x = DOC_VIEW_PADDING;
+            if (x) *x = doc_view_col_left(view);
             if (y)
                 *y = yamd_lazy_block_top(view->lazy, index) +
                      yamd_lazy_block_height(view->lazy, index) + gap + leading * 0.5;
@@ -1656,7 +1681,7 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
         leading = lh * fs - content_h;
         if (leading < 0.0) leading = 0.0;
         if (x)
-            *x = DOC_VIEW_PADDING +
+            *x = doc_view_col_left(view) +
                  doc_view_line_space_advance(view, src, src_len, offset, fs);
         if (y) *y = yamd_lazy_block_top(view->lazy, index) + leading * 0.5;
         if (h) *h = content_h;
@@ -1702,9 +1727,15 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
         }
     }
     /* Canvas points from the canvas' left edge: the renderer draws every block
-     * at DOC_VIEW_PADDING, so a caret that did not add it would sit in the
-     * margin. Y needs no such term - the block's own top is already absolute. */
-    if (x) *x = DOC_VIEW_PADDING + rx + advance;
+     * at doc_view_col_left(view), so a caret that did not add it would sit in
+     * the margin. Y needs no such term - the block's own top is already absolute. */
+    if (x) {
+        *x = doc_view_col_left(view) + rx + advance;
+        if (box && box->role == YAMD_BOX_ROLE_CODE && view->content_width > 0.0) {
+            double rim_x = doc_view_col_left(view) + view->content_width - 4.0;
+            if (*x > rim_x) *x = rim_x;
+        }
+    }
     /* Not `top + ry`: a lazy box already carries its document top in `y` (the
      * index writes it there, and the renderer subtracts it back out), so adding
      * the block's top here would move every caret down by the block's own
@@ -1790,7 +1821,7 @@ int yamd_doc_view_checkbox_at(const yamd_doc_view *view, double x, double y,
         lo = 0;
         hi = yamd_lazy_block_count(view->lazy);
     }
-    local = x - DOC_VIEW_PADDING;
+    local = x - doc_view_col_left(view);
     for (i = lo; i < hi; i++) {
         const yamd_box *box = yamd_lazy_block_box(view->lazy, i);
         if (box && checkbox_walk(box, 0.0, 0.0, local, y, marker_start)) return 1;
@@ -1868,7 +1899,7 @@ int yamd_doc_view_hit(yamd_doc_view *view, double x, double y, size_t *offset) {
 
     best.distance = 0.0;
     best.found = 0;
-    local = x - DOC_VIEW_PADDING;
+    local = x - doc_view_col_left(view);
     hit_walk(box, 0.0, 0.0, local, y, 0.0, 0.0, &best);
     if (best.found && best.run) {
         /* The character boundary nearest the click, in the run's own text: half
@@ -2015,7 +2046,7 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
          * center-div tag). Step to the nearest laid-out block above or below
          * instead of leaving keyboard movement stuck at the document start. */
         int count = yamd_lazy_block_count(view->lazy), j;
-        double gx = view->goal_valid ? view->goal_x : DOC_VIEW_PADDING + 2.0;
+        double gx = view->goal_valid ? view->goal_x : doc_view_col_left(view) + 2.0;
         for (j = index + dir; j >= 0 && j < count; j += dir) {
             const yamd_box *nb = yamd_lazy_block_box(view->lazy, j);
             double top, hy;
@@ -2047,7 +2078,7 @@ int yamd_doc_view_move_line(yamd_doc_view *view, size_t caret, int dir, size_t *
          * still a line of the layout to step over, and the column it keeps is
          * the left edge. Without this the caret would stick above every image. */
         y = yamd_lazy_block_top(view->lazy, index);
-        x = DOC_VIEW_PADDING;
+        x = doc_view_col_left(view);
     }
     if (!view->goal_valid || view->goal_caret != caret) {
         view->goal_x = x;
@@ -2261,7 +2292,7 @@ int yamd_doc_view_move_to(yamd_doc_view *view, size_t caret, int to_end, size_t 
     }
     line_top_at(box, 0.0, 0.0, y, &cur, &d, &found);
     if (!found) cur = y;
-    if (yamd_doc_view_hit(view, to_end ? 1.0e9 : DOC_VIEW_PADDING, cur + 0.5, &at) != 0) return -1;
+    if (yamd_doc_view_hit(view, to_end ? 1.0e9 : doc_view_col_left(view), cur + 0.5, &at) != 0) return -1;
     /* The column belongs to the key that was pressed, not to the vertical move
      * before it. */
     view->goal_valid = 0;
@@ -2426,7 +2457,7 @@ static int doc_view_table_cell_caret(const yamd_doc_view *view, int index, size_
         for (k = base; k < offset && k < end; k++)
             if (text[k] == ' ' || text[k] == '\t')
                 hang += yamd_font_char_advance(view->fonts, text[k] == '\t' ? '\t' : ' ', 0, fs);
-        *x = DOC_VIEW_PADDING + box->x + rb->x + cell_box->x + (content ? content->x : 0.0) +
+        *x = doc_view_col_left(view) + box->x + rb->x + cell_box->x + (content ? content->x : 0.0) +
              (line ? line->x : 0.0) + hang;
     }
     if (y) {
@@ -2520,7 +2551,7 @@ typedef struct doc_view_image_probe {
 } doc_view_image_probe;
 
 /* Walks one box subtree accumulating the renderer's child offsets: the top
- * block's effective origin is (DOC_VIEW_PADDING, block top) and each child adds
+ * block's effective origin is (doc_view_col_left(view), block top) and each child adds
  * its own x/y, exactly what core/render.c does. */
 static void doc_view_image_walk(const yamd_doc_view *view, const yamd_box *box, double ax,
                                 double ay, doc_view_image_probe *p) {
@@ -2573,21 +2604,122 @@ static int doc_view_image_find(const yamd_doc_view *view, int by_point, double x
         double top;
         if (!box) continue;
         top = yamd_lazy_block_top(view->lazy, i);
-        doc_view_image_walk(view, box, DOC_VIEW_PADDING, top, &p);
+        doc_view_image_walk(view, box, doc_view_col_left(view), top, &p);
     }
     if (!p.hit) return 0;
     if (out) *out = p;
     return 1;
 }
 
+static const yamd_box *doc_view_diagram_canvas_rel(const yamd_box *b, double *dx, double *dy) {
+    const yamd_box *c;
+    if (!b) return NULL;
+    for (c = b->first_child; c; c = c->next) {
+        double ox = *dx + c->x, oy = *dy + c->y;
+        if (c->type == YAMD_BOX_CANVAS) {
+            *dx = ox;
+            *dy = oy;
+            return c;
+        }
+        {
+            double cx = ox, cy = oy;
+            const yamd_box *hit = doc_view_diagram_canvas_rel(c, &cx, &cy);
+            if (hit) {
+                *dx = cx;
+                *dy = cy;
+                return hit;
+            }
+        }
+    }
+    return NULL;
+}
+
+int yamd_doc_view_diagram_previews(const yamd_doc_view *view,
+                                   yamd_doc_view_diagram_preview *out, int max_out) {
+    int lo = 0, hi = 0, i, n = 0;
+    if (!view || !view->lazy || !view->md || !out || max_out <= 0) return 0;
+    yamd_lazy_visible_range(view->lazy, &lo, &hi);
+    if (hi <= lo) {
+        lo = 0;
+        hi = yamd_lazy_block_count(view->lazy);
+    }
+    for (i = lo; i < hi && n < max_out; i++) {
+        size_t bs = 0, be = 0;
+        const yamd_md_node *vnode = yamd_md_block_at(view->md, i, &bs, &be);
+        const yamd_box *box, *canvas;
+        double dx = 0.0, dy = 0.0;
+        if (!vnode || vnode->type != YAMD_MD_DIAGRAM_BLOCK) continue;
+        box = yamd_lazy_block_box(view->lazy, i);
+        if (!box) continue;
+        dx = box->x;
+        canvas = doc_view_diagram_canvas_rel(box, &dx, &dy);
+        if (!canvas || canvas->w <= 0.0 || canvas->h <= 0.0) continue;
+        out[n].index = i;
+        out[n].src_start = bs;
+        out[n].src_end = be;
+        out[n].left = doc_view_col_left(view) + box->x;
+        out[n].top = yamd_lazy_block_top(view->lazy, i) + dy;
+        out[n].width = box->w;
+        out[n].height = canvas->h;
+        n++;
+    }
+    return n;
+}
+
+const yamd_box *yamd_doc_view_diagram_canvas_box(const yamd_doc_view *view, int index) {
+    const yamd_box *box;
+    double dx = 0.0, dy = 0.0;
+    if (!view || !view->lazy || index < 0) return NULL;
+    box = yamd_lazy_block_box(view->lazy, index);
+    if (!box) return NULL;
+    dx = box->x;
+    dy = box->y;
+    return doc_view_diagram_canvas_rel(box, &dx, &dy);
+}
+
+int yamd_doc_view_diagram_is_sequence(const yamd_doc_view *view, int index) {
+    const yamd_box *canvas = yamd_doc_view_diagram_canvas_box(view, index), *c;
+    if (!canvas) return 0;
+    for (c = canvas->first_child; c; c = c->next) {
+        if (c->type == YAMD_BOX_DIAGRAM_ACTOR || c->type == YAMD_BOX_DIAGRAM_MESSAGE)
+            return 1;
+    }
+    return 0;
+}
+
+static const yamd_box *doc_view_find_image_box_range(const yamd_box *b, size_t ss, size_t se) {
+    const yamd_box *c, *hit;
+    if (!b) return NULL;
+    if (b->type == YAMD_BOX_IMAGE && b->src_start == ss && b->src_end == se) return b;
+    for (c = b->first_child; c; c = c->next) {
+        hit = doc_view_find_image_box_range(c, ss, se);
+        if (hit) return hit;
+    }
+    return NULL;
+}
+
+int yamd_doc_view_image_native_pixels(const yamd_doc_view *view, size_t src_start,
+                                      size_t src_end, const unsigned char **rgba,
+                                      int *width, int *height) {
+    const yamd_box *img = NULL;
+    int i, count;
+    if (!view || !view->lazy || !view->images || !rgba || !width || !height) return 0;
+    count = yamd_lazy_block_count(view->lazy);
+    for (i = 0; i < count && !img; i++) {
+        img = doc_view_find_image_box_range(yamd_lazy_block_box(view->lazy, i), src_start,
+                                            src_end);
+    }
+    if (!img || !img->text) return 0;
+    return yamd_image_cache_pixels(view->images, img->text, strlen(img->text), rgba, width,
+                                   height) == 0;
+}
+
 static double doc_view_code_card_width(const yamd_doc_view *view, const yamd_box *box) {
-    /* The code card spans the column even when the longest line is short (the
-     * renderer stretches it the same way); an overlong line widens the card to
-     * its own padded width so the right rim stays visible after a horizontal
-     * scroll. */
-    double w = box->w;
-    if (view && view->content_width > w) w = view->content_width;
-    return w;
+    /* The code card always spans the configured column width; overlong lines
+     * are clipped inside the card (or wrapped when code_wrap is enabled) so the
+     * card never overflows the body column. */
+    if (view && view->content_width > 0.0) return view->content_width;
+    return box->w;
 }
 
 int yamd_doc_view_code_block_box(const yamd_doc_view *view, int index, double *left,
@@ -2597,7 +2729,7 @@ int yamd_doc_view_code_block_box(const yamd_doc_view *view, int index, double *l
         return 0;
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box || box->role != YAMD_BOX_ROLE_CODE) return 0;
-    if (left) *left = DOC_VIEW_PADDING + box->x;
+    if (left) *left = doc_view_col_left(view) + box->x;
     if (top) *top = yamd_lazy_block_top(view->lazy, index);
     if (width) *width = doc_view_code_card_width(view, box);
     if (height) *height = box->h;
@@ -2621,7 +2753,7 @@ int yamd_doc_view_code_block_at(const yamd_doc_view *view, double x, double doc_
         if (doc_y < top_doc || doc_y > top_doc + h) continue;
         box = yamd_lazy_block_box(view->lazy, i);
         if (!box || box->role != YAMD_BOX_ROLE_CODE) continue;
-        x0 = DOC_VIEW_PADDING + box->x;
+        x0 = doc_view_col_left(view) + box->x;
         if (x < x0 || x > x0 + doc_view_code_card_width(view, box)) continue;
         if (index) *index = i;
         if (left) *left = x0;
@@ -2686,7 +2818,7 @@ int yamd_doc_view_table_boundary(const yamd_doc_view *view, double x, double doc
             if (!cell->next) break; /* the last column's right edge is not a boundary */
             /* cell->x carries its cumulative offset inside the row, so its
              * right edge is the boundary after this column, in canvas points. */
-            edge = DOC_VIEW_PADDING + box->x + row->x + cell->x + cell->w;
+            edge = doc_view_col_left(view) + box->x + row->x + cell->x + cell->w;
             d = fabs(x - edge);
             if (d <= tolerance && (hit < 0 || d < best)) {
                 hit = c;
@@ -2720,7 +2852,7 @@ int yamd_doc_view_table_cell_rect(const yamd_doc_view *view, int index, int row,
     for (cell = rb->first_child, i = 0; cell && i < col; cell = cell->next, i++) {
     }
     if (!cell) return 0;
-    if (left) *left = DOC_VIEW_PADDING + box->x + rb->x + cell->x;
+    if (left) *left = doc_view_col_left(view) + box->x + rb->x + cell->x;
     if (top) *top = yamd_lazy_block_top(view->lazy, index) + rb->y - view->scroll_y;
     if (width) *width = cell->w;
     if (height) *height = rb->h;
@@ -2734,7 +2866,7 @@ int yamd_doc_view_table_rect(const yamd_doc_view *view, int index, double *left,
         return 0;
     box = yamd_lazy_block_box(view->lazy, index);
     if (!box || box->role != YAMD_BOX_ROLE_TABLE) return 0;
-    if (left) *left = DOC_VIEW_PADDING + box->x;
+    if (left) *left = doc_view_col_left(view) + box->x;
     if (top) *top = yamd_lazy_block_top(view->lazy, index) - view->scroll_y;
     if (width) *width = box->w;
     if (height) *height = box->h;
@@ -2762,7 +2894,7 @@ int yamd_doc_view_table_hit(const yamd_doc_view *view, double x, double doc_y, i
         if (doc_y < top_doc || doc_y > top_doc + h) continue;
         box = yamd_lazy_block_box(view->lazy, i);
         if (!box || box->role != YAMD_BOX_ROLE_TABLE) continue;
-        x0 = DOC_VIEW_PADDING + box->x;
+        x0 = doc_view_col_left(view) + box->x;
         x1 = x0 + box->w;
         if (x < x0 || x > x1) continue;
         rel = x - x0;
@@ -3159,8 +3291,15 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
         }
     }
 
+    /* Body column: up to preferred_width (default 760pt recommended) centered
+     * on wide canvases, falling back to full width with 24pt margins on narrow
+     * windows so columns and margins never overlap. */
     content = (double)w - 2.0 * DOC_VIEW_PADDING;
+    if (view->preferred_width > 0.0 && content > view->preferred_width)
+        content = view->preferred_width;
     if (content < DOC_VIEW_MIN_CONTENT) content = DOC_VIEW_MIN_CONTENT;
+    view->col_left = ((double)w - content) * 0.5;
+    if (view->col_left < DOC_VIEW_PADDING) view->col_left = DOC_VIEW_PADDING;
     if (!view->have_index || content != view->content_width) {
         if (doc_view_build_index(view, content, (double)h) != 0) return -1;
     } else if ((double)h != view->viewport) {
@@ -3237,7 +3376,7 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
              * arithmetic the visibility test uses. */
             ropts.hide_code_header = (i == view->code_chrome_block);
             ropts.text_opacity = (view->focus_mode && i != active_bi) ? 0.22 : 1.0;
-        if (yamd_render_block(&view->theme, box, DOC_VIEW_PADDING, yamd_lazy_block_top(view->lazy, i),
+        if (yamd_render_block(&view->theme, box, view->col_left, yamd_lazy_block_top(view->lazy, i),
                               view->fonts, &ropts, &view->canvas) != 0) {
                 return -1;
             }

@@ -872,15 +872,35 @@ static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, 
                        yamd_theme_place place) {
     switch (box->role) {
     case YAMD_BOX_ROLE_CODE:
+        return pdf_add_fill(ctx, ax, ay, avail - ax, box->h,
+                            yamd_theme_background(&ctx->theme, box, place));
+    case YAMD_BOX_ROLE_TABLE: {
+        yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TABLE_BORDER);
+        yamd_rgba page = yamd_theme_color(&ctx->theme, YAMD_THEME_BACKGROUND);
+        double w = box->w > 0.0 ? box->w : (avail - ax);
+        if (w <= 2.0 || box->h <= 2.0) return 1;
+        if (!pdf_add_fill(ctx, ax, ay, w, box->h, border)) return 0;
+        return pdf_add_fill(ctx, ax + 1.0, ay + 1.0, w - 2.0, box->h - 2.0, page);
+    }
     case YAMD_BOX_ROLE_TABLE_HEAD: {
         yamd_rgba bg = yamd_theme_background(&ctx->theme, box, place);
-        return pdf_add_fill(ctx, ax, ay, avail - ax, box->h, bg);
+        double w = box->w > 0.0 ? box->w : (avail - ax);
+        return pdf_add_fill(ctx, ax + 1.0, ay + 1.0, w - 2.0, box->h - 1.0, bg);
     }
+    case YAMD_BOX_ROLE_TABLE_ROW:
+        if (box->shape)
+            return pdf_add_fill(ctx, ax + 1.0, ay, box->w - 2.0, box->h,
+                                yamd_theme_color(&ctx->theme, YAMD_THEME_TABLE_ALT_BACKGROUND));
+        return 1;
     case YAMD_BOX_ROLE_QUOTE: {
         yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BACKGROUND);
         yamd_rgba bar = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BAR);
+        double bh = box->h - 20.0;
+        if (bh < 4.0) bh = box->h * 0.5;
         if (!pdf_add_fill(ctx, ax, ay, avail - ax, box->h, bg)) return 0;
-        return pdf_add_fill(ctx, ax, ay, 4.0, box->h, bar);
+        if (bh > 0.0)
+            return pdf_add_fill(ctx, ax + 10.0, ay + 10.0, 4.0, bh, bar);
+        return 1;
     }
     case YAMD_BOX_ROLE_RULE: {
         yamd_rgba rule = yamd_theme_color(&ctx->theme, YAMD_THEME_RULE);
@@ -888,7 +908,6 @@ static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, 
     }
     case YAMD_BOX_ROLE_TABLE_CELL: {
         yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TABLE_BORDER);
-        if (!pdf_add_fill(ctx, ax + box->w - 1.0, ay, 1.0, box->h, border)) return 0;
         return pdf_add_fill(ctx, ax, ay + box->h - 1.0, box->w, 1.0, border);
     }
     default:
@@ -1521,25 +1540,42 @@ static int pdf_walk(pdf_ctx *ctx, const yamd_box *box, double ox, double oy,
             if (!pdf_add_fill(ctx, ax, baseline - size * 0.30, box->w, 1.0, ink)) return 0;
         }
         if (box->style & YAMD_FONT_LINK) {
-            if (!pdf_add_fill(ctx, ax, baseline + 1.0, box->w, 1.0, ink)) return 0;
+            double off = size * 0.15;
+            if (off < 2.0) off = 2.0;
+            if (!pdf_add_fill(ctx, ax, baseline + off, box->w, 1.0, ink)) return 0;
+        } else if (box->style & YAMD_FONT_UNDERLINE) {
+            if (!pdf_add_fill(ctx, ax, baseline + 2.0, box->w, 1.0, ink)) return 0;
         }
     } else if (box->type == YAMD_BOX_IMAGE) {
         if (!pdf_add_image(ctx, box, ax, ay, inner)) return 0;
     } else if (box->type == YAMD_BOX_CHECKBOX) {
         double size = box->w < box->h ? box->w : box->h;
         if (size > 4.0) {
-            double pad = size * 0.12;
+            double pad = size * 0.10;
             double x = ax + pad, y = ay + pad, s = size - 2.0 * pad;
-            yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT_MUTED);
-            if (!pdf_add_fill(ctx, x, y, s, 1.0, border)) return 0;
-            if (!pdf_add_fill(ctx, x, y + s - 1.0, s, 1.0, border)) return 0;
-            if (!pdf_add_fill(ctx, x, y, 1.0, s, border)) return 0;
-            if (!pdf_add_fill(ctx, x + s - 1.0, y, 1.0, s, border)) return 0;
             if (box->checked) {
-                yamd_rgba mark = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT);
-                double in = s * 0.5;
-                if (!pdf_add_fill(ctx, x + (s - in) / 2.0, y + (s - in) / 2.0, in, in, mark))
+                yamd_rgba accent = yamd_theme_color(&ctx->theme, YAMD_THEME_LINK);
+                yamd_rgba tick;
+                double th = s * 0.14;
+                if (th < 1.5) th = 1.5;
+                if (yamd_theme_luminance(accent) > 0.35) {
+                    tick.r = 13; tick.g = 17; tick.b = 23; tick.a = 255;
+                } else {
+                    tick.r = 255; tick.g = 255; tick.b = 255; tick.a = 255;
+                }
+                if (!pdf_add_fill(ctx, x, y, s, s, accent)) return 0;
+                if (!pdf_add_line(ctx, x + s * 0.23, y + s * 0.53, x + s * 0.43,
+                                  y + s * 0.73, tick, th))
                     return 0;
+                if (!pdf_add_line(ctx, x + s * 0.43, y + s * 0.73, x + s * 0.78,
+                                  y + s * 0.30, tick, th))
+                    return 0;
+            } else {
+                yamd_rgba border = yamd_theme_color(&ctx->theme, YAMD_THEME_TEXT_MUTED);
+                yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_BACKGROUND);
+                double t = 1.2;
+                if (!pdf_add_fill(ctx, x, y, s, s, border)) return 0;
+                if (!pdf_add_fill(ctx, x + t, y + t, s - 2.0 * t, s - 2.0 * t, bg)) return 0;
             }
         }
     }

@@ -26,6 +26,7 @@
 #include "font_fixture.h"
 #include "png_fixture.h"
 #include "service/image.h"
+#include "service/settings.h"
 #include "shell/app.h"
 #include "shell/doc_view.h"
 #include "shell/shell.h"
@@ -1069,6 +1070,161 @@ static void case_view_stale_ui_texture_lifetime(void) {
     }
 }
 
+/* TC-VIEW-011: body column width defaults to the recommended 760pt, centers
+ * inside wide windows, falls back to 24pt margins on narrow windows, and keeps
+ * caret, hit testing, table geometry and painted quote panels on the same left
+ * origin when the preferred width changes. */
+static void case_view_content_width(void) {
+    const char *src =
+        "Body paragraph text for measuring column geometry.\n\n"
+        "> Quote panel inside body column.\n\n"
+        "| Left | Right |\n| --- | --- |\n| a | b |\n";
+    yamd_ui *ui = yamd_ui_create(1200, 800, 1.0f);
+    yamd_doc_view view;
+    double x = 0.0, y = 0.0, h = 0.0, x2 = 0.0, l = 0.0, t = 0.0, w = 0.0, bh = 0.0;
+    size_t hit_off = 0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_view_init(&view);
+    YAMD_CHECK(yamd_doc_view_preferred_width(&view) == (double)YAMD_CONTENT_WIDTH_DEFAULT);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, strlen(src)), 0);
+    yamd_doc_view_set_theme(&view, YAMD_THEME_LIGHT);
+
+    /* Default 760pt on a 1200pt canvas: left edge = (1200 - 760) / 2 = 220. */
+    paint_view(&view, ui, 1200.0f, 800.0f);
+    YAMD_CHECK(view.content_width == 760.0);
+    YAMD_CHECK(view.col_left == 220.0);
+    YAMD_CHECK(yamd_doc_view_column_left(&view) == 220.0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x, &y, &h), 0);
+    YAMD_CHECK(fabs(x - 220.0) < 0.01);
+    /* A point 30pt to the right of the line start maps to an offset in the
+     * paragraph whose caret lands back on that x. */
+    YAMD_CHECK_INT(yamd_doc_view_hit(&view, x + 30.0, y + h * 0.5, &hit_off), 0);
+    YAMD_CHECK(hit_off > 0 && hit_off < 40);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, hit_off, &x2, &y, &h), 0);
+    YAMD_CHECK(fabs(x2 - (x + 30.0)) < 6.0);
+
+    {
+        yamd_rgba page_bg = yamd_theme_color(&view.theme, YAMD_THEME_BACKGROUND);
+        yamd_rgba q_bg = yamd_theme_color(&view.theme, YAMD_THEME_QUOTE_BACKGROUND);
+        int i, qy = -1, min_x = -1, qindex = -1, tindex = -1;
+        for (i = 0; i < yamd_doc_view_block_count(&view); i++) {
+            const yamd_box *b = yamd_doc_view_block_box(&view, i);
+            if (b && b->role == YAMD_BOX_ROLE_QUOTE) {
+                qindex = i;
+                qy = (int)((b->y + b->h * 0.5) - yamd_doc_view_scroll_y(&view));
+            } else if (b && b->role == YAMD_BOX_ROLE_TABLE) {
+                tindex = i;
+            }
+        }
+        YAMD_CHECK(qindex >= 0 && tindex >= 0);
+        if (qy >= 0 && qy < 800) {
+            for (i = 0; i < 1200; i++) {
+                if (pixel_is(&view.canvas, i, qy, q_bg)) { min_x = i; break; }
+            }
+            YAMD_CHECK(min_x >= 219 && min_x <= 221);
+            YAMD_CHECK(pixel_is(&view.canvas, 80, qy, page_bg));
+            YAMD_CHECK(pixel_is(&view.canvas, 1100, qy, page_bg));
+        }
+        if (tindex >= 0) {
+            YAMD_CHECK_INT(yamd_doc_view_table_rect(&view, tindex, &l, &t, &w, &bh), 1);
+            YAMD_CHECK(fabs(l - 220.0) < 0.01);
+            YAMD_CHECK(fabs(w - 760.0) < 0.01);
+            YAMD_CHECK_INT(yamd_doc_view_table_hit(&view, l + 4.0,
+                                                   t + yamd_doc_view_scroll_y(&view) + bh * 0.5,
+                                                   &qindex, NULL, NULL, NULL, NULL, NULL, NULL), 1);
+            YAMD_CHECK_INT(qindex, tindex);
+        }
+    }
+
+    /* Custom preferred width 900pt: left edge = (1200 - 900) / 2 = 150. */
+    yamd_doc_view_set_content_width(&view, 900.0);
+    YAMD_CHECK(yamd_doc_view_preferred_width(&view) == 900.0);
+    paint_view(&view, ui, 1200.0f, 800.0f);
+    YAMD_CHECK(view.content_width == 900.0);
+    YAMD_CHECK(view.col_left == 150.0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x, &y, &h), 0);
+    YAMD_CHECK(fabs(x - 150.0) < 0.01);
+
+    /* Narrow window narrower than preferred width + margins: full width with
+     * 24pt margins and left-aligned caret. */
+    paint_view(&view, ui, 600.0f, 800.0f);
+    YAMD_CHECK(view.content_width == 552.0);
+    YAMD_CHECK(view.col_left == 24.0);
+    YAMD_CHECK_INT(yamd_doc_view_caret(&view, 0, &x, &y, &h), 0);
+    YAMD_CHECK(fabs(x - 24.0) < 0.01);
+
+    /* Non-positive preferred widths are ignored. */
+    yamd_doc_view_set_content_width(&view, -10.0);
+    YAMD_CHECK(yamd_doc_view_preferred_width(&view) == 900.0);
+
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
+/* TC-VIEW-012: an overlong code line (natural width far beyond the body
+ * column) must not widen the code card past the configured content width, nor
+ * paint glyphs, selection or card background into the right page margin. */
+static void case_view_code_card_width_cap(void) {
+    char longline[221];
+    char src[1024];
+    yamd_ui *ui = yamd_ui_create(1200, 800, 1.0f);
+    yamd_doc_view view;
+    double l = 0.0, t = 0.0, w = 0.0, h = 0.0, cx = 0.0, cy = 0.0, ch = 0.0;
+    size_t long_end;
+    int pass;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    memset(longline, 'a', sizeof longline - 1);
+    longline[sizeof longline - 1] = '\0';
+    snprintf(src, sizeof src, "```c\nint x = 1;\n%s\nshort();\n```\n\nAfter paragraph\n", longline);
+    long_end = (size_t)(strstr(src, "\nshort();") - src);
+
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, strlen(src)), 0);
+    yamd_doc_view_set_theme(&view, YAMD_THEME_LIGHT);
+
+    for (pass = 0; pass < 2; pass++) {
+        const yamd_box *box;
+        yamd_rgba page_bg, code_bg;
+        int x, y, y0, y1, all_page, inner_hit = 0;
+        if (pass == 1) yamd_doc_view_set_code_wrap(&view, 1);
+        paint_view(&view, ui, 1200.0f, 800.0f);
+        YAMD_CHECK(view.col_left == 220.0 && view.content_width == 760.0);
+        YAMD_CHECK_INT(yamd_doc_view_code_block_box(&view, 0, &l, &t, &w, &h), 1);
+        YAMD_CHECK(fabs(l - 220.0) < 0.01);
+        YAMD_CHECK(fabs(w - 760.0) < 0.01);
+        box = yamd_doc_view_block_box(&view, 0);
+        if (pass == 0 && box) YAMD_CHECK(box->w > 1500.0);
+
+        page_bg = yamd_theme_color(&view.theme, YAMD_THEME_BACKGROUND);
+        code_bg = yamd_theme_color(&view.theme, YAMD_THEME_CODE_BACKGROUND);
+        y0 = (int)floor(t - yamd_doc_view_scroll_y(&view) + YAMD_CODE_HEADER_HEIGHT + 4.0);
+        y1 = (int)ceil(t - yamd_doc_view_scroll_y(&view) + h - 6.0);
+        all_page = 1;
+        for (y = y0; y <= y1 && y < view.canvas.height; y++) {
+            for (x = (int)ceil(l + w); x < view.canvas.width; x++) {
+                if (!pixel_is(&view.canvas, x, y, page_bg)) { all_page = 0; break; }
+            }
+            if (!all_page) break;
+            if (pixel_is(&view.canvas, (int)l + 300, y, code_bg)) inner_hit = 1;
+        }
+        YAMD_CHECK(all_page);
+        YAMD_CHECK(inner_hit);
+
+        if (pass == 0) {
+            YAMD_CHECK_INT(yamd_doc_view_caret(&view, long_end, &cx, &cy, &ch), 0);
+            YAMD_CHECK(cx > l + w * 0.5);
+            YAMD_CHECK(cx <= l + w - 3.5);
+        }
+    }
+
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
@@ -1087,7 +1243,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-VIEW-009", "front matter 隐藏块中光标不消失且可跨块移动：caret=0 映射到可见标题行，Down 与 PageDown 可离开 front matter 下移", 4,
       case_front_matter_caret_escape },
     { "TC-VIEW-010", "阅读视图纹理生命周期：旧 ui 先销毁后换尺寸重绘或直接释放视图都不再访问已释放 ui", 3,
-      case_view_stale_ui_texture_lifetime }
+      case_view_stale_ui_texture_lifetime },
+    { "TC-VIEW-011", "正文栏宽：默认推荐 760pt 宽屏居中、窄窗铺满、自定义宽度与光标/命中/表格/引用像素左原点一致", 4,
+      case_view_content_width },
+    { "TC-VIEW-012", "代码卡片宽度上限：超长代码行不撑破设定栏宽，框外右侧像素无卡片/文字溢出，末端光标夹在框内", 4,
+      case_view_code_card_width_cap }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,

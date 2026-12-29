@@ -1255,14 +1255,15 @@ static yamd_box *lay_inline_block(yamd_md_document *doc, const yamd_md_node *nod
 
 #define LAY_RULE_THICKNESS 1.0
 #define LAY_QUOTE_INDENT 24.0       /* where a quote's content starts */
+#define LAY_QUOTE_PAD_Y 10.0        /* inner top/bottom breathing room in a quote panel */
 #define LAY_MARKER_GAP 8.0          /* between a list marker and its text */
 #define LAY_PARAGRAPH_SPACE 12.0    /* below a paragraph, a quote or a list */
 #define LAY_RULE_SPACE 12.0         /* above and below a thematic break */
 #define LAY_LOOSE_ITEM_SPACE 8.0    /* between the items of a loose list */
 #define LAY_HEADING_SPACE_ABOVE 0.6 /* times the heading's own size */
 #define LAY_HEADING_SPACE_BELOW 0.15
-#define LAY_TABLE_CELL_PAD_X 8.0    /* left and right inside a cell */
-#define LAY_TABLE_CELL_PAD_Y 4.0    /* above and below the text in a cell */
+#define LAY_TABLE_CELL_PAD_X 12.0   /* left and right inside a cell */
+#define LAY_TABLE_CELL_PAD_Y 8.0    /* above and below the text in a cell */
 
 /* h1 twice the body, h2 1.5, h3 1.25, h4 to h6 the body size. */
 static const double lay_heading_scale[6] = { 2.0, 1.5, 1.25, 1.0, 1.0, 1.0 };
@@ -1705,6 +1706,7 @@ static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_con
     double *col_w = NULL;
     double y = 0.0;
     int columns = node->columns > 0 ? node->columns : 0;
+    int body_index = 0;
     int total = 0;
     int i;
 
@@ -1765,6 +1767,14 @@ static yamd_box *lay_table(const yamd_md_node *node, double width, const lay_con
          * the first child is the header - not "the row before the one with
          * dashes", which the tree no longer has a node for. */
         row_box->role = row == node->first_child ? YAMD_BOX_ROLE_TABLE_HEAD : YAMD_BOX_ROLE_TABLE_ROW;
+        /* Alternating body rows carry a zebra flag in `shape` (unused on row
+         * boxes): pure paint metadata, ignored by layout snapshots. */
+        if (row == node->first_child) {
+            row_box->shape = 0;
+        } else {
+            row_box->shape = (body_index % 2 == 1) ? 1 : 0;
+            body_index++;
+        }
         for (i = 0; i < laid; i++) {
             double content_w = col_w[i] - 2.0 * LAY_TABLE_CELL_PAD_X;
             int align = lay_cell_align(row, i);
@@ -2543,7 +2553,12 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
                 }
             }
             /* The indent is part of the quote's width, so the box still hugs its
-             * content the way a paragraph does. */
+             * content the way a paragraph does. Vertical inner padding keeps the
+             * first and last baselines off the callout panel's rounded edge. */
+            for (child = box->first_child; child; child = child->next)
+                child->y += LAY_QUOTE_PAD_Y;
+            box->h += 2.0 * LAY_QUOTE_PAD_Y;
+            if (box->first_child) box->baseline += LAY_QUOTE_PAD_Y;
             box->w += LAY_QUOTE_INDENT;
             lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
         }

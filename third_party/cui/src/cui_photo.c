@@ -144,13 +144,13 @@ bool cui_image_viewer_ex(cui_ctx *ui, const char *id_str, cui_texture tex, int i
         cui_button_opts bo;
         memset(&bo, 0, sizeof bo);
         bo.size = CUI_SIZE_SM; bo.variant = CUI_BUTTON_GHOST;
-        bo.tooltip = "Zoom out";
+        bo.tooltip = cui__tr(ui, "Zoom out");
         if (cui_icon_button_ex(ui, CUI_ICON_MINUS, &bo)) { fitted = false; CUI__IV_ZOOM(z / 1.5f, mcx, mcy); cui__iv_clamp(&cx, &cy, z, vw, vh, iw, ih); *view = (cui_image_view){ z, cx, cy }; }
         int pt = cui__text_node(ui, cui__frame_printf(ui, "%.0f%%", (double)(z * 100)), -1, CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, FOREGROUND), false);
         ui->nodes[pt].w = CUI_FILL; ui->nodes[pt].text_align = CUI_TEXT_CENTER; ui->nodes[pt].flags |= CUI_NF_TABULAR;
-        bo.tooltip = "Zoom in";
+        bo.tooltip = cui__tr(ui, "Zoom in");
         if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) { fitted = false; CUI__IV_ZOOM(z * 1.5f, mcx, mcy); cui__iv_clamp(&cx, &cy, z, vw, vh, iw, ih); *view = (cui_image_view){ z, cx, cy }; }
-        bo.tooltip = "Fit";
+        bo.tooltip = cui__tr(ui, "Fit");
         if (cui_icon_button_ex(ui, CUI_ICON_MAXIMIZE_2, &bo)) *view = (cui_image_view){ 0, iw * 0.5f, ih * 0.5f };
         cui__close(ui);
         cui_pop_id(ui);

@@ -38,6 +38,12 @@ typedef enum yamd_upload_preset {
 #define YAMD_FONT_SIZE_MIN 10
 #define YAMD_FONT_SIZE_MAX 32
 #define YAMD_FONT_SIZE_DEFAULT 16
+/* Body text column width in points: 760pt is the recommended reading width
+ * (~45 CJK characters or ~90 Latin characters per line at 16pt); the column
+ * centers inside the canvas and falls back to full width on narrow windows. */
+#define YAMD_CONTENT_WIDTH_MIN 360
+#define YAMD_CONTENT_WIDTH_MAX 2000
+#define YAMD_CONTENT_WIDTH_DEFAULT 760
 /* Appearance page: body typeface family name (empty means the platform default). */
 #define YAMD_FONT_FAMILY_MAX 128
 #define YAMD_FONT_CHOICE_MAX 512
@@ -112,6 +118,7 @@ typedef struct yamd_settings {
     int dark_mode;
     int font_size;
     char font_family[YAMD_FONT_FAMILY_MAX];
+    int content_width;
     int show_status_bar;
     /* Appearance: the theme names used in light and dark mode (FR-UI-004,
      * FR-CODE-008). They name `<themes dir>/<name>.css` (and `<name>.user

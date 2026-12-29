@@ -2845,7 +2845,7 @@ static void case_new_file_focus(void) {
         unsigned char *fb;
         int px, py;
         YAMD_CHECK_INT(yamd_doc_view_caret(&app.shell.view, app.doc.caret, &cx, &cy, &ch), 0);
-        YAMD_CHECK_NEAR(cx, 24.0, 0.01);
+        YAMD_CHECK_NEAR(cx, yamd_doc_view_column_left(&app.shell.view), 0.01);
         YAMD_CHECK(ch > 0.0);
         YAMD_CHECK_INT(app.shell.caret_blink_on, 1);
         fb = (unsigned char *)calloc(900u * 650u * 4u, 1);

@@ -386,6 +386,7 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.restore_session, 1);
     YAMD_CHECK_INT(s.dark_mode, 0);
     YAMD_CHECK_INT(s.font_size, YAMD_FONT_SIZE_DEFAULT);
+    YAMD_CHECK_INT(s.content_width, YAMD_CONTENT_WIDTH_DEFAULT);
     YAMD_CHECK_STR(s.font_family, "");
     /* The body-font catalogue is scanned from the installed font folders, not
      * a fixed shortlist: ids are unique family names that round-trip through
@@ -488,13 +489,15 @@ static void case_pref_settings_file(void) {
              "  \"export_pdf_subject\": \"Subj\",\n"
              "  \"export_pdf_keywords\": \"k1 k2\",\n"
              "  \"export_theme\": \" solar \",\n"
-             "  \"export_dir\": \"exports\"\n"
+             "  \"export_dir\": \"exports\",\n"
+             "  \"content_width\": 900\n"
              "}\n");
     YAMD_CHECK_INT(settings_write_text(cfg, text), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.restore_session, 0);
     YAMD_CHECK_INT(s.dark_mode, 1);
     YAMD_CHECK_INT(s.font_size, 20);
+    YAMD_CHECK_INT(s.content_width, 900);
     YAMD_CHECK_STR(s.font_family, "");
     YAMD_CHECK_INT(s.show_status_bar, 0);
     YAMD_CHECK_STR(s.light_theme, "solar");
@@ -555,6 +558,7 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(s.restore_session, 0);
     YAMD_CHECK_INT(s.dark_mode, 1);
     YAMD_CHECK_INT(s.font_size, 20);
+    YAMD_CHECK_INT(s.content_width, 900);
     YAMD_CHECK_STR(s.font_family, saved_font);
     YAMD_CHECK_INT(s.show_status_bar, 0);
     YAMD_CHECK_STR(s.light_theme, "solar");
@@ -730,6 +734,17 @@ static void case_pref_settings_file(void) {
     YAMD_CHECK_INT(settings_write_text(cfg, "{ \"font_size\": 4 }\n"), 1);
     YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
     YAMD_CHECK_INT(s.font_size, YAMD_FONT_SIZE_DEFAULT);
+    YAMD_CHECK_INT(settings_write_text(
+                       cfg, "{ \"content_width\": 359, \"dark_mode\": true }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.content_width, YAMD_CONTENT_WIDTH_DEFAULT);
+    YAMD_CHECK_INT(s.dark_mode, 1);
+    YAMD_CHECK_INT(settings_write_text(cfg, "{ \"content_width\": 2001 }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.content_width, YAMD_CONTENT_WIDTH_DEFAULT);
+    YAMD_CHECK_INT(settings_write_text(cfg, "{ \"content_width\": 360 }\n"), 1);
+    YAMD_CHECK_INT(yamd_settings_load(&s, cfg), 1);
+    YAMD_CHECK_INT(s.content_width, 360);
 
     /* Invalid code language tokens are ignored (defaults kept) without
      * rejecting the file; whitespace is trimmed. */
@@ -944,10 +959,18 @@ static void case_pref_dialog_pages(void) {
     pref_frame_n(&app, ui, 2);
     pref_page(&app, ui, YAMD_PREF_PAGE_APPEARANCE);
     pref_set_number(&app, ui, "font-size", "18");
+    pref_set_number(&app, ui, "content-width", "880");
     pref_click(&app, ui, "Save");
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.preferences_open);
     YAMD_CHECK_INT(app.settings.font_size, 18);
+    YAMD_CHECK_INT(app.settings.content_width, 880);
+    YAMD_CHECK(app.shell.view.preferred_width == 880.0);
+    {
+        yamd_settings reloaded;
+        YAMD_CHECK_INT(yamd_settings_load(&reloaded, app.settings_path), 1);
+        YAMD_CHECK_INT(reloaded.content_width, 880);
+    }
     YAMD_CHECK_INT((int)app.shell.view.layout.font_size, 18);
     {
         double h18 = yamd_doc_view_total_height(&app.shell.view);
@@ -978,6 +1001,7 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK(pref_rect(ui, "dark-theme").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "font-family").w > 0.0f);
     YAMD_CHECK(pref_rect(ui, "font-size").w > 0.0f);
+    YAMD_CHECK(pref_rect(ui, "content-width").w > 0.0f);
     YAMD_CHECK(pref_rect_xor(ui, "Show status bar", 0x5D17C002u).w > 0.0f);
     pref_page(&app, ui, YAMD_PREF_PAGE_EDITOR);
     YAMD_CHECK(pref_rect(ui, "default-eol").w > 0.0f);
@@ -1011,11 +1035,13 @@ static void case_pref_dialog_pages(void) {
     pref_click_xor(&app, ui, "Dark mode", 0x5D17C002u);
     pref_click_xor(&app, ui, "Show status bar", 0x5D17C002u);
     pref_set_number(&app, ui, "font-size", "20");
+    pref_set_number(&app, ui, "content-width", "980");
     pref_set_custom_theme(&app, ui, 0, "discarded");
     YAMD_CHECK_STR(app.shell.preferences_light_theme, "discarded");
     YAMD_CHECK(app.shell.preferences_dark);
     YAMD_CHECK_FALSE(app.shell.preferences_show_status_bar);
     YAMD_CHECK(app.shell.preferences_font_size == 20.0);
+    YAMD_CHECK(app.shell.preferences_content_width == 980.0);
     pref_click(&app, ui, "Close");
     pref_frame_n(&app, ui, 2);
     YAMD_CHECK_FALSE(app.shell.preferences_open);
@@ -1023,6 +1049,7 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_INT(app.settings.dark_mode, 0);
     YAMD_CHECK_STR(app.settings.light_theme, "github");
     YAMD_CHECK_INT(app.settings.font_size, 18);
+    YAMD_CHECK_INT(app.settings.content_width, 880);
     YAMD_CHECK_INT(app.settings.show_status_bar, 1);
     YAMD_CHECK_INT(app.shell.dark, 0);
     YAMD_CHECK_INT((int)app.shell.view.layout.font_size, 18);
@@ -1191,6 +1218,13 @@ static void case_pref_dialog_pages(void) {
     YAMD_CHECK_STR(app.message, "Font size must be between 10 and 32");
     YAMD_CHECK_INT(app.settings.font_size, 20);
     app.shell.preferences_font_size = 20.0;
+    app.shell.preferences_content_width = 50.0;
+    app.shell.preferences_save_pending = 1;
+    app.shell.preferences_save_page = YAMD_PREF_PAGE_GENERAL;
+    pref_frame_n(&app, ui, 1);
+    YAMD_CHECK_STR(app.message, "Content width must be between 360 and 2000");
+    YAMD_CHECK_INT(app.settings.content_width, 880);
+    app.shell.preferences_content_width = 880.0;
     app.shell.preferences_autosave_interval = (double)YAMD_AUTOSAVE_MAX + 10.0;
     app.shell.preferences_save_pending = 1;
     pref_frame_n(&app, ui, 1);

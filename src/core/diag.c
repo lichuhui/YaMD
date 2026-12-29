@@ -1050,17 +1050,23 @@ static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
         return;
     }
     {
-        size_t i;
+        static const char *const k_arrows[] = {
+            "-->>", "->>", "-->", "--x", "--)", "->", "-x", "-)"
+        };
+        size_t i, k;
         size_t arrow = 0, arrow_len = 0;
-        for (i = pos; i + 1 < len; i++) {
-            if (s[i] == '-' && s[i + 1] == '>') {
-                arrow = i;
-                arrow_len = 2;
-                if (i + 2 < len && s[i + 2] == '>') arrow_len = 3;
-                break;
+        for (i = pos; i + 1 < len && !arrow_len; i++) {
+            if (s[i] != '-' && s[i] != '<') continue;
+            for (k = 0; k < sizeof(k_arrows) / sizeof(k_arrows[0]); k++) {
+                size_t alen = strlen(k_arrows[k]);
+                if (alen <= len - i && memcmp(s + i, k_arrows[k], alen) == 0) {
+                    arrow = i;
+                    arrow_len = alen;
+                    break;
+                }
             }
         }
-        if (!arrow) return;
+        if (!arrow_len) return;
         {
             size_t left_end = arrow;
             size_t right_start = arrow + arrow_len;
@@ -1074,6 +1080,7 @@ static void parse_sequence_line(yamd_diag *diag, const char *s, size_t len) {
                    s[right_end] != '\t') {
                 right_end++;
             }
+            if (left_end <= pos || right_end == right_start) return;
             if (right_end < len && s[right_end] == ':') {
                 text_start = right_end + 1;
                 while (text_start < len && s[text_start] == ' ') text_start++;
