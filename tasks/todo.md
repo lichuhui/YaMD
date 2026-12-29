@@ -4069,7 +4069,7 @@ sanitizer + 两个 bench 任务）：
 - [x] 版本 `0.3.17` → `0.3.18` 同步；提交 `d4f87e0`（42 文件，含设计文档）与 `5e9ce98`（修复 `TC-M11D-113` 测试临时路径硬编码 `\` 导致 Linux 建图失败的 3 处路径分隔符为 `/`）推送 `main`；`realtest/` 测试文档与测试图保留本地未入库。CI [run 52522665912](https://github.com/lichuhui/YaMD/actions/runs/52522665912) Linux 两编译器因上述路径问题失败（同 run Windows 通过）；[run 52523493249](https://github.com/lichuhui/YaMD/actions/runs/52523493249) 首轮 6/7 绿、`build (windows-msvc)` 在既有 `TC-IMG-111` 进程树/Job Object 强杀测试中异常中断（无断言失败行、本地该用例连跑 15/15 通过、前 run 同代码 Windows 绿），仅重跑失败 job 后 **7/7 全绿**（run conclusion `success`）。
 - [x] 打带注释 tag `v0.3.18`（对象 `677094dc3d4e5dda091eb0e9bdf1c39929ddcc2e` → `5e9ce98fe8d483cfb43abc2b049cd858b522b67c`）并发布正式 GitHub Release [v0.3.18](https://github.com/lichuhui/YaMD/releases/tag/v0.3.18)（ID `502403401`，非草稿非预发布，`/releases/latest` 已指向）：安装包 1,999,886 B（SHA256 `408d9743c046abea203a055b2480a70d3b570ffa63213d634d3116bb3a6c331e`）、便携包 2,393,890 B（SHA256 `84a0b4f0a2ab0e10701b4ddf5cf22577829920ac0f52b67cd253b1572e4d0dd3`），远端 digest 与公网免认证下载 SHA256 均一致，公网便携包解压实跑 `--version` = `YaMD 0.3.18 (CUI 1.6.0)`。
 
-## 第一百九十五轮：放大弹窗画笔/批注与演示辅助、方案 B 暂存并发布 v0.3.19（计划）
+## 第一百九十五轮：放大弹窗画笔/批注与演示辅助、方案 B 暂存并发布 v0.3.19
 
 用户已拍板设计稿 §8 开放选项：
 1. 工具范围：核心 9 项 + 导出批注合成 PNG + 激光笔（L）+ 全屏演示模式（F11）全部一次做齐。
@@ -4083,4 +4083,7 @@ sanitizer + 两个 bench 任务）：
 - [x] 3. 接入 `shell.c`：纯图标分组工具栏（含色板/线宽/溢出 `…`）、矢量叠加绘制与裁剪、就地文字输入（IME/快捷键隔离）、两段式 Esc、Space+左键/中键平移、激光笔、全屏演示、导出 PNG；补 `i18n_zh.inc`（Ordinal 升序）并强编 `i18n.c.obj`。
 - [x] 4. 更新设计文档状态；补无头回归测试；清理重编 `/W4 /WX` 零警告，`YAMD_TEST_TIMING=0` 全量 0 失败。
 - [x] 5. 真机逐项验证（图片/表格/代码块/时序图弹窗，中文 IME 隔离、缩放平移贴合、方案 B 重开恢复、激光笔、全屏、导出 PNG），测后备份还原 `%APPDATA%\YaMD` 并核对 SHA256。
-- [ ] 6. 同步版本号 `0.3.18` → `0.3.19`（version.h、CMakeLists.txt、ci.yml、两份 nsi、10 个 README），build-release 打包，推 main 等 CI 7/7 全绿，打 tag 发正式 Release，核对远端 digest 与公网下载实跑 `--version`，追加本轮回顾台账。
+- [x] 6. 同步版本号 `0.3.18` → `0.3.19`（version.h、CMakeLists.txt、ci.yml、两份 nsi、10 个 README），build-release 打包，推 main 等 CI 7/7 全绿，打 tag 发正式 Release，核对远端 digest 与公网下载实跑 `--version`，追加本轮回顾台账。
+- 真机逐项验收通过：图片/代码块 1 与 2/表格/流程图/时序图弹窗与不同 `src_start` 图片双向隔离、方案 B 关闭重开恢复且绝不改 `.md`/写 sidecar（3 个 `.md` 夹具 SHA256 不变）、画笔/荧光笔/8 色板/3 线宽/矩形/椭圆/箭头/中文多行文字与 IME 隔离/橡皮/选中移动与 Delete/200 步撤销重做/一键清除、缩放平移贴合、激光笔、`F11` borderless 演示与顶部悬浮工具条自动收起及 `enlarge_os_fs_owned` 不抢主窗口 OS 全屏归属、Esc 分级顺序、导出 2x 合成 PNG（实测 `1280×720`、红笔归一化质心偏差 `<0.002`）及左下「已保存」toast。测后温和关闭测试窗、还原 `%APPDATA%\YaMD`（20/20 文件 SHA256 与备份一致，无新增文件），本机安装版 PID `12420` 全程未动。
+- 版本 `0.3.18` → `0.3.19` 同步；提交 `78f793e` 推 `main` 后首轮 CI [run 52552764393](https://github.com/lichuhui/YaMD/actions/runs/52552764393) 5/7 绿（`linux-gcc` 与 `performance gate (linux)` 因导出保存 toast 的 1023B 路径 `%s` 写入 256B 缓冲触发 GCC `-O2 -Wformat-truncation` 编译失败，另 5 项含 Windows/macOS/sanitizer 全过）。修为 `%.200s` 并用本地 MinGW GCC `-Wformat-truncation=2 -Werror`、MSVC Debug/Release 全量复验（均 **524 例 / 43,629 检查 / 0 失败**）后提交 `e9d5a37` 推 `main`，CI [run 52555593951](https://github.com/lichuhui/YaMD/actions/runs/52555593951) **7/7 全绿**（run conclusion `success`）。`realtest/` 与本地交接文档 `docs/handoff-v0.3.18.md` 保留未入库。
+- 在 `e9d5a37ac8b5a92f6654fd1fd977738700254c1d` 打附注 tag `v0.3.19`（对象 `ac51ed5a46bc1accada657deb7b439232adbbfe9`）并发布正式 GitHub Release [v0.3.19](https://github.com/lichuhui/YaMD/releases/tag/v0.3.19)（ID `502628020`，非草稿非预发布，`/releases/latest` 已指向）：安装包 2,018,726 B（SHA256 `b864d80adef0b1cbd90e13541a40c45a388f82cbdfa6ad6dbb22ddf17e96eb42`）、便携包 2,344,374 B（SHA256 `a462a5ece02a751434d4adb4168c50291814f1d5e6213da8321442f5edb57f19`，根目录平铺 4 文件），远端 `digest` 与公网免认证下载 SHA256 均一致，公网便携包解压实跑 `--version` = `YaMD 0.3.19 (CUI 1.6.0)`。tag `v0.3.19` 后续不再移动。
