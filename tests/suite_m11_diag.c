@@ -2411,9 +2411,9 @@ static void case_enlarge_preview_elements(void) {
     int k;
 
     yamd_test_temp_dir(dir, sizeof dir);
-    snprintf(png_path, sizeof png_path, "%s\\enlarge_pic.png", dir);
-    snprintf(cfg_path, sizeof cfg_path, "%s\\config.jsonc", dir);
-    snprintf(md_path, sizeof md_path, "%s\\enlarge.md", dir);
+    snprintf(png_path, sizeof png_path, "%s/enlarge_pic.png", dir);
+    snprintf(cfg_path, sizeof cfg_path, "%s/config.jsonc", dir);
+    snprintf(md_path, sizeof md_path, "%s/enlarge.md", dir);
 
     for (k = 0; k < 16 * 16; k++) {
         redpx[k * 4] = 220;
