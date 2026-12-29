@@ -2542,12 +2542,6 @@ static void route_grid_mark_rect(route_grid *g, double x0, double y0, double x1,
     }
 }
 
-static int route_cell_unblocked(const route_grid *g, double x, double y) {
-    int cx = (int)floor(x / ROUTE_CELL), cy = (int)floor(y / ROUTE_CELL);
-    if (cx < 0 || cy < 0 || cx >= g->cols || cy >= g->rows) return 0;
-    return !g->blocked[cy * g->cols + cx];
-}
-
 static int route_astar(route_grid *g, int sx, int sy, int sdir, int tx, int ty,
                        route_point *out_pts, int max_pts) {
     static const int dx[4] = {1, 0, -1, 0};
