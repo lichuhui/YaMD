@@ -4051,3 +4051,10 @@ sanitizer + 两个 bench 任务）：
 - [x] 真机启动 v0.3.16 在表格右键菜单上左键点击正文区，菜单立即消失并恢复编辑光标；Release `build-release/bin/yamd.exe` `--version` = `YaMD 0.3.16 (CUI 1.6.0)`。
 - [x] 版本 `0.3.15` → `0.3.16` 同步并提交 `33a2e1a` 推送 `main`；GitHub Actions [run 52251352201](https://github.com/lichuhui/YaMD/actions/runs/52251352201) **7/7 全绿**。
 - [x] 打带注释 tag `v0.3.16`（对象 `5afa2241…` → `33a2e1a`）并发布正式 Release [v0.3.16](https://github.com/lichuhui/YaMD/releases/tag/v0.3.16)（ID `500532767`）：安装包 1,918,939 B（SHA256 `2b9b7b67…`）、便携包 2,222,740 B（SHA256 `113698cd…`），远端 digest 与公网下载复验一致，实跑 `--version` = `YaMD 0.3.16 (CUI 1.6.0)`。
+
+## 第一百九十三轮：表格分组纯图标工具栏（方案 B）、流程图画板与发布 v0.3.17
+
+- [x] 按 CUI `grouped-toolbar` 方案 B 重做表格悬浮工具栏：4 个分组纯图标胶囊、当前列对齐高亮、删除项危险红色与中文 tooltip；补齐 4 个 Lucide 字形（共 172 字形）与生成脚本，CUI 本地补丁支持 `.id`/紧凑尺寸/溢出菜单保留 danger 色调；窄画布渐进折叠进 `…` 菜单并修复悬停桥接、宽度预算边界与侧边栏 overlay 遮挡；同步接入流程图交互画板查看器。
+- [x] 新增 `TC-TBL-016` 并补强 `TC-TBL-007`/`TC-TBL-012`；`YAMD_TEST_TIMING=0` Release 全量 **507 例 / 43,143 检查 / 0 失败**（性能时钟门禁由 CI 两平台 performance gate 独立把关并通过）；真机逐项验证分组外观、对齐高亮与点击、tooltip、`…` 菜单弹出及「删除列」编辑通过，测后完整还原用户 `%APPDATA%\YaMD`。
+- [x] 版本 `0.3.16` → `0.3.17` 同步；提交 `2c15f40`、`ea70e34`（移除未使用 static 函数修 Linux `-Werror`）、`0859472`（修复 CI `yamd_vis_fuzz` 第 42508 次迭代暴露的畸形 flowchart 标签孤立 UTF-8 字节解码越界读取，以及无可见节点时画布 `-1e30` 哨兵负宽高；MSVC ASan 下 `yamd_vis_fuzz` 100,000 次迭代 0 失败并补回归断言）。最终提交 `0859472` 推送 `main` 后 GitHub Actions [run 52464271603](https://github.com/lichuhui/YaMD/actions/runs/52464271603) **7/7 全绿**。
+- [x] 打带注释 tag `v0.3.17`（对象 `f3149b08…` → `0859472`）并发布正式 GitHub Release [v0.3.17](https://github.com/lichuhui/YaMD/releases/tag/v0.3.17)（ID `501973240`，非草稿非预发布，`/releases/latest` 已指向）：安装包 1,991,194 B（SHA256 `df1e9366141462cafd30393e7b25c0be0dbc9a82a0e26db508c3201530ae6d2d`）、便携包 2,308,538 B（SHA256 `b202add51d3b31ca8653d7e98285811ae633db049dc47f0d543192c7ad43f799`），远端 digest 与公网免认证下载 SHA256 均一致，公网便携包解压实跑 `--version` = `YaMD 0.3.17 (CUI 1.6.0)`。
