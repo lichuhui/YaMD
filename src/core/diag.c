@@ -2297,6 +2297,23 @@ void yamd_diag_flow_palette_for(const yamd_theme *theme, yamd_diag_flow_palette 
     }
 }
 
+static int enhanced_utf8_len(const char *p, size_t avail) {
+    unsigned char c = (unsigned char)p[0];
+    int nb, k;
+    if (c == 0) return 0;
+    if (c < 0x80) return 1;
+    if (c >= 0xC2 && c <= 0xDF) nb = 2;
+    else if (c >= 0xE0 && c <= 0xEF) nb = 3;
+    else if (c >= 0xF0 && c <= 0xF4) nb = 4;
+    else return 1; /* stray continuation or invalid lead byte */
+    if ((size_t)nb > avail) return 1;
+    for (k = 1; k < nb; k++) {
+        unsigned char ck = (unsigned char)p[k];
+        if (ck < 0x80 || ck > 0xBF) return 1;
+    }
+    return nb;
+}
+
 static double enhanced_cp_adv(const char *cp, int bytes) {
     char tmp[8];
     double mw = 0.0;
@@ -2319,8 +2336,8 @@ static void wrap_enhanced_label(const char *src, double max_w, char *dst, size_t
         double full_w = 0.0;
         const char *q = p;
         while (*q && *q != '\n') {
-            unsigned char c = (unsigned char)*q;
-            int nb = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
+            int nb = enhanced_utf8_len(q, strlen(q));
+            if (nb <= 0) break;
             full_w += enhanced_cp_adv(q, nb);
             q += nb;
         }
@@ -2338,8 +2355,10 @@ static void wrap_enhanced_label(const char *src, double max_w, char *dst, size_t
             const char *last_break_ptr = NULL;
             while (*p && *p != '\n') {
                 unsigned char c = (unsigned char)*p;
-                int nb = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
-                double adv = enhanced_cp_adv(p, nb);
+                int nb = enhanced_utf8_len(p, strlen(p));
+                double adv;
+                if (nb <= 0) break;
+                adv = enhanced_cp_adv(p, nb);
                 if (cur_w + adv > max_w && chars_now > 0) break;
                 cur_w += adv;
                 p += nb;
@@ -2374,9 +2393,8 @@ static void wrap_enhanced_label(const char *src, double max_w, char *dst, size_t
             }
             if (p == line_begin) {
                 /* Safety progress */
-                unsigned char c = (unsigned char)*p;
-                int nb = c < 0x80 ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
-                p += nb;
+                int nb = enhanced_utf8_len(p, strlen(p));
+                p += nb > 0 ? nb : 1;
                 cur_w = 1.0;
             }
             {
@@ -3876,22 +3894,28 @@ static yamd_box *layout_flow_enhanced(yamd_diag *diag) {
         double minx = 1e30, miny = 1e30, maxx = -1e30, maxy = -1e30;
         yamd_box *it;
         double sx, sy;
+        int any_frame = 0;
         for (it = canvas->first_child; it; it = it->next) {
             if (it->type != YAMD_BOX_DIAGRAM_NODE && it->type != YAMD_BOX_DIAGRAM_GROUP) continue;
+            any_frame = 1;
             if (it->x < minx) minx = it->x;
             if (it->y < miny) miny = it->y;
         }
         sx = 56.0 - minx;
         sy = 56.0 - miny;
-        for (it = canvas->first_child; it; it = it->next) {
+        for (it = canvas->first_child; any_frame && it; it = it->next) {
             if (it->type != YAMD_BOX_DIAGRAM_NODE && it->type != YAMD_BOX_DIAGRAM_GROUP) continue;
             it->x += sx;
             it->y += sy;
             if (it->x + it->w > maxx) maxx = it->x + it->w;
             if (it->y + it->h > maxy) maxy = it->y + it->h;
         }
-        canvas->w = maxx + 56.0;
-        canvas->h = maxy + 56.0;
+        /* Malformed flowchart sources can parse with no laid-out node/group
+         * boxes at all; never let the empty-extrema sentinel reach canvas w/h. */
+        canvas->w = any_frame ? maxx + 56.0 : 112.0;
+        canvas->h = any_frame ? maxy + 56.0 : 112.0;
+        if (!isfinite(canvas->w) || canvas->w < 1.0) canvas->w = 112.0;
+        if (!isfinite(canvas->h) || canvas->h < 1.0) canvas->h = 112.0;
     }
 
     /* Create edge boxes and run obstacle-free routing + label anchors. */
@@ -3926,7 +3950,8 @@ static yamd_box *layout_flow_enhanced(yamd_diag *diag) {
     /* Update canvas extents if outer routes extend beyond box extents. */
     {
         yamd_box *it;
-        double maxx = canvas->w - 56.0, maxy = canvas->h - 56.0;
+        double maxx = canvas->w > 56.0 ? canvas->w - 56.0 : 0.0;
+        double maxy = canvas->h > 56.0 ? canvas->h - 56.0 : 0.0;
         for (it = canvas->first_child; it; it = it->next) {
             int k;
             if (it->route_count < 2 || !it->route) continue;

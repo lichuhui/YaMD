@@ -484,6 +484,19 @@ static void case_flowchart_edge_inputs(void) {
             yamd_box_free(box);
             yamd_diag_free(empty);
         }
+        /* Regression (fuzz iteration 42508): malformed flowchart with a stray
+         * non-UTF-8 byte and subgraph amp syntax may yield no node/group boxes;
+         * canvas extents must still be finite and positive. */
+        {
+            static const char k_fuzz_42508[] = "graph TD\n:\237A--x\nbb&]A->>B: hello\nstyle A fill:#f9f\n";
+            yamd_diag *mal = yamd_diag_parse(k_fuzz_42508, sizeof k_fuzz_42508 - 1u, 0);
+            if (mal) {
+                yamd_box *mb = yamd_diag_layout(mal);
+                YAMD_CHECK(mb != NULL && mb->w > 0.0 && mb->h > 0.0);
+                yamd_box_free(mb);
+                yamd_diag_free(mal);
+            }
+        }
     }
 }
 
