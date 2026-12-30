@@ -89,10 +89,11 @@ int yamd_process_parse_open_paths(const void *data, size_t bytes,
 
 #if defined(_WIN32)
 int yamd_process_forward_open_to_running(const char *path);
+#endif
+/* Non-Windows builds provide no-op implementations (process.c). */
 void yamd_process_single_instance_register(void *hwnd);
 void yamd_process_single_instance_unregister(void *hwnd);
 int yamd_process_single_instance_take(char (*out)[YAMD_OPEN_MAX_PATH], int max_paths);
 void yamd_process_bring_window_front(void *hwnd);
-#endif
 
 #endif /* YAMD_SERVICE_PROCESS_H */
