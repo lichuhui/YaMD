@@ -4369,3 +4369,14 @@ sanitizer + 两个 bench 任务）：
   - `yamd-0.3.20-Darwin-arm64.tar.gz`：2,341,111 B，`57c5f3e2c4819c7b7dace0872cd8403c75e3c01e64a789186cbedc75ef6f21f0`；`bin/yamd` 为 Mach-O ARM64（`cputype=16777228`）。
   - Windows 两包保持原样：setup `ecc2d8ec…`、portable `be4d97a0…`。
 - **发布流程说明**：macOS runner 容量波动时，从已成功的 CI/Release 任务产物中取已验证的 4 个包直接追加到 Release，避免重复占用 runner；`release.yml` 保留供后续 `v*` tag 自动发布。Linux 与 macOS 自动更新仍不可用（`service/update` 仅支持 Windows，与 FR-SYS-005 范围一致）。
+
+## 第 212 轮：README 同步 Linux/macOS 发布信息（2026-12-30）
+
+### 计划
+- [x] 1. 更新 `README.md`：下载表补齐 4 个新资产及安装方式、平台要求、自动更新适用范围、路线图 M11、警告状态与测试数字。
+- [x] 2. 同步其余 9 个语言 README 的对应事实段落，消除「暂无 Linux/macOS 安装包」等过时表述。
+- [x] 3. 校验资产名、SHA256/状态一致性、无残留过时说法；提交推送并更新台账与日志。
+
+### 回顾（实测完成）
+- 10 个 README（简中/英文/繁中/日/韩/德/法/西/葡/俄）统一同步：下载表补齐 `yamd-0.3.20-Linux-x86_64.deb` / `.tar.gz`、`YaMD-0.3.20-macOS-arm64.dmg`、`yamd-0.3.20-Darwin-arm64.tar.gz` 及安装/运行方式；平台表拆为 macOS arm64 与 Linux x86_64 两行；明确自动更新仅 Windows；状态日期改 2026-12-30；测试数改 531 例 / 43,965 项检查；CI 补发布工作流；M11 路线图更新。
+- 校验脚本确认 10 个文件各含 6 个资产行（均为 2 列）、无「暂无安装包/no packages」等过时表述、无旧日期与旧测试数字，BAD=0。

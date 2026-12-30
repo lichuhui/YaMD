@@ -16,7 +16,7 @@ Abra e escreva; a marcação se esconde sozinha; os arquivos continuam sendo Mar
 </div>
 
 > [!WARNING]
-> **Desenvolvimento inicial (v0.3.20, estado em 2026-12-24).** Há instalador para Windows x64; edição principal, área de trabalho, exportação/importação, preferências e atualização automática já podem ser usadas. A edição de código-fonte, os snapshots de referência, os testes de fuzzing de 100 milhões de casos e a aprovação visual de fórmulas/diagramas (M7) estão concluídos; a revisão manual com softwares de referência (M9) e a validação dos critérios de desempenho/estabilidade 1.0 ainda estão em andamento. Recursos e comportamento podem mudar.
+> **Desenvolvimento inicial (v0.3.20, estado em 2026-12-30).** Há pacotes de instalação para Windows x64, macOS arm64 e Linux x86_64; edição principal, área de trabalho, exportação/importação e preferências já podem ser usadas, e a atualização automática no app suporta apenas Windows. A edição de código-fonte, os snapshots de referência, os testes de fuzzing de 100 milhões de casos e a aprovação visual de fórmulas/diagramas (M7) estão concluídos; a revisão manual com softwares de referência (M9) e a validação dos critérios de desempenho/estabilidade 1.0 ainda estão em andamento. Recursos e comportamento podem mudar.
 
 ## Download e instalação
 
@@ -25,9 +25,13 @@ Baixe a versão mais recente em [GitHub Releases](https://github.com/lichuhui/Ya
 | Arquivo | Descrição |
 |---|---|
 | `YaMD-0.3.20-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala em `%LOCALAPPDATA%\Programs\YaMD` (sem privilégios de administrador), cria atalho no Menu Iniciar, atalho opcional na área de trabalho e desinstalador; não registra associação para `.md` |
-| `YaMD-0.3.20-win64-portable.zip` | Versão portátil: descompacte e execute `yamd.exe` diretamente |
+| `YaMD-0.3.20-win64-portable.zip` | Versão portátil do Windows: descompacte e execute `yamd.exe` diretamente |
+| `yamd-0.3.20-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ etc.): `sudo apt install ./yamd-0.3.20-Linux-x86_64.deb` instala `/usr/bin/yamd`, entrada `.desktop` e ícones PNG/SVG |
+| `yamd-0.3.20-Linux-x86_64.tar.gz` | Pacote portátil Linux x86_64: descompacte e execute `usr/bin/yamd`; inclui entrada de área de trabalho, ícones e documentação |
+| `YaMD-0.3.20-macOS-arm64.dmg` | Imagem de disco macOS 12+ Apple Silicon: arraste `YaMD.app` para Aplicativos; assinado ad-hoc, clique direito → Abrir no primeiro acesso |
+| `yamd-0.3.20-Darwin-arm64.tar.gz` | Pacote portátil macOS 12+ Apple Silicon: execute `bin/yamd` ou `YaMD.app/Contents/MacOS/yamd` |
 
-Os dois pacotes incluem `vcruntime140.dll`. A v0.1.0 não tem atualizador; a atualização para 0.3.20 é manual; a partir da 0.2.0 é possível verificar e instalar atualizações dentro do aplicativo. macOS / Linux hoje só são compilados e testados na CI, sem pacotes disponíveis.
+Os dois pacotes do Windows incluem `vcruntime140.dll`. A v0.1.0 não tem atualizador; a atualização para 0.3.20 é manual; a partir da 0.2.0 é possível verificar e instalar atualizações no aplicativo no Windows. Linux/macOS exigem download manual das novas versões; todos os artefatos publicados trazem digest SHA-256 para verificação.
 
 ## O que é o YaMD
 
@@ -65,14 +69,15 @@ Não embute mecanismo de navegador, não fica em segundo plano nem coleta teleme
 | Plataforma | Estado |
 |---|---|
 | Windows 10 1809+ / 11 x64 | Instalador e pacote portátil; edição completa, exportação, importação e atualização automática |
-| macOS 12+ / Linux (Ubuntu 20.04+) | Compilação e testes na CI; ainda sem pacotes nem atualização automática |
+| macOS 12+ (Apple Silicon) | Pacotes `.dmg` e `.tar.gz` (bundle `.app` com ícone icns); edição, exportação e importação completas; sem atualização automática |
+| Linux x86_64 (Ubuntu 20.04+) | Pacotes `.deb` e `.tar.gz` (entrada de área de trabalho e ícones); edição, exportação e importação completas; sem atualização automática |
 
 ## Qualidade e verificação
 
-- Suíte de testes: `yamd_tests` local **388 casos / 34048 asserções, todas passando** (os números mudam durante o desenvolvimento).
+- Suíte de testes: `yamd_tests` local **531 casos / 43.965 verificações, todas passando** (os números mudam durante o desenvolvimento).
 - Análise: CommonMark 0.31.2 **652/652**; testes de clusters de grafemas UAX #29; 10 milhões de iterações de fuzzing de texto e 1 milhão de fuzzing do modelo de edição; imersão ASan de 24 h (86.503,7 s acumulados / 163,15 milhões de operações, sem asserções falhas nem relatórios do sanitizador).
 - Desempenho: limites numéricos para inicialização a quente, primeiro quadro, edição/abertura/salvamento de documentos grandes, exportação e rolagem; ferramentas e linhas de base em `tools/bench/` e `tests/data/`.
-- CI: compilação e testes em Windows MSVC, Linux GCC/Clang e macOS Clang, além de builds com sanitizadores e limites de desempenho.
+- CI: compilação e testes em Windows MSVC, Linux GCC/Clang e macOS Clang, além de builds com sanitizadores e limites de desempenho; o fluxo de lançamento compila, verifica e envia os pacotes de desktop das três plataformas ao GitHub Releases.
 
 São registros atuais do espaço de trabalho; veja [docs/05-nfr.md](docs/05-nfr.md) e `docs/verification/` para os critérios 1.0 e evidências.
 
@@ -117,7 +122,7 @@ Componentes de terceiros são fixados em `third_party/`; versões, licenças e a
 | M3 composição/renderização · M4 WYSIWYG · M5 arquivos/área de trabalho · M6 tabelas/código/imagens/preferências | Corpo principal concluído: composição de texto e renderização de imagens, máquina de estados de edição, caminho de comando e commit de IME, ciclos de arquivos/área de trabalho, tabelas/realce de código/interações de imagem, nove seções de preferências e i18n |
 | M7 fórmulas/diagramas · M8 eficiência de edição | Núcleo M7, edição de código com prévia ao vivo, avisos de erro, snapshots (300/60), 100 milhões de fuzzing e aprovação visual humana concluídos. M8 pareamento automático e pontuação inteligente entregues |
 | M9 importação/exportação · M10 personalização | Nove formatos de exportação (incluindo imagens), dez formatos de importação embutidos, exportação por comando externo, atalhos personalizados, idiomas de interface e pacotes de idioma entregues; revisão manual M9 com softwares de referência em andamento |
-| M11 endurecimento e lançamento | Instalador/portátil Windows, ícone do aplicativo/diálogo Sobre e atualização automática integrada entregues; pacotes macOS/Linux e demais itens de endurecimento pendentes |
+| M11 endurecimento e lançamento | Instalador/portátil Windows, `.app`/`.dmg` macOS, `.deb`/`.tar.gz` Linux, ícone do aplicativo/diálogo Sobre e atualização automática do Windows entregues; atualização automática Linux/macOS e demais itens de endurecimento pendentes |
 
 ## Compilar e executar
 

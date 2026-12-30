@@ -18,7 +18,7 @@
 </div>
 
 > [!WARNING]
-> **项目处于早期开发阶段（v0.3.20，状态截至 2026-12-24）。** Windows x64 已提供可安装版本，主要编辑、工作区、导出/导入、偏好设置与自动更新功能已可用；M7 公式/图表源码编辑交互、对照快照、1 亿次模糊测试与人工对照签核均已通过，M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
+> **项目处于早期开发阶段（v0.3.20，状态截至 2026-12-30）。** Windows x64、macOS arm64 与 Linux x86_64 均已提供安装包，主要编辑、工作区、导出/导入、偏好设置功能已可用，应用内自动更新目前仅支持 Windows；M7 公式/图表源码编辑交互、对照快照、1 亿次模糊测试与人工对照签核均已通过，M9 参考软件人工抽检等收尾工作与 1.0 性能/稳定性门槛验收仍在进行。功能与行为可能变化。
 
 ## 下载与安装
 
@@ -27,9 +27,13 @@
 | 文件 | 说明 |
 |---|---|
 | `YaMD-0.3.20-win64-setup.exe` | Windows 10 1809+ / 11 x64 安装程序：安装到 `%LOCALAPPDATA%\Programs\YaMD`（无需管理员权限），带开始菜单快捷方式、可选桌面快捷方式与卸载程序；不注册 `.md` 文件关联 |
-| `YaMD-0.3.20-win64-portable.zip` | 便携版：解压后直接运行 `yamd.exe` |
+| `YaMD-0.3.20-win64-portable.zip` | Windows 便携版：解压后直接运行 `yamd.exe` |
+| `yamd-0.3.20-Linux-x86_64.deb` | Linux x86_64（Ubuntu 20.04+ 等）安装程序：`sudo apt install ./yamd-0.3.20-Linux-x86_64.deb`，安装 `/usr/bin/yamd`、`.desktop` 桌面入口与 PNG/SVG 图标 |
+| `yamd-0.3.20-Linux-x86_64.tar.gz` | Linux x86_64 免安装版：解压后运行 `usr/bin/yamd`，同样带桌面入口、图标与文档 |
+| `YaMD-0.3.20-macOS-arm64.dmg` | macOS 12+ Apple Silicon 磁盘映像：挂载后把 `YaMD.app` 拖到「应用程序」；ad-hoc 签名，首次打开需右键 → 打开 |
+| `yamd-0.3.20-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon 免安装版：解压后可运行 `bin/yamd` 或 `YaMD.app/Contents/MacOS/yamd` |
 
-两个包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.20；从 0.2.0 起可在应用内检查并安装后续更新。macOS / Linux 目前只在 CI 中构建与测试，暂不提供安装包。
+Windows 两包均内置 `vcruntime140.dll`，无需另装 VC 运行库。v0.1.0 不包含更新器，需手动升级到 0.3.20；从 0.2.0 起可在 Windows 应用内检查并安装后续更新。Linux / macOS 需手动下载新版本升级；所有发布资产均在 Release 中带 SHA-256 摘要，可对照校验。
 
 ## YaMD 是什么
 
@@ -60,21 +64,22 @@ YaMD 是一款用 C99 编写、基于 [CUI](https://github.com/yappologistic/CUI
 - 默认关闭自动检查；可在 **Preferences > General > Check for updates automatically** 开启。开启后启动时静默检查，只有发现新版本才提示，已是最新或检查失败时不打扰。
 - 手动检查：**Help > Check for Updates...**。支持平台以窗口弹窗展示检查中、已是最新、发现新版本（Release Notes）、下载进度与取消、已就绪重启安装、失败重试。
 - 更新器优先选择 Release 中 `*setup.exe` 资产，忽略便携 zip；下载前要求发布资产带 SHA-256 摘要（GitHub Release 资产 `digest`），下载后校验大小与 SHA-256，校验失败不覆盖旧文件。缺少摘要的发布会被拒绝下载。
-- 静默安装由独立 PowerShell 辅助脚本完成：等待当前进程退出后以 `/S` 安装并重启 `%LOCALAPPDATA%\Programs\YaMD\yamd.exe`。macOS/Linux 构建会提示该平台暂不可用。
+- 静默安装由独立 PowerShell 辅助脚本完成：等待当前进程退出后以 `/S` 安装并重启 `%LOCALAPPDATA%\Programs\YaMD\yamd.exe`。macOS/Linux 暂不支持应用内自动更新，检查时会提示该平台不可用。
 
 ## 平台与运行要求
 
 | 平台 | 状态 |
 |---|---|
 | Windows 10 1809+ / 11 x64 | 提供安装程序与便携包；完整编辑、导出、导入与自动更新 |
-| macOS 12+ / Linux（Ubuntu 20.04+） | CI 构建与测试通过；暂无安装包与自动更新 |
+| macOS 12+（Apple Silicon） | 提供 `.dmg` 与 `.tar.gz`（含 `.app` bundle 与 icns 图标）；完整编辑、导出、导入；自动更新暂不可用 |
+| Linux x86_64（Ubuntu 20.04+） | 提供 `.deb` 与 `.tar.gz`（含桌面入口与图标）；完整编辑、导出、导入；自动更新暂不可用 |
 
 ## 质量与验证
 
-- 测试套件：本地 `yamd_tests` **388 个用例 / 34,048 个断言全部通过**（测试数随开发变化）。
+- 测试套件：本地 `yamd_tests` **531 个用例 / 43,965 项检查全部通过**（测试数随开发变化）。
 - 解析：CommonMark 0.31.2 规范测试 **652/652** 通过；UAX #29 字素簇测试；1000 万次文本模糊测试与 100 万次编辑模型模糊测试；24 小时 ASan 浸泡（累计 86,503.7 秒 / 1.63 亿次操作，无断言失败、无消毒器报告）。
 - 性能：热启动、首帧、大文档编辑/打开/保存、导出、滚动等带数值门禁；测量工具与基线位于 `tools/bench/` 与 `tests/data/`。
-- CI：Windows MSVC、Linux GCC/Clang、macOS Clang 三平台构建与测试，另含消毒器构建与性能门禁。
+- CI：Windows MSVC、Linux GCC/Clang、macOS Clang 三平台构建与测试，另含消毒器构建与性能门禁；发布工作流生成三平台桌面包并校验后上传到 GitHub Release。
 
 这些是当前工作区记录；1.0 验收门槛与完整证据见 [docs/05-nfr.md](docs/05-nfr.md) 与 `docs/verification/`。
 
@@ -119,7 +124,7 @@ YaMD 是一款用 C99 编写、基于 [CUI](https://github.com/yappologistic/CUI
 | M3 排版与渲染 · M4 所见即所得 · M5 文件与工作区 · M6 表格/代码/图片/偏好设置 | 主体完成：文本布局与图片渲染、编辑状态机、命令/输入法提交、文件与工作区循环、表格/代码高亮/图片交互、偏好设置九个分区与 i18n 已落地 |
 | M7 公式与图表 · M8 编辑效率 | M7 排版内核、源码编辑与实时预览、错误位置提示、300/60 对照快照、1 亿次模糊测试与人工对照签核均已完成；M8 自动配对与智能标点已落地 |
 | M9 导入导出 · M10 定制 | 导出九类格式（含图片）与内置十种格式导入、外部命令导出、自定义键位、界面语言与语言包已落地；M9 参考软件人工抽检进行中 |
-| M11 加固与发布 | Windows 安装包/便携包、应用图标/关于弹窗、应用内自动更新已落地；macOS/Linux 安装包与其余加固项待做 |
+| M11 加固与发布 | Windows 安装包/便携包、macOS `.app`/`.dmg`、Linux `.deb`/`.tar.gz`、应用图标/关于弹窗、Windows 应用内自动更新已落地；Linux/macOS 自动更新与其余加固项待做 |
 
 ## 构建与运行
 

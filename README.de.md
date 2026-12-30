@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **Frühe Entwicklungsphase (v0.3.20, Stand 2026-12-24).** Für Windows x64 steht ein Installationspaket bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import, Einstellungen und automatische Updates sind nutzbar. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
+> **Frühe Entwicklungsphase (v0.3.20, Stand 2026-12-30).** Installationspakete stehen für Windows x64, macOS arm64 und Linux x86_64 bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import und Einstellungen sind nutzbar, In-App-Auto-Update unterstützt derzeit nur Windows. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
 
 ## Download und Installation
 
@@ -25,9 +25,13 @@ Die neueste Version gibt es bei [GitHub Releases](https://github.com/lichuhui/Ya
 | Datei | Beschreibung |
 |---|---|
 | `YaMD-0.3.20-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
-| `YaMD-0.3.20-win64-portable.zip` | Portable Version: entpacken und `yamd.exe` direkt starten |
+| `YaMD-0.3.20-win64-portable.zip` | Windows-Portable-Version: entpacken und `yamd.exe` direkt starten |
+| `yamd-0.3.20-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ usw.): `sudo apt install ./yamd-0.3.20-Linux-x86_64.deb` installiert `/usr/bin/yamd`, `.desktop`-Eintrag und PNG/SVG-Symbole |
+| `yamd-0.3.20-Linux-x86_64.tar.gz` | Linux-x86_64-Archiv: entpacken und `usr/bin/yamd` starten; enthält Desktop-Eintrag, Symbole und Dokumentation |
+| `YaMD-0.3.20-macOS-arm64.dmg` | macOS 12+ Apple Silicon Disk Image: `YaMD.app` in „Programme“ ziehen; ad-hoc signiert, beim ersten Start Rechtsklick → Öffnen |
+| `yamd-0.3.20-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon Archiv: `bin/yamd` oder `YaMD.app/Contents/MacOS/yamd` starten |
 
-Beide Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.20 aktualisiert werden; ab 0.2.0 lassen sich Updates in der App prüfen und installieren. macOS / Linux werden derzeit nur in CI gebaut und getestet, Pakete gibt es noch nicht.
+Beide Windows-Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.20 aktualisiert werden; ab 0.2.0 lassen sich Updates unter Windows in der App prüfen und installieren. Linux/macOS erfordern manuelle Downloads für Aktualisierungen; alle Release-Assets besitzen einen SHA-256-Digest zur Prüfung.
 
 ## Was ist YaMD
 
@@ -65,14 +69,15 @@ YaMD enthält keine Browser-Engine, läuft nicht im Hintergrund und sammelt kein
 | Plattform | Status |
 |---|---|
 | Windows 10 1809+ / 11 x64 | Installer und Portable-Paket; vollständiges Bearbeiten, Export, Import und Auto-Update |
-| macOS 12+ / Linux (Ubuntu 20.04+) | Bau und Tests in CI; noch keine Pakete und kein Auto-Update |
+| macOS 12+ (Apple Silicon) | `.dmg` und `.tar.gz` (`.app`-Bundle mit icns-Symbol); vollständiges Bearbeiten, Export und Import; kein In-App-Auto-Update |
+| Linux x86_64 (Ubuntu 20.04+) | `.deb` und `.tar.gz` (Desktop-Eintrag und Symbole); vollständiges Bearbeiten, Export und Import; kein In-App-Auto-Update |
 
 ## Qualität und Verifikation
 
-- Testsuite: lokal `yamd_tests` **388 Fälle / 34048 Prüfungen, alle bestanden** (Zahlen ändern sich im Verlauf der Entwicklung).
+- Testsuite: lokal `yamd_tests` **531 Fälle / 43.965 Prüfungen, alle bestanden** (Zahlen ändern sich im Verlauf der Entwicklung).
 - Parsing: CommonMark 0.31.2 **652/652**; UAX-#29-Graphemtests; 10 Mio. Text-Fuzz-Iterationen und 1 Mio. Edit-Modell-Fuzz-Iterationen; 24-Stunden-ASan-Soak (kumuliert 86.503,7 s / 163,15 Mio. Operationen, keine fehlgeschlagenen Prüfungen, keine Sanitizer-Meldungen).
 - Leistung: numerische Schwellen für Warmstart, erstes Bild, Bearbeiten/Öffnen/Speichern großer Dokumente, Export und Scrollen; Messwerkzeuge und Baselines in `tools/bench/` und `tests/data/`.
-- CI: Windows MSVC, Linux GCC/Clang und macOS Clang bauen und testen, dazu Sanitizer-Builds und Leistungsschwellen.
+- CI: Windows MSVC, Linux GCC/Clang und macOS Clang bauen und testen, dazu Sanitizer-Builds und Leistungsschwellen; der Release-Workflow baut, prüft und lädt Desktop-Pakete für alle drei Plattformen zu GitHub Releases hoch.
 
 Dies sind aktuelle Aufzeichnungen des Arbeitsbereichs; die 1.0-Abnahmekriterien und Belege stehen in [docs/05-nfr.md](docs/05-nfr.md) und `docs/verification/`.
 
@@ -117,7 +122,7 @@ Drittanbieter-Komponenten sind in `third_party/` festgelegt; Versionen, Lizenzen
 | M3 Satz/Rendering · M4 WYSIWYG · M5 Dateien/Arbeitsbereich · M6 Tabellen/Code/Bilder/Einstellungen | Hauptteil fertig: Textsatz und Bildrendering, Bearbeitungszustandsautomat, Befehls- und IME-Commit-Pfad, Datei-/Arbeitsbereichsschleifen, Tabellen/Code-Hervorhebung/Bildinteraktion, neun Einstellungsbereiche und i18n |
 | M7 Formeln/Diagramme · M8 Bearbeitungseffizienz | M7 Satzkern, Quelltext-Bearbeitung mit Live-Vorschau, Fehlerhinweise, 300/60-Referenz-Snapshots, 100 Mio. Fuzz-Iterationen und manuelle Referenzabnahme vollständig fertig. M8 Klammerpaare und intelligente Satzzeichen fertig |
 | M9 Import/Export · M10 Anpassung | Neun Exportformate (inkl. Bild), zehn eingebaute Importformate, Export über externe Befehle, eigene Tastenkürzel, UI-Sprachen und Sprachpakete fertig; M9 manuelle Prüfung mit Referenzsoftware läuft |
-| M11 Härtung und Release | Windows-Installer/Portable, App-Symbol/About-Dialog und In-App-Auto-Update fertig; macOS/Linux-Pakete und restliche Härtung ausstehend |
+| M11 Härtung und Release | Windows-Installer/Portable, macOS `.app`/`.dmg`, Linux `.deb`/`.tar.gz`, App-Symbol/About-Dialog und Windows-In-App-Auto-Update fertig; Linux/macOS-Auto-Update und restliche Härtung ausstehend |
 
 ## Bauen und starten
 
