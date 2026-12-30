@@ -3245,6 +3245,24 @@ int yamd_doc_view_misspelled_at(const yamd_doc_view *view, double x, double y, c
     return 0;
 }
 
+/* 64-bit FNV-1a over 8-byte words (~0.5 ms for a 10 MB canvas), used only to
+ * find which horizontal bands changed since the last texture upload. */
+static uint64_t doc_view_bytes_hash(const unsigned char *p, size_t n) {
+    uint64_t h = 14695981039346656037ULL;
+    size_t words = n / 8u, i;
+    for (i = 0; i < words; i++) {
+        uint64_t v;
+        memcpy(&v, p + i * 8u, 8);
+        h ^= v;
+        h *= 1099511628211ULL;
+    }
+    for (i = words * 8u; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, float w, float h) {
     yamd_render_options ropts;
     double scale, content;
@@ -3393,15 +3411,58 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
          * means nothing here. Dropping it leaks nothing in this process - the
          * context's destruction took its textures with it. */
         view->image = YAMD_UI_IMAGE_NONE;
+        view->upload_band_valid = 0;
     }
     if (view->image == YAMD_UI_IMAGE_NONE || view->image_w != pw || view->image_h != ph) {
+        int b;
         view->image = yamd_ui_image_create(ui, pw, ph, view->canvas.pixels);
         view->image_ui = ui;
         view->image_w = pw;
         view->image_h = ph;
         if (view->image == YAMD_UI_IMAGE_NONE) return -1;
+        /* Creation already uploaded the whole canvas. */
+        for (b = 0; b < YAMD_DOC_VIEW_UPLOAD_BANDS; b++) {
+            int y0 = (int)((long long)b * ph / YAMD_DOC_VIEW_UPLOAD_BANDS);
+            int y1 = (int)((long long)(b + 1) * ph / YAMD_DOC_VIEW_UPLOAD_BANDS);
+            view->upload_band_hash[b] = y1 > y0
+                ? doc_view_bytes_hash(view->canvas.pixels + (size_t)y0 * (size_t)pw * 4u,
+                                      (size_t)(y1 - y0) * (size_t)pw * 4u)
+                : 0;
+        }
+        view->upload_band_ph = ph;
+        view->upload_serial = yamd_ui_present_serial(ui);
+        view->upload_band_valid = 1;
     } else {
-        yamd_ui_image_update(ui, view->image, pw, ph, view->canvas.pixels);
+        uint64_t hashes[YAMD_DOC_VIEW_UPLOAD_BANDS];
+        unsigned serial = yamd_ui_present_serial(ui);
+        int b;
+        for (b = 0; b < YAMD_DOC_VIEW_UPLOAD_BANDS; b++) {
+            int y0 = (int)((long long)b * ph / YAMD_DOC_VIEW_UPLOAD_BANDS);
+            int y1 = (int)((long long)(b + 1) * ph / YAMD_DOC_VIEW_UPLOAD_BANDS);
+            hashes[b] = y1 > y0
+                ? doc_view_bytes_hash(view->canvas.pixels + (size_t)y0 * (size_t)pw * 4u,
+                                      (size_t)(y1 - y0) * (size_t)pw * 4u)
+                : 0;
+        }
+        if (!view->upload_band_valid || view->upload_band_ph != ph || view->upload_serial != serial) {
+            yamd_ui_image_update(ui, view->image, pw, ph, view->canvas.pixels);
+        } else {
+            b = 0;
+            while (b < YAMD_DOC_VIEW_UPLOAD_BANDS) {
+                int start, y0, y1;
+                if (hashes[b] == view->upload_band_hash[b]) { b++; continue; }
+                start = b;
+                while (b < YAMD_DOC_VIEW_UPLOAD_BANDS && hashes[b] != view->upload_band_hash[b]) b++;
+                y0 = (int)((long long)start * ph / YAMD_DOC_VIEW_UPLOAD_BANDS);
+                y1 = (int)((long long)b * ph / YAMD_DOC_VIEW_UPLOAD_BANDS);
+                if (y1 > y0)
+                    yamd_ui_image_update_rows(ui, view->image, y0, y1 - y0, pw, ph, view->canvas.pixels);
+            }
+        }
+        memcpy(view->upload_band_hash, hashes, sizeof hashes);
+        view->upload_band_ph = ph;
+        view->upload_serial = serial;
+        view->upload_band_valid = 1;
     }
     /* Paint one texture pixel per screen pixel. CUI maps this logical rect
      * through the same display scale, so snapping its origin to whole device

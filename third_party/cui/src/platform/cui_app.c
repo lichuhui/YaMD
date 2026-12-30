@@ -246,6 +246,9 @@ const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); 
 void cui_app_set_title(cui_app *app, const char *title) {
     app = cui__app_or_current(app);
     if (!app) return;
+    /* YaMD local patch: idempotent setter — window_frame syncs the title every
+     * frame, and an unchanged title must not schedule another redraw forever. */
+    if (strcmp(app->title, title ? title : "") == 0) return;
     snprintf(app->title, sizeof app->title, "%s", title ? title : "");
     cui__plat_set_title(app, app->title);
     app->force_present = true;   /* a layered title bar is part of the presented frame */

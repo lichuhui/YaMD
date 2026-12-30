@@ -7,7 +7,7 @@
 열면 바로 쓰고, 마크업은 스스로 숨으며, 파일은 항상 평범한 Markdown입니다.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.20-blue)
+![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **초기 개발 단계입니다(v0.3.20, 2026-12-30 기준).** Windows x64, macOS arm64, Linux x86_64 설치 패키지를 제공합니다. 핵심 편집, 작업 공간, 내보내기/가져오기, 환경 설정을 사용할 수 있으며 앱 내 자동 업데이트는 현재 Windows만 지원합니다. M7 수식/다이어그램 소스 편집, 참조 레이아웃 스냅샷, 1억 회 퍼징 테스트와 수동 대조 승인이 모두 완료되었습니다. M9 참조 소프트웨어 수동 확인, 1.0 성능/안정성 기준 검증은 진행 중입니다. 기능과 동작은 바뀔 수 있습니다.
+> **초기 개발 단계입니다(v0.3.21, 2026-12-30 기준).** Windows x64, macOS arm64, Linux x86_64 설치 패키지를 제공합니다. 핵심 편집, 작업 공간, 내보내기/가져오기, 환경 설정을 사용할 수 있으며 앱 내 자동 업데이트는 현재 Windows만 지원합니다. M7 수식/다이어그램 소스 편집, 참조 레이아웃 스냅샷, 1억 회 퍼징 테스트와 수동 대조 승인이 모두 완료되었습니다. M9 참조 소프트웨어 수동 확인, 1.0 성능/안정성 기준 검증은 진행 중입니다. 기능과 동작은 바뀔 수 있습니다.
 
 ## 다운로드 및 설치
 
@@ -24,14 +24,14 @@
 
 | 파일 | 설명 |
 |---|---|
-| `YaMD-0.3.20-win64-setup.exe` | Windows 10 1809+ / 11 x64 설치 프로그램: `%LOCALAPPDATA%\Programs\YaMD`에 설치(관리자 권한 불필요), 시작 메뉴 바로 가기, 선택적 바탕 화면 바로 가기 및 제거 프로그램 생성. `.md` 파일 연결은 등록하지 않음 |
-| `YaMD-0.3.20-win64-portable.zip` | Windows 포터블 버전: 압축을 풀고 `yamd.exe`를 바로 실행 |
-| `yamd-0.3.20-Linux-x86_64.deb` | Linux x86_64(Ubuntu 20.04+ 등) 패키지: `sudo apt install ./yamd-0.3.20-Linux-x86_64.deb`로 `/usr/bin/yamd`, `.desktop` 항목, PNG/SVG 아이콘 설치 |
-| `yamd-0.3.20-Linux-x86_64.tar.gz` | Linux x86_64 포터블 버전: 압축을 풀고 `usr/bin/yamd` 실행. 데스크톱 항목, 아이콘, 문서 포함 |
-| `YaMD-0.3.20-macOS-arm64.dmg` | macOS 12+ Apple Silicon 디스크 이미지: 마운트 후 `YaMD.app`을 응용 프로그램으로 드래그. ad-hoc 서명이므로 첫 실행 시 마우스 오른쪽 클릭 → 열기 |
-| `yamd-0.3.20-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon 포터블 버전: 압축을 풀고 `bin/yamd` 또는 `YaMD.app/Contents/MacOS/yamd` 실행 |
+| `YaMD-0.3.21-win64-setup.exe` | Windows 10 1809+ / 11 x64 설치 프로그램: `%LOCALAPPDATA%\Programs\YaMD`에 설치(관리자 권한 불필요), 시작 메뉴 바로 가기, 선택적 바탕 화면 바로 가기 및 제거 프로그램 생성. `.md` 파일 연결은 등록하지 않음 |
+| `YaMD-0.3.21-win64-portable.zip` | Windows 포터블 버전: 압축을 풀고 `yamd.exe`를 바로 실행 |
+| `yamd-0.3.21-Linux-x86_64.deb` | Linux x86_64(Ubuntu 20.04+ 등) 패키지: `sudo apt install ./yamd-0.3.21-Linux-x86_64.deb`로 `/usr/bin/yamd`, `.desktop` 항목, PNG/SVG 아이콘 설치 |
+| `yamd-0.3.21-Linux-x86_64.tar.gz` | Linux x86_64 포터블 버전: 압축을 풀고 `usr/bin/yamd` 실행. 데스크톱 항목, 아이콘, 문서 포함 |
+| `YaMD-0.3.21-macOS-arm64.dmg` | macOS 12+ Apple Silicon 디스크 이미지: 마운트 후 `YaMD.app`을 응용 프로그램으로 드래그. ad-hoc 서명이므로 첫 실행 시 마우스 오른쪽 클릭 → 열기 |
+| `yamd-0.3.21-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon 포터블 버전: 압축을 풀고 `bin/yamd` 또는 `YaMD.app/Contents/MacOS/yamd` 실행 |
 
-Windows 패키지에는 `vcruntime140.dll`이 포함되어 VC 런타임을 따로 설치할 필요가 없습니다. v0.1.0에는 업데이터가 없어 0.3.20로는 수동 업그레이드해야 하며, 0.2.0부터는 Windows에서 앱 안의 업데이트를 확인하고 설치할 수 있습니다. Linux/macOS는 새 버전을 수동으로 내려받아 업그레이드해야 합니다. 모든 릴리스 자산에는 SHA-256 다이제스트가 포함되어 있습니다.
+Windows 패키지에는 `vcruntime140.dll`이 포함되어 VC 런타임을 따로 설치할 필요가 없습니다. v0.1.0에는 업데이터가 없어 0.3.21로는 수동 업그레이드해야 하며, 0.2.0부터는 Windows에서 앱 안의 업데이트를 확인하고 설치할 수 있습니다. Linux/macOS는 새 버전을 수동으로 내려받아 업그레이드해야 합니다. 모든 릴리스 자산에는 SHA-256 다이제스트가 포함되어 있습니다.
 
 ## YaMD란
 
@@ -74,7 +74,7 @@ YaMD는 [CUI](https://github.com/yappologistic/CUI)를 기반으로 C99로 작�
 
 ## 품질과 검증
 
-- 테스트 스위트: 로컬 `yamd_tests` **531개 사례 / 43,965개 검사 모두 통과**(개발에 따라 수치 변동).
+- 테스트 스위트: 로컬 `yamd_tests` **533개 사례 / 44,012개 검사 모두 통과**(개발에 따라 수치 변동).
 - 파싱: CommonMark 0.31.2 **652/652** 통과, UAX #29 문자소 클러스터 테스트, 1000만 회 텍스트 퍼징과 100만 회 편집 모델 퍼징, 24시간 ASan 소크(누적 86,503.7초 / 1.63억 회 연산, 단언 실패·소독기 보고 없음).
 - 성능: 웜 스타트, 첫 프레임, 큰 문서 편집/열기/저장, 내보내기, 스크롤 등에 수치 게이트 적용. 측정 도구와 기준은 `tools/bench/` 및 `tests/data/`에 있습니다.
 - CI: Windows MSVC, Linux GCC/Clang, macOS Clang 빌드와 테스트, 추가로 소독기 빌드와 성능 게이트. 릴리스 워크플로가 3개 플랫폼 패키지를 검증해 GitHub Releases에 업로드합니다.

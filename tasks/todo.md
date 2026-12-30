@@ -4380,3 +4380,57 @@ sanitizer + 两个 bench 任务）：
 ### 回顾（实测完成）
 - 10 个 README（简中/英文/繁中/日/韩/德/法/西/葡/俄）统一同步：下载表补齐 `yamd-0.3.20-Linux-x86_64.deb` / `.tar.gz`、`YaMD-0.3.20-macOS-arm64.dmg`、`yamd-0.3.20-Darwin-arm64.tar.gz` 及安装/运行方式；平台表拆为 macOS arm64 与 Linux x86_64 两行；明确自动更新仅 Windows；状态日期改 2026-12-30；测试数改 531 例 / 43,965 项检查；CI 补发布工作流；M11 路线图更新。
 - 校验脚本确认 10 个文件各含 6 个资产行（均为 2 列）、无「暂无安装包/no packages」等过时表述、无旧日期与旧测试数字，BAD=0。
+
+## 第 213 轮：空闲未开文档 CPU 6–7% 的根因修复与内存占用拆解（2026-12-30）
+
+### 实测诊断（真机 3200×2000 / 200% DPI / AMD OpenGL `atio6axx.dll`）
+- 复现：空闲窗口工作集 175–225 MB，整机 CPU 占用约 5.7%–7.4%（16 逻辑核上约 1.2 个核跑满）。
+- DR0 硬件写断点抓 `ui->animating`：6 秒内 501 次置位，每帧由两处触发——`window_frame` 无条件调 `cui_app_set_title`（内部 `SetWindowTextW` + `force_present` + `cui_request_redraw`），以及 `yamd_doc_view_paint` → `yamd_ui_image_update` → `cui_image_update`（paint 阶段内也调 `cui_request_redraw`）。两者形成自维持重绘死循环，实测空闲 `ui->frame` 以约 92 帧/秒持续增长。
+- 内存拆解：两块 18.8 MB `msyh.ttc` 只读文件映射（CUI 界面回退字体 + 正文画布字体引擎各映射一次，系统缓存共享）、约 78 MB 写合并（`PAGE_WRITECOMBINE`）私有内存（AMD OpenGL 驱动为高频流式上传/大纹理维护的暂存池，首字节含 `0xDEADBEEF` 驱动标记与画布底色 `fcfcfcff`）、约 10.2 MB 正文软件画布缓冲及其余字体/图集/堆块，另有 GPU 驱动栈 DLL（`atio6axx.dll` 自身映像 60 MB 等）映射页计入工作集。
+
+### 计划
+- [x] 1. 新增区分测试 `TC-INFRA-019`：paint/帧内 `cui_image_update` 不应额外请求下一帧、帧外更新仍应请求重绘；同标题 `cui_app_set_title` 不应触发重绘、改标题仍应触发。先在未修代码上跑红。
+- [x] 2. 最小修复：`cui_app_set_title` 标题未变化时早退（不重写、不 `force_present`、不重绘）；`cui_image_update` 仅在 `!ui->in_frame` 时调用 `cui_request_redraw`（帧内上传的纹理由本帧渲染直接使用）。
+- [x] 3. 全量重建 `yamd_tests` 与 `yamd`（MSVC `/W4 /WX`），跑新用例与全量无头测试，实测新起进程空闲帧率与 CPU 回落并记录内存前后对比。
+- [x] 4. 写回回顾、`tasks/lessons.md` 与项目日志，清理临时探针文件并关闭测试进程。
+
+### 回顾（实测完成）
+- **测试先红后绿**：`TC-INFRA-019` 在未修代码上恰好两条目标断言变红（帧内 `cui_image_update` 后 `cui_needs_redraw` 为真、同标题 `cui_app_set_title` 后 `cui_needs_redraw` 为真），对照断言全过；修复后 8/8 通过。全量无头测试 **532 例 / 44,001 检查 / 0 失败**（MSVC `/W4 /WX`）。
+- **真机空闲前后对比**（`build/bin/yamd.exe --new-window`，未开任何文件，静置后测 10 秒）：整机 CPU 占用 **5.7%–7.4% → 0.078%**（10 秒总 CPU 仅 0.125s，约 0.01 个核）；`ui->frame` 帧率 **约 92 fps → 1.67 fps**（剩余约 1.67 fps 为空白文档页光标闪烁的正常唤醒，符合预期）。
+- **改动范围**：仅 `third_party/cui/src/platform/cui_app.c`（`cui_app_set_title` 同字符串早退）、`third_party/cui/src/cui_widgets.c`（`cui_image_update` 仅 `!ui->in_frame` 时 `cui_request_redraw`）与 `tests/suite_infra.c`（新增 `TC-INFRA-019`）；`build/bin/yamd.exe` 已重建。已安装目录中的 `yamd.exe` 未替换。
+- **内存说明**：修复后工作集仍约 178 MB（私有约 174 MB），属静态构成而非泄漏/膨胀：约 78 MB 为 AMD OpenGL 驱动的写合并暂存池（含 10.2 MB 画布纹理上传缓冲，首字节为画布底色 `fcfcfcff`），两份 18.8 MB `msyh.ttc` 只读文件映射（CUI 界面回退字体与正文画布字体引擎各一份，`MAP_PRIVATE` 文件页共享系统缓存，非两份私有堆内存），约 10.2 MB 正文软件画布像素缓冲，其余为 16 MB/9 MB/5.9 MB 等运行堆块与 CUI 图集/缓存；GPU 驱动栈 DLL（`atio6axx.dll` 映像 60 MB 等）映射页也计入任务管理器工作集。后续若要压内存需单独立项权衡（如合并字体映射/正文字体走共享映射），本轮不做高风险改动。
+
+## 第 214 轮：内存占用根因拆解与降内存（对标 Winc）（2026-12-30）
+
+### 实测诊断
+- Winc（PID 24160）同机实测：总工作集 37.4 MB，私有字节（任务管理器“内存/专用工作集”口径）11.1 MB；写合并私有内存 0 MB；加载镜像 90 MB（纯系统 DLL + 自身 23 MB exe），无 OpenGL 驱动。
+- YaMD 默认 OpenGL：总工作集 177.9 MB，私有字节 171.8 MB；其中写合并内存 79.2 MB（AMD GL 驱动暂存池），`atio6axx.dll` 等 AMD 驱动镜像 67 MB，私有 RW 内存 86.4 MB。
+- 试跑 `CUI_RENDERER=software`（不建 GL 上下文）：私有字节降至 43.7 MB（总工作集 63.4 MB），但空闲 CPU 涨到单核 37.8%，发 60 个按键 CPU 达 6.1 s（约 4 核并发），不满足流畅底线，不能作为默认方案。
+
+### 计划
+- [x] 1. 开 `CUI_D3D12=ON` 重建 `yamd`，用 `CUI_RENDERER=d3d12` 实测空闲私有字节/工作集、空闲 CPU、连续按键 CPU 与帧率，并用 `PrintWindow` 截图核验画面（标题栏/正文/字体/颜色正常）。
+- [x] 2. 若 D3D12 内存与体验达标：把 Windows 默认渲染后端设为 D3D12（失败回退 OpenGL），保留 `CUI_RENDERER` 环境变量覆盖与软件呈现开关；排查 D3D12 下正文画布纹理更新、窗口缩放/演示模式切换是否正常。
+- [x] 3. 排查纯软件/通用私有 RW 中的大块固定开销（16 MB 块、双画布缓冲、重复 CJK 字体映射），评估低成本可砍项；补/改回归测试并全量跑 `yamd_tests`。
+- [x] 4. 写回 `tasks/todo.md` 回顾与 `tasks/lessons.md`、项目日志；清理临时探针；明确告知已安装版 exe 未替换。
+
+### 回顾（第 214 轮实测完成）
+- **D3D12 默认落地**：`CMakeLists.txt` 在 Windows 且未显式定义 `CUI_D3D12` 时默认开启 `CUI_D3D12`（可 `-DCUI_D3D12=OFF`）；`src/main.c` 在未设置 `CUI_RENDERER` 环境变量时设 `desc.renderer = CUI_RENDERER_GPU`，D3D12 不可用由 CUI 自动回退 OpenGL 再回退软件渲染；`CUI_RENDERER=opengl|software|d3d12` 显式覆盖仍然有效。
+- **画布部分纹理上传**：`yamd_doc_view_paint` 用 256 个横向条带的 64 位 FNV-1a 哈希（哈希表仅 2 KB）找出与上次上传相比变化的连续条带，经新增 `yamd_ui_image_update_rows` 调 `cui_image_update` 子矩形接口上传，不再每帧全量重传约 10 MB 画布纹理；`yamd_ui` 新增 `present_serial`（`yamd_ui_set_present_software` 成功切换时递增），代次变化或尺寸变化回退全量重传/重建。注意：无像素变化的字段（如阅读视图非 overlay 的 caret 移动）正确判为 0 行上传。
+- **测试先红后绿**：新增 `TC-VIEW-013`（11 断言，含阳性对照证明探针能拦到 `view.image` 全量上传、局部选区行数 `< ph/2`、每次子矩形数据指针与 `view->canvas.pixels` 对应行逐字节一致、缩放后无变化帧 0 行）。未改代码前精确在 3 条目标断言变红（首次写测试曾把 `g_up_probe.tex` 赋值放在无变化检查之后导致空匹配假绿，已靠阳性对照堵住）；修复后全量 **533 例 / 44,012 检查 / 0 失败**。
+- **真机前后对比（同机 3200×2000 / 200% DPI，可见窗口静置 ~25s，CIM `WorkingSetPrivate` 即任务管理器专用工作集口径）**：
+  - 空文档 OpenGL（旧默认）：PWS **150.2 MB**，WS 184.2 MB，PrivBytes 164.4 MB，空闲整机 CPU **0.097%**。
+  - 空文档 D3D12（新默认）：PWS **101.6 MB**（−48.6 MB，−32.3%），WS 135.3 MB，PrivBytes 110.2 MB（−54.2 MB），空闲整机 CPU **0.073%**（更低）。
+  - 开 README.md：OpenGL PWS 139.5 MB → D3D12 PWS **106.4 MB**，空闲 CPU 0.195% → **0.122%**。
+  - 按键突发 CPU（`PostMessage` 60 键，约 1.5 s 内总 CPU）：OpenGL 约 969 ms → D3D12（部分上传后）约 469 ms。
+- **画面与切换验收**：D3D12 下自绘标题栏、最小/最大/关闭按钮、README 文本/徽标/内嵌图/表格/状态栏均截图核验清晰正常；最大化→还原→F11 进全屏→退出后画面非白像素计数精确复原。正常最大化/F11 循环本身**零内存增长**（Priv 115.2→115.7 MB）；测试工具频繁 `PrintWindow` 会使 DWM 在目标进程建 GDI 重定向表面而虚增约 100 MB 私有字节，属外部测量伪影。
+- **纯软件路线否决依据**：`CUI_RENDERER=software` 虽把 PrivBytes 压到约 44–45 MB、WC 归零（不加载 AMD 显卡驱动），但可见窗口空闲 CPU 达单核 **35–40%**（整机约 2.2–2.4%），60 键 CPU 约 6.1 s。栈采样证明帧率仅约 2 fps（光标闪烁），但每次闪烁 `cui_sw` 都在 `cui__raster_quad`/`cui__sample_rgba` 中对整张 310 万像素画布纹理做双线性逐像素重采样并多线程合成，叠加 `doc_view` 全画布重光栅化。违反空闲 CPU 底线，故不作默认；历史 NFR 报告中 6.6 MiB PWS 是窗口最小化 60 s 下的软件渲染数据，不能代表可见窗口表现。
+- **与 Winc 9.2 MB 差距的硬边界**：实测 Winc 进程（同机）总 WS 29.7–37.4 MB、PrivBytes 10.9–11.1 MB，只加载 `gdi32`/`gdi32full` 等系统库，**不加载任何 `d3d*`/`dxgi`/`d2d1`/`DWrite`/OpenGL 驱动**，用纯 GDI/CPU 路线。YaMD 即使走 D3D12 仍加载 `amdxc64.dll`（51 MB 映像）并由 AMD 驱动预分配两块约 28–31 MB 的写合并池（合计约 58 MB WC，与 OpenGL 下同样存在），再加约 10 MB CPU 正文画布与字体/堆块。不靠换 GDI/DirectWrite 重写渲染管线的架构级改造，YaMD 到不了 9 MB；本轮在保留渲染架构与体验前提下拿到约 1/3 的 PWS 降幅。
+- 改动文件：`CMakeLists.txt`、`src/main.c`、`src/shell/doc_view.{c,h}`、`src/shell/ui_cui.{c,h}`、`tests/suite_view.c`（加上第 213 轮未提交文件）。`build/bin/yamd.exe` 已更新为默认 D3D12；未提交 git，未替换安装目录 exe，也未改历史 NFR 验收结论。
+## 第二百一十五轮：提交并发布 v0.3.21（空闲 CPU/内存优化版，用户明确指示）
+
+### 计划
+- [ ] 1. 版本 `0.3.20` → `0.3.21` 同步 `src/core/version.h`、`CMakeLists.txt`、`.github/workflows/ci.yml`、两份 `yamd.nsi`、10 个 README（含测试数 531/43,965 → 533/44,012）；`build-release` 显式重配 `-DCUI_D3D12=ON`，Release 与 RelWithDebInfo 全量 `/W4 /WX` 构建并跑全量无头测试，确认 `yamd.exe --version` 为 0.3.21 且默认 D3D12。
+- [ ] 2. 显式按文件名暂存改动（排除 `realtest/`、`docs/handoff-*.md`、`.miora`、`.box-agent-scratch`），提交推 `main`，用 `git credential fill` 内存 token 轮询 GitHub Actions CI 到全绿。
+- [ ] 3. 在全绿提交打附注 tag `v0.3.21` 并推送（触发 `release.yml` 构建 Linux/macOS 四包）；本地 Release 产物入 `out/release/staging` 出 NSIS setup 与根目录平铺 4 文件的 portable zip；REST API 创建正式 Release（`draft=false, prerelease=false, make_latest=true`）并上传 Windows 两包。
+- [ ] 4. 等 `release.yml` 四个跨平台包就位后核对全部 6 项资产的远端 `digest` 与公网免认证下载 SHA256，确认 `/releases/latest` 指向 `v0.3.21`，公网下载便携包解压实跑 `--version` 输出 0.3.21。
+- [ ] 5. 写回回顾、`tasks/lessons.md`（如有新经验）与项目日志，提交发布台账并推 `main`（不移动 tag）。不替换本机已安装目录 exe。

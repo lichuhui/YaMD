@@ -271,6 +271,10 @@ yamd_ui_image yamd_ui_image_create(yamd_ui *ui, int width, int height, const voi
 /* Replaces the whole picture; the size must be the one it was created with. */
 void yamd_ui_image_update(yamd_ui *ui, yamd_ui_image image, int width, int height,
                           const void *rgba);
+/* Replaces rows [y, y + rows) of a picture created at full_width x full_height;
+ * `rgba` points at the whole picture's buffer (not at row y). */
+void yamd_ui_image_update_rows(yamd_ui *ui, yamd_ui_image image, int y, int rows,
+                               int full_width, int full_height, const void *rgba);
 /* Draws the whole picture into a rectangle of points, stretched to fit. */
 void yamd_ui_image_paint(yamd_ui *ui, yamd_ui_image image, float x, float y, float width,
                          float height);
@@ -287,6 +291,9 @@ float yamd_ui_scale(yamd_ui *ui);
  * Win32 applies to the native HWND; headless and other backends keep the flag. */
 int yamd_ui_set_fullscreen(yamd_ui *ui, int on);
 int yamd_ui_set_present_software(yamd_ui *ui, int on);
+/* Changes when the renderer or presentation target is swapped, so cached GPU
+ * textures must be re-uploaded in full. */
+unsigned yamd_ui_present_serial(const yamd_ui *ui);
 /* Window client size in physical pixels, and the current monitor's pixel size. */
 int yamd_ui_pixel_size(const yamd_ui *ui, int *width, int *height);
 int yamd_ui_client_pixel_size(const yamd_ui *ui, int *width, int *height);

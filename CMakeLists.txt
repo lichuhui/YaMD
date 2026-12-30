@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(yamd
-    VERSION 0.3.20
+    VERSION 0.3.21
     DESCRIPTION "YaMD: a Markdown editor for the desktop, built in C on CUI"
     LANGUAGES C)
 
@@ -90,6 +90,12 @@ else()
     set(CUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(CUI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    # Windows: include the Direct3D 12 renderer so main.c can default to it
+    # (smaller driver footprint and lower keystroke latency than legacy OpenGL;
+    # explicit -DCUI_D3D12=OFF or CUI_RENDERER env var still overrides).
+    if(WIN32 AND NOT DEFINED CUI_D3D12)
+        set(CUI_D3D12 ON CACHE BOOL "Windows: add the Direct3D 12 renderer (cui_gpu_*)" FORCE)
+    endif()
     add_subdirectory(third_party/cui EXCLUDE_FROM_ALL)
     set(YAMD_CUI_TARGET cui::cui)
 endif()

@@ -21,6 +21,7 @@
 #include "support/clock.h"
 
 #include <cui/cui.h>
+#include <cui/cui_app.h>
 #include <cui/cui_render.h>
 
 #include <stdio.h>
@@ -455,6 +456,58 @@ static void case_random_document_valid(void) {
     }
 }
 
+/* Idle self-sustaining redraw loop: updating a texture or repeating the window
+ * title from inside a frame is already visible in that frame's render, so it
+ * must not schedule another frame. Between frames and on real changes it must. */
+static void case_idle_redraw_gating(void) {
+    static const unsigned char k_px[4 * 4 * 4] = { 0 };
+    {
+        cui_sw_renderer *sw = cui_sw_create();
+        cui_ctx *ctx = sw ? cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) }) : NULL;
+        YAMD_CHECK(ctx != NULL);
+        if (ctx) {
+            cui_texture tex;
+            int i;
+            cui_set_viewport(ctx, 120, 80, 1.0f);
+            tex = cui_image_create(ctx, 4, 4, k_px);
+            YAMD_CHECK(tex != 0);
+            for (i = 0; i < 4; i++) {
+                cui_begin_frame(ctx, 1.0f / 60.0f);
+                cui_end_frame(ctx);
+            }
+            YAMD_CHECK(!cui_needs_redraw(ctx));
+            cui_begin_frame(ctx, 1.0f / 60.0f);
+            if (tex) cui_image_update(ctx, tex, 0, 0, 4, 4, k_px, 16);
+            cui_end_frame(ctx);
+            YAMD_CHECK(!cui_needs_redraw(ctx));
+            if (tex) cui_image_update(ctx, tex, 0, 0, 4, 4, k_px, 16);
+            YAMD_CHECK(cui_needs_redraw(ctx));
+            if (tex) cui_image_destroy(ctx, tex);
+            cui_destroy(ctx);
+        }
+        if (sw) cui_sw_destroy(sw);
+    }
+    {
+        cui_app *app = yamd_fixture_window_open("Idle title", 200, 150);
+        cui_ctx *ui = app ? cui_app_ui(app) : NULL;
+        if (!app || !ui) {
+            yamd_test_note("no window could be created on this machine");
+        } else {
+            int i;
+            for (i = 0; i < 4; i++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                cui_end_frame(ui);
+            }
+            YAMD_CHECK(!cui_needs_redraw(ui));
+            cui_app_set_title(app, "Idle title");
+            YAMD_CHECK(!cui_needs_redraw(ui));
+            cui_app_set_title(app, "Idle title changed");
+            YAMD_CHECK(cui_needs_redraw(ui));
+        }
+        if (app) cui_app_destroy(app);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-INFRA-001", "测试框架：失败的用例被报告为失败，退出码非零", 1, case_framework_self_check },
     { "TC-INFRA-002", "输入注入：按键、文字、鼠标按顺序到达被测画布", 3, case_input_injection },
@@ -471,6 +524,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-INFRA-016", "真实窗口：渲染器呈现的像素包含本帧绘制的颜色", 5, case_real_window_pixels },
     { "TC-INFRA-017", "随机生成器：同一种子给出同一序列与同一文档", 1, case_random_repeatable },
     { "TC-INFRA-018", "随机生成器：生成的文档始终是合法 UTF-8", 2, case_random_document_valid },
+    { "TC-INFRA-019", "空闲重绘门控：帧内纹理更新与同标题不触发下一帧，帧外更新与改标题仍触发", 8, case_idle_redraw_gating },
     { "TC-INFRA-001-SELFTEST", "自检用的必然失败用例（只由 TC-INFRA-001 启动）", 1, case_self_check_must_fail }
 };
 

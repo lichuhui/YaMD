@@ -43,6 +43,7 @@ struct yamd_ui {
     cui_app *app;          /* borrowed when in a window */
     int fullscreen;
     int always_on_top;
+    unsigned present_serial;
     int width, height;
     float scale;
 
@@ -393,7 +394,13 @@ int yamd_ui_set_fullscreen(yamd_ui *ui, int on) {
 
 int yamd_ui_set_present_software(yamd_ui *ui, int on) {
     if (!ui) return 0;
-    return cui_app_set_present_software(ui_app(ui), on != 0) ? 1 : 0;
+    if (!cui_app_set_present_software(ui_app(ui), on != 0)) return 0;
+    ui->present_serial++;
+    return 1;
+}
+
+unsigned yamd_ui_present_serial(const yamd_ui *ui) {
+    return ui ? ui->present_serial : 0;
 }
 
 int yamd_ui_pixel_size(const yamd_ui *ui, int *width, int *height) {
@@ -1422,6 +1429,15 @@ void yamd_ui_image_update(yamd_ui *ui, yamd_ui_image image, int width, int heigh
                           const void *rgba) {
     if (!ui || !image || width <= 0 || height <= 0 || !rgba) return;
     cui_image_update(ui->ctx, (cui_texture)image, 0, 0, width, height, rgba, width * 4);
+}
+
+void yamd_ui_image_update_rows(yamd_ui *ui, yamd_ui_image image, int y, int rows,
+                               int full_width, int full_height, const void *rgba) {
+    if (!ui || !image || !rgba || full_width <= 0 || full_height <= 0) return;
+    if (y < 0 || rows <= 0 || y > full_height - rows) return;
+    cui_image_update(ui->ctx, (cui_texture)image, 0, y, full_width, rows,
+                     (const unsigned char *)rgba + (size_t)y * (size_t)full_width * 4u,
+                     full_width * 4);
 }
 
 void yamd_ui_image_paint(yamd_ui *ui, yamd_ui_image image, float x, float y, float width,

@@ -180,7 +180,7 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP "yamd-nsis-test"
           if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
           if ($dest.Contains(" ")) { throw "test install dir must not contain spaces: $dest" }
-          & $nsis /V2 "/DYAMD_BIN_DIR=$bindir" "/DYAMD_VERSION=0.3.20" "/DYAMD_OUTFILE=$inst" "packaging\windows\yamd.nsi"
+          & $nsis /V2 "/DYAMD_BIN_DIR=$bindir" "/DYAMD_VERSION=0.3.21" "/DYAMD_OUTFILE=$inst" "packaging\windows\yamd.nsi"
           if ($LASTEXITCODE -ne 0 -or !(Test-Path $inst)) { throw "NSIS compilation failed" }
           $pi = Start-Process -FilePath $inst -ArgumentList "/S /D=$dest" -Wait -PassThru
           if ($pi.ExitCode -ne 0) { throw "silent install failed: $($pi.ExitCode)" }

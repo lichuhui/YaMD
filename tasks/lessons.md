@@ -1436,3 +1436,17 @@ ight]`。
 - **GitHub Release 资产上传要走 `uploads.github.com`**：用 `api.github.com/repos/.../releases/<id>/assets` 会返回 404；正确地址是 Release JSON 的 `upload_url`（`https://uploads.github.com/repos/.../releases/<id>/assets?name=...`）。上传后 digest 与公网免认证下载 SHA256 双重核对才算交付。
 - **GitHub macOS runner 容量波动时别一直重跑**：同一个 macOS job 会排队 15 分钟后被取消（0 steps、runner_name 为空，不是代码失败）；CI 与 Release 同时跑会抢同一个池。已成功任务的 `actions/artifacts/<id>` 是有效产物源，下载解压后可直接追加到 Release，工作流本身保留供下次 tag 使用。
 - **资产上传前先看 Release 现有清单**：追加跨平台包时严禁覆盖或重发既有 Windows setup/portable；`gh release upload --clobber` 只针对本次新增文件名。
+
+## 第 213 轮：空闲 CPU 高占用先查自维持重绘环，别先怪驱动
+
+- **即时模式 GUI 的空闲高 CPU，第一嫌疑是“绘制副作用触发下一帧”的死循环**：YaMD 空闲时约 92 fps 重绘、整机 CPU 6–7%，根因有两个叠加——`window_frame` 每帧调 `cui_app_set_title`（原实现不比较旧字符串，每次 `SetWindowTextW`+`force_present`+`cui_request_redraw`），以及 `yamd_doc_view_paint` 每次 paint 都整画布重光栅化并调 `cui_image_update`（原实现无条件 `cui_request_redraw`）。只修其中一处循环不会停，另一处仍会让 `cui_needs_redraw` 恒真。规则：**同步 setter 先判值变化；paint 回调里的资源更新（`ui->in_frame` 为真）不再额外请求下一帧，因为本帧 render pass 就会用到刚更新的纹理/资源**；帧外（如 worker/定时器回调）才需要 `cui_request_redraw` 把新像素推上屏。
+- **定位谁每帧改状态，用 DR0 硬件写断点比猜或全文日志快得多**：`DebugActiveProcess` + `SetThreadContext` 设 `Dr0 = 字段地址, Dr7 = (Dr7 & ~0xF0003)|0x1|0x10000`（1 字节写监听），在 `EXCEPTION_SINGLE_STEP`（0x80000004）里 `StackWalk64`+`SymFromAddr` 打印调用栈，6 秒直接给出精确函数栈。**关键坑：分离前必须遍历所有线程把 `Dr0/Dr7` 清零再 `DebugActiveProcessStop`**——本轮没清，分离后下一帧写 `ui->animating` 立即触发无人接管的 `STATUS_SINGLE_STEP` 把被测进程杀掉。
+- **200 MB 内存不能只看总量猜泄漏**：用 `VirtualQueryEx` 按 `Type`（PRIVATE/MAPPED/IMAGE）和 `Protect`（0x404 = `PAGE_READWRITE|PAGE_WRITECOMBINE`，典型 GPU 驱动暂存池；`PAGE_READONLY` 的 `ttcf` 魔数是映射字体文件）分类，再看各区首字节 magic（如 `fcfcfcff` 是画布底色证明那是画布纹理缓冲）即可定性，避免把共享文件映射和驱动暂存池误当内存泄漏去乱改渲染架构。
+
+## 第 214 轮：对标轻量编辑器的内存拆解，别被测量伪影和最小化 PWS 骗了
+
+- **先对齐任务管理器口径再比内存**：任务管理器“内存”列是**专用工作集（Private Working Set）**，不是总工作集也不是私有字节（`PagefileUsage`）。用 CIM `Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate` 或 PDH `Working Set - Private` 测才是同口径。只读文件映射（如 `msyh.ttc`）和系统 DLL 代码页算进总 WS，但不算专用工作集，所以砍重复字体文件映射对任务管理器那个数字几乎没用。
+- **GPU 驱动写合并池是预分配固定成本，部分上传只削增量**：YaMD 的 OpenGL 与 D3D12 都有两块约 28–32 MB 的 AMD 驱动写合并内存（`PAGE_WRITECOMBINE`）与一块 50–60 MB 的驱动 DLL 映像。把正文画布从每帧全量上传（~10 MB）改成 256 条带哈希差分上传，只把 D3D12 WC 从 73.5 降到 58.4 MB、上传堆不再膨胀，但驱动池本身不会消失。部分上传的真正价值是降带宽和按键延迟，外加顺手让 `!ui->in_frame` 门控不再触发死循环。
+- **纯 CPU 软件呈现≠又省内存又省 CPU**：CUI 纯软件模式确实不加载 GPU 驱动（WC=0、PrivBytes 可降到 ~45 MB），但可见窗口光标闪烁（约 2 fps）会让 `cui_sw` 每次用 `cui__sample_rgba` 双线性重采样整张 310 万像素画布纹理，多线程池跑满几个核的碎片时间，空闲单核 CPU 飙到 35–40%。历史验收里软件模式 6.6 MiB PWS 是**最小化窗口 60 s**下测的，不可拿来承诺可见窗口的内存/CPU。
+- **`PrintWindow` 截图会污染被测进程内存**：对 DXGI flip-model 交换链窗口反复调 `PrintWindow(PW_RENDERFULLCONTENT)`，DWM 会在目标进程里分配 GDI 重定向表面/缓冲，让私有字节虚增 ~100 MB；去掉截图只做最大化/F11 循环后实测零增长。内存验收脚本里如果夹了截图或调试器操作，必须分开测，别混进 PWS 结论。
+- **写 spy/mock 测试必须有“阳性对照”**：拦截 `texture_update` 时，测试句柄过滤字段若在验证之后才赋值，断言 `calls == 0` 会因为根本没匹配而假绿。先手动触发一次已知上传并断言 spy 确实计数/内容校验通过（阳性对照），再清零计数器测“0 次调用”，并确认失败发生在目标性质而非测试脚本语法。

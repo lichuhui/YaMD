@@ -21,6 +21,7 @@
 #define YAMD_SHELL_DOC_VIEW_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "core/canvas.h"
 #include "core/layout.h"
@@ -108,6 +109,15 @@ typedef struct yamd_doc_view {
     yamd_ui_image image;
     yamd_ui *image_ui;
     int image_w, image_h;
+
+    /* Horizontal bands of the pixels last uploaded to `image`: a paint that
+     * only changes the caret or a small span re-uploads just those bands, not
+     * the whole multi-MB canvas texture. */
+#define YAMD_DOC_VIEW_UPLOAD_BANDS 256
+    uint64_t upload_band_hash[YAMD_DOC_VIEW_UPLOAD_BANDS];
+    int upload_band_ph;
+    unsigned upload_serial;
+    int upload_band_valid;
 
     double requested_scroll; /* what the user asked for, before clamping */
     double scroll_y;         /* what is in effect */

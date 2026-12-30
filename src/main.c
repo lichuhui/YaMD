@@ -153,6 +153,16 @@ static int yamd_main(int argc, char **argv) {
     /* No system caption: the shell draws the title bar with cui_title_bar,
      * carrying the menu bar and the window buttons in one 40pt row. */
     desc.custom_title_bar = true;
+#if defined(_WIN32) && defined(CUI_D3D12)
+    /* Default to Direct3D 12: legacy OpenGL's ICD keeps ~60 MB more private
+     * staging memory resident and adds keystroke latency. CUI falls back to
+     * OpenGL (then software) if D3D12 is unavailable; an explicit CUI_RENDERER
+     * environment variable overrides this default. */
+    {
+        const char *r = getenv("CUI_RENDERER");
+        if (!r || !*r) desc.renderer = CUI_RENDERER_GPU;
+    }
+#endif
     /* Open where the last session left the window (docs/04 §4.4.8), if a
      * placement was saved; otherwise the system picks the place. */
     memset(&placement, 0, sizeof placement);

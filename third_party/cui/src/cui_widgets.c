@@ -1134,7 +1134,11 @@ void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, 
         for (int row = 0; row < h; row++)
             ui->renderer.texture_update(ui->renderer.user, tex, x, y + row, w, 1, src + (size_t)row * (size_t)stride, packed);
     }
-    cui_request_redraw(ui);
+    /* YaMD local patch: a texture updated during build/paint is already drawn
+     * by this frame's render pass (document canvas uploads on every paint);
+     * requesting another frame here loops the canvas redraw forever at idle.
+     * Between frames (in_frame false) still request a redraw to present it. */
+    if (!ui->in_frame) cui_request_redraw(ui);
 }
 
 void cui_image_destroy(cui_ctx *ui, cui_texture tex) {

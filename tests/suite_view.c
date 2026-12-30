@@ -14,6 +14,8 @@
  */
 #include "test.h"
 
+#include <cui/cui_render.h>
+
 #include "core/doc.h"
 #include "core/font_chain.h"
 #include "core/font_file.h"
@@ -1225,6 +1227,122 @@ static void case_view_code_card_width_cap(void) {
     yamd_ui_destroy(ui);
 }
 
+/* ---- TC-VIEW-013: partial canvas texture uploads ---------------------- */
+
+static struct {
+    void (*orig)(void *, cui_texture, int, int, int, int, const void *, int);
+    const unsigned char *canvas_px;
+    cui_texture tex;
+    int pw, ph;
+    int calls, rows, bad_rect, bad_data;
+} g_up_probe;
+
+static void view_counting_tex_update(void *user, cui_texture tex, int x, int y, int w, int h,
+                                     const void *pixels, int stride) {
+    if (tex == g_up_probe.tex) {
+        g_up_probe.calls++;
+        g_up_probe.rows += h;
+        if (x != 0 || y < 0 || y + h > g_up_probe.ph || w != g_up_probe.pw ||
+            stride != g_up_probe.pw * 4) {
+            g_up_probe.bad_rect++;
+        } else {
+            const unsigned char *src = (const unsigned char *)pixels;
+            for (int r = 0; r < h; r++) {
+                if (memcmp(src + (size_t)r * (size_t)stride,
+                           g_up_probe.canvas_px + (size_t)(y + r) * (size_t)g_up_probe.pw * 4,
+                           (size_t)g_up_probe.pw * 4) != 0) {
+                    g_up_probe.bad_data++;
+                    break;
+                }
+            }
+        }
+    }
+    g_up_probe.orig(user, tex, x, y, w, h, pixels, stride);
+}
+
+static void case_view_partial_upload(void) {
+    static const char k_src[] =
+        "# Partial upload heading\n\n"
+        "Paragraph one with enough words to wrap across a couple of lines in the body column.\n\n"
+        "Paragraph two with different words so moving the caret changes rendered marks.\n\n"
+        "Paragraph three and some more text for coverage of several bands in the canvas.";
+    yamd_ui *ui = yamd_ui_create(600, 400, 1.0f);
+    cui_sw_renderer *probe_sw = cui_sw_create();
+    yamd_doc_view view;
+    int rc0 = -1, rc1 = -1;
+    YAMD_CHECK(ui != NULL && probe_sw != NULL);
+    if (!ui || !probe_sw) {
+        if (ui) yamd_ui_destroy(ui);
+        if (probe_sw) cui_sw_destroy(probe_sw);
+        return;
+    }
+    {
+        cui_renderer_iface iface = cui_sw_iface(probe_sw);
+        g_up_probe.orig = iface.texture_update;
+        iface.texture_update = view_counting_tex_update;
+        cui_set_renderer(yamd_ui_ctx(ui), &iface);
+    }
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, k_src, sizeof k_src - 1), 0);
+    yamd_ui_begin(ui, 0.0f);
+    rc0 = yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(rc0, 0);
+    YAMD_CHECK(view.image != YAMD_UI_IMAGE_NONE);
+
+    /* Probe sanity (positive control): a direct full update of view.image IS counted. */
+    g_up_probe.pw = view.canvas.width;
+    g_up_probe.ph = view.canvas.height;
+    g_up_probe.canvas_px = view.canvas.pixels;
+    g_up_probe.tex = (cui_texture)view.image;
+    g_up_probe.calls = g_up_probe.rows = g_up_probe.bad_rect = g_up_probe.bad_data = 0;
+    yamd_ui_image_update(ui, view.image, view.canvas.width, view.canvas.height, view.canvas.pixels);
+    YAMD_CHECK(g_up_probe.calls == 1 && g_up_probe.rows == view.canvas.height &&
+               g_up_probe.bad_rect == 0 && g_up_probe.bad_data == 0);
+
+    g_up_probe.calls = g_up_probe.rows = g_up_probe.bad_rect = g_up_probe.bad_data = 0;
+    /* Unchanged repaint (dt = 0 keeps the caret blink phase fixed). */
+    yamd_ui_begin(ui, 0.0f);
+    (void)yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f);
+    yamd_ui_end(ui);
+    YAMD_CHECK(g_up_probe.calls == 0 && g_up_probe.rows == 0);
+
+    /* Caret move changes a small part of the canvas, not the whole height. */
+    g_up_probe.calls = g_up_probe.rows = g_up_probe.bad_rect = g_up_probe.bad_data = 0;
+    g_up_probe.pw = view.canvas.width;
+    g_up_probe.ph = view.canvas.height;
+    g_up_probe.canvas_px = view.canvas.pixels;
+    g_up_probe.tex = (cui_texture)view.image;
+    view.sel_start = (sizeof k_src) / 3;
+    view.sel_end = view.sel_start + 25;
+    yamd_ui_begin(ui, 0.0f);
+    (void)yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 600.0f, 400.0f);
+    yamd_ui_end(ui);
+    YAMD_CHECK(g_up_probe.calls > 0 && g_up_probe.rows > 0);
+    YAMD_CHECK(g_up_probe.rows < g_up_probe.ph / 2);
+    YAMD_CHECK(g_up_probe.bad_rect == 0 && g_up_probe.bad_data == 0);
+
+    /* Resize recreates the picture; after that unchanged frames upload nothing again. */
+    g_up_probe.calls = g_up_probe.rows = 0;
+    yamd_ui_begin(ui, 0.0f);
+    rc1 = yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 640.0f, 360.0f);
+    yamd_ui_end(ui);
+    YAMD_CHECK_INT(rc1, 0);
+    g_up_probe.calls = g_up_probe.rows = g_up_probe.bad_rect = g_up_probe.bad_data = 0;
+    g_up_probe.pw = view.canvas.width;
+    g_up_probe.ph = view.canvas.height;
+    g_up_probe.canvas_px = view.canvas.pixels;
+    g_up_probe.tex = (cui_texture)view.image;
+    yamd_ui_begin(ui, 0.0f);
+    (void)yamd_doc_view_paint(&view, ui, 0.0f, 0.0f, 640.0f, 360.0f);
+    yamd_ui_end(ui);
+    YAMD_CHECK(g_up_probe.calls == 0 && g_up_probe.bad_rect == 0 && g_up_probe.bad_data == 0);
+
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+    cui_sw_destroy(probe_sw);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-VIEW-001", "阅读视图：文档画进画布，像素等于 render 的像素", 4, case_view_document },
     { "TC-VIEW-002", "阅读视图：外壳的一帧里看得见文档（读回窗口像素）", 3, case_view_in_frame },
@@ -1247,7 +1365,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-VIEW-011", "正文栏宽：默认推荐 760pt 宽屏居中、窄窗铺满、自定义宽度与光标/命中/表格/引用像素左原点一致", 4,
       case_view_content_width },
     { "TC-VIEW-012", "代码卡片宽度上限：超长代码行不撑破设定栏宽，框外右侧像素无卡片/文字溢出，末端光标夹在框内", 4,
-      case_view_code_card_width_cap }
+      case_view_code_card_width_cap },
+    { "TC-VIEW-013", "阅读视图纹理部分上传：无变化 0 行、局部选区只传部分行且像素逐行一致、缩放后仍 0 行", 11,
+      case_view_partial_upload }
 };
 
 const yamd_test_suite yamd_suite_view = { "view", k_cases,

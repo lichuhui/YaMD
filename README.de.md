@@ -7,7 +7,7 @@
 Öffnen und loslegen, Auszeichnungen blenden sich selbst aus, Dateien bleiben reines Markdown.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.20-blue)
+![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
@@ -16,7 +16,7 @@
 </div>
 
 > [!WARNING]
-> **Frühe Entwicklungsphase (v0.3.20, Stand 2026-12-30).** Installationspakete stehen für Windows x64, macOS arm64 und Linux x86_64 bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import und Einstellungen sind nutzbar, In-App-Auto-Update unterstützt derzeit nur Windows. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
+> **Frühe Entwicklungsphase (v0.3.21, Stand 2026-12-30).** Installationspakete stehen für Windows x64, macOS arm64 und Linux x86_64 bereit; Kernfunktionen zum Bearbeiten, Arbeitsbereich, Export/Import und Einstellungen sind nutzbar, In-App-Auto-Update unterstützt derzeit nur Windows. Quelltext-Bearbeitung, Layout-Referenzsnapshots, Fuzz-Tests mit 100 Mio. Eingaben und manuelle Referenzabnahme für Formeln/Diagramme (M7) sind vollständig abgeschlossen; die manuelle Prüfung mit Referenzsoftware (M9) sowie die Abnahme der Leistungs- und Stabilitätsziele für 1.0 laufen noch. Funktionen und Verhalten können sich ändern.
 
 ## Download und Installation
 
@@ -24,14 +24,14 @@ Die neueste Version gibt es bei [GitHub Releases](https://github.com/lichuhui/Ya
 
 | Datei | Beschreibung |
 |---|---|
-| `YaMD-0.3.20-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
-| `YaMD-0.3.20-win64-portable.zip` | Windows-Portable-Version: entpacken und `yamd.exe` direkt starten |
-| `yamd-0.3.20-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ usw.): `sudo apt install ./yamd-0.3.20-Linux-x86_64.deb` installiert `/usr/bin/yamd`, `.desktop`-Eintrag und PNG/SVG-Symbole |
-| `yamd-0.3.20-Linux-x86_64.tar.gz` | Linux-x86_64-Archiv: entpacken und `usr/bin/yamd` starten; enthält Desktop-Eintrag, Symbole und Dokumentation |
-| `YaMD-0.3.20-macOS-arm64.dmg` | macOS 12+ Apple Silicon Disk Image: `YaMD.app` in „Programme“ ziehen; ad-hoc signiert, beim ersten Start Rechtsklick → Öffnen |
-| `yamd-0.3.20-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon Archiv: `bin/yamd` oder `YaMD.app/Contents/MacOS/yamd` starten |
+| `YaMD-0.3.21-win64-setup.exe` | Installer für Windows 10 1809+ / 11 x64: installiert nach `%LOCALAPPDATA%\Programs\YaMD` (ohne Adminrechte), legt Startmenü-Verknüpfung, optionale Desktop-Verknüpfung und Deinstaller an; registriert keine `.md`-Zuordnung |
+| `YaMD-0.3.21-win64-portable.zip` | Windows-Portable-Version: entpacken und `yamd.exe` direkt starten |
+| `yamd-0.3.21-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ usw.): `sudo apt install ./yamd-0.3.21-Linux-x86_64.deb` installiert `/usr/bin/yamd`, `.desktop`-Eintrag und PNG/SVG-Symbole |
+| `yamd-0.3.21-Linux-x86_64.tar.gz` | Linux-x86_64-Archiv: entpacken und `usr/bin/yamd` starten; enthält Desktop-Eintrag, Symbole und Dokumentation |
+| `YaMD-0.3.21-macOS-arm64.dmg` | macOS 12+ Apple Silicon Disk Image: `YaMD.app` in „Programme“ ziehen; ad-hoc signiert, beim ersten Start Rechtsklick → Öffnen |
+| `yamd-0.3.21-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon Archiv: `bin/yamd` oder `YaMD.app/Contents/MacOS/yamd` starten |
 
-Beide Windows-Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.20 aktualisiert werden; ab 0.2.0 lassen sich Updates unter Windows in der App prüfen und installieren. Linux/macOS erfordern manuelle Downloads für Aktualisierungen; alle Release-Assets besitzen einen SHA-256-Digest zur Prüfung.
+Beide Windows-Pakete enthalten `vcruntime140.dll`. v0.1.0 hat keinen Updater und muss manuell auf 0.3.21 aktualisiert werden; ab 0.2.0 lassen sich Updates unter Windows in der App prüfen und installieren. Linux/macOS erfordern manuelle Downloads für Aktualisierungen; alle Release-Assets besitzen einen SHA-256-Digest zur Prüfung.
 
 ## Was ist YaMD
 
@@ -74,7 +74,7 @@ YaMD enthält keine Browser-Engine, läuft nicht im Hintergrund und sammelt kein
 
 ## Qualität und Verifikation
 
-- Testsuite: lokal `yamd_tests` **531 Fälle / 43.965 Prüfungen, alle bestanden** (Zahlen ändern sich im Verlauf der Entwicklung).
+- Testsuite: lokal `yamd_tests` **533 Fälle / 44.012 Prüfungen, alle bestanden** (Zahlen ändern sich im Verlauf der Entwicklung).
 - Parsing: CommonMark 0.31.2 **652/652**; UAX-#29-Graphemtests; 10 Mio. Text-Fuzz-Iterationen und 1 Mio. Edit-Modell-Fuzz-Iterationen; 24-Stunden-ASan-Soak (kumuliert 86.503,7 s / 163,15 Mio. Operationen, keine fehlgeschlagenen Prüfungen, keine Sanitizer-Meldungen).
 - Leistung: numerische Schwellen für Warmstart, erstes Bild, Bearbeiten/Öffnen/Speichern großer Dokumente, Export und Scrollen; Messwerkzeuge und Baselines in `tools/bench/` und `tests/data/`.
 - CI: Windows MSVC, Linux GCC/Clang und macOS Clang bauen und testen, dazu Sanitizer-Builds und Leistungsschwellen; der Release-Workflow baut, prüft und lädt Desktop-Pakete für alle drei Plattformen zu GitHub Releases hoch.
