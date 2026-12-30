@@ -64,7 +64,7 @@ jobs:
             "$ver"*) ;;
             *) echo "::error::deb version mismatch"; exit 1 ;;
           esac
-          mkdir -p pkg-extract
+          mkdir -p pkg-extract/deb pkg-extract/tgz
           dpkg-deb -x "$deb" pkg-extract/deb
           tar -xzf "$tgz" -C pkg-extract/tgz
           test -x pkg-extract/deb/usr/bin/yamd
