@@ -4323,8 +4323,18 @@ sanitizer + 两个 bench 任务）：
 ## 第二百一十轮：提交并发布 v0.3.20（用户明确指示）
 
 ### 计划
-- [ ] 1. 发版前补跨平台缺口：`process.c` 单实例 4 个入口在非 `_WIN32` 下无定义而 `main.c` 无条件引用，补空桩避免 Linux/macOS CI 链接失败；全部改动 C 文件过 GCC `-Wpedantic` 与 Clang `-Werror` 预检。
-- [ ] 2. 版本 `0.3.19` → `0.3.20` 同步 `src/core/version.h`、`CMakeLists.txt`、`.github/workflows/ci.yml`、两份 `yamd.nsi`、10 个 README；全量重建 Debug/Release 并跑全量无头测试与 `yamd.exe --version`。
-- [ ] 3. 只提交已跟踪的改动文件（`realtest/`、`docs/handoff-*.md`、`.miora` 不入库），推 `main`，用 `git credential fill` 内存 token 查 GitHub Actions 到 CI 7/7 全绿。
-- [ ] 4. CI 全绿后在对应提交打附注 tag `v0.3.20` 并推送；Release 产物放入 `out/release/staging` 出 `YaMD-0.3.20-win64-setup.exe`（NSIS）与根目录平铺 4 文件的 `YaMD-0.3.20-win64-portable.zip`；REST API 创建正式 Release（`draft=false, prerelease=false`）并上传两包。
-- [ ] 5. 核对远端 `digest`、公网免认证下载 SHA256、`/releases/latest` 指向 `v0.3.20`，公网下载便携包解压实跑 `--version` 为 `YaMD 0.3.20`；追加发布台账提交并推送（不移动 tag）。
+- [x] 1. 发版前补跨平台缺口：`process.c` 单实例 4 个入口在非 `_WIN32` 下无定义而 `main.c` 无条件引用，补空桩避免 Linux/macOS CI 链接失败；全部改动 C 文件过 GCC `-Wpedantic` 与 Clang `-Werror` 预检。
+- [x] 2. 版本 `0.3.19` → `0.3.20` 同步 `src/core/version.h`、`CMakeLists.txt`、`.github/workflows/ci.yml`、两份 `yamd.nsi`、10 个 README；全量重建 Debug/Release 并跑全量无头测试与 `yamd.exe --version`。
+- [x] 3. 只提交已跟踪的改动文件（`realtest/`、`docs/handoff-*.md`、`.miora` 不入库），推 `main`，用 `git credential fill` 内存 token 查 GitHub Actions 到 CI 7/7 全绿。
+- [x] 4. CI 全绿后在对应提交打附注 tag `v0.3.20` 并推送；Release 产物放入 `out/release/staging` 出 `YaMD-0.3.20-win64-setup.exe`（NSIS）与根目录平铺 4 文件的 `YaMD-0.3.20-win64-portable.zip`；REST API 创建正式 Release（`draft=false, prerelease=false`）并上传两包。
+- [x] 5. 核对远端 `digest`、公网免认证下载 SHA256、`/releases/latest` 指向 `v0.3.20`，公网下载便携包解压实跑 `--version` 为 `YaMD 0.3.20`；追加发布台账提交并推送（不移动 tag）。
+
+### 回顾（发布完成）
+- **提交与 CI**：功能提交 `45e2318619b0a79dc70493cff6f773ce07ac57df`（43 文件，+2738/-283）推 `main` 后首轮 CI（run `52760844060`）红灯：`process.c` 的非 Windows 单实例空桩没有匹配的原型（原型包在 `process.h` 的 `#if defined(_WIN32)` 里），Linux GCC/Clang/sanitizer/performance(linux) 共 4 项报 `-Werror=missing-prototypes`。修复 `process.h` 把 4 个原型移出 `_WIN32` 守卫（`yamd_process_forward_open_to_running` 仍仅 Windows），提交 `6006209c36c07988e0341961bdc5f4d255ecb1a3` 推 `main`。
+- **最终全绿 CI**：提交 `6006209` 对应 CI run `52762864053`（<https://github.com/lichuhui/YaMD/actions/runs/52762864053>）7/7 全 `success`（windows-msvc、linux-gcc、linux-clang、macos-clang、sanitizer、performance gate linux/windows）。
+- **Tag**：附注 tag `v0.3.20` 打在 `6006209c36c07988e0341961bdc5f4d255ecb1a3`（tag 对象 `02f1118c03c5084e67005011d8ad726400d831b6`），已推送且不再移动。本轮发布前本地 Debug 与 Release 全量均 **531 例 / 43,993 检查 / 0 失败**。
+- **正式 Release**：Release ID `504009433`，tag `v0.3.20`，`draft=false, prerelease=false`，`/releases/latest` 指向 `v0.3.20`。地址：<https://github.com/lichuhui/YaMD/releases/tag/v0.3.20>。
+- **产物与校验（本地 = 远端 digest = 公网免认证下载 SHA256）**：
+  - `YaMD-0.3.20-win64-setup.exe`：`2,028,293` 字节，SHA256 `ecc2d8ec1eaf0fa57e6173b2fcb6bc0fcbf64d11a98b27145dda758205c0ce73`。
+  - `YaMD-0.3.20-win64-portable.zip`：`2,359,579` 字节，SHA256 `be4d97a01717e540aa41fea8f4053e491a5f32db6dc509431bfda0a58569cb8f`；根目录平铺 `yamd.exe`/`vcruntime140.dll`/`README.md`/`THIRD_PARTY.md` 4 项，公网下载解压实跑 `--version` 输出 `YaMD 0.3.20 (CUI 1.6.0)`。
+- 经验已记入 `tasks/lessons.md`（跨平台桩原型不可藏在 `_WIN32`、GitHub 日志重定向去 Authorization 头、`makensis` 参数 MSYS 路径转换规避）。

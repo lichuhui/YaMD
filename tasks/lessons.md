@@ -1423,3 +1423,8 @@ ight]`。
 - **`CUI_COLOR_*` 宏不是真实颜色，不能直接喂 `cui_alpha`**：`CUI_TOKEN_COLOR(t)` 展开是 `{ (uint8_t)t, 0xC5, 0x1D, 0 }`（alpha 字节是 token 标记的一部分），对它调 `cui_alpha` 后 `cui_draw_rect` 仍按 token 解析并画出不透明主题色（实测画出 `0x0b0b0b` 纯黑块，单测只看形状宽度还会漏）。**规则：凡是要改透明度/混合颜色的主题 token，先 `cui_color_of(ctx, CUI_COLOR_...)` 解析成真实颜色再 `cui_alpha`；像素测试顺带断言“非纯黑/非全不透明”而不是只断言有像素。**
 - **`cmake --build --target clean` 会删掉 configure 期 `file(WRITE)` 生成的 `build/generated/yamd.rc`**（CMakeLists 无对应 custom command 重建它）。顺序必须是 **clean → `cmake -S -B`（configure）→ build**；写反会在 `yamd.rc.res` 报 `fatal error C1083: yamd.rc: No such file`。
 - **本机是 200% DPI（物理 3200×2000，虚拟逻辑屏 1600×1000）**：DPI-unaware 的 Python 脚本调 `GetSystemMetrics`/`SetWindowPos`/`SendInput` 全在虚拟坐标系，窗口会落到屏幕外或被最小尺寸（800×600pt=1600×1200 物理 px）夹住，超屏部分 `BitBlt` 会抓到背后窗口的文字。**规则：真机截图/鼠标脚本第一行就 `u32.SetProcessDpiAwarenessContext(-4)`（Per-Monitor V2），窗口放进物理屏内；验证滑块位移别用“滚几行滚轮看 thumb 移几 px”（10MB 文档总高数百万 pt，位移 <0.1px），用拖滑块或正文像素差。**
+
+## 跨平台桩函数与发布门禁（第 210 轮）
+
+- **非 Windows 桩函数的定义若离开 `_WIN32`，头文件原型也必须离开 `_WIN32`**：第 210 轮在 `process.c` 补了 4 个非 Windows 单实例空桩，原型却仍包在 `#if defined(_WIN32)` 里，Windows MSVC 全绿但 Linux GCC/Clang 与 sanitizer 全报 `-Werror=missing-prototypes`。本地在 Windows 预检 GCC/Clang 永远编到 `_WIN32` 分支，覆盖不到 `#else`。**规则：凡是跨平台调用的接口，原型无条件声明，平台差异只放在 `.c` 的实现分支/桩里；推送前若 CI 有 Linux 门禁，不能拿本地 Windows GCC 预检通过当跨平台编译证明。**
+- **GitHub Actions 日志下载接口 302 跳转 S3/Azure 签名 URL 时不能转发 `Authorization` 头**：Python `urllib` 默认会把头带到重定向目标导致 `401 Server failed to authenticate`。自定义 `HTTPRedirectHandler` 在 `redirect_request` 里 `remove_header('Authorization')` 即可用内存 token 下载日志。MSYS bash 调 `makensis.exe /INPUTCHARSET UTF8` 会把 `/INPUTCHARSET` 转成本地盘符路径，必须 `MSYS2_ARG_CONV_EXCL="*"`（或改用 `-INPUTCHARSET`）。
