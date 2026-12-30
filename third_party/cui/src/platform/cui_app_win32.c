@@ -4,6 +4,7 @@
  * app (cui_title_bar) and smooth live resizing. */
 #include "cui_platform.h"
 
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -1516,7 +1517,8 @@ void cui__plat_present(cui_app *app, const void *bgra, int width, int height, in
                 for (int y = 0; y < height; y++) memcpy(dst + (size_t)y * (size_t)width * 4, src + (size_t)y * (size_t)stride, (size_t)width * 4);
             }
         }
-        BitBlt(w->hdc, 0, 0, width, height, w->alpha_dc, 0, 0, SRCCOPY);
+        BOOL bb = BitBlt(w->hdc, 0, 0, width, height, w->alpha_dc, 0, 0, SRCCOPY);
+        (void)bb;
         GdiFlush();   /* GDI may batch the copy; the next frame draws straight into alpha_bits */
         return;
     }
@@ -1724,6 +1726,14 @@ void cui__plat_set_position(cui_app *app, int x, int y) {
 
 /* Fullscreen is a window without a frame that covers its monitor; Windows then keeps the taskbar
  * behind it. The display's mode stays. */
+void cui__plat_sync_frame(cui_app *app) {
+    (void)app;
+    if (DwmIsCompositionEnabled) {
+        BOOL enabled = FALSE;
+        if (SUCCEEDED(DwmIsCompositionEnabled(&enabled)) && enabled) DwmFlush();
+    }
+}
+
 void cui__plat_set_fullscreen(cui_app *app, bool on) {
     cui__win32 *w = cui__w(app);
     HWND hwnd = w->hwnd;

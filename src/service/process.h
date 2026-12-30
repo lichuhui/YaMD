@@ -76,4 +76,23 @@ int yamd_process_set_job_object(int enabled);
  * previous target PID (no-op returning 0 on POSIX). */
 int yamd_process_set_deny_open_once(unsigned long pid);
 
+/* Single-instance file-open handoff: a bare `yamd <file>` launch forwards its
+ * file to an already-running primary window (opened in a tab there) instead of
+ * creating a second process. `--new-window` and other flags never forward. */
+#define YAMD_OPEN_MAX_PATH 2048
+#define YAMD_OPEN_MAX_FILES 16
+
+int yamd_process_is_forwardable_launch(int argc, char *const argv[]);
+size_t yamd_process_pack_open_paths(const char *const *paths, int count, char *out, size_t cap);
+int yamd_process_parse_open_paths(const void *data, size_t bytes,
+                                  char (*out)[YAMD_OPEN_MAX_PATH], int max_paths);
+
+#if defined(_WIN32)
+int yamd_process_forward_open_to_running(const char *path);
+void yamd_process_single_instance_register(void *hwnd);
+void yamd_process_single_instance_unregister(void *hwnd);
+int yamd_process_single_instance_take(char (*out)[YAMD_OPEN_MAX_PATH], int max_paths);
+void yamd_process_bring_window_front(void *hwnd);
+#endif
+
 #endif /* YAMD_SERVICE_PROCESS_H */

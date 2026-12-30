@@ -286,6 +286,22 @@ float yamd_ui_scale(yamd_ui *ui);
 /* Borderless monitor-filling window and always-on-top state (FR-WYS-006).
  * Win32 applies to the native HWND; headless and other backends keep the flag. */
 int yamd_ui_set_fullscreen(yamd_ui *ui, int on);
+int yamd_ui_set_present_software(yamd_ui *ui, int on);
+/* Window client size in physical pixels, and the current monitor's pixel size. */
+int yamd_ui_pixel_size(const yamd_ui *ui, int *width, int *height);
+int yamd_ui_client_pixel_size(const yamd_ui *ui, int *width, int *height);
+int yamd_ui_monitor_pixel_size(const yamd_ui *ui, int *width, int *height);
+/* Offstage software frame for a resize: rasterize at the target size without
+ * showing it, then present it synchronously after the window changed size. */
+int yamd_ui_set_offstage_size(yamd_ui *ui, int width, int height);
+int yamd_ui_offstage_ready(const yamd_ui *ui);
+int yamd_ui_present_offstage(yamd_ui *ui);
+void yamd_ui_sync_frame(yamd_ui *ui);
+int yamd_ui_cover_show(yamd_ui *ui);
+int yamd_ui_cover_show_frame(yamd_ui *ui, const void *pixels, int width, int height, int stride);
+int yamd_ui_offstage_pixels(const yamd_ui *ui, const void **pixels, int *width, int *height, int *stride);
+void yamd_ui_cover_hide(void);
+void yamd_ui_update_window(yamd_ui *ui);
 int yamd_ui_fullscreen(const yamd_ui *ui);
 int yamd_ui_set_always_on_top(yamd_ui *ui, int on);
 int yamd_ui_always_on_top(const yamd_ui *ui);

@@ -127,6 +127,7 @@ void yamd_an_to_logical(cui_rect image_rect, float lw, float lh, float sx, float
 
 /* Palette: 8 high-contrast colors, index 0 is default red #EF4444. */
 uint8_t yamd_an_palette_rgba(int index, int channel); /* channel 0..2 = r,g,b */
+cui_color yamd_an_palette_color(int index);           /* a=255, for CUI color picker presets */
 float yamd_an_width_step(int index);                  /* 0,1,2 -> 2, 3.5, 6 */
 
 /* Pure shortcut/Esc rules so headless tests pin the contract directly.

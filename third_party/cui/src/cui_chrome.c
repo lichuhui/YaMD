@@ -512,6 +512,24 @@ bool cui_toolbar_button_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *o
     return clicked;
 }
 
+/* YaMD local patch: compact color picker sized like a toolbar icon item and
+ * counted in the toolbar's width budget. */
+bool cui_toolbar_color_picker_ex(cui_ctx *ui, const char *id_str, cui_color *value, const cui_color_picker_opts *o) {
+    cui__toolbar_build *b = cui__slots(ui)->tb;
+    float w = b ? b->item_w : ui->theme.control_sm;
+    bool fired;
+    int index = cui__tool_index(b, &fired);
+    if (!b || cui__tool_place(b, w)) {
+        cui_color_picker_opts co = o ? *o : (cui_color_picker_opts){ 0 };
+        co.swatch_only = true;
+        co.trigger_size = w;
+        return cui_color_picker_ex(ui, id_str, value, &co);
+    }
+    cui__tool_overflow(ui, b, o && o->tooltip ? o->tooltip : "Color", CUI_ICON_PALETTE, false, true, false, index, CUI_TONE_ACCENT);
+    (void)fired;
+    return false;
+}
+
 /* the floating style's separators run the full height of the bar, from edge to edge */
 static void cui__paint_tool_divider(cui_ctx *ui, cui_node *n, void *data) {
     cui_color c = *(cui_color *)data;

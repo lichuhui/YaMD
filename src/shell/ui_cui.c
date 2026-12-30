@@ -391,6 +391,308 @@ int yamd_ui_set_fullscreen(yamd_ui *ui, int on) {
     return 1;
 }
 
+int yamd_ui_set_present_software(yamd_ui *ui, int on) {
+    if (!ui) return 0;
+    return cui_app_set_present_software(ui_app(ui), on != 0) ? 1 : 0;
+}
+
+int yamd_ui_pixel_size(const yamd_ui *ui, int *width, int *height) {
+    cui_vec2 vp;
+    float s;
+    if (!ui || !ui->ctx) return 0;
+    vp = cui_viewport_size(ui->ctx);
+    s = cui_dpi_scale(ui->ctx);
+    if (vp.x <= 0.0f || vp.y <= 0.0f || s <= 0.0f) return 0;
+    if (width) *width = (int)(vp.x * s + 0.5f);
+    if (height) *height = (int)(vp.y * s + 0.5f);
+    return 1;
+}
+
+int yamd_ui_client_pixel_size(const yamd_ui *ui, int *width, int *height) {
+#if defined(_WIN32)
+    HWND hwnd;
+    RECT r;
+    if (!ui || !ui->app) return yamd_ui_pixel_size(ui, width, height);
+    hwnd = (HWND)cui_app_native_window(ui_app(ui));
+    if (!hwnd || !GetClientRect(hwnd, &r)) return 0;
+    if (r.right - r.left <= 0 || r.bottom - r.top <= 0) return 0;
+    if (width) *width = r.right - r.left;
+    if (height) *height = r.bottom - r.top;
+    return 1;
+#else
+    return yamd_ui_pixel_size(ui, width, height);
+#endif
+}
+
+int yamd_ui_monitor_pixel_size(const yamd_ui *ui, int *width, int *height) {
+#if defined(_WIN32)
+    HWND hwnd;
+    MONITORINFO mi;
+    if (!ui || !ui->app) return 0;
+    hwnd = (HWND)cui_app_native_window(ui_app(ui));
+    if (!hwnd) return 0;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return 0;
+    if (mi.rcMonitor.right - mi.rcMonitor.left <= 0 || mi.rcMonitor.bottom - mi.rcMonitor.top <= 0)
+        return 0;
+    if (width) *width = mi.rcMonitor.right - mi.rcMonitor.left;
+    if (height) *height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    return 1;
+#else
+    (void)ui;
+    (void)width;
+    (void)height;
+    return 0;
+#endif
+}
+
+int yamd_ui_set_offstage_size(yamd_ui *ui, int width, int height) {
+    if (!ui) return 0;
+    return cui_app_set_offstage_size(ui_app(ui), width, height) ? 1 : 0;
+}
+
+int yamd_ui_offstage_ready(const yamd_ui *ui) {
+    if (!ui) return 0;
+    return cui_app_offstage_ready(ui_app(ui)) ? 1 : 0;
+}
+
+int yamd_ui_offstage_pixels(const yamd_ui *ui, const void **pixels, int *width, int *height, int *stride) {
+    if (!ui) return 0;
+    return cui_app_offstage_pixels(ui_app(ui), pixels, width, height, stride) ? 1 : 0;
+}
+
+int yamd_ui_present_offstage(yamd_ui *ui) {
+    if (!ui) return 0;
+    return cui_app_present_offstage(ui_app(ui)) ? 1 : 0;
+}
+
+void yamd_ui_sync_frame(yamd_ui *ui) {
+    if (!ui || !ui->app) return;
+    cui_app_sync_frame(ui->app);
+}
+
+#if defined(_WIN32)
+/* One cover window and DIB, kept between transitions: recreating a layered
+ * window and a 3200x2000 bitmap each time costs more than the resize it hides. */
+static struct {
+    HWND hwnd;
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old;
+    void *bits;
+    int width, height;
+} yamd_cover;
+
+#define YAMD_COVER_MIN(a, b) ((a) < (b) ? (a) : (b))
+#define YAMD_COVER_MAX(a, b) ((a) > (b) ? (a) : (b))
+static LRESULT CALLBACK yamd_cover_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCALCSIZE) return 0;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_ERASEBKGND) return 1;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void yamd_cover_release(void) {
+    if (yamd_cover.hwnd) {
+        DestroyWindow(yamd_cover.hwnd);
+        yamd_cover.hwnd = NULL;
+    }
+    if (yamd_cover.dc && yamd_cover.bmp) SelectObject(yamd_cover.dc, yamd_cover.old);
+    if (yamd_cover.dc) {
+        DeleteDC(yamd_cover.dc);
+        yamd_cover.dc = NULL;
+    }
+    if (yamd_cover.bmp) {
+        DeleteObject(yamd_cover.bmp);
+        yamd_cover.bmp = NULL;
+    }
+    yamd_cover.bits = NULL;
+    yamd_cover.width = yamd_cover.height = 0;
+}
+
+static int yamd_cover_prepare(int mw, int mh) {
+    static ATOM cls;
+    HDC sdc;
+    BITMAPINFO bmi;
+    if (mw <= 0 || mh <= 0) return 0;
+    if (yamd_cover.hwnd && yamd_cover.dc && yamd_cover.width == mw && yamd_cover.height == mh) return 1;
+    yamd_cover_release();
+    if (!cls) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = yamd_cover_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"YamdTransitionCover";
+        cls = RegisterClassExW(&wc);
+        if (!cls) return 0;
+    }
+    sdc = GetDC(NULL);
+    if (!sdc) return 0;
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof bmi.bmiHeader;
+    bmi.bmiHeader.biWidth = mw;
+    bmi.bmiHeader.biHeight = -mh;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    yamd_cover.bmp = CreateDIBSection(sdc, &bmi, DIB_RGB_COLORS, &yamd_cover.bits, NULL, 0);
+    yamd_cover.dc = yamd_cover.bmp ? CreateCompatibleDC(sdc) : NULL;
+    ReleaseDC(NULL, sdc);
+    if (!yamd_cover.bmp || !yamd_cover.dc) {
+        yamd_cover_release();
+        return 0;
+    }
+    yamd_cover.old = SelectObject(yamd_cover.dc, yamd_cover.bmp);
+    yamd_cover.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                                      L"YamdTransitionCover", L"", WS_POPUP, 0, 0, mw, mh,
+                                      NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!yamd_cover.hwnd) {
+        yamd_cover_release();
+        return 0;
+    }
+    yamd_cover.width = mw;
+    yamd_cover.height = mh;
+    return 1;
+}
+
+static int yamd_cover_present(int x0, int y0) {
+    POINT dst, src;
+    SIZE sz;
+    BLENDFUNCTION bf;
+    dst.x = x0;
+    dst.y = y0;
+    src.x = 0;
+    src.y = 0;
+    sz.cx = yamd_cover.width;
+    sz.cy = yamd_cover.height;
+    bf.BlendOp = AC_SRC_OVER;
+    bf.BlendFlags = 0;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+    if (!UpdateLayeredWindow(yamd_cover.hwnd, NULL, &dst, &sz, yamd_cover.dc, &src, 0, &bf, ULW_ALPHA)) return 0;
+    ShowWindow(yamd_cover.hwnd, SW_SHOWNOACTIVATE);
+    return 1;
+}
+#endif
+
+/* Freeze the monitor on its current pixels in a click-through topmost layered
+ * window for the length of a window resize. The window's own surface supplies
+ * the pixels it occupies (the fast path), and only the desktop around it is
+ * read from the screen. */
+int yamd_ui_cover_show(yamd_ui *ui) {
+#if defined(_WIN32)
+    HWND owner = (ui && ui->app) ? (HWND)cui_app_native_window(ui_app(ui)) : NULL;
+    MONITORINFO mi;
+    RECT cr, clip;
+    POINT co;
+    int mw, mh, cx0, cy0, cx1, cy1, bx0, by0, bx1, by1, x0, y0;
+    HDC sdc, cdc, mdc;
+    uint32_t *px;
+    int ok;
+    if (!owner) return 0;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) return 0;
+    if (!GetClientRect(owner, &cr)) return 0;
+    mw = mi.rcMonitor.right - mi.rcMonitor.left;
+    mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (mw <= 0 || mh <= 0 || cr.right <= 0 || cr.bottom <= 0) return 0;
+    co.x = 0;
+    co.y = 0;
+    if (!ClientToScreen(owner, &co)) return 0;
+    cx0 = co.x; cy0 = co.y; cx1 = cx0 + cr.right; cy1 = cy0 + cr.bottom;
+    clip = mi.rcMonitor;
+    bx0 = YAMD_COVER_MAX(cx0, clip.left);
+    by0 = YAMD_COVER_MAX(cy0, clip.top);
+    bx1 = YAMD_COVER_MIN(cx1, clip.right);
+    by1 = YAMD_COVER_MIN(cy1, clip.bottom);
+    if (!yamd_cover_prepare(mw, mh)) return 0;
+    sdc = GetDC(NULL);
+    cdc = GetDC(owner);
+    if (!sdc || !cdc) {
+        if (sdc) ReleaseDC(NULL, sdc);
+        if (cdc) ReleaseDC(owner, cdc);
+        return 0;
+    }
+    mdc = yamd_cover.dc;
+    ok = 1;
+    x0 = clip.left;
+    y0 = clip.top;
+    if (y0 < by0) ok = ok && BitBlt(mdc, 0, 0, mw, by0 - y0, sdc, x0, y0, SRCCOPY);
+    if (ok && by1 < clip.bottom)
+        ok = ok && BitBlt(mdc, 0, by1 - y0, mw, clip.bottom - by1, sdc, x0, by1, SRCCOPY);
+    if (ok && by0 < by1) {
+        if (x0 < bx0)
+            ok = ok && BitBlt(mdc, 0, by0 - y0, bx0 - x0, by1 - by0, sdc, x0, by0, SRCCOPY);
+        if (ok && bx1 < clip.right)
+            ok = ok && BitBlt(mdc, bx1 - x0, by0 - y0, clip.right - bx1, by1 - by0, sdc, bx1, by0, SRCCOPY);
+        if (ok && bx0 < bx1)
+            ok = ok && BitBlt(mdc, bx0 - x0, by0 - y0, bx1 - bx0, by1 - by0,
+                              cdc, bx0 - cx0, by0 - cy0, SRCCOPY);
+    }
+    ReleaseDC(NULL, sdc);
+    ReleaseDC(owner, cdc);
+    if (!ok) return 0;
+    for (px = (uint32_t *)yamd_cover.bits; px < (uint32_t *)yamd_cover.bits + (size_t)mw * (size_t)mh; px++)
+        *px |= 0xFF000000u;
+    ok = yamd_cover_present(x0, y0);
+    (void)cx1; (void)cy1;
+    return ok;
+#else
+    (void)ui;
+    return 0;
+#endif
+}
+
+/* Show the cover straight from the pixels of the frame that is about to be
+ * presented, so the curtain is exactly what will replace it. */
+int yamd_ui_cover_show_frame(yamd_ui *ui, const void *pixels, int width, int height, int stride) {
+#if defined(_WIN32)
+    HWND owner = (ui && ui->app) ? (HWND)cui_app_native_window(ui_app(ui)) : NULL;
+    MONITORINFO mi;
+    const uint8_t *src = (const uint8_t *)pixels;
+    uint32_t *dst;
+    int mw, mh, y;
+    if (!owner || !pixels || width <= 0 || height <= 0 || stride < width * 4) return 0;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) return 0;
+    mw = mi.rcMonitor.right - mi.rcMonitor.left;
+    mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (width != mw || height != mh) return 0;
+    if (!yamd_cover_prepare(mw, mh)) return 0;
+    for (y = 0; y < mh; y++)
+        memcpy((uint8_t *)yamd_cover.bits + (size_t)y * (size_t)mw * 4, src + (size_t)y * (size_t)stride, (size_t)mw * 4);
+    for (dst = (uint32_t *)yamd_cover.bits; dst < (uint32_t *)yamd_cover.bits + (size_t)mw * (size_t)mh; dst++)
+        *dst |= 0xFF000000u;
+    return yamd_cover_present(mi.rcMonitor.left, mi.rcMonitor.top);
+#else
+    (void)ui;
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)stride;
+    return 0;
+#endif
+}
+
+void yamd_ui_update_window(yamd_ui *ui) {
+#if defined(_WIN32)
+    HWND hwnd = (ui && ui->app) ? (HWND)cui_app_native_window(ui_app(ui)) : NULL;
+    if (hwnd) UpdateWindow(hwnd);
+#else
+    (void)ui;
+#endif
+}
+
+void yamd_ui_cover_hide(void) {
+#if defined(_WIN32)
+    if (yamd_cover.hwnd) ShowWindow(yamd_cover.hwnd, SW_HIDE);
+#endif
+}
+
 void yamd_ui_set_ime_enabled(yamd_ui *ui, int enabled) {
     if (!ui) return;
     enabled = enabled ? 1 : 0;

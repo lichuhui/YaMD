@@ -717,6 +717,13 @@ static void app_tab_slot_reset(yamd_app_tab *t) {
  * a mixed-separator command line path. */
 static int app_same_path(const char *a, const char *b) {
     if (!a || !b) return a == b;
+#if defined(_WIN32)
+    /* A file opened from a relative command line and later double-clicked from
+     * Explorer arrive as different strings for the same file; resolve both. */
+    char fa[2048], fb[2048];
+    if (GetFullPathNameA(a, (DWORD)sizeof fa, fa, NULL) > 0) a = fa;
+    if (GetFullPathNameA(b, (DWORD)sizeof fb, fb, NULL) > 0) b = fb;
+#endif
     while (*a && *b) {
         int ca = (unsigned char)*a, cb = (unsigned char)*b;
         if (ca == '\\' || ca == '/') ca = '/';

@@ -8,7 +8,9 @@
 #include "core/md.h"
 #include "core/table.h"
 #include "core/text_util.h"
+#include "core/utf8.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static size_t off_of(const char *text, const char *needle) {
@@ -592,6 +594,116 @@ static void case_text_stats_invalid_bounds(void) {
     YAMD_CHECK_NEAR(st.reading_minutes, 0.2, 1e-12);
 }
 
+
+/* Independent scalar reference for yamd_text_count_stats, kept straight from
+ * the spec so the vectorized/inlined fast path can be diffed against it. */
+static size_t ref_cp(const char *text, size_t len, size_t i, uint32_t *cp) {
+    int n;
+    if (i >= len) { *cp = 0; return 0; }
+    if (text[i] == '\r') { *cp = '\n'; return (i + 1 < len && text[i + 1] == '\n') ? 2 : 1; }
+    if (text[i] == '\n') { *cp = '\n'; return 1; }
+    n = yamd_utf8_decode(text, len, i, cp);
+    if (n <= 0) { *cp = (uint32_t)(unsigned char)text[i]; return 1; }
+    return (size_t)n;
+}
+
+static int ref_space(uint32_t c) {
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0B || c == 0x0C) return 1;
+    if (c == 0xA0 || c == 0x1680 || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F ||
+        c == 0x3000 || c == 0xFEFF) return 1;
+    return c >= 0x2000 && c <= 0x200A;
+}
+
+static int ref_cjk(uint32_t c) {
+    return (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) ||
+           (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x2FA1F);
+}
+
+static int ref_alnum(uint32_t c) {
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return 1;
+    return c >= 0x00C0 && c <= 0x02AF && c != 0x00D7 && c != 0x00F7;
+}
+
+static void ref_stats(const char *text, size_t len, int wpm, yamd_text_stats *out) {
+    yamd_text_stats st;
+    size_t i = 0;
+    int in_latin = 0;
+    memset(&st, 0, sizeof st);
+    while (i < len) {
+        uint32_t cp = 0;
+        size_t step = ref_cp(text, len, i, &cp);
+        if (!step) break;
+        st.chars++;
+        if (ref_space(cp)) in_latin = 0;
+        else {
+            st.chars_no_space++;
+            if (ref_cjk(cp)) { st.words++; in_latin = 0; }
+            else if (ref_alnum(cp)) { if (!in_latin) st.words++; in_latin = 1; }
+            else if ((cp == '\'' || cp == 0x2019 || cp == '-') && in_latin) {
+                uint32_t next = 0;
+                size_t ns = ref_cp(text, len, i + step, &next);
+                if (!ns || !ref_alnum(next)) in_latin = 0;
+            } else in_latin = 0;
+        }
+        i += step;
+    }
+    st.lines = len == 0 ? 0 : (size_t)yamd_text_line_count(text, len);
+    if (wpm <= 0) wpm = 400;
+    else if (wpm < 50) wpm = 50;
+    else if (wpm > 2000) wpm = 2000;
+    st.reading_minutes = (double)st.words / (double)wpm;
+    *out = st;
+}
+
+static void case_text_stats_fast_equiv(void) {
+    static const char *const toks[] = {
+        "a", "Z", "0", " ", "\t", "\r\n", "\r", "\n", "'", "-", "--",
+        "'-", "\xc3\xa9", "\xc3\x97", "\xc2\xa0", "\xe2\x80\x80", "\xe4\xb8\xad",
+        "\xe3\x81\x82", "\xed\x95\x9c", "\xef\xac\x80", "\xe2\x80\x99", "\xff", "\xc0", "\xe2"
+    };
+    enum { NTOK = (int)(sizeof toks / sizeof toks[0]) };
+    size_t cap = 32768;
+    char *buf = (char *)malloc(cap);
+    unsigned state = 123456789u;
+    size_t len = 0, probe;
+    int iter;
+    yamd_text_stats want, got;
+
+    YAMD_CHECK(buf != NULL);
+    if (!buf) return;
+    for (iter = 0; iter < 12000; iter++) {
+        int ti;
+        size_t tl;
+        state = state * 1664525u + 1013904223u;
+        ti = (int)((state >> 16) % NTOK);
+        tl = strlen(toks[ti]);
+        if (len + tl >= cap) break;
+        memcpy(buf + len, toks[ti], tl);
+        len += tl;
+    }
+    /* Diff on assorted prefix lengths so truncated multi-byte tails and
+     * lookahead-at-end cases are exercised, not just one long buffer. */
+    for (probe = 0; probe <= len; probe = probe < 64 ? probe + 1 : probe + 997) {
+        YAMD_CHECK_INT(yamd_text_count_stats(buf, probe, 420, &got), 1);
+        ref_stats(buf, probe, 420, &want);
+        YAMD_CHECK((long long)got.words == (long long)want.words &&
+                   (long long)got.chars == (long long)want.chars &&
+                   (long long)got.chars_no_space == (long long)want.chars_no_space &&
+                   (long long)got.lines == (long long)want.lines &&
+                   got.reading_minutes == want.reading_minutes);
+    }
+    /* Explicit apostrophe/hyphen followed by non-ASCII Latin alnum. */
+    {
+        static const char s[] = "don't a\xe2\x80\x99" "b a'\xc3\xa9" "b c-\xc3\xa9" "x a'-b";
+        YAMD_CHECK_INT(yamd_text_count_stats(s, sizeof s - 1, 400, &got), 1);
+        ref_stats(s, sizeof s - 1, 400, &want);
+        YAMD_CHECK(got.words == want.words && got.chars == want.chars &&
+                   got.chars_no_space == want.chars_no_space && got.lines == want.lines);
+    }
+    free(buf);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-M11E-001", "表格选行/选单元格：转义管道、代码内管道、空单元格、分隔行与表外拒绝", 1,
       case_table_row_cell_ranges },
@@ -604,7 +716,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-M11E-005", "字数统计：选区统计与全文统计在有无选区及反向选区下的口径", 1,
       case_text_stats_doc_selection },
     { "TC-M11E-006", "字数统计：NULL 与空指针参数拒绝、空文档及 wpm 边界夹紧", 1,
-      case_text_stats_invalid_bounds }
+      case_text_stats_invalid_bounds },
+    { "TC-M11E-007", "字数统计快路径与独立朴素参考实现在混合换行/连字符撇号/非ASCII拉丁/非法UTF8下逐字段一致", 1,
+      case_text_stats_fast_equiv }
 };
 
 const yamd_test_suite yamd_suite_m11_edit = {

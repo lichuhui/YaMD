@@ -5,6 +5,7 @@
 
 #include "app/cli.h"
 #include "core/version.h"
+#include "service/process.h"
 
 #include <string.h>
 
@@ -140,6 +141,77 @@ static void case_new_window_flag(void) {
     }
 }
 
+/* Single-instance handoff: only a bare `yamd <file>` launch is eligible to
+ * forward into an existing window; CLI modes keep their own process. */
+static void case_single_instance_forward_filter(void) {
+    {
+        char *argv[] = { "yamd", "D:/docs/a.md", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(2, argv), 1);
+    }
+    {
+        char *argv[] = { "yamd", "--new-window", "D:/docs/a.md", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(3, argv), 0);
+    }
+    {
+        char *argv[] = { "yamd", "--new", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(2, argv), 0);
+    }
+    {
+        char *argv[] = { "yamd", "-v", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(2, argv), 0);
+    }
+    {
+        char *argv[] = { "yamd", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(1, argv), 0);
+    }
+    {
+        char *argv[] = { "yamd", "", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(2, argv), 0);
+    }
+    {
+        char *argv[] = { "yamd", "a.md", "b.md", NULL };
+        YAMD_CHECK_INT(yamd_process_is_forwardable_launch(3, argv), 0);
+    }
+}
+
+static void case_single_instance_pack_roundtrip(void) {
+    char buf[8192];
+    char out[3][YAMD_OPEN_MAX_PATH];
+    const char *one[] = { "D:\\docs\\中文 空格.md" };
+    const char *two[] = { "D:/a.md", "D:/b c/d.md" };
+    size_t n1 = yamd_process_pack_open_paths(one, 1, buf, sizeof buf);
+    size_t n2;
+    YAMD_CHECK(n1 == strlen(one[0]) + 2);
+    YAMD_CHECK_INT(yamd_process_parse_open_paths(buf, n1, out, 3), 1);
+    YAMD_CHECK_STR(out[0], one[0]);
+
+    n2 = yamd_process_pack_open_paths(two, 2, buf, sizeof buf);
+    YAMD_CHECK(n2 == strlen(two[0]) + strlen(two[1]) + 3);
+    YAMD_CHECK_INT(yamd_process_parse_open_paths(buf, n2, out, 3), 2);
+    YAMD_CHECK_STR(out[0], two[0]);
+    YAMD_CHECK_STR(out[1], two[1]);
+
+    /* Malformed payloads: missing double-NUL, trailing bytes after double-NUL,
+     * an empty entry in the middle, over-long path and wrong capacity. */
+    {
+        char bad1[] = { 'a', '\0', 'b', '\0' };              /* no empty terminator */
+        char bad2[] = { 'a', '\0', '\0', 'x' };              /* garbage after terminator */
+        char bad3[] = { 'a', '\0', '\0', 'b', '\0', '\0' };  /* multi entries with extra tail */
+        char mid_empty[] = { 'a', '\0', '\0', 'b', '\0', '\0' };
+        YAMD_CHECK_INT(yamd_process_parse_open_paths(bad1, sizeof bad1, out, 3), 0);
+        YAMD_CHECK_INT(yamd_process_parse_open_paths(bad2, sizeof bad2, out, 3), 0);
+        YAMD_CHECK_INT(yamd_process_parse_open_paths(bad3, sizeof bad3, out, 3), 0);
+        YAMD_CHECK_INT(yamd_process_parse_open_paths(mid_empty, 3, out, 3), 1); /* "a" + double NUL */
+        YAMD_CHECK_INT(yamd_process_parse_open_paths(buf, 2, out, 3), 0);
+        YAMD_CHECK_INT(yamd_process_pack_open_paths(one, 1, buf, 4), 0);
+        {
+            const char *many[] = { "1", "2", "3" };
+            YAMD_CHECK_INT(yamd_process_pack_open_paths(many, 3, buf, sizeof buf), 7);
+            YAMD_CHECK_INT(yamd_process_parse_open_paths(buf, 7, out, 2), 0);
+        }
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-CLI-001", "版本参数：程序带 --version 启动时输出版本号", 5, case_version },
     { "TC-CLI-002", "版本参数：-v 与 --version 等价", 1, case_version_short },
@@ -151,7 +223,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-CLI-008", "无参数：打开空白文档", 1, case_no_arguments },
     { "TC-CLI-009", "新文档参数：--new 单独有效，与文件路径同用报错", 1, case_new_flag },
     { "TC-CLI-010", "重开参数：--reopen-file 带文件有效、缺文件报错、可在路径之后", 1, case_reopen_flag },
-    { "TC-CLI-011", "新窗口参数：--new-window 单独有效，与文件或其他启动模式同用报错", 1, case_new_window_flag }
+    { "TC-CLI-011", "新窗口参数：--new-window 单独有效，与文件或其他启动模式同用报错", 1, case_new_window_flag },
+    { "TC-CLI-012", "单实例：只有裸文件启动可转发到已有实例", 7, case_single_instance_forward_filter },
+    { "TC-CLI-013", "单实例：WM_COPYDATA 路径包打包解析往返与畸形拒绝", 15, case_single_instance_pack_roundtrip }
 };
 
 const yamd_test_suite yamd_suite_cli = { "cli", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

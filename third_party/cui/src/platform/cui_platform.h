@@ -27,6 +27,12 @@ struct cui_app {
     uint8_t *sw_pixels;
     int sw_w, sw_h;
     bool software;
+    bool present_software; /* render with software rasterizer while keeping app->gl alive */
+    /* YaMD local patch: rasterize software frames at a target window size without presenting */
+    int offstage_w, offstage_h;
+    bool offstage_ready;
+    const void *offstage_pixels;
+    int offstage_stride;
     bool running;
 bool intercept_close;      /* cui_app_set_intercept_close: a close request sets close_requested */
     bool close_requested;
@@ -43,6 +49,8 @@ bool intercept_close;      /* cui_app_set_intercept_close: a close request sets 
     bool present_fast;         /* the backend presents without vsync for a window transition: pace by the clock */
     void (*frame_cb)(cui_ctx *ui, void *user);
     void *frame_user;
+    void (*pre_frame)(void *user);     /* YaMD local patch: cui_app_set_pre_frame, before metrics */
+    void *pre_frame_user;
     bool in_live_resize;
     long wake_posted;          /* cui_app_wake told the backend since this frame began */
     void *plat;                /* backend state */
@@ -92,6 +100,7 @@ void *cui__plat_native(cui_app *app);
 void *cui__plat_native_display(cui_app *app);   /* Display * or wl_display *; NULL where the window needs none */
 const char *cui__plat_name(void);
 double cui__plat_now(void);
+void cui__plat_sync_frame(cui_app *app);
 int cui__plat_system_dark(void);                      /* -1 unknown, 0 light, 1 dark */
 bool cui__plat_file_dialog(cui_app *app, const cui_file_dialog_opts *o, char *out, size_t cap);
 bool cui__plat_open_url(const char *url);

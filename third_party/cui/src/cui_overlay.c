@@ -820,7 +820,8 @@ static void cui__modal_return_focus(cui_ctx *ui, cui_id modal, cui_id opener) {
 
 
 static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *open, const char *description, float width,
-                             bool persistent, bool close_button, int kind, cui_side side, int grip, bool borderless) {
+                             bool persistent, bool close_button, int kind, cui_side side, int grip, bool borderless,
+                             void (*header_center)(cui_ctx *, void *), void *header_center_user) {
     cui__modal_state *st = cui_state(ui, id, sizeof *st);
     bool is_open = open && *open;
     if (is_open && !st->was_open) {
@@ -924,10 +925,16 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (!borderless) {
     int head = cui__node_new(ui, (kind == 0 && (grip & CUI__GRIP_DRAG)) ? id ^ 0xD2A6u : 0);
     if (kind == 0 && (grip & CUI__GRIP_DRAG)) cui__mark_interactive(ui, head, 0);
-    ui->nodes[head].dir = CUI_ROW; ui->nodes[head].align = CUI_ALIGN_START; ui->nodes[head].gap = 12;
+    ui->nodes[head].dir = CUI_ROW; ui->nodes[head].align = header_center ? CUI_ALIGN_CENTER : CUI_ALIGN_START; ui->nodes[head].gap = 12;
     cui__open(ui, head);
     int hc = cui__node_new(ui, 0);
-    ui->nodes[hc].gap = 6; ui->nodes[hc].w = CUI_FILL;
+    ui->nodes[hc].gap = 6; ui->nodes[hc].w = header_center ? CUI_GROW(1) : CUI_FILL;
+    if (header_center) {
+        /* Left and right wings both grow by weight 1 from a zero basis, so the
+         * middle child (the toolbar) lands at the exact centre of the header. */
+        ui->nodes[hc].dir = CUI_COLUMN; ui->nodes[hc].align = CUI_ALIGN_START;
+        ui->nodes[hc].flags |= CUI_NF_CLIP;
+    }
     cui__open(ui, hc);
     int tt = cui__text_node(ui, title, cui__display_len(title), CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.heading[3]), CUI_C(ui, FOREGROUND), true);
     ui->nodes[tt].line_height = 1.3f;
@@ -936,14 +943,35 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         ui->nodes[dt].line_height = 1.5f;
     }
     cui__close(ui);
-    if (close_button) {
-        cui_button_opts bo;
-        memset(&bo, 0, sizeof bo);
-        bo.size = CUI_SIZE_SM;
-        bo.tooltip = cui__tr(ui, "Close");
-        if (cui_icon_button_ex(ui, CUI_ICON_X, &bo) && open) *open = false;
-        ui->nodes[ui->last_node].ty = -4;
-        ui->nodes[ui->last_node].tx = 6;
+    if (header_center) {
+        int mid = cui__node_new(ui, 0);
+        ui->nodes[mid].dir = CUI_ROW; ui->nodes[mid].w = CUI_FIT;
+        ui->nodes[mid].align = CUI_ALIGN_CENTER; ui->nodes[mid].self_align = CUI__ALIGN_NOSTRETCH;
+        cui__open(ui, mid);
+        header_center(ui, header_center_user);
+        cui__close(ui);
+        if (close_button) {
+            cui_button_opts bo;
+            int rw = cui__node_new(ui, 0);
+            ui->nodes[rw].dir = CUI_ROW; ui->nodes[rw].w = CUI_GROW(1);
+            ui->nodes[rw].justify = CUI_JUSTIFY_END; ui->nodes[rw].align = CUI_ALIGN_CENTER;
+            cui__open(ui, rw);
+            memset(&bo, 0, sizeof bo);
+            bo.size = CUI_SIZE_SM;
+            bo.tooltip = cui__tr(ui, "Close");
+            if (cui_icon_button_ex(ui, CUI_ICON_X, &bo) && open) *open = false;
+            cui__close(ui);
+        }
+    } else {
+        if (close_button) {
+            cui_button_opts bo;
+            memset(&bo, 0, sizeof bo);
+            bo.size = CUI_SIZE_SM;
+            bo.tooltip = cui__tr(ui, "Close");
+            if (cui_icon_button_ex(ui, CUI_ICON_X, &bo) && open) *open = false;
+            ui->nodes[ui->last_node].ty = -4;
+            ui->nodes[ui->last_node].tx = 6;
+        }
     }
     cui__close(ui);
     }
@@ -976,7 +1004,8 @@ bool cui_dialog_begin(cui_ctx *ui, const char *title, bool *open, const cui_dial
     if (!o) o = &d;
     cui_id id = cui_make_id(ui, title) ^ 0xD1A106u;
     return cui__modal_begin(ui, id, title, open, o->description, o->width > 0 ? o->width : 440, o->persistent, !o->no_close_button, 0, CUI_SIDE_RIGHT,
-                             (o->draggable ? CUI__GRIP_DRAG : 0) | (o->resizable ? CUI__GRIP_RESIZE : 0), o->borderless);
+                             (o->draggable ? CUI__GRIP_DRAG : 0) | (o->resizable ? CUI__GRIP_RESIZE : 0), o->borderless,
+                             o->header_center, o->header_center_user);
 }
 
 void cui_dialog_end(cui_ctx *ui) { cui__modal_end(ui, 0); }
@@ -1004,7 +1033,7 @@ bool cui_sheet_begin(cui_ctx *ui, const char *title, bool *open, const cui_sheet
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     cui_id id = cui_make_id(ui, title) ^ 0x5EE7u;
-    return cui__modal_begin(ui, id, title, open, o->description, o->size > 0 ? o->size : 400, false, true, 1, o->side, 0, false);
+    return cui__modal_begin(ui, id, title, open, o->description, o->size > 0 ? o->size : 400, false, true, 1, o->side, 0, false, NULL, NULL);
 }
 
 void cui_sheet_end(cui_ctx *ui) { cui__modal_end(ui, 1); }
@@ -1651,8 +1680,19 @@ void cui__color_picker_open(cui_ctx *ui, cui_id id, cui_color value) {
     if (p) p->at_mouse = false;
 }
 
+/* YaMD local patch: outer accent ring drawn after the preset swatch so a white
+ * preset is clearly marked on a white panel and on dark swatches alike. */
+static void cui__paint_preset_ring(cui_ctx *ui, cui_node *n, void *data) {
+    (void)data;
+    cui_vec2 c = { n->rect.x + n->rect.w * 0.5f, n->rect.y + n->rect.h * 0.5f };
+    cui_draw_arc(ui, c, n->rect.w * 0.5f + 2.2f, 0.0f, 2.0f * CUI_PI, 2.2f, CUI_C(ui, ACCENT));
+}
+
 /** Draw the color trigger and reconcile its HSV controls with the caller's RGB. */
-bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
+bool cui_color_picker_ex(cui_ctx *ui, const char *id_str, cui_color *value, const cui_color_picker_opts *opts) {
+    cui_color_picker_opts d;
+    memset(&d, 0, sizeof d);
+    if (!opts) opts = &d;
     cui_id id = cui_make_id(ui, id_str);
     cui_id pid = id ^ 0xC010Eu;
     cui__color_state *st = cui_state(ui, id, sizeof *st);
@@ -1672,28 +1712,51 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
     cui__tween(ui, hv, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
-    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 8;
-    n->h = CUI_PX(36); n->pad[1] = CUI__FIELD_PAD; n->pad[3] = 6;
-    n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, 36));
-    n->bg = CUI_C(ui, SURFACE);
-    n->border = 1;
-    n->border_color = cui__control_edge(ui, *hv);
-    n->self_align = CUI__ALIGN_NOSTRETCH;
-    cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
-    if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
-    cui__open(ui, i);
-    int sw = cui__leaf(ui, 0, CUI_PX(24), CUI_PX(24));
-    ui->nodes[sw].bg = *value;
-    ui->nodes[sw].radius = CUI_CORNERS(12);
-    ui->nodes[sw].border = 1;
-    ui->nodes[sw].border_color = cui__rgba(0, 0, 0, 30);
-    int t = cui__text_node(ui, cui__frame_printf(ui, "#%02X%02X%02X", value->r, value->g, value->b), -1, CUI_FONT_MONO,
-                           cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), false);
-    ui->nodes[t].line_height = 1.3f;
-    cui__close(ui);
+    if (opts->swatch_only) {
+        /* YaMD local patch: compact square trigger matching icon toolbar items;
+         * swatch keeps a strong contrast edge so white reads on a light bar. */
+        float tsz = opts->trigger_size > 0 ? opts->trigger_size : 30.0f;
+        float swd = CUI_MAX(12.0f, tsz * 0.6f);
+        n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER;
+        n->w = CUI_PX(tsz); n->h = CUI_PX(tsz);
+        n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, tsz));
+        n->bg = (r.pressed || (p && p->open)) ? CUI_C(ui, ACTIVE) : r.hovered ? CUI_C(ui, HOVER) : cui__rgba(0, 0, 0, 0);
+        n->self_align = CUI_ALIGN_CENTER;
+        cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
+        if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+        cui__open(ui, i);
+        int sw = cui__leaf(ui, 0, CUI_PX(swd), CUI_PX(swd));
+        ui->nodes[sw].bg = *value;
+        ui->nodes[sw].radius = CUI_CORNERS(swd * 0.5f);
+        ui->nodes[sw].border = 1;
+        ui->nodes[sw].border_color = ui->mode == CUI_THEME_DARK ? cui__rgba(255, 255, 255, 120) : cui__rgba(0, 0, 0, 95);
+        cui__close(ui);
+    } else {
+        n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 8;
+        n->h = CUI_PX(36); n->pad[1] = CUI__FIELD_PAD; n->pad[3] = 6;
+        n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, 36));
+        n->bg = CUI_C(ui, SURFACE);
+        n->border = 1;
+        n->border_color = cui__control_edge(ui, *hv);
+        n->self_align = CUI__ALIGN_NOSTRETCH;
+        cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
+        if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+        cui__open(ui, i);
+        int sw = cui__leaf(ui, 0, CUI_PX(24), CUI_PX(24));
+        ui->nodes[sw].bg = *value;
+        ui->nodes[sw].radius = CUI_CORNERS(12);
+        ui->nodes[sw].border = 1;
+        ui->nodes[sw].border_color = cui__rgba(0, 0, 0, 30);
+        int t = cui__text_node(ui, cui__frame_printf(ui, "#%02X%02X%02X", value->r, value->g, value->b), -1, CUI_FONT_MONO,
+                               cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), false);
+        ui->nodes[t].line_height = 1.3f;
+        cui__close(ui);
+    }
     cui__focus_ring(ui, i, r.focus_visible ? 1.0f : 0.0f);
     ui->last_id = id;
-    if (cui__popup_begin(ui, pid, id, CUI_PLACE_BOTTOM_START, 240, 12, 12, false)) {
+    ui->last_node = i;
+    if (opts->tooltip) cui_tooltip(ui, opts->tooltip);
+    if (cui__popup_begin(ui, pid, id, (int)opts->placement, 240, 12, 12, false)) {
         cui_id svid = cui_make_id(ui, "#sv"), hid = cui_make_id(ui, "#hue");
         cui_interact sr = cui__interact(ui, svid, CUI_IF_DRAG);
         cui_interact hr = cui__interact(ui, hid, CUI_IF_DRAG);
@@ -1721,27 +1784,79 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
         ui->nodes[hn].paint = cui__paint_hue;
         ui->nodes[hn].paint_data = hp;
         static const uint32_t presets[8] = { 0x111111, 0x7747ff, 0x0562ef, 0x00864b, 0xf3ad20, 0xc25300, 0xd1403a, 0xd23286 };
-        int row = cui__node_new(ui, 0);
-        ui->nodes[row].dir = CUI_ROW; ui->nodes[row].justify = CUI_JUSTIFY_BETWEEN;
-        cui__open(ui, row);
-        for (int k = 0; k < 8; k++) {
-            cui_id cid = cui__hash(&k, sizeof k, pid);
-            cui_interact cr = cui__interact(ui, cid, 0);
-            int c = cui__leaf(ui, cid, CUI_PX(22), CUI_PX(22));
-            cui_color pc = CUI_RGB(presets[k]);
-            ui->nodes[c].bg = pc;
-            ui->nodes[c].radius = CUI_CORNERS(11);
-            bool same = pc.r == value->r && pc.g == value->g && pc.b == value->b;
-            if (same) { ui->nodes[c].border = 2; ui->nodes[c].border_color = CUI_C(ui, SURFACE_RAISED); ui->nodes[c].elevation = CUI_ELEVATION_RESTING; }
-            cui__mark_interactive(ui, c, 0);
-            if (cr.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
-            if (cr.clicked) { pc.a = old.a; *value = pc; cui__rgb_to_hsv(pc, &st->h, &st->s, &st->v); }
+        bool custom = opts->presets != NULL && opts->preset_count > 0;
+        int total = custom ? CUI_MIN(opts->preset_count, 16) : 8;
+        for (int base = 0; base < total; base += 8) {
+            int row_n = CUI_MIN(8, total - base);
+            int row = cui__node_new(ui, 0);
+            ui->nodes[row].dir = CUI_ROW;
+            ui->nodes[row].justify = row_n == 8 ? CUI_JUSTIFY_BETWEEN : CUI_JUSTIFY_START;
+            ui->nodes[row].gap = row_n == 8 ? 0 : 6;
+            cui__open(ui, row);
+            for (int j = 0; j < row_n; j++) {
+                int k = base + j;
+                cui_id cid = cui__hash(&k, sizeof k, pid);
+                cui_interact cr = cui__interact(ui, cid, 0);
+                int c = cui__leaf(ui, cid, CUI_PX(22), CUI_PX(22));
+                cui_color pc = custom ? opts->presets[k] : CUI_RGB(presets[k]);
+                ui->nodes[c].bg = pc;
+                ui->nodes[c].radius = CUI_CORNERS(11);
+                /* YaMD local patch: every preset dot gets a faint contrast edge
+                 * so white is visible on a white popup even before selection. */
+                ui->nodes[c].border = 1;
+                ui->nodes[c].border_color = ui->mode == CUI_THEME_DARK ? cui__rgba(255, 255, 255, 55) : cui__rgba(0, 0, 0, 50);
+                bool same = pc.r == value->r && pc.g == value->g && pc.b == value->b;
+                if (same) {
+                    ui->nodes[c].paint = cui__paint_preset_ring;
+                    ui->nodes[c].flags |= CUI_NF_PAINT_AFTER;
+                }
+                cui__mark_interactive(ui, c, 0);
+                if (cr.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+                if (cr.clicked) { pc.a = old.a; *value = pc; cui__rgb_to_hsv(pc, &st->h, &st->s, &st->v); }
+            }
+            cui__close(ui);
         }
-        cui__close(ui);
         cui__popup_end(ui);
     }
+    /* Popup children may overwrite last_id/last_node; restore the trigger. */
+    ui->last_id = id;
+    ui->last_node = i;
     st->last = *value;
     return memcmp(&old, value, sizeof old) != 0;
+}
+
+bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
+    return cui_color_picker_ex(ui, id_str, value, NULL);
+}
+
+/* YaMD local patch: scope-free open/close/panel queries by resolved trigger id. */
+bool cui_color_picker_is_open(cui_ctx *ui, cui_id id) {
+    if (!ui || !id) return false;
+    cui_popup *p = cui__popup_get(ui, id ^ 0xC010Eu, false);
+    return p && p->open;
+}
+
+void cui_color_picker_set_open(cui_ctx *ui, cui_id id, bool open) {
+    if (!ui || !id) return;
+    cui__popup_set(ui, id ^ 0xC010Eu, open ? true : false);
+    if (open) {
+        cui_popup *p = cui__popup_get(ui, id ^ 0xC010Eu, false);
+        if (p) p->at_mouse = false;
+    }
+}
+
+bool cui_color_picker_panel_rect(cui_ctx *ui, cui_id id, cui_rect *out) {
+    cui_popup *p;
+    cui_rect r;
+    if (!ui || !id) return false;
+    p = cui__popup_get(ui, id ^ 0xC010Eu, false);
+    if (!p || (!p->open && p->s.x <= 0.01f)) return false;
+    /* Latest laid-out rect: valid mid-build too (cui_widget_rect reads the
+     * current frame's unlaid-out nodes and fails before layout). */
+    r = cui_get_rect(ui, id ^ 0xC010Eu);
+    if (r.w <= 0.0f || r.h <= 0.0f) return false;
+    if (out) *out = r;
+    return true;
 }
 
 /* ------------------------------------------------------------------------ */

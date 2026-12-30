@@ -382,6 +382,7 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->view.overlay_user = shell;
     shell->caret_blink_on = 1;
     shell->enlarge_width_idx = 1;
+    shell->enlarge_color = yamd_an_palette_color(0);
     shell->enlarge_tool_key_pending = -1;
     yamd_an_cache_init(&shell->enlarge_an_cache);
     yamd_an_overlay_reset(&shell->enlarge_an_overlay);
@@ -4536,6 +4537,10 @@ static void build_selection_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_d
     shell->toolbar_visible = 1;
 }
 
+/* Ranges up to 256 KiB cost well under a millisecond to count and run inline so
+ * the label appears on the very first frame; larger ranges go to the worker. */
+#define SHELL_STATS_SMALL_SYNC 262144u
+
 static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const yamd_doc *doc = frame->doc;
@@ -4554,33 +4559,64 @@ static void build_status_bar(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
     cui_status_bar_text_ex(ctx, status && status[0] ? status : "", NULL);
     {
         int wpm = shell->status_reading_wpm > 0 ? shell->status_reading_wpm : 400;
+        const char *lang = yamd_i18n_language();
         double now = yamd_clock_now();
-        int dirty = (shell->stats_wpm != wpm || shell->stats_serial != doc->edit_serial ||
-                     shell->stats_len != doc->len || shell->stats_caret != doc->caret ||
-                     shell->stats_anchor != doc->anchor || !shell->stats_label[0]);
-        /* Trailing-idle debounce: while typing continues, every edit re-arms
-         * the timer so no 10MB full-document scan lands on a keystroke frame.
-         * The first label and selection-only stats compute immediately. */
-        if (dirty) {
-            shell->stats_dirty = 1;
-            shell->stats_next_due = now + 0.4;
+        size_t a = 0, b = doc->len, range_len;
+        int tab_changed = (shell->stats_tab_id != frame->active_tab_id);
+        int key_changed;
+        if (yamd_doc_has_selection(doc) && yamd_doc_selection(doc, &a, &b)) {
+            if (a > doc->len) a = doc->len;
+            if (b > doc->len) b = doc->len;
+            if (b < a) b = a;
+        } else {
+            a = 0;
+            b = doc->len;
         }
-        if (shell->stats_dirty &&
-            (yamd_doc_has_selection(doc) || !shell->stats_label[0] ||
-             now >= shell->stats_next_due)) {
-            yamd_text_stats st;
+        range_len = b - a;
+        key_changed = (shell->stats_wpm != wpm || shell->stats_serial != doc->edit_serial ||
+                       shell->stats_len != doc->len || shell->stats_caret != doc->caret ||
+                       shell->stats_anchor != doc->anchor);
+        if (tab_changed || key_changed) {
+            /* First frame and tab switches fill the label on the spot (the
+             * single-pass scan is ~43 ms even on 10 MB); keystrokes after that
+             * keep a 0.4s trailing-idle debounce so no edit frame pays a scan. */
+            shell->stats_tab_id = frame->active_tab_id;
             shell->stats_wpm = wpm;
             shell->stats_serial = doc->edit_serial;
             shell->stats_len = doc->len;
             shell->stats_caret = doc->caret;
             shell->stats_anchor = doc->anchor;
-            if (yamd_text_stats_doc(doc, 1, wpm, &st)) {
+            shell->stats_dirty = 1;
+            shell->stats_next_due = tab_changed ? now : now + 0.4;
+        }
+        if (!shell->stats_cache_valid && !shell->stats_label[0] && !shell->stats_dirty) {
+            shell->stats_dirty = 1;
+            shell->stats_next_due = now;
+        }
+        if (strcmp(shell->stats_lang_id, lang) != 0 && shell->stats_cache_valid &&
+            !shell->stats_dirty) {
+            /* Runtime language switch only re-labels cached counts. */
+            snprintf(shell->stats_label, sizeof shell->stats_label,
+                     YAMD_T("words: %zu, chars: %zu"), shell->stats_cache_words,
+                     shell->stats_cache_chars);
+            snprintf(shell->stats_lang_id, sizeof shell->stats_lang_id, "%s", lang);
+        }
+        if (shell->stats_dirty &&
+            (tab_changed || range_len < SHELL_STATS_SMALL_SYNC || now >= shell->stats_next_due)) {
+            const char *text = yamd_doc_text(doc);
+            yamd_text_stats st;
+            shell->stats_next_due = now + 0.4;
+            if (text && yamd_text_count_stats(text + a, range_len, wpm, &st)) {
+                shell->stats_cache_words = st.words;
+                shell->stats_cache_chars = st.chars;
+                shell->stats_cache_valid = 1;
                 snprintf(shell->stats_label, sizeof shell->stats_label,
                          YAMD_T("words: %zu, chars: %zu"), st.words, st.chars);
+                snprintf(shell->stats_lang_id, sizeof shell->stats_lang_id, "%s", lang);
             } else {
                 shell->stats_label[0] = '\0';
+                shell->stats_cache_valid = 0;
             }
-            shell->stats_next_due = now + 0.4;
             shell->stats_dirty = 0;
         }
         if (shell->stats_label[0])
@@ -4666,6 +4702,73 @@ static void update_ime_rect(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc,
     yamd_ui_set_text_input_rect(ui, x, y, w, h);
 }
 
+/* The document canvas owns its own virtual scroll offset, so CUI's scroll
+ * container cannot host it. One geometry helper feeds both the thumb painted
+ * in paint_document and the drag/track input handled in yamd_shell_build. */
+#define SHELL_SB_ZONE 12.0f
+
+typedef struct shell_sb_geom {
+    int visible;
+    float thumb_w, thumb_h;
+    float track;
+    float thumb_local_x, thumb_local_y; /* relative to canvas origin */
+} shell_sb_geom;
+
+static int shell_doc_scroll_metrics(const yamd_shell *shell, float view_h,
+                                    double *total_h, double *scroll_y, double *max_y) {
+    double t, y;
+    if (shell->render) {
+        t = yamd_doc_view_total_height(&shell->view);
+        y = yamd_doc_view_scroll_y(&shell->view);
+    } else {
+        t = (double)shell->editor.total_height;
+        y = (double)shell->editor.scroll_y;
+    }
+    if (view_h <= 0.0f || t - (double)view_h <= 0.5) return 0;
+    *total_h = t;
+    *max_y = t - (double)view_h;
+    *scroll_y = y < 0.0 ? 0.0 : (y > *max_y ? *max_y : y);
+    return 1;
+}
+
+static void shell_doc_sb_geom(const yamd_shell *shell, float view_w, float view_h, int big,
+                              shell_sb_geom *g) {
+    double t = 0.0, y = 0.0, max_y = 0.0;
+    memset(g, 0, sizeof *g);
+    if (!shell_doc_scroll_metrics(shell, view_h, &t, &y, &max_y)) return;
+    g->visible = 1;
+    g->thumb_h = (float)(view_h * view_h / t);
+    if (g->thumb_h < 28.0f) g->thumb_h = 28.0f;
+    if (g->thumb_h > view_h - 6.0f) g->thumb_h = view_h - 6.0f;
+    if (g->thumb_h < 1.0f) g->thumb_h = 1.0f;
+    g->track = view_h - g->thumb_h - 6.0f;
+    g->thumb_local_y = 3.0f + (max_y > 0.0 ? (float)(y / max_y) : 0.0f) * g->track;
+    g->thumb_w = big ? 8.0f : 6.0f;
+    g->thumb_local_x = view_w - g->thumb_w - 3.0f;
+}
+
+static void shell_paint_doc_scrollbar(yamd_shell *shell, cui_ctx *ctx, cui_rect rect) {
+    shell_sb_geom g;
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    int hovered = (mp.x >= rect.x + rect.w - SHELL_SB_ZONE && mp.x <= rect.x + rect.w &&
+                   mp.y >= rect.y && mp.y <= rect.y + rect.h);
+    cui_rect th;
+    shell_doc_sb_geom(shell, rect.w, rect.h, hovered || shell->scrollbar_drag, &g);
+    if (!g.visible) return;
+    th.x = rect.x + g.thumb_local_x;
+    th.y = rect.y + g.thumb_local_y;
+    th.w = g.thumb_w;
+    th.h = g.thumb_h;
+    /* Vector overlay drawn after the document image: crisp, and hovering or
+     * dragging the thumb never invalidates the document's raster cache. */
+    /* CUI_COLOR_* is a token-encoded literal (alpha byte 0), not a color: resolve
+     * it with cui_color_of before scaling alpha, or draw_rect replaces the token
+     * with a fully opaque theme fill. */
+    cui_draw_rect(ctx, th, CUI_CORNERS(th.w * 0.5f),
+                  cui_alpha(cui_color_of(ctx, CUI_COLOR_FOREGROUND),
+                            (hovered || shell->scrollbar_drag) ? 0.42f : 0.28f));
+}
+
 static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
     yamd_canvas_paint_user *p = (yamd_canvas_paint_user *)user;
     yamd_ui *ui;
@@ -4680,16 +4783,23 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
      * layout has a final rectangle; CUI hit-tests it on the next frame, so a
      * popup over the canvas keeps the wheel (docs/03 §3.2). */
     cui_wheel_region(ctx, (cui_id)yamd_ui_wheel_id(ui), rect);
+    /* Presentation mode covers the whole viewport with an opaque borderless
+     * surface. Painting the hidden document underneath rasterizes and uploads
+     * a full-window bitmap on every frame and stalls the switch for ~150 ms
+     * when the window size changes. */
+    if (p->shell->enlarge_open &&
+        (p->shell->enlarge_present || p->shell->enlarge_doc_hold)) return;
     if (p->shell->render) {
         /* The rendered view paints its own pixels and hands them over as one
          * picture; the source view draws text runs through the widget layer. */
         (void)yamd_doc_view_paint(&p->shell->view, ui, rect.x, rect.y, rect.w, rect.h);
         update_ime_rect(p->shell, ui, p->doc, rect);
-        return;
+    } else {
+        p->shell->editor.caret_visible = p->shell->caret_blink_on ? 1 : 0;
+        yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.x, rect.y, rect.w, rect.h);
+        update_ime_rect(p->shell, ui, p->doc, rect);
     }
-    p->shell->editor.caret_visible = p->shell->caret_blink_on ? 1 : 0;
-    yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.x, rect.y, rect.w, rect.h);
-    update_ime_rect(p->shell, ui, p->doc, rect);
+    shell_paint_doc_scrollbar(p->shell, ctx, rect);
 }
 
 /* Any modal that should keep the table hover toolbar and drag gestures quiet. */
@@ -4719,6 +4829,65 @@ static int shell_picker_open(const yamd_shell *shell) {
            shell->save_as_picker_open || shell->export_picker_open ||
            shell->image_picker_open || shell->image_ops_folder_picker_open ||
            shell->spell_picker_open || shell->enlarge_png_picker_open;
+}
+
+static void shell_doc_set_scroll_y(yamd_shell *shell, double y) {
+    if (shell->render) {
+        (void)yamd_doc_view_scroll_to(&shell->view, y);
+    } else {
+        (void)yamd_editor_scroll_by(&shell->editor, y - (double)shell->editor.scroll_y);
+    }
+}
+
+/* Right-edge scrollbar press/drag/track jump. Returns 1 while the pointer is on
+ * the scrollbar gesture (including its release frame) so the caller's gesture
+ * gate skips caret placement and text selection for that press. */
+static int shell_doc_scrollbar_input(yamd_shell *shell, cui_ctx *ctx) {
+    float cw = shell->canvas_w, ch = shell->canvas_h;
+    cui_vec2 mp = cui_mouse_pos(ctx);
+    float lx = mp.x - shell->canvas_x, ly = mp.y - shell->canvas_y;
+    int ldown = cui_mouse_down(ctx, CUI_MOUSE_LEFT) ? 1 : 0;
+    int lpress = ldown && !shell->scrollbar_prev_down;
+    int active = shell->scrollbar_drag;
+    double t = 0.0, y = 0.0, max_y = 0.0;
+    shell_sb_geom g;
+
+    shell->scrollbar_prev_down = ldown;
+    if (ch <= 0.0f || cw <= 0.0f) {
+        shell->scrollbar_drag = 0;
+        return active;
+    }
+
+    if (!shell->scrollbar_drag && lpress && !shell_table_modal(shell) &&
+        shell_doc_scroll_metrics(shell, ch, &t, &y, &max_y) &&
+        lx >= cw - SHELL_SB_ZONE && lx <= cw && ly >= 0.0f && ly <= ch) {
+        shell_doc_sb_geom(shell, cw, ch, 1, &g);
+        if (ly >= g.thumb_local_y && ly <= g.thumb_local_y + g.thumb_h)
+            shell->scrollbar_grab = ly - g.thumb_local_y;
+        else
+            shell->scrollbar_grab = g.thumb_h * 0.5f; /* track click: thumb jumps to pointer */
+        shell->scrollbar_drag = 1;
+        active = 1;
+    }
+
+    if (shell->scrollbar_drag) {
+        active = 1;
+        shell->press_active = 0;
+        shell->press_moved = 0;
+        shell->have_click = 0;
+        if (ldown) {
+            if (shell_doc_scroll_metrics(shell, ch, &t, &y, &max_y)) {
+                double ny;
+                shell_doc_sb_geom(shell, cw, ch, 1, &g);
+                ny = (double)(ly - 3.0f - shell->scrollbar_grab) /
+                     (g.track > 1.0f ? (double)g.track : 1.0) * max_y;
+                shell_doc_set_scroll_y(shell, ny);
+            }
+        } else {
+            shell->scrollbar_drag = 0;
+        }
+    }
+    return active;
 }
 
 /* Sizes and gaps of the table hover controls (FR-TBL-003/004): the row head
@@ -5826,26 +5995,73 @@ static void shell_enlarge_draft_reset(yamd_shell *shell) {
     shell->enlarge_manual_pan = false;
 }
 
+
+static void shell_enlarge_apply_sw_present(yamd_shell *shell, yamd_ui *ui, bool on) {
+    if (shell->enlarge_sw_present == on) return;
+    if (!ui || !yamd_ui_is_registered(ui)) return;
+    /* Textures belong to the active renderer: drop and rebuild on the new one. */
+    shell_enlarge_free_texture(shell);
+    shell->enlarge_dirty = 1;
+    if (!yamd_ui_set_present_software(ui, on ? 1 : 0)) return;
+    shell->enlarge_sw_present = on;
+}
+
+static void shell_enlarge_end_sw_present(yamd_shell *shell, yamd_ui *ui) {
+    shell->enlarge_sw_restore_at = 0.0;
+    if (shell->enlarge_sw_present) {
+        if (ui && yamd_ui_is_registered(ui)) yamd_ui_set_offstage_size(ui, 0, 0);
+        shell_enlarge_apply_sw_present(shell, ui, false);
+    }
+    shell->enlarge_doc_hold = false;
+    shell->enlarge_fs_phase = 0;
+}
+
 static void shell_enlarge_restore_fs(yamd_shell *shell) {
+    if (!shell) return;
+    /* Flip the presentation flag before resizing the OS window so any frame
+     * triggered by the resize already draws the windowed viewer layout. */
+    bool was_present = shell->enlarge_present;
+    shell->enlarge_present = false;
+    shell->enlarge_present_req = false;
+    if (was_present) shell->enlarge_view_snap_frames = 3;
     if (shell->enlarge_os_fs_owned) {
         if (shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr)) {
             yamd_ui_set_fullscreen(shell->enlarge_ui_ptr, 0);
         }
         shell->enlarge_os_fs_owned = false;
     }
-    shell->enlarge_present = false;
+}
+
+static cui_ctx *ctx_for_enlarge(const yamd_shell *shell) {
+    return shell && shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr)
+               ? yamd_ui_ctx(shell->enlarge_ui_ptr) : NULL;
+}
+
+static void shell_enlarge_close_color_pop(yamd_shell *shell, cui_ctx *ctx) {
+    if (!shell) return;
+    if (ctx && shell->enlarge_color_picker_id)
+        cui_color_picker_set_open(ctx, shell->enlarge_color_picker_id, false);
+    shell->enlarge_color_pop = false;
+    memset(shell->enlarge_color_pop_rect, 0, sizeof shell->enlarge_color_pop_rect);
 }
 
 void yamd_shell_enlarge_close(yamd_shell *shell) {
     if (!shell) return;
     shell_enlarge_draft_reset(shell);
     shell_enlarge_text_clear(shell);
+    shell_enlarge_end_sw_present(shell, (shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr))
+                                            ? shell->enlarge_ui_ptr : NULL);
     shell_enlarge_restore_fs(shell);
     shell_enlarge_free_texture(shell);
     shell->enlarge_an = NULL;
     shell->enlarge_selected_id = 0;
     shell->enlarge_erase_hover_id = 0;
-    shell->enlarge_color_pop = false;
+    shell_enlarge_close_color_pop(shell, shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr)
+                                             ? yamd_ui_ctx(shell->enlarge_ui_ptr) : NULL);
+    shell->enlarge_color_picker_id = 0;
+    shell->enlarge_color_close_pending = false;
+    shell->enlarge_present_req = false;
+    shell->enlarge_view_snap_frames = 0;
     shell->enlarge_png_picker_open = false;
     shell->enlarge_export_pending = 0;
     yamd_an_overlay_reset(&shell->enlarge_an_overlay);
@@ -5873,6 +6089,8 @@ void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
     }
     shell_enlarge_draft_reset(shell);
     shell_enlarge_text_clear(shell);
+    shell_enlarge_end_sw_present(shell, (shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr))
+                                            ? shell->enlarge_ui_ptr : NULL);
     shell_enlarge_restore_fs(shell);
     shell->enlarge_kind = kind;
     shell->enlarge_block = block_index;
@@ -5882,7 +6100,12 @@ void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
     shell->enlarge_doc_key[0] = '\0';
     shell->enlarge_selected_id = 0;
     shell->enlarge_erase_hover_id = 0;
-    shell->enlarge_color_pop = false;
+    shell_enlarge_close_color_pop(shell, shell->enlarge_ui_ptr && yamd_ui_is_registered(shell->enlarge_ui_ptr)
+                                             ? yamd_ui_ctx(shell->enlarge_ui_ptr) : NULL);
+    shell->enlarge_color_picker_id = 0;
+    shell->enlarge_color_close_pending = false;
+    shell->enlarge_present_req = false;
+    shell->enlarge_view_snap_frames = 0;
     shell->enlarge_tool = YAMD_AN_TOOL_SELECT;
     shell->enlarge_export_msg[0] = '\0';
     shell->enlarge_export_msg_frames = 0;
@@ -6068,9 +6291,9 @@ static void shell_enlarge_commit_text(yamd_shell *shell) {
         yamd_an_item it;
         yamd_an_item_init(&it);
         it.kind = YAMD_AN_KIND_TEXT;
-        it.r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
-        it.g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
-        it.b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        it.r = shell->enlarge_color.r;
+        it.g = shell->enlarge_color.g;
+        it.b = shell->enlarge_color.b;
         it.a = 255;
         it.width = yamd_an_width_step(shell->enlarge_width_idx);
         it.font_size = YAMD_AN_FONT_SIZE;
@@ -6095,24 +6318,218 @@ void yamd_shell_enlarge_set_tool(yamd_shell *shell, int tool) {
     if (!shell || tool < 0 || tool >= YAMD_AN_TOOL_COUNT) return;
     shell_enlarge_draft_reset(shell);
     shell->enlarge_tool = tool;
+    shell->enlarge_color_close_pending = shell->enlarge_color_pop;
     shell->enlarge_color_pop = false;
     shell->enlarge_erase_hover_id = 0;
     if (tool != YAMD_AN_TOOL_SELECT) shell->enlarge_selected_id = 0;
 }
 
-static void shell_enlarge_set_present(yamd_shell *shell, yamd_ui *ui, bool on) {
+/* Requests are applied in the pre_frame hook before CUI reads window metrics, so
+ * OS fullscreen resize and borderless modal layout land in the same frame. */
+static void shell_enlarge_request_present(yamd_shell *shell, bool on) {
+    bool cur;
     if (!shell) return;
+    cur = shell->enlarge_present_req ? shell->enlarge_present_target : shell->enlarge_present;
     on = on ? true : false;
+    if (cur == on && !shell->enlarge_present_req) return;
+    if (shell->enlarge_present_req && shell->enlarge_present_target == on) return;
+    shell->enlarge_present_target = on;
+    shell->enlarge_present_req = true;
+}
+
+static void shell_enlarge_apply_present(yamd_shell *shell, yamd_ui *ui, bool on) {
+    if (!shell) return;
+    shell->enlarge_present_req = false;
+    shell->enlarge_fs_phase = 0;
     if (shell->enlarge_present == on) return;
-    shell->enlarge_present = on;
     shell->enlarge_present_toolbar_idle = 0;
-    shell->enlarge_color_pop = false;
+    shell_enlarge_draft_reset(shell);
+    shell_enlarge_close_color_pop(shell, ui && yamd_ui_is_registered(ui) ? yamd_ui_ctx(ui) : NULL);
+    /* Publish the presentation state and view snap before the OS window
+     * resize so no intermediate frame pairs the old fit with the new size. */
+    shell->enlarge_present = on;
+    shell->enlarge_view_snap_frames = 3;
+    shell->enlarge_doc_hold = true;
     if (on) {
+        /* Legacy WGL rebuilds its swap chain on fullscreen resize and stalls for
+         * ~0.3 s with black frames. Route frames through the software presenter
+         * (GDI/DWM redirection surface) across the size change instead. */
+        shell->enlarge_sw_restore_at = 0.0;
+        shell_enlarge_apply_sw_present(shell, ui, true);
         if (ui && !yamd_ui_fullscreen(ui)) {
             if (yamd_ui_set_fullscreen(ui, 1)) shell->enlarge_os_fs_owned = true;
         }
     } else {
         shell_enlarge_restore_fs(shell);
+        if (shell->enlarge_sw_present && ui && yamd_ui_is_registered(ui) && yamd_ui_ctx(ui)) {
+            /* No offstage frame to present (headless or no target size): stay on
+             * the software presenter while DWM rebinds the restored surface. */
+            shell->enlarge_sw_restore_at = cui_time(yamd_ui_ctx(ui)) + 0.25;
+        } else {
+            shell_enlarge_end_sw_present(shell, ui);
+        }
+    }
+}
+
+/* Two-phase transition for a real window: while the window still shows the old
+ * frame, the target-size frame is rasterized offstage by the software presenter;
+ * once it is ready the window is resized and that complete frame is presented in
+ * the same turn. The resized window is never composed unfilled, and WGL never
+ * rebuilds a swap chain across the size change. */
+static bool shell_enlarge_begin_present(yamd_shell *shell, yamd_ui *ui, bool on) {
+    cui_ctx *ctx = (ui && yamd_ui_is_registered(ui)) ? yamd_ui_ctx(ui) : NULL;
+    int tw = 0, th = 0, cw = 0, ch = 0;
+    bool resize;
+    if (!shell || !ctx) return false;
+    if (shell->enlarge_present == on) {
+        shell->enlarge_present_req = false;
+        return true;
+    }
+    resize = on ? !yamd_ui_fullscreen(ui) : shell->enlarge_os_fs_owned;
+    if (!resize) return false;
+    if (on) {
+        if (!yamd_ui_monitor_pixel_size(ui, &tw, &th) || !yamd_ui_client_pixel_size(ui, &cw, &ch) ||
+            tw <= 0 || th <= 0 || cw <= 0 || ch <= 0)
+            return false;
+    } else {
+        tw = shell->enlarge_windowed_pw;
+        th = shell->enlarge_windowed_ph;
+        if (tw <= 0 || th <= 0) return false;
+    }
+    shell_enlarge_apply_sw_present(shell, ui, true);
+    if (!shell->enlarge_sw_present || !yamd_ui_set_offstage_size(ui, tw, th)) return false;
+    shell->enlarge_present_req = false;
+    if (on) {
+        shell->enlarge_windowed_pw = cw;
+        shell->enlarge_windowed_ph = ch;
+    }
+    shell->enlarge_present_toolbar_idle = 0;
+    shell_enlarge_draft_reset(shell);
+    shell_enlarge_close_color_pop(shell, ctx);
+    shell->enlarge_present = on;
+    shell->enlarge_view_snap_frames = 3;
+    shell->enlarge_doc_hold = true;
+    shell->enlarge_sw_restore_at = 0.0;
+    shell->enlarge_fs_target_on = on;
+    shell->enlarge_fs_w = tw;
+    shell->enlarge_fs_h = th;
+    shell->enlarge_fs_phase = 1;
+    cui_request_redraw(ctx);
+    return true;
+}
+
+static void shell_enlarge_apply_fs_transition(yamd_shell *shell, yamd_ui *ui) {
+    bool on;
+    int cw = 0, ch = 0, covered = 0;
+    if (!shell || !ui || !yamd_ui_is_registered(ui)) return;
+    on = shell->enlarge_fs_target_on;
+    /* Freeze the picture while the window resizes and adopts the offstage frame:
+     * entering, the curtain is that target-size frame itself; leaving, the screen as
+     * it stands. The window draws a normal frame behind it and the curtain lifts
+     * only once the compositor has that frame, so no intermediate frame shows. */
+    if (on) {
+        const void *px = NULL;
+        int pw = 0, ph = 0, ps = 0;
+        if (yamd_ui_offstage_pixels(ui, &px, &pw, &ph, &ps))
+            covered = yamd_ui_cover_show_frame(ui, px, pw, ph, ps);
+    }
+    if (!covered) (void)yamd_ui_cover_show(ui);
+    if (on) {
+        if (!yamd_ui_fullscreen(ui) && yamd_ui_set_fullscreen(ui, 1)) shell->enlarge_os_fs_owned = true;
+    } else {
+        shell_enlarge_restore_fs(shell);
+    }
+    if (yamd_ui_client_pixel_size(ui, &cw, &ch) && cw == shell->enlarge_fs_w && ch == shell->enlarge_fs_h)
+        (void)yamd_ui_present_offstage(ui);
+    yamd_ui_update_window(ui);
+    yamd_ui_set_offstage_size(ui, 0, 0);
+    shell->enlarge_fs_phase = on ? 3 : 2;
+    shell->enlarge_doc_hold = true;
+    if (yamd_ui_ctx(ui)) cui_request_redraw(yamd_ui_ctx(ui));
+}
+
+/* Leaving presentation fullscreen: freeze the screen first, restore the windowed
+ * window under the cover and let the ordinary renderer draw the next frame; the
+ * cover lifts in pre_frame once that frame has been swapped. */
+static bool shell_enlarge_begin_exit_cover(yamd_shell *shell, yamd_ui *ui) {
+    if (!shell || !ui || !yamd_ui_is_registered(ui)) return false;
+    if (!shell->enlarge_present || !shell->enlarge_os_fs_owned) return false;
+    if (!yamd_ui_cover_show(ui)) return false;
+    shell->enlarge_present_req = false;
+    shell_enlarge_restore_fs(shell);
+    if (shell->enlarge_sw_present) shell_enlarge_apply_sw_present(shell, ui, false);
+    shell->enlarge_fs_phase = 2;
+    shell->enlarge_doc_hold = false;
+    if (yamd_ui_ctx(ui)) cui_request_redraw(yamd_ui_ctx(ui));
+    return true;
+}
+
+static void shell_enlarge_finish_exit_transition(yamd_shell *shell, yamd_ui *ui) {
+    shell->enlarge_fs_phase = 0;
+    if (shell->enlarge_sw_present) shell_enlarge_apply_sw_present(shell, ui, false);
+    shell->enlarge_doc_hold = false;
+    if (ui && yamd_ui_is_registered(ui) && yamd_ui_ctx(ui)) cui_request_redraw(yamd_ui_ctx(ui));
+}
+
+void yamd_shell_enlarge_set_present(yamd_shell *shell, int on) {
+    shell_enlarge_request_present(shell, on != 0);
+}
+
+void yamd_shell_enlarge_pre_frame(yamd_shell *shell, yamd_ui *ui) {
+    if (!shell) return;
+    shell->enlarge_pre_frame_active = true;
+    if (shell->enlarge_sw_restore_at > 0.0) {
+        cui_ctx *ctx = (ui && yamd_ui_is_registered(ui)) ? yamd_ui_ctx(ui) : NULL;
+        if (!shell->enlarge_open || shell->enlarge_present || !ctx ||
+            cui_time(ctx) >= shell->enlarge_sw_restore_at) {
+            shell_enlarge_end_sw_present(shell, ui);
+        } else {
+            cui_request_redraw(ctx);
+        }
+    }
+    if (!shell->enlarge_open) {
+        shell->enlarge_fs_key_pending = false;
+        shell->enlarge_present_req = false;
+        shell->enlarge_fs_phase = 0;
+        shell->enlarge_doc_hold = false;
+        yamd_ui_cover_hide();
+        return;
+    }
+    if (shell->enlarge_fs_key_pending) {
+        bool cur = shell->enlarge_present_req ? shell->enlarge_present_target : shell->enlarge_present;
+        shell->enlarge_fs_key_pending = false;
+        if (shell->enlarge_fs_phase == 0) shell_enlarge_request_present(shell, !cur);
+    }
+    if (shell->enlarge_fs_phase == 1) {
+        if (ui && yamd_ui_is_registered(ui)) {
+            if (yamd_ui_offstage_ready(ui)) shell_enlarge_apply_fs_transition(shell, ui);
+            else if (yamd_ui_ctx(ui)) cui_request_redraw(yamd_ui_ctx(ui));
+        }
+    } else if (shell->enlarge_fs_phase == 2) {
+        if (shell->enlarge_sw_present) shell_enlarge_finish_exit_transition(shell, ui);
+        if (ui && yamd_ui_is_registered(ui)) {
+            yamd_ui_sync_frame(ui);
+            yamd_ui_cover_hide();
+        }
+        shell->enlarge_fs_phase = 0;
+    } else if (shell->enlarge_fs_phase == 3) {
+        if (ui && yamd_ui_is_registered(ui)) {
+            yamd_ui_sync_frame(ui);
+            yamd_ui_cover_hide();
+        }
+        shell->enlarge_fs_phase = 0;
+    }
+    if (shell->enlarge_present_req && shell->enlarge_fs_phase == 0) {
+        bool on = shell->enlarge_present_target;
+        if (!on && shell_enlarge_begin_exit_cover(shell, ui)) {
+            /* the cover lifts in pre_frame once the restored frame is on screen */
+        } else if (!shell_enlarge_begin_present(shell, ui, on)) {
+            shell_enlarge_apply_present(shell, ui, on);
+        }
+    }
+    if (shell->enlarge_color_close_pending) {
+        shell->enlarge_color_close_pending = false;
+        shell_enlarge_close_color_pop(shell, ui ? yamd_ui_ctx(ui) : NULL);
     }
 }
 
@@ -6144,7 +6561,10 @@ static bool shell_enlarge_modal_key(void *user, int key, bool down, int mods) {
         return true;
     }
     if (key == CUI_KEY_ESCAPE) {
-        if (down) shell->enlarge_esc_pending = true;
+        if (down) {
+            if (shell->enlarge_color_pop) shell->enlarge_color_close_pending = true;
+            else shell->enlarge_esc_pending = true;
+        }
         return true;
     }
     if (shell->enlarge_text_editing) {
@@ -6213,7 +6633,7 @@ static void shell_enlarge_attach_cache(yamd_shell *shell, const yamd_shell_frame
                              shell->enlarge_src_end);
     snprintf(shell->enlarge_doc_key, sizeof shell->enlarge_doc_key, "%s", key);
     shell->enlarge_selected_id = 0;
-    shell->enlarge_color_pop = false;
+    shell_enlarge_close_color_pop(shell, ctx_for_enlarge(shell));
     shell_enlarge_text_clear(shell);
 
     /* Default PNG export folder and file name come from the document name. */
@@ -6272,9 +6692,14 @@ static void shell_enlarge_apply_zoom_key(yamd_shell *shell) {
 static void shell_enlarge_process_pending(yamd_shell *shell, cui_ctx *ctx, yamd_ui *ui) {
     int act, tool = shell->enlarge_tool_key_pending;
     shell->enlarge_tool_key_pending = -1;
+    if (shell->enlarge_color_close_pending) {
+        shell->enlarge_color_close_pending = false;
+        shell_enlarge_close_color_pop(shell, ctx);
+    }
     if (shell->enlarge_fs_key_pending) {
+        bool cur = shell->enlarge_present_req ? shell->enlarge_present_target : shell->enlarge_present;
         shell->enlarge_fs_key_pending = false;
-        shell_enlarge_set_present(shell, ui, !shell->enlarge_present);
+        shell_enlarge_request_present(shell, !cur);
     }
     if (shell->enlarge_esc_pending) {
         shell->enlarge_esc_pending = false;
@@ -6305,7 +6730,9 @@ static void shell_enlarge_process_pending(yamd_shell *shell, cui_ctx *ctx, yamd_
         act = yamd_an_escape_action(false, false, shell->enlarge_present, shell->enlarge_tool,
                                     shell->enlarge_selected_id != 0);
         if (act == YAMD_AN_ESC_EXIT_PRESENT) {
-            shell_enlarge_set_present(shell, ui, false);
+            shell_enlarge_request_present(shell, false);
+            if (!shell->enlarge_pre_frame_active)
+                shell_enlarge_apply_present(shell, ui, false);
             return;
         }
         if (act == YAMD_AN_ESC_TO_SELECT) {
@@ -6370,9 +6797,9 @@ static void shell_enlarge_commit_stroke(yamd_shell *shell) {
         yamd_an_item_init(&it);
         it.kind = YAMD_AN_KIND_STROKE;
         it.highlighter = shell->enlarge_tool == YAMD_AN_TOOL_HIGHLIGHTER;
-        it.r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
-        it.g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
-        it.b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        it.r = shell->enlarge_color.r;
+        it.g = shell->enlarge_color.g;
+        it.b = shell->enlarge_color.b;
         it.a = 255;
         it.width = yamd_an_width_step(shell->enlarge_width_idx);
         it.pts = shell->enlarge_draft_pts;
@@ -6400,9 +6827,9 @@ static void shell_enlarge_commit_shape(yamd_shell *shell) {
         yamd_an_item it;
         yamd_an_item_init(&it);
         it.kind = kind;
-        it.r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
-        it.g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
-        it.b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        it.r = shell->enlarge_color.r;
+        it.g = shell->enlarge_color.g;
+        it.b = shell->enlarge_color.b;
         it.a = 255;
         it.width = yamd_an_width_step(shell->enlarge_width_idx);
         if (kind == YAMD_AN_KIND_ARROW) {
@@ -6437,7 +6864,8 @@ static void shell_enlarge_gestures(yamd_shell *shell, cui_ctx *ctx) {
     uint64_t hit_id = 0;
 
     if (shell->enlarge_tex == YAMD_UI_IMAGE_NONE || ov->image_rect[2] <= 0.0f ||
-        ov->view_rect[2] <= 0.0f || shell->enlarge_img_w <= 0 || shell->enlarge_img_h <= 0) {
+        ov->view_rect[2] <= 0.0f || shell->enlarge_img_w <= 0 || shell->enlarge_img_h <= 0 ||
+        shell->enlarge_view_snap_frames > 0) {
         shell_enlarge_sync_mdown(shell, ctx);
         return;
     }
@@ -6457,7 +6885,12 @@ static void shell_enlarge_gestures(yamd_shell *shell, cui_ctx *ctx) {
     tol = 6.0f / z_eff;
 
     if (shell->enlarge_color_pop && l_press && !in_color_pop && !in_toolbar) {
+        /* CUI popup closes itself on outside mpressed too; do both so gesture
+         * state is consistent and the dismissing click never paints on canvas. */
+        if (shell->enlarge_color_picker_id)
+            cui_color_picker_set_open(ctx, shell->enlarge_color_picker_id, false);
         shell->enlarge_color_pop = false;
+        memset(shell->enlarge_color_pop_rect, 0, sizeof shell->enlarge_color_pop_rect);
         swallow_l = true;
     }
     if (shell->enlarge_text_editing && l_press && !in_text_box) {
@@ -6542,7 +6975,7 @@ static void shell_enlarge_gestures(yamd_shell *shell, cui_ctx *ctx) {
         }
         break;
     case YAMD_AN_TOOL_ERASER:
-        if (in_view && shell->enlarge_an &&
+        if (in_view && !on_overlay && shell->enlarge_an &&
             yamd_an_hit_test(shell->enlarge_an, lx, ly, tol, &hit_id)) {
             shell->enlarge_erase_hover_id = hit_id;
         } else {
@@ -6636,7 +7069,7 @@ static bool shell_enlarge_tbtn(cui_ctx *ctx, const char *icon, const char *tip, 
     return cui_toolbar_button_ex(ctx, icon, &to);
 }
 
-static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx *ctx) {
+static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx *ctx, float header_wrap_w) {
     cui_toolbar_opts tbo;
     cui_box wrap;
     cui_id tb_id;
@@ -6649,11 +7082,16 @@ static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx 
                                 ? YAMD_T("Line width: thin (2 pt)")
                                 : shell->enlarge_width_idx == 2 ? YAMD_T("Line width: thick (6 pt)")
                                                                 : YAMD_T("Line width: medium (3.5 pt)");
-    bool present_toggle = shell->enlarge_present;
+    bool present_eff = shell->enlarge_present_req ? shell->enlarge_present_target : shell->enlarge_present;
+    bool present_toggle = present_eff;
+    (void)ui;
 
     memset(&wrap, 0, sizeof wrap);
     wrap.dir = CUI_ROW;
-    wrap.width = CUI_FILL;
+    /* Explicit wrapper width in the header: CUI's grouped toolbar measures its
+     * parent's width to decide overflow, so a CUI_FIT wrapper would feed the
+     * shrunk pill width back into itself and collapse more items each frame. */
+    wrap.width = header_wrap_w > 0.0f ? CUI_PX(header_wrap_w) : CUI_FILL;
     wrap.justify = CUI_JUSTIFY_CENTER;
     cui_box_begin(ctx, &wrap);
 
@@ -6694,13 +7132,17 @@ static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx 
 
     cui_toolbar_group_begin(ctx);
     {
-        cui_tool_opts to;
-        memset(&to, 0, sizeof to);
-        to.tooltip = YAMD_T("Annotation color");
-        to.toggle = &shell->enlarge_color_pop;
-        to.tone = CUI_TONE_ACCENT;
-        to.id = "AnColor";
-        (void)cui_toolbar_button_ex(ctx, CUI_ICON_PALETTE, &to);
+        cui_color presets[8];
+        cui_color_picker_opts cpo;
+        int k;
+        for (k = 0; k < 8; k++) presets[k] = yamd_an_palette_color(k);
+        shell->enlarge_color_picker_id = cui_make_id(ctx, "AnColor");
+        memset(&cpo, 0, sizeof cpo);
+        cpo.tooltip = YAMD_T("Annotation color");
+        cpo.placement = CUI_PLACE_BOTTOM;
+        cpo.presets = presets;
+        cpo.preset_count = 8;
+        (void)cui_toolbar_color_picker_ex(ctx, "AnColor", &shell->enlarge_color, &cpo);
     }
     if (shell_enlarge_tbtn(ctx, CUI_ICON_SLIDERS_HORIZONTAL, width_tip, NULL, "AnWidth", false,
                            0, cur_tool, false, CUI_TONE_NEUTRAL)) {
@@ -6733,7 +7175,7 @@ static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx 
     if (shell_enlarge_tbtn(ctx, CUI_ICON_DOWNLOAD, YAMD_T("Export annotated PNG"), NULL,
                            "AnExportPng", false, 0, cur_tool, false, CUI_TONE_NEUTRAL)) {
         shell->enlarge_png_picker_open = true;
-        shell->enlarge_color_pop = false;
+        shell_enlarge_close_color_pop(shell, ctx);
     }
     {
         cui_tool_opts to;
@@ -6743,8 +7185,8 @@ static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx 
         to.toggle = &present_toggle;
         to.tone = CUI_TONE_ACCENT;
         to.id = "AnPresent";
-        if (cui_toolbar_button_ex(ctx, shell->enlarge_present ? CUI_ICON_MINIMIZE_2 : CUI_ICON_MAXIMIZE_2, &to)) {
-            shell_enlarge_set_present(shell, ui, !shell->enlarge_present);
+        if (cui_toolbar_button_ex(ctx, present_eff ? CUI_ICON_MINIMIZE_2 : CUI_ICON_MAXIMIZE_2, &to)) {
+            shell_enlarge_request_present(shell, !present_eff);
         }
     }
     if (shell_enlarge_tbtn(ctx, CUI_ICON_X, YAMD_T("Close"), "Esc", "AnClose", false, 0, cur_tool,
@@ -6763,74 +7205,22 @@ static void shell_enlarge_build_toolbar(yamd_shell *shell, yamd_ui *ui, cui_ctx 
         shell->enlarge_toolbar_rect[2] = r.w;
         shell->enlarge_toolbar_rect[3] = r.h;
     }
-}
-
-static void shell_enlarge_color_pop_build(yamd_shell *shell, cui_ctx *ctx, cui_rect panel_prev) {
-    static const char *const ids[8] = {"AnSwatch0", "AnSwatch1", "AnSwatch2", "AnSwatch3",
-                                       "AnSwatch4", "AnSwatch5", "AnSwatch6", "AnSwatch7"};
-    cui_overlay_opts oo;
-    cui_box card, row;
-    float vx = shell->enlarge_an_overlay.view_rect[0], vy = shell->enlarge_an_overlay.view_rect[1];
-    float vw = shell->enlarge_an_overlay.view_rect[2], vh = shell->enlarge_an_overlay.view_rect[3];
-    float sx, sy, fx, fy;
-    int r, c;
-    if (!shell->enlarge_color_pop) {
-        memset(shell->enlarge_color_pop_rect, 0, sizeof shell->enlarge_color_pop_rect);
-        return;
-    }
-    sx = vx + 12.0f;
-    sy = vy + 12.0f;
-    if (vw > 170.0f && sx > vx + vw - 158.0f) sx = vx + vw - 158.0f;
-    if (vh > 100.0f && sy > vy + vh - 86.0f) sy = vy + vh - 86.0f;
-    fx = panel_prev.w > 0.0f ? sx - panel_prev.x : sx;
-    fy = panel_prev.h > 0.0f ? sy - panel_prev.y : sy;
-
-    memset(&oo, 0, sizeof oo);
-    oo.transparent = false;
-    cui_overlay_begin(ctx, "enlarge-color-pop", fx, fy, 150.0f, 78.0f, &oo);
-    memset(&card, 0, sizeof card);
-    card.dir = CUI_COLUMN;
-    card.width = CUI_FILL;
-    card.height = CUI_FILL;
-    card.pad = 8.0f;
-    card.gap = 6.0f;
-    card.bg = CUI_COLOR_SURFACE;
-    card.border = 1.0f;
-    card.border_color = CUI_COLOR_BORDER;
-    card.radius = 10.0f;
-    cui_box_begin(ctx, &card);
-    for (r = 0; r < 2; r++) {
-        memset(&row, 0, sizeof row);
-        row.dir = CUI_ROW;
-        row.width = CUI_FILL;
-        row.gap = 6.0f;
-        cui_box_begin(ctx, &row);
-        for (c = 0; c < 4; c++) {
-            int i = r * 4 + c;
-            cui_button_opts bo;
-            memset(&bo, 0, sizeof bo);
-            bo.variant = CUI_BUTTON_GHOST;
-            bo.size = CUI_SIZE_SM;
-            bo.width = CUI_PX(28.0f);
-            bo.height = CUI_PX(28.0f);
-            bo.selected = shell->enlarge_color_idx == i;
-            bo.tooltip = YAMD_T("Annotation color");
-            bo.color = (cui_color){ yamd_an_palette_rgba(i, 0), yamd_an_palette_rgba(i, 1),
-                                    yamd_an_palette_rgba(i, 2), 255 };
-            if (cui_icon_button_id_ex(ctx, ids[i], CUI_ICON_CIRCLE, &bo)) {
-                shell->enlarge_color_idx = i;
-                shell->enlarge_color_pop = false;
-            }
+    /* Mirror CUI's native color picker popup state for gesture shielding and
+     * presentation toolbar keep-alive. */
+    shell->enlarge_color_pop = cui_color_picker_is_open(ctx, shell->enlarge_color_picker_id);
+    if (shell->enlarge_color_pop && shell->enlarge_color_picker_id) {
+        cui_rect pr = { 0, 0, 0, 0 };
+        if (cui_color_picker_panel_rect(ctx, shell->enlarge_color_picker_id, &pr) && pr.w > 0.0f) {
+            shell->enlarge_color_pop_rect[0] = pr.x;
+            shell->enlarge_color_pop_rect[1] = pr.y;
+            shell->enlarge_color_pop_rect[2] = pr.w;
+            shell->enlarge_color_pop_rect[3] = pr.h;
+        } else {
+            memset(shell->enlarge_color_pop_rect, 0, sizeof shell->enlarge_color_pop_rect);
         }
-        cui_box_end(ctx);
+    } else {
+        memset(shell->enlarge_color_pop_rect, 0, sizeof shell->enlarge_color_pop_rect);
     }
-    cui_box_end(ctx);
-    cui_overlay_end(ctx);
-
-    shell->enlarge_color_pop_rect[0] = panel_prev.w > 0.0f ? panel_prev.x + fx : sx;
-    shell->enlarge_color_pop_rect[1] = panel_prev.h > 0.0f ? panel_prev.y + fy : sy;
-    shell->enlarge_color_pop_rect[2] = 150.0f;
-    shell->enlarge_color_pop_rect[3] = 78.0f;
 }
 
 static void shell_enlarge_text_overlay_build(yamd_shell *shell, cui_ctx *ctx, cui_rect panel_prev) {
@@ -6842,8 +7232,8 @@ static void shell_enlarge_text_overlay_build(yamd_shell *shell, cui_ctx *ctx, cu
     float vx = shell->enlarge_an_overlay.view_rect[0], vy = shell->enlarge_an_overlay.view_rect[1];
     float vw = shell->enlarge_an_overlay.view_rect[2], vh = shell->enlarge_an_overlay.view_rect[3];
     const float tw = 280.0f, th = 108.0f;
-    float fx, fy;
-    if (!shell->enlarge_text_editing) {
+    float fx, fy, pox, poy;
+    if (!shell->enlarge_text_editing || shell->enlarge_view_snap_frames > 0) {
         memset(shell->enlarge_text_box_screen, 0, sizeof shell->enlarge_text_box_screen);
         return;
     }
@@ -6863,8 +7253,10 @@ static void shell_enlarge_text_overlay_build(yamd_shell *shell, cui_ctx *ctx, cu
         if (sy > vy + vh - th - 8.0f) sy = vy + vh - th - 8.0f;
         if (sy < vy + 8.0f) sy = vy + 8.0f;
     }
-    fx = panel_prev.w > 0.0f ? sx - panel_prev.x : sx;
-    fy = panel_prev.h > 0.0f ? sy - panel_prev.y : sy;
+    pox = shell->enlarge_present ? 0.0f : panel_prev.x;
+    poy = shell->enlarge_present ? 0.0f : panel_prev.y;
+    fx = panel_prev.w > 0.0f || shell->enlarge_present ? sx - pox : sx;
+    fy = panel_prev.h > 0.0f || shell->enlarge_present ? sy - poy : sy;
 
     memset(&oo, 0, sizeof oo);
     oo.transparent = false;
@@ -6890,8 +7282,8 @@ static void shell_enlarge_text_overlay_build(yamd_shell *shell, cui_ctx *ctx, cu
     cui_box_end(ctx);
     cui_overlay_end(ctx);
 
-    shell->enlarge_text_box_screen[0] = panel_prev.w > 0.0f ? panel_prev.x + fx : sx;
-    shell->enlarge_text_box_screen[1] = panel_prev.h > 0.0f ? panel_prev.y + fy : sy;
+    shell->enlarge_text_box_screen[0] = panel_prev.w > 0.0f || shell->enlarge_present ? pox + fx : sx;
+    shell->enlarge_text_box_screen[1] = panel_prev.h > 0.0f || shell->enlarge_present ? poy + fy : sy;
     shell->enlarge_text_box_screen[2] = tw;
     shell->enlarge_text_box_screen[3] = th;
 }
@@ -6899,18 +7291,21 @@ static void shell_enlarge_text_overlay_build(yamd_shell *shell, cui_ctx *ctx, cu
 static void shell_enlarge_export_msg_build(yamd_shell *shell, cui_ctx *ctx, cui_rect panel_prev) {
     float vx = shell->enlarge_an_overlay.view_rect[0], vy = shell->enlarge_an_overlay.view_rect[1];
     float vw = shell->enlarge_an_overlay.view_rect[2], vh = shell->enlarge_an_overlay.view_rect[3];
-    float ow, sx, sy, fx, fy;
+    float ow, sx, sy, fx, fy, pox, poy;
     cui_overlay_opts oo;
     cui_box card;
-    if (shell->enlarge_export_msg_frames <= 0 || !shell->enlarge_export_msg[0] || vw < 80.0f) return;
+    if (shell->enlarge_export_msg_frames <= 0 || !shell->enlarge_export_msg[0] || vw < 80.0f ||
+        shell->enlarge_view_snap_frames > 0) return;
     ow = vw - 210.0f;
     if (ow < 200.0f) ow = 200.0f;
     if (ow > 480.0f) ow = 480.0f;
     if (ow > vw - 24.0f) ow = vw - 24.0f;
     sx = vx + 12.0f;
     sy = vy + vh - 50.0f;
-    fx = panel_prev.w > 0.0f ? sx - panel_prev.x : sx;
-    fy = panel_prev.h > 0.0f ? sy - panel_prev.y : sy;
+    pox = shell->enlarge_present ? 0.0f : panel_prev.x;
+    poy = shell->enlarge_present ? 0.0f : panel_prev.y;
+    fx = panel_prev.w > 0.0f || shell->enlarge_present ? sx - pox : sx;
+    fy = panel_prev.h > 0.0f || shell->enlarge_present ? sy - poy : sy;
 
     memset(&oo, 0, sizeof oo);
     oo.transparent = false;
@@ -6931,15 +7326,26 @@ static void shell_enlarge_export_msg_build(yamd_shell *shell, cui_ctx *ctx, cui_
     cui_overlay_end(ctx);
 }
 
+typedef struct shell_enlarge_header_ctx {
+    yamd_shell *shell;
+    float wrap_w;
+} shell_enlarge_header_ctx;
+
+static void shell_enlarge_header_toolbar(cui_ctx *ctx, void *user) {
+    shell_enlarge_header_ctx *hctx = (shell_enlarge_header_ctx *)user;
+    shell_enlarge_build_toolbar(hctx->shell, NULL, ctx, hctx->wrap_w);
+}
+
 static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
+    shell_enlarge_header_ctx hctx;
     cui_dialog_opts opts;
     cui_image_viewer_opts vo;
     cui_image_view iv;
     yamd_an_overlay *ov = &shell->enlarge_an_overlay;
     cui_vec2 vps, mp;
     cui_rect panel_prev;
-    float vw, avail_h, ow, fx, fy;
+    float vw, avail_h, ow, fx, fy, panel_w, view_w;
     bool present, show_tb;
     cui_overlay_opts oo;
 
@@ -6958,6 +7364,10 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shel
 
     shell_enlarge_attach_cache(shell, frame);
     shell_enlarge_process_pending(shell, ctx, ui);
+    /* Headless contexts have no cui_app pre_frame hook: flush synchronously here
+     * before reading vps/present so both always switch in one frame. */
+    if (shell->enlarge_present_req && !shell->enlarge_pre_frame_active)
+        shell_enlarge_apply_present(shell, ui, shell->enlarge_present_target);
     if (!shell->enlarge_open) return;
     shell_enlarge_gestures(shell, ctx);
     if (!shell->enlarge_open) return;
@@ -6977,6 +7387,20 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shel
     opts.persistent = true;
     opts.borderless = present;
     opts.no_close_button = present;
+    hctx.shell = shell;
+    hctx.wrap_w = 0.0f;
+    if (!present) {
+        /* The annotation toolbar lives centred inside the dialog header instead
+         * of on its own row below it, saving a full row of vertical chrome. On
+         * narrow dialogs reserve equal wings for title and close button and let
+         * extra tools go into the toolbar's own overflow menu. */
+        float header_inner = opts.width - 50.0f;
+        hctx.wrap_w = header_inner - 2.0f * 118.0f - 24.0f;
+        if (hctx.wrap_w > 640.0f) hctx.wrap_w = 640.0f;
+        if (hctx.wrap_w < 360.0f) hctx.wrap_w = 360.0f;
+        opts.header_center = shell_enlarge_header_toolbar;
+        opts.header_center_user = &hctx;
+    }
 
     panel_prev = cui_get_rect(ctx, (cui_make_id(ctx, YAMD_T("View Enlarged")) ^ 0xD1A106u) ^ 0x9A4Eu);
     if (!cui_dialog_begin(ctx, YAMD_T("View Enlarged"), &shell->enlarge_open, &opts)) {
@@ -7007,14 +7431,12 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shel
             memset(&oo, 0, sizeof oo);
             oo.transparent = true;
             cui_overlay_begin(ctx, "enlarge-toolbar-float", fx, fy, ow, 64.0f, &oo);
-            shell_enlarge_build_toolbar(shell, ui, ctx);
+            shell_enlarge_build_toolbar(shell, ui, ctx, 0.0f);
             cui_overlay_end(ctx);
         } else {
             shell->enlarge_toolbar_rect[0] = shell->enlarge_toolbar_rect[1] = 0.0f;
             shell->enlarge_toolbar_rect[2] = shell->enlarge_toolbar_rect[3] = 0.0f;
         }
-    } else {
-        shell_enlarge_build_toolbar(shell, ui, ctx);
     }
     if (!shell->enlarge_open) {
         yamd_shell_enlarge_close(shell);
@@ -7027,14 +7449,18 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shel
         iv.zoom = shell->enlarge_zoom;
         iv.cx = shell->enlarge_cx;
         iv.cy = shell->enlarge_cy;
+        panel_w = opts.width < vps.x - 32.0f ? opts.width : vps.x - 32.0f;
+        view_w = present ? vps.x : panel_w - 48.0f;
+        if (view_w < 40.0f) view_w = 40.0f;
         memset(&vo, 0, sizeof vo);
-        vo.width = CUI_FILL;
+        vo.width = CUI_PX(view_w);
         vo.height = CUI_PX(present ? vps.y : avail_h);
         vo.max_zoom = 16.0f;
         vo.checkerboard = shell->enlarge_kind == YAMD_ENLARGE_IMAGE;
         vo.no_pan = true;
         vo.no_keys = true;
-        vo.pan_snap = shell->enlarge_manual_pan;
+        vo.snap_view = shell->enlarge_view_snap_frames > 0;
+        vo.pan_snap = shell->enlarge_manual_pan || vo.snap_view;
         vo.overlay = yamd_an_viewer_overlay;
         vo.overlay_user = ov;
 
@@ -7051,9 +7477,9 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shel
         ov->draft_y1 = shell->enlarge_shape_y1;
         ov->draft_pts = shell->enlarge_draft_pts;
         ov->draft_n = shell->enlarge_draft_n;
-        ov->style_r = yamd_an_palette_rgba(shell->enlarge_color_idx, 0);
-        ov->style_g = yamd_an_palette_rgba(shell->enlarge_color_idx, 1);
-        ov->style_b = yamd_an_palette_rgba(shell->enlarge_color_idx, 2);
+        ov->style_r = shell->enlarge_color.r;
+        ov->style_g = shell->enlarge_color.g;
+        ov->style_b = shell->enlarge_color.b;
         ov->style_width = yamd_an_width_step(shell->enlarge_width_idx);
         ov->style_highlighter = shell->enlarge_tool == YAMD_AN_TOOL_HIGHLIGHTER;
 
@@ -7066,10 +7492,10 @@ static void build_enlarge_dialog(yamd_shell *shell, yamd_ui *ui, const yamd_shel
         cui_label(ctx, YAMD_T("Preview is not available for this item"));
     }
 
-    shell_enlarge_color_pop_build(shell, ctx, panel_prev);
     shell_enlarge_text_overlay_build(shell, ctx, panel_prev);
     shell_enlarge_export_msg_build(shell, ctx, panel_prev);
     cui_dialog_end(ctx);
+    if (shell->enlarge_view_snap_frames > 0) shell->enlarge_view_snap_frames--;
 }
 
 /* Small icon-only zoom button in the top-right corner of a hovered image. The
@@ -7588,7 +8014,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * such gesture is active, and on its release frame, the caret's click
      * handling below is skipped so the release does not move the caret. */
     {
-        int gesture_frame = 0;
+        int gesture_frame = shell_doc_scrollbar_input(shell, ctx);
         if (shell->image_resize_active) {
             gesture_frame = 1;
             {

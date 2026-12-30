@@ -1355,3 +1355,71 @@ ight]`。
 - **演示态全屏归属必须显式记账**：`enlarge_os_fs_owned` 仅在进入演示前非 OS 全屏、由演示主动切入 OS 全屏时置真；原本已 OS 全屏进入演示时，退出演示或关弹窗都不得还原窗口，避免抢走主窗口自身的全屏状态。Esc 分级中「退出全屏演示」先于「退回选择工具」，演示态悬浮工具条用帧计数（`<120` 帧）自动收起且判定区域同时含逻辑 `mp.y<64` 与工具条矩形。
 - **真机脚本必须防前台串台与假阳性断言**：全屏下置前禁止 `ShowWindow(SW_RESTORE)`（会把 OS 全屏还原成窗口态），须用 `AttachThreadInput + SetForegroundWindow`；每次发键/点击前校验 `GetForegroundWindow()` PID 与 `WindowFromPoint` 根窗口属于测试进程，否则立即中止（绝不把键鼠发给本机安装版或编辑器）。断言要先证明前置状态为真（如点 PRESENT 前先断言非演示 header 像素 >0，点按钮后断言 header 消失而不仅是窗口 rect 未变），坐标定位优先用图像固有特征锚点（蓝块 bbox 反推图像矩形）而非固定屏幕坐标。输出重定向到日志文件落盘，避免并行/中断丢 stdout 后无从复盘。
 - **MSVC 通过不代表 GCC `-O2 -Wformat-truncation` 通过**：把最长 1023 字节的路径文件名 `%s` 拼进 256 字节 toast 缓冲，在 MSVC `/W4 /WX` 与本地 Clang 全绿，却在 Linux GCC `-O2` 报 `format-truncation=` 失败（同时拖垮 `build (linux-gcc)` 与 `performance gate (linux)`）。发版前用 MinGW `gcc -std=c99 -O2 -Wall -Wextra -Wformat-truncation=2 -Werror=format-truncation` 对改动文件做本地预检；已知上限的路径参数显式写精度（如 `%.200s`）让编译器证明不会溢出。
+- **弹层选择卡片必须锚定触发按钮，不能图省事固定在查看区左上角**：放大弹窗色板弹层最初硬编码在 `(view.x+12, view.y+12)`，离工具栏色板按钮上千像素，用户一用就发现“位置偏了”；且用上一帧 `panel_prev` 换算父 panel 坐标时，首帧 `panel_prev.w==0` 回退 `fx=sx` 会多叠一次 panel 原点，造成绘制位置与 `enlarge_color_pop_rect` 命中框不一致。改为在构建工具栏按钮后立即用 `cui_last_rect(ctx)` 记录按钮矩形，由纯函数 `yamd_an_color_pop_place` 计算按钮下方居中（越界水平 clamp、下方不够翻上方）落点，首帧父矩形无效宁可晚一帧画也不要错位画。
+- **走 `YAMD_T` 不等于已做 i18n，带缓存的翻译文本还要监听语言变化**：状态栏 `words: %zu, chars: %zu` 源码包了 `YAMD_T` 但漏在 `i18n_zh.inc` 加词条，中文界面原样回退英文；而 `stats_label` 缓存 dirty 条件只看字数/选区/wpm，漏加当前语言 id，导致即便补了词条运行中切语言也不会立即刷新。补词条时必须同步检查引用它的缓存型 `snprintf` 标签 dirty 条件，并用「运行中切 zh→en 不编辑文档直接看标签」断言钉死。
+- **真机定位图标与量弹层别踩内部分裂与 tooltip 遮挡**：CUI 线框图标内部空隙可能大于 9px，按列聚类阈值太小会把椭圆/圆环拆成两个假图标导致索引错位；点悬停放大按钮等固定位置前必须用图像固有特征（蓝块分数坐标反推图像矩形）动态定位并先断言弹窗工具条已出现，否则会把 F11 切到主窗口全屏。按钮 tooltip 悬停时会遮住紧贴其下方的弹层首行色块，像素几何测量优先用未被遮挡的底行色块或卡片边缘。
+- **全屏平滑验收不能只看 WGC / BitBlt，先排除 MPO 独立翻页盲区**：窗口铺满显示器进入 Multiplane Overlay 独立翻页后，DWM 合成面停止更新，WGC/BitBlt 会反复拍到切前旧窗口纹理（旧弹窗贴左上角+右下黑边）甚至 `frames=0`，把抓屏盲区误判成“卡死/黑帧”。验收演示/全屏切换上屏帧必须用 DXGI Desktop Duplication（按 `LastPresentTime` 对齐输入时刻）或外部录屏；改窗口样式（含 `WS_POPUP`）在本机不仅救不了 MPO 观测还会让画面不再上屏。
+- **WGL 窗口 DC 改尺寸重建交换链的固有卡顿用 GDI 软件呈现过渡绕过**：AMD 驱动上连纯 `glClear` 窗口在 `SetWindowPos` 全屏/还原后的首次 `SwapBuffers` 都要阻塞并伴随黑帧/百余毫秒断档，调窗口样式/vsync 均无效。进入演示前切到 CUI 软件呈现（`cui_app_set_present_software`，直接 `BitBlt` 写 DWM 重定向表面，不销毁 GL 上下文），退出还原窗口尺寸后**必须在约 20ms 内切回 GL**（第 198 轮纠正：原 250ms 延迟会在落位后制造第二次错版闪帧与 60–104ms 断档，详见下文）。注意切渲染器后字形图集由 `cui_set_renderer` 自动用旧渲染器销毁并重建，而调用方 `cui_image_*` 裸句柄不跨渲染器通用，切前释放弹窗纹理并置 dirty 在新渲染器重建，GL 文档画布纹理跳过更新即可原样保留。
+- **观测代码自身开销会严重污染时序，诊断包装器收尾必须清干净**：早期给每个绘制节点每帧 `fopen`/`fflush`、抓屏每帧 Map 25MB staging 纹理，测出的 173ms Swap 阻塞其实是探针负载。诊断计时一律用内存环形缓冲、手动触发一次性落盘；收尾用 `git diff` 逐项核对第三方文件是否回到 HEAD（防 `while (0);;` 双分号或 `extern` 局部声明残留）。
+- **CUI 窗口适配层 `ui->app` 可能是哨兵 `(cui_app*)1`，`ui_app(ui)` 会返回 NULL**：包装 CUI 全局 API 时不能自己写 `if (!ui_app(ui)) return 0;`，应把指针交给 CUI 内部 `cui__app_or_current` 解析当前 app（本例表现为软件呈现静默未切上、白跑一轮 DD 测试）。
+- **Python 改代码脚本必须用 `&&` 串联编译与测试，触发文件与读取文件名要一致**：断言抛异常后换行写的 `cmake --build` 仍会继续跑旧二进制造成假绿/假红；C 固定写 `ft_trace.txt` 而 Python 死等 `ft_<tag>.txt` 导致超时报 `FileNotFoundError`（实际文件已生成）。
+
+## 第一百九十八轮：被验收窗口漏掉的延迟切回 GL
+
+- **验收统计窗口必须覆盖代码里所有延迟定时之后**：第 197 轮把退出演示的 GL 恢复定在 `cui_time + 0.25`，而 DD 判据 `wrong_after` 只算到 `land+250`、`maxgap` 只算到 `land`，恰好把 250ms 后的卡顿与错版帧排除，得出「0 黑帧/0 错帧」的假绿。用户实测仍见跳动。→ 全时段统计（至少 `land+700ms`）并加入全帧亮度/蓝框几何判据；凡代码里有 `_at = now + Δ` 的延迟动作，验收窗口必须 > Δ + 单帧重建耗时。
+- **把不可避免的 WGL 交换链重建延后，等于人为制造第二次跳变**：退出演示后 250ms 才切回 GL，实测每次在 `land+250~300ms` 出现 1–2 帧旧全屏错位画面（蓝框 x05 456→2072、lum 222.6→231.3）与 60–104ms `SwapBuffers` 阻塞（临时帧计时实测 92.83ms，稳态 20–25ms）。把恢复提前到落位后 10–25ms 后错版帧归零、无二次跳变；60ms 即复现错版（DWM 重定向表面重绑定约 50ms）。→ 尺寸变化期借道软件呈现，但 GL 恢复要紧贴落位完成，把唯一一次重建合并进切换响应，不要“等画面稳了再切回去”。
+- **软件呈现不能常驻兜底**：`CUI_RENDERER=software` 下全屏演示（跳过主文档画布）11ms/帧，但窗口态主文档软件光栅约 87–90ms/帧（GL 约 17–23ms），常驻会让编辑退化到约 11fps。软件呈现只用于跨越尺寸变化的那几十毫秒。
+- **同类路径要逐一核对是否共用机制**：本轮放大弹窗演示走 `pre_frame` + 软件过渡，主窗口 F11（`YAMD_CMD_FULLSCREEN` → `yamd_ui_set_fullscreen`）仍直接 `cui_app_fullscreen/restore`，实测进出各有全黑帧（dark=1.0）与 127–187ms 断档；只修演示路径不覆盖主窗口全屏。试过仅在主窗口 `yamd_ui_set_fullscreen` 里切软件呈现而不改成 `pre_frame` 原子落位，反而让进入出现黑帧并丢前台焦点，已撤回。要修主窗口全屏必须同样改成「请求 → pre_frame 应用 → 20ms 内恢复 GL」。
+- **本机环境全局 55ms/帧抖动会淹没绝对帧间隔判据**：末段测试中连空闲窗口态都稳定 55–56ms/帧（Magpie 等桌面钩子干扰 DXGI 采集），此时只能用确定性指标（错版帧数、黑帧数、最终窗口矩形、测试全量）判定，不能把绝对 maxgap 变化归咎于业务代码。
+
+## 第一百九十九轮：换 DXGI/D3D12 呈现后端根治全屏黑帧
+
+- **第 198 轮「WGL 停顿不可消除」只在 WGL 内成立，别把渲染后端的硬限制当成产品的硬限制**：WGL 默认帧缓冲绑定 HWND DC，改尺寸必重建且 AMD 驱动翻黑，应用层怎么调 pre_frame / 软件过渡都消不掉（本轮实测：仅 pre_frame 进入 3 黑帧+158ms；pre_frame+软件过渡进入 2 黑帧+174ms、退出 1 黑帧+301ms；临时计时定位到切回 GL 后 300ms 无渲染调用、黑帧落在该空档）。CUI 自带现成的 `CUI_D3D12` + `cui_gpu_*`（DXGI 交换链、`cui_gpu_iface` 与 `cui_gl_iface`/`cui_sw_iface` 同接口），顶层 CMake 默认打开、YaMD `desc.renderer = CUI_RENDERER_GPU` 即可切换，**不改 YaMD 纹理/绘制代码**；主窗口 F11 与放大演示 8 路全部 0 黑帧 / 0 亮度跳变 / 0 错版。显式 `CUI_RENDERER=opengl` 可回退，`cui_app.c` 在 `cui_gpu_create` 失败时自动回退 GL。
+- **渲染器切换的重绘请求会被同帧 `cui_end_frame` 清掉**：`cui_end_frame` 每帧置 `animating=false`、`wakeup=-1`，因此 `cui_app_set_present_software` 里的 `cui_request_redraw` 被本帧消费，`cui_app_frame` 末尾 `cui_needs_redraw` 为假 → `cui__plat_wait(INFINITE)` 睡眠数百毫秒。补 `present_switch_frames` 在 `cui__app_render` 末尾续帧可消除该睡眠（但不足以单独消掉 WGL 黑帧）。
+- **软件呈现过渡只适用于「被不透明弹窗完全覆盖」的切换**：放大演示全屏期跳过主文档、软件帧约 11ms，可常驻；主窗口 F11 文档可见，软件光栅实测 96.79ms/帧，短过渡既来不及在 DWM 预算内落位、切回 GL 又必翻黑。遇到「应用层调度怎么都不见效」时先核对两条路径的可见内容差异，别继续堆定时器。
+- **切渲染器前必须用旧渲染器销毁纹理**：`yamd_doc_view_drop_image` 要在 `yamd_ui_set_present_software` 之前调用；D3D12 后端下 `cui_app_set_present_software` 在 `!app->gl` 处直接返回 false，此时 `yamd_shell_apply_fullscreen` 不能提前 return，否则全屏切换被静默跳过（曾因此测出假 0 黑帧，窗口矩形仍是窗口态）。验收一律同时断言最终窗口矩形。
+
+## 第二百轮：自动化探针绿灯 ≠ 用户实测可接受
+
+- **连续两轮用 DD 上屏探针宣布「已解决」、连续两轮被用户实测推翻**（第 197 轮漏检 250ms 后错版；第 199 轮 D3D12 8 路 0 黑帧/0 错版，但用户实测「比之前更差」）。DD 只覆盖「切换瞬间的黑帧/亮度/几何」，不覆盖稳态编辑帧率、输入延迟、字体/图片显示质量、DWM 动画顿挫、滚动与导出等真实使用体验。→ 任何「丝滑」类结论必须由用户实测确认，且 A/B 必须覆盖稳态操作；测试报表里只能写「探针指标通过」，不能写「已解决」。
+- **换渲染后端是高风险全局改动，不能只凭一条切换指标就设为默认**：D3D12 改变了全部绘制、纹理、字体与呈现路径，收益（F11 无黑帧）可能以整体体验退化为代价。切换默认后端前必须与旧后端做完整交互 A/B，并保留一键回退清单。
+
+## 第二百零一轮：局部黑带与「视频能一眼看出」的判据缺口
+
+- **全黑帧判据 `dark>0.85` 会漏掉肉眼最刺眼的局部黑带**：录屏目视看到进入全屏/演示时右侧 10–16% 纯黑带 + 底部任务栏残留持续 2–3 帧、随后 140–217ms 停顿、再突然跳成新布局；DD 却报 `pre_black=0 / wrong_all=0` 的绿灯。原因是黑带只占屏幕 11–16%，全帧暗像素比例远不到 0.85。→ 切换类验收必须录真实上屏序列并目视，量化上要同时看暗像素比例 >0.05、亮度突降 >20、最终窗口矩形与任务栏区域，不能只检全黑。
+- **换默认渲染后端前必须确认所有既有平滑机制在新后端可用**：第 197/198 轮放大演示靠 `cui_app_set_present_software` 的软件过渡跨过尺寸变化；D3D12 下该函数在 `!app->gl` 处直接返回 false，机制静默失效，用户实测「比之前更差」。计时进一步定位 D3D12 `ResizeBuffers` 独占 97–185ms（`cui__d3d12_idle` 仅 1–2ms），禁用 DWM 窗口过渡动画无效；GDI 旧帧拉伸桥接虽消黑带却污染 WGL HDC 引入 dark=1.0 全黑帧，更糟。三项均撤回，回退到第 198 轮 WGL 基线。
+- **本机 AMD 驱动 + 3200×2000 + DWM 的表面重建开销是共同下界**：WGL、D3D12、软件过渡都复现 100–217ms 帧间隔与 10–16% 黑带；应用层加定时器、切后端、GDI 桥接都无法消除。遇到驱动层下界就停止堆方案，如实记录并回退到用户实测更好的版本。
+
+## 第二百零二轮：以用户认定的「交接前」做真基线，别只跟自己上一轮比
+
+- **连续几轮都在跟自己上一轮比，忘了用户比的是交接前**：第 198 轮把 `enlarge_sw_restore_at` 从 `+0.25` 改到 `+0.020`，虽消掉退出错版帧，却让退出断档从 80–134ms 恶化到 208ms + 2 次亮度跳变，用户实测「比交接前更差」。必须用 `git worktree` 检出 HEAD 与交接时状态，在同一录制脚本下三方 A/B，才能分清「固有现象」与「自己引入的退化」。
+- **局部黑带不是第 197/198 轮引入**：HEAD、交接前、第 198 轮在放大演示 `SetWindowPos` 后都出现右侧 ~62%/底部 ~60% 黑带；主窗口 F11 则无局部黑带。**分类取证**才能避免把驱动/DWM 下界误当成自己的 bug 去乱改渲染后端。
+- **软件呈现期的 GDI 桥接虽不污染 WGL，但填不掉 DWM 在 `SetWindowPos` 内合成的旧表面**：早先在 WGL 模式用 GDI `StretchBlt` 写 HDC 会污染交换链引出全黑帧；在 `app->present_software == true` 时 HDC 归 GDI 所有，桥接可安全执行且把黑带从 2 帧降到 1 帧，但并排 PNG 显示残留那 1 帧与交接前肉眼无差别——黑带来自 `SetWindowPos` 调用内部 DWM 的即时合成，事后 `StretchBlt` 来不及。→ 帧数指标改善不等于观感改善，必须目视并排确认；无实质收益的改动立即撤回。
+- **e2e 失败先做「撤销改动」对照再归因**：`verify_f11_export.py` 在「主窗口 OS 全屏→PRESENT」报 `ddcap_png` no frame（桌面 30s 无新帧），撤销桥接后同一位置同样失败，确认不是桥接回归，避免误撤正确改动。
+
+## 第二百零六轮：离屏整帧 + 帘幕遮罩
+
+- **`yamd_ui->app` 在窗口路径下是 `(cui_app*)1` 哨兵，不是可解引用的 `cui_app*`**：新增 `yamd_ui_offstage_pixels` 时照抄了别处对 `ui->app` 的非空判断，把哨兵 `1` 传给 `cui_app_offstage_pixels` 直接触发访问违例（0xC0000005），且崩在 `fs_trace("apply enter")` 与 `cover frame call` 之间，极易误判为渲染崩溃。→ 所有需要真实 `cui_app*` 的包装函数一律用 `ui_app(ui)`（`==1` 返回 NULL，交给下层回退 `cui__current_app` 或直接失败），不要直接读 `ui->app` 做非空判断。
+- **切换过渡帧的「黑带/错版」可以在应用层用帘幕完全遮住，关键是帘幕像素必须等于揭幕后的最终帧**：进入时用离屏预渲染出的目标尺寸整帧像素（`yamd_ui_cover_show_frame`）而不是截取当前屏幕（旧方案截的是窗口化的 W 画面，整屏 BitBlt 需 ~60–75ms 且与最终帧不一致）；退出时用当前全屏窗口 DC 冻结（整屏被窗口覆盖，13ms），在帘幕下恢复窗口并让普通渲染器直接画下一帧，下一次 `pre_frame` `DwmFlush` 后揭幕，顺带遮掉窗口恢复瞬间的系统标题栏/边框过渡帧（此前 `S→O(系统标题栏)×4→E`）。
+- **揭幕后 1–2 帧的细微差异（仅主窗口底部状态栏/边缘）不是错版帧**：逐像素对比差异 bbox 只在底部一条 ~30px 带，蓝框几何与布局已正确；为它再延迟一帧揭幕会明显增加切换延迟，不值得。判断修复是否到位要区分「布局/标题栏错版」与「同布局下局部内容晚一帧」。
+- **分层帘幕窗口 + DIB 必须跨切换复用**：每次 `CreateWindowExW(WS_EX_LAYERED)+UpdateLayeredWindow(新 DIB)` 约 15–20ms（32-bit 25MB DIB 首次缺页），复用同一 HWND/DIB 后 `UpdateLayeredWindow` 降到 ~7ms；隐藏用 `ShowWindow(SW_HIDE)` 而不是 `DestroyWindow`。同理，退出时长等待（旧方案 190ms）来自在帘幕下还等待窗口化离屏帧；退出方向应直接让正常渲染器出帧。
+
+## 对话框内嵌工具栏与单实例（第 207 轮）
+
+- **CUI grouped 工具栏不能放在 `CUI_FIT` 父容器里**：它的 `paint_tool_measure` 以父容器宽作为下一帧的溢出预算；父容器随药丸变窄会把宽度越收越小，几帧后大部分按钮全进了 `...` 菜单。→ 给显式宽度（`CUI_PX`）的外层包装，宽度按可用头部空间与两侧预留翼计算，窄处主动交给原生溢出菜单。
+- **跨进程 `WM_COPYDATA` 开文件不要在 wndproc 里直接做 UI 操作**：原生模态对话框循环也会派发 `WM_COPYDATA`。→ 子类过程只做严格边界解析入队（NUL 分隔 + 双 NUL 结尾校验，拒绝尾部垃圾/空串/超长）并返回 TRUE，`SendMessageTimeoutW` 自带唤醒；在 `window_frame` 里排空调 `yamd_app_open`，并在 `yamd_app_init` 之前做转发判断退出，避免第二进程碰会话与设置文件；子类用 `WM_NCDESTROY` 自恢复并 `RemovePropW`。
+
+## 首帧性能预算与字数统计（第 208 轮）
+
+- **首帧超时先拆“视图外”的尾巴，别盯着解析器硬削**：`TC-LAY-014` D-L 首帧 ~346ms 里解析+索引+渲染合计不到一半，真正压过 300ms 的是状态栏首帧绕过防抖同步跑全文 `yamd_text_stats_doc`（~164ms）。临时插桩用 QPC/`yamd_clock_system()` 按 `app_start` 子段、`begin/app_frame/end`、函数内 `tail` 逐层打点，验证后立即删净再动手改算法。
+- **辅助全文功能（字数/大纲/拼写）要统一审视是否抵消 `defer_inlines` 或绕过防抖**：防抖注释写着“不让 10MB 扫描落在按键帧上”，却用 `!stats_label[0]` 在首帧强制同步执行，自相矛盾。大范围的纯文本统计放后台 worker 只扫快照字节（worker 内不碰 `YAMD_T`/`snprintf` 语言标签，回 UI 线程 `shell_tasks_poll` 再格式化），并用 key（tab/serial/caret/anchor/wpm）丢弃过期结果，避免后台结果覆盖更新的选区标签。
+- **单遍内联 ASCII 扫描替代逐码点 `yamd_utf8_decode` + 二次行数扫描**：CRLF 在 CR 分支一次消费两字节并计一次换行，既保证 `chars` 与行数语义不变，又省掉 `yamd_text_line_count` 的第二次 10MB 扫描；`'-'`/`'` 的 lookahead 只要下一字节 `<0x80` 就不进 `stats_next_cp`，但必须为 `>=0x80` 保留多字节回退（`a'é` 仍是同一个词），并用独立朴素参考实现差分测试钉死。
+- **测试里直接改 `stats_next_due=0` 绕过防抖时不能同时触发 `key_changed`**：本函数 `key_changed` 分支会把 `next_due` 重写为 `now+0.4`；应在 key 字段已与 doc 相同时只置 `stats_dirty=1, stats_next_due=0` 再跑帧。另外 C 字符串里 `\x` 转义后紧跟十六进制字母（如 `b`）会组成 `\x99b` 报 C7744，相邻字面量 `"\xc3\xa9" "b"` 断开。
+- **`cmake --build ... | tail` 的管道退出码是 `tail` 的 0**：编译失败仍会接着运行旧测试二进制制造假结果。bash 构建链一律 `set -e` + `set -o pipefail`（或在 bash -lc 内串联）。
+
+## 首帧可见元数据与文档滚动条（第 209 轮）
+
+- **别为压首帧指标把首屏就要看的状态栏标签挪后台**：第 208 轮为让 `TC-LAY-014` 过 300ms 把大文档字数统计放到后台 worker，用户实测“首帧标签晚一拍”（真机约 1.5s 后才出现）。根因是旧算法太慢（164ms），优化成单遍 ASCII 快路径后只要 43–65ms，首帧同步算即可（首帧总耗时 209–222ms 仍 <300ms），后台 job 状态机整套删除更简单。**规则：能用算法提速消除的首帧成本，优先算法提速 + 编辑期防抖；不要把用户首屏可见内容异步化后再宣布优化成功。** 提出“某功能挪后台”前先测优化后算法本身的耗时。
+- **`CUI_COLOR_*` 宏不是真实颜色，不能直接喂 `cui_alpha`**：`CUI_TOKEN_COLOR(t)` 展开是 `{ (uint8_t)t, 0xC5, 0x1D, 0 }`（alpha 字节是 token 标记的一部分），对它调 `cui_alpha` 后 `cui_draw_rect` 仍按 token 解析并画出不透明主题色（实测画出 `0x0b0b0b` 纯黑块，单测只看形状宽度还会漏）。**规则：凡是要改透明度/混合颜色的主题 token，先 `cui_color_of(ctx, CUI_COLOR_...)` 解析成真实颜色再 `cui_alpha`；像素测试顺带断言“非纯黑/非全不透明”而不是只断言有像素。**
+- **`cmake --build --target clean` 会删掉 configure 期 `file(WRITE)` 生成的 `build/generated/yamd.rc`**（CMakeLists 无对应 custom command 重建它）。顺序必须是 **clean → `cmake -S -B`（configure）→ build**；写反会在 `yamd.rc.res` 报 `fatal error C1083: yamd.rc: No such file`。
+- **本机是 200% DPI（物理 3200×2000，虚拟逻辑屏 1600×1000）**：DPI-unaware 的 Python 脚本调 `GetSystemMetrics`/`SetWindowPos`/`SendInput` 全在虚拟坐标系，窗口会落到屏幕外或被最小尺寸（800×600pt=1600×1200 物理 px）夹住，超屏部分 `BitBlt` 会抓到背后窗口的文字。**规则：真机截图/鼠标脚本第一行就 `u32.SetProcessDpiAwarenessContext(-4)`（Per-Monitor V2），窗口放进物理屏内；验证滑块位移别用“滚几行滚轮看 thumb 移几 px”（10MB 文档总高数百万 pt，位移 <0.1px），用拖滑块或正文像素差。**

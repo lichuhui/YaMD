@@ -321,6 +321,12 @@ uint8_t yamd_an_palette_rgba(int index, int channel) {
     return k_palette[index][channel];
 }
 
+cui_color yamd_an_palette_color(int index) {
+    cui_color c = { yamd_an_palette_rgba(index, 0), yamd_an_palette_rgba(index, 1),
+                    yamd_an_palette_rgba(index, 2), 255 };
+    return c;
+}
+
 float yamd_an_width_step(int index) {
     if (index == 0) return YAMD_AN_LINE_THIN;
     if (index == 2) return YAMD_AN_LINE_THICK;

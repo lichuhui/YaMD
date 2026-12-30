@@ -367,7 +367,7 @@ void cui__app_render(cui_app *app) {
         app->force_present = false;
     } else
 #endif
-    if (app->gl) {
+    if (app->gl && !app->present_software) {
         cui_gl_render(app->gl, dd, true);
         cui__plat_gl_swap(app);
         app->force_present = false;
@@ -391,6 +391,17 @@ void cui__app_render(cui_app *app) {
             sw_stride = w * 4;
         }
         cui_sw_render(app->sw, dd, target, w, h, sw_stride, CUI_SW_BGRA);
+        if (app->offstage_w > 0 && app->offstage_h > 0) {
+            /* YaMD local patch: hold the frame in the software target so a window
+             * resize can present it in one synchronous call; nothing reaches the
+             * window on this frame. */
+            app->offstage_ready = w == app->offstage_w && h == app->offstage_h;
+            app->offstage_pixels = app->offstage_ready ? target : NULL;
+            app->offstage_stride = app->offstage_ready ? sw_stride : 0;
+            app->force_present = true;
+            cui_request_redraw(app->ui);
+            return;
+        }
         int dx, dy, dw, dh;
         bool changed = cui_sw_last_damage(app->sw, &dx, &dy, &dw, &dh);
         bool full = app->force_present || !app->presented_once;
@@ -404,10 +415,20 @@ void cui__app_render(cui_app *app) {
 
 /* A live resize can draw inside the wait, before the loop can read the worker's result. */
 static void cui__app_begin(cui_app *app) {
+    if (app->pre_frame) {
+        app->pre_frame(app->pre_frame_user);
+    }
     if (!app->in_live_resize) cui__app_wake_reset(app);
     float w, h, s;
     int fw, fh;
     cui__plat_metrics(app, &w, &h, &s, &fw, &fh);
+    if (app->offstage_w > 0 && app->offstage_h > 0 && s > 0.0f &&
+        !(app->gl && !app->present_software)) {
+        w = (float)app->offstage_w / s;
+        h = (float)app->offstage_h / s;
+        fw = app->offstage_w;
+        fh = app->offstage_h;
+    }
     cui_set_viewport(app->ui, w, h, s);
     double now = cui__plat_now();
     float dt = (float)(now - app->last_time);
@@ -485,6 +506,103 @@ void cui_app_set_live_frame(cui_app *app, void (*frame)(cui_ctx *ui, void *user)
     if (!app) return;
     app->frame_cb = frame;
     app->frame_user = frame ? user : NULL;
+}
+
+/* YaMD local patch */
+/* Switch only the presentation path so window-size changes can avoid WGL swap-chain rebuild stalls. */
+bool cui_app_set_present_software(cui_app *app, bool on) {
+    app = cui__app_or_current(app);
+    if (!app || !app->gl) return false;
+    if (app->present_software == on) return true;
+    if (on) {
+        if (!app->sw) app->sw = cui_sw_create();
+        if (!app->sw) return false;
+        cui_sw_set_incremental(app->sw, true);
+        app->present_software = true;
+        cui_renderer_iface iface = cui_sw_iface(app->sw);
+        cui_set_renderer(app->ui, &iface);
+    } else {
+        app->present_software = false;
+        cui_renderer_iface iface = cui_gl_iface(app->gl);
+        cui_set_renderer(app->ui, &iface);
+    }
+    app->force_present = true;
+    /* cui_end_frame clears animating at the start of this frame, so the request
+     * below is consumed before the loop checks cui_needs_redraw again. */
+    cui_request_redraw(app->ui);
+    return true;
+}
+
+void cui_app_set_pre_frame(cui_app *app, void (*fn)(void *user), void *user) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    app->pre_frame = fn;
+    app->pre_frame_user = fn ? user : NULL;
+}
+
+/* YaMD local patch: rasterize at a target window size without presenting, then
+ * present that completed frame synchronously right after the window resize. */
+bool cui_app_set_offstage_size(cui_app *app, int width, int height) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    if (width < 0) width = 0;
+    if (height < 0) height = 0;
+    if ((width > 0) != (height > 0)) return false;
+    if (width > 0 && (!app->sw || (app->gl && !app->present_software))) return false;
+    if (app->offstage_w == width && app->offstage_h == height) {
+        if (width > 0) {
+            app->force_present = true;
+            cui_request_redraw(app->ui);
+        }
+        return true;
+    }
+    app->offstage_w = width;
+    app->offstage_h = height;
+    app->offstage_ready = false;
+    app->offstage_pixels = NULL;
+    app->offstage_stride = 0;
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+    return true;
+}
+
+bool cui_app_offstage_ready(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app && app->offstage_ready;
+}
+
+bool cui_app_offstage_pixels(const cui_app *app, const void **pixels, int *width, int *height, int *stride) {
+    if (!app) app = cui__current_app;
+    if (!app || !app->offstage_ready || !app->offstage_pixels) return false;
+    if (pixels) *pixels = app->offstage_pixels;
+    if (width) *width = app->offstage_w;
+    if (height) *height = app->offstage_h;
+    if (stride) *stride = app->offstage_stride;
+    return true;
+}
+
+void cui_app_sync_frame(cui_app *app) {
+    app = cui__app_or_current(app);
+#if defined(_WIN32)
+    if (app) cui__plat_sync_frame(app);
+#else
+    (void)app;
+#endif
+}
+
+bool cui_app_present_offstage(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app || !app->offstage_ready || !app->offstage_pixels || app->offstage_w <= 0 ||
+        app->offstage_h <= 0)
+        return false;
+    app->offstage_ready = false;
+    app->force_present = true;
+    cui__plat_present(app, app->offstage_pixels, app->offstage_w, app->offstage_h, app->offstage_stride);
+    app->offstage_pixels = NULL;
+    app->offstage_stride = 0;
+    app->presented_once = true;
+    app->last_present = cui__plat_now();
+    return true;
 }
 
 void cui__app_live_frame(cui_app *app) {

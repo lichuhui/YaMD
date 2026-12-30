@@ -102,7 +102,206 @@ int yamd_process_format_external(const char *command, const char *input, const c
     return 1;
 }
 
+int yamd_process_is_forwardable_launch(int argc, char *const argv[]) {
+    if (argc != 2 || !argv || !argv[1] || !argv[1][0] || argv[1][0] == '-') return 0;
+    return 1;
+}
+
+size_t yamd_process_pack_open_paths(const char *const *paths, int count, char *out, size_t cap) {
+    size_t need = 1, pos = 0;
+    int i;
+    if (!paths || count <= 0 || count > YAMD_OPEN_MAX_FILES || !out || cap == 0) return 0;
+    for (i = 0; i < count; i++) {
+        size_t n;
+        if (!paths[i] || !paths[i][0]) return 0;
+        n = strlen(paths[i]);
+        if (n >= YAMD_OPEN_MAX_PATH) return 0;
+        need += n + 1;
+        if (need > cap) return 0;
+    }
+    for (i = 0; i < count; i++) {
+        size_t n = strlen(paths[i]);
+        memcpy(out + pos, paths[i], n + 1);
+        pos += n + 1;
+    }
+    out[pos] = '\0';
+    return pos + 1;
+}
+
+int yamd_process_parse_open_paths(const void *data, size_t bytes,
+                                  char (*out)[YAMD_OPEN_MAX_PATH], int max_paths) {
+    const char *p = (const char *)data;
+    size_t pos = 0;
+    int count = 0;
+    if (!p || !out || max_paths <= 0 || bytes < 3 || bytes > 65536) return 0;
+    for (;;) {
+        size_t end = pos, slen;
+        while (end < bytes && p[end] != '\0') end++;
+        if (end >= bytes) return 0;   /* unterminated string */
+        if (end == pos) {
+            /* The empty string is the terminator and must be the last byte. */
+            if (end != bytes - 1 || count == 0) return 0;
+            return count;
+        }
+        if (count >= max_paths) return 0;
+        slen = end - pos;
+        if (slen >= YAMD_OPEN_MAX_PATH) return 0;
+        memcpy(out[count], p + pos, slen);
+        out[count][slen] = '\0';
+        count++;
+        pos = end + 1;
+    }
+}
+
 #if defined(_WIN32)
+
+#define YAMD_SI_PROP L"YaMD.SingleInstance.Main.v1"
+#define YAMD_SI_MAGIC ((HANDLE)(LONG_PTR)0x594D44)
+#define YAMD_SI_DWD (0x594D4401u)
+
+static HWND yamd_si_hwnd;
+static WNDPROC yamd_si_prev;
+static char yamd_si_queue[YAMD_OPEN_MAX_FILES][YAMD_OPEN_MAX_PATH];
+static int yamd_si_queued;
+
+static LRESULT CALLBACK yamd_si_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COPYDATA) {
+        const COPYDATASTRUCT *cds = (const COPYDATASTRUCT *)lp;
+        if (cds && cds->dwData == YAMD_SI_DWD) {
+            static char parsed[YAMD_OPEN_MAX_FILES][YAMD_OPEN_MAX_PATH];
+            int n = yamd_process_parse_open_paths(cds->lpData, (size_t)cds->cbData,
+                                                  parsed, YAMD_OPEN_MAX_FILES);
+            int i;
+            for (i = 0; i < n && yamd_si_queued < YAMD_OPEN_MAX_FILES; i++)
+                memcpy(yamd_si_queue[yamd_si_queued++], parsed[i], strlen(parsed[i]) + 1);
+            return (LRESULT)TRUE;
+        }
+    }
+    if (msg == WM_NCDESTROY && hwnd == yamd_si_hwnd) {
+        WNDPROC prev = yamd_si_prev;
+        RemovePropW(hwnd, YAMD_SI_PROP);
+        yamd_si_hwnd = NULL;
+        yamd_si_prev = NULL;
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)prev);
+        return CallWindowProcW(prev, hwnd, msg, wp, lp);
+    }
+    return CallWindowProcW(yamd_si_prev, hwnd, msg, wp, lp);
+}
+
+typedef struct yamd_si_search {
+    HWND exclude;
+    HWND found;
+    int all;
+} yamd_si_search;
+
+static BOOL CALLBACK yamd_si_enum_cb(HWND hwnd, LPARAM lp) {
+    yamd_si_search *s = (yamd_si_search *)lp;
+    DWORD pid = 0;
+    if (hwnd == s->exclude || !IsWindowVisible(hwnd)) return TRUE;
+    if (GetPropW(hwnd, YAMD_SI_PROP) != YAMD_SI_MAGIC) return TRUE;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId() && !s->all) return TRUE;
+    s->found = hwnd;
+    return FALSE;
+}
+
+void yamd_process_single_instance_register(void *hwnd_p) {
+    HWND hwnd = (HWND)hwnd_p;
+    yamd_si_search search;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (yamd_si_hwnd == hwnd) return;
+    if (yamd_si_hwnd) yamd_process_single_instance_unregister(yamd_si_hwnd);
+    memset(&search, 0, sizeof search);
+    search.exclude = hwnd;
+    EnumWindows(yamd_si_enum_cb, (LPARAM)&search);
+    if (search.found) return;   /* another primary already serves opens */
+    if (!SetPropW(hwnd, YAMD_SI_PROP, YAMD_SI_MAGIC)) return;
+    yamd_si_prev = (WNDPROC)(LONG_PTR)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)yamd_si_proc);
+    if (!yamd_si_prev) {
+        RemovePropW(hwnd, YAMD_SI_PROP);
+        return;
+    }
+    yamd_si_hwnd = hwnd;
+}
+
+void yamd_process_single_instance_unregister(void *hwnd_p) {
+    HWND hwnd = (HWND)hwnd_p;
+    if (hwnd && hwnd == yamd_si_hwnd) {
+        if (yamd_si_prev && IsWindow(hwnd))
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)yamd_si_prev);
+        if (IsWindow(hwnd)) RemovePropW(hwnd, YAMD_SI_PROP);
+        yamd_si_hwnd = NULL;
+        yamd_si_prev = NULL;
+    }
+}
+
+int yamd_process_single_instance_take(char (*out)[YAMD_OPEN_MAX_PATH], int max_paths) {
+    int n, i;
+    if (!out || max_paths <= 0 || yamd_si_queued <= 0) return 0;
+    n = yamd_si_queued < max_paths ? yamd_si_queued : max_paths;
+    for (i = 0; i < n; i++)
+        memcpy(out[i], yamd_si_queue[i], strlen(yamd_si_queue[i]) + 1);
+    for (i = n; i < yamd_si_queued; i++)
+        memcpy(yamd_si_queue[i - n], yamd_si_queue[i], strlen(yamd_si_queue[i]) + 1);
+    yamd_si_queued -= n;
+    return n;
+}
+
+void yamd_process_bring_window_front(void *hwnd_p) {
+    HWND hwnd = (HWND)hwnd_p;
+    DWORD ftid = 0, ctid;
+    HWND fg;
+    if (!hwnd || !IsWindow(hwnd)) return;
+    fg = GetForegroundWindow();
+    if (fg && fg != hwnd) ftid = GetWindowThreadProcessId(fg, NULL);
+    ctid = GetCurrentThreadId();
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    if (ftid && ftid != ctid) AttachThreadInput(ftid, ctid, TRUE);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SetActiveWindow(hwnd);
+    if (ftid && ftid != ctid) AttachThreadInput(ftid, ctid, FALSE);
+}
+
+int yamd_process_forward_open_to_running(const char *path) {
+    WCHAR wpath[4096], full[4096];
+    char u8[8192], buf[YAMD_OPEN_MAX_PATH + 2];
+    int wn, ulen;
+    DWORD full_len;
+    HWND target = NULL;
+    yamd_si_search search;
+    COPYDATASTRUCT cds;
+    DWORD_PTR res = 0;
+    DWORD pid = 0;
+    size_t plen;
+
+    if (!path || !path[0]) return 0;
+    wn = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)(sizeof wpath / sizeof wpath[0]));
+    if (wn <= 0) return 0;
+    full_len = GetFullPathNameW(wpath, (DWORD)(sizeof full / sizeof full[0]), full, NULL);
+    if (full_len == 0 || full_len >= (DWORD)(sizeof full / sizeof full[0])) return 0;
+    ulen = WideCharToMultiByte(CP_UTF8, 0, full, -1, u8, (int)sizeof u8, NULL, NULL);
+    if (ulen <= 1) return 0;
+    plen = (size_t)ulen - 1;
+    if (plen + 2 > sizeof buf) return 0;
+    memcpy(buf, u8, plen + 1);
+    buf[plen + 1] = '\0';
+
+    memset(&search, 0, sizeof search);
+    EnumWindows(yamd_si_enum_cb, (LPARAM)&search);
+    target = search.found;
+    if (!target) return 0;
+
+    GetWindowThreadProcessId(target, &pid);
+    if (pid && pid != GetCurrentProcessId()) AllowSetForegroundWindow(pid);
+    cds.dwData = YAMD_SI_DWD;
+    cds.cbData = (DWORD)(plen + 2);
+    cds.lpData = buf;
+    if (!SendMessageTimeoutW(target, WM_COPYDATA, 0, (LPARAM)&cds,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &res) || res != (DWORD_PTR)TRUE)
+        return 0;
+    return 1;
+}
 
 int yamd_process_spawn_window(const char *path, char *err, size_t err_cap) {
     char exe[1024];
@@ -986,5 +1185,25 @@ int yamd_process_set_job_object(int enabled) {
 int yamd_process_set_deny_open_once(unsigned long pid) {
     (void)pid;
     return 0;
+}
+
+/* Single-instance handoff is Windows-only; other platforms open their own
+ * window as before and never queue forwarded paths. */
+void yamd_process_single_instance_register(void *hwnd_p) {
+    (void)hwnd_p;
+}
+
+void yamd_process_single_instance_unregister(void *hwnd_p) {
+    (void)hwnd_p;
+}
+
+int yamd_process_single_instance_take(char (*out)[YAMD_OPEN_MAX_PATH], int max_paths) {
+    (void)out;
+    (void)max_paths;
+    return 0;
+}
+
+void yamd_process_bring_window_front(void *hwnd_p) {
+    (void)hwnd_p;
 }
 #endif

@@ -3210,6 +3210,7 @@ static void case_i18n_language_packs(void) {
     YAMD_CHECK_STR(yamd_i18n_tr("Save"), "保存");
     YAMD_CHECK_STR(yamd_i18n_tr("Export PDF"), "导出 PDF");
     YAMD_CHECK_STR(yamd_i18n_tr("Ln %d, Col %d"), "第 %d 行，第 %d 列");
+    YAMD_CHECK_STR(yamd_i18n_tr("words: %zu, chars: %zu"), "词数：%zu，字符数：%zu");
     YAMD_CHECK_STR(yamd_i18n_tr("Bold"), "粗体");
     YAMD_CHECK_STR(yamd_i18n_tr("View"), "视图");
     YAMD_CHECK_STR(yamd_i18n_tr("Help"), "帮助");

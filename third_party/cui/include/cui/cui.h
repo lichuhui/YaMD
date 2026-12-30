@@ -883,6 +883,22 @@ typedef struct cui_date_opts { int _; const char *label; const char *placeholder
 CUI_API bool cui_date_picker_ex(cui_ctx *ui, const char *id, cui_date *value, const cui_date_opts *opts);
 
 CUI_API bool cui_color_picker(cui_ctx *ui, const char *id, cui_color *value);
+/* YaMD local patch: compact/color-palette options for cui_color_picker. A zeroed
+ * opts keeps the stock 36pt swatch+HEX trigger and built-in presets. */
+typedef struct cui_color_picker_opts {
+    int _;
+    bool swatch_only;        /* compact square trigger with only a bordered color dot (no HEX text) */
+    float trigger_size;      /* square side for swatch_only (default 30pt) */
+    const char *tooltip;     /* optional trigger tooltip */
+    int placement;           /* a cui_placement value; 0 = CUI_PLACE_BOTTOM_START */
+    const cui_color *presets;/* custom preset dots (NULL or preset_count<=0 keeps built-in 8) */
+    int preset_count;        /* up to 16; laid out in rows of 8 */
+} cui_color_picker_opts;
+CUI_API bool cui_color_picker_ex(cui_ctx *ui, const char *id, cui_color *value, const cui_color_picker_opts *opts);
+/* YaMD local patch: id is the resolved trigger id (cui_make_id in the picker's own scope). */
+CUI_API bool cui_color_picker_is_open(cui_ctx *ui, cui_id id);
+CUI_API void cui_color_picker_set_open(cui_ctx *ui, cui_id id, bool open);
+CUI_API bool cui_color_picker_panel_rect(cui_ctx *ui, cui_id id, cui_rect *out);
 
 /* ------------------------------------------------------------------------ */
 /* Navigation                                                               */
@@ -1020,6 +1036,11 @@ typedef struct cui_dialog_opts {
     bool draggable;            /* the header moves the dialog; it stays inside the window */
     bool resizable;            /* the edges and corners resize it, down to a minimum size; the content is clipped when it no longer fits */
     bool borderless;           /* YaMD local patch: fill the whole client area, no header/padding/radius/scrim border (presentation mode) */
+    /* YaMD local patch: optional widget placed in the centre of the dialog header,
+     * between the left title and the right close button, so a toolbar need not
+     * occupy its own row. The dialog keeps `title` for its identity. */
+    void (*header_center)(cui_ctx *ui, void *user);
+    void *header_center_user;
 } cui_dialog_opts;
 /* Modal dialog. Shown while *open is true; closing sets it to false.
  * Escape leaves a focused text field before it can dismiss the dialog.
@@ -1387,6 +1408,10 @@ typedef struct cui_image_viewer_opts {
     bool no_keys;
     cui_image_viewer_overlay_fn overlay;
     void *overlay_user;
+    /* YaMD local patch: snap_view lands z/x/y immediately (no 0.28s spring lag)
+     * and computes fit from this frame's fixed width/height rather than the
+     * previous frame's rect, for fullscreen/presentation transitions. */
+    bool snap_view;
 } cui_image_viewer_opts;
 /* Returns true when the view changed. */
 CUI_API bool cui_image_viewer_ex(cui_ctx *ui, const char *id, cui_texture tex, int image_w, int image_h, cui_image_view *view, const cui_image_viewer_opts *opts);
@@ -3664,6 +3689,9 @@ typedef struct cui_tool_opts {
     const char *id;            /* YaMD local patch: explicit widget id string (defaults to label or icon+tooltip) */
 } cui_tool_opts;
 CUI_API bool cui_toolbar_button_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *opts);
+/* YaMD local patch: compact color picker trigger sized and budgeted like other
+ * toolbar icon items; opens the native color picker popover. */
+CUI_API bool cui_toolbar_color_picker_ex(cui_ctx *ui, const char *id, cui_color *value, const cui_color_picker_opts *opts);
 CUI_API void cui_toolbar_separator(cui_ctx *ui);
 CUI_API void cui_toolbar_spacer(cui_ctx *ui);   /* pushes the following items to the right */
 /* A group of items: a raised well in the grouped style, set apart by separators in the others. */

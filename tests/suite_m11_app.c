@@ -11,6 +11,8 @@
 #include "core/display.h"
 #include "core/layout.h"
 #include "core/md.h"
+#include "core/text_util.h"
+#include "service/i18n.h"
 #include "service/image.h"
 #include "service/io.h"
 #include "service/version_history.h"
@@ -494,8 +496,95 @@ static void case_status_bar_word_stats(void) {
     frames(&app, ui, 2);
     YAMD_CHECK_STR(app.shell.stats_label, "words: 1, chars: 5");
 
+    /* Status bar stats translate to Chinese and refresh immediately on a
+     * runtime language switch without any further edit. */
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.stats_label, "词数：1，字符数：5");
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    frames(&app, ui, 2);
+    YAMD_CHECK_STR(app.shell.stats_label, "words: 1, chars: 5");
+
     yamd_app_free(&app);
     yamd_ui_destroy(ui);
+}
+
+
+/* TC-M11A-017: on a large document the exact full-text word/char label is
+ * already on the first frame (no one-beat-later background fill-in), while a
+ * keystroke after that still debounces instead of scanning on the edit frame. */
+static void case_large_doc_stats_first_frame(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    size_t unit_len, lines = 60000, big_len, i;
+    char *big;
+    yamd_text_stats st;
+    char expected[128];
+    const char *unit = "alpha beta gamma\n";
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    unit_len = strlen(unit);
+    big_len = unit_len * lines;
+    big = (char *)malloc(big_len + 1);
+    YAMD_CHECK(big != NULL);
+    if (!big) {
+        yamd_ui_destroy(ui);
+        return;
+    }
+    for (i = 0; i < lines; i++) memcpy(big + i * unit_len, unit, unit_len);
+    big[big_len] = '\0';
+
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    yamd_i18n_set_language("en");
+    app.shell.show_status_bar = 1;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, big, big_len), 1);
+    app.doc.caret = app.doc.anchor = 0;
+
+    /* The very first frame already carries the exact label, not an empty slot
+     * waiting for a background job ~1.5s later. */
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_text_count_stats(big, big_len,
+                                         app.shell.status_reading_wpm > 0 ? app.shell.status_reading_wpm : 400,
+                                         &st),
+                   1);
+    snprintf(expected, sizeof expected, YAMD_T("words: %zu, chars: %zu"), st.words, st.chars);
+    YAMD_CHECK(app.shell.stats_label[0] != '\0');
+    YAMD_CHECK_STR(app.shell.stats_label, expected);
+
+    /* Switching to another tab's document also fills the label on that tab's
+     * first frame rather than clearing it and waiting. */
+    app.shell.stats_tab_id = 0xdeadbeefu;
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(app.shell.stats_label, expected);
+
+    /* A small selection inside a huge document computes immediately on the
+     * frame it appears. */
+    app.doc.anchor = 0;
+    app.doc.caret = 5;
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(app.shell.stats_label, "words: 1, chars: 5");
+
+    /* Back to the whole document and edit: the keystroke frame itself does not
+     * pay a full-document scan (0.4s debounce); once due, the exact result is
+     * computed synchronously without any background job. */
+    app.doc.anchor = app.doc.caret = 0;
+    YAMD_CHECK_INT(yamd_doc_insert(&app.doc, "z", 1), 1);
+    frame_once(&app, ui);
+    YAMD_CHECK_STR(app.shell.stats_label, "words: 1, chars: 5");
+    app.shell.stats_next_due = 0.0; /* bypass debounce without touching the key */
+    frame_once(&app, ui);
+    YAMD_CHECK_INT(yamd_text_count_stats(yamd_doc_text(&app.doc), app.doc.len,
+                                         app.shell.status_reading_wpm > 0 ? app.shell.status_reading_wpm : 400,
+                                         &st),
+                   1);
+    snprintf(expected, sizeof expected, YAMD_T("words: %zu, chars: %zu"), st.words, st.chars);
+    YAMD_CHECK_STR(app.shell.stats_label, expected);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    free(big);
 }
 
 static int count_line_boxes(const yamd_box *b) {
@@ -898,7 +987,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-M11A-013", "行内公式 $...$ 默认关闭设置、视图重解析选项与导出 $ / \\(...\\) 开关", 2, case_math_options_and_defaults },
     { "TC-M11A-014", "网络图片默认不加载、按文档覆盖开关优先于全局设置且不改变全局", 3, case_doc_remote_images_override },
     { "TC-M11A-015", "开启悬浮工具栏后选中文字显示格式按钮、点击加粗生效、取消选区隐藏", 3, case_selection_toolbar },
-    { "TC-M11A-016", "本地版本快照跨保存保留最新在前、按上限淘汰旧版本且应用保存写入版本库", 2, case_version_history_local }
+    { "TC-M11A-016", "本地版本快照跨保存保留最新在前、按上限淘汰旧版本且应用保存写入版本库", 2, case_version_history_local },
+    { "TC-M11A-017", "状态栏大文档全文字数标签首帧即精确显示、切标签不空拍、编辑保留防抖、小选区即时", 3, case_large_doc_stats_first_frame }
 };
 
 const yamd_test_suite yamd_suite_m11_app = {

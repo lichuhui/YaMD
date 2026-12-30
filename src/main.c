@@ -4,6 +4,7 @@
  */
 #include "app/cli.h"
 #include "core/version.h"
+#include "service/process.h"
 #include "shell/app.h"
 #include "shell/ui_cui.h"
 #include "support/log.h"
@@ -27,6 +28,8 @@ typedef struct yamd_run_state {
     yamd_app *app;
     yamd_ui *ui;
     int first_frame;
+    int single_instance_server;
+    int si_registered;
 } yamd_run_state;
 
 /* Title-bar close button, Alt+F4 and OS WM_CLOSE all route through CUI's
@@ -35,6 +38,14 @@ typedef struct yamd_run_state {
 static void window_close_request(yamd_run_state *st) {
     if (!st || !st->app) return;
     (void)yamd_app_request_quit(st->app);
+}
+
+/* Runs inside cui__app_begin before viewport metrics are read: applies pending
+ * enlarge presentation mode + OS fullscreen changes in one clean frame. */
+static void window_pre_frame(void *user) {
+    yamd_run_state *st = (yamd_run_state *)user;
+    if (!st || !st->app || !st->ui) return;
+    yamd_shell_enlarge_pre_frame(&st->app->shell, st->ui);
 }
 
 /* The window's frame callback. CUI calls it once per frame with the window's
@@ -51,8 +62,23 @@ static void window_frame(cui_ctx *ctx, void *user) {
             return;
         }
         cui_app_set_intercept_close(NULL, true);
+        cui_app_set_pre_frame(NULL, window_pre_frame, st);
         /* Apply the saved dark/light setting before the very first shell build. */
         yamd_ui_set_dark(st->ui, st->app ? st->app->shell.dark : 0);
+    }
+    if (st->single_instance_server && !st->si_registered) {
+        yamd_process_single_instance_register(cui_app_native_window(NULL));
+        st->si_registered = 1;
+    }
+    if (st->single_instance_server) {
+        static char ext_paths[YAMD_OPEN_MAX_FILES][YAMD_OPEN_MAX_PATH];
+        int n = yamd_process_single_instance_take(ext_paths, YAMD_OPEN_MAX_FILES);
+        int i;
+        for (i = 0; i < n; i++) {
+            if (!yamd_app_open(st->app, ext_paths[i]))
+                yamd_log_write(YAMD_LOG_WARN, "single-instance open failed: %s", st->app->message);
+        }
+        if (n > 0) yamd_process_bring_window_front(cui_app_native_window(NULL));
     }
     if (cui_app_close_requested(NULL)) window_close_request(st);
     {
@@ -97,6 +123,15 @@ static int yamd_main(int argc, char **argv) {
         break;
     }
 
+#if defined(_WIN32)
+    /* Double-clicking an .md file launches `yamd.exe <path>` again. When a primary
+     * window already exists, hand the file over to it as a new tab and exit
+     * before touching the session file or creating a second window. */
+    if (yamd_process_is_forwardable_launch(argc, argv) &&
+        yamd_process_forward_open_to_running(argv[1]))
+        return 0;
+#endif
+
     yamd_trace_enable(cli.trace != 0);
     yamd_app_init(&app);
     if (!yamd_app_start_mode(&app, cli.path,
@@ -135,6 +170,7 @@ static int yamd_main(int argc, char **argv) {
 
     memset(&state, 0, sizeof state);
     state.app = &app;
+    state.single_instance_server = cli.new_window ? 0 : 1;
     (void)cui_app_run(&desc, window_frame, &state);
 
     /* The app first: the reading view holds a picture in the window's context,

@@ -7,6 +7,7 @@
 
 #include "core/doc.h"
 #include "core/png.h"
+#include "service/i18n.h"
 #include "shell/app.h"
 #include "shell/enlarge_annotate.h"
 #include "shell/shell.h"
@@ -161,6 +162,14 @@ static void case_pure_rules(void) {
         YAMD_CHECK_NEAR(p1x, p2x, 0.001);
         YAMD_CHECK(p1y > 20.0f && p2y < 20.0f);
         YAMD_CHECK_NEAR(p1y + p2y, 40.0, 0.001);
+    }
+    {
+        cui_color defc = yamd_an_palette_color(0);
+        cui_color white = yamd_an_palette_color(7);
+        YAMD_CHECK_INT(defc.r, 0xEF); YAMD_CHECK_INT(defc.g, 0x44);
+        YAMD_CHECK_INT(defc.b, 0x44); YAMD_CHECK_INT(defc.a, 255);
+        YAMD_CHECK_INT(white.r, 0xFF); YAMD_CHECK_INT(white.g, 0xFF);
+        YAMD_CHECK_INT(white.b, 0xFF); YAMD_CHECK_INT(white.a, 255);
     }
 }
 
@@ -563,6 +572,14 @@ static void case_modal_brush_and_shapes(void) {
     YAMD_CHECK(sh->enlarge_toolbar_rect[2] > 150.0f && sh->enlarge_toolbar_rect[3] >= 30.0f);
     YAMD_CHECK(sh->enlarge_toolbar_rect[1] + sh->enlarge_toolbar_rect[3] <=
                sh->enlarge_an_overlay.view_rect[1] + 1.0f);
+    /* Toolbar lives inside the dialog header (top band), centred horizontally. */
+    {
+        cui_id pid = (cui_make_id(ctx, YAMD_T("View Enlarged")) ^ 0xD1A106u) ^ 0x9A4Eu;
+        cui_rect pr = cui_get_rect(ctx, pid);
+        YAMD_CHECK(pr.w > 0.0f && sh->enlarge_toolbar_rect[1] - pr.y < 40.0f);
+        YAMD_CHECK_NEAR(sh->enlarge_toolbar_rect[0] + sh->enlarge_toolbar_rect[2] * 0.5f,
+                        pr.x + pr.w * 0.5f, 3.0);
+    }
 
     /* Default tool is SELECT; 'B' switches to brush via modal key hook. */
     YAMD_CHECK_INT(sh->enlarge_tool, YAMD_AN_TOOL_SELECT);
@@ -885,6 +902,230 @@ static void case_modal_laser_present_export(void) {
     eh_close(&h);
 }
 
+static void click_at(yamd_app *app, yamd_ui *ui, float x, float y) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_mouse_move(ctx, x, y);
+    frame_once(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    frame_once(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    frame_once(app, ui);
+    frames(app, ui, 2);
+}
+
+static bool point_in_r(float x, float y, const float r[4]) {
+    return r[2] > 0.0f && r[3] > 0.0f && x >= r[0] && x <= r[0] + r[2] &&
+           y >= r[1] && y <= r[1] + r[3];
+}
+
+static void case_modal_color_picker_cui(void) {
+    enlarge_harness h;
+    yamd_shell *sh;
+    yamd_an_doc *an;
+    cui_ctx *ctx;
+    cui_rect tr, pr;
+    float vcx, vcy, wx, wy, ox, oy;
+
+    memset(&h, 0, sizeof h);
+    YAMD_CHECK(eh_open(&h));
+    YAMD_CHECK(eh_open_code(&h));
+    sh = &h.app.shell;
+    an = sh->enlarge_an;
+    ctx = yamd_ui_ctx(h.ui);
+    YAMD_CHECK_INT(sh->enlarge_color.r, 0xEF);
+    YAMD_CHECK_INT(sh->enlarge_color.g, 0x44);
+    YAMD_CHECK_INT(sh->enlarge_color.b, 0x44);
+    yamd_shell_enlarge_set_tool(sh, YAMD_AN_TOOL_BRUSH);
+    frames(&h.app, h.ui, 4);
+
+    YAMD_CHECK(sh->enlarge_color_picker_id != 0);
+    tr = cui_get_rect(ctx, sh->enlarge_color_picker_id);
+    /* Compact square toolbar trigger, not the stock ~110x36 swatch+HEX row. */
+    YAMD_CHECK(tr.w >= 22.0f && tr.w <= 34.0f);
+    YAMD_CHECK(tr.h >= 22.0f && tr.h <= 34.0f);
+    YAMD_CHECK(sh->enlarge_toolbar_rect[2] > 200.0f && sh->enlarge_toolbar_rect[2] <= 720.0f);
+
+    click_at(&h.app, h.ui, tr.x + tr.w * 0.5f, tr.y + tr.h * 0.5f);
+    YAMD_CHECK(sh->enlarge_color_pop);
+    YAMD_CHECK(cui_color_picker_is_open(ctx, sh->enlarge_color_picker_id));
+    YAMD_CHECK(cui_color_picker_panel_rect(ctx, sh->enlarge_color_picker_id, &pr));
+    YAMD_CHECK(pr.w >= 220.0f && pr.h >= 200.0f);
+    /* CUI popup anchors directly to the trigger (centered below it). */
+    YAMD_CHECK_NEAR(pr.x + pr.w * 0.5f, tr.x + tr.w * 0.5f, 12.0);
+    YAMD_CHECK(pr.y >= tr.y + tr.h - 1.0f && pr.y <= tr.y + tr.h + 16.0f);
+
+    /* Dragging on the HSV saturation/value square edits the color but never
+     * leaks through to paint a brush stroke on the viewer underneath. */
+    {
+        float vrect[4] = { sh->enlarge_an_overlay.view_rect[0], sh->enlarge_an_overlay.view_rect[1],
+                           sh->enlarge_an_overlay.view_rect[2], sh->enlarge_an_overlay.view_rect[3] };
+        float svl = pr.x + 12.0f, svr = pr.x + pr.w - 12.0f;
+        float svt = pr.y + 12.0f, svb = pr.y + 162.0f;
+        float il = svl > vrect[0] ? svl : vrect[0], ir = svr < vrect[0] + vrect[2] ? svr : vrect[0] + vrect[2];
+        float it = svt > vrect[1] ? svt : vrect[1], ib = svb < vrect[1] + vrect[3] ? svb : vrect[1] + vrect[3];
+        YAMD_CHECK(ir - il > 30.0f && ib - it > 30.0f);
+        {
+            float x0 = il + (ir - il) * 0.4f, y0 = it + (ib - it) * 0.4f;
+            YAMD_CHECK(x0 + 25.0f < ir && y0 + 20.0f < ib);
+            drag_screen(&h.app, h.ui, x0, y0, x0 + 25.0f, y0 + 20.0f, 6);
+        }
+    }
+    YAMD_CHECK_INT(an->count, 0);
+    YAMD_CHECK(sh->enlarge_color_pop);
+    YAMD_CHECK(sh->enlarge_color.r != 0xEF || sh->enlarge_color.g != 0x44 || sh->enlarge_color.b != 0x44);
+
+    /* Last preset dot (index 7) is white in our 8-color palette; CUI draws its
+     * contrast border and selection ring in its own popup (pixel-verified live). */
+    YAMD_CHECK(cui_color_picker_panel_rect(ctx, sh->enlarge_color_picker_id, &pr));
+    wx = pr.x + pr.w - 23.0f;
+    wy = pr.y + pr.h - 23.0f;
+    click_at(&h.app, h.ui, wx, wy);
+    YAMD_CHECK_INT(sh->enlarge_color.r, 255);
+    YAMD_CHECK_INT(sh->enlarge_color.g, 255);
+    YAMD_CHECK_INT(sh->enlarge_color.b, 255);
+    YAMD_CHECK_INT(sh->enlarge_color.a, 255);
+    YAMD_CHECK_INT(an->count, 0);
+
+    /* First Esc closes ONLY the picker: dialog stays open and brush tool stays active. */
+    press_key(&h.app, h.ui, CUI_KEY_ESCAPE, 0);
+    YAMD_CHECK_FALSE(sh->enlarge_color_pop);
+    YAMD_CHECK_FALSE(cui_color_picker_is_open(ctx, sh->enlarge_color_picker_id));
+    YAMD_CHECK(sh->enlarge_open);
+    YAMD_CHECK_INT(sh->enlarge_tool, YAMD_AN_TOOL_BRUSH);
+
+    /* Chosen white color flows into committed annotations. */
+    vcx = sh->enlarge_an_overlay.view_rect[0] + sh->enlarge_an_overlay.view_rect[2] * 0.5f;
+    vcy = sh->enlarge_an_overlay.view_rect[1] + sh->enlarge_an_overlay.view_rect[3] * 0.5f;
+    drag_screen(&h.app, h.ui, vcx - 50.0f, vcy, vcx + 50.0f, vcy, 5);
+    YAMD_CHECK_INT(an->count, 1);
+    YAMD_CHECK_INT(an->items[0].r, 255);
+    YAMD_CHECK_INT(an->items[0].g, 255);
+    YAMD_CHECK_INT(an->items[0].b, 255);
+
+    /* Outside press dismisses the popup AND swallows the stroke that press/drag
+     * would otherwise paint on the canvas. */
+    click_at(&h.app, h.ui, tr.x + tr.w * 0.5f, tr.y + tr.h * 0.5f);
+    frames(&h.app, h.ui, 3);
+    YAMD_CHECK(sh->enlarge_color_pop);
+    ox = sh->enlarge_an_overlay.view_rect[0] + sh->enlarge_an_overlay.view_rect[2] * 0.85f;
+    oy = sh->enlarge_an_overlay.view_rect[1] + sh->enlarge_an_overlay.view_rect[3] * 0.80f;
+    YAMD_CHECK(point_in_r(ox, oy, sh->enlarge_an_overlay.view_rect));
+    YAMD_CHECK(!point_in_r(ox, oy, sh->enlarge_color_pop_rect));
+    YAMD_CHECK(!point_in_r(ox, oy, sh->enlarge_toolbar_rect));
+    {
+        cui_ctx *c2 = yamd_ui_ctx(h.ui);
+        cui_input_mouse_move(c2, ox, oy);
+        frame_once(&h.app, h.ui);
+        cui_input_mouse_button(c2, CUI_MOUSE_LEFT, true);
+        frame_once(&h.app, h.ui);
+        cui_input_mouse_move(c2, ox - 35.0f, oy - 25.0f);
+        frame_once(&h.app, h.ui);
+        cui_input_mouse_move(c2, ox - 65.0f, oy - 40.0f);
+        frame_once(&h.app, h.ui);
+        cui_input_mouse_button(c2, CUI_MOUSE_LEFT, false);
+        frame_once(&h.app, h.ui);
+        frames(&h.app, h.ui, 3);
+    }
+    YAMD_CHECK_FALSE(sh->enlarge_color_pop);
+    YAMD_CHECK_FALSE(cui_color_picker_is_open(ctx, sh->enlarge_color_picker_id));
+    YAMD_CHECK_INT(an->count, 1);
+
+    eh_close(&h);
+}
+
+static void case_modal_present_smooth_switch(void) {
+    enlarge_harness h;
+    yamd_shell *sh;
+    cui_ctx *ctx;
+    float vx0, vy0, vw0, vh0, iw, ih, fit0, z0;
+    float vx1, vy1, vw1, vh1, fit1, z1;
+
+    memset(&h, 0, sizeof h);
+    YAMD_CHECK(eh_open(&h));
+    YAMD_CHECK(eh_open_code(&h));
+    sh = &h.app.shell;
+    ctx = yamd_ui_ctx(h.ui);
+    vx0 = sh->enlarge_an_overlay.view_rect[0];
+    vy0 = sh->enlarge_an_overlay.view_rect[1];
+    vw0 = sh->enlarge_an_overlay.view_rect[2];
+    vh0 = sh->enlarge_an_overlay.view_rect[3];
+    iw = (float)sh->enlarge_img_w;
+    ih = (float)sh->enlarge_img_h;
+    fit0 = vw0 / iw < vh0 / ih ? vw0 / iw : vh0 / ih;
+    z0 = sh->enlarge_an_overlay.image_rect[2] / iw;
+    YAMD_CHECK_NEAR(z0, fit0, fit0 * 0.03);
+    YAMD_CHECK(vx0 > 1.0f || vy0 > 1.0f); /* starts as a centered card, not full bleed */
+
+    /* Request must not flip state mid-frame; pre_frame applies OS fullscreen and
+     * borderless together before metrics are read. */
+    yamd_shell_enlarge_set_present(sh, 1);
+    YAMD_CHECK_FALSE(sh->enlarge_present);
+    YAMD_CHECK(sh->enlarge_present_req);
+    YAMD_CHECK_FALSE(yamd_ui_fullscreen(h.ui));
+    yamd_shell_enlarge_pre_frame(sh, h.ui);
+    sh->enlarge_pre_frame_active = false; /* keep driving frames explicitly below */
+    YAMD_CHECK(sh->enlarge_present);
+    YAMD_CHECK(yamd_ui_fullscreen(h.ui));
+    YAMD_CHECK(sh->enlarge_os_fs_owned);
+    YAMD_CHECK_FALSE(sh->enlarge_present_req);
+    YAMD_CHECK_INT(sh->enlarge_view_snap_frames, 3);
+    /* Headless backend has no GL context: software-present bridge must degrade
+     * cleanly without claiming the software-present flag. */
+    YAMD_CHECK_INT(sh->enlarge_sw_present, 0);
+    YAMD_CHECK_INT(yamd_ui_set_present_software(h.ui, 1), 0);
+    YAMD_CHECK_INT(sh->enlarge_sw_present, 0);
+
+    /* Very first frame after switch: viewer fills client area at (0,0) and the
+     * painted image ALREADY has the new fit scale (no 0.28s spring rubber-band). */
+    frame_once(&h.app, h.ui);
+    vx1 = sh->enlarge_an_overlay.view_rect[0];
+    vy1 = sh->enlarge_an_overlay.view_rect[1];
+    vw1 = sh->enlarge_an_overlay.view_rect[2];
+    vh1 = sh->enlarge_an_overlay.view_rect[3];
+    fit1 = vw1 / iw < vh1 / ih ? vw1 / iw : vh1 / ih;
+    z1 = sh->enlarge_an_overlay.image_rect[2] / iw;
+    YAMD_CHECK_NEAR(vx1, 0.0, 0.5);
+    YAMD_CHECK_NEAR(vy1, 0.0, 0.5);
+    YAMD_CHECK_NEAR(vw1, (double)cui_viewport_size(ctx).x, 1.0);
+    YAMD_CHECK_NEAR(vh1, (double)cui_viewport_size(ctx).y, 1.0);
+    YAMD_CHECK(vh1 > vh0 + 40.0f);
+    YAMD_CHECK(fabsf(fit1 - z0) > fit0 * 0.02f); /* fixture actually changes fit scale */
+    YAMD_CHECK_NEAR(z1, fit1, fit1 * 0.03);
+
+    /* Exit reverses in one pre_frame with OS fullscreen restored and snap fit. */
+    yamd_shell_enlarge_set_present(sh, 0);
+    YAMD_CHECK(sh->enlarge_present);
+    YAMD_CHECK(sh->enlarge_present_req);
+    yamd_shell_enlarge_pre_frame(sh, h.ui);
+    sh->enlarge_pre_frame_active = false;
+    YAMD_CHECK_FALSE(sh->enlarge_present);
+    YAMD_CHECK_FALSE(yamd_ui_fullscreen(h.ui));
+    YAMD_CHECK_FALSE(sh->enlarge_os_fs_owned);
+    frame_once(&h.app, h.ui);
+    YAMD_CHECK_NEAR(sh->enlarge_an_overlay.view_rect[2], vw0, 2.0);
+    YAMD_CHECK_NEAR(sh->enlarge_an_overlay.view_rect[3], vh0, 2.0);
+    YAMD_CHECK_NEAR(sh->enlarge_an_overlay.image_rect[2] / iw, fit0, fit0 * 0.03);
+
+    /* Pre-existing OS fullscreen belongs to the main window, not to presentation:
+     * entering/exiting presentation must neither claim nor release it. */
+    YAMD_CHECK(yamd_ui_set_fullscreen(h.ui, 1));
+    sh->enlarge_os_fs_owned = false;
+    yamd_shell_enlarge_set_present(sh, 1);
+    yamd_shell_enlarge_pre_frame(sh, h.ui);
+    sh->enlarge_pre_frame_active = false;
+    YAMD_CHECK(sh->enlarge_present);
+    YAMD_CHECK(sh->enlarge_os_fs_owned == false);
+    yamd_shell_enlarge_set_present(sh, 0);
+    yamd_shell_enlarge_pre_frame(sh, h.ui);
+    sh->enlarge_pre_frame_active = false;
+    YAMD_CHECK_FALSE(sh->enlarge_present);
+    YAMD_CHECK(yamd_ui_fullscreen(h.ui));
+    YAMD_CHECK_FALSE(sh->enlarge_os_fs_owned);
+    YAMD_CHECK(yamd_ui_set_fullscreen(h.ui, 0));
+
+    eh_close(&h);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-ENA-001", "放大批注：8 色板/线宽/荧光笔透明度默认值、工具与缩放快捷键映射、Esc 分级与箭头几何纯规则", 1, case_pure_rules },
     { "TC-ENA-002", "放大批注：撤销栈深拷贝所有权、移动增量提交与撤销重做、redo 清空与 200 步上限", 1, case_doc_undo_redo },
@@ -895,7 +1136,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-ENA-007", "放大批注：就地文字输入隔离单键工具与缩放快捷键、多行输入、Enter 提交、Esc 分级取消且不连跳关窗", 3, case_modal_text_input_isolation },
     { "TC-ENA-008", "放大批注：橡皮擦悬停/拖拽/撤销、选中移动与 Delete、关窗重开按 key 恢复且不同块隔离、不落盘", 3, case_modal_eraser_move_and_cache_restore },
     { "TC-ENA-009", "放大演示：激光笔尾迹不入批注、F11 全屏演示与 Esc 退出恢复全屏状态、弹窗内导出 PNG 尺寸校验", 3, case_modal_laser_present_export },
-    { "TC-ENA-010", "放大批注：荧光笔密点折线渲染保持单层约 30% 半透明不叠加深色（合成导出像素校验）", 2, case_highlighter_alpha_uniform }
+    { "TC-ENA-010", "放大批注：荧光笔密点折线渲染保持单层约 30% 半透明不叠加深色（合成导出像素校验）", 2, case_highlighter_alpha_uniform },
+    { "TC-ENA-011", "放大批注：改用 CUI Color picker 紧凑色块触发器、白预设可选且描边可见接口、HSV 编辑与面板点击不穿透画布、Esc 首按只关面板、点外面板关闭且不画笔画", 3, case_modal_color_picker_cui },
+    { "TC-ENA-012", "放大演示：演示切换请求与 pre_frame 原子翻转（不在帧中半切换）、切帧 snap_view 当帧落位无弹簧滞后与旧位置错位", 3, case_modal_present_smooth_switch }
 };
 
 const yamd_test_suite yamd_suite_enlarge_an = {

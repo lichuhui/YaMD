@@ -183,11 +183,15 @@ typedef struct yamd_shell {
     int always_on_top;
     int status_reading_wpm;
     char stats_label[128];
+    char stats_lang_id[32];
     unsigned stats_serial;
     size_t stats_len, stats_caret, stats_anchor;
     int stats_wpm;
     double stats_next_due;
     int stats_dirty;
+    unsigned stats_tab_id;            /* tab id the stats label/cache belongs to */
+    size_t stats_cache_words, stats_cache_chars;
+    int stats_cache_valid;
     /* FR-WYS-018: ':' emoji completion popup state. */
     int selection_toolbar_on;
     int toolbar_visible;
@@ -221,6 +225,11 @@ typedef struct yamd_shell {
      * held). And the previous click, for telling a double click from two. */
     int press_active;
     int press_moved;
+    /* Document vertical scrollbar drag state (canvas-local geometry is derived
+     * from the view on each frame, never cached separately). */
+    int scrollbar_drag;
+    float scrollbar_grab;
+    int scrollbar_prev_down;
     size_t press_offset;
     double last_click_time;
     float last_click_x, last_click_y;
@@ -783,7 +792,8 @@ typedef struct yamd_shell {
     yamd_an_doc *enlarge_an;
     yamd_an_overlay enlarge_an_overlay;
     int enlarge_tool;
-    int enlarge_color_idx;
+    cui_color enlarge_color; /* current annotation color (default #EF4444, alpha 255) */
+    cui_id enlarge_color_picker_id; /* resolved CUI color picker trigger id in toolbar scope */
     int enlarge_width_idx; /* 0 thin (2), 1 medium (3.5), 2 thick (6); default 1 */
     uint64_t enlarge_selected_id;
     uint64_t enlarge_erase_hover_id;
@@ -809,10 +819,18 @@ typedef struct yamd_shell {
     bool enlarge_hook_installed;
     bool enlarge_os_fs_owned;
     bool enlarge_present;
+    bool enlarge_present_req, enlarge_present_target, enlarge_pre_frame_active;
+    int enlarge_view_snap_frames; /* frames left for immediate viewer fit/pos landing after mode switch */
+    bool enlarge_doc_hold; /* skip document repaint under the opaque presentation/transition surface */
+    int enlarge_sw_present; /* 1 while frame presentation is routed through CUI software rasterizer */
+    int enlarge_fs_phase; /* 0 idle; 1 warming target-size frame offstage; 2 exit applied under the cover; 3 enter applied under the cover */
+    bool enlarge_fs_target_on; /* destination of the transition in progress */
+    int enlarge_fs_w, enlarge_fs_h; /* offstage target size in pixels */
+    int enlarge_windowed_pw, enlarge_windowed_ph; /* client pixels recorded before presentation fullscreen */
+    double enlarge_sw_restore_at; /* legacy fallback (no offstage): cui_time deadline to restore GL */
     int enlarge_present_toolbar_idle;
-    bool enlarge_color_pop, enlarge_width_pop;
+    bool enlarge_color_pop, enlarge_width_pop, enlarge_color_close_pending;
     float enlarge_color_pop_rect[4];
-    float enlarge_swatch_rects[8][4];
     yamd_ui *enlarge_ui_ptr; /* borrowed; always checked with yamd_ui_is_registered */
     char enlarge_doc_key[1024];
     unsigned char *enlarge_base_rgba; /* CPU copy of texture pixels for PNG export */
@@ -872,6 +890,13 @@ enum {
 void yamd_shell_enlarge_open(yamd_shell *shell, int kind, int block_index,
                              size_t src_start, size_t src_end);
 void yamd_shell_enlarge_close(yamd_shell *shell);
+/* Runs before CUI reads window metrics (cui_app pre_frame hook): applies any
+ * requested presentation mode switch atomically with OS fullscreen. */
+void yamd_shell_enlarge_pre_frame(yamd_shell *shell, yamd_ui *ui);
+
+/* Queues a presentation mode switch; applied at pre_frame (or next dialog build
+ * in headless contexts), never mid-frame with mismatched viewport metrics. */
+void yamd_shell_enlarge_set_present(yamd_shell *shell, int on);
 /* Resolves the element at document source offset `offset` (image, table,
  * code block or diagram preview) and opens its enlarge preview. Returns 1. */
 int yamd_shell_enlarge_open_at(yamd_shell *shell, size_t offset);

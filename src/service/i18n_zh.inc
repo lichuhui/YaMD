@@ -789,6 +789,7 @@ static const i18n_pair k_zh_pairs[] = {
     { "updates are not available on this platform", "此平台不支持更新" },
     { "upload", "上传" },
     { "upload with command", "通过命令上传" },
+    { "words: %zu, chars: %zu", "词数：%zu，字符数：%zu" },
     { "{input} is a temporary Markdown copy, {output} the chosen target and {dir} the document folder; each placeholder becomes the quoted path. The first run shows the complete command line for confirmation before anything executes.", "{input} 是临时 Markdown 副本，{output} 是选定的目标，{dir} 是文档所在文件夹；每个占位符都会替换为带引号的路径。首次运行会显示完整命令行以供确认，确认后才执行。" },
     { "{page} of {pages}", "第 {page} 页，共 {pages} 页" },
 };

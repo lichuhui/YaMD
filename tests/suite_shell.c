@@ -2922,6 +2922,191 @@ static void case_menu_click_focus(void) {
     yamd_ui_destroy(ui);
 }
 
+/* Longest contiguous vertical run at the scrollbar thumb's centre column whose
+ * colour differs from the gutter just right of the thumb. A solid bar of >=25pt
+ * cannot come from glyph edges; deleting the thumb draw makes this 0. */
+static int doc_thumb_run(const unsigned char *fb, int width, float cx, float cy, float cw,
+                         float ch, float *top_out, float *bot_out) {
+    int x_th = (int)(cx + cw - 5.0f);
+    int x_bg = (int)(cx + cw - 1.0f);
+    int y0 = (int)(cy + 1.0f), y1 = (int)(cy + ch - 1.0f);
+    int y, best = 0, best_s = -1, cur = 0, cur_s = 0;
+    for (y = y0; y < y1; y++) {
+        const unsigned char *a = fb + ((size_t)y * (size_t)width + (size_t)x_th) * 4u;
+        const unsigned char *b = fb + ((size_t)y * (size_t)width + (size_t)x_bg) * 4u;
+        int diff = abs((int)a[0] - (int)b[0]) + abs((int)a[1] - (int)b[1]) +
+                   abs((int)a[2] - (int)b[2]);
+        if (diff > 30) {
+            if (cur == 0) cur_s = y;
+            cur++;
+            if (cur > best) {
+                best = cur;
+                best_s = cur_s;
+            }
+        } else {
+            cur = 0;
+        }
+    }
+    if (top_out) *top_out = best_s >= 0 ? (float)best_s : 0.0f;
+    if (bot_out) *bot_out = best_s >= 0 ? (float)(best_s + best) : 0.0f;
+    return best;
+}
+
+/* TC-SHELL-030: the document canvas shows a persistent vertical scrollbar
+ * whenever content overflows (both WYSIWYG and source views), hides it for a
+ * short document, tracks the scroll offset, and supports thumb drag and track
+ * click without moving the caret or starting a text selection. */
+static void case_doc_scrollbar(void) {
+    int render_mode;
+    for (render_mode = 0; render_mode <= 1; render_mode++) {
+        yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+        yamd_app app;
+        size_t cap = 3000u * 40u + 1u;
+        char *text = (char *)malloc(cap);
+        size_t used = 0;
+        int i, n = 0, run;
+        unsigned char *fb = (unsigned char *)malloc(800u * 600u * 4u);
+        float top = 0.0f, bot = 0.0f, y_mid, before_scroll, x_bar;
+        size_t caret0;
+
+        YAMD_CHECK(ui != NULL && text != NULL && fb != NULL);
+        if (!ui || !text || !fb) {
+            yamd_ui_destroy(ui);
+            free(text);
+            free(fb);
+            return;
+        }
+        for (i = 0; i < 3000; i++)
+            used += (size_t)snprintf(text + used, cap - used,
+                                     "row %04d some words in this line\n", i);
+        yamd_app_init(&app);
+        app.settings_path[0] = '\0';
+        app.shell.render = render_mode;
+        app.doc.caret = app.doc.anchor = 0;
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, text, used), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+
+        YAMD_CHECK(app.shell.canvas_w > 100.0f && app.shell.canvas_h > 100.0f);
+        memset(fb, 0, 800u * 600u * 4u);
+        yamd_ui_render(ui, fb, 800, 600);
+        run = doc_thumb_run(fb, 800, app.shell.canvas_x, app.shell.canvas_y, app.shell.canvas_w,
+                            app.shell.canvas_h, &top, &bot);
+        if (run < 26) yamd_test_note("render=%d thumb run=%d top=%.1f bot=%.1f canvas=%.1f,%.1f %.1fx%.1f",
+                                     render_mode, run, top, bot, app.shell.canvas_x,
+                                     app.shell.canvas_y, app.shell.canvas_w, app.shell.canvas_h);
+        YAMD_CHECK(run >= 26);
+        /* Idle thumb is a translucent foreground blend, not an opaque token
+         * fill (cui_alpha on a raw CUI_COLOR_* token draws solid black). */
+        {
+            int mx = (int)(app.shell.canvas_x + app.shell.canvas_w - 5.0f);
+            int my = (int)((top + bot) * 0.5f);
+            const unsigned char *px = fb + ((size_t)my * 800u + (size_t)mx) * 4u;
+            YAMD_CHECK((int)px[0] + (int)px[1] + (int)px[2] > 90);
+        }
+
+        /* Scrolling to mid-document moves the thumb down by half its track. */
+        if (render_mode)
+            (void)yamd_doc_view_scroll_to(&app.shell.view, yamd_doc_view_total_height(&app.shell.view) * 0.5);
+        else
+            (void)yamd_editor_scroll_by(&app.shell.editor, 50000.0f);
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+        {
+            float top2 = 0.0f;
+            memset(fb, 0, 800u * 600u * 4u);
+            yamd_ui_render(ui, fb, 800, 600);
+            run = doc_thumb_run(fb, 800, app.shell.canvas_x, app.shell.canvas_y,
+                                app.shell.canvas_w, app.shell.canvas_h, &top2, &bot);
+            YAMD_CHECK(run >= 26);
+            YAMD_CHECK(top2 > top + 10.0f);
+        }
+
+        /* At the document end the thumb's bottom sits 3pt above the canvas bottom. */
+        if (render_mode)
+            (void)yamd_doc_view_scroll_to(&app.shell.view, 1e12);
+        else
+            (void)yamd_editor_scroll_by(&app.shell.editor, 1e12f);
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+        memset(fb, 0, 800u * 600u * 4u);
+        yamd_ui_render(ui, fb, 800, 600);
+        run = doc_thumb_run(fb, 800, app.shell.canvas_x, app.shell.canvas_y, app.shell.canvas_w,
+                            app.shell.canvas_h, &top, &bot);
+        YAMD_CHECK(run >= 26);
+        YAMD_CHECK_NEAR(bot, app.shell.canvas_y + app.shell.canvas_h - 3.0f, 2.0);
+
+        /* Thumb drag: moves the offset, leaves the caret and selection alone. */
+        if (render_mode)
+            (void)yamd_doc_view_scroll_to(&app.shell.view, 0.0);
+        else
+            (void)yamd_editor_scroll_by(&app.shell.editor, -1e12f);
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+        x_bar = app.shell.canvas_x + app.shell.canvas_w - 5.0f;
+        memset(fb, 0, 800u * 600u * 4u);
+        yamd_ui_render(ui, fb, 800, 600);
+        doc_thumb_run(fb, 800, app.shell.canvas_x, app.shell.canvas_y, app.shell.canvas_w,
+                      app.shell.canvas_h, &top, &bot);
+        y_mid = (top + bot) * 0.5f;
+        caret0 = app.doc.caret;
+        before_scroll = render_mode ? (float)yamd_doc_view_scroll_y(&app.shell.view)
+                                    : app.shell.editor.scroll_y;
+        cui_input_mouse_move(yamd_ui_ctx(ui), x_bar, y_mid);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        frame_once(&app, ui);
+        cui_input_mouse_move(yamd_ui_ctx(ui), x_bar, y_mid + app.shell.canvas_h * 0.3f);
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+        {
+            float after = render_mode ? (float)yamd_doc_view_scroll_y(&app.shell.view)
+                                      : app.shell.editor.scroll_y;
+            YAMD_CHECK(after > before_scroll + app.shell.canvas_h * 0.1f);
+        }
+        YAMD_CHECK_INT(app.doc.caret == caret0, 1);
+        YAMD_CHECK_INT(app.doc.anchor == caret0, 1);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        frame_once(&app, ui);
+        YAMD_CHECK_INT(app.doc.caret == caret0, 1);
+
+        /* Track click below the thumb jumps forward without moving the caret. */
+        if (render_mode)
+            (void)yamd_doc_view_scroll_to(&app.shell.view, 0.0);
+        else
+            (void)yamd_editor_scroll_by(&app.shell.editor, -1e12f);
+        frame_once(&app, ui);
+        cui_input_mouse_move(yamd_ui_ctx(ui), x_bar, app.shell.canvas_y + app.shell.canvas_h * 0.85f);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, true);
+        frame_once(&app, ui);
+        cui_input_mouse_button(yamd_ui_ctx(ui), CUI_MOUSE_LEFT, false);
+        frame_once(&app, ui);
+        {
+            float after = render_mode ? (float)yamd_doc_view_scroll_y(&app.shell.view)
+                                      : app.shell.editor.scroll_y;
+            YAMD_CHECK(after > 10.0f);
+        }
+        YAMD_CHECK_INT(app.doc.caret == caret0, 1);
+
+        /* A short document that fits in the viewport draws no scrollbar. */
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "one\ntwo\nthree\n", 14), 1);
+        app.doc.caret = app.doc.anchor = 0;
+        frame_once(&app, ui);
+        frame_once(&app, ui);
+        memset(fb, 0, 800u * 600u * 4u);
+        yamd_ui_render(ui, fb, 800, 600);
+        n = doc_thumb_run(fb, 800, app.shell.canvas_x, app.shell.canvas_y, app.shell.canvas_w,
+                          app.shell.canvas_h, NULL, NULL);
+        YAMD_CHECK(n < 5);
+
+        yamd_app_free(&app);
+        yamd_ui_destroy(ui);
+        free(text);
+        free(fb);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-SHELL-001", "界面上下文：应用外壳连续运行 3 帧并量出画布", 3, case_three_frames },
     { "TC-SHELL-002", "输入与绘制：注入文字后绘制的文字中包含它", 3, case_type_draws_text },
@@ -2951,7 +3136,8 @@ static const yamd_test_case k_cases[] = {
     { "TC-SHELL-026", "自绘标题栏：去掉系统标题栏，菜单栏与窗口按钮共处 40pt 标题栏行、标签页在其下；真窗口命中测试空白处为 HTCAPTION、最大化按钮为 HTMAXBUTTON、菜单为 HTCLIENT", 4, case_custom_title_bar },
     { "TC-SHELL-027", "关于 YaMD 弹窗：内嵌新标志（绿芽棕干，浅/深表面同图并随主题重建纹理）、名称与版本、GitHub 仓库地址链接（可点击打开）、中文标题与关闭按钮、模态守卫、Close/Esc 关闭并释放纹理", 4, case_about_dialog },
     { "TC-SHELL-028", "新建文件与切换标签：键盘菜单与鼠标点击 File > New、切换标签后画布自动拿回键盘焦点，无需点击即可直接输入", 4, case_new_file_focus },
-    { "TC-SHELL-029", "菜单命令归还键盘：鼠标点击 Format > Bold（留在本文档的命令）后画布仍持有键盘，直接输入落在文档里", 4, case_menu_click_focus }
+    { "TC-SHELL-029", "菜单命令归还键盘：鼠标点击 Format > Bold（留在本文档的命令）后画布仍持有键盘，直接输入落在文档里", 4, case_menu_click_focus },
+    { "TC-SHELL-030", "文档垂直滚动条：溢出时常显且随滚动映射、到底贴边，可拖滑块/点轨道且不动光标，短文档不画", 4, case_doc_scrollbar }
 };
 
 const yamd_test_suite yamd_suite_shell = { "shell", k_cases, (int)(sizeof k_cases / sizeof k_cases[0]) };

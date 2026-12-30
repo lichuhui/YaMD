@@ -160,6 +160,34 @@ CUI_API int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backd
  * returns whether the app runs and starts no frame; frame must not destroy the app. Call
  * on the window thread. */
 CUI_API void cui_app_set_live_frame(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user);
+/* YaMD local patch: runs at the start of every frame before window metrics are
+ * read into the viewport, so OS window changes (e.g. fullscreen) and UI mode
+ * flags can flip together in one frame. Do not build UI in it; pass NULL to clear. */
+CUI_API void cui_app_set_pre_frame(cui_app *app, void (*fn)(void *user), void *user);
+
+/* Switch only the frame presentation path between OpenGL and the software
+ * rasterizer without destroying the GL context, to cross window-size changes
+ * without a WGL swap-chain rebuild stall. Returns false when there is no GL
+ * context (or creation of the software rasterizer failed). Caller-owned
+ * cui_image textures belong to the active renderer: recreate them on the new
+ * renderer before drawing them; textures made on GL stay valid after switching
+ * back to GL. The glyph atlas is rebuilt automatically. */
+CUI_API bool cui_app_set_present_software(cui_app *app, bool on);
+
+/* YaMD local patch: build and rasterize software frames at width x height pixels
+ * (for instance the monitor size, or the restored window size) without presenting
+ * them, so a window resize can be followed by one synchronous present of an already
+ * complete frame. Requires the software presentation path; pass 0, 0 to return to
+ * the window's own size. */
+CUI_API bool cui_app_set_offstage_size(cui_app *app, int width, int height);
+/* True once a frame rasterized offstage at the requested size is ready. */
+CUI_API bool cui_app_offstage_ready(cui_app *app);
+CUI_API bool cui_app_offstage_pixels(const cui_app *app, const void **pixels, int *width, int *height, int *stride);
+/* Presents the ready offstage frame to the window in one synchronous call. */
+CUI_API bool cui_app_present_offstage(cui_app *app);
+/* Waits for the compositor to finish its current frame so a resize and the present right
+ * after it can land in the same composition. */
+CUI_API void cui_app_sync_frame(cui_app *app);
 
 /* The functions below take NULL for "the app that is running", which is how a
  * cui_app_run callback reaches its window: cui_app_quit(NULL). */

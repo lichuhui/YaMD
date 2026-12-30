@@ -132,39 +132,92 @@ static int stats_effective_wpm(int wpm) {
     return wpm;
 }
 
+static int stats_is_ascii_alnum(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
 int yamd_text_count_stats(const char *text, size_t len, int wpm, yamd_text_stats *out) {
     yamd_text_stats st;
-    size_t i = 0;
+    size_t i = 0, breaks = 0;
     int in_latin = 0;
 
     if (!out || (!text && len > 0)) return 0;
     memset(&st, 0, sizeof st);
     while (i < len) {
-        uint32_t cp = 0;
-        size_t step = stats_next_cp(text, len, i, &cp);
-        if (step == 0) break;
-        st.chars++;
-        if (stats_is_space(cp)) {
-            in_latin = 0;
-        } else {
-            st.chars_no_space++;
-            if (stats_is_cjk(cp)) {
-                st.words++;
+        unsigned char uc = (unsigned char)text[i];
+        if (uc < 0x80u) {
+            /* ASCII is the bulk of prose and source files: handle it without a
+             * per-byte yamd_utf8_decode call, and count line breaks in the same
+             * pass instead of a second yamd_text_line_count sweep (TC-LAY-014). */
+            if (uc == '\r') {
+                size_t step = (i + 1 < len && text[i + 1] == '\n') ? 2 : 1;
+                st.chars++;
+                breaks++;
                 in_latin = 0;
-            } else if (stats_is_latin_alnum(cp)) {
-                if (!in_latin) st.words++;
-                in_latin = 1;
-            } else if ((cp == '\'' || cp == 0x2019u || cp == '-') && in_latin) {
-                uint32_t next = 0;
-                size_t nstep = stats_next_cp(text, len, i + step, &next);
-                if (nstep == 0 || !stats_is_latin_alnum(next)) in_latin = 0;
-            } else {
-                in_latin = 0;
+                i += step;
+                continue;
             }
+            if (uc == '\n') {
+                st.chars++;
+                breaks++;
+                in_latin = 0;
+                i++;
+                continue;
+            }
+            st.chars++;
+            if (uc == ' ' || uc == '\t' || uc == 0x0Bu || uc == 0x0Cu) {
+                in_latin = 0;
+            } else {
+                st.chars_no_space++;
+                if (stats_is_ascii_alnum(uc)) {
+                    if (!in_latin) st.words++;
+                    in_latin = 1;
+                } else if ((uc == '\'' || uc == '-') && in_latin) {
+                    if (i + 1 < len && (unsigned char)text[i + 1] < 0x80u) {
+                        if (!stats_is_ascii_alnum((unsigned char)text[i + 1])) in_latin = 0;
+                    } else {
+                        uint32_t next = 0;
+                        size_t nstep = stats_next_cp(text, len, i + 1, &next);
+                        if (nstep == 0 || !stats_is_latin_alnum(next)) in_latin = 0;
+                    }
+                } else {
+                    in_latin = 0;
+                }
+            }
+            i++;
+            continue;
         }
-        i += step;
+        {
+            uint32_t cp = 0;
+            size_t step = stats_next_cp(text, len, i, &cp);
+            if (step == 0) break;
+            st.chars++;
+            if (stats_is_space(cp)) {
+                in_latin = 0;
+            } else {
+                st.chars_no_space++;
+                if (stats_is_cjk(cp)) {
+                    st.words++;
+                    in_latin = 0;
+                } else if (stats_is_latin_alnum(cp)) {
+                    if (!in_latin) st.words++;
+                    in_latin = 1;
+                } else if (cp == 0x2019u && in_latin) {
+                    uint32_t next = 0;
+                    size_t nstep = stats_next_cp(text, len, i + step, &next);
+                    if (nstep == 0 || !stats_is_latin_alnum(next)) in_latin = 0;
+                } else {
+                    in_latin = 0;
+                }
+            }
+            i += step;
+        }
     }
-    st.lines = len == 0 ? 0 : (size_t)yamd_text_line_count(text, len);
+    /* Same line count as yamd_text_line_count: a final break closes its line
+     * rather than opening an empty one. Any trailing CR or LF incremented
+     * `breaks` (CRLF counted once in the CR branch), so breaks >= 1 here. */
+    st.lines = len == 0 ? 0 : breaks + 1u -
+                                   ((size_t)(text[len - 1] == '\n' || text[len - 1] == '\r') ? 1u : 0u);
     st.reading_minutes = (double)st.words / (double)stats_effective_wpm(wpm);
     *out = st;
     return 1;

@@ -3,7 +3,6 @@
  * costs what a fitted one does. */
 #include "cui_internal.h"
 
-
 /* draw the part of an image rect (dst, in points) that falls inside clip; where
    it reaches a corner of the clip, that corner is rounded by rad */
 static void cui__draw_image_part(cui_ctx *ui, cui_texture tex, cui_rect dst, cui_rect clip, float rad, cui_color tint) {
@@ -62,7 +61,8 @@ bool cui_image_viewer_ex(cui_ctx *ui, const char *id_str, cui_texture tex, int i
     cui__iv_state *st = cui_state(ui, id, sizeof *st);
     cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE | CUI_IF_DRAG);
     cui_rect pr = cui__prev_rect(ui, id);
-    float vw = pr.w > 0 ? pr.w : 480, vh = pr.h > 0 ? pr.h : (o->height.kind == CUI_SIZE_FIXED ? o->height.value : 360);
+    float vw = o->width.kind == CUI_SIZE_FIXED ? o->width.value : (pr.w > 0 ? pr.w : 480);
+    float vh = o->height.kind == CUI_SIZE_FIXED ? o->height.value : (pr.h > 0 ? pr.h : 360);
     float fit = CUI_MIN(vw / iw, vh / ih);
     float zmin = CUI_MIN(fit, 1.0f), zmax = CUI_MAX(o->max_zoom > 0 ? o->max_zoom : 16, fit);
     bool fitted = view->zoom <= 0;
@@ -106,7 +106,8 @@ bool cui_image_viewer_ex(cui_ctx *ui, const char *id_str, cui_texture tex, int i
     else *view = (cui_image_view){ z, cx, cy };
     /* ease toward the view, except while dragging */
     if (!st->init) { st->z.x = z; st->x.x = cx; st->y.x = cy; st->init = true; }
-    if (st->dragging || o->pan_snap) { st->x.x = cx; st->y.x = cy; st->x.v = st->y.v = 0; cui__spring(ui, &st->z, z, CUI_SPRING_SMOOTH); }
+    if (o->snap_view) { st->z.x = z; st->z.v = 0; st->x.x = cx; st->y.x = cy; st->x.v = st->y.v = 0; }   /* YaMD local patch */
+    else if (st->dragging || o->pan_snap) { st->x.x = cx; st->y.x = cy; st->x.v = st->y.v = 0; cui__spring(ui, &st->z, z, CUI_SPRING_SMOOTH); }
     else {
         cui__spring(ui, &st->z, z, 0.28f, 0.0f);
         cui__spring(ui, &st->x, cx, 0.28f, 0.0f);
