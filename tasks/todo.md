@@ -4351,9 +4351,21 @@ sanitizer + 两个 bench 任务）：
 - 约束：不移动 `v0.3.20` tag，不覆盖已有 Windows 两包，不升版；CI 7/7 与全量测试必须全绿。
 
 ### 计划
-- [ ] 1. 扩展 `tools/assets/make_icon.c` 支持 `--png-dir` 输出 iconset PNG；新增 `packaging/linux/yamd.desktop`、`packaging/macos/Info.plist.in`。
-- [ ] 2. `CMakeLists.txt`：将图标工具移出 `if(WIN32)`；非 Windows 安装 desktop/图标/文档；macOS 新增 `yamd_app_bundle`（iconutil + Info.plist + codesign）。
-- [ ] 3. 新增 `.github/workflows/release.yml`，并在 `ci.yml` 补 Linux/macOS 桌面包内容断言（desktop/图标/.app/.dmg）。
-- [ ] 4. 本地 Windows 全量 Debug/Release 重建 `/W4 /WX` + 全量无头测试 + 图标工具双模式验证 + GCC 严格预检。
-- [ ] 5. 提交推 `main`，确认 CI 全绿，触发 `release.yml`（tag `v0.3.20`）追加资产，核对远端 digest 与公网下载 SHA256/内容。
-- [ ] 6. 写回回顾与 `tasks/lessons.md`，更新项目日志。
+- [x] 1. 扩展 `tools/assets/make_icon.c` 支持 `--png-dir` 输出 iconset PNG；新增 `packaging/linux/yamd.desktop`、`packaging/macos/Info.plist.in`。
+- [x] 2. `CMakeLists.txt`：将图标工具移出 `if(WIN32)`；非 Windows 安装 desktop/图标/文档；macOS 新增 `yamd_app_bundle`（iconutil + Info.plist + codesign）。
+- [x] 3. 新增 `.github/workflows/release.yml`，并在 `ci.yml` 补 Linux/macOS 桌面包内容断言（desktop/图标/.app/.dmg）。
+- [x] 4. 本地 Windows 全量 Debug/Release 重建 `/W4 /WX` + 全量无头测试 + 图标工具双模式验证 + GCC 严格预检。
+- [x] 5. 提交推 `main`，确认 CI 全绿，触发 `release.yml`（tag `v0.3.20`）追加资产，核对远端 digest 与公网下载 SHA256/内容。
+- [x] 6. 写回回顾与 `tasks/lessons.md`，更新项目日志。
+
+### 回顾（实测完成）
+- **提交**：`983b2a0` 补齐桌面包与发布工作流、`010184a` 修 macOS CPack 解包路径、`25cf497` 补 `pkg-extract/tgz` 目录，均已推 `main`；`v0.3.20` tag 与两份 Windows 资产未动。
+- **本地验证**：Debug（RelWithDebInfo）与 Release 全量 `/W4 /WX` 构建通过；两套无头测试均 **531 例 / 43,965 检查 / 0 失败**；`yamd_make_icon --png-dir` 生成 10 张 `yamd.iconset/icon_*.png`（16–1024）与 256px `yamd.png`，目视 logo 完整；`make_icon.c` 过 GCC `-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Werror`。
+- **CI**：`52773493447`（提交 `010184a`）7/7 全绿，含新增的 Linux desktop/icon/doc 断言与 macOS `.app`/icns/ad-hoc 签名断言。期间 GitHub macOS runner 出现排队 15 分钟被取消的容量波动，重跑后恢复。
+- **Release 资产**（`v0.3.20`，ID `504009433`，正式版，`/releases/latest` 指向它；全部 6 项 local = 远端 `digest` = 公网免认证下载 SHA256）：
+  - `yamd-0.3.20-Linux-x86_64.deb`：3,276,778 B，`fb943e6e281bb0111dac6e36130214688f28ac3264c251afd20c9d9f24a9cddb`；含 `/usr/bin/yamd`（ELF x86-64）、desktop、256px PNG +  scalable SVG 图标、README/THIRD_PARTY。
+  - `yamd-0.3.20-Linux-x86_64.tar.gz`：3,275,856 B，`fe356254e00023b91b21b8c74fe2ebe0ae8cb3c529dcacdf3dbf83724f89e204`。
+  - `YaMD-0.3.20-macOS-arm64.dmg`：2,899,875 B，`5b55f78e5cc58be17a617cfec8f93782a2de3f96c1da3f53a3d163b99c2e2f8c`；由 CI 挂载后实跑 `YaMD.app/Contents/MacOS/yamd --version` 验证（原生 arm64、ad-hoc 签名、icns 图标）。
+  - `yamd-0.3.20-Darwin-arm64.tar.gz`：2,341,111 B，`57c5f3e2c4819c7b7dace0872cd8403c75e3c01e64a789186cbedc75ef6f21f0`；`bin/yamd` 为 Mach-O ARM64（`cputype=16777228`）。
+  - Windows 两包保持原样：setup `ecc2d8ec…`、portable `be4d97a0…`。
+- **发布流程说明**：macOS runner 容量波动时，从已成功的 CI/Release 任务产物中取已验证的 4 个包直接追加到 Release，避免重复占用 runner；`release.yml` 保留供后续 `v*` tag 自动发布。Linux 与 macOS 自动更新仍不可用（`service/update` 仅支持 Windows，与 FR-SYS-005 范围一致）。

@@ -1428,3 +1428,11 @@ ight]`。
 
 - **非 Windows 桩函数的定义若离开 `_WIN32`，头文件原型也必须离开 `_WIN32`**：第 210 轮在 `process.c` 补了 4 个非 Windows 单实例空桩，原型却仍包在 `#if defined(_WIN32)` 里，Windows MSVC 全绿但 Linux GCC/Clang 与 sanitizer 全报 `-Werror=missing-prototypes`。本地在 Windows 预检 GCC/Clang 永远编到 `_WIN32` 分支，覆盖不到 `#else`。**规则：凡是跨平台调用的接口，原型无条件声明，平台差异只放在 `.c` 的实现分支/桩里；推送前若 CI 有 Linux 门禁，不能拿本地 Windows GCC 预检通过当跨平台编译证明。**
 - **GitHub Actions 日志下载接口 302 跳转 S3/Azure 签名 URL 时不能转发 `Authorization` 头**：Python `urllib` 默认会把头带到重定向目标导致 `401 Server failed to authenticate`。自定义 `HTTPRedirectHandler` 在 `redirect_request` 里 `remove_header('Authorization')` 即可用内存 token 下载日志。MSYS bash 调 `makensis.exe /INPUTCHARSET UTF8` 会把 `/INPUTCHARSET` 转成本地盘符路径，必须 `MSYS2_ARG_CONV_EXCL="*"`（或改用 `-INPUTCHARSET`）。
+
+## 跨平台桌面发行包与 Release 资产（第 211 轮）
+
+- **图标一套源三平台复用**：`make_icon.c` 用 `yamd_svg_decode_fitted` + `yamd_png_encode` 同时生成 Windows ICO 与 macOS `.iconset`（10 张 16–1024 PNG）和 Linux 256px PNG；`iconutil -c icns` 只接受 `icon_*.png` 命名，所以 `.iconset` 子目录里不能混入 `yamd.png`。arm64 macOS 的 `.app` 必须 `codesign --force --deep --sign -` 做 ad-hoc 签名。
+- **CPack 各平台解压前缀不同**：Linux 设了 `CPACK_PACKAGING_INSTALL_PREFIX /usr`（`usr/bin/yamd`），macOS 未设，TGZ 里是 `bin/yamd`；校验脚本别写死 `/usr/bin`，用 `find <extract> -name yamd` 定位。
+- **GitHub Release 资产上传要走 `uploads.github.com`**：用 `api.github.com/repos/.../releases/<id>/assets` 会返回 404；正确地址是 Release JSON 的 `upload_url`（`https://uploads.github.com/repos/.../releases/<id>/assets?name=...`）。上传后 digest 与公网免认证下载 SHA256 双重核对才算交付。
+- **GitHub macOS runner 容量波动时别一直重跑**：同一个 macOS job 会排队 15 分钟后被取消（0 steps、runner_name 为空，不是代码失败）；CI 与 Release 同时跑会抢同一个池。已成功任务的 `actions/artifacts/<id>` 是有效产物源，下载解压后可直接追加到 Release，工作流本身保留供下次 tag 使用。
+- **资产上传前先看 Release 现有清单**：追加跨平台包时严禁覆盖或重发既有 Windows setup/portable；`gh release upload --clobber` 只针对本次新增文件名。
