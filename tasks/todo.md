@@ -4429,8 +4429,21 @@ sanitizer + 两个 bench 任务）：
 ## 第二百一十五轮：提交并发布 v0.3.21（空闲 CPU/内存优化版，用户明确指示）
 
 ### 计划
-- [ ] 1. 版本 `0.3.20` → `0.3.21` 同步 `src/core/version.h`、`CMakeLists.txt`、`.github/workflows/ci.yml`、两份 `yamd.nsi`、10 个 README（含测试数 531/43,965 → 533/44,012）；`build-release` 显式重配 `-DCUI_D3D12=ON`，Release 与 RelWithDebInfo 全量 `/W4 /WX` 构建并跑全量无头测试，确认 `yamd.exe --version` 为 0.3.21 且默认 D3D12。
-- [ ] 2. 显式按文件名暂存改动（排除 `realtest/`、`docs/handoff-*.md`、`.miora`、`.box-agent-scratch`），提交推 `main`，用 `git credential fill` 内存 token 轮询 GitHub Actions CI 到全绿。
-- [ ] 3. 在全绿提交打附注 tag `v0.3.21` 并推送（触发 `release.yml` 构建 Linux/macOS 四包）；本地 Release 产物入 `out/release/staging` 出 NSIS setup 与根目录平铺 4 文件的 portable zip；REST API 创建正式 Release（`draft=false, prerelease=false, make_latest=true`）并上传 Windows 两包。
-- [ ] 4. 等 `release.yml` 四个跨平台包就位后核对全部 6 项资产的远端 `digest` 与公网免认证下载 SHA256，确认 `/releases/latest` 指向 `v0.3.21`，公网下载便携包解压实跑 `--version` 输出 0.3.21。
-- [ ] 5. 写回回顾、`tasks/lessons.md`（如有新经验）与项目日志，提交发布台账并推 `main`（不移动 tag）。不替换本机已安装目录 exe。
+- [x] 1. 版本 `0.3.20` → `0.3.21` 同步 `src/core/version.h`、`CMakeLists.txt`、`.github/workflows/ci.yml`、两份 `yamd.nsi`、10 个 README（含测试数 531/43,965 → 533/44,012）；`build-release` 显式重配 `-DCUI_D3D12=ON`，Release 与 RelWithDebInfo 全量 `/W4 /WX` 构建并跑全量无头测试，确认 `yamd.exe --version` 为 0.3.21 且默认 D3D12。
+- [x] 2. 显式按文件名暂存改动（排除 `realtest/`、`docs/handoff-*.md`、`.miora`、`.box-agent-scratch`），提交推 `main`，用 `git credential fill` 内存 token 轮询 GitHub Actions CI 到全绿。
+- [x] 3. 在全绿提交打附注 tag `v0.3.21` 并推送（触发 `release.yml` 构建 Linux/macOS 四包）；本地 Release 产物入 `out/release/staging` 出 NSIS setup 与根目录平铺 4 文件的 portable zip；REST API 创建正式 Release（`draft=false, prerelease=false, make_latest=true`）并上传 Windows 两包。
+- [x] 4. 等 `release.yml` 四个跨平台包就位后核对全部 6 项资产的远端 `digest` 与公网免认证下载 SHA256，确认 `/releases/latest` 指向 `v0.3.21`，公网下载便携包解压实跑 `--version` 输出 0.3.21。
+- [x] 5. 写回回顾、`tasks/lessons.md`（如有新经验）与项目日志，提交发布台账并推 `main`（不移动 tag）。不替换本机已安装目录 exe。
+
+### 第 215 轮回顾（发布完成）
+- **提交与 CI**：功能与版本提交 `9eb6dcae9afaae65d4be59d6666a4400919a0f06`（26 文件）推 `main`，CI run `52791979763` **7/7 全绿**（windows-msvc、linux-gcc、linux-clang、macos-clang、sanitizer、双平台 performance gate）。本地 Release（显式 `-DCUI_D3D12=ON`）与 RelWithDebInfo 全量 `/W4 /WX` 测试均 **533 例 / 44,012 检查 / 0 失败**。
+- **Tag 与正式 Release**：附注 tag `v0.3.21`（tag 对象 `b6316d9bf7382831f0826e160a50014b1c6bb9a4`）打在 `9eb6dca`，永不移动。Release ID `504219709`（https://github.com/lichuhui/YaMD/releases/tag/v0.3.21），`draft=false, prerelease=false`，`/releases/latest` 已验证指向 `v0.3.21`。
+- **产物与三方哈希（本地/CI 摘要 = 远端 `digest` = 公网免认证下载 SHA-256，全部 6/6 一致）**：
+  - `YaMD-0.3.21-win64-setup.exe`：2,035,974 B，`86881cf8783d3a8d865b8576467e9c83e1904f0732d99b4258ce61e31fb46516`（沙箱 `/S /D=` 静默安装/卸载与 `--version` 验证通过，未动用户已安装目录）。
+  - `YaMD-0.3.21-win64-portable.zip`：2,364,856 B，`568bb73540d172bf0ecd2102ceb93c928e199ba4d3b536eb893cb8b26bd41cb4`（公网下载 SHA 一致，根目录平铺 4 文件，解压 `--version` 为 `YaMD 0.3.21 (CUI 1.6.0)`）。
+  - `yamd-0.3.21-Linux-x86_64.deb`：3,278,124 B，`4ccc4e401e02c874dcdb5bc9a3c1fac6c11bef4991f9953bab4ccd02a54aeada`。
+  - `yamd-0.3.21-Linux-x86_64.tar.gz`：3,277,004 B，`d83eda5f15e1ae9c284e7fabc026676d37990f7b538002cfd63f1194bba7e7c5`。
+  - `YaMD-0.3.21-macOS-arm64.dmg`：2,900,465 B，`162a8b54eac392c16fdeae25be749b933ff35e3325e0e4eb5c453d92735f4478`。
+  - `yamd-0.3.21-Darwin-arm64.tar.gz`：2,341,755 B，`4013487c7a56a9033c49b71fdd3a2e2fab3276fe39e38fcb3da7b0e9e4cff37b`。
+- **Release 二进制真机冒烟**：`build-release`（D3D12）可见窗口空文档静置加载 `d3d12.dll`/`D3D12Core.dll`/`amdxc64.dll`（未加载 OpenGL `atio6axx.dll`），PWS **100.4 MB**、10 秒空闲 CPU 时间 **0.062 s**。
+- **发版过程插曲（未改 tag）**：`release.yml`（run `52794271414`）首次 macOS 排队 15 分钟容量取消；第 2 次拿到 runner 后挂在既有测试竞态 `TC-UPD-004`（`tests/suite_update.c:1178` 未 `yamd_app_flush_update` 就断言后台 worker 的 `fake.calls`，与本轮产品改动无关）；第 3 次重跑通过并上传 4 个跨平台包。随后在 `main` 补上该 `yamd_app_flush_update` 消除竞态（仅改测试，tag 与已发布产物保持不变），本机已安装 exe 仍未替换。

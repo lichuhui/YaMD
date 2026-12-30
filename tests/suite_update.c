@@ -1173,8 +1173,10 @@ static void case_app_update_flow(void) {
         YAMD_CHECK_INT(app.settings.auto_update, 1);
         YAMD_CHECK_INT(yamd_settings_load(&loaded, cfg), 1);
         YAMD_CHECK_INT(loaded.auto_update, 1);
-        /* Saving switched the automatic check on: the next frame runs it. */
+        /* Saving switched the automatic check on: the next frame runs it.
+         * The check runs on a worker thread; join it before counting calls. */
         upd_frame(&app, ui, 2);
+        yamd_app_flush_update(&app);
         YAMD_CHECK_INT(fake.calls, 1);
         YAMD_CHECK_FALSE(app.shell.update_open);
         yamd_app_free(&app);

@@ -1450,3 +1450,9 @@ ight]`。
 - **纯 CPU 软件呈现≠又省内存又省 CPU**：CUI 纯软件模式确实不加载 GPU 驱动（WC=0、PrivBytes 可降到 ~45 MB），但可见窗口光标闪烁（约 2 fps）会让 `cui_sw` 每次用 `cui__sample_rgba` 双线性重采样整张 310 万像素画布纹理，多线程池跑满几个核的碎片时间，空闲单核 CPU 飙到 35–40%。历史验收里软件模式 6.6 MiB PWS 是**最小化窗口 60 s**下测的，不可拿来承诺可见窗口的内存/CPU。
 - **`PrintWindow` 截图会污染被测进程内存**：对 DXGI flip-model 交换链窗口反复调 `PrintWindow(PW_RENDERFULLCONTENT)`，DWM 会在目标进程里分配 GDI 重定向表面/缓冲，让私有字节虚增 ~100 MB；去掉截图只做最大化/F11 循环后实测零增长。内存验收脚本里如果夹了截图或调试器操作，必须分开测，别混进 PWS 结论。
 - **写 spy/mock 测试必须有“阳性对照”**：拦截 `texture_update` 时，测试句柄过滤字段若在验证之后才赋值，断言 `calls == 0` 会因为根本没匹配而假绿。先手动触发一次已知上传并断言 spy 确实计数/内容校验通过（阳性对照），再清零计数器测“0 次调用”，并确认失败发生在目标性质而非测试脚本语法。
+
+## 第 215 轮：发版构建缓存与异步检查测试竞态
+
+- **CMake 缓存里的 `CUI_D3D12:BOOL=OFF` 会绕过 `if(NOT DEFINED CUI_D3D12)` 默认值**：把默认改成 ON 后，`build-release` 旧缓存仍留着 `OFF`，`main.c` 里 `#ifdef CUI_D3D12` 分支直接没编进去。规则：凡发版构建必须显式传 `-DCUI_D3D12=ON`（或全新目录 configure），并在打包前核验缓存值与二进制确实加载 `d3d12.dll` 而非 `atio6axx.dll`。
+- **后台 worker 副作用断言前必须先 flush 同步队列**：`TC-UPD-004` 在“偏好页开启自动更新并保存”后只跑 `upd_frame` 就断言 `fake.calls == 1`，未调 `yamd_app_flush_update`，macOS Release（`release.yml`）下主线程先于 worker 进入 `fake_get` 导致 `fake.calls=0` 连续挂掉两次重跑（同提交 `RelWithDebInfo` CI 却绿）。规则：凡网络/检查在后台线程执行的测试，断言调用次数/状态前一律先 `yamd_app_flush_update`（或等对应 job idle），不要靠多跑几帧赌线程调度；测试竞态修复只推 `main`，已发布的 tag 绝不移动。
+- **轮询 GitHub API 要包住偶发 `SSLEOFError` 与容量取消**：`urllib` 直连偶发 `UNEXPECTED_EOF_WHILE_READING`，无重试会杀掉后台监控进程；macOS runner 排队 15 分钟被取消后，走 `rerun-failed-jobs` 反而比继续排首次队更快拿到 runner。
