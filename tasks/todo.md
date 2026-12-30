@@ -4338,3 +4338,22 @@ sanitizer + 两个 bench 任务）：
   - `YaMD-0.3.20-win64-setup.exe`：`2,028,293` 字节，SHA256 `ecc2d8ec1eaf0fa57e6173b2fcb6bc0fcbf64d11a98b27145dda758205c0ce73`。
   - `YaMD-0.3.20-win64-portable.zip`：`2,359,579` 字节，SHA256 `be4d97a01717e540aa41fea8f4053e491a5f32db6dc509431bfda0a58569cb8f`；根目录平铺 `yamd.exe`/`vcruntime140.dll`/`README.md`/`THIRD_PARTY.md` 4 项，公网下载解压实跑 `--version` 输出 `YaMD 0.3.20 (CUI 1.6.0)`。
 - 经验已记入 `tasks/lessons.md`（跨平台桩原型不可藏在 `_WIN32`、GitHub 日志重定向去 Authorization 头、`makensis` 参数 MSYS 路径转换规避）。
+
+## 第二百一十一轮：为 v0.3.20 补齐 Linux/macOS 桌面发行包并追加到现有 Release
+
+用户确认：追加到 `v0.3.20`（不移动 tag、不升版、不动 Windows 两包），且**补齐桌面发行包**而非仅 CPack 原始 tarball。
+
+### 规格
+- Linux：`.deb` + `.tar.gz`，含 `/usr/bin/yamd`、`/usr/share/applications/yamd.desktop`、`/usr/share/icons/hicolor/256x256/apps/yamd.png`、`/usr/share/icons/hicolor/scalable/apps/yamd.svg`、`/usr/share/doc/yamd/README.md` 与 `THIRD_PARTY.md`。
+- macOS：原生 arm64 `.app` bundle（Info.plist / `yamd.icns` / README / THIRD_PARTY / ad-hoc codesign）+ `.dmg`，另保留 CPack `.tar.gz`；`.dmg` 需挂载实跑 `--version` 验证。
+- 图标来源统一为 `images/logo.svg`，复用 `yamd_svg_decode_fitted` + `yamd_png_encode`，不改原有 Windows `.ico` 行为。
+- 发布流程固化为 `.github/workflows/release.yml`（tag `v*` 与 `workflow_dispatch`），用 `gh release upload --clobber` 仅追加跨平台资产。
+- 约束：不移动 `v0.3.20` tag，不覆盖已有 Windows 两包，不升版；CI 7/7 与全量测试必须全绿。
+
+### 计划
+- [ ] 1. 扩展 `tools/assets/make_icon.c` 支持 `--png-dir` 输出 iconset PNG；新增 `packaging/linux/yamd.desktop`、`packaging/macos/Info.plist.in`。
+- [ ] 2. `CMakeLists.txt`：将图标工具移出 `if(WIN32)`；非 Windows 安装 desktop/图标/文档；macOS 新增 `yamd_app_bundle`（iconutil + Info.plist + codesign）。
+- [ ] 3. 新增 `.github/workflows/release.yml`，并在 `ci.yml` 补 Linux/macOS 桌面包内容断言（desktop/图标/.app/.dmg）。
+- [ ] 4. 本地 Windows 全量 Debug/Release 重建 `/W4 /WX` + 全量无头测试 + 图标工具双模式验证 + GCC 严格预检。
+- [ ] 5. 提交推 `main`，确认 CI 全绿，触发 `release.yml`（tag `v0.3.20`）追加资产，核对远端 digest 与公网下载 SHA256/内容。
+- [ ] 6. 写回回顾与 `tasks/lessons.md`，更新项目日志。

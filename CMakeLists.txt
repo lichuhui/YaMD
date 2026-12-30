@@ -252,15 +252,59 @@ yamd_set_warnings(yamd)
 include(third_party/cui/cmake/CuiApp.cmake)
 cui_app_target(yamd)
 
+# The application icon is generated from images/logo.svg at build time:
+# every entry is the logo fitted and centred on a square canvas. Windows gets
+# a PNG-compressed ICO embedded as icon group 1 (the id CUI's Win32 backend
+# loads for the window class); Linux/macOS get PNG icons from the same source.
+add_executable(yamd_make_icon tools/assets/make_icon.c)
+target_link_libraries(yamd_make_icon PRIVATE yamd_core)
+yamd_set_warnings(yamd_make_icon)
+
+set(YAMD_ICON_DIR "${CMAKE_BINARY_DIR}/generated/icons")
+set(YAMD_ICON_PNG "${YAMD_ICON_DIR}/yamd.png")
+file(MAKE_DIRECTORY "${YAMD_ICON_DIR}/yamd.iconset")
+add_custom_command(
+    OUTPUT "${YAMD_ICON_PNG}"
+    COMMAND $<TARGET_FILE:yamd_make_icon> --png-dir "${YAMD_ICON_DIR}"
+            "${CMAKE_SOURCE_DIR}/images/logo.svg"
+    DEPENDS yamd_make_icon "${CMAKE_SOURCE_DIR}/images/logo.svg"
+    COMMENT "Generating YaMD PNG icons"
+    VERBATIM)
+add_custom_target(yamd_png_icons ALL DEPENDS "${YAMD_ICON_PNG}")
+
+if(APPLE)
+    # macOS .app bundle: Info.plist, iconutil-generated icns, and an ad-hoc
+    # signature (arm64 requires a code signature even for local distribution).
+    configure_file("${CMAKE_SOURCE_DIR}/packaging/macos/Info.plist.in"
+                   "${CMAKE_BINARY_DIR}/generated/Info.plist" @ONLY)
+    set(YAMD_ICNS "${CMAKE_BINARY_DIR}/generated/yamd.icns")
+    add_custom_command(
+        OUTPUT "${YAMD_ICNS}"
+        COMMAND iconutil -c icns "${YAMD_ICON_DIR}/yamd.iconset" -o "${YAMD_ICNS}"
+        DEPENDS yamd_png_icons
+        COMMENT "Generating YaMD macOS icns icon"
+        VERBATIM)
+    set(YAMD_APP_BUNDLE "${CMAKE_BINARY_DIR}/YaMD.app")
+    add_custom_target(yamd_app_bundle ALL
+        COMMAND "${CMAKE_COMMAND}" -E make_directory
+                "${YAMD_APP_BUNDLE}/Contents/MacOS" "${YAMD_APP_BUNDLE}/Contents/Resources"
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:yamd>"
+                "${YAMD_APP_BUNDLE}/Contents/MacOS/yamd"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/generated/Info.plist"
+                "${YAMD_APP_BUNDLE}/Contents/Info.plist"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${YAMD_ICNS}"
+                "${YAMD_APP_BUNDLE}/Contents/Resources/yamd.icns"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/README.md"
+                "${YAMD_APP_BUNDLE}/Contents/Resources/README.md"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/third_party/THIRD_PARTY.md"
+                "${YAMD_APP_BUNDLE}/Contents/Resources/THIRD_PARTY.md"
+        COMMAND codesign --force --deep --sign - "${YAMD_APP_BUNDLE}"
+        DEPENDS yamd "${YAMD_ICNS}" "${CMAKE_BINARY_DIR}/generated/Info.plist"
+        COMMENT "Building YaMD.app bundle"
+        VERBATIM)
+endif()
+
 if(WIN32)
-    # The application icon is generated from images/logo.svg at build time:
-    # every entry (16 to 256 px) is the logo fitted and centred on a square
-    # canvas, packed as a PNG-compressed ICO. The resource compiler embeds it
-    # as icon group 1, which is the id CUI's Win32 backend loads for the window
-    # class (taskbar, Alt+Tab); Explorer shows it for yamd.exe.
-    add_executable(yamd_make_icon tools/assets/make_icon.c)
-    target_link_libraries(yamd_make_icon PRIVATE yamd_core)
-    yamd_set_warnings(yamd_make_icon)
     set(YAMD_ICON_FILE "${CMAKE_BINARY_DIR}/generated/yamd.ico")
     add_custom_command(
         OUTPUT "${YAMD_ICON_FILE}"
@@ -437,6 +481,21 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS yamd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(NOT WIN32)
+    # Desktop integration and documentation for the Linux deb / tar.gz packages
+    # (FR-SYS-004); CPack's packaging prefix is /usr on Linux.
+    install(FILES "${YAMD_ICON_PNG}"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps"
+            RENAME yamd.png)
+    install(FILES "${CMAKE_SOURCE_DIR}/images/logo.svg"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+            RENAME yamd.svg)
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/yamd.desktop"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    install(FILES "${CMAKE_SOURCE_DIR}/README.md"
+                  "${CMAKE_SOURCE_DIR}/third_party/THIRD_PARTY.md"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/yamd")
+endif()
 
 set(CPACK_PACKAGE_NAME "YaMD")
 set(CPACK_PACKAGE_VENDOR "YaMD")

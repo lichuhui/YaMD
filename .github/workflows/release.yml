@@ -1,0 +1,157 @@
+name: Release
+
+# Builds and attaches the cross-platform desktop packages (FR-SYS-002,
+# FR-SYS-004) to a GitHub Release. The Windows setup/portable installer is
+# produced by the existing NSIS process and is never overwritten here.
+#
+# Dispatch on main with an existing tag (e.g. v0.3.20) to add packages to that
+# release; pushing a new v* tag builds from the tagged commit.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing GitHub Release tag to attach packages to'
+        required: true
+        default: 'v0.3.20'
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux deb and tar.gz
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Install a CJK font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure
+      - name: Package and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${{ github.event.inputs.tag || github.ref_name }}"
+          ver="${ver#v}"
+          mkdir -p dist
+          cpack --config build/CPackConfig.cmake -G "TGZ;DEB" -B dist
+          ls -lh dist
+          tgz=$(find dist -maxdepth 1 -name '*.tar.gz' | head -n 1)
+          deb=$(find dist -maxdepth 1 -name '*.deb' | head -n 1)
+          test -n "$tgz" && test -s "$tgz"
+          test -n "$deb" && test -s "$deb"
+          tar -tzf "$tgz" | grep -E '(^|/)bin/yamd$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/applications/yamd.desktop$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/icons/hicolor/256x256/apps/yamd.png$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/icons/hicolor/scalable/apps/yamd.svg$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/README.md$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/THIRD_PARTY.md$'
+          dpkg-deb -c "$deb" | grep -E 'share/applications/yamd.desktop'
+          case "$(dpkg-deb -f "$deb" Version)" in
+            "$ver"*) ;;
+            *) echo "::error::deb version mismatch"; exit 1 ;;
+          esac
+          mkdir -p pkg-extract
+          dpkg-deb -x "$deb" pkg-extract/deb
+          tar -xzf "$tgz" -C pkg-extract/tgz
+          test -x pkg-extract/deb/usr/bin/yamd
+          test -x pkg-extract/tgz/usr/bin/yamd
+          ./pkg-extract/deb/usr/bin/yamd --version
+          ./pkg-extract/tgz/usr/bin/yamd --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/
+
+  macos:
+    name: macOS app and dmg
+    runs-on: macos-latest
+    env:
+      YAMD_TEST_TIMING: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure
+      - name: Verify native arch and app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          test "$(lipo -archs build/bin/yamd)" = "$arch"
+          test -x build/YaMD.app/Contents/MacOS/yamd
+          test -f build/YaMD.app/Contents/Info.plist
+          test -f build/YaMD.app/Contents/Resources/yamd.icns
+          test -f build/YaMD.app/Contents/Resources/README.md
+          test -f build/YaMD.app/Contents/Resources/THIRD_PARTY.md
+          test "$(lipo -archs build/YaMD.app/Contents/MacOS/yamd)" = "$arch"
+          ./build/YaMD.app/Contents/MacOS/yamd --version
+          codesign -dv build/YaMD.app 2>&1 | grep -q 'Signature='
+      - name: Package and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${{ github.event.inputs.tag || github.ref_name }}"
+          ver="${ver#v}"
+          arch="$(uname -m)"
+          mkdir -p dist
+          cpack --config build/CPackConfig.cmake -G TGZ -B dist
+          dmg="dist/YaMD-${ver}-macOS-${arch}.dmg"
+          hdiutil create -volname YaMD -srcfolder build/YaMD.app -ov -format UDZO "$dmg"
+          ls -lh dist
+          tgz=$(find dist -maxdepth 1 -name '*.tar.gz' | head -n 1)
+          test -n "$tgz" && test -s "$tgz"
+          tar -tzf "$tgz" | grep -E '(^|/)bin/yamd$'
+          mkdir -p dmg-mount pkg-extract
+          hdiutil attach -nobrowse -noautoopen "$dmg" -mountpoint "$PWD/dmg-mount"
+          test -x dmg-mount/YaMD.app/Contents/MacOS/yamd
+          ./dmg-mount/YaMD.app/Contents/MacOS/yamd --version
+          hdiutil detach "$PWD/dmg-mount"
+          tar -xzf "$tgz" -C pkg-extract
+          ./pkg-extract/usr/bin/yamd --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/
+
+  publish:
+    name: Attach packages to release
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          for f in dist/*.deb dist/*.tar.gz dist/*.dmg; do
+            gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber
+          done

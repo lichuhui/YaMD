@@ -1,11 +1,14 @@
-/* Builds the Windows application icon (ICO with PNG entries) from the YaMD
- * logo (images/logo.svg). Every entry is rendered into a square canvas with
- * the logo fitted and centred, so its proportions stay intact.
+/* Builds the application icons from the YaMD logo (images/logo.svg). Every
+ * entry is rendered into a square canvas with the logo fitted and centred, so
+ * its proportions stay intact.
  *
- * Usage: yamd_make_icon <out.ico> <logo.svg>
- * Entries are PNG-compressed (supported since Windows Vista); the resource
- * compiler embeds the file as icon group 1, the id CUI's Win32 backend loads
- * for the window class. */
+ * Usage:
+ *   yamd_make_icon <out.ico> <logo.svg>
+ *     Windows ICO with PNG entries (supported since Vista); the resource
+ *     compiler embeds it as icon group 1, the id CUI's Win32 backend loads.
+ *   yamd_make_icon --png-dir <dir> <logo.svg>
+ *     <dir>/yamd.png (256 px, Linux desktop icon) and <dir>/yamd.iconset/
+ *     containing the 10 PNGs required by `iconutil -c icns` on macOS. */
 #include "core/png.h"
 #include "service/image_svg.h"
 
@@ -77,6 +80,62 @@ static int icon_render(const unsigned char *svg, size_t svg_len, int size,
     return 0;
 }
 
+/* Writes one PNG of `size` x `size` pixels into `path`. */
+static int icon_write_png(const unsigned char *svg, size_t svg_len,
+                          const char *path, int size) {
+    icon_entry entry;
+    FILE *out;
+    int rc;
+
+    memset(&entry, 0, sizeof entry);
+    if (!icon_render(svg, svg_len, size, &entry)) return 0;
+    out = fopen(path, "wb");
+    if (!out) {
+        free(entry.png);
+        return 0;
+    }
+    rc = fwrite(entry.png, 1, entry.png_len, out) == entry.png_len &&
+         fclose(out) == 0;
+    free(entry.png);
+    return rc;
+}
+
+static int icon_write_png_set(const char *dir, const char *logo_path) {
+    static const struct { const char *name; int size; } k_pngs[] = {
+        { "icon_16x16.png", 16 },       { "icon_16x16@2x.png", 32 },
+        { "icon_32x32.png", 32 },       { "icon_32x32@2x.png", 64 },
+        { "icon_128x128.png", 128 },    { "icon_128x128@2x.png", 256 },
+        { "icon_256x256.png", 256 },    { "icon_256x256@2x.png", 512 },
+        { "icon_512x512.png", 512 },    { "icon_512x512@2x.png", 1024 }
+    };
+    unsigned char *logo_svg;
+    size_t logo_len = 0, i;
+    char path[1024];
+    int rc = 1;
+
+    logo_svg = icon_read_file(logo_path, &logo_len);
+    if (!logo_svg) {
+        fprintf(stderr, "yamd_make_icon: cannot read the SVG logo\n");
+        return 1;
+    }
+    for (i = 0; i < sizeof k_pngs / sizeof k_pngs[0]; i++) {
+        snprintf(path, sizeof path, "%s/yamd.iconset/%s", dir, k_pngs[i].name);
+        if (!icon_write_png(logo_svg, logo_len, path, k_pngs[i].size)) {
+            fprintf(stderr, "yamd_make_icon: cannot write %s\n", path);
+            goto done;
+        }
+    }
+    snprintf(path, sizeof path, "%s/yamd.png", dir);
+    if (!icon_write_png(logo_svg, logo_len, path, 256)) {
+        fprintf(stderr, "yamd_make_icon: cannot write %s\n", path);
+        goto done;
+    }
+    rc = 0;
+done:
+    free(logo_svg);
+    return rc;
+}
+
 int main(int argc, char **argv) {
     static const int k_icon_sizes[] = { 16, 24, 32, 48, 64, 128, 256 };
     unsigned char *logo_svg = NULL;
@@ -87,8 +146,11 @@ int main(int argc, char **argv) {
     FILE *out;
     int rc = 1;
 
+    if (argc == 4 && strcmp(argv[1], "--png-dir") == 0)
+        return icon_write_png_set(argv[2], argv[3]);
     if (argc != 3) {
-        fprintf(stderr, "usage: %s <out.ico> <logo.svg>\n", argv[0]);
+        fprintf(stderr, "usage: %s <out.ico> <logo.svg>\n"
+                        "       %s --png-dir <dir> <logo.svg>\n", argv[0], argv[0]);
         return 2;
     }
     memset(entries, 0, sizeof entries);

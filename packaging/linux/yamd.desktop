@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=YaMD
+GenericName=Markdown Editor
+Comment=A Markdown editor built in C on CUI
+Exec=yamd %f
+Icon=yamd
+Terminal=false
+Categories=Office;TextEditor;Development;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
