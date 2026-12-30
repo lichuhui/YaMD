@@ -128,7 +128,9 @@ jobs:
           ./dmg-mount/YaMD.app/Contents/MacOS/yamd --version
           hdiutil detach "$PWD/dmg-mount"
           tar -xzf "$tgz" -C pkg-extract
-          ./pkg-extract/usr/bin/yamd --version
+          bin=$(find pkg-extract -type f -name yamd | head -n 1)
+          test -n "$bin"
+          "$bin" --version
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
