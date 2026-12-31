@@ -4447,3 +4447,20 @@ sanitizer + 两个 bench 任务）：
   - `yamd-0.3.21-Darwin-arm64.tar.gz`：2,341,755 B，`4013487c7a56a9033c49b71fdd3a2e2fab3276fe39e38fcb3da7b0e9e4cff37b`。
 - **Release 二进制真机冒烟**：`build-release`（D3D12）可见窗口空文档静置加载 `d3d12.dll`/`D3D12Core.dll`/`amdxc64.dll`（未加载 OpenGL `atio6axx.dll`），PWS **100.4 MB**、10 秒空闲 CPU 时间 **0.062 s**。
 - **发版过程插曲（未改 tag）**：`release.yml`（run `52794271414`）首次 macOS 排队 15 分钟容量取消；第 2 次拿到 runner 后挂在既有测试竞态 `TC-UPD-004`（`tests/suite_update.c:1178` 未 `yamd_app_flush_update` 就断言后台 worker 的 `fake.calls`，与本轮产品改动无关）；第 3 次重跑通过并上传 4 个跨平台包。随后在 `main` 补上该 `yamd_app_flush_update` 消除竞态（仅改测试，tag 与已发布产物保持不变），本机已安装 exe 仍未替换。
+
+## 第二百一十六轮：许可证定为 MIT 并让安装包附带 LICENSE（用户明确指示）
+
+### 计划
+- [x] 1. 新增根目录 `LICENSE`（MIT，`Copyright (c) 2026 YaMD contributors`，与牍枢仓库同一版权行写法）；10 份 `README*.md` 加 `license-MIT` 徽章并把「许可证尚未确定」改为 MIT 许可段；`docs/07-risks-and-priorities.md` 的 D1 记为「许可证已决定（2026-12-31，MIT）」。
+- [x] 2. 打包附带 LICENSE：`CMakeLists.txt` 把 LICENSE/README/THIRD_PARTY 的 `install(FILES)` 移出 `if(NOT WIN32)` 并加 macOS `.app` 的 `Contents/Resources/LICENSE` 拷贝；`tools/release/yamd.nsi` 与 `packaging/windows/yamd.nsi` 安装 LICENSE 并在卸载段清除；`out/release/staging` 补入 LICENSE；`tools/verify/m11_install_sandbox.py` 的 staging 同步。
+- [x] 3. 门禁：`ci.yml` 增加 macOS Resources、tar.gz、deb 的 LICENSE 断言与 Windows 静默安装「有 LICENSE / 卸载后没有 LICENSE」断言；`release.yml` 增加 tar.gz、deb、macOS Resources 的 LICENSE 断言；`docs/verification/m11-progress.md` 的 SIZE-002 与备注同步为 5 个文件。
+- [x] 4. 本机验证后提交推送 `main`，观察 CI。
+
+### 第 216 轮记录
+- **提交**：`f2e97bf`（19 文件，71+/19-）推 `main`；未重建 v0.3.21 已发布资产（该版本安装包仍为 4 文件），下次发版起安装包/便携包为 5 文件。
+- **本机验证（真机，Windows 11 / NSIS 3.11）**：
+  - `cmake -S . -B build-release`（`-DCUI_D3D12=ON`）重配后 `cmake --install build-release --prefix out/license-install-check` 得到 `bin/yamd.exe` + `share/doc/yamd/{LICENSE,README.md,THIRD_PARTY.md}`，安装树含 LICENSE。
+  - `packaging/windows/yamd.nsi` 用 `makensis /INPUTCHARSET UTF8` 编译到临时 OutFile 成功（`File "..\..\LICENSE"` 解析通过，仅保留既有的 `*.dll` 无匹配警告），未在本机执行该脚本的静默安装（它会写 `.md` 文件关联）。
+  - `tools/release/yamd.nsi` 复制为隔离脚本（`APP_NAME=YaMDLicenseTest`、隔离 `UNINSTALL_KEY`、临时 STAGING/OUTDIR，编译前断言不含真实 `Uninstall\YaMD` 字面量）编译出安装包 2,036,817 B；`/S /D=` 安装后目录 6 个文件（`yamd.exe`、`vcruntime140.dll`、`README.md`、`THIRD_PARTY.md`、`LICENSE` 1,074 B、`Uninstall.exe`），`LICENSE` 以 `MIT License` 开头且含 `Copyright (c) 2026 YaMD contributors`；`/S _?=` 卸载后 `yamd.exe` 与 `LICENSE` 均已清除（仅 `Uninstall.exe` 自删除残留，为既有行为）。
+  - 隔离测试期间真实 `HKCU\...\Uninstall\YaMD`（`DisplayVersion=0.3.21`）、开始菜单 `YaMD` 目录与 `%LOCALAPPDATA%\Programs\YaMD` 均未被改动；测试用的 `HKCU` 隔离键已删除。
+  - 未跑全量测试（本轮无 C 源码改动）；CI 将在三平台构建中执行新增的 LICENSE 断言与 NSIS 静默安装校验。
