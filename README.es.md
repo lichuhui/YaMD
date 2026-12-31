@@ -7,7 +7,7 @@
 Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown puro.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.21-blue)
+![Version](https://img.shields.io/badge/version-0.3.22-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -17,7 +17,7 @@ Abre y escribe; las marcas se ocultan solas; los archivos siguen siendo Markdown
 </div>
 
 > [!WARNING]
-> **Desarrollo temprano (v0.3.21, estado a 2026-12-30).** Hay paquetes de instalación para Windows x64, macOS arm64 y Linux x86_64; la edición principal, el espacio de trabajo, la exportación/importación y las preferencias ya se pueden usar, y la actualización automática en la app admite solo Windows. La edición de código fuente, las instantáneas de referencia, las pruebas de fuzzing de 100 millones de casos y la aprobación visual de fórmulas/diagramas (M7) están completas; siguen en curso la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
+> **Desarrollo temprano (v0.3.22, estado a 2026-12-31).** Hay paquetes de instalación para Windows x64, macOS arm64 y Linux x86_64; la edición principal, el espacio de trabajo, la exportación/importación y las preferencias ya se pueden usar, y la actualización automática en la app admite solo Windows. La edición de código fuente, las instantáneas de referencia, las pruebas de fuzzing de 100 millones de casos y la aprobación visual de fórmulas/diagramas (M7) están completas; siguen en curso la revisión manual con software de referencia (M9) y la validación de los objetivos de rendimiento/estabilidad de 1.0. Las funciones y el comportamiento pueden cambiar.
 
 ## Descarga e instalación
 
@@ -25,14 +25,14 @@ Descarga la última versión desde [GitHub Releases](https://github.com/lichuhui
 
 | Archivo | Descripción |
 |---|---|
-| `YaMD-0.3.21-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala en `%LOCALAPPDATA%\Programs\YaMD` (sin permisos de administrador), crea acceso directo en el menú Inicio, acceso directo opcional en el escritorio y desinstalador; no registra asociación con `.md` |
-| `YaMD-0.3.21-win64-portable.zip` | Versión portable de Windows: descomprime y ejecuta `yamd.exe` directamente |
-| `yamd-0.3.21-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ etc.): `sudo apt install ./yamd-0.3.21-Linux-x86_64.deb` instala `/usr/bin/yamd`, la entrada `.desktop` y los iconos PNG/SVG |
-| `yamd-0.3.21-Linux-x86_64.tar.gz` | Paquete portable Linux x86_64: descomprime y ejecuta `usr/bin/yamd`; incluye entrada de escritorio, iconos y documentación |
-| `YaMD-0.3.21-macOS-arm64.dmg` | Imagen de disco macOS 12+ Apple Silicon: arrastra `YaMD.app` a Aplicaciones; firmado ad-hoc, clic derecho → Abrir en el primer inicio |
-| `yamd-0.3.21-Darwin-arm64.tar.gz` | Paquete portable macOS 12+ Apple Silicon: ejecuta `bin/yamd` o `YaMD.app/Contents/MacOS/yamd` |
+| `YaMD-0.3.22-win64-setup.exe` | Instalador para Windows 10 1809+ / 11 x64: instala en `%LOCALAPPDATA%\Programs\YaMD` (sin permisos de administrador), crea acceso directo en el menú Inicio, acceso directo opcional en el escritorio y desinstalador; no registra asociación con `.md` |
+| `YaMD-0.3.22-win64-portable.zip` | Versión portable de Windows: descomprime y ejecuta `yamd.exe` directamente |
+| `yamd-0.3.22-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ etc.): `sudo apt install ./yamd-0.3.22-Linux-x86_64.deb` instala `/usr/bin/yamd`, la entrada `.desktop` y los iconos PNG/SVG |
+| `yamd-0.3.22-Linux-x86_64.tar.gz` | Paquete portable Linux x86_64: descomprime y ejecuta `usr/bin/yamd`; incluye entrada de escritorio, iconos y documentación |
+| `YaMD-0.3.22-macOS-arm64.dmg` | Imagen de disco macOS 12+ Apple Silicon: arrastra `YaMD.app` a Aplicaciones; firmado ad-hoc, clic derecho → Abrir en el primer inicio |
+| `yamd-0.3.22-Darwin-arm64.tar.gz` | Paquete portable macOS 12+ Apple Silicon: ejecuta `bin/yamd` o `YaMD.app/Contents/MacOS/yamd` |
 
-Ambos paquetes de Windows incluyen `vcruntime140.dll`. v0.1.0 no tiene actualizador, así que pasar a 0.3.21 es manual; desde 0.2.0 las actualizaciones se pueden comprobar e instalar en la aplicación en Windows. Linux/macOS requieren descargar manualmente las versiones nuevas; todos los recursos publicados incluyen un resumen SHA-256 para verificar.
+Ambos paquetes de Windows incluyen `vcruntime140.dll`. v0.1.0 no tiene actualizador, así que pasar a 0.3.22 es manual; desde 0.2.0 las actualizaciones se pueden comprobar e instalar en la aplicación en Windows. Linux/macOS requieren descargar manualmente las versiones nuevas; todos los recursos publicados incluyen un resumen SHA-256 para verificar.
 
 ## Qué es YaMD
 

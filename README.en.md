@@ -7,7 +7,7 @@
 Open and write; markup hides itself; files stay plain Markdown.
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.21-blue)
+![Version](https://img.shields.io/badge/version-0.3.22-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -17,7 +17,7 @@ Open and write; markup hides itself; files stay plain Markdown.
 </div>
 
 > [!WARNING]
-> **Early development (v0.3.21, status as of 2026-12-30).** Installers are available for Windows x64, macOS arm64 and Linux x86_64; core editing, workspace, export/import and preferences are usable, while in-app auto-update currently supports Windows only. M7 formula/diagram source editing, reference layout snapshots, 100-million-iteration fuzzing and human reference review are all complete; M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
+> **Early development (v0.3.22, status as of 2026-12-31).** Installers are available for Windows x64, macOS arm64 and Linux x86_64; core editing, workspace, export/import and preferences are usable, while in-app auto-update currently supports Windows only. M7 formula/diagram source editing, reference layout snapshots, 100-million-iteration fuzzing and human reference review are all complete; M9 manual reference-sample review and 1.0 performance/stability acceptance are still in progress. Features and behavior may change.
 
 ## Download and install
 
@@ -25,14 +25,14 @@ Get the latest build from [GitHub Releases](https://github.com/lichuhui/YaMD/rel
 
 | File | Description |
 |---|---|
-| `YaMD-0.3.21-win64-setup.exe` | Windows 10 1809+ / 11 x64 installer: installs to `%LOCALAPPDATA%\Programs\YaMD` (no admin rights), creates Start Menu shortcut, optional desktop shortcut and uninstaller; does not register `.md` associations |
-| `YaMD-0.3.21-win64-portable.zip` | Windows portable build: extract and run `yamd.exe` |
-| `yamd-0.3.21-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ etc.) package: `sudo apt install ./yamd-0.3.21-Linux-x86_64.deb`; installs `/usr/bin/yamd`, `.desktop` entry and PNG/SVG icons |
-| `yamd-0.3.21-Linux-x86_64.tar.gz` | Linux x86_64 portable archive: extract and run `usr/bin/yamd`; includes desktop entry, icons and docs |
-| `YaMD-0.3.21-macOS-arm64.dmg` | macOS 12+ Apple Silicon disk image: drag `YaMD.app` to Applications; ad-hoc signed, right-click → Open on first launch |
-| `yamd-0.3.21-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon portable archive: run `bin/yamd` or `YaMD.app/Contents/MacOS/yamd` |
+| `YaMD-0.3.22-win64-setup.exe` | Windows 10 1809+ / 11 x64 installer: installs to `%LOCALAPPDATA%\Programs\YaMD` (no admin rights), creates Start Menu shortcut, optional desktop shortcut and uninstaller; does not register `.md` associations |
+| `YaMD-0.3.22-win64-portable.zip` | Windows portable build: extract and run `yamd.exe` |
+| `yamd-0.3.22-Linux-x86_64.deb` | Linux x86_64 (Ubuntu 20.04+ etc.) package: `sudo apt install ./yamd-0.3.22-Linux-x86_64.deb`; installs `/usr/bin/yamd`, `.desktop` entry and PNG/SVG icons |
+| `yamd-0.3.22-Linux-x86_64.tar.gz` | Linux x86_64 portable archive: extract and run `usr/bin/yamd`; includes desktop entry, icons and docs |
+| `YaMD-0.3.22-macOS-arm64.dmg` | macOS 12+ Apple Silicon disk image: drag `YaMD.app` to Applications; ad-hoc signed, right-click → Open on first launch |
+| `yamd-0.3.22-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon portable archive: run `bin/yamd` or `YaMD.app/Contents/MacOS/yamd` |
 
-Both Windows packages bundle `vcruntime140.dll`. v0.1.0 has no updater, so upgrading to 0.3.21 is manual; starting with 0.2.0, updates can be checked and installed in-app on Windows. Linux/macOS require manual downloads for upgrades; all release assets carry SHA-256 digests for verification.
+Both Windows packages bundle `vcruntime140.dll`. v0.1.0 has no updater, so upgrading to 0.3.22 is manual; starting with 0.2.0, updates can be checked and installed in-app on Windows. Linux/macOS require manual downloads for upgrades; all release assets carry SHA-256 digests for verification.
 
 ## What is YaMD
 
