@@ -4464,3 +4464,26 @@ sanitizer + 两个 bench 任务）：
   - `tools/release/yamd.nsi` 复制为隔离脚本（`APP_NAME=YaMDLicenseTest`、隔离 `UNINSTALL_KEY`、临时 STAGING/OUTDIR，编译前断言不含真实 `Uninstall\YaMD` 字面量）编译出安装包 2,036,817 B；`/S /D=` 安装后目录 6 个文件（`yamd.exe`、`vcruntime140.dll`、`README.md`、`THIRD_PARTY.md`、`LICENSE` 1,074 B、`Uninstall.exe`），`LICENSE` 以 `MIT License` 开头且含 `Copyright (c) 2026 YaMD contributors`；`/S _?=` 卸载后 `yamd.exe` 与 `LICENSE` 均已清除（仅 `Uninstall.exe` 自删除残留，为既有行为）。
   - 隔离测试期间真实 `HKCU\...\Uninstall\YaMD`（`DisplayVersion=0.3.21`）、开始菜单 `YaMD` 目录与 `%LOCALAPPDATA%\Programs\YaMD` 均未被改动；测试用的 `HKCU` 隔离键已删除。
   - 未跑全量测试（本轮无 C 源码改动）；CI 将在三平台构建中执行新增的 LICENSE 断言与 NSIS 静默安装校验。
+
+## 第二百一十七轮：发布包含许可证的 v0.3.22（用户明确指示）
+
+### 计划
+- [x] 1. 版本 `0.3.21` → `0.3.22` 同步 `src/core/version.h`（patch 22）、`CMakeLists.txt`、`.github/workflows/ci.yml`、两份 `yamd.nsi`、10 份 README（徽章、状态日期 2026-12-31、下载文件名、升级说明）。
+- [x] 2. 本机 Release（D3D12）重建并跑全量测试；staging 更新 `yamd.exe`、`README.md`、`LICENSE`，出 NSIS 安装包与根目录平铺 5 文件的便携包。
+- [x] 3. 提交推 `main`，CI 全绿后打附注 tag `v0.3.22` 并推送；创建正式 GitHub Release 并上传 Windows 两包，等 `release.yml` 四个跨平台包就位。
+- [x] 4. 核对 6 项资产的远端 `digest` 与公网免认证下载 SHA-256、`/releases/latest`、压缩包内 `share/doc/yamd/LICENSE` 与便携包 `LICENSE`；回填 Release 说明并写台账。
+
+### 第 217 轮记录（发布完成）
+- **版本与测试**：`yamd.exe --version` → `YaMD 0.3.22 (CUI 1.6.0)`；Release 构建 `build-release/bin/yamd.exe` **4,737,536 B**；全量测试 **533 例 / 43,984 检查 / 0 失败**（`YAMD_TEST_TIMING=0`，`out/v0322-full-tests.log`）。计时断言在本轮按 `YAMD_TEST_TIMING=0` 关闭，故检查数比 44,012 少 28 项。
+- **Windows 产物（本地构建，未覆盖本机已安装的 0.3.21）**：`YaMD-0.3.22-win64-setup.exe` **2,036,599 B**、`YaMD-0.3.22-win64-portable.zip` **2,441,527 B**（根目录平铺 `yamd.exe`、`vcruntime140.dll`、`README.md`、`THIRD_PARTY.md`、`LICENSE` 5 文件，解压实跑 `--version` 为 0.3.22）。
+- **提交与门禁**：提交 `37c1672dc0de4c78eae64bfed96fbe34d5b8e47f`（15 文件）推 `main`；CI run `52956590455` **7/7 全绿**（含 Windows NSIS 静默安装「装后有 LICENSE、卸后无 LICENSE」与 Linux deb/tgz 的 LICENSE 断言）。
+- **Tag 与 Release**：附注 tag `v0.3.22`（tag 对象 `290442dab58e693b12e8a5db0cdd3c2280a8063b`）打在 `37c1672`；Release ID `505291567`（https://github.com/lichuhui/YaMD/releases/tag/v0.3.22），`draft=false`、`prerelease=false`、`make_latest=true`，`/releases/latest` 已返回 `v0.3.22`；`release.yml` run `52958515568` success，四个跨平台包到手，共 6 项资产。
+- **三方哈希（本地/CI 摘要 = 远端 `digest` = 公网免认证下载 SHA-256，6/6 一致）**：
+  - `YaMD-0.3.22-win64-setup.exe`：2,036,599 B，`1d0d122f0a9a6ab8f682a0f08f50fc1cf91ee59ea8735198b0c50f4a233328ca`
+  - `YaMD-0.3.22-win64-portable.zip`：2,441,527 B，`ef8db7d67c526b981739e1c765ad8ebbe972abe6409d5f8af165a559838c0c2a`
+  - `yamd-0.3.22-Linux-x86_64.deb`：3,279,112 B，`d41b8d2814832dea57f1034070ebb6dc66efd9d30318e118770556c8edb4a7e0`
+  - `yamd-0.3.22-Linux-x86_64.tar.gz`：3,278,238 B，`29ba254c740c3126051af3f0d083ba7b5ed64136303eba3717692db7306493cb`
+  - `YaMD-0.3.22-macOS-arm64.dmg`：2,901,659 B，`cac4aeb55a58ce7d602c394d06a47c82038089ee2044f32bc17d884412a162f8`
+  - `yamd-0.3.22-Darwin-arm64.tar.gz`：2,342,553 B，`1b4f246eb7cb85b4acadbc59726103a87ac4855473fa3ebbb51b33efca4405ec`
+- **许可证随包核验**：公网下载后直接检查归档内容 —— Linux `.tar.gz` 与 `.deb` 的 `data.tar.gz` 均含 `usr/share/doc/yamd/LICENSE`（另含 README/THIRD_PARTY）；macOS `.tar.gz` 含 `share/doc/yamd/LICENSE`；Windows 便携包根目录含 `LICENSE`（1,074 B，首行 `MIT License`、版权行 `Copyright (c) 2026 YaMD contributors`）。macOS `.dmg` 内的 `Contents/Resources/LICENSE` 由 `release.yml` 的 macOS 断言在 CI 上校验通过（Windows 本机无法挂载 dmg）。
+- **本机安装目录未改动**：`%LOCALAPPDATA%\Programs\YaMD` 仍为用户已装的 0.3.21，`HKCU\...\Uninstall\YaMD` 的 `DisplayVersion` 未变；本轮所有安装验证走隔离命名空间或仅做构建检查。
