@@ -1,7 +1,8 @@
 ; YaMD Windows installer (NSIS 3.x, per-user install, no admin rights).
 ; Build with: makensis /INPUTCHARSET UTF8 tools\release\yamd.nsi
 ; Inputs come from out/release/staging (yamd.exe, vcruntime140.dll, README.md,
-; THIRD_PARTY.md); the installer is written next to the staging directory.
+; THIRD_PARTY.md, LICENSE); the installer is written next to the staging
+; directory.
 ; YaMD does not register a .md file association here: the product registers
 ; file associations only when the user explicitly turns that on.
 
@@ -67,6 +68,7 @@ Section "$(SEC_MAIN_TEXT)" SEC_MAIN
     File "${STAGING}\vcruntime140.dll"
     File "${STAGING}\README.md"
     File "${STAGING}\THIRD_PARTY.md"
+    File "${STAGING}\LICENSE"
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
@@ -107,6 +109,7 @@ Section "Uninstall"
     Delete "$INSTDIR\vcruntime140.dll"
     Delete "$INSTDIR\README.md"
     Delete "$INSTDIR\THIRD_PARTY.md"
+    Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
 

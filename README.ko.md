@@ -10,6 +10,7 @@
 ![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **한국어** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -212,7 +213,7 @@ docs/         제품, 기능 매트릭스, 상호작용, 아키텍처, NFR, TDD,
 
 ## 라이선스
 
-YaMD 자체의 라이선스는 아직 정해지지 않았습니다. 저장소의 `third_party/cui/`는 CUI 1.6.0(고정 커밋 `29d34e4`, MIT)입니다. 서드파티 구성 요소의 출처, 버전, 라이선스는 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)에 있습니다.
+YaMD는 [MIT 라이선스](LICENSE)로 배포됩니다. Copyright (c) 2026 YaMD contributors. 저작권 및 라이선스 고지를 복제물에 유지하면 상업적 용도를 포함해 자유롭게 사용, 수정, 재배포할 수 있습니다. `third_party/cui/`는 CUI 1.6.0(고정 커밋 `29d34e4`, 역시 MIT)입니다. 그 밖의 서드파티 구성 요소의 출처, 버전, 라이선스는 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)에 있습니다.
 
 ## 참고
 

@@ -85,6 +85,7 @@ def make_staging(dst, exe_path):
             shutil.copyfile(c, dst / "vcruntime140.dll")
             break
     shutil.copyfile(ROOT / "README.md", dst / "README.md")
+    shutil.copyfile(ROOT / "LICENSE", dst / "LICENSE")
     tp_candidates = [ROOT / "THIRD_PARTY.md", ROOT / "tools/release/THIRD_PARTY.md",
                      ROOT / "out/release/staging/THIRD_PARTY.md"]
     if not any(tp_candidates):

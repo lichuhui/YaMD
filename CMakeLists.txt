@@ -304,6 +304,8 @@ if(APPLE)
                 "${YAMD_APP_BUNDLE}/Contents/Resources/README.md"
         COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/third_party/THIRD_PARTY.md"
                 "${YAMD_APP_BUNDLE}/Contents/Resources/THIRD_PARTY.md"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_SOURCE_DIR}/LICENSE"
+                "${YAMD_APP_BUNDLE}/Contents/Resources/LICENSE"
         COMMAND codesign --force --deep --sign - "${YAMD_APP_BUNDLE}"
         DEPENDS yamd "${YAMD_ICNS}" "${CMAKE_BINARY_DIR}/generated/Info.plist"
         COMMENT "Building YaMD.app bundle"
@@ -487,9 +489,16 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS yamd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+# License, readme and third-party inventory ship with every install tree: CPack
+# turns the Windows ZIP and the Linux deb / tar.gz into packages from this list,
+# and MIT requires the copyright and license notice to travel with each copy.
+install(FILES "${CMAKE_SOURCE_DIR}/LICENSE"
+              "${CMAKE_SOURCE_DIR}/README.md"
+              "${CMAKE_SOURCE_DIR}/third_party/THIRD_PARTY.md"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/yamd")
 if(NOT WIN32)
-    # Desktop integration and documentation for the Linux deb / tar.gz packages
-    # (FR-SYS-004); CPack's packaging prefix is /usr on Linux.
+    # Desktop integration for the Linux deb / tar.gz packages (FR-SYS-004);
+    # CPack's packaging prefix is /usr on Linux.
     install(FILES "${YAMD_ICON_PNG}"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps"
             RENAME yamd.png)
@@ -498,9 +507,6 @@ if(NOT WIN32)
             RENAME yamd.svg)
     install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/yamd.desktop"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
-    install(FILES "${CMAKE_SOURCE_DIR}/README.md"
-                  "${CMAKE_SOURCE_DIR}/third_party/THIRD_PARTY.md"
-            DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/yamd")
 endif()
 
 set(CPACK_PACKAGE_NAME "YaMD")

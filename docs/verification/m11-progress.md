@@ -215,7 +215,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 3. 静默卸载后：安装目录、开始菜单目录、桌面快捷方式、`HKCU\...\Uninstall\YaMDNfrTest` 与 `HKCU\Software\YaMDNfrTest` 零残留；
 4. 测试安装包体积：A 包 **2,125,104 B**、B 包 **2,127,099 B**（约 2.03 MiB）→ **`NFR-SIZE-002`（≤12MB）实测通过**。
 
-注：测试包内 NSIS 压缩的是不含全部安装目录附加资源的基础 staging（`yamd.exe`、`vcruntime140.dll`、`README.md`、`third_party/THIRD_PARTY.md` 复制为 `THIRD_PARTY.md`），与正式发布 CI 产物的最终安装包字节数会有少量差异（量级都在 ~2MB，距离 12MB 余量很大）。
+注：测试包内 NSIS 压缩的是不含全部安装目录附加资源的基础 staging（`yamd.exe`、`vcruntime140.dll`、`README.md`、`third_party/THIRD_PARTY.md` 复制为 `THIRD_PARTY.md`），与正式发布 CI 产物的最终安装包字节数会有少量差异（量级都在 ~2MB，距离 12MB 余量很大）。自 2026-12-31 起 staging 与安装包另附 `LICENSE`（MIT），体积只增加约 1.1KB，上述体积与结论不变。
 
 ## 9. 本轮抽检与加固中发现并修复的产品缺陷（均走 TDD 红→绿）
 
@@ -354,7 +354,7 @@ Release 模糊运行器：`tools/verify/m11_fuzz_run.py`（16 分片并行，参
 | MEM-010 | 全量测试在 ASan 与 Valgrind 下确定泄漏为 0 | ASan 下全量 395 例 0 内存错误报告；LSan 关闭（`detect_leaks=0`），Windows 无 Valgrind，泄漏未测 | 部分实测 |
 | MEM-011 | 24h 后文件句柄、线程数、图形对象数相对第 1h 末无增长 | 仅 300s 代理：句柄 46→46、线程稳定 1；图形对象数与 24h 未测 | 部分实测（非 24h） |
 | SIZE-001 | 可执行文件（发布版）≤2.5MB | 0.3.11 Release `yamd.exe` **4,457,984 B**（≈4.25 MiB；较第 186 轮 5,310,976 B 减少 852,992 B / -16.06%，仍 >2.5MB） | **未达标** |
-| SIZE-002 | 默认安装包（含三套内置字体与中英文界面）≤12MB | `yamd.nsi` 仅打包 `yamd.exe`（内嵌资源）+ `vcruntime140.dll` + README/THIRD_PARTY 共 4 项；隔离安装包 A 2,125,104 B、B 2,127,099 B，结构与默认安装一致 | 通过（本机 NSIS 构建结构） |
+| SIZE-002 | 默认安装包（含三套内置字体与中英文界面）≤12MB | `yamd.nsi` 仅打包 `yamd.exe`（内嵌资源）+ `vcruntime140.dll` + README/THIRD_PARTY/LICENSE 共 5 项（LICENSE 于 2026-12-31 补入）；隔离安装包 A 2,125,104 B、B 2,127,099 B，结构与默认安装一致 | 通过（本机 NSIS 构建结构） |
 | SIZE-003 | 磁盘缓存目录（语法/词典/恢复快照）默认上限 200MB、超时淘汰 | 缓存目录选择与配置读写（`TC-CFG-002`）通过，200MB 上限与时间淘汰未验证 | 部分实测 |
 | STAB-001 | 72h 脚本随机操作崩溃 0、未响应 0 | 300s 连续 WYSIWYG 浸泡 10,080,000 操作 0 失败（非 72h） | 未测（非 72h） |
 | STAB-002 | 24h ASan+UBSan 报告 0 条 | ASan+UBSan 全量 395 例 0 报告 + 模糊 1440 万次 + WYS 90 万操作 0 报告（非 24h） | 部分实测（非 24h） |

@@ -10,6 +10,7 @@ Ouvrir et écrire, le balisage s'efface tout seul, les fichiers restent du Markd
 ![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · **Français** · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -212,7 +213,7 @@ Le projet est jeune et les interfaces comme la documentation évoluent vite. Ava
 
 ## Licence
 
-La licence propre de YaMD n'est pas encore fixée. `third_party/cui/` dans le dépôt est CUI 1.6.0 (commit figé `29d34e4`), sous licence MIT ; sources, versions et licences des composants tiers figurent dans [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md).
+YaMD est publié sous [licence MIT](LICENSE), Copyright (c) 2026 YaMD contributors. Vous pouvez l'utiliser, le modifier et le redistribuer librement, y compris à des fins commerciales, à condition que les copies conservent la mention de copyright et de licence. `third_party/cui/` est CUI 1.6.0 (commit figé `29d34e4`), également sous licence MIT ; sources, versions et licences des autres composants tiers dans [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md).
 
 ## Références
 

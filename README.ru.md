@@ -10,6 +10,7 @@
 ![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · **Русский**
 
@@ -212,7 +213,7 @@ docs/         продукт, матрица функций, взаимодей�
 
 ## Лицензия
 
-Лицензия самого YaMD пока не определена. `third_party/cui/` в репозитории — это CUI 1.6.0 (фиксированный коммит `29d34e4`), лицензия MIT; источники, версии и лицензии сторонних компонентов перечислены в [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md).
+YaMD распространяется по [лицензии MIT](LICENSE), Copyright (c) 2026 YaMD contributors. Вы можете свободно использовать, изменять и распространять его, в том числе в коммерческих целях, при условии сохранения уведомления об авторских правах и лицензии в копиях. `third_party/cui/` — это CUI 1.6.0 (фиксированный коммит `29d34e4`), также под лицензией MIT; источники, версии и лицензии остальных сторонних компонентов перечислены в [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md).
 
 ## Ссылки
 

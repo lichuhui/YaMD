@@ -125,6 +125,7 @@ jobs:
           test -x build/YaMD.app/Contents/MacOS/yamd
           test -f build/YaMD.app/Contents/Info.plist
           test -f build/YaMD.app/Contents/Resources/yamd.icns
+          test -f build/YaMD.app/Contents/Resources/LICENSE
           ./build/YaMD.app/Contents/MacOS/yamd --version
           codesign -dv build/YaMD.app 2>&1 | grep -q 'Signature='
       # FR-SYS-004: build the real .deb and .tar.gz packages on Linux and verify
@@ -145,8 +146,10 @@ jobs:
           tar -tzf "$tgz" | grep -E '(^|/)share/applications/yamd.desktop$'
           tar -tzf "$tgz" | grep -E '(^|/)share/icons/hicolor/256x256/apps/yamd.png$'
           tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/README.md$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/LICENSE$'
           dpkg-deb -I "$deb" | grep -E 'Package:|Version:'
           dpkg-deb -c "$deb" | grep -E 'share/applications/yamd.desktop'
+          dpkg-deb -c "$deb" | grep -E 'share/doc/yamd/LICENSE'
           mkdir -p pkg-extract/deb pkg-extract/tgz
           dpkg-deb -x "$deb" pkg-extract/deb
           tar -xzf "$tgz" -C pkg-extract/tgz
@@ -186,6 +189,7 @@ jobs:
           if ($pi.ExitCode -ne 0) { throw "silent install failed: $($pi.ExitCode)" }
           $exe = Join-Path $dest "yamd.exe"
           if (!(Test-Path $exe)) { throw "installed yamd.exe not found at $exe" }
+          if (!(Test-Path (Join-Path $dest "LICENSE"))) { throw "installed LICENSE missing" }
           $pv = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
           if ($pv.ExitCode -ne 0) { throw "installed yamd --version exited $($pv.ExitCode)" }
           $un = Join-Path $dest "uninstall.exe"
@@ -193,6 +197,7 @@ jobs:
           $pu = Start-Process -FilePath $un -ArgumentList "/S _?=$dest" -Wait -PassThru
           if ($pu.ExitCode -ne 0) { throw "silent uninstall failed: $($pu.ExitCode)" }
           if (Test-Path $exe) { throw "yamd.exe still exists after silent uninstall" }
+          if (Test-Path (Join-Path $dest "LICENSE")) { throw "LICENSE still exists after silent uninstall" }
           Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
       # Annotations are readable without signing in; the job log on this
       # repository is not. Put the failing assertions where they can be read.

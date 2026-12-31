@@ -10,6 +10,7 @@
 ![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · **繁體中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -212,7 +213,7 @@ docs/         產品、功能矩陣、互動、架構、NFR、TDD、風險與驗
 
 ## 授權
 
-YaMD 本身的授權尚未確定。儲存庫內 `third_party/cui/` 是 CUI 1.6.0（固定提交 `29d34e4`），MIT 授權；第三方元件的來源、版本與授權見 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)。
+YaMD 以 [MIT 授權](LICENSE) 發布，Copyright (c) 2026 YaMD contributors。你可以自由使用、修改與再散布，包含商業用途，只需在副本中保留版權聲明與授權聲明。`third_party/cui/` 是 CUI 1.6.0（固定提交 `29d34e4`），同為 MIT 授權；其餘第三方元件的來源、版本與授權見 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)。
 
 ## 參考
 

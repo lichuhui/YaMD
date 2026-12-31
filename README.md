@@ -12,6 +12,7 @@
 ![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **简体中文** · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -214,7 +215,7 @@ docs/         产品、功能矩阵、交互、架构、NFR、TDD、风险与验
 
 ## 许可
 
-YaMD 自身的许可证尚未确定。仓库内 `third_party/cui/` 是 CUI 1.6.0（固定提交 `29d34e4`），MIT 许可；第三方组件的来源、版本与许可证见 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)。
+YaMD 以 [MIT 许可](LICENSE) 发布，Copyright (c) 2026 YaMD contributors。你可以自由使用、修改和再分发，包括商业用途，只需在副本中保留版权声明与许可声明。`third_party/cui/` 是 CUI 1.6.0（固定提交 `29d34e4`），同为 MIT 许可；其余第三方组件的来源、版本与许可证见 [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md)。
 
 ## 参考
 

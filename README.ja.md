@@ -10,6 +10,7 @@
 ![Version](https://img.shields.io/badge/version-0.3.21-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [繁體中文](README.zh-TW.md) · **日本語** · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
@@ -212,7 +213,7 @@ docs/         製品、機能マトリクス、インタラクション、アー
 
 ## ライセンス
 
-YaMD 自体のライセンスは未定です。`third_party/cui/` は CUI 1.6.0（固定コミット `29d34e4`、MIT）。サードパーティの出典、バージョン、ライセンスは [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md) に記載しています。
+YaMD は [MIT ライセンス](LICENSE) で公開されています。Copyright (c) 2026 YaMD contributors。著作権とライセンスの表示を複製物に保持すれば、商用を含めて自由に使用、変更、再配布できます。`third_party/cui/` は CUI 1.6.0（固定コミット `29d34e4`、同じく MIT）。その他のサードパーティの出典、バージョン、ライセンスは [third_party/THIRD_PARTY.md](third_party/THIRD_PARTY.md) に記載しています。
 
 ## 参考
 

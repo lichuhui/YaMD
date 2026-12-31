@@ -39,6 +39,8 @@ Section "YaMD (required)" SEC_MAIN
   SetOutPath "$INSTDIR"
   File "${YAMD_BIN_DIR}\yamd.exe"
   File /nonfatal "${YAMD_BIN_DIR}\*.dll"
+  ; MIT requires the copyright and license notice to ship with every copy.
+  File "..\..\LICENSE"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\YaMD"
@@ -71,6 +73,7 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
   Delete "$INSTDIR\yamd.exe"
+  Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\YaMD\YaMD.lnk"

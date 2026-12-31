@@ -59,7 +59,9 @@ jobs:
           tar -tzf "$tgz" | grep -E '(^|/)share/icons/hicolor/scalable/apps/yamd.svg$'
           tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/README.md$'
           tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/THIRD_PARTY.md$'
+          tar -tzf "$tgz" | grep -E '(^|/)share/doc/yamd/LICENSE$'
           dpkg-deb -c "$deb" | grep -E 'share/applications/yamd.desktop'
+          dpkg-deb -c "$deb" | grep -E 'share/doc/yamd/LICENSE'
           case "$(dpkg-deb -f "$deb" Version)" in
             "$ver"*) ;;
             *) echo "::error::deb version mismatch"; exit 1 ;;
@@ -104,6 +106,7 @@ jobs:
           test -f build/YaMD.app/Contents/Resources/yamd.icns
           test -f build/YaMD.app/Contents/Resources/README.md
           test -f build/YaMD.app/Contents/Resources/THIRD_PARTY.md
+          test -f build/YaMD.app/Contents/Resources/LICENSE
           test "$(lipo -archs build/YaMD.app/Contents/MacOS/yamd)" = "$arch"
           ./build/YaMD.app/Contents/MacOS/yamd --version
           codesign -dv build/YaMD.app 2>&1 | grep -q 'Signature='
