@@ -4501,3 +4501,25 @@ sanitizer + 两个 bench 任务）：
 - **自动化验证**：Debug 与 Release（`build-release`）全量测试均 **534 例 / 44,017 检查 / 0 失败**（`YAMD_TEST_TIMING=0`）；`app.c`、`ui_cui.c`、`suite_infra.c` 的 MinGW GCC `-Wall -Wextra -Wformat-truncation=2 -Werror=format-truncation -fsyntax-only` 全部退出码 0。
 - **真机 GUI 验证（`build/bin/yamd.exe`，配置先备份至 `.box-agent-scratch/appdata_backup_korean`）**：修复前 `realtest/docs/korean-display.md` 的标题/正文/列表/引用/代码块/表格韩文全部空白只剩英文标点；修复后全部清晰可读（含粗体、斜体、行内代码与中韩日混排）。`README.ko.md` 阅读模式与 `Ctrl+/` 源码模式韩文均正常；源码模式文末输入 `한글입력확인` 正常上屏、光标第 7 列精确对应 6 字后撤销（内容逐字节未变，与 HEAD 哈希一致）。导出 PDF（`.box-agent-scratch/korean_export_check.pdf`）经 PyMuPDF 核验嵌入 `YamdFont1/YamdFont2` 两套子集、每页可提取数百韩文字符且首页渲染字形完整。
 - **清理与还原**：测试窗口温和关闭，无残留 `yamd.exe` 进程；`%APPDATA%\YaMD` 已从备份恢复（25 文件 SHA256 全一致）；`README.md`、`README.ko.md` 与 HEAD 逐字节一致；本机已安装版未改动。代码修复随第 219 轮提交、推送并随 v0.3.23 发版。
+
+## 第二百一十九轮：提交推送韩文修复并发布 v0.3.23（用户明确指示）
+
+### 计划
+- [x] 1. 版本 `0.3.22` → `0.3.23` 同步 15 个文件（`version.h`、`CMakeLists.txt`、`ci.yml`、两份 `yamd.nsi`、10 份 README 徽章/状态日期 `2027-01-01`/下载表/升级说明）。
+- [x] 2. Debug 与 Release（D3D12）clean 重建并跑全量测试；staging 更新 `yamd.exe`/`README.md`/`LICENSE`，NSIS 3.11 出安装包，5 文件平铺便携包并实跑 `--version`。
+- [x] 3. 明确按 21 个文件清单提交推 `main`（不提交 `.gitignore` 既有 Video 忽略改动与未跟踪项），等 CI 7/7 全绿后打附注 tag `v0.3.23` 并推 tag，创建正式 Release 并上传 Windows 两包，等 `release.yml` 四个跨平台包到手。
+- [x] 4. 核对 `/releases/latest`、6 项资产远端 `digest` 与公网免认证下载 SHA-256、便携包根目录 5 文件与实跑版本、tar.gz 内 `LICENSE`；回填 Release 说明并单独提交台账。
+
+### 第 219 轮记录（发布完成）
+- **版本与测试**：`version.h` patch 23；`build/bin/yamd.exe` 与 `build-release/bin/yamd.exe` clean 重建后 `--version` 均为 `YaMD 0.3.23 (CUI 1.6.0)`；两套全量测试均 **534 例 / 44,017 检查 / 0 失败**（`YAMD_TEST_TIMING=0`，日志 `out/v0323-debug-full-tests.log`、`out/v0323-release-full-tests.log`）。
+- **提交与 CI**：发版代码提交 `39e8a96b07d471f575b0684a9bb070f7287561f9`（21 文件，277+/121-）推 `main`（首次 SSH 22 端口连接被远端关闭，重试一次成功）；CI run `53095836003` **7/7 全绿**。
+- **Tag 与 Release**：附注 tag `v0.3.23`（tag 对象 `074690f8a49dc2cd206796cc937461c2590ec0d0`）打在 `39e8a96` 且永不移动；Release ID `506172801`（https://github.com/lichuhui/YaMD/releases/tag/v0.3.23），`draft=false`、`prerelease=false`，`/releases/latest` 已返回 `v0.3.23`。
+- **跨平台 `release.yml`（run `53096614976`）**：attempt 1 Linux success，macOS 测试阶段既有大纲拖拽重排用例 `TC-FILE-030`（`tests/suite_file.c:5673`）偶发失败（与字体改动无关，同提交 CI `build (macos-clang)` 已通过），按 SOP 调 `rerun-failed-jobs` 只重跑失败 job；attempt 2 Linux、macOS 与 Attach packages 全部 `success`。
+- **三方哈希（本地/CI = 远端 `digest` = 公网免认证下载 SHA-256，6/6 一致）**：
+  - `YaMD-0.3.23-win64-setup.exe`：2,037,744 B，`2580648f330490faa2e4fd2e75cc0bcd9453a312c6295c59cad196b795f45def`
+  - `YaMD-0.3.23-win64-portable.zip`：2,441,956 B，`10d1eae5505232009c48519b25aaf1c74f7f8583fb888411e27e567f424ee297`（根目录平铺 5 文件，公网包解压实跑 `YaMD 0.3.23 (CUI 1.6.0)`）
+  - `yamd-0.3.23-Linux-x86_64.deb`：3,279,792 B，`e88fc6428e09f30ccd94eb4043ad2e0249bea2857e46596c54afadfbf4ef9e73`
+  - `yamd-0.3.23-Linux-x86_64.tar.gz`：3,278,863 B，`fd0c9afed3a8714714fa04a06d1c7bd5518e10a3e2c6fb96fe877f04634bc977`（含 `usr/share/doc/yamd/LICENSE`）
+  - `YaMD-0.3.23-macOS-arm64.dmg`：2,902,624 B，`451733dac5467b4559dccf4c0a6b3374b5610885bb7b59d84b2adfa5dad9b2aa`
+  - `yamd-0.3.23-Darwin-arm64.tar.gz`：2,342,276 B，`1bb3b124aee4159d2878b538ac6054a81a6c86fe246ddcb1b093e4e994ac36d2`（含 `share/doc/yamd/LICENSE`）
+- **本机环境与已安装版未改动**：未执行安装包 `/S`；`%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 哈希与发版前一致，`DisplayVersion` 保持 `0.3.22` 未变。公网核验临时下载目录已清理。
