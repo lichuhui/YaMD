@@ -7,7 +7,7 @@
 開啟即寫，標記自動隱藏，檔案始終是普通 Markdown。
 
 [![CI](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml/badge.svg)](https://github.com/lichuhui/YaMD/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.3.22-blue)
+![Version](https://img.shields.io/badge/version-0.3.23-blue)
 ![Language](https://img.shields.io/badge/C-C99-555)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -17,7 +17,7 @@
 </div>
 
 > [!WARNING]
-> **專案處於早期開發階段（v0.3.22，狀態截至 2026-12-31）。** Windows x64、macOS arm64 與 Linux x86_64 均已提供安裝套件，主要編輯、工作區、匯出/匯入、偏好設定功能已可用，應用內自動更新目前僅支援 Windows；M7 公式/圖表原始碼編輯互動、對照快照、1 億次模糊測試與人工對照簽核均已通過，M9 參考軟體人工抽檢等收尾工作與 1.0 效能/穩定性門檻驗收仍在進行。功能與行為可能變化。
+> **專案處於早期開發階段（v0.3.23，狀態截至 2027-01-01）。** Windows x64、macOS arm64 與 Linux x86_64 均已提供安裝套件，主要編輯、工作區、匯出/匯入、偏好設定功能已可用，應用內自動更新目前僅支援 Windows；M7 公式/圖表原始碼編輯互動、對照快照、1 億次模糊測試與人工對照簽核均已通過，M9 參考軟體人工抽檢等收尾工作與 1.0 效能/穩定性門檻驗收仍在進行。功能與行為可能變化。
 
 ## 下載與安裝
 
@@ -25,14 +25,14 @@
 
 | 檔案 | 說明 |
 |---|---|
-| `YaMD-0.3.22-win64-setup.exe` | Windows 10 1809+ / 11 x64 安裝程式：安裝到 `%LOCALAPPDATA%\Programs\YaMD`（免管理員權限），建立開始功能表捷徑、可選桌面捷徑與解除安裝程式；不註冊 `.md` 檔案關聯 |
-| `YaMD-0.3.22-win64-portable.zip` | Windows 免安裝版：解壓縮後直接執行 `yamd.exe` |
-| `yamd-0.3.22-Linux-x86_64.deb` | Linux x86_64（Ubuntu 20.04+ 等）安裝套件：`sudo apt install ./yamd-0.3.22-Linux-x86_64.deb`，安裝 `/usr/bin/yamd`、`.desktop` 桌面入口與 PNG/SVG 圖示 |
-| `yamd-0.3.22-Linux-x86_64.tar.gz` | Linux x86_64 免安裝版：解壓縮後執行 `usr/bin/yamd`，同樣含桌面入口、圖示與文件 |
-| `YaMD-0.3.22-macOS-arm64.dmg` | macOS 12+ Apple Silicon 磁碟映像：掛載後將 `YaMD.app` 拖到「應用程式」；ad-hoc 簽章，首次開啟需右鍵 → 開啟 |
-| `yamd-0.3.22-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon 免安裝版：解壓縮後可執行 `bin/yamd` 或 `YaMD.app/Contents/MacOS/yamd` |
+| `YaMD-0.3.23-win64-setup.exe` | Windows 10 1809+ / 11 x64 安裝程式：安裝到 `%LOCALAPPDATA%\Programs\YaMD`（免管理員權限），建立開始功能表捷徑、可選桌面捷徑與解除安裝程式；不註冊 `.md` 檔案關聯 |
+| `YaMD-0.3.23-win64-portable.zip` | Windows 免安裝版：解壓縮後直接執行 `yamd.exe` |
+| `yamd-0.3.23-Linux-x86_64.deb` | Linux x86_64（Ubuntu 20.04+ 等）安裝套件：`sudo apt install ./yamd-0.3.23-Linux-x86_64.deb`，安裝 `/usr/bin/yamd`、`.desktop` 桌面入口與 PNG/SVG 圖示 |
+| `yamd-0.3.23-Linux-x86_64.tar.gz` | Linux x86_64 免安裝版：解壓縮後執行 `usr/bin/yamd`，同樣含桌面入口、圖示與文件 |
+| `YaMD-0.3.23-macOS-arm64.dmg` | macOS 12+ Apple Silicon 磁碟映像：掛載後將 `YaMD.app` 拖到「應用程式」；ad-hoc 簽章，首次開啟需右鍵 → 開啟 |
+| `yamd-0.3.23-Darwin-arm64.tar.gz` | macOS 12+ Apple Silicon 免安裝版：解壓縮後可執行 `bin/yamd` 或 `YaMD.app/Contents/MacOS/yamd` |
 
-兩個 Windows 套件都內建 `vcruntime140.dll`，無需另裝 VC 執行階段。v0.1.0 不含更新器，需手動升級到 0.3.22；從 0.2.0 起可在 Windows 應用程式內檢查並安裝後續更新。Linux / macOS 需手動下載新版本升級；所有發佈資產均在 Release 中附 SHA-256 摘要可供核對。
+兩個 Windows 套件都內建 `vcruntime140.dll`，無需另裝 VC 執行階段。v0.1.0 不含更新器，需手動升級到 0.3.23；從 0.2.0 起可在 Windows 應用程式內檢查並安裝後續更新。Linux / macOS 需手動下載新版本升級；所有發佈資產均在 Release 中附 SHA-256 摘要可供核對。
 
 ## YaMD 是什麼
 

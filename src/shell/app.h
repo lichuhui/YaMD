@@ -77,6 +77,7 @@ typedef struct yamd_app {
      * its faces, and a borrowed face with no owner is a leak with extra steps. */
     yamd_face *view_face;
     yamd_face *view_fallback_face; /* default CJK face behind a chosen Latin family */
+    yamd_face *view_korean_face;   /* Hangul/Jamo fallback behind Latin and Chinese faces */
     yamd_face *view_emoji_face;
     yamd_font_chain *view_fonts;
     char view_font_choice[YAMD_FONT_FAMILY_MAX];

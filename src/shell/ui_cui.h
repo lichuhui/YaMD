@@ -252,6 +252,8 @@ int yamd_ui_write_png(yamd_ui *ui, const char *path);
 cui_font yamd_ui_document_font(yamd_ui *ui);
 /* The path of the font that covers CJK, or NULL. Recorded for the M0 report. */
 const char *yamd_ui_cjk_font_path(yamd_ui *ui);
+/* The path of the Korean fallback font loaded after CJK, or NULL. */
+const char *yamd_ui_korean_font_path(yamd_ui *ui);
 
 /* Theme: light or dark. */
 void yamd_ui_set_dark(yamd_ui *ui, int dark);

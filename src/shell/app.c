@@ -240,10 +240,12 @@ static void app_unload_view_fonts(yamd_app *app) {
     yamd_shell_set_fonts(&app->shell, NULL);
     yamd_font_chain_free(app->view_fonts);
     yamd_face_free(app->view_emoji_face);
+    yamd_face_free(app->view_korean_face);
     yamd_face_free(app->view_fallback_face);
     yamd_face_free(app->view_face);
     app->view_fonts = NULL;
     app->view_emoji_face = NULL;
+    app->view_korean_face = NULL;
     app->view_fallback_face = NULL;
     app->view_face = NULL;
     app->view_font_choice[0] = '\0';
@@ -339,6 +341,26 @@ static const char *const k_view_font_candidates[] = {
  * cover. Segoe UI Symbol carries monochrome outlines for the emoji set (unlike
  * Segoe UI Emoji's COLR v1 base glyphs), so the document font chain can fall
  * back to it and rasterize them like any other glyph. */
+/* Microsoft YaHei and the other default CJK candidates above do not carry
+ * Hangul syllables or Jamo, so without a dedicated Korean face every Hangul
+ * character falls through the whole chain. Prefer TrueType `glyf` faces (the
+ * rasterizer and PDF subsetter both draw from `glyf`, not CFF). */
+static const char *const k_view_korean_font_candidates[] = {
+#if defined(_WIN32)
+    "C:/Windows/Fonts/malgun.ttf",
+    "C:/Windows/Fonts/gulim.ttc",
+    "C:/Windows/Fonts/batang.ttc",
+#elif defined(__APPLE__)
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+#else
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+#endif
+    NULL
+};
+
 #if defined(_WIN32)
 static const char *const k_view_emoji_font_candidates[] = {
     "C:/Windows/Fonts/seguisym.ttf",
@@ -359,7 +381,7 @@ const char *yamd_app_load_fonts(yamd_app *app) {
     char chosen_path[1024];
     char primary_path[1024];
     yamd_font_chain *chain;
-    yamd_face *primary_face = NULL, *fallback_face = NULL, *emoji_face = NULL;
+    yamd_face *primary_face = NULL, *fallback_face = NULL, *korean_face = NULL, *emoji_face = NULL;
     const char *choice;
     int i, chosen_is_default = 0;
 
@@ -418,6 +440,19 @@ const char *yamd_app_load_fonts(yamd_app *app) {
         yamd_font_chain_free(chain);
         return app->view_fonts ? "loaded" : NULL;
     }
+    for (i = 0; k_view_korean_font_candidates[i]; i++) {
+        const char *path = k_view_korean_font_candidates[i];
+        yamd_face_status kst = YAMD_FACE_OK;
+        yamd_face *kf = NULL;
+        if (strcmp(path, primary_path) == 0) continue;
+        if (yamd_face_load_file(path, &kf, &kst) != 0 || !kf) continue;
+        if (!yamd_face_has_outlines(kf) || yamd_font_chain_add(chain, kf) != 0) {
+            yamd_face_free(kf);
+            continue;
+        }
+        korean_face = kf;
+        break;
+    }
 #if defined(_WIN32)
     for (i = 0; k_view_emoji_font_candidates[i]; i++) {
         yamd_face_status est = YAMD_FACE_OK;
@@ -435,11 +470,13 @@ const char *yamd_app_load_fonts(yamd_app *app) {
     yamd_shell_set_fonts(&app->shell, chain);
     yamd_font_chain_free(app->view_fonts);
     yamd_face_free(app->view_emoji_face);
+    yamd_face_free(app->view_korean_face);
     yamd_face_free(app->view_fallback_face);
     yamd_face_free(app->view_face);
     app->view_fonts = chain;
     app->view_face = primary_face;
     app->view_fallback_face = fallback_face;
+    app->view_korean_face = korean_face;
     app->view_emoji_face = emoji_face;
     snprintf(app->view_font_choice, sizeof app->view_font_choice, "%s", choice);
     snprintf(g_view_font_path, sizeof g_view_font_path, "%s", primary_path);

@@ -3,10 +3,10 @@
 ; Markdown file association and Explorer "New > Markdown File" menu via HKCU.
 ;
 ; Build (makensis):
-;   makensis /DYAMD_BIN_DIR=<path to yamd.exe dir> /DYAMD_VERSION=0.3.22 yamd.nsi
+;   makensis /DYAMD_BIN_DIR=<path to yamd.exe dir> /DYAMD_VERSION=0.3.23 yamd.nsi
 
 !ifndef YAMD_VERSION
-  !define YAMD_VERSION "0.3.22"
+  !define YAMD_VERSION "0.3.23"
 !endif
 !ifndef YAMD_BIN_DIR
   !define YAMD_BIN_DIR "..\..\build-release\bin"

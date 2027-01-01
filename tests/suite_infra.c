@@ -508,6 +508,68 @@ static void case_idle_redraw_gating(void) {
     }
 }
 
+static void case_korean_font_fallback(void) {
+    static const uint32_t k_hangul[] = { 0xAC00u, 0xB2E4u, 0xC548u, 0xD55Cu, 0x3131u, 0x1100u };
+    const char ko[] = "한국어";
+    yamd_app app;
+    yamd_ui *ui;
+    size_t i;
+    int have_korean;
+
+    yamd_app_init(&app);
+    YAMD_CHECK(yamd_app_load_fonts(&app) != NULL);
+    have_korean = app.view_korean_face != NULL;
+    yamd_font_chain_reset_misses(app.view_fonts);
+    for (i = 0; i < sizeof(k_hangul) / sizeof(k_hangul[0]); i++) {
+        const yamd_face *face = NULL;
+        uint32_t gid = 0;
+        int rc = yamd_font_chain_lookup(app.view_fonts, k_hangul[i], &face, &gid);
+        if (!have_korean) {
+            YAMD_CHECK(rc != 0);
+            continue;
+        }
+        YAMD_CHECK_INT(rc, 0);
+        YAMD_CHECK(face != NULL && gid != 0);
+        if (face) YAMD_CHECK(yamd_face_has_outlines(face));
+        YAMD_CHECK(yamd_font_chain_advance(app.view_fonts, k_hangul[i], 16.0) > 8.0);
+    }
+    if (have_korean) {
+        YAMD_CHECK(yamd_font_chain_misses(app.view_fonts) == 0);
+        /* A primary face without Hangul routes Hangul to the Korean fallback. */
+        if (yamd_face_glyph(app.view_face, 0xAC00u) == 0) {
+            const yamd_face *face = NULL;
+            YAMD_CHECK_INT(yamd_font_chain_lookup(app.view_fonts, 0xAC00u, &face, NULL), 0);
+            YAMD_CHECK(face != app.view_face && face == app.view_korean_face);
+        }
+        /* Switching primary family reloads and swaps face ownership cleanly. */
+        if (yamd_font_choice_index("Arial") > 0) {
+            snprintf(app.settings.font_family, sizeof app.settings.font_family, "Arial");
+            YAMD_CHECK(yamd_app_load_fonts(&app) != NULL);
+            YAMD_CHECK(app.view_korean_face != NULL);
+            YAMD_CHECK_INT(yamd_font_chain_lookup(app.view_fonts, 0xD55Cu, NULL, NULL), 0);
+        }
+    } else {
+        yamd_test_note("no system Korean font found; Korean chain assertions skipped");
+    }
+    yamd_app_free(&app);
+
+    ui = yamd_ui_create(400, 200, 1.0f);
+    YAMD_CHECK(ui != NULL);
+    if (ui) {
+        const char *kpath = yamd_ui_korean_font_path(ui);
+        if (kpath) {
+            /* Three Hangul syllables are full-width (~16px each at 16pt), not
+             * the narrow Latin .notdef advance. */
+            float w = cui_measure_text(yamd_ui_ctx(ui), CUI_FONT_BODY, 16.0f, ko, (int)strlen(ko)).width;
+            YAMD_CHECK(w >= 36.0f);
+        } else {
+            YAMD_CHECK(!have_korean);
+            yamd_test_note("no Korean CUI fallback font found");
+        }
+        yamd_ui_destroy(ui);
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-INFRA-001", "测试框架：失败的用例被报告为失败，退出码非零", 1, case_framework_self_check },
     { "TC-INFRA-002", "输入注入：按键、文字、鼠标按顺序到达被测画布", 3, case_input_injection },
@@ -525,6 +587,7 @@ static const yamd_test_case k_cases[] = {
     { "TC-INFRA-017", "随机生成器：同一种子给出同一序列与同一文档", 1, case_random_repeatable },
     { "TC-INFRA-018", "随机生成器：生成的文档始终是合法 UTF-8", 2, case_random_document_valid },
     { "TC-INFRA-019", "空闲重绘门控：帧内纹理更新与同标题不触发下一帧，帧外更新与改标题仍触发", 8, case_idle_redraw_gating },
+    { "TC-INFRA-020", "韩文回退：正文链与界面字体均可显示谚文音节与字母", 4, case_korean_font_fallback },
     { "TC-INFRA-001-SELFTEST", "自检用的必然失败用例（只由 TC-INFRA-001 启动）", 1, case_self_check_must_fail }
 };
 

@@ -4487,3 +4487,17 @@ sanitizer + 两个 bench 任务）：
   - `yamd-0.3.22-Darwin-arm64.tar.gz`：2,342,553 B，`1b4f246eb7cb85b4acadbc59726103a87ac4855473fa3ebbb51b33efca4405ec`
 - **许可证随包核验**：公网下载后直接检查归档内容 —— Linux `.tar.gz` 与 `.deb` 的 `data.tar.gz` 均含 `usr/share/doc/yamd/LICENSE`（另含 README/THIRD_PARTY）；macOS `.tar.gz` 含 `share/doc/yamd/LICENSE`；Windows 便携包根目录含 `LICENSE`（1,074 B，首行 `MIT License`、版权行 `Copyright (c) 2026 YaMD contributors`）。macOS `.dmg` 内的 `Contents/Resources/LICENSE` 由 `release.yml` 的 macOS 断言在 CI 上校验通过（Windows 本机无法挂载 dmg）。
 - **本机安装目录未改动**：`%LOCALAPPDATA%\Programs\YaMD` 仍为用户已装的 0.3.21，`HKCU\...\Uninstall\YaMD` 的 `DisplayVersion` 未变；本轮所有安装验证走隔离命名空间或仅做构建检查。
+
+## 第二百一十八轮：修复韩文无法正常显示（未发版本地修复）
+
+### 计划
+- [x] 1. 复现并定位：打开韩文文档时谚文整段空白（非豆腐块），根因为正文/导出字体链（`app.c`）与界面/源码编辑器字体回退（`ui_cui.c`）只加载了中文字体（msyh/simhei 等，实测微软雅黑对 U+AC00/U+D7A3/U+B2E4 等覆盖均为 false）。
+- [x] 2. 接入韩文回退：Windows 优先 `malgun.ttf`（备选 `gulim.ttc`/`batang.ttc`），macOS 与 Linux 配置对应平台韩文字体候选；仅取带 `glyf` 轮廓的面以保证光栅化与 PDF 子集嵌入可用。
+- [x] 3. 修复 `ui_cui.c` 单映射槽限制：CJK 与韩文各用独立内存映射槽（原 `load_cjk_font_mapped` 每次加载会 unmap 上一个 CJK 映射），韩文字形作为第 2 个 fallback 挂到 BODY/MEDIUM/DISPLAY/MONO。
+- [x] 4. 回归测试、全量测试、GCC 预检与真机 GUI 验收，测后还原用户配置。
+
+### 第 218 轮记录
+- **代码改动**：`src/shell/app.h`（`yamd_app` 新增自有 `view_korean_face` 并在卸载/重载时释放）、`src/shell/app.c`（`k_view_korean_font_candidates` 加入字体链，位于中文回退之后、emoji 之前）、`src/shell/ui_cui.h` / `ui_cui.c`（独立 `korean_map` 槽、`k_korean_candidates`、新增 `yamd_ui_korean_font_path` getter）、`tests/suite_infra.c`（新增 `TC-INFRA-020`，覆盖谚文音节/兼容字母/初声字母回退命中、0 miss、`glyf` 轮廓、切换 Arial 主字体重载与 CUI 全宽测量）。
+- **自动化验证**：Debug 与 Release（`build-release`）全量测试均 **534 例 / 44,017 检查 / 0 失败**（`YAMD_TEST_TIMING=0`）；`app.c`、`ui_cui.c`、`suite_infra.c` 的 MinGW GCC `-Wall -Wextra -Wformat-truncation=2 -Werror=format-truncation -fsyntax-only` 全部退出码 0。
+- **真机 GUI 验证（`build/bin/yamd.exe`，配置先备份至 `.box-agent-scratch/appdata_backup_korean`）**：修复前 `realtest/docs/korean-display.md` 的标题/正文/列表/引用/代码块/表格韩文全部空白只剩英文标点；修复后全部清晰可读（含粗体、斜体、行内代码与中韩日混排）。`README.ko.md` 阅读模式与 `Ctrl+/` 源码模式韩文均正常；源码模式文末输入 `한글입력확인` 正常上屏、光标第 7 列精确对应 6 字后撤销（内容逐字节未变，与 HEAD 哈希一致）。导出 PDF（`.box-agent-scratch/korean_export_check.pdf`）经 PyMuPDF 核验嵌入 `YamdFont1/YamdFont2` 两套子集、每页可提取数百韩文字符且首页渲染字形完整。
+- **清理与还原**：测试窗口温和关闭，无残留 `yamd.exe` 进程；`%APPDATA%\YaMD` 已从备份恢复（25 文件 SHA256 全一致）；`README.md`、`README.ko.md` 与 HEAD 逐字节一致；本机已安装版未改动。代码修复随第 219 轮提交、推送并随 v0.3.23 发版。

@@ -78,6 +78,9 @@ struct yamd_ui {
     char cjk_path[512];
     void *cjk_map;          /* borrowed OS file mapping behind CUI's CJK font */
     size_t cjk_map_size;
+    char korean_path[512];
+    void *korean_map;       /* separate mapping: CJK's mapping stays alive */
+    size_t korean_map_size;
     /* The clipboard of a headless context, which has no platform hooks. */
     char *clipboard;
     /* Rich clipboard formats cached for headless contexts (and as a fallback on
@@ -142,6 +145,22 @@ static const char *const k_cjk_candidates[] = {
     NULL
 };
 
+static const char *const k_korean_candidates[] = {
+#if defined(_WIN32)
+    "C:\\Windows\\Fonts\\malgun.ttf",
+    "C:\\Windows\\Fonts\\gulim.ttc",
+    "C:\\Windows\\Fonts\\batang.ttc",
+#elif defined(__APPLE__)
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+#else
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+#endif
+    NULL
+};
+
 static int file_exists(const char *path) {
     FILE *f = yamd_path_fopen(path, "rb");
     if (!f) return 0;
@@ -149,22 +168,24 @@ static int file_exists(const char *path) {
     return 1;
 }
 
-static void unmap_cjk_font(yamd_ui *ui) {
-    if (!ui || !ui->cjk_map) return;
+static void unmap_font_slot(void **map, size_t *map_size) {
+    if (!map || !*map) return;
 #if defined(_WIN32)
-    UnmapViewOfFile(ui->cjk_map);
+    UnmapViewOfFile(*map);
 #else
-    munmap(ui->cjk_map, ui->cjk_map_size);
+    munmap(*map, *map_size);
 #endif
-    ui->cjk_map = NULL;
-    ui->cjk_map_size = 0;
+    *map = NULL;
+    *map_size = 0;
 }
 
 /* CUI's cui_font_load_file keeps the whole 19 MB TTC in a private malloc block
  * and frees it on destroy. Mapping the font read-only and lending it with
  * copy=false (owned=false) lets CUI's stb_truetype read glyph outlines from
- * demand-paged OS pages instead; the mapping outlives the borrowed font. */
-static cui_font load_cjk_font_mapped(yamd_ui *ui, const char *path) {
+ * demand-paged OS pages instead; the mapping outlives the borrowed font. Each
+ * fallback owns its own slot because CUI keeps using both fonts for the whole
+ * context lifetime. */
+static cui_font load_font_mapped(yamd_ui *ui, const char *path, void **slot, size_t *slot_size) {
     size_t size = 0;
     void *view = NULL;
 #if defined(_WIN32)
@@ -211,9 +232,9 @@ static cui_font load_cjk_font_mapped(yamd_ui *ui, const char *path) {
 #endif
             return -1;
         }
-        unmap_cjk_font(ui);
-        ui->cjk_map = view;
-        ui->cjk_map_size = size;
+        unmap_font_slot(slot, slot_size);
+        *slot = view;
+        *slot_size = size;
         return f;
     }
 }
@@ -222,20 +243,37 @@ static void load_fonts(yamd_ui *ui) {
     int i;
     ui->document_font = CUI_FONT_BODY;
     ui->cjk_path[0] = '\0';
+    ui->korean_path[0] = '\0';
     for (i = 0; k_cjk_candidates[i]; i++) {
         cui_font f;
         if (!file_exists(k_cjk_candidates[i])) continue;
-        f = load_cjk_font_mapped(ui, k_cjk_candidates[i]);
+        f = load_font_mapped(ui, k_cjk_candidates[i], &ui->cjk_map, &ui->cjk_map_size);
         if (f < 0) continue;
         cui_font_add_fallback(ui->ctx, CUI_FONT_BODY, f);
         cui_font_add_fallback(ui->ctx, CUI_FONT_MEDIUM, f);
         snprintf(ui->cjk_path, sizeof ui->cjk_path, "%s", k_cjk_candidates[i]);
         break;
     }
+    /* Chinese CJK faces (Microsoft YaHei, SimHei, Noto Sans CJK SC index 0, ...)
+     * omit Hangul syllables. Load a Korean face into its own mapping and attach
+     * it to every text role that UI labels, headings and source text use. */
+    for (i = 0; k_korean_candidates[i]; i++) {
+        cui_font f;
+        if (!file_exists(k_korean_candidates[i])) continue;
+        f = load_font_mapped(ui, k_korean_candidates[i], &ui->korean_map, &ui->korean_map_size);
+        if (f < 0) continue;
+        cui_font_add_fallback(ui->ctx, CUI_FONT_BODY, f);
+        cui_font_add_fallback(ui->ctx, CUI_FONT_MEDIUM, f);
+        cui_font_add_fallback(ui->ctx, CUI_FONT_DISPLAY, f);
+        cui_font_add_fallback(ui->ctx, CUI_FONT_MONO, f);
+        snprintf(ui->korean_path, sizeof ui->korean_path, "%s", k_korean_candidates[i]);
+        break;
+    }
 }
 
 cui_font yamd_ui_document_font(yamd_ui *ui) { return ui->document_font; }
 const char *yamd_ui_cjk_font_path(yamd_ui *ui) { return ui->cjk_path[0] ? ui->cjk_path : NULL; }
+const char *yamd_ui_korean_font_path(yamd_ui *ui) { return ui->korean_path[0] ? ui->korean_path : NULL; }
 
 /* ---- creation ---- */
 
@@ -314,7 +352,8 @@ void yamd_ui_destroy(yamd_ui *ui) {
         if (ui->ctx) cui_destroy(ui->ctx);
         if (ui->sw) cui_sw_destroy(ui->sw);
     }
-    unmap_cjk_font(ui);
+    unmap_font_slot(&ui->cjk_map, &ui->cjk_map_size);
+    unmap_font_slot(&ui->korean_map, &ui->korean_map_size);
     free(ui);
 }
 
