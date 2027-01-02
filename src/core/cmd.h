@@ -215,7 +215,8 @@ typedef enum yamd_cmd_checked {
     YAMD_CMD_CHECK_TYPEWRITER_STRICT,
     YAMD_CMD_CHECK_FULLSCREEN,
     YAMD_CMD_CHECK_ALWAYS_ON_TOP,
-    YAMD_CMD_CHECK_DOC_REMOTE_IMAGES
+    YAMD_CMD_CHECK_DOC_REMOTE_IMAGES,
+    YAMD_CMD_CHECK_SIDEBAR_BACKLINKS
 } yamd_cmd_checked;
 
 typedef struct yamd_cmd_entry {

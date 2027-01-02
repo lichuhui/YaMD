@@ -367,13 +367,15 @@ typedef struct yamd_shell {
     int quick_open_focus;
     int quick_open_built;
     char quick_open_root[1024];
-    /* Command palette modal (FR-CMD-003, docs/03 §3.9.15): basic substring
-     * filtering over command labels, keyboard/mouse selection and dispatch. */
+    /* Command palette modal (FR-CMD-003, docs/03 §3.9.15): ranked search over
+     * every other command-table entry, dynamic shortcut labels, disabled rows
+     * and dispatch. palette_results holds command ids in display order. */
     bool palette_open;
     char palette_query[256];
     int palette_selected;
     int palette_count;
     int palette_focus;
+    int palette_results[YAMD_CMD_COUNT];
     /* In-document find / replace bar (docs/03 §3.9.8): floats at the canvas's
      * top-right corner, non-modal. Inputs set find_count_dirty / find_action;
      * the app recomputes matches and updates doc selection after the frame. */
@@ -1011,5 +1013,19 @@ const yamd_keymap *yamd_shell_keymap(const yamd_shell *shell);
  * layer use this for read-only checks (FR-WYS-019). */
 int yamd_shell_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
                                const yamd_doc *doc, yamd_command cmd);
+
+/* Command-palette availability and shortcut label (FR-CMD-005). Entry version
+ * also accepts a stack-built catalog row (for AVAIL_LATER tests); command
+ * version resolves the command through yamd_cmd_find. Palette availability
+ * matches the menus except that AVAIL_EXPORT_ITEM does not require the format
+ * to be checked into the custom export menu. */
+int yamd_shell_palette_entry_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                                     const yamd_doc *doc, const yamd_cmd_entry *entry);
+int yamd_shell_palette_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                                       const yamd_doc *doc, yamd_command cmd);
+/* Formats the active binding for the palette row in the current frame. Returns
+ * 1 and fills `out` when the command has a visible shortcut, 0 when unbound. */
+int yamd_shell_palette_shortcut_text(const yamd_shell *shell, yamd_command cmd,
+                                     char *out, size_t cap);
 
 #endif /* YAMD_SHELL_SHELL_H */

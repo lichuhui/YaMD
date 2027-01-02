@@ -531,6 +531,31 @@ static int cmd_disabled(const yamd_shell *shell, const yamd_ui *ui, const yamd_d
     }
 }
 
+/* FR-CMD-005: palette availability mirrors the menu rule, except that
+ * AVAIL_EXPORT_ITEM only checks for a real export format here. The menu's
+ * additional "checked into the custom export menu" test depends on a menu
+ * visibility setting the palette is meant to bypass: every export format with
+ * an implementation is executable from the palette. Read-only, path,
+ * selection, clipboard, undo/redo and LATER stay identical to cmd_disabled. */
+static int cmd_disabled_palette(const yamd_shell *shell, const yamd_ui *ui,
+                                const yamd_doc *doc, const yamd_cmd_entry *entry) {
+    (void)shell;
+    if (!entry || !doc) return 1;
+    if (yamd_doc_readonly(doc) && yamd_cmd_modifies(entry->id)) return 1;
+    switch (entry->avail) {
+    case YAMD_CMD_AVAIL_EXPORT_ITEM:
+        return yamd_cmd_export_format(entry->id) < 0;
+    case YAMD_CMD_AVAIL_ALWAYS: return 0;
+    case YAMD_CMD_AVAIL_PATH: return doc->path == NULL;
+    case YAMD_CMD_AVAIL_SELECTION: return !yamd_doc_has_selection(doc);
+    case YAMD_CMD_AVAIL_CLIPBOARD: return !ui || !has_clipboard(ui);
+    case YAMD_CMD_AVAIL_UNDO: return !yamd_doc_can_undo(doc);
+    case YAMD_CMD_AVAIL_REDO: return !yamd_doc_can_redo(doc);
+    case YAMD_CMD_AVAIL_LATER: return 1;
+    default: return 1;
+    }
+}
+
 static int cmd_checked(yamd_shell *shell, const yamd_doc *doc, const yamd_cmd_entry *entry) {
     switch (entry->checked) {
     case YAMD_CMD_CHECK_SOURCE_MODE: return shell->render == 0;
@@ -547,6 +572,8 @@ static int cmd_checked(yamd_shell *shell, const yamd_doc *doc, const yamd_cmd_en
         return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_FILES;
     case YAMD_CMD_CHECK_SIDEBAR_TREE:
         return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_TREE;
+    case YAMD_CMD_CHECK_SIDEBAR_BACKLINKS:
+        return shell->sidebar_visible && shell->sidebar_panel == YAMD_SIDEBAR_BACKLINKS;
     case YAMD_CMD_CHECK_READ_ONLY:
         return yamd_doc_readonly(doc);
     case YAMD_CMD_CHECK_FULLSCREEN: return shell->fullscreen != 0;
@@ -629,6 +656,7 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_SIDEBAR_FILES: return CUI_ICON_FOLDER;
     case YAMD_CMD_SIDEBAR_TREE: return CUI_ICON_LAYERS;
     case YAMD_CMD_SIDEBAR_SEARCH: return CUI_ICON_SEARCH;
+    case YAMD_CMD_SIDEBAR_BACKLINKS: return CUI_ICON_LINK;
     case YAMD_CMD_TOGGLE_DARK: return CUI_ICON_MOON;
     case YAMD_CMD_TOGGLE_REMOTE_IMAGES: return CUI_ICON_GLOBE;
     case YAMD_CMD_CHOOSE_CACHE_DIR: return CUI_ICON_FOLDER;
@@ -2622,48 +2650,287 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
 /* The name prompt for New file / New folder / Rename (FR-FILE-012). Submitted
  * every frame like the other dialogs so CUI resets its modal state and focus
  * when the prompt closes. */
-/* Basic ASCII case-insensitive / exact UTF-8 substring match for the Step 09
- * command palette. Step 10 layers pinyin, aliases and ranking on top. */
-static int palette_text_contains(const char *text, const char *query) {
+/* FR-CMD-005 command-palette search. Each query term (split on ASCII
+ * whitespace) must match all terms (AND); a term may match a localized label,
+ * the English catalog label, the kebab-case command name, its spaced form, a
+ * small alias table or an ASCII-fuzzy fallback on the English names. Scores
+ * rank exact > prefix > substring > alias > fuzzy; ties keep catalog order. */
+static const struct {
+    yamd_command cmd;
+    const char *keys;
+} k_palette_aliases[] = {
+    { YAMD_CMD_BOLD, "b bold 加粗" },
+    { YAMD_CMD_ITALIC, "i italic 斜体" },
+    { YAMD_CMD_UNDERLINE, "u underline 下划线" },
+    { YAMD_CMD_SAVE, "save 保存" },
+    { YAMD_CMD_SAVE_AS, "saveas 另存 另存为" },
+    { YAMD_CMD_QUICK_OPEN, "quickopen 快速打开 快速切换" },
+    { YAMD_CMD_COMMAND_PALETTE, "palette 命令面板 面板" },
+    { YAMD_CMD_PREFERENCES, "settings preferences 设置 偏好 首选项" },
+    { YAMD_CMD_TABLE, "biaoge 表格" },
+    { YAMD_CMD_TABLE_INSERT_ROW, "insertrow 插入行 插入表格 在下方插入行" },
+    { YAMD_CMD_TABLE_INSERT_COL, "insertcol 插入列 在右侧插入列" },
+    { YAMD_CMD_TABLE_DELETE_ROW, "deleterow 删除行" },
+    { YAMD_CMD_TABLE_DELETE_COL, "deletecol 删除列" },
+    { YAMD_CMD_SIDEBAR_BACKLINKS, "backlink backlinks fxl 反向链接" },
+    { YAMD_CMD_SIDEBAR_OUTLINE, "大纲" },
+    { YAMD_CMD_SIDEBAR_FILES, "files 文件列表" },
+    { YAMD_CMD_SIDEBAR_TREE, "tree 文件树" },
+    { YAMD_CMD_FIND, "search 查找 搜索" },
+    { YAMD_CMD_REPLACE, "替换" },
+    { YAMD_CMD_EXPORT, "导出" },
+    { YAMD_CMD_UNDO, "撤销" },
+    { YAMD_CMD_REDO, "重做 恢复" },
+    { YAMD_CMD_CODE_BLOCK, "codeblock 代码块" },
+    { YAMD_CMD_HEADING_1, "h1 heading1 标题1 一级标题" },
+    { YAMD_CMD_SOURCE_MODE, "源码 源码模式" },
+    { YAMD_CMD_READ_ONLY, "readonly 只读" },
+    { YAMD_CMD_LINK, "链接" }
+};
+
+/* Case-insensitive ASCII search; non-ASCII UTF-8 bytes compare exactly. */
+static int palette_find_ci(const char *text, const char *needle) {
     size_t tl, ql, i, j;
-    if (!text || !query) return 0;
-    ql = strlen(query);
-    if (ql == 0) return 1;
+    if (!text || !needle) return -1;
+    ql = strlen(needle);
+    if (ql == 0) return 0;
     tl = strlen(text);
-    if (tl < ql) return 0;
+    if (tl < ql) return -1;
     for (i = 0; i + ql <= tl; i++) {
         for (j = 0; j < ql; j++) {
             unsigned char a = (unsigned char)text[i + j];
-            unsigned char b = (unsigned char)query[j];
+            unsigned char b = (unsigned char)needle[j];
             if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
             if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
             if (a != b) break;
         }
-        if (j == ql) return 1;
+        if (j == ql) return (int)i;
+    }
+    return -1;
+}
+
+static int palette_score_string(const char *text, const char *term) {
+    int pos;
+    if (!text || !term || !term[0] || !text[0]) return -1;
+    pos = palette_find_ci(text, term);
+    if (pos < 0) return -1;
+    if (pos == 0) return strlen(text) == strlen(term) ? 1000 : 800;
+    return 600 - (pos > 100 ? 100 : pos);
+}
+
+static int palette_alias_score(yamd_command cmd, const char *term) {
+    int best = -1;
+    size_t i;
+    for (i = 0; i < sizeof k_palette_aliases / sizeof k_palette_aliases[0]; i++) {
+        const char *p;
+        if (k_palette_aliases[i].cmd != cmd) continue;
+        p = k_palette_aliases[i].keys;
+        while (*p) {
+            char token[64];
+            size_t len;
+            int pos;
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            len = 0;
+            while (p[len] && p[len] != ' ' && p[len] != '\t') len++;
+            if (len >= sizeof token) len = sizeof token - 1;
+            memcpy(token, p, len);
+            token[len] = '\0';
+            p += len;
+            pos = palette_find_ci(token, term);
+            if (pos == 0) {
+                if (strlen(token) == strlen(term)) return 780;
+                if (best < 760) best = 760;
+            } else if (pos > 0) {
+                int sc = 600 - (pos > 100 ? 100 : pos);
+                if (sc > best) best = sc;
+            }
+        }
+        if (best < 0) {
+            int pos = palette_find_ci(k_palette_aliases[i].keys, term);
+            if (pos == 0) best = 760;
+            else if (pos > 0) best = 600 - (pos > 100 ? 100 : pos);
+        }
+    }
+    return best;
+}
+
+static int palette_fuzzy_score(const char *term, const char *text) {
+    int s;
+    if (!term || !term[0] || !text || !text[0]) return -1;
+    s = yamd_workspace_fuzzy_score(term, text);
+    if (s < 0) return -1;
+    if (s > 199) s = 199;
+    return s + 1;
+}
+
+static int palette_query_blank(const char *query) {
+    if (!query) return 1;
+    while (*query == ' ' || *query == '\t') query++;
+    return *query == '\0';
+}
+
+static int palette_score_entry(const yamd_shell *shell, const yamd_cmd_entry *entry,
+                               const char *query) {
+    char q[256], terms[16][64], name_space[128];
+    const char *name, *localized;
+    int nt = 0, total = 0, i;
+    char *p;
+    (void)shell;
+    if (!entry || !query) return -1;
+    snprintf(q, sizeof q, "%s", query);
+    p = q;
+    while (*p) {
+        char *start;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = '\0';
+        if (nt < 16) snprintf(terms[nt++], sizeof terms[0], "%s", start);
+    }
+    if (nt == 0) return 0;
+
+    name = yamd_cmd_name(entry->id);
+    if (!name) name = "";
+    snprintf(name_space, sizeof name_space, "%s", name);
+    for (i = 0; name_space[i]; i++)
+        if (name_space[i] == '-') name_space[i] = ' ';
+    localized = YAMD_T(entry->label);
+
+    for (i = 0; i < nt; i++) {
+        int best = -1, sc;
+        sc = palette_score_string(localized, terms[i]);
+        if (sc > best) best = sc;
+        if (entry->label && entry->label != localized) {
+            sc = palette_score_string(entry->label, terms[i]);
+            if (sc > best) best = sc;
+        } else if (!localized) {
+            sc = palette_score_string(entry->label, terms[i]);
+            if (sc > best) best = sc;
+        }
+        if (name[0]) {
+            sc = palette_score_string(name, terms[i]);
+            if (sc > best) best = sc;
+        }
+        if (name_space[0]) {
+            sc = palette_score_string(name_space, terms[i]);
+            if (sc > best) best = sc;
+        }
+        sc = palette_alias_score(entry->id, terms[i]);
+        if (sc > best) best = sc;
+        if (best < 0) {
+            sc = palette_fuzzy_score(terms[i], entry->label);
+            if (sc > best) best = sc;
+            sc = palette_fuzzy_score(terms[i], name);
+            if (sc > best) best = sc;
+            sc = palette_fuzzy_score(terms[i], name_space);
+            if (sc > best) best = sc;
+        }
+        if (best < 0) return -1;
+        total += best;
+    }
+    return total;
+}
+
+/* Fills out_ids (capacity YAMD_CMD_COUNT) with every command-table row except
+ * the palette itself. Blank queries keep catalog order; otherwise candidates
+ * are ranked by score with stable original-index tie-breaks. */
+static int palette_collect(const yamd_shell *shell, const yamd_ui *ui,
+                           const yamd_doc *doc, int *out_ids) {
+    struct palette_cand {
+        yamd_command id;
+        int idx;
+        int score;
+    };
+    struct palette_cand cand[YAMD_CMD_COUNT];
+    int n = 0, i, j, blank;
+    (void)ui;
+    (void)doc;
+    if (!shell || !out_ids) return 0;
+    blank = palette_query_blank(shell->palette_query);
+    for (i = 0; i < (int)yamd_cmd_table_count && n < (int)YAMD_CMD_COUNT; i++) {
+        const yamd_cmd_entry *entry = &yamd_cmd_table[i];
+        int score;
+        if (entry->id == YAMD_CMD_COMMAND_PALETTE) continue;
+        if (blank) {
+            out_ids[n++] = (int)entry->id;
+            continue;
+        }
+        score = palette_score_entry(shell, entry, shell->palette_query);
+        if (score < 0) continue;
+        cand[n].id = entry->id;
+        cand[n].idx = i;
+        cand[n].score = score;
+        n++;
+    }
+    if (blank) return n;
+    for (i = 1; i < n; i++) {
+        struct palette_cand key = cand[i];
+        j = i;
+        while (j > 0 && (cand[j - 1].score < key.score ||
+                         (cand[j - 1].score == key.score && cand[j - 1].idx > key.idx))) {
+            cand[j] = cand[j - 1];
+            j--;
+        }
+        cand[j] = key;
+    }
+    for (i = 0; i < n; i++) out_ids[i] = (int)cand[i].id;
+    return n;
+}
+
+static const yamd_cmd_entry *palette_result_entry(const yamd_shell *shell, int idx) {
+    if (!shell || idx < 0 || idx >= shell->palette_count) return NULL;
+    return yamd_cmd_find((yamd_command)shell->palette_results[idx]);
+}
+
+static int palette_first_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                                 const yamd_doc *doc) {
+    int i;
+    for (i = 0; i < shell->palette_count; i++) {
+        const yamd_cmd_entry *entry = palette_result_entry(shell, i);
+        if (entry && !cmd_disabled_palette(shell, ui, doc, entry)) return i;
     }
     return 0;
 }
 
-static int palette_entry_matches(const yamd_cmd_entry *entry, const char *query) {
-    const char *label;
-    if (!entry || entry->id == YAMD_CMD_COMMAND_PALETTE) return 0;
-    if (!query || !query[0]) return 1;
-    label = YAMD_T(entry->label);
-    if (label && palette_text_contains(label, query)) return 1;
-    return entry->label != label && palette_text_contains(entry->label, query);
+static int palette_step_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                                const yamd_doc *doc, int from, int dir) {
+    int n = shell->palette_count, idx = from, i;
+    if (n <= 0) return from;
+    for (i = 0; i < n; i++) {
+        const yamd_cmd_entry *entry;
+        idx = (idx + dir + n) % n;
+        entry = palette_result_entry(shell, idx);
+        if (entry && !cmd_disabled_palette(shell, ui, doc, entry)) return idx;
+    }
+    return from;
 }
 
-/* FR-CMD-003 command palette: modal with a focused input, substring filter,
- * Up/Down selection and Enter/click dispatch. Selecting a row closes the
- * dialog first and returns the command id to the app for execution. */
+static const char *palette_menu_group_label(yamd_cmd_menu menu) {
+    switch (menu) {
+    case YAMD_CMD_MENU_FILE: return YAMD_T("File");
+    case YAMD_CMD_MENU_EDIT: return YAMD_T("Edit");
+    case YAMD_CMD_MENU_VIEW: return YAMD_T("View");
+    case YAMD_CMD_MENU_FORMAT: return YAMD_T("Format");
+    case YAMD_CMD_MENU_EXPORT: return YAMD_T("Export");
+    case YAMD_CMD_MENU_HELP: return YAMD_T("Help");
+    default: return NULL;
+    }
+}
+
+/* FR-CMD-005 full command palette: modal with a focused input, ranked search,
+ * localized labels, menu group subtitle, live shortcut labels, disabled rows
+ * (skipped by arrows and rejected on submit/click) and Enter/click dispatch.
+ * Selecting a row closes the dialog first and returns the command id to the
+ * app through the same path as menu commands. */
 static yamd_shell_command build_command_palette(yamd_shell *shell, yamd_ui *ui,
                                                 const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts dopts;
     cui_input_opts iopts;
     yamd_shell_command target = YAMD_CMD_NONE;
-    int results[YAMD_CMD_COUNT];
-    int count = 0, flags = 0, i, selected_cmd_index = -1;
+    int count = 0, flags = 0, i, opened_focus;
 
     if (!shell->palette_open) return YAMD_CMD_NONE;
     memset(&dopts, 0, sizeof dopts);
@@ -2675,6 +2942,7 @@ static yamd_shell_command build_command_palette(yamd_shell *shell, yamd_ui *ui,
         cui_dialog_end(ctx);
         return YAMD_CMD_NONE;
     }
+    opened_focus = shell->palette_focus;
     if (shell->palette_focus) {
         shell->palette_focus = 0;
         cui_focus_id(ctx, cui_make_id(ctx, "command-palette-input"));
@@ -2685,36 +2953,37 @@ static yamd_shell_command build_command_palette(yamd_shell *shell, yamd_ui *ui,
     iopts.width = CUI_FILL;
     flags = cui_input_ex(ctx, "command-palette-input", shell->palette_query,
                          sizeof shell->palette_query, &iopts);
-    if (flags & CUI_CHANGED) shell->palette_selected = 0;
 
-    for (i = 0; i < (int)yamd_cmd_table_count; i++) {
-        if (palette_entry_matches(&yamd_cmd_table[i], shell->palette_query) &&
-            count < (int)YAMD_CMD_COUNT)
-            results[count++] = i;
-    }
+    count = palette_collect(shell, ui, doc, shell->palette_results);
     shell->palette_count = count;
-    if (count <= 0) shell->palette_selected = 0;
-    else if (shell->palette_selected >= count) shell->palette_selected = count - 1;
-    else if (shell->palette_selected < 0) shell->palette_selected = 0;
+    if ((flags & CUI_CHANGED) || opened_focus) {
+        shell->palette_selected = palette_first_enabled(shell, ui, doc);
+    } else if (count <= 0) {
+        shell->palette_selected = 0;
+    } else if (shell->palette_selected >= count) {
+        shell->palette_selected = count - 1;
+    } else if (shell->palette_selected < 0) {
+        shell->palette_selected = 0;
+    }
 
-    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->palette_open)
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->palette_open) {
         shell->palette_open = false;
+        shell->canvas_focus_pending = 1;
+    }
     if (shell->palette_open) {
-        if (cui_key_pressed(ctx, CUI_KEY_DOWN) && count > 0) {
-            shell->palette_selected++;
-            if (shell->palette_selected >= count) shell->palette_selected = 0;
-        }
-        if (cui_key_pressed(ctx, CUI_KEY_UP) && count > 0) {
-            shell->palette_selected--;
-            if (shell->palette_selected < 0) shell->palette_selected = count - 1;
-        }
-        if (count > 0)
-            selected_cmd_index = results[shell->palette_selected];
-        if ((flags & CUI_SUBMITTED) && selected_cmd_index >= 0) {
-            const yamd_cmd_entry *entry = &yamd_cmd_table[selected_cmd_index];
-            if (!cmd_disabled(shell, ui, doc, entry)) {
+        if (cui_key_pressed(ctx, CUI_KEY_DOWN) && count > 0)
+            shell->palette_selected = palette_step_enabled(shell, ui, doc,
+                                                           shell->palette_selected, 1);
+        if (cui_key_pressed(ctx, CUI_KEY_UP) && count > 0)
+            shell->palette_selected = palette_step_enabled(shell, ui, doc,
+                                                           shell->palette_selected, -1);
+        if ((flags & CUI_SUBMITTED) && count > 0) {
+            const yamd_cmd_entry *entry =
+                palette_result_entry(shell, shell->palette_selected);
+            if (entry && !cmd_disabled_palette(shell, ui, doc, entry)) {
                 target = entry->id;
                 shell->palette_open = false;
+                shell->canvas_focus_pending = 1;
             }
         }
         if (shell->palette_open) {
@@ -2722,6 +2991,7 @@ static yamd_shell_command build_command_palette(yamd_shell *shell, yamd_ui *ui,
                 cui_muted(ctx, YAMD_T("No matching commands"));
             } else {
                 cui_box bo;
+                cui_id sel_row_id = 0;
                 memset(&bo, 0, sizeof bo);
                 bo.id = "command-palette-list";
                 bo.width = CUI_FILL;
@@ -2731,33 +3001,59 @@ static yamd_shell_command build_command_palette(yamd_shell *shell, yamd_ui *ui,
                 bo.clip = true;
                 bo.pad_y = 2.0f;
                 cui_box_begin(ctx, &bo);
-                {
-                cui_id sel_row_id = 0;
                 for (i = 0; i < count; i++) {
-                    const yamd_cmd_entry *entry = &yamd_cmd_table[results[i]];
-                    const char *label = YAMD_T(entry->label);
+                    const yamd_cmd_entry *entry = palette_result_entry(shell, i);
+                    const char *label;
+                    const char *shortcut = NULL;
+                    const char *group;
+                    char shortcut_buf[40];
                     char row_label[320];
                     char suffix[48];
-                    const char *shortcut = shell_cmd_shortcut_text(shell, entry);
                     cui_list_item_opts lo;
+                    bool clicked, disabled;
+                    if (!entry) continue;
+                    label = YAMD_T(entry->label);
                     if (!label) label = entry->label;
+                    disabled = cmd_disabled_palette(shell, ui, doc, entry) != 0;
+                    if (yamd_shell_palette_shortcut_text(shell, entry->id, shortcut_buf,
+                                                         sizeof shortcut_buf))
+                        shortcut = shortcut_buf;
+                    group = palette_menu_group_label(entry->menu);
                     snprintf(suffix, sizeof suffix, "###pal-%d", i);
-                    snprintf(row_label, sizeof row_label, "%s%s", label, suffix);
+                    snprintf(row_label, sizeof row_label, "%s%s%s",
+                             cmd_checked(shell, doc, entry) ? "[x] " : "", label, suffix);
                     memset(&lo, 0, sizeof lo);
                     lo.selected = (i == shell->palette_selected);
                     lo.trailing = shortcut;
+                    lo.subtitle = group;
                     if (i == shell->palette_selected)
                         sel_row_id = cui_make_id(ctx, row_label) ^ 0x115E0008u;
-                    if (cui_list_item_ex(ctx, row_label, &lo) &&
-                        !cmd_disabled(shell, ui, doc, entry)) {
+                    if (disabled) {
+                        /* CUI list items have no disabled skin of their own:
+                         * wrap the row in a 45%-opacity box so disabled rows
+                         * visibly grey out while keeping the same layout. */
+                        cui_box dbox;
+                        memset(&dbox, 0, sizeof dbox);
+                        dbox.width = CUI_FILL;
+                        dbox.opacity = 0.45f;
+                        dbox.pad = 0.0f;
+                        dbox.gap = 0.0f;
+                        cui_box_begin(ctx, &dbox);
+                    }
+                    cui_push_disabled(ctx, disabled);
+                    clicked = cui_list_item_ex(ctx, row_label, &lo);
+                    cui_pop_disabled(ctx);
+                    if (disabled) cui_box_end(ctx);
+                    if (clicked && !disabled) {
                         target = entry->id;
                         shell->palette_open = false;
+                        shell->canvas_focus_pending = 1;
+                        break;
                     }
                 }
                 cui_box_end(ctx);
-                if (sel_row_id)
+                if (sel_row_id && shell->palette_open)
                     cui_scroll_reveal(ctx, "command-palette-list", sel_row_id);
-                }
             }
         }
     }
@@ -9141,4 +9437,39 @@ int yamd_shell_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
     const yamd_cmd_entry *entry = yamd_cmd_find(cmd);
     if (!entry || !doc) return 0;
     return !cmd_disabled(shell, ui, doc, entry);
+}
+
+int yamd_shell_palette_entry_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                                     const yamd_doc *doc, const yamd_cmd_entry *entry) {
+    if (!entry || !doc) return 0;
+    return !cmd_disabled_palette(shell, ui, doc, entry);
+}
+
+int yamd_shell_palette_command_enabled(const yamd_shell *shell, const yamd_ui *ui,
+                                       const yamd_doc *doc, yamd_command cmd) {
+    const yamd_cmd_entry *entry = yamd_cmd_find(cmd);
+    if (!entry || !doc) return 0;
+    return !cmd_disabled_palette(shell, ui, doc, entry);
+}
+
+int yamd_shell_palette_shortcut_text(const yamd_shell *shell, yamd_command cmd,
+                                     char *out, size_t cap) {
+    const yamd_cmd_entry *entry;
+    yamd_hotkey hk;
+    if (!shell || !out || cap == 0) return 0;
+    out[0] = '\0';
+    entry = yamd_cmd_find(cmd);
+    if (!entry) return 0;
+    if (!yamd_keymap_is_known(&shell->keymap, cmd)) {
+        if (!entry->shortcut || !entry->shortcut[0]) return 0;
+        snprintf(out, cap, "%s", entry->shortcut);
+        return 1;
+    }
+    hk = yamd_keymap_binding(&shell->keymap, cmd);
+    if (hk.key == YAMD_HOTKEY_KEY_NONE) return 0;
+    if (!yamd_keymap_format_combo(hk, out, cap)) {
+        out[0] = '\0';
+        return 0;
+    }
+    return out[0] != '\0';
 }

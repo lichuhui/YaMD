@@ -482,13 +482,17 @@ macOS 上 Ctrl 对应 Cmd 键，具体键位见 3.8 节。
 
 ### 3.9.15 命令面板（FR-CMD-005）
 
-**入口与互斥**：视图菜单中的 `Command Palette` 行或默认快捷键 `Ctrl+Shift+P`（macOS `Cmd+Shift+P`）打开；命令 id 为 `command-palette`（`keybindings.jsonc` 键名），默认键位表零冲突。面板为 CUI 模态对话框，打开后输入框获得焦点并显示占位 `Type a command...`；再次调用命令只把焦点还给输入框、不清空已有查询。其它模态（Quick Open、偏好设置等）打开时命令面板不叠开；命令面板打开时 Quick Open/偏好设置等命令拒绝打开，模态期间不执行列表之外的编辑快捷键。打开命令面板不折叠多光标选区（列入 `yamd_app_command_preserves_multi`）。
+**入口与互斥**：视图菜单中的 `Command Palette` 行或默认快捷键 `Ctrl+Shift+P`（macOS `Cmd+Shift+P`）打开；命令 id 为 `command-palette`，可在 `keybindings.jsonc` 中改键，默认键位表零冲突。面板为宽 560pt 的 CUI 模态对话框，标题 `Command Palette`、无右上角关闭按钮；打开后输入框获得焦点并显示占位 `Type a command...`；再次调用命令只把焦点还给输入框、不清空已有查询。其它模态（Quick Open、偏好设置等）打开时命令面板不叠开；命令面板打开时 Quick Open/偏好设置等命令拒绝打开，打开期间通过 `shell_table_modal` 阻断列表之外的快捷键。打开命令面板不折叠多光标选区（列入 `yamd_app_command_preserves_multi`）。
 
-**布局与基础过滤**：对话框宽 560pt、标题 `Command Palette`、无右上角关闭按钮，`Esc` 或点击遮罩关闭；列表为高 300pt 的滚动盒（列表项约 38pt 高、行距 2pt），右侧 `trailing` 显示该命令当前键位标签（随 `keybindings.jsonc` 动态刷新，未绑定不显示）。输入框实时过滤命令表：排除命令面板自身，空查询按 `yamd_cmd_table` 原序显示全部；非空查询对当前语言标签（`YAMD_T(entry->label)`）与原英文标签做 ASCII 不区分大小写、非 ASCII 按 UTF-8 字节精确的子串匹配。查询变化把高亮复位到第 0 项；`Up`/`Down` 在有匹配时循环移动并夹取，选中行通过 `cui_scroll_reveal` 滚入可视区；0 匹配时显示 `No matching commands`，`Enter` 不执行也不关闭。
+**收录范围**：面板排除 `YAMD_CMD_COMMAND_PALETTE` 自身（避免无意义递归），其余 `yamd_cmd_table` 内的命令全部收录，包括只在右键/上下文菜单出现的表格行列操作命令（`place == YAMD_CMD_IN_CONTEXT`）、`menu == YAMD_CMD_MENU_NONE` 的命令、以及未显示在自定义导出菜单的导出格式（`AVAIL_EXPORT_ITEM`）。内部命令 `YAMD_CMD_SET_CACHE_DIR` 不在命令表内，天然不出现。Step 06 的反向链接命令 `Backlinks`（`sidebar-backlinks`）位于 View 菜单组并可在面板搜索、执行后切到反向链接侧栏；命令表内非导出的命令均在 `yamd_app_command` 有对应处理分支（导出格式走默认的 `yamd_cmd_export_format` 分支），没有「表里有但点了无反应」的非 `AVAIL_LATER` 占位项。
 
-**执行**：输入框 `Enter`（`CUI_SUBMITTED`）或鼠标点击列表项时先按基础 `cmd_disabled` 规则（只读修改类、选区/剪贴板/撤销重做可用性等）判断：禁用命令仍显示在列表中但不可执行（面板保持打开、不改文档/焦点）；可用命令先关闭 `palette_open` 再让 `yamd_shell_build` 返回该命令 id，由 app 下一拍执行。面板输入（含中文 IME 上屏）只改 `palette_query`，绝不写入下层文档或移动画布光标。`Esc` 关闭面板且不执行任何命令；重新打开时查询、高亮和空态重置。
+**搜索与排序**：查询保存到 `palette_query[256]`，首尾及重复的 ASCII 空格/Tab 被忽略，按空白拆成多个关键词并采用 AND 语义：每个关键词在候选的本地化标签 `YAMD_T(entry->label)`、英文原 `entry->label`、kebab 命令名 `yamd_cmd_name(id)`、把 `-` 换成空格后的命令名、静态别名表（如 Bold 的 `b bold 加粗`、Save 的 `save 保存`、Quick Open 的 `quick open 快速打开 快速切换`、Preferences 的 `settings preferences 设置 偏好`、Table 的 `table biaoge 表格`、Backlinks 的 `backlink backlinks fxl 反向链接` 等）中取最高分，任一关键词不匹配即排除，总分为各词得分之和。单关键词得分层级：完全相等 1000、前缀 800、子串 `600 - min(pos,100)`、别名精确/前缀 780/760、都不中时对英文标签与命令名调用 `yamd_workspace_fuzzy_score` 映射到 1..199。ASCII 比较不区分大小写，非 ASCII 按 UTF-8 字节精确匹配。排序按总分降序，同分按 `yamd_cmd_table` 原下标升序（插入排序稳定）；trim 后为空的查询直接按原表顺序收录全部非自身命令，不计算分数。
 
-**中文词条**：`命令面板`、`输入命令…`、`没有匹配的命令`。中文界面下列表与过滤使用翻译后的命令标题。
+**显示、导航与禁用态**：列表是 300pt 高的滚动盒（行距 2pt，`cui_scroll_reveal` 将选中行滚入视区）。每行主文本为本地化标签，`cmd_checked` 为真的项加 `[x] ` 前缀（不依赖 Unicode 勾选字形）；副文本（`subtitle`）显示所属菜单组 `File`/`Edit`/`View`/`Format`/`Export`/`Help` 的翻译，`MENU_NONE` 不显示；右侧 `trailing` 由当帧 `yamd_keymap_binding` + `yamd_keymap_format_combo` 实时生成，未绑定的命令不显示占位乱码。查询变化（含首次打开）把高亮复位到第一个可用项；`Up`/`Down` 在有匹配时循环移动并跳过禁用项（最多绕一圈，全部禁用时保持原位）；0 匹配显示 `No matching commands`，`Enter` 不执行也不关闭。禁用项仍显示在列表中，用 45% 不透明度整体灰显并置于 CUI disabled 作用域防点击，方向键跳过、`Enter` 或鼠标点击一律不执行、不关闭面板、不改文档；禁用规则由独立 `cmd_disabled_palette` 实现：只读修改类（保存、加粗等）及选区、剪贴板、撤销、重做、路径、`AVAIL_LATER` 与菜单 `cmd_disabled` 一致，唯一差异是 `AVAIL_EXPORT_ITEM` 在面板只检查存在真实导出格式，不要求该格式已勾选显示在自定义导出菜单——因此从自定义导出菜单隐藏的格式仍可在命令面板搜索并执行，主菜单行为保持不变。
+
+**执行与焦点**：输入框 `Enter`（`CUI_SUBMITTED`）或鼠标点击可用行时，先二次调用 `cmd_disabled_palette` 拦截，再把 `palette_open` 设为 `false` 并配对 `cui_dialog_end`，让 `yamd_shell_build` 返回选中的命令 id，由 app 下一拍经 `yamd_app_command` 走与菜单完全相同的命令路径（可正常打开 Quick Open、偏好设置、反向链接等新模态或执行文档编辑并支持撤销）；提交或 `Esc`/遮罩关闭时设置 `canvas_focus_pending`，下一帧把键盘焦点归还画布，用户可以立即继续输入。面板输入（含中文 IME 上屏）只改 `palette_query`，绝不写入下层文档或移动画布光标；`Esc` 关闭不执行任何命令，重新打开时查询、高亮和空态重置。
+
+**中文词条**：`Command Palette→命令面板`、`Type a command...→输入命令…`、`No matching commands→没有匹配的命令`；菜单分组名复用菜单栏已有译文。改绑 `command-palette` 的快捷键后，菜单项与命令面板右侧标签同步更新。
 
 ## 3.10 对话框与浮层
 
