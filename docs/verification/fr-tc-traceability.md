@@ -3,7 +3,7 @@
 本文件由 `python tools/verify/m11_traceability.py --run-log <全量测试日志> --out <json> --md docs/verification/fr-tc-traceability.md` 生成，请勿手工改数字。
 
 - **显式关联**：仅当某测试用例注册描述或函数体内显式标注了该 FR 编号时才计入（不采用关键词猜测充当覆盖证据）。
-- **运行日志**：`build\verify\after-step11-backlink-fix-yamd-tests-full.log`；关联 TC 必须在该全量运行日志中出现且无失败才算「通过」。
+- **运行日志**：`build\verify\after-slash-icons-width-yamd-tests-full.log`；关联 TC 必须在该全量运行日志中出现且无失败才算「通过」。
 - **P0 门槛口径**（优先级 P0 且对标 ●/◐）：共 111 项，显式关联 TC 111 项，关联 TC 在全量日志通过 111 项。
 - **S1 全量口径**（对标 ●/◐ 全部项）：共 146 项，显式关联 TC 146 项，关联 TC 在全量日志通过 146 项。
 - 注册 TC 总数：622（其中含显式 FR 标注 343 个）。
@@ -458,11 +458,11 @@
 - `TC-SL-004`：斜杆片段与邻接拼接（FR-CMD-006）：14 项 × LF/CRLF × 6 种前后邻接场景解析出预期块、邻段不粘连、光标上下文正确
 - `TC-SL-005`：斜杆图表模板探针（FR-CMD-006）：flow/sequence/pie 源码经 yamd_diag_parse 解析为对应图类型并含节点/连线
 - `TC-SL-006`：斜杆表格与现有插入器一致（FR-CMD-006）：3×3 片段与 yamd_edit_insert_table 输出核心行一致且表头光标偏移为 2
-- `TC-SL-101`：斜杆 UI 触发与提交（FR-CMD-006）：/ 弹出 320pt 浮层、中文 IME「表格」过滤、Enter 插入表格无 /query 残留、焦点回画布、Ctrl+Z 恢复查询与撤销
+- `TC-SL-101`：斜杆 UI 触发与提交（FR-CMD-006）：/ 弹出按最长菜单项自适应的窄浮层（<240pt）、中文 IME「表格」过滤、Enter 插入表格无 /query 残留、焦点回画布、Ctrl+Z 恢复查询与撤销
 - `TC-SL-102`：斜杆 UI 键盘与互斥（FR-CMD-006）：粘贴/代码块/URL/非空行不触发，方向键循环，Esc 保留原文且后续字符不重开，无匹配提示与 Backspace 缩 query，Tab/空 Enter，多光标/wiki/emoji/Quick Open 互斥
 - `TC-SL-103`：斜杆 UI 多块提交（FR-CMD-006）：公式、备注/警告提示块、流程图、分割线经 Enter 插入，源码无 /query，AST 类型/admonition 与光标落点精确
 - `TC-SL-104`：斜杆中文词条（FR-CMD-006）：14 项标题与空态/底部提示均有非英文中文译文并可恢复语言设置
-- `TC-SL-105`：斜杆鼠标点击（FR-CMD-006）：真实 move/down/up 点击浮层第 3 行提交所点行（Important 提示块）而非高亮首行，浮层关闭、焦点回画布、宽度 320pt
+- `TC-SL-105`：斜杆鼠标点击（FR-CMD-006）：真实 move/down/up 点击浮层第 3 行提交所点行（Important 提示块）而非高亮首行，浮层关闭、焦点回画布、宽度按最长菜单项自适应（<240pt）
 - `TC-SL-106`：斜杆与双链互斥（FR-CMD-006/FR-MD-026）：双链浮层中 / 作为查询字面量且斜杆不弹；斜杆浮层中 [[ 按字面过滤不弹双链，退格恢复全量
 - `TC-TBL-001`：创建表格：管道行回车转表格、Ctrl+T 行列对话框、光标在第一格、单步撤销
 - `TC-TBL-001-PIPEPOS`：管道行回车转表格：表头不在文件开头且前文含多字节 emoji 时光标落在首个正文格

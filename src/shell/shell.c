@@ -5020,9 +5020,63 @@ static void build_emoji_popup(yamd_shell *shell, yamd_ui *ui) {
     cui_overlay_end(ctx);
 }
 
+/* FR-CMD-006: leading icon for each slash-menu catalog entry. The icons are
+ * from the bundled CUI Lucide subset so every row has the same 16pt optical
+ * weight and aligns with its label. */
+static const char *slash_icon_for_kind(yamd_slash_kind kind) {
+    switch (kind) {
+    case YAMD_SLASH_TABLE: return CUI_ICON_GRID_3X3;
+    case YAMD_SLASH_MATH_BLOCK: return CUI_ICON_PERCENT;
+    case YAMD_SLASH_CODE_BLOCK: return CUI_ICON_CODE;
+    case YAMD_SLASH_QUOTE: return CUI_ICON_MESSAGE_SQUARE;
+    case YAMD_SLASH_CALLOUT_NOTE: return CUI_ICON_INFO;
+    case YAMD_SLASH_CALLOUT_TIP: return CUI_ICON_SPARKLES;
+    case YAMD_SLASH_CALLOUT_IMPORTANT: return CUI_ICON_STAR;
+    case YAMD_SLASH_CALLOUT_WARNING: return CUI_ICON_TRIANGLE_ALERT;
+    case YAMD_SLASH_CALLOUT_CAUTION: return CUI_ICON_CIRCLE_ALERT;
+    case YAMD_SLASH_DIAGRAM_FLOW: return CUI_ICON_GIT_BRANCH;
+    case YAMD_SLASH_DIAGRAM_SEQUENCE: return CUI_ICON_ARROW_RIGHT;
+    case YAMD_SLASH_DIAGRAM_PIE: return CUI_ICON_CHART_PIE;
+    case YAMD_SLASH_DIVIDER: return CUI_ICON_MINUS;
+    case YAMD_SLASH_TASK_LIST: return CUI_ICON_LIST_CHECKS;
+    default: return CUI_ICON_FILE_TEXT;
+    }
+}
+
+/* Width of the slash-menu card: the longest catalog title plus its icon, gap
+ * and button padding; empty-state and footer strings are included so they fit
+ * on one line too. The card no longer takes the old fixed 320pt width, which
+ * left a large blank gutter to the right of every row. */
+static float slash_popup_width(cui_ctx *ctx) {
+    const cui_theme *theme = cui_theme_get(ctx);
+    const yamd_slash_item *cat;
+    const char *t;
+    float label_fs = theme->text_body * theme->font_scale;
+    float small_fs = theme->text_sm * theme->font_scale;
+    float content = 0.0f, tw, w;
+    size_t i, n = 0;
+    cat = yamd_slash_catalog(&n);
+    for (i = 0; i < n; i++) {
+        t = YAMD_T(cat[i].en_title);
+        tw = cui_measure_text(ctx, CUI_FONT_MEDIUM, label_fs, t, (int)strlen(t)).width;
+        if (tw > content) content = tw;
+    }
+    content += 16.0f + 6.0f + 28.0f; /* icon + gap + button horizontal padding */
+    t = YAMD_T("No matching blocks");
+    tw = cui_measure_text(ctx, CUI_FONT_BODY, label_fs, t, (int)strlen(t)).width + 20.0f;
+    if (tw > content) content = tw;
+    t = YAMD_T("Enter to insert, Esc to close");
+    tw = cui_measure_text(ctx, CUI_FONT_BODY, small_fs, t, (int)strlen(t)).width + 20.0f;
+    if (tw > content) content = tw;
+    w = ceilf(content) + 8.0f + 2.0f; /* card inset (4pt x 2) + border slack */
+    if (w < 128.0f) w = 128.0f;
+    if (w > 320.0f) w = 320.0f;
+    return w;
+}
+
 /* FR-CMD-006: non-modal slash-menu overlay anchored at the caret. Rows come
  * from app.c (slash_match_indices / count); a click only records the absolute
- * match rank, and app.c commits after the frame. Width is fixed at 320pt. */
+ * match rank, and app.c commits after the frame. Width fits the longest item. */
 static void build_slash_popup(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
@@ -5031,6 +5085,7 @@ static void build_slash_popup(yamd_shell *shell, yamd_ui *ui) {
     double cx = 0.0, cy = 0.0, ch = 0.0;
     int rows, start, i, vis;
     if (!shell->slash_open) return;
+    w = slash_popup_width(ctx);
     rows = shell->slash_match_count > 0 ? shell->slash_match_count : 1;
     if (rows > 10) rows = 10;
     h = 8.0f + (float)rows * row_h + 28.0f;
@@ -5066,38 +5121,86 @@ static void build_slash_popup(yamd_shell *shell, yamd_ui *ui) {
     shell->slash_visible_count = vis;
     memset(&oo, 0, sizeof oo);
     cui_overlay_begin(ctx, "slash-menu", x, y, w, h, &oo);
-    if (shell->slash_match_count == 0) {
-        const char *none = YAMD_T("No matching blocks");
-        cui_label(ctx, none);
-        yamd_ui_record_text(ui, none, strlen(none), x + 10.0f, y + 8.0f, 13.0f);
-    }
-    for (i = 0; i < vis; i++) {
-        int rank = start + i;
-        int dir = (rank >= 0 && rank < 64) ? shell->slash_match_indices[rank] : -1;
-        const char *title, *en;
-        char label[280], shown[200];
-        float ry = y + 4.0f + (float)i * row_h;
-        if (dir < 0 || dir >= (int)YAMD_SLASH_KIND_COUNT) continue;
-        en = cat[dir].en_title;
-        title = YAMD_T(en);
-        snprintf(shown, sizeof shown, "%s%s", rank == shell->slash_selected ? "▸ " : "  ", title);
-        snprintf(label, sizeof label, "%s###slash-%d", shown, rank);
-        {
-            cui_button_opts bo;
-            memset(&bo, 0, sizeof bo);
-            bo.full_width = true;
-            bo.height = CUI_PX(row_h);
-            if (cui_button_ex(ctx, label, &bo))
-                shell->slash_commit_index = rank;
-        }
-        yamd_ui_record_text(ui, title, strlen(title), x + 10.0f, ry + 2.0f, 13.0f);
-        if (strcmp(title, en) != 0)
-            yamd_ui_record_text(ui, en, strlen(en), x + 10.0f, ry + 15.0f, 11.0f);
-    }
     {
-        const char *hint = YAMD_T("Enter to insert, Esc to close");
-        cui_label(ctx, hint);
-        yamd_ui_record_text(ui, hint, strlen(hint), x + 10.0f, y + h - 22.0f, 11.0f);
+        /* One surface card holds the whole menu: header-less list rows sit on
+         * the card (not as a stack of independent pill buttons) and the hint
+         * belongs inside the card's bottom edge. Width fits the longest menu
+         * item; rows stay 30pt high with a 4pt inset so row centers and click
+         * hit-testing are unchanged. */
+        cui_box card;
+        memset(&card, 0, sizeof card);
+        card.id = "slash-menu-card";
+        card.dir = CUI_COLUMN;
+        card.gap = 0.0f;
+        card.pad = 4.0f;
+        card.bg = CUI_COLOR_SURFACE;
+        card.border = 1.0f;
+        card.border_color = CUI_COLOR_BORDER;
+        card.radius = 10.0f;
+        card.elevation = CUI_ELEVATION_FLOATING;
+        card.width = CUI_FILL;
+        card.height = CUI_FILL;
+        cui_box_begin(ctx, &card);
+        cui_push_id(ctx, "slash-menu");
+        if (shell->slash_match_count == 0) {
+            const char *none = YAMD_T("No matching blocks");
+            cui_box empty;
+            memset(&empty, 0, sizeof empty);
+            empty.id = "slash-menu-empty";
+            empty.dir = CUI_ROW;
+            empty.width = CUI_FILL;
+            empty.height = CUI_PX(row_h);
+            empty.pad_x = 10.0f;
+            empty.align = CUI_ALIGN_CENTER;
+            cui_box_begin(ctx, &empty);
+            cui_secondary(ctx, none);
+            cui_box_end(ctx);
+            yamd_ui_record_text(ui, none, strlen(none), x + 10.0f, y + 10.0f, 13.0f);
+        }
+        for (i = 0; i < vis; i++) {
+            int rank = start + i;
+            int dir = (rank >= 0 && rank < 64) ? shell->slash_match_indices[rank] : -1;
+            const char *title, *en;
+            char label[280], shown[200];
+            float ry = y + 4.0f + (float)i * row_h;
+            if (dir < 0 || dir >= (int)YAMD_SLASH_KIND_COUNT) continue;
+            en = cat[dir].en_title;
+            title = YAMD_T(en);
+            snprintf(shown, sizeof shown, "%s", title);
+            snprintf(label, sizeof label, "%s###slash-%d", shown, rank);
+            {
+                cui_button_opts bo;
+                memset(&bo, 0, sizeof bo);
+                bo.variant = CUI_BUTTON_GHOST;
+                bo.full_width = true;
+                bo.align_start = true;
+                bo.icon = slash_icon_for_kind(cat[dir].kind);
+                bo.height = CUI_PX(row_h);
+                bo.selected = rank == shell->slash_selected;
+                if (cui_button_ex(ctx, label, &bo))
+                    shell->slash_commit_index = rank;
+            }
+            yamd_ui_record_text(ui, title, strlen(title), x + 10.0f, ry + 2.0f, 13.0f);
+            if (strcmp(title, en) != 0)
+                yamd_ui_record_text(ui, en, strlen(en), x + 10.0f, ry + 15.0f, 11.0f);
+        }
+        {
+            const char *hint = YAMD_T("Enter to insert, Esc to close");
+            cui_box footer;
+            memset(&footer, 0, sizeof footer);
+            footer.id = "slash-menu-hint";
+            footer.dir = CUI_ROW;
+            footer.width = CUI_FILL;
+            footer.height = CUI_PX(28.0f);
+            footer.pad_x = 10.0f;
+            footer.align = CUI_ALIGN_CENTER;
+            cui_box_begin(ctx, &footer);
+            cui_muted(ctx, hint);
+            cui_box_end(ctx);
+            yamd_ui_record_text(ui, hint, strlen(hint), x + 10.0f, y + h - 22.0f, 11.0f);
+        }
+        cui_pop_id(ctx);
+        cui_box_end(ctx);
     }
     cui_overlay_end(ctx);
 }

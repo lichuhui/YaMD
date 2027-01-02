@@ -4590,3 +4590,17 @@ sanitizer + 两个 bench 任务）：
   - Ctrl+N 新建未命名 tab：`[[` → 提交「目标」→ Enter 弹出原生「另存为」，背景保持 `[[目标]]`、状态栏「请先保存文档再插入链接」；Esc 取消后未落任何文件、无坏链接。
 - **配置与恢复**：`keybindings.jsonc` 哈希全程未变；`config.jsonc` 仅正常更新 `recent_files_json` 一条样本路径（其余字段逐字节一致），已从 `build/verify/appdata-backup-step04` 整体还原，config/keybindings/session 哈希恢复为 `1E197...`/`C59998...`/`A9EBA5...`；`wikidir` 从 `build/verify/wikidir-initial` 还原四文件（保留供用户复测）；测试进程 PID 9556 已结束，无残留 yamd 进程。
 - **文档与计划**：`docs/verification/wf-wikilink-manual.md` 回填实测结果与「真实微软拼音物理候选窗/按键时序」待用户目视确认项；计划 Step 04 标 `[x]`、Manual 勾选并注明 IME 限制；本轮提交见随后 git log。版本仍 `0.3.23`，未打 tag、未发 Release。
+
+## 第二百二十三轮：`/` 命令菜单样式修复、语义图标与自适应宽度
+
+### 计划
+- [x] 1. 修复 `/` 命令弹出菜单样式：overlay 内加统一 `CUI_COLOR_SURFACE` 浮层卡片（1pt 边框、10pt 圆角、floating 投影、4pt 内边距），行改为左对齐 ghost 按钮、选中行用选中态底色，底部提示与空态纳入卡片。
+- [x] 2. 移除字体缺字的 `▸ ` 前缀（改由选中态底色标识），为 14 项目录分别映射 CUI 内置语义图标。
+- [x] 3. 宽度从固定 320pt 改为按最长菜单项实测自适应（含图标、间距、按钮/卡片内边距与空态/提示宽度），不随候选过滤抖动。
+- [x] 4. 同步 `docs/03-interaction-layout.md` §3.9.14、`tests/suite_slash.c` 的 TC-SL-101/105 宽度断言；重建 Release、完整 `yamd_tests`/`ctest`、重生成追溯并真机截图核验。
+
+### 第 223 轮记录
+- **改动**：`src/shell/shell.c` `build_slash_popup()` 原先直接铺 `cui_button_ex` 默认按钮（每个菜单项变成灰底居中胶囊、overlay 无卡片背景、footer 落在卡片外）；现改为 `slash-menu-card` surface 卡片 + `CUI_BUTTON_GHOST/align_start/selected` 行，footer 与空态都在卡片内；新增 `slash_icon_for_kind()` 为 14 项映射 `CUI_ICON_*`（表格/公式/代码/引用/五类提示/流程图/时序图/饼图/分割线/任务清单）；新增 `slash_popup_width()` 用 `cui_measure_text()` 计算最长菜单项宽度并夹在 `128..320pt`。
+- **验证**：Release `build-release/bin/yamd.exe` 4,810,240 B，mtime 2027-01-02 20:21:56，SHA256 `87FFF109578F537B93A0009CAE41E3D475786D0FF0E4855B7B32972F55C6C497`（Windows 11 10.0.26300，DPI 200%）；`yamd_tests.exe` **621 cases / 61,948 checks / 0 failed**（`build/verify/after-slash-icons-width-yamd-tests-full.log`）；`ctest` 8/9（既有基线环境项 `yamd_ac_m9_3` 失败，`build/verify/after-slash-icons-width-ctest.log`）；追溯脚本重生成且 `run_log_summary_0_failed=true`、P0 111/111、S1 146/146（`build/verify/fr-tc-traceability.json`、`docs/verification/fr-tc-traceability.md`）。
+- **真机截图**：`.screenshots/slashstyle-02-open-final.png`（卡片化后菜单）、`slashstyle-03-filter.png`（过滤后窄面板）、`slashstyle-04-icons-width.png`（14 项图标 + 自适应宽度首屏）、`slashstyle-05-icons-filter.png`、`slashstyle-06-icons-bottom.png`（滚动到底验证时序图/饼图/分割线/任务列表图标）。测试期间曾临时修改 `首页.md` 缓冲区，已强制结束测试进程（无残留 yamd）、从 `build/verify/appdata-backup-slashstyle` 还原 `%APPDATA%\YaMD`，并校验 `final-suite` 原三文件哈希与 `build/verify/final-suite-original` 一致。
+- **文档与边界**：文档只更新 `docs/03-interaction-layout.md` §3.9.14 与追溯；版本仍 `0.3.23`，未改版本号、未打 tag、未发 Release。用户既有 `.gitignore` 修改及未跟踪项未纳入提交。

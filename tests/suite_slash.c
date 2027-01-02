@@ -368,8 +368,8 @@ static void tc_sl_ui_table_undo(void) {
     YAMD_CHECK_INT(app.shell.slash_open, 1);
     YAMD_CHECK_INT(app.shell.slash_match_count, 14);
     YAMD_CHECK_INT(app.shell.slash_visible_count, 10);
-    YAMD_CHECK(app.shell.slash_popup_w >= 300.0f && app.shell.slash_popup_w <= 340.0f);
-    YAMD_CHECK_INT(app.shell.slash_popup_w, 320);
+    YAMD_CHECK(app.shell.slash_popup_w >= 140.0f && app.shell.slash_popup_w <= 240.0f);
+    YAMD_CHECK(app.shell.slash_popup_w < 300.0f);
     YAMD_CHECK(sl_ui_has_text(ui, YAMD_T("Table")));
     YAMD_CHECK(sl_ui_has_text(ui, YAMD_T("Enter to insert, Esc to close")));
     yamd_ui_push_text(ui, "表格");
@@ -677,7 +677,7 @@ static void tc_sl_ui_mouse_click(void) {
     YAMD_CHECK_INT(app.shell.slash_match_count, 5);
     YAMD_CHECK_INT(app.shell.slash_selected, 0);
     YAMD_CHECK_INT(app.doc.caret, 8);
-    YAMD_CHECK(app.shell.slash_popup_w >= 300.0f && app.shell.slash_popup_w <= 340.0f);
+    YAMD_CHECK(app.shell.slash_popup_w >= 140.0f && app.shell.slash_popup_w <= 240.0f);
     cx = app.shell.slash_popup_x + app.shell.slash_popup_w * 0.5f;
     cy = app.shell.slash_popup_y + 4.0f + 2.0f * 30.0f + 15.0f;
     yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_MOVE, cx, cy);
@@ -771,7 +771,7 @@ static const yamd_test_case k_cases[] = {
      tc_sl_diagrams},
     {"TC-SL-006", "斜杆表格与现有插入器一致（FR-CMD-006）：3×3 片段与 yamd_edit_insert_table 输出核心行一致且表头光标偏移为 2", 1,
      tc_sl_table_matches_inserter},
-    {"TC-SL-101", "斜杆 UI 触发与提交（FR-CMD-006）：/ 弹出 320pt 浮层、中文 IME「表格」过滤、Enter 插入表格无 /query 残留、焦点回画布、Ctrl+Z 恢复查询与撤销", 2,
+    {"TC-SL-101", "斜杆 UI 触发与提交（FR-CMD-006）：/ 弹出按最长菜单项自适应的窄浮层（<240pt）、中文 IME「表格」过滤、Enter 插入表格无 /query 残留、焦点回画布、Ctrl+Z 恢复查询与撤销", 2,
      tc_sl_ui_table_undo},
     {"TC-SL-102", "斜杆 UI 键盘与互斥（FR-CMD-006）：粘贴/代码块/URL/非空行不触发，方向键循环，Esc 保留原文且后续字符不重开，无匹配提示与 Backspace 缩 query，Tab/空 Enter，多光标/wiki/emoji/Quick Open 互斥", 2,
      tc_sl_ui_keys_and_mutex},
@@ -779,7 +779,7 @@ static const yamd_test_case k_cases[] = {
      tc_sl_ui_blocks},
     {"TC-SL-104", "斜杆中文词条（FR-CMD-006）：14 项标题与空态/底部提示均有非英文中文译文并可恢复语言设置", 1,
      tc_sl_i18n},
-    {"TC-SL-105", "斜杆鼠标点击（FR-CMD-006）：真实 move/down/up 点击浮层第 3 行提交所点行（Important 提示块）而非高亮首行，浮层关闭、焦点回画布、宽度 320pt", 2,
+    {"TC-SL-105", "斜杆鼠标点击（FR-CMD-006）：真实 move/down/up 点击浮层第 3 行提交所点行（Important 提示块）而非高亮首行，浮层关闭、焦点回画布、宽度按最长菜单项自适应（<240pt）", 2,
      tc_sl_ui_mouse_click},
     {"TC-SL-106", "斜杆与双链互斥（FR-CMD-006/FR-MD-026）：双链浮层中 / 作为查询字面量且斜杆不弹；斜杆浮层中 [[ 按字面过滤不弹双链，退格恢复全量", 2,
      tc_sl106_wiki_slash_mutex},

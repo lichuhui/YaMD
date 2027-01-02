@@ -1477,3 +1477,10 @@ ight]`。
 - **打开工作区样本会正常写 `recent_files_json`，核对配置哈希前先区分功能字段与最近文件**：Step 04 真机走查后 `config.jsonc` 哈希与测前不同，但 diff 仅 `recent_files_json` 新增一条 `wikidir/另一篇.md`，其余字段逐字节一致，`keybindings.jsonc` 未变；测后整体从 `appdata-backup-step04` 还原并复核三文件哈希。验证文档应如实写「仅 recent_files_json 正常变化并已还原」，不要声称全程哈希一致。
 - **原生「另存为」对话框可以用全局 Esc 取消，但 `PrintWindow` 主窗口仍能捕获到对话框与背景文档**：未命名文档 `[[` 选候选触发保存守卫时，`step04-16` 同时证明背景仍为 `[[目标]]`、状态栏显示「请先保存文档再插入链接」；`key(0x1B)` 取消后 `step04-17` 正文仍是字面 `[[目标]]` 且没有新文件。取消前不要关闭主进程，否则可能留下未决模态。
 - **`[[` 浮层的半透明 `PrintWindow` 截图会把底下文档字叠进候选行**：Step 04 的 popup 截图出现候选行与正文重叠的字样，但候选数量/顺序、插入落盘与控件行为全部正确；这是透明 overlay 的 `PrintWindow` 合成假象，不应误判为文本渲染 bug 去改 CUI。关键结论用磁盘字节和状态栏列号交叉验证。
+
+## 第 223 轮：CUI overlay 菜单先包卡片再谈行样式，宽度用实测文本
+
+- **CUI `cui_overlay_begin` 只做布局与命中，不画背景**：在 `switch` 等命令浮层中，直接在 overlay 下逐个铺 `cui_button_ex` 会得到一排互不相连的灰底居中胶囊，`cui_label` 提示也会落在白底画布上像浮层外文字。正确做法是参考 `find-bar`：先在 overlay 内 `cui_box_begin` 一张 `bg=CUI_COLOR_SURFACE/border=1/border_color=CUI_COLOR_BORDER/radius=10/elevation=CUI_ELEVATION_FLOATING` 且 `CUI_FILL` 的卡片，再在卡片里放行和底部提示；卡片 `pad=4` 时保留原 4pt 行偏移，点击坐标/行高不变。
+- **菜单行用 `CUI_BUTTON_GHOST + align_start + selected`，不要用默认按钮**：默认 `cui_button_ex` 在非 icon-only 下落到 `CUI_BUTTON_SECONDARY`（灰底胶囊）且居中；ghost 行未选中透明、选中 `ACTIVE` 底色、hover 淡高亮，左对齐后每一行才是统一的菜单项。`▸ ` 前缀在 CUI 内置字体中缺字，既看不见又让选中行相对其他行缩进，选中态改由底色表达并同步调整测试与文档。
+- **宽度按最长菜单项实测，不要沿用固定 320pt**：`cui_theme_get(ctx)` 取 `text_body*font_scale`/`text_sm*font_scale`，用 `cui_measure_text(ctx, CUI_FONT_MEDIUM/BODY, ...)` 实测所有目录标题、空态和底部提示宽度，再加图标 16 + gap 6 + 按钮左右 padding 28 + 卡片 inset 8 + 2pt 余量；菜单过滤时仍对完整目录测量，宽度稳定不跳动。单项测量结果 185pt（英文测试环境）远小于旧 320pt，且较宽提示/最长项不会裁切。
+- **CUI 图标字体用 `CUI_ICON_*` 宏填充 `bo.icon` 即可**：`cui_button_ex` 会在 `align_start` 下按 16pt 图标 + 6pt 间隔绘制，颜色跟随 `col.fg`；为 14 项按 `yamd_slash_kind` 做显式 switch 映射（不要按翻译后的标题猜图标），并真机截图核对上下两屏所有图标都正常显示。
