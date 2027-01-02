@@ -6,6 +6,7 @@
 #include "shell/app.h"
 #include "shell/shell.h"
 #include "core/cmd.h"
+#include "shell/ui_cui.h"
 #include "support/path.h"
 
 #include <stdio.h>
@@ -213,6 +214,46 @@ static void case_bl_panel_command(void) {
     yamd_app_free(&app);
 }
 
+static void bl_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static void case_bl_click_jump(void) {
+    char dir[1024], a[1200], b[1200];
+    yamd_ui *ui = yamd_ui_create(900, 600, 1.0f);
+    yamd_app app;
+    yamd_backlink_result r;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/target.md", dir);
+    snprintf(b, sizeof b, "%s/source.md", dir);
+    bl_write(a, "# Target\n\n## Sec\n");
+    bl_write(b, "# Source\n\n[to target](target.md#Sec)\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_backlinks_flush(&app);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_BACKLINKS);
+    YAMD_CHECK_INT(app.bl_count, 1);
+    if (app.bl_count > 0) {
+        app.shell.backlink_jump_request = 1;
+        bl_frame(&app, ui);
+        YAMD_CHECK(app.doc.path != NULL && strstr(app.doc.path, "source.md") != NULL);
+        YAMD_CHECK_INT(app.doc.caret, (int)app.bl_items[0].source_offset);
+    }
+    (void)r;
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -223,7 +264,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-304", "反链边界（FR-FILE-024）：空链接/非法 UTF-8 不崩溃、NULL root 返回空结果及释放", 1,
       case_bl_parse_edge },
     { "TC-DL-305", "反链面板命令（FR-FILE-024）：sidebar-backlinks 名称/app 命令切面板可见、命令名与 View 菜单命令表项存在", 2,
-      case_bl_panel_command }
+      case_bl_panel_command },
+    { "TC-DL-306", "反链面板点击跳转（FR-FILE-024）：frame 查询缓存填充列表，回传点击打开源文档并定位链接偏移", 2,
+      case_bl_click_jump }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,
