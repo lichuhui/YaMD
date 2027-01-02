@@ -11,6 +11,7 @@
 #ifndef YAMD_SHELL_EDITOR_VIEW_H
 #define YAMD_SHELL_EDITOR_VIEW_H
 
+#include "core/caret_set.h"
 #include "core/doc.h"
 #include "shell/ui_cui.h"
 
@@ -58,6 +59,9 @@ typedef struct yamd_editor_view {
     int goal_col;
     size_t goal_caret;
     int goal_valid;
+    /* FR-WYS-024: Alt+drag preview cursors painted by the next paint, borrowed
+     * from the shell while a drag is in progress (NULL otherwise). */
+    const yamd_caret_set *preview;
 } yamd_editor_view;
 
 void yamd_editor_init(yamd_editor_view *view);
@@ -114,5 +118,19 @@ int yamd_editor_hit(yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc, f
                     size_t *offset);
 /* Inserts committed text, as an input method or a paste delivers it. */
 int yamd_editor_text(yamd_doc *doc, const char *utf8, size_t len);
+
+/* FR-WYS-024: the byte offset of character column `col_1based` (the column
+ * yamd_doc_line_col counts) on a 1-based source line, stepping graphemes from
+ * the line start and stopping at the content end before the line break. Short
+ * lines clamp to their content end; never splits a cluster or crosses the
+ * break. Returns the line's start offset for a NULL document or col < 1. */
+size_t yamd_editor_column_offset(const yamd_doc *doc, int line_1based, int col_1based);
+
+/* FR-WYS-024: where the caret for `offset` would be painted, in the same
+ * canvas-local coordinates as view->caret_x/y/h (y already has the scroll
+ * subtracted, h = font_size * 1.2). Read-only: nothing in the view changes.
+ * Returns 0 on success, -1 for bad arguments. */
+int yamd_editor_offset_rect(const yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc,
+                            size_t offset, float *x, float *y, float *h);
 
 #endif /* YAMD_SHELL_EDITOR_VIEW_H */

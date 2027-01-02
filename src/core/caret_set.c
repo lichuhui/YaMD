@@ -142,3 +142,85 @@ int yamd_caret_set_normalize(yamd_caret_set *set, const char *text, size_t len,
     set->count = w;
     return 1;
 }
+
+/* ---- multi-cursor paste distribution (FR-WYS-024) ---- */
+
+static int mc_match_eol(const char *text, size_t len, size_t at, const char *eol, size_t eol_len) {
+    return at + eol_len <= len && memcmp(text + at, eol, eol_len) == 0;
+}
+
+void yamd_mc_paste_plan_free(yamd_mc_paste_plan *plan) {
+    if (!plan) return;
+    free(plan->lines);
+    plan->lines = NULL;
+    plan->count = 0;
+    plan->mode = YAMD_MC_PASTE_BROADCAST;
+}
+
+int yamd_multicaret_paste_plan(const char *text, size_t len, const char *eol, size_t eol_len,
+                               size_t cursor_count, yamd_mc_paste_plan *out) {
+    size_t eff, i, lines;
+    yamd_mc_paste_plan plan;
+
+    if (!out) return 0;
+    memset(&plan, 0, sizeof plan);
+    *out = plan;
+    if (!text && len > 0) return 0;
+    if (!eol || eol_len == 0) return 0;
+    if (cursor_count > YAMD_MULTI_CARET_MAX) return 0;
+    if (cursor_count <= 1 || len == 0) {
+        plan.lines = (yamd_mc_paste_line *)malloc(sizeof *plan.lines);
+        if (!plan.lines) return 0;
+        plan.lines[0].ptr = text ? text : "";
+        plan.lines[0].len = len;
+        plan.count = 1;
+        plan.mode = YAMD_MC_PASTE_BROADCAST;
+        *out = plan;
+        return 1;
+    }
+    eff = len;
+    if (eff >= eol_len && mc_match_eol(text, len, eff - eol_len, eol, eol_len))
+        eff -= eol_len; /* drop exactly one trailing EOL */
+    lines = 1;
+    for (i = 0; i + eol_len <= eff;) {
+        if (mc_match_eol(text, eff, i, eol, eol_len)) {
+            lines++;
+            i += eol_len;
+        } else {
+            i++;
+        }
+    }
+    if (lines != cursor_count) {
+        plan.lines = (yamd_mc_paste_line *)malloc(sizeof *plan.lines);
+        if (!plan.lines) return 0;
+        plan.lines[0].ptr = text;
+        plan.lines[0].len = len;
+        plan.count = 1;
+        plan.mode = YAMD_MC_PASTE_BROADCAST;
+        *out = plan;
+        return 1;
+    }
+    plan.lines = (yamd_mc_paste_line *)malloc(cursor_count * sizeof *plan.lines);
+    if (!plan.lines) return 0;
+    {
+        size_t start = 0, k = 0;
+        for (i = 0; i + eol_len <= eff;) {
+            if (mc_match_eol(text, eff, i, eol, eol_len)) {
+                plan.lines[k].ptr = text + start;
+                plan.lines[k].len = i - start;
+                k++;
+                i += eol_len;
+                start = i;
+            } else {
+                i++;
+            }
+        }
+        plan.lines[k].ptr = text + start;
+        plan.lines[k].len = eff - start;
+        k++;
+    }
+    plan.count = cursor_count;
+    plan.mode = YAMD_MC_PASTE_PER_LINE;
+    *out = plan;
+    return 1;
+}

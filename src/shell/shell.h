@@ -5,6 +5,7 @@
 #ifndef YAMD_SHELL_SHELL_H
 #define YAMD_SHELL_SHELL_H
 
+#include "core/caret_set.h"
 #include "core/cmd.h"
 #include "core/diagram_board.h"
 #include "core/doc.h"
@@ -225,6 +226,24 @@ typedef struct yamd_shell {
      * held). And the previous click, for telling a double click from two. */
     int press_active;
     int press_moved;
+    /* FR-WYS-024 multi-caret Alt+drag gesture (plan D6): press point and the
+     * live preview set painted while dragging. On release the preview is
+     * cloned into `pending_cursors` for the app to apply after the frame
+     * (`frame.doc` is const). `caret_limit_pending` asks the app to show the
+     * cursor-limit message once. `frame_doc` is this frame's document, for the
+     * rendered-view caret overlay. */
+    int alt_drag_active;
+    int alt_drag_started;
+    size_t alt_drag_press_off;
+    double alt_drag_press_x, alt_drag_press_y;
+    double alt_drag_press_col;
+    int alt_drag_press_line;
+    int alt_drag_valid;
+    yamd_caret_set alt_drag_preview;
+    yamd_caret_set pending_cursors;
+    int cursor_set_pending;
+    int caret_limit_pending;
+    const yamd_doc *frame_doc;
     /* Document vertical scrollbar drag state (canvas-local geometry is derived
      * from the view on each frame, never cached separately). */
     int scrollbar_drag;
@@ -869,6 +888,24 @@ typedef struct yamd_shell_frame {
     int export_progress;
     const char *export_name;
 } yamd_shell_frame;
+
+/* FR-WYS-024 (plan D6): per-line resolver used by yamd_mc_drag_carets. It
+ * maps a 1-based source line and a drag position `target` (canvas-local x in
+ * the rendered view, 1-based column in the source view) to a byte offset in
+ * `doc`. Returns 0 with *out_offset filled, non-zero when the line cannot be
+ * measured. */
+typedef int (*yamd_mc_col_resolver)(void *user, int line_1based, double target, size_t *out);
+
+/* FR-WYS-024 pure Alt+drag mapping: for every source line from line_a to
+ * line_b inclusive, builds the cursor (anchor = resolve(line, ta),
+ * caret = resolve(line, tb)); equal offsets give a point cursor. line_b (the
+ * drag's moving end) is the primary cursor and sits at items[0] after
+ * normalisation. Out-of-range lines, a span beyond YAMD_MULTI_CARET_MAX, a
+ * resolver failure on any line or allocation failure make it return 0 with
+ * `out` empty (never a partial set). On success returns 1; the caller's
+ * initialised `out` is owned by the caller and freed with yamd_caret_set_free. */
+int yamd_mc_drag_carets(const yamd_doc *doc, int line_a, int line_b, double ta, double tb,
+                        yamd_mc_col_resolver resolve, void *user, yamd_caret_set *out);
 
 /* Non-zero while any modal dialog is open (its close dialog, pickers,
  * Preferences, About, Check for Updates...). */

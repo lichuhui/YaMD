@@ -112,13 +112,34 @@ static void paint_caret(void *user, yamd_canvas *canvas, double scale, double or
 
     if (!shell || !canvas) return;
     paint_image_handles(shell, canvas, scale);
+    ink = yamd_theme_color(&shell->view.theme, YAMD_THEME_TEXT);
+    /* FR-WYS-024: every non-primary cursor is always visible (only the primary
+     * blinks), and the Alt+drag preview is painted on top while dragging. */
+    if (shell->frame_doc) {
+        const yamd_caret_set *cs = &shell->frame_doc->cursors;
+        size_t i;
+        for (i = 1; i < cs->count; i++) {
+            if (yamd_doc_view_caret(&shell->view, cs->items[i].caret, &x, &y, &h) != 0) continue;
+            if (y < origin_y || y >= origin_y + shell->view.height) continue;
+            yamd_canvas_fill(canvas, x * scale, (y - origin_y) * scale, 2.0 * scale, h * scale, ink);
+        }
+    }
+    if (shell->alt_drag_active && shell->alt_drag_valid) {
+        size_t i;
+        for (i = 0; i < shell->alt_drag_preview.count; i++) {
+            if (yamd_doc_view_caret(&shell->view, shell->alt_drag_preview.items[i].caret, &x, &y,
+                                    &h) != 0)
+                continue;
+            if (y < origin_y || y >= origin_y + shell->view.height) continue;
+            yamd_canvas_fill(canvas, x * scale, (y - origin_y) * scale, 2.0 * scale, h * scale, ink);
+        }
+    }
     if (!shell->caret_blink_on) return;
     if (yamd_doc_view_caret(&shell->view, shell->view.caret, &x, &y, &h) != 0) return;
     /* Off screen above: not drawn. The canvas would clip the bar to the sliver
      * that reaches past the edge - the same dot the source view's caret became
      * when the wheel had scrolled its line away. */
     if (y < origin_y || y >= origin_y + shell->view.height) return;
-    ink = yamd_theme_color(&shell->view.theme, YAMD_THEME_TEXT);
     yamd_canvas_fill(canvas, x * scale, (y - origin_y) * scale, 2.0 * scale, h * scale, ink);
 }
 
@@ -372,6 +393,8 @@ void yamd_shell_init(yamd_shell *shell) {
     shell_refresh_shortcut_labels(shell);
     yamd_editor_init(&shell->editor);
     yamd_doc_view_init(&shell->view);
+    yamd_caret_set_init(&shell->alt_drag_preview);
+    yamd_caret_set_init(&shell->pending_cursors);
     /* The rendered view is what the window opens on: a document, not its
      * source (docs/03 §3.1). Source mode is one command away. */
     shell->render = 1;
@@ -390,6 +413,8 @@ void yamd_shell_init(yamd_shell *shell) {
 
 void yamd_shell_free(yamd_shell *shell) {
     if (!shell) return;
+    yamd_caret_set_free(&shell->alt_drag_preview);
+    yamd_caret_set_free(&shell->pending_cursors);
     shell_tasks_shutdown(shell);
     free(shell->find_matches);
     shell->find_matches = NULL;
@@ -4796,6 +4821,9 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
         update_ime_rect(p->shell, ui, p->doc, rect);
     } else {
         p->shell->editor.caret_visible = p->shell->caret_blink_on ? 1 : 0;
+        p->shell->editor.preview = (p->shell->alt_drag_active && p->shell->alt_drag_valid)
+                                       ? &p->shell->alt_drag_preview
+                                       : NULL;
         yamd_editor_paint(&p->shell->editor, ui, p->doc, rect.x, rect.y, rect.w, rect.h);
         update_ime_rect(p->shell, ui, p->doc, rect);
     }
@@ -4829,6 +4857,183 @@ static int shell_picker_open(const yamd_shell *shell) {
            shell->save_as_picker_open || shell->export_picker_open ||
            shell->image_picker_open || shell->image_ops_folder_picker_open ||
            shell->spell_picker_open || shell->enlarge_png_picker_open;
+}
+
+/* ---- FR-WYS-024: Alt+drag multi-caret placement (plan D6) ---- */
+
+int yamd_mc_drag_carets(const yamd_doc *doc, int line_a, int line_b, double ta, double tb,
+                        yamd_mc_col_resolver resolve, void *user, yamd_caret_set *out) {
+    int count, lo_line, hi_line, line, order = 0;
+    const char *text;
+    size_t len, n = 0;
+
+    if (!doc || !resolve || !out) return 0;
+    out->count = 0;
+    count = yamd_doc_line_count(doc);
+    if (count < 1) return 0;
+    if (line_a < 1) line_a = 1;
+    if (line_a > count) line_a = count;
+    if (line_b < 1) line_b = 1;
+    if (line_b > count) line_b = count;
+    lo_line = line_a < line_b ? line_a : line_b;
+    hi_line = line_a < line_b ? line_b : line_a;
+    if ((size_t)(hi_line - lo_line + 1) > YAMD_MULTI_CARET_MAX) return 0;
+    if (!yamd_caret_set_reserve(out, (size_t)(hi_line - lo_line + 1))) return 0;
+
+    /* The moving end (line_b) is the primary cursor: slot 0, before the rest. */
+    for (order = 0; order <= hi_line - lo_line; order++) {
+        size_t a = 0, b = 0;
+        if (order == 0) {
+            line = line_b;
+        } else {
+            line = lo_line + (order - 1);
+            if (line >= line_b) line++;
+        }
+        if (resolve(user, line, ta, &a) != 0 || resolve(user, line, tb, &b) != 0) {
+            out->count = 0;
+            return 0;
+        }
+        out->items[n].anchor = a;
+        out->items[n].caret = b;
+        n++;
+    }
+    out->count = n;
+    text = yamd_doc_text(doc);
+    len = doc->len;
+    if (!yamd_caret_set_normalize(out, text, len, 1)) {
+        out->count = 0;
+        return 0;
+    }
+    return 1;
+}
+
+static int shell_mc_source_col(void *user, int line, double target, size_t *out) {
+    const yamd_doc *doc = (const yamd_doc *)user;
+    int col = (int)(target >= 0.0 ? target + 0.5 : target - 0.5);
+    if (col < 1) col = 1;
+    *out = yamd_editor_column_offset(doc, line, col);
+    return 0;
+}
+
+static int shell_mc_render_col(void *user, int line, double target, size_t *out) {
+    return yamd_doc_view_column_offset((const yamd_doc_view *)user, line, target, out) == 0 ? 0 : 1;
+}
+
+/* Recomputes the Alt+drag preview from the pointer's canvas-local position. */
+static void shell_alt_drag_update(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc, double mx,
+                                  double my) {
+    const char *text = yamd_doc_text(doc);
+    size_t text_len = doc->len;
+    size_t off = 0;
+    int hit, cur_line = 1, cur_col = 1, count, status;
+    int line_count = yamd_doc_line_count(doc);
+    int press_line = shell->alt_drag_press_line;
+    double ta, tb;
+
+    if (line_count < 1) line_count = 1;
+    if (press_line < 1) press_line = 1;
+    if (press_line > line_count) press_line = line_count;
+    shell->alt_drag_preview.count = 0;
+    if (shell->render) {
+        double scroll = yamd_doc_view_scroll_y(&shell->view);
+        hit = yamd_doc_view_hit(&shell->view, mx, my + scroll, &off);
+    } else {
+        hit = yamd_editor_hit(&shell->editor, ctx, doc, (float)mx, (float)my, &off);
+    }
+    if (hit != 0) {
+        shell->alt_drag_valid = 0;
+        return;
+    }
+    yamd_doc_line_col(doc, off, &cur_line, &cur_col);
+    if (cur_line < 1) cur_line = 1;
+    if (cur_line > line_count) cur_line = line_count;
+    if (shell->render) {
+        ta = shell->alt_drag_press_x;
+        tb = fabs(mx - ta) >= 6.0 ? mx : ta; /* one-glyph dead zone -> point cursors */
+    } else {
+        ta = shell->alt_drag_press_col;
+        tb = (double)cur_col;
+    }
+    count = press_line < cur_line ? cur_line - press_line + 1 : press_line - cur_line + 1;
+    if ((size_t)count > YAMD_MULTI_CARET_MAX) {
+        shell->alt_drag_valid = 0;
+        shell->caret_limit_pending = 1;
+        return;
+    }
+    if (shell->render) {
+        status = yamd_mc_drag_carets(doc, press_line, cur_line, ta, tb, shell_mc_render_col,
+                                     &shell->view, &shell->alt_drag_preview);
+    } else {
+        status = yamd_mc_drag_carets(doc, press_line, cur_line, ta, tb, shell_mc_source_col,
+                                     (void *)doc, &shell->alt_drag_preview);
+    }
+    shell->alt_drag_valid = status;
+    (void)text;
+    (void)text_len;
+}
+
+/* Runs one frame of the Alt+drag gesture. Returns 1 when the gesture owns the
+ * mouse for this frame (the normal press/click/caret machine must not run). */
+static int shell_alt_drag_frame(yamd_shell *shell, cui_ctx *ctx, const yamd_doc *doc, double mx,
+                                double my, int pressed) {
+    int mods = cui_key_mods(ctx);
+    int alt = (mods & CUI_MOD_ALT) != 0 && (mods & CUI_MOD_CTRL) == 0;
+    int down = cui_mouse_down(ctx, CUI_MOUSE_LEFT) ? 1 : 0;
+    int in_canvas = shell->canvas_w > 0.0f && shell->canvas_h > 0.0f && mx >= 0.0 && my >= 0.0 &&
+                    mx < (double)shell->canvas_w && my < (double)shell->canvas_h;
+    int modal = shell_table_modal(shell) || shell_picker_open(shell);
+
+    if (!doc) return 0;
+    if (!shell->alt_drag_active) {
+        size_t off = 0;
+        int hit, line = 1, col = 1;
+        if (!alt || !pressed || !in_canvas || modal) return 0;
+        if (shell->render) {
+            hit = yamd_doc_view_hit(&shell->view, mx,
+                                    my + yamd_doc_view_scroll_y(&shell->view), &off);
+        } else {
+            hit = yamd_editor_hit(&shell->editor, ctx, doc, (float)mx, (float)my, &off);
+        }
+        if (hit != 0) return 0;
+        shell->alt_drag_active = 1;
+        shell->alt_drag_started = 1;
+        shell->alt_drag_press_off = off;
+        shell->alt_drag_press_x = mx;
+        shell->alt_drag_press_y = my;
+        yamd_doc_line_col(doc, off, &line, &col);
+        shell->alt_drag_press_line = line;
+        shell->alt_drag_press_col = (double)col;
+        shell->alt_drag_valid = 0;
+        shell->alt_drag_preview.count = 0;
+        /* The press is this gesture's, not a click's. */
+        shell->press_active = 0;
+        shell->press_moved = 0;
+        shell->have_click = 0;
+        shell->click_pending = 0;
+        shell->canvas_focus_pending = 1;
+        shell_alt_drag_update(shell, ctx, doc, mx, my);
+        return 1;
+    }
+    if (down) {
+        shell_alt_drag_update(shell, ctx, doc, mx, my);
+        return 1;
+    }
+    /* Release: hand the preview set to the app to apply after the frame. */
+    yamd_caret_set_free(&shell->pending_cursors);
+    yamd_caret_set_init(&shell->pending_cursors);
+    if (shell->alt_drag_valid && shell->alt_drag_preview.count >= 1 &&
+        yamd_caret_set_clone(&shell->pending_cursors, &shell->alt_drag_preview))
+        shell->cursor_set_pending = 1;
+    shell->alt_drag_active = 0;
+    shell->alt_drag_started = 0;
+    shell->alt_drag_valid = 0;
+    shell->alt_drag_preview.count = 0;
+    shell->press_active = 0;
+    shell->press_moved = 0;
+    shell->have_click = 0;
+    shell->click_pending = 0;
+    shell->canvas_focus_pending = 1;
+    return 1;
 }
 
 static void shell_doc_set_scroll_y(yamd_shell *shell, double y) {
@@ -7826,6 +8031,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     int sidebar_split = show_sidebar && !sidebar_overlay;
 
     shell->frames_built++;
+    shell->frame_doc = frame->doc;
     shell->sidebar_visible = show_sidebar;
     shell->sidebar_panel = sb ? sb->panel : 0;
     shell->sidebar_panel_request = -1;
@@ -8015,6 +8221,25 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
      * handling below is skipped so the release does not move the caret. */
     {
         int gesture_frame = shell_doc_scrollbar_input(shell, ctx);
+        {
+            /* FR-WYS-024 Alt+drag multi-caret (plan D6): the gesture owns the
+             * mouse while active (including its release frame) and keeps the
+             * normal press/click/caret machine quiet. */
+            double amx = (double)canvas.mouse.x, amy = (double)canvas.mouse.y;
+            int owned = 0;
+            if (shell->alt_drag_active) {
+                cui_vec2 mp = cui_mouse_pos(ctx);
+                amx = (double)mp.x - (double)shell->canvas_x;
+                amy = (double)mp.y - (double)shell->canvas_y;
+            }
+            if (shell->alt_drag_active || !gesture_frame)
+                owned = shell_alt_drag_frame(shell, ctx, frame->doc, amx, amy,
+                                             canvas.pressed ? 1 : 0);
+            if (owned) {
+                gesture_frame = 1;
+                shell->click_pending = 0;
+            }
+        }
         if (shell->image_resize_active) {
             gesture_frame = 1;
             {

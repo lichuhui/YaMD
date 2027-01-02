@@ -13,6 +13,11 @@
 #include "core/grapheme.h"
 #include "core/md.h"
 #include "core/utf8.h"
+#include "shell/app.h"
+#include "shell/editor_view.h"
+#include "shell/shell.h"
+#include "shell/ui_cui.h"
+#include "service/i18n.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1489,6 +1494,1290 @@ static void case_multi_cursor_fuzz(void) {
     free(redo);
 }
 
+/* ---- Step 02 unit cases: paste plan, column maps, pure Alt+drag mapping ---- */
+
+/* FR-WYS-024: paste distribution planner (plan D7) - per-line when line count
+ * equals cursor count after dropping one trailing EOL, else broadcast. */
+static void case_paste_plan(void) {
+    yamd_mc_paste_plan plan;
+
+    YAMD_CHECK(yamd_multicaret_paste_plan("one\ntwo\nthree\n", 14, "\n", 1, 3, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_PER_LINE);
+    YAMD_CHECK_INT(plan.count, 3);
+    YAMD_CHECK_INT(plan.lines[0].len, 3);
+    YAMD_CHECK(memcmp(plan.lines[0].ptr, "one", 3) == 0);
+    YAMD_CHECK_INT(plan.lines[1].len, 3);
+    YAMD_CHECK(memcmp(plan.lines[1].ptr, "two", 3) == 0);
+    YAMD_CHECK_INT(plan.lines[2].len, 5);
+    YAMD_CHECK(memcmp(plan.lines[2].ptr, "three", 5) == 0);
+    yamd_mc_paste_plan_free(&plan);
+
+    /* Trailing newline is not an extra empty line. */
+    YAMD_CHECK(yamd_multicaret_paste_plan("a\n\n", 3, "\n", 1, 2, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_PER_LINE);
+    YAMD_CHECK_INT(plan.count, 2);
+    YAMD_CHECK_INT(plan.lines[0].len, 1);
+    YAMD_CHECK_INT(plan.lines[1].len, 0);
+    yamd_mc_paste_plan_free(&plan);
+
+    /* CRLF breaks. */
+    YAMD_CHECK(yamd_multicaret_paste_plan("a\r\nb\r\n", 6, "\r\n", 2, 2, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_PER_LINE);
+    YAMD_CHECK_INT(plan.lines[0].len, 1);
+    YAMD_CHECK(memcmp(plan.lines[0].ptr, "a", 1) == 0);
+    YAMD_CHECK_INT(plan.lines[1].len, 1);
+    YAMD_CHECK(memcmp(plan.lines[1].ptr, "b", 1) == 0);
+    yamd_mc_paste_plan_free(&plan);
+
+    /* No trailing EOL: still per-line when counts match. */
+    YAMD_CHECK(yamd_multicaret_paste_plan("x\ny", 3, "\n", 1, 2, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_PER_LINE);
+    YAMD_CHECK_INT(plan.count, 2);
+    YAMD_CHECK(memcmp(plan.lines[1].ptr, "y", 1) == 0);
+    yamd_mc_paste_plan_free(&plan);
+
+    /* Count mismatch, one cursor, no line break or empty text: broadcast. */
+    YAMD_CHECK(yamd_multicaret_paste_plan("one\ntwo\nthree\n", 14, "\n", 1, 4, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_BROADCAST);
+    YAMD_CHECK_INT(plan.count, 1);
+    YAMD_CHECK_INT(plan.lines[0].len, 14);
+    yamd_mc_paste_plan_free(&plan);
+    YAMD_CHECK(yamd_multicaret_paste_plan("one\ntwo\n", 8, "\n", 1, 1, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_BROADCAST);
+    YAMD_CHECK_INT(plan.lines[0].len, 8);
+    yamd_mc_paste_plan_free(&plan);
+    YAMD_CHECK(yamd_multicaret_paste_plan("solo", 4, "\n", 1, 3, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_BROADCAST);
+    YAMD_CHECK_INT(plan.lines[0].len, 4);
+    yamd_mc_paste_plan_free(&plan);
+    YAMD_CHECK(yamd_multicaret_paste_plan("", 0, "\n", 1, 3, &plan));
+    YAMD_CHECK_INT(plan.mode, YAMD_MC_PASTE_BROADCAST);
+    YAMD_CHECK_INT(plan.lines[0].len, 0);
+    yamd_mc_paste_plan_free(&plan);
+
+    /* Refused: over the cursor limit or bad arguments, plan stays empty. */
+    YAMD_CHECK_INT(yamd_multicaret_paste_plan("a\n", 2, "\n", 1, YAMD_MULTI_CARET_MAX + 1, &plan),
+                   0);
+    YAMD_CHECK_INT(plan.count, 0);
+    YAMD_CHECK(plan.lines == NULL);
+    YAMD_CHECK_INT(yamd_multicaret_paste_plan("a", 1, NULL, 0, 2, &plan), 0);
+    YAMD_CHECK_INT(yamd_multicaret_paste_plan(NULL, 1, "\n", 1, 2, &plan), 0);
+}
+
+/* FR-WYS-024: yamd_doc_view_column_offset maps a target x on a source line to
+ * the closest character boundary without touching any view state (plan D6). */
+static void case_column_offset_rendered(void) {
+    yamd_ui *ui = yamd_ui_create(520, 460, 1.0f);
+    yamd_doc_view view;
+    const char *src =
+        "# 标题\n"
+        "正文 abc\n"
+        "\n"
+        "😀😀\n"
+        "很短\n"
+        "longlonglong line here\n";
+    size_t len = strlen(src), off = 0;
+    double x = 0.0, y = 0.0, h = 0.0;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_view_init(&view);
+    YAMD_CHECK_INT(yamd_doc_view_set_source(&view, src, len), 0);
+    YAMD_CHECK_INT(yamd_doc_view_paint(&view, ui, 8.0f, 8.0f, 504.0f, 444.0f), 0);
+
+    /* Every line: the x of its own content end maps back to that end. */
+    {
+        /* Line starts: 0, 9, 20, 21, 30, 37; content ends before '\n'. */
+        static const size_t line_content_end_off[] = { 8, 19, 20, 29, 36, 59 };
+        static const size_t line_start_off[] = { 0, 9, 20, 21, 30, 37 };
+        int line;
+        for (line = 1; line <= 6; line++) {
+            size_t want = line_content_end_off[line - 1];
+            if (yamd_doc_view_caret(&view, want, &x, &y, &h) == 0) {
+                off = (size_t)-1;
+                YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, line, x, &off), 0);
+                YAMD_CHECK_INT(off, want);
+            }
+            /* Far right and far left clamp to the same content end / start. */
+            off = (size_t)-1;
+            YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, line, 5000.0, &off), 0);
+            YAMD_CHECK_INT(off, want);
+            off = (size_t)-1;
+            YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, line, -5000.0, &off), 0);
+            YAMD_CHECK_INT(off, line_start_off[line - 1]);
+        }
+    }
+
+    /* A CJK character boundary (after the first ideograph of line 2). */
+    if (yamd_doc_view_caret(&view, 12, &x, &y, &h) == 0) {
+        off = (size_t)-1;
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, 2, x, &off), 0);
+        YAMD_CHECK_INT(off, 12);
+    }
+    /* Emoji boundary on line 4 (after the first emoji). */
+    if (yamd_doc_view_caret(&view, 25, &x, &y, &h) == 0) {
+        off = (size_t)-1;
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, 4, x, &off), 0);
+        YAMD_CHECK_INT(off, 25);
+    }
+    /* A short line clamps even when the target is the x of a longer line. */
+    if (yamd_doc_view_caret(&view, 50, &x, &y, &h) == 0) {
+        off = (size_t)-1;
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, 3, x, &off), 0);
+        YAMD_CHECK_INT(off, 20);
+        off = (size_t)-1;
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&view, 5, x, &off), 0);
+        YAMD_CHECK_INT(off, 36);
+    }
+
+    /* Non-mutating: caret, selection, scroll and goal stay untouched. */
+    {
+        yamd_doc_view v2;
+        size_t back = (size_t)-1;
+        yamd_doc_view_init(&v2);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&v2, "# 标题\nabc def\n", 16), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&v2, ui, 8.0f, 8.0f, 504.0f, 444.0f), 0);
+        v2.caret = 5;
+        v2.sel_start = 2;
+        v2.sel_end = 4;
+        v2.goal_x = 1.25;
+        {
+            double before_scroll = v2.scroll_y;
+            YAMD_CHECK_INT(yamd_doc_view_column_offset(&v2, 1, 5000.0, &back), 0);
+            YAMD_CHECK(back <= 8); /* content end of "# 标题" (8 bytes) */
+            YAMD_CHECK_INT((int)back, 8);
+            YAMD_CHECK_INT((int)v2.caret, 5);
+            YAMD_CHECK_INT((int)v2.sel_start, 2);
+            YAMD_CHECK_INT((int)v2.sel_end, 4);
+            YAMD_CHECK(v2.scroll_y == before_scroll);
+            YAMD_CHECK(v2.goal_x == 1.25);
+        }
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&v2, 99, 10.0, &back), 1);
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&v2, 0, 10.0, &back), -1);
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(NULL, 1, 10.0, &back), -1);
+        YAMD_CHECK_INT(yamd_doc_view_column_offset(&v2, 1, 10.0, NULL), -1);
+        yamd_doc_view_free(&v2);
+    }
+    /* Rendered list items hide their "- " marker. The line-start offset of a
+     * short item used to snap to the previous block's line end, so a far-right
+     * Alt+drag goal picked the end of the line above. Every item must clamp to
+     * its own content end. */
+    {
+        yamd_doc_view lv;
+        const char *list =
+            "- 中文第一行 short\n"
+            "- English second line longer than first\n"
+            "- four\n"
+            "- 七 short\n"
+            "- 第五行这是一个相对比较长的中文句子用来测试夹取\n";
+        int item;
+        yamd_doc_view_init(&lv);
+        YAMD_CHECK_INT(yamd_doc_view_set_source(&lv, list, strlen(list)), 0);
+        YAMD_CHECK_INT(yamd_doc_view_paint(&lv, ui, 8.0f, 8.0f, 504.0f, 444.0f), 0);
+        {
+            size_t ls = 0;
+            for (item = 1; item <= 5; item++) {
+                size_t le = ls;
+                while (list[le] != '\0' && list[le] != '\n') le++;
+                off = 0;
+                YAMD_CHECK_INT(yamd_doc_view_column_offset(&lv, item, 5000.0, &off), 0);
+                YAMD_CHECK_INT(off, le);
+                if (item == 3) {
+                    /* Short item "- four": a mid-content x stays inside it. */
+                    off = 0;
+                    YAMD_CHECK_INT(yamd_doc_view_column_offset(&lv, 3, 120.0, &off), 0);
+                    YAMD_CHECK(off >= ls + 2 && off <= le);
+                }
+                ls = le + 1;
+            }
+        }
+        yamd_doc_view_free(&lv);
+    }
+    yamd_doc_view_free(&view);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: Ctrl+S (SAVE) must not collapse the caret set; a command outside
+ * the whitelist still does. */
+static void case_save_keeps_multi(void) {
+    YAMD_CHECK(yamd_app_command_preserves_multi(YAMD_CMD_SAVE));
+    YAMD_CHECK(yamd_app_command_preserves_multi(YAMD_CMD_UNDO));
+    YAMD_CHECK(yamd_app_command_preserves_multi(YAMD_CMD_SOURCE_MODE));
+    YAMD_CHECK(!yamd_app_command_preserves_multi(YAMD_CMD_BOLD));
+}
+
+/* FR-WYS-024: source-mode column helpers - yamd_editor_column_offset and
+ * yamd_editor_offset_rect, the primitives the source view's Alt+drag uses. */
+static void case_column_offset_source(void) {
+    yamd_ui *ui = yamd_ui_create(520, 460, 1.0f);
+    yamd_doc doc;
+    yamd_editor_view ev;
+    const char *src = "ab\n中文123\n\nxy\n";
+    size_t len = strlen(src);
+    float rx = 0.0f, ry = 0.0f, rh = 0.0f;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, src, len));
+    yamd_editor_init(&ev);
+    /* Document lines: 1 "ab" (0), 2 "中文123" (3), 3 "" (12), 4 "xy" (13). */
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 4);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 1, 1), 0);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 1, 2), 1);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 1, 3), 2);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 1, 99), 2); /* clamp, no break */
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 2, 1), 3);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 2, 2), 6);  /* after 中 */
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 2, 3), 9);  /* after 文 */
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 2, 4), 10); /* after '1' */
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 2, 5), 11); /* after '2' */
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 2, 99), 12);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 3, 5), 13); /* empty line: its start */
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 4, 2), 15);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 4, 3), 16);
+    YAMD_CHECK_INT(yamd_editor_column_offset(&doc, 4, 99), 16);
+    YAMD_CHECK_INT(yamd_editor_column_offset(NULL, 1, 1), 0);
+
+    doc.caret = doc.anchor = 6;
+    yamd_editor_paint(&ev, ui, &doc, 8.0f, 8.0f, 504.0f, 444.0f);
+    YAMD_CHECK_INT(yamd_editor_offset_rect(&ev, yamd_ui_ctx(ui), &doc, 6, &rx, &ry, &rh), 0);
+    YAMD_CHECK_NEAR((double)rx, (double)ev.caret_x, 0.01);
+    YAMD_CHECK_NEAR((double)ry, (double)ev.caret_y, 0.01);
+    YAMD_CHECK_NEAR((double)rh, (double)ev.caret_h, 0.01);
+    YAMD_CHECK_INT(yamd_editor_offset_rect(NULL, yamd_ui_ctx(ui), &doc, 6, &rx, &ry, &rh), -1);
+    YAMD_CHECK_INT(yamd_editor_offset_rect(&ev, NULL, &doc, 6, &rx, &ry, &rh), -1);
+    yamd_doc_free(&doc);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: pure Alt+drag mapping (plan D6, compute_alt_drag_carets) driven
+ * through the source-column resolver: vertical drag gives one point cursor per
+ * line, horizontal drag gives each line its own selection, CRLF never crosses
+ * its line break, and spans over the limit fail without a partial set. */
+static int tc_col_resolver(void *user, int line, double target, size_t *out) {
+    const yamd_doc *doc = (const yamd_doc *)user;
+    int col = (int)(target + 0.5);
+    if (col < 1) col = 1;
+    *out = yamd_editor_column_offset(doc, line, col);
+    return 0;
+}
+
+static int tc_fail_resolver(void *user, int line, double target, size_t *out) {
+    (void)user;
+    (void)line;
+    (void)target;
+    (void)out;
+    return 1;
+}
+
+static void case_drag_pure(void) {
+    const char *src =
+        "一二三四五六\n"
+        "ab中文cd\n"
+        "😀x\n"
+        "\n"
+        "short\n"
+        "最后一行很长很长\n";
+    yamd_doc doc;
+    yamd_caret_set out;
+    size_t len = strlen(src);
+    int line;
+
+    yamd_doc_init(&doc);
+    YAMD_CHECK(yamd_doc_set_text(&doc, src, len));
+    YAMD_CHECK_INT(yamd_doc_line_count(&doc), 6);
+
+    /* 1) Line 1 col 3 -> line 6 col 3: six point cursors, primary on line 6. */
+    yamd_caret_set_init(&out);
+    YAMD_CHECK_INT(yamd_mc_drag_carets(&doc, 1, 6, 3.0, 3.0, tc_col_resolver, &doc, &out), 1);
+    YAMD_CHECK_INT(out.count, 6);
+    {
+        size_t want6 = yamd_editor_column_offset(&doc, 6, 3);
+        size_t want[5];
+        int i;
+        YAMD_CHECK_INT(out.items[0].anchor, want6);
+        YAMD_CHECK_INT(out.items[0].caret, want6);
+        for (line = 1; line <= 5; line++) want[line - 1] = yamd_editor_column_offset(&doc, line, 3);
+        /* rest sorted ascending by lo, each a point cursor */
+        {
+            int k;
+            size_t tmp[5];
+            for (i = 0; i < 5; i++) tmp[i] = want[i];
+            for (i = 1; i < 5; i++) {
+                size_t key = tmp[i];
+                int j = i;
+                while (j > 0 && key < tmp[j - 1]) {
+                    tmp[j] = tmp[j - 1];
+                    j--;
+                }
+                tmp[j] = key;
+            }
+            for (k = 0; k < 5; k++) {
+                YAMD_CHECK_INT(out.items[k + 1].anchor, tmp[k]);
+                YAMD_CHECK_INT(out.items[k + 1].caret, tmp[k]);
+            }
+        }
+    }
+    yamd_caret_set_free(&out);
+
+    /* 2) Horizontal drag col 2 -> col 4 across lines 1..6: per-line selection. */
+    yamd_caret_set_init(&out);
+    YAMD_CHECK_INT(yamd_mc_drag_carets(&doc, 1, 6, 2.0, 4.0, tc_col_resolver, &doc, &out), 1);
+    YAMD_CHECK_INT(out.count, 6);
+    {
+        size_t a6 = yamd_editor_column_offset(&doc, 6, 2);
+        size_t b6 = yamd_editor_column_offset(&doc, 6, 4);
+        YAMD_CHECK_INT(out.items[0].anchor, a6);
+        YAMD_CHECK_INT(out.items[0].caret, b6);
+        for (line = 1; line <= 5; line++) {
+            size_t a = yamd_editor_column_offset(&doc, line, 2);
+            size_t b = yamd_editor_column_offset(&doc, line, 4);
+            size_t lo = a < b ? a : b, hi = a < b ? b : a;
+            int i, found = 0;
+            for (i = 1; i < (int)out.count; i++) {
+                size_t ilo = out.items[i].anchor < out.items[i].caret ? out.items[i].anchor
+                                                                      : out.items[i].caret;
+                size_t ihi = out.items[i].anchor < out.items[i].caret ? out.items[i].caret
+                                                                      : out.items[i].anchor;
+                if (ilo == lo && ihi == hi) found = 1;
+            }
+            YAMD_CHECK(found);
+        }
+    }
+    yamd_caret_set_free(&out);
+
+    /* 3) CRLF document: no endpoint lands inside or past a line break. */
+    {
+        yamd_doc crlf;
+        const char *s = "aa\r\nbbbb\r\ncc\r\n";
+        size_t cols[3];
+        yamd_doc_init(&crlf);
+        YAMD_CHECK(yamd_doc_set_text(&crlf, s, strlen(s)));
+        cols[0] = 2;  /* content end of "aa" */
+        cols[1] = 6;  /* "bbbb" content end: 3+4 */
+        cols[2] = 12; /* "cc" content end: 9+2 */
+        yamd_caret_set_init(&out);
+        YAMD_CHECK_INT(yamd_mc_drag_carets(&crlf, 1, 3, 3.0, 3.0, tc_col_resolver, &crlf, &out),
+                       1);
+        YAMD_CHECK_INT(out.count, 3);
+        {
+            size_t i;
+            for (i = 0; i < out.count; i++) {
+                size_t pts[2];
+                int k;
+                pts[0] = out.items[i].anchor;
+                pts[1] = out.items[i].caret;
+                for (k = 0; k < 2; k++) {
+                    int touched_break = 0;
+                    if (pts[k] > 0 && (s[pts[k] - 1] == '\r' || s[pts[k] - 1] == '\n'))
+                        touched_break = 1;
+                    if (pts[k] < strlen(s) && (s[pts[k]] == '\n'))
+                        touched_break = 1;
+                    YAMD_CHECK(!touched_break);
+                }
+                YAMD_CHECK(pts[0] == cols[0] || pts[0] == cols[1] || pts[0] == cols[2]);
+            }
+        }
+        yamd_caret_set_free(&out);
+        yamd_doc_free(&crlf);
+    }
+
+    /* 4) Resolver failure: fails cleanly with no partial set. */
+    yamd_caret_set_init(&out);
+    YAMD_CHECK(yamd_caret_set_reserve(&out, 3));
+    out.items[0].anchor = out.items[0].caret = 7;
+    out.count = 1;
+    YAMD_CHECK_INT(yamd_mc_drag_carets(&doc, 1, 6, 1.0, 1.0, tc_fail_resolver, &doc, &out), 0);
+    YAMD_CHECK_INT(out.count, 0);
+    YAMD_CHECK_INT(yamd_mc_drag_carets(&doc, 1, 6, 1.0, 1.0, NULL, &doc, &out), 0);
+    YAMD_CHECK_INT(out.count, 0);
+    yamd_caret_set_free(&out);
+
+    /* 5) Span over YAMD_MULTI_CARET_MAX: refused, never truncated. */
+    {
+        yamd_doc big;
+        size_t i, cap = (size_t)YAMD_MULTI_CARET_MAX + 8;
+        char *buf = (char *)malloc(cap * 2 + 1);
+        YAMD_CHECK(buf != NULL);
+        if (buf) {
+            for (i = 0; i < cap; i++) {
+                buf[i * 2] = 'a';
+                buf[i * 2 + 1] = '\n';
+            }
+            buf[cap * 2] = '\0';
+            yamd_doc_init(&big);
+            YAMD_CHECK(yamd_doc_set_text(&big, buf, cap * 2));
+            if (yamd_doc_line_count(&big) > YAMD_MULTI_CARET_MAX) {
+                yamd_caret_set_init(&out);
+                YAMD_CHECK_INT(yamd_mc_drag_carets(&big, 1, yamd_doc_line_count(&big), 1.0, 1.0,
+                                                   tc_col_resolver, &big, &out),
+                               0);
+                YAMD_CHECK_INT(out.count, 0);
+                yamd_caret_set_free(&out);
+            }
+            yamd_doc_free(&big);
+            free(buf);
+        }
+    }
+    yamd_doc_free(&doc);
+}
+
+/* ---- Step 02 UI cases (TC-MC-1xx): real app frames driven through CUI ---- */
+
+static void mc_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_shell_command cmd;
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    cmd = yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+    if (cmd != YAMD_CMD_NONE) (void)yamd_app_command(app, cmd);
+}
+
+static void mc_frames(yamd_app *app, yamd_ui *ui, int n) {
+    while (n-- > 0) mc_frame(app, ui);
+}
+
+static void mc_tap_key(yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, mods);
+    cui_input_key(ctx, key, false, mods);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+}
+
+/* Chord keys that route through the shell command table (Ctrl+Z, Ctrl+B) need
+ * the key held across a frame: down -> frame -> up -> frame. */
+static void mc_chord(yamd_app *app, yamd_ui *ui, cui_key key, int mods) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, key, true, mods);
+    mc_frame(app, ui);
+    cui_input_key(ctx, key, false, mods);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    mc_frame(app, ui);
+}
+
+/* Window-space point at the centre of `offset`'s caret in the rendered view. */
+static void mc_render_point(const yamd_app *app, size_t offset, float *wx, float *wy) {
+    double x = 0.0, y = 0.0, h = 0.0;
+    if (yamd_doc_view_caret(&app->shell.view, offset, &x, &y, &h) != 0) {
+        *wx = *wy = -1.0f;
+        return;
+    }
+    *wx = app->shell.canvas_x + (float)x;
+    *wy = app->shell.canvas_y + (float)(y - yamd_doc_view_scroll_y(&app->shell.view) + h * 0.5);
+}
+
+/* Window-space point at the centre of `offset`'s caret in the source view. */
+static void mc_source_point(yamd_app *app, yamd_ui *ui, size_t offset, float *wx, float *wy) {
+    float x = 0.0f, y = 0.0f, h = 0.0f;
+    if (yamd_editor_offset_rect(&app->shell.editor, yamd_ui_ctx(ui), &app->doc, offset, &x, &y,
+                                &h) != 0) {
+        *wx = *wy = -1.0f;
+        return;
+    }
+    *wx = app->shell.canvas_x + x;
+    *wy = app->shell.canvas_y + y + h * 0.5f;
+}
+
+/* Press Alt, press the left button at (x0,y0), drag to (x1,y1), release. */
+static void mc_alt_drag(yamd_app *app, yamd_ui *ui, float x0, float y0, float x1, float y1) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_input_key(ctx, CUI_KEY_NONE, true, CUI_MOD_ALT);
+    cui_input_mouse_move(ctx, x0, y0);
+    mc_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    mc_frame(app, ui);
+    cui_input_mouse_move(ctx, x0 + (x1 - x0) * 0.5f, y0 + (y1 - y0) * 0.5f);
+    mc_frame(app, ui);
+    cui_input_mouse_move(ctx, x1, y1);
+    mc_frame(app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    mc_frame(app, ui);
+    cui_input_key(ctx, CUI_KEY_NONE, false, 0);
+    mc_frame(app, ui);
+}
+
+static int mc_has_point(const yamd_doc *doc, size_t off) {
+    const yamd_caret_set *cs = yamd_doc_cursors(doc);
+    size_t i;
+    for (i = 0; i < cs->count; i++)
+        if (cs->items[i].anchor == off && cs->items[i].caret == off) return 1;
+    return 0;
+}
+
+static int mc_has_range(const yamd_doc *doc, size_t lo, size_t hi) {
+    const yamd_caret_set *cs = yamd_doc_cursors(doc);
+    size_t i;
+    for (i = 0; i < cs->count; i++) {
+        size_t a = cs->items[i].anchor, c = cs->items[i].caret;
+        size_t ilo = a < c ? a : c, ihi = a < c ? c : a;
+        if (ilo == lo && ihi == hi) return 1;
+    }
+    return 0;
+}
+
+/* Sets a multi-cursor set directly on the document and runs a frame. */
+static void mc_set_points(yamd_app *app, yamd_ui *ui, const size_t *offsets, size_t n) {
+    yamd_caret_set set;
+    size_t i;
+    yamd_caret_set_init(&set);
+    if (yamd_caret_set_reserve(&set, n)) {
+        for (i = 0; i < n; i++) {
+            set.items[i].anchor = offsets[i];
+            set.items[i].caret = offsets[i];
+        }
+        set.count = n;
+        (void)yamd_doc_set_cursors(&app->doc, &set);
+    }
+    mc_frame(app, ui);
+    yamd_caret_set_free(&set);
+}
+
+/* FR-WYS-024: rendered-view Alt+drag places a point cursor on every source
+ * line it crosses (blank separator lines included) with the moving end as
+ * primary; the text is not edited and no undo entry is created. */
+static void case_alt_drag_rendered_vertical(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src =
+        "alpha one\n\n"      /* line 1: start 0,  blank line 2 at 10 */
+        "bravo two\n\n"      /* line 3: start 11, blank line 4 at 21 */
+        "charlie three\n\n"  /* line 5: start 22, blank line 6 at 36 */
+        "delta four\n\n"     /* line 7: start 37, blank line 8 at 48 */
+        "echo five\n\n"      /* line 9: start 49, blank line 10 at 59 */
+        "foxtrot six\n";     /* line 11: start 60 */
+    float wx0 = 0.0f, wy0 = 0.0f, wx1 = 0.0f, wy1 = 0.0f;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+
+    /* Paragraph lines carry col 3 (start + 2): 2, 13, 24, 39, 51, 62. */
+    mc_render_point(&app, 2, &wx0, &wy0);
+    mc_render_point(&app, 62, &wx1, &wy1);
+    YAMD_CHECK(wx0 > 0.0f && wy1 > wy0);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, wy1);
+
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 11);
+    YAMD_CHECK_INT(app.doc.caret, 62); /* primary = the moving end */
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].caret, 62);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 13));
+    YAMD_CHECK(mc_has_point(&app.doc, 24));
+    YAMD_CHECK(mc_has_point(&app.doc, 39));
+    YAMD_CHECK(mc_has_point(&app.doc, 51));
+    YAMD_CHECK(mc_has_point(&app.doc, 62));
+    /* Blank separator lines clamp to their own (empty) content start. */
+    YAMD_CHECK(mc_has_point(&app.doc, 10));
+    YAMD_CHECK(mc_has_point(&app.doc, 21));
+    YAMD_CHECK(mc_has_point(&app.doc, 36));
+    YAMD_CHECK(mc_has_point(&app.doc, 48));
+    YAMD_CHECK(mc_has_point(&app.doc, 59));
+    YAMD_CHECK_INT(yamd_doc_can_undo(&app.doc), 0); /* not an edit */
+    YAMD_CHECK_INT(app.shell.alt_drag_active, 0);
+
+    /* Upward drag from paragraph 4 back to paragraph 1: primary is the top
+     * line (the moving end); lines 1..7 all get a cursor. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+    mc_render_point(&app, 39, &wx0, &wy0);
+    mc_render_point(&app, 2, &wx1, &wy1);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, wy1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 7);
+    YAMD_CHECK_INT(app.doc.caret, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 10));
+    YAMD_CHECK(mc_has_point(&app.doc, 13));
+    YAMD_CHECK(mc_has_point(&app.doc, 21));
+    YAMD_CHECK(mc_has_point(&app.doc, 24));
+    YAMD_CHECK(mc_has_point(&app.doc, 36));
+    YAMD_CHECK(mc_has_point(&app.doc, 39));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: horizontal drift under one glyph keeps point cursors (dead
+ * zone); a real horizontal drag gives every crossed line its own selection
+ * from the press column to the moving column. */
+static void case_alt_drag_rendered_horizontal(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "alpha one\n\nbravo two\n\ncharlie three\n\n";
+    const char *cjk = "春夏秋冬\n\n东西南北\n\n风雨雷电\n\n";
+    float wx0 = 0.0f, wy0 = 0.0f, wx1 = 0.0f, wy1 = 0.0f;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+
+    /* Dead zone: press at offset 2, move to the third paragraph's row but
+     * only 2pt right. Lines 1..5 all stay point cursors. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+    mc_render_point(&app, 2, &wx0, &wy0);
+    mc_render_point(&app, 24, &wx1, &wy1);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1 + 2.0f, wy1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 5);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 10));
+    YAMD_CHECK(mc_has_point(&app.doc, 13));
+    YAMD_CHECK(mc_has_point(&app.doc, 21));
+    YAMD_CHECK(mc_has_point(&app.doc, 24));
+
+    /* Real horizontal drag over three full-width CJK paragraphs (equal glyph
+     * widths): press at col 2 of line 1 (offset 3), release at col 4 of the
+     * third paragraph's line (offset 37) -> each paragraph selects cols 2..4
+     * while blank separator lines stay points. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, cjk, strlen(cjk)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+    mc_render_point(&app, 3, &wx0, &wy0);
+    mc_render_point(&app, 37, &wx1, &wy1);
+    YAMD_CHECK(wx1 > wx0 + 20.0f);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, wy1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 5);
+    YAMD_CHECK(mc_has_range(&app.doc, 3, 9));   /* line 1: 春夏 */
+    YAMD_CHECK(mc_has_range(&app.doc, 17, 23)); /* line 3: 东西 */
+    YAMD_CHECK(mc_has_range(&app.doc, 31, 37)); /* line 5: 风雨 */
+    YAMD_CHECK(mc_has_point(&app.doc, 13));     /* blank line 2 */
+    YAMD_CHECK(mc_has_point(&app.doc, 27));     /* blank line 4 */
+    /* Primary is the moving end's range (line 5). */
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].anchor, 31);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].caret, 37);
+    /* FR-WYS-024: no selection toolbar in multi-cursor mode. */
+    mc_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.toolbar_visible, 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: source mode places multi-cursors with the same Alt+drag, using
+ * grapheme columns per line. */
+static void case_alt_drag_source(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "alpha\nbravo\ncharlie\ndelta\n";
+    float wx0 = 0.0f, wy0 = 0.0f, wx1 = 0.0f, wy1 = 0.0f;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 0;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+
+    mc_source_point(&app, ui, 2, &wx0, &wy0);
+    mc_source_point(&app, ui, 22, &wx1, &wy1);
+    YAMD_CHECK(wx0 > 0.0f && wy1 > wy0);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, wy1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 4);
+    YAMD_CHECK_INT(app.doc.caret, 22);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 8));
+    YAMD_CHECK(mc_has_point(&app.doc, 14));
+
+    /* Horizontal selection in source mode: cols 3..6 of lines 1..3. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+    mc_source_point(&app, ui, 2, &wx0, &wy0);
+    mc_source_point(&app, ui, 17, &wx1, &wy1);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, wy1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_range(&app.doc, 2, 5));
+    YAMD_CHECK(mc_has_range(&app.doc, 8, 11));
+    YAMD_CHECK(mc_has_range(&app.doc, 14, 17));
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].anchor, 14);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].caret, 17);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: the cursor set survives idle frames, ESC folds to the primary
+ * with nothing edited, and an ordinary click collapses and places the caret. */
+static void case_escape_and_click_collapse(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "alpha\nbravo\ncharlie\n";
+    size_t pts[3] = { 2, 8, 14 };
+    float wx = 0.0f, wy = 0.0f;
+    cui_ctx *ctx;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    ctx = yamd_ui_ctx(ui);
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    mc_set_points(&app, ui, pts, 3);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+
+    /* Idle frames keep the set. */
+    mc_frames(&app, ui, 3);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+
+    /* ESC folds to the primary cursor. */
+    mc_tap_key(ui, CUI_KEY_ESCAPE, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 1);
+    YAMD_CHECK_INT(app.doc.caret, 2);
+    YAMD_CHECK_INT(app.doc.anchor, 2);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].caret, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_can_undo(&app.doc), 0);
+
+    /* Ordinary click: collapses to a single caret at the clicked byte. */
+    mc_set_points(&app, ui, pts, 3);
+    mc_render_point(&app, 5, &wx, &wy);
+    cui_input_mouse_move(ctx, wx, wy);
+    mc_frame(&app, ui);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, true);
+    cui_input_mouse_button(ctx, CUI_MOUSE_LEFT, false);
+    mc_frames(&app, ui, 2);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 1);
+    YAMD_CHECK_INT(app.doc.caret, 5);
+    YAMD_CHECK_INT(app.doc.anchor, 5);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].caret, 5);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: typed text goes to every cursor in one undoable batch, and
+ * Ctrl+Z / Ctrl+Shift+Z restore the cursor set with the text. */
+static void case_multi_typing_undo(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "a\nb\nc\n";
+    size_t pts[3] = { 0, 2, 4 };
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    mc_set_points(&app, ui, pts, 3);
+
+    cui_input_text(yamd_ui_ctx(ui), "Z");
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Za\nZb\nZc\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 1));
+    YAMD_CHECK(mc_has_point(&app.doc, 4));
+    YAMD_CHECK(mc_has_point(&app.doc, 7));
+    YAMD_CHECK(app.doc.modified != 0);
+
+    mc_chord(&app, ui, CUI_KEY_Z, CUI_MOD_PRIMARY);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 0));
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 4));
+
+    mc_chord(&app, ui, CUI_KEY_Z, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "Za\nZb\nZc\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 1));
+    YAMD_CHECK(mc_has_point(&app.doc, 4));
+    YAMD_CHECK(mc_has_point(&app.doc, 7));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: Backspace/Delete across cursors - selections are removed, point
+ * cursors eat one grapheme; an offset-0 Backspace keeps its cursor. */
+static void case_multi_delete(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "abc\ndef\nghi\n";
+    size_t anchors[3] = { 1, 5, 9 };
+    size_t carets[3] = { 2, 5, 10 };
+    yamd_caret_set set;
+    size_t i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+
+    /* Ranges [1,2) "b", point 5 (after "d"), [9,10) "h": Backspace removes
+     * "b", "d", "h". */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    yamd_caret_set_init(&set);
+    YAMD_CHECK(yamd_caret_set_reserve(&set, 3));
+    for (i = 0; i < 3; i++) {
+        set.items[i].anchor = anchors[i];
+        set.items[i].caret = carets[i];
+    }
+    set.count = 3;
+    YAMD_CHECK(yamd_doc_set_cursors(&app.doc, &set));
+    mc_frame(&app, ui);
+    mc_tap_key(ui, CUI_KEY_BACKSPACE, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "ac\nef\ngi\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 1));
+    YAMD_CHECK(mc_has_point(&app.doc, 3));
+    YAMD_CHECK(mc_has_point(&app.doc, 7));
+
+    /* One undo restores the bytes and the three original ranges; redo re-applies. */
+    (void)yamd_app_command(&app, YAMD_CMD_UNDO);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_range(&app.doc, 1, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 5));
+    YAMD_CHECK(mc_has_range(&app.doc, 9, 10));
+    (void)yamd_app_command(&app, YAMD_CMD_REDO);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "ac\nef\ngi\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+
+    /* Delete (forward) on the same shape: sel "b", sel "h", point 4 (before
+     * "d") removes "b", "d", "h" as well. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    carets[1] = 4;
+    for (i = 0; i < 3; i++) {
+        set.items[i].anchor = anchors[i];
+        set.items[i].caret = carets[i];
+    }
+    set.count = 3;
+    YAMD_CHECK(yamd_doc_set_cursors(&app.doc, &set));
+    mc_frame(&app, ui);
+    mc_tap_key(ui, CUI_KEY_DELETE, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "ac\nef\ngi\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+
+    /* Backspace at offset 0 is a no-op that keeps its cursor; the other
+     * cursor deletes the newline before it. */
+    {
+        size_t zero_pts[2] = { 0, 3 };
+        YAMD_CHECK(yamd_doc_set_text(&app.doc, "ab\ncd\n", 6));
+        mc_set_points(&app, ui, zero_pts, 2);
+        mc_tap_key(ui, CUI_KEY_BACKSPACE, 0);
+        mc_frame(&app, ui);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abcd\n");
+        YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+        YAMD_CHECK(mc_has_point(&app.doc, 0));
+        YAMD_CHECK(mc_has_point(&app.doc, 2));
+    }
+    yamd_caret_set_free(&set);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: Enter inserts the document's EOL at every cursor (LF and CRLF). */
+static void case_multi_enter_eol(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    size_t pts[2] = { 0, 2 };
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "a\nb\n", 4));
+    mc_set_points(&app, ui, pts, 2);
+    mc_tap_key(ui, CUI_KEY_ENTER, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "\na\n\nb\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 1));
+    YAMD_CHECK(mc_has_point(&app.doc, 4));
+
+    /* CRLF document: Enter inserts \r\n at each cursor. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "a\r\nb\r\n", 6));
+    app.doc.eol = YAMD_EOL_CRLF;
+    pts[0] = 0;
+    pts[1] = 3;
+    mc_set_points(&app, ui, pts, 2);
+    mc_tap_key(ui, CUI_KEY_ENTER, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "\r\na\r\n\r\nb\r\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 7));
+
+    /* One undo removes both inserted breaks and restores the cursors. */
+    (void)yamd_app_command(&app, YAMD_CMD_UNDO);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "a\r\nb\r\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 0));
+    YAMD_CHECK(mc_has_point(&app.doc, 3));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: arrows move every cursor (Shift extends), and a non-cursor
+ * command (Ctrl+B) folds to the primary first. */
+static void case_multi_move_and_whitelist(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "abcdef\n";
+    size_t pts[3] = { 0, 2, 4 };
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    mc_set_points(&app, ui, pts, 3);
+
+    mc_tap_key(ui, CUI_KEY_RIGHT, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 1));
+    YAMD_CHECK(mc_has_point(&app.doc, 3));
+    YAMD_CHECK(mc_has_point(&app.doc, 5));
+
+    mc_tap_key(ui, CUI_KEY_RIGHT, CUI_MOD_SHIFT);
+    mc_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_range(&app.doc, 1, 2));
+    YAMD_CHECK(mc_has_range(&app.doc, 3, 4));
+    YAMD_CHECK(mc_has_range(&app.doc, 5, 6));
+
+    /* Ctrl+B is not on the whitelist: fold to the primary selection first. */
+    mc_chord(&app, ui, CUI_KEY_B, CUI_MOD_PRIMARY);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: Paste with several cursors - per-line distribution when line
+ * count matches (one trailing EOL ignored), broadcast otherwise; single
+ * cursor uses the unchanged insert. */
+static void case_multi_paste(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    size_t pts[3] = { 0, 2, 4 };
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+
+    /* 3 cursors, 3 clipboard lines -> one line each. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "a\nb\nc\n", 6));
+    mc_set_points(&app, ui, pts, 3);
+    yamd_ui_clipboard_set(ui, "1\n2\n3");
+    (void)yamd_app_command(&app, YAMD_CMD_PASTE);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "1a\n2b\n3c\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 1));
+    YAMD_CHECK(mc_has_point(&app.doc, 4));
+    YAMD_CHECK(mc_has_point(&app.doc, 7));
+
+    /* Trailing EOL is not an extra line: 3 lines for 3 cursors. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "a\nb\nc\n", 6));
+    mc_set_points(&app, ui, pts, 3);
+    yamd_ui_clipboard_set(ui, "x\ny\nz\n");
+    (void)yamd_app_command(&app, YAMD_CMD_PASTE);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "xa\nyb\nzc\n");
+
+    /* One clipboard line for 3 cursors -> broadcast to every cursor. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "a\nb\nc\n", 6));
+    mc_set_points(&app, ui, pts, 3);
+    yamd_ui_clipboard_set(ui, "XYZ");
+    (void)yamd_app_command(&app, YAMD_CMD_PASTE);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "XYZa\nXYZb\nXYZc\n");
+
+    /* Two clipboard lines for 3 cursors -> whole text at every cursor. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "a\nb\nc\n", 6));
+    mc_set_points(&app, ui, pts, 3);
+    yamd_ui_clipboard_set(ui, "p\nq\n");
+    (void)yamd_app_command(&app, YAMD_CMD_PASTE);
+    mc_frame(&app, ui);
+    /* Two lines for three cursors: the whole text is broadcast at each. */
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "p\nq\na\np\nq\nb\np\nq\nc\n");
+
+    /* Single cursor: plain insert, unchanged. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "ab\n", 3));
+    app.doc.caret = app.doc.anchor = 1;
+    (void)yamd_caret_set_clear_to_single(&app.doc.cursors, 1, 1);
+    yamd_ui_clipboard_set(ui, "Q\nR");
+    (void)yamd_app_command(&app, YAMD_CMD_PASTE);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "aQ\nRb\n");
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: Copy joins the non-empty selections in document order; Cut also
+ * deletes them in one batch and shifts the remaining cursors. With no
+ * selection at all, Copy keeps the single-cursor whole-line behaviour. */
+static void case_multi_copy_cut(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "aa bb\ncc dd\n";
+    size_t anchors[2] = { 0, 6 };
+    size_t carets[2] = { 2, 8 };
+    yamd_caret_set set;
+    int i;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    mc_frame(&app, ui);
+
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    yamd_caret_set_init(&set);
+    YAMD_CHECK(yamd_caret_set_reserve(&set, 2));
+    for (i = 0; i < 2; i++) {
+        set.items[i].anchor = anchors[i];
+        set.items[i].caret = carets[i];
+    }
+    set.count = 2;
+    YAMD_CHECK(yamd_doc_set_cursors(&app.doc, &set));
+    mc_frame(&app, ui);
+
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_COPY));
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "aa\ncc");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].anchor, 0);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[1].anchor, 6);
+
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_CUT));
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "aa\ncc");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), " bb\n dd\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 0));
+    YAMD_CHECK(mc_has_point(&app.doc, 4));
+
+    /* One undo brings both cut selections back with their cursor ranges. */
+    (void)yamd_app_command(&app, YAMD_CMD_UNDO);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_range(&app.doc, 0, 2));
+    YAMD_CHECK(mc_has_range(&app.doc, 6, 8));
+
+    /* Only point cursors: Copy falls back to the primary line, set kept. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "abc\ndef\n", 8));
+    {
+        size_t pts[2] = { 1, 6 };
+        mc_set_points(&app, ui, pts, 2);
+    }
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_COPY));
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_ui_clipboard(ui), "abc\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+
+    yamd_caret_set_free(&set);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: a drag ending on a selection still hides the selection toolbar,
+ * and dragging past the last line clamps; a drag inside one line is one
+ * selection. */
+static void case_alt_drag_clamp_and_toolbar(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "alpha one\n\nbravo two\n\ncharlie three\n";
+    float wx0 = 0.0f, wy0 = 0.0f, wx1 = 0.0f, wy1 = 0.0f;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+
+    /* Drag well below the window: the line clamps to the last one. Paragraph
+     * lines (1, 3, 5) plus the two blank separators (10, 13, 21, 24...). */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+    mc_render_point(&app, 2, &wx0, &wy0);
+    mc_render_point(&app, 24, &wx1, &wy1);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, app.shell.canvas_y + app.shell.canvas_h + 200.0f);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 5);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 10));
+    YAMD_CHECK(mc_has_point(&app.doc, 13));
+    YAMD_CHECK(mc_has_point(&app.doc, 21));
+    YAMD_CHECK(mc_has_point(&app.doc, 24));
+    mc_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.toolbar_visible, 0);
+
+    /* One-line horizontal drag: exactly one selection, no extra cursors. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    app.doc.caret = app.doc.anchor = 0;
+    mc_frames(&app, ui, 2);
+    mc_render_point(&app, 2, &wx0, &wy0);
+    mc_render_point(&app, 5, &wx1, &wy1);
+    mc_alt_drag(&app, ui, wx0, wy0, wx1, wy1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 1);
+    YAMD_CHECK(mc_has_range(&app.doc, 2, 5));
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].anchor, 2);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->items[0].caret, 5);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: IME-style multi-character commit inserts the whole string at
+ * every cursor, and undo/redo restore text and cursors in the rendered view. */
+static void case_multi_ime_commit(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    size_t pts[2] = { 0, 2 };
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "x\ny\n", 4));
+    mc_set_points(&app, ui, pts, 2);
+
+    cui_input_text(yamd_ui_ctx(ui), "中文");
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "中文x\n中文y\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 6));
+    YAMD_CHECK(mc_has_point(&app.doc, 14));
+
+    (void)yamd_app_command(&app, YAMD_CMD_UNDO);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "x\ny\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 0));
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+
+    (void)yamd_app_command(&app, YAMD_CMD_REDO);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "中文x\n中文y\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, 6));
+    YAMD_CHECK(mc_has_point(&app.doc, 14));
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: the caret-limit message has a Chinese translation and switches
+ * with the UI language. */
+static void case_mc_i18n_limit_message(void) {
+    yamd_i18n_set_language("en");
+    YAMD_CHECK_STR(YAMD_T("Too many carets (limit %d)"), "Too many carets (limit %d)");
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    YAMD_CHECK_STR(YAMD_T("Too many carets (limit %d)"), "光标数量过多（上限 %d）");
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+}
+
+/* FR-WYS-024: switching views keeps the cursor set; ESC without cursors and
+ * single-cursor editing still behave exactly as before. */
+static void case_multi_view_switch(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    size_t pts[3] = { 2, 8, 14 };
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "alpha\nbravo\ncharlie\n", 20));
+    mc_set_points(&app, ui, pts, 3);
+
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE));
+    mc_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.render, 0);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_SOURCE_MODE));
+    mc_frames(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.render, 1);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    YAMD_CHECK(mc_has_point(&app.doc, 2));
+    YAMD_CHECK(mc_has_point(&app.doc, 8));
+    YAMD_CHECK(mc_has_point(&app.doc, 14));
+
+    /* Single cursor regression: ESC does nothing, typing inserts once. */
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, "hello\n", 6));
+    app.doc.caret = app.doc.anchor = 5;
+    (void)yamd_caret_set_clear_to_single(&app.doc.cursors, 5, 5);
+    mc_frame(&app, ui);
+    mc_tap_key(ui, CUI_KEY_ESCAPE, 0);
+    mc_frame(&app, ui);
+    cui_input_text(yamd_ui_ctx(ui), "!");
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "hello!\n");
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 1);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
+/* FR-WYS-024: idle frames do not re-render or scroll, and a read-only
+ * document keeps its cursor set while TEXT, Backspace, Paste and Cut leave
+ * every byte and cursor untouched. */
+static void case_multi_idle_and_readonly(void) {
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "alpha\nbravo\ncharlie\n";
+    size_t pts[3] = { 2, 8, 14 };
+    size_t rev_before;
+    double scroll_before;
+
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    mc_set_points(&app, ui, pts, 3);
+
+    rev_before = app.doc.revision;
+    scroll_before = yamd_doc_view_scroll_y(&app.shell.view);
+    mc_frames(&app, ui, 20);
+    YAMD_CHECK_INT(app.doc.revision, rev_before);
+    YAMD_CHECK(yamd_doc_view_scroll_y(&app.shell.view) == scroll_before);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+
+    /* Read-only: the set exists, but no input edits the document. */
+    app.doc.readonly_user = 1;
+    cui_input_text(yamd_ui_ctx(ui), "Z");
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    mc_tap_key(ui, CUI_KEY_BACKSPACE, 0);
+    mc_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    yamd_ui_clipboard_set(ui, "p\nq\nr\n");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_PASTE), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_CUT), 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 3);
+    app.doc.readonly_user = 0;
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MC-001", "多光标模型（FR-WYS-024）：归一化钳制到字边界、稳定排序、去重与主光标保留", 1,
       case_caret_model },
@@ -1517,7 +2806,47 @@ static const yamd_test_case k_cases[] = {
     { "TC-MC-014", "双文档与旧接口守卫（FR-WYS-024）：两实例光标集互不影响，旧接口后恒为单光标且与主镜像一致", 1,
       case_two_docs_and_legacy },
     { "TC-MC-015", "多光标差分随机（FR-WYS-024）：固定种子 300 轮批量/单光标/撤销重做与朴素模型逐字节逐光标一致", 2,
-      case_multi_cursor_fuzz }
+      case_multi_cursor_fuzz },
+    { "TC-MC-016", "渲染视图列映射（FR-WYS-024）：CJK/emoji/短行/空行/隐藏标记目标 x→最近字边界、夹取不跨换行、不改视图状态", 1,
+      case_column_offset_rendered },
+    { "TC-MC-116", "多光标命令白名单（FR-WYS-024）：Ctrl+S 保存、撤销、源码模式切换保留光标集；加粗等编辑命令折叠", 1,
+      case_save_keeps_multi },
+    { "TC-MC-017", "源码视图列映射（FR-WYS-024）：字素列→字节偏移含中文与夹取、offset_rect 与主光标矩形一致", 1,
+      case_column_offset_source },
+    { "TC-MC-018", "Alt 拖拽纯映射（FR-WYS-024）：竖拖每行一个点光标主光标在终点行、横拖每行选区、CRLF 不跨换行、超限与失败不部分提交", 1,
+      case_drag_pure },
+    { "TC-MC-091", "多光标粘贴分发（FR-WYS-024）：光标数=行数按行分发、尾换行忽略、CRLF、数量不等/单光标/空文本广播、超限拒绝", 1,
+      case_paste_plan },
+    { "TC-MC-101", "渲染态 Alt 拖动放置多光标（FR-WYS-024）：竖拖 6 行 6 个点光标、主光标在拖动终点行、文本不变且不产生撤销项，上拖主光标在顶行", 2,
+      case_alt_drag_rendered_vertical },
+    { "TC-MC-102", "渲染态 Alt 横向拖动（FR-WYS-024）：一字宽死区内仍为点光标，横向拉出选区每行各自非空选区并保留主光标", 2,
+      case_alt_drag_rendered_horizontal },
+    { "TC-MC-103", "源码态 Alt 拖动放置多光标（FR-WYS-024）：竖拖/横选与渲染态同样映射到每行偏移", 2,
+      case_alt_drag_source },
+    { "TC-MC-104", "ESC 与普通点击折叠（FR-WYS-024）：空闲帧保留光标集，ESC 折叠到主光标且文档不变，普通点击折叠并把光标放到点击处", 2,
+      case_escape_and_click_collapse },
+    { "TC-MC-105", "多光标输入与撤销（FR-WYS-024）：键入字符一次写入所有光标，Ctrl+Z 一步恢复文本与光标集，Ctrl+Shift+Z 重做", 2,
+      case_multi_typing_undo },
+    { "TC-MC-106", "多光标 Backspace/Delete（FR-WYS-024）：选区逐个删除、点光标删前一/后一字素、偏移 0 退格不删且光标保留", 2,
+      case_multi_delete },
+    { "TC-MC-107", "多光标 Enter（FR-WYS-024）：LF 文档逐光标插入换行，CRLF 文档逐光标插入 \\r\\n，光标落在插入文本之后", 2,
+      case_multi_enter_eol },
+    { "TC-MC-108", "多光标方向键与命令白名单（FR-WYS-024）：方向键逐光标移动、Shift+方向逐光标扩展选区、Ctrl+B 先折叠到主光标", 2,
+      case_multi_move_and_whitelist },
+    { "TC-MC-109", "多光标粘贴（FR-WYS-024）：多行剪贴板按行分发、尾换行不计行、单行广播、行数不等广播、单光标保持原行为", 2,
+      case_multi_paste },
+    { "TC-MC-110", "多光标复制剪切（FR-WYS-024）：Copy 以文档 EOL 连接非空选区、Cut 一次批量删除并平移光标、无选区 Copy 退回主光标整行", 2,
+      case_multi_copy_cut },
+    { "TC-MC-111", "Alt 拖动边界与选择工具栏（FR-WYS-024）：拖出窗口底边夹取到末行、单行横拖只产生一个选区、多光标下不弹选择工具栏", 2,
+      case_alt_drag_clamp_and_toolbar },
+    { "TC-MC-112", "多光标 IME 提交与撤销（FR-WYS-024）：一次提交多个中文字符写入每个光标，撤销/重做恢复文本与光标集", 2,
+      case_multi_ime_commit },
+    { "TC-MC-113", "多光标视图切换与单光标回归（FR-WYS-024）：源码/渲染切换保留光标集，单光标 ESC 与输入行为不变", 2,
+      case_multi_view_switch },
+    { "TC-MC-114", "多光标空闲与只读（FR-WYS-024）：20 帧空闲 revision 与 scroll 不变，只读下 TEXT/Backspace/Paste/Cut 不改文档字节", 2,
+      case_multi_idle_and_readonly },
+    { "TC-MC-115", "多光标上限提示词条中文化（FR-WYS-024）：语言切换时提示文案返回中文/英文译文", 1,
+      case_mc_i18n_limit_message }
 };
 
 const yamd_test_suite yamd_suite_caret = { "caret", k_cases,

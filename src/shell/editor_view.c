@@ -186,6 +186,44 @@ static void paint_selection(yamd_editor_view *view, yamd_ui *ui, cui_ctx *ctx, c
     }
 }
 
+/* FR-WYS-024: where the caret for an arbitrary offset would sit, in the same
+ * canvas-local coordinates as view->caret_x/y/h. Nothing is written. */
+int yamd_editor_offset_rect(const yamd_editor_view *view, cui_ctx *ctx, const yamd_doc *doc,
+                            size_t offset, float *x, float *y, float *h) {
+    const char *base;
+    int count, line = 1, col = 1;
+    size_t start;
+    float w = 0.0f;
+
+    if (!view || !ctx || !doc) return -1;
+    base = yamd_doc_text(doc);
+    count = yamd_doc_line_count(doc);
+    yamd_doc_line_col(doc, offset, &line, &col);
+    if (line < 1) line = 1;
+    if (count > 0 && line > count) line = count;
+    start = yamd_doc_line_start(doc, line);
+    if (base && offset > start)
+        w = cui_measure_text(ctx, CUI_FONT_BODY, view->font_size, base + start,
+                             (int)(offset - start)).width;
+    if (x) *x = view->padding + w;
+    if (y) *y = view->padding + (float)(line - 1) * line_step(view) - view->scroll_y;
+    if (h) *h = view->font_size * 1.2f;
+    return 0;
+}
+
+/* One always-visible extra caret (non-primary multi-cursor or Alt+drag
+ * preview), clipped the same way the primary caret is. */
+static void paint_extra_caret(yamd_editor_view *view, yamd_ui *ui, cui_ctx *ctx,
+                              const yamd_doc *doc, float origin_x, float origin_y,
+                              size_t offset) {
+    float x = 0.0f, y = 0.0f, h = 0.0f;
+    if (yamd_editor_offset_rect(view, ctx, doc, offset, &x, &y, &h) != 0) return;
+    if (y < 0.0f || y >= view->viewport_h) return;
+    cui_draw_rect(ctx, (cui_rect){ origin_x + x, origin_y + y, 2.0f, h }, CUI_CORNERS(1.0f),
+                  CUI_COLOR_FOREGROUND);
+    yamd_ui_record_rect(ui, origin_x + x, origin_y + y, 2.0f, h);
+}
+
 void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
                        float origin_x, float origin_y, float width, float height) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
@@ -230,6 +268,20 @@ void yamd_editor_paint(yamd_editor_view *view, yamd_ui *ui, const yamd_doc *doc,
                       CUI_CORNERS(1.0f), CUI_COLOR_FOREGROUND);
         yamd_ui_record_rect(ui, origin_x + view->caret_x, origin_y + view->caret_y, 2.0f,
                             view->caret_h);
+    }
+
+    /* FR-WYS-024: every non-primary cursor is always visible (only the
+     * primary blinks), followed by the Alt+drag preview set while dragging. */
+    {
+        size_t ci;
+        for (ci = 1; ci < doc->cursors.count; ci++)
+            paint_extra_caret(view, ui, ctx, doc, origin_x, origin_y,
+                              doc->cursors.items[ci].caret);
+        if (view->preview) {
+            for (ci = 0; ci < view->preview->count; ci++)
+                paint_extra_caret(view, ui, ctx, doc, origin_x, origin_y,
+                                  view->preview->items[ci].caret);
+        }
     }
 }
 
@@ -284,6 +336,18 @@ static size_t line_col_offset(const yamd_doc *doc, int line, int count, int col)
         n++;
     }
     return at;
+}
+
+/* FR-WYS-024: the offset of grapheme column `col` (1-based) on a source line. */
+size_t yamd_editor_column_offset(const yamd_doc *doc, int line, int col) {
+    int count;
+    if (!doc) return 0;
+    count = yamd_doc_line_count(doc);
+    if (count <= 0) return 0;
+    if (line < 1) line = 1;
+    if (line > count) line = count;
+    if (col < 1) col = 1;
+    return line_col_offset(doc, line, count, col);
 }
 
 int yamd_editor_move_line(yamd_editor_view *view, yamd_doc *doc, int dir) {

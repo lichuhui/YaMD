@@ -71,4 +71,39 @@ int yamd_caret_set_sort_ranges(yamd_caret_set *set);
 int yamd_caret_set_normalize(yamd_caret_set *set, const char *text, size_t len,
                              int preserve_primary);
 
+/* ---- multi-cursor paste distribution (FR-WYS-024, plan D7) ---- */
+
+typedef enum yamd_mc_paste_mode {
+    YAMD_MC_PASTE_BROADCAST = 0, /* the whole text goes to every cursor */
+    YAMD_MC_PASTE_PER_LINE = 1   /* line i (in document cursor order) goes to cursor i */
+} yamd_mc_paste_mode;
+
+/* One slice of the pasted text: points into the caller's buffer, never owned. */
+typedef struct yamd_mc_paste_line {
+    const char *ptr;
+    size_t len;
+} yamd_mc_paste_line;
+
+typedef struct yamd_mc_paste_plan {
+    yamd_mc_paste_mode mode;
+    yamd_mc_paste_line *lines; /* one entry for BROADCAST, cursor_count for PER_LINE */
+    size_t count;
+} yamd_mc_paste_plan;
+
+/* Plans how pasted text is distributed over `cursor_count` cursors. `text`
+ * (length `len`) must already have its line breaks normalised to the
+ * document's EOL, which is passed as `eol`/`eol_len` (e.g. "\r\n", 2).
+ * When cursor_count > 1 and `text`, after removing exactly one trailing EOL
+ * when present, splits on EOL into exactly cursor_count lines (and
+ * cursor_count > 1), the plan is PER_LINE: lines[i] is the i-th line in
+ * document order (the break itself is not part of the slice). Otherwise the
+ * plan is BROADCAST: one slice covering all of `text` (also for empty text or
+ * a single cursor).
+ * The slices borrow `text`, which must outlive the plan. Returns 1 on success
+ * (free the plan with yamd_mc_paste_plan_free), 0 on allocation failure, bad
+ * arguments, or cursor_count > YAMD_MULTI_CARET_MAX (plan left empty). */
+int yamd_multicaret_paste_plan(const char *text, size_t len, const char *eol, size_t eol_len,
+                               size_t cursor_count, yamd_mc_paste_plan *out);
+void yamd_mc_paste_plan_free(yamd_mc_paste_plan *plan);
+
 #endif /* YAMD_CORE_CARET_SET_H */

@@ -536,6 +536,7 @@ static const i18n_pair k_zh_pairs[] = {
     { "Thursday", "星期四" },
     { "Title", "标题" },
     { "Today", "今天" },
+    { "Too many carets (limit %d)", "光标数量过多（上限 %d）" },
     { "Tool", "工具" },
     { "Try Again", "重试" },
     { "Tu", "二" },

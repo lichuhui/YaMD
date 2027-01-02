@@ -307,6 +307,20 @@ int yamd_doc_view_paint(yamd_doc_view *view, yamd_ui *ui, float x, float y, floa
  * every line that has none. */
 int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, double *y, double *h);
 
+/* FR-WYS-024 (plan D6): non-mutating column mapping for Alt+drag and
+ * multi-caret placement. For 1-based source line `line`, returns in
+ * *out_offset the byte offset on that line whose painted caret x is closest
+ * to `target_x` (canvas points, same x as yamd_doc_view_caret). Candidates
+ * are the character boundaries of the line's content only, so a short line
+ * or a target past the text clamps to the content end before the line break
+ * (never the next line, never the \r or \n). Modifies no view state: caret,
+ * selection, goal_x and scroll are left alone.
+ * Returns 0 with *out_offset filled, 1 when the line has no laid-out box to
+ * measure (caller keeps its previous plan), -1 for bad arguments or no
+ * index. */
+int yamd_doc_view_column_offset(const yamd_doc_view *view, int line_1based, double target_x,
+                                size_t *out_offset);
+
 /* The URL of the link rendered at (`x`, `y`), in the same canvas coordinates
  * as yamd_doc_view_hit. Returns 1 and copies the destination into `out` (which
  * may be empty for a link whose URL is empty), 0 when the point is not on a

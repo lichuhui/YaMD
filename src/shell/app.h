@@ -267,6 +267,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui);
  * with `app->message` set. */
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd);
 
+/* True when `cmd` must keep the multi-caret set intact (undo, paste, save,
+ * view toggles...). Commands outside the whitelist collapse to the primary
+ * caret before they run. */
+int yamd_app_command_preserves_multi(yamd_command cmd);
+
 /* Rebuilds the in-document find match list for `app->shell.find_query` and
  * current options. `mode`: 0 refresh list only (keep index clamped, do not
  * touch doc caret/selection), 1 select first match, 2 next match (wraps),

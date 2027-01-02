@@ -1975,11 +1975,392 @@ static void line_bounds_for_clip(const yamd_doc *doc, size_t *out_s, size_t *out
     *out_e = e0;
 }
 
+/* ---- FR-WYS-024 multi-cursor routing helpers (plan D7) ---- */
+
+/* Folds an active multi-cursor set to its primary cursor (doc->caret/anchor)
+ * in place. Never allocates; a set that is already single is left alone. */
+static void collapse_cursors_to_main(yamd_doc *doc) {
+    if (doc->cursors.count > 1)
+        (void)yamd_caret_set_clear_to_single(&doc->cursors, doc->anchor, doc->caret);
+}
+
+static const char *doc_eol_str(const yamd_doc *doc, size_t *out_len) {
+    switch (doc->eol) {
+    case YAMD_EOL_CRLF: *out_len = 2; return "\r\n";
+    case YAMD_EOL_CR: *out_len = 1; return "\r";
+    default: *out_len = 1; return "\n";
+    }
+}
+
+/* Primary caret follows the shell's view: mark it for reveal after a
+ * multi-cursor move/insert. */
+static void app_mc_reveal(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    if (sh->render) {
+        sh->view.goal_valid = 0;
+        yamd_doc_view_reveal(&sh->view);
+    } else {
+        sh->editor.goal_valid = 0;
+        yamd_editor_reveal(&sh->editor);
+    }
+}
+
+/* Multi-cursor text insertion: the same committed text at every cursor
+ * (typing, IME commit, Enter). Atomic - on failure nothing changes. */
+static int app_mc_insert_text(yamd_app *app, const char *utf8, size_t len) {
+    const yamd_caret_set *cs = yamd_doc_cursors(&app->doc);
+    yamd_caret_set in;
+    const char **texts;
+    size_t *lens;
+    size_t i;
+    int ok = 0;
+
+    if (cs->count <= 1) return 0;
+    yamd_caret_set_init(&in);
+    if (!yamd_caret_set_clone(&in, cs)) return 0;
+    texts = (const char **)calloc(in.count, sizeof *texts);
+    lens = (size_t *)calloc(in.count, sizeof *lens);
+    if (texts && lens) {
+        for (i = 0; i < in.count; i++) {
+            texts[i] = utf8 ? utf8 : "";
+            lens[i] = len;
+        }
+        ok = yamd_doc_replace_many(&app->doc, &in, texts, lens);
+    }
+    free(texts);
+    free(lens);
+    yamd_caret_set_free(&in);
+    if (ok) {
+        app->doc.pending_bold = 0;
+        yamd_app_title(app);
+        app_mc_reveal(app);
+    }
+    return ok;
+}
+
+/* Multi-cursor Backspace/Delete: each cursor with a selection deletes it; each
+ * point cursor deletes one grapheme before (Backspace) or after (Delete) it.
+ * A point cursor with nothing to delete stays where it is; if that position
+ * collides with another cursor's deletion range it is dropped and the batch
+ * is retried without it (the deletion cursor maps onto the same spot anyway).
+ * Offsets at 0 (Backspace) and len (Delete) are simply skipped. */
+static int app_mc_delete(yamd_app *app, int backspace) {
+    yamd_doc *doc = &app->doc;
+    const yamd_caret_set *cs = yamd_doc_cursors(doc);
+    const char *text = yamd_doc_text(doc);
+    size_t len = doc->len, i;
+    yamd_caret_set *work = NULL;
+    size_t work_count = 0, skipped = 0;
+    const char **texts = NULL;
+    size_t *lens = NULL;
+    int ok = 0;
+
+    if (cs->count <= 1) return 0;
+    work = (yamd_caret_set *)calloc(1, sizeof *work);
+    if (!work) return 0;
+    yamd_caret_set_init(work);
+    if (!yamd_caret_set_reserve(work, cs->count)) {
+        free(work);
+        return 0;
+    }
+    for (i = 0; i < cs->count; i++) {
+        size_t a = cs->items[i].anchor, c = cs->items[i].caret;
+        size_t lo = a < c ? a : c, hi = a < c ? c : a;
+        size_t nlo = lo, nhi = hi;
+        if (lo == hi) {
+            if (backspace) {
+                nlo = yamd_grapheme_prev(text, len, lo);
+            } else {
+                nhi = yamd_grapheme_next(text, len, hi);
+            }
+        }
+        work->items[i].anchor = nlo;
+        work->items[i].caret = nhi;
+    }
+    work->count = cs->count;
+    texts = (const char **)calloc(cs->count, sizeof *texts);
+    lens = (size_t *)calloc(cs->count, sizeof *lens);
+    if (!texts || !lens) goto done;
+
+    for (i = 0; i < work->count; i++) texts[i] = "";
+    if (yamd_doc_replace_many(doc, work, texts, lens)) {
+        ok = 1;
+        goto done;
+    }
+    /* Retry without the no-op cursors that collided with a deletion range. */
+    {
+        size_t w = 0;
+        for (i = 0; i < work->count; i++) {
+            size_t lo = work->items[i].anchor, hi = work->items[i].caret;
+            if (lo == hi) {
+                skipped = 1;
+                continue;
+            }
+            work->items[w++] = work->items[i];
+        }
+        work_count = w;
+        if (skipped && work_count > 0) {
+            work->count = work_count;
+            ok = yamd_doc_replace_many(doc, work, texts, lens);
+        } else if (skipped && work_count == 0) {
+            /* Nothing to delete at all: keep the cursor set as it is. */
+            ok = 1;
+        }
+    }
+done:
+    free(texts);
+    free(lens);
+    yamd_caret_set_free(work);
+    free(work);
+    if (ok) {
+        yamd_app_title(app);
+        app_mc_reveal(app);
+    }
+    return ok;
+}
+
+/* Multi-cursor caret movement: Left/Right by grapheme, Up/Down by line
+ * keeping the logical column (clamped to the target line's content end),
+ * Home/End to the line's ends. Shift extends each cursor's anchor, otherwise
+ * selections collapse (Left/Right to the selection edge) and move as points.
+ * Results are normalised with the primary cursor of the moving end kept. */
+static int app_mc_move(yamd_app *app, int key, int extend) {
+    yamd_doc *doc = &app->doc;
+    yamd_caret_set *cs = &doc->cursors;
+    const char *text = yamd_doc_text(doc);
+    size_t len = doc->len, i;
+    int line_count = yamd_doc_line_count(doc);
+
+    if (cs->count <= 1) return 0;
+    if (line_count < 1) line_count = 1;
+    for (i = 0; i < cs->count; i++) {
+        size_t a = cs->items[i].anchor, c = cs->items[i].caret;
+        size_t lo = a < c ? a : c, hi = a < c ? c : a;
+        size_t na = a, nc = c;
+        int line = 1, col = 1;
+        switch (key) {
+        case YAMD_UI_KEY_LEFT:
+            if (!extend && lo != hi) {
+                na = nc = lo;
+                break;
+            }
+            nc = yamd_grapheme_prev(text, len, c);
+            if (!extend) na = nc;
+            break;
+        case YAMD_UI_KEY_RIGHT:
+            if (!extend && lo != hi) {
+                na = nc = hi;
+                break;
+            }
+            nc = yamd_grapheme_next(text, len, c);
+            if (!extend) na = nc;
+            break;
+        case YAMD_UI_KEY_UP:
+        case YAMD_UI_KEY_DOWN: {
+            int dir = key == YAMD_UI_KEY_UP ? -1 : 1;
+            yamd_doc_line_col(doc, c, &line, &col);
+            if (line < 1) line = 1;
+            if (line > line_count) line = line_count;
+            if (line + dir >= 1 && line + dir <= line_count) {
+                size_t to = yamd_editor_column_offset(doc, line + dir, col);
+                nc = to;
+                if (!extend) na = to;
+            } else if (!extend) {
+                na = nc = c;
+            }
+            break;
+        }
+        case YAMD_UI_KEY_HOME:
+        case YAMD_UI_KEY_END: {
+            size_t st, en;
+            yamd_doc_line_col(doc, c, &line, &col);
+            if (line < 1) line = 1;
+            if (line > line_count) line = line_count;
+            st = yamd_doc_line_start(doc, line);
+            if (key == YAMD_UI_KEY_HOME) {
+                nc = st;
+            } else {
+                en = line + 1 <= line_count ? yamd_doc_line_start(doc, line + 1) : len;
+                if (en > st && text[en - 1] == '\n') en--;
+                if (en > st && text[en - 1] == '\r') en--;
+                nc = en;
+            }
+            if (!extend) na = nc;
+            break;
+        }
+        default:
+            return 0;
+        }
+        cs->items[i].anchor = na;
+        cs->items[i].caret = nc;
+    }
+    if (!yamd_caret_set_normalize(cs, text, len, 1)) return 0;
+    doc->anchor = cs->items[0].anchor;
+    doc->caret = cs->items[0].caret;
+    app_mc_reveal(app);
+    return 1;
+}
+
+/* Inserts already-EOL-normalised pasted text: with several cursors the plan
+ * decides per-line distribution vs broadcast (FR-WYS-024, plan D7); with one
+ * cursor it is the existing yamd_doc_insert. Shows the failure message on
+ * error and returns 1 on success. */
+static int app_paste_text(yamd_app *app, const char *text, size_t len) {
+    const yamd_caret_set *cs = yamd_doc_cursors(&app->doc);
+    if (cs->count > 1) {
+        yamd_mc_paste_plan plan;
+        yamd_caret_set in;
+        const char **texts = NULL;
+        size_t *lens = NULL;
+        size_t eol_len = 1, i;
+        const char *eol = doc_eol_str(&app->doc, &eol_len);
+        int ok = 0;
+
+        yamd_caret_set_init(&in);
+        if (!yamd_caret_set_clone(&in, cs)) {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
+            return 0;
+        }
+        if (!yamd_multicaret_paste_plan(text, len, eol, eol_len, in.count, &plan)) {
+            yamd_caret_set_free(&in);
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
+            return 0;
+        }
+        texts = (const char **)calloc(in.count, sizeof *texts);
+        lens = (size_t *)calloc(in.count, sizeof *lens);
+        if (texts && lens) {
+            for (i = 0; i < in.count; i++) {
+                if (plan.mode == YAMD_MC_PASTE_PER_LINE) {
+                    texts[i] = plan.lines[i].ptr;
+                    lens[i] = plan.lines[i].len;
+                } else {
+                    texts[i] = text;
+                    lens[i] = len;
+                }
+            }
+            ok = yamd_doc_replace_many(&app->doc, &in, texts, lens);
+        }
+        free(texts);
+        free(lens);
+        yamd_mc_paste_plan_free(&plan);
+        yamd_caret_set_free(&in);
+        if (!ok) {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("the paste could not be applied"));
+            return 0;
+        }
+        app_mc_reveal(app);
+        return 1;
+    }
+    if (!yamd_doc_insert(&app->doc, text, len)) {
+        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the paste could not be applied"));
+        return 0;
+    }
+    return 1;
+}
+
 static int clipboard_take(yamd_app *app, int cut) {
     size_t len = 0, a = 0, b = 0;
     int whole = !yamd_doc_has_selection(&app->doc);
     char *buf, *html = NULL, *rtf = NULL;
     size_t html_len = 0;
+    /* FR-WYS-024 (plan D7): with several cursors, Copy joins every non-empty
+     * selection in document order with the document's EOL; Cut additionally
+     * deletes them in one batch (empty cursors travel along as zero-length
+     * replacements so the batch shift maps them). No non-empty selection at
+     * all keeps the single-cursor whole-line behaviour below. */
+    if (yamd_doc_cursors(&app->doc)->count > 1) {
+        const yamd_caret_set *cs = yamd_doc_cursors(&app->doc);
+        struct mc_clip_span {
+            size_t lo, hi;
+        } *spans = (struct mc_clip_span *)malloc(cs->count * sizeof *spans);
+        size_t n = 0, i, j, total = 0, eol_len = 1;
+        const char *eol = doc_eol_str(&app->doc, &eol_len);
+        char *join = NULL;
+        if (!spans) {
+            snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
+            return 0;
+        }
+        for (i = 0; i < cs->count; i++) {
+            size_t ca = cs->items[i].anchor, cc = cs->items[i].caret;
+            size_t clo = ca < cc ? ca : cc, chi = ca < cc ? cc : ca;
+            if (clo < chi) {
+                spans[n].lo = clo;
+                spans[n].hi = chi;
+                n++;
+            }
+        }
+        if (n > 0) {
+            const char *text = yamd_doc_text(&app->doc);
+            for (i = 1; i < n; i++) {
+                struct mc_clip_span key = spans[i];
+                j = i;
+                while (j > 0 && key.lo < spans[j - 1].lo) {
+                    spans[j] = spans[j - 1];
+                    j--;
+                }
+                spans[j] = key;
+            }
+            for (i = 0; i < n; i++) total += spans[i].hi - spans[i].lo + (i + 1 < n ? eol_len : 0);
+            join = (char *)malloc(total + 1);
+            if (!join) {
+                free(spans);
+                snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
+                return 0;
+            }
+            {
+                size_t at = 0;
+                for (i = 0; i < n; i++) {
+                    memcpy(join + at, text + spans[i].lo, spans[i].hi - spans[i].lo);
+                    at += spans[i].hi - spans[i].lo;
+                    if (i + 1 < n) {
+                        memcpy(join + at, eol, eol_len);
+                        at += eol_len;
+                    }
+                }
+                join[at] = '\0';
+            }
+            if (!app->ui) {
+                free(join);
+                free(spans);
+                snprintf(app->message, sizeof app->message, "%s",
+                         YAMD_T("no window to reach the clipboard through"));
+                return 0;
+            }
+            yamd_ui_clipboard_set(app->ui, join);
+            free(join);
+            if (cut && !yamd_doc_readonly(&app->doc)) {
+                yamd_caret_set in;
+                const char **texts = NULL;
+                size_t *lens = NULL;
+                int ok = 0;
+                yamd_caret_set_init(&in);
+                if (yamd_caret_set_clone(&in, cs)) {
+                    texts = (const char **)calloc(in.count, sizeof *texts);
+                    lens = (size_t *)calloc(in.count, sizeof *lens);
+                    if (texts && lens) {
+                        for (i = 0; i < in.count; i++) texts[i] = "";
+                        ok = yamd_doc_replace_many(&app->doc, &in, texts, lens);
+                    }
+                }
+                free(texts);
+                free(lens);
+                yamd_caret_set_free(&in);
+                free(spans);
+                if (!ok) {
+                    snprintf(app->message, sizeof app->message, "%s",
+                             YAMD_T("the edit could not be applied"));
+                    return 0;
+                }
+                app_mc_reveal(app);
+                yamd_app_title(app);
+                return 1;
+            }
+            free(spans);
+            return 1;
+        }
+        free(spans);
+        /* fall through: nothing selected, keep the single-cursor behaviour */
+    }
     if (whole) line_bounds_for_clip(&app->doc, &a, &b);
     else if (!yamd_doc_selection(&app->doc, &a, &b)) return 1;
     buf = range_copy_bytes(&app->doc, a, b, &len);
@@ -4598,7 +4979,10 @@ static int clipboard_paste(yamd_app *app, int plain_only) {
         name[0] = '\0';
         if (app->clipboard_image(app->clipboard_image_user, &img, &ilen, name, sizeof name) &&
             img && ilen) {
-            int ok = yamd_app_insert_image_bytes(app, img, ilen, name[0] ? name : NULL);
+            int ok;
+            /* FR-WYS-024: image paste is a single-cursor path; fold first. */
+            if (app->doc.cursors.count > 1) collapse_cursors_to_main(&app->doc);
+            ok = yamd_app_insert_image_bytes(app, img, ilen, name[0] ? name : NULL);
             free(img);
             return ok;
         }
@@ -4627,7 +5011,7 @@ static int clipboard_paste(yamd_app *app, int plain_only) {
                 if (md_len > 0) pbuf = paste_newlines(md, md_len, app->doc.eol, &pn);
                 free(md);
                 if (pbuf) {
-                    int ok = yamd_doc_insert(&app->doc, pbuf, pn);
+                    int ok = app_paste_text(app, pbuf, pn);
                     free(pbuf);
                     if (ok) {
                         yamd_app_title(app);
@@ -4649,9 +5033,8 @@ static int clipboard_paste(yamd_app *app, int plain_only) {
         snprintf(app->message, sizeof app->message, "%s", YAMD_T("out of memory"));
         return 0;
     }
-    if (!yamd_doc_insert(&app->doc, buf, n)) {
+    if (!app_paste_text(app, buf, n)) {
         free(buf);
-        snprintf(app->message, sizeof app->message, "%s", YAMD_T("the paste could not be applied"));
         return 0;
     }
     free(buf);
@@ -4683,6 +5066,7 @@ static void emoji_refresh(yamd_app *app) {
     const char *utf8s[8];
     sh->emoji_open = 0;
     sh->emoji_count = 0;
+    if (app->doc.cursors.count > 1) return; /* FR-WYS-024: no emoji popup in multi-cursor mode */
     if (!app->settings.emoji_autocomplete || yamd_doc_readonly(&app->doc)) return;
     if (yamd_doc_has_selection(&app->doc)) return;
     caret = app->doc.caret;
@@ -4760,6 +5144,38 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                       (ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_A);
             if (ev->key == YAMD_UI_KEY_TAB) return 0; /* focus navigation */
             if (!nav) return 1;
+        }
+        /* FR-WYS-024 (plan D7): with several cursors the keys below operate
+         * on every cursor. Any other key falls through to the single-cursor
+         * path after folding the set to its primary. */
+        if (app->doc.cursors.count > 1) {
+            if (!ev->ctrl && !ev->alt) {
+                if (ev->key == YAMD_UI_KEY_ESCAPE) {
+                    collapse_cursors_to_main(&app->doc);
+                    app->doc.pending_bold = 0;
+                    app->shell.emoji_open = 0;
+                    app->shell.emoji_count = 0;
+                    return 1;
+                }
+                if (ev->key == YAMD_UI_KEY_BACKSPACE || ev->key == YAMD_UI_KEY_DELETE) {
+                    app->doc.pending_bold = 0;
+                    (void)app_mc_delete(app, ev->key == YAMD_UI_KEY_BACKSPACE);
+                    return 1;
+                }
+                if (ev->key == YAMD_UI_KEY_ENTER) {
+                    size_t eol_len = 1;
+                    const char *eol = doc_eol_str(&app->doc, &eol_len);
+                    (void)app_mc_insert_text(app, eol, eol_len);
+                    return 1;
+                }
+                if (ev->key == YAMD_UI_KEY_LEFT || ev->key == YAMD_UI_KEY_RIGHT ||
+                    ev->key == YAMD_UI_KEY_UP || ev->key == YAMD_UI_KEY_DOWN ||
+                    ev->key == YAMD_UI_KEY_HOME || ev->key == YAMD_UI_KEY_END) {
+                    (void)app_mc_move(app, ev->key, ev->shift != 0);
+                    return 1;
+                }
+            }
+            collapse_cursors_to_main(&app->doc);
         }
         if (app->shell.emoji_open) {
             if (ev->key == YAMD_UI_KEY_ESCAPE) {
@@ -4960,6 +5376,15 @@ static int route_input(void *user, const yamd_ui_event *ev) {
     }
     case YAMD_UI_EVENT_TEXT:
         if (yamd_doc_readonly(&app->doc)) return 1;
+        /* FR-WYS-024: committed text (typed chars, IME commit) goes to every
+         * cursor in one batch; smart punctuation and auto-pair stay single. */
+        if (app->doc.cursors.count > 1) {
+            app->doc.pending_bold = 0;
+            app->shell.emoji_open = 0;
+            app->shell.emoji_count = 0;
+            (void)app_mc_insert_text(app, ev->text, ev->text_len);
+            return 1;
+        }
         if (app->doc.pending_bold) {
             if (yamd_format_insert_text(&app->doc, ev->text, ev->text_len)) {
                 yamd_app_title(app);
@@ -6317,6 +6742,22 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             }
         }
     }
+    /* FR-WYS-024: an Alt+drag release hands the previewed cursor set here; the
+     * set is applied after the frame because frame.doc is const. */
+    if (app->shell.cursor_set_pending) {
+        app->shell.cursor_set_pending = 0;
+        app->doc.pending_bold = 0;
+        app->shell.emoji_open = 0;
+        app->shell.emoji_count = 0;
+        if (app->shell.pending_cursors.count >= 1)
+            (void)yamd_doc_set_cursors(&app->doc, &app->shell.pending_cursors);
+        app_mc_reveal(app);
+    }
+    if (app->shell.caret_limit_pending) {
+        app->shell.caret_limit_pending = 0;
+        snprintf(app->message, sizeof app->message, YAMD_T("Too many carets (limit %d)"),
+                 YAMD_MULTI_CARET_MAX);
+    }
     /* A click in the document: the shell says which byte, the document moves the
      * caret there. The caret belongs to the text, so it is the app that applies
      * it - `frame.doc` is const so that a view cannot move the caret behind the
@@ -6327,6 +6768,14 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app->doc.pending_bold = 0;
         app->doc.caret = app->shell.click_offset;
         if (app->shell.click_set_anchor) app->doc.anchor = app->shell.click_anchor;
+        /* FR-WYS-024: an ordinary click leaves multi-cursor mode. */
+        if (app->doc.cursors.count > 1)
+            (void)yamd_caret_set_clear_to_single(&app->doc.cursors, app->doc.anchor,
+                                                 app->doc.caret);
+        else if (app->doc.cursors.count == 1) {
+            app->doc.cursors.items[0].anchor = app->doc.anchor;
+            app->doc.cursors.items[0].caret = app->doc.caret;
+        }
     }
     if (app->shell.task_toggle_pending) {
         app->shell.task_toggle_pending = 0;
@@ -6763,6 +7212,44 @@ static void app_find_replace_all(yamd_app *app) {
     sh->find_focus_pending = 1;
 }
 
+/* FR-WYS-024 (plan D7): commands that keep an active multi-cursor set. Every
+ * other command folds to the primary cursor first so it runs once. Undo/redo
+ * and the clipboard family keep the set; pure view/panel switches never edit
+ * the text and must not drop the user's cursors. Select-all collapses in the
+ * document itself. Commands added by later steps (quick switch, command
+ * palette) join this switch when they arrive. */
+int yamd_app_command_preserves_multi(yamd_command cmd) {
+    switch (cmd) {
+    case YAMD_CMD_NONE:
+    case YAMD_CMD_SAVE:
+    case YAMD_CMD_UNDO:
+    case YAMD_CMD_REDO:
+    case YAMD_CMD_COPY:
+    case YAMD_CMD_CUT:
+    case YAMD_CMD_PASTE:
+    case YAMD_CMD_PASTE_PLAIN:
+    case YAMD_CMD_SIDEBAR_TOGGLE:
+    case YAMD_CMD_SIDEBAR_OUTLINE:
+    case YAMD_CMD_SIDEBAR_FILES:
+    case YAMD_CMD_SIDEBAR_TREE:
+    case YAMD_CMD_SIDEBAR_SEARCH:
+    case YAMD_CMD_TOGGLE_DARK:
+    case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
+    case YAMD_CMD_DOC_REMOTE_IMAGES:
+    case YAMD_CMD_ZOOM_RESET:
+    case YAMD_CMD_ZOOM_IN:
+    case YAMD_CMD_ZOOM_OUT:
+    case YAMD_CMD_FULLSCREEN:
+    case YAMD_CMD_ALWAYS_ON_TOP:
+    case YAMD_CMD_SOURCE_MODE:
+    case YAMD_CMD_QUICK_OPEN:
+    case YAMD_CMD_PREFERENCES:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     char err[256];
     app->message[0] = '\0';
@@ -6772,6 +7259,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
                  "%s", YAMD_T("Read-only mode: this command is unavailable"));
         return 0;
     }
+    if (app->doc.cursors.count > 1 && !yamd_app_command_preserves_multi(cmd))
+        collapse_cursors_to_main(&app->doc);
     switch (cmd) {
     case YAMD_CMD_NONE:
         return 1;

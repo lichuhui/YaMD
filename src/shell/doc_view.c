@@ -1745,6 +1745,91 @@ int yamd_doc_view_caret(const yamd_doc_view *view, size_t offset, double *x, dou
     return 0;
 }
 
+/* FR-WYS-024: the inverse of yamd_doc_view_caret along one source line. See
+ * the header for the contract; nothing in the view is written here. */
+int yamd_doc_view_column_offset(const yamd_doc_view *view, int line_1based, double target_x,
+                                size_t *out_offset) {
+    const char *src;
+    size_t len, start, end, at, best = 0, next;
+    double best_d = 0.0;
+    int found = 0;
+    double ref_y = 0.0, ref_h = 0.0;
+    int have_ref = 0;
+
+    if (!view || !out_offset || line_1based < 1) return -1;
+    if (!view->lazy || !view->md) return -1;
+    src = view->doc ? yamd_doc_text(view->doc) : view->source;
+    len = view->doc ? view->doc->len : view->source_len;
+    if (!src) len = 0;
+    if (view->doc) {
+        int count = yamd_doc_line_count(view->doc);
+        if (count < 1 || line_1based > count) return 1;
+        start = yamd_doc_line_start(view->doc, line_1based);
+        end = line_1based < count ? yamd_doc_line_start(view->doc, line_1based + 1) : len;
+    } else {
+        int cur = 1;
+        start = 0;
+        end = len;
+        {
+            size_t i;
+            for (i = 0; i < len; i++) {
+                if (src[i] == '\n') {
+                    if (cur == line_1based) {
+                        end = i + 1;
+                        break;
+                    }
+                    cur++;
+                    if (cur == line_1based) start = i + 1;
+                }
+            }
+            if (cur < line_1based) return 1;
+        }
+    }
+    if (end > len) end = len;
+    if (end > start && src[end - 1] == '\n') end--;
+    if (end > start && src[end - 1] == '\r') end--;
+    if (start > end) start = end;
+
+    /* The y of the line's last boundary anchors which visual line this is.
+     * Marker bytes at the start of a block (a list "- " or a heading "# ")
+     * can map to the previous block's end through doc_view_caret; those
+     * candidates belong to another line and must not win a nearest-x race
+     * on a short line. */
+    {
+        double rx = 0.0, ry = 0.0, rh = 0.0;
+        if (yamd_doc_view_caret(view, end, &rx, &ry, &rh) == 0) {
+            ref_y = ry;
+            ref_h = rh > 0.0 ? rh : 1.0;
+            have_ref = 1;
+        }
+    }
+    at = start;
+    for (;;) {
+        double cx = 0.0, cy = 0.0, ch = 0.0;
+        if (yamd_doc_view_caret(view, at, &cx, &cy, &ch) == 0) {
+            double d = fabs(cx - target_x);
+            int on_line = !have_ref || (cy >= ref_y - ref_h * 0.6 && cy <= ref_y + ref_h * 1.1);
+            if (on_line && (!found || d < best_d)) {
+                found = 1;
+                best = at;
+                best_d = d;
+            }
+        }
+        if (at >= end) break;
+        next = yamd_grapheme_next(src, end, at);
+        if (next <= at || next > end) next = end;
+        at = next;
+    }
+    if (!found) {
+        /* No boundary measured as this line (an empty trailing line whose
+         * marker bytes live on the previous block): fall back to the end. */
+        *out_offset = end;
+        return 0;
+    }
+    *out_offset = best;
+    return 0;
+}
+
 /* The run nearest a point, and how far away it was. The vertical distance is
  * measured to the *line* the run sits on, not to the run's own box: a click in
  * the leading above a line still means that line, and a run on the next line is
