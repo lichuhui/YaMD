@@ -53,7 +53,7 @@ YaMD 是一款用 C99 撰寫、基於 [CUI](https://github.com/yappologistic/CUI
 | 表格與程式碼區塊 | 表格建立/編輯、儲存格導覽與增刪行列、拖曳欄寬與行列排序、懸浮工具列與滑鼠拖曳手柄；圍欄程式碼語法高亮（內建 30+ 常用語言，逐行增量工作階段與背景分片高亮、行號、自動換行、語言輸入與補全、自訂語法與主題配色） |
 | 圖片 | 插入、縮放、引用更新、損壞佔位與移至資源回收筒聯動；本機與快取遠端圖片閱讀；PNG（Wuffs）、JPEG（libjpeg-turbo）、WebP、AVIF（dav1d）、SVG（resvg）、GIF/BMP/TGA 解碼；上傳預設與可取消上傳 |
 | 公式與圖表 | 公式（分式、根式、矩陣、編號與 `\ref`）與圖表（流程圖、時序圖）排版，在閱讀檢視、PDF 匯出、圖片匯出與 HTML（內嵌 SVG）匯出中渲染；公式/圖表的編輯互動仍在完善 |
-| 檔案與工作區 | 多分頁與拖曳排序、分頁關閉前未儲存詢問、工作階段與視窗狀態恢復、左欄檔案樹/檔案清單/大綱/搜尋四個面板、快速開啟（`Ctrl+P`）、新視窗、檔案樹操作（新增/重新命名/複製/移至資源回收筒/複製路徑/在檔案管理員顯示）、命令列 `--new` / `--reopen-file` / `--new-window` |
+| 檔案與工作區 | 多分頁與拖曳排序、分頁關閉前未儲存詢問、工作階段與視窗狀態恢復、左欄檔案樹/檔案清單/大綱/搜尋/反向連結五個面板、快速開啟（`Ctrl+P`）、新視窗、檔案樹操作（新增/重新命名/複製/移至資源回收筒/複製路徑/在檔案管理員顯示）、命令列 `--new` / `--reopen-file` / `--new-window` |
 | 匯出與匯入 | 匯出 HTML、PDF、PNG/JPEG 圖片、DOCX、ODT、RTF、ePub、LaTeX、MediaWiki，支援匯出設定、背景匯出與取消、選取範圍裁剪、自訂匯出選單與外部命令匯出；內建匯入 HTML、LaTeX、DOCX、ePub、OPML、reStructuredText、Org、MediaWiki、DokuWiki、Textile |
 | 自訂與在地化 | 偏好設定九個分區（General / Appearance / Editor / Markdown / Files / Image / Export / Spelling / Shortcuts）；自訂鍵位（`keybindings.jsonc`）與衝突偵測；自動配對、智慧標點；`themes/` 主題檔案（CSS 子集、`<主題>.css` → `base.user.css` → `<主題>.user.css` 級聯與熱重載）；介面內建簡體中文與英文（693 條文案），支援 `<設定目錄>/lang/<id>.json` 語言包與系統語言自動選擇 |
 | 自動更新 | **Help > Check for Updates...** 手動檢查 GitHub Release，彈窗顯示版本說明、下載進度與取消；安裝程式下載完成後依發行資產 SHA-256 摘要校驗並原子寫入；**Restart and Install** 結束後靜默覆蓋安裝並重啟（Windows）。偏好設定 General 頁可開啟啟動時自動檢查（預設關閉） |
