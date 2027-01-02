@@ -17,7 +17,7 @@
  *   40  uint32 window_maximized      (0 normal, 1 maximized)
  *   44  uint32 window_has_position   (0: let the system place it)
  *   48  uint32 sidebar_visible
- *   52  uint32 sidebar_panel         (0..3, YAMD_SIDEBAR_*)
+ *   52  uint32 sidebar_panel         (0..4, YAMD_SIDEBAR_*)
  *   56  uint32 sidebar_ratio         (IEEE-754 float bits, 0..1)
  *   60  uint32 outline_flat       (0 tree, 1 flat outline list; 0 in older files)
  *   then, for each tab (document order):

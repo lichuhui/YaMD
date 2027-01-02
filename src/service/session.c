@@ -183,7 +183,7 @@ static int session_encode(const yamd_session *session, unsigned char **out_buf,
         win.has_position = win.has_position ? 1 : 0;
     }
     side.visible = session->sidebar.visible ? 1 : 0;
-    side.panel = session->sidebar.panel >= 0 && session->sidebar.panel <= 3
+    side.panel = session->sidebar.panel >= 0 && session->sidebar.panel <= 4
                      ? session->sidebar.panel
                      : 0;
     side.ratio = session->sidebar.ratio;

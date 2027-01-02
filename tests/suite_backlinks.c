@@ -7,6 +7,7 @@
 #include "shell/shell.h"
 #include "core/cmd.h"
 #include "shell/ui_cui.h"
+#include "service/session.h"
 #include "support/path.h"
 
 #include <stdio.h>
@@ -208,6 +209,7 @@ static void case_bl_panel_command(void) {
     yamd_app_init(&app);
     app.settings_path[0] = '\0';
     YAMD_CHECK_STR(yamd_cmd_name(YAMD_CMD_SIDEBAR_BACKLINKS), "sidebar-backlinks");
+    YAMD_CHECK_INT(yamd_app_command_preserves_multi(YAMD_CMD_SIDEBAR_BACKLINKS), 1);
     YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
     YAMD_CHECK(app.sidebar.visible != 0);
     YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_BACKLINKS);
@@ -254,6 +256,74 @@ static void case_bl_click_jump(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_bl_unsaved_keep(void) {
+    char dir[1024], a[1200], b[1200];
+    yamd_ui *ui = yamd_ui_create(900, 600, 1.0f);
+    yamd_app app;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/target.md", dir);
+    snprintf(b, sizeof b, "%s/source.md", dir);
+    bl_write(a, "# Target\n\n");
+    bl_write(b, "[to target](target.md)\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    YAMD_CHECK_INT(yamd_doc_insert(&app.doc, "UNSAVED", 7), 1);
+    YAMD_CHECK(app.doc.modified != 0);
+    yamd_app_backlinks_flush(&app);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.bl_count, 1);
+    if (app.bl_count > 0) {
+        app.shell.backlink_jump_request = 1;
+        bl_frame(&app, ui);
+        YAMD_CHECK(app.doc.path != NULL && strstr(app.doc.path, "source.md") != NULL);
+        /* Return to the original tab: unsaved text must still be there. */
+        YAMD_CHECK_INT(yamd_app_open(&app, a), 1);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "UNSAVED") != NULL);
+        YAMD_CHECK(app.doc.modified != 0);
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_bl_session_panel(void) {
+    char dir[1024], path[1200], err[128];
+    yamd_session s, r;
+    FILE *f;
+    unsigned char b[4];
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(path, sizeof path, "%s/session", dir);
+    memset(&s, 0, sizeof s);
+    s.tab_count = 0;
+    s.sidebar.visible = 1;
+    s.sidebar.panel = YAMD_SIDEBAR_BACKLINKS;
+    s.sidebar.ratio = 0.25f;
+    YAMD_CHECK_INT(yamd_session_write(path, &s, err, sizeof err), 1);
+    memset(&r, 0, sizeof r);
+    YAMD_CHECK_INT(yamd_session_read(path, &r), 1);
+    YAMD_CHECK_INT(r.sidebar.panel, 4);
+    yamd_session_free(&r);
+    /* Out-of-range panel (5) must be rejected as a whole, not loaded. */
+    f = yamd_path_fopen(path, "r+b");
+    YAMD_CHECK(f != NULL);
+    if (f) {
+        unsigned char five[4] = {5, 0, 0, 0};
+        fseek(f, 52, SEEK_SET);
+        YAMD_CHECK_INT((int)fwrite(five, 1, 4, f), 4);
+        fclose(f);
+    }
+    memset(&r, 0, sizeof r);
+    YAMD_CHECK_INT(yamd_session_read(path, &r), 0);
+    (void)b;
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -266,7 +336,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-305", "反链面板命令（FR-FILE-024）：sidebar-backlinks 名称/app 命令切面板可见、命令名与 View 菜单命令表项存在", 2,
       case_bl_panel_command },
     { "TC-DL-306", "反链面板点击跳转（FR-FILE-024）：frame 查询缓存填充列表，回传点击打开源文档并定位链接偏移", 2,
-      case_bl_click_jump }
+      case_bl_click_jump },
+    { "TC-DL-307", "反链跳转未保存保护（FR-FILE-024）：跳转源文档后切回原 tab，未保存文本与 modified 状态保持；命令在多光标白名单内", 2,
+      case_bl_unsaved_keep },
+    { "TC-DL-308", "反链面板 session 持久化（FR-FILE-024）：panel=4 写入/读回成功，越界 panel=5 整份拒绝", 2,
+      case_bl_session_panel }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,
