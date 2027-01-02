@@ -4542,6 +4542,63 @@ static void build_emoji_popup(yamd_shell *shell, yamd_ui *ui) {
     cui_overlay_end(ctx);
 }
 
+/* FR-MD-026: non-modal `[[` document/section picker. Rows are prepared by
+ * app.c into shell->wiki_label/detail; clicking only records wiki_chosen and
+ * the app commits after yamd_shell_build returns. */
+static void build_wiki_picker(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    float w = 340.0f;
+    int shown = shell->wiki_match_count - shell->wiki_window_start;
+    float h, x, y, row_h = 30.0f;
+    int i;
+    if (shown > 12) shown = 12;
+    if (shown < 0) shown = 0;
+    h = 56.0f + (float)shown * row_h;
+    if (h < 120.0f) h = 120.0f;
+    if (h > 380.0f) h = 380.0f;
+    x = shell->canvas_x + 24.0f;
+    y = shell->canvas_y + 64.0f;
+    if (shell->canvas_w > 0.0f && x + w > shell->canvas_x + shell->canvas_w - 8.0f)
+        x = shell->canvas_x + shell->canvas_w - w - 8.0f;
+    if (x < shell->canvas_x + 8.0f) x = shell->canvas_x + 8.0f;
+    if (shell->canvas_h > 0.0f && y + h > shell->canvas_y + shell->canvas_h - 8.0f)
+        y = shell->canvas_y + shell->canvas_h - h - 8.0f;
+    if (y < shell->canvas_y + 8.0f) y = shell->canvas_y + 8.0f;
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "wiki-picker", x, y, w, h, &oo);
+    cui_label(ctx, YAMD_T("Link to document or section"));
+    yamd_ui_record_text(ui, YAMD_T("Link to document or section"),
+                        strlen(YAMD_T("Link to document or section")), x + 8.0f, y + 6.0f,
+                        13.0f);
+    if (shell->wiki_match_count == 0) {
+        cui_label(ctx, YAMD_T("No matching documents or sections"));
+        yamd_ui_record_text(ui, YAMD_T("No matching documents or sections"),
+                            strlen(YAMD_T("No matching documents or sections")), x + 8.0f,
+                            y + 28.0f, 13.0f);
+    }
+    for (i = 0; i < shown; i++) {
+        int rank = shell->wiki_window_start + i;
+        char label[280];
+        float ry = y + 28.0f + (float)i * row_h;
+        const char *lbl = shell->wiki_label[rank][0] ? shell->wiki_label[rank] : "(?)";
+        snprintf(label, sizeof label, "%s##wiki-%d", lbl, rank);
+        if (cui_button(ctx, label, .full_width = true)) shell->wiki_chosen = rank;
+        yamd_ui_record_text(ui, lbl, strlen(lbl), x + 8.0f, ry + 2.0f, 13.0f);
+        if (shell->wiki_detail[rank][0]) {
+            yamd_ui_record_text(ui, shell->wiki_detail[rank],
+                                strlen(shell->wiki_detail[rank]), x + 8.0f, ry + 15.0f,
+                                11.0f);
+        }
+    }
+    if (y + h - 22.0f > y + 6.0f) {
+        const char *hint = YAMD_T("Enter to insert, Esc to close");
+        cui_label(ctx, hint);
+        yamd_ui_record_text(ui, hint, strlen(hint), x + 8.0f, y + h - 22.0f, 11.0f);
+    }
+    cui_overlay_end(ctx);
+}
+
 static void build_selection_toolbar(yamd_shell *shell, yamd_ui *ui, const yamd_doc *doc) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_overlay_opts oo;
@@ -8754,6 +8811,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         shell->status_bar_built = 1;
     }
     if (shell->emoji_open && shell->emoji_count > 0) build_emoji_popup(shell, ui);
+    if (shell->wiki_open && !shell_table_modal(shell) && !shell->emoji_open)
+        build_wiki_picker(shell, ui);
     build_selection_toolbar(shell, ui, frame->doc);
     if (shell->preferences_refocus && !shell_table_modal(shell)) {
         shell->preferences_refocus = 0;

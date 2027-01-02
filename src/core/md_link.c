@@ -1,4 +1,5 @@
 #include "core/md_link.h"
+#include "service/workspace.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -531,4 +532,55 @@ int yamd_md_link_refs_extract(yamd_md_document *md, const char *src, size_t src_
         return 0;
     }
     return 1;
+}
+
+/* ---- wiki picker ranking (FR-MD-026, Step 04) ---- */
+
+static int wiki_lower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+long yamd_wiki_find_ci(const char *query, const char *text) {
+    size_t ql, i, j;
+    if (!query || !text) return -1;
+    ql = strlen(query);
+    if (ql == 0) return 0;
+    for (i = 0; text[i]; i++) {
+        for (j = 0; j < ql; j++) {
+            unsigned char tc = (unsigned char)text[i + j];
+            unsigned char qc = (unsigned char)query[j];
+            if (tc == 0) break;
+            if (tc < 0x80 && qc < 0x80) {
+                if (wiki_lower(tc) != wiki_lower(qc)) break;
+            } else if (tc != qc) {
+                break;
+            }
+        }
+        if (j == ql) return (long)i;
+    }
+    return -1;
+}
+
+int yamd_wiki_score(const char *query, const char *primary, const char *secondary) {
+    long pos;
+    int fuzzy;
+    if (!query || !query[0]) return 0;
+    primary = primary ? primary : "";
+    secondary = secondary ? secondary : "";
+    {
+        size_t ql = strlen(query), pl = strlen(primary);
+        int eq = ql == pl && yamd_wiki_find_ci(query, primary) == 0;
+        if (eq) return 1000;
+        if (ql <= pl && yamd_wiki_find_ci(query, primary) == 0) return 800;
+    }
+    pos = yamd_wiki_find_ci(query, primary);
+    if (pos >= 0) return 700 - (pos > 200 ? 200 : (int)pos);
+    pos = yamd_wiki_find_ci(query, secondary);
+    if (pos >= 0) return 500 - (pos > 200 ? 200 : (int)pos);
+    fuzzy = yamd_workspace_fuzzy_score(query, primary);
+    if (fuzzy >= 0) {
+        if (fuzzy > 199) fuzzy = 199;
+        return fuzzy;
+    }
+    return -1;
 }

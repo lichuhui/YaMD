@@ -37,6 +37,7 @@
 #include "service/task.h"
 #include "service/theme.h"
 #include "service/workspace.h"
+#include "service/wiki_index.h"
 #include "support/clock.h"
 #include "support/log.h"
 #include "support/path.h"
@@ -191,6 +192,7 @@ static void app_record_saved_version(yamd_app *app, const yamd_doc *doc) {
 
 void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
+    app->shell.wiki_chosen = -1;
     app->dark_synced = -1;
     yamd_doc_init(&app->doc);
     yamd_recent_files_init(&app->recent);
@@ -284,6 +286,11 @@ void yamd_app_free(yamd_app *app) {
     app_upload_shutdown(app);
     app_export_shutdown(app);
     app_update_shutdown(app);
+    if (app->wiki_index) {
+        yamd_wiki_index_free(app->wiki_index);
+        free(app->wiki_index);
+        app->wiki_index = NULL;
+    }
     if (app->tasks) {
         void *user;
         (void)yamd_task_queue_wait_idle(app->tasks);
@@ -5113,6 +5120,376 @@ static int emoji_apply_selection(yamd_app *app) {
     return 1;
 }
 
+/* ---- FR-MD-026: `[[` document/section picker --------------------------- */
+
+static void app_apply_jump(yamd_app *app, size_t offset);
+
+typedef struct wiki_hit {
+    int kind; /* 0 file, 1 current-doc section, 2 other-doc section */
+    int score;
+    size_t seq;
+    const char *label;
+    const char *detail;
+    const char *abs_path;
+    const char *anchor_id;
+    const yamd_md_anchor_entry *cur_head;
+} wiki_hit;
+
+typedef struct wiki_hits {
+    wiki_hit *items;
+    size_t count;
+    size_t total;
+    yamd_md_document *md;
+    yamd_md_anchor_list anchors;
+} wiki_hits;
+
+static const char *wiki_base(const char *path) {
+    const char *p, *b = path ? path : "";
+    for (p = b; *p; p++) {
+        if (*p == '/' || *p == '\\') b = p + 1;
+    }
+    return b;
+}
+
+static int wiki_cmp(const void *a, const void *b) {
+    const wiki_hit *x = (const wiki_hit *)a, *y = (const wiki_hit *)b;
+    if (x->score != y->score) return x->score > y->score ? -1 : 1;
+    if ((x->kind == 0) != (y->kind == 0)) return x->kind == 0 ? -1 : 1;
+    return x->seq < y->seq ? -1 : x->seq > y->seq ? 1 : 0;
+}
+
+static void wiki_hits_free(wiki_hits *h) {
+    free(h->items);
+    h->items = NULL;
+    h->count = h->total = 0;
+    yamd_md_anchor_list_free(&h->anchors);
+    if (h->md) yamd_md_free(h->md);
+    h->md = NULL;
+}
+
+static int wiki_hits_push(wiki_hits *h, const wiki_hit *hit, size_t *cap) {
+    if (h->count == *cap) {
+        size_t ncap = *cap ? *cap * 2 : 32;
+        wiki_hit *p = (wiki_hit *)realloc(h->items, ncap * sizeof *p);
+        if (!p) return 0;
+        h->items = p;
+        *cap = ncap;
+    }
+    h->items[h->count++] = *hit;
+    return 1;
+}
+
+static int wiki_collect(yamd_app *app, const char *query, wiki_hits *h) {
+    yamd_md_options opt;
+    const char *text = yamd_doc_text(&app->doc);
+    const char *cur_path = app->doc.path;
+    const char *q = query ? query : "";
+    int sections_only = q[0] == '#';
+    size_t cap = 0, i, j, seq = 0;
+    if (sections_only) q++;
+    memset(h, 0, sizeof *h);
+    yamd_md_options_typora(&opt);
+    opt.defer_inlines = 0;
+    h->md = yamd_md_parse(text, app->doc.len, &opt);
+    if (h->md) (void)yamd_md_heading_anchors_build(h->md, text, app->doc.len, &h->anchors);
+    if (!sections_only && app->wiki_index && app->wiki_index->cur) {
+        const yamd_wiki_snapshot *snap = app->wiki_index->cur;
+        for (i = 0; i < snap->doc_count; i++) {
+            const yamd_wiki_doc_entry *d = &snap->docs[i];
+            wiki_hit hit;
+            int s1, s2, s;
+            if (cur_path && yamd_path_same_file_utf8(cur_path, d->abs_path)) continue;
+            s1 = yamd_wiki_score(q, d->name_no_ext, NULL);
+            {
+                const char *base = wiki_base(d->abs_path);
+                s2 = yamd_wiki_score(q, d->name_no_ext, base);
+                s = s1 > s2 ? s1 : s2;
+                s1 = yamd_wiki_score(q, d->name_no_ext, d->rel_path);
+                if (s1 > s) s = s1;
+            }
+            if (s < 0) continue;
+            memset(&hit, 0, sizeof hit);
+            hit.kind = 0; hit.score = s; hit.seq = seq++;
+            hit.label = d->name_no_ext; hit.detail = d->rel_path; hit.abs_path = d->abs_path;
+            h->total++;
+            if (h->count < 200 && !wiki_hits_push(h, &hit, &cap)) goto fail;
+        }
+    }
+    for (i = 0; i < h->anchors.count; i++) {
+        const yamd_md_anchor_entry *e = &h->anchors.items[i];
+        int s = sections_only ? yamd_wiki_score(q, e->title, NULL)
+                              : yamd_wiki_score(q, e->title, cur_path ? wiki_base(cur_path) : NULL);
+        wiki_hit hit;
+        if (s < 0) continue;
+        memset(&hit, 0, sizeof hit);
+        hit.kind = 1; hit.score = s; hit.seq = seq++;
+        hit.label = e->title; hit.detail = cur_path ? wiki_base(cur_path) : YAMD_T("Untitled");
+        hit.abs_path = cur_path ? cur_path : ""; hit.anchor_id = e->anchor_id; hit.cur_head = e;
+        h->total++;
+        if (h->count < 200 && !wiki_hits_push(h, &hit, &cap)) goto fail;
+    }
+    if (!sections_only && app->wiki_index && app->wiki_index->cur) {
+        const yamd_wiki_snapshot *snap = app->wiki_index->cur;
+        for (i = 0; i < snap->doc_count; i++) {
+            const yamd_wiki_doc_entry *d = &snap->docs[i];
+            if (cur_path && yamd_path_same_file_utf8(cur_path, d->abs_path)) continue;
+            for (j = 0; j < d->head_count; j++) {
+                const yamd_wiki_heading_entry *e = &d->heads[j];
+                int s = yamd_wiki_score(q, e->title, d->name_no_ext);
+                wiki_hit hit;
+                if (s < 0) continue;
+                memset(&hit, 0, sizeof hit);
+                hit.kind = 2; hit.score = s; hit.seq = seq++;
+                hit.label = e->title; hit.detail = d->rel_path ? d->rel_path : d->name_no_ext;
+                hit.abs_path = d->abs_path; hit.anchor_id = e->anchor_id;
+                h->total++;
+                if (h->count < 200 && !wiki_hits_push(h, &hit, &cap)) goto fail;
+            }
+        }
+    }
+    if (h->count > 1) qsort(h->items, h->count, sizeof *h->items, wiki_cmp);
+    return 1;
+fail:
+    wiki_hits_free(h);
+    return 0;
+}
+
+static void wiki_copy_utf8(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (!dst || cap == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1;
+        while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int app_wiki_probe_ok(const yamd_app *app, size_t trigger) {
+    const char *s = yamd_doc_text(&app->doc);
+    size_t caret = app->doc.caret;
+    size_t ls = trigger, le, i, ticks = 0, dollars = 0;
+    int fences = 0;
+    if (trigger + 2 > app->doc.len || s[trigger] != '[' || s[trigger + 1] != '[') return 0;
+    /* Escaped opening bracket: odd backslashes before the first `[`. */
+    while (trigger > 0 && s[trigger - 1] == '\\') { trigger--; ticks++; }
+    if (ticks & 1) return 0;
+    trigger = app->doc.caret >= 2 ? app->doc.caret - 2 : 0;
+    if (s[trigger] != '[' || s[trigger + 1] != '[') return 0;
+    while (ls > 0 && s[ls - 1] != '\n') ls--;
+    le = ls;
+    while (le < app->doc.len && s[le] != '\n') le++;
+    /* Pipe table row. */
+    for (i = ls; i < le && (s[i] == ' ' || s[i] == '\t'); i++) {}
+    if (i < le && s[i] == '|') return 0;
+    /* Fenced code parity before this line. */
+    for (i = 0; i < ls; i++) {
+        if (i == 0 || s[i - 1] == '\n') {
+            size_t k = i;
+            while (k < ls && (s[k] == ' ' || s[k] == '\t')) k++;
+            if (k + 2 < app->doc.len && ((s[k] == '`' && s[k + 1] == '`' && s[k + 2] == '`') ||
+                                         (s[k] == '~' && s[k + 1] == '~' && s[k + 2] == '~')))
+                fences++;
+        }
+    }
+    if (fences & 1) return 0;
+    /* Front matter. */
+    if (app->doc.len >= 4 && s[0] == '-' && s[1] == '-' && s[2] == '-' &&
+        (s[3] == '\n' || s[3] == '\r')) {
+        size_t close = 4;
+        while (close + 3 <= app->doc.len) {
+            if (s[close] == '-' && s[close + 1] == '-' && s[close + 2] == '-' &&
+                (close + 3 == app->doc.len || s[close + 3] == '\n' || s[close + 3] == '\r')) {
+                if (caret < close) return 0;
+                break;
+            }
+            close++;
+        }
+    }
+    /* Inline code / inline math parity on this line before the trigger. */
+    for (i = ls; i < trigger; i++) {
+        if (s[i] == '`') ticks++;
+        if (s[i] == '$' && (i == 0 || s[i - 1] != '\\')) dollars++;
+    }
+    if (ticks & 1) return 0;
+    if (dollars & 1) return 0;
+    /* Inline link destination/label: inside `[...](...)` on this line. */
+    {
+        size_t lb = (size_t)-1, rb = (size_t)-1, rp = (size_t)-1;
+        for (i = ls; i < trigger; i++) {
+            if (s[i] == '[') lb = i;
+            else if (s[i] == ']') { rb = i; }
+            else if (s[i] == ')' && rb != (size_t)-1) rp = i;
+        }
+        if (lb != (size_t)-1 && rb != (size_t)-1 && rp == (size_t)-1 && trigger > lb) return 0;
+    }
+    return 1;
+}
+
+static void app_wiki_view_refresh(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    wiki_hits h;
+    size_t i, start;
+    int shown;
+    yamd_shell *s = sh;
+    if (!sh->wiki_open) return;
+    if (!wiki_collect(app, sh->wiki_query, &h)) return;
+    sh->wiki_match_count = (int)h.count;
+    if (sh->wiki_match_count <= 0) sh->wiki_selected = 0;
+    else if (sh->wiki_selected < 0) sh->wiki_selected = 0;
+    else if (sh->wiki_selected >= sh->wiki_match_count)
+        sh->wiki_selected = sh->wiki_match_count - 1;
+    for (i = 0; i < 200; i++) sh->wiki_match_indices[i] = (int)i;
+    start = sh->wiki_selected >= 12 ? (size_t)(sh->wiki_selected - 11) : 0;
+    sh->wiki_window_start = (int)start;
+    shown = sh->wiki_match_count - (int)start;
+    if (shown > 12) shown = 12;
+    if (shown < 0) shown = 0;
+    for (i = 0; i < 12; i++) { s->wiki_label[i][0] = '\0'; s->wiki_detail[i][0] = '\0'; s->wiki_is_section[i] = 0; }
+    for (i = 0; i < (size_t)shown && start + i < h.count && i < 12; i++) {
+        const wiki_hit *hit = &h.items[start + i];
+        const char *lbl = hit->label && hit->label[0] ? hit->label : (hit->kind == 0 ? wiki_base(hit->abs_path) : "(?)");
+        wiki_copy_utf8(s->wiki_label[i], sizeof s->wiki_label[i], lbl);
+        if (hit->kind == 0) wiki_copy_utf8(s->wiki_detail[i], sizeof s->wiki_detail[i], hit->detail);
+        else {
+            char detail[260];
+            snprintf(detail, sizeof detail, "%s › %s",
+                     hit->kind == 1 ? YAMD_T("Current document") : hit->detail, hit->detail && hit->kind == 2 ? hit->label : hit->label);
+            /* For a section: `<document> › <section>` when other document,
+             * just `Current document` for the active one. */
+            if (hit->kind == 1) snprintf(detail, sizeof detail, "%s", YAMD_T("Current document"));
+            else snprintf(detail, sizeof detail, "%s › %s", hit->detail ? hit->detail : "", hit->label ? hit->label : "");
+            wiki_copy_utf8(s->wiki_detail[i], sizeof s->wiki_detail[i], detail);
+        }
+        s->wiki_is_section[i] = hit->kind != 0;
+    }
+    wiki_hits_free(&h);
+}
+
+static void app_wiki_close(yamd_app *app, int dismissed) {
+    yamd_shell *sh = &app->shell;
+    if (dismissed && sh->wiki_open) {
+        app->wiki_dismissed = 1;
+        app->wiki_dismissed_start = sh->wiki_trigger_start;
+    }
+    sh->wiki_open = 0;
+    sh->wiki_match_count = 0;
+    sh->wiki_selected = 0;
+    sh->wiki_query[0] = '\0';
+}
+
+static void app_wiki_refresh(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    const char *s = yamd_doc_text(&app->doc);
+    if (app->wiki_dismissed) {
+        if (app->wiki_dismissed_start + 2 > app->doc.len ||
+            s[app->wiki_dismissed_start] != '[' || s[app->wiki_dismissed_start + 1] != '[')
+            app->wiki_dismissed = 0;
+    }
+    if (sh->wiki_open) {
+        size_t qlen;
+        int ok = 1;
+        if (app->doc.cursors.count > 1 || yamd_doc_readonly(&app->doc) ||
+            app->doc.caret < sh->wiki_query_start || sh->wiki_trigger_start + 2 > app->doc.len ||
+            sh->wiki_query_start < sh->wiki_trigger_start + 2 ||
+            s[sh->wiki_trigger_start] != '[' || s[sh->wiki_trigger_start + 1] != '[')
+            ok = 0;
+        qlen = ok ? app->doc.caret - sh->wiki_query_start : 0;
+        if (ok) {
+            size_t i;
+            if (qlen > 64) ok = 0;
+            for (i = 0; i < qlen && ok; i++) {
+                char c = s[sh->wiki_query_start + i];
+                if (c == '\n' || c == '\r' || c == ']') ok = 0;
+            }
+        }
+        if (!ok) { app_wiki_close(app, 0); return; }
+        memcpy(sh->wiki_query, s + sh->wiki_query_start, qlen);
+        sh->wiki_query[qlen] = '\0';
+        app_wiki_view_refresh(app);
+        return;
+    }
+    if (app->doc.cursors.count > 1 || yamd_doc_readonly(&app->doc) ||
+        yamd_shell_modal_open(sh) || sh->emoji_open || sh->slash_open ||
+        app->doc.caret < 2 || app->doc.caret != app->doc.anchor)
+        return;
+    if (app->wiki_dismissed) return;
+    if (!app_wiki_probe_ok(app, app->doc.caret - 2)) return;
+    sh->wiki_open = 1;
+    sh->wiki_trigger_start = app->doc.caret - 2;
+    sh->wiki_query_start = app->doc.caret;
+    sh->wiki_selected = 0;
+    sh->wiki_query[0] = '\0';
+    sh->wiki_chosen = -1;
+    app_wiki_view_refresh(app);
+}
+
+static void app_wiki_after_edit(yamd_app *app) { app_wiki_refresh(app); }
+
+static int app_wiki_commit_index(yamd_app *app, int abs_index) {
+    yamd_shell *sh = &app->shell;
+    wiki_hits h;
+    const wiki_hit *hit;
+    char *link = NULL, *rel = NULL, *enc = NULL, *dir = NULL;
+    size_t end, link_len;
+    int ok = 0;
+    if (!wiki_collect(app, sh->wiki_query, &h)) { app_wiki_close(app, 0); return 0; }
+    if (abs_index < 0 || (size_t)abs_index >= h.count) {
+        wiki_hits_free(&h);
+        app_wiki_close(app, 0);
+        return 1;
+    }
+    hit = &h.items[abs_index];
+    if (!app->doc.path || !app->doc.path[0]) {
+        wiki_hits_free(&h);
+        app_wiki_close(app, 0);
+        snprintf(app->message, sizeof app->message, "%s",
+                 YAMD_T("Save the document first to insert a link"));
+        (void)yamd_app_command(app, YAMD_CMD_SAVE);
+        return 1;
+    }
+    if (hit->kind == 0) {
+        dir = yamd_path_dirname_utf8(app->doc.path);
+        rel = dir && hit->abs_path ? yamd_path_relative_to_utf8(dir, hit->abs_path) : NULL;
+        enc = rel ? yamd_md_link_encode_dest_path(rel) : NULL;
+        link = enc ? yamd_md_link_format(hit->label, enc, NULL) : NULL;
+    } else if (hit->kind == 1) {
+        link = hit->anchor_id ? yamd_md_link_format(hit->label, "", hit->anchor_id) : NULL;
+    } else {
+        dir = yamd_path_dirname_utf8(app->doc.path);
+        rel = dir && hit->abs_path ? yamd_path_relative_to_utf8(dir, hit->abs_path) : NULL;
+        enc = rel ? yamd_md_link_encode_dest_path(rel) : NULL;
+        link = enc ? yamd_md_link_format(hit->label, enc, hit->anchor_id) : NULL;
+    }
+    if (!link) goto done;
+    end = app->doc.caret;
+    {
+        const char *s = yamd_doc_text(&app->doc);
+        int n = 0;
+        while (n < 2 && end < app->doc.len && s[end] == ']') { end++; n++; }
+    }
+    link_len = strlen(link);
+    if (yamd_doc_replace(&app->doc, sh->wiki_trigger_start, end, link, link_len)) {
+        app_wiki_close(app, 0);
+        app->doc.caret = sh->wiki_trigger_start + link_len;
+        app->doc.anchor = app->doc.caret;
+        yamd_app_title(app);
+        app_apply_jump(app, app->doc.caret);
+        app->shell.canvas_focus_pending = 1;
+        ok = 1;
+    }
+done:
+    free(link); free(rel); free(enc); free(dir);
+    wiki_hits_free(&h);
+    return ok;
+}
+
+static int app_wiki_commit_selected(yamd_app *app) {
+    return app_wiki_commit_index(app, app->shell.wiki_selected);
+}
+
 static int route_input(void *user, const yamd_ui_event *ev) {
     yamd_app *app = (yamd_app *)user;
     /* Keep the parse current between queued events, not only between frames. */
@@ -5179,6 +5556,36 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                 (ev->key == YAMD_UI_KEY_ENTER || ev->key == YAMD_UI_KEY_TAB))
                 return emoji_apply_selection(app);
             if (ev->key != YAMD_UI_KEY_BACKSPACE) app->shell.emoji_open = 0;
+        }
+        if (app->shell.wiki_open) {
+            if (ev->key == YAMD_UI_KEY_ESCAPE) {
+                app_wiki_close(app, 1);
+                app->shell.canvas_focus_pending = 1;
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_UP) {
+                int cnt = app->shell.wiki_match_count;
+                if (cnt > 0) app->shell.wiki_selected = (app->shell.wiki_selected + cnt - 1) % cnt;
+                app_wiki_view_refresh(app);
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_DOWN) {
+                int cnt = app->shell.wiki_match_count;
+                if (cnt > 0) app->shell.wiki_selected = (app->shell.wiki_selected + 1) % cnt;
+                app_wiki_view_refresh(app);
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt && !ev->shift && ev->key == YAMD_UI_KEY_ENTER) {
+                if (app->shell.wiki_match_count > 0) {
+                    (void)app_wiki_commit_selected(app);
+                    return 1;
+                }
+                app_wiki_close(app, 0);
+            }
+            if (!ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_TAB) {
+                app_wiki_close(app, 0);
+                return 0;
+            }
         }
 
         /* Shift turns every movement into an extension of the selection: the
@@ -5356,7 +5763,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (extend) app->doc.anchor = anchor;
             else app->doc.anchor = app->doc.caret;
         }
-        if (ev->key == YAMD_UI_KEY_BACKSPACE) emoji_refresh(app);
+        if (ev->key == YAMD_UI_KEY_BACKSPACE) { emoji_refresh(app); app_wiki_after_edit(app); }
         return handled;
     }
     case YAMD_UI_EVENT_TEXT:
@@ -5370,10 +5777,19 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             (void)app_mc_insert_text(app, ev->text, ev->text_len);
             return 1;
         }
+        if (app->shell.wiki_open) {
+            app->doc.pending_bold = 0;
+            if (yamd_editor_text(&app->doc, ev->text, ev->text_len)) {
+                yamd_app_title(app);
+                app_wiki_refresh(app);
+            }
+            return 1;
+        }
         if (app->doc.pending_bold) {
             if (yamd_format_insert_text(&app->doc, ev->text, ev->text_len)) {
                 yamd_app_title(app);
                 emoji_refresh(app);
+                app_wiki_after_edit(app);
             }
             return 1;
         }
@@ -5385,6 +5801,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                                          app->settings.auto_pair_brackets, rendered_md(app))) {
                 yamd_app_title(app);
                 emoji_refresh(app);
+                app_wiki_after_edit(app);
                 return 1;
             }
         }
@@ -5393,11 +5810,13 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                                 app->settings.auto_pair_markdown)) {
             yamd_app_title(app);
             emoji_refresh(app);
+            app_wiki_after_edit(app);
             return 1;
         }
         if (yamd_editor_text(&app->doc, ev->text, ev->text_len)) {
             yamd_app_title(app);
             emoji_refresh(app);
+            app_wiki_after_edit(app);
             return 1;
         }
         return 0;
@@ -6185,6 +6604,26 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     app->shell.selection_toolbar_on = app->settings.selection_toolbar != 0;
     app->shell.doc_remote_images = yamd_app_remote_images_active(app);
     yamd_doc_view_set_remote_images(&app->shell.view, app->shell.doc_remote_images);
+    /* FR-MD-026 `[[` index lifecycle: own queue, immutable snapshot poll. */
+    if (!app->wiki_index) {
+        app->wiki_index = (yamd_wiki_index *)calloc(1, sizeof *app->wiki_index);
+        if (app->wiki_index) yamd_wiki_index_init(app->wiki_index);
+    }
+    {
+        char root[1024] = "";
+        if (app->workspace.root[0]) {
+            wiki_copy_utf8(root, sizeof root, app->workspace.root);
+        } else if (app->doc.path && app->doc.path[0]) {
+            char *d = yamd_path_dirname_utf8(app->doc.path);
+            if (d) { wiki_copy_utf8(root, sizeof root, d); free(d); }
+        }
+        if (app->wiki_index && strcmp(root, app->wiki_index_root) != 0) {
+            wiki_copy_utf8(app->wiki_index_root, sizeof app->wiki_index_root, root);
+            yamd_wiki_index_request(app->wiki_index, root[0] ? root : NULL);
+        }
+        if (app->wiki_index) yamd_wiki_index_poll(app->wiki_index);
+    }
+    if (app->shell.wiki_open) app_wiki_refresh(app);
     ntabs = app->tab_count;
     if (ntabs < 1) ntabs = 1;
     if (ntabs > YAMD_APP_MAX_TABS) ntabs = YAMD_APP_MAX_TABS;
@@ -6229,6 +6668,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             frame.export_name = ename;
         }
         cmd = yamd_shell_build(&app->shell, ui, &frame);
+    }
+    if (app->shell.wiki_open && app->shell.wiki_chosen >= 0) {
+        int chosen = app->shell.wiki_chosen;
+        app->shell.wiki_chosen = -1;
+        (void)app_wiki_commit_index(app, chosen);
     }
     if (app->shell.toolbar_cmd != 0) {
         yamd_command tc = (yamd_command)app->shell.toolbar_cmd;

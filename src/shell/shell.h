@@ -198,6 +198,21 @@ typedef struct yamd_shell {
     int toolbar_visible;
     int doc_remote_images;
     int toolbar_cmd;
+    /* FR-MD-026: `[[` picker state, filled by app.c and drawn read-only here. */
+    int wiki_open;
+    int wiki_selected;
+    int wiki_match_count;
+    char wiki_query[65];
+    size_t wiki_trigger_start;
+    size_t wiki_query_start;
+    int wiki_auto_closers;
+    int wiki_match_indices[200];
+    int wiki_chosen;        /* absolute match index clicked last frame, -1 none */
+    int wiki_window_start;
+    char wiki_label[12][256];
+    char wiki_detail[12][256];
+    int wiki_is_section[12];
+    int slash_open;         /* reserved for Step 08 slash menu mutex */
     int emoji_open;
     size_t emoji_start;
     int emoji_sel;

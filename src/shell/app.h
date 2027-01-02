@@ -181,6 +181,11 @@ typedef struct yamd_app {
      * jobs on its own queue): app->tasks runs the workspace scan and polls the
      * result each frame; `ws_job` is the latest scan (stale ones are dropped). */
     struct yamd_task_queue *tasks;
+    /* FR-MD-026 `[[` candidate index (own task queue, never app->tasks). */
+    struct yamd_wiki_index *wiki_index;
+    char wiki_index_root[1024];
+    int wiki_dismissed;
+    size_t wiki_dismissed_start;
     struct yamd_ws_job *ws_job;
     struct {
         int valid;

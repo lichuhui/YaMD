@@ -4,6 +4,7 @@
 
 #include "core/md.h"
 #include "core/md_link.h"
+#include "service/wiki_index.h"
 #include "shell/app.h"
 #include "shell/ui_cui.h"
 #include "support/path.h"
@@ -554,6 +555,54 @@ static void case_dl_outline_export(void) {
     yamd_md_free(md);
 }
 
+
+/* FR-MD-026 Step 04: pure ranking rules. */
+static void case_dl_wiki_score(void) {
+    YAMD_CHECK_INT(yamd_wiki_score("", "anything", "x"), 0);
+    YAMD_CHECK_INT(yamd_wiki_score("安装", "安装指南", NULL), 800);
+    YAMD_CHECK_INT(yamd_wiki_score("安装", "完整安装指南", NULL), 694);
+    YAMD_CHECK_INT(yamd_wiki_score("guide", "Guide", NULL), 1000);
+    YAMD_CHECK_INT(yamd_wiki_score("guide", "用户 Guide", "x"), 693);
+    YAMD_CHECK_INT(yamd_wiki_score("ZZZ", "abc", "def"), -1);
+    YAMD_CHECK(yamd_wiki_score("abc", "a_b_c", NULL) >= 0);
+    YAMD_CHECK(yamd_wiki_find_ci("ABC", "xxabcxx") == 2);
+    YAMD_CHECK(yamd_wiki_find_ci("安装", "中文安装指南") == 6);
+}
+
+/* FR-MD-026 Step 04: wiki snapshot worker + synchronous flush + no files. */
+static void case_dl_wiki_index(void) {
+    char dir[1024], p1[1200], p2[1200], p3[1200];
+    yamd_wiki_index idx;
+    yamd_wiki_snapshot *snap;
+    size_t i, docs = 0, heads = 0;
+    int saw_second = 0;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(p1, sizeof p1, "%s/目标 笔记.md", dir);
+    snprintf(p2, sizeof p2, "%s/Other.md", dir);
+    snprintf(p3, sizeof p3, "%s/plain.txt", dir);
+    dl_write(p1, "# 目标\n\n## 安装 指南\n\n## 重复\n\n## 重复\n");
+    dl_write(p2, "# Other\n\n## Section A\n");
+    dl_write(p3, "# not markdown\n");
+    yamd_wiki_index_init(&idx);
+    yamd_wiki_index_request(&idx, dir);
+    yamd_wiki_index_flush(&idx);
+    snap = idx.cur;
+    YAMD_CHECK(snap != NULL);
+    if (snap) {
+        docs = snap->doc_count;
+        for (i = 0; i < snap->doc_count; i++) {
+            heads += snap->docs[i].head_count;
+            if (strstr(snap->docs[i].abs_path, "Other.md") != NULL) saw_second = 1;
+            YAMD_CHECK(strstr(snap->docs[i].abs_path, "plain.txt") == NULL);
+        }
+        YAMD_CHECK_INT(docs, 2);
+        YAMD_CHECK_INT(heads, 6);
+        YAMD_CHECK(saw_second);
+    }
+    yamd_wiki_index_free(&idx);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-001", "共享标题锚点（FR-MD-026）：中文/连字符/纯标点/section、重名 -1/-2 与 foo-1 冲突、嵌套引用列表标题、行内混排、超长 700 字中文（2100 字节超 2KB）、与 HTML id/TOC 逐项一致、交替构建无状态泄漏", 1,
       case_dl_anchors },
@@ -568,7 +617,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-006", "跨文件锚点点击（FR-MD-026）：other.md#中文-1 打开目标 tab 并跳到第二个同名标题", 2,
       case_dl_cross_file_jump },
     { "TC-DL-007", "HTML 目录选项锚点一致（FR-MD-026）：toc=1 时重名标题 id 为 重复/重复-1", 1,
-      case_dl_outline_export }
+      case_dl_outline_export },
+    { "TC-DL-101", "wiki 打分（FR-MD-026）：空查询基准、中文子串/前缀、英文大小写、模糊匹配与不匹配负值", 1,
+      case_dl_wiki_score },
+    { "TC-DL-102", "wiki 索引（FR-MD-026）：后台快照扫描 2 篇 Markdown、6 个标题、排除 txt、同步 flush 与释放", 1,
+      case_dl_wiki_index }
 };
 
 const yamd_test_suite yamd_suite_links = { "links", k_cases,

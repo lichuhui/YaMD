@@ -161,6 +161,7 @@ add_library(yamd_core STATIC
     src/service/file.c
     src/service/i18n.c
     src/service/workspace.c
+    src/service/wiki_index.c
     src/service/search.c
     src/service/regex.c
     src/service/task.c
