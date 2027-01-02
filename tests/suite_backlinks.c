@@ -5,6 +5,7 @@
 #include "service/backlink_index.h"
 #include "shell/app.h"
 #include "shell/shell.h"
+#include "core/cmd.h"
 #include "support/path.h"
 
 #include <stdio.h>
@@ -201,6 +202,17 @@ static void case_bl_parse_edge(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_bl_panel_command(void) {
+    yamd_app app;
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK_STR(yamd_cmd_name(YAMD_CMD_SIDEBAR_BACKLINKS), "sidebar-backlinks");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    YAMD_CHECK(app.sidebar.visible != 0);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_BACKLINKS);
+    yamd_app_free(&app);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -209,7 +221,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-303", "反链 app 生命周期（FR-FILE-024）：app 启动/刷新/flush 查询未保存 tab override 与空根释放", 2,
       case_bl_app_lifecycle },
     { "TC-DL-304", "反链边界（FR-FILE-024）：空链接/非法 UTF-8 不崩溃、NULL root 返回空结果及释放", 1,
-      case_bl_parse_edge }
+      case_bl_parse_edge },
+    { "TC-DL-305", "反链面板命令（FR-FILE-024）：sidebar-backlinks 名称/app 命令切面板可见、命令名与 View 菜单命令表项存在", 2,
+      case_bl_panel_command }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,
