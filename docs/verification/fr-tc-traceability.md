@@ -3,10 +3,10 @@
 本文件由 `python tools/verify/m11_traceability.py --run-log <全量测试日志> --out <json> --md docs/verification/fr-tc-traceability.md` 生成，请勿手工改数字。
 
 - **显式关联**：仅当某测试用例注册描述或函数体内显式标注了该 FR 编号时才计入（不采用关键词猜测充当覆盖证据）。
-- **运行日志**：`build\verify\after-backlink-fragment-yamd-tests-full.log`；关联 TC 必须在该全量运行日志中出现且无失败才算「通过」。
+- **运行日志**：`build\verify\after-alert-fix-yamd-tests-full.log`；关联 TC 必须在该全量运行日志中出现且无失败才算「通过」。
 - **P0 门槛口径**（优先级 P0 且对标 ●/◐）：共 111 项，显式关联 TC 111 项，关联 TC 在全量日志通过 111 项。
 - **S1 全量口径**（对标 ●/◐ 全部项）：共 146 项，显式关联 TC 146 项，关联 TC 在全量日志通过 146 项。
-- 注册 TC 总数：622（其中含显式 FR 标注 343 个）。
+- 注册 TC 总数：623（其中含显式 FR 标注 344 个）。
 
 ## 逐项追溯明细
 
@@ -50,7 +50,7 @@
 | FR-MD-014 | P0 | ● | YAML Front Matter：文档开头的元数据；识别 `typora-root-url`、`typora-copy-images-to` 等专用键 | TC-IMG-106, TC-IMG-116, TC-MD-014 | 是 | 显式 TC 覆盖 |
 | FR-MD-015 | P0 | ● | 脚注：鼠标悬停时预览脚注内容 | TC-LAY-019, TC-MD-015, TC-VIEW-008 | 是 | 显式 TC 覆盖；脚注编号/文末列表/排版已测；悬停预览未实现 |
 | FR-MD-016 | P0 | ● | 目录：输入 `[TOC]` 插入目录 | TC-FILE-033, TC-LAY-019, TC-MD-016, TC-MD-UPDATE-GLOBAL | 是 | 显式 TC 覆盖 |
-| FR-MD-017 | P0 | ● | 提示块：GitHub 风格的提示块（1.8.6 起） | TC-MD-005, TC-MD-017 | 是 | 显式 TC 覆盖 |
+| FR-MD-017 | P0 | ● | 提示块：GitHub 风格的提示块（1.8.6 起） | TC-MD-005, TC-MD-017, TC-REN-008 | 是 | 显式 TC 覆盖 |
 | FR-MD-018 | P0 | ● | 可选行内扩展：行内公式、下标、上标、高亮，默认关闭 | TC-MD-018, TC-MD-022, TC-MD-INLINE-MUT | 是 | 显式 TC 覆盖；下标/上标/高亮/行内公式解析已测；独立开关默认关闭组合未逐项单测 |
 | FR-MD-019 | P0 | ● | 下划线：使用 `<u>` 标签 | TC-CMD-001-TYPORA, TC-LAY-019, TC-MD-005 | 是 | 显式 TC 覆盖 |
 | FR-MD-020 | P0 | ● | Emoji：`:smile:` 写法 | TC-MD-005, TC-MD-018 | 是 | 显式 TC 覆盖 |
@@ -448,6 +448,7 @@
 - `TC-PREF-003`：偏好设置八个分区：控件存在、Close/Esc 丢弃、Save 校验持久化并实时生效、深色菜单切换写配置、状态栏显隐
 - `TC-PREF-005`：界面语言：偏好 General 页列出内置中文与语言包、保存立即切换界面文字并写入 ui_language、重启恢复、未知语言拒绝、未安装语言包与未配置时按系统语言回退/自动选择（含语言包）
 - `TC-PREF-THEME-UI`：外观页主题选择：每种模式单一主题下拉框（内置预设直接选、自定义文件名按需展开输入，无重复控件），中文词条完整翻译，字体与字号同行同高且首屏无挤压
+- `TC-REN-008`：GitHub Alerts 绘制（FR-MD-017）：5 种提示块各有标题、图标、强调色与底色且互不相同，面板保留 26pt 头部
 - `TC-SHELL-013`：快捷键：Ctrl+/ 切视图、Ctrl+S 保存，而画布没有吃掉这些键
 - `TC-SHELL-018`：HOME/END：这一行的两端，Ctrl 才是文档的两端；翻页是一屏少一行
 - `TC-SHELL-023`：表格按键：Tab/Shift+Tab 走格、末格加行、格内折行上下留在格内

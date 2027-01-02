@@ -582,6 +582,69 @@ static double ren_code_card_width(const yamd_box *box, double ax, double avail) 
     return w;
 }
 
+/* GitHub Alert header: a coloured icon badge and the canonical title, drawn in
+ * the 26pt strip that layout reserves above the alert body. The icon is made
+ * of canvas strokes and pills so it never depends on a glyph being present in
+ * the UI font, and every kind has both a distinct accent and a distinct mark. */
+static void ren_alert_header(render_ctx *ctx, const yamd_box *box, double ax, double ay) {
+    int kind = box->admonition;
+    yamd_rgba accent = yamd_theme_admonition_accent(ctx->theme, kind);
+    yamd_rgba ink;
+    const char *title = yamd_theme_admonition_title(kind);
+    double s = YAMD_ALERT_ICON_SIZE;
+    double ix = ax + YAMD_QUOTE_INDENT;
+    double cy = ay + YAMD_QUOTE_PAD_Y + YAMD_ALERT_HEADER_HEIGHT * 0.5;
+    double iy = cy - s * 0.5;
+    double cx = ix + s * 0.5;
+    double fsize = YAMD_ALERT_TITLE_FONT;
+    double asc, desc, baseline, tx;
+
+    if (yamd_theme_luminance(accent) > 0.35) {
+        ink.r = 13; ink.g = 17; ink.b = 23; ink.a = 255;
+    } else {
+        ink.r = 255; ink.g = 255; ink.b = 255; ink.a = 255;
+    }
+    ren_fill_round_rect(ctx, ix, iy, s, s, 4.0, 4.0, 4.0, 4.0, accent);
+    switch (kind) {
+    case 2: /* Tip: check mark. */
+        ren_stroke_line(ctx, cx - 3.0, cy + 0.2, cx - 0.8, cy + 2.4, 1.6, ink);
+        ren_stroke_line(ctx, cx - 0.8, cy + 2.4, cx + 3.2, cy - 2.4, 1.6, ink);
+        break;
+    case 3: /* Important: exclamation mark in two solid pills. */
+        ren_fill_round_rect(ctx, cx - 0.9, cy - 3.5, 1.8, 4.4, 0.9, 0.9, 0.9, 0.9, ink);
+        ren_fill_round_rect(ctx, cx - 0.95, cy + 1.8, 1.9, 1.9, 0.95, 0.95, 0.95, 0.95, ink);
+        break;
+    case 4: /* Warning: triangle outline. */
+        ren_stroke_line(ctx, cx, cy - 3.4, cx - 3.6, cy + 3.1, 1.4, ink);
+        ren_stroke_line(ctx, cx - 3.6, cy + 3.1, cx + 3.6, cy + 3.1, 1.4, ink);
+        ren_stroke_line(ctx, cx + 3.6, cy + 3.1, cx, cy - 3.4, 1.4, ink);
+        break;
+    case 5: /* Caution: cross. */
+        ren_stroke_line(ctx, cx - 2.6, cy - 2.6, cx + 2.6, cy + 2.6, 1.6, ink);
+        ren_stroke_line(ctx, cx - 2.6, cy + 2.6, cx + 2.6, cy - 2.6, 1.6, ink);
+        break;
+    default: /* Note: information "i". */
+        ren_fill_round_rect(ctx, cx - 0.95, cy - 3.6, 1.9, 1.9, 0.95, 0.95, 0.95, 0.95, ink);
+        ren_fill_round_rect(ctx, cx - 0.9, cy - 0.9, 1.8, 4.4, 0.9, 0.9, 0.9, 0.9, ink);
+        break;
+    }
+    if (!ctx->options->draw_text || !title || !title[0]) return;
+    tx = ix + s + 8.0;
+    asc = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, fsize) : fsize * 0.8;
+    desc = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, fsize) : fsize * 0.2;
+    baseline = cy - (asc + desc) * 0.5 + asc;
+    {
+        yamd_box run;
+        memset(&run, 0, sizeof run);
+        run.type = YAMD_BOX_RUN;
+        run.text = (char *)title;
+        run.size = fsize;
+        run.h = fsize;
+        run.style = YAMD_FONT_BOLD;
+        (void)ren_draw_glyphs(ctx, &run, tx, baseline, fsize, accent);
+    }
+}
+
 /* A surface the block owns. Only the three that mean something as a rectangle
  * are painted here; everything else shows the page.
  *
@@ -627,19 +690,29 @@ static void ren_block_surface(render_ctx *ctx, const yamd_box *box, double ax, d
         break;
     case YAMD_BOX_ROLE_QUOTE: {
         /* A quote is a callout: a soft rounded panel spanning the column with a
-         * floating rounded accent bar in its left gutter. */
+         * floating rounded accent bar in its left gutter. A GitHub Alert keeps
+         * the same silhouette but takes its own accent/tint and draws the
+         * icon-and-title header reserved above its body. */
         double w = avail - ax;
         double r = REN_QUOTE_RADIUS;
         double bh = box->h - 2.0 * REN_QUOTE_BAR_INSET_Y;
+        yamd_rgba qbg, qbar;
+        if (box->admonition >= 1 && box->admonition <= 5) {
+            qbg = yamd_theme_admonition_background(ctx->theme, box->admonition);
+            qbar = yamd_theme_admonition_accent(ctx->theme, box->admonition);
+        } else {
+            qbg = yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BACKGROUND);
+            qbar = yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BAR);
+        }
         if (box->w > w) w = box->w;
         if (box->h > 0.0 && r > box->h * 0.5) r = box->h * 0.5;
-        ren_fill_round_rect(ctx, ax, ay, w, box->h, r, r, r, r,
-                            yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BACKGROUND));
+        ren_fill_round_rect(ctx, ax, ay, w, box->h, r, r, r, r, qbg);
         if (bh < 4.0) bh = box->h * 0.5;
         if (bh > 0.0)
             ren_fill_round_rect(ctx, ax + REN_QUOTE_BAR_INSET_X, ay + REN_QUOTE_BAR_INSET_Y,
-                                REN_QUOTE_BAR, bh, 2.0, 2.0, 2.0, 2.0,
-                                yamd_theme_color(ctx->theme, YAMD_THEME_QUOTE_BAR));
+                                REN_QUOTE_BAR, bh, 2.0, 2.0, 2.0, 2.0, qbar);
+        if (box->admonition >= 1 && box->admonition <= 5)
+            ren_alert_header(ctx, box, ax, ay);
         break;
     }
     case YAMD_BOX_ROLE_RULE:

@@ -1167,6 +1167,83 @@ static void case_render_style_beautify(void) {
     }
 }
 
+/* 6. GitHub Alerts (FR-MD-017): a quote with admonition 1..5 reserves a 26pt
+ * header strip, paints its theme accent bar and tinted panel, draws a kind
+ * icon in the header, and keeps every kind visually distinct. Plain quotes
+ * keep their original height (checked in TC-REN-001). */
+static void case_render_alerts(void) {
+    static const char *const docs[5] = {
+        "> [!NOTE]\n> body\n", "> [!TIP]\n> body\n", "> [!IMPORTANT]\n> body\n",
+        "> [!WARNING]\n> body\n", "> [!CAUTION]\n> body\n"
+    };
+    static const char *const titles[5] = { "Note", "Tip", "Important", "Warning", "Caution" };
+    yamd_rgba accents[5], tints[5];
+    int i, j;
+
+    for (i = 0; i < 5; i++) {
+        yamd_theme theme;
+        yamd_canvas canvas;
+        yamd_box *column = NULL;
+        const yamd_box *quote;
+        double qy = 0.0;
+
+        YAMD_CHECK_INT(render_one(docs[i], 240.0, YAMD_THEME_LIGHT, NULL, 0, &column, &canvas,
+                                  &theme),
+                       0);
+        YAMD_CHECK(column != NULL);
+        if (!column) continue;
+        quote = find_role(column, YAMD_BOX_ROLE_QUOTE, &qy);
+        YAMD_CHECK(quote != NULL);
+        if (quote) {
+            yamd_rgba page = yamd_theme_color(&theme, YAMD_THEME_BACKGROUND);
+            yamd_rgba accent = yamd_theme_color(&theme,
+                                                (yamd_theme_token)(YAMD_THEME_ALERT_NOTE + i));
+            yamd_rgba tint = yamd_theme_admonition_background(&theme, i + 1);
+            yamd_rgba ink = { 255, 255, 255, 255 };
+            if (yamd_theme_luminance(accent) > 0.35) {
+                ink.r = 13; ink.g = 17; ink.b = 23; ink.a = 255;
+            }
+            YAMD_CHECK_INT(quote->admonition, i + 1);
+            YAMD_CHECK_NEAR(quote->h, 71.6, 0.01); /* 25.6 body + 20 pad + 26 header */
+            YAMD_CHECK_NEAR(qy, 0.0, 0.01);
+            /* Accent bar (x 10..14) spans the full panel including the header. */
+            YAMD_CHECK(pixel_is(&canvas, 12, 30, accent));
+            YAMD_CHECK(pixel_is(&canvas, 12, 60, accent));
+            /* The tinted panel covers both header and body, then stops at 71.6. */
+            YAMD_CHECK(pixel_is(&canvas, 100, 5, tint));
+            YAMD_CHECK(pixel_is(&canvas, 100, 45, tint));
+            YAMD_CHECK(pixel_is(&canvas, 100, 72, page));
+            /* The 14pt icon badge sits at the content indent in the header. */
+            YAMD_CHECK(count_color(&canvas, 24, 16, 38, 30, accent) > 70);
+            YAMD_CHECK(count_color(&canvas, 24, 16, 38, 30, ink) >= 4);
+            accents[i] = accent;
+            tints[i] = tint;
+            YAMD_CHECK(strcmp(yamd_theme_admonition_title(i + 1), titles[i]) == 0);
+        }
+        yamd_box_free(column);
+        yamd_canvas_free(&canvas);
+    }
+    for (i = 0; i < 5; i++) {
+        YAMD_CHECK(!rgba_same(accents[i], tints[i]));
+        for (j = i + 1; j < 5; j++) {
+            YAMD_CHECK(!rgba_same(accents[i], accents[j]));
+            YAMD_CHECK(!rgba_same(tints[i], tints[j]));
+        }
+    }
+
+    /* Dark themes use their own accent and tint tokens, never the light pair. */
+    {
+        yamd_theme dark;
+        yamd_theme_init(&dark, YAMD_THEME_DARK);
+        for (i = 0; i < 5; i++) {
+            YAMD_CHECK(!rgba_same(yamd_theme_color(&dark,
+                                                   (yamd_theme_token)(YAMD_THEME_ALERT_NOTE + i)),
+                                  accents[i]));
+            YAMD_CHECK(!rgba_same(yamd_theme_admonition_background(&dark, i + 1), tints[i]));
+        }
+    }
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-REN-001", "绘制：页面、代码底、表头底、线、引用条、字形与图片落到像素上", 4,
       case_render_canvas },
@@ -1181,7 +1258,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-REN-006", "字形 gamma 合成：50% 覆盖按 0.82 曲线变深（145 而非 128）、0/255 覆盖保持页面/墨色、倾斜路径同曲线", 4,
       case_render_glyph_gamma },
     { "TC-REN-007", "样式美化：表格斑马纹、引用内边距、链接下划线避让、勾选强调色与六套主题对比度", 4,
-      case_render_style_beautify }
+      case_render_style_beautify },
+    { "TC-REN-008", "GitHub Alerts 绘制（FR-MD-017）：5 种提示块各有标题、图标、强调色与底色且互不相同，面板保留 26pt 头部", 4,
+      case_render_alerts }
 };
 
 const yamd_test_suite yamd_suite_render = { "render", k_cases,

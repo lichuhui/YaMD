@@ -121,6 +121,10 @@ struct yamd_box {
     int rows;
     int cols;
     int checked;     /* CHECKBOX: 1 when the task item is done */
+    /* GitHub Alert kind on a quote box: 0 ordinary block quote, 1 note, 2 tip,
+     * 3 important, 4 warning, 5 caution (FR-MD-017). Visual-only: it picks the
+     * alert accent/tint and header title, never the geometry of plain quotes. */
+    int admonition;
     /* Enhanced flowchart precomputed edge route (canvas-local point pairs
      * x0,y0,x1,y1,... in route[0..2*route_count-1]) and label anchor centre.
      * Shared by screen, SVG and PDF renderers so all three draw identical lines. */

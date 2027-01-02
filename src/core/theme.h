@@ -71,6 +71,12 @@ typedef enum yamd_theme_token {
     YAMD_THEME_QUOTE_BACKGROUND,
     /* Subtle zebra fill on alternating body rows of a table. */
     YAMD_THEME_TABLE_ALT_BACKGROUND,
+    /* GitHub Alert accents (FR-MD-017): note, tip, important, warning, caution. */
+    YAMD_THEME_ALERT_NOTE,
+    YAMD_THEME_ALERT_TIP,
+    YAMD_THEME_ALERT_IMPORTANT,
+    YAMD_THEME_ALERT_WARNING,
+    YAMD_THEME_ALERT_CAUTION,
     YAMD_THEME_TOKEN_COUNT
 } yamd_theme_token;
 
@@ -101,6 +107,16 @@ const char *yamd_theme_token_name(yamd_theme_token token);
  * transparent black rather than reading past the table: the caller is a
  * renderer on a hot path, and a wrong colour is easier to see than a crash. */
 yamd_rgba yamd_theme_color(const yamd_theme *theme, yamd_theme_token token);
+
+/* GitHub Alert callout presentation, shared by the screen renderer and PDF
+ * export. `kind` is the parser's admonition number 1..5 (0 is an ordinary
+ * quote). An out-of-range kind falls back to note. The accent is the theme's
+ * opaque alert token; the surface is that accent mixed into the page
+ * background (a soft tint in light themes, a quiet glow in dark ones); the
+ * title is the canonical GitHub Alert label ("Note" .. "Caution"). */
+yamd_rgba yamd_theme_admonition_accent(const yamd_theme *theme, int kind);
+yamd_rgba yamd_theme_admonition_background(const yamd_theme *theme, int kind);
+const char *yamd_theme_admonition_title(int kind);
 
 /* Where a box sits, for the resolver. The traversal owns this, not the box: a
  * run inside a quote is muted because of its *ancestor*, and a box that

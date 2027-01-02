@@ -39,7 +39,12 @@ static const yamd_rgba k_light[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_TABLE_BORDER */ {208, 215, 222, 255},
     /* YAMD_THEME_SPELL_ERROR */ {207, 34, 46, 255},
     /* YAMD_THEME_QUOTE_BACKGROUND */ {244, 247, 252, 255},
-    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {248, 250, 252, 255}
+    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {248, 250, 252, 255},
+    /* YAMD_THEME_ALERT_NOTE */ {9, 105, 218, 255},
+    /* YAMD_THEME_ALERT_TIP */ {26, 127, 55, 255},
+    /* YAMD_THEME_ALERT_IMPORTANT */ {130, 80, 223, 255},
+    /* YAMD_THEME_ALERT_WARNING */ {154, 103, 0, 255},
+    /* YAMD_THEME_ALERT_CAUTION */ {207, 34, 46, 255}
 };
 
 static const yamd_rgba k_dark[YAMD_THEME_TOKEN_COUNT] = {
@@ -67,7 +72,12 @@ static const yamd_rgba k_dark[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_TABLE_BORDER */ {48, 54, 61, 255},
     /* YAMD_THEME_SPELL_ERROR */ {248, 81, 73, 255},
     /* YAMD_THEME_QUOTE_BACKGROUND */ {19, 26, 35, 255},
-    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {18, 23, 30, 255}
+    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {18, 23, 30, 255},
+    /* YAMD_THEME_ALERT_NOTE */ {47, 129, 247, 255},
+    /* YAMD_THEME_ALERT_TIP */ {63, 185, 80, 255},
+    /* YAMD_THEME_ALERT_IMPORTANT */ {163, 113, 247, 255},
+    /* YAMD_THEME_ALERT_WARNING */ {210, 153, 34, 255},
+    /* YAMD_THEME_ALERT_CAUTION */ {248, 81, 73, 255}
 };
 
 static const yamd_rgba k_transparent = {0, 0, 0, 0};
@@ -113,7 +123,12 @@ static const yamd_rgba k_newsprint[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_TABLE_BORDER */ {186, 186, 186, 255},
     /* YAMD_THEME_SPELL_ERROR */ {176, 0, 32, 255},
     /* YAMD_THEME_QUOTE_BACKGROUND */ {236, 233, 226, 255},
-    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {236, 235, 230, 255}
+    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {236, 235, 230, 255},
+    /* YAMD_THEME_ALERT_NOTE */ {42, 98, 148, 255},
+    /* YAMD_THEME_ALERT_TIP */ {62, 112, 62, 255},
+    /* YAMD_THEME_ALERT_IMPORTANT */ {116, 76, 148, 255},
+    /* YAMD_THEME_ALERT_WARNING */ {148, 102, 38, 255},
+    /* YAMD_THEME_ALERT_CAUTION */ {164, 52, 46, 255}
 };
 
 static const yamd_rgba k_pixyll[YAMD_THEME_TOKEN_COUNT] = {
@@ -141,7 +156,12 @@ static const yamd_rgba k_pixyll[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_TABLE_BORDER */ {221, 221, 221, 255},
     /* YAMD_THEME_SPELL_ERROR */ {176, 0, 32, 255},
     /* YAMD_THEME_QUOTE_BACKGROUND */ {247, 247, 250, 255},
-    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {250, 250, 252, 255}
+    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {250, 250, 252, 255},
+    /* YAMD_THEME_ALERT_NOTE */ {70, 92, 150, 255},
+    /* YAMD_THEME_ALERT_TIP */ {56, 114, 86, 255},
+    /* YAMD_THEME_ALERT_IMPORTANT */ {112, 80, 148, 255},
+    /* YAMD_THEME_ALERT_WARNING */ {148, 112, 42, 255},
+    /* YAMD_THEME_ALERT_CAUTION */ {168, 58, 62, 255}
 };
 
 static const yamd_rgba k_whitey[YAMD_THEME_TOKEN_COUNT] = {
@@ -169,7 +189,12 @@ static const yamd_rgba k_whitey[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_TABLE_BORDER */ {221, 221, 221, 255},
     /* YAMD_THEME_SPELL_ERROR */ {198, 40, 40, 255},
     /* YAMD_THEME_QUOTE_BACKGROUND */ {244, 248, 252, 255},
-    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {249, 250, 251, 255}
+    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {249, 250, 251, 255},
+    /* YAMD_THEME_ALERT_NOTE */ {36, 132, 193, 255},
+    /* YAMD_THEME_ALERT_TIP */ {38, 132, 83, 255},
+    /* YAMD_THEME_ALERT_IMPORTANT */ {122, 82, 188, 255},
+    /* YAMD_THEME_ALERT_WARNING */ {168, 118, 20, 255},
+    /* YAMD_THEME_ALERT_CAUTION */ {198, 40, 40, 255}
 };
 
 static const yamd_rgba k_gothic[YAMD_THEME_TOKEN_COUNT] = {
@@ -197,7 +222,12 @@ static const yamd_rgba k_gothic[YAMD_THEME_TOKEN_COUNT] = {
     /* YAMD_THEME_TABLE_BORDER */ {204, 204, 204, 255},
     /* YAMD_THEME_SPELL_ERROR */ {176, 0, 0, 255},
     /* YAMD_THEME_QUOTE_BACKGROUND */ {248, 244, 244, 255},
-    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {247, 247, 247, 255}
+    /* YAMD_THEME_TABLE_ALT_BACKGROUND */ {247, 247, 247, 255},
+    /* YAMD_THEME_ALERT_NOTE */ {42, 96, 168, 255},
+    /* YAMD_THEME_ALERT_TIP */ {44, 108, 72, 255},
+    /* YAMD_THEME_ALERT_IMPORTANT */ {116, 68, 148, 255},
+    /* YAMD_THEME_ALERT_WARNING */ {150, 108, 36, 255},
+    /* YAMD_THEME_ALERT_CAUTION */ {174, 32, 34, 255}
 };
 
 static int theme_name_ci_eq(const char *a, const char *b) {
@@ -266,8 +296,42 @@ const char *yamd_theme_token_name(yamd_theme_token token) {
     case YAMD_THEME_SPELL_ERROR: return "spell-error";
     case YAMD_THEME_QUOTE_BACKGROUND: return "quote-background";
     case YAMD_THEME_TABLE_ALT_BACKGROUND: return "table-alt-background";
+    case YAMD_THEME_ALERT_NOTE: return "alert-note";
+    case YAMD_THEME_ALERT_TIP: return "alert-tip";
+    case YAMD_THEME_ALERT_IMPORTANT: return "alert-important";
+    case YAMD_THEME_ALERT_WARNING: return "alert-warning";
+    case YAMD_THEME_ALERT_CAUTION: return "alert-caution";
     default: return "?";
     }
+}
+
+static int alert_kind_index(int kind) {
+    return kind >= 1 && kind <= 5 ? kind - 1 : 0;
+}
+
+yamd_rgba yamd_theme_admonition_accent(const yamd_theme *theme, int kind) {
+    static const yamd_theme_token tokens[5] = {
+        YAMD_THEME_ALERT_NOTE, YAMD_THEME_ALERT_TIP, YAMD_THEME_ALERT_IMPORTANT,
+        YAMD_THEME_ALERT_WARNING, YAMD_THEME_ALERT_CAUTION
+    };
+    return yamd_theme_color(theme, tokens[alert_kind_index(kind)]);
+}
+
+yamd_rgba yamd_theme_admonition_background(const yamd_theme *theme, int kind) {
+    yamd_rgba page = yamd_theme_color(theme, YAMD_THEME_BACKGROUND);
+    yamd_rgba accent = yamd_theme_admonition_accent(theme, kind);
+    double t;
+    if (!theme || page.a == 0 || accent.a == 0) return k_transparent;
+    t = theme->kind == YAMD_THEME_DARK ? 0.16 : 0.08;
+    page.r = (unsigned char)((double)page.r + ((double)accent.r - (double)page.r) * t + 0.5);
+    page.g = (unsigned char)((double)page.g + ((double)accent.g - (double)page.g) * t + 0.5);
+    page.b = (unsigned char)((double)page.b + ((double)accent.b - (double)page.b) * t + 0.5);
+    return page;
+}
+
+const char *yamd_theme_admonition_title(int kind) {
+    static const char *const titles[5] = { "Note", "Tip", "Important", "Warning", "Caution" };
+    return titles[alert_kind_index(kind)];
 }
 
 yamd_rgba yamd_theme_color(const yamd_theme *theme, yamd_theme_token token) {

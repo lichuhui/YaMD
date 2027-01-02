@@ -868,6 +868,60 @@ static int pdf_add_flow(pdf_ctx *ctx, double top, double h, int break_before) {
     return 1;
 }
 
+/* GitHub Alert header for PDF export, mirroring core/render.c: a solid accent
+ * badge with a kind-specific mark, then the canonical title in bold accent. */
+static int pdf_alert_header(pdf_ctx *ctx, const yamd_box *box, double ax, double ay) {
+    int kind = box->admonition;
+    yamd_rgba accent = yamd_theme_admonition_accent(&ctx->theme, kind);
+    yamd_rgba ink;
+    const char *title = yamd_theme_admonition_title(kind);
+    double s = YAMD_ALERT_ICON_SIZE;
+    double ix = ax + YAMD_QUOTE_INDENT;
+    double cy = ay + YAMD_QUOTE_PAD_Y + YAMD_ALERT_HEADER_HEIGHT * 0.5;
+    double iy = cy - s * 0.5;
+    double cx = ix + s * 0.5;
+    double fsize = YAMD_ALERT_TITLE_FONT;
+    double asc = ctx->fonts ? yamd_font_chain_ascent(ctx->fonts, fsize) : fsize * 0.8;
+    double desc = ctx->fonts ? yamd_font_chain_descent(ctx->fonts, fsize) : fsize * 0.2;
+    double baseline = cy - (asc + desc) * 0.5 + asc;
+
+    if (yamd_theme_luminance(accent) > 0.35) {
+        ink.r = 13; ink.g = 17; ink.b = 23; ink.a = 255;
+    } else {
+        ink.r = 255; ink.g = 255; ink.b = 255; ink.a = 255;
+    }
+    if (!pdf_add_fill(ctx, ix, iy, s, s, accent)) return 0;
+    switch (kind) {
+    case 2:
+        if (!pdf_add_line(ctx, cx - 3.0, cy + 0.2, cx - 0.8, cy + 2.4, ink, 1.6)) return 0;
+        if (!pdf_add_line(ctx, cx - 0.8, cy + 2.4, cx + 3.2, cy - 2.4, ink, 1.6)) return 0;
+        break;
+    case 3:
+        if (!pdf_add_fill(ctx, cx - 0.9, cy - 3.5, 1.8, 4.4, ink)) return 0;
+        if (!pdf_add_fill(ctx, cx - 0.95, cy + 1.8, 1.9, 1.9, ink)) return 0;
+        break;
+    case 4:
+        if (!pdf_add_line(ctx, cx, cy - 3.4, cx - 3.6, cy + 3.1, ink, 1.4)) return 0;
+        if (!pdf_add_line(ctx, cx - 3.6, cy + 3.1, cx + 3.6, cy + 3.1, ink, 1.4)) return 0;
+        if (!pdf_add_line(ctx, cx + 3.6, cy + 3.1, cx, cy - 3.4, ink, 1.4)) return 0;
+        break;
+    case 5:
+        if (!pdf_add_line(ctx, cx - 2.6, cy - 2.6, cx + 2.6, cy + 2.6, ink, 1.6)) return 0;
+        if (!pdf_add_line(ctx, cx - 2.6, cy + 2.6, cx + 2.6, cy - 2.6, ink, 1.6)) return 0;
+        break;
+    default:
+        if (!pdf_add_fill(ctx, cx - 0.95, cy - 3.6, 1.9, 1.9, ink)) return 0;
+        if (!pdf_add_fill(ctx, cx - 0.9, cy - 0.9, 1.8, 4.4, ink)) return 0;
+        break;
+    }
+    if (title && title[0]) {
+        if (!pdf_add_run(ctx, ix + s + 8.0, ay, 0.0, 0.0, title, strlen(title), YAMD_FONT_BOLD,
+                         fsize, baseline - ay, accent, 0, 0))
+            return 0;
+    }
+    return 1;
+}
+
 static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, double avail,
                        yamd_theme_place place) {
     switch (box->role) {
@@ -893,13 +947,17 @@ static int pdf_surface(pdf_ctx *ctx, const yamd_box *box, double ax, double ay, 
                                 yamd_theme_color(&ctx->theme, YAMD_THEME_TABLE_ALT_BACKGROUND));
         return 1;
     case YAMD_BOX_ROLE_QUOTE: {
-        yamd_rgba bg = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BACKGROUND);
-        yamd_rgba bar = yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BAR);
+        int alert = box->admonition >= 1 && box->admonition <= 5;
+        yamd_rgba bg = alert ? yamd_theme_admonition_background(&ctx->theme, box->admonition)
+                             : yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BACKGROUND);
+        yamd_rgba bar = alert ? yamd_theme_admonition_accent(&ctx->theme, box->admonition)
+                              : yamd_theme_color(&ctx->theme, YAMD_THEME_QUOTE_BAR);
         double bh = box->h - 20.0;
         if (bh < 4.0) bh = box->h * 0.5;
         if (!pdf_add_fill(ctx, ax, ay, avail - ax, box->h, bg)) return 0;
         if (bh > 0.0)
-            return pdf_add_fill(ctx, ax + 10.0, ay + 10.0, 4.0, bh, bar);
+            if (!pdf_add_fill(ctx, ax + 10.0, ay + 10.0, 4.0, bh, bar)) return 0;
+        if (alert && !pdf_alert_header(ctx, box, ax, ay)) return 0;
         return 1;
     }
     case YAMD_BOX_ROLE_RULE: {

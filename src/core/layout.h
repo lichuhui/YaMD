@@ -48,6 +48,17 @@ typedef /* Code block card chrome (core/layout.c, core/render.c and the shell's 
 /* Glyph box the header language label is drawn at (interface size, not code). */
 #define YAMD_CODE_HEADER_FONT 13.0
 
+/* Quote / GitHub Alert callout metrics shared by layout, screen rendering and
+ * PDF export. A plain quote is body text inside 10pt top/bottom padding. A
+ * GitHub Alert (FR-MD-017) adds a 26pt header strip above the body holding a
+ * 14pt icon and its title ("Note", "Tip", ...), with the same 24pt left indent
+ * as the body text. */
+#define YAMD_QUOTE_INDENT 24.0
+#define YAMD_QUOTE_PAD_Y 10.0
+#define YAMD_ALERT_HEADER_HEIGHT 26.0
+#define YAMD_ALERT_ICON_SIZE 14.0
+#define YAMD_ALERT_TITLE_FONT 14.0
+
 struct yamd_layout_options {
     double width;       /* content width in points */
     double font_size;   /* base font size in points */

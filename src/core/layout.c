@@ -1254,8 +1254,8 @@ static yamd_box *lay_inline_block(yamd_md_document *doc, const yamd_md_node *nod
  * ------------------------------------------------------------------------- */
 
 #define LAY_RULE_THICKNESS 1.0
-#define LAY_QUOTE_INDENT 24.0       /* where a quote's content starts */
-#define LAY_QUOTE_PAD_Y 10.0        /* inner top/bottom breathing room in a quote panel */
+#define LAY_QUOTE_INDENT YAMD_QUOTE_INDENT /* where a quote's content starts */
+#define LAY_QUOTE_PAD_Y YAMD_QUOTE_PAD_Y /* inner top/bottom breathing room in a quote panel */
 #define LAY_MARKER_GAP 8.0          /* between a list marker and its text */
 #define LAY_PARAGRAPH_SPACE 12.0    /* below a paragraph, a quote or a list */
 #define LAY_RULE_SPACE 12.0         /* above and below a thematic break */
@@ -2499,7 +2499,9 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
         yamd_box *child;
         box = lay_blocks(node, YAMD_BOX_BLOCK, width - LAY_QUOTE_INDENT, ctx);
         if (box) {
+            int alert_header = node->admonition >= 1 && node->admonition <= 5 ? 1 : 0;
             box->role = YAMD_BOX_ROLE_QUOTE;
+            box->admonition = alert_header ? node->admonition : 0;
             for (child = box->first_child; child; child = child->next) {
                 child->x = LAY_QUOTE_INDENT;
             }
@@ -2554,11 +2556,17 @@ static int lay_one_block(const yamd_md_node *node, double width, const lay_conte
             }
             /* The indent is part of the quote's width, so the box still hugs its
              * content the way a paragraph does. Vertical inner padding keeps the
-             * first and last baselines off the callout panel's rounded edge. */
-            for (child = box->first_child; child; child = child->next)
-                child->y += LAY_QUOTE_PAD_Y;
-            box->h += 2.0 * LAY_QUOTE_PAD_Y;
-            if (box->first_child) box->baseline += LAY_QUOTE_PAD_Y;
+             * first and last baselines off the callout panel's rounded edge. A
+             * GitHub Alert reserves its header strip (icon + title) above the
+             * body; plain quotes keep the original single-text-row height. */
+            {
+                double top = LAY_QUOTE_PAD_Y +
+                             (box->admonition ? YAMD_ALERT_HEADER_HEIGHT : 0.0);
+                for (child = box->first_child; child; child = child->next)
+                    child->y += top;
+                box->h += top + LAY_QUOTE_PAD_Y;
+                if (box->first_child) box->baseline += top;
+            }
             box->w += LAY_QUOTE_INDENT;
             lay_space(box, 0.0, ctx->in_list ? 0.0 : LAY_PARAGRAPH_SPACE);
         }
