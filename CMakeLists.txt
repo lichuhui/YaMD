@@ -127,6 +127,7 @@ add_library(yamd_core STATIC
     src/core/syntax.c
     src/core/image_md.c
     src/core/format.c
+    src/core/slash_menu.c
     src/core/md.c
     src/core/md_block.c
     src/core/md_inline.c

@@ -448,6 +448,30 @@ macOS 上 Ctrl 对应 Cmd 键，具体键位见 3.8 节。
 3. 插入图片时，如果规则要求上传，YaMD 在后台运行命令，把图片的路径作为参数传入，从命令的输出中读取图片地址。
 4. 命令运行前，界面显示将要执行的完整命令行；用户确认后，同一命令不再重复询问。
 
+### 3.9.14 斜杆菜单（FR-CMD-006）
+
+**触发条件**：仅单光标、非只读；光标位于顶层空行或顶层段落行内容末端，行首可选空格/tab 后紧跟 `/`，`/` 后首个字符不是空格/tab，查询串不超过 64 字节。代码块、块公式、Front Matter、HTML 块、表格、引用、列表及列表项内不触发；光标右侧仍有字符时也不触发。
+
+**过滤**：空查询按目录原序显示全部 14 项；否则对英文标题、空格分隔关键词与中文整串做不区分大小写的分层匹配（精确 1000 > 前缀 800 > 子串 600 > 子序列模糊 0..199），同分按目录顺序稳定排列。`提示块` 同时命中 5 种提示块，`表格`/`公式`/`流程图` 直接命中对应项。
+
+**14 项目录**：
+- `table` Table（`table tbl 表格`）
+- `math-block` Math Block（`math formula latex 公式 块公式`）
+- `code-block` Code Block（`code fence code block 代码块`）
+- `quote` Quote（`quote blockquote 引用`）
+- `callout-note` / `callout-tip` / `callout-important` / `callout-warning` / `callout-caution`（对应 GitHub Alerts `> [!NOTE]` 等两行片段）
+- `diagram-flow` Flowchart（`mermaid flow graph flowchart diagram 图表 流程图`）
+- `diagram-sequence` Sequence Diagram（`mermaid sequence diagram 图表 时序图 序列图`）
+- `diagram-pie` Pie Chart（`mermaid pie chart 图表 饼图`）
+- `divider` Divider（`hr divider horizontal rule 分割线 分隔线`）
+- `task-list` Task List（`todo task checkbox task list 任务 待办 清单`）
+
+**片段与落点**：所有片段内部换行使用文档 EOL 且末尾不带换行；替换整行 `[line_start, line_end_full)`。前后紧邻非空行时各补一个换行形成空行分隔，主体后固定补一个换行。表格与现有 3×3 插入格式一致（`|  |  |  |` / `| --- | --- | --- |` / 两行数据），光标在表头首格内容起点；块公式/代码块光标在围栏间空行行首；引用与 5 种提示块光标在 `> ` 之后；图表光标在图类型声明行行尾；分割线光标落在 `---` 之后的空行行首，避免与后续文本粘连成 setext 标题；任务列表光标在 `- [ ] ` 后。
+
+**图表模板（diag.c 探针结论）**：mermaid fence 下 `graph TD\n  A --> B` 解析为 FLOW（2 节点 1 边）、`sequenceDiagram\n  A->>B: Hello` 解析为 SEQUENCE（actor/message 非空）、`pie\n  "A" : 1\n  "B" : 2` 解析为 PIE（2 节点）。
+
+**非目标**：列表、引用等容器内部暂不触发（避免破坏容器结构），后续版本可扩展。
+
 ## 3.10 对话框与浮层
 
 | 名称 | 触发 | 内容 |

@@ -45,6 +45,7 @@ add_executable(yamd_tests
     suite_caret.c
     suite_links.c
     suite_backlinks.c
+    suite_slash.c
     png_fixture.c
     font_fixture.c
     fixtures/memfs.c
