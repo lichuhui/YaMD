@@ -3,6 +3,7 @@
 
 #include "core/md.h"
 #include "service/backlink_index.h"
+#include "service/wiki_index.h"
 #include "shell/app.h"
 #include "shell/shell.h"
 #include "core/cmd.h"
@@ -426,6 +427,84 @@ static void case_bl_auto_refresh(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-DL-312: cross-tab unsaved wiki insertion. Target is open in one tab;
+ * source is edited in another tab by committing a `[[` picker link without
+ * saving. After flush and returning to target, the backlinks panel captures
+ * that in-memory link while the target's own self-link stays excluded. */
+static void case_bl_cross_tab_unsaved_wiki(void) {
+    char dir[1024], target[1200], source[1200];
+    yamd_ui *ui = yamd_ui_create(900, 600, 1.0f);
+    yamd_app app;
+    const char *text;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(target, sizeof target, "%s/target.md", dir);
+    snprintf(source, sizeof source, "%s/source.md", dir);
+    bl_write(target, "# Target\n\n## Install\n\n[self](#install)\n");
+    bl_write(source, "# Source\n\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, target), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    if (app.wiki_index) yamd_wiki_index_flush(app.wiki_index);
+
+    YAMD_CHECK_INT(yamd_app_open(&app, source), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    if (app.wiki_index) yamd_wiki_index_flush(app.wiki_index);
+    app.doc.caret = app.doc.anchor = app.doc.len;
+    bl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    bl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    yamd_ui_push_text(ui, "target");
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    YAMD_CHECK(app.shell.wiki_match_count > 0);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    text = yamd_doc_text(&app.doc);
+    YAMD_CHECK(text != NULL && strstr(text, "target.md") != NULL);
+    YAMD_CHECK(strstr(text, "[[") == NULL);
+    YAMD_CHECK(app.doc.modified != 0);
+
+    /* No save: flush must sync the other open tab's in-memory text override. */
+    yamd_app_backlinks_flush(&app);
+    YAMD_CHECK_INT(yamd_app_open(&app, target), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_BACKLINKS);
+    YAMD_CHECK_INT(app.bl_count, 1);
+    if (app.bl_count > 0) {
+        YAMD_CHECK(strstr(app.bl_items[0].source_abs_path, "source.md") != NULL);
+        YAMD_CHECK(app.bl_items[0].source_offset > 0);
+    }
+
+    /* Switching back keeps the unsaved source buffer and its link intact. */
+    YAMD_CHECK_INT(yamd_app_open(&app, source), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    text = yamd_doc_text(&app.doc);
+    YAMD_CHECK(text != NULL && strstr(text, "target.md") != NULL);
+    YAMD_CHECK(app.doc.modified != 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -448,7 +527,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-310", "反链窄屏 overlay（FR-FILE-024）：700pt 窗口下渲染反链面板不崩、条目可点击跳转", 2,
       case_bl_narrow_overlay },
     { "TC-DL-311", "反链自动刷新节拍（FR-FILE-024）：首次进入面板布置防抖，到期请求扫描并恢复 2 秒窗口，关闭面板复位状态", 2,
-      case_bl_auto_refresh }
+      case_bl_auto_refresh },
+    { "TC-DL-312", "跨 tab 未保存双链反链联动（FR-FILE-024/FR-MD-026）：另一文档通过 [[ 插入链接且不保存，切回目标文档刷新反链面板捕获该内存链接，自链不刷屏，源 tab 缓冲保留", 2,
+      case_bl_cross_tab_unsaved_wiki }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,

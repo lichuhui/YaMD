@@ -1456,3 +1456,11 @@ ight]`。
 - **CMake 缓存里的 `CUI_D3D12:BOOL=OFF` 会绕过 `if(NOT DEFINED CUI_D3D12)` 默认值**：把默认改成 ON 后，`build-release` 旧缓存仍留着 `OFF`，`main.c` 里 `#ifdef CUI_D3D12` 分支直接没编进去。规则：凡发版构建必须显式传 `-DCUI_D3D12=ON`（或全新目录 configure），并在打包前核验缓存值与二进制确实加载 `d3d12.dll` 而非 `atio6axx.dll`。
 - **后台 worker 副作用断言前必须先 flush 同步队列**：`TC-UPD-004` 在“偏好页开启自动更新并保存”后只跑 `upd_frame` 就断言 `fake.calls == 1`，未调 `yamd_app_flush_update`，macOS Release（`release.yml`）下主线程先于 worker 进入 `fake_get` 导致 `fake.calls=0` 连续挂掉两次重跑（同提交 `RelWithDebInfo` CI 却绿）。规则：凡网络/检查在后台线程执行的测试，断言调用次数/状态前一律先 `yamd_app_flush_update`（或等对应 job idle），不要靠多跑几帧赌线程调度；测试竞态修复只推 `main`，已发布的 tag 绝不移动。
 - **轮询 GitHub API 要包住偶发 `SSLEOFError` 与容量取消**：`urllib` 直连偶发 `UNEXPECTED_EOF_WHILE_READING`，无重试会杀掉后台监控进程；macOS runner 排队 15 分钟被取消后，走 `rerun-failed-jobs` 反而比继续排首次队更快拿到 runner。
+
+## 第 220 轮：Step 11 跨特性收口与发布前静态门禁
+
+- **MSVC 全绿不代表 Linux GCC/Clang 严格告警全绿**：本步用 MinGW GCC `-Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Werror -fsyntax-only` 扫全部 15 个改动 `.c`，发现 MSVC 未拦下的 4 处问题：`md_link.c`/`wiki_index.c` 未使用的 static 函数、`doc.c` 的 `unused-but-set-variable`（`old_len`/`was_materialized`），以及 `md_link.c` 定义的 `yamd_wiki_score`/`yamd_wiki_find_ci` 只在 `service/wiki_index.h` 有原型而自身未包含——补齐时把公共原型同时放进 `md_link.h`，自己的头文件必须能独立看到公共函数声明。每次跨平台收口前不要只编 Windows，补跑这组 GCC 预检能提前拦住 Linux/sanitizer 的 `-Werror`。
+- **命令面板用 CUI 按键、斜杆/双链走 `yamd_ui` 事件队列，测试驱动不能混路径**：同一条测试里先用 `cui_input_key` 驱动命令面板，再切到斜杆浮层时必须改用 `yamd_ui_push_text`/`yamd_ui_push_key`（取 `YAMD_UI_KEY_ENTER`），否则浮层状态看似打开但提交事件未进 app 帧循环，表现为“Enter 关闭了浮层却没插入块”。
+- **撤销栈会把触发斜杆的 `/query` 输入也记成独立事务**：`yamd_doc_set_text(doc,"")` 只清当前内容不抹掉之后键入的撤销记录；斜杆提交块后撤销两步依次回到“斜杆结果”与 `/query` 原文，再按第三次才回到空串。断言“斜杆一次事务”应按完整栈序列写，不要假设撤销两步直接到空文档。
+- **跨 tab 未保存反链同步机制已存在于 `yamd_app_backlinks_flush`**：它遍历所有带 path 的 tab 把内存文本作为 override 推给反链索引；用 `TC-DL-312` 钉死“tab1 打开目标、tab2 未保存 `[[` 插入指向目标、切回目标面板看到 1 条且自链不出现、再切回 tab2 缓冲保留”，不需要额外落盘即可验证跨文档新鲜度。
+- **富文档多光标撤销要同时断言字节、光标集和渲染 AST**：只比 `strcmp` 会漏掉光标快照丢失或 Markdown 重排；`TC-MC-117` 用含链接/表格/Mermaid/GitHub Alert 的文档比较 `yamd_md_render_html` 原文与撤销后输出，并断言双光标原偏移恢复。

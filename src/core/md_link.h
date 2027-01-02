@@ -75,6 +75,11 @@ int yamd_md_link_refs_extract(yamd_md_document *md, const char *src, size_t src_
                               int skip_external, yamd_md_link_ref_list *out);
 void yamd_md_link_ref_list_free(yamd_md_link_ref_list *list);
 
+/* Pure `[[` picker ranking helpers (implemented in md_link.c; also declared
+ * by service/wiki_index.h for picker callers). */
+int yamd_wiki_score(const char *query, const char *primary, const char *secondary);
+long yamd_wiki_find_ci(const char *query, const char *text);
+
 #ifdef __cplusplus
 }
 #endif

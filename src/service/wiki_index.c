@@ -183,14 +183,6 @@ void yamd_wiki_index_init(yamd_wiki_index *index) {
     index->tasks = yamd_task_queue_new();
 }
 
-static void wiki_job_release(wiki_job *job, int keep_result, yamd_wiki_index *index) {
-    if (!job) return;
-    if (index->active_job == job) index->active_job = NULL;
-    if (!keep_result && job->result) wiki_snapshot_free(job->result);
-    free(job->root);
-    free(job);
-}
-
 void yamd_wiki_index_free(yamd_wiki_index *index) {
     void *user;
     if (!index) return;

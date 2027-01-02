@@ -2778,6 +2778,88 @@ static void case_multi_idle_and_readonly(void) {
     yamd_ui_destroy(ui);
 }
 
+/* TC-MC-117: full rendered-window regression in a document containing a link,
+ * a table, a Mermaid fence and a GitHub Alert. Two-cursor insertion followed
+ * by one Ctrl+Z restores the exact source bytes, cursor snapshots and HTML. */
+static char *mc_render_html_copy(const char *src) {
+    yamd_md_options opt;
+    yamd_md_document *md;
+    yamd_md_buf html;
+    char *out = NULL;
+    yamd_md_options_typora(&opt);
+    opt.defer_inlines = 0;
+    md = yamd_md_parse(src, strlen(src), &opt);
+    YAMD_CHECK(md != NULL);
+    if (!md) return NULL;
+    yamd_md_buf_init(&html);
+    yamd_md_render_html(md, &html);
+    if (html.data) {
+        size_t n = strlen(html.data);
+        out = (char *)malloc(n + 1);
+        if (out) memcpy(out, html.data, n + 1);
+    } else {
+        out = (char *)malloc(1);
+        if (out) out[0] = '\0';
+    }
+    yamd_md_buf_free(&html);
+    yamd_md_free(md);
+    return out;
+}
+
+static void case_multi_rich_doc_undo(void) {
+    static const char *src =
+        "# Title\n\n"
+        "[link](https://example.com)\n\n"
+        "| a | b |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n\n"
+        "```mermaid\n"
+        "graph TD\n"
+        "A-->B\n"
+        "```\n\n"
+        "> [!NOTE]\n"
+        "> note text\n\n"
+        "alpha\n"
+        "bravo\n";
+    yamd_ui *ui = yamd_ui_create(900, 700, 1.0f);
+    yamd_app app;
+    size_t pts[2];
+    char *before;
+    char *after;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    pts[0] = (size_t)(strstr(src, "alpha") - src);
+    pts[1] = (size_t)(strstr(src, "bravo") - src);
+    before = mc_render_html_copy(src);
+    YAMD_CHECK(before != NULL);
+    yamd_app_init(&app);
+    app.shell.render = 1;
+    YAMD_CHECK(yamd_doc_set_text(&app.doc, src, strlen(src)));
+    mc_frames(&app, ui, 2);
+    mc_set_points(&app, ui, pts, 2);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    yamd_ui_push_text(ui, "X");
+    mc_frames(&app, ui, 3);
+    YAMD_CHECK(strcmp(yamd_doc_text(&app.doc), src) != 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "Xalpha") != NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "Xbravo") != NULL);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    mc_frames(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), src);
+    YAMD_CHECK_INT(yamd_doc_cursors(&app.doc)->count, 2);
+    YAMD_CHECK(mc_has_point(&app.doc, pts[0]));
+    YAMD_CHECK(mc_has_point(&app.doc, pts[1]));
+    after = mc_render_html_copy(yamd_doc_text(&app.doc));
+    YAMD_CHECK(after != NULL);
+    if (before && after) YAMD_CHECK_STR(after, before);
+    free(before);
+    free(after);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-MC-001", "多光标模型（FR-WYS-024）：归一化钳制到字边界、稳定排序、去重与主光标保留", 1,
       case_caret_model },
@@ -2811,6 +2893,8 @@ static const yamd_test_case k_cases[] = {
       case_column_offset_rendered },
     { "TC-MC-116", "多光标命令白名单（FR-WYS-024）：Ctrl+S 保存、撤销、源码模式切换保留光标集；加粗等编辑命令折叠", 1,
       case_save_keeps_multi },
+    { "TC-MC-117", "富文档多光标撤销集成（FR-WYS-024）：含链接/表格/Mermaid/GitHub Alert 的文档双光标输入后一次 Ctrl+Z 逐字节恢复原文、光标快照与 HTML 树一致", 2,
+      case_multi_rich_doc_undo },
     { "TC-MC-017", "源码视图列映射（FR-WYS-024）：字素列→字节偏移含中文与夹取、offset_rect 与主光标矩形一致", 1,
       case_column_offset_source },
     { "TC-MC-018", "Alt 拖拽纯映射（FR-WYS-024）：竖拖每行一个点光标主光标在终点行、横拖每行选区、CRLF 不跨换行、超限与失败不部分提交", 1,

@@ -807,6 +807,108 @@ static void tc_cp107_execute_modal_and_backlinks(void) {
     YAMD_CHECK_INT(yamd_i18n_set_language(oldlang), 1);
 }
 
+/* TC-CP-109: real Ctrl+Shift+P shortcut on a multi-selection set: opening and
+ * Esc keep every caret/selection untouched; choosing Bold via the palette
+ * executes, folds to the primary selection and edits only that one. */
+static void tc_cp109_multicursor_shortcut_escape_bold(void) {
+    char dir[1024], file[1200], oldlang[64];
+    yamd_app app;
+    yamd_ui *ui = NULL;
+    yamd_caret_set cs;
+    yamd_shell_command cmd;
+    char *slash_doc;
+    snprintf(oldlang, sizeof oldlang, "%s", yamd_i18n_language());
+    YAMD_CHECK_INT(yamd_i18n_set_language("en"), 1);
+    pal_setup(&app, &ui, dir, sizeof dir, file, sizeof file);
+    if (!ui) { YAMD_CHECK_INT(yamd_i18n_set_language(oldlang), 1); return; }
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "aa\nbb", 5), 1);
+    yamd_caret_set_init(&cs);
+    YAMD_CHECK(yamd_caret_set_reserve(&cs, 2));
+    cs.items[0].anchor = 0; cs.items[0].caret = 2;
+    cs.items[1].anchor = 3; cs.items[1].caret = 5;
+    cs.count = 2;
+    YAMD_CHECK(yamd_doc_set_cursors(&app.doc, &cs));
+    yamd_caret_set_free(&cs);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.doc.cursors.count, 2);
+
+    cmd = pal_open_accel(&app, ui);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_COMMAND_PALETTE);
+    YAMD_CHECK_INT(app.shell.palette_open, 1);
+    YAMD_CHECK_INT(app.doc.cursors.count, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "aa\nbb");
+    pal_key(ui, CUI_KEY_ESCAPE);
+    pal_frame_n(&app, ui, 3);
+    YAMD_CHECK_INT(app.shell.palette_open, 0);
+    YAMD_CHECK_INT(app.doc.cursors.count, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "aa\nbb");
+
+    /* Palette Bold is outside the multi whitelist: primary selection gets it. */
+    pal_search(&app, ui, "Bold");
+    YAMD_CHECK(pal_results_has(&app, YAMD_CMD_BOLD));
+    app.shell.palette_selected = 0;
+    for (int i = 0; i < app.shell.palette_count; i++)
+        if (app.shell.palette_results[i] == (int)YAMD_CMD_BOLD)
+            app.shell.palette_selected = i;
+    pal_frame(&app, ui);
+    pal_key(ui, CUI_KEY_ENTER);
+    cmd = pal_frame(&app, ui);
+    pal_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_BOLD);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.doc.cursors.count, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "**aa**\nbb");
+
+    /* Slash insertion and a palette Heading 1 are independent undo steps. */
+    (void)yamd_doc_set_text(&app.doc, "", 0);
+    app.doc.caret = app.doc.anchor = 0;
+    pal_frame_n(&app, ui, 2);
+    yamd_ui_push_text(ui, "/");
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    yamd_ui_push_text(ui, "divider");
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK(app.shell.slash_match_count >= 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    slash_doc = (char *)malloc(strlen(yamd_doc_text(&app.doc)) + 1);
+    YAMD_CHECK(slash_doc != NULL);
+    if (!slash_doc) { yamd_app_free(&app); yamd_ui_destroy(ui); yamd_test_temp_cleanup(dir); YAMD_CHECK_INT(yamd_i18n_set_language(oldlang), 1); return; }
+    strcpy(slash_doc, yamd_doc_text(&app.doc));
+    YAMD_CHECK(strstr(slash_doc, "---") != NULL);
+    pal_search(&app, ui, "Code Block");
+    YAMD_CHECK(pal_results_has(&app, YAMD_CMD_CODE_BLOCK));
+    app.shell.palette_selected = 0;
+    for (int i = 0; i < app.shell.palette_count; i++)
+        if (app.shell.palette_results[i] == (int)YAMD_CMD_CODE_BLOCK)
+            app.shell.palette_selected = i;
+    pal_frame(&app, ui);
+    pal_key(ui, CUI_KEY_ENTER);
+    cmd = pal_frame(&app, ui);
+    pal_frame_n(&app, ui, 1);
+    YAMD_CHECK_INT(cmd, YAMD_CMD_CODE_BLOCK);
+    YAMD_CHECK_INT(yamd_app_command(&app, cmd), 1);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK(strcmp(yamd_doc_text(&app.doc), slash_doc) != 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "```") != NULL);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), slash_doc);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/divider");
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_UNDO), 1);
+    pal_frame_n(&app, ui, 2);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+    free(slash_doc);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+    YAMD_CHECK_INT(yamd_i18n_set_language(oldlang), 1);
+}
+
 /* TC-CP-108: i18n_zh.inc keys stay strictly byte-sorted with no duplicates,
  * and every non-export command table row has a real yamd_app_command case. */
 static int pal_decode_quoted(const char *p, char *out, size_t cap) {
@@ -971,6 +1073,8 @@ static const yamd_test_case k_cases[] = {
      tc_cp107_execute_modal_and_backlinks},
     {"TC-CP-108", "命令面板审计与 i18n（FR-CMD-005）：i18n_zh.inc 严格有序无重复，所有非导出命令在 yamd_app_command 有真实 case", 2,
      tc_cp108_i18n_and_app_audit},
+    {"TC-CP-109", "命令面板多光标与撤销栈（FR-CMD-005/FR-CMD-006/FR-WYS-024）：真实快捷键打开与 Esc 保留多选区、面板加粗折叠主选区，斜杆插入与面板代码块命令各自独立撤销", 2,
+     tc_cp109_multicursor_shortcut_escape_bold},
 };
 
 const yamd_test_suite yamd_suite_palette = {"palette", k_cases,

@@ -1417,7 +1417,7 @@ int yamd_doc_replace_many(yamd_doc *doc, const yamd_caret_set *ranges, const cha
                           const size_t *text_lens) {
     const size_t none = (size_t)-1;
     size_t n, i, k, m = 0, real_count = 0, total_insert = 0;
-    size_t min_start, max_end, old_len;
+    size_t min_start, max_end;
     ptrdiff_t delta_sum = 0;
     mc_entry *e = NULL;
     size_t *orig_map = NULL, *real_slot = NULL;
@@ -1425,7 +1425,7 @@ int yamd_doc_replace_many(yamd_doc *doc, const yamd_caret_set *ranges, const cha
     struct yamd_piece **nodes = NULL;
     yamd_caret_range *out = NULL;
     yamd_txn *t = NULL;
-    int own_txn = 0, was_materialized, rc = 0;
+    int own_txn = 0, rc = 0;
 
     if (!doc || !ranges || !texts || !text_lens) return 0;
     n = ranges->count;
@@ -1525,8 +1525,6 @@ int yamd_doc_replace_many(yamd_doc *doc, const yamd_caret_set *ranges, const cha
 
     if (real_count > 0) {
         seed_materialized(doc);
-        was_materialized = doc->materialized;
-        old_len = doc->len;
         /* Right-to-left: an edit to the right never changes a left range's
          * offsets, so every pending edit prepared above stays valid. */
         for (k = m; k > 0; k--) {

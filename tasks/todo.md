@@ -4523,3 +4523,32 @@ sanitizer + 两个 bench 任务）：
   - `YaMD-0.3.23-macOS-arm64.dmg`：2,902,624 B，`451733dac5467b4559dccf4c0a6b3374b5610885bb7b59d84b2adfa5dad9b2aa`
   - `yamd-0.3.23-Darwin-arm64.tar.gz`：2,342,276 B，`1bb3b124aee4159d2878b538ac6054a81a6c86fe246ddcb1b093e4e994ac36d2`（含 `share/doc/yamd/LICENSE`）
 - **本机环境与已安装版未改动**：未执行安装包 `/S`；`%LOCALAPPDATA%\Programs\YaMD\yamd.exe` 哈希与发版前一致，`DisplayVersion` 保持 `0.3.22` 未变。公网核验临时下载目录已清理。
+
+## 第二百二十轮：Step 11 跨功能联合回归、追溯重生成与发布门禁收口
+
+### 计划
+- [x] 1. 跨平台静态审计：从 `31a1b35^` 到 HEAD 修改的 29 个 `src/` 文件（15 个 `.c`、13 个 `.h`、1 个 `i18n_zh.inc`）核查原型包裹、平台分支、未用 static、格式串与调试残留；`third_party/cui` 干净。
+- [x] 2. 其余 9 个语种 README 同步第 5 面板反向链接（`6e75d42`，9 文件）；`docs/04-architecture.md` §4.4.7 补多光标撤销/合并规则；`docs/01-product-scope.md` 无冲突保持不动。
+- [x] 3. Release 重建并跑全量 `ctest`；直接运行完整 `yamd_tests.exe` 保存纯 UTF-8 日志，并用 `tools/verify/m11_traceability.py` 重生成 `docs/verification/fr-tc-traceability.md`。
+- [x] 4. 补齐四项跨特性交互测试（命令面板×多光标×撤销栈、斜杆×双链互斥、跨 tab 未保存 `[[` 反链、富文档多光标撤销集成）。
+- [x] 5. 准备 Step 11 联合真机走查样例目录与 `docs/verification/wf-features-e2e-manual.md`（真机/微软拼音项如实标待人工）。
+- [x] 6. 写发布门禁交接说明，提交台账/经验/计划；不改版本号、不打 tag、不执行 Release。
+
+### 第 220 轮记录
+- **静态审计与代码卫生修复**：
+  - Windows MSVC `/W4 /WX` Release 构建通过；额外用本机 MinGW GCC 对 15 个改动 `.c` 以 `-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wno-unused-parameter -Werror -fsyntax-only` 预检，修掉 4 处 Linux GCC/Clang 隐患：删除 `src/core/md_link.c` 未用 static `ml_strndup`、删除 `src/service/wiki_index.c` 未用 static `wiki_job_release`；删除 `src/core/doc.c` `yamd_doc_replace_many` 中只赋值未使用的 `old_len`/`was_materialized`；在 `src/core/md_link.h` 补齐 `yamd_wiki_score`/`yamd_wiki_find_ci` 原型（实现于 `md_link.c`，同时被 `service/wiki_index.h` 声明）。修后 15/15 文件严格 GCC 预检通过，`third_party/cui` 无改动，无 TODO/debug 残留。
+  - 改动头文件 13 个中新增公共原型均无 `_WIN32` 包裹错误（`path.h` 原 Windows 专用枚举接口保持基线原样）。
+- **文档与 README**：`6e75d42` `docs(readme): add backlinks panel to translated feature lists`（9 个 README，9+/9-）；`docs/04-architecture.md` §4.4.7 补「多光标批量编辑作为单个撤销步，执行前后光标集快照恢复；连续多光标纯插入按槽位相邻合并（`YAMD_MERGE_MULTI_INPUT`）」；`docs/01-product-scope.md` 检查后无「双链」非目标冲突，未改。
+- **跨特性回归测试**：
+  - `tests/suite_palette.c` 新增 `TC-CP-109`：真实 `Ctrl+Shift+P` 打开/Esc 保留双选区，面板执行 Bold 折叠主选区只加粗首选区为 `"**aa**\nbb"`；斜杆插入后再从命令面板执行 Code Block，撤销栈逐级为斜杆结果→`/divider`→空串。`TC-CP-` 14 cases / 655 checks / 0 failed。
+  - `tests/suite_slash.c` 新增 `TC-SL-106`：双链浮层输入 `/` 时 `slash_open=0`、`wiki_query="/"`、原文 `[[/]]`；斜杆浮层输入 `[[` 时 `wiki_open=0`、查询无匹配、Backspace 恢复 14 项。`TC-SL-` 12 cases / 1,854 checks / 0 failed。
+  - `tests/suite_backlinks.c` 新增 `TC-DL-312`：目标文档开在 tab1，另开源文档在未保存内存中经 `[[` 提交指向 `target.md` 的链接，`yamd_app_backlinks_flush` 同步所有有 path tab 的 override 后切回目标文档，反向链接面板捕获 1 条来自 `source.md` 的链接且目标自链不出现，切回源 tab 缓冲与 modified 保留。`TC-DL-` 24 cases / 6,484 checks / 0 failed。
+  - `tests/suite_caret.c` 新增 `TC-MC-117`：含链接/表格/Mermaid/GitHub Alert 的富文档双光标输入后一次 `Ctrl+Z` 逐字节恢复原文、恢复双光标快照，且 `yamd_md_render_html` 输出与原文完全一致。`TC-MC-` 36 cases / 8,808 checks / 0 failed。
+- **全量门禁实测**：
+  - `cmake --build build-release --parallel`：Release 全部目标通过（日志 `build/verify/build-after-step11.log`）。
+  - 直接运行完整 `build-release/bin/yamd_tests.exe`（Python `subprocess` 捕获原始 bytes 写纯 UTF-8）：退出码 0，**620 cases / 61,939 checks / 0 failed**（`build/verify/after-step11-yamd-tests-full.log`）。
+  - `ctest --test-dir build-release --output-on-failure`：8/9 通过（`yamd_tests` Passed 153.09s、版本、四组 fuzz、`dataset_repeat`、`bench_gate` 2.95s 全绿），唯一失败为既有基线环境项 `yamd_ac_m9_3`（参考浏览器/外部工具缺失，非本步引入）；日志 `build/verify/after-step11-ctest.log`。
+  - 追溯重生成：`python tools/verify/m11_traceability.py --run-log build/verify/after-step11-yamd-tests-full.log --out build/verify/fr-tc-traceability.json --md docs/verification/fr-tc-traceability.md` 退出码 0；`run_log_summary_0_failed=true`、`run_log_passed_cases=620`、P0 门槛 111/111 显式关联且通过、S1 146/146 显式关联且通过；生成文档未手改统计。
+- **Windows 真机联合走查**：已建自建样例 `realtest/docs/wf-feature-test/final-suite/{首页.md,设计 规范.md,sub/实现记录.md}`（未跟踪、不提交，未触碰既有 `mc-notes.md`/`mc-sample.md`），写 `docs/verification/wf-features-e2e-manual.md` 记录环境（Windows 11 10.0.26300，DPI 200%，Release `yamd.exe` 4,809,216 B，mtime 2027-01-02 19:16:52，SHA256 `041F5BEF...B401A4BD3`）与逐步清单；本步未启动 GUI 实例，四项联合走查及 Step 02/04/06/08/09/10 遗留的人机/微软拼音目视项均如实标为**待人工真机执行**，不宣称真机通过。
+- **发布门禁交接（本计划未执行发布）**：当前版本仍 `0.3.23`，未改版本号、未打 tag、未发 Release。后续用户确认发版时需同步 6 类位置：`src/core/version.h`、`CMakeLists.txt` 的 `project(... VERSION ...)`、`.github/workflows/ci.yml` NSIS `/DYAMD_VERSION=...`、`packaging/windows/yamd.nsi` 与 `tools/release/yamd.nsi`、10 个 `README*.md` 的版本徽章/下载链接；跑全量测试后经用户确认推 `main`，等 GitHub Actions 7 个 job 全绿，打附注 tag（不移动已发布 tag），产出并核对 Windows NSIS 安装包 `YaMD-<ver>-win64-setup.exe`、便携包 `YaMD-<ver>-win64-portable.zip` 及 SHA256。
+- **提交**：README 独立提交 `6e75d42`（9 文件）；其余 Step 11 收口改动见随后主提交；用户既有 `.gitignore` 修改与未跟踪文件（`.screenshots/`、`docs/handoff-v0.3.18.md`、`docs/handoff-v0.3.19.md`、`images/yamd-y-a-leaf-symbol-construction.mp4`、`realtest/`、`x.png`、`演示模式切换平滑问题修复.miora`）均未纳入提交。

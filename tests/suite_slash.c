@@ -701,6 +701,63 @@ static void tc_sl_ui_mouse_click(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+/* TC-SL-106: slash and wiki pickers never stack; each picker treats the
+ * other's trigger characters as literal query input. */
+static void tc_sl106_wiki_slash_mutex(void) {
+    char dir[1024], file[1200];
+    yamd_ui *ui = yamd_ui_create(1000, 700, 1.0f);
+    yamd_app app;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    sl_empty_app(&app, ui, dir, sizeof dir, file, sizeof file);
+
+    /* FR-MD-026: wiki picker open, "/" is a literal filter, slash stays shut. */
+    yamd_ui_push_text(ui, "[");
+    sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    YAMD_CHECK_STR(app.shell.wiki_query, "/");
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "[[/]]");
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ESCAPE, 0, 0, 0);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+
+    /* FR-CMD-006: slash open, "[[" stays in the literal query and wiki never
+     * opens; Backspace shrinks the query back to the full catalog. */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.slash_match_count, 14);
+    yamd_ui_push_text(ui, "[");
+    sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/[[");
+    YAMD_CHECK_INT(app.shell.slash_match_count, 0);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+    sl_frame(&app, ui);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/");
+    YAMD_CHECK_INT(app.shell.slash_match_count, 14);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ESCAPE, 0, 0, 0);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     {"TC-SL-001", "斜杆目录（FR-CMD-006）：14 项目录字段非空、key 唯一、kind 一一对应且片段均非空不以 EOL 结尾", 1,
      tc_sl_catalog},
@@ -724,6 +781,8 @@ static const yamd_test_case k_cases[] = {
      tc_sl_i18n},
     {"TC-SL-105", "斜杆鼠标点击（FR-CMD-006）：真实 move/down/up 点击浮层第 3 行提交所点行（Important 提示块）而非高亮首行，浮层关闭、焦点回画布、宽度 320pt", 2,
      tc_sl_ui_mouse_click},
+    {"TC-SL-106", "斜杆与双链互斥（FR-CMD-006/FR-MD-026）：双链浮层中 / 作为查询字面量且斜杆不弹；斜杆浮层中 [[ 按字面过滤不弹双链，退格恢复全量", 2,
+     tc_sl106_wiki_slash_mutex},
 };
 
 const yamd_test_suite yamd_suite_slash = {"slash", k_cases,

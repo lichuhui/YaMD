@@ -62,14 +62,6 @@ static char *ml_strdup(const char *s) {
     return p;
 }
 
-static char *ml_strndup(const char *s, size_t n) {
-    char *p = (char *)malloc(n + 1);
-    if (!p) return NULL;
-    if (n) memcpy(p, s, n);
-    p[n] = '\0';
-    return p;
-}
-
 /* ---- heading plain text and shared slug rule ---- */
 
 static void ml_heading_text(const yamd_md_node *node, ml_buf *out) {
