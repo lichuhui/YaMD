@@ -3,6 +3,7 @@
 #include "core/format.h"
 #include "core/grapheme.h"
 #include "core/md.h"
+#include "core/md_link.h"
 #include "core/table.h"
 #include "core/utf8.h"
 #include "core/version.h"
@@ -753,25 +754,9 @@ static void app_tab_slot_reset(yamd_app_tab *t) {
  * (built from the folder's separator style) still matches the tab opened from
  * a mixed-separator command line path. */
 static int app_same_path(const char *a, const char *b) {
-    if (!a || !b) return a == b;
-#if defined(_WIN32)
-    /* A file opened from a relative command line and later double-clicked from
-     * Explorer arrive as different strings for the same file; resolve both. */
-    char fa[2048], fb[2048];
-    if (GetFullPathNameA(a, (DWORD)sizeof fa, fa, NULL) > 0) a = fa;
-    if (GetFullPathNameA(b, (DWORD)sizeof fb, fb, NULL) > 0) b = fb;
-#endif
-    while (*a && *b) {
-        int ca = (unsigned char)*a, cb = (unsigned char)*b;
-        if (ca == '\\' || ca == '/') ca = '/';
-        if (cb == '\\' || cb == '/') cb = '/';
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb) return 0;
-        a++;
-        b++;
-    }
-    return *a == 0 && *b == 0;
+    /* UTF-8 wide-character normalization (FR-MD-026): no ANSI code page
+     * round-trip, so Chinese paths compare without mojibake. */
+    return yamd_path_same_file_utf8(a, b);
 }
 
 /* Converts a supported import file into Markdown in `doc` (FR-IO-006). The
@@ -5824,118 +5809,87 @@ static int app_ascii_ieq(const char *a, const char *b) {
 /* True for an address with a URI scheme (http:, https:, mailto:, ...), but not
  * for a Windows drive path (`C:\...`). */
 static int app_link_is_external(const char *url) {
-    const char *p;
-    if (!url || !isalpha((unsigned char)url[0])) return 0;
-    if (url[1] == ':' && (url[2] == '\\' || url[2] == '/' || url[2] == '\0')) return 0;
-    for (p = url + 1; *p; p++) {
-        if (*p == ':') return 1;
-        if (!(isalnum((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.')) return 0;
-    }
-    return 0;
+    return yamd_md_link_is_external(url);
 }
 
 static void app_link_percent_decode(const char *in, char *out, size_t cap) {
-    size_t n = 0;
+    char *dec = NULL;
+    size_t n;
     if (!out || cap == 0) return;
     if (!in) {
         out[0] = '\0';
         return;
     }
-    while (*in && n + 1 < cap) {
-        if (in[0] == '%' && isxdigit((unsigned char)in[1]) && isxdigit((unsigned char)in[2])) {
-            int hi = isdigit((unsigned char)in[1]) ? in[1] - '0'
-                                                   : (tolower((unsigned char)in[1]) - 'a' + 10);
-            int lo = isdigit((unsigned char)in[2]) ? in[2] - '0'
-                                                   : (tolower((unsigned char)in[2]) - 'a' + 10);
-            out[n++] = (char)((hi << 4) | lo);
-            in += 3;
-        } else {
-            out[n++] = *in++;
-        }
-    }
-    out[n] = '\0';
-}
-
-static void app_link_heading_text(const yamd_md_node *node, char *out, size_t cap, size_t *len) {
-    const yamd_md_node *child;
-    if (!node || !out || !len || *len + 1 >= cap) return;
-    if (node->type == YAMD_MD_TEXT || node->type == YAMD_MD_CODE) {
-        size_t take = node->literal ? node->literal_len : 0;
-        if (take > cap - 1 - *len) take = cap - 1 - *len;
-        if (take && node->literal) {
-            memcpy(out + *len, node->literal, take);
-            *len += take;
-            out[*len] = '\0';
-        }
+    if (!yamd_md_percent_decode(in, strlen(in), &dec)) {
+        out[0] = '\0';
         return;
     }
-    if (node->type == YAMD_MD_IMAGE) return;
-    for (child = node->first_child; child; child = child->next)
-        app_link_heading_text(child, out, cap, len);
-}
-
-static void app_link_slug(const char *text, char *out, size_t cap) {
-    size_t n = 0;
-    const unsigned char *p = (const unsigned char *)text;
-    int dash = 0;
-    if (!out || cap == 0) return;
-    while (*p && n + 1 < cap) {
-        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
-            dash = n > 0;
-            p++;
-            continue;
-        }
-        if (isalnum(*p) || *p == '_' || *p == '-' || *p >= 0x80) {
-            if (dash && n + 1 < cap) {
-                out[n++] = '-';
-                dash = 0;
-            }
-            out[n++] = (char)(*p >= 'A' && *p <= 'Z' ? *p + 32 : *p);
-        } else {
-            dash = n > 0;
-        }
-        p++;
-    }
+    n = strlen(dec);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, dec, n);
     out[n] = '\0';
+    free(dec);
 }
 
-/* Finds a heading in the active document by visible text (case-insensitive)
- * or by its GitHub-style slug (#my-heading). The offset points at the heading
- * line so the jump puts it at the top of the view. */
+/* Finds a heading in the active document using the shared anchor model
+ * (FR-MD-026): exact anchor id, then title (exact or ASCII case-insensitive),
+ * then the shared slug rule. Covers nested containers and -N duplicates with
+ * no fixed 512-byte buffer. The offset is the heading line start. */
 static int app_find_heading_offset(const yamd_app *app, const char *fragment, size_t *out) {
     yamd_md_options options;
     yamd_md_document *md;
     const char *text;
-    char decoded[512], slug[512];
-    int i, count, found = 0;
+    char *decoded = NULL, *slug = NULL;
+    yamd_md_anchor_list anchors;
+    size_t i;
+    int found = 0, stage;
 
     if (!app || !fragment || !out) return 0;
     if (fragment[0] == '#') fragment++;
-    app_link_percent_decode(fragment, decoded, sizeof decoded);
-    if (!decoded[0]) return 0;
+    if (!yamd_md_percent_decode(fragment, strlen(fragment), &decoded)) return 0;
+    if (!decoded[0]) {
+        free(decoded);
+        return 0;
+    }
     text = yamd_doc_text(&app->doc);
-    if (!text) return 0;
+    if (!text) {
+        free(decoded);
+        return 0;
+    }
     yamd_md_options_typora(&options);
     options.defer_inlines = 0;
     md = yamd_md_parse(text, app->doc.len, &options);
-    if (!md) return 0;
-    count = yamd_md_block_count(md);
-    for (i = 0; i < count && !found; i++) {
-        size_t bs = 0, be = 0, len = 0;
-        char head[512];
-        const yamd_md_node *block = yamd_md_block_at(md, i, &bs, &be);
-        if (!block || block->type != YAMD_MD_HEADING) continue;
-        (void)yamd_md_ensure_inlines(md, (yamd_md_node *)block);
-        head[0] = '\0';
-        app_link_heading_text(block, head, sizeof head, &len);
-        while (len > 0 && (head[len - 1] == ' ' || head[len - 1] == '\t')) head[--len] = '\0';
-        app_link_slug(head, slug, sizeof slug);
-        if (app_ascii_ieq(head, decoded) || app_ascii_ieq(slug, decoded)) {
-            *out = bs;
-            found = 1;
-        }
+    if (!md) {
+        free(decoded);
+        return 0;
     }
+    memset(&anchors, 0, sizeof anchors);
+    if (yamd_md_heading_anchors_build(md, text, app->doc.len, &anchors)) {
+        slug = yamd_md_slug_from_text(decoded);
+        for (stage = 0; stage < 3 && !found; stage++) {
+            for (i = 0; i < anchors.count; i++) {
+                const yamd_md_anchor_entry *e = &anchors.items[i];
+                int hit = 0;
+                if (stage == 0) {
+                    hit = e->anchor_id && app_ascii_ieq(e->anchor_id, decoded);
+                } else if (stage == 1) {
+                    hit = e->title && (strcmp(e->title, decoded) == 0 ||
+                                       app_ascii_ieq(e->title, decoded));
+                } else {
+                    hit = slug && e->anchor_id && strcmp(e->anchor_id, slug) == 0;
+                }
+                if (hit) {
+                    *out = e->content_offset;
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        free(slug);
+    }
+    yamd_md_anchor_list_free(&anchors);
     yamd_md_free(md);
+    free(decoded);
     return found;
 }
 
@@ -5944,7 +5898,7 @@ static int app_find_heading_offset(const yamd_app *app, const char *fragment, si
  * active document; an existing local file opens in a tab (and jumps to its
  * fragment when there is one). */
 static void app_handle_link_click(yamd_app *app, const char *raw) {
-    char target[2048], pathpart[2048], decoded[2048], resolved[2048], dir[1024], slug[512];
+    char target[2048], pathpart[2048], decoded[2048], resolved[2048], dir[1024];
     const char *hash, *frag;
     size_t jump = 0;
     int is_external;
@@ -5962,10 +5916,9 @@ static void app_handle_link_click(yamd_app *app, const char *raw) {
         return;
     }
     hash = strchr(target, '#');
-    snprintf(slug, sizeof slug, "%s", hash ? hash : "");
     if (!hash || hash == target) {
         if (hash && hash[1]) {
-            if (app_find_heading_offset(app, slug, &jump)) {
+            if (app_find_heading_offset(app, hash, &jump)) {
                 app->shell.render = 1;
                 app_apply_jump(app, jump);
                 snprintf(app->message, sizeof app->message, "%s", YAMD_T("Jumped to heading"));

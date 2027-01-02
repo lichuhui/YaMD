@@ -1,5 +1,7 @@
 #include "support/path.h"
 
+#include <ctype.h>
+#include <wchar.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -395,4 +397,324 @@ int yamd_path_restrict_user_only(const char *path) {
 #else
     return chmod(path, 0600) == 0;
 #endif
+}
+
+/* ---- UTF-8 path normalization, relative paths and dirname (FR-MD-026) ---- */
+
+#if defined(_WIN32)
+static wchar_t *path_utf8_to_wide_strict(const char *s) {
+    int n;
+    wchar_t *w;
+    if (!s) return NULL;
+    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    w = (wchar_t *)malloc((size_t)n * sizeof *w);
+    if (!w) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) != n) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+static char *path_wide_to_utf8_alloc(const wchar_t *w) {
+    int n;
+    char *s;
+    if (!w) return NULL;
+    n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) return NULL;
+    s = (char *)malloc((size_t)n);
+    if (!s) return NULL;
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) != n) {
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+
+static char *path_slashes_forward(char *s) {
+    char *p;
+    if (!s) return s;
+    for (p = s; *p; p++) {
+        if (*p == '\\') *p = '/';
+    }
+    return s;
+}
+#endif
+
+static char *path_dup(const char *s, size_t n) {
+    char *p = (char *)malloc(n + 1);
+    if (!p) return NULL;
+    if (n) memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+#if defined(_WIN32)
+int yamd_path_resolve_full_utf8(const char *base_dir, const char *path_utf8, char **out_abs) {
+    wchar_t *wpath = NULL, *wbase = NULL, *wcombo = NULL, *wfull = NULL;
+    size_t cap = 512;
+    int ok = 0, absolute;
+    if (!out_abs) return 0;
+    *out_abs = NULL;
+    if (!path_utf8) return 0;
+    wpath = path_utf8_to_wide_strict(path_utf8);
+    if (!wpath) goto done;
+    absolute = (wpath[0] == L'/' || wpath[0] == L'\\' ||
+                (((wpath[0] >= L'A' && wpath[0] <= L'Z') ||
+                  (wpath[0] >= L'a' && wpath[0] <= L'z')) && wpath[1] == L':'));
+    if (!absolute && base_dir && base_dir[0]) {
+        wbase = path_utf8_to_wide_strict(base_dir);
+        if (!wbase) goto done;
+    }
+    {
+        size_t clen = wcslen(wpath) + (wbase ? wcslen(wbase) + 1 : 0) + 1;
+        wcombo = (wchar_t *)malloc(clen * sizeof *wcombo);
+        if (!wcombo) goto done;
+        if (wbase) {
+            _snwprintf(wcombo, clen, L"%ls\\%ls", wbase, wpath);
+        } else {
+            wmemcpy(wcombo, wpath, wcslen(wpath) + 1);
+        }
+    }
+    for (;;) {
+        DWORD n;
+        wfull = (wchar_t *)malloc(cap * sizeof *wfull);
+        if (!wfull) goto done;
+        n = GetFullPathNameW(wcombo, (DWORD)cap, wfull, NULL);
+        if (n == 0) goto done;
+        if (n < cap) break;
+        free(wfull);
+        wfull = NULL;
+        cap = (size_t)n + 1;
+        if (cap > (1u << 20)) goto done;
+    }
+    *out_abs = path_wide_to_utf8_alloc(wfull);
+    if (*out_abs) {
+        path_slashes_forward(*out_abs);
+        ok = 1;
+    }
+done:
+    free(wpath);
+    free(wbase);
+    free(wcombo);
+    free(wfull);
+    return ok;
+}
+#else
+static char *path_normalize_posix(const char *input) {
+    size_t len = strlen(input);
+    char *out = (char *)malloc(len + 2);
+    size_t *seg = NULL;
+    size_t nseg = 0, i = 0, olen = 0;
+    if (!out) return NULL;
+    seg = (size_t *)malloc((len + 1) * sizeof *seg);
+    if (!seg) { free(out); return NULL; }
+    if (input[0] == '/') out[olen++] = '/';
+    while (i < len) {
+        size_t start = i, slen;
+        while (i < len && input[i] == '/') i++;
+        start = i;
+        while (i < len && input[i] != '/') i++;
+        slen = i - start;
+        if (slen == 0 || (slen == 1 && input[start] == '.')) continue;
+        if (slen == 2 && input[start] == '.' && input[start + 1] == '.') {
+            if (nseg > 0) olen = seg[--nseg];
+            continue;
+        }
+        seg[nseg++] = olen;
+        if (olen > 0 && out[olen - 1] != '/') out[olen++] = '/';
+        memcpy(out + olen, input + start, slen);
+        olen += slen;
+    }
+    if (olen == 0) out[olen++] = '.';
+    out[olen] = '\0';
+    free(seg);
+    return out;
+}
+
+int yamd_path_resolve_full_utf8(const char *base_dir, const char *path_utf8, char **out_abs) {
+    char *joined;
+    size_t blen, plen;
+    if (!out_abs) return 0;
+    *out_abs = NULL;
+    if (!path_utf8) return 0;
+    if (path_utf8[0] == '/') {
+        *out_abs = path_normalize_posix(path_utf8);
+        return *out_abs != NULL;
+    }
+    if (base_dir && base_dir[0]) {
+        blen = strlen(base_dir);
+        plen = strlen(path_utf8);
+        joined = (char *)malloc(blen + plen + 2);
+        if (!joined) return 0;
+        memcpy(joined, base_dir, blen);
+        joined[blen] = '/';
+        memcpy(joined + blen + 1, path_utf8, plen + 1);
+    } else {
+        char cwd[4096];
+        if (!getcwd(cwd, sizeof cwd)) return 0;
+        blen = strlen(cwd);
+        plen = strlen(path_utf8);
+        joined = (char *)malloc(blen + plen + 2);
+        if (!joined) return 0;
+        memcpy(joined, cwd, blen);
+        joined[blen] = '/';
+        memcpy(joined + blen + 1, path_utf8, plen + 1);
+    }
+    {
+        char *abs = path_normalize_posix(joined);
+        int rooted = abs && abs[0] == '/';
+        if (abs && !rooted) {
+            char cwd[4096];
+            if (getcwd(cwd, sizeof cwd)) {
+                size_t cl = strlen(cwd), al = strlen(abs);
+                char *r = (char *)malloc(cl + al + 2);
+                if (r) {
+                    memcpy(r, cwd, cl);
+                    r[cl] = '/';
+                    memcpy(r + cl + 1, abs, al + 1);
+                    free(abs);
+                    abs = path_normalize_posix(r);
+                    free(r);
+                }
+            }
+        }
+        free(joined);
+        *out_abs = abs;
+        return *out_abs != NULL;
+    }
+}
+#endif
+
+int yamd_path_same_file_utf8(const char *a, const char *b) {
+    char *ra = NULL, *rb = NULL;
+    int same = 0;
+    if (!a || !b) return a == b;
+    if (yamd_path_resolve_full_utf8(NULL, a, &ra) && yamd_path_resolve_full_utf8(NULL, b, &rb)) {
+#if defined(_WIN32)
+        same = _stricmp(ra, rb) == 0;
+#else
+        same = strcmp(ra, rb) == 0;
+#endif
+    } else {
+        const unsigned char *p = (const unsigned char *)a, *q = (const unsigned char *)b;
+        for (;; p++, q++) {
+            int ca = *p, cb = *q;
+            if (ca == '\\') ca = '/';
+            if (cb == '\\') cb = '/';
+#if defined(_WIN32)
+            if (ca >= 'A' && ca <= 'Z') ca += 32;
+            if (cb >= 'A' && cb <= 'Z') cb += 32;
+#endif
+            if (ca != cb) { same = 0; break; }
+            if (!ca) { same = 1; break; }
+        }
+    }
+    free(ra);
+    free(rb);
+    return same;
+}
+
+char *yamd_path_relative_to_utf8(const char *base_dir_abs, const char *target_abs) {
+    char *base = NULL, *target = NULL;
+    char *out;
+    size_t *bs = NULL, *ts = NULL;
+    size_t bn = 0, tn = 0, i = 0, j, common = 0, olen = 0;
+    if (!target_abs) return NULL;
+    if (!yamd_path_resolve_full_utf8(base_dir_abs, target_abs, &target)) return NULL;
+    if (!base_dir_abs || !base_dir_abs[0] ||
+        !yamd_path_resolve_full_utf8(NULL, base_dir_abs, &base)) {
+        return target;
+    }
+#if defined(_WIN32)
+    {
+        int drive_diff = 0;
+        if ((base[0] && target[0] && base[1] == ':' && target[1] == ':')) {
+            drive_diff = tolower((unsigned char)base[0]) != tolower((unsigned char)target[0]);
+        } else if ((base[0] == '/') != (target[0] == '/')) {
+            drive_diff = 1;
+        }
+        if (drive_diff) {
+            free(base);
+            return target;
+        }
+    }
+#endif
+    bs = (size_t *)malloc((strlen(base) + 1) * sizeof *bs);
+    ts = (size_t *)malloc((strlen(target) + 1) * sizeof *ts);
+    out = (char *)malloc(strlen(base) + strlen(target) + 8);
+    if (!bs || !ts || !out) {
+        free(base); free(target); free(bs); free(ts); free(out);
+        return NULL;
+    }
+    for (i = 0; base[i];) {
+        while (base[i] == '/') i++;
+        if (!base[i]) break;
+        bs[bn++] = i;
+        while (base[i] && base[i] != '/') i++;
+    }
+    for (i = 0; target[i];) {
+        while (target[i] == '/') i++;
+        if (!target[i]) break;
+        ts[tn++] = i;
+        while (target[i] && target[i] != '/') i++;
+    }
+    while (common < bn && common < tn) {
+        size_t bl = 0, tl = 0;
+        while (base[bs[common] + bl] && base[bs[common] + bl] != '/') bl++;
+        while (target[ts[common] + tl] && target[ts[common] + tl] != '/') tl++;
+        if (bl != tl) break;
+#if defined(_WIN32)
+        if (_strnicmp(base + bs[common], target + ts[common], bl) != 0) break;
+#else
+        if (memcmp(base + bs[common], target + ts[common], bl) != 0) break;
+#endif
+        common++;
+    }
+    for (j = common; j < bn; j++) {
+        memcpy(out + olen, "../", 3);
+        olen += 3;
+    }
+    for (j = common; j < tn; j++) {
+        size_t tl = 0;
+        if (olen > 0 && out[olen - 1] != '/') out[olen++] = '/';
+        while (target[ts[j] + tl] && target[ts[j] + tl] != '/') tl++;
+        memcpy(out + olen, target + ts[j], tl);
+        olen += tl;
+    }
+    if (olen == 0) out[olen++] = '.';
+    out[olen] = '\0';
+    free(base);
+    free(target);
+    free(bs);
+    free(ts);
+    return out;
+}
+
+char *yamd_path_dirname_utf8(const char *file_path) {
+    char *s;
+    size_t n, i;
+    if (!file_path || !file_path[0]) return path_dup(".", 1);
+    n = strlen(file_path);
+    s = path_dup(file_path, n);
+    if (!s) return NULL;
+    for (i = 0; i < n; i++) {
+        if (s[i] == '\\') s[i] = '/';
+    }
+    while (n > 1 && s[n - 1] == '/') n--;
+    s[n] = '\0';
+    /* Root "/" stays "/". */
+    if (n == 1 && s[0] == '/') return s;
+    while (n > 0 && s[n - 1] != '/') n--;
+    if (n == 0) {
+        free(s);
+        return path_dup(".", 1);
+    }
+    /* Root "/" or "C:/" keeps its slash. */
+    if (n == 1) { s[n] = '\0'; return s; }
+    if (n == 3 && s[1] == ':') { s[n] = '\0'; return s; }
+    while (n > 1 && s[n - 1] == '/') n--;
+    s[n] = '\0';
+    return s;
 }

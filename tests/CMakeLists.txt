@@ -43,6 +43,7 @@ add_executable(yamd_tests
     suite_m11_app.c
     suite_enlarge_an.c
     suite_caret.c
+    suite_links.c
     png_fixture.c
     font_fixture.c
     fixtures/memfs.c

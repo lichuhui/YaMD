@@ -63,6 +63,13 @@ void yamd_path_find_info(void *handle, int *is_dir, int *hidden, uint64_t *size,
 void yamd_path_find_close(void *handle);
 #endif
 
+/* UTF-8 path query helpers (FR-MD-026). Returned char* strings are malloc'ed
+ * and freed by the caller. */
+int yamd_path_resolve_full_utf8(const char *base_dir, const char *path_utf8, char **out_abs);
+int yamd_path_same_file_utf8(const char *a, const char *b);
+char *yamd_path_relative_to_utf8(const char *base_dir_abs, const char *target_abs);
+char *yamd_path_dirname_utf8(const char *file_path);
+
 #ifdef __cplusplus
 }
 #endif
