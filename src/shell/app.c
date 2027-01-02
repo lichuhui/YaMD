@@ -6597,13 +6597,6 @@ static void app_backlinks_root(const yamd_app *app, char *root, size_t cap) {
 static void app_backlinks_tick(yamd_app *app, double now) {
     int i, show;
     if (!app || !app->backlinks) return;
-    for (i = 0; i < app->tab_count; i++) {
-        yamd_doc *d = app_tab_doc(app, i);
-        if (d && d->path && d->path[0])
-            yamd_backlink_index_set_doc_override(app->backlinks, d->path,
-                                                 yamd_doc_text(d), d->len,
-                                                 (unsigned long long)d->revision);
-    }
     (void)yamd_backlink_index_poll(app->backlinks);
     show = app->sidebar.visible && app->sidebar.panel == YAMD_SIDEBAR_BACKLINKS;
     if (!show) {
@@ -6615,10 +6608,19 @@ static void app_backlinks_tick(yamd_app *app, double now) {
         app->bl_panel_due = now + 0.4;
         return;
     }
-    if (now >= app->bl_panel_due) {
-        yamd_app_backlinks_refresh(app, 0);
-        app->bl_panel_due = now + 2.0;
+    if (now < app->bl_panel_due) return;
+    /* Refresh overrides and scan only on the debounced 2s cadence, never per
+     * keystroke: reparsing a large unsaved document every frame would stall
+     * typing while the panel is visible. */
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_doc *d = app_tab_doc(app, i);
+        if (d && d->path && d->path[0])
+            yamd_backlink_index_set_doc_override(app->backlinks, d->path,
+                                                 yamd_doc_text(d), d->len,
+                                                 (unsigned long long)d->revision);
     }
+    yamd_app_backlinks_refresh(app, 0);
+    app->bl_panel_due = now + 2.0;
 }
 
 void yamd_app_backlinks_refresh(yamd_app *app, int force) {

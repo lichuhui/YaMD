@@ -431,7 +431,8 @@ void yamd_backlink_index_flush(yamd_backlink_index *index) {
 static yamd_backlink_override *bl_find_override(yamd_backlink_index *index, const char *abs) {
     size_t i;
     for (i = 0; i < index->override_count; i++) {
-        if (yamd_path_same_file_utf8(index->overrides[i].abs_path, abs))
+        if (strcmp(index->overrides[i].abs_path, abs) == 0 ||
+            yamd_path_same_file_utf8(index->overrides[i].abs_path, abs))
             return &index->overrides[i];
     }
     return NULL;
