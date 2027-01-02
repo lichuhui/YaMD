@@ -74,7 +74,7 @@
 - [ ] 微软拼音真实候选窗上屏：`[[` 查询、`/` 斜杆查询、命令面板查询、正文多光标同时上屏；候选窗位置与主光标关系、拼音串不内联到各光标、撤销合并符合预期。（本步仅用 `WM_CHAR` 提交已上屏中文，候选窗本身未验证。）
 - [ ] 源码模式 Alt 拖动/输入完整回归（Step 02 `wf-multicaret-manual.md` d 组）+ 次级流程 e 组（Ctrl+Click、图片放大、偏好设置、切 tab、Esc/点击折叠）。
 - [ ] Step 06 `wf-backlinks-manual.md` 第 1–9 项（含删除源文件提示、空态中文、窄屏 overlay、5000 截断提示）。
-- [ ] Step 08 `wf-slash-manual.md` 第 1–8 项（含 5 种提示块颜色/标题/图标、图表交互画布入口、鼠标点第 2/3 行、撤销两步）。
+- [x] Step 08 `wf-slash-manual.md` 第 1–8 项（含 5 种提示块颜色/标题/图标、图表交互画布入口、鼠标点第 2/3 行、撤销两步）——2027-01-02 已完成，详见 `wf-slash-manual.md`；真实微软拼音物理候选窗仍见上方第 74 行待人工确认。
 - [ ] Step 09/10 `wf-palette-manual.md` a–f 六项（含隐藏导出格式、只读禁用、改键还原与配置哈希一致、模态互斥）。
 
 > 说明：本步已用真实 Release 窗口 + Win32 消息完成联合流程实测并修复反链中文摘要缺陷；物理微软拼音候选窗与其余人工目视项仍保持未勾选，后续由用户在真实桌面与微软拼音下补填。自动化测试已覆盖的等效逻辑见 `tests/suite_caret.c`、`suite_links.c`、`suite_backlinks.c`、`suite_slash.c`、`suite_palette.c` 与 `docs/verification/fr-tc-traceability.md`。

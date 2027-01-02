@@ -1491,3 +1491,12 @@ ight]`。
 - **`yamd_ui_text_runs` 只记录 `yamd_ui_record_text()` 主动写入的文本，不包含 CUI 原生 `cui_label/cui_muted` 文案**：给面板副行加文本断言时首跑 `TC-DL-306` 失败，不是文案错误而是 CUI 原生文本没进 runs；在 `build_backlinks_panel` 调 `yamd_ui_record_text(ui, sub, ...)` 后即可用 `yamd_ui_text_runs`/`strstr` 断言，和斜杆菜单的测试记录方式一致。
 - **自建可复现真机样本很值得**：`backlinkdir/` 里同一个 `target.md` 同时覆盖 `L3 整篇链接`、`L4 #小节一 片段链接`、自链、图片、外链、代码块/行内假链接，两类空态（`unlinked.md` 与 `Ctrl+N` 未保存新文档）、外部改名删除源文件、窄屏 overlay 与 session 重启；配备份 `backlinkdir-initial` + `appdata-backup-step06`，每一步都能对应截图，测后恢复也干净。
 - **WM_CLOSE 遇到未保存文档会弹「保存 / 不保存 / 取消」模态**：要测「不保存退出后 session 恢复」必须像用户一样点「不保存」（截图坐标换算 `显示坐标 × 截图物理缩放比`），否则进程不会退出；正常关闭后 `session` 会记录 3 个 tab 与侧栏第 5 项，重启用 `e2e_launch_session.py` 可验证。
+
+## 第 225 轮：GitHub Alerts 是解析后独立语义块，真机走查要逐类隔离并核对像素/磁盘
+
+- **Markdown 解析器消费 `[!KIND]` 后，layout/render 必须单独承接 `admonition` 元数据**：`node->admonition` 只存在 Markdown AST，`yamd_box` 原来只有 `role=YAMD_BOX_ROLE_QUOTE`，屏幕与 PDF 对普通引用/提示块共用 `QUOTE_BACKGROUND/QUOTE_BAR`，于是 5 种提示块全画成同款浅粉面板且无标题/图标。修复要点是给 `yamd_box` 增仅视觉字段 `admonition` 并在 `layout_quote` 透传、Alert 顶部多预留 26pt 头部并下移子盒/baseline，同时 `theme` 给 5 类独立令牌（底色按页面背景 8%/16% 混色）并由 `render.c`/`pdf.c` 共享同一套 `yamd_theme_admonition_*` 语义，避免屏幕与导出分叉。
+- **单个探针/样例只覆盖一种 Alert 不够，走查 5 类要逐个清空新建**：旧截图 5 个文件名看着齐全，实际像素色值/标题全一致；逐种断言 `quote->admonition`、71.6pt 面板高度、24pt 处强调色竖条、面板底色像素、28pt 处 14pt 徽章图标绘制像素、标题字符串，并加“5 类 accent/tint 两两不同 + 深色主题取值独立”才能钉住回归（`TC-REN-008`）。此外显示名为「备注提示块」，但斜杆关键词是「提示块 备注」，真机用 `/备注提示块` 不命中属关键词设计不是缺陷，应按关键词 `/备注` 等调用。
+- **图表的静态渲染与交互画布能力要分开记录**：流程图/时序图静态渲染正常且右上角入口可打开「图表画布」模态；饼图静态渲染器展示的是数据盒 `A (1)`、`B (2)` 而非扇形（无错误且画布入口仍在）。计划允许“探针替代图/无报错”口径时，文档要如实写渲染样式与已验证范围，不能声称静态饼图已是扇形图。
+- **撤销 1 秒合并窗口会改变 `/query` 的撤销粒度**：连续输入的 `/备注` 与前置文本在 1 秒内提交块后，Ctrl+Z 第一次恢复 `/备注`、第二次按普通输入合并回退查询（文档留下「前置」）；但 `/` 与查询词停顿超过 1 秒会拆成独立撤销步（先撤查询词再撤 `/`），第一次仍能恢复完整 query。写验收断言和说明时要按 `doc.c` 1.0 秒合并规则区分两种时序，避免把正常合并行为误报为缺陷。
+- **PowerShell 恢复目录要复制“源目录内容”而不是把整个源目录塞进已存在目标**：`Copy-Item -Destination C:\...\YaMD` 在目标已存在时会把 `appdata-backup-step08` 整体嵌套一层导致配置看似还原实则哈希不符。正确做法是先清空目标目录内容（先确认目标绝对路径且仅删其子项），再用 `Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force` 复制内容，并在脚本末尾直接打印 config/keybindings 的 SHA256 与备份值比对。
+- **多行测试文档用列表项而不是普通换行段落**：Markdown 会把普通换行当软换行合成一段，Alt 多光标放不到 3 行独立候选；预置 `- alpha\n- bravo\n- charlie\n` 三列表项后拖出 3 个同列光标输入 `/` 才得到清晰的三处独立落点（`- al/pha` 等），同时验证斜杆在多光标下不弹菜单。
