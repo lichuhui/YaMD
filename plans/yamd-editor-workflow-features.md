@@ -366,7 +366,7 @@ plan-format: 1
 
 ## Steps
 
-### Step 01: 多光标核心模型与批量事务/撤销内核 [ ]
+### Step 01: 多光标核心模型与批量事务/撤销内核 [x]
 
 **Size**: L
 **Agent**: strongest
@@ -422,10 +422,10 @@ plan-format: 1
 - 本步独立本地提交后若发现核心问题：未提交时仅对本步修改的受控文件 `git restore --source=HEAD -- src/core/doc.h src/core/doc.c src/core/doc_internal.h CMakeLists.txt tests/CMakeLists.txt tests/test_main.c`（执行前 `git diff --stat` 确认这些文件在本步开始前是干净的——若开始前已有用户未提交修改则禁用该命令，改用补丁反做），并仅删除本步新建的 `src/core/caret_set.c`、`src/core/caret_set.h`、`tests/suite_caret.c` 三个自建文件；已提交则用 `git revert --no-edit <step01_commit>`。回滚后重跑 `cmake --build build-release --parallel` 确认恢复可编译。
 
 **Verification** (minimum coverage — executing agents should add boundary, round-trip, and edge-case tests beyond this list):
-- [ ] Automated: `cmake --build build-release --parallel`
-- [ ] Automated: `build-release/bin/yamd_tests.exe --filter TC-MC-`
-- [ ] Automated: `build-release/bin/yamd_tests.exe --filter TC-WYS`（确认既有文档编辑/撤销无回归）
-- [ ] Automated: `ctest --test-dir build-release --output-on-failure`（全量含 fuzz 与超时门禁）
+- [x] Automated: `cmake --build build-release --parallel`
+- [x] Automated: `build-release/bin/yamd_tests.exe --filter TC-MC-`
+- [x] Automated: `build-release/bin/yamd_tests.exe --filter TC-WYS`（确认既有文档编辑/撤销无回归）
+- [x] Automated: `ctest --test-dir build-release --output-on-failure`（全量含 fuzz 与超时门禁；失败集合与基线完全一致，见 Progress Log）
 
 **Exit criteria**:
 - `yamd_core` 编译链接通过且不引用 CUI；`yamd_doc` 在所有单光标与批量路径下 `cursors` 与主镜像一致；`yamd_doc_replace_many` 在重叠/非法 UTF-8/OOM 注入下原子拒绝，成功时一次撤销完整恢复文本与光标集、合并 dirty 区间长度恒等式成立且增量解析结果与全量解析等价；`TC-MC-` 全绿，全量 `ctest` 通过，本步以单一独立本地提交落地且未裹挟用户既有未提交改动。
@@ -1393,7 +1393,7 @@ This table is the single source of truth for execution state. 状态标记约定
 
 | Step | Status | Notes |
 |------|--------|-------|
-| 01   | [ ]    | 实施前先填基线实测用例总数与全量测试结果；本步本地提交 sha 记此处 |
+| 01   | [x]    | 代码提交 `31a1b35`（feat(core): 多光标核心模型与批量事务/撤销内核；仅 8 个本步文件，未裹挟用户既有 `.gitignore` 改动与未跟踪文件）。基线实测：`yamd_tests` 534 cases / 44045 checks，3 failed（TC-LAY-014、TC-IO-014、TC-WYS-018，均 D-L 性能计时预算环境相关）；ctest 9 项 3 失败（yamd_tests、yamd_bench_gate、yamd_ac_m9_3 均为基线既有失败）。实现：新建 `src/core/caret_set.{h,c}`（`yamd_caret_range`/`yamd_caret_set`、`YAMD_MULTI_CARET_MAX=4096`、init/free/reserve/clear_to_single/clone/sort_ranges/`normalize(set,text,len,preserve_primary)`：钳制、UTF-8 回退、稳定插入排序、按 `[lo,hi)` 去重、空集补 `(0,0)`、保留主光标）；`yamd_doc` 增加 `cursors`（`items[0]` 与 `caret/anchor` 双向镜像：`yamd_doc_cursors`/`yamd_doc_set_cursors`/内部 `doc_cursors_collapse`），全局 grep `memcpy`/`malloc(sizeof(yamd_doc))` 确认无按值拷贝 `yamd_doc` 的点；`src/core/doc.c` 拆出零分配 `pieces_replace_prepared` 与 `doc_record_edit`，新增 `yamd_doc_replace_many`（预检、内部拷贝排序去重、重叠/选区内插入点拒绝、一次性预分配 nodes/pends/added、右到左应用、合并脏区 `edit_start/edit_end_old/edit_new_end`、按输入顺序输出并 normalize(preserve_primary=1)、own_txn 处理、失败零改动）；txn 增加 before/after 光标集快照（仅在 `count>1` 时分配，单光标零额外分配以保留 TC-TXT-M1-OOM 的分配序列，无快照时走 `caret_before/after` 单光标旧路径）并计入 `txn_recount`/`txn_absorb` 转移；undo/redo 循环前预分配并用 `stage_cursors_restore`/`adopt_staged_cursors` 恢复快照；新增 `YAMD_MERGE_MULTI_INPUT`（追加值），`txn_can_merge_multi` 槽位相邻判定修正为 `ne.start == le.start + le.inserted_len + left_shift`（edits 按原始坐标降序存，`left_shift` 为右侧已插入字节和），`txn_absorb` 转移 after 快照；测试钩子 `yamd_doc_test_fail_alloc_after` 覆盖预分配/快照路径。测试：新建 `tests/suite_caret.c`（导出 `yamd_suite_caret`，注册进根 CMakeLists/tests/CMakeLists/test_main），TC-MC-001..015 共 15 用例 8355 checks 全绿（模型、批量替换、拒绝、撤销重做、输入合并与超时、删除不合并、分配失败原子、单光标 1500 步随机对照、增量解析等价、4096/4097 上限、快照失败与大光标集 2048 行、别名与折叠、混合 CRLF/中文/emoji 五光标、双实例与旧接口守卫、固定种子 300 轮多光标差分随机）；`--filter TC-WYS` 41 cases / 8309 checks / 1 failed（仅基线 TC-WYS-018 计时预算）；全量 ctest：`yamd_tests` 549 cases / 52400 checks / 3 failed（失败集合与基线逐项一致：TC-LAY-014、TC-IO-014、TC-WYS-018），9 项中 yamd_bench_gate、yamd_ac_m9_3 为既有失败，无新增失败。未改 FR 矩阵（`FR-WYS-024` 入矩阵按计划在 Step 02）。日志：`build/verify/baseline-ctest.log`、`after-step01-ctest.log`、`mc.log`、`wys.log`。 |
 | 02   | [ ]    | 含 `FR-WYS-024`；真机记录 `docs/verification/wf-multicaret-manual.md` |
 | 03   | [ ]    | 含 `FR-MD-026` 建项；HTML golden 须零期望值修改通过 |
 | 04   | [ ]    | `[[` 浮层与标准链接落盘；真机记录 `docs/verification/wf-wikilink-manual.md` |
