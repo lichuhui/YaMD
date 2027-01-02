@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/caret_set.h"
 #include "core/encoding.h"
 
 typedef enum yamd_eol {
@@ -45,6 +46,13 @@ typedef struct yamd_doc {
     size_t cap;
     size_t caret;        /* byte offset; always a character boundary */
     size_t anchor;       /* the other end of the selection; == caret when none */
+    /* Multi-cursor set (FR-WYS-024). Element 0 is the primary cursor and
+     * `caret`/`anchor` above always mirror it; a single-cursor document holds
+     * exactly one element. The legacy single-cursor entry points below
+     * (insert, backspace, delete, replace, left/right, select all, extend)
+     * collapse the set back to the primary cursor, so a plain edit or click
+     * can never leave stale extra cursors behind. */
+    yamd_caret_set cursors;
     int modified;        /* changed since the last save */
     /* Ctrl+B with no selection arms a bold-input state instead of inserting a
      * bare "****"; the next text typed wraps in **...** cleanly. */
@@ -148,6 +156,46 @@ int yamd_doc_replace(yamd_doc *doc, size_t start, size_t end, const char *text, 
  * with no successful edit is discarded. */
 void yamd_doc_begin_transaction(yamd_doc *doc);
 void yamd_doc_end_transaction(yamd_doc *doc);
+
+/* ---- multi-cursor (FR-WYS-024) ---- */
+
+/* The document's current cursor set. Never NULL; holds at least the primary
+ * cursor, and items[0] mirrors doc->caret/doc->anchor. */
+const yamd_caret_set *yamd_doc_cursors(const yamd_doc *doc);
+
+/* Replaces the cursor set with `set` (copied) and mirrors items[0] into
+ * doc->caret/doc->anchor. Fails, leaving the document untouched, when the set
+ * is empty, holds more than YAMD_MULTI_CARET_MAX cursors, or is out of memory.
+ * The caller is expected to have normalised `set` against the document text. */
+int yamd_doc_set_cursors(yamd_doc *doc, const yamd_caret_set *set);
+
+/* Applies N range replacements as ONE undo step (one transaction, one burst of
+ * edits), built for multi-cursor typing, deletion and paste:
+ *   - ranges[i] replaces [min(anchor,caret), max(anchor,caret)) with
+ *     texts[i] (length text_lens[i]); an empty range is an insertion point;
+ *   - every endpoint must be at a character boundary and within the text, and
+ *     every text must be valid UTF-8 (an empty text may be NULL);
+ *   - identical ranges are deduplicated (the first text wins), and after
+ *     deduplication an overlap - including an insertion point strictly inside
+ *     another selection - returns 0 with the document untouched; ranges that
+ *     only touch at an endpoint are allowed;
+ *   - every edit is pre-allocated before the first piece is touched, so an
+ *     allocation failure, an invalid range or an overlap leaves the text and
+ *     the undo history exactly as they were;
+ *   - edits are applied right-to-left; the document exposes the whole span
+ *     [min start, max end) as one dirty range (edit_start/end_old/new_end);
+ *   - each cursor ends after the text that replaced its own range (a non-empty
+ *     selection collapses to a point), the result keeps the input order with
+ *     the primary cursor first and is normalised against the new text;
+ *   - the transaction's merge key lets consecutive pure-insertion bursts over
+ *     the same N > 1 cursors fold into one undo step (plan D4); a burst with a
+ *     deletion or a non-typing caller transaction never merges;
+ *   - a batch whose replacements are all empty insertions of nothing records
+ *     no undo step at all.
+ * When the document already has an open transaction (yamd_doc_begin_transaction)
+ * the edits join it and are not committed here. Returns 1 on success. */
+int yamd_doc_replace_many(yamd_doc *doc, const yamd_caret_set *ranges,
+                          const char *const *texts, const size_t *text_lens);
 
 int yamd_doc_undo(yamd_doc *doc);
 int yamd_doc_redo(yamd_doc *doc);

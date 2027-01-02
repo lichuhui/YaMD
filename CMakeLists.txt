@@ -119,6 +119,7 @@ add_library(yamd_core STATIC
     src/core/grapheme.c
     src/core/encoding.c
     src/core/text_util.c
+    src/core/caret_set.c
     src/core/doc.c
     src/core/cmd.c
     src/core/edit_rules.c

@@ -14,6 +14,9 @@
 #define YAMD_MERGE_INSERT 1
 #define YAMD_MERGE_BACKSPACE 2
 #define YAMD_MERGE_DELETE 3
+/* Multi-cursor typing burst laid down by yamd_doc_replace_many (plan D4). The
+ * value is appended so the single-cursor keys keep their numbers. */
+#define YAMD_MERGE_MULTI_INPUT 4
 
 #define YAMD_PIECE_BLOCK 128
 
@@ -59,6 +62,16 @@ typedef struct yamd_txn {
     size_t count, cap;
     size_t caret_before, anchor_before;
     size_t caret_after, anchor_after;
+    /* Multi-cursor snapshots (FR-WYS-024, plan D3). Only allocated when the
+     * cursor set had more than one element at that point; single-cursor
+     * transactions restore through caret_before/after and allocate nothing
+     * extra, which keeps the single-cursor allocation-failure paths unchanged
+     * (TC-TXT-M1-OOM). before_cursors/after_cursors are always non-NULL with
+     * a count of N > 1 when present. */
+    yamd_caret_range *before_cursors;
+    size_t before_cursor_count;
+    yamd_caret_range *after_cursors;
+    size_t after_cursor_count;
     double time;
     int merge_key;
     size_t bytes;          /* rough memory cost, for the history limit */
@@ -304,48 +317,36 @@ static void copy_range(const yamd_doc *doc, size_t start, size_t end, char *out)
     copy_node_range(doc, doc->pieces, 0, start, end, out, &out_at);
 }
 
-/* Replaces [start,end): split, drop the middle pieces, insert one piece for
- * the new bytes. Two spare nodes make a split inside a piece allocation-free
- * after this function has checked for OOM. */
-static int pieces_replace(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len) {
-    struct yamd_piece *spare1 = node_new(0, 0, 0);
-    struct yamd_piece *spare2 = node_new(0, 0, 0);
-    struct yamd_piece *ins = NULL;
+/* Replaces [start,end) using pieces the caller already allocated: `spare1` and
+ * `spare2` are the two split spares, `ins` the node for the inserted bytes
+ * (NULL when len == 0). The doc->added store must already have room for `len`
+ * more bytes at doc->added_len. Nothing here allocates, so the edit itself
+ * cannot fail - the batch path (yamd_doc_replace_many) relies on that to keep
+ * a multi-range replacement atomic. Consumes all three nodes: a split spare
+ * becomes a tree node when the split lands inside a piece and is freed when it
+ * does not; `ins` joins the tree. */
+static void pieces_replace_prepared(yamd_doc *doc, size_t start, size_t end, const char *text,
+                                    size_t len, struct yamd_piece *spare1,
+                                    struct yamd_piece *spare2, struct yamd_piece *ins) {
     struct yamd_piece *a, *b, *mid, *c;
     size_t added_start = doc->added_len;
 
-    if (!spare1 || !spare2) {
-        free(spare1);
-        free(spare2);
-        return 0;
-    }
     if (len) {
-        ins = node_new(1, added_start, len);
-        if (!ins) {
-            free(spare1);
-            free(spare2);
-            return 0;
-        }
+        ins->source = 1;
+        ins->start = added_start;
+        ins->len = len;
+        ins->bytes = len;
+        ins->prio = next_prio();
+        ins->left = ins->right = NULL;
+        memcpy(doc->added + added_start, text, len);
     }
-    if (!added_reserve(doc, added_start + len)) {
+    if (!split_tree(doc->pieces, start, &a, &b, &spare1) ||
+        !split_tree(b, end - start, &mid, &c, &spare2)) {
+        /* Unreachable: a non-NULL spare makes split_tree allocation-free. */
         free(spare1);
         free(spare2);
         free(ins);
-        return 0;
-    }
-    if (len) memcpy(doc->added + added_start, text, len);
-
-    if (!split_tree(doc->pieces, start, &a, &b, &spare1)) {
-        free(spare1);
-        free(spare2);
-        free(ins);
-        return 0;
-    }
-    if (!split_tree(b, end - start, &mid, &c, &spare2)) {
-        free(spare1);
-        free(spare2);
-        free(ins);
-        return 0;
+        return;
     }
     tree_free(mid);
     if (len) {
@@ -358,6 +359,37 @@ static int pieces_replace(yamd_doc *doc, size_t start, size_t end, const char *t
     free(spare2);
     doc->len = doc->len - (end - start) + len;
     doc->materialized = 0;
+}
+
+/* Replaces [start,end): split, drop the middle pieces, insert one piece for
+ * the new bytes. Two spare nodes make a split inside a piece allocation-free
+ * after this function has checked for OOM. */
+static int pieces_replace(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len) {
+    struct yamd_piece *spare1 = node_new(0, 0, 0);
+    struct yamd_piece *spare2 = node_new(0, 0, 0);
+    struct yamd_piece *ins = NULL;
+    size_t added_start = doc->added_len;
+
+    if (!spare1 || !spare2) {
+        free(spare1);
+        free(spare2);
+        return 0;
+    }
+    if (len) {
+        ins = node_new(0, 0, 0);
+        if (!ins) {
+            free(spare1);
+            free(spare2);
+            return 0;
+        }
+    }
+    if (!added_reserve(doc, added_start + len)) {
+        free(spare1);
+        free(spare2);
+        free(ins);
+        return 0;
+    }
+    pieces_replace_prepared(doc, start, end, text, len, spare1, spare2, ins);
     return 1;
 }
 
@@ -371,7 +403,28 @@ static void txn_free(yamd_txn *t) {
         free(t->edits[i].inserted);
     }
     free(t->edits);
+    free(t->before_cursors);
+    free(t->after_cursors);
     free(t);
+}
+
+/* Copies the cursor set for an undo snapshot, or returns NULL with *out_n = 0
+ * when there is nothing extra to store: a single-cursor transaction restores
+ * through caret_before/after, so only a set with more than one element is
+ * copied (and then items[0] mirrors doc->caret/anchor exactly as at commit). */
+static yamd_caret_range *snapshot_cursors(const yamd_doc *doc, size_t *out_n) {
+    size_t n = doc->cursors.count;
+    yamd_caret_range *arr;
+    *out_n = 0;
+    if (n <= 1 || !doc->cursors.items) return NULL;
+    if (n > YAMD_MULTI_CARET_MAX) n = YAMD_MULTI_CARET_MAX;
+    arr = (yamd_caret_range *)malloc(n * sizeof *arr);
+    if (!arr) return NULL;
+    memcpy(arr, doc->cursors.items, n * sizeof *arr);
+    arr[0].caret = doc->caret;
+    arr[0].anchor = doc->anchor;
+    *out_n = n;
+    return arr;
 }
 
 static yamd_txn *txn_new(const yamd_doc *doc, int merge_key) {
@@ -382,6 +435,8 @@ static yamd_txn *txn_new(const yamd_doc *doc, int merge_key) {
     t->time = yamd_clock_now();
     t->merge_key = merge_key;
     t->bytes = sizeof *t;
+    t->before_cursors = snapshot_cursors(doc, &t->before_cursor_count);
+    if (t->before_cursors) t->bytes += t->before_cursor_count * sizeof *t->before_cursors;
     return t;
 }
 
@@ -403,6 +458,8 @@ static void txn_recount(yamd_txn *t) {
     size_t i, bytes = sizeof *t + t->cap * sizeof *t->edits;
     for (i = 0; i < t->count; i++)
         bytes += t->edits[i].removed_len + t->edits[i].inserted_len;
+    if (t->before_cursors) bytes += t->before_cursor_count * sizeof *t->before_cursors;
+    if (t->after_cursors) bytes += t->after_cursor_count * sizeof *t->after_cursors;
     t->bytes = bytes;
 }
 
@@ -499,9 +556,40 @@ static int txn_pure_delete(const yamd_txn *t) {
     return t->count > 0;
 }
 
+/* Multi-cursor typing merge (FR-WYS-024, plan D4): a burst of pure insertions
+ * over N > 1 cursors absorbs the next burst when every slot continues right
+ * after the text the previous burst inserted there. Both transactions store
+ * their edits right-to-left by original position, so the last N edits of
+ * `last` line up slot-for-slot with the N edits of `t`. */
+static int txn_can_merge_multi(const yamd_txn *last, const yamd_txn *t) {
+    size_t n, k;
+    if (t->time < last->time || t->time - last->time > YAMD_UNDO_MERGE_SECONDS) return 0;
+    if (!last->after_cursors || last->after_cursor_count < 2) return 0;
+    n = last->after_cursor_count;
+    if (!t->after_cursors || t->after_cursor_count != n) return 0;
+    if (t->count != n || last->count < n || last->count % n != 0) return 0;
+    if (!txn_pure_insert(last) || !txn_pure_insert(t)) return 0;
+    /* Edits are stored right-to-left by position, so index 0 is the rightmost
+     * slot and higher indices are slots further left. A slot's position in the
+     * buffer after `last` is where `last` left it: the stored start, plus the
+     * bytes it inserted, plus every insertion of the slots to its left (those
+     * shift it right). `t`'s starts are already in that post-`last` buffer. */
+    {
+        size_t left_shift = 0;
+        for (k = n; k-- > 0;) {
+            const yamd_txn_edit *le = &last->edits[last->count - n + k];
+            const yamd_txn_edit *ne = &t->edits[k];
+            if (ne->removed_len != 0) return 0;
+            if (ne->start != le->start + le->inserted_len + left_shift) return 0;
+            left_shift += le->inserted_len;
+        }
+    }
+    return 1;
+}
 static int txn_can_merge(const yamd_txn *last, const yamd_txn *t) {
     const yamd_txn_edit *le, *ne;
     if (!last || last->merge_key != t->merge_key || t->merge_key == YAMD_MERGE_NONE) return 0;
+    if (t->merge_key == YAMD_MERGE_MULTI_INPUT) return txn_can_merge_multi(last, t);
     if (t->count != 1 || last->count == 0) return 0;
     if (t->time < last->time || t->time - last->time > YAMD_UNDO_MERGE_SECONDS) return 0;
     le = &last->edits[last->count - 1];
@@ -524,6 +612,13 @@ static int txn_absorb(yamd_doc *doc, yamd_txn *last, yamd_txn *t) {
     last->time = t->time;
     last->caret_after = t->caret_after;
     last->anchor_after = t->anchor_after;
+    if (t->after_cursors) {
+        free(last->after_cursors);
+        last->after_cursors = t->after_cursors;
+        last->after_cursor_count = t->after_cursor_count;
+        t->after_cursors = NULL;
+        t->after_cursor_count = 0;
+    }
     t->count = 0;            /* the edits moved; do not free their strings */
     txn_free(t);
     doc->undo_bytes -= last->bytes;
@@ -560,6 +655,8 @@ void yamd_doc_end_transaction(yamd_doc *doc) {
     }
     t->caret_after = doc->caret;
     t->anchor_after = doc->anchor;
+    t->after_cursors = snapshot_cursors(doc, &t->after_cursor_count);
+    if (t->after_cursors) t->bytes += t->after_cursor_count * sizeof *t->after_cursors;
     if (doc->undo_count > 0 && txn_can_merge(doc->undo[doc->undo_count - 1], t) &&
         txn_absorb(doc, doc->undo[doc->undo_count - 1], t))
         return;
@@ -776,6 +873,18 @@ static void seed_materialized(yamd_doc *doc) {
     doc->materialized = 1;
 }
 
+/* The change record every buffer edit leaves for views and caches: the single
+ * dirty range [start, end) -> [start, start + len) and the bumped counters. */
+static void doc_record_edit(yamd_doc *doc, size_t start, size_t end, size_t len) {
+    doc->edit_serial++;
+    doc->edit_incremental = 1;
+    doc->edit_start = start;
+    doc->edit_end_old = end;
+    doc->edit_new_end = start + len;
+    doc->modified = 1;
+    doc->revision++;
+}
+
 static int apply_raw(yamd_doc *doc, size_t start, size_t end, const char *text, size_t len) {
     int was_materialized;
     size_t old_len = doc->len;
@@ -785,13 +894,7 @@ static int apply_raw(yamd_doc *doc, size_t start, size_t end, const char *text, 
     was_materialized = doc->materialized;
     if (!pieces_replace(doc, start, end, text, len)) return 0;
     (void)doc_after_replace(doc, start, end, text, len, was_materialized, old_len);
-    doc->edit_serial++;
-    doc->edit_incremental = 1;
-    doc->edit_start = start;
-    doc->edit_end_old = end;
-    doc->edit_new_end = start + len;
-    doc->modified = 1;
-    doc->revision++;
+    doc_record_edit(doc, start, end, len);
     return 1;
 }
 
@@ -820,13 +923,7 @@ static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *te
     }
     if (have_pending) pending_append(t, &pending);
     (void)doc_after_replace(doc, start, end, text, len, was_materialized, old_len);
-    doc->edit_serial++;
-    doc->edit_incremental = 1;
-    doc->edit_start = start;
-    doc->edit_end_old = end;
-    doc->edit_new_end = start + len;
-    doc->modified = 1;
-    doc->revision++;
+    doc_record_edit(doc, start, end, len);
 
     if (move_caret) {
         doc->caret = doc->anchor = start + len;
@@ -839,6 +936,20 @@ static int replace_range(yamd_doc *doc, size_t start, size_t end, const char *te
 
 /* ---- public editing API ---- */
 
+/* Keeps `cursors` at the single primary cursor (FR-WYS-024): every legacy
+ * single-cursor entry point funnels here, so a stale multi-cursor set can
+ * never survive a plain edit or navigation call. Reuses the owned storage, so
+ * it never fails once the set has an element. */
+static void doc_cursors_collapse(yamd_doc *doc) {
+    if (doc->cursors.count >= 1 && doc->cursors.items) {
+        doc->cursors.items[0].anchor = doc->anchor;
+        doc->cursors.items[0].caret = doc->caret;
+        doc->cursors.count = 1;
+        return;
+    }
+    (void)yamd_caret_set_clear_to_single(&doc->cursors, doc->anchor, doc->caret);
+}
+
 void yamd_doc_init(yamd_doc *doc) {
     memset(doc, 0, sizeof *doc);
     doc->eol = YAMD_EOL_LF;
@@ -846,10 +957,13 @@ void yamd_doc_init(yamd_doc *doc) {
     doc->undo_limit_steps = 2000;
     doc->undo_limit_bytes = 32u * 1024u * 1024u;
     doc->remote_images_mode = -1;
+    yamd_caret_set_init(&doc->cursors);
+    (void)yamd_caret_set_clear_to_single(&doc->cursors, 0, 0);
 }
 
 void yamd_doc_free(yamd_doc *doc) {
     clear_history(doc);
+    yamd_caret_set_free(&doc->cursors);
     free(doc->undo);
     free(doc->redo);
     free(doc->line_starts);
@@ -890,6 +1004,7 @@ static int doc_replace_text(yamd_doc *doc, const char *text, size_t len) {
     doc->len = len;
     doc->caret = 0;
     doc->anchor = 0;
+    doc_cursors_collapse(doc);
     doc->modified = 0;
     doc->materialized = 0;
     doc->line_valid = 0;
@@ -935,6 +1050,7 @@ int yamd_doc_insert(yamd_doc *doc, const char *text, size_t len) {
         doc->txn_open = 1;
     }
     ok = replace_range(doc, start, end, text, len, 1);
+    if (ok) doc_cursors_collapse(doc);
     if (implicit) yamd_doc_end_transaction(doc);
     return ok;
 }
@@ -960,6 +1076,7 @@ int yamd_doc_backspace(yamd_doc *doc) {
         doc->txn_open = 1;
     }
     ok = replace_range(doc, start, end, NULL, 0, 1);
+    if (ok) doc_cursors_collapse(doc);
     if (implicit) yamd_doc_end_transaction(doc);
     return ok;
 }
@@ -972,23 +1089,54 @@ int yamd_doc_replace(yamd_doc *doc, size_t start, size_t end, const char *text, 
     if (!is_boundary(doc, start) || !is_boundary(doc, end)) return 0;
     if (!text && len) return 0;
     if (len && !yamd_utf8_valid(text, len)) return 0;
-    if (start == end && len == 0) return 1;
+    if (start == end && len == 0) {
+        doc_cursors_collapse(doc);
+        return 1;
+    }
     if (implicit) {
         doc->open_txn = txn_new(doc, YAMD_MERGE_NONE);
         if (!doc->open_txn) return 0;
         doc->txn_open = 1;
     }
     ok = replace_range(doc, start, end, text, len, 0);
+    if (ok) doc_cursors_collapse(doc);
     if (implicit) yamd_doc_end_transaction(doc);
     return ok;
 }
 
+/* Stages a multi-cursor snapshot into the cursor set's own storage before an
+ * undo/redo loop touches any piece: the text must never move and then be left
+ * with the wrong cursors because a later allocation failed. Copies into the
+ * existing array when its capacity suffices; returns the number of cursors
+ * staged, or 0 when there is no multi-cursor snapshot (or no storage could be
+ * grown), which tells the caller to restore the single caret/anchor instead. */
+static size_t stage_cursors_restore(yamd_doc *doc, const yamd_caret_range *snap, size_t n) {
+    yamd_caret_range *dst;
+    if (!snap || n == 0) return 0;
+    if (n > YAMD_MULTI_CARET_MAX) n = YAMD_MULTI_CARET_MAX;
+    dst = (yamd_caret_range *)realloc(doc->cursors.items, n * sizeof *dst);
+    if (!dst) return 0;
+    doc->cursors.items = dst;
+    doc->cursors.cap = n;
+    memcpy(dst, snap, n * sizeof *dst);
+    return n;
+}
+
+static void adopt_staged_cursors(yamd_doc *doc, size_t n) {
+    doc->cursors.count = n;
+    doc->caret = doc->cursors.items[0].caret;
+    doc->anchor = doc->cursors.items[0].anchor;
+}
+
 int yamd_doc_undo(yamd_doc *doc) {
     yamd_txn *t;
-    size_t i;
+    size_t i, staged;
 
     if (doc->txn_open || doc->undo_count == 0) return 0;
-    t = doc->undo[--doc->undo_count];
+    t = doc->undo[doc->undo_count - 1];
+    staged = stage_cursors_restore(doc, t->before_cursors, t->before_cursor_count);
+    if (t->before_cursors && staged == 0) return 0;   /* nothing changed yet */
+    doc->undo_count--;
     doc->undo_bytes -= t->bytes;
     for (i = t->count; i > 0; i--) {
         const yamd_txn_edit *e = &t->edits[i - 1];
@@ -1002,8 +1150,13 @@ int yamd_doc_undo(yamd_doc *doc) {
         return 0;
     }
     doc->redo[doc->redo_count++] = t;
-    doc->caret = t->caret_before;
-    doc->anchor = t->anchor_before;
+    if (staged > 0) {
+        adopt_staged_cursors(doc, staged);
+    } else {
+        doc->caret = t->caret_before;
+        doc->anchor = t->anchor_before;
+        doc_cursors_collapse(doc);
+    }
     doc->modified = 1;
     doc->revision++;
     return 1;
@@ -1011,10 +1164,13 @@ int yamd_doc_undo(yamd_doc *doc) {
 
 int yamd_doc_redo(yamd_doc *doc) {
     yamd_txn *t;
-    size_t i;
+    size_t i, staged;
 
     if (doc->txn_open || doc->redo_count == 0) return 0;
-    t = doc->redo[--doc->redo_count];
+    t = doc->redo[doc->redo_count - 1];
+    staged = stage_cursors_restore(doc, t->after_cursors, t->after_cursor_count);
+    if (t->after_cursors && staged == 0) return 0;    /* nothing changed yet */
+    doc->redo_count--;
     for (i = 0; i < t->count; i++) {
         const yamd_txn_edit *e = &t->edits[i];
         if (!apply_raw(doc, e->start, e->start + e->removed_len, e->inserted, e->inserted_len)) {
@@ -1022,8 +1178,13 @@ int yamd_doc_redo(yamd_doc *doc) {
             return 0;
         }
     }
-    doc->caret = t->caret_after;
-    doc->anchor = t->anchor_after;
+    if (staged > 0) {
+        adopt_staged_cursors(doc, staged);
+    } else {
+        doc->caret = t->caret_after;
+        doc->anchor = t->anchor_after;
+        doc_cursors_collapse(doc);
+    }
     if (!push_undo(doc, t, 0)) txn_free(t);
     return 1;
 }
@@ -1043,27 +1204,38 @@ void yamd_doc_left(yamd_doc *doc) {
     if (yamd_doc_has_selection(doc)) {
         size_t start = doc->caret < doc->anchor ? doc->caret : doc->anchor;
         doc->caret = doc->anchor = start;
+        doc_cursors_collapse(doc);
         return;
     }
-    if (doc->caret == 0) return;
+    if (doc->caret == 0) {
+        doc_cursors_collapse(doc);
+        return;
+    }
     doc->caret = yamd_grapheme_prev(yamd_doc_text(doc), doc->len, doc->caret);
     doc->anchor = doc->caret;
+    doc_cursors_collapse(doc);
 }
 
 void yamd_doc_right(yamd_doc *doc) {
     if (yamd_doc_has_selection(doc)) {
         size_t end = doc->caret > doc->anchor ? doc->caret : doc->anchor;
         doc->caret = doc->anchor = end;
+        doc_cursors_collapse(doc);
         return;
     }
-    if (doc->caret >= doc->len) return;
+    if (doc->caret >= doc->len) {
+        doc_cursors_collapse(doc);
+        return;
+    }
     doc->caret = yamd_grapheme_next(yamd_doc_text(doc), doc->len, doc->caret);
     doc->anchor = doc->caret;
+    doc_cursors_collapse(doc);
 }
 
 void yamd_doc_to_end(yamd_doc *doc) {
     doc->caret = doc->len;
     doc->anchor = doc->len;
+    doc_cursors_collapse(doc);
 }
 
 int yamd_doc_readonly(const yamd_doc *doc) {
@@ -1086,6 +1258,7 @@ void yamd_doc_select_all(yamd_doc *doc) {
     if (!doc) return;
     doc->anchor = 0;
     doc->caret = doc->len;
+    doc_cursors_collapse(doc);
 }
 
 /* Shift+arrow: the active end moves and the anchor stays. This is the one
@@ -1097,12 +1270,19 @@ void yamd_doc_extend(yamd_doc *doc, int dir) {
     if (!doc || dir == 0) return;
     text = yamd_doc_text(doc);
     if (dir < 0) {
-        if (doc->caret == 0) return;
+        if (doc->caret == 0) {
+            doc_cursors_collapse(doc);
+            return;
+        }
         doc->caret = yamd_grapheme_prev(text, doc->len, doc->caret);
     } else {
-        if (doc->caret >= doc->len) return;
+        if (doc->caret >= doc->len) {
+            doc_cursors_collapse(doc);
+            return;
+        }
         doc->caret = yamd_grapheme_next(text, doc->len, doc->caret);
     }
+    doc_cursors_collapse(doc);
 }
 
 /* What a double click selects. Word characters are ASCII letters, digits,
@@ -1197,8 +1377,215 @@ int yamd_doc_delete(yamd_doc *doc) {
         doc->txn_open = 1;
     }
     ok = replace_range(doc, start, end, NULL, 0, 1);
+    if (ok) doc_cursors_collapse(doc);
     if (implicit) yamd_doc_end_transaction(doc);
     return ok;
+}
+
+/* ---- multi-cursor (FR-WYS-024) ---- */
+
+const yamd_caret_set *yamd_doc_cursors(const yamd_doc *doc) {
+    return doc ? &doc->cursors : NULL;
+}
+
+int yamd_doc_set_cursors(yamd_doc *doc, const yamd_caret_set *set) {
+    if (!doc || !set || set->count == 0 || set->count > YAMD_MULTI_CARET_MAX || !set->items) return 0;
+    if (!yamd_caret_set_clone(&doc->cursors, set)) return 0;
+    doc->caret = doc->cursors.items[0].caret;
+    doc->anchor = doc->cursors.items[0].anchor;
+    return 1;
+}
+
+typedef struct mc_entry {
+    size_t lo, hi;       /* range in the buffer before the batch */
+    size_t idx;          /* index in the caller's arrays (stable tie-break) */
+    size_t len;          /* replacement length */
+    size_t out_end;      /* offset just past the replacement, in the final text */
+    const char *text;    /* replacement bytes (caller's pointer) */
+} mc_entry;
+
+static int mc_entry_cmp(const void *pa, const void *pb) {
+    const mc_entry *a = (const mc_entry *)pa;
+    const mc_entry *b = (const mc_entry *)pb;
+    if (a->lo != b->lo) return a->lo < b->lo ? -1 : 1;
+    if (a->hi != b->hi) return a->hi < b->hi ? -1 : 1;
+    if (a->idx != b->idx) return a->idx < b->idx ? -1 : 1;
+    return 0;
+}
+
+int yamd_doc_replace_many(yamd_doc *doc, const yamd_caret_set *ranges, const char *const *texts,
+                          const size_t *text_lens) {
+    const size_t none = (size_t)-1;
+    size_t n, i, k, m = 0, real_count = 0, total_insert = 0;
+    size_t min_start, max_end, old_len;
+    ptrdiff_t delta_sum = 0;
+    mc_entry *e = NULL;
+    size_t *orig_map = NULL, *real_slot = NULL;
+    yamd_pending_edit *pends = NULL;
+    struct yamd_piece **nodes = NULL;
+    yamd_caret_range *out = NULL;
+    yamd_txn *t = NULL;
+    int own_txn = 0, was_materialized, rc = 0;
+
+    if (!doc || !ranges || !texts || !text_lens) return 0;
+    n = ranges->count;
+    if (n < 1 || n > YAMD_MULTI_CARET_MAX || !ranges->items) return 0;
+
+    /* Validate everything before touching the document. */
+    for (i = 0; i < n; i++) {
+        size_t a = ranges->items[i].anchor, c = ranges->items[i].caret;
+        size_t lo = a < c ? a : c, hi = a < c ? c : a;
+        size_t len = text_lens[i];
+        if (hi > doc->len) return 0;
+        if (!is_boundary(doc, lo) || !is_boundary(doc, hi)) return 0;
+        if (len && !texts[i]) return 0;
+        if (len && !yamd_utf8_valid(texts[i], len)) return 0;
+    }
+
+    e = (mc_entry *)malloc(n * sizeof *e);
+    orig_map = (size_t *)malloc(n * sizeof *orig_map);
+    real_slot = (size_t *)malloc(n * sizeof *real_slot);
+    out = (yamd_caret_range *)malloc(n * sizeof *out);
+    if (!e || !orig_map || !real_slot || !out) goto done;
+
+    for (i = 0; i < n; i++) {
+        size_t a = ranges->items[i].anchor, c = ranges->items[i].caret;
+        e[i].lo = a < c ? a : c;
+        e[i].hi = a < c ? c : a;
+        e[i].idx = i;
+        e[i].len = text_lens[i];
+        e[i].out_end = 0;
+        e[i].text = texts[i];
+    }
+    qsort(e, n, sizeof *e, mc_entry_cmp);
+
+    /* Sort by position, drop identical ranges (the first text wins), reject
+     * overlaps. After sorting and dedup the accepted ranges are disjoint, so
+     * checking against the previous accepted range is enough. */
+    for (i = 0; i < n; i++) {
+        mc_entry cur = e[i];
+        if (m > 0 && e[m - 1].lo == cur.lo && e[m - 1].hi == cur.hi) {
+            orig_map[cur.idx] = m - 1;
+            continue;
+        }
+        if (m > 0 && cur.lo < e[m - 1].hi) goto done;
+        orig_map[cur.idx] = m;
+        e[m++] = cur;
+    }
+
+    /* Final offset of each replacement and the count of edits that change the
+     * buffer at all (an empty insertion of nothing is only a cursor move). */
+    for (k = 0; k < m; k++) {
+        real_slot[k] = none;
+        e[k].out_end = (size_t)((ptrdiff_t)e[k].lo + delta_sum + (ptrdiff_t)e[k].len);
+        delta_sum += (ptrdiff_t)e[k].len - (ptrdiff_t)(e[k].hi - e[k].lo);
+        if (e[k].len > 0 || e[k].hi > e[k].lo) {
+            if (e[k].len > (size_t)-1 - total_insert) goto done;
+            total_insert += e[k].len;
+            real_slot[k] = real_count++;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        size_t pos = e[orig_map[i]].out_end;
+        out[i].anchor = pos;
+        out[i].caret = pos;
+    }
+    min_start = e[0].lo;
+    max_end = e[0].hi;
+    for (k = 1; k < m; k++)
+        if (e[k].hi > max_end) max_end = e[k].hi;
+
+    /* Pre-allocate every piece node and every pending edit for the real edits
+     * before the first piece is touched. From here to the apply loop nothing
+     * modifies the document, so any failure aborts cleanly. */
+    if (real_count > 0) {
+        pends = (yamd_pending_edit *)calloc(real_count, sizeof *pends);
+        nodes = (struct yamd_piece **)calloc(real_count * 3, sizeof *nodes);
+        if (!pends || !nodes) goto done;
+        for (i = 0; i < real_count * 3; i++) {
+            nodes[i] = node_new(0, 0, 0);
+            if (!nodes[i]) goto done;
+        }
+        for (k = 0; k < m; k++) {
+            if (real_slot[k] == none) continue;
+            if (!pending_prepare(&pends[real_slot[k]], doc, e[k].lo, e[k].hi, e[k].text, e[k].len))
+                goto done;
+        }
+        if (!added_reserve(doc, doc->added_len + total_insert)) goto done;
+    }
+
+    if (!doc->open_txn) {
+        doc->open_txn = txn_new(doc, YAMD_MERGE_MULTI_INPUT);
+        if (!doc->open_txn) goto done;
+        doc->txn_open = 1;
+        own_txn = 1;
+    }
+    t = doc->open_txn;
+    if (real_count > 0 && !txn_reserve(t, t->count + real_count)) goto done;
+
+    if (real_count > 0) {
+        seed_materialized(doc);
+        was_materialized = doc->materialized;
+        old_len = doc->len;
+        /* Right-to-left: an edit to the right never changes a left range's
+         * offsets, so every pending edit prepared above stays valid. */
+        for (k = m; k > 0; k--) {
+            size_t idx = k - 1, r;
+            size_t piece_old_len;
+            int wm;
+            const char *ins_text;
+            if (real_slot[idx] == none) continue;
+            r = real_slot[idx];
+            piece_old_len = doc->len;
+            wm = doc->materialized;
+            ins_text = pends[r].inserted;
+            pieces_replace_prepared(doc, e[idx].lo, e[idx].hi, ins_text, e[idx].len,
+                                    nodes[r * 3 + 0], nodes[r * 3 + 1], nodes[r * 3 + 2]);
+            nodes[r * 3 + 0] = nodes[r * 3 + 1] = nodes[r * 3 + 2] = NULL;
+            pending_append(t, &pends[r]);
+            pends[r].removed = NULL;
+            pends[r].inserted = NULL;
+            (void)doc_after_replace(doc, e[idx].lo, e[idx].hi, ins_text, e[idx].len, wm,
+                                    piece_old_len);
+            doc_record_edit(doc, e[idx].lo, e[idx].hi, e[idx].len);
+        }
+        /* One dirty range spanning every edit, for views that patch their
+         * parse in place (yamd_md_update takes a single range). */
+        doc->edit_incremental = 1;
+        doc->edit_start = min_start;
+        doc->edit_end_old = max_end;
+        doc->edit_new_end = (size_t)((ptrdiff_t)max_end + delta_sum);
+        doc->modified = 1;
+    }
+
+    /* Adopt the mapped cursors (input order, primary first), normalised against
+     * the new text: clamps, collapses duplicates, drops a duplicate of the
+     * primary. The array is the one pre-allocated above, so this cannot fail. */
+    free(doc->cursors.items);
+    doc->cursors.items = out;
+    doc->cursors.count = n;
+    doc->cursors.cap = n;
+    out = NULL;
+    (void)yamd_caret_set_normalize(&doc->cursors, yamd_doc_text(doc), doc->len, 1);
+    doc->caret = doc->cursors.items[0].caret;
+    doc->anchor = doc->cursors.items[0].anchor;
+    rc = 1;
+
+done:
+    if (pends) {
+        for (i = 0; i < real_count; i++) pending_free(&pends[i]);
+        free(pends);
+    }
+    if (nodes) {
+        for (i = 0; i < real_count * 3; i++) free(nodes[i]);
+        free(nodes);
+    }
+    if (own_txn) yamd_doc_end_transaction(doc);
+    free(e);
+    free(orig_map);
+    free(real_slot);
+    free(out);
+    return rc;
 }
 
 /* ---- line index ---- */
