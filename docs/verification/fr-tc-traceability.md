@@ -3,7 +3,7 @@
 本文件由 `python tools/verify/m11_traceability.py --run-log <全量测试日志> --out <json> --md docs/verification/fr-tc-traceability.md` 生成，请勿手工改数字。
 
 - **显式关联**：仅当某测试用例注册描述或函数体内显式标注了该 FR 编号时才计入（不采用关键词猜测充当覆盖证据）。
-- **运行日志**：`build\verify\after-slash-icons-width-yamd-tests-full.log`；关联 TC 必须在该全量运行日志中出现且无失败才算「通过」。
+- **运行日志**：`build\verify\after-backlink-fragment-yamd-tests-full.log`；关联 TC 必须在该全量运行日志中出现且无失败才算「通过」。
 - **P0 门槛口径**（优先级 P0 且对标 ●/◐）：共 111 项，显式关联 TC 111 项，关联 TC 在全量日志通过 111 项。
 - **S1 全量口径**（对标 ●/◐ 全部项）：共 146 项，显式关联 TC 146 项，关联 TC 在全量日志通过 146 项。
 - 注册 TC 总数：622（其中含显式 FR 标注 343 个）。

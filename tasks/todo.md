@@ -4604,3 +4604,17 @@ sanitizer + 两个 bench 任务）：
 - **验证**：Release `build-release/bin/yamd.exe` 4,810,240 B，mtime 2027-01-02 20:21:56，SHA256 `87FFF109578F537B93A0009CAE41E3D475786D0FF0E4855B7B32972F55C6C497`（Windows 11 10.0.26300，DPI 200%）；`yamd_tests.exe` **621 cases / 61,948 checks / 0 failed**（`build/verify/after-slash-icons-width-yamd-tests-full.log`）；`ctest` 8/9（既有基线环境项 `yamd_ac_m9_3` 失败，`build/verify/after-slash-icons-width-ctest.log`）；追溯脚本重生成且 `run_log_summary_0_failed=true`、P0 111/111、S1 146/146（`build/verify/fr-tc-traceability.json`、`docs/verification/fr-tc-traceability.md`）。
 - **真机截图**：`.screenshots/slashstyle-02-open-final.png`（卡片化后菜单）、`slashstyle-03-filter.png`（过滤后窄面板）、`slashstyle-04-icons-width.png`（14 项图标 + 自适应宽度首屏）、`slashstyle-05-icons-filter.png`、`slashstyle-06-icons-bottom.png`（滚动到底验证时序图/饼图/分割线/任务列表图标）。测试期间曾临时修改 `首页.md` 缓冲区，已强制结束测试进程（无残留 yamd）、从 `build/verify/appdata-backup-slashstyle` 还原 `%APPDATA%\YaMD`，并校验 `final-suite` 原三文件哈希与 `build/verify/final-suite-original` 一致。
 - **文档与边界**：文档只更新 `docs/03-interaction-layout.md` §3.9.14 与追溯；版本仍 `0.3.23`，未改版本号、未打 tag、未发 Release。用户既有 `.gitignore` 修改及未跟踪项未纳入提交。
+
+## 第二百二十四轮：Step 06 反向链接面板真机走查与片段副行修复
+
+### 计划
+- [x] 1. 建 `realtest/docs/wf-feature-test/backlinkdir/` 真机样本（`target.md` 含自链/图片/外链/代码块排除项，`sub/source.md` 两条链接分别指向整篇与 `#小节一`，`unlinked.md` 无入链），备份样本与 `%APPDATA%\YaMD`。
+- [x] 2. Release 真机执行 `wf-backlinks-manual.md` 必选 1–8 项（View 菜单入口、列表与排除规则、两条点击跳转、未保存保护、源文件删除提示、中文空态、窄屏 overlay 跳转、session 重启恢复），逐项截图留证。
+- [x] 3. 走查发现并修复缺陷：反向链接副行缺少 `target_fragment` 信息；改为 `L<n> → #<fragment> <link_text>` 且副行使用 `cui_muted`，在 `TC-DL-306` 新增 `L3 → #Sec to target` 文本断言。
+- [x] 4. 重建 Release、全量 `yamd_tests`、`ctest`、重生成追溯；更新 `docs/verification/wf-backlinks-manual.md`、`docs/03-interaction-layout.md` 与计划 Step 06 `[x]`、Progress Log、State Snapshot，并恢复样本/appdata。
+
+### 第 224 轮记录
+- **真机结果**：`docs/verification/wf-backlinks-manual.md` 必选 1–8 项全部 `[x]`，可选第 9 项（5000 截断提示）未构造并注明原因。截图：`bl-02-view-menu.png`、`bl-04-panel-settled.png`、`bl-05-target-modified.png`、`bl-06-jump-first.png`、`bl-07-unsaved-kept.png`、`bl-08-jump-second.png`、`bl-10-source-deleted.png`、`bl-13-unlinked-empty.png`、`bl-14-unsaved-newdoc.png`、`bl-15-narrow-overlay.png`、`bl-16-narrow-click-jump.png`、`bl-19-session-restored.png`、`bl-20-fragment-fixed.png`。
+- **修复细节**：首次真机截图 `bl-04` 显示第二条副行为 `L4 小节链接`，缺少 `#小节一`；修改 `src/shell/shell.c` `build_backlinks_panel()` 在有 `target_fragment` 时格式化为 `L%zu → #%s %s`，副行从 `cui_label` 改为 `cui_muted`，并调用 `yamd_ui_record_text` 供面板文本断言；`tests/suite_backlinks.c` 新增 `bl_ui_has_text()` 并在 `TC-DL-306` 断言 `L3 → #Sec to target`。修复后 `bl-20-fragment-fixed.png` 显示 `L3 目标首页` 与 `L4 → #小节一 小节链接`。
+- **验证**：Release `build-release/bin/yamd.exe` 4,810,752 B，mtime 2027-01-02 20:42:06，SHA256 `ACD3B438077799F4B4B38FFCAECE6D10A758FD082126ABA90CC8602E441519A8`；`yamd_tests.exe` **621 cases / 61,949 checks / 0 failed**（`build/verify/after-backlink-fragment-yamd-tests-full.log`）；`ctest` **8/9**，仅既有基线环境项 `yamd_ac_m9_3` 缺参考工具失败（`build/verify/after-step06-ctest.log`）；追溯脚本通过，`run_log_summary_0_failed=true`、`run_log_passed_cases=621`、P0 111/111、S1 146/146（`build/verify/fr-tc-traceability.json`、`docs/verification/fr-tc-traceability.md`）。
+- **清理**：测后关闭测试进程（无残留 `yamd.exe`），`%APPDATA%\YaMD` 从 `build/verify/appdata-backup-step06`、`backlinkdir` 从 `build/verify/backlinkdir-initial` 还原；版本仍 `0.3.23`，未改版本号、未打 tag、未发 Release；`git push` 仅提交本步文件，用户既有 `.gitignore` 修改与未跟踪项未纳入。

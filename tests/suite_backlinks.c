@@ -33,6 +33,18 @@ static const yamd_backlink_item *bl_find(yamd_backlink_result *r, const char *sr
     return NULL;
 }
 
+static int bl_ui_has_text(const yamd_ui *ui, const char *needle) {
+    int n = 0, i;
+    const yamd_ui_text_run *runs = yamd_ui_text_runs(ui, &n);
+    size_t nl = strlen(needle);
+    for (i = 0; i < n; i++) {
+        size_t rl = runs[i].text ? strlen(runs[i].text) : 0;
+        if (!runs[i].text || rl < nl) continue;
+        if (strstr(runs[i].text, needle)) return 1;
+    }
+    return 0;
+}
+
 static void case_bl_basic(void) {
     char dir[1024], a[1200], b[1200], c[1200], sub[1200], d[1200], q[1200];
     yamd_backlink_index *idx;
@@ -245,6 +257,7 @@ static void case_bl_click_jump(void) {
     bl_frame(&app, ui);
     YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_BACKLINKS);
     YAMD_CHECK_INT(app.bl_count, 1);
+    YAMD_CHECK(bl_ui_has_text(ui, "L3 \xe2\x86\x92 #Sec to target"));
     if (app.bl_count > 0) {
         app.shell.backlink_jump_request = 1;
         bl_frame(&app, ui);

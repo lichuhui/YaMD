@@ -2017,8 +2017,14 @@ static void build_backlinks_panel(yamd_shell *shell, yamd_ui *ui, const yamd_she
         const struct yamd_backlink_item *it = &v->items[i];
         snprintf(label, sizeof label, "%s ##bl-%d", bl_base(it->source_abs_path), i);
         if (cui_button(ctx, label, .full_width = true)) shell->backlink_jump_request = i + 1;
-        snprintf(sub, sizeof sub, "L%zu %s", it->line_number, it->link_text ? it->link_text : "");
-        cui_label(ctx, sub);
+        if (it->target_fragment && it->target_fragment[0])
+            snprintf(sub, sizeof sub, "L%zu → #%s %s", it->line_number,
+                     it->target_fragment, it->link_text ? it->link_text : "");
+        else
+            snprintf(sub, sizeof sub, "L%zu %s", it->line_number,
+                     it->link_text ? it->link_text : "");
+        yamd_ui_record_text(ui, sub, strlen(sub), 0.0f, 0.0f, 12.0f);
+        cui_muted(ctx, sub);
     }
     if (v->total_count > v->count) cui_muted(ctx, YAMD_T("Showing first 5000 results"));
 }

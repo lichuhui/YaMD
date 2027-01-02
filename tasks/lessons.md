@@ -1484,3 +1484,10 @@ ight]`。
 - **菜单行用 `CUI_BUTTON_GHOST + align_start + selected`，不要用默认按钮**：默认 `cui_button_ex` 在非 icon-only 下落到 `CUI_BUTTON_SECONDARY`（灰底胶囊）且居中；ghost 行未选中透明、选中 `ACTIVE` 底色、hover 淡高亮，左对齐后每一行才是统一的菜单项。`▸ ` 前缀在 CUI 内置字体中缺字，既看不见又让选中行相对其他行缩进，选中态改由底色表达并同步调整测试与文档。
 - **宽度按最长菜单项实测，不要沿用固定 320pt**：`cui_theme_get(ctx)` 取 `text_body*font_scale`/`text_sm*font_scale`，用 `cui_measure_text(ctx, CUI_FONT_MEDIUM/BODY, ...)` 实测所有目录标题、空态和底部提示宽度，再加图标 16 + gap 6 + 按钮左右 padding 28 + 卡片 inset 8 + 2pt 余量；菜单过滤时仍对完整目录测量，宽度稳定不跳动。单项测量结果 185pt（英文测试环境）远小于旧 320pt，且较宽提示/最长项不会裁切。
 - **CUI 图标字体用 `CUI_ICON_*` 宏填充 `bo.icon` 即可**：`cui_button_ex` 会在 `align_start` 下按 16pt 图标 + 6pt 间隔绘制，颜色跟随 `col.fg`；为 14 项按 `yamd_slash_kind` 做显式 switch 映射（不要按翻译后的标题猜图标），并真机截图核对上下两屏所有图标都正常显示。
+
+## 第 224 轮：反向链接副行要显示目标片段，CUI 原生文案断言需 `yamd_ui_record_text`
+
+- **数据层有 `target_fragment` 不等于面板展示出来**：`yamd_backlink_item` 已保留 `target_fragment`（`TC-DL-306` 只断言结构体字段），但 `build_backlinks_panel` 旧副行只拼 `L<n> link_text`，真机走查第二条 `../target.md#小节一` 只显示 `L4 小节链接`，用户看不到目标小节。展示层按 `L<n> → #<fragment> <link_text>` 输出，并把副行由 `cui_label` 改为 `cui_muted` 形成主次层级；改动后同步 `docs/03` 侧栏表与 `docs/verification/wf-backlinks-manual.md`。
+- **`yamd_ui_text_runs` 只记录 `yamd_ui_record_text()` 主动写入的文本，不包含 CUI 原生 `cui_label/cui_muted` 文案**：给面板副行加文本断言时首跑 `TC-DL-306` 失败，不是文案错误而是 CUI 原生文本没进 runs；在 `build_backlinks_panel` 调 `yamd_ui_record_text(ui, sub, ...)` 后即可用 `yamd_ui_text_runs`/`strstr` 断言，和斜杆菜单的测试记录方式一致。
+- **自建可复现真机样本很值得**：`backlinkdir/` 里同一个 `target.md` 同时覆盖 `L3 整篇链接`、`L4 #小节一 片段链接`、自链、图片、外链、代码块/行内假链接，两类空态（`unlinked.md` 与 `Ctrl+N` 未保存新文档）、外部改名删除源文件、窄屏 overlay 与 session 重启；配备份 `backlinkdir-initial` + `appdata-backup-step06`，每一步都能对应截图，测后恢复也干净。
+- **WM_CLOSE 遇到未保存文档会弹「保存 / 不保存 / 取消」模态**：要测「不保存退出后 session 恢复」必须像用户一样点「不保存」（截图坐标换算 `显示坐标 × 截图物理缩放比`），否则进程不会退出；正常关闭后 `session` 会记录 3 个 tab 与侧栏第 5 项，重启用 `e2e_launch_session.py` 可验证。
