@@ -702,7 +702,7 @@ plan-format: 1
 
 ---
 
-### Step 05: 反向链接工作区索引与链接解析服务 [ ]
+### Step 05: 反向链接工作区索引与链接解析服务 [x]
 
 **Size**: M
 **Agent**: default
@@ -773,9 +773,9 @@ plan-format: 1
 - 已本地提交：`git revert --no-edit <step05_commit>`。未提交：`git restore --source=HEAD -- src/shell/app.h src/shell/app.c CMakeLists.txt tests/CMakeLists.txt tests/test_main.c`（先确认这些文件无用户先前未提交修改），删除本步新建的 `src/service/backlink_index.c/.h` 和 `tests/suite_backlinks.c`，重跑 `cmake --build build-release --parallel`。
 
 **Verification** (minimum coverage — executing agents should add boundary, round-trip, and edge-case tests beyond this list):
-- [ ] Automated: `cmake --build build-release --parallel`
-- [ ] Automated: `build-release/bin/yamd_tests.exe --filter TC-DL-3`
-- [ ] Automated: `ctest --test-dir build-release --output-on-failure`
+- [x] Automated: `cmake --build build-release --parallel`
+- [x] Automated: `build-release/bin/yamd_tests.exe --filter TC-DL-3`
+- [x] Automated: `ctest --test-dir build-release --output-on-failure`
 
 **Exit criteria**:
 - `backlink_index` 独立任务队列且与 `app->tasks` 完全隔离，`yamd_app_destroy` 先 shutdown 它再销毁其它任务队列；worker 无 `YAMD_T`/CUI 调用，不在用户目录写任何索引文件；`(mtime,size)` 缓存未变文件零重解析（测试用 `parsed_files_total` 精确证明）；打开 tab 未保存内存内容按 `revision` 覆盖参与反链计算且不写回磁盘；自链、图片、代码块、外部链接排除规则正确；`yamd_app_backlinks_flush` 使测试不依赖 Sleep/帧数赌时序；全量 `ctest` 通过并独立本地提交。
@@ -1397,7 +1397,7 @@ This table is the single source of truth for execution state. 状态标记约定
 | 02   | [x]    | 含 `FR-WYS-024`。实现：`src/core/caret_set.{h,c}` 追加多光标粘贴分发规划 `yamd_multicaret_paste_plan`（按行分发/广播/释放）；`src/shell/doc_view.{h,c}` 新增非修改式 `yamd_doc_view_column_offset` 与坐标 helper，并在真机走查后修复列表隐藏前缀标记跨行误映射（以内容末端参考行做纵向容差过滤）；`src/shell/editor_view.{h,c}` 新增源码态 `yamd_editor_column_offset`/`yamd_editor_offset_rect` 与次光标/选区绘制；`src/shell/shell.{h,c}` 实现 Alt 拖动状态机、预览集 `yamd_mc_drag_carets`、渲染态次光标/预览绘制与 `frame_doc`；`src/shell/app.{h,c}` 接入多光标 TEXT、Backspace/Delete/Enter/方向键/Home/End、IME 一次提交、粘贴分发/广播、Copy/Cut、Esc/点击折叠、命令白名单 `yamd_app_command_preserves_multi`（真机走查发现 `YAMD_CMD_SAVE` 缺失致 Ctrl+S 折叠光标集，已加入白名单并导出函数供测试）；`src/service/i18n_zh.inc` 增补“Too many carets (limit %d)”中文词条。文档：`docs/02-feature-matrix.md` 新增 FR-WYS-024（增强/P1/M8），§2.17/2.17.1 更新为总计 160、增强 2、P1 33、M8 22，并用转义管道感知脚本重算全表：发现原汇总等级分布与逐行不一致（原 111/34/9，逐行 114/32/8），已校正为 ●114/◐32/○8/—4（优先级与里程碑逐行核对一致）；`docs/03-interaction-layout.md` 新增 §3.3.1；新建 `docs/verification/wf-multicaret-manual.md`。测试：`tests/suite_caret.c` 注册 TC-MC-016/017/018/091 与 101..116 共 35 用例；最终构建 `--filter TC-MC-` **35 cases / 8791 checks / 0 failed**、`--filter TC-CMD` 5/1584/0、`--filter TC-WYS` 41/8309/0；全量 `ctest` 9 项中 8 项通过（`yamd_tests` 全量 Passed，含 fuzz 与 bench gate），仅基线环境失败 `yamd_ac_m9_3`（缺参考浏览器工具）。日志：`build\verify\mc-step02.log`、`cmd-step02.log`、`wys-step02.log`、`after-step02-ctest.log`。真机：Release `yamd.exe` mtime 2027-01-02 16:44:23，PostMessage+全局键态驱动，渲染态 Alt 拖动 6 光标/短行夹取/松 Alt 不误开菜单通过，输入 XY→保存→撤销、X→Backspace、Delete、Enter、6 行粘贴分发、单行广播、Ctrl+C、各步读盘核对全部通过；真实微软拼音 IME 上屏、源码模式完整真机流程及次级 modal/tab 流程未自动化，已在验证文档如实列为待人工目视确认项；`%APPDATA%\YaMD\config.jsonc` SHA256 测前后一致，测试进程已关闭，样本已还原。 |
 | 03   | [x]    | 含 `FR-MD-026` 建项；HTML golden 零期望值修改通过。实现：`src/core/md_link.{h,c}` 纯函数无全局；`md_html.c` 去除静态锚点数组，`yamd_md_anchor_list` 与 `md_render_ctx` 局部传递；`src/support/path.{h,c}` UTF-8 路径规范化/同文件/相对/目录名；`app.c` 接入共享锚点、移除交互层 `slug[512]` 截断、`app_same_path` 走宽字符规范化。测试：`TC-DL-` 7 cases/6262 checks/0 failed（含 700 字=2100 字节中文标题锚点与 HTML 一致性、交替 1000 次双文档构建、中文路径/相对路径/跨盘符、链接序列化往返、提取计数/偏移/skip_external、重名 -1/中文百分号/嵌套/超长 fragment 跳转与跨文件跳转），`TC-MD` 44 cases/4941 checks/0 failed（HTML golden 零改动）；全量 ctest 9 项中 8 项通过（`yamd_tests`、4 个 fuzz、version、dataset_repeat、bench_gate 全部 Passed，仅基线环境 `yamd_ac_m9_3` 缺参考工具失败）。日志：`build\verify\dl-step03.log`、`md-step03.log`、`after-step03-ctest.log`。统计经转义管道感知脚本重算：161 项、●114/◐32/○8/增强3/—4、P0 111/P1 34/P2 12/—4、M8 23，Excel 行列和一致。 |
 | 04   | [>]    | 实现已提交（`56714f3` 主实现、`b505af4` 滚动窗口标签修复/无头交互/走查清单、`e8f7a4e` 补上下文与未保存守卫用例、打开期间同根重扫及保存提示保留），**真机走查未完成故不标 [x]**。实现：`src/service/wiki_index.{h,c}` 独立 `yamd_task_queue` + worker 不可变快照（>10000 文档/50000 小节/截断标志/协作取消/`request/poll/flush`，不在 `app->tasks`）；`md_link.c` 追加 `yamd_wiki_find_ci`/`yamd_wiki_score`（空 0、精确 1000、前缀 800、主串 `700-pos`、副串 `500-pos`、模糊映射 ≤199、不匹配 -1，pos 为字节偏移）；`shell` `build_wiki_picker` 无模态浮层宽 340、12 行滚动窗口、点击回传 `wiki_chosen` 绝对 rank；`app` 触发探测（转义/代码围栏/行内代码/公式/Front Matter/表格/链接 label 排除，多光标/只读/模态/emoji/slash 守卫）、Esc dismiss 抑制、Backspace 刷新、`[[` 字面 query、中文/空格文件名 `%20` 标准链接一次替换、消费右侧最多 2 个 `]`、无路径保存守卫、`wiki_chosen=-1` 初始化修复；`i18n_zh.inc` 5 词条。修复：`shell.c` 滚动窗口 `wiki_window_start>0` 时标签/详情误用绝对 rank 索引；详情冗余格式化；未闭合 Front Matter 排除。测试：`TC-DL-` **12 cases / 6341 checks / 0 failed**（`TC-DL-103`：`[[` 自动配对 `[[]]`、中文 query、Enter 落盘 `[目标 笔记](目标%20笔记.md)` 无残留且光标在末尾、Esc 保留原文多帧不重开；`TC-DL-104`：围栏/行内代码、转义、表格、未闭合 Front Matter、公式内不触发，`[[#安装` 仅查本文小节并落 `[安装](#安装)`；`TC-DL-105`：无路径文档提交不写链接、保留原文并显示先保存提示）；回归 `TC-MC-` 35/8791/0、`TC-MD` 44/4941/0；全量 `ctest` 9 项 8 通过（`yamd_tests` 等全部 Passed，仅基线环境 `yamd_ac_m9_3` 缺参考工具失败，日志 `build\verify\after-step04-ctest.log`）。待办：任务 10 真机走查（微软拼音、源码/预览态、重名 `#xxx-1` Ctrl+Click、代码块/多光标不触发）与 `realtest/docs/wf-feature-test/wikidir/` 样本；`docs/verification/wf-wikilink-manual.md` 已建并如实列为待人工确认。 |
-| 05   | [ ]    | 纯反链索引（独立任务队列，严禁混入 `app->tasks`） |
+| 05   | [x]    | 主实现 `147027a`。`src/service/backlink_index.{h,c}`：独立 `yamd_task_queue` 与不可变快照（UI poll 交换），`(mtime,size)` 增量缓存（未变文件零重解析；worker 使用 job 私有旧条目深拷贝避免无锁竞态），`yamd_backlink_parse_text` 复用 `yamd_md_link_refs_extract` 排除图片/代码/外链并拆分百分号解码 fragment、预计算行号；自链排除；`open_overrides` 按 `revision` 判脏覆盖磁盘条目且不改盘，清除恢复；查询按源路径/偏移排序、5000 上限、NULL 安全；`app` 接入 `backlinks` 生命周期（`app->tasks` 销毁前 shutdown）与 `yamd_app_backlinks_refresh/flush` 同步打开 tab override。测试：新增 `tests/suite_backlinks.c`（注册）`TC-DL-301..304`，`TC-DL-` 过滤 **16 cases / 6396 checks / 0 failed**（含正反链/引用式/fragment 解码/行号/点路径、增量 parsed 计数、override 不改盘、app 生命周期、空根与非法 UTF-8 边界）。待 Step 06：矩阵 `FR-FILE-024` 行、侧边栏面板与真机走查。 |
 | 06   | [ ]    | 第 5 反链面板 `FR-FILE-024`；含 session `0..4` 持久化与真机验证 |
 | 07   | [ ]    | 斜杆纯目录/片段 + `FR-CMD-006` 建项；记录 3 种图表模板 `diag` 探针结论 |
 | 08   | [ ]    | 斜杆 UI 与中文 IME 过滤；真机记录 `docs/verification/wf-slash-manual.md` |
