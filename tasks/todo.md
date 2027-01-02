@@ -4573,3 +4573,20 @@ sanitizer + 两个 bench 任务）：
 - **修复后验证**：重建 Release `yamd.exe` 4,809,216 B，mtime 2027-01-02 19:45:05，SHA256 `5A8B4D60...7D95E6C1`；重启真机截图 `step11-38`/`step11-45` 中 `返回首页`、`一二三四五六七八九十`、`返回首页第二段文字`、`安装步骤` 全部完整。等价化简 `ml_utf8_trim()` 后最终重建 mtime 2027-01-02 19:57:22、SHA256 `C3D9CA2E...09CF0F8E`，最终二进制真机复核截图 `step11-47-final-backlink-labels.png` 显示 `L3 返回首页` 完整。完整 `yamd_tests.exe` 退出码 0：**621 cases / 61,948 checks / 0 failed**（`build/verify/after-step11-backlink-fix-yamd-tests-full.log`）；`ctest` 8/9（`yamd_ac_m9_3` 既有环境项失败，`build/verify/after-step11-backlink-fix-ctest.log`）；追溯脚本重生成：P0 111/111、S1 146/146、621 例通过。
 - **清理与恢复**：已退出所有本任务启动的 `yamd.exe`（无残留 yamd 进程）；`%APPDATA%\YaMD` 从 `build/verify/appdata-backup-step11` 完整还原，`config.jsonc`/`keybindings.jsonc`/`session` SHA256 与测前一致；`final-suite` 原三文件从 `build/verify/final-suite-original` 还原，自建临时 `多光标.md`/`测试反链.md` 已移除；`.screenshots/step11-*.png` 与 `realtest/` 未跟踪未提交。
 - **文档与提交**：`docs/verification/wf-features-e2e-manual.md` 回填逐场景实测证据与待人工 IME 项；计划 Step 11 标 `[x]`（含修复后 621 例与真机结果）；`fr-tc-traceability.md` 已由脚本重生成；本轮修复提交见随后 git log。版本仍 `0.3.23`，未打 tag、未发 Release。
+
+## 第二百二十二轮：Step 04 `[[` 双链选择器 Windows Release 真机走查
+
+### 计划
+- [x] 1. 建立自建样本 `realtest/docs/wf-feature-test/wikidir/`（起点/目标 笔记/另一篇/english-note）并备份 `%APPDATA%\YaMD`。
+- [x] 2. 用 Release `yamd.exe` 真机窗口执行 `[[` 触发宽度/自动配对、中文过滤与插入、落盘标准链接、重名小节 `#重名标题-1` Ctrl+Click、Esc 不重弹、代码块/Alt 多光标不触发、未命名文档另存为守卫。
+- [x] 3. 回填 `docs/verification/wf-wikilink-manual.md`，计划 Step 04 标 `[x]`（微软拼音物理候选窗保留人工项），还原样本与配置，独立提交并推送。
+
+### 第 222 轮记录
+- **被测环境**：Release `build-release/bin/yamd.exe` 4,809,216 B，mtime 2027-01-02 19:57:22，SHA256 `C3D9CA2E04DFC538B6AB31A52BF4B76BC73FE166E62BA14B9BC9691809CF0F8E`；Windows 11 10.0.26300，DPI 200%；驱动 `build/verify/e2e_launch_arg.py` + `e2e_drive.py`（Win32 消息 + `WM_CHAR` 提交中文 + `PrintWindow` 截图）。
+- **走查结果（截图 `step04-00`～`step04-17`）**：
+  - `起点.md` 输入 `[[` 弹出浮层（约 340pt 物理 680px，不横贯画布），开启自动配对生成 `[[]]`；`WM_CHAR` 提交「目标」实时过滤首项「目标 笔记」，Enter 插入并 Ctrl+S 后磁盘为 `[目标 笔记](目标%20笔记.md)`，预览红色下划线链接，无 `[[`/`]]` 残留。
+  - 第二次 `[[` 提交「重名」列 4 条候选，Down×1 选中另一篇的第二个 `重名标题`，落盘 `[重名标题](另一篇.md#重名标题-1)`；Ctrl+Click 打开 `另一篇.md` 第 7 行第 1 列（第二个 `## 重名标题`）。
+  - Esc 关闭浮层保留 `[[]]`、等待 2.2s 不重开；fenced code block 内输入 `[[` 只写字面；Alt 双光标输入 `[[` 不弹浮层、两处字面插入。
+  - Ctrl+N 新建未命名 tab：`[[` → 提交「目标」→ Enter 弹出原生「另存为」，背景保持 `[[目标]]`、状态栏「请先保存文档再插入链接」；Esc 取消后未落任何文件、无坏链接。
+- **配置与恢复**：`keybindings.jsonc` 哈希全程未变；`config.jsonc` 仅正常更新 `recent_files_json` 一条样本路径（其余字段逐字节一致），已从 `build/verify/appdata-backup-step04` 整体还原，config/keybindings/session 哈希恢复为 `1E197...`/`C59998...`/`A9EBA5...`；`wikidir` 从 `build/verify/wikidir-initial` 还原四文件（保留供用户复测）；测试进程 PID 9556 已结束，无残留 yamd 进程。
+- **文档与计划**：`docs/verification/wf-wikilink-manual.md` 回填实测结果与「真实微软拼音物理候选窗/按键时序」待用户目视确认项；计划 Step 04 标 `[x]`、Manual 勾选并注明 IME 限制；本轮提交见随后 git log。版本仍 `0.3.23`，未打 tag、未发 Release。
