@@ -119,7 +119,8 @@ typedef enum yamd_sidebar_panel {
     YAMD_SIDEBAR_OUTLINE = 0,
     YAMD_SIDEBAR_FILES = 1,
     YAMD_SIDEBAR_TREE = 2,
-    YAMD_SIDEBAR_SEARCH = 3
+    YAMD_SIDEBAR_SEARCH = 3,
+    YAMD_SIDEBAR_BACKLINKS = 4
 } yamd_sidebar_panel;
 
 typedef struct yamd_sidebar_state {
@@ -308,6 +309,8 @@ typedef struct yamd_shell {
     int sidebar_visible;
     int sidebar_panel;
     int sidebar_panel_request;
+    int backlink_jump_request; /* 1-based item index; 0 = none */
+    int backlink_refresh_request;
     int workspace_rescan_request; /* sort/filter toggles ask the app to rescan */
     float sidebar_ratio_fallback; /* used when the frame borrows no ratio */
     /* Sidebar panel state: the cached outline of the active document, the
@@ -880,6 +883,15 @@ typedef struct yamd_shell {
     int enlarge_pan_button; /* CUI_MOUSE_LEFT or CUI_MOUSE_MIDDLE */
 } yamd_shell;
 
+struct yamd_backlink_item;
+typedef struct yamd_backlinks_view {
+    const char *doc_label;
+    int loading;
+    const struct yamd_backlink_item *items;
+    int count;
+    int total_count;
+} yamd_backlinks_view;
+
 typedef struct yamd_shell_frame {
     const yamd_doc *doc;
     const char *title;      /* the window title: the file's base name */
@@ -888,6 +900,7 @@ typedef struct yamd_shell_frame {
     int tab_count;
     int active_tab;
     const yamd_shell_sidebar *sidebar; /* NULL: no sidebar this frame */
+    const yamd_backlinks_view *backlinks;
     struct yamd_workspace *workspace; /* open folder for the file panels */
     unsigned active_tab_id;           /* stable id of the active tab, for caches */
     /* Background upload shown in the status bar where the saved state sits

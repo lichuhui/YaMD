@@ -361,6 +361,7 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_SIDEBAR_FILES: return "sidebar-files";
     case YAMD_CMD_SIDEBAR_TREE: return "sidebar-tree";
     case YAMD_CMD_SIDEBAR_SEARCH: return "sidebar-search";
+    case YAMD_CMD_SIDEBAR_BACKLINKS: return "sidebar-backlinks";
     case YAMD_CMD_TOGGLE_DARK: return "toggle-dark";
     case YAMD_CMD_TOGGLE_REMOTE_IMAGES: return "toggle-remote-images";
     case YAMD_CMD_CHOOSE_CACHE_DIR: return "choose-cache-dir";

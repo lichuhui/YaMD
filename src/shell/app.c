@@ -293,6 +293,8 @@ void yamd_app_free(yamd_app *app) {
         free(app->wiki_index);
         app->wiki_index = NULL;
     }
+    free(app->bl_items);
+    app->bl_items = NULL;
     if (app->backlinks) {
         yamd_backlink_index_destroy(app->backlinks);
         app->backlinks = NULL;
@@ -1861,7 +1863,7 @@ void yamd_app_set_sidebar(yamd_app *app, int visible, float ratio, int panel) {
     if (!(ratio > 0.0f) || !isfinite(ratio)) ratio = 0.25f;
     if (ratio < 0.05f) ratio = 0.05f;
     if (ratio > 0.8f) ratio = 0.8f;
-    if (panel < 0 || panel > YAMD_SIDEBAR_SEARCH) panel = YAMD_SIDEBAR_OUTLINE;
+    if (panel < 0 || panel > YAMD_SIDEBAR_BACKLINKS) panel = YAMD_SIDEBAR_OUTLINE;
     app->sidebar.visible = visible ? 1 : 0;
     app->sidebar.ratio = ratio;
     app->sidebar.panel = panel;
@@ -6716,7 +6718,56 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             frame.export_progress = eprogress;
             frame.export_name = ename;
         }
-        cmd = yamd_shell_build(&app->shell, ui, &frame);
+        {
+            yamd_backlinks_view bv;
+            yamd_backlink_result br;
+            int show_bl = app->sidebar.visible && app->sidebar.panel == YAMD_SIDEBAR_BACKLINKS;
+            memset(&bv, 0, sizeof bv);
+            memset(&br, 0, sizeof br);
+            if (show_bl) {
+                const char *dp = app->doc.path && app->doc.path[0] ? app->doc.path : NULL;
+                bv.doc_label = dp ? yamd_file_base_name(dp) : "";
+                bv.loading = app->backlinks ? app->backlinks->loading : 0;
+                if (dp && app->backlinks) {
+                    if (app->bl_items && strcmp(app->bl_target, dp) != 0) {
+                        free(app->bl_items);
+                        app->bl_items = NULL;
+                        app->bl_count = app->bl_total = 0;
+                    }
+                    if (yamd_backlink_index_query(app->backlinks, dp, &br)) {
+                        free(app->bl_items);
+                        app->bl_items = br.items;
+                        app->bl_count = (int)br.count;
+                        app->bl_total = (int)br.total_count;
+                        wiki_copy_utf8(app->bl_target, sizeof app->bl_target, dp);
+                    }
+                    bv.items = app->bl_items;
+                    bv.count = app->bl_count;
+                    bv.total_count = app->bl_total;
+                }
+            }
+            frame.backlinks = show_bl ? &bv : NULL;
+            cmd = yamd_shell_build(&app->shell, ui, &frame);
+        }
+    }
+    if (app->shell.backlink_refresh_request) {
+        app->shell.backlink_refresh_request = 0;
+        yamd_app_backlinks_refresh(app, 1);
+    }
+    if (app->shell.backlink_jump_request > 0) {
+        int bi = app->shell.backlink_jump_request - 1;
+        app->shell.backlink_jump_request = 0;
+        if (bi < app->bl_count && app->bl_items) {
+            const char *src = app->bl_items[bi].source_abs_path;
+            size_t off = app->bl_items[bi].source_offset;
+            int same = app->doc.path && yamd_path_same_file_utf8(app->doc.path, src);
+            if (!same && !yamd_app_open(app, src)) {
+                snprintf(app->message, sizeof app->message, "%s",
+                         YAMD_T("Source file no longer exists"));
+            } else if (same || (app->doc.path && yamd_path_same_file_utf8(app->doc.path, src))) {
+                app_apply_jump(app, off);
+            }
+        }
     }
     if (app->shell.wiki_open && app->shell.wiki_chosen >= 0) {
         int chosen = app->shell.wiki_chosen;
@@ -6804,7 +6855,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
     if (app->shell.sidebar_panel_request >= 0) {
         int panel = app->shell.sidebar_panel_request;
         app->shell.sidebar_panel_request = -1;
-        if (panel >= YAMD_SIDEBAR_OUTLINE && panel <= YAMD_SIDEBAR_SEARCH) {
+        if (panel >= YAMD_SIDEBAR_OUTLINE && panel <= YAMD_SIDEBAR_BACKLINKS) {
             app->sidebar.panel = panel;
             app->sidebar.visible = 1;
         }
@@ -7679,6 +7730,7 @@ int yamd_app_command_preserves_multi(yamd_command cmd) {
     case YAMD_CMD_SIDEBAR_FILES:
     case YAMD_CMD_SIDEBAR_TREE:
     case YAMD_CMD_SIDEBAR_SEARCH:
+    case YAMD_CMD_SIDEBAR_BACKLINKS:
     case YAMD_CMD_TOGGLE_DARK:
     case YAMD_CMD_TOGGLE_REMOTE_IMAGES:
     case YAMD_CMD_DOC_REMOTE_IMAGES:
@@ -8106,11 +8158,13 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
     case YAMD_CMD_SIDEBAR_FILES:
     case YAMD_CMD_SIDEBAR_TREE:
     case YAMD_CMD_SIDEBAR_SEARCH:
+    case YAMD_CMD_SIDEBAR_BACKLINKS:
         app->sidebar.visible = 1;
         app->sidebar.panel = cmd == YAMD_CMD_SIDEBAR_OUTLINE ? YAMD_SIDEBAR_OUTLINE
                               : cmd == YAMD_CMD_SIDEBAR_FILES ? YAMD_SIDEBAR_FILES
                               : cmd == YAMD_CMD_SIDEBAR_TREE ? YAMD_SIDEBAR_TREE
-                                                              : YAMD_SIDEBAR_SEARCH;
+                              : cmd == YAMD_CMD_SIDEBAR_SEARCH ? YAMD_SIDEBAR_SEARCH
+                                                              : YAMD_SIDEBAR_BACKLINKS;
         return 1;
     case YAMD_CMD_FIND:
         if (app_find_open_modal_blocked(app)) return 0;

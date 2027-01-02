@@ -1,4 +1,5 @@
 #include "shell/shell.h"
+#include "service/backlink_index.h"
 #include "shell/yamd_logo.inc"
 #include "service/i18n.h"
 #include "service/image.h"
@@ -959,8 +960,8 @@ static void build_conflict_dialog(yamd_shell *shell, yamd_ui *ui) {
 }
 
 /* The sidebar's four panels, in the order the nav strip shows them. */
-static const char *const k_sidebar_titles[4] = {
-    "Outline", "File list", "File tree", "Search"
+static const char *const k_sidebar_titles[5] = {
+    "Outline", "File list", "File tree", "Search", "Backlinks"
 };
 
 /* ---- outline cache ------------------------------------------------------- */
@@ -1958,6 +1959,40 @@ static int search_results_clicked(yamd_shell *shell, yamd_search_file *f, yamd_s
     return 1;
 }
 
+static const char *bl_base(const char *p) {
+    const char *a = strrchr(p ? p : "", '/');
+    const char *b = strrchr(p ? p : "", '\\');
+    const char *r = a > b ? a : b;
+    return r ? r + 1 : (p ? p : "");
+}
+
+static void build_backlinks_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    const yamd_backlinks_view *v = frame ? frame->backlinks : NULL;
+    int i;
+    (void)shell;
+    if (!v || !v->doc_label || !v->doc_label[0]) {
+        cui_label(ctx, YAMD_T("Open a saved file to see backlinks"));
+        return;
+    }
+    cui_label(ctx, v->doc_label);
+    if (v->loading) cui_label(ctx, YAMD_T("Updating..."));
+    if (cui_button(ctx, YAMD_T("Refresh"), .full_width = true)) shell->backlink_refresh_request = 1;
+    if (v->total_count == 0) {
+        if (!v->loading) cui_label(ctx, YAMD_T("No backlinks found"));
+        return;
+    }
+    for (i = 0; i < v->count; i++) {
+        char label[320], sub[320];
+        const struct yamd_backlink_item *it = &v->items[i];
+        snprintf(label, sizeof label, "%s ##bl-%d", bl_base(it->source_abs_path), i);
+        if (cui_button(ctx, label, .full_width = true)) shell->backlink_jump_request = i + 1;
+        snprintf(sub, sizeof sub, "L%zu %s", it->line_number, it->link_text ? it->link_text : "");
+        cui_label(ctx, sub);
+    }
+}
+
+
 static void build_search_panel(yamd_shell *shell, yamd_ui *ui, const yamd_shell_frame *frame) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     yamd_search_panel *sp = shell_search_panel_get(shell);
@@ -2072,7 +2107,7 @@ static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
     cui_box box;
     int panel = sb->panel, i;
 
-    if (panel < YAMD_SIDEBAR_OUTLINE || panel > YAMD_SIDEBAR_SEARCH)
+    if (panel < YAMD_SIDEBAR_OUTLINE || panel > YAMD_SIDEBAR_BACKLINKS)
         panel = YAMD_SIDEBAR_OUTLINE;
     memset(&box, 0, sizeof box);
     box.id = "sidebar";
@@ -2084,7 +2119,7 @@ static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
     box.clip = true;
     cui_box_begin(ctx, &box);
     cui_nav_section(ctx, YAMD_T("Panels"));
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         cui_nav_opts opts;
         memset(&opts, 0, sizeof opts);
         opts.group = "sidebar";
@@ -2099,6 +2134,7 @@ static void build_sidebar_contents(yamd_shell *shell, yamd_ui *ui,
     case YAMD_SIDEBAR_FILES: build_file_panel(shell, ui, frame, 0); break;
     case YAMD_SIDEBAR_TREE: build_file_panel(shell, ui, frame, 1); break;
     case YAMD_SIDEBAR_SEARCH: build_search_panel(shell, ui, frame); break;
+    case YAMD_SIDEBAR_BACKLINKS: build_backlinks_panel(shell, ui, frame); break;
     default: break;
     }
     cui_box_end(ctx);

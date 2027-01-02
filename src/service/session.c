@@ -359,7 +359,7 @@ int yamd_session_read(const char *path, yamd_session *session) {
         ratio_bits = get_u32(header + 56);
         sflat = get_u32(header + 60);
         memcpy(&ratio, &ratio_bits, sizeof ratio);
-        if (win_valid > 1u || maxed > 1u || has_pos > 1u || svis > 1u || spanel > 3u ||
+        if (win_valid > 1u || maxed > 1u || has_pos > 1u || svis > 1u || spanel > 4u ||
             sflat > 1u || !isfinite(ratio) || !(ratio > 0.0f) || !(ratio < 1.0f)) {
             fclose(f);
             return 0;
