@@ -190,6 +190,8 @@ char bl_target[1024];
 unsigned long long bl_index_serial;
 unsigned bl_doc_revision;
 int bl_cache_valid;
+double bl_panel_due;
+int bl_panel_open;
     char wiki_index_root[1024];
     int wiki_dismissed;
     size_t wiki_dismissed_start;

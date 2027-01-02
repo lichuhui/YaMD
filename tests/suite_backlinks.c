@@ -357,6 +357,75 @@ static void case_bl_missing_source(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_bl_narrow_overlay(void) {
+    char dir[1024], a[1200], b[1200];
+    yamd_ui *ui = yamd_ui_create(700, 600, 1.0f);
+    yamd_app app;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/target.md", dir);
+    snprintf(b, sizeof b, "%s/source.md", dir);
+    bl_write(a, "# Target\n\n");
+    bl_write(b, "[to target](target.md)\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_backlinks_flush(&app);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.sidebar.panel, YAMD_SIDEBAR_BACKLINKS);
+    YAMD_CHECK_INT(app.bl_count, 1);
+    if (app.bl_count > 0) {
+        app.shell.backlink_jump_request = 1;
+        bl_frame(&app, ui);
+        YAMD_CHECK(app.doc.path && strstr(app.doc.path, "source.md") != NULL);
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_bl_auto_refresh(void) {
+    char dir[1024], a[1200], b[1200];
+    yamd_ui *ui = yamd_ui_create(900, 600, 1.0f);
+    yamd_app app;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/target.md", dir);
+    snprintf(b, sizeof b, "%s/source.md", dir);
+    bl_write(a, "# Target\n\n");
+    bl_write(b, "[to target](target.md)\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    /* First frame only arms the debounce; the next 2s window is scheduled
+     * after the scan is requested. */
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.bl_panel_open, 1);
+    YAMD_CHECK(app.bl_panel_due > 0.0);
+    app.bl_panel_due = 0.0;
+    bl_frame(&app, ui);
+    YAMD_CHECK(app.bl_panel_due > 0.0);
+    YAMD_CHECK(app.backlinks != NULL && app.backlinks->root != NULL);
+    /* Let the async scan finish and confirm the frame picks it up. */
+    yamd_app_backlinks_flush(&app);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.bl_count, 1);
+    /* Closing the panel resets the open latch. */
+    app.sidebar.visible = 0;
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.bl_panel_open, 0);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -375,7 +444,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-308", "反链面板 session 持久化（FR-FILE-024）：panel=4 写入/读回成功，越界 panel=5 整份拒绝", 2,
       case_bl_session_panel },
     { "TC-DL-309", "反链源文件已删除（FR-FILE-024）：点击缓存条目不崩溃、给出提示并保持当前文档", 2,
-      case_bl_missing_source }
+      case_bl_missing_source },
+    { "TC-DL-310", "反链窄屏 overlay（FR-FILE-024）：700pt 窗口下渲染反链面板不崩、条目可点击跳转", 2,
+      case_bl_narrow_overlay },
+    { "TC-DL-311", "反链自动刷新节拍（FR-FILE-024）：首次进入面板布置防抖，到期请求扫描并恢复 2 秒窗口，关闭面板复位状态", 2,
+      case_bl_auto_refresh }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,

@@ -6590,6 +6590,37 @@ static void app_backlinks_root(const yamd_app *app, char *root, size_t cap) {
     }
 }
 
+/* Keeps the backlink index in step with the workspace while the app runs:
+ * open tabs' unsaved overrides are refreshed when their revision changes,
+ * finished jobs are polled every frame, and the panel scans on open (after a
+ * short debounce) and lightly every 2 seconds while visible. */
+static void app_backlinks_tick(yamd_app *app, double now) {
+    int i, show;
+    if (!app || !app->backlinks) return;
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_doc *d = app_tab_doc(app, i);
+        if (d && d->path && d->path[0])
+            yamd_backlink_index_set_doc_override(app->backlinks, d->path,
+                                                 yamd_doc_text(d), d->len,
+                                                 (unsigned long long)d->revision);
+    }
+    (void)yamd_backlink_index_poll(app->backlinks);
+    show = app->sidebar.visible && app->sidebar.panel == YAMD_SIDEBAR_BACKLINKS;
+    if (!show) {
+        app->bl_panel_open = 0;
+        return;
+    }
+    if (!app->bl_panel_open) {
+        app->bl_panel_open = 1;
+        app->bl_panel_due = now + 0.4;
+        return;
+    }
+    if (now >= app->bl_panel_due) {
+        yamd_app_backlinks_refresh(app, 0);
+        app->bl_panel_due = now + 2.0;
+    }
+}
+
 void yamd_app_backlinks_refresh(yamd_app *app, int force) {
     char root[1024];
     if (!app || !app->backlinks) return;
@@ -6673,6 +6704,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             }
         }
         if (app->wiki_index) yamd_wiki_index_poll(app->wiki_index);
+        app_backlinks_tick(app, yamd_clock_now());
     }
     if (app->shell.wiki_open) app_wiki_refresh(app);
     ntabs = app->tab_count;
