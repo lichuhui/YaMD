@@ -4552,3 +4552,24 @@ sanitizer + 两个 bench 任务）：
 - **Windows 真机联合走查**：已建自建样例 `realtest/docs/wf-feature-test/final-suite/{首页.md,设计 规范.md,sub/实现记录.md}`（未跟踪、不提交，未触碰既有 `mc-notes.md`/`mc-sample.md`），写 `docs/verification/wf-features-e2e-manual.md` 记录环境（Windows 11 10.0.26300，DPI 200%，Release `yamd.exe` 4,809,216 B，mtime 2027-01-02 19:16:52，SHA256 `041F5BEF...B401A4BD3`）与逐步清单；本步未启动 GUI 实例，四项联合走查及 Step 02/04/06/08/09/10 遗留的人机/微软拼音目视项均如实标为**待人工真机执行**，不宣称真机通过。
 - **发布门禁交接（本计划未执行发布）**：当前版本仍 `0.3.23`，未改版本号、未打 tag、未发 Release。后续用户确认发版时需同步 6 类位置：`src/core/version.h`、`CMakeLists.txt` 的 `project(... VERSION ...)`、`.github/workflows/ci.yml` NSIS `/DYAMD_VERSION=...`、`packaging/windows/yamd.nsi` 与 `tools/release/yamd.nsi`、10 个 `README*.md` 的版本徽章/下载链接；跑全量测试后经用户确认推 `main`，等 GitHub Actions 7 个 job 全绿，打附注 tag（不移动已发布 tag），产出并核对 Windows NSIS 安装包 `YaMD-<ver>-win64-setup.exe`、便携包 `YaMD-<ver>-win64-portable.zip` 及 SHA256。
 - **提交**：README 独立提交 `6e75d42`（9 文件）；其余 Step 11 收口改动见随后主提交；用户既有 `.gitignore` 修改与未跟踪文件（`.screenshots/`、`docs/handoff-v0.3.18.md`、`docs/handoff-v0.3.19.md`、`images/yamd-y-a-leaf-symbol-construction.mp4`、`realtest/`、`x.png`、`演示模式切换平滑问题修复.miora`）均未纳入提交。
+
+## 第二百二十一轮：Step 11 Windows Release 联合真机走查与反链中文摘要修复
+
+### 计划
+- [x] 1. 用 Win32 消息驱动 Release `build-release/bin/yamd.exe` 按 `wf-features-e2e-manual.md` 完成 Scenario 1→5 联合真机走查并截图留证。
+- [x] 2. 定位并修复走查发现的真实缺陷：反向链接条目中文标签末尾出现替换符。
+- [x] 3. 为缺陷补 UTF-8 边界回归测试，重建 Release，完整重跑 `yamd_tests.exe`/`ctest` 并重生成 FR↔TC 追溯文档。
+- [x] 4. 更新走查文档/计划 Step 11 状态/台账/经验；还原样本与 `%APPDATA%\YaMD`，独立提交并推送。
+
+### 第 221 轮记录
+- **真机走查结果（修复前初测 exe 4,809,216 B，mtime 2027-01-02 19:16:52，SHA256 `041F5BEF...B401A4BD3`）**：
+  - Scenario 1：`Ctrl+Shift+L` 显示 5 面板侧栏，点第 5 面板「反向链接」显示 `sub/实现记录.md` 链回的 L3 条目；点条目打开 `实现记录.md` 第 3 行第 1 列（`step11-01/03/04`）。同时发现条目中文摘要 `返回首页` 显示成 `返回首`+替换符。
+  - Scenario 2：`/` 中文过滤「流程」插入 Mermaid（渲染出 A→B 图与画布入口），`/提示` 选「重要提示块」插入正文；保存后磁盘为标准 ` ```mermaid ` 与 `> [!IMPORTANT]` 干净 Markdown，无 `/`/`[[` 残留（`step11-05`～`10`）。
+  - Scenario 3：`[[` 输入「安装」选第二条落盘 `[安装](设计%20规范.md#安装-1)`；Ctrl+Click 打开 `设计 规范.md` 定位第 23 行第 1 列重名小节；在首页未保存插入 `[配置](设计%20规范.md#配置)` 后切到目标 tab，约 2.6s 自动刷新出现 `L22 配置` 条目（`step11-11`～`19`）。
+  - Scenario 4：自建三行列表样例 Alt 拖动放置 3 个同列光标；`WM_CHAR` 一次提交「联调」三行同列同步插入；Ctrl+Z 一次恢复原文与 3 光标；Ctrl+Shift+P 输入「加粗」过滤出「粗体」后 Esc 保留 3 光标；再执行「加粗」按白名单规则收敛到主光标（第 3 行第 8 列），随后输入「粗」仅在主光标写成 `**粗**`，未复制到其余行、未崩未坏文档，Ctrl+Z 恢复（`step11-24`～`35`）。
+  - Scenario 5：`WM_CLOSE` 关闭后无文件参数重启，恢复 4 个 tab 与侧栏第 5 面板「反向链接」；重启后 Ctrl+Click 首页「安装」链接仍打开 `设计 规范.md` 第 23 行第 1 列；Ctrl+Shift+P 打开命令面板正常（`step11-38/45/46`）。
+  - 如实保留人工项：中文全部通过 `WM_CHAR` 提交，未验证微软拼音物理候选窗跟随/候选窗位置；其余 Steps 02/04/06/08/09/10 原生人工目视项仍待用户亲手确认。
+- **缺陷修复**：根因 `src/core/md_link.c` `ml_utf8_trim()` 在未超 256 字节时也执行 UTF-8 回退并误删最后一个完整字符的起始字节（恰好使所有中文标签尾字残缺成替换符），且 256 字节上限本身也可能切在三字节字符中。修复为长度小于 256 原样返回，达到 256 时按完整码点边界回退（短标签完整保留；100 个三字节汉字截为 85 整字=255 字节）。新增 `tests/suite_backlinks.c` `TC-DL-313` 钉死短标签与 256 边界。
+- **修复后验证**：重建 Release `yamd.exe` 4,809,216 B，mtime 2027-01-02 19:45:05，SHA256 `5A8B4D60...7D95E6C1`；重启真机截图 `step11-38`/`step11-45` 中 `返回首页`、`一二三四五六七八九十`、`返回首页第二段文字`、`安装步骤` 全部完整。等价化简 `ml_utf8_trim()` 后最终重建 mtime 2027-01-02 19:57:22、SHA256 `C3D9CA2E...09CF0F8E`，最终二进制真机复核截图 `step11-47-final-backlink-labels.png` 显示 `L3 返回首页` 完整。完整 `yamd_tests.exe` 退出码 0：**621 cases / 61,948 checks / 0 failed**（`build/verify/after-step11-backlink-fix-yamd-tests-full.log`）；`ctest` 8/9（`yamd_ac_m9_3` 既有环境项失败，`build/verify/after-step11-backlink-fix-ctest.log`）；追溯脚本重生成：P0 111/111、S1 146/146、621 例通过。
+- **清理与恢复**：已退出所有本任务启动的 `yamd.exe`（无残留 yamd 进程）；`%APPDATA%\YaMD` 从 `build/verify/appdata-backup-step11` 完整还原，`config.jsonc`/`keybindings.jsonc`/`session` SHA256 与测前一致；`final-suite` 原三文件从 `build/verify/final-suite-original` 还原，自建临时 `多光标.md`/`测试反链.md` 已移除；`.screenshots/step11-*.png` 与 `realtest/` 未跟踪未提交。
+- **文档与提交**：`docs/verification/wf-features-e2e-manual.md` 回填逐场景实测证据与待人工 IME 项；计划 Step 11 标 `[x]`（含修复后 621 例与真机结果）；`fr-tc-traceability.md` 已由脚本重生成；本轮修复提交见随后 git log。版本仍 `0.3.23`，未打 tag、未发 Release。

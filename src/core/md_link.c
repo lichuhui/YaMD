@@ -439,13 +439,19 @@ static void ml_ref_text(const yamd_md_node *node, ml_buf *out) {
 }
 
 static void ml_utf8_trim(ml_buf *b) {
-    size_t n = b->len;
-    if (n > 256) n = 256;
-    while (n > 0 && ((unsigned char)b->p[n - 1] & 0xC0) == 0x80) n--;
-    if (n > 0 && (unsigned char)b->p[n - 1] >= 0xC0) {
-        unsigned char lead = (unsigned char)b->p[n - 1];
-        size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
-        if (n < need) n--;
+    size_t n = 256, start;
+    unsigned char lead;
+    size_t need;
+    if (b->len < 256) return;
+    /* Fold the cut back to a full UTF-8 sequence: walk over any trailing
+     * continuation bytes to the lead byte, then drop the lead too when the
+     * limit landed inside its sequence. */
+    start = n;
+    while (start > 0 && ((unsigned char)b->p[start - 1] & 0xC0) == 0x80) start--;
+    if (start > 0) {
+        lead = (unsigned char)b->p[start - 1];
+        need = lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : (lead >= 0xC0 ? 2 : 1));
+        if (n - (start - 1) < need) n = start - 1;
     }
     b->len = n;
     if (b->p) b->p[n] = '\0';

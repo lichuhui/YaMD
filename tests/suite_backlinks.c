@@ -505,6 +505,54 @@ static void case_bl_cross_tab_unsaved_wiki(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_bl_utf8_link_text(void) {
+    yamd_backlink_file_entry e;
+    const char *src = "# 源\n\n[返回首页](首页.md)\n[实现记录](首页.md)\n"
+                      "[中文短标签](首页.md)\n";
+    char long_src[1024], expect[300];
+    size_t i, pos = 0;
+    YAMD_CHECK(yamd_backlink_parse_text("C:/tmp/源.md", src, strlen(src), &e));
+    YAMD_CHECK_INT(e.link_count, 3);
+    if (e.link_count == 3) {
+        YAMD_CHECK_STR(e.links[0].link_text, "返回首页");
+        YAMD_CHECK_STR(e.links[1].link_text, "实现记录");
+        YAMD_CHECK_STR(e.links[2].link_text, "中文短标签");
+    }
+    /* free entry via index-free helper path: links hold owned strings */
+    for (i = 0; i < e.link_count; i++) {
+        free(e.links[i].target_abs);
+        free(e.links[i].fragment_decoded);
+        free(e.links[i].link_text);
+    }
+    free(e.links);
+    free(e.abs_path);
+    /* Over the 256-byte snippet cap the cut must land on a codepoint boundary:
+     * 100 three-byte characters keep 85 whole characters (255 bytes). */
+    long_src[pos++] = '[';
+    for (i = 0; i < 100; i++) {
+        memcpy(long_src + pos, "中", 3);
+        pos += 3;
+    }
+    memcpy(long_src + pos, "](首页.md)\n", sizeof("](首页.md)\n") - 1);
+    pos += sizeof("](首页.md)\n") - 1;
+    long_src[pos] = '\0';
+    memset(expect, 0, sizeof expect);
+    for (i = 0; i < 85; i++) memcpy(expect + i * 3, "中", 3);
+    YAMD_CHECK(yamd_backlink_parse_text("C:/tmp/长.md", long_src, strlen(long_src), &e));
+    YAMD_CHECK_INT(e.link_count, 1);
+    if (e.link_count == 1) {
+        YAMD_CHECK_STR(e.links[0].link_text, expect);
+        YAMD_CHECK_INT((int)strlen(e.links[0].link_text), 255);
+    }
+    for (i = 0; i < e.link_count; i++) {
+        free(e.links[i].target_abs);
+        free(e.links[i].fragment_decoded);
+        free(e.links[i].link_text);
+    }
+    free(e.links);
+    free(e.abs_path);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -529,7 +577,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-311", "反链自动刷新节拍（FR-FILE-024）：首次进入面板布置防抖，到期请求扫描并恢复 2 秒窗口，关闭面板复位状态", 2,
       case_bl_auto_refresh },
     { "TC-DL-312", "跨 tab 未保存双链反链联动（FR-FILE-024/FR-MD-026）：另一文档通过 [[ 插入链接且不保存，切回目标文档刷新反链面板捕获该内存链接，自链不刷屏，源 tab 缓冲保留", 2,
-      case_bl_cross_tab_unsaved_wiki }
+      case_bl_cross_tab_unsaved_wiki },
+    { "TC-DL-313", "反链中文链接文本完整保留（FR-FILE-024）：CJK 链接标签不被字节截断", 1,
+      case_bl_utf8_link_text }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,
