@@ -213,7 +213,14 @@ typedef struct yamd_shell {
     char wiki_label[12][256];
     char wiki_detail[12][256];
     int wiki_is_section[12];
-    int slash_open;         /* reserved for Step 08 slash menu mutex */
+    /* FR-CMD-006: slash-menu overlay state (app.c owns data, shell draws). */
+    int slash_open;
+    int slash_selected;
+    int slash_match_count;
+    int slash_match_indices[64];
+    int slash_visible_count;
+    int slash_commit_index; /* absolute match rank clicked last frame, -1 none */
+    float slash_popup_x, slash_popup_y, slash_popup_w, slash_popup_h;
     int emoji_open;
     size_t emoji_start;
     int emoji_sel;

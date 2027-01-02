@@ -1,4 +1,5 @@
 #include "shell/shell.h"
+#include "core/slash_menu.h"
 #include "service/backlink_index.h"
 #include "shell/yamd_logo.inc"
 #include "service/i18n.h"
@@ -375,6 +376,7 @@ void yamd_shell_init(yamd_shell *shell) {
     shell->tab_move_from = -1;
     shell->tab_move_to = -1;
     shell->sidebar_panel_request = -1;
+    shell->slash_commit_index = -1;
     shell->sidebar_ratio_fallback = 0.25f;
     shell->outline_cache = NULL;
     shell->outline_drag_press = -1;
@@ -4578,6 +4580,88 @@ static void build_emoji_popup(yamd_shell *shell, yamd_ui *ui) {
     cui_overlay_end(ctx);
 }
 
+/* FR-CMD-006: non-modal slash-menu overlay anchored at the caret. Rows come
+ * from app.c (slash_match_indices / count); a click only records the absolute
+ * match rank, and app.c commits after the frame. Width is fixed at 320pt. */
+static void build_slash_popup(yamd_shell *shell, yamd_ui *ui) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_overlay_opts oo;
+    const yamd_slash_item *cat = yamd_slash_catalog(NULL);
+    float w = 320.0f, row_h = 30.0f, h, x, y;
+    double cx = 0.0, cy = 0.0, ch = 0.0;
+    int rows, start, i, vis;
+    if (!shell->slash_open) return;
+    rows = shell->slash_match_count > 0 ? shell->slash_match_count : 1;
+    if (rows > 10) rows = 10;
+    h = 8.0f + (float)rows * row_h + 28.0f;
+    if (h < 64.0f) h = 64.0f;
+    if (h > 380.0f) h = 380.0f;
+    x = shell->canvas_x + 24.0f;
+    y = shell->canvas_y + 64.0f;
+    if (shell->render && yamd_doc_view_caret(&shell->view, shell->view.caret, &cx, &cy,
+                                             &ch) == 0) {
+        x = shell->canvas_x + (float)cx;
+        y = shell->canvas_y + (float)(cy - yamd_doc_view_scroll_y(&shell->view)) + 22.0f;
+        if (y + h > shell->canvas_y + shell->canvas_h - 8.0f && cy > (double)h + 8.0)
+            y = shell->canvas_y + (float)(cy - yamd_doc_view_scroll_y(&shell->view)) - h - 4.0f;
+    } else if (!shell->render) {
+        x = shell->canvas_x + shell->editor.caret_x;
+        y = shell->canvas_y + shell->editor.caret_y + shell->editor.caret_h + 4.0f;
+    }
+    if (shell->canvas_w > 0.0f && x + w > shell->canvas_x + shell->canvas_w - 8.0f)
+        x = shell->canvas_x + shell->canvas_w - w - 8.0f;
+    if (x < shell->canvas_x + 8.0f) x = shell->canvas_x + 8.0f;
+    if (shell->canvas_h > 0.0f && y + h > shell->canvas_y + shell->canvas_h - 8.0f)
+        y = shell->canvas_y + shell->canvas_h - h - 8.0f;
+    if (y < shell->canvas_y + 8.0f) y = shell->canvas_y + 8.0f;
+    shell->slash_popup_x = x;
+    shell->slash_popup_y = y;
+    shell->slash_popup_w = w;
+    shell->slash_popup_h = h;
+    start = shell->slash_selected >= 10 ? shell->slash_selected - 9 : 0;
+    if (start > shell->slash_match_count) start = shell->slash_match_count > 0 ? shell->slash_match_count - 1 : 0;
+    vis = shell->slash_match_count - start;
+    if (vis > 10) vis = 10;
+    if (vis < 0) vis = 0;
+    shell->slash_visible_count = vis;
+    memset(&oo, 0, sizeof oo);
+    cui_overlay_begin(ctx, "slash-menu", x, y, w, h, &oo);
+    if (shell->slash_match_count == 0) {
+        const char *none = YAMD_T("No matching blocks");
+        cui_label(ctx, none);
+        yamd_ui_record_text(ui, none, strlen(none), x + 10.0f, y + 8.0f, 13.0f);
+    }
+    for (i = 0; i < vis; i++) {
+        int rank = start + i;
+        int dir = (rank >= 0 && rank < 64) ? shell->slash_match_indices[rank] : -1;
+        const char *title, *en;
+        char label[280], shown[200];
+        float ry = y + 4.0f + (float)i * row_h;
+        if (dir < 0 || dir >= (int)YAMD_SLASH_KIND_COUNT) continue;
+        en = cat[dir].en_title;
+        title = YAMD_T(en);
+        snprintf(shown, sizeof shown, "%s%s", rank == shell->slash_selected ? "▸ " : "  ", title);
+        snprintf(label, sizeof label, "%s###slash-%d", shown, rank);
+        {
+            cui_button_opts bo;
+            memset(&bo, 0, sizeof bo);
+            bo.full_width = true;
+            bo.height = CUI_PX(row_h);
+            if (cui_button_ex(ctx, label, &bo))
+                shell->slash_commit_index = rank;
+        }
+        yamd_ui_record_text(ui, title, strlen(title), x + 10.0f, ry + 2.0f, 13.0f);
+        if (strcmp(title, en) != 0)
+            yamd_ui_record_text(ui, en, strlen(en), x + 10.0f, ry + 15.0f, 11.0f);
+    }
+    {
+        const char *hint = YAMD_T("Enter to insert, Esc to close");
+        cui_label(ctx, hint);
+        yamd_ui_record_text(ui, hint, strlen(hint), x + 10.0f, y + h - 22.0f, 11.0f);
+    }
+    cui_overlay_end(ctx);
+}
+
 /* FR-MD-026: non-modal `[[` document/section picker. Rows are prepared by
  * app.c into shell->wiki_label/detail; clicking only records wiki_chosen and
  * the app commits after yamd_shell_build returns. */
@@ -4924,6 +5008,12 @@ static void paint_document(cui_ctx *ctx, cui_rect rect, void *user) {
 }
 
 /* Any modal that should keep the table hover toolbar and drag gestures quiet. */
+static int shell_slash_popup_contains(const yamd_shell *shell, float wx, float wy) {
+    return shell->slash_open && shell->slash_popup_w > 0.0f &&
+           wx >= shell->slash_popup_x && wx <= shell->slash_popup_x + shell->slash_popup_w &&
+           wy >= shell->slash_popup_y && wy <= shell->slash_popup_y + shell->slash_popup_h;
+}
+
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
@@ -8428,7 +8518,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
                 shell->have_click = 0;
             }
         } else if (shell->render && canvas.pressed && shell->canvas_w > 0.0f &&
-                   shell->canvas_h > 0.0f && !yamd_doc_readonly(frame->doc)) {
+                   shell->canvas_h > 0.0f && !yamd_doc_readonly(frame->doc) &&
+                   !shell_slash_popup_contains(shell, shell->canvas_x + canvas.mouse.x,
+                                               shell->canvas_y + canvas.mouse.y)) {
             double lx = (double)canvas.mouse.x, ly = (double)canvas.mouse.y;
             double doc_y = ly + yamd_doc_view_scroll_y(&shell->view);
             double il = 0.0, it = 0.0, iw = 0.0, ih = 0.0;
@@ -8511,6 +8603,8 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
          * second of the last, selects the word under it. A drag never counts as
          * half of a double click. */
         if (!gesture_frame &&
+            !shell_slash_popup_contains(shell, shell->canvas_x + canvas.mouse.x,
+                                        shell->canvas_y + canvas.mouse.y) &&
             (canvas.clicked || canvas.pressed || shell->press_active) && shell->canvas_w > 0.0f &&
             shell->canvas_h > 0.0f) {
         size_t offset = 0;
@@ -8849,6 +8943,9 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     if (shell->emoji_open && shell->emoji_count > 0) build_emoji_popup(shell, ui);
     if (shell->wiki_open && !shell_table_modal(shell) && !shell->emoji_open)
         build_wiki_picker(shell, ui);
+    if (!shell->slash_open) shell->slash_visible_count = 0;
+    if (shell->slash_open && !shell_table_modal(shell) && !shell->wiki_open)
+        build_slash_popup(shell, ui);
     build_selection_toolbar(shell, ui, frame->doc);
     if (shell->preferences_refocus && !shell_table_modal(shell)) {
         shell->preferences_refocus = 0;

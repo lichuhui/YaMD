@@ -194,6 +194,10 @@ double bl_panel_due;
 int bl_panel_open;
     char wiki_index_root[1024];
     int wiki_dismissed;
+    /* FR-CMD-006 slash-menu session identity */
+    int slash_session_tab;
+    unsigned slash_session_id;
+    size_t slash_session_slash;
     size_t wiki_dismissed_start;
     double wiki_rescan_due;
     struct yamd_ws_job *ws_job;

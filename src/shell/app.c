@@ -4,6 +4,7 @@
 #include "core/grapheme.h"
 #include "core/md.h"
 #include "core/md_link.h"
+#include "core/slash_menu.h"
 #include "core/table.h"
 #include "core/utf8.h"
 #include "core/version.h"
@@ -194,6 +195,8 @@ static void app_record_saved_version(yamd_app *app, const yamd_doc *doc) {
 void yamd_app_init(yamd_app *app) {
     memset(app, 0, sizeof *app);
     app->shell.wiki_chosen = -1;
+    app->shell.slash_commit_index = -1;
+    app->slash_session_tab = -1;
     app->dark_synced = -1;
     yamd_doc_init(&app->doc);
     yamd_recent_files_init(&app->recent);
@@ -5059,6 +5062,11 @@ static struct yamd_md_document *rendered_md(yamd_app *app) {
  * (docs/04 §4.3 step 2). */
 static void emoji_refresh(yamd_app *app) {
     yamd_shell *sh = &app->shell;
+    if (sh->slash_open || sh->wiki_open) {
+        sh->emoji_open = 0;
+        sh->emoji_count = 0;
+        return;
+    }
     const char *src;
     size_t caret, a, qlen;
     int n;
@@ -5497,6 +5505,141 @@ static int app_wiki_commit_selected(yamd_app *app) {
     return app_wiki_commit_index(app, app->shell.wiki_selected);
 }
 
+/* ---- FR-CMD-006: slash-menu session, filtering and commit -------------- */
+
+static int app_slash_match_context(yamd_app *app, yamd_slash_trigger *trig) {
+    const char *text = yamd_doc_text(&app->doc);
+    yamd_md_options opt;
+    yamd_md_document *md;
+    int type = -1, i, n;
+    if (!text || !trig) return 0;
+    yamd_md_options_typora(&opt);
+    md = yamd_md_parse(text, app->doc.len, &opt);
+    if (md) {
+        n = yamd_md_block_count(md);
+        for (i = 0; i < n; i++) {
+            size_t bs = 0, be = 0;
+            yamd_md_node *b = yamd_md_block_at(md, i, &bs, &be);
+            if (b && app->doc.caret >= bs && app->doc.caret <= be) {
+                type = (int)b->type;
+                break;
+            }
+        }
+        yamd_md_free(md);
+    }
+    return yamd_slash_trigger_check(text, app->doc.len, app->doc.caret, type, trig);
+}
+
+static void app_slash_close(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    sh->slash_open = 0;
+    sh->slash_selected = 0;
+    sh->slash_match_count = 0;
+    sh->slash_commit_index = -1;
+    sh->slash_visible_count = 0;
+}
+
+static void app_slash_update_matches(yamd_app *app, const yamd_slash_trigger *trig) {
+    yamd_shell *sh = &app->shell;
+    char q[YAMD_SLASH_QUERY_MAX + 1];
+    size_t qlen, total;
+    if (!trig || trig->query_end < trig->query_start ||
+        trig->query_end - trig->query_start > YAMD_SLASH_QUERY_MAX) {
+        app_slash_close(app);
+        return;
+    }
+    qlen = trig->query_end - trig->query_start;
+    memcpy(q, yamd_doc_text(&app->doc) + trig->query_start, qlen);
+    q[qlen] = '\0';
+    total = yamd_slash_filter(q, sh->slash_match_indices, 64);
+    sh->slash_match_count = (int)total;
+    if (sh->slash_match_count <= 0) sh->slash_selected = 0;
+    else if (sh->slash_selected < 0) sh->slash_selected = 0;
+    else if (sh->slash_selected >= sh->slash_match_count)
+        sh->slash_selected = sh->slash_match_count - 1;
+}
+
+static void app_slash_revalidate(yamd_app *app) {
+    yamd_shell *sh = &app->shell;
+    yamd_slash_trigger trig;
+    unsigned id;
+    if (!sh->slash_open) return;
+    id = (app->active_tab >= 0 && app->active_tab < app->tab_count)
+             ? app->tabs[app->active_tab].id : 0u;
+    if (app->active_tab != app->slash_session_tab || id != app->slash_session_id ||
+        yamd_shell_modal_open(sh) || yamd_doc_readonly(&app->doc) ||
+        app->doc.cursors.count > 1 || app->doc.caret != app->doc.anchor) {
+        app_slash_close(app);
+        return;
+    }
+    if (!app_slash_match_context(app, &trig) || trig.slash_start != app->slash_session_slash) {
+        app_slash_close(app);
+        return;
+    }
+    app_slash_update_matches(app, &trig);
+}
+
+static void app_slash_after_text(yamd_app *app, const char *text, size_t len) {
+    yamd_shell *sh = &app->shell;
+    yamd_slash_trigger trig;
+    if (len != 1 || text[0] != '/' || sh->slash_open || sh->wiki_open) return;
+    if (yamd_doc_readonly(&app->doc) || app->doc.cursors.count > 1 ||
+        app->doc.caret != app->doc.anchor || yamd_shell_modal_open(sh))
+        return;
+    if (!app_slash_match_context(app, &trig)) return;
+    sh->slash_open = 1;
+    sh->slash_selected = 0;
+    sh->slash_commit_index = -1;
+    app->slash_session_tab = app->active_tab;
+    app->slash_session_id = (app->active_tab >= 0 && app->active_tab < app->tab_count)
+                               ? app->tabs[app->active_tab].id : 0u;
+    app->slash_session_slash = trig.slash_start;
+    sh->emoji_open = 0;
+    sh->emoji_count = 0;
+    app_slash_update_matches(app, &trig);
+}
+
+static int app_slash_commit(yamd_app *app, int match_rank) {
+    yamd_shell *sh = &app->shell;
+    yamd_slash_trigger trig;
+    const yamd_slash_item *cat;
+    char q[YAMD_SLASH_QUERY_MAX + 1], *rep;
+    size_t qlen, rep_len = 0, caret_rel = 0, landing;
+    int indices[64], total, dir, ok;
+    if (!sh->slash_open || match_rank < 0) return 0;
+    if (!app_slash_match_context(app, &trig) ||
+        trig.slash_start != app->slash_session_slash ||
+        trig.query_end < trig.query_start ||
+        trig.query_end - trig.query_start > YAMD_SLASH_QUERY_MAX) {
+        app_slash_close(app);
+        return 0;
+    }
+    qlen = trig.query_end - trig.query_start;
+    memcpy(q, yamd_doc_text(&app->doc) + trig.query_start, qlen);
+    q[qlen] = '\0';
+    total = (int)yamd_slash_filter(q, indices, 64);
+    if (match_rank >= total) { app_slash_close(app); return 0; }
+    cat = yamd_slash_catalog(NULL);
+    dir = indices[match_rank];
+    if (dir < 0 || dir >= (int)YAMD_SLASH_KIND_COUNT) { app_slash_close(app); return 0; }
+    rep = yamd_slash_build_replacement(yamd_doc_text(&app->doc), app->doc.len,
+                                       app->doc.eol, trig.line_start, trig.line_end_full,
+                                       cat[dir].kind, &rep_len, &caret_rel);
+    if (!rep) { app_slash_close(app); return 0; }
+    app_slash_close(app);
+    landing = trig.line_start + caret_rel;
+    yamd_doc_begin_transaction(&app->doc);
+    ok = yamd_doc_replace(&app->doc, trig.line_start, trig.line_end_full, rep, rep_len);
+    if (ok) app->doc.caret = app->doc.anchor = landing;
+    yamd_doc_end_transaction(&app->doc);
+    free(rep);
+    if (!ok) return 0;
+    yamd_app_title(app);
+    app_apply_jump(app, landing);
+    app->shell.canvas_focus_pending = 1;
+    return 1;
+}
+
 static int route_input(void *user, const yamd_ui_event *ev) {
     yamd_app *app = (yamd_app *)user;
     /* Keep the parse current between queued events, not only between frames. */
@@ -5545,6 +5688,35 @@ static int route_input(void *user, const yamd_ui_event *ev) {
                 }
             }
             collapse_cursors_to_main(&app->doc);
+        }
+        if (app->shell.slash_open) {
+            yamd_shell *sh = &app->shell;
+            if (ev->key == YAMD_UI_KEY_ESCAPE) {
+                app_slash_close(app);
+                sh->canvas_focus_pending = 1;
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt && sh->slash_match_count > 0 &&
+                (ev->key == YAMD_UI_KEY_UP || ev->key == YAMD_UI_KEY_DOWN)) {
+                int cnt = sh->slash_match_count;
+                if (ev->key == YAMD_UI_KEY_UP)
+                    sh->slash_selected = sh->slash_selected == 0 ? cnt - 1 : sh->slash_selected - 1;
+                else
+                    sh->slash_selected = (sh->slash_selected + 1) % cnt;
+                return 1;
+            }
+            if (!ev->ctrl && !ev->alt && !ev->shift && ev->key == YAMD_UI_KEY_ENTER) {
+                if (sh->slash_match_count > 0) {
+                    (void)app_slash_commit(app, sh->slash_selected);
+                    return 1;
+                }
+                app_slash_close(app);
+            } else if (!ev->ctrl && !ev->alt && ev->key == YAMD_UI_KEY_TAB) {
+                app_slash_close(app);
+                return 0;
+            }
+            /* Backspace and other keys fall through to normal editing; the
+             * frame/secondary revalidation closes or refreshes the menu. */
         }
         if (app->shell.emoji_open) {
             if (ev->key == YAMD_UI_KEY_ESCAPE) {
@@ -5770,7 +5942,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             if (extend) app->doc.anchor = anchor;
             else app->doc.anchor = app->doc.caret;
         }
-        if (ev->key == YAMD_UI_KEY_BACKSPACE) { emoji_refresh(app); app_wiki_after_edit(app); }
+        if (ev->key == YAMD_UI_KEY_BACKSPACE) { emoji_refresh(app); app_wiki_after_edit(app); app_slash_revalidate(app); }
         return handled;
     }
     case YAMD_UI_EVENT_TEXT:
@@ -5782,6 +5954,13 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             app->shell.emoji_open = 0;
             app->shell.emoji_count = 0;
             (void)app_mc_insert_text(app, ev->text, ev->text_len);
+            return 1;
+        }
+        if (app->shell.slash_open) {
+            app->doc.pending_bold = 0;
+            if (yamd_editor_text(&app->doc, ev->text, ev->text_len))
+                yamd_app_title(app);
+            app_slash_revalidate(app);
             return 1;
         }
         if (app->shell.wiki_open) {
@@ -5824,6 +6003,7 @@ static int route_input(void *user, const yamd_ui_event *ev) {
             yamd_app_title(app);
             emoji_refresh(app);
             app_wiki_after_edit(app);
+            app_slash_after_text(app, ev->text, ev->text_len);
             return 1;
         }
         return 0;
@@ -6709,6 +6889,7 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
         app_backlinks_tick(app, yamd_clock_now());
     }
     if (app->shell.wiki_open) app_wiki_refresh(app);
+    app_slash_revalidate(app);
     ntabs = app->tab_count;
     if (ntabs < 1) ntabs = 1;
     if (ntabs > YAMD_APP_MAX_TABS) ntabs = YAMD_APP_MAX_TABS;
@@ -6810,6 +6991,11 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
                 app_apply_jump(app, off);
             }
         }
+    }
+    if (app->shell.slash_commit_index >= 0) {
+        int chosen = app->shell.slash_commit_index;
+        app->shell.slash_commit_index = -1;
+        if (app->shell.slash_open) (void)app_slash_commit(app, chosen);
     }
     if (app->shell.wiki_open && app->shell.wiki_chosen >= 0) {
         int chosen = app->shell.wiki_chosen;

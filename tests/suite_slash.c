@@ -8,6 +8,9 @@
 #include "core/edit_rules.h"
 #include "core/format.h"
 #include "core/md.h"
+#include "service/i18n.h"
+#include "shell/app.h"
+#include "shell/ui_cui.h"
 #include "core/slash_menu.h"
 
 static yamd_md_document *sl_parse(const char *text, size_t len) {
@@ -305,6 +308,399 @@ static void tc_sl_table_matches_inserter(void) {
     free(frag);
 }
 
+static void sl_frame(yamd_app *app, yamd_ui *ui) {
+    yamd_ui_begin(ui, 1.0f / 60.0f);
+    (void)yamd_app_frame(app, ui);
+    yamd_ui_end(ui);
+}
+
+static int sl_ui_has_text(const yamd_ui *ui, const char *needle) {
+    int n = 0, i;
+    const yamd_ui_text_run *runs = yamd_ui_text_runs(ui, &n);
+    size_t nl = strlen(needle);
+    for (i = 0; i < n; i++) {
+        size_t j;
+        size_t rl = runs[i].text ? strlen(runs[i].text) : 0;
+        if (!runs[i].text || rl < nl) continue;
+        for (j = 0; j + nl <= rl; j++)
+            if (memcmp(runs[i].text + j, needle, nl) == 0) return 1;
+    }
+    return 0;
+}
+
+static void sl_empty_app(yamd_app *app, yamd_ui *ui, char *dir, size_t dir_cap, char *file, size_t file_cap) {
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, dir_cap), 0);
+    snprintf(file, file_cap, "%s/slash.md", dir);
+    {
+        FILE *f = fopen(file, "wb");
+        if (f) { fputs("# Head\n\n", f); fclose(f); }
+    }
+    yamd_app_init(app);
+    app->settings_path[0] = '\0';
+    app->shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(app, file), 1);
+    YAMD_CHECK_INT(yamd_doc_set_text(&app->doc, "", 0), 1);
+    app->doc.caret = app->doc.anchor = 0;
+    sl_frame(app, ui);
+    sl_frame(app, ui);
+}
+
+static void sl_reset_empty(yamd_app *app, yamd_ui *ui) {
+    (void)yamd_doc_set_text(&app->doc, "", 0);
+    app->doc.caret = app->doc.anchor = 0;
+    app->shell.slash_open = 0;
+    sl_frame(app, ui);
+}
+
+static void tc_sl_ui_table_undo(void) {
+    /* FR-CMD-006: / trigger, Chinese IME filter recording, table commit, focus
+     * return and transactional undo. */
+    char dir[1024], file[1200];
+    yamd_ui *ui = yamd_ui_create(1000, 700, 1.0f);
+    yamd_app app;
+    const yamd_slash_item *cat = yamd_slash_catalog(NULL);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    sl_empty_app(&app, ui, dir, sizeof dir, file, sizeof file);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui);
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.slash_match_count, 14);
+    YAMD_CHECK_INT(app.shell.slash_visible_count, 10);
+    YAMD_CHECK(app.shell.slash_popup_w >= 300.0f && app.shell.slash_popup_w <= 340.0f);
+    YAMD_CHECK_INT(app.shell.slash_popup_w, 320);
+    YAMD_CHECK(sl_ui_has_text(ui, YAMD_T("Table")));
+    YAMD_CHECK(sl_ui_has_text(ui, YAMD_T("Enter to insert, Esc to close")));
+    yamd_ui_push_text(ui, "表格");
+    sl_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/表格");
+    YAMD_CHECK(app.shell.slash_match_count >= 1);
+    YAMD_CHECK_INT(cat[app.shell.slash_match_indices[0]].kind, YAMD_SLASH_TABLE);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    sl_frame(&app, ui);
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "/") == NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "|  |  |  |") != NULL);
+    YAMD_CHECK_INT((int)app.doc.caret, 2);
+    YAMD_CHECK_INT(app.doc.caret, app.doc.anchor);
+    {
+        yamd_md_document *md = sl_parse(yamd_doc_text(&app.doc), app.doc.len);
+        YAMD_CHECK(md != NULL);
+        if (md) {
+            YAMD_CHECK(sl_has_top_type(md, YAMD_MD_TABLE, -1, NULL));
+            yamd_md_free(md);
+        }
+    }
+    yamd_ui_push_text(ui, "A");
+    sl_frame(&app, ui);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "| A |  |  |") != NULL);
+    /* Undo 1 reverts the typed cell, undo 2 the whole block transaction back
+     * to `/<query>` with its caret, undo 3 the query typing. */
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_UNDO));
+    sl_frame(&app, ui);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "| A |") == NULL);
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_UNDO));
+    sl_frame(&app, ui);
+    sl_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/表格");
+    YAMD_CHECK_INT(app.doc.caret, app.doc.anchor);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK(yamd_app_command(&app, YAMD_CMD_UNDO));
+    sl_frame(&app, ui);
+    sl_frame(&app, ui);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "|  |  |  |") == NULL);
+    YAMD_CHECK(strlen(yamd_doc_text(&app.doc)) < 4);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void tc_sl_ui_keys_and_mutex(void) {
+    /* FR-CMD-006: triggers only on a single typed `/`; navigation, Esc/Tab,
+     * Backspace shrinking, no-match hint, paste/URL/code-block rejection and
+     * multi-cursor/wiki/emoji/modal mutex. */
+    char dir[1024], file[1200];
+    yamd_ui *ui = yamd_ui_create(1000, 700, 1.0f);
+    yamd_app app;
+    const yamd_slash_item *cat = yamd_slash_catalog(NULL);
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    sl_empty_app(&app, ui, dir, sizeof dir, file, sizeof file);
+
+    /* Paste of multi-character text containing "/" never opens the menu. */
+    yamd_ui_push_text(ui, "path/to");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "path/to");
+
+    /* Code block, URL and non-empty line contexts reject "/". */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "```\n\n```", 9), 1);
+    app.doc.caret = app.doc.anchor = 4;
+    sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "```\n/\n```");
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "https:/", 7), 1);
+    app.doc.caret = app.doc.anchor = 7;
+    sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "https://");
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "abc", 3), 1);
+    app.doc.caret = app.doc.anchor = 3;
+    sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "abc/");
+
+    /* Up/Down circular selection. */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_match_count, 14);
+    YAMD_CHECK_INT(app.shell.slash_selected, 0);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_DOWN, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_selected, 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_DOWN, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_selected, 2);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_UP, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_selected, 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_UP, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_selected, 0);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_UP, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_selected, 13);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_DOWN, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_selected, 0);
+
+    /* English query narrows to Math Block; Esc keeps text and later chars do
+     * not reopen the menu. */
+    yamd_ui_push_text(ui, "math");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/math");
+    YAMD_CHECK_INT(app.shell.slash_match_count, 1);
+    YAMD_CHECK_INT(cat[app.shell.slash_match_indices[0]].kind, YAMD_SLASH_MATH_BLOCK);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ESCAPE, 0, 0, 0); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/math");
+    yamd_ui_push_text(ui, "b");
+    sl_frame(&app, ui);
+    for (int i = 0; i < 5; i++) sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/mathb");
+
+    /* No matches keeps the overlay open with a hint; Backspace shrinks back
+     * to the full catalog, then deleting "/" closes it. */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "zzzz");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.slash_match_count, 0);
+    YAMD_CHECK(sl_ui_has_text(ui, YAMD_T("No matching blocks")));
+    for (int i = 0; i < 4; i++) {
+        yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+        sl_frame(&app, ui);
+    }
+    sl_frame(&app, ui);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/");
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.slash_match_count, 14);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_BACKSPACE, 0, 0, 0);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "");
+
+    /* Tab closes without inserting a block. */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_TAB, 0, 0, 0);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "|") == NULL);
+
+    /* Enter with no matches closes the overlay (normal Enter fallback). */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "zzzz");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "/zzzz") != NULL);
+
+    /* Multi-cursor rejects slash. */
+    sl_reset_empty(&app, ui);
+    {
+        yamd_caret_set cs;
+        /* Two identical points are normalised to one, so use a two-byte doc. */
+        yamd_doc_set_text(&app.doc, "ab", 2);
+        yamd_caret_set_init(&cs);
+        YAMD_CHECK(yamd_caret_set_reserve(&cs, 2));
+        cs.items[0].anchor = cs.items[0].caret = 0;
+        cs.items[1].anchor = cs.items[1].caret = 2;
+        cs.count = 2;
+        YAMD_CHECK(yamd_doc_set_cursors(&app.doc, &cs));
+        yamd_caret_set_free(&cs);
+        sl_frame(&app, ui);
+        yamd_ui_push_text(ui, "/");
+        sl_frame(&app, ui);
+        YAMD_CHECK_INT(app.shell.slash_open, 0);
+        YAMD_CHECK_STR(yamd_doc_text(&app.doc), "/ab/");
+    }
+
+    /* wiki picker owns the query while open: "/" is literal, slash stays shut. */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "/") != NULL);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ESCAPE, 0, 0, 0); sl_frame(&app, ui);
+
+    /* Slash open suppresses emoji; an open emoji yields to a new slash. */
+    sl_reset_empty(&app, ui);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    yamd_ui_push_text(ui, ":smile");
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.emoji_open, 0);
+    sl_reset_empty(&app, ui);
+    app.shell.emoji_open = 1;
+    app.shell.emoji_count = 1;
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.emoji_open, 0);
+
+    /* Quick Open modal closes the slash menu on the next frame. */
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_QUICK_OPEN), 1);
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.quick_open_open, 1);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void tc_sl_ui_blocks(void) {
+    /* FR-CMD-006: math, note/warning callouts, flowchart and divider commit
+     * through real Enter routing and land at their designed caret offsets. */
+    static const struct { const char *query; yamd_slash_kind kind; yamd_md_type type; int adm; size_t caret; } cases[] = {
+        {"math", YAMD_SLASH_MATH_BLOCK, YAMD_MD_MATH_BLOCK, -1, 3},
+        {"note", YAMD_SLASH_CALLOUT_NOTE, YAMD_MD_BLOCK_QUOTE, 1, 12},
+        {"warning", YAMD_SLASH_CALLOUT_WARNING, YAMD_MD_BLOCK_QUOTE, 4, 15},
+        {"flowchart", YAMD_SLASH_DIAGRAM_FLOW, YAMD_MD_DIAGRAM_BLOCK, -1, 19},
+        {"divider", YAMD_SLASH_DIVIDER, YAMD_MD_THEMATIC_BREAK, -1, 4},
+    };
+    char dir[1024], file[1200];
+    yamd_ui *ui = yamd_ui_create(1000, 700, 1.0f);
+    yamd_app app;
+    size_t k;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    sl_empty_app(&app, ui, dir, sizeof dir, file, sizeof file);
+    for (k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        yamd_md_document *md;
+        sl_reset_empty(&app, ui);
+        yamd_ui_push_text(ui, "/");
+        sl_frame(&app, ui); sl_frame(&app, ui);
+        yamd_ui_push_text(ui, cases[k].query);
+        sl_frame(&app, ui); sl_frame(&app, ui);
+        YAMD_CHECK(app.shell.slash_match_count >= 1);
+        YAMD_CHECK_INT(yamd_slash_catalog(NULL)[app.shell.slash_match_indices[0]].kind,
+                       (int)cases[k].kind);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        sl_frame(&app, ui); sl_frame(&app, ui);
+        YAMD_CHECK_INT(app.shell.slash_open, 0);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "/") == NULL);
+        YAMD_CHECK_INT((int)app.doc.caret, (int)cases[k].caret);
+        YAMD_CHECK_INT(app.doc.caret, app.doc.anchor);
+        md = sl_parse(yamd_doc_text(&app.doc), app.doc.len);
+        YAMD_CHECK(md != NULL);
+        if (md) {
+            YAMD_CHECK(sl_has_top_type(md, cases[k].type, cases[k].adm, NULL));
+            yamd_md_free(md);
+        }
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void tc_sl_i18n(void) {
+    char old[64];
+    size_t n = 0, i;
+    const yamd_slash_item *cat = yamd_slash_catalog(&n);
+    snprintf(old, sizeof old, "%s", yamd_i18n_language());
+    YAMD_CHECK_INT(yamd_i18n_set_language("zh-CN"), 1);
+    for (i = 0; i < n; i++) {
+        const char *tr = YAMD_T(cat[i].en_title);
+        YAMD_CHECK(tr != NULL && tr[0] != 0);
+        YAMD_CHECK(strcmp(tr, cat[i].en_title) != 0);
+    }
+    YAMD_CHECK_STR(YAMD_T("No matching blocks"), "没有匹配的块");
+    YAMD_CHECK_STR(YAMD_T("Enter to insert, Esc to close"), "Enter 插入，Esc 关闭");
+    YAMD_CHECK(YAMD_T("Table") != NULL);
+    YAMD_CHECK_INT(yamd_i18n_set_language(old), 1);
+}
+
+static void tc_sl_ui_mouse_click(void) {
+    /* FR-CMD-006: a real CUI click on the third visible row commits that row
+     * (not the keyboard-highlighted first row), never moves the canvas caret
+     * first, closes the overlay and returns focus to the canvas. */
+    char dir[1024], file[1200];
+    yamd_ui *ui = yamd_ui_create(1000, 700, 1.0f);
+    yamd_app app;
+    float cx, cy;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    sl_empty_app(&app, ui, dir, sizeof dir, file, sizeof file);
+    yamd_ui_push_text(ui, "/");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    yamd_ui_push_text(ui, "callout");
+    sl_frame(&app, ui); sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 1);
+    YAMD_CHECK_INT(app.shell.slash_match_count, 5);
+    YAMD_CHECK_INT(app.shell.slash_selected, 0);
+    YAMD_CHECK_INT(app.doc.caret, 8);
+    YAMD_CHECK(app.shell.slash_popup_w >= 300.0f && app.shell.slash_popup_w <= 340.0f);
+    cx = app.shell.slash_popup_x + app.shell.slash_popup_w * 0.5f;
+    cy = app.shell.slash_popup_y + 4.0f + 2.0f * 30.0f + 15.0f;
+    yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_MOVE, cx, cy);
+    sl_frame(&app, ui);
+    yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_DOWN, cx, cy);
+    sl_frame(&app, ui);
+    yamd_ui_push_mouse(ui, YAMD_UI_EVENT_MOUSE_UP, cx, cy);
+    sl_frame(&app, ui);
+    sl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.slash_open, 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "> [!IMPORTANT]") != NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "> [!NOTE]") == NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "/callout") == NULL);
+    YAMD_CHECK_INT(app.doc.caret, (int)strlen("> [!IMPORTANT]\n> "));
+    YAMD_CHECK_INT(app.doc.caret, app.doc.anchor);
+    yamd_ui_push_text(ui, "X");
+    sl_frame(&app, ui); sl_frame(&app, ui);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "> [!IMPORTANT]\n> X") != NULL);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     {"TC-SL-001", "斜杆目录（FR-CMD-006）：14 项目录字段非空、key 唯一、kind 一一对应且片段均非空不以 EOL 结尾", 1,
      tc_sl_catalog},
@@ -318,6 +714,16 @@ static const yamd_test_case k_cases[] = {
      tc_sl_diagrams},
     {"TC-SL-006", "斜杆表格与现有插入器一致（FR-CMD-006）：3×3 片段与 yamd_edit_insert_table 输出核心行一致且表头光标偏移为 2", 1,
      tc_sl_table_matches_inserter},
+    {"TC-SL-101", "斜杆 UI 触发与提交（FR-CMD-006）：/ 弹出 320pt 浮层、中文 IME「表格」过滤、Enter 插入表格无 /query 残留、焦点回画布、Ctrl+Z 恢复查询与撤销", 2,
+     tc_sl_ui_table_undo},
+    {"TC-SL-102", "斜杆 UI 键盘与互斥（FR-CMD-006）：粘贴/代码块/URL/非空行不触发，方向键循环，Esc 保留原文且后续字符不重开，无匹配提示与 Backspace 缩 query，Tab/空 Enter，多光标/wiki/emoji/Quick Open 互斥", 2,
+     tc_sl_ui_keys_and_mutex},
+    {"TC-SL-103", "斜杆 UI 多块提交（FR-CMD-006）：公式、备注/警告提示块、流程图、分割线经 Enter 插入，源码无 /query，AST 类型/admonition 与光标落点精确", 2,
+     tc_sl_ui_blocks},
+    {"TC-SL-104", "斜杆中文词条（FR-CMD-006）：14 项标题与空态/底部提示均有非英文中文译文并可恢复语言设置", 1,
+     tc_sl_i18n},
+    {"TC-SL-105", "斜杆鼠标点击（FR-CMD-006）：真实 move/down/up 点击浮层第 3 行提交所点行（Important 提示块）而非高亮首行，浮层关闭、焦点回画布、宽度 320pt", 2,
+     tc_sl_ui_mouse_click},
 };
 
 const yamd_test_suite yamd_suite_slash = {"slash", k_cases,
