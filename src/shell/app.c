@@ -5298,15 +5298,16 @@ static int app_wiki_probe_ok(const yamd_app *app, size_t trigger) {
     /* Front matter. */
     if (app->doc.len >= 4 && s[0] == '-' && s[1] == '-' && s[2] == '-' &&
         (s[3] == '\n' || s[3] == '\r')) {
-        size_t close = 4;
+        size_t close = 4, close_at = (size_t)-1;
         while (close + 3 <= app->doc.len) {
             if (s[close] == '-' && s[close + 1] == '-' && s[close + 2] == '-' &&
                 (close + 3 == app->doc.len || s[close + 3] == '\n' || s[close + 3] == '\r')) {
-                if (caret < close) return 0;
+                close_at = close;
                 break;
             }
             close++;
         }
+        if (close_at == (size_t)-1 || caret < close_at) return 0;
     }
     /* Inline code / inline math parity on this line before the trigger. */
     for (i = ls; i < trigger; i++) {
@@ -5355,10 +5356,8 @@ static void app_wiki_view_refresh(yamd_app *app) {
         if (hit->kind == 0) wiki_copy_utf8(s->wiki_detail[i], sizeof s->wiki_detail[i], hit->detail);
         else {
             char detail[260];
-            snprintf(detail, sizeof detail, "%s › %s",
-                     hit->kind == 1 ? YAMD_T("Current document") : hit->detail, hit->detail && hit->kind == 2 ? hit->label : hit->label);
-            /* For a section: `<document> › <section>` when other document,
-             * just `Current document` for the active one. */
+            /* Other document section: `<document> › <section>`; active one:
+             * just "Current document". */
             if (hit->kind == 1) snprintf(detail, sizeof detail, "%s", YAMD_T("Current document"));
             else snprintf(detail, sizeof detail, "%s › %s", hit->detail ? hit->detail : "", hit->label ? hit->label : "");
             wiki_copy_utf8(s->wiki_detail[i], sizeof s->wiki_detail[i], detail);

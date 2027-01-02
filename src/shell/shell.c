@@ -4581,13 +4581,13 @@ static void build_wiki_picker(yamd_shell *shell, yamd_ui *ui) {
         int rank = shell->wiki_window_start + i;
         char label[280];
         float ry = y + 28.0f + (float)i * row_h;
-        const char *lbl = shell->wiki_label[rank][0] ? shell->wiki_label[rank] : "(?)";
+        const char *lbl = shell->wiki_label[i][0] ? shell->wiki_label[i] : "(?)";
         snprintf(label, sizeof label, "%s##wiki-%d", lbl, rank);
         if (cui_button(ctx, label, .full_width = true)) shell->wiki_chosen = rank;
         yamd_ui_record_text(ui, lbl, strlen(lbl), x + 8.0f, ry + 2.0f, 13.0f);
-        if (shell->wiki_detail[rank][0]) {
-            yamd_ui_record_text(ui, shell->wiki_detail[rank],
-                                strlen(shell->wiki_detail[rank]), x + 8.0f, ry + 15.0f,
+        if (shell->wiki_detail[i][0]) {
+            yamd_ui_record_text(ui, shell->wiki_detail[i],
+                                strlen(shell->wiki_detail[i]), x + 8.0f, ry + 15.0f,
                                 11.0f);
         }
     }

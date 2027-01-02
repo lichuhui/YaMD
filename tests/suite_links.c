@@ -603,6 +603,66 @@ static void case_dl_wiki_index(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_dl_wiki_flow(void) {
+    /* FR-MD-026: real shell/route_input `[[` flow, auto-pair cleanup and undo. */
+    char dir[1024], main_md[1200], target_md[1200];
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    int i;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(main_md, sizeof main_md, "%s/main.md", dir);
+    snprintf(target_md, sizeof target_md, "%s/目标 笔记.md", dir);
+    dl_write(main_md, "# Main\n\n");
+    dl_write(target_md, "# Target\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, main_md), 1);
+    dl_frame(&app, ui);
+    dl_frame(&app, ui);
+    if (app.wiki_index) yamd_wiki_index_flush(app.wiki_index);
+    /* Prepare an empty document in the saved file. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "", 0), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    dl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    dl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[");
+    dl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    YAMD_CHECK_STR(yamd_doc_text(&app.doc), "[[]]");
+    yamd_ui_push_text(ui, "目标");
+    dl_frame(&app, ui);
+    YAMD_CHECK_STR(app.shell.wiki_query, "目标");
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    dl_frame(&app, ui);
+    dl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "[目标 笔记](目标%20笔记.md)") != NULL);
+    YAMD_CHECK(strchr(yamd_doc_text(&app.doc), '[') != NULL);
+    YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "[[") == NULL);
+    YAMD_CHECK_INT(app.doc.caret, (int)strlen(yamd_doc_text(&app.doc)));
+    /* Esc keeps text and suppresses reopening until the trigger is broken. */
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, "", 0), 1);
+    app.doc.caret = app.doc.anchor = 0;
+    app.shell.wiki_open = 0;
+    app.shell.wiki_chosen = -1;
+    app.wiki_dismissed = 0;
+    dl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[[");
+    dl_frame(&app, ui);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ESCAPE, 0, 0, 0);
+    dl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    for (i = 0; i < 4; i++) dl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-001", "共享标题锚点（FR-MD-026）：中文/连字符/纯标点/section、重名 -1/-2 与 foo-1 冲突、嵌套引用列表标题、行内混排、超长 700 字中文（2100 字节超 2KB）、与 HTML id/TOC 逐项一致、交替构建无状态泄漏", 1,
       case_dl_anchors },
@@ -621,7 +681,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-101", "wiki 打分（FR-MD-026）：空查询基准、中文子串/前缀、英文大小写、模糊匹配与不匹配负值", 1,
       case_dl_wiki_score },
     { "TC-DL-102", "wiki 索引（FR-MD-026）：后台快照扫描 2 篇 Markdown、6 个标题、排除 txt、同步 flush 与释放", 1,
-      case_dl_wiki_index }
+      case_dl_wiki_index },
+    { "TC-DL-103", "wiki 交互（FR-MD-026）：无头输入 [[ 自动配对、中文过滤、Enter 落盘标准链接、Esc 保留原文且不重开", 2,
+      case_dl_wiki_flow }
 };
 
 const yamd_test_suite yamd_suite_links = { "links", k_cases,
