@@ -7970,6 +7970,7 @@ int yamd_app_command_preserves_multi(yamd_command cmd) {
     case YAMD_CMD_SOURCE_MODE:
     case YAMD_CMD_QUICK_OPEN:
     case YAMD_CMD_PREFERENCES:
+    case YAMD_CMD_COMMAND_PALETTE:
         return 1;
     default:
         return 0;
@@ -8069,11 +8070,26 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         }
         return 1;
     }
+    case YAMD_CMD_COMMAND_PALETTE:
+        /* FR-CMD-003: the command palette is a modal dialog owned by the
+         * shell. Calling it again focuses its input; any other modal blocks it. */
+        if (app->shell.palette_open) {
+            app->shell.palette_focus = 1;
+            return 1;
+        }
+        if (yamd_shell_modal_open(&app->shell)) return 0;
+        app->shell.palette_open = true;
+        app->shell.palette_query[0] = '\0';
+        app->shell.palette_selected = 0;
+        app->shell.palette_count = 0;
+        app->shell.palette_focus = 1;
+        return 1;
     case YAMD_CMD_QUICK_OPEN:
         /* The shell owns the dialog; opening resets the query and asks it to
          * focus the field and rebuild the file index on the next frame. */
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.about_open || app->shell.update_open || app->shell.preferences_open)
+            app->shell.about_open || app->shell.update_open || app->shell.preferences_open ||
+            app->shell.palette_open)
             return 0;
         app->shell.quick_open_open = true;
         app->shell.quick_open_query[0] = '\0';
@@ -8213,7 +8229,8 @@ int yamd_app_command(yamd_app *app, yamd_shell_command cmd) {
         return 1;
     case YAMD_CMD_IMAGE:
         if (app->shell.conflict_open || app->shell.close_prompt_open ||
-            app->shell.quick_open_open || app->shell.fs_prompt_open ||
+            app->shell.quick_open_open || app->shell.palette_open ||
+            app->shell.fs_prompt_open ||
             app->shell.table_dialog_open || app->shell.table_count_dialog_open ||
             app->shell.upload_confirm_open || app->shell.link_confirm_open || app->shell.external_confirm_open ||
             app->shell.image_picker_open || app->shell.image_ops_open ||

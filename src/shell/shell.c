@@ -621,6 +621,7 @@ static const char *cmd_icon(yamd_command id) {
     case YAMD_CMD_TYPEWRITER_MODE: return CUI_ICON_ALIGN_LEFT;
     case YAMD_CMD_TYPEWRITER_STRICT: return CUI_ICON_BOOKMARK;
     /* View */
+    case YAMD_CMD_COMMAND_PALETTE: return CUI_ICON_COMMAND;
     case YAMD_CMD_SOURCE_MODE: return CUI_ICON_TERMINAL;
     case YAMD_CMD_READ_ONLY: return CUI_ICON_LOCK;
     case YAMD_CMD_SIDEBAR_TOGGLE: return CUI_ICON_PANEL_LEFT;
@@ -2621,6 +2622,149 @@ static void build_quick_open(yamd_shell *shell, yamd_ui *ui, const yamd_shell_fr
 /* The name prompt for New file / New folder / Rename (FR-FILE-012). Submitted
  * every frame like the other dialogs so CUI resets its modal state and focus
  * when the prompt closes. */
+/* Basic ASCII case-insensitive / exact UTF-8 substring match for the Step 09
+ * command palette. Step 10 layers pinyin, aliases and ranking on top. */
+static int palette_text_contains(const char *text, const char *query) {
+    size_t tl, ql, i, j;
+    if (!text || !query) return 0;
+    ql = strlen(query);
+    if (ql == 0) return 1;
+    tl = strlen(text);
+    if (tl < ql) return 0;
+    for (i = 0; i + ql <= tl; i++) {
+        for (j = 0; j < ql; j++) {
+            unsigned char a = (unsigned char)text[i + j];
+            unsigned char b = (unsigned char)query[j];
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+            if (a != b) break;
+        }
+        if (j == ql) return 1;
+    }
+    return 0;
+}
+
+static int palette_entry_matches(const yamd_cmd_entry *entry, const char *query) {
+    const char *label;
+    if (!entry || entry->id == YAMD_CMD_COMMAND_PALETTE) return 0;
+    if (!query || !query[0]) return 1;
+    label = YAMD_T(entry->label);
+    if (label && palette_text_contains(label, query)) return 1;
+    return entry->label != label && palette_text_contains(entry->label, query);
+}
+
+/* FR-CMD-003 command palette: modal with a focused input, substring filter,
+ * Up/Down selection and Enter/click dispatch. Selecting a row closes the
+ * dialog first and returns the command id to the app for execution. */
+static yamd_shell_command build_command_palette(yamd_shell *shell, yamd_ui *ui,
+                                                const yamd_doc *doc) {
+    cui_ctx *ctx = yamd_ui_ctx(ui);
+    cui_dialog_opts dopts;
+    cui_input_opts iopts;
+    yamd_shell_command target = YAMD_CMD_NONE;
+    int results[YAMD_CMD_COUNT];
+    int count = 0, flags = 0, i, selected_cmd_index = -1;
+
+    if (!shell->palette_open) return YAMD_CMD_NONE;
+    memset(&dopts, 0, sizeof dopts);
+    dopts.width = 560.0f;
+    dopts.no_close_button = true;
+    if (!cui_dialog_begin(ctx, YAMD_T("Command Palette"), &shell->palette_open, &dopts))
+        return YAMD_CMD_NONE;
+    if (!shell->palette_open) {
+        cui_dialog_end(ctx);
+        return YAMD_CMD_NONE;
+    }
+    if (shell->palette_focus) {
+        shell->palette_focus = 0;
+        cui_focus_id(ctx, cui_make_id(ctx, "command-palette-input"));
+    }
+    memset(&iopts, 0, sizeof iopts);
+    iopts.placeholder = YAMD_T("Type a command...");
+    iopts.size = CUI_SIZE_SM;
+    iopts.width = CUI_FILL;
+    flags = cui_input_ex(ctx, "command-palette-input", shell->palette_query,
+                         sizeof shell->palette_query, &iopts);
+    if (flags & CUI_CHANGED) shell->palette_selected = 0;
+
+    for (i = 0; i < (int)yamd_cmd_table_count; i++) {
+        if (palette_entry_matches(&yamd_cmd_table[i], shell->palette_query) &&
+            count < (int)YAMD_CMD_COUNT)
+            results[count++] = i;
+    }
+    shell->palette_count = count;
+    if (count <= 0) shell->palette_selected = 0;
+    else if (shell->palette_selected >= count) shell->palette_selected = count - 1;
+    else if (shell->palette_selected < 0) shell->palette_selected = 0;
+
+    if (cui_key_pressed(ctx, CUI_KEY_ESCAPE) && shell->palette_open)
+        shell->palette_open = false;
+    if (shell->palette_open) {
+        if (cui_key_pressed(ctx, CUI_KEY_DOWN) && count > 0) {
+            shell->palette_selected++;
+            if (shell->palette_selected >= count) shell->palette_selected = 0;
+        }
+        if (cui_key_pressed(ctx, CUI_KEY_UP) && count > 0) {
+            shell->palette_selected--;
+            if (shell->palette_selected < 0) shell->palette_selected = count - 1;
+        }
+        if (count > 0)
+            selected_cmd_index = results[shell->palette_selected];
+        if ((flags & CUI_SUBMITTED) && selected_cmd_index >= 0) {
+            const yamd_cmd_entry *entry = &yamd_cmd_table[selected_cmd_index];
+            if (!cmd_disabled(shell, ui, doc, entry)) {
+                target = entry->id;
+                shell->palette_open = false;
+            }
+        }
+        if (shell->palette_open) {
+            if (count == 0) {
+                cui_muted(ctx, YAMD_T("No matching commands"));
+            } else {
+                cui_box bo;
+                memset(&bo, 0, sizeof bo);
+                bo.id = "command-palette-list";
+                bo.width = CUI_FILL;
+                bo.height = CUI_PX(300);
+                bo.gap = 2.0f;
+                bo.scroll_y = true;
+                bo.clip = true;
+                bo.pad_y = 2.0f;
+                cui_box_begin(ctx, &bo);
+                {
+                cui_id sel_row_id = 0;
+                for (i = 0; i < count; i++) {
+                    const yamd_cmd_entry *entry = &yamd_cmd_table[results[i]];
+                    const char *label = YAMD_T(entry->label);
+                    char row_label[320];
+                    char suffix[48];
+                    const char *shortcut = shell_cmd_shortcut_text(shell, entry);
+                    cui_list_item_opts lo;
+                    if (!label) label = entry->label;
+                    snprintf(suffix, sizeof suffix, "###pal-%d", i);
+                    snprintf(row_label, sizeof row_label, "%s%s", label, suffix);
+                    memset(&lo, 0, sizeof lo);
+                    lo.selected = (i == shell->palette_selected);
+                    lo.trailing = shortcut;
+                    if (i == shell->palette_selected)
+                        sel_row_id = cui_make_id(ctx, row_label) ^ 0x115E0008u;
+                    if (cui_list_item_ex(ctx, row_label, &lo) &&
+                        !cmd_disabled(shell, ui, doc, entry)) {
+                        target = entry->id;
+                        shell->palette_open = false;
+                    }
+                }
+                cui_box_end(ctx);
+                if (sel_row_id)
+                    cui_scroll_reveal(ctx, "command-palette-list", sel_row_id);
+                }
+            }
+        }
+    }
+    cui_dialog_end(ctx);
+    return target;
+}
+
 static void build_fs_prompt(yamd_shell *shell, yamd_ui *ui) {
     cui_ctx *ctx = yamd_ui_ctx(ui);
     cui_dialog_opts opts;
@@ -5016,6 +5160,7 @@ static int shell_slash_popup_contains(const yamd_shell *shell, float wx, float w
 
 static int shell_table_modal(const yamd_shell *shell) {
     return shell->conflict_open || shell->close_prompt_open || shell->quick_open_open ||
+           shell->palette_open ||
            shell->fs_prompt_open || shell->table_dialog_open || shell->table_count_dialog_open ||
            shell->upload_confirm_open || shell->external_confirm_open ||
            shell->link_confirm_open ||
@@ -8867,6 +9012,10 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
     else {
         build_close_dialog(shell, ui);
         build_quick_open(shell, ui, frame);
+        {
+            yamd_shell_command pal_cmd = build_command_palette(shell, ui, frame->doc);
+            if (pal_cmd != YAMD_CMD_NONE && chosen == YAMD_CMD_NONE) chosen = pal_cmd;
+        }
         build_fs_prompt(shell, ui);
         build_table_dialog(shell, ui);
         build_table_count_dialog(shell, ui);
@@ -8972,7 +9121,7 @@ yamd_shell_command yamd_shell_build(yamd_shell *shell, yamd_ui *ui, const yamd_s
         shell->cache_dir_pending = 0;
         chosen = YAMD_CMD_SET_CACHE_DIR;
     } else if (chosen == YAMD_CMD_NONE && !shell->conflict_open &&
-               !shell->close_prompt_open && !shell->quick_open_open &&
+               !shell->close_prompt_open && !shell->quick_open_open && !shell->palette_open &&
                !shell->fs_prompt_open && !shell->table_dialog_open &&
                !shell->table_count_dialog_open && !shell->upload_confirm_open &&
                !shell->external_confirm_open && !shell->link_confirm_open &&

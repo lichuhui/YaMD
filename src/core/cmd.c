@@ -97,6 +97,8 @@ const yamd_cmd_entry yamd_cmd_table[] = {
       YAMD_CMD_IN_MENU, 1, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SIDEBAR_VISIBLE, 0 },
     { YAMD_CMD_SIDEBAR_SEARCH, "Search panel", "Ctrl+Shift+F", YAMD_CMD_MENU_VIEW,
       0, 0, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
+    { YAMD_CMD_COMMAND_PALETTE, "Command Palette", "Ctrl+Shift+P", YAMD_CMD_MENU_VIEW,
+      YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_NONE, 0 },
     { YAMD_CMD_SOURCE_MODE, "Source mode", "Ctrl+/", YAMD_CMD_MENU_VIEW,
       YAMD_CMD_IN_MENU, 2, YAMD_CMD_AVAIL_ALWAYS, YAMD_CMD_CHECK_SOURCE_MODE, 0 },
     { YAMD_CMD_FOCUS_MODE, "Focus mode", "F8", YAMD_CMD_MENU_VIEW,
@@ -421,6 +423,7 @@ const char *yamd_cmd_name(yamd_command id) {
     case YAMD_CMD_CODE_INDENT: return "code-indent";
     case YAMD_CMD_DOC_REMOTE_IMAGES: return "doc-remote-images";
     case YAMD_CMD_DIAGRAM_BOARD: return "diagram-board";
+    case YAMD_CMD_COMMAND_PALETTE: return "command-palette";
     default: return NULL;
     }
 }

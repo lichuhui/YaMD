@@ -367,6 +367,13 @@ typedef struct yamd_shell {
     int quick_open_focus;
     int quick_open_built;
     char quick_open_root[1024];
+    /* Command palette modal (FR-CMD-003, docs/03 §3.9.15): basic substring
+     * filtering over command labels, keyboard/mouse selection and dispatch. */
+    bool palette_open;
+    char palette_query[256];
+    int palette_selected;
+    int palette_count;
+    int palette_focus;
     /* In-document find / replace bar (docs/03 §3.9.8): floats at the canvas's
      * top-right corner, non-modal. Inputs set find_count_dirty / find_action;
      * the app recomputes matches and updates doc selection after the frame. */

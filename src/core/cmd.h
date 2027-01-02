@@ -150,6 +150,8 @@ typedef enum yamd_command {
     YAMD_CMD_DOC_REMOTE_IMAGES,
     /* Interactive CUI board viewer for a flowchart diagram block. */
     YAMD_CMD_DIAGRAM_BOARD,
+    /* FR-CMD-003: command palette modal (Step 09). */
+    YAMD_CMD_COMMAND_PALETTE,
     /* Sentinel: one past the last command, for tables indexed by command id. */
     YAMD_CMD_COUNT
 } yamd_command;
