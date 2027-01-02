@@ -324,6 +324,39 @@ static void case_bl_session_panel(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_bl_missing_source(void) {
+    char dir[1024], a[1200], b[1200];
+    yamd_ui *ui = yamd_ui_create(900, 600, 1.0f);
+    yamd_app app;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/target.md", dir);
+    snprintf(b, sizeof b, "%s/source.md", dir);
+    bl_write(a, "# Target\n\n");
+    bl_write(b, "[to target](target.md)\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_backlinks_flush(&app);
+    YAMD_CHECK_INT(yamd_app_command(&app, YAMD_CMD_SIDEBAR_BACKLINKS), 1);
+    bl_frame(&app, ui);
+    bl_frame(&app, ui);
+    YAMD_CHECK_INT(app.bl_count, 1);
+    if (app.bl_count > 0) {
+        YAMD_CHECK_INT(remove(b), 0);
+        app.bl_items[0].source_offset = 0;
+        app.shell.backlink_jump_request = 1;
+        bl_frame(&app, ui);
+        YAMD_CHECK(app.message[0] != 0);
+        YAMD_CHECK(app.doc.path && strstr(app.doc.path, "target.md") != NULL);
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
       case_bl_basic },
@@ -340,7 +373,9 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-307", "反链跳转未保存保护（FR-FILE-024）：跳转源文档后切回原 tab，未保存文本与 modified 状态保持；命令在多光标白名单内", 2,
       case_bl_unsaved_keep },
     { "TC-DL-308", "反链面板 session 持久化（FR-FILE-024）：panel=4 写入/读回成功，越界 panel=5 整份拒绝", 2,
-      case_bl_session_panel }
+      case_bl_session_panel },
+    { "TC-DL-309", "反链源文件已删除（FR-FILE-024）：点击缓存条目不崩溃、给出提示并保持当前文档", 2,
+      case_bl_missing_source }
 };
 
 const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,

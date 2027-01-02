@@ -1970,7 +1970,6 @@ static void build_backlinks_panel(yamd_shell *shell, yamd_ui *ui, const yamd_she
     cui_ctx *ctx = yamd_ui_ctx(ui);
     const yamd_backlinks_view *v = frame ? frame->backlinks : NULL;
     int i;
-    (void)shell;
     if (!v || !v->doc_label || !v->doc_label[0]) {
         cui_label(ctx, YAMD_T("Open a saved file to see backlinks"));
         return;
@@ -1990,6 +1989,7 @@ static void build_backlinks_panel(yamd_shell *shell, yamd_ui *ui, const yamd_she
         snprintf(sub, sizeof sub, "L%zu %s", it->line_number, it->link_text ? it->link_text : "");
         cui_label(ctx, sub);
     }
+    if (v->total_count > v->count) cui_muted(ctx, YAMD_T("Showing first 5000 results"));
 }
 
 

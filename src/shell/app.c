@@ -6729,17 +6729,21 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
                 bv.doc_label = dp ? yamd_file_base_name(dp) : "";
                 bv.loading = app->backlinks ? app->backlinks->loading : 0;
                 if (dp && app->backlinks) {
-                    if (app->bl_items && strcmp(app->bl_target, dp) != 0) {
+                    if (!app->bl_cache_valid || strcmp(app->bl_target, dp) != 0 ||
+                        app->bl_index_serial != app->backlinks->change_serial ||
+                        app->bl_doc_revision != app->doc.revision) {
                         free(app->bl_items);
                         app->bl_items = NULL;
                         app->bl_count = app->bl_total = 0;
-                    }
-                    if (yamd_backlink_index_query(app->backlinks, dp, &br)) {
-                        free(app->bl_items);
-                        app->bl_items = br.items;
-                        app->bl_count = (int)br.count;
-                        app->bl_total = (int)br.total_count;
+                        if (yamd_backlink_index_query(app->backlinks, dp, &br)) {
+                            app->bl_items = br.items;
+                            app->bl_count = (int)br.count;
+                            app->bl_total = (int)br.total_count;
+                        }
                         wiki_copy_utf8(app->bl_target, sizeof app->bl_target, dp);
+                        app->bl_index_serial = app->backlinks->change_serial;
+                        app->bl_doc_revision = app->doc.revision;
+                        app->bl_cache_valid = 1;
                     }
                     bv.items = app->bl_items;
                     bv.count = app->bl_count;
@@ -6761,9 +6765,13 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             const char *src = app->bl_items[bi].source_abs_path;
             size_t off = app->bl_items[bi].source_offset;
             int same = app->doc.path && yamd_path_same_file_utf8(app->doc.path, src);
-            if (!same && !yamd_app_open(app, src)) {
+            if (!same && (!src || !src[0] || !yamd_path_exists(src))) {
                 snprintf(app->message, sizeof app->message, "%s",
                          YAMD_T("Source file no longer exists"));
+            } else if (!same && !yamd_app_open(app, src)) {
+                if (!app->message[0])
+                    snprintf(app->message, sizeof app->message, "%s",
+                             YAMD_T("Source file no longer exists"));
             } else if (same || (app->doc.path && yamd_path_same_file_utf8(app->doc.path, src))) {
                 app_apply_jump(app, off);
             }
