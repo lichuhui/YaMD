@@ -5444,9 +5444,9 @@ static int app_wiki_commit_index(yamd_app *app, int abs_index) {
     if (!app->doc.path || !app->doc.path[0]) {
         wiki_hits_free(&h);
         app_wiki_close(app, 0);
+        (void)yamd_app_command(app, YAMD_CMD_SAVE);
         snprintf(app->message, sizeof app->message, "%s",
                  YAMD_T("Save the document first to insert a link"));
-        (void)yamd_app_command(app, YAMD_CMD_SAVE);
         return 1;
     }
     if (hit->kind == 0) {
@@ -6616,9 +6616,18 @@ yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {
             char *d = yamd_path_dirname_utf8(app->doc.path);
             if (d) { wiki_copy_utf8(root, sizeof root, d); free(d); }
         }
-        if (app->wiki_index && strcmp(root, app->wiki_index_root) != 0) {
-            wiki_copy_utf8(app->wiki_index_root, sizeof app->wiki_index_root, root);
-            yamd_wiki_index_request(app->wiki_index, root[0] ? root : NULL);
+        {
+            double now = yamd_clock_now();
+            if (app->wiki_index && strcmp(root, app->wiki_index_root) != 0) {
+                wiki_copy_utf8(app->wiki_index_root, sizeof app->wiki_index_root, root);
+                yamd_wiki_index_request(app->wiki_index, root[0] ? root : NULL);
+                app->wiki_rescan_due = now + 2.0;
+            } else if (app->wiki_index && app->shell.wiki_open && now >= app->wiki_rescan_due) {
+                /* Picker is open: periodically rescan the same root so files
+                 * created or renamed on disk appear without switching tabs. */
+                yamd_wiki_index_request(app->wiki_index, root[0] ? root : NULL);
+                app->wiki_rescan_due = now + 2.0;
+            }
         }
         if (app->wiki_index) yamd_wiki_index_poll(app->wiki_index);
     }

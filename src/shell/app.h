@@ -186,6 +186,7 @@ typedef struct yamd_app {
     char wiki_index_root[1024];
     int wiki_dismissed;
     size_t wiki_dismissed_start;
+    double wiki_rescan_due;
     struct yamd_ws_job *ws_job;
     struct {
         int valid;

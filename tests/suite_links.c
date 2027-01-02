@@ -663,6 +663,100 @@ static void case_dl_wiki_flow(void) {
     yamd_test_temp_cleanup(dir);
 }
 
+static void case_dl_wiki_contexts(void) {
+    /* FR-MD-026: non-trigger contexts and `#` section filter + anchor link. */
+    char dir[1024], main_md[1200];
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    static const char *const blocked[] = {
+        "```\n",
+        "`",
+        "\\",
+        "| a |",
+        "---\ntitle: x\n",
+        "$",
+    };
+    size_t k;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(main_md, sizeof main_md, "%s/main.md", dir);
+    dl_write(main_md, "# Main\n\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_app_start(&app, main_md), 1);
+    dl_frame(&app, ui);
+    for (k = 0; k < sizeof blocked / sizeof blocked[0]; k++) {
+        size_t n = strlen(blocked[k]);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, blocked[k], n), 1);
+        app.doc.caret = app.doc.anchor = n;
+        app.shell.wiki_open = 0;
+        app.shell.wiki_chosen = -1;
+        app.wiki_dismissed = 0;
+        dl_frame(&app, ui);
+        yamd_ui_push_text(ui, "[[");
+        dl_frame(&app, ui);
+        YAMD_CHECK_INT(app.shell.wiki_open, 0);
+        YAMD_CHECK_INT(strstr(yamd_doc_text(&app.doc), "[[") != NULL, 1);
+    }
+    /* `#` prefix lists only current-document headings (including unsaved). */
+    {
+        const char *src = "# 标题\n\n## 安装\n\n## 其他\n\n";
+        size_t n = strlen(src);
+        YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, n), 1);
+        app.doc.caret = app.doc.anchor = n;
+        app.shell.wiki_open = 0;
+        app.shell.wiki_chosen = -1;
+        app.wiki_dismissed = 0;
+        dl_frame(&app, ui);
+        yamd_ui_push_text(ui, "[[");
+        dl_frame(&app, ui);
+        YAMD_CHECK_INT(app.shell.wiki_open, 1);
+        YAMD_CHECK_INT(app.shell.wiki_match_count > 0, 1);
+        yamd_ui_push_text(ui, "#安装");
+        dl_frame(&app, ui);
+        YAMD_CHECK_STR(app.shell.wiki_query, "#安装");
+        YAMD_CHECK_INT(app.shell.wiki_match_count, 1);
+        yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+        dl_frame(&app, ui);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "[安装](#安装)") != NULL);
+        YAMD_CHECK(strstr(yamd_doc_text(&app.doc), "[[") == NULL);
+    }
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_dl_wiki_unsaved(void) {
+    /* FR-MD-026: unsaved source document never inserts a link; save guard. */
+    yamd_ui *ui = yamd_ui_create(800, 600, 1.0f);
+    yamd_app app;
+    const char *src = "# 目标\n\n";
+    const char *txt;
+    YAMD_CHECK(ui != NULL);
+    if (!ui) return;
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    app.shell.render = 1;
+    YAMD_CHECK_INT(yamd_doc_set_text(&app.doc, src, strlen(src)), 1);
+    app.doc.caret = app.doc.anchor = strlen(src);
+    dl_frame(&app, ui);
+    yamd_ui_push_text(ui, "[[");
+    dl_frame(&app, ui);
+    YAMD_CHECK_INT(app.shell.wiki_open, 1);
+    YAMD_CHECK_INT(app.shell.wiki_match_count > 0, 1);
+    yamd_ui_push_key(ui, YAMD_UI_KEY_ENTER, 0, 0, 0);
+    dl_frame(&app, ui);
+    txt = yamd_doc_text(&app.doc);
+    YAMD_CHECK_INT(app.shell.wiki_open, 0);
+    YAMD_CHECK(strstr(txt, "](") == NULL);
+    YAMD_CHECK(strstr(txt, "[[") != NULL); /* attempted text untouched */
+    YAMD_CHECK(app.message[0] != '\0');
+    yamd_app_free(&app);
+    yamd_ui_destroy(ui);
+}
+
 static const yamd_test_case k_cases[] = {
     { "TC-DL-001", "共享标题锚点（FR-MD-026）：中文/连字符/纯标点/section、重名 -1/-2 与 foo-1 冲突、嵌套引用列表标题、行内混排、超长 700 字中文（2100 字节超 2KB）、与 HTML id/TOC 逐项一致、交替构建无状态泄漏", 1,
       case_dl_anchors },
@@ -683,7 +777,11 @@ static const yamd_test_case k_cases[] = {
     { "TC-DL-102", "wiki 索引（FR-MD-026）：后台快照扫描 2 篇 Markdown、6 个标题、排除 txt、同步 flush 与释放", 1,
       case_dl_wiki_index },
     { "TC-DL-103", "wiki 交互（FR-MD-026）：无头输入 [[ 自动配对、中文过滤、Enter 落盘标准链接、Esc 保留原文且不重开", 2,
-      case_dl_wiki_flow }
+      case_dl_wiki_flow },
+    { "TC-DL-104", "wiki 上下文（FR-MD-026）：围栏/行内代码、反斜杠转义、表格、Front Matter、公式不触发；# 前缀只查本文小节并插入 #anchor", 2,
+      case_dl_wiki_contexts },
+    { "TC-DL-105", "wiki 未保存守卫（FR-MD-026）：无路径文档提交不写链接、关闭浮层并给出先保存提示", 2,
+      case_dl_wiki_unsaved }
 };
 
 const yamd_test_suite yamd_suite_links = { "links", k_cases,
