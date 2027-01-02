@@ -38,6 +38,7 @@
 #include "service/theme.h"
 #include "service/workspace.h"
 #include "service/wiki_index.h"
+#include "service/backlink_index.h"
 #include "support/clock.h"
 #include "support/log.h"
 #include "support/path.h"
@@ -232,6 +233,7 @@ void yamd_app_init(yamd_app *app) {
     app_refresh_dirs(app);
     /* Defaults until yamd_app_start loads config.jsonc (see there). */
     yamd_doc_view_set_remote_images(&app->shell.view, yamd_app_remote_images_active(app));
+    app->backlinks = yamd_backlink_index_create();
     app->spell = yamd_spell_new();
     if (app->spell) yamd_spell_load(app->spell, "", NULL, NULL, 0);
     yamd_doc_view_set_spell_checker(&app->shell.view, app->spell, 0);
@@ -290,6 +292,10 @@ void yamd_app_free(yamd_app *app) {
         yamd_wiki_index_free(app->wiki_index);
         free(app->wiki_index);
         app->wiki_index = NULL;
+    }
+    if (app->backlinks) {
+        yamd_backlink_index_destroy(app->backlinks);
+        app->backlinks = NULL;
     }
     if (app->tasks) {
         void *user;
@@ -6569,6 +6575,41 @@ void yamd_app_flush_tasks(yamd_app *app) {
     if (app->tasks) (void)yamd_task_queue_wait_idle(app->tasks);
     app_workspace_poll(app);
     yamd_shell_wait_idle(&app->shell);
+}
+
+static void app_backlinks_root(const yamd_app *app, char *root, size_t cap) {
+    root[0] = '\0';
+    if (!app) return;
+    if (app->workspace.root[0]) {
+        wiki_copy_utf8(root, cap, app->workspace.root);
+    } else if (app->doc.path && app->doc.path[0]) {
+        char *d = yamd_path_dirname_utf8(app->doc.path);
+        if (d) { wiki_copy_utf8(root, cap, d); free(d); }
+    }
+}
+
+void yamd_app_backlinks_refresh(yamd_app *app, int force) {
+    char root[1024];
+    if (!app || !app->backlinks) return;
+    app_backlinks_root(app, root, sizeof root);
+    yamd_backlink_index_request(app->backlinks, root[0] ? root : NULL, force);
+}
+
+void yamd_app_backlinks_flush(yamd_app *app) {
+    int i;
+    char root[1024];
+    if (!app || !app->backlinks) return;
+    for (i = 0; i < app->tab_count; i++) {
+        yamd_doc *d = app_tab_doc(app, i);
+        if (d && d->path && d->path[0]) {
+            yamd_backlink_index_set_doc_override(app->backlinks, d->path,
+                                                 yamd_doc_text(d), d->len,
+                                                 (unsigned long long)d->revision);
+        }
+    }
+    app_backlinks_root(app, root, sizeof root);
+    yamd_backlink_index_request(app->backlinks, root[0] ? root : NULL, 1);
+    yamd_backlink_index_flush(app->backlinks);
 }
 
 yamd_shell_command yamd_app_frame(yamd_app *app, yamd_ui *ui) {

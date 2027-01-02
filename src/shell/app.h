@@ -183,6 +183,7 @@ typedef struct yamd_app {
     struct yamd_task_queue *tasks;
     /* FR-MD-026 `[[` candidate index (own task queue, never app->tasks). */
     struct yamd_wiki_index *wiki_index;
+struct yamd_backlink_index *backlinks;
     char wiki_index_root[1024];
     int wiki_dismissed;
     size_t wiki_dismissed_start;
@@ -244,6 +245,8 @@ typedef struct yamd_app {
 
 void yamd_app_init(yamd_app *app);
 void yamd_app_free(yamd_app *app);
+void yamd_app_backlinks_refresh(yamd_app *app, int force);
+void yamd_app_backlinks_flush(yamd_app *app);
 
 /* Loads the system font the reading view draws with, if this machine has one.
  * Returns the path it took, or NULL: a machine with no font still opens

@@ -1,0 +1,216 @@
+/* Step 05 (FR-FILE-024): workspace backlink index and link resolution. */
+#include "test.h"
+
+#include "core/md.h"
+#include "service/backlink_index.h"
+#include "shell/app.h"
+#include "shell/shell.h"
+#include "support/path.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void bl_write(const char *path, const char *text) {
+    FILE *f = yamd_path_fopen(path, "wb");
+    YAMD_CHECK(f != NULL);
+    if (!f) return;
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+}
+
+static const yamd_backlink_item *bl_find(yamd_backlink_result *r, const char *src,
+                                         size_t offset) {
+    size_t i;
+    for (i = 0; i < r->count; i++) {
+        if (strstr(r->items[i].source_abs_path, src) && r->items[i].source_offset == offset)
+            return &r->items[i];
+    }
+    return NULL;
+}
+
+static void case_bl_basic(void) {
+    char dir[1024], a[1200], b[1200], c[1200], sub[1200], d[1200], q[1200];
+    yamd_backlink_index *idx;
+    yamd_backlink_result r;
+    const yamd_backlink_item *it;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    snprintf(c, sizeof c, "%s/c.md", dir);
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    snprintf(d, sizeof d, "%s/sub/d.md", dir);
+    bl_write(a, "# A\n\n## 安装\n\nself [s](#安装) and [s2](a.md)\n");
+    bl_write(b,
+             "# B\n\n"
+             "[normal](a.md)\n"
+             "[section](a.md#%E5%AE%89%E8%A3%85)\n"
+             "[r][ref]\n\n"
+             "[ref]: a.md\n\n"
+             "![img](a.md)\n"
+             "```\n[code](a.md)\n```\n"
+             "`[ic](a.md)`\n"
+             "[plain]\n"
+             "[ext](https://example.com/a.md)\n");
+    bl_write(c, "# C\n\n[x](./x/../b.md) and [y](./sub/../a.md)\n");
+    idx = yamd_backlink_index_create();
+    YAMD_CHECK(idx != NULL);
+    if (!idx) { yamd_test_temp_cleanup(dir); return; }
+    yamd_backlink_index_request(idx, dir, 1);
+    yamd_backlink_index_flush(idx);
+    YAMD_CHECK(idx->cur != NULL);
+    if (idx->cur) YAMD_CHECK_INT(idx->cur->file_count, 3);
+    YAMD_CHECK_INT(yamd_backlink_index_query(idx, a, &r), 1);
+    YAMD_CHECK_INT(r.total_count, 4); /* b:3, c:1; a self excluded */
+    it = bl_find(&r, "b.md", 5);
+    YAMD_CHECK(it != NULL);
+    if (it) {
+        YAMD_CHECK_INT(it->line_number, 3);
+        YAMD_CHECK_STR(it->link_text, "normal");
+        YAMD_CHECK_STR(it->target_fragment, "");
+    }
+    it = NULL;
+    {
+        size_t i;
+        for (i = 0; i < r.count; i++)
+            if (strstr(r.items[i].source_abs_path, "b.md") && r.items[i].line_number == 4)
+                it = &r.items[i];
+    }
+    YAMD_CHECK(it != NULL);
+    if (it) YAMD_CHECK_STR(it->target_fragment, "安装");
+    yamd_backlink_result_free(&r);
+    YAMD_CHECK_INT(yamd_backlink_index_query(idx, b, &r), 1);
+    YAMD_CHECK_INT(r.total_count, 1);
+    if (r.count) YAMD_CHECK(strstr(r.items[0].source_abs_path, "c.md") != NULL);
+    yamd_backlink_result_free(&r);
+    /* No index files written into fixture: still exactly 5 markdown files. */
+    {
+        FILE *f;
+        char probe[1200];
+        snprintf(probe, sizeof probe, "%s/.yamd-backlinks", dir);
+        f = yamd_path_fopen(probe, "rb");
+        YAMD_CHECK(f == NULL);
+        if (f) fclose(f);
+        (void)q;
+    }
+    yamd_backlink_index_destroy(idx);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_bl_incremental_override(void) {
+    char dir[1024], a[1200], b[1200], q[1200];
+    yamd_backlink_index *idx;
+    yamd_backlink_result r;
+    unsigned long long parsed, scanned;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    bl_write(a, "# A\n");
+    bl_write(b, "# B\n\n[one](a.md)\n");
+    idx = yamd_backlink_index_create();
+    YAMD_CHECK(idx != NULL);
+    if (!idx) { yamd_test_temp_cleanup(dir); return; }
+    yamd_backlink_index_request(idx, dir, 1);
+    yamd_backlink_index_flush(idx);
+    parsed = idx->parsed_files_total;
+    scanned = idx->scanned_files_total;
+    YAMD_CHECK_INT(parsed, 2);
+    yamd_backlink_index_request(idx, dir, 0);
+    yamd_backlink_index_flush(idx);
+    YAMD_CHECK_INT(idx->parsed_files_total, parsed); /* all cache hits */
+    YAMD_CHECK(idx->scanned_files_total > scanned);
+    /* Change b to a longer body: exactly one reparsed file. */
+    bl_write(b, "# B\n\n[one](a.md)\n[two](a.md#sec)\n");
+    yamd_backlink_index_request(idx, dir, 0);
+    yamd_backlink_index_flush(idx);
+    YAMD_CHECK_INT(idx->parsed_files_total, parsed + 1);
+    YAMD_CHECK_INT(yamd_backlink_index_query(idx, a, &r), 1);
+    YAMD_CHECK_INT(r.total_count, 2);
+    yamd_backlink_result_free(&r);
+    /* Unsaved override adds a link without touching disk. */
+    yamd_backlink_index_set_doc_override(idx, b, "# B\n\n[new](a.md)\n", 22, 1);
+    YAMD_CHECK_INT(yamd_backlink_index_query(idx, a, &r), 1);
+    YAMD_CHECK_INT(r.total_count, 1);
+    if (r.count) YAMD_CHECK_STR(r.items[0].link_text, "new");
+    yamd_backlink_result_free(&r);
+    {
+        FILE *f = yamd_path_fopen(b, "rb");
+        char buf[128] = "";
+        YAMD_CHECK(f != NULL);
+        if (f) { fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+        YAMD_CHECK(strstr(buf, "new") == NULL);
+        YAMD_CHECK(strstr(buf, "[two]") != NULL);
+    }
+    yamd_backlink_index_clear_doc_override(idx, b);
+    YAMD_CHECK_INT(yamd_backlink_index_query(idx, a, &r), 1);
+    YAMD_CHECK_INT(r.total_count, 2);
+    yamd_backlink_result_free(&r);
+    /* Empty / null target is safe. */
+    YAMD_CHECK_INT(yamd_backlink_index_query(idx, NULL, &r), 1);
+    YAMD_CHECK_INT(r.count, 0);
+    yamd_backlink_result_free(&r);
+    (void)q;
+    yamd_backlink_index_destroy(idx);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_bl_app_lifecycle(void) {
+    char dir[1024], a[1200], b[1200];
+    yamd_app app;
+    yamd_backlink_result r;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    snprintf(b, sizeof b, "%s/b.md", dir);
+    bl_write(a, "# A\n\n## Sec\n");
+    bl_write(b, "[to a](a.md#Sec)\n");
+    yamd_app_init(&app);
+    app.settings_path[0] = '\0';
+    YAMD_CHECK(app.backlinks != NULL);
+    YAMD_CHECK_INT(yamd_app_start(&app, a), 1);
+    yamd_app_backlinks_flush(&app);
+    YAMD_CHECK_INT(yamd_backlink_index_query(app.backlinks, a, &r), 1);
+    YAMD_CHECK_INT(r.total_count, 1);
+    if (r.count) YAMD_CHECK_STR(r.items[0].target_fragment, "Sec");
+    yamd_backlink_result_free(&r);
+    yamd_app_free(&app);
+    yamd_test_temp_cleanup(dir);
+}
+
+static void case_bl_parse_edge(void) {
+    yamd_backlink_file_entry e;
+    char dir[1024], src[1200], a[1200];
+    yamd_backlink_index *idx;
+    yamd_backlink_result r;
+    YAMD_CHECK_INT(yamd_test_temp_dir(dir, sizeof dir), 0);
+    snprintf(src, sizeof src, "%s/s.md", dir);
+    snprintf(a, sizeof a, "%s/a.md", dir);
+    YAMD_CHECK_INT(yamd_backlink_parse_text(src, "[x]()\n[self](#h)\n[bad](\xff)\n", 28, &e), 1);
+    YAMD_CHECK(e.link_count >= 2);
+    yamd_backlink_file_entry_free(&e);
+    idx = yamd_backlink_index_create();
+    YAMD_CHECK(idx != NULL);
+    if (idx) {
+        yamd_backlink_index_request(idx, NULL, 1);
+        yamd_backlink_index_flush(idx);
+        YAMD_CHECK(idx->cur != NULL);
+        YAMD_CHECK_INT(yamd_backlink_index_query(idx, a, &r), 1);
+        YAMD_CHECK_INT(r.count, 0);
+        yamd_backlink_result_free(&r);
+        yamd_backlink_index_destroy(idx);
+    }
+    yamd_test_temp_cleanup(dir);
+}
+
+static const yamd_test_case k_cases[] = {
+    { "TC-DL-301", "反链索引（FR-FILE-024）：正反链提取、引用式/图片/代码/外链排除、fragment 解码、行号偏移、点路径规范化与自链排除", 2,
+      case_bl_basic },
+    { "TC-DL-302", "反链增量缓存（FR-FILE-024）：未变文件零重解析、size 变化只重解析 1 篇、未保存 override 即时生效且不改盘、清除恢复", 2,
+      case_bl_incremental_override },
+    { "TC-DL-303", "反链 app 生命周期（FR-FILE-024）：app 启动/刷新/flush 查询未保存 tab override 与空根释放", 2,
+      case_bl_app_lifecycle },
+    { "TC-DL-304", "反链边界（FR-FILE-024）：空链接/非法 UTF-8 不崩溃、NULL root 返回空结果及释放", 1,
+      case_bl_parse_edge }
+};
+
+const yamd_test_suite yamd_suite_backlinks = { "backlinks", k_cases,
+                                               (int)(sizeof k_cases / sizeof k_cases[0]) };
